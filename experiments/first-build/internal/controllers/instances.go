@@ -357,7 +357,7 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 		}
 		// due_ms is the due time of the restart, in the cluster's running time: a field of this
 		// decision. The entry that records it invokes this controller again, which registers it.
-		due := time.Duration(c.running()) + backoff
+		due := time.Duration(in.running()) + backoff
 		d.Rows = []admission.DecisionRow{update(map[string]json.RawMessage{"state": raw("backoff"), "failures": raw(failures),
 			"backoff_ms": raw(backoff.Milliseconds()), "due_ms": raw(due.Milliseconds()), "last_end": raw(lastEnd(end))})}
 		return in.decide(d)
@@ -371,7 +371,7 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 			return err
 		}
 		due := time.Duration(max(view.Int(k.Instance, inst, "due_ms"), began+b)) * time.Millisecond
-		if due > time.Duration(c.running()) {
+		if due > time.Duration(in.running()) {
 			in.waitUntil(due, "instance", "due_ms", "field", fmt.Sprintf("%s: restart after backoff %s (failures %d)", inst.Name,
 				secs(time.Duration(b)*time.Millisecond), failures))
 			return nil

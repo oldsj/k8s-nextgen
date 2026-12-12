@@ -106,6 +106,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/controllers", s.auth(authz.Read, s.controllersRoute))
 	if s.Controllers != nil {
 		mux.HandleFunc("GET /v1/waits", s.auth(authz.Read, s.waitsRoute))
+		mux.HandleFunc("GET /v1/what-if", s.auth(authz.Read, s.whatIf)) // plans/what-if.md, W1
 		mux.HandleFunc("POST /v1/audit", s.auth(authz.Admin, s.auditRoute))
 	}
 	mux.HandleFunc("POST /v1/snapshot", s.auth(authz.Admin, s.snapshot))

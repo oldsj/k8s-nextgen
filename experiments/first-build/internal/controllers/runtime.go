@@ -21,6 +21,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
+	"github.com/oldsj/k8s-nextgen/internal/runclock"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
@@ -131,6 +132,9 @@ type wait struct {
 //	loop              (controller "instances") an invocation for the workload of that name
 //	                  that decided nothing proposes a decision that invokes it again: the
 //	                  controller loops through the store (hold.go)
+//	slow-what-if      (controller "runtime") a what-if whose node and form are the name, as
+//	                  b/rebooted, holds its reader ENTRIES ms longer before it evaluates
+//	                  (whatif.go)
 type fault struct {
 	ctl, what, object string
 	entries           int
@@ -400,6 +404,31 @@ type invocation struct {
 
 	// dry is set when the function is evaluated for explain and not applied (explain.go).
 	dry *evaluation
+	// reading is set for a what-if: one reading of the running clock, the last resume and the
+	// wall clock, and each report read once, serves every evaluation it makes (whatif.go).
+	// Nil reads the clock and the reports.
+	reading *reading
+	// hyp is the hypothesis a what-if lays over the observations: the five accessors below
+	// ask it before they answer (whatif.go). Nil reads them as they are.
+	hyp *hypothesis
+}
+
+// running is the cluster's running time as the controller's function reads it: the clock, or
+// a what-if's one reading of it (plans/what-if.md, W1). The decision budget's own reads of
+// the clock (hold.go) do not come here.
+func (in *invocation) running() runclock.Running {
+	if in.reading != nil {
+		return in.reading.running
+	}
+	return in.c.running()
+}
+
+// lastResume is the running time of the last resume or start, as running reads the clock.
+func (in *invocation) lastResume() runclock.Running {
+	if in.reading != nil {
+		return in.reading.resume
+	}
+	return in.c.lastResume()
 }
 
 var errUndeclared = errors.New("the invocation read outside its declaration")
@@ -671,10 +700,12 @@ func (in *invocation) decide(d admission.Decision) error {
 			if h, err := c.budgetHold(in.v, in.ctl, d); err != nil {
 				return err
 			} else if h != nil {
+				in.dry.withheld = append(in.dry.withheld, d)
 				return in.hold(h)
 			}
 		}
 		in.dry.decides = append(in.dry.decides, d.Reason)
+		in.dry.decisions = append(in.dry.decisions, d) // with its rows, for a what-if
 		return nil
 	}
 	// What the decision budget is computed from, read while the invocation's view is open
@@ -790,7 +821,7 @@ func (in *invocation) waitUntil(at time.Duration, kind, field, form, reason stri
 // waitReport registers a due time computed from a report: the report must go on saying what
 // it says for d more. The next report after that is the one read, so one ping is added.
 func (in *invocation) waitReport(d time.Duration, kind, field, reason string) {
-	in.waitUntil(time.Duration(in.c.running())+d+in.c.o.Timing.Ping+20*time.Millisecond, kind, field, "report", reason)
+	in.waitUntil(time.Duration(in.running())+d+in.c.o.Timing.Ping+20*time.Millisecond, kind, field, "report", reason)
 }
 
 // observe records that the invocation read an observation, so that a report that changes it
@@ -815,9 +846,21 @@ func (in *invocation) observe(name, key string) {
 	r.mu.Unlock()
 }
 
+// The accessors below, with enforcesSignIn (signin.go), are the only way a controller's
+// function learns what a node says. Under a what-if each asks its hypothesis first
+// (whatif.go); nothing else about the function changes.
+
 func (in *invocation) health(inst ident.ID, gen int64) evidence.Health {
 	in.observe("instance.readiness", "i:"+inst.String())
-	h := in.c.o.Evidence.Health(inst, gen)
+	var h evidence.Health
+	if in.reading != nil {
+		h = in.reading.health(inst, gen, in.c.o.Evidence.Health)
+	} else {
+		h = in.c.o.Evidence.Health(inst, gen)
+	}
+	if in.hyp != nil {
+		h = in.hyp.health(inst, gen, h)
+	}
 	if in.dry != nil {
 		in.dry.healths = append(in.dry.healths, h)
 	}
@@ -826,17 +869,45 @@ func (in *invocation) health(inst ident.ID, gen int64) evidence.Health {
 
 func (in *invocation) ended(inst ident.ID, gen int64) (evidence.End, bool) {
 	in.observe("instance.execution", "i:"+inst.String())
-	return in.c.o.Evidence.Ended(inst, gen)
+	var e evidence.End
+	var ok bool
+	if in.reading != nil {
+		e, ok = in.reading.ended(inst, gen, in.c.o.Evidence.Ended)
+	} else {
+		e, ok = in.c.o.Evidence.Ended(inst, gen)
+	}
+	if in.hyp != nil {
+		return in.hyp.ended(inst, gen, e, ok)
+	}
+	return e, ok
 }
 
 func (in *invocation) volume(node string, vol ident.ID) nodeproto.VolumeReport {
 	in.observe("volume.state", "v:"+node+"/"+vol.String())
-	return in.c.o.Evidence.Volume(node, vol)
+	var rep nodeproto.VolumeReport
+	if in.reading != nil {
+		rep = in.reading.volume(node, vol, in.c.o.Evidence.Volume)
+	} else {
+		rep = in.c.o.Evidence.Volume(node, vol)
+	}
+	if in.hyp != nil {
+		return in.hyp.volume(node, rep)
+	}
+	return rep
 }
 
 func (in *invocation) placeableFor(class string) []string {
 	in.observe("node.session", "sessions")
-	return in.c.o.Sessions.PlaceableFor(class)
+	var nodes []string
+	if in.reading != nil {
+		nodes = in.reading.placeableFor(class, in.c.o.Sessions.PlaceableFor)
+	} else {
+		nodes = in.c.o.Sessions.PlaceableFor(class)
+	}
+	if in.hyp != nil {
+		return in.hyp.placeable(class, nodes)
+	}
+	return nodes
 }
 
 // EvidenceChanged invokes the controllers that read an observation a report has changed.
@@ -1178,6 +1249,11 @@ func (c *Controllers) Figures() []store.Figure {
 	}
 	c.mu.Unlock()
 	sort.Strings(onHold)
+	// The damping buckets' writes, read before r.mu is taken.
+	var damping uint64
+	if c.o.Buckets != nil {
+		damping = c.o.Buckets.Writes()
+	}
 	r := c.rt
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1206,6 +1282,9 @@ func (c *Controllers) Figures() []store.Figure {
 		// The objects the runtime holds a record for: every object triggered in this run that
 		// is not retired with nothing pending.
 		store.Figure{Name: "controller_records", Value: uint64(len(r.objs))},
+		// The calls that may have changed this run's damping buckets (diag.Buckets.Writes):
+		// explain and what-if write a copy, so asking leaves it as it was.
+		store.Figure{Name: "damping_writes", Value: damping},
 		// How often an outside system was asked: the secret provider about one secret's
 		// versions, and an issuer for its description and keys. At rest both stand still
 		// between the checks' periods.

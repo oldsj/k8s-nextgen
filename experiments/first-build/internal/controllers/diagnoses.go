@@ -62,7 +62,7 @@ func (c *Controllers) reconcileDiagnosis(in *invocation) error {
 	// cluster's running time, and a damped end's due time is this reading plus the bucket's
 	// wait: with a second reading there, the due time moved by a millisecond from one
 	// evaluation to the next.
-	running := c.running()
+	running := in.running()
 	now := runclock.At(running)
 	if err := c.loadBucket(bk, v, w, now); err != nil {
 		return err

@@ -209,3 +209,189 @@ Certificates, records and sessions on the runtime; a fork of the store; a what-i
 - The fake node's reboot and its volume file were read from their flags and comments, not run.
 - design.md was read at Controllers and Scheduling and searched elsewhere. ADR 0030 was read at its Decision items on functions, time and explain, and its first-build limits. ADR 0028 and the scheduler plan were searched, not read through.
 - The real case is taken from the plans for the home, not from the standing install.
+
+## Build log: W1
+
+### What was built
+
+- **The hypothesis is a value on the invocation** (`internal/controllers/whatif.go`). It names a node and a form. Four of the five accessors ask it after the live store and before they answer (`internal/controllers/runtime.go`, `health`, `ended`, `volume`, `placeableFor`); `enforcesSignIn` does not, because sign-in is not evaluated. With no hypothesis an accessor answers as before.
+  - `silent`: the node is left out of `placeableFor`. An instance whose row places it on the node reads unknown and stale, with its last report kept (generation, node, session, report number, the execution it described). Ends already counted stand. Volume reports stand.
+  - `rebooted`: the node is placeable, for the isolation classes of its last Hello in this run. Each instance that `view.Placements.Placed(node)` lists with no counted end for its generation reads as an end that is lost and restarted, as `internal/evidence/count.go:143` counts a new boot's first inventory (not dropped, lost unless retiring, the execution stopped). The new session is not known, so the end's session reads as zero. Readiness of every instance on the node reads unknown with no report. The node's volume reports read empty.
+- **The clock is read once.** The invocation gains `running()` and `lastResume()`. A live invocation serves them from the control plane's clock, as before; a what-if serves one reading for all its evaluations (`fixedClock`). Every read of the running clock and the last resume inside the three controllers' functions, sign-in's and explain's periodic check goes through them: `instances.go:360`, `:374`; `outcomes.go:128`, `:131`, `:207`, `:210`; `diagnoses.go:65`; `signin.go:221`, `:265`, `:371`; `explain.go:155`; `runtime.go:820` (a due time computed from a report). A report's age, which the evidence store measures to the moment of asking, is measured to the same reading. The decision budget's reads in `hold.go` (five places), the runtime's own scheduling (`runtime.go:551`, `:578`, `:751`, `:1177`, `:1203`), explain's summary of this run's memory (`explain.go:194`, `:375`, `:387`) and sign-in's wall-clock `checked_at` (`signin.go:351`) are left as they were.
+- **A dry decision keeps its rows.** The evaluation keeps each decision whole beside its reason, and each decision a hold kept back. Explain prints the reasons alone, as before: `scripts/controllers.sh` passes unchanged.
+- **`Controllers.WhatIf(node, form)`.** It reads the node's record from the session registry first (that read opens a view of its own, so it comes before the what-if's view, or the nested-read check fails), reads the clock once, opens one view with the controllers' scan budget, and builds the hypothesis from that view. It lists the objects a start invokes the runtime's controllers for (every workload, every retiring object, the target of every progressing outcome) and refuses above 5,000. For each object it takes instances, diagnoses and outcomes in the derived order, each only when it acts on the object's kind, as the runtime does. It evaluates each twice in the same view at the same reading: with the observations as they are, and under the hypothesis. The evaluation is explain's: a dry invocation, a declared view, the due time registered before, an undeclared read or an undeclared wait counted as a failed evaluation. Two evaluations are compared by their decisions' rows, holds, due times and steps, with new identities named "new" and a new instance's address left out. Once one controller would decide about an object under the hypothesis, the controllers after it are not evaluated for it, and the answer says so.
+- **The answer.** For each instance on the node, each live workload with no instance, each instance that waits, and any other whose answer differs: a verb with figures (`restarts` with generations from and to, node, the placement's reason, failures before and after, and the last end the decision records; `placed`; `stays` with why; `waits` with the node and the pinned volume; `stops`; `backoff`; `decides`; `not predicted` with why). Then the diagnoses that would open or end, by code. Then every progressing outcome: `converges`, `fails` now, `fails at D ms` (the function registered its deadline and no due time a report could bring first), `may converge` (a report could converge it before D), or `not predicted`. Then any other answer that differs (a due time that moves), the objects not evaluated after a decision, the volumes and gateways the store records on the node as facts, and the limits: the index and its commit time, the clock reading, "one evaluation", "reports as of now", the counts of evaluations unchanged, changed and failed with why, the forms not asked, what is not covered, the zero session of a predicted lost end, the classes taken for a rebooted node, and the decisions due with the observations as they are (the cluster is not at rest).
+- **Asking.** `GET /v1/what-if?node=NAME&form=silent|rebooted`, authorized on the root as `waits` and `audit` are, so a token below the root is refused by the existing rule. `nextgen what-if node NAME silent|rebooted [--json]`. A node or form the control plane does not know, and a store above the bound, are refused with 422 (exit 2), and the refusal names the nodes it knows or the forms it answers.
+- **`scripts/what-if.sh`**, ten sub-steps: 1.1 to 1.8 as planned, and 1.9 and 1.10, asked by the supervisor. Every nextgen command in it is bounded (30 s, `WHATIF_BOUND`); 1.8 runs last, because it stops the server.
+
+### Files
+
+- `internal/controllers/whatif.go` (new, 843 lines with its comments): the hypothesis, the fixed clock, `WhatIf`, the start set, the evaluation, the comparison, the verdicts, the limits.
+- `internal/controllers/runtime.go` (+53 −4): two fields on the invocation, `running()` and `lastResume()`, the overlays in four accessors, a dry decision's rows kept, the due time of a report read from the invocation.
+- `internal/controllers/explain.go` (+15 −10): the evaluation's two new lists; the periodic check reads the invocation's clock.
+- `internal/controllers/instances.go`, `outcomes.go`, `diagnoses.go`, `signin.go` (2, 4, 1 and 3 lines): the clock reads.
+- `internal/api/whatif.go` (new, 42 lines) and one line in `internal/api/server.go`: the route and the client.
+- `internal/cli/whatif.go` (new, 145 lines) and one line in `cmd/nextgen/controllers.go`: the command.
+- `scripts/what-if.sh` (new).
+
+Not touched: the seed, the release, the node protocol, the entry format, `internal/evidence`, `internal/session`, `internal/store`, `hold.go`, and every other script.
+
+### Differences from the plan, and why
+
+1. **Three more verbs.** The plan names five. `backoff` is an instance put in backoff: a failure under the hypothesis, which neither form produces on the script's cluster but a lost end with a dropped flag would. `decides` is any other decision about an instance. `not predicted` is a failed evaluation. `stops` covers an instance the decision stops, holds or marks done.
+2. **1.3 compares the runtime's and admission's figures, not damping figures.** Status has no figure of the damping buckets: they are this run's memory, and a dry evaluation works on a copy (fact 2). The step compares 31 figures: the decisions, admission's turns, refusals and resends, every invocation count, the controllers' store reads, waits, retries, undeclared reads, held failures, the holds begun, the budget reads, the records, and the decisions held per controller. The PASS line is the plan's, word for word.
+3. **1.4 also compares the whole last end each decision records, but its session**, which a what-if cannot know. The plan names instance, generations, node, reason and failures.
+4. **1.2 does not check the last end's reason as a literal.** 1.4 compares it with what 1.2 named. So a hypothesis that lies in that field passes 1.2 and fails 1.4, which is the break the supervisor asked for.
+5. **Answers that differ outside the three lists** go to a list of their own ("other answers that differ"), with both answers in one line each. On the script's cluster, under `silent`, the diagnoses controller's due time for w4's not-ready check moves, because the stale branch computes it from the report's age.
+6. **Every progressing outcome is listed**, changed or not, because the plan's 1.5 asks for an outcome whose answer does not change under `silent` (w4's deadline is the same with and without the hypothesis).
+7. **A rebooted node's classes.** The plan says the node is placeable. This build places by isolation class, so the what-if takes the classes of the node's last Hello in this run; with no Hello since the start it is placeable for no class, and a limit says so.
+8. **The order of the script's steps** is 1.1 to 1.7, 1.9, 1.10, 1.8. 1.8 stops the server.
+
+### Shortcuts
+
+- **The start set is a copy of `scanAll`'s three lists** (`startSet`, about 30 lines), not a shared function, because `scanAll` also fills this run's memory and applies the drop-start test fault. The two can drift apart.
+- **The verdicts read the decision's rows by field name** (state, generation, node, reason, failures, last end). That reads what the function returned; it is not a model of it. A row of a new shape reads as `decides`.
+- **One reader is held for the whole what-if**, with the controllers' scan budget. It was not measured at any size.
+
+### The plan's facts that are no longer true
+
+- **Line numbers moved** since `4f22f51`. `scanAll` is at `runtime.go:926-1004`; the accessors at `runtime.go:849-889` and `signin.go:400`; the lost restart at `instances.go:291-303`; "nothing to do" for a placed instance with no failure at `instances.go:270`. The table's clock reads are at the lines above (What was built).
+- **Fact 3 is closed by this slice**: a dry decision keeps its rows.
+- **Fact 7 is now true as a seam for four accessors**: they ask the hypothesis. `enforcesSignIn` does not.
+- **Fact 8**: the two tests of whether the control plane keeps reports are at `instances.go:599` and `:630`, the prefix at `:679`. Neither form changes them.
+- **Fact 9 is closed for a what-if**: a report's age is measured to the what-if's one reading.
+- **Facts 10 and 11 hold** and are shown for real by 1.4 to 1.6. Release 7 added two branches the plan did not have: a held workload's instance and a done job's are not in `Placed(node)`, so a new boot counts no end for them, and neither branch reads an observation. No hypothesis about a node changes their answer. 1.9 and 1.10 show it.
+
+Nothing was done about these but this note: the plan's text above stays as the plan.
+
+### Pins
+
+`nextgen debug seed --check` prints `ok sha256:fc30f37089892d73baf2712f960891d19c44b8ac74987378ec1193b2a7a0ded2` and `nextgen debug protocol --check` prints `ok sha256:7fa0c5f344bac1ff2b8ddd29f4af9a09ddcd8c6cc9857400e3fd22438779ae28`, the pins of `9e2dc04`; neither pin file was changed. Release 7. No diagnosis code was given out.
+
+### Results
+
+One run each unless said, on the laptop, loopback only, from `experiments/first-build`.
+
+- `scripts/what-if.sh`, NEXTGEN set to this tree's binary: 10 of 10 passed in four runs while building. Two earlier runs stopped at setup and at 1.1 on mistakes of the script (it asked for a session before the node had a record, and read the view's ready field as `true` where it prints `ready`), and one at 1.5 on a check of mine (below, breaks).
+- `scripts/precheck.sh scripts/what-if.sh`, NEXTGEN unset, on the final tree: build, vet, imports, stage1 and stage1 with a linked temporary folder passed, then what-if passed; `PRECHECK PASS (logs removed)`.
+- `scripts/controllers.sh`, NEXTGEN set to this tree's binary: PASS, 47 sub-steps (1.1 to 5.10). Explain's text did not move.
+- `go test ./internal/controllers/... ./internal/api/... ./internal/cli/...`: ok (the last two have no tests).
+- `gofmt -l cmd internal`: nothing.
+
+The figures one run judged:
+
+- 1.2: five lines `restarts  W/0 of root/wi/W: generation 1 to 2 on node a, reason lost, failures 0 (unchanged), last end restarted`, each with `the last end recorded, without its session: {"ever_ready":"false","max_ready_for_ms":"0","node":"a","reason":"restarted"}`; "5 objects, 10 evaluations: 0 answers unchanged, 5 differ, 0 failed"; diagnoses and outcomes not printed for the five, because instances would decide first; `volume wi/db: pinned, 67108864 bytes, active, contents existing, fixed on a`.
+- 1.3: forty asks (twenty of each form): the index stayed at 22, the decisions at 14, the waits list empty before and after, and the 31 figures equal, `decision_budget_reads` 0 and `decision_holds_begun` 0.
+- 1.4: five decisions after the reboot, `W/0: execution 1 lost: node a restarted (session 1.2.3); restart at once as generation 2 [update instance W/0 placed generation 2 node a, insert placement W/0.2 lost node a generation 2]`, and no other; each last end equal to 1.2's but for `"session":"1.2.3"`.
+- 1.5: after w4's second revision restarted it as generation 3, five `stays` lines with "no failure in a row, and no report says its execution ended"; "none would open or end"; `workload root/wi/w4 rev 1.2: fails at 26905 ms (unchanged)`; "5 objects, 30 evaluations: 14 answers unchanged, 1 differ, 0 failed".
+- 1.6: no decision by instances or diagnoses after the stop; `controller:outcomes workload w4: w4: rev 1.2 not converged within 20 s; no counted report since session 1.2.3 seq 13 [update outcome w4 failed]`, cause `the due time of outcome (entry), 26905 ms on the running clock`.
+- 1.9: under both forms, `stays     w1/0 of root/wi/w1: held on node a, generation 2, failures 0 (unchanged) (unchanged): it waits for the hold on w1 to be lifted: it is held (recovering since ...`.
+- 1.10: under both forms, `stays     j/0 of root/wi/j: done on node a, generation 1, failures 0 (unchanged) (unchanged): j/0: the job is done (generation 1 exited 0), and is not started again until a revision needs a new generation`.
+- 1.8: with the server stopped by SIGSTOP, the probe printed `FAIL in step "1.8 probe: a what-if against a server that does not answer": nextgen what-if node a rebooted did not return within 3 s` and exited 1; after SIGCONT the server answered.
+
+### PASS lines
+
+- `PASS 1.1 five workloads are ready on a; volume db is fixed on a with its contents existing`
+- `PASS 1.2 what-if node a rebooted names five instances as restarts, each from its generation to the next, on a, reason lost, failures unchanged; none moves and none waits; db is listed as fixed on a`
+- `PASS 1.3 asking changed nothing: after forty asks the log's index, the count of decisions, the list of waits and the damping figures in status are as before, and no decision budget was spent`
+- `PASS 1.4 a is rebooted for real: the decisions controller:instances then makes about the five workloads are the ones 1.2 named (instance, generations, node, reason, failures), and it makes no other about them`
+- `PASS 1.5 what-if node a silent, asked just after a new revision of one workload: no decision by instances is named and five instances stay; no diagnosis would open; that revision's outcome would not converge, and fails at the due time named`
+- `PASS 1.6 a is stopped for real and its reports go stale: no decision by instances or diagnoses follows, and that outcome fails at the due time 1.5 named`
+- `PASS 1.7 a node the store does not know, a form it does not know and a token below the root are each refused, and the refusal says what may be asked`
+- `PASS 1.9 a held workload stays held under both forms, and the answer says why`
+- `PASS 1.10 a done job stays done under both forms, and the answer says why`
+- `PASS 1.8 the step ends with a failure when a command does not return`
+
+### Each new sub-step broken once
+
+Each break was built into a binary of its own, run with NEXTGEN set to it, and taken out before the next build.
+
+- **1.4, the hypothesis lies in one field**: `Restarted: false` in the end the `rebooted` form lays over the evidence (`hypothesis.ended`). 1.1 to 1.3 passed; 1.2 printed `last end lost`. 1.4 failed: `pg's last end is {"ever_ready":"false","max_ready_for_ms":"0","node":"a","reason":"restarted","session":"1.2.3"}, want reason lost as 1.2 named`.
+- **1.9, the held branch decides again for an instance already held**: `case "backoff", "waiting", "held":` in `holdInstance`. 1.1 to 1.7 passed. 1.9 failed: `what-if silent does not say w1 stays held`; the answer was `stops     w1/0 of root/wi/w1: held on node a, ...: w1/0: held; no execution runs (it was in held), ...`.
+- **1.10, a done job read as a placed one**: `case "placed", "done":` in the instances function, and its own `done` case renamed. 1.1 to 1.9 passed. 1.10 failed: `what-if silent does not say j stays done`; the answer was `stops     j/0 of root/wi/j: done on node a, ...: j/0: execution 1 finished (exit 0 after 0.08 s, never ready); the job is done, ...`.
+
+The breaks for 1.9 and 1.10 are in the controller, not in the hypothesis: the hypothesis cannot reach a held or a done instance (above, facts). Because the what-if runs the controller's own function, a regression of release 7's rules shows as a wrong answer.
+
+1.1, 1.2, 1.3, 1.5, 1.6, 1.7 and 1.8 were not broken on purpose. 1.5 failed once on a check of mine (it looked for "not predicted" in the whole answer and found it in the limits) and 1.8's probe was seen to fail as it must in every run.
+
+### Limits and assumptions
+
+- One evaluation: what the three controllers decide at once. What the node then does, and the decision the next report leads to, are not predicted.
+- Reports as of now. A past index cannot be asked.
+- `rebooted` takes the node's first inventory to be empty and every execution lost; the silent stretch a real reboot has first, and what sessions do in it, are not covered. The new session's number is not known.
+- The `waits`, `placed`, `backoff` and `may converge` verdicts were not exercised by the script. Neither was a node that offers a class another workload needs.
+- The what-if was asked at rest in 1.3. Asked while live invocations run, it reads the due time registered before under the runtime's lock, as explain does; that was not shown.
+- The bound of 5,000 objects and the one reader held were not measured.
+- Admission's verdict on each decision and a write budget's hold are not asked (W2).
+
+### Decisions, each for the owner to overturn
+
+1. **Three more verbs: `backoff`, `decides`, `not predicted`.** *New; design.* The plan's five do not cover a failure under the hypothesis or a failed evaluation.
+2. **A rebooted node joins with the classes of its last Hello in this run, and with none when none was heard.** *New; design.* The other choice, every class, would place a workload on a node that cannot run it.
+3. **Every progressing outcome is listed, changed or not.** *New; design.* An outcome that fails at its deadline whatever the node does is still a consequence a person wants to see.
+4. **The decisions due with the observations as they are are listed in the limits.** *New; design.* A what-if asked while the cluster is not at rest may be overtaken by them.
+5. **Two evaluations are compared by their rows, with new identities named "new" and a new instance's address left out.** *New; code.* The address is chosen from the identity.
+6. **A predicted lost end has session zero, and 1.4 compares the last end without its session.** *New; code.*
+7. **Every command in the script is bounded, at 30 s by default.** *New; code.* 1.8's probe runs the script itself as a child, so the failure it shows is the step's own.
+
+### Sentences for the documents pass
+
+- **ADR 0030** (Consequences, or Explain): "A what-if evaluates controller:instances, controller:diagnoses and controller:outcomes twice for every object a start invokes them for, in one view and at one reading of the running clock: with the observations as they are, and with a hypothesis about one node laid over the accessors through which a function reads what nodes say. Only the answers that differ are consequences. A what-if writes nothing, registers nothing and spends no decision budget, and its answer carries its limits." And, for the clock: "A function reads the running time and the last resume from its invocation; a live invocation serves them from the clock, a what-if from one reading."
+- **CONTEXT.md**, a new term: "**What-if**: what the controllers would decide at once if a node were silent or rebooted, from their own functions evaluated and not applied, with the hypothesis laid over the observations. It is never written. *Avoid*: simulation, dry run, forecast."
+- **design.md** (Controllers, beside explain): "`nextgen what-if node NAME silent|rebooted` answers for the whole cluster what explain answers for one object: what each controller would decide now, under a hypothesis about a node."
+
+### Invariants the step proves
+
+- Asking writes nothing, registers no due time and spends no decision budget (1.3).
+- The prediction for a rebooted node equals the decisions controller:instances then makes, field by field but the new session (1.4).
+- The prediction for a silent node equals what follows when it goes silent: no instance moves, no diagnosis opens, and an outcome fails at the due time named (1.5, 1.6).
+- Neither form restarts a held workload or a done job (1.9, 1.10).
+
+### The feature table
+
+"What-if (W1): `nextgen what-if node NAME silent|rebooted` says what controller:instances, controller:diagnoses and controller:outcomes would decide at once if a node went silent or rebooted, from their own functions, with figures and its limits; checked against the real thing on fake nodes."
+
+### Not verified
+
+- A real node and a real reboot. The fake node's `--reboot` was the reboot.
+- The what-if's answer on the standing install or on any store larger than seven workloads.
+- The reset of failures in a row under `silent`: no instance on the script's cluster had a failure, so controller:instances never read readiness under the hypothesis. Outcomes and diagnoses did read it (w4), and 1.6 agreed with them.
+
+### Fix round
+
+An independent check found the live path unchanged and asked for five fixes, all in what-if. Same base, `9e2dc04`. Where this section and the text above disagree, this section holds.
+
+1. **`fails at` is said only where the functions show it.** Before, `outcomeVerdict` said `fails at D` of any progressing outcome whose function registered its deadline and no report's due time. So an instance on any node that had not yet reported ready read as failing, and the check showed one that then converged. Now `fails at` needs the outcome's instance on the node asked about, under `silent`: no report about it can come. An outcome whose answer the hypothesis leaves as it is reads `unchanged by the hypothesis`. It gives its deadline, and the report's due time when its function registered one, and says that what the next report would say is not predicted. One whose answer changes reads `not predicted`, with the answer under the hypothesis. `may converge` is gone: it is `unchanged` with both due times. A new limit states the rule. New step 1.11 is the check's case. A workload that reads ready 6 s after its start (`late:6s`) is placed on a. `what-if node b silent` says `unchanged by the hypothesis, fails at 48186 ms unless a report converges it first`. b is stopped for real, and `late: ready for 1.12 s at generation 1 on a ... [update outcome late converged]` follows.
+2. **1.3 reads a damping figure.** Status gains `damping_writes`: the calls that may have changed this run's damping buckets (a load, a refill, a spend, an end or a replacement held back or released, a forget). The count is kept on each bucket, so a write through anything that shares the bucket counts too. A forgotten bucket's count is kept. Explain and what-if write a copy, so asking leaves the figure as it was. 1.3 checks that the figure is above zero before the asks: it was 30 after five workloads were diagnosed. It then compares it with the 31 other figures. A `silent` ask evaluates controller:diagnoses for each of the five workloads, which loads and refills its bucket. The check's break (`if in.dry == nil || in.reading != nil` in `buckets()`, `explain.go`) now fails 1.3: `status figures moved`, with `damping_writes=30` before and `damping_writes=330` after. The counter is in `internal/diag/bucket.go` (+27 lines), outside the slice's files; no other agent holds that file.
+3. **One what-if at a time.** `WhatIf` sets a flag before any read. A second ask meanwhile is refused at once with 409 (exit 2): "a what-if is running now, and one runs at a time so that asking never holds more than one of the API's readers: ask again when it has answered". Asks therefore hold at most one of the four API readers. Each answer says how long it held its reader (`took_ms`) and carries a cost limit with the check's figures: `silent` took 0.7 s at 300 workloads, 5.4 to 6.6 s at 1,500 and 11.2 s at 5,000 with no instance placed; `rebooted` took 0.2 s, 1.4 s and 2.3 s. A test fault, `runtime:slow-what-if:NODE/FORM:MS`, holds one ask MS longer; it works only with the test hooks. New step 1.12 holds `what-if node b rebooted` for 4 s and asks it four times at once. 1.5 s later three had answered, each refused with those words. An apply then committed while the fourth held its reader, and the fourth answered with its limits. With the flag switched off (`&& false`), 1.12 fails: see Results.
+4. **The reports are read once for both evaluations.** The what-if's reading (`reading`, which replaces `fixedClock`) keeps each accessor's answer from the first evaluation that asks: a report's readiness and end by instance and generation, a volume report by node and volume, and the placeable nodes by class. Every later evaluation gets that copy. So the two evaluations of one object read the same reports and differ only by the hypothesis. A report's age is still measured to the one reading of the wall clock. The limit now says: "each report this control plane holds is read once, when an evaluation first asks for it during this what-if, and every later evaluation reads that one".
+5. **`hold.go:171` is listed, not changed.** A dry decision's budget hold reads `c.running()`, not the what-if's reading. The fix is not one line. `budgetVerdict` would take the time as an argument, the live callers would keep `c.running()` through a wrapper, and the dry caller in `runtime.go` would pass `in.running()`: about six lines. Its effect: in a what-if, a decision withheld by its budget names a hold end that may be measured from a moment up to the ask's length after the reading.
+
+**The live path.** With no reading and no hypothesis, each of the four accessors asks the evidence store or the registry once per call, as at base. The budget, the scheduling and every other live read are as they were. The one addition on the live path is the counter: each write to a live bucket adds one, under the bucket set's lock, which the write already takes. Status reads the counter before it takes the runtime's lock.
+
+**Listed, not fixed:**
+
+- `instances.go:49` calls `noteOnHold` for a retired workload without the dry guard. This predates the slice. A dry evaluation of a retired workload removes it from status's map of held workloads, as the next live invocation would.
+- The three things the check saw outside the slice: `token add --role reader` writes a line that the server then refuses to start with (P0105); an outcome's reason prints `ready for 1.3559999999999999 s`; one ask of forty came back with the readers-busy text and exit 2.
+- `hold.go:171`, above.
+- `startSet` still copies `scanAll`'s three lists.
+- The verdicts `waits`, `placed` and `backoff`, and an outcome's `unchanged` with a report's due time, are still not produced by the script.
+
+**Files in this round:** `internal/controllers/whatif.go` (the rule, the reading, the flag, the fault, two limits, `took_ms`), `runtime.go` (the four accessors read through the reading, the fault's line, the figure), `controllers.go` (the flag), `internal/diag/bucket.go` (the counter), `internal/api/whatif.go` (409), `internal/cli/whatif.go` (the outcome line), `scripts/what-if.sh` (1.3's figure, 1.11, 1.12, the fault on the server).
+
+**Results**, one run each, on the laptop, loopback only:
+
+- `scripts/what-if.sh`, NEXTGEN set to this tree's binary: 12 of 12.
+- The same script against the check's break (the live damping buckets in a what-if): `FAIL in step "1.3 Asking changes nothing": status figures moved: before ... damping_writes=30 ...; after ... damping_writes=330 ...`.
+- The same script with the one-at-a-time flag switched off: 1.1 to 1.11 passed, then `FAIL in step "1.12 ...": 1.5 s after four asks, 0 have answered, want 3 (refused at once), one still running`.
+- `scripts/hold.sh`: 8 of 8. `scripts/controllers.sh`: PASS, 47 sub-steps.
+- The check's `t9-spurious.sh`, copied to a stand of its own (a flapping workload and a crash loop on a, nothing on b), asked 200 times instead of 80: `200 0 differ`. Before this round, 1 of 80 asks differed.
+- `scripts/precheck.sh scripts/what-if.sh`, NEXTGEN unset, on the final tree: `PRECHECK PASS (logs removed)`.
+- `debug seed --check` and `debug protocol --check` print the hashes above, and the release is 7. `gofmt -l cmd internal` prints nothing. `go vet` passes, and `go test ./internal/controllers/...` is ok.
+
+**New PASS lines:**
+
+- `PASS 1.11 an outcome on a node the hypothesis leaves alone: the answer does not say it fails, and it converges when that node goes on reporting`
+- `PASS 1.12 one what-if at a time: of four asked at once three are refused at once, saying why, and an apply meanwhile commits`
+
+The script's order is now 1.1 to 1.7, 1.9 to 1.12, then 1.8.

@@ -218,7 +218,7 @@ func (c *Controllers) signInProvider(in *invocation, kr kinds.KindRev) error {
 	// 2. The provider's description and keys: is an attempt due?
 	rev := o.Rev.String()
 	docURL := strings.TrimSuffix(issuer, "/") + "/.well-known/openid-configuration"
-	now := time.Duration(c.running())
+	now := time.Duration(in.running())
 	var anchor int64 // the running time of the record's last entry, in ms
 	if has {
 		if anchor, err = v.RunningAt(meta.Object.Index); err != nil {
@@ -262,7 +262,7 @@ func (c *Controllers) signInProvider(in *invocation, kr kinds.KindRev) error {
 	if in.ctx.Err() != nil {
 		return nil
 	}
-	now = time.Duration(c.running())
+	now = time.Duration(in.running())
 	d := admission.Decision{Tenant: o.Tenant, RequestID: ident.New(), Target: o.ID}
 	record := func(fields map[string]json.RawMessage) {
 		fields["attempt_rev"] = raw(rev)
@@ -368,7 +368,7 @@ func (c *Controllers) signInProvider(in *invocation, kr kinds.KindRev) error {
 	}
 	// As after a failure: the entry invokes the controller again, and the next check is
 	// registered here too, one period from now.
-	in.waitUntil(time.Duration(c.running())+opt.Refresh, "provider_metadata", "", "period",
+	in.waitUntil(time.Duration(in.running())+opt.Refresh, "provider_metadata", "", "period",
 		fmt.Sprintf("identity provider %s: %s is read again every %s from the record's last entry; a read that finds what is recorded writes nothing", name, docURL, opt.Refresh))
 	return nil
 }

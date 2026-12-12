@@ -23,6 +23,8 @@ type Buckets struct {
 
 	mu sync.Mutex
 	m  map[ident.ID]*bucket
+	// gone is the writes of the buckets forgotten, and one for each forget (Writes).
+	gone uint64
 }
 
 type bucket struct {
@@ -30,6 +32,10 @@ type bucket struct {
 	at     time.Time
 	rev    string
 	damped *Damped
+	// writes counts the calls that may have changed the bucket: a load, a refill, a spend, an
+	// end or a replacement held back or released. It is kept with the bucket, so a write
+	// through anything that shares it counts too.
+	writes uint64
 }
 
 // Damped is an end or a replacement waiting for the bucket.
@@ -70,6 +76,10 @@ func (b *Buckets) Load(w ident.ID, rev string, past []Transition, now time.Time)
 	}
 	b.refill(bk, now)
 	b.mu.Lock()
+	if old := b.m[w]; old != nil {
+		bk.writes = old.writes
+	}
+	bk.writes++
 	b.m[w] = bk
 	b.mu.Unlock()
 }
@@ -88,6 +98,7 @@ func (b *Buckets) get(w ident.ID, now time.Time) *bucket {
 		b.m[w] = bk
 	}
 	b.refill(bk, now)
+	bk.writes++
 	return bk
 }
 
@@ -151,6 +162,7 @@ func (b *Buckets) ClearDamped(w ident.ID) {
 	defer b.mu.Unlock()
 	if bk := b.m[w]; bk != nil {
 		bk.damped = nil
+		bk.writes++
 	}
 }
 
@@ -168,8 +180,23 @@ func (b *Buckets) Damping(w ident.ID) *Damped {
 // Forget drops a retired workload's bucket.
 func (b *Buckets) Forget(w ident.ID) {
 	b.mu.Lock()
+	if bk := b.m[w]; bk != nil {
+		b.gone += bk.writes + 1
+	}
 	delete(b.m, w)
 	b.mu.Unlock()
+}
+
+// Writes is how many calls may have changed these buckets since they were made, for status:
+// a dry evaluation writes a copy (Clone), so asking explain or a what-if leaves it as it was.
+func (b *Buckets) Writes() uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := b.gone
+	for _, bk := range b.m {
+		n += bk.writes
+	}
+	return n
 }
 
 // Level gives the level of w's bucket at now, and whether the bucket is loaded. It changes

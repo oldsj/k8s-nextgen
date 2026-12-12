@@ -78,6 +78,8 @@ type Controllers struct {
 	// and an identity provider's issuer for its description and keys.
 	secretChecks atomic.Uint64
 	issuerReads  atomic.Uint64
+	// whatIfRunning is set while a what-if runs: one at a time (whatif.go).
+	whatIfRunning atomic.Bool
 	// signInKeyMu lets one invocation at a time write a version of the sign-in key: the key
 	// is one secret, and the sign-in controller is invoked for each identity provider.
 	signInKeyMu sync.Mutex

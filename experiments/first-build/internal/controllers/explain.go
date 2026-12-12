@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oldsj/k8s-nextgen/internal/admission"
 	"github.com/oldsj/k8s-nextgen/internal/diag"
 	"github.com/oldsj/k8s-nextgen/internal/entry"
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
@@ -35,15 +36,19 @@ import (
 
 // evaluation is what a controller's function said when it was evaluated and not applied.
 type evaluation struct {
-	decides []string   // the reason of each decision it would propose
-	steps   []string   // each step outside the store it would take (outside)
-	holds   []hold     // each decision it would not propose now, and until when (hold.go)
-	dues    []wait     // the due times it would register
-	reads   []readWait // the declared reads it waits on
-	idle    []string   // why it has nothing to do
-	bad     []string   // a wait on something its declaration does not list
-	buckets *diag.Buckets
-	healths []evidence.Health // each report of readiness it read: the answer rests on them
+	decides []string // the reason of each decision it would propose
+	// decisions are those decisions whole, with their rows, and withheld each one a hold
+	// kept back (plans/what-if.md, W1). Explain prints the reasons alone.
+	decisions []admission.Decision
+	withheld  []admission.Decision
+	steps     []string   // each step outside the store it would take (outside)
+	holds     []hold     // each decision it would not propose now, and until when (hold.go)
+	dues      []wait     // the due times it would register
+	reads     []readWait // the declared reads it waits on
+	idle      []string   // why it has nothing to do
+	bad       []string   // a wait on something its declaration does not list
+	buckets   *diag.Buckets
+	healths   []evidence.Health // each report of readiness it read: the answer rests on them
 }
 
 // readWait is a wait that a change to a declared read ends: no time is set for it.
@@ -147,7 +152,7 @@ func (in *invocation) waitLive(format string, a ...any) error {
 // After a restart nothing is registered and the running clock starts at the last entry's
 // time, so the next check is the first boundary after that: never earlier than it was.
 func (in *invocation) period(anchorMs int64, p time.Duration, kind, field string) (next time.Duration, passed bool) {
-	now := time.Duration(in.c.running())
+	now := time.Duration(in.running())
 	a := time.Duration(anchorMs) * time.Millisecond
 	p = max(p, time.Millisecond)
 	next = a + max((now-a)/p+1, 1)*p

@@ -125,10 +125,10 @@ func (c *Controllers) reconcileOutcome(in *invocation) error {
 		return err
 	}
 	deadline := time.Duration(made)*time.Millisecond + c.o.Timing.ProgressDeadline
-	if g := time.Duration(c.lastResume()) + c.o.Timing.Grace(); g > deadline {
+	if g := time.Duration(in.lastResume()) + c.o.Timing.Grace(); g > deadline {
 		deadline = g
 	}
-	if deadline > time.Duration(c.running()) {
+	if deadline > time.Duration(in.running()) {
 		in.waitUntil(deadline+10*time.Millisecond, "outcome", "", "entry",
 			fmt.Sprintf("%s: rev %s fails if not converged within %s", w.Name, view.Str(k.Outcome, out, "target_rev"), secs(c.o.Timing.ProgressDeadline)))
 		return nil
@@ -204,10 +204,10 @@ func (c *Controllers) failDelete(in *invocation, w store.Object) error {
 		return err
 	}
 	deadline := time.Duration(made)*time.Millisecond + c.o.Timing.ProgressDeadline
-	if g := time.Duration(c.lastResume()) + c.o.Timing.Grace(); g > deadline {
+	if g := time.Duration(in.lastResume()) + c.o.Timing.Grace(); g > deadline {
 		deadline = g
 	}
-	if deadline > time.Duration(c.running()) {
+	if deadline > time.Duration(in.running()) {
 		in.waitUntil(deadline+10*time.Millisecond, "outcome", "", "entry",
 			fmt.Sprintf("%s: its delete fails if it is not retired within %s", w.Name, secs(c.o.Timing.ProgressDeadline)))
 		return nil

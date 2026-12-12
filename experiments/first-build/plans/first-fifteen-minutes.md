@@ -1342,3 +1342,123 @@ A request that is not a page load, with no cookie, gets **401** with no Location
 - A second install proposes nothing (run by hand).
 
 **The feature-table sentence.** Release 10's install declares a cluster domain and a sign-in host. A two-object page with no `who` is then served at `https://page.home.internal`, with a certificate from the cluster. A stranger gets 401 or the code page, a person who admits the code gets the page, and the page is back after a reboot. This was walked once on a real machine, with no browser yet.
+
+## Build log: sign1
+
+Three fixes to the built-in sign-in of slices 6 and 7, from the independent check of those slices, whose claim held on all five of its points. Built on `382d8f2`, release 10, on one laptop, with fake nodes and one gateway in its snapshot test mode. No seeded kind, controller declaration or pin moved, and nothing in `internal/kinds`, `internal/release`, `internal/nodeproto` or `internal/agent` changed.
+
+**Built.**
+
+- **F1: a code a live sign-in holds is not admitted again, by anyone** (`internal/admission/signinadmit.go`).
+  - Before this, a second admit of a code made a second live sign-in with the same code, whoever typed it. The gateway matches a code to the live sign-in with the latest end (`internal/agent/gateway/builtin.go`).
+  - Now admit's write turn looks for a live sign-in with the code before it counts the person's sign-ins. If one holds it, admit is refused with P0408 on field `code`: "this code is already admitted: a live sign-in holds it, and a code admits one browser once; load the sign-in page again for a new code, and admit that one". The refusal names no person and does not repeat the code.
+  - Admission runs one turn at a time, and a turn covers the read, the check and the commit, so of two admits of one code at once, one commits. `admit` sends a dry run before its question, and the dry run runs the same turn, so the refusal comes before the question.
+  - The code is P0408, which release 10 gave this plan for "a `sign_in` is written only by `sign-in admit`". No code was allocated. **New: for the owner to overturn. Code.**
+  - The code check comes before the cap, so a person at 64 live sign-ins who types a held code is told it is held. **New: for the owner to overturn. Code.**
+  - A code stays refused for as long as the sign-in that holds it is live, also after the five minutes in which it is sent (F3). The gateway's code page gives a browser a new code after five minutes (slice 6), so no browser should still show the old one. **New: for the owner to overturn. Design.**
+  - Slice 7's shortcut "Codes are not unique" no longer holds for sign-ins admitted from now on. A store that already holds two live sign-ins with one code keeps both until they end.
+- **F3: a code is sent for five minutes after its admit, then the sign-in without it** (`internal/view/signin.go`, and the due in `internal/controllers/signin.go`).
+  - `view.LiveSignIns` sends a live sign-in's code only while the time is before its `made` plus `view.SignInCodeFor()`, which is five minutes. After that it sends the sign-in with an empty code until its end.
+  - The gateway's route cookie names the sign-in, not the code, so a browser that took its ticket keeps its route until the sign-in's end.
+  - A guess at the gateway can now hit only a sign-in admitted in the last five minutes. With L of those, a load hits with a chance of L in 31^8 as before, but L now counts five minutes of admits, not twelve hours.
+  - **The due.** The sign-in controller's invocation for a live sign-in now first waits until the code's end. When it is invoked then, it kicks the sessions, so the gateways are sent the sign-in without its code. It then waits for the sign-in's end as before. This is a due and a kick, not a write.
+  - The controller's declaration reads `ends` and not `made`, and it may not change. So the code's end is computed as `ends`, less the 12-hour lifetime, plus the code's life. Admit writes `ends` as `made` plus the lifetime, both to the second, so this is `made` plus five minutes. **New: for the owner to overturn. Code.**
+  - A sign-in shortened by `--test-lifetime` has an earlier end, so that sum falls before its made time and the due is skipped. The sessions' own resend, every 5 s, then drops the code. This is not shown.
+  - The test hook is `NEXTGEN_TEST_SIGN_IN_CODE_FOR`, a Go duration. It is read only under `NEXTGEN_TEST_HOOKS=1`, and it can only shorten the five minutes. **New: for the owner to overturn. Code.**
+  - The gateway needed no line. It already takes a live sign-in with an empty code: it checks a code's form only when one is given, and indexes only a code that is not empty (`builtin.go`). The agent copies the field as it is.
+- **F2: a tenant admin's plan of a members route names nobody above the tenant** (`internal/admission/signin.go`, `membersLines`).
+  - To a token that reads the root, plan names every member, as before (up to 16, then "and N more").
+  - To a token whose line holds below the root, plan names a member only if one of the grants that makes them a member is at or below the token's line. A member's grant counts if it is on the route's tenant or a tenant above it. The other members are counted and not named: "today 3: carol and 2 people with a grant above this tenant". It reads "above tenant LINE" when the token's line is above the route's tenant. With nobody to name, it reads "today 2: 2 people with a grant above this tenant". The total counts every member. **New: for the owner to overturn. Design.**
+  - What a node is sent is unchanged: each members route still carries every member's identity.
+- `scripts/first-admit.sh` gains steps 9 to 11 (7.9 to 7.11).
+  - Step 8's search for codes in the logs leaves out empty codes. An empty line would make `grep -F` match every file.
+  - The outputs log and the helper's failure line now cut each word of a code's form in a command to its first two characters (`hide`). Before this, a failed admit printed its code on the failure line. This was seen in the F1 break run.
+  - Step 10 runs a second server and store with the code's life cut to 6 s by the hook, and a second fake node. It also runs an oidc-echo app and the gateway in `--test-snapshot` mode on loopback. The script writes the gateway's snapshot from what the fake node was sent: the members route with its identity and members, and the built-in entry with its keys and live sign-ins. This plays the part of the agent's relay.
+  - The script now needs curl and openssl.
+
+**`get` and `history`: can the stored code be cleared at five minutes?** No, not without a change to the seed.
+
+- Only admit and end write a `sign_in` (P0408). A controller writes decision kinds only, and the sign-in controller's declaration writes nothing of `sign_in`. So nothing may update or delete `code` at five minutes.
+- `history` is the log, and the log keeps the put's entry with the code. Clearing the field would not take the code out of history.
+- Hiding the code from `get` and `history` is a change to reads in `internal/api`, which was outside this task. It would not reach a dump of the store either.
+- The shape that would do it: `sign_in.code`, and protocol 14's `LiveSignIn.code`, hold a keyed digest of the code, and the gateway compares digests. Then no plain code is stored, logged or sent. It moves the seed pin and the protocol pin. Not changed.
+- Another shape: a decision kind holds the code, and a controller deletes it at five minutes. This changes a controller declaration, which makes the release refuse older stores (P0522). Not changed.
+- Until then, a code read through `get` or `history` more than five minutes after its admit is one that no browser shows. Slice 7 already listed that a code opens nothing without the browser's cookie value.
+
+**Differences from the brief, and why.**
+
+- 7.10 runs with a code life of 6 s through the test hook, not five minutes.
+- 7.10's browser runs against the gateway in its snapshot test mode, fed by the script from what the fake node was sent. No agent relays it.
+- 7.9's "two at once" is six at once, three by each of two people, sent straight to the API with no dry run. The fair queue allows four waiting turns per actor, so all six wait in it.
+
+**Shortcuts.**
+
+- The due is computed from `ends` and the lifetime constant. If a later release changes the lifetime, a sign-in made before that has its due in the wrong place. The view uses `made`, so its code then drops at the sessions' next resend, up to 5 s late. **New: for the owner to overturn. Code.**
+- F1 scans every sign-in in the store in the turn. A person holds at most 64 live ones, and their ended ones are deleted at their next admit.
+
+**Pins.** Neither moved.
+
+- `debug seed --check`: `ok sha256:8b24b768f5f32fbe8e37fb700daf4b1f733f3fd77dcfc3738eef5cf731591f20` before and after.
+- `debug protocol --check`: `ok sha256:86e44a6b934af2d57b17b0c5d15e5e30dd493bf2efb7ca669bc310a0ed71a85a` before and after.
+
+**Results.** Each command runs from `experiments/first-build`.
+
+- `NEXTGEN=bin/nextgen bash scripts/first-admit.sh`: 7.1 to 7.8 as before, then:
+
+  ```text
+  PASS 7.9 a code a live sign-in holds is refused a second admit, and of two at once one commits
+  PASS 7.10 five minutes after the admit the node is sent the sign-in without its code
+  PASS 7.11 a tenant admin's plan of a members route names no person above the tenant and counts them
+  first-admit: every step passed
+  ```
+
+  Measured once, on a laptop shared with other runs:
+  - Six admits of one code at once committed one, and refused five with P0408.
+  - The fake node was sent the sign-in without its code 13 ms after the code's end (6 ms in an earlier run). The sessions' own resend would take up to 5 s.
+  - The browser admitted before still got 200 at the route afterwards, and the app was told `owner`.
+  - The tenant admin's plan read `today 3: carol and 2 people with a grant above this tenant`. The owner's plan read `today 3: carol, owner, rdr`.
+- From `experiments/first-build` with NEXTGEN unset, `scripts/precheck.sh scripts/first-admit.sh`: `PRECHECK PASS (logs removed)`. `gofmt -l cmd internal` prints nothing.
+- **Breaks.** Each was built into a scratch binary and run as `FIRST_ADMIT_SKIP_CP=1 NEXTGEN=BINARY bash scripts/first-admit.sh`. The source was then restored and compared byte for byte.
+  - **Main claim: the F1 check off.** 7.1 to 7.8 pass, and 7.9 fails because the reader's admit of the owner's code commits: `[rdr] nextgen sign-in admit NT… --yes exited 0, want 2: … admitted: sign-in si-… for rdr, … 1 live`.
+  - **F3, the view sending the code for the sign-in's whole life:** 7.9 passes, and 7.10 fails: `sign-in …, made …: timed out in what fake-b was last sent, 16 s on`.
+  - **F2, every member named to every token:** 7.9 and 7.10 pass, and 7.11 fails. The tenant admin's plan read `today 3: carol, owner, rdr`.
+  - The due was not broken on its own. Without it the code still drops at the sessions' resend, up to 5 s after the code's end, so 7.10's bound of a second would catch its absence in most runs but not in every run.
+
+**Limits.**
+
+- The gateway ran in its snapshot test mode. A real agent relaying an assignment with an empty code to a gateway was not run.
+- `members` still does not tell people apart by tenant at the gateway: decision 5's limit stands. F2 only hides names in the plan.
+
+**Not verified.**
+
+- A real five minutes.
+- The code dropping for a sign-in shortened by `--test-lifetime`, which rests on the 5 s resend.
+- A held code refused after its five minutes while its sign-in is live (read in the code only).
+- F2 with a token whose line is between the root and the route's tenant (the "above tenant LINE" wording), with nobody to name, or with more than 16 names to show.
+- Whether any read other than plan (`get` of a route, `explain`) shows members' names to a token below the root. Not looked for.
+- A store holding two live sign-ins with one code from before this change.
+- The race shows one run of six admits. That one commits rests on admission's one turn at a time, read in `internal/fairq`.
+
+**Assumptions for the owner.** Each is marked new above:
+
+- P0408 is used for a held code.
+- The code check comes before the cap.
+- A held code stays refused after its five minutes.
+- The due is computed from `ends`.
+- The test hook `NEXTGEN_TEST_SIGN_IN_CODE_FOR` is added.
+- F2's rule for whom a plan names, and its words.
+
+**Sentences for the ADRs and `CONTEXT.md`.**
+
+- ADR 0025: "A code admits one browser once: admit refuses a code that a live sign-in holds. A gateway is sent a sign-in's code for five minutes after its admit, and the sign-in without its code after that, so a browser that took its ticket keeps its route until the sign-in's end, and a guessed code can match only a sign-in admitted in the last five minutes. To a token below the root, the plan of a members route names only the members whose grants are at or below what the token reads, and counts the rest."
+- CONTEXT.md, **Sign-in**, add: "Its code is sent to gateways for five minutes after its admit, and no other live sign-in holds the same code."
+- CONTEXT.md, **Admit**, add: "A code a live sign-in holds is not admitted again."
+
+**Invariants the slice shows.**
+
+- Of the sign-ins admitted from now on, at most one live sign-in holds a code (7.9, and the F1 break).
+- A refused admit writes nothing (7.9: the index does not move).
+- A node is sent a sign-in's code only for five minutes after its admit, and the sign-in until its end (7.10).
+- A plan shown to a token below the root names no person whose every grant that makes them a member is above that token's line (7.11).
+
+**The feature-table sentence.** A code admits one browser once and is sent to gateways only for five minutes after its admit, and a browser already admitted keeps its route until its sign-in ends. A tenant admin's plan of a members route names nobody above the tenant, and counts them.

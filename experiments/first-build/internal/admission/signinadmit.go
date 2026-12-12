@@ -28,10 +28,16 @@ import (
 //   - what: one sign_in for that person and no other, with the code they typed, made now and
 //     ending one lifetime later; their own sign-ins that have ended are deleted in the same
 //     changeset;
-//   - how many: at most derive.MaxLiveSignIns live for one person (CodeSignInCap).
+//   - how many: at most derive.MaxLiveSignIns live for one person (CodeSignInCap);
+//   - which code: one no live sign-in holds, whoever holds it (CodeSignInWriter, P0408). A code
+//     names one browser, and a gateway given two sign-ins with one code lets that browser in as
+//     either, so a second admit of a code would hand a browser already admitted to another
+//     person. The check is made in the turn, which is one at a time, so of two admits of one
+//     code at once one commits and the other is refused; the dry run that `admit` sends first
+//     makes it too, so the refusal comes before the question.
 //
-// The code is checked for its form only. The control plane cannot tell which browser shows it:
-// the gateway derived it, and keeps nothing between requests.
+// The code is checked for its form, and against the live sign-ins. The control plane cannot
+// tell which browser shows it: the gateway derived it, and keeps nothing between requests.
 
 // CodeSignInCap refuses a sign-in past the most one person may have live
 // (plans/release-10-shapes.md, "Codes given out").
@@ -106,6 +112,15 @@ func (a *Admitter) AdmitSignIn(ctx context.Context, p authz.Principal, r SignInA
 			return nil, Result{}, err
 		}
 		now := time.Now().UTC()
+		// A code a live sign-in holds is not admitted again, by anyone (plans/first-fifteen-
+		// minutes.md, "Build log: sign1", F1). The refusal names no person and does not repeat
+		// the code.
+		for _, s := range all {
+			if s.Code == code && s.Live(now) {
+				return nil, Result{}, &Rejected{[]kinds.Rejection{{Code: CodeSignInWriter, Field: "code",
+					Message: "this code is already admitted: a live sign-in holds it, and a code admits one browser once; load the sign-in page again for a new code, and admit that one"}}}
+			}
+		}
 		cs := Changeset{}
 		live := 0
 		for _, s := range all {

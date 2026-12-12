@@ -2,13 +2,22 @@
 # first-admit.sh: the built-in sign-in's control plane half (plans/first-fifteen-minutes.md,
 # slice 7), with one fake node and no gateway: `nextgen sign-in admit`, list and end; what the
 # node is sent and when it stops being sent it; members routes and their plan; who may admit;
-# the cap of live sign-ins per person; history; and that no code is in a log line.
+# the cap of live sign-ins per person; history; and that no code is in a log line. Steps 9 to
+# 11 are the three fixes of "Build log: sign1": a code a live sign-in holds is not admitted
+# again; a code is sent for five minutes after its admit, and the sign-in without it after;
+# a tenant admin's plan of a members route names nobody above the tenant.
+#
+# Step 10 runs a second control plane whose code life is shortened under the test hooks
+# (NEXTGEN_TEST_SIGN_IN_CODE_FOR), with a second fake node, and a gateway in its snapshot test
+# mode on loopback, fed what that fake node was sent: the script plays the agent's relay. A
+# curl cookie jar is the browser.
 #
 #   scripts/first-admit.sh                    # builds the binary
 #   NEXTGEN=bin/nextgen scripts/first-admit.sh
 #   FIRST_ADMIT_SKIP_CP=1 ...                 # leave out step 7's run of scripts/sign-in-cp.sh
 #
-# It needs bash 3.2 and python3. Tokens go through the environment, never a command line.
+# It needs bash 3.2, python3, curl and openssl. Tokens go through the environment, never a
+# command line.
 set -u
 
 cd "$(dirname "$0")/.."
@@ -50,9 +59,12 @@ as() {
 	tok=$(eval "printf '%s' \"\$TOKEN_$who\"")
 	OUT=$(NEXTGEN_TOKEN=$tok "$BIN" "$@" --dir "$D" 2>&1)
 	CODE=$?
-	printf '$ [%s] nextgen %s\n%s\n' "$who" "$*" "$OUT" >>"$WORK/outputs.log"
-	[ "$want" = any ] || [ "$CODE" = "$want" ] || fail "[$who] nextgen $* exited $CODE, want $want: $OUT"
+	printf '$ [%s] nextgen %s\n%s\n' "$who" "$(hide "$*")" "$OUT" >>"$WORK/outputs.log"
+	[ "$want" = any ] || [ "$CODE" = "$want" ] || fail "[$who] nextgen $(hide "$*") exited $CODE, want $want: $OUT"
 }
+# hide ARGS: ARGS with each word of a code's form cut to its first two characters, so neither
+# the outputs log nor a failure prints a code.
+hide() { say "$1" | sed -E 's/(^| )([A-HJKMNP-Z2-9]{2})[A-HJKMNP-Z2-9]{6}( |$)/\1\2…\3/g; s/(^| )([a-hjkmnp-z2-9]{2})[a-hjkmnp-z2-9]{2}-[a-hjkmnp-z2-9]{4}( |$)/\1\2…\3/g'; }
 nx() { local want=$1; shift; as owner "$want" "$@"; }
 need() { case $OUT in *"$1"*) ;; *) fail "${2:-output} lacks \"$1\": $OUT" ;; esac; }
 lacks() { case $OUT in *"$1"*) fail "${2:-output} has \"$1\": $OUT" ;; esac; }
@@ -90,7 +102,9 @@ while True:
         sys.exit(1)
     time.sleep(0.01)
 PY
-sent() { MS=$(python3 -I "$WORK/sent.py" "$PRIV/fake-a.json" "$1" "$2" "$3") || fail "after $MS ms, code $(say "$1" | cut -c1-2)… is not $([ "$2" = yes ] && say sent || say "gone") in what fake-a was last sent"; }
+# SENT is the dump sent reads: fake-a's, or in step 10 fake-b's.
+SENT=$PRIV/fake-a.json
+sent() { MS=$(python3 -I "$WORK/sent.py" "$SENT" "$1" "$2" "$3") || fail "after $MS ms, code $(say "$1" | cut -c1-2)… is not $([ "$2" = yes ] && say sent || say "gone") in what $(basename "$SENT" .json) was last sent"; }
 # admit WHO CODE [ARGS]: admit with --yes; ID is the sign-in's identity.
 admit() {
 	local who=$1 c=$2
@@ -317,13 +331,273 @@ need "second" "the history's writer"
 need "made = " "the history's time"; show 'by second|made = '
 nx 0 decisions --from 1.0
 say "$OUT" >"$WORK/decisions.out"
-codes=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print("\n".join(l["code"] for s in d for l in s["built_in"]["live"]))' "$PRIV/fake-a.json")
+codes=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print("\n".join(l["code"] for s in d for l in s["built_in"]["live"] if l["code"]))' "$PRIV/fake-a.json")
 codes=$(printf '%s\n%s\n%s\n%s\n%s\n' "$codes" "$C1" "$C2" "$C3" "$C4")
 hits=$(grep -lF -- "$codes" "$D.out" "$D.err" "$WORK/fake-a/log" "$WORK/decisions.out" 2>/dev/null)
 [ -z "$hits" ] || fail "a code is in: $hits"
 say "    searched the server's log, the fake node's log and every decision for $(say "$codes" | sort -u | wc -l | tr -d ' ') codes: none is there"
 grep -h 'sign-in:' "$D.out" | head -2 | sed 's/^/    /'
 say "PASS 7.8 history shows who admitted each sign-in and when; no code is in any diagnosis or log line"
+
+# held DUMP CODE: how many live sign-ins with CODE the dump holds.
+cat >"$WORK/held.py" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])) or []
+print(sum(1 for s in d for l in ((s.get("built_in") or {}).get("live") or []) if l["code"] == sys.argv[2]))
+PY
+# race URL CODE N: N admits of CODE at once, straight to the API with no dry run, by the tokens
+# in TOK_A and TOK_B in turn (from the environment); it says how many committed and how many
+# were refused P0408, and who committed.
+cat >"$WORK/race.py" <<'PY'
+import json, os, sys, threading, urllib.error, urllib.request
+url, code, n = sys.argv[1], sys.argv[2], int(sys.argv[3])
+toks, who = [os.environ["TOK_A"], os.environ["TOK_B"]], ["owner", "rdr"]
+start, res = threading.Barrier(n), [None] * n
+def admit(i):
+    req = urllib.request.Request(url + "/v1/sign-in/admit", data=json.dumps({"code": code}).encode(), method="POST",
+                                 headers={"Authorization": "Bearer " + toks[i % 2], "Content-Type": "application/json"})
+    start.wait()
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            res[i] = (r.status, r.read().decode())
+    except urllib.error.HTTPError as e:
+        res[i] = (e.code, e.read().decode())
+    except Exception as e:
+        res[i] = (0, type(e).__name__)
+ts = [threading.Thread(target=admit, args=(i,)) for i in range(n)]
+for t in ts:
+    t.start()
+for t in ts:
+    t.join()
+ok = [who[i % 2] for i in range(n) if res[i][0] == 200]
+held = [i for i in range(n) if res[i][0] == 409 and "error[P0408]" in res[i][1]]
+print("committed %d, refused P0408 %d, other %d (committed by %s)" % (len(ok), len(held), n - len(ok) - len(held), ", ".join(ok) or "nobody"))
+PY
+
+step "9. A code a live sign-in holds: refused a second admit, by anyone, at plan and in the turn"
+TOKEN_rdr=$("$BIN" token add --file "$TOK" --person rdr --role reader | tail -1)
+[ -n "$TOKEN_rdr" ] || fail "token add printed no token"
+i=0
+until as rdr any status --field last && [ "$CODE" = 0 ]; do
+	i=$((i + 1))
+	[ $i -gt 50 ] && fail "the reader's token was not taken in 5 s: $OUT"
+	sleep 0.1
+done
+# The owner holds 64 live sign-ins since step 6: two are ended, for room.
+nx 0 sign-in list
+for id in $(say "$OUT" | grep 'live, ends' | grep -v "$ID1" | head -2 | cut -d' ' -f1); do
+	nx 0 sign-in end "$id"
+done
+C9=$(code)
+admit owner "$C9"
+sent "$C9" yes 1
+sleep 1.5
+last
+B9=$LAST
+# The finding: a reader on the root admits the code the owner's browser holds.
+as rdr 2 sign-in admit "$C9" --yes
+need "error[P0408]" "a reader's admit of the owner's code"
+need "this code is already admitted" "the refusal"
+need "load the sign-in page again for a new code" "the refusal"
+lacks "owner" "the refusal"
+lacks "$C9" "the refusal"
+show P0408
+# Refused at plan: by the dry run admit sends before its question.
+nx 2 sign-in admit "$C9" </dev/null
+need "error[P0408]" "the owner's second admit of their own code"
+lacks "admit the browser that shows this code" "the refusal, which comes before the question,"
+lacks "$C9" "the refusal"
+last
+[ "$LAST" = "$B9" ] || fail "a refused admit moved the index from $B9 to $LAST"
+N=$(python3 -I "$WORK/held.py" "$SENT" "$C9")
+[ "$N" = 1 ] || fail "fake-a is sent $N sign-ins with the code, not 1"
+say "    at plan: the reader's admit of the owner's code, and the owner's second, are refused; the refusal names nobody and not the code; the index stays $B9; fake-a is sent one sign-in with it"
+C10=$(code)
+OUT=$(TOK_A=$TOKEN_owner TOK_B=$TOKEN_rdr python3 -I "$WORK/race.py" "$URL" "$C10" 6) || fail "the admits at once: $OUT"
+need "committed 1, refused P0408 5, other 0" "six admits of one code at once"
+sent "$C10" yes 1
+N=$(python3 -I "$WORK/held.py" "$SENT" "$C10")
+[ "$N" = 1 ] || fail "fake-a is sent $N sign-ins with one code, not 1"
+say "    in the turn: six admits of one code at once, straight to the API with no dry run, three by the owner and three by the reader: $OUT; fake-a is sent one sign-in with it"
+say "PASS 7.9 a code a live sign-in holds is refused a second admit, and of two at once one commits"
+
+# snap SIGN-INS GATEWAYS DIR APP: the gateway's snapshot, made from what fake-b was sent (its
+# members route, with its identity and members; gateway gw's built-in entry, keys and live
+# sign-ins as sent), with the script's certificate for *.d.example.com, and the route's
+# backend moved to the app on loopback.
+cat >"$WORK/snap.py" <<'PY'
+import json, sys
+sis_path, gws_path, gdir, app = sys.argv[1:5]
+sis = json.load(open(sis_path)) or []
+gw = [g for g in json.load(open(gws_path))["gateways"] or [] if g["name"] == "gw"][0]
+si = [s for s in sis if s["gateway"] == "gw" and s.get("built_in") is not None][0]
+routes = [{"name": r["name"], "host": r["host"], "who": "members", "id": r["id"], "members": r.get("members") or [],
+           "backends": [{"addr": "127.0.0.1:" + app, "ready": True}]} for r in gw["routes"] if r.get("who") == "members"]
+print(json.dumps({"gateways": [{"name": "gw", "address": "127.0.0.1", "routes": [], "member_routes": routes}],
+                  "certs": [{"names": ["*.d.example.com"], "cert_pem": open(gdir + "/gw.pem").read(), "key_pem": open(gdir + "/gw.key").read()}],
+                  "sign_ins": [{"gateway": "gw", "host": si["host"], "keys": si["keys"], "signed_in_for_ms": si["signed_in_for_ms"], "built_in": si["built_in"]}]}))
+PY
+# nocode DUMP ID MADE LIFE SECS: wait until the dump holds sign-in ID with no code; print how
+# long after MADE + LIFE seconds that was, in ms, its end and its person. Exit 2 if the dump
+# holds no sign-in ID at all.
+cat >"$WORK/nocode.py" <<'PY'
+import datetime, json, sys, time
+path, sid, made, life, secs = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4]), float(sys.argv[5])
+end = datetime.datetime.strptime(made, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc).timestamp() + life
+start = time.time()
+while True:
+    try:
+        ls = [l for s in (json.load(open(path)) or []) for l in ((s.get("built_in") or {}).get("live") or []) if l["id"] == sid]
+    except Exception:
+        ls = None
+    if ls == []:
+        print("not sent")
+        sys.exit(2)
+    if ls and ls[0]["code"] == "":
+        print("%d %s %s" % (int((time.time() - end) * 1000), ls[0]["ends"], ls[0]["person_name"]))
+        sys.exit(0)
+    if time.time() - start > secs:
+        print("timed out")
+        sys.exit(1)
+    time.sleep(0.01)
+PY
+
+step "10. A code's life: the sign-in is sent without it after, and a browser admitted before keeps its route"
+FOR=6 # the code's life here, in seconds, through the test hook; five minutes otherwise
+D_MAIN=$D
+D=$WORK/second
+mkdir -p "$D"
+TOKEN_fake_b=$("$BIN" token add --file "$TOK" --node fake-b | tail -1)
+[ -n "$TOKEN_fake_b" ] || fail "token add printed no token"
+NEXTGEN_TEST_HOOKS=1 NEXTGEN_TEST_SIGN_IN_CODE_FOR=${FOR}s "$BIN" server --dir "$D" --tokens "$TOK" --secret-key "$D.secrets.key" >>"$D.out" 2>>"$D.err" &
+S2=$!
+PIDS="$PIDS $S2"
+i=0
+while [ ! -f "$D/nextgen.addr" ]; do
+	kill -0 "$S2" 2>/dev/null || fail "the second server exited while starting: $(tail -3 "$D.err")"
+	i=$((i + 1))
+	[ $i -gt 300 ] && fail "the second server not ready within 30 s"
+	sleep 0.1
+done
+mkdir -p "$WORK/fake-b"
+NEXTGEN_TEST_HOOKS=1 NEXTGEN_TOKEN="$TOKEN_fake_b" "$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node fake-b --dir "$WORK/fake-b" \
+	--script page=listen:8080 --test-sign-ins-out "$PRIV/fake-b.json" --test-gateways-out "$PRIV/fake-b-gw.json" >>"$WORK/fake-b/log" 2>&1 &
+F2=$!
+PIDS="$PIDS $F2"
+nx 0 apply -f "$WORK/tenant.json" --tenant root
+nx 0 secret set tsig --tenant root <"$PRIV/in"
+sed 's/fake-a/fake-b/' "$WORK/edge.json" >"$WORK/edge-b.json"
+nx 0 apply -f "$WORK/edge-b.json" --tenant root
+nx 0 apply -f "$WORK/page.json" --tenant app
+inlog 10 "$WORK/fake-b/log" "members: [0-9]"
+SENT=$PRIV/fake-b.json
+i=0
+until python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d and d[0].get("built_in") is not None and d[0].get("keys") else 1)' "$SENT" 2>/dev/null; do
+	i=$((i + 1))
+	[ $i -gt 100 ] && fail "fake-b was sent no built-in sign-in with keys for gateway gw in 10 s"
+	sleep 0.1
+done
+G=$PRIV/gw # the certificate, the browser's jar and the pages it was shown; removed at exit
+mkdir -p "$G"
+openssl ecparam -name prime256v1 -genkey -noout -out "$G/ca.key" 2>/dev/null
+openssl req -x509 -new -key "$G/ca.key" -subj "/CN=first-admit test root" -days 2 -out "$G/ca.pem" 2>/dev/null
+openssl ecparam -name prime256v1 -genkey -noout -out "$G/gw.key" 2>/dev/null
+openssl req -new -key "$G/gw.key" -subj "/CN=*.d.example.com" -out "$G/gw.csr" 2>/dev/null
+printf 'subjectAltName=DNS:*.d.example.com\n' >"$G/gw.ext"
+openssl x509 -req -in "$G/gw.csr" -CA "$G/ca.pem" -CAkey "$G/ca.key" -CAcreateserial -days 2 -extfile "$G/gw.ext" -out "$G/gw.pem" 2>/dev/null || fail "openssl"
+GWS=$((30000 + RANDOM % 10000))
+APP=$((GWS + 1))
+"$BIN" debug oidc-echo --listen 127.0.0.1:$APP --name page >"$WORK/app.log" 2>&1 &
+APID=$!
+PIDS="$PIDS $APID"
+python3 -I "$WORK/snap.py" "$SENT" "$PRIV/fake-b-gw.json" "$G" "$APP" >"$PRIV/snap.json" || fail "the gateway's snapshot"
+: >"$WORK/gw.log"
+NEXTGEN_TEST_HOOKS=1 "$BIN" gateway --test-snapshot "$PRIV/snap.json" --test-https $GWS --test-http $((GWS + 2)) >>"$WORK/gw.log" 2>&1 &
+GPID=$!
+PIDS="$PIDS $GPID"
+CT=(--connect-to "page.d.example.com:443:127.0.0.1:$GWS" --connect-to "sign-in.d.example.com:443:127.0.0.1:$GWS")
+cu() { curl -sS --max-time 10 --cacert "$G/ca.pem" "${CT[@]}" "$@"; }
+i=0
+until cu -o /dev/null "https://sign-in.d.example.com/" 2>/dev/null; do
+	i=$((i + 1))
+	[ $i -gt 50 ] && fail "the gateway did not start: $(tail -3 "$WORK/gw.log")"
+	sleep 0.1
+done
+# relay: what fake-b was last sent, to the gateway, as its agent would; wait until it is loaded.
+relay() {
+	local n i
+	python3 -I "$WORK/snap.py" "$SENT" "$PRIV/fake-b-gw.json" "$G" "$APP" >"$PRIV/snap.tmp" || fail "the gateway's snapshot"
+	n=$(grep -c 'loaded:' "$WORK/gw.log")
+	mv "$PRIV/snap.tmp" "$PRIV/snap.json"
+	for i in $(seq 50); do
+		[ "$(grep -c 'loaded:' "$WORK/gw.log")" -gt "$n" ] && return 0
+		sleep 0.1
+	done
+	fail "the gateway did not load the snapshot: $(tail -3 "$WORK/gw.log")"
+}
+# hop URL: one page load with the browser's jar; HC is its status, LOC its Location.
+J=$G/jar
+: >"$J"
+hop() {
+	HC=$(cu -o "$G/body" -D "$G/head" -w '%{http_code}' -b "$J" -c "$J" -H 'Accept: text/html' -H 'Sec-Fetch-Mode: navigate' "$1" 2>>"$WORK/curl.err") || true
+	LOC=$(tr -d '\r' <"$G/head" | awk 'tolower($1)=="location:"{print $2}' | tail -1)
+}
+hop "https://page.d.example.com/"
+[ "$HC" = 302 ] || fail "a page load at the route got $HC, not a redirect to the code page"
+CODEURL=$LOC
+hop "$CODEURL"
+CB=$(sed -n 's/.*<strong id="code">\([A-Z0-9]*\)<\/strong>.*/\1/p' "$G/body" | head -1)
+[ ${#CB} = 8 ] || fail "the code page answered $HC with no code"
+admit owner "$CB"
+ID10=$ID
+ENDS10=$(say "$OUT" | sed -n 's/^admitted: .*, until \([^,]*\), on .*/\1/p')
+sent "$CB" yes 1
+relay
+HOPS=""
+u=$CODEURL
+for i in 1 2 3 4 5 6; do
+	hop "$u"
+	HOPS="$HOPS $HC:$(say "$u" | sed 's|https://\([^/]*\).*|\1|')"
+	case $HC in 302 | 303) u=$LOC ;; *) break ;; esac
+done
+[ "$HC" = 200 ] || fail "the admitted browser got$HOPS"
+grep -qi '^X-Nextgen-User: owner' "$G/body" || fail "the app was not told the person: $(head -5 "$G/body")"
+say "    the browser at the route: code page, admitted with the code it showed, then$HOPS; the app is told owner"
+nx 0 sign-in list
+MADE=$(say "$OUT" | grep "$ID10" | sed -n 's/.* made \([^ ]*\) .*/\1/p')
+[ -n "$MADE" ] || fail "sign-in list has no made time for $ID10: $OUT"
+GOT=$(python3 -I "$WORK/nocode.py" "$SENT" "$ID10" "$MADE" "$FOR" $((FOR + 10))) || fail "sign-in $ID10, made $MADE: $GOT in what fake-b was last sent, $((FOR + 10)) s on"
+set -- $GOT
+AFTER=$1
+[ "$AFTER" -ge -200 ] && [ "$AFTER" -le 1000 ] || fail "fake-b was sent the sign-in without its code $AFTER ms after its code's end ($MADE + $FOR s), not within a second"
+[ "$2" = "$ENDS10" ] || fail "the sign-in is sent with end $2, not $ENDS10"
+[ "$3" = owner ] || fail "the sign-in is sent for $3, not owner"
+say "    $FOR s after its made time ($MADE): fake-b is sent sign-in $ID10, for $3, until $2, with no code, $AFTER ms after the code's end (the controller's due; the sessions' own resend would take up to 5 s)"
+relay
+hop "https://page.d.example.com/"
+[ "$HC" = 200 ] || fail "the browser admitted before got $HC at the route once its sign-in came without its code"
+grep -qi '^X-Nextgen-User: owner' "$G/body" || fail "the app was not told the person: $(head -5 "$G/body")"
+say "    the gateway, sent the sign-in with no code: the browser's route cookie, taken before, still gets 200, and the app is told owner"
+kill "$GPID" "$APID" "$F2" "$S2" 2>/dev/null
+D=$D_MAIN
+SENT=$PRIV/fake-a.json
+say "PASS 7.10 five minutes after the admit the node is sent the sign-in without its code"
+
+step "11. A tenant admin's plan of a members route: nobody above the tenant by name"
+printf '{"changes":[
+	{"op":"put","kind":"route","name":"page2","fields":{"host":"page2.d.example.com","to":"page","port":8080,"gateway":"gw"}}]}' >"$WORK/page2.json"
+as carol 0 plan -f "$WORK/page2.json" --tenant app
+need "on tenant root/app or a tenant above it; today 3: carol and 2 people with a grant above this tenant" "the tenant admin's plan"
+ALL=$OUT
+OUT=$(say "$ALL" | grep -A2 'who: members')
+lacks "owner" "the tenant admin's plan's members lines"
+lacks "rdr" "the tenant admin's plan's members lines"
+OUT=$ALL
+show 'who: members'
+nx 0 plan -f "$WORK/page2.json" --tenant app
+need "on tenant root/app or a tenant above it; today 3: carol, owner, rdr" "the owner's plan"
+show 'who: members'
+say "PASS 7.11 a tenant admin's plan of a members route names no person above the tenant and counts them"
 
 say ""
 say "first-admit: every step passed"

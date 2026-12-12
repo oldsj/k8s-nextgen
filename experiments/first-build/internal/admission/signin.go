@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/oldsj/k8s-nextgen/internal/authz"
 	"github.com/oldsj/k8s-nextgen/internal/derive"
 	"github.com/oldsj/k8s-nextgen/internal/diag"
 	"github.com/oldsj/k8s-nextgen/internal/entry"
@@ -323,16 +324,10 @@ func (e *edge) checkRouteSignIn(pd *pending, host, gwName string, gw store.Objec
 		if len(ps) > 0 {
 			b.Provider = ps[0].Name
 		}
-		if who == "members" {
-			ms, err := view.Members(e.v, e.t)
-			if err != nil {
-				return nil, err
-			}
-			for _, m := range ms {
-				b.Members = append(b.Members, m.Name)
-			}
+		if who != "members" {
+			return derive.RouteBuiltInLines(b), nil
 		}
-		return derive.RouteBuiltInLines(b), nil
+		return e.membersLines(b)
 	}
 	pkr, err := e.v.KindRev(ps[0].KindRev)
 	if err != nil {
@@ -357,6 +352,66 @@ func (e *edge) checkRouteSignIn(pd *pending, host, gwName string, gw store.Objec
 	return derive.RouteSignInLines(derive.SignIn{Provider: p.Object.Name, Issuer: p.Issuer, Gateway: gwName, Host: signInHost,
 		NameClaim: p.NameClaim, SignedInForMs: p.SignedInForMs, Workload: to, Callers: callers,
 		Groups: groups, NoGroupsScope: noScope}), nil
+}
+
+// membersLines are plan's lines under a members route (plans/first-fifteen-minutes.md,
+// decision 5). A token that reads the root is told every member by name. A token whose line
+// holds below the root is told by name only the members with a grant that makes them one
+// (on the route's tenant or above it) at or below its line, which it may read; the members
+// whose every such grant is above its line are counted, with no names ("Build log: sign1",
+// F2). The count is every member either way.
+func (e *edge) membersLines(b derive.BuiltInSignIn) ([]string, error) {
+	ms, err := view.Members(e.v, e.t)
+	if err != nil {
+		return nil, err
+	}
+	line := authz.RootPath
+	if e.rr != nil {
+		line = e.rr.linePath()
+	}
+	above := 0
+	for _, m := range ms {
+		if line == authz.RootPath || e.memberAtOrBelow(m, line) {
+			b.Members = append(b.Members, m.Name)
+		} else {
+			above++
+		}
+	}
+	lines := derive.RouteBuiltInLines(b)
+	i := strings.LastIndex(lines[0], "; today ")
+	if above == 0 || i < 0 {
+		return lines, nil
+	}
+	names := ""
+	if len(b.Members) > 0 {
+		shown := b.Members[:min(len(b.Members), derive.MembersShown)]
+		names = strings.Join(shown, ", ")
+		if n := len(b.Members) - len(shown); n > 0 {
+			names += fmt.Sprintf(" and %d more", n)
+		}
+		names += " and "
+	}
+	people, where := "people", "this tenant"
+	if above == 1 {
+		people = "person"
+	}
+	if line != e.t.Path {
+		where = "tenant " + line
+	}
+	lines[0] = fmt.Sprintf("%s; today %d: %s%d %s with a grant above %s", lines[0][:i], len(ms), names, above, people, where)
+	return lines, nil
+}
+
+// memberAtOrBelow says whether one of the grants that makes m a member of the route's tenant
+// is on a tenant at or below line: the tenant itself, or one above it that line reaches.
+func (e *edge) memberAtOrBelow(m view.Person, line string) bool {
+	for _, id := range m.Tenants {
+		t, err := e.v.TenantByID(id)
+		if err == nil && authz.Within(e.t.Path, t.Path) && authz.Within(t.Path, line) {
+			return true
+		}
+	}
+	return false
 }
 
 // callers names the workloads in the route's tenant that declare a call to workload, after

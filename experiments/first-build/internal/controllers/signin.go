@@ -226,6 +226,19 @@ func (c *Controllers) signInEntry(in *invocation, kr kinds.KindRev) error {
 		return in.nothing("sign-in %s ended at %s, and its gateways are sent the set without it; its person's next admit deletes it, or `nextgen sign-in end %s`",
 			o.ID, ends.UTC().Format(time.RFC3339), o.ID)
 	}
+	// The code's end (plans/first-fifteen-minutes.md, "Build log: sign1", F3): its gateways
+	// are sent the code for view.SignInCodeFor after the admit, then the sign-in without it.
+	// This is a due and a kick, not a write. The declaration reads ends and not made, and admit
+	// writes ends as made plus derive.SignInLifetimeMs, so the code's end is ends less the
+	// lifetime plus the code's life. A sign-in shortened by the test lifetime hook has an end
+	// earlier than that: the due falls before its made time and is skipped, and the sessions'
+	// own resend, every few seconds, drops the code instead.
+	if codeEnds := ends.Add(-time.Duration(derive.SignInLifetimeMs)*time.Millisecond + view.SignInCodeFor()); now.Before(codeEnds) {
+		in.waitUntil(time.Duration(in.running())+codeEnds.Sub(now), "sign_in", "ends", "field",
+			fmt.Sprintf("sign-in %s's code is sent until %s, and its gateways are then sent the sign-in without it, until its end at %s",
+				o.ID, codeEnds.UTC().Format(time.RFC3339), ends.UTC().Format(time.RFC3339)))
+		return nil
+	}
 	in.waitUntil(time.Duration(in.running())+ends.Sub(now), "sign_in", "ends", "field",
 		fmt.Sprintf("sign-in %s ends at %s, and its gateways are then sent the set without it", o.ID, ends.UTC().Format(time.RFC3339)))
 	return nil

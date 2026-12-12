@@ -2,6 +2,7 @@ package view
 
 import (
 	"cmp"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -187,7 +188,7 @@ func SignIns(v store.View, k Kinds, gws []nodeproto.Gateway) ([]SignInRef, error
 // builtInSignIns is SignIns with no identity provider declared: one entry in mode built-in for
 // each gateway with a sign-in host and a signed-in or members route. Every entry carries every
 // live sign-in: a sign_in names no gateway, and a code matches only at the gateway whose key
-// derived it.
+// derived it. A sign-in carries its code for its first SignInCodeFor only (LiveSignIns).
 func builtInSignIns(v store.View, k Kinds, gws []nodeproto.Gateway) ([]SignInRef, error) {
 	out := []SignInRef{}
 	var live []nodeproto.LiveSignIn // read once, for the first gateway that has an entry
@@ -357,9 +358,32 @@ func RouteMembers(v store.View, t store.Tenant, who string) []ident.ID {
 	return out
 }
 
+// signInCodeFor is a code's own life (plans/first-fifteen-minutes.md, decision 4): a gateway is
+// sent a sign-in's code for this long after its admit, and the sign-in without it after.
+const signInCodeFor = 5 * time.Minute
+
+// SignInCodeFor is how long after its admit a sign-in's code is sent to gateways: five minutes.
+// Under the test hooks (NEXTGEN_TEST_HOOKS=1), NEXTGEN_TEST_SIGN_IN_CODE_FOR, a Go duration,
+// shortens it; it never lengthens it. controller:sign-in reads it for its due at the code's end.
+//
+// A browser admitted in that time keeps its cookies, which name the sign-in and not the code,
+// until the sign-in's end. A browser that has not loaded the code page since its admit is
+// shown a new code after it: the gateway's value for a browser not admitted lives five minutes
+// too. So a guessed browser value can match a live code for five minutes, not twelve hours.
+func SignInCodeFor() time.Duration {
+	if os.Getenv("NEXTGEN_TEST_HOOKS") == "1" {
+		if d, err := time.ParseDuration(os.Getenv("NEXTGEN_TEST_SIGN_IN_CODE_FOR")); err == nil && d > 0 && d < signInCodeFor {
+			return d
+		}
+	}
+	return signInCodeFor
+}
+
 // LiveSignIns are the sign-ins a gateway with the built-in sign-in is sent: each sign_in that
 // is live and before its end, of a person who holds a grant (Persons), by end then identity. A
 // person whose grant is removed is sent none, so removing their token ends their sign-ins.
+// Each carries its code until SignInCodeFor after its made time, and no code after: a
+// sign-in whose made time does not parse is sent with none.
 func LiveSignIns(v store.View, k Kinds, now time.Time) ([]nodeproto.LiveSignIn, error) {
 	all, err := AllSignIns(v, k)
 	if err != nil {
@@ -370,13 +394,18 @@ func LiveSignIns(v store.View, k Kinds, now time.Time) ([]nodeproto.LiveSignIn, 
 		return nil, err
 	}
 	out := []nodeproto.LiveSignIn{}
+	codeFor := SignInCodeFor()
 	for _, s := range all {
 		p, ok := ps[s.Person]
 		if !ok || !s.Live(now) {
 			continue
 		}
+		code := ""
+		if !s.Made.IsZero() && now.Before(s.Made.Add(codeFor)) {
+			code = s.Code
+		}
 		out = append(out, nodeproto.LiveSignIn{ID: s.Object.ID, Person: s.Person, PersonName: p.Name,
-			Ends: s.Ends.UTC().Format(time.RFC3339), Code: s.Code})
+			Ends: s.Ends.UTC().Format(time.RFC3339), Code: code})
 	}
 	slices.SortFunc(out, func(a, b nodeproto.LiveSignIn) int {
 		return cmp.Or(strings.Compare(a.Ends, b.Ends), strings.Compare(a.ID.String(), b.ID.String()))

@@ -474,6 +474,9 @@ func gatewayLines(gws []nodeproto.Gateway, certs []nodeproto.Certificate) string
 			if len(r.Groups) > 0 {
 				fmt.Fprintf(&b, "    narrowed to %d groups: %s\n", len(r.Groups), derive.GroupList(r.Groups))
 			}
+			if r.Who == "members" {
+				fmt.Fprintf(&b, "    members: %d\n", len(r.Members)) // plans/first-fifteen-minutes.md, slice 7
+			}
 			if r.Domain != "" {
 				fmt.Fprintf(&b, "    served with the certificate of %s\n", r.Domain)
 			}

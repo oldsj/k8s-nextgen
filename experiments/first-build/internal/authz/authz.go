@@ -35,7 +35,10 @@ type Principal struct {
 	// SecretSet marks a write from `secret set` inside the server, the only path that writes
 	// a secret object (internal/secrets). No token carries it.
 	SecretSet bool
-	Roles     []string
+	// SignInAdmit marks a write from `sign-in admit` or `sign-in end` inside the server, the
+	// only paths that write a sign_in object (P0408). No token carries it.
+	SignInAdmit bool
+	Roles       []string
 	// Tenant is where a token's roles hold, as a path: "" or "root" for the root tenant. Below
 	// the root it binds the token itself, whatever other grants its actor holds: a request
 	// made with it may only read that tenant and the tenants below it, through the routes that

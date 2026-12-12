@@ -13,8 +13,8 @@
 # The proof is kept light on purpose (release 10 stays open to amendment until the standing
 # install takes it); the gate runs the other scripts.
 #
-# Step 1: the pins. Step 2: a fresh store. Step 3: what a release 9 store does under release
-# 10, from a release 9 binary built from this repository's history (NEXTGEN_R9 names a
+# Step 1: the pins. Step 2: a fresh store. Step 3: release 10 refuses a release 9 or 8 store
+# (P0522), each made by its release built from this repository's history (NEXTGEN_R9 names a
 # prebuilt one; R9_REF a commit; without either, release 9's newest commit is found from
 # internal/release). Step 4: each shape that is declared and not built, refused at plan with
 # the index unmoved. Step 5: what is accepted. Step 6: a fake node at protocol version 13.
@@ -220,7 +220,7 @@ say "PASS 2.1 a release 10 server starts on a fresh store and its seed is the pi
 stop
 
 # ======================================================================================
-step "3 A release 9 store under release 10"
+step "3 A release 9 or 8 store under release 10: refused (P0522)"
 # release_ref N: the newest commit of release N: the parent of the oldest commit that raised the
 # release to N+1, or HEAD when HEAD is release N.
 release_ref() {
@@ -249,7 +249,11 @@ old_release() {
 	say "$WORK/nextgen-r$n"
 }
 entries() { "$BIN" log read --dir "$1" | grep -c '"entry":'; }
-for n in 9; do
+# The sign-in controller's declaration changed in release 10 (plans/first-fifteen-minutes.md,
+# slice 7: it acts on gateway and sign_in, and has a due on a sign_in's ends), and a release
+# does not bring a declaration forward: release 10 refuses a release 8 or 9 store (P0522).
+lastentry() { "$BIN" log read --dir "$1" | grep '"entry":' | tail -1; }
+for n in 9 8; do
 	OLD=$(old_release $n) || fail "release $n could not be built: $(tail -2 "$WORK/r$n.err"); set NEXTGEN_R$n to a release $n binary"
 	O=$WORK/r$n
 	DMAIN=$D
@@ -261,58 +265,44 @@ for n in 9; do
 	nx 0 apply -f "$WORK/tenant-a.json" --tenant root
 	py volume data >"$WORK/volume-data.json"
 	nx 0 apply -f "$WORK/volume-data.json" --tenant a
-	py domain home none >"$WORK/domain-none.json"
-	nx 0 apply -f "$WORK/domain-none.json" --tenant root
-	nx 0 get volume data --tenant a --field id
-	VID=$OUT
 	stop
 	CLI=$BIN
-	n0=$(wc -l <"$O.out")
-	start "$O"
-	inlog 10 "$O.out" "release $RA brings this store forward from cluster version $n, in one finalize entry"
-	tail -n +$((n0 + 1)) "$O.out" | sed -n '/brings this store/,/finalize written/p' >"$WORK/raise-$n.txt"
-	for want in "+ hostnames (field 5)" "+ memory (field 6)" "+ backup (field 4)" "+ backup_every (field 5)" "+ backup_keep (field 6)" "+ from_backup (field 7)" "sign_in" "backup_target" "volume_backup"; do
-		grep -qF -- "$want" "$WORK/raise-$n.txt" || fail "the server's plan of the raise from $n lacks \"$want\": $(cat "$WORK/raise-$n.txt")"
+	E0=$(entries "$O")
+	L0=$(lastentry "$O" | shasum -a 256 | cut -c1-16)
+	rm -f "$O/nextgen.addr"
+	NEXTGEN_TEST_HOOKS=1 "$BIN" server --dir "$O" --tokens "$TOK" --secret-key "$O.secrets.key" >"$WORK/r10-on-$n.out" 2>"$WORK/r10-on-$n.err" &
+	PID=$!
+	i=0
+	while kill -0 "$PID" 2>/dev/null; do
+		i=$((i + 1))
+		[ $i -gt 300 ] && fail "release $RA neither served nor exited within 30 s on release $n's store"
+		[ -f "$O/nextgen.addr" ] && [ $i -gt 20 ] && fail "release $RA serves release $n's store"
+		sleep 0.1
 	done
-	say "the release $RA server, on release $n's store, printed:"
-	sed 's/^/    /' "$WORK/raise-$n.txt"
-	[ "$(fig cluster_version)" = "$RA" ] || fail "cluster version after the raise from $n: $(fig cluster_version)"
-	[ "$(fig failed_entries)" = 0 ] || fail "failed entries after the raise from $n: $(fig failed_entries)"
-	nx 0 get volume data --tenant a --field id
-	[ "$OUT" = "$VID" ] || fail "volume data's identity after the raise: $OUT, was $VID"
-	nx 0 get volume data --tenant a --field backup
-	[ "$OUT" = on ] || fail "volume data's backup after the raise: $OUT, want on"
-	nx 0 get domain home --tenant root --field certificates
-	[ "$OUT" = none ] || fail "domain home's certificates after the raise: $OUT, want none"
-	nx 0 get tenant a --tenant root --field hostnames
-	[ "$OUT" = "[]" ] || fail "tenant a's hostnames after the raise: $OUT, want []"
-	if [ $n = 9 ]; then
-		stop
-		E0=$(entries "$O")
-		NEXTGEN_TEST_HOOKS=1 "$OLD" server --dir "$O" --tokens "$TOK" --secret-key "$O.secrets.key" >"$WORK/r9-again.out" 2>"$WORK/r9-again.err" &
-		PID=$!
-		i=0
-		while kill -0 "$PID" 2>/dev/null; do
-			i=$((i + 1))
-			[ $i -gt 300 ] && fail "release 9 neither served nor exited within 30 s on the raised store"
-			[ -f "$O/nextgen.addr" ] && [ $i -gt 20 ] && fail "release 9 serves the store release $RA raised"
-			sleep 0.1
-		done
-		wait "$PID"
-		C9=$?
-		PID=""
-		[ "$C9" != 0 ] || fail "release 9 exited 0 on the raised store"
-		WORDS=$(grep -iE 'cluster version|newer|release' "$WORK/r9-again.err" | tail -1)
-		[ -n "$WORDS" ] || fail "release 9's refusal has no words: $(tail -3 "$WORK/r9-again.err")"
-		[ "$(entries "$O")" = "$E0" ] || fail "release 9's refused start changed the store's entries from $E0 to $(entries "$O")"
-		say "release 9, started again on the raised store, exits $C9 and says:"
-		say "    $WORDS"
-		start "$O"
-	fi
+	wait "$PID"
+	CR=$?
+	PID=""
+	[ "$CR" != 0 ] || fail "release $RA exited 0 on release $n's store"
+	cat "$WORK/r10-on-$n.out" "$WORK/r10-on-$n.err" >"$WORK/r10-on-$n.txt"
+	grep -qF "release $RA does not bring this store forward from cluster version $n: the stored declarations of 1 controllers differ from this release's (P0522): sign-in" "$WORK/r10-on-$n.txt" ||
+		fail "release $RA's refusal of release $n's store does not name P0522 and the sign-in controller: $(tail -5 "$WORK/r10-on-$n.txt")"
+	grep -qF "error[P0522] controller sign-in: its stored declaration differs from this release's in " "$WORK/r10-on-$n.txt" ||
+		fail "release $RA's plan of release $n's store does not name what differs: $(tail -5 "$WORK/r10-on-$n.txt")"
+	[ "$(entries "$O")" = "$E0" ] || fail "release $RA's refused start changed the store's entries from $E0 to $(entries "$O")"
+	L1=$(lastentry "$O" | shasum -a 256 | cut -c1-16)
+	[ "$L1" = "$L0" ] || fail "release $RA's refused start changed the store's last entry"
+	say "release $RA, started on release $n's store, exits $CR and says:"
+	grep -E 'P0522' "$WORK/r10-on-$n.txt" | sed 's/^/    /'
+	say "    the store keeps $E0 entries; its last entry (sha256 ${L0}…) is byte for byte the one before the start"
+	CLI=$OLD
+	start "$O" "$OLD"
+	[ "$(fig cluster_version)" = "$n" ] || fail "release $n's store has cluster version $(fig cluster_version) after the refusal"
+	say "    release $n serves its store again, at cluster version $n"
 	stop
+	CLI=$BIN
 	D=$DMAIN
 done
-say "PASS 2.2 T0.1 L0.1 a release 9 store is carried forward by release 10 in one finalize entry (tenant +2 fields, volume +4, grant's role and domain's certificates widened, three new kinds, the new diagnoses; cluster version $RA, no failed entry, volume data keeps its identity and reads backup on); release 9 then refuses the raised store by name and writes nothing (the plans expected a refusal: plans/release-10-shapes.md, section 3)"
+say "PASS 2.2 T0.1 L0.1 release 10 refuses a release 9 store and a release 8 store at start by name (P0522: the sign-in controller's declaration differs, plans/first-fifteen-minutes.md, slice 7), and writes nothing to either: the entries and the last entry unchanged byte for byte, and the older release serves its store again"
 
 # ======================================================================================
 step "4 Each shape that is declared and not built is refused at plan, by name"
@@ -327,7 +317,11 @@ rm -f "$WORK/target-cred"
 nx 0 status --field last
 B4=$OUT
 py domain home cluster >"$WORK/c.json" && refused "$WORK/c.json" root P0104 "home.certificates:" "a domain with certificates cluster whose name is not under .internal (built since: first-fifteen-minutes slice 5)"
-py route web members >"$WORK/c.json" && refused "$WORK/c.json" a R0205 "web.who:" "a route with who members"
+# who members is built (plans/first-fifteen-minutes.md, slice 7; scripts/first-admit.sh): this
+# route, with no gateway, is refused for that (R0206), and not as not built (R0205).
+py route web members >"$WORK/c.json" && refused "$WORK/c.json" a R0206 "web.gateway:" "a route with who members and no gateway"
+nx 2 plan -f "$WORK/c.json" --tenant a
+lacks "R0205" "the plan of a route with who members"
 py signin s1 >"$WORK/c.json" && refused "$WORK/c.json" root P0408 "s1:" "a sign_in put by a person"
 py volume restored '{"from_backup":"newest"}' >"$WORK/c.json" && refused "$WORK/c.json" a P0525 "restored.from_backup:" "a volume with from_backup"
 py target default https://backup.example.com/nextgen >"$WORK/c.json" && refused "$WORK/c.json" a P0209 "default:" "a backup_target outside the root tenant"
@@ -341,7 +335,7 @@ py tenant b '{"hostnames":["a.example.com","Not A Name"]}' >"$WORK/c.json" && re
 py tenant b '{"hostnames":["a.example.com","a.example.com"]}' >"$WORK/c.json" && refused "$WORK/c.json" root P0104 "b.hostnames[1]:" "a tenant given a name twice"
 nx 0 status --field last
 [ "$OUT" = "$B4" ] || fail "the store's index moved from $B4 to $OUT"
-say "PASS 2.3 L0.3 declared and not built, each refused at plan and by apply by name, the index staying $B4: domain certificates cluster (R0403), route who members (R0205), a person's sign_in (P0408), volume from_backup (P0525), a backup_target outside the root (P0209), a second one (R0902), one not https (R0903), one that passes every check (P0525), a volume backed up every 30 s (P0104), and a tenant's names: 17 of them, not a DNS name, twice (P0104)"
+say "PASS 2.3 L0.3 declared and not built, each refused at plan and by apply by name, the index staying $B4: a cluster domain outside .internal (P0104), a person's sign_in (P0408), volume from_backup (P0525), a backup_target outside the root (P0209), a second one (R0902), one not https (R0903), one that passes every check (P0525), a volume backed up every 30 s (P0104), and a tenant's names: 17 of them, not a DNS name, twice (P0104); route who members is built and refused only for what it lacks (R0206 here, no R0205)"
 
 # ======================================================================================
 step "5 What is accepted"
@@ -419,10 +413,41 @@ for p in 13; do
 	say "fake-a offering 10 to $p: $(grep -F 'welcomed ' "$WORK/fake.$p.log" | tail -1); volume a/data made and attached; $(say "$OUT" | grep -F 'session ' | head -1 | sed 's/^ *//')"
 	fake_down
 done
+# The built-in sign-in and members routes (plans/first-fifteen-minutes.md, slice 7) fill
+# SignIn.built_in and Route.members, so the code below is not searched for those two: a node at
+# 13 is shown to be sent neither, with a gateway that has a sign-in host, a members route and a
+# public one.
+printf '%s' "bm90LWEtcmVhbC10c2lnLWtleQ==" >"$WORK/tsig"
+nx 0 secret set tsig --tenant root <"$WORK/tsig"
+rm -f "$WORK/tsig"
+printf '{"changes":[
+	{"op":"put","kind":"gateway","name":"gw","fields":{"node":"%s","address":"192.0.2.10","sign_in_host":"sign-in.shapes.example.com"}},
+	{"op":"put","kind":"domain","name":"shapes","fields":{"domain":"shapes.example.com","dns":"rfc2136","credential":"tsig","dns_server":"127.0.0.1:1","dns_key_name":"k"}}]}' "$NODE" >"$WORK/edge.json"
+nx 0 apply -f "$WORK/edge.json" --tenant root
+printf '{"changes":[
+	{"op":"put","kind":"route","name":"web","fields":{"host":"web.shapes.example.com","to":"app","port":8080,"gateway":"gw"}},
+	{"op":"put","kind":"route","name":"open","fields":{"host":"open.shapes.example.com","to":"app","port":8080,"who":"public","gateway":"gw"}}]}' >"$WORK/routes.json"
+nx 0 apply -f "$WORK/routes.json" --tenant a
+NEXTGEN_TEST_HOOKS=1 NEXTGEN_TOKEN="$(cat "$WORK/token.node")" "$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node "$NODE" --dir "$A" \
+	--script "app=listen:8080" --protocol 10-13 --test-sign-ins-out "$WORK/sign-ins.13.json" >>"$WORK/fake.13b.log" 2>&1 &
+NPID=$!
+inlog 30 "$WORK/fake.13b.log" "route a/open open.shapes.example.com"
+end=$((SECONDS + 30))
+until cat "$D.out" "$D.err" | grep -qF "route a/web (web.shapes.example.com, who members) on gateway gw is not sent to node $NODE"; do
+	[ "$SECONDS" -ge "$end" ] && fail "the server does not say it withholds route web from node $NODE at 13: $(tail -3 "$D.err")"
+	sleep 0.2
+done
+sleep 1
+grep -F "route a/web" "$WORK/fake.13b.log" && fail "the fake node at 13 was sent the members route web"
+[ -s "$WORK/sign-ins.13.json" ] || fail "the fake node at 13 wrote no sign-ins file"
+grep -qF "built_in" "$WORK/sign-ins.13.json" && fail "the fake node at 13 was sent a built-in sign-in: $(cat "$WORK/sign-ins.13.json")"
+say "fake-a at 13, with gateway gw's sign-in host and routes web (members) and open (public): sent $(grep -F 'route a/open' "$WORK/fake.13b.log" | tail -1 | sed 's/^ *//'), and not route web nor any built-in sign-in (sign-ins sent: $(cat "$WORK/sign-ins.13.json"))"
+say "the server: $(cat "$D.out" "$D.err" | grep -F 'route a/web (web.shapes.example.com, who members)' | tail -1 | sed 's/^.*node '"$NODE"': //')"
+fake_down
 # The slices that build these fields now fill them (the node takes a backup, a tenant's CPU
 # share, the gateway's built-in sign-in), so the search of the code for a filled field is gone:
 # the fake node held to version 13, above, is the check that an older node is sent none.
-say "PASS 2.4 L0.4 a fake node held to version 13 holds a session against release 10 and is sent nothing version 14 adds: no instance's tenant, no backup or restore order (the pins of versions 10 to 13 are unmoved, step 1)"
+say "PASS 2.4 L0.4 a fake node held to version 13 holds a session against release 10 and is sent nothing version 14 adds: no instance's tenant, no backup or restore order, no members route and no built-in sign-in (the pins of versions 10 to 13 are unmoved, step 1)"
 nx 0 status --field undeclared_reads
 [ "$OUT" = 0 ] || fail "undeclared reads: $OUT"
 stop
@@ -447,7 +472,8 @@ if [ "${SHAPES_SCRIPTS:-1}" = 1 ]; then
 		ran="$ran $name"
 	}
 	run_script stage1.sh bash scripts/stage1.sh
-	run_script groups.sh bash scripts/groups.sh fake
+	# Without its release 8 store: step 3 shows release 10 refusing one.
+	run_script groups.sh env GROUPS_NO_R8=1 bash scripts/groups.sh fake
 	if [ "$ran" = " stage1.sh groups.sh" ]; then
 		say "PASS 2.5 T0.4 scripts/stage1.sh and the fake node steps of scripts/groups.sh pass on release 10 (the gate runs the rest)"
 	else

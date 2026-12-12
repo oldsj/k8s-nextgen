@@ -643,9 +643,14 @@ func SeedDeclarations() []Declaration {
 			Diagnoses: []string{"R0501"}},
 		// An identity provider: its recorded description and keys are what the issuer serves,
 		// and the sign-in key has one version per rotation. provider_metadata is the step
-		// record. A route: R0212 while its gateway's node cannot be sent it.
-		{Name: "sign-in", Runs: RunsRuntime, ActsOn: []string{"identity_provider", "route"},
+		// record. A route: R0212 while its gateway's node cannot be sent it. A gateway with a
+		// sign-in host: the sign-in key exists, for the built-in sign-in. A sign_in: its node is
+		// sent the set again when it is made and at its end (plans/first-fifteen-minutes.md,
+		// slice 7).
+		{Name: "sign-in", Runs: RunsRuntime, ActsOn: []string{"identity_provider", "route", "gateway", "sign_in"},
 			Reads: cat(
+				rd("gateway", "self", false, FieldState, "sign_in_host"),
+				rd("sign_in", "self", false, FieldState, "ends"),
 				// attempt_rev compares the provider's revision, so any change to it is read.
 				rd("identity_provider", "self", false, FieldAny, FieldState, "issuer", "ca", "key_rotations"),
 				rd("provider_metadata", "field:provider", true, FieldState, "provider", "issuer", "authorization_endpoint", "token_endpoint",
@@ -660,7 +665,8 @@ func SeedDeclarations() []Declaration {
 			Writes:   []string{"provider_metadata", "diagnosis"},
 			Due: []DeclDue{
 				{Kind: "provider_metadata", Field: "due_ms", Form: "field", Clock: "running"},
-				{Kind: "provider_metadata", Field: FieldState, Form: "period", Clock: "running"}},
+				{Kind: "provider_metadata", Field: FieldState, Form: "period", Clock: "running"},
+				{Kind: "sign_in", Field: "ends", Form: "field", Clock: "wall"}},
 			Checks:    []DeclCheck{{System: "issuer", PeriodMs: IssuerPeriodMs}},
 			Diagnoses: []string{"R0601", "R0602", "R0603", "R0604", "R0606", "R0212"}},
 		{Name: "records", Runs: RunsTimed, Writes: []string{"dns_record", "diagnosis"}},

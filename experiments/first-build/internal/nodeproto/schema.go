@@ -150,12 +150,14 @@ type BuiltInSignIn struct {
 
 // LiveSignIn is one admitted sign-in (version 14): the sign_in object's identity, which a
 // browser's sealed value names, the person it signs in, for the members check and the
-// header the gateway passes on, and when it ends, RFC 3339.
+// header the gateway passes on, when it ends, RFC 3339, and the code `sign-in admit` was
+// given, which the gateway matches against the code it derived for a waiting browser.
 type LiveSignIn struct {
 	ID         ident.ID `json:"id"`
 	Person     ident.ID `json:"person"`
 	PersonName string   `json:"person_name"` // the actor's name, for the header and for logs
 	Ends       string   `json:"ends"`
+	Code       string   `json:"code"` // eight characters of derive.SignInCodeAlphabet, upper case
 }
 
 // SignInKey is one gateway key (version 9): 32 bytes derived from one version of the

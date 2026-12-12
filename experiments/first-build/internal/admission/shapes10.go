@@ -24,7 +24,7 @@ const (
 	// CodeNotBuilt refuses a value that release 10 declares and does not build.
 	CodeNotBuilt = "P0525"
 	// CodeSignInWriter refuses a person's write of a sign_in: only `sign-in admit` writes one
-	// (plans/first-fifteen-minutes.md, decisions 4 and 6), and release 10 has no admit path.
+	// (plans/first-fifteen-minutes.md, decisions 4 and 6), and `sign-in end` deletes one (evaluate.go).
 	CodeSignInWriter = "P0408"
 
 	// Given out, raised by a later slice.
@@ -43,14 +43,6 @@ func checkShapes10(root store.Tenant, objs []*pending, add func(kinds.Rejection)
 			continue
 		}
 		name := pd.row.Name
-		switch pd.kr.Name {
-		case "sign_in":
-			if pd.kr.Tenant == root.ID {
-				add(kinds.Rejection{Code: CodeSignInWriter, Object: name,
-					Message: "a sign_in is written only by `nextgen sign-in admit`, and release 10 has no admit path: a gateway's built-in sign-in is declared and not built (plans/first-fifteen-minutes.md, slice 7)"})
-			}
-			continue
-		}
 		if pd.row.Op == entry.Retire {
 			continue
 		}

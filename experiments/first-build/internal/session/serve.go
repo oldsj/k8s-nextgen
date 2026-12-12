@@ -749,7 +749,7 @@ func (r *Registry) assign(n *node, c *conn) {
 	}
 	// The last set sent is remembered as a digest, so no second copy of a key or a secret's
 	// value is kept for the comparison.
-	signIns := r.signIns(n, sis, signKey, withheld)
+	signIns := r.signIns(n, sis, signKey, withheld, c.protocol)
 	// Declared files (files.go): none to an agent below version 12, and none for the instances
 	// whose files would take the set past one frame.
 	filesForVersion(set, c.protocol)

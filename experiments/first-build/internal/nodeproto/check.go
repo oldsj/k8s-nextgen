@@ -245,8 +245,11 @@ var Pinned = map[int]string{
 	13: "sha256:3094d3c3c78f65763ae3e1dd11fce168725a9627744c93ae94750d35ef6fa7e6",
 	// 14 adds SignIn.built_in (BuiltInSignIn, LiveSignIn), Route.members, Assignment.tenant,
 	// Volume.backup and Volume.restore (BackupOrder, RestoreOrder, Repository) and
-	// Report.backups (BackupRun).
-	14: "sha256:6bba94f7c0bf0003d6877cad522bb487ffc1a509331b886cd459e59c45f508aa",
+	// Report.backups (BackupRun). LiveSignIn.code was added in place while release 10 was
+	// open (plans/first-fifteen-minutes.md, slice 7); the shapes' first pin was
+	// sha256:6bba94f7c0bf0003d6877cad522bb487ffc1a509331b886cd459e59c45f508aa, and no
+	// released agent spoke it.
+	14: "sha256:86e44a6b934af2d57b17b0c5d15e5e30dd493bf2efb7ca669bc310a0ed71a85a",
 }
 
 // Newest is the newest pinned version. Stage 2's step 8 asks for a version above it.

@@ -46,6 +46,7 @@ Next free at release 9 were P0525, R0116 and Q0105. R codes are numbered by thei
 | first-fifteen-minutes | `R02XB` | **R0216** | `certificate: shared` under the cluster's own domain | `route` | slice 5 |
 | first-fifteen-minutes | `R02XC` | **R0704** | the gateway's address is not on its node (decision 18) | `gateway` | slice 5 |
 | first-fifteen-minutes | - | **P0408** | a `sign_in` is written only by `sign-in admit` | Go | this slice |
+| first-fifteen-minutes | `Q01XX` | **Q0105** | the 65th live sign-in of one person | Go | slice 7 |
 | two-tenants | `P04xx` (G2) | **P0407** | an object refers to a secret another actor wrote | Go | G2 |
 | two-tenants | `R02xx` (G3) | **R0217** | a host under a name given to another tenant | `route` | G3 |
 | two-tenants | `R02xx` (G3) | **R0218** | a tenant given names routes a host outside them | `route` | G3 |

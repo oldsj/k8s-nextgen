@@ -227,18 +227,25 @@ func (e *edge) checkGatewaySignIn(pd *pending) error {
 	for _, d := range doms {
 		names = append(names, view.FStr(e.dom, d, kinds.DomainName))
 	}
+	// A domain obtains certificates by DNS challenge, or from the cluster's own authority
+	// (plans/first-fifteen-minutes.md, decision 1: the first-run gateway's sign-in host is under
+	// the cluster's own domain).
+	issues := func(d store.Object) bool {
+		c := view.FStr(e.dom, d, kinds.DomainCertificates)
+		return c == "dns-challenge" || c == "cluster"
+	}
 	domain, covered := derive.CertificateFor(host, names)
-	ok := covered && host != domain && view.FStr(e.dom, doms[slices.Index(names, domain)], kinds.DomainCertificates) == "dns-challenge"
+	ok := covered && host != domain && issues(doms[slices.Index(names, domain)])
 	if !ok {
 		// Suggest a host under the domain that holds this one, else under any declared domain.
 		instead := ""
 		for i, d := range doms {
-			if view.FStr(e.dom, d, kinds.DomainCertificates) == "dns-challenge" && (names[i] == domain || instead == "") {
+			if issues(d) && (names[i] == domain || instead == "") {
 				instead = derive.SignInHostFor(names[i])
 			}
 		}
 		if instead == "" {
-			instead = "sign-in.<a domain declared in the root tenant, with certificates: dns-challenge>"
+			instead = "sign-in.<a domain declared in the root tenant, with certificates: dns-challenge or cluster>"
 		}
 		e.refuseOn(e.gw, name, "sign_in_host", "R0701", map[string]string{"host": host, "instead": instead})
 	}
@@ -261,6 +268,7 @@ func (e *edge) checkGatewaySignIn(pd *pending) error {
 		lines := []string{
 			fmt.Sprintf("sign-in host: https://%s serves only the provider's callback, with the certificate of domain %s; no route may take this host", host, domain),
 			fmt.Sprintf("  register %s at the identity provider, once; every signed-in route on this gateway uses it", derive.SignInCallback(host)),
+			fmt.Sprintf("  with no identity provider declared, it serves the page that shows a browser a code of %d characters instead, for `nextgen sign-in admit`", derive.SignInCodeLen),
 		}
 		if was != "" && was != host {
 			lines = append(lines, fmt.Sprintf("  the sign-in host changes from %s: until the provider is given the new redirect URI, every new sign-in fails; sign-ins already made keep working", was))
@@ -271,8 +279,9 @@ func (e *edge) checkGatewaySignIn(pd *pending) error {
 }
 
 // checkRouteSignIn checks a route against sign-in: its host is no gateway's sign-in host
-// (R0209), and with who signed-in an identity provider is declared (R0210) and its gateway has
-// a sign-in host (R0211). It returns what plan prints under a signed-in route.
+// (R0209), and with who signed-in or members its gateway has a sign-in host (R0211). A
+// signed-in route that names groups needs an identity provider (R0210): the built-in sign-in
+// knows no groups. It returns what plan prints under a route that needs sign-in.
 func (e *edge) checkRouteSignIn(pd *pending, host, gwName string, gw store.Object, gwFound bool, domain string) ([]string, error) {
 	name, o := pd.row.Name, pd.object()
 	hosts, err := e.signInHosts()
@@ -283,15 +292,16 @@ func (e *edge) checkRouteSignIn(pd *pending, host, gwName string, gw store.Objec
 		e.refuse(name, "host", "R0209", map[string]string{"host": host, "gateway": g})
 	}
 	groups := e.checkRouteGroups(pd) // P0524 on a route that is not signed-in (groups.go)
-	if view.FStr(pd.kr, o, kinds.RouteWho) != "signed-in" {
+	who := view.FStr(pd.kr, o, kinds.RouteWho)
+	if who != "signed-in" && who != "members" {
 		return nil, nil
 	}
 	ps, err := e.rootObjects(e.idp)
 	if err != nil {
 		return nil, err
 	}
-	if len(ps) == 0 {
-		e.refuse(name, "who", "R0210", map[string]string{"tenant": e.t.Path})
+	if len(ps) == 0 && len(groups) > 0 {
+		e.refuse(name, "groups", "R0210", map[string]string{"tenant": e.t.Path})
 	}
 	signInHost := ""
 	if gwFound {
@@ -304,8 +314,25 @@ func (e *edge) checkRouteSignIn(pd *pending, host, gwName string, gw store.Objec
 				"callback": derive.SignInCallback(derive.SignInHostFor(under))})
 		}
 	}
-	if len(ps) == 0 || signInHost == "" {
+	if signInHost == "" {
 		return nil, nil
+	}
+	// The built-in sign-in, and members (plans/first-fifteen-minutes.md, decisions 4 and 5).
+	if who == "members" || len(ps) == 0 {
+		b := derive.BuiltInSignIn{Gateway: gwName, Host: signInHost, Who: who, Tenant: e.t.Path}
+		if len(ps) > 0 {
+			b.Provider = ps[0].Name
+		}
+		if who == "members" {
+			ms, err := view.Members(e.v, e.t)
+			if err != nil {
+				return nil, err
+			}
+			for _, m := range ms {
+				b.Members = append(b.Members, m.Name)
+			}
+		}
+		return derive.RouteBuiltInLines(b), nil
 	}
 	pkr, err := e.v.KindRev(ps[0].KindRev)
 	if err != nil {

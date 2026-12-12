@@ -372,8 +372,8 @@ func (c *Controllers) follow(read func() (store.View, error), kr kinds.KindRev, 
 
 // pathFn walks a path's named function from the changed row o (kinds.PathFns):
 //
-//	sign-in-key  the root tenant's secret sign-in-key leads to every identity provider; any
-//	             other secret leads nowhere
+//	sign-in-key  the root tenant's secret sign-in-key leads to every identity provider and
+//	             every gateway; any other secret leads nowhere
 //	routes       every route in every tenant
 //
 // Objects that are retired are left out.
@@ -397,7 +397,11 @@ func (c *Controllers) pathFn(read func() (store.View, error), fn string, o store
 	}
 	switch fn {
 	case "sign-in-key":
-		err = list(c.k.Root, c.k.IdentityProvider.Kind)
+		// And every gateway: one with a sign-in host makes the key for the built-in sign-in
+		// (plans/first-fifteen-minutes.md, slice 7).
+		if err = list(c.k.Root, c.k.IdentityProvider.Kind); err == nil {
+			err = list(c.k.Root, c.k.Gateway.Kind)
+		}
 	case "routes":
 		var ts []store.Tenant
 		if ts, err = view.Tenants(v, c.k); err == nil {

@@ -137,6 +137,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/secret/reveal", s.auth(authz.Apply, s.secretReveal))
 	mux.HandleFunc("GET /v1/secret/show", s.authAs(authz.Read, true, s.secretShow)) // for admin only (secrets.go)
 	mux.HandleFunc("GET /v1/secret/list", s.authAs(authz.Read, true, s.secretList))
+	mux.HandleFunc("POST /v1/sign-in/admit", s.auth(authz.Read, s.signInAdmit)) // plans/first-fifteen-minutes.md, slice 7 (signin.go)
+	mux.HandleFunc("GET /v1/sign-in/list", s.auth(authz.Read, s.signInList))
+	mux.HandleFunc("POST /v1/sign-in/end", s.auth(authz.Read, s.signInEnd))
 	if s.Nodes != nil {
 		mux.HandleFunc("GET "+nodeproto.Path, s.connect)
 		mux.HandleFunc("GET /v1/node", s.auth(authz.Read, s.node))

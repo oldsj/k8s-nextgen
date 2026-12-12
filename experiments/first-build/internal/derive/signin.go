@@ -218,18 +218,97 @@ func ReservedSecret(name string) string {
 
 // Unserved names the first of a route's who and where that this release cannot serve, with
 // the ability it needs and the fix. setting is "" when the release serves both. Nothing is
-// served with less than the route declares, so plan refuses the route instead.
+// served with less than the route declares, so plan refuses the route instead. Every who is
+// served: public, signed-in, and members (plans/first-fifteen-minutes.md, slice 7).
 func Unserved(who, where string) (setting, value, ability, fix string) {
-	switch who {
-	case "members":
-		// Sign-in at the gateway is built (plans/c4-sign-in.md); the member list is not. This is
-		// the one place that says which who values are served: public and signed-in.
-		return "who", who, "the tenant's member list",
-			"set who to signed-in to serve anyone the identity provider signs in, or to public to serve everyone who can reach the gateway's private address"
-	}
 	if where == "internet" {
 		return "where", where, "a gateway class that is reachable from the internet",
 			"set where to private; the built-in gateway listens on a private address only"
 	}
 	return "", "", "", ""
+}
+
+// The built-in sign-in (plans/first-fifteen-minutes.md, decisions 4, 5 and 6): with no identity
+// provider declared, a gateway's sign-in host shows a browser a code, and a person who holds a
+// token admits it with `nextgen sign-in admit CODE`. The gateway derives the code; the control
+// plane checks only its form, and sends it back with the sign-in it admits.
+const (
+	// SignInCodeAlphabet is what a code is made of: upper-case letters and digits with 0, O, 1,
+	// I and L left out, so a code read off a screen is typed back the same.
+	SignInCodeAlphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+	// SignInCodeLen is a code's length: 31^8 codes, about 40 bits.
+	SignInCodeLen = 8
+	// SignInLifetimeMs is how long an admitted sign-in lasts: 12 hours, the identity
+	// provider's default.
+	SignInLifetimeMs = 12 * 60 * 60 * 1000
+	// MaxLiveSignIns is how many sign-ins one person may have live at once.
+	MaxLiveSignIns = 64
+)
+
+// SignInCode is a code as a person typed it, in the form the gateway derives and the sign-in
+// stores: lower case is raised, and one hyphen or space after the fourth character is dropped.
+// ok is false for anything else that is not SignInCodeLen characters of SignInCodeAlphabet.
+func SignInCode(typed string) (code string, ok bool) {
+	c := strings.ToUpper(strings.TrimSpace(typed))
+	if len(c) == SignInCodeLen+1 && (c[4] == '-' || c[4] == ' ') {
+		c = c[:4] + c[5:]
+	}
+	if len(c) != SignInCodeLen {
+		return "", false
+	}
+	for i := 0; i < len(c); i++ {
+		if !strings.ContainsRune(SignInCodeAlphabet, rune(c[i])) {
+			return "", false
+		}
+	}
+	return c, true
+}
+
+// BuiltInSignIn is what the lines of a route served by the built-in sign-in need.
+type BuiltInSignIn struct {
+	Gateway, Host string   // the route's gateway and its sign-in host
+	Who           string   // signed-in or members
+	Tenant        string   // the route's tenant, as a path
+	Members       []string // the members' names, for a members route
+	Provider      string   // an identity provider that is declared: the gateway uses it, not the code page
+}
+
+// MembersShown is how many members plan names before it counts the rest.
+const MembersShown = 16
+
+// RouteBuiltInLines are what plan prints under a route whose who is members, or signed-in
+// with no identity provider declared: who is let in, where and how they sign in, and the
+// limits of both.
+func RouteBuiltInLines(b BuiltInSignIn) []string {
+	var lines []string
+	if b.Who == "members" {
+		names := "none"
+		if len(b.Members) > 0 {
+			shown := b.Members[:min(len(b.Members), MembersShown)]
+			names = strings.Join(shown, ", ")
+			if n := len(b.Members) - len(shown); n > 0 {
+				names += fmt.Sprintf(" and %d more", n)
+			}
+		}
+		lines = append(lines,
+			fmt.Sprintf("who: members: persons with a grant, of any role but node, on tenant %s or a tenant above it; today %d: %s", b.Tenant, len(b.Members), names),
+			"  its limits: only a person whose token holds on the root can admit a browser, so every person who can sign in today is a member of every members route: members does not yet tell people apart by tenant; a signed-in person who is not a member gets 403",
+			"  a person stops being a member when their grant is removed, and their sign-ins are then sent to no gateway")
+		if b.Provider != "" {
+			lines = append(lines, fmt.Sprintf("  identity provider %s is declared, so the sign-in host sends people to it; nobody it signs in is a member, and this route admits nobody until a provider's person can be one", b.Provider))
+		}
+	} else {
+		lines = append(lines, "who: signed-in: any person whose browser a token holder admitted; with no identity provider declared, that is a person who holds a token on this cluster, each admitting their own browser")
+	}
+	if b.Provider == "" {
+		lines = append(lines,
+			fmt.Sprintf("sign-in: at https://%s on gateway %s, which shows a browser a code of %d characters; a person who holds a token admits it with `nextgen sign-in admit CODE`", b.Host, b.Gateway, SignInCodeLen),
+			fmt.Sprintf("  its limits: a sign-in lasts %s, at most %d live for one person; `nextgen sign-in end ID` ends one at once, and removing a person's token ends all of theirs", Lifetime(SignInLifetimeMs), MaxLiveSignIns),
+			"  its limits: anyone who can load the sign-in page can ask a token holder to admit their code; admit says who is signed in and for how long, and cannot say which browser asked")
+	}
+	reach := "  a node whose agent does not enforce sign-in, or speaks node protocol below version 14, is not sent this route, and does not serve it"
+	if b.Who != "members" {
+		reach = "  a node whose agent does not enforce sign-in is not sent this route; one that speaks node protocol below version 14 is sent no code page, and answers 503 on it"
+	}
+	return append(lines, fmt.Sprintf("  the gateway keeps the path %s on this host for itself", SignInPrefix), reach)
 }

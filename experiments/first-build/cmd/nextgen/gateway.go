@@ -58,6 +58,8 @@ var (
 	_ = map[bool]int{false: 0, gateway.SignInDonePath == derive.SignInDonePath: 1}
 	_ = map[bool]int{false: 0, gateway.SignOutPath == derive.SignOutPath: 1}
 	_ = map[bool]int{false: 0, gateway.HeaderUser == derive.HeaderUser: 1}
+	_ = map[bool]int{false: 0, gateway.CodeAlphabet == derive.SignInCodeAlphabet: 1}
+	_ = map[bool]int{false: 0, gateway.CodeLength == derive.SignInCodeLen: 1}
 	_ = map[bool]int{false: 0, gateway.HeaderSubject == derive.HeaderSubject: 1}
 	_ = map[bool]int{false: 0, gateway.HeaderIssuer == derive.HeaderIssuer: 1}
 	_ = map[bool]int{false: 0, gateway.HeaderEmail == derive.HeaderEmail: 1}

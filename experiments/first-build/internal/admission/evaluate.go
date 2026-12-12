@@ -201,6 +201,12 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			reject(CodeSecretOnly, c.Name, "", "secret objects are written by nextgen secret set only, which keeps the value out of the store")
 			continue
 		}
+		// A sign_in is written by `sign-in admit` and deleted by `sign-in end`, each inside the
+		// server (signin.go, plans/first-fifteen-minutes.md, slice 7). No token carries the flag.
+		if kr.Name == "sign_in" && kr.Tenant == root.ID && !p.SignInAdmit {
+			reject(CodeSignInWriter, c.Name, "", "a sign_in is written only by `nextgen sign-in admit`, for the person whose own token sent it, and deleted only by `nextgen sign-in end`")
+			continue
+		}
 		if (c.Kind == "actor" || c.Kind == "grant" || c.Kind == "node") && !p.Release {
 			reject(CodeEnrolOnly, c.Name, "", "%s objects are written by enrolment only, from the token file at start", c.Kind)
 			continue
@@ -287,7 +293,7 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			// values would stay in the provider under its name.
 			// A gateway's delete is planned so that the routes and tenants that name it refuse
 			// it by the one rule (plans/typed-references.md, slice 3).
-			if !own && kr.Name != "workload" && kr.Name != "volume" && kr.Name != "route" && kr.Name != "domain" && kr.Name != "gateway" && kr.Name != "secret" && kr.Name != "backup_target" && !(p.Release && (kr.Name == "actor" || kr.Name == "grant" || kr.Name == "node")) {
+			if !own && kr.Name != "workload" && kr.Name != "volume" && kr.Name != "route" && kr.Name != "domain" && kr.Name != "gateway" && kr.Name != "secret" && kr.Name != "backup_target" && !(p.Release && (kr.Name == "actor" || kr.Name == "grant" || kr.Name == "node")) && !(p.SignInAdmit && kr.Name == "sign_in") {
 				reject(kinds.CodeKindChange, c.Name, "", "delete exists for workloads, volumes, routes, domains, gateways, the backup target and the kinds a tenant below the root declares only in this stage, not %s", kr.Name)
 				continue
 			}

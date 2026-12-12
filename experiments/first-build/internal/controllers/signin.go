@@ -23,7 +23,13 @@ import (
 )
 
 // controller:sign-in (plans/c4-sign-in.md, D6 and D8; plans/controllers.md, slice 5). It runs
-// on the runtime, for one object at a time: an identity provider, or a route.
+// on the runtime, for one object at a time: an identity provider, a route, a gateway or a
+// sign_in. The last two are the built-in sign-in's (plans/first-fifteen-minutes.md, slice 7):
+//   - a gateway with a sign-in host: the sign-in key exists, as step 1 below writes it, with no
+//     identity provider needed;
+//   - a sign_in: the nodes are sent the change at once (a kick of the sessions), and again at
+//     its end, a due on the wall clock, so that a gateway stops being sent it then. The object
+//     is not deleted: it is its person's, and its person's next admit or end deletes it.
 //
 // For an identity provider, in this order, one step an invocation:
 //
@@ -103,10 +109,126 @@ func (c *Controllers) reconcileSignIn(in *invocation) error {
 	if err != nil {
 		return err
 	}
-	if kr.Name == "route" {
+	switch kr.Name {
+	case "route":
 		return c.signInRoute(in)
+	case "gateway":
+		return c.signInGateway(in)
+	case "sign_in":
+		return c.signInEntry(in, kr)
 	}
 	return c.signInProvider(in, kr)
+}
+
+// wall is the wall clock as the controller's function reads it: a what-if's one reading of
+// it, or the clock.
+func (in *invocation) wall() time.Time {
+	if in.reading != nil {
+		return in.reading.wall
+	}
+	return time.Now()
+}
+
+// kick sends each node's set again now, not at its next keepalive: from an invocation that is
+// applied, never from one evaluated for explain or a what-if.
+func (in *invocation) kick() {
+	if in.dry == nil && in.reading == nil && in.c.o.Sessions != nil {
+		in.c.o.Sessions.Kick()
+	}
+}
+
+// signInGateway is the controller for one gateway (plans/first-fifteen-minutes.md, slice 7):
+// a gateway with a sign-in host has a sign-in key to derive its keys from, for the built-in
+// sign-in, whether or not an identity provider is declared. While none is, nothing else makes
+// the key. The key is written as in step 1 of an identity provider, one version, and only when
+// the control plane has no usable key; a rotation is still an identity provider's
+// key_rotations.
+func (c *Controllers) signInGateway(in *invocation) error {
+	k, v, o := c.k, in.v, in.o
+	if o.State != store.Live {
+		return in.nothing("gateway %s is deleted", o.Name)
+	}
+	host := view.FStr(k.Gateway, o, kinds.GatewaySignInHost)
+	if host == "" {
+		return in.nothing("gateway %s has no sign-in host, so it needs no sign-in key", o.Name)
+	}
+	opt := c.signInOptions(in.ctl)
+	if opt.Secrets == nil {
+		return in.nothing("this control plane has no secret provider, so it keeps no sign-in key")
+	}
+	if held, _ := restore.Held(); held && (in.dry != nil || c.held("sign-in")) {
+		return in.waitLive("until a person says this control plane is the live one: it was restored from a backup, and until then it writes no sign-in key")
+	}
+	key := view.ReadSignInKey(v, k, derive.SignInKeySecret)
+	if key.Usable() {
+		return in.nothing("gateway %s has sign-in host %s, and the sign-in key is at version %d", o.Name, host, key.Latest)
+	}
+	if key.Exists && key.Foreign && len(key.ForeignLive) > 0 {
+		return in.waitRead("secret", "versions", "for each version of secret %s that %s wrote to be destroyed: a key someone chose is never used, and gateway %s is sent no sign-in meanwhile",
+			derive.SignInKeySecret, key.Writer, o.Name)
+	}
+	return c.writeSignInKey(in, key, key.Latest+1, fmt.Sprintf("gateway %s has sign-in host %s", o.Name, host))
+}
+
+// writeSignInKey writes version key.Latest+1 of the sign-in key, where want is the version the
+// key is to reach and why says who asked. The key is one secret for every provider and gateway,
+// and two of them are two invocations that may run at once. One writes at a time, and reads the
+// key again first: when another invocation wrote the version meanwhile, its entry invokes this
+// one again.
+func (c *Controllers) writeSignInKey(in *invocation, key view.SignInKey, want int64, why string) error {
+	if !in.outside("write version %d of the sign-in key, secret %s in the root tenant, which is to be at version %d (%s): %d random bytes, shown to nobody",
+		key.Latest+1, derive.SignInKeySecret, want, why, derive.SignInKeyBytes) {
+		return nil
+	}
+	opt := c.signInOptions(in.ctl)
+	in.v.Close() // the secret's changeset needs a reader
+	c.signInKeyMu.Lock()
+	defer c.signInKeyMu.Unlock()
+	fresh, err := c.o.Store.Read(in.ctx, c.o.Budget)
+	if err != nil {
+		return err
+	}
+	now := view.ReadSignInKey(fresh, c.k, derive.SignInKeySecret)
+	fresh.Close()
+	if now.Latest != key.Latest {
+		return nil
+	}
+	b := make([]byte, derive.SignInKeyBytes)
+	if _, err := rand.Read(b); err != nil {
+		return err
+	}
+	text := []byte(base64.StdEncoding.EncodeToString(b))
+	clear(b)
+	n, err := opt.Secrets.Write(in.ctx, signInP, "root", derive.SignInKeySecret, text)
+	clear(text)
+	if err != nil {
+		c.o.Logf("controller:sign-in: the sign-in key: %v", err)
+		return fmt.Errorf("the sign-in key was not written: %w", err)
+	}
+	c.o.Logf("controller:sign-in: the sign-in key, secret %s, is at version %d of %d (%d random bytes; the value is shown to nobody)",
+		derive.SignInKeySecret, n, want, derive.SignInKeyBytes)
+	return nil // the secret's change invokes this controller again
+}
+
+// signInEntry is the controller for one sign_in (plans/first-fifteen-minutes.md, decision 6):
+// the gateways are sent the set of live sign-ins again when one is made, and at its end, so a
+// node holds a new one within a second and drops an ended one at once. A sign-in past its end
+// is not sent (view.LiveSignIns); its object stays until its person admits again or ends it,
+// since only its writer may delete it. A deleted one is kicked by the feed's tombstone.
+func (c *Controllers) signInEntry(in *invocation, kr kinds.KindRev) error {
+	o := in.o
+	if o.State != store.Live {
+		return in.nothing("sign-in %s is deleted, and its gateways are sent the set without it", o.ID)
+	}
+	ends, now := view.SignInEnds(kr, o), in.wall()
+	in.kick()
+	if !now.Before(ends) {
+		return in.nothing("sign-in %s ended at %s, and its gateways are sent the set without it; its person's next admit deletes it, or `nextgen sign-in end %s`",
+			o.ID, ends.UTC().Format(time.RFC3339), o.ID)
+	}
+	in.waitUntil(time.Duration(in.running())+ends.Sub(now), "sign_in", "ends", "field",
+		fmt.Sprintf("sign-in %s ends at %s, and its gateways are then sent the set without it", o.ID, ends.UTC().Format(time.RFC3339)))
+	return nil
 }
 
 // endDiagnosis is the row that ends an open diagnosis.
@@ -173,40 +295,7 @@ func (c *Controllers) signInProvider(in *invocation, kr kinds.KindRev) error {
 	// base + 1 + key_rotations, where base is the last version it did not write. Plan lets
 	// key_rotations rise by one a change, so this is one write for each change.
 	if want := key.Base + 1 + rotations; key.Latest < want {
-		if !in.outside("write version %d of the sign-in key, secret %s in the root tenant, which is to be at version %d: %d random bytes, shown to nobody",
-			key.Latest+1, derive.SignInKeySecret, want, derive.SignInKeyBytes) {
-			return nil
-		}
-		in.v.Close() // the secret's changeset needs a reader
-		// The key is one secret for every provider, and two providers are two invocations
-		// that may run at once. One writes at a time, and reads the key again first: when
-		// another invocation wrote the version meanwhile, its entry invokes this one again.
-		c.signInKeyMu.Lock()
-		defer c.signInKeyMu.Unlock()
-		fresh, err := c.o.Store.Read(in.ctx, c.o.Budget)
-		if err != nil {
-			return err
-		}
-		now := view.ReadSignInKey(fresh, k, derive.SignInKeySecret)
-		fresh.Close()
-		if now.Latest != key.Latest {
-			return nil
-		}
-		b := make([]byte, derive.SignInKeyBytes)
-		if _, err := rand.Read(b); err != nil {
-			return err
-		}
-		text := []byte(base64.StdEncoding.EncodeToString(b))
-		clear(b)
-		n, err := opt.Secrets.Write(in.ctx, signInP, "root", derive.SignInKeySecret, text)
-		clear(text)
-		if err != nil {
-			c.o.Logf("controller:sign-in: the sign-in key: %v", err)
-			return fmt.Errorf("the sign-in key was not written: %w", err)
-		}
-		c.o.Logf("controller:sign-in: the sign-in key, secret %s, is at version %d of %d (%d random bytes; the value is shown to nobody)",
-			derive.SignInKeySecret, n, want, derive.SignInKeyBytes)
-		return nil // the secret's change invokes this controller again
+		return c.writeSignInKey(in, key, want, "identity provider "+name+"'s key_rotations")
 	}
 	if code == "R0606" {
 		return in.decide(admission.Decision{Tenant: o.Tenant, RequestID: ident.New(), Target: o.ID,
@@ -434,7 +523,7 @@ func (c *Controllers) signInRoute(in *invocation) error {
 	}
 	const noNeed = "the node's agent supports sign-in, or the route no longer needs it"
 	who := view.FStr(k.Route, o, kinds.RouteWho)
-	if who != "signed-in" {
+	if who != "signed-in" && who != "members" { // a members route needs sign-in too (slice 7)
 		if open {
 			return ends("ready", noNeed)
 		}

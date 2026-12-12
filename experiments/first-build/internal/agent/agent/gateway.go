@@ -359,10 +359,9 @@ func (ag *Agent) gatewaySignIns(served []nodeproto.Gateway) ([]gateway.SignIn, [
 			for _, l := range s.BuiltIn.Live {
 				e.BuiltIn.Live = append(e.BuiltIn.Live, gateway.LiveSignIn{ID: l.ID.String(), Person: l.Person.String(),
 					PersonName: l.PersonName, Ends: l.Ends,
-					// TODO(first7): when LiveSignIn.Code is on main, uncomment the next line. Until
-					// then no code reaches the gateway, so a browser's code is never admitted on a
-					// real node; the test hook carries it (scripts/first-gateway.sh).
-					// Code: l.Code,
+					// The code the person admitted (node protocol 14, slice 7): the gateway
+					// lets in the browser it showed that code to.
+					Code: l.Code,
 				})
 			}
 			out = append(out, e)

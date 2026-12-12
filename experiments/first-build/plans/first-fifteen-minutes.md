@@ -1045,3 +1045,150 @@ One command, and its undoing. Built on `964d386`, release 10, with no Go change 
 **Not verified.** arm64; `--unsupported` on another system; `--address`; an IPv6-only machine; a machine with some of the packages already installed; apt failing part way; `--purge` keeping packages that another package needs; the refusal on a machine marked live; that a logical volume is never removed (there is no volume group on the machine; `install.sh` is unchanged and never removes one); a newer bundle of the same release over an older one; the enrolment timeout.
 
 **Sentences for the ADRs and `CONTEXT.md`.** None.
+## Build log: slice 7
+
+`sign-in admit`, and members: the control plane's half of decisions 4, 5 and 6. Built on `964d386`, release 10, on one laptop, with fake nodes and no gateway. **The sign-in controller's declaration changed, so release 10 now refuses a release 8 or 9 store at start (P0522).** Release 10 was open and no install that keeps its store had taken it, so the seed was amended in place.
+
+**Built.**
+
+- `nextgen sign-in admit CODE`, `sign-in list` and `sign-in end ID` (`internal/cli/signin.go`; the API in `internal/api/signin.go`: `POST /v1/sign-in/admit`, `GET /v1/sign-in/list`, `POST /v1/sign-in/end`).
+  - `admit` first sends a dry run and prints `admit the browser that shows this code as PERSON, until T, on gateway G`, then asks `admit? [y/N]`. On a yes it writes and prints `admitted: sign-in NAME (ID) for PERSON, until T, on gateway G; N live`. `--yes` is for scripts.
+  - `list` shows the person's own sign-ins, or everyone's with `--all`: made, live or ended, and the end. It never shows the code.
+  - `end` deletes one of the person's own sign-ins.
+- The admit path (`internal/admission/signinadmit.go`). One write turn does five things: checks the person's grant; counts their live sign-ins; refuses the sixty-fifth (Q0105); puts one `sign_in` with the person, the code, `made` (now, to the second) and `ends` (12 hours later); and deletes the person's own ended sign-ins in the same changeset.
+- The code's form (`derive.SignInCode`, constants in `internal/derive/signin.go`): 8 characters from `ABCDEFGHJKMNPQRSTUVWXYZ23456789`, stored upper case. Lower case is taken, as is one hyphen or space after the fourth character. A code of another form is refused P0104, and the refusal does not repeat what was typed.
+- P0408 (`internal/admission/evaluate.go`): a put or a delete of a `sign_in` through plan or apply is refused for every token, an admin's included. Admit and end set a flag on the principal inside the server, and no token carries that flag.
+- What a node is sent (`internal/view/signin.go`, `internal/session/signin.go`). With no identity provider declared, each gateway that has a sign-in host is sent a sign-in entry in mode `built_in`. It holds the gateway's keys and the live sign-ins of persons who hold a grant, each with its code and end. Each `members` route carries its members' actor identities.
+  - A session below protocol 14 is sent neither. A `members` route is withheld, with a line in the server's log. The built-in entry is left out, with a note.
+- Members (`view.Members`, `view.RouteMembers`): persons with a live grant of any role but `node`, on the route's tenant or a tenant above it. A person whose token was removed is retired, so they are not a member and their sign-ins are not sent.
+- The sign-in controller (`internal/controllers/signin.go`; its declaration in `internal/kinds/controllers.go`):
+  - It acts on `gateway` and `sign_in` as well. It reads a gateway's `sign_in_host` and a sign-in's `ends`, and has a due on `ends`.
+  - A gateway with a sign-in host gets the sign-in key, as a provider's gateway does.
+  - A `sign_in` kicks the sessions when it is made, when it is deleted, and at its end.
+- Plan (`internal/admission/signin.go`):
+  - A `members` route, and a `signed-in` route with no provider, print who is admitted (by name, up to 16), where they sign in and how, and decision 5's limit.
+  - R0210 now refuses only a signed-in route that names groups when no provider is declared. A route served by the built-in sign-in, on a gateway with no sign-in host, is refused R0211.
+  - `who: members` is no longer refused (`derive.Unserved`), and neither is a person's `sign_in` (`shapes10.go`; P0408 refuses it at evaluate instead).
+  - A gateway's sign-in host may now have its certificate from `cluster` as well as from `dns-challenge`. This is where this slice joins slice 5.
+- Protocol 14 gains `LiveSignIn.code`. `nextgen fake run` prints `members: N` under a members route.
+- Q0105 is entered in [release-10-shapes.md](release-10-shapes.md)'s codes table.
+- `scripts/first-admit.sh` shows 7.1 to 7.8 with one fake node. `FIRST_ADMIT_SKIP_CP=1` leaves out step 7's run of `sign-in-cp.sh`.
+- Script lines whose old refusals became the new ones, with no check weakened:
+  - `sign-in-cp.sh`: R0210 and R0205 become R0211, and a new check gives R0210 for groups.
+  - `stage2.sh` step 11: R0205 and R0210 become R0211.
+  - `release-10-shapes.sh`:
+    - step 3 now shows that release 10 refuses a release 9 store and a release 8 store, by name, and writes nothing to either;
+    - step 4 refuses a members route only for what it lacks;
+    - step 6 shows a node at 13 being sent no members route and no built-in entry, and no longer searches the code for those two fields;
+    - step 7 runs `groups.sh` without its release 8 store.
+  - `groups.sh` step R8: release 10 refuses the release 8 store with P0522 and writes nothing, and the steps after it run on a fresh store.
+
+**Differences from the plan, and why.**
+
+- The plan says "A sign-in past its end is retired by a controller at its due time". The controller does not delete it. It kicks the sessions at the end, and from then on the sign-in is not sent. The object stays until its person's next admit or `sign-in end` deletes it, because only its writer may delete it and a controller writes decision kinds only. **New: for the owner to overturn. Code.**
+- Decision 4 says a code lives five minutes. On the control plane a code is not a thing that lives: it is a field of a sign-in. The five minutes belong to the gateway's code page (slice 6).
+- The slice names three tokens to refuse: an agent's, a node's, and one bound below the root. A `reader` on the root may admit as well as an `admin`, because admit sits behind read. **New: for the owner to overturn. Design.**
+- Decision 5 says a `members` route with a provider declared "is still reached through `admit`". It is not: with a provider declared, no gateway is sent the built-in entry, so a members route admits nobody until a provider's person can be an actor. **New: for the owner to overturn. Design.**
+- The fallback "one assignment for a burst" is not built: each admit kicks once.
+
+**Who may admit, what a code is bound to, how long it lives, the guesses, and every way in found without a token.**
+
+- **Who reaches the handler.** `POST /v1/sign-in/admit` sits behind the API's read check, so any token that may read reaches it.
+  - The hook refuses a node's token, and a token whose line holds below the root (A0101).
+  - The handler refuses every token that is not a person's own: an agent's, a controller's and the release's (A0101).
+  - In the write's turn, the person's grant must allow read on the root, so `admin` or `reader` on the root tenant.
+  - A person whose token was removed is retired, and is refused.
+- **What a code is bound to.** On the control plane, to nothing but its sign-in: the person, the code, when it was made and when it ends.
+  - The gateway (slice 6) derives the code under its key from a random value in a cookie it gave one browser. So a code names one browser at one gateway.
+  - The control plane does not bind a sign-in to a gateway: every gateway that has a sign-in host is sent every live sign-in.
+- **How long it lives.** A sign-in lives 12 hours from admit.
+  - It ends earlier by `sign-in end`, and all of a person's sign-ins end when their token is removed.
+  - A gateway cut off from the control plane serves what it was last sent until each sign-in's end, as decision 6 says.
+  - The test hook `--test-lifetime` only shortens a sign-in, and only on a server that runs with the test hooks.
+- **How many guesses.** The control plane counts none. It checks a code's form, not a browser, which it cannot see.
+  - A guess happens at the gateway: a page load whose derived code equals a live sign-in's code. With L live sign-ins, each load hits with a chance of L in 31^8, about L in 8.5 × 10^11.
+  - With 64 live sign-ins, 1,000 loads a second would be expected to hit once in about 154 days. That is arithmetic, not a measurement.
+  - The bound on page loads is slice 6's (by source address, and overall). It is not measured here.
+- **Every way found to be admitted without holding a token.**
+  1. Be admitted by someone who holds one: load the page, read your code, and ask them. Admit says who is admitted and until when, and cannot say which browser asked. This is decision 4's known weakness.
+  2. A code collision, as above: a browser whose code equals a live sign-in's code is let in as that sign-in's person.
+  3. Nothing else was found.
+     - Refused and shown: an agent's token, a node's token, a token below the root and a code of the wrong form (7.5); a `sign_in` put or deleted through apply by the owner (7.5); and a removed person's token (step 6).
+     - Read in the code and not run: a controller writes decision kinds only (`decide.go`), so it cannot write a `sign_in`. A token removed and added again under the same name is a new actor, so its old sign-ins stay unsent.
+     - Rests on slice 6, not checked here: a code read from a `sign_in` (through get, history or a node) opens nothing without the browser's cookie value.
+
+**Shortcuts.**
+
+- Admit has no request ID. If its reply is lost and it is retried, a second sign-in is made. **New: for the owner to overturn. Code.**
+- Codes are not unique: two live sign-ins may share one. **New: for the owner to overturn. Code.**
+- `list` leaves out the code. `get` and `history` of a `sign_in` show it to anyone who reads the root. **New: for the owner to overturn. Code.**
+- R0210's title in the seed, "no identity provider is declared", still reads as before, and now applies to groups only. Changing the seed's words moves the pin, so they were left.
+
+**Pins.**
+
+- Release 10's seed in this tree: `sha256:614f44d8d2cd3e4a64236864287564056c53464273e3d01801dfaf35ee564744`. The shapes' first pin was `sha256:53280be29448d421cf770f5d3a6ca0809bddc671fba73009b45cd513ae618cf5`. The backups slice also changes a controller declaration in release 10, so the pin is set once both have landed.
+- Protocol 14: `sha256:86e44a6b934af2d57b17b0c5d15e5e30dd493bf2efb7ca669bc310a0ed71a85a`, for `LiveSignIn.code`. It was `sha256:6bba94f7c0bf0003d6877cad522bb487ffc1a509331b886cd459e59c45f508aa`.
+- The pins of releases 8 and 9 and of protocol versions 10 to 13 did not move.
+
+**Results.** Each command runs from `experiments/first-build`.
+
+- `NEXTGEN=bin/nextgen bash scripts/first-admit.sh`:
+
+  ```text
+  PASS 7.1 a route with no who is planned as members and private, and the plan names the owner as its one member
+  PASS 7.2 admit writes one sign-in; the fake node is sent it within a second; list shows it with its end
+  PASS 7.3 end, and separately the sign-in's own end, take it out of what the node is sent
+  PASS 7.4 a second person's token is added and they admit a browser; their token is removed; their sign-in is no longer sent, and the owner's is
+  PASS 7.5 admit with an agent's token, a node's token and a made-up code of the wrong form are each refused, and nothing is written
+  PASS 7.6 the sixty-fifth live sign-in of one person is refused
+  PASS 7.7 with an identity provider declared, a signed-in route is sent the provider's entry as before, and scripts/sign-in-cp.sh passes
+  PASS 7.8 history shows who admitted each sign-in and when; no code is in any diagnosis or log line
+  first-admit: every step passed
+  ```
+
+  Measured once each, on a laptop shared with other runs:
+  - The sign-in was in what the fake node was sent by the time admit returned.
+  - After `sign-in end` returned, it was gone at once.
+  - After its own end, it was gone within 41 ms (the bound is a second).
+  - After the person's token was removed, their sign-in was gone 225 ms later (751 ms in an earlier run).
+- `NEXTGEN=bin/nextgen bash scripts/release-10-shapes.sh`: `PASS all steps`, with PASS 2.2 now the refusal of release 9 and release 8 stores, and PASS 2.4 with a node at 13 sent no members route and no built-in sign-in.
+- `NEXTGEN=bin/nextgen bash scripts/groups.sh fake`: `PASS release 8 store: release 10 refuses it at start with P0522, by name (the sign-in controller's declaration), and writes nothing to it`, then every fake step's PASS line.
+  - One run under load failed 1.3.4 with `the store's index moved from 17 to 18`. Entry 18 was the domain controller's R0401 diagnosis, from its DNS self-check against `127.0.0.1:1`, landing after the step read the index. Run again alone, it passed.
+- `NEXTGEN=bin/nextgen bash scripts/stage2.sh`: `PASS`. Step 11 now prints R0211 for members, and for signed-in with no identity provider, on a gateway with no sign-in host.
+- From `experiments/first-build` with NEXTGEN unset, `scripts/precheck.sh scripts/first-admit.sh`: `PRECHECK PASS (logs removed)`. `gofmt -l cmd internal` prints nothing.
+- `bin/nextgen debug seed --check` and `bin/nextgen debug protocol --check`: ok, at the pins above.
+- **Breaks.** Each was built into a scratch binary and run as `FIRST_ADMIT_SKIP_CP=1 NEXTGEN=BINARY bash scripts/first-admit.sh`. The source was then restored and compared byte for byte.
+  - **Main claim:** with P0408's check turned off in `evaluate.go`, 7.1 to 7.4 pass and 7.5 fails: `[owner] nextgen apply -f .../own.json --tenant root exited 0, want 2: committed at index 1.23`.
+  - **The person-only check turned off:** 7.5 fails, because the agent's admit exited 0.
+  - **The cap turned off:** 7.6 fails, because the sixty-fifth admit exited 0.
+  - **The controller doing nothing for a live `sign_in`** (no kick, no due): 7.2 fails with `after 1013 ms, code … is not sent`.
+  - **The due an hour after the end:** 7.3 fails with `stopped being sent the sign-in 1568 ms after its end, more than a second`. The sessions' 5 s resend took it out.
+  - **The grant filter off in `LiveSignIns`:** 7.4 fails with `after 10003 ms, code … is not gone`.
+  - Not broken on their own: R0211, the members line in plan (7.1), 7.7 and 7.8.
+
+**Limits.**
+
+- No gateway ran. The code page, the cookie, the code's derivation, the match, and the 403 for a person who is not a member are slice 6's. This slice shows only what a fake node is sent.
+- On an agent below protocol 14, a signed-in route with no provider is sent but the built-in entry is not, so the gateway answers 503 there. **New: for the owner to overturn. Design.**
+- Each admit is a new assignment for the node of every gateway that has a sign-in host.
+- An admin cannot end another person's sign-in. Removing that person's token ends all of theirs. **New: for the owner to overturn. Design.**
+- Every gateway with a sign-in host is sent every live sign-in. **New: for the owner to overturn. Design.**
+- Not run: a `reader` admitting; another person's `sign-in end` refused (P0401, read in the code only); `list --all` and `--json`; a token removed and added again under the same name; two gateways.
+
+**Assumptions for the owner.** Each is marked new above: a reader may admit; an ended sign-in is not deleted by a controller; a members route with a provider admits nobody; every gateway is sent every sign-in; no request ID; codes not unique; codes readable through get and history; an admin cannot end another's sign-in; a signed-in built-in route on an agent below 14 answers 503. One more: **R0210 is for groups only, and R0211 covers a route served by the built-in sign-in on a gateway with no sign-in host. New: for the owner to overturn. Code.**
+
+**Sentences for the ADRs and `CONTEXT.md`.**
+
+- ADR 0025: "With no identity provider declared, a gateway's sign-in host shows a browser an eight-character code, and a person who holds a token admits it with `nextgen sign-in admit CODE`. The sign-in lasts 12 hours, at most 64 are live for one person, and it ends at once by `nextgen sign-in end` or when the person's token is removed. `members`, the default, admits persons with a grant of any role but `node` on the route's tenant or above."
+- ADR 0020: "Release 10 refuses a release 8 or release 9 store (P0522): the sign-in controller's declaration changed, and a release does not carry a controller's declaration forward."
+- CONTEXT.md, **Sign-in**: "a person's admitted browser, at every gateway with a sign-in host and no identity provider. It is written only by `sign-in admit` with that person's own token, and is sent to gateways until its end, its deletion, or the removal of the person's token. Avoid: session (a node's)."
+- CONTEXT.md, **Admit**: "to make a sign-in for a browser by typing the code it shows. Avoid: approve (a changeset's)."
+
+**Invariants the slice shows.**
+
+- Only a person's own token, through admit, makes a sign-in, and only for that person (7.5, and the P0408 break).
+- A node is sent only the live sign-ins of persons who hold a grant (7.3, 7.4).
+- A refused admit writes nothing (7.5 and 7.6: the index does not move).
+- No code is in a log line or a decision (7.8).
+
+**The feature-table sentence.** Release 10 lets a person who holds a token admit a browser's code with `nextgen sign-in admit`. The sign-in is sent to every gateway with a sign-in host within a second, and is withdrawn within a second of its end, of `sign-in end`, or of the removal of the person's token. A route with no `who` is `members`: served to persons with a grant on its tenant or a tenant above it.

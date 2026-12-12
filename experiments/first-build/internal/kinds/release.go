@@ -484,10 +484,14 @@ var SeedPins = map[int]string{
 	// certificates may be cluster; a grant's role may be reader; the tenant gains hostnames
 	// and memory; the volume gains backup, backup_every, backup_keep and from_backup; three new
 	// kinds, sign_in and backup_target (declared) and volume_backup (a decision); and the diagnoses
-	// R0215 to R0220, R0307 to R0309, R0704 and R0901 to R0904. Each is on the compatible list
-	// and no controller's declaration changes, so a release 9 store is carried forward by one
-	// finalize entry. Plan refuses what is declared and not built (admission/shapes10.go).
-	10: "sha256:53280be29448d421cf770f5d3a6ca0809bddc671fba73009b45cd513ae618cf5",
+	// R0215 to R0220, R0307 to R0309, R0704 and R0901 to R0904. Plan refuses what is declared
+	// and not built (admission/shapes10.go). Amended in place while the release was open
+	// (plans/first-fifteen-minutes.md, slice 7): the sign-in controller's declaration acts on
+	// gateway and sign_in too, reads a gateway's sign_in_host and a sign_in's ends, and has a
+	// due on ends, so a release 8 or 9 store is refused at start (P0522). The shapes' first pin
+	// was sha256:53280be29448d421cf770f5d3a6ca0809bddc671fba73009b45cd513ae618cf5, which
+	// carried a release 9 store forward; no keeping install took it.
+	10: "sha256:614f44d8d2cd3e4a64236864287564056c53464273e3d01801dfaf35ee564744",
 }
 
 // SeedHash is "sha256:" and the hex SHA-256 of the seed's canonical form.

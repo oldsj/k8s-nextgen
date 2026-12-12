@@ -170,12 +170,18 @@ nx 0 apply -f "$WORK/apps.json" --tenant app
 route() { put "$1" route "$2" "{\"host\":\"$3\",\"to\":\"$2\",\"port\":8080,\"who\":\"$4\",\"gateway\":\"$5\"}"; }
 route page page page.d.example.com signed-in gw
 nx 2 plan -f "$WORK/page.json" --tenant app
-need "error[R0210] page.who: who signed-in needs an identity provider, and none is declared" "a signed-in route with no provider"
-show 'R0210|help'
+# With no provider a signed-in route is the built-in sign-in (plans/first-fifteen-minutes.md,
+# slice 7), which needs its gateway's sign-in host; groups need a provider.
+need "error[R0211] page.who: gateway gw has no sign-in host" "a signed-in route with no provider, on a gateway with no sign-in host"
+show 'R0211|help'
+put groups route page '{"host":"page.d.example.com","to":"page","port":8080,"who":"signed-in","gateway":"gw","groups":["staff"]}'
+nx 2 plan -f "$WORK/groups.json" --tenant app
+need "error[R0210] page.groups: who signed-in needs an identity provider, and none is declared" "a signed-in route naming groups with no provider"
+show 'R0210'
 route members page page.d.example.com members gw
 nx 2 plan -f "$WORK/members.json" --tenant app
-need "error[R0205] page.who: who members needs the tenant's member list, which this release does not have" "who members"
-show 'R0205'
+need "error[R0211] page.who: gateway gw has no sign-in host" "who members, on a gateway with no sign-in host"
+show 'R0211'
 idp idp "$ISS" "$WORK/provider-root.pem" 0
 nx 2 plan -f "$WORK/idp.json" --tenant app
 need "error[P0209]" "an identity provider outside the root tenant"

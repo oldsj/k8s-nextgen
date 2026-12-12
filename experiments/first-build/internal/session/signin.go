@@ -27,14 +27,16 @@ import (
 //   - every route that is not public, when the agent does not say it enforces a route's who
 //     (Hello.capability below nodeproto.CapabilitySignIn): it would serve the route to everyone;
 //   - every route that has groups, when the session's protocol is below nodeproto.GroupsSince:
-//     its agent does not know the field and would admit every signed-in person.
+//     its agent does not know the field and would admit every signed-in person;
+//   - every route whose who is members, when the session's protocol is below
+//     nodeproto.BuiltInSince: its agent does not know a route's members.
 //
 // A line names the route and its host, and never its groups.
 func (r *Registry) withhold(n *node, gws []nodeproto.Gateway, protocol int) []string {
 	r.mu.Lock()
 	capability := n.hello.capability
 	r.mu.Unlock()
-	if capability >= nodeproto.CapabilitySignIn && protocol >= nodeproto.GroupsSince {
+	if capability >= nodeproto.CapabilitySignIn && protocol >= nodeproto.BuiltInSince {
 		return nil
 	}
 	var out []string
@@ -48,6 +50,9 @@ func (r *Registry) withhold(n *node, gws []nodeproto.Gateway, protocol int) []st
 			case len(rt.Groups) > 0 && protocol < nodeproto.GroupsSince:
 				out = append(out, fmt.Sprintf("route %s (%s, who %s, narrowed to %d groups) on gateway %s is not sent to node %s and not served there: its agent speaks protocol version %d, below %d, and would admit every signed-in person; the route is served once the agent is upgraded",
 					rt.Name, rt.Host, rt.Who, len(rt.Groups), gws[gi].Name, n.name, protocol, nodeproto.GroupsSince))
+			case rt.Who == "members" && protocol < nodeproto.BuiltInSince: // plans/first-fifteen-minutes.md, slice 7
+				out = append(out, fmt.Sprintf("route %s (%s, who members) on gateway %s is not sent to node %s and not served there: its agent speaks protocol version %d, below %d, and does not know a route's members; the route is served once the agent is upgraded",
+					rt.Name, rt.Host, gws[gi].Name, n.name, protocol, nodeproto.BuiltInSince))
 			default:
 				kept = append(kept, rt)
 			}
@@ -65,13 +70,23 @@ func (r *Registry) withhold(n *node, gws []nodeproto.Gateway, protocol int) []st
 // before it while that version's sign-ins can still be alive, which is for one sign-in
 // lifetime after the latest version was written. Past that, the previous key is not sent, so
 // a key that has leaked stops opening anything.
-func (r *Registry) signIns(n *node, sis []view.SignInRef, key view.SignInKey, withheld []string) []nodeproto.SignIn {
+func (r *Registry) signIns(n *node, sis []view.SignInRef, key view.SignInKey, withheld []string, protocol int) []nodeproto.SignIn {
 	out := []nodeproto.SignIn{}
 	var notes []string
 	for _, ref := range sis {
 		si := ref.SignIn
-		fields, err := r.o.Keys.ReadFields(r.ctx, "root", ref.Secret, ref.Version)
-		if err == nil {
+		// The built-in sign-in (plans/first-fifteen-minutes.md, slice 7) has no client secret,
+		// and an agent below protocol 14 would ignore it: it is sent no entry.
+		if si.BuiltIn != nil && protocol < nodeproto.BuiltInSince {
+			notes = append(notes, fmt.Sprintf("sign-in for gateway %s not sent: it is the built-in sign-in, and the node's agent speaks protocol version %d, below %d", si.Gateway, protocol, nodeproto.BuiltInSince))
+			continue
+		}
+		var fields map[string][]byte
+		var err error
+		if si.BuiltIn == nil {
+			fields, err = r.o.Keys.ReadFields(r.ctx, "root", ref.Secret, ref.Version)
+		}
+		if err == nil && si.BuiltIn == nil {
 			secret, ok := fields[ref.Field]
 			if !ok || len(secret) == 0 {
 				err = fmt.Errorf("it has no field %s", ref.Field)

@@ -1,8 +1,10 @@
 package view
 
 import (
+	"cmp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/derive"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
@@ -123,26 +125,36 @@ type SignInRef struct {
 	Version       int64            // the version recorded for the provider
 }
 
-// SignIns lists the sign-in of each gateway in gws that needs one and can have it:
+// SignIns lists the sign-in of each gateway in gws that needs one and can have it. With an
+// identity provider declared:
 //   - the gateway has a sign-in host and at least one route with who signed-in;
 //   - one identity provider is declared;
 //   - its check has passed for the issuer it declares now: a provider_metadata decision
 //     whose issuer is the declared one. A decision read for another issuer is not used, and
 //     neither is a record with no issuer, which is a first attempt that has not passed.
 //
+// With none declared, the built-in sign-in (plans/first-fifteen-minutes.md, slice 7): a
+// gateway with a sign-in host and a route with who signed-in or members is sent an entry in
+// mode built-in, with the live sign-ins (LiveSignIns) and no client secret. A members route
+// with a provider declared has no entry of its own: nobody the provider signs in is a member.
+//
 // A gateway with a signed-in route and no entry answers 503 on that route. Domain is left
 // empty: the caller fills it with the certificate that serves the sign-in host.
 func SignIns(v store.View, k Kinds, gws []nodeproto.Gateway) ([]SignInRef, error) {
 	out := []SignInRef{}
-	needs := false
+	needs, builtIn := false, false
 	for _, g := range gws {
 		needs = needs || slices.ContainsFunc(g.Routes, func(r nodeproto.Route) bool { return r.Who == "signed-in" })
+		builtIn = builtIn || slices.ContainsFunc(g.Routes, func(r nodeproto.Route) bool { return r.Who == "signed-in" || r.Who == "members" })
 	}
-	if !needs {
+	if !builtIn {
 		return out, nil
 	}
 	ps, err := Providers(v, k)
-	if err != nil || len(ps) != 1 {
+	if err == nil && len(ps) == 0 {
+		return builtInSignIns(v, k, gws)
+	}
+	if err != nil || len(ps) != 1 || !needs {
 		return out, err
 	}
 	p := ps[0]
@@ -169,6 +181,206 @@ func SignIns(v store.View, k Kinds, gws []nodeproto.Gateway) ([]SignInRef, error
 				NameClaim: p.NameClaim, SignedInForMs: p.SignedInForMs, Keys: []nodeproto.SignInKey{}}})
 	}
 	slices.SortFunc(out, func(a, b SignInRef) int { return strings.Compare(a.SignIn.Gateway, b.SignIn.Gateway) })
+	return out, nil
+}
+
+// builtInSignIns is SignIns with no identity provider declared: one entry in mode built-in for
+// each gateway with a sign-in host and a signed-in or members route. Every entry carries every
+// live sign-in: a sign_in names no gateway, and a code matches only at the gateway whose key
+// derived it.
+func builtInSignIns(v store.View, k Kinds, gws []nodeproto.Gateway) ([]SignInRef, error) {
+	out := []SignInRef{}
+	var live []nodeproto.LiveSignIn // read once, for the first gateway that has an entry
+	for _, g := range gws {
+		if !slices.ContainsFunc(g.Routes, func(r nodeproto.Route) bool { return r.Who == "signed-in" || r.Who == "members" }) {
+			continue
+		}
+		o, err := v.Object(k.Root, k.Gateway.Kind, g.Name)
+		if err != nil {
+			continue
+		}
+		host := FStr(k.Gateway, o, kinds.GatewaySignInHost)
+		if host == "" {
+			continue
+		}
+		if live == nil {
+			if live, err = LiveSignIns(v, k, time.Now()); err != nil {
+				return out, err
+			}
+		}
+		out = append(out, SignInRef{GatewayID: o.ID, SignIn: nodeproto.SignIn{Gateway: g.Name, Host: host,
+			SignedInForMs: derive.SignInLifetimeMs, Keys: []nodeproto.SignInKey{}, Scopes: []string{}, Algs: []string{},
+			BuiltIn: &nodeproto.BuiltInSignIn{Live: live}}})
+	}
+	slices.SortFunc(out, func(a, b SignInRef) int { return strings.Compare(a.SignIn.Gateway, b.SignIn.Gateway) })
+	return out, nil
+}
+
+// The sign_in kind's fields (plans/release-10-shapes.md). The kind is the release's as a whole
+// in kinds.ReleaseReads, so no change to any of its fields is admitted, and these are read by
+// name here.
+var (
+	signInPerson = kinds.ReadField{Kind: "sign_in", Name: "person"}
+	signInCode   = kinds.ReadField{Kind: "sign_in", Name: "code"}
+	signInMade   = kinds.ReadField{Kind: "sign_in", Name: "made"}
+	signInEnds   = kinds.ReadField{Kind: "sign_in", Name: "ends"}
+)
+
+// SignInRecord is one sign_in object: a browser a person admitted.
+type SignInRecord struct {
+	Object     store.Object
+	Person     ident.ID
+	PersonName string // as ActorName shows it: "owner", or "owner (retired)"
+	Code       string
+	Made, Ends time.Time
+	By         string // who wrote it, as ActorName shows it
+}
+
+// Live says whether the sign-in is live at now: its object is, and its end has not come.
+func (s SignInRecord) Live(now time.Time) bool {
+	return s.Object.State == store.Live && now.Before(s.Ends)
+}
+
+// ReadSignIn reads a sign_in object of kind revision kr.
+func ReadSignIn(v store.View, kr kinds.KindRev, o store.Object) SignInRecord {
+	s := SignInRecord{Object: o, Code: FStr(kr, o, signInCode), By: v.ActorName(o.Writer)}
+	s.Person, _ = ident.Parse(FStr(kr, o, signInPerson))
+	s.PersonName = v.ActorName(s.Person)
+	s.Made, _ = time.Parse(time.RFC3339, FStr(kr, o, signInMade))
+	s.Ends, _ = time.Parse(time.RFC3339, FStr(kr, o, signInEnds)) // one that does not parse has ended
+	return s
+}
+
+// SignInEnds is a sign_in object's end, the one field controller:sign-in reads. An end that
+// does not parse is the zero time: the sign-in has ended.
+func SignInEnds(kr kinds.KindRev, o store.Object) time.Time {
+	t, _ := time.Parse(time.RFC3339, FStr(kr, o, signInEnds))
+	return t
+}
+
+// AllSignIns lists every sign_in object in the root tenant that is not gone, by name.
+func AllSignIns(v store.View, k Kinds) ([]SignInRecord, error) {
+	kr, err := v.Kind(k.Root, "sign_in")
+	if err != nil {
+		return nil, err
+	}
+	objs, err := store.ListAll(v, k.Root, kr.Kind)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SignInRecord, 0, len(objs))
+	for _, o := range objs {
+		okr, err := v.KindRev(o.KindRev)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ReadSignIn(v, okr, o))
+	}
+	return out, nil
+}
+
+// Person is a person with a live grant of a role other than node, and the tenants they hold
+// one on.
+type Person struct {
+	ID      ident.ID
+	Name    string
+	Tenants []ident.ID
+}
+
+// Persons maps each live person actor that holds a live grant of a role other than node to
+// those grants' tenants. An agent's grant makes no one a member: an agent is not a person.
+func Persons(v store.View) (map[ident.ID]Person, error) {
+	as, err := v.Actors()
+	if err != nil {
+		return nil, err
+	}
+	gs, err := v.Grants()
+	if err != nil {
+		return nil, err
+	}
+	out := map[ident.ID]Person{}
+	for _, a := range as {
+		if a.Type != kinds.ActorPerson || a.State != store.Live {
+			continue
+		}
+		var ts []ident.ID
+		for _, g := range gs {
+			if g.Actor == a.ID && g.Role != "node" {
+				ts = append(ts, g.Tenant)
+			}
+		}
+		if len(ts) > 0 {
+			out[a.ID] = Person{ID: a.ID, Name: a.Display, Tenants: ts}
+		}
+	}
+	return out, nil
+}
+
+// Members are a tenant's members (plans/first-fifteen-minutes.md, decision 5): the persons with
+// a grant, of a role other than node, on the tenant or a tenant above it, by name.
+func Members(v store.View, t store.Tenant) ([]Person, error) {
+	ps, err := Persons(v)
+	if err != nil {
+		return nil, err
+	}
+	up := map[ident.ID]bool{t.ID: true}
+	for x, i := t, 0; x.Parent != x.ID && i < 64; i++ {
+		if x, err = v.TenantByID(x.Parent); err != nil {
+			return nil, err
+		}
+		up[x.ID] = true
+	}
+	var out []Person
+	for _, p := range ps {
+		if slices.ContainsFunc(p.Tenants, func(id ident.ID) bool { return up[id] }) {
+			out = append(out, p)
+		}
+	}
+	slices.SortFunc(out, func(a, b Person) int { return strings.Compare(a.Name, b.Name) })
+	return out, nil
+}
+
+// RouteMembers are the identities a members route is sent, nil for any other route. A route
+// whose members cannot be read is sent none, and so admits nobody.
+func RouteMembers(v store.View, t store.Tenant, who string) []ident.ID {
+	if who != "members" {
+		return nil
+	}
+	ms, err := Members(v, t)
+	if err != nil {
+		return nil
+	}
+	out := make([]ident.ID, len(ms))
+	for i, m := range ms {
+		out[i] = m.ID
+	}
+	return out
+}
+
+// LiveSignIns are the sign-ins a gateway with the built-in sign-in is sent: each sign_in that
+// is live and before its end, of a person who holds a grant (Persons), by end then identity. A
+// person whose grant is removed is sent none, so removing their token ends their sign-ins.
+func LiveSignIns(v store.View, k Kinds, now time.Time) ([]nodeproto.LiveSignIn, error) {
+	all, err := AllSignIns(v, k)
+	if err != nil {
+		return nil, err
+	}
+	ps, err := Persons(v)
+	if err != nil {
+		return nil, err
+	}
+	out := []nodeproto.LiveSignIn{}
+	for _, s := range all {
+		p, ok := ps[s.Person]
+		if !ok || !s.Live(now) {
+			continue
+		}
+		out = append(out, nodeproto.LiveSignIn{ID: s.Object.ID, Person: s.Person, PersonName: p.Name,
+			Ends: s.Ends.UTC().Format(time.RFC3339), Code: s.Code})
+	}
+	slices.SortFunc(out, func(a, b nodeproto.LiveSignIn) int {
+		return cmp.Or(strings.Compare(a.Ends, b.Ends), strings.Compare(a.ID.String(), b.ID.String()))
+	})
 	return out, nil
 }
 

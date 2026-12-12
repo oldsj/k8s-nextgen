@@ -1462,3 +1462,106 @@ Three fixes to the built-in sign-in of slices 6 and 7, from the independent chec
 - A plan shown to a token below the root names no person whose every grant that makes them a member is above that token's line (7.11).
 
 **The feature-table sentence.** A code admits one browser once and is sent to gateways only for five minutes after its admit, and a browser already admitted keeps its route until its sign-in ends. A tenant admin's plan of a members route names nobody above the tenant, and counts them.
+
+## Build log: plan1, the lines the join found wrong
+
+This slice fixes the two plan lines the join found wrong, both in files the join did not hold, and removes the sentences on the page that worked round them. It is built on `530b0c9`, release 10. No kind, seed, release or protocol file changed, and no controller was added or changed, so no pin moved.
+
+**Built.**
+
+- **The route's lines name the sign-in host** (`internal/derive/routes.go`, `ClusterRouteLines`, called from `internal/admission/routes.go`). The case is a route under the cluster's own domain whose `who` is `members` or `signed-in`, through a gateway that has a sign-in host. For such a route:
+  - The curl line resolves both names: `curl --cacert root.pem --resolve page.home.internal:443:ADDRESS --resolve sign-in.home.internal:443:ADDRESS https://page.home.internal/`.
+  - The hosts line holds both: `ADDRESS page.home.internal sign-in.home.internal`.
+  - One more line, between them, says: ``a page load is sent to the sign-in host sign-in.home.internal, which shows a code, and `nextgen sign-in admit CODE` admits that browser; the curl line is not a page load, and gets 401 until -H 'Accept: text/html', a cookie file (-b FILE -c FILE) and -L are added``.
+
+  A public route's lines are unchanged.
+- **No record line under the cluster's own domain** (`recordLine`). A route under a domain with `certificates: cluster` no longer prints `record: none written; ... DNS must already answer`. That line contradicted `no DNS holds NAME`.
+- **`scripts/first-cert.sh`.**
+  - 5.2 now also asserts that the public route's plan prints no record line and no sign-in line.
+  - A new step, 5.9, gives gateway `home` the sign-in host `sign-in.home.internal`. It then plans, and does not apply, a members route `club.home.internal` and a public route `open.home.internal`. It asserts each route's curl line and hosts line word for word, and the members route's page-load line. Neither plan may print a record line.
+- **`scripts/first-join.sh`** builds no `--resolve` of its own now. Every request is made from what apply printed:
+  - The stranger's fetch and the removed person's fetch are the curl line, with their own options before its URL.
+  - The page's line (J.3, J.4, J.5) is the curl line with `-s`, `-H 'Accept: text/html'`, a cookie file and `-L`, as the plan's new line says.
+  - Each browser-like page load (`hop.sh`, J.2 and J.4) finds names by the hosts line alone. It has one `--resolve` for each name on the line, at the line's address, as a device with that hosts file would. `hop.sh` is now written after J.1, once the lines are known.
+- **`docs/getting-started.md`.**
+  - The bullet for the wrong record line is gone, and the bullets list the new line.
+  - Step 4's command is the curl line as printed now, with the second `--resolve`.
+  - The removed person's fetch in step 6 is that line with `-b second.txt`.
+  - Step 5 no longer says the sign-in host needs a `--resolve` by hand; it says to add what the plan says to add. Its commands are unchanged.
+  - "In a browser" no longer says the plan's hosts line is wrong.
+  - The measured rows are as they were.
+
+**Differences from the plan, and why.**
+
+- **A `signed-in` route under an identity provider names the sign-in host too.** The browser goes to the provider and comes back to the sign-in host's callback, so the curl line and the hosts line name the sign-in host. Its extra line reads `a page load is sent to identity provider P, and comes back through the sign-in host SIH`. The brief named only the built-in sign-in, but without this the hosts line is wrong in the same way. No script plans such a route under the cluster's own domain. **New: for the owner to overturn. Design.**
+- **The extra line says how to make a page load.** It says the curl line is not a page load, and names what turns it into one. Without that, a reader of the plan cannot get from the printed curl line to the sign-in. **New: for the owner to overturn. Design.**
+- **The curl line stays one plain request.** For a members route it gets 401, as step 4 shows. It was not made the page-load command, because a plain request still works for a public route, and the page's stranger step uses it as printed. **New: for the owner to overturn. Design.**
+- **The no-DNS line names only the route's host.** `no DNS holds page.home.internal` does not name the sign-in host, though no DNS holds it either. **New: for the owner to overturn. Design.**
+- **The new step is 5.9.** In `first-cert.sh` it comes after the 5.8 gap, and it runs on the restored control plane that 5.6 leaves. **New: for the owner to overturn. Code.**
+- **In `first-join.sh`, page loads resolve by the hosts line.** The other fetches resolve by the curl line. The hosts line is the one a person with a browser uses, and only a page load reaches the sign-in host. **New: for the owner to overturn. Code.**
+
+**Shortcuts.** None.
+
+**Pins.** None moved.
+
+**Results.** Each command runs from `experiments/first-build`.
+
+- `NEXTGEN=BIN bash scripts/first-cert.sh`, with BIN built from this tree. It passed 5.1 to 5.7, R0704, and:
+
+  ```text
+  PASS 5.9 a members route's plan prints a curl line and a hosts line that name the sign-in host, and what a page load meets there; a public route's lines are as before
+  ```
+
+- `FIRST_SSH=... bash scripts/first-join.sh --bundle BUNDLE --work DIR`, on a freshly made machine, with the bundle built from this tree:
+
+  ```text
+  PASS J.1 after one install, the page of decision 12 (2 objects, 7 lines, no who) applied with one command ends converged
+  PASS J.2 a request for the page with no cookie is redirected to the code page and a request that is not a page load gets 401
+  PASS J.3 after nextgen sign-in admit CODE with the installed credential, the same cookie file gets the page, over HTTPS checked against nextgen authority root
+  PASS J.4 a second person's token is added, they admit a second cookie file, their token is removed, and their cookie file gets 401 while the first still gets the page
+  PASS J.5 after a reboot the first cookie file gets the page with no command but the fetch
+  PASS J.6 remove --purge leaves the machine as the list taken before install
+  PASS first-join: slices 3 to 8 hold together on this machine
+  ```
+
+  - The plan printed the curl line `curl --cacert root.pem --resolve page.home.internal:443:ADDRESS --resolve sign-in.home.internal:443:ADDRESS https://page.home.internal/` and the hosts line `ADDRESS page.home.internal sign-in.home.internal`. The apply output had no record line.
+  - Measured once: install took 16.2 s. The removed person's cookie got 401 0.8 s after `token remove`. After the reboot, the page answered 12 s from the reboot command, at 9.2 s of the machine's uptime.
+- **The pre-checks.** From `experiments/first-build` with NEXTGEN unset, `scripts/precheck.sh scripts/first-cert.sh` and `scripts/precheck.sh scripts/first-join.sh` each printed `PRECHECK PASS (logs removed)`. `gofmt -l cmd internal` prints nothing. `shellcheck` is clean on `first-join.sh`. On `first-cert.sh` it gives one info note, SC2012, on a line this slice did not change.
+- **The break.** The sign-in host was left out of the hosts line by removing the line `names += " " + signInHost`, and a bundle was built from that tree. On a freshly made machine:
+
+  ```text
+  PASS J.1 ...
+    the hosts line: ADDRESS page.home.internal
+  FAIL J.2 authority root exit 0; not a page load: 401, Location ''; hops: hop 0: 302 https://page.home.internal/ (sets: __Host-nextgen-sign-in-start ) curl: (6) Could not resolve host: sign-in.home.internal hop 1: curl failed for https://sign-in.home.internal/.nextgen/sign-in/code ; code ''
+  ```
+
+  J.3 to J.5 then failed for want of a code; J.6 passed. With the same break, `first-cert.sh` failed 5.9: `the members route's hosts line is "127.0.0.1 club.home.internal"`. The line was restored before the passing runs above.
+- **The record line's break.** With `recordLine` as it was, `first-cert.sh` failed 5.2: `the plan of a route under the cluster's own domain prints a record line: record: none written; domain home has no records half, so DNS must already answer page.home.internal with 127.0.0.1 ...`. Restored.
+
+**Limits.**
+
+- No browser and no hosts file were used. The hosts line's names were turned into `--resolve` options, which do for curl what a hosts file does for a browser.
+- Nothing plans or runs the identity-provider form of the extra line.
+- The IPv6 form of the lines (`[ADDRESS]` in `--resolve`) was not run.
+- The page was not walked again, by the builder or a fresh agent. Step 4 and the removed person's fetch now carry the address twice, so `measure.sh` may count copied values differently.
+- Not run on arm64.
+
+**Assumptions for the owner.** Each is marked new above:
+- the provider form names the sign-in host too;
+- the extra line says how to make the curl line a page load;
+- the curl line stays a plain request;
+- the no-DNS line names only the route's host;
+- the step is numbered 5.9;
+- page loads in `first-join.sh` resolve by the hosts line.
+
+**Sentences for the ADRs and `CONTEXT.md`.**
+
+- ADR 0025: "The plan of a route under the cluster's own domain that signs people in prints a curl line and a hosts line naming the gateway's sign-in host as well as the route's host, since a browser is sent there. It prints no DNS record line, since no DNS holds those names."
+
+**Invariants the step proves.**
+
+- A browser that finds names only through the printed hosts line can be signed in and reach a members page (J.2 to J.5).
+- The plan of a route under the cluster's own domain never prints a DNS record line (5.2, 5.9, J.1).
+- A public route's curl line and hosts line name only its own host (5.2, 5.9).
+
+**The feature-table sentence.** Under the cluster's own domain, the curl line and the hosts line that plan prints for a members route name the sign-in host, and they are enough to sign in and reach the page as printed. This was shown on a real machine with curl, with no browser yet.

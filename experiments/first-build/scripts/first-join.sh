@@ -22,14 +22,17 @@
 #   J.1       sudo ./nextgen/install, then page.ts (two objects, seven lines, no who) and
 #             `sudo nextgen apply -f page.ts` at a terminal (script(1) gives it one), with no
 #             --tenant: apply exits 0 and ends "converged"; the route's plan printed its curl line
-#             and its hosts line
+#             and its hosts line. From here every request is made with what those two lines say,
+#             as printed: the curl line's options and URL, and a --resolve for each name of the
+#             hosts line at its address (as a device with that hosts file finds the names)
 #   J.2       `sudo nextgen authority root > root.pem`; a page load with no cookie (Accept:
-#             text/html) is redirected (302) to https://sign-in.NAME.internal/.nextgen/sign-in/code,
-#             which answers 200 with a code; the same URL fetched not as a page load gets 401
-#             with no Location
-#   J.3       `sudo nextgen sign-in admit CODE`, answered y; the same cookie file, with the page's
-#             curl line, gets the page, its certificate checked against root.pem; every hop a
-#             browser makes, from the first request to the page, is printed with its status
+#             text/html), resolved by the hosts line, is redirected (302) to
+#             https://sign-in.NAME.internal/.nextgen/sign-in/code, which answers 200 with a code;
+#             the curl line as printed, not a page load, gets 401 with no Location
+#   J.3       `sudo nextgen sign-in admit CODE`, answered y; the same cookie file, with the curl
+#             line and the page-load options its plan names, gets the page, its certificate
+#             checked against root.pem; every hop a browser makes, from the first request to the
+#             page, is printed with its status
 #   J.4       a second person's token, with a credential file (`token add --role reader --out`);
 #             their own cookie file shows a code, they admit it, the code page's next load goes
 #             on to the page; their token is removed: their cookie file gets 401, the first
@@ -100,25 +103,6 @@ snap() { on "sudo sh -c '$(printf '%s' "$LIST" | sed "s/'/'\\\\''/g")'" | LC_ALL
 snap s0
 say "the list before install: $(grep -c '^file ' "$work/s0.list") paths, $(grep -c '^package ' "$work/s0.list") packages, $(grep -c '^unit ' "$work/s0.list") unit files"
 
-# hop.sh JAR URL: one page load as a browser makes it, hop by hop. Each hop's status and URL
-# (a query shown by its length only), the cookies it sets; the last body in last.html, the
-# last URL in last.url.
-on "cat > first-join/hop.sh" <<EOF
-#!/bin/bash
-jar=\$1 url=\$2 n=0
-while :; do
-	r=\$(curl -sS -o last.html -D last.hdr -w '%{http_code} %{redirect_url}' --cacert root.pem \\
-		--resolve $host:443:$addr --resolve $sih:443:$addr -b "\$jar" -c "\$jar" -H 'Accept: text/html' "\$url") || { echo "hop \$n: curl failed"; exit 1; }
-	code=\${r%% *} next=\${r#* }
-	q=\${url#*\\?}; [ "\$q" = "\$url" ] && show=\$url || show="\${url%%\\?*}?(a query of \${#q} characters)"
-	set=\$(tr -d '\\r' < last.hdr | sed -n 's/^[Ss]et-[Cc]ookie: \\([^=]*\\)=.*/\\1/p' | tr '\\n' ' ')
-	printf '%s\\n' "\$url" > last.url
-	echo "hop \$n: \$code \$show\${set:+ (sets: \$set)}"
-	case \$code in 3??) [ -n "\$next" ] || break; url=\$next ;; *) break ;; esac
-	n=\$((n + 1)); [ \$n -lt 10 ] || break
-done
-EOF
-
 # ---- J.1 one install, the page applied with one command ----------------------------------------
 on 'cd first-join && sudo ./nextgen/install' >"$work/install.out" 2>&1
 rc_install=$?
@@ -147,6 +131,7 @@ if [ "$rc_install" = 0 ] && [ "$rc_apply" = 0 ] && grep -q '^converged' "$work/a
 	grep -E 'members|who:|admitted|sign in' "$work/apply.out" | head -4 | hide | sed 's/^ */  plan: /'
 	say "  the curl line: $(printf '%s' "$curlline" | hide)"
 	say "  the hosts line: $(printf '%s' "$hostsline" | hide)"
+	grep -m1 'a page load is sent' "$work/apply.out" | hide | sed 's/^ */  plan: /'
 	say "  $(grep '^converged' "$work/apply.out" | head -1)"
 else
 	failp "J.1 install exit $rc_install, apply exit $rc_apply; curl line: ${curlline:-none}; hosts line: ${hostsline:-none}; objects $objects, lines $lines"
@@ -155,10 +140,39 @@ else
 	exit 1
 fi
 
+# The printed lines, as printed. The curl line is its options (cbase) and its URL (curlurl):
+# each request below adds its own options before the URL. The hosts line is an address and
+# names: a device with that line in its hosts file finds those names, and nothing else, so a
+# page load gets one --resolve for each (hres), and none of its own.
+cbase=${curlline% *} curlurl=${curlline##* }
+read -r haddr hnames <<<"$hostsline"
+case $haddr in *:*) haddr="[$haddr]" ;; esac
+hres=""
+for n in $hnames; do hres="$hres --resolve $n:443:$haddr"; done
+
+# hop.sh JAR URL: one page load as a browser makes it, hop by hop, finding names by the hosts
+# line only. Each hop's status and URL (a query shown by its length only), the cookies it sets;
+# the last body in last.html, the last URL in last.url.
+on "cat > first-join/hop.sh" <<EOF
+#!/bin/bash
+jar=\$1 url=\$2 n=0
+while :; do
+	r=\$(curl -sS -o last.html -D last.hdr -w '%{http_code} %{redirect_url}' --cacert root.pem \\
+		$hres -b "\$jar" -c "\$jar" -H 'Accept: text/html' "\$url") || { echo "hop \$n: curl failed for \${url%%\\?*}"; exit 1; }
+	code=\${r%% *} next=\${r#* }
+	q=\${url#*\\?}; [ "\$q" = "\$url" ] && show=\$url || show="\${url%%\\?*}?(a query of \${#q} characters)"
+	set=\$(tr -d '\\r' < last.hdr | sed -n 's/^[Ss]et-[Cc]ookie: \\([^=]*\\)=.*/\\1/p' | tr '\\n' ' ')
+	printf '%s\\n' "\$url" > last.url
+	echo "hop \$n: \$code \$show\${set:+ (sets: \$set)}"
+	case \$code in 3??) [ -n "\$next" ] || break; url=\$next ;; *) break ;; esac
+	n=\$((n + 1)); [ \$n -lt 10 ] || break
+done
+EOF
+
 # ---- J.2 a stranger: redirected to the code page, or 401 -----------------------------------------
 on 'cd first-join && sudo nextgen authority root > root.pem' 2>"$work/root.err"
 rc_root=$?
-stranger=$(on "cd first-join && curl -sS -o stranger.body -D stranger.hdr -w '%{http_code}' --cacert root.pem --resolve $host:443:$addr https://$host/" 2>&1)
+stranger=$(on "cd first-join && $cbase -sS -o stranger.body -D stranger.hdr -w '%{http_code}' $curlurl" 2>&1)
 loc=$(on 'cd first-join && tr -d "\r" < stranger.hdr | sed -n "s/^[Ll]ocation: //p"')
 sbody=$(on 'cd first-join && cat stranger.body')
 on "cd first-join && rm -f a.jar && bash hop.sh a.jar https://$host/" >"$work/j2.hops" 2>&1
@@ -177,8 +191,9 @@ fi
 # ---- J.3 admit, then the page --------------------------------------------------------------------
 on "printf 'y\n' | sudo nextgen sign-in admit $code1" >"$work/admit1.out" 2>&1
 rc_admit=$?
-# The page's own line, as a person types it again after admit.
-pagecmd="curl -s --cacert root.pem --resolve $host:443:$addr --resolve $sih:443:$addr -H 'Accept: text/html' -b a.jar -c a.jar -L https://$host/"
+# The page's own line, as a person types it again after admit: the curl line as printed, with
+# the page-load options its plan names (-H 'Accept: text/html', a cookie file, -L) and -s.
+pagecmd="curl -s ${cbase#curl } -H 'Accept: text/html' -b a.jar -c a.jar -L $curlurl"
 # Run with -v added, so that each hop's request and status are kept beside the body.
 body3=$(on "cd first-join && $pagecmd -v 2>j3.trace")
 on 'cd first-join && tr -d "\r" < j3.trace' | awk '
@@ -215,7 +230,7 @@ rc_rm=$?
 t0=$(perl -MTime::HiRes=time -e 'printf "%.2f", time')
 gone="" b401=""
 for _ in $(seq 60); do
-	b401=$(on "cd first-join && curl -s -o /dev/null -w '%{http_code}' --cacert root.pem --resolve $host:443:$addr -b b.jar https://$host/" 2>/dev/null)
+	b401=$(on "cd first-join && $cbase -s -o /dev/null -w '%{http_code}' -b b.jar $curlurl" 2>/dev/null)
 	[ "$b401" = 401 ] && gone=$(perl -MTime::HiRes=time -e "printf '%.1f', time - $t0") && break
 	sleep 0.25
 done

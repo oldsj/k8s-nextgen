@@ -23,7 +23,8 @@
 #     call: the server logs no DNS self-check and no ACME order, the decision names no ACME
 #     directory or account, and no ACME account key was made.
 # 5.2 A public route page.home.internal with certificate cluster; the curl line its plan
-#     printed, after `nextgen authority root > root.pem`, returns the page.
+#     printed, after `nextgen authority root > root.pem`, returns the page. Its plan's curl line
+#     and hosts line name only the route's host, and it prints no record line.
 # 5.3 The same line without --cacert fails on the certificate (curl's exit 60).
 # 5.4 `nextgen authority test-sign` (a test hook) signs a certificate for bank.example.com with
 #     the same route authority; the gateway serves it; two clients that trust the root refuse
@@ -38,6 +39,12 @@
 #     prints a root under which the certificate served before still validates.
 # 5.7 The domain's plan and the route's plan each state the limits.
 # 5.8 The measurement's row: a gap here. It needs the clean machine and slice 4's install.
+# 5.9 (plan1) Gateway home is given the sign-in host sign-in.home.internal. The plan of a members
+#     route club.home.internal prints a curl line that resolves both names, a hosts line that
+#     holds both, and a line saying a page load is sent to the sign-in host, which shows a code
+#     that `nextgen sign-in admit CODE` admits; the plan of a public route open.home.internal
+#     through the same gateway prints its lines as in 5.2, with neither. Neither prints a record
+#     line. Plan only: nothing is applied. first-join.sh runs such lines on a real node.
 #
 # It needs bash 3.2, python3, curl, and go unless NEXTGEN is given. It prints each step's result
 # and on any failure the step, and exits 1. It removes its work folder after a pass.
@@ -271,6 +278,8 @@ CURL=$(say "$ROUTEPLAN" | sed -n 's/^ *\(curl --cacert .*\)$/\1/p' | head -1)
 HOSTS=$(say "$ROUTEPLAN" | sed -n '/hosts file holds this line:/{n;s/^ *//;p;}' | head -1)
 [ "$CURL" = "curl --cacert root.pem --resolve $HOST:443:127.0.0.1 https://$HOST/" ] || fail "the plan's curl line is \"$CURL\": $ROUTEPLAN"
 [ "$HOSTS" = "127.0.0.1 $HOST" ] || fail "the plan's hosts line is \"$HOSTS\": $ROUTEPLAN"
+say "$ROUTEPLAN" | grep -q '^ *record: ' && fail "the plan of a route under the cluster's own domain prints a record line: $(say "$ROUTEPLAN" | grep '^ *record: ')"
+say "$ROUTEPLAN" | grep -q 'a page load is sent' && fail "the plan of a public route says a page load is sent to a sign-in host: $ROUTEPLAN"
 nx 0 apply -f "$WORK/page.json" --tenant home
 end=$((SECONDS + 15))
 until [ "$(py sent "$SENT" "$HOST" "$DOMAIN")" = yes ]; do
@@ -454,6 +463,38 @@ say "PASS 5.7 the domain's plan and the route's plan each state the limits"
 step "5.8 the measurement's row"
 say "GAP 5.8 the measurement's row: it needs the clean machine and slice 4's install, which writes the first-run changeset; not run on this machine"
 
+step "5.9 a members route's curl line and hosts line name the sign-in host"
+SIH=sign-in.$DOMAIN CLUB=club.$DOMAIN OPEN=open.$DOMAIN
+printf '{"changes":[{"op":"put","kind":"gateway","name":"home","fields":{"node":"%s","address":"127.0.0.1","sign_in_host":"%s"}}]}\n' "$NODE" "$SIH" >"$WORK/gw-sih.json"
+nx 0 apply -f "$WORK/gw-sih.json" --tenant root
+route1() { # route1 NAME HOST WHO: one route to page under the cluster's own domain
+	printf '{"changes":[{"op":"put","kind":"route","name":"%s","fields":{"host":"%s","to":"page","port":8080,"certificate":"cluster","who":"%s"}}]}\n' "$1" "$2" "$3"
+}
+lines() { # lines PLAN: the curl line and the hosts line of PLAN, into CURL and HOSTS
+	CURL=$(say "$1" | sed -n 's/^ *\(curl --cacert .*\)$/\1/p' | head -1)
+	HOSTS=$(say "$1" | sed -n '/hosts file holds this line:/{n;s/^ *//;p;}' | head -1)
+}
+route1 club "$CLUB" members >"$WORK/club.json"
+nx 0 plan -f "$WORK/club.json" --tenant home
+CLUBPLAN=$OUT
+lines "$CLUBPLAN"
+[ "$CURL" = "curl --cacert root.pem --resolve $CLUB:443:127.0.0.1 --resolve $SIH:443:127.0.0.1 https://$CLUB/" ] || fail "the members route's curl line is \"$CURL\": $CLUBPLAN"
+[ "$HOSTS" = "127.0.0.1 $CLUB $SIH" ] || fail "the members route's hosts line is \"$HOSTS\": $CLUBPLAN"
+OUT=$CLUBPLAN
+need "a page load is sent to the sign-in host $SIH, which shows a code, and \`nextgen sign-in admit CODE\` admits that browser" "the members route's plan"
+say "$CLUBPLAN" | grep -q '^ *record: ' && fail "the members route's plan prints a record line: $(say "$CLUBPLAN" | grep '^ *record: ')"
+say "  members route $CLUB, through gateway home with sign-in host $SIH:"
+say "$CLUBPLAN" | grep -E '^ *(curl --cacert|a page load is sent|127\.0\.0\.1 )' | sed 's/^ */    /'
+route1 open "$OPEN" public >"$WORK/open.json"
+nx 0 plan -f "$WORK/open.json" --tenant home
+OPENPLAN=$OUT
+lines "$OPENPLAN"
+[ "$CURL" = "curl --cacert root.pem --resolve $OPEN:443:127.0.0.1 https://$OPEN/" ] || fail "the public route's curl line is \"$CURL\": $OPENPLAN"
+[ "$HOSTS" = "127.0.0.1 $OPEN" ] || fail "the public route's hosts line is \"$HOSTS\": $OPENPLAN"
+say "$OPENPLAN" | grep -qE '^ *record: |a page load is sent' && fail "the public route's plan prints a record line or a sign-in line: $OPENPLAN"
+say "  public route $OPEN, through the same gateway: $CURL; hosts line $HOSTS"
+say "PASS 5.9 a members route's plan prints a curl line and a hosts line that name the sign-in host, and what a page load meets there; a public route's lines are as before"
+
 PASSED=1
 say ""
-say "slice 5 on this machine: 5.1 to 5.7 shown, and R0704; 5.8 is a gap"
+say "slice 5 on this machine: 5.1 to 5.7 shown, and R0704; 5.8 is a gap; 5.9 (plan1) shown"

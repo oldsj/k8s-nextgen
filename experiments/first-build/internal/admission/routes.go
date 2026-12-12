@@ -305,8 +305,21 @@ func (e *edge) checkRoute(pd *pending) error {
 		lines := derive.RouteLines(host, gwName, tenantDefault, view.FStr(e.gw, gw, kinds.GatewayAddress),
 			view.FStr(rk, o, kinds.RouteWhere), domain, dom.Name, view.FStr(e.dom, dom, kinds.DomainDirectory))
 		if choice == "cluster" {
+			// A route that signs people in sends the browser to its gateway's sign-in host too,
+			// which no DNS holds either: the curl line and the hosts line name it.
+			signInHost, provider := "", ""
+			if who := view.FStr(rk, o, kinds.RouteWho); (who == "members" || who == "signed-in") && gwFound {
+				signInHost = view.FStr(e.gw, gw, kinds.GatewaySignInHost)
+				ps, err := e.rootObjects(e.idp)
+				if err != nil {
+					return err
+				}
+				if len(ps) > 0 {
+					provider = ps[0].Name
+				}
+			}
 			lines = derive.ClusterRouteLines(host, gwName, tenantDefault, view.FStr(e.gw, gw, kinds.GatewayAddress),
-				view.FStr(rk, o, kinds.RouteWhere), domain, dom.Name)
+				view.FStr(rk, o, kinds.RouteWhere), domain, dom.Name, signInHost, provider)
 		}
 		if l := e.recordLine(host, dom, view.FStr(e.gw, gw, kinds.GatewayAddress)); l != "" {
 			lines = append(lines, l)
@@ -829,9 +842,10 @@ func (e *edge) keptRecords(domain ident.ID, host string) []string {
 	return out
 }
 
-// recordLine is a route's plan line for its DNS record.
+// recordLine is a route's plan line for its DNS record. Under the cluster's own domain there is
+// none: no DNS holds a name under it, and the route's lines say how a device finds it.
 func (e *edge) recordLine(host string, dom store.Object, address string) string {
-	if dom.ID.IsZero() {
+	if dom.ID.IsZero() || view.FStr(e.dom, dom, kinds.DomainCertificates) == "cluster" {
 		return ""
 	}
 	if view.FStr(e.dom, dom, kinds.DomainRecords) != "dns" {

@@ -141,8 +141,12 @@ const ClusterDomainSuffix = ".internal"
 
 // ClusterRouteLines are what plan prints under a route whose certificate is the cluster's own
 // domain's: the gateway, where it is served, the certificate and its limits, that no DNS holds
-// the name, the curl line with the address filled in, and the hosts line.
-func ClusterRouteLines(host, gateway string, tenantDefault bool, address, where, domain, object string) []string {
+// the name, the curl line with the address filled in, and the hosts line. signInHost is the
+// gateway's sign-in host when the route signs people in (who members or signed-in), else "".
+// A browser is sent there too, so the curl line resolves it, the hosts line names it, and one
+// more line says what happens there. provider is the identity provider declared, or "" for the
+// built-in sign-in, which shows a code.
+func ClusterRouteLines(host, gateway string, tenantDefault bool, address, where, domain, object, signInHost, provider string) []string {
 	gw := "gateway: " + gateway
 	if tenantDefault {
 		gw += ", the tenant's default"
@@ -151,17 +155,29 @@ func ClusterRouteLines(host, gateway string, tenantDefault bool, address, where,
 	if strings.Contains(address, ":") {
 		resolve = "[" + address + "]"
 	}
-	return []string{
+	curl, names := fmt.Sprintf("curl --cacert root.pem --resolve %s:443:%s", host, resolve), host
+	if signInHost != "" {
+		curl += fmt.Sprintf(" --resolve %s:443:%s", signInHost, resolve)
+		names += " " + signInHost
+	}
+	lines := []string{
 		gw,
 		fmt.Sprintf("served: https://%s on %s port 443 (%s); port 80 redirects to it", host, address, where),
 		fmt.Sprintf("certificate: cluster, *.%s of domain %s, the cluster's own domain, issued by the cluster's route authority", domain, object),
 		fmt.Sprintf("  its limits: trusted only where the cluster's root is installed, and a browser elsewhere warns; the root vouches only for names under %s; one key for every route under %s; renewed at two thirds of its 30 days", domain, domain),
 		fmt.Sprintf("  no DNS holds %s: the cluster writes no record for it and answers no query for it", host),
 		"  with curl, once `nextgen authority root > root.pem` has saved the root:",
-		fmt.Sprintf("    curl --cacert root.pem --resolve %s:443:%s https://%s/", host, resolve, host),
-		"  in a browser on another device, the device trusts the root, and its hosts file holds this line:",
-		fmt.Sprintf("    %s %s", address, host),
+		fmt.Sprintf("    %s https://%s/", curl, host),
 	}
+	switch {
+	case signInHost != "" && provider == "":
+		lines = append(lines, fmt.Sprintf("  a page load is sent to the sign-in host %s, which shows a code, and `nextgen sign-in admit CODE` admits that browser; the curl line is not a page load, and gets 401 until -H 'Accept: text/html', a cookie file (-b FILE -c FILE) and -L are added", signInHost))
+	case signInHost != "":
+		lines = append(lines, fmt.Sprintf("  a page load is sent to identity provider %s, and comes back through the sign-in host %s", provider, signInHost))
+	}
+	return append(lines,
+		"  in a browser on another device, the device trusts the root, and its hosts file holds this line:",
+		fmt.Sprintf("    %s %s", address, names))
 }
 
 // ClusterDomainLines are what plan prints under the cluster's own domain: where its

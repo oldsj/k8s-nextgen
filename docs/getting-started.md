@@ -73,9 +73,9 @@ sudo nextgen apply -f page.ts
 It prints the plan first, for `root/home`: `+ workload page (new)` and `+ route page (new)`. Under the route:
 
 - `served: https://page.home.internal on ADDRESS port 443 (private)`, and the certificate's limits.
-- `no DNS holds page.home.internal`, then the line that saves the root, and the `curl` line with the machine's address filled in. Step 4 uses it.
-- `in a browser on another device, ... its hosts file holds this line:`, then the line. See "In a browser".
-- `record: none written; ... so DNS must already answer page.home.internal with ADDRESS`. This line is wrong under the cluster's own domain: nothing needs to answer for the name, and the `--resolve` below stands in for DNS.
+- `no DNS holds page.home.internal`, then the line that saves the root, and the `curl` line, which tells curl that the page's name and the sign-in host's are at the machine's address. Steps 4 to 7 use it.
+- `a page load is sent to the sign-in host sign-in.home.internal, which shows a code, ...`: what step 5 does, and what step 5 adds to the `curl` line.
+- `in a browser on another device, ... its hosts file holds this line:`, then the line, with the machine's address and both names. See "In a browser".
 - `who: members: ...; today 1: owner`: you are the one member. Its limits: everyone who can sign in today is a member of every route.
 - `sign-in: at https://sign-in.home.internal ...`: how a browser is signed in, and that a sign-in lasts 12 hours.
 
@@ -96,14 +96,14 @@ It saves the root certificate that vouches for names under `home.internal`, and 
 This is the `curl` line apply printed:
 
 ```sh
-curl --cacert root.pem --resolve page.home.internal:443:ADDRESS https://page.home.internal/
+curl --cacert root.pem --resolve page.home.internal:443:ADDRESS --resolve sign-in.home.internal:443:ADDRESS https://page.home.internal/
 ```
 
 It prints `sign-in required: open https://page.home.internal/ in a browser, and admit the code that sign-in.home.internal shows`. The gateway answered 401, and the page never saw the request: a request that is not a page load, from a script or a program, is refused and never sent anywhere else.
 
 ## 5. Sign in
 
-Now ask as a browser does: a page load (`Accept: text/html`), keeping cookies in a file, following where the gateway sends it. The sign-in host's name needs a `--resolve` too:
+Now ask as a browser does, with what the plan says to add to the `curl` line: a page load (`Accept: text/html`), keeping cookies in a file, following where the gateway sends it:
 
 ```sh
 curl -s --cacert root.pem --resolve page.home.internal:443:ADDRESS --resolve sign-in.home.internal:443:ADDRESS -H 'Accept: text/html' -b cookies.txt -c cookies.txt -L https://page.home.internal/
@@ -164,7 +164,7 @@ sudo nextgen token remove --file /etc/nextgen/tokens --person second
 It prints `removed 1 token(s) for second`. Within a second their sign-in is no longer sent to the gateway, and their cookie file opens nothing:
 
 ```sh
-curl --cacert root.pem --resolve page.home.internal:443:ADDRESS -b second.txt https://page.home.internal/
+curl --cacert root.pem --resolve page.home.internal:443:ADDRESS --resolve sign-in.home.internal:443:ADDRESS -b second.txt https://page.home.internal/
 ```
 
 It prints `sign-in required: ...`, as for a stranger. Yours still opens the page:
@@ -224,7 +224,7 @@ If install stopped at a `missing` line, do what its `fix:` line says and run `su
 
 Not run for this page. From what the plan of the route prints, a browser on another device needs two things:
 
-- **The names.** The device's hosts file needs a line with the machine's address and both names, the page's and the sign-in host's: `ADDRESS page.home.internal sign-in.home.internal`. The plan of the route prints the line with the page's name only; the browser is sent to the sign-in host too.
+- **The names.** The device's hosts file needs the line the plan of the route prints, with the machine's address and both names, the page's and the sign-in host's, since the browser is sent to the sign-in host too: `ADDRESS page.home.internal sign-in.home.internal`.
 - **The root.** Copy `root.pem` to the device and trust it. Until then the browser warns that the certificate is not trusted. The root vouches only for names under `home.internal`, so trusting it gives the cluster no power over any other name.
 
 The browser then shows the sign-in page with its code, and loads it again every five seconds. Admit the code from the machine with `sudo nextgen sign-in admit CODE`, and the browser goes on to the page by itself.

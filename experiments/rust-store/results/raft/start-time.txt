@@ -1,0 +1,25 @@
+# start-time.sh, single run: one member, sync none for a quick fill (marked: no sync), snapshots off, then a snapshot every 50,000 entries keeping 1,000. Fill lines are the client's.
+== nosnap: flags --sync none 
+  nosnap: serving after 58 ms by the clock; member says: member 1 up in 45 ms (log read in 13 ms: 0 entries kept, purged through 0, last 0); applied 0; sync None; break None; snapshot every 0
+  fill: c=64 5.001s: acknowledged 113074, failed 0, 22610 commits/s, p50 1.914ms, p99 38.569ms, max 60.884ms
+  fill: c=64 5.022s: acknowledged 111361, failed 0, 22175 commits/s, p50 1.925ms, p99 37.553ms, max 69.965ms
+  fill: c=64 5.001s: acknowledged 104927, failed 0, 20980 commits/s, p50 2.013ms, p99 41.455ms, max 82.563ms
+  filled: {"Id":1,"State":"Leader","Leader":1,"Term":2,"LastLog":329364,"Committed":329364,"Applied":329364,"Snapshot":0,"Purged":0,"Voters":[1],"Learners":[],"MillisSinceQuorumAck":0,"LogSyncs":0,"SnapshotsBuilt":0,"LastBuildMs":0,"LastBuildBytes":0,"SnapshotsInstalled":0,"LastInstallMs":0,"UptimeMs":15227}
+  on disk: log 43 MB in 6 segments, state.db 23 MB, snap 1 MB
+  nosnap: serving after 475 ms by the clock; member says: member 1 up in 463 ms (log read in 441 ms: 329364 entries kept, purged through 0, last 329364); applied 329364; sync None; break None; snapshot every 0
+  nosnap: serving after 434 ms by the clock; member says: member 1 up in 429 ms (log read in 410 ms: 329365 entries kept, purged through 0, last 329365); applied 329365; sync None; break None; snapshot every 0
+  then 3 s of load, kill -9, and a start:
+  nosnap: serving after 436 ms by the clock; member says: member 1 up in 425 ms (log read in 403 ms: 329366 entries kept, purged through 0, last 329366); applied 329366; sync None; break None; snapshot every 0
+  nosnap: serving after 532 ms by the clock; member says: member 1 up in 521 ms (log read in 494 ms: 383573 entries kept, purged through 0, last 383573); applied 383526; sync None; break None; snapshot every 0
+== snap: flags --sync none --snapshot-every 50000 --keep 1000
+  snap: serving after 81 ms by the clock; member says: member 1 up in 69 ms (log read in 23 ms: 0 entries kept, purged through 0, last 0); applied 0; sync None; break None; snapshot every 50000
+  fill: c=64 5.001s: acknowledged 113530, failed 0, 22703 commits/s, p50 1.907ms, p99 36.278ms, max 64.406ms
+  fill: c=64 5.004s: acknowledged 94646, failed 0, 18913 commits/s, p50 2.045ms, p99 46.958ms, max 94.59ms
+  fill: c=64 5.029s: acknowledged 93727, failed 0, 18637 commits/s, p50 2.119ms, p99 49.145ms, max 169.876ms
+  filled: {"Id":1,"State":"Leader","Leader":1,"Term":2,"LastLog":301905,"Committed":301905,"Applied":301905,"Snapshot":250121,"Purged":249121,"Voters":[1],"Learners":[],"MillisSinceQuorumAck":0,"LogSyncs":0,"SnapshotsBuilt":5,"LastBuildMs":243,"LastBuildBytes":15876096,"SnapshotsInstalled":0,"LastInstallMs":0,"UptimeMs":15253}
+  on disk: log 15 MB in 2 segments, state.db 20 MB, snap 19 MB
+  snap: serving after 215 ms by the clock; member says: member 1 up in 202 ms (log read in 155 ms: 52784 entries kept, purged through 249121, last 301905); applied 301905; sync None; break None; snapshot every 50000
+  snap: serving after 166 ms by the clock; member says: member 1 up in 157 ms (log read in 116 ms: 52785 entries kept, purged through 249121, last 301906); applied 301906; sync None; break None; snapshot every 50000
+  then 3 s of load, kill -9, and a start:
+  snap: serving after 153 ms by the clock; member says: member 1 up in 148 ms (log read in 105 ms: 52786 entries kept, purged through 249121, last 301907); applied 301907; sync None; break None; snapshot every 50000
+  snap: serving after 244 ms by the clock; member says: member 1 up in 235 ms (log read in 164 ms: 100375 entries kept, purged through 249121, last 349496); applied 349469; sync None; break None; snapshot every 50000

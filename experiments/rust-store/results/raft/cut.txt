@@ -1,0 +1,30 @@
+# cut.sh, single run, default config (pre-vote off): leader cut 8 s, then a follower cut 8 s. C=32, client timeout 3 s.
+cutting leader 1 from 2 3 
+  member 2 leads the other two at 1809 ms; cut-off member 1 state Leader, ms since quorum ack 1773
+  probe at 3025 ms: HTTP 000 3.001918 
+  probe at 3539 ms: HTTP 503 0.000451 no leader
+  probe at 4052 ms: HTTP 503 0.000462 no leader
+  probe at 4565 ms: HTTP 503 0.000522 no leader
+  probe at 5080 ms: HTTP 503 0.000590 no leader
+  probe at 5599 ms: HTTP 503 0.000745 no leader
+  probe at 6113 ms: HTTP 503 0.000483 no leader
+  probe at 6628 ms: HTTP 503 0.000524 no leader
+  probe at 7144 ms: HTTP 503 0.000479 no leader
+  probe at 7657 ms: HTTP 503 0.000416 no leader
+  at the heal (8163 ms) cut-off member 1: state Leader, term 3, last log 2915, committed 2882; member 2: term 5, last log 7816
+healed: member 1 follows 2 after 203 ms
+cutting follower 3 for 8 s; leader 2 at term 5
+  at the heal: follower 3 term 20 state Candidate; leader 2 term 5
+healed follower 3; 2 s later member 2 leads at term 21
+c=32 36.024s: acknowledged 30954, failed 32, 859 commits/s, p50 29.431ms, p99 76.626ms, max 606.239ms
+  gap 3.016s with no acknowledgement, from 3.055s
+  gap 593ms with no acknowledgement, from 22.806s
+  longest gap 3.016s from 3.055s; redirects 0, refused 503 0
+member 1: kv digest 73e3672e389e213d66a9cce007667fa926c1b09906d11b72ce2de39047da5a5b rows 30956
+member 2: kv digest 73e3672e389e213d66a9cce007667fa926c1b09906d11b72ce2de39047da5a5b rows 30956
+member 3: kv digest 73e3672e389e213d66a9cce007667fa926c1b09906d11b72ce2de39047da5a5b rows 30956
+member 1: acknowledged 30954: lost 0, wrong index or applied more than once 0; outcome unknown 42 (of them applied 2); rows applied twice 0; rows 30956
+member 2: acknowledged 30954: lost 0, wrong index or applied more than once 0; outcome unknown 42 (of them applied 2); rows applied twice 0; rows 30956
+member 3: acknowledged 30954: lost 0, wrong index or applied more than once 0; outcome unknown 42 (of them applied 2); rows applied twice 0; rows 30956
+DIGESTS EQUAL
+log: raft log: truncating from index 2885

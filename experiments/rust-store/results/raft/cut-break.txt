@@ -1,0 +1,27 @@
+# cut.sh, single run, the break: MEMBER_FLAGS="--break ack-local" (the leader answers once its own log holds the entry). The script stops at the first failed check.
+cutting leader 1 from 2 3 
+  probe at 38 ms: HTTP 200 0.008772 {"Index":0,"Result":"b2s=","Failed":""}
+  probe at 566 ms: HTTP 200 0.013523 {"Index":0,"Result":"b2s=","Failed":""}
+  member 2 leads the other two at 1295 ms; cut-off member 1 state Leader, ms since quorum ack 1228
+  probe at 3082 ms: HTTP 503 2.001742 not in the local log after 2 s
+  probe at 5602 ms: HTTP 503 2.003658 not in the local log after 2 s
+  probe at 8116 ms: HTTP 503 2.000696 not in the local log after 2 s
+  at the heal (8622 ms) cut-off member 1: state Leader, term 3, last log 4321, committed 3263; member 2: term 4, last log 9574
+healed: member 1 follows 2 after 123 ms
+cutting follower 3 for 8 s; leader 2 at term 4
+  at the heal: follower 3 term 20 state Candidate; leader 2 term 4
+healed follower 3; 2 s later member 2 leads at term 21
+c=32 36.029s: acknowledged 31243, failed 32, 867 commits/s, p50 31.151ms, p99 70.14ms, max 528.531ms
+  gap 2.022s with no acknowledgement, from 3.647s
+  gap 507ms with no acknowledgement, from 23.237s
+  longest gap 2.022s from 3.647s; redirects 0, refused 503 32
+member 1: kv digest 736c473d4d38d762968dbefab8d61d5648323758a9f7a09ac1d137f58915dd46 rows 30158
+member 2: kv digest 736c473d4d38d762968dbefab8d61d5648323758a9f7a09ac1d137f58915dd46 rows 30158
+member 3: kv digest 736c473d4d38d762968dbefab8d61d5648323758a9f7a09ac1d137f58915dd46 rows 30158
+rstore check: CHECK FAILED
+member 1: LOST: c-28-102 acknowledged at index 0, not in the database
+member 1: LOST: c-26-102 acknowledged at index 0, not in the database
+member 1: LOST: c-29-102 acknowledged at index 0, not in the database
+member 1: LOST: c-3-102 acknowledged at index 0, not in the database
+member 1: LOST: c-2-102 acknowledged at index 0, not in the database
+member 1: acknowledged 31245: lost 1087, wrong index or applied more than once 0; outcome unknown 35 (of them applied 0); rows applied twice 0; rows 30158

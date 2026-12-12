@@ -1,0 +1,30 @@
+# cut.sh, single run after the break, without it (the restore): default config.
+cutting leader 2 from 1 3 
+  member 1 leads the other two at 1677 ms; cut-off member 2 state Leader, ms since quorum ack 1596
+  probe at 3026 ms: HTTP 000 3.002655 
+  probe at 3539 ms: HTTP 503 0.000372 no leader
+  probe at 4052 ms: HTTP 503 0.000528 no leader
+  probe at 4566 ms: HTTP 503 0.000448 no leader
+  probe at 5082 ms: HTTP 503 0.000526 no leader
+  probe at 5596 ms: HTTP 503 0.000323 no leader
+  probe at 6112 ms: HTTP 503 0.000563 no leader
+  probe at 6626 ms: HTTP 503 0.000482 no leader
+  probe at 7140 ms: HTTP 503 0.000469 no leader
+  probe at 7655 ms: HTTP 503 0.000463 no leader
+  at the heal (8160 ms) cut-off member 2: state Leader, term 3, last log 3619, committed 3586; member 1: term 5, last log 8326
+healed: member 2 follows 1 after 121 ms
+cutting follower 3 for 8 s; leader 1 at term 5
+  at the heal: follower 3 term 22 state Candidate; leader 1 term 5
+healed follower 3; 2 s later member 1 leads at term 23
+c=32 36.029s: acknowledged 30866, failed 66, 857 commits/s, p50 30.053ms, p99 78.734ms, max 688.408ms
+  gap 3.015s with no acknowledgement, from 3.068s
+  gap 650ms with no acknowledgement, from 22.692s
+  longest gap 3.015s from 3.068s; redirects 34, refused 503 0
+member 1: kv digest 3be61b89c8ce086b9118769098e39f2793f3b7c0b0bd96d69a14d412ef10792e rows 30868
+member 2: kv digest 3be61b89c8ce086b9118769098e39f2793f3b7c0b0bd96d69a14d412ef10792e rows 30868
+member 3: kv digest 3be61b89c8ce086b9118769098e39f2793f3b7c0b0bd96d69a14d412ef10792e rows 30868
+member 1: acknowledged 30866: lost 0, wrong index or applied more than once 0; outcome unknown 76 (of them applied 2); rows applied twice 0; rows 30868
+member 2: acknowledged 30866: lost 0, wrong index or applied more than once 0; outcome unknown 76 (of them applied 2); rows applied twice 0; rows 30868
+member 3: acknowledged 30866: lost 0, wrong index or applied more than once 0; outcome unknown 76 (of them applied 2); rows applied twice 0; rows 30868
+DIGESTS EQUAL
+log: raft log: truncating from index 3589

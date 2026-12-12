@@ -1,0 +1,29 @@
+# cut.sh, single run, MEMBER_FLAGS=--pre-vote. Probe lines as in cut.txt.
+cutting leader 1 from 2 3 
+  member 2 leads the other two at 1236 ms; cut-off member 1 state Leader, ms since quorum ack 1130
+  probe at 3032 ms: HTTP 000 3.002817 
+  probe at 3546 ms: HTTP 503 0.000620 no leader
+  probe at 4061 ms: HTTP 503 0.000585 no leader
+  probe at 4576 ms: HTTP 503 0.000645 no leader
+  probe at 5092 ms: HTTP 503 0.002948 no leader
+  probe at 5606 ms: HTTP 503 0.000386 no leader
+  probe at 6119 ms: HTTP 503 0.000539 no leader
+  probe at 6634 ms: HTTP 503 0.000524 no leader
+  probe at 7149 ms: HTTP 503 0.000459 no leader
+  probe at 7663 ms: HTTP 503 0.000513 no leader
+  at the heal (8168 ms) cut-off member 1: state Leader, term 3, last log 3299, committed 3266; member 2: term 4, last log 8777
+healed: member 1 follows 2 after 125 ms
+cutting follower 3 for 8 s; leader 2 at term 4
+  at the heal: follower 3 term 4 state Follower; leader 2 term 4
+healed follower 3; 2 s later member 2 leads at term 4
+c=32 36.022s: acknowledged 32278, failed 32, 896 commits/s, p50 28.108ms, p99 69.801ms, max 139.265ms
+  gap 3.018s with no acknowledgement, from 3.069s
+  longest gap 3.018s from 3.069s; redirects 0, refused 503 0
+member 1: kv digest 7f7ec88d0b461e84479988288685b8ab879b782366b0ddbd0fd4b924d48bb530 rows 32281
+member 2: kv digest 7f7ec88d0b461e84479988288685b8ab879b782366b0ddbd0fd4b924d48bb530 rows 32281
+member 3: kv digest 7f7ec88d0b461e84479988288685b8ab879b782366b0ddbd0fd4b924d48bb530 rows 32281
+member 1: acknowledged 32278: lost 0, wrong index or applied more than once 0; outcome unknown 42 (of them applied 3); rows applied twice 0; rows 32281
+member 2: acknowledged 32278: lost 0, wrong index or applied more than once 0; outcome unknown 42 (of them applied 3); rows applied twice 0; rows 32281
+member 3: acknowledged 32278: lost 0, wrong index or applied more than once 0; outcome unknown 42 (of them applied 3); rows applied twice 0; rows 32281
+DIGESTS EQUAL
+log: raft log: truncating from index 3270

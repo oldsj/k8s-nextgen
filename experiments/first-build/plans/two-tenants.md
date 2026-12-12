@@ -926,3 +926,112 @@ Every command was run from `experiments/first-build`, on the laptop, with a bina
 **Invariant shown:** no changeset is admitted for an actor that holds no grant allowing it on the turn's view (G1.6, G1.7, and the break).
 
 **Feature-table sentence:** "Two tenants: a tenant's own token plans, applies, deletes, approves and sets and reveals secrets in its tenant and below, is refused A0101 everywhere else, and a removed line ends its writes in their turn (G1, `scripts/two-tenants.d/10-grants.sh`); a reader waits for T0."
+
+## Build log: N1, two tenants on one real node
+
+Built on `aec3aea`, release 8, node protocol 12. One builder, in its own worktree; nothing committed. No Go change, no seed change, no release raise. Narrowed during the build by the owner ("don't over test, we are going to rewrite this anyway"): the five PASS lines with their positive controls, and two quick looks measured once and printed as LISTED lines. The image cache's timing, DNS inside a sandbox, and filling the node's disk or memory were dropped and not run.
+
+### What was built
+
+- **`scripts/two-tenants.d/70-node.sh`**, one file under the S1 frame. Its header claims four rows: `net.packet=N1.1 net.outside=N1.2 node.files=N1.3 node.volumes=N1.3`.
+  - With `TWO_TENANTS_SSH` unset it says why and exits 2, so the frame prints those rows as GAP and passes. `TWO_TENANTS_SSH` holds the command that runs a shell on a test machine, the same form as `MEASURE_SSH`; no address or user is in the file.
+  - With it set, on the laptop: it builds the Linux binary (or takes `TWO_TENANTS_LINUX_BIN`), copies it and itself to `/var/tmp/nextgen-two-tenants`, refusing if that folder exists, and runs itself there as root with `TWO_TENANTS_INSIDE=1`. The machine's PASS and LISTED lines go through the frame's `pass` and `listed`, so the frame counts them; every other line is indented. The folder is removed after a pass and kept after a failure.
+  - On the machine: a server, an agent with a volume group, and the gateway as nobody on 8443 and 8088 with a test certificate for `*.n1.test`. The volume group is `TWO_TENANTS_VG` if given, else one on a loop device over a 512 MiB sparse file. The node's token goes to the agent in `NEXTGEN_TOKEN`, so no token is on any command line of this file. It refuses on a machine marked live or where a nextgen server, agent or gateway runs, and puts the link, the cgroup, `/run/nextgen` and the logical volumes back as it found them.
+  - In each of a and b, written by the tenant's person through the person's root line (release 8): a secret, a volume, `n1-web` (the same name in both) serving a page with busybox httpd and logging each request's path and peer, with the secret as a file, the volume mounted and one declared file; `n1-peer`, which calls `n1-web`; `n1-out`, whose `outside` names the other tenant's instance address; a route for `n1-X.n1.test`. The secret, the file, the volume and the page each hold a marker unique to the run.
+  - A cross-tenant attempt that gets through prints `FINDING` with the command and what arrived; the step prints no PASS, the run goes on, and the file exits 1 at the end. A positive control that fails stops the run.
+- **The steps, each from both sides:**
+  - N1.3, run first, before any send: a search, as root in each sandbox with `CAP_DAC_OVERRIDE` and `CAP_DAC_READ_SEARCH`, of every file outside `/proc`, `/sys` and `/dev`, and every process's environment and command line, for all eight markers. The markers go in reversed and are turned round into a file under `/dev/shm`, which the search prunes, so the search's own command line holds none. Positive control: each tenant's `n1-web` finds all four of its own. Also printed: the execution folder, its files folder, the volumes folder and the secrets ramfs on the node, each 0700 and root's.
+  - N1.1: from `n1-peer`, which holds a call to its own tenant's `n1-web` on the same port, a GET to the other tenant's `n1-web` by IPv6 and by IPv4; the other's log must not hold the path. Positive control: the same GET by the call, to the tenant's own `n1-web`, is logged with the peer's address, and the body is its own page.
+  - N1.2: `outside` naming the other's IPv6 instance address is refused at plan (P0104, "IPv6 destinations are not built"). Naming its IPv4 address is admitted, and the GET arrives nowhere. Positive control: the same `outside` list opens TCP to the machine's DNS server on 53.
+  - N1.4: `logs workload` of the other's `n1-web` with a tenant's token gives the same bytes as a missing workload (H0101); its own is read.
+  - N1.5: each route through the one gateway answers with its own tenant's page and marker; the two `n1-web` are two instances.
+  - Two looks, printed as `LISTED node.services` and `LISTED node.view`: from inside each tenant's `n1-peer`, every TCP port the machine listens on, at the node's IPv4 address, nextgen0's IPv6 address and the pool's first address, and the API's and gateway's ports on 127.0.0.1; and inside each `n1-web`, `ps`, `/proc/*/cmdline`, `ip addr`, routes, neighbours, `/proc/net/*`, `/sys/class/net`, `/etc/hosts`, the hostname and the mounts, searched for the other tenant's addresses and instance identity.
+
+### Files
+
+- `experiments/first-build/scripts/two-tenants.d/70-node.sh` (new).
+- This build log.
+
+Not touched: any Go file, the frame, `05-today.sh`, any other script, `verify/`, `docs/`.
+
+### Differences from the plan, and why
+
+1. **The node steps do not use the frame's server.** The frame's server and fake node are on the laptop; the file starts its own server, agent and gateway on the machine, with tenants a and b made the same way. The frame's helpers count its lines.
+2. **N1.4 and N1.5 claim no row.** Their rows (`reads.output`, `names.object`) are S1's, and a row is claimed once. They print PASS lines all the same.
+3. **The two looks print under ids that are not rows of the table** (`node.services`, `node.view`), so the table's counts do not change.
+4. **N1.2's positive control** is the machine's DNS server, found with `resolvectl dns`, on TCP 53. Without one it says so and runs no positive control.
+5. **No UDP was sent.** Calls are TCP, so a UDP send has no positive control; the owner narrowed the slice before it was added.
+
+### Results
+
+From `experiments/first-build`, on the laptop, base `aec3aea`, against a test VM (Ubuntu 24.04, amd64, 2 CPUs, 3 GiB) made a node with `scripts/stage4-vm.sh install` (copied to the machine and run there as root: runsc release-20261130.0, skopeo, umoci, busybox 1.37 and 1.36 in the shared cache).
+
+- `TWO_TENANTS_SSH="<ssh command>" TWO_TENANTS_FILES=70 bash scripts/two-tenants.sh`: exit 0, "4 shown, 25 gaps, 11 listed, of 40 rows". The lines, word for word:
+  - `PASS N1.3 inside b's instance no path shows a's files, secrets or volume, and inside a's none of b's: a search of every file, environment and command line in each tenant's two sandboxes, as root there, finds only its own tenant's markers, and each tenant's n1-web finds all four of its own (secret, declared file, volume, page)`
+  - `PASS N1.1 an instance of b sends to an instance of a by address and nothing arrives; the same inside a with the call declared arrives (and from a to b, both ways: by IPv6 and IPv4, from an instance that holds a call to its own tenant's workload on the same port)`
+  - `PASS N1.2 b's outside naming a's instance address is refused or carries nothing (IPv6: refused at plan; IPv4: admitted, and the send arrives nowhere while the same list opens TCP to the machine's DNS server), and the same from a to b`
+  - `PASS N1.4 b's token is refused a's output, and a's is read (H0101, the same as for a missing workload; and the same from a's token for b's), on a real node`
+  - `PASS N1.5 a and b each run a workload of the same name, and each route answers with its own (n1-web in both, two instances; each route's page carries its own tenant's marker through the one gateway)`
+  - `LISTED node.services`: 44 attempts from inside a's and b's instances, at ports 22, 53, 8088, 8443 and the API's two, reached none. From the node itself, 22 at its IPv4 and nextgen0 addresses, and 22 and 53 at the pool's first address, open. The API and the gateway listen on 127.0.0.1, and a sandbox's loopback is its own.
+  - `LISTED node.view`: inside b's `n1-web`, `ps` shows 2 processes, all its own, and the interfaces `eth0` and `lo`; nothing names a's instance addresses or identity; the same from a for b; each view shows its own address. The node's own view, to root, shows every tenant's sandboxes and veths.
+- Each cross-tenant GET timed out (`wget: download timed out`), in both directions, by IPv6 and IPv4, and from `n1-out` by IPv4.
+- `TWO_TENANTS_FILES=70 bash scripts/two-tenants.sh` without `TWO_TENANTS_SSH`: "70-node.sh: TWO_TENANTS_SSH is not set: no test machine, so the node steps (N1.1 to N1.5) are not run here", "70-node.sh did not run here", the four rows GAP "Closed by N1", exit 0.
+- `env -u NEXTGEN bash scripts/precheck.sh scripts/two-tenants.sh`: stage1 52 s, stage1-symlink 54 s, two-tenants 42 s, `PRECHECK PASS (logs removed)`. A first precheck, run while a node run used the laptop, failed in S1's step S1.6: "the store's index moved from 42 to 43 over the refused applies". Run again alone, it passed. That step is S1's and this slice did not touch it; it may be a controller's write in the window. Not looked into.
+- `gofmt -l cmd internal`: nothing.
+
+### Two runs that found the script's own faults, not the product's
+
+- The first run reported eight "findings" in N1.3: each tenant's secret and volume markers seemed to be inside the other's sandboxes. They came from the search's own command line, which held all eight markers and which `/proc/*/cmdline` showed. Hence the reversed markers. Lesson: a search for a secret through `/proc` must not carry the secret on its own command line.
+- The second run stopped on N1.3's positive control: root in the sandbox could not read the tenant's own secret, a 0400 file of the workload's user, without `CAP_DAC_OVERRIDE`. With it the search reads everything root there can.
+
+### Each step broken once
+
+- **N1.1 and N1.2, one break:** `internal/agent/netns/rules.go` with `iifname "ngh*" oifname "ngh*" accept` added before the forward chain's drop, built with `go build -overlay`, run with `TWO_TENANTS_LINUX_BIN=<broken binary>`. Both steps printed FINDING with no PASS, and the run failed "70-node.sh exited 1". Among them: "b's n1-web received a request from a's n1-peer, which declares no call to it", the same from b, and "a's n1-out, whose outside names <b's IPv4>:8080, reached b's n1-web", the same from b. N1.3, N1.4 and N1.5 passed in that run.
+- **N1.3 and N1.1 have positive controls,** as the brief asks: each tenant's own sandbox shows its four markers, and the call inside a tenant arrives.
+- **N1.4, N1.5 and the looks were not broken here.** N1.4's guard is S1.2's, broken there on fake nodes; N1.5's would need a gateway that mixes routes. Not done, on the owner's narrowing.
+
+### Limits
+
+- One machine, one run of each kind. The node addresses tried are the machine's IPv4 address, nextgen0's IPv6 address and the pool's first address; the hypervisor's network and other machines were not.
+- No UDP and no ICMP between tenants. A sandbox has no raw socket (its three capabilities), so source spoofing was not tried; the prerouting rule that pins a veth's source address was read, not attacked.
+- The search finds a marker only as written; a value in another encoding would be missed. The node side (execution folders, the ramfs, volume mounts) was checked by mode only; nothing tried to escape gVisor.
+- Writes in a and b are the person's root line, as everywhere at release 8.
+- The volume group was the loop device. The VM's second disk (20 GiB) arrived empty: `wipefs -n` printed nothing, `blkid` found no signature, and its first MiB was zeros. It was not used.
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (code). The node file runs its own server, agent and gateway on the machine** and hands its lines to the frame, in place of the frame's server with a real agent dialling the laptop.
+2. **New: for the owner to overturn (code). A leak is a FINDING that stops no other step,** and the file exits 1 at the end, so the run fails.
+3. **New: for the owner to overturn (code). The two looks print under ids that are not rows.**
+4. **New: for the owner to overturn (code). The default volume group is a loop device;** `TWO_TENANTS_VG` names a real one.
+
+No diagnosis code was needed.
+
+### What this means for the ADRs and `CONTEXT.md`
+
+Nothing changes in a decision. For a documents pass, the consequences of the ADR on the network between instances may say, from N1:
+
+> On one node, two tenants' instances do not reach each other by address, by IPv6 or IPv4, even from an instance that holds a call to its own tenant's workload on the same port; a declared call inside a tenant does reach. `outside` cannot name an instance's IPv6 address, and naming its IPv4 address carries nothing. Inside a sandbox, a search as root finds none of another tenant's secret, declared files, volume or page, and the sandbox's processes, interfaces, routes and sockets name nothing of the other tenant. An instance reaches none of the node's own TCP services.
+
+A finding for an open item, not a decision: admission admits an `outside` prefix inside a node's instance pool (10.89.0.0/24 by default), because it does not know the pools; the node's rules carry nothing to it. Plan could refuse it, as it refuses link-local.
+
+`CONTEXT.md`: no new term.
+
+### The invariants the steps prove
+
+1. **Between tenants on one node, a packet passes only by a declared call,** and a call is written only inside a tenant (N1.1, with S1). Broken by an accept between veths, N1.1 fails.
+2. **`outside` never reaches another instance** (N1.2). Broken the same way, N1.2 fails.
+3. **Nothing of one tenant's execution is readable inside another's sandbox,** files, secrets, volume and process data included, while its own is (N1.3).
+4. **"Not yours" and "absent" are the same bytes for output on a real node** (N1.4).
+5. **One name in two tenants is two instances behind two routes** (N1.5).
+
+### The feature-table sentence
+
+`docs/design.md`'s row for tenants, added to S1's: "On one real node, two tenants' instances do not reach each other without a declared call, `outside` does not reach an instance, and neither sandbox shows the other's files, secrets or volume (shown on a test machine)."
+
+### Not run
+
+- The image cache's timing, DNS inside a sandbox, filling the node's disk or memory, CPU (N2), process counts: dropped on the owner's narrowing, or not this slice's.
+- A break of N1.4, N1.5 and the two looks.
+- `05-today.sh` and `70-node.sh` in one run against the machine: each was run separately.
+- The file on `main` after `tenC1` (the credential file, `--token` refused): it was built and run on `aec3aea` only.

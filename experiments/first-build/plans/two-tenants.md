@@ -1035,3 +1035,98 @@ A finding for an open item, not a decision: admission admits an `outside` prefix
 - A break of N1.4, N1.5 and the two looks.
 - `05-today.sh` and `70-node.sh` in one run against the machine: each was run separately.
 - The file on `main` after `tenC1` (the credential file, `--token` refused): it was built and run on `aec3aea` only.
+
+## Build log: C2, expiry, `token list`, remove one line (and G1.3, the reader)
+
+Built on `964d386`, release 10, node protocol 14, in one builder's worktree; nothing committed. Laptop only, fake nodes. No seed change, no release raise, no node protocol change, no new controller and no diagnosis code: an expired token is refused A0100, the code of a token the file does not hold.
+
+### What was built
+
+- **A line carries `expires`** (`internal/authz/authz.go`). `token add` for a person or an agent writes it: 90 days unless `--expires` says otherwise (`3s`, `90m`, `12h`, `30d`, or `never`, which must be typed and writes no field). A node's token takes no `--expires`, and a node line that carries one is refused at load. A line with no `expires`, as every line before this slice, never expires.
+- **When a line has expired:**
+  - **At the next request** the token is refused in the authorization hook (`Grants.Authorize`), before anything else: `error[A0100] the token's line for ACTOR expired at TIME, so the token is refused, and what was open with it has ended`, with help that names `token list`, `token add` and `token remove --hash`. `Scope` gives it nothing, so no scoped read gets through either.
+  - **Within a second** what was open with it ends. An expiry counts as a change of the token file (`Tokens.Changed`), so the server's once-a-second watch enrols again and runs `endWithout`, which ends every open request whose token the file no longer `Has`; an expired line is not had.
+  - **At that enrolment** the line's roles are taken away: `Lines()` gives an expired line with no roles, so its grants are deleted. **Its actor stays live.** So a new token for the same person is the same actor and writer, and nothing it wrote is stranded.
+- **`token list --file F`** prints, for each line, the first eight hex digits of the token's SHA-256, the type, the actor (`person via agent` for an agent), the tenant, the roles, when it was added and when it expires (to the millisecond, UTC; `never`; ` (expired)` once past). The file holds no token and the list prints no whole hash. It reads the file whatever its mode.
+- **`token remove --file F --hash PREFIX`** removes the one line whose hash starts so: at least eight hex digits, exactly one match, or nothing is removed. The actor's other lines stay. With none left, enrolment retires the actor, as after `--person`.
+- **`install.sh`**, one line: the owner's token on a first install is made with `--expires never`. The line runs only when `/etc/nextgen/tokens` does not exist, so a machine already installed, the standing install included, is not touched by it.
+- **The reader, end to end.** Release 10's `reader` row (`roles.go`) was already in force. No code was needed: `token add --role reader --tenant a` enrols, the token reads a (objects, history, output), and `Check` refuses it every write. The help of `--role` and the message of `token add` no longer say that a token below the root reads and writes.
+- **`scripts/two-tenants.d/55-tokens.sh`** (new): C2.1 to C2.5 and G1.3. It runs under the frame and alone (its own store and one fake node). It claims no row of the table. It adds people of its own (cid, pia, rae, old8) with lines on a, or on the root for old8.
+
+### Files
+
+- Changed: `internal/authz/authz.go`, `internal/cli/cli.go`, `scripts/home-trial/install.sh` (one line).
+- New: `scripts/two-tenants.d/55-tokens.sh`.
+- Not changed: `internal/authz/roles.go`, the server, admission, the seed.
+
+### Differences from the plan, and why
+
+1. **The file is `55-tokens.sh`, not `51-expiry.sh`:** the task named it so. It carries G1.3 as well, which waited for the role.
+2. **An expired line keeps its actor.** Decision 5 says the grant goes; it does not say the actor goes. A removed line still retires the actor.
+3. **The refusal is A0100 with HTTP 403.** It comes from the hook, whose refusals the API answers 403; no line of `internal/api` was changed.
+
+### Results
+
+From `experiments/first-build`, on the laptop (macOS, arm64), with this tree's binary:
+
+- `NEXTGEN=<this tree's binary> scripts/two-tenants.d/55-tokens.sh`, alone: "55-tokens.sh alone: 6 of 6 passed":
+  ```text
+PASS C2.1 a token made with --expires 3s works, then is refused with the time it expired
+PASS C2.2 a follow of output opened with it ends within two seconds of the expiry
+PASS C2.3 token list shows actor, tenant, role, added and expires, and no token
+PASS C2.4 token remove --hash removes one of a person's two lines; the other still works
+PASS C2.5 a token file from release 8, with no expires, still loads
+PASS G1.3 a's reader reads a and is refused every write and every secret command
+  ```
+  Measured once in each of two runs: the follow ended at most 799 ms and 830 ms after the expiry (bound 2000 ms). G1.3 tried 15 commands (plan, apply, approve, delete; secret set, set --stage, generate, import, unset, roll, destroy, adopt, show, list, reveal): each A0101, the store's index unmoved.
+- `NEXTGEN=<this tree's binary> bash scripts/two-tenants.sh` (every file): exit 0, the six lines above, every other file's PASS lines as before, and "two tenants: 17 shown, 12 gaps, 11 listed, of 40 rows" (C2 claims no row).
+- `scripts/what-if.sh` on this binary: 23 of 23 passed.
+- `scripts/precheck.sh scripts/two-tenants.d/55-tokens.sh`, `NEXTGEN` unset: build, vet, imports, stage1 71 s, stage1-symlink 62 s, 55-tokens, `PRECHECK PASS (logs removed)`. `gofmt -l cmd internal` prints nothing.
+
+### The break
+
+`Principal.ExpiredBy` made to return false, in a copy given to `go build -overlay`, so the tree was never edited. The file then failed: `FAIL in step "C2.1 and C2.2 ...": cid's follow still open 15 s after token add`. The expired token's follow ran on. With the tree as it is, it passes.
+
+### Decisions, each new: for the owner to overturn
+
+- **C2-a (design).** An expired line keeps its actor live and loses its roles; a removed line retires the actor. A person who renews a token after it expired keeps writership of what they wrote.
+- **C2-b (code).** The expiry refusal is made in the authorization hook. `Tokens.Find`, which only the API calls and always follows with `Authorize`, now finds an expired line, with its `Expires`, so that the refusal can say when. `Tokens.Principal` and `Has` stay closed to it.
+- **C2-c (code).** A passed expiry counts as a change of the token file, so the existing once-a-second watch enrols again and ends open requests. No change to the server.
+- **C2-d (design).** `--expires` takes `Ns`, `Nm`, `Nh`, `Nd` (whole days), any Go duration, or `never`; zero and negative are refused. A node's token refuses `--expires`, and a node line with `expires` makes the file not read.
+- **C2-e (design).** `token remove --hash` needs at least eight hex digits and exactly one match.
+- **C2-f (design).** A line whose `expires` does not parse makes the whole file not read, as any malformed line does: the tokens in force stay, and new requests get A0103.
+- **C2-g (code).** `token list` reads a file of any mode and prints eight hex digits of each hash.
+
+### Limits
+
+- **The control plane's wall clock decides,** as decision 9 says: a clock set back revives a line until the line is removed.
+- **A write already waiting in the queue** when its line expires is refused in its turn once enrolment has taken the grant away, within about a second. `Check` in the turn does not look at the expiry itself.
+- **A follow ended by an expiry exits 0** and prints no line saying why; the refusal at the next request does. A removed line ends one the same way.
+- **The credential file carries no `expires`** (decision 7 asks for it, for the reader's benefit): its struct is in `internal/cli/credential.go`, not this slice's file.
+
+### Lines outside this slice's files, for whoever holds them
+
+- `cmd/nextgen/main.go` line 45, the usage of `token`: it should name `token list --file F`, `--expires D`, `--hash PREFIX` and the role `reader`.
+- `internal/cli/credential.go`, `Credential`: an `expires` field, written by `token add --out`.
+- `cmd/nextgen/restore.go`: a restore says every line of the restored file "works again", expired lines included; and line 663's comment "read only, below the root" is out of date since G1.
+- **Found, not this slice's:** `scripts/stage3.sh` line 612 expects 23 kinds in step 1, and release 10 lists 26, so `stage3.sh` fails there on this tree. This slice changes no kind.
+
+### Not verified
+
+- Linux; the real install (`install.sh` was not run); an agent's token expiring (the code is the person's); a subscription ended by an expiry (the same `endWithout` as the follow); a write held in the queue across an expiry; a restore of a file with expired lines; the clock set back.
+- Each sub-step was not broken on its own: one break, of the main claim.
+
+### For the ADRs and `CONTEXT.md`
+
+- The ADR on identity and grants: "A person's or agent's token line expires, 90 days after it is made unless set otherwise; `never` must be asked for, and a node's line never expires. From its expiry the token is refused with the time it expired, what was open with it ends within a second, and its grants go; its actor stays, so a new token for the same person is the same writer."
+- `CONTEXT.md`, Grant: "A grant goes when no token line of its actor carries it: the line was removed (the actor is retired) or it expired (the actor stays)."
+
+### The invariants the steps prove
+
+1. **No request is answered for a token whose line has expired,** and nothing opened with it stays open more than two seconds past the expiry (C2.1, C2.2). Broken, C2.2 fails.
+2. **Removing one line ends that token only;** the actor's other tokens keep working (C2.4).
+3. **A reader writes nothing:** every write and secret command is refused, and the index does not move (G1.3).
+
+### The feature-table sentence
+
+Added to the row for tenants: "A person's or agent's token expires (90 days by default, `never` only when asked); `token list` shows each line without its token, and `token remove --hash` ends one; a `reader` token reads its tenant and writes nothing."

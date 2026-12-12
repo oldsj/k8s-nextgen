@@ -478,7 +478,7 @@ install)
 	install -m 755 "$src" "$BIN.new" && mv -f "$BIN.new" "$BIN"
 	id -u "$GWUSER" >/dev/null 2>&1 || useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$GWUSER"
 	if [ ! -f /etc/nextgen/tokens ]; then
-		(umask 077 && "$BIN" token add --file /etc/nextgen/tokens --person owner --role admin | tail -1 >/etc/nextgen/owner.token)
+		(umask 077 && "$BIN" token add --file /etc/nextgen/tokens --person owner --role admin --expires never | tail -1 >/etc/nextgen/owner.token)
 		tok=$("$BIN" token add --file /etc/nextgen/tokens --node "$node" | tail -1)
 		(umask 077 && printf 'NEXTGEN_TOKEN=%s\nNEXTGEN_NODE=%s\n' "$tok" "$node" >/etc/nextgen/agent.env)
 		say "made /etc/nextgen/tokens; the owner's token is in /etc/nextgen/owner.token"

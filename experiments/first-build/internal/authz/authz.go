@@ -44,6 +44,10 @@ type Principal struct {
 	// there, through plan, apply, approve and the secret commands (Check; plans/two-tenants.md,
 	// slice G1). Authorize refuses it everything else.
 	Tenant string
+	// Expires is when the token's line expires; zero, never (plans/two-tenants.md, decision
+	// 9). From then on Authorize and Scope refuse the token, the file no longer Has it, and
+	// enrolment takes its line's roles away.
+	Expires time.Time
 
 	ID       ident.ID // the actor: the agent if there is one, else the person, node or controller
 	PersonID ident.ID // an agent's person; zero otherwise
@@ -112,6 +116,29 @@ func (p Principal) ValidName() error {
 	return nil
 }
 
+// ExpiredBy says whether the token's line has expired by now.
+func (p Principal) ExpiredBy(now time.Time) bool {
+	return !p.Expires.IsZero() && !now.Before(p.Expires)
+}
+
+// ShowTime is how a line's added and expires times are shown: to the millisecond, in UTC.
+const ShowTime = "2006-01-02T15:04:05.000Z07:00"
+
+// ErrExpired is the refusal of a token whose line has expired, code A0100: the token is not
+// accepted, as one the file does not hold is not.
+var ErrExpired = errors.New("A0100")
+
+// expiredErr is the refusal of p, whose line has expired.
+func expiredErr(p Principal) error {
+	who := "--person " + p.Person
+	if p.Agent != "" {
+		who += " --agent " + p.Agent
+	}
+	return fmt.Errorf("error[%w] the token's line for %s expired at %s, so the token is refused, and what was open with it has ended\n"+
+		"  help: on the control plane's machine, `nextgen token list --file TOKENS` shows each line and when it expires. Make a new token with `nextgen token add --file TOKENS %s --role ROLE` (it expires in 90 days unless --expires says otherwise), and remove the old line with `nextgen token remove --file TOKENS --hash PREFIX`",
+		ErrExpired, p.Actor(), p.Expires.UTC().Format(ShowTime), who)
+}
+
 // Below says whether the token's line holds below the root: such a token is limited to its
 // tenant and the tenants below it (Tenant).
 func (p Principal) Below() bool { return p.Tenant != "" && p.Tenant != "root" }
@@ -159,6 +186,9 @@ type GrantReader interface {
 type Grants struct{ Store GrantReader }
 
 func (g Grants) Authorize(ctx context.Context, r Request) error {
+	if r.Principal.ExpiredBy(time.Now()) {
+		return expiredErr(r.Principal)
+	}
 	if r.Principal.Below() && r.Op != Plan && r.Op != Apply && r.Op != Approve {
 		// The token's own line limits it, so an actor that also holds a grant on the root
 		// gains nothing through this token: it reads through Scope, and writes through Check.
@@ -199,6 +229,9 @@ type Scoper interface {
 // Scope reads the actor's live grants. Below the root, Tenants are the tenants of the grants
 // whose role allows a read (roleOps).
 func (g Grants) Scope(ctx context.Context, p Principal) (Scope, error) {
+	if p.ExpiredBy(time.Now()) {
+		return Scope{}, nil
+	}
 	held, err := g.Store.GrantsOf(ctx, p.ID)
 	if err != nil {
 		return Scope{}, err
@@ -241,6 +274,10 @@ type tokenLine struct {
 	// (AddedLayout). A line from an older build carries whole seconds, and one from before
 	// the field has none.
 	Added string `json:"added,omitempty"`
+	// Expires is when the line stops standing, in AddedLayout; none, never. A person's or an
+	// agent's line made by token add carries it unless --expires never was typed; a node's
+	// never does, and a line from before the field has none (plans/two-tenants.md, decision 9).
+	Expires string `json:"expires,omitempty"`
 }
 
 // Line is one token line as enrolment reads it.
@@ -251,11 +288,29 @@ type Line struct {
 	Roles      []string
 	Tenant     string   // where the roles hold, as a path; "" is the root tenant
 	Added      string   // when the line was added; "" for a line from before that was kept
+	Expires    string   // when the line expires; "" never
 	Hash       [32]byte // the token's SHA-256, which is all the file holds of it
 }
 
-func (l tokenLine) principal() Principal {
+// Expired says whether the line has expired by now: its expires is set and not after now. A
+// line whose expires does not parse counts as expired; LoadTokens refuses such a file.
+func (l Line) Expired(now time.Time) bool {
+	if l.Expires == "" {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339Nano, l.Expires)
+	return err != nil || !now.Before(at)
+}
+
+func (l tokenLine) principal() (Principal, error) {
 	p := Principal{ID: l.ID, Roles: l.Roles, Tenant: l.Tenant}
+	if l.Expires != "" {
+		at, err := time.Parse(time.RFC3339Nano, l.Expires)
+		if err != nil {
+			return Principal{}, fmt.Errorf("expires %q is not a time (RFC 3339)", l.Expires)
+		}
+		p.Expires = at
+	}
 	switch l.Type {
 	case "person":
 		p.Person = l.Name
@@ -264,7 +319,7 @@ func (l tokenLine) principal() Principal {
 	case "node":
 		p.Node = l.Name
 	}
-	return p
+	return p, nil
 }
 
 // Tokens maps the SHA-256 of each bearer token to its principal. The file never holds a token.
@@ -284,6 +339,9 @@ type Tokens struct {
 	// the node each named. Such a token gives no standing; it only lets the server know which
 	// node's agent is calling, to tell a removed node's agent that it was removed (GoneNode).
 	gone map[[32]byte]string
+	// next is the first expiry still to come when the file was read; zero, none. Once it has
+	// passed, the tokens in force are no longer what the file was read as (Changed).
+	next time.Time
 }
 
 // GoneNode says which node a token named whose line was removed from the file while this
@@ -452,8 +510,9 @@ func (t *Tokens) Check() error {
 
 // Changed says whether the token file is no longer the file that was read: another file under
 // the name, another size or another modification time. `token add` appends and `token remove`
-// rewrites, so each changes one of them. A file that cannot be read has not changed: the
-// tokens in force stay.
+// rewrites, so each changes one of them. A line that expired since the file was read counts
+// as a change too, so that the server enrols again (its grants go) and ends what was open
+// with it. A file that cannot be read has not changed: the tokens in force stay.
 func (t *Tokens) Changed() bool {
 	fi, err := os.Stat(t.path)
 	if err != nil {
@@ -461,22 +520,29 @@ func (t *Tokens) Changed() bool {
 	}
 	t.mu.RLock()
 	defer t.mu.RUnlock()
+	if !t.next.IsZero() && !time.Now().Before(t.next) {
+		return true
+	}
 	return t.seen == nil || !os.SameFile(fi, t.seen) || fi.Size() != t.seen.Size() || !fi.ModTime().Equal(t.seen.ModTime())
 }
 
 // Lines are the file's lines, in order, for enrolment, without the lines RefuseNodes keeps
-// out: such a node is, to enrolment, a node with no token.
+// out: such a node is, to enrolment, a node with no token. A line that has expired is there
+// with no roles: its actor stays, so a new token for the same person is the same actor and
+// writer, and its grants go (plans/two-tenants.md, decisions 5 and 9).
 func (t *Tokens) Lines() []Line {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	if len(t.refused) == 0 {
-		return t.lines
-	}
+	now := time.Now()
 	var out []Line
 	for _, l := range t.lines {
-		if !t.refused[l.Hash] {
-			out = append(out, l)
+		if t.refused[l.Hash] {
+			continue
 		}
+		if l.Expired(now) {
+			l.Roles = nil
+		}
+		out = append(out, l)
 	}
 	return out
 }
@@ -497,7 +563,7 @@ func (t *Tokens) Reload() error {
 			t.gone[h] = p.Node
 		}
 	}
-	t.byHash, t.lines, t.seen = n.byHash, n.lines, n.seen
+	t.byHash, t.lines, t.seen, t.next = n.byHash, n.lines, n.seen, n.next
 	t.markRefused()
 	t.mu.Unlock()
 	return nil
@@ -523,6 +589,7 @@ func LoadTokens(path string) (*Tokens, error) {
 		return nil, err
 	}
 	t := &Tokens{path: path, byHash: map[[32]byte]Principal{}, seen: fi}
+	now := time.Now()
 	sc := bufio.NewScanner(bytes.NewReader(b))
 	for n := 1; sc.Scan(); n++ {
 		if len(bytes.TrimSpace(sc.Bytes())) == 0 {
@@ -541,22 +608,38 @@ func LoadTokens(path string) (*Tokens, error) {
 		} else {
 			copy(h[:], x)
 		}
-		p := l.principal()
-		if err := p.check(); err != nil {
+		p, err := l.principal()
+		if err == nil {
+			err = p.check()
+		}
+		if err != nil {
 			return nil, fmt.Errorf("%s line %d: %v", path, n, err)
+		}
+		if p.Expires.After(now) && (t.next.IsZero() || p.Expires.Before(t.next)) {
+			t.next = p.Expires
 		}
 		if l.Type == "agent" && l.For.IsZero() {
 			return nil, fmt.Errorf("%s line %d: an agent's line needs its person's identity", path, n)
 		}
 		t.byHash[h] = p
-		t.lines = append(t.lines, Line{ID: l.ID, For: l.For, Type: l.Type, Name: l.Name, Person: l.Person, Roles: l.Roles, Tenant: l.Tenant, Added: l.Added, Hash: h})
+		t.lines = append(t.lines, Line{ID: l.ID, For: l.For, Type: l.Type, Name: l.Name, Person: l.Person, Roles: l.Roles, Tenant: l.Tenant, Added: l.Added, Expires: l.Expires, Hash: h})
 	}
 	return t, sc.Err()
 }
 
-// Principal returns the principal a bearer token stands for.
+// Principal returns the principal a bearer token stands for, while its line stands: not one
+// RefuseNodes keeps out, and not one that has expired.
 func (t *Tokens) Principal(bearer string) (Principal, bool) {
-	h := sha256.Sum256([]byte(bearer))
+	p, ok := t.lookup(sha256.Sum256([]byte(bearer)))
+	if !ok || p.ExpiredBy(time.Now()) {
+		return Principal{}, false
+	}
+	return p, true
+}
+
+// lookup is the principal of the line with this SHA-256, expired or not, unless RefuseNodes
+// keeps it out.
+func (t *Tokens) lookup(h [32]byte) (Principal, bool) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	if t.refused[h] {
@@ -570,19 +653,24 @@ func (t *Tokens) Principal(bearer string) (Principal, bool) {
 	return Principal{}, false
 }
 
-// Find is Principal, with the token's SHA-256: what names the token's line while a
-// long-lived connection made with it stays open.
+// Find is the token's principal with its SHA-256: what names the token's line while a
+// long-lived connection made with it stays open. Unlike Principal, it finds a line that has
+// expired, with its Expires, so that the authorization hook, which refuses it first of all,
+// can say when it expired (Authorize). The API runs Authorize on every principal it finds.
 func (t *Tokens) Find(bearer string) (Principal, [32]byte, bool) {
-	p, ok := t.Principal(bearer)
-	return p, sha256.Sum256([]byte(bearer)), ok
+	h := sha256.Sum256([]byte(bearer))
+	p, ok := t.lookup(h)
+	return p, h, ok
 }
 
-// Has says whether the file, as last read, holds a line for the token with this SHA-256.
+// Has says whether the file, as last read, holds a line for the token with this SHA-256 that
+// still stands: an expired line does not, so what was opened with it ends (the API's
+// endWithout, run once a second when a line has expired: Changed).
 func (t *Tokens) Has(h [32]byte) bool {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	_, ok := t.byHash[h]
-	return ok && !t.refused[h]
+	p, ok := t.byHash[h]
+	return ok && !t.refused[h] && !p.ExpiredBy(time.Now())
 }
 
 // AddToken makes a new token for p, appends its line to the file (created 0600), and returns
@@ -602,6 +690,9 @@ func AddToken(path string, p Principal) (string, ident.ID, error) {
 		return "", ident.ID{}, err
 	}
 	l := tokenLine{Roles: p.Roles, Tenant: p.Tenant}
+	if !p.Expires.IsZero() {
+		l.Expires = p.Expires.UTC().Format(AddedLayout)
+	}
 	if l.Tenant == "root" {
 		l.Tenant = ""
 	}
@@ -656,6 +747,94 @@ func AddToken(path string, p Principal) (string, ident.ID, error) {
 		return "", ident.ID{}, err
 	}
 	return token, l.ID, f.Close()
+}
+
+// FileLines reads a token file's lines, in order, for token list: every line, expired or
+// not, with its roles. A missing file has none. It does not check the file's mode.
+func FileLines(path string) ([]Line, error) {
+	raw, err := readLines(path)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Line, 0, len(raw))
+	for _, l := range raw {
+		out = append(out, l.line())
+	}
+	return out, nil
+}
+
+func (l tokenLine) line() Line {
+	var h [32]byte
+	if x, err := hex.DecodeString(l.SHA256); err == nil && len(x) == 32 {
+		copy(h[:], x)
+	}
+	return Line{ID: l.ID, For: l.For, Type: l.Type, Name: l.Name, Person: l.Person, Roles: l.Roles, Tenant: l.Tenant, Added: l.Added, Expires: l.Expires, Hash: h}
+}
+
+// HashPrefixLen is the fewest hex digits of a token's SHA-256 that token remove --hash takes:
+// as many as token list shows.
+const HashPrefixLen = 8
+
+// RemoveHash removes the one line whose token's SHA-256 starts with prefix (hex, at least
+// HashPrefixLen digits), through a temporary file and a rename, and returns it. A prefix that
+// matches no line, or more than one, removes nothing. The actor's other lines stay, so its
+// other tokens still work; with none left, enrolment retires it, as after token remove
+// --person.
+func RemoveHash(path, prefix string) (Line, error) {
+	prefix = strings.ToLower(prefix)
+	if len(prefix) < HashPrefixLen || len(prefix) > 64 || strings.Trim(prefix, "0123456789abcdef") != "" {
+		return Line{}, fmt.Errorf("--hash %q: give at least %d hex digits of the token's SHA-256, as token list shows them", prefix, HashPrefixLen)
+	}
+	raw, err := readLines(path)
+	if err != nil {
+		return Line{}, err
+	}
+	at := -1
+	for i, l := range raw {
+		if !strings.HasPrefix(l.SHA256, prefix) {
+			continue
+		}
+		if at >= 0 {
+			return Line{}, fmt.Errorf("%s holds more than one line whose SHA-256 starts %s: give more digits", path, prefix)
+		}
+		at = i
+	}
+	if at < 0 {
+		return Line{}, fmt.Errorf("%s holds no line whose SHA-256 starts %s", path, prefix)
+	}
+	gone := raw[at]
+	if err := writeLines(path, slices.Delete(raw, at, at+1)); err != nil {
+		return Line{}, err
+	}
+	return gone.line(), nil
+}
+
+// writeLines rewrites a token file with these lines, mode 0600, through a temporary file and
+// a rename.
+func writeLines(path string, lines []tokenLine) error {
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	for _, l := range lines {
+		b, err := json.Marshal(l)
+		if err == nil {
+			_, err = f.Write(append(b, '\n'))
+		}
+		if err != nil {
+			f.Close()
+			return err
+		}
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // readLines reads a token file's lines; a missing file has none.
@@ -755,6 +934,8 @@ func (p Principal) check() error {
 		return fmt.Errorf("tenant %q: a path starts at root", p.Tenant)
 	case p.Tenant != "" && p.Tenant != "root" && p.Node != "":
 		return errors.New("a node's token holds on the root tenant only")
+	case p.Node != "" && !p.Expires.IsZero():
+		return errors.New("a node's token does not expire")
 	}
 	return p.ValidName()
 }

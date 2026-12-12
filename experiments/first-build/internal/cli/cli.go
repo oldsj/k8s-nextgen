@@ -3,7 +3,9 @@
 package cli
 
 import (
+	"cmp"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -15,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"text/tabwriter"
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/api"
@@ -682,8 +685,11 @@ func Token(args []string) int {
 	if len(args) > 0 && args[0] == "remove" {
 		return tokenRemove(args[1:])
 	}
+	if len(args) > 0 && args[0] == "list" {
+		return tokenList(args[1:])
+	}
 	if len(args) == 0 || args[0] != "add" {
-		return usageErr("token", "usage: token add --file F (--person P [--agent A] --role admin | --node NAME) | token remove --file F (--person P [--agent A] | --node NAME)")
+		return usageErr("token", "usage: token add --file F (--person P [--agent A] --role ROLE [--expires D] | --node NAME) | token list --file F | token remove --file F (--person P [--agent A] | --node NAME | --hash PREFIX)")
 	}
 	fs := flag.NewFlagSet("token add", flag.ContinueOnError)
 	file := fs.String("file", "", "the token file (0600)")
@@ -695,13 +701,27 @@ func Token(args []string) int {
 	out := fs.String("out", "", "write a credential file here (new, mode 0600: the server, its pin and the token) and print no token (plans/two-tenants.md, decision 7)")
 	server := fs.String("server", "", "with --out: the server the credential is for (default: --dir's nextgen.addr, else the install's)")
 	pin := fs.String("authority", "", "with --out and an https:// server: the cluster authority's pin, as `nextgen authority --dir DIR` prints it")
+	expires := fs.String("expires", "", "a person's or an agent's token expires after this long: Ns, Nm, Nh or Nd, or never, which must be typed (default 90d; plans/two-tenants.md, decision 9). A node's token does not expire")
 	var roles []string
-	fs.Func("role", "a role; admin is the only one built (repeatable)", func(s string) error {
+	fs.Func("role", "a role: admin, or reader, which reads and writes nothing (repeatable)", func(s string) error {
 		roles = append(roles, s)
 		return nil
 	})
 	if _, err := Parse(fs, args[1:]); err != nil || *file == "" || (*person == "") == (*node == "") {
-		return usageErr("token", "usage: token add --file F (--person P [--agent A] --role admin | --node NAME) [--out CREDENTIAL [--server URL] [--authority PIN]]")
+		return usageErr("token", "usage: token add --file F (--person P [--agent A] --role ROLE [--expires D] | --node NAME) [--out CREDENTIAL [--server URL] [--authority PIN]]")
+	}
+	var until time.Time
+	switch {
+	case *node != "" && *expires != "":
+		return usageErr("token", "--expires is for a person's or an agent's token: a node's token does not expire")
+	case *node == "":
+		d, err := tokenLife(cmp.Or(*expires, "90d"))
+		if err != nil {
+			return usageErr("token", err.Error())
+		}
+		if d > 0 {
+			until = time.Now().Add(d)
+		}
 	}
 	var cred Credential
 	if *out != "" {
@@ -724,7 +744,7 @@ func Token(args []string) int {
 	if *node != "" && len(roles) == 0 {
 		roles = []string{"node"}
 	}
-	p := authz.Principal{Person: *person, Agent: *agent, Node: *node, Roles: roles}
+	p := authz.Principal{Person: *person, Agent: *agent, Node: *node, Roles: roles, Expires: until}
 	if *tenant != "" {
 		p.Tenant = TenantPath(*tenant)
 		if err := tenantPathOK(p.Tenant); err != nil {
@@ -765,7 +785,13 @@ func Token(args []string) int {
 	}
 	on := ""
 	if p.Below() {
-		on = " on " + p.Tenant + ", reading and writing within that tenant and those below it"
+		on = " on " + p.Tenant + ", acting as its roles allow within that tenant and those below it only"
+	}
+	switch {
+	case !until.IsZero():
+		on += ", expires " + until.UTC().Format(authz.ShowTime)
+	case *node == "":
+		on += ", never expires"
 	}
 	if *out != "" {
 		cred.Token, cred.Actor, cred.Roles, cred.Made = tok, p.Actor(), roles, madeNow()
@@ -829,14 +855,91 @@ func lostAt(file, dir, node string) (at time.Time, where string, asked bool) {
 	return time.Time{}, "", asked
 }
 
+// tokenLife reads --expires: Ns, Nm, Nh or Nd (a Go duration is taken too), or never, which
+// is 0.
+func tokenLife(s string) (time.Duration, error) {
+	if s == "never" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(s)
+	if n, ok := strings.CutSuffix(s, "d"); ok {
+		var days int
+		if _, serr := fmt.Sscanf(n, "%d", &days); serr == nil && fmt.Sprint(days) == n {
+			d, err = time.Duration(days)*24*time.Hour, nil
+		}
+	}
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("--expires %q: give how long the token lasts, such as 3s, 12h or 90d, or never", s)
+	}
+	return d, nil
+}
+
+// tokenList prints each line of a token file: the first digits of its token's SHA-256, its
+// actor, tenant, roles, when it was added and when it expires. The file holds no token, and
+// none is printed (plans/two-tenants.md, decision 9).
+func tokenList(args []string) int {
+	fs := flag.NewFlagSet("token list", flag.ContinueOnError)
+	file := fs.String("file", "", "the token file")
+	if _, err := Parse(fs, args); err != nil || *file == "" {
+		return usageErr("token", "usage: token list --file F")
+	}
+	lines, err := authz.FileLines(*file)
+	if err != nil {
+		return fail(err)
+	}
+	now := time.Now()
+	show := func(s string) string {
+		if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+			return t.UTC().Format(authz.ShowTime)
+		}
+		return cmp.Or(s, "-")
+	}
+	w := tabwriter.NewWriter(Out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "HASH\tTYPE\tACTOR\tTENANT\tROLES\tADDED\tEXPIRES")
+	for _, l := range lines {
+		actor := l.Name
+		if l.Type == "agent" {
+			actor = l.Person + " via " + l.Name
+		}
+		exp := "never"
+		if l.Expires != "" {
+			exp = show(l.Expires)
+			if l.Expired(now) {
+				exp += " (expired)"
+			}
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", hex.EncodeToString(l.Hash[:])[:authz.HashPrefixLen], l.Type, actor,
+			cmp.Or(l.Tenant, "root"), strings.Join(l.Roles, ","), show(l.Added), exp)
+	}
+	w.Flush()
+	fmt.Fprintf(Out, "%d line(s) in %s; remove one with nextgen token remove --file %s --hash HASH\n", len(lines), *file, *file)
+	return ExitOK
+}
+
 func tokenRemove(args []string) int {
 	fs := flag.NewFlagSet("token remove", flag.ContinueOnError)
 	file := fs.String("file", "", "the token file")
 	person := fs.String("person", "", "remove the person's own tokens, or with --agent their agent's")
 	agent := fs.String("agent", "", "an agent acting for the person")
 	node := fs.String("node", "", "remove a node agent's tokens")
-	if _, err := Parse(fs, args); err != nil || *file == "" || (*person == "") == (*node == "") || (*agent != "" && *person == "") {
-		return usageErr("token", "usage: token remove --file F (--person P [--agent A] | --node NAME)")
+	hash := fs.String("hash", "", "remove the one line whose token's SHA-256 starts so (at least 8 hex digits, as token list shows them); the actor's other lines stay")
+	_, perr := Parse(fs, args)
+	byHash := *hash != "" && *person == "" && *node == "" && *agent == ""
+	if perr != nil || *file == "" || (!byHash && (*hash != "" || (*person == "") == (*node == "") || (*agent != "" && *person == ""))) {
+		return usageErr("token", "usage: token remove --file F (--person P [--agent A] | --node NAME | --hash PREFIX)")
+	}
+	if byHash {
+		l, err := authz.RemoveHash(*file, *hash)
+		if err != nil {
+			return fail(err)
+		}
+		actor := l.Name
+		if l.Type == "agent" {
+			actor = l.Person + " via " + l.Name
+		}
+		fmt.Fprintf(Out, "removed the line %s of %s %s; a running server refuses its token from its next request, and retires the actor if no line of it is left\n",
+			hex.EncodeToString(l.Hash[:])[:authz.HashPrefixLen], l.Type, actor)
+		return ExitOK
 	}
 	p := authz.Principal{Person: *person, Agent: *agent, Node: *node}
 	n, err := authz.RemoveTokens(*file, p)

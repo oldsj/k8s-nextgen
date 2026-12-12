@@ -337,7 +337,7 @@ py route web members >"$WORK/c.json" && refused "$WORK/c.json" a R0206 "web.gate
 nx 2 plan -f "$WORK/c.json" --tenant a
 lacks "R0205" "the plan of a route with who members"
 py signin s1 >"$WORK/c.json" && refused "$WORK/c.json" root P0408 "s1:" "a sign_in put by a person"
-py volume restored '{"from_backup":"newest"}' >"$WORK/c.json" && refused "$WORK/c.json" a P0525 "restored.from_backup:" "a volume with from_backup"
+py volume restored '{"from_backup":"newest","backup":"off"}' >"$WORK/c.json" && refused "$WORK/c.json" a P0525 "restored.from_backup:" "a volume with from_backup and backup off"
 py target default https://backup.example.com/nextgen >"$WORK/c.json" && refused "$WORK/c.json" a P0209 "default:" "a backup_target outside the root tenant"
 py target second https://backup.example.com/nextgen >"$WORK/c.json" && refused "$WORK/c.json" root R0902 "second:" "a second backup_target (not named default)"
 py target default http://backup.example.com/nextgen >"$WORK/c.json" && refused "$WORK/c.json" root R0903 "default.address:" "a backup_target whose address is not https"
@@ -353,7 +353,7 @@ py tenant b '{"hostnames":["a.example.com","Not A Name"]}' >"$WORK/c.json" && re
 py tenant b '{"hostnames":["a.example.com","a.example.com"]}' >"$WORK/c.json" && refused "$WORK/c.json" root P0104 "b.hostnames[1]:" "a tenant given a name twice"
 nx 0 status --field last
 [ "$OUT" = "$B4" ] || fail "the store's index moved from $B4 to $OUT"
-say "PASS 2.3 L0.3 declared and not built, each refused at plan and by apply by name, the index staying $B4: a cluster domain outside .internal (P0104), a person's sign_in (P0408), volume from_backup (P0525), a backup_target outside the root (P0209), a second one (R0902), one not https (R0903), a volume backed up every 30 s (P0104), and a tenant's names: 17 of them, not a DNS name, twice (P0104); route who members is built and refused only for what it lacks (R0206 here, no R0205), and a backup_target that passes every check plans"
+say "PASS 2.3 L0.3 declared and not built, each refused at plan and by apply by name, the index staying $B4: a cluster domain outside .internal (P0104), a person's sign_in (P0408), volume from_backup with backup off (P0525), a backup_target outside the root (P0209), a second one (R0902), one not https (R0903), a volume backed up every 30 s (P0104), and a tenant's names: 17 of them, not a DNS name, twice (P0104); route who members is built and refused only for what it lacks (R0206 here, no R0205), and a backup_target that passes every check plans"
 
 # ======================================================================================
 step "5 What is accepted"

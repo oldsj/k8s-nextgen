@@ -187,19 +187,27 @@ func (c *Controllers) backupVolume(in *invocation) error {
 	if err != nil {
 		return err
 	}
+	other, otherOpen, err := view.OpenDiagnosisOf(v, k, o.ID, "R0308")
+	if err != nil {
+		return err
+	}
 	runID := ""
 	if hasRec {
 		runID = view.Str(rk, rec, "run")
 	}
 
-	// stop ends the ordered run and R0307: the volume is deleted, its backup is off, or there is
-	// no target.
+	// stop ends the ordered run, R0307 and R0308: the volume is deleted, its backup is off, or
+	// there is no target.
 	stop := func(why, endReason string) error {
 		d := admission.Decision{Tenant: o.Tenant, RequestID: ident.New(), Target: o.ID}
 		var ends []string
 		if isOpen {
 			d.Rows = append(d.Rows, endDiagnosis(stale, endReason))
 			ends = append(ends, "R0307 ends")
+		}
+		if otherOpen {
+			d.Rows = append(d.Rows, endDiagnosis(other, endReason))
+			ends = append(ends, "R0308 ends")
 		}
 		if runID != "" {
 			d.Rows = append(d.Rows, admission.DecisionRow{Op: "update", Kind: "volume_backup", ID: rec.ID, Prev: rec.Rev,
@@ -266,6 +274,57 @@ func (c *Controllers) backupVolume(in *invocation) error {
 	var said []string
 	good := false
 	var waits []time.Time
+	d := admission.Decision{Tenant: o.Tenant, RequestID: ident.New(), Target: o.ID}
+
+	// 0. A volume made from a backup (L6). Its restore run is the volume's identity. Until its
+	// node reports it made, no run is ordered and R0307 does not open; when it does, the record
+	// takes which backup it was made from, when that was taken and which store wrote it.
+	self, continues := k.Root.String(), target.Continues
+	var madeFrom, madeFromAt, madeFromStore, making string
+	if hasRec {
+		madeFrom, madeFromAt, madeFromStore = view.Str(rk, rec, "made_from"), view.Str(rk, rec, "made_from_at"), view.Str(rk, rec, "made_from_store")
+	}
+	if from := view.FStr(vkr, o, kinds.VolumeFromBackup); from != "" {
+		rep, ok := in.backupRun(node, o.ID, o.ID)
+		ok = ok && rep.Order == "restore"
+		switch {
+		case ok && rep.State == "done":
+			if b, at, st := clip(rep.Backup, 128), clip(rep.TakenAt, 40), clip(rep.Store, 36); b != madeFrom || at != madeFromAt || st != madeFromStore {
+				madeFrom, madeFromAt, madeFromStore = b, at, st
+				fields["made_from"], fields["made_from_at"], fields["made_from_store"] = raw(b), raw(at), raw(st)
+				said = append(said, fmt.Sprintf("made from backup %s, taken %s by store %s", clip(b, 64), at, orNone(st)))
+			}
+		case ok && rep.State == "failed":
+			making = fmt.Sprintf("node %s has not made it from backup %s: %s", node, from, clip(strings.TrimSpace(rep.Error), 200))
+			if e := clip(strings.TrimSpace(rep.Error), 1024); e != lastErr {
+				lastErr = e
+				fields["last_error"] = raw(e)
+				said = append(said, "the restore failed: "+clip(e, 200))
+			}
+		case ok:
+			making = fmt.Sprintf("node %s is making it from backup %s", node, from)
+		case madeFrom == "":
+			making = fmt.Sprintf("node %s has not yet reported it made from backup %s", node, from)
+		}
+	}
+
+	// One writer (L6). R0308 is open while the newest backup at the volume's repository is
+	// another store's, one this store does not carry on from (the target's continues): a volume
+	// made from such a backup, until this store has a good backup of its own, or a run the node
+	// refused because the newest backup's tag named such a store. While it is open no run is
+	// ordered, until the target changes after it opened: the next run then goes to the node,
+	// whose own check of the tag decides. It ends at the next good backup.
+	foreign := func(s string) bool { return s != "" && s != "none" && s != self && s != continues }
+	blocked := ""
+	switch {
+	case otherOpen:
+		if f := view.Facts(k, other); foreign(f["store"]) && target.Object.Index.Compare(other.Index) <= 0 {
+			blocked = fmt.Sprintf("the newest backup at its repository was written by store %s, and this store does not carry on from it", f["store"])
+		}
+	case making == "" && foreign(madeFromStore) && newestAt.IsZero():
+		d.Rows = append(d.Rows, otherWriterRow(vkr, o, name, madeFromStore, madeFromAt, &said))
+		blocked = fmt.Sprintf("it was made from a backup store %s wrote, and this store does not carry on from it", madeFromStore)
+	}
 
 	// 1. The run in flight: good, failed, or not ended within one period.
 	if runID != "" {
@@ -290,6 +349,17 @@ func (c *Controllers) backupVolume(in *invocation) error {
 			if fail == "" {
 				fail = fmt.Sprintf("node %s reported run %s failed, with no line", node, short(runID))
 			}
+			// The node's tag check refused the run: its report names the store whose backup is
+			// the newest at the repository. A new R0308 takes the place of an open one, so
+			// the target's change it was let through on is behind it.
+			if foreign(rep.Store) {
+				if otherOpen {
+					d.Rows = append(d.Rows, endDiagnosis(other, "lifted"))
+					otherOpen = false
+				}
+				d.Rows = append(d.Rows, otherWriterRow(vkr, o, name, rep.Store, rep.TakenAt, &said))
+				blocked = fmt.Sprintf("node %s found the newest backup at its repository written by store %s, and this store does not carry on from it", node, rep.Store)
+			}
 		case runAt.IsZero() || !now.Before(runAt.Add(p)):
 			fail = fmt.Sprintf("node %s did not end run %s within one period, %s", node, short(runID), span(p))
 			if ok && rep.State == "running" {
@@ -309,12 +379,22 @@ func (c *Controllers) backupVolume(in *invocation) error {
 			fields["run"] = raw("")
 		}
 	}
-	if due.UnixMilli() != dueMs {
+	// While the volume is being made from a backup, or R0308 holds its runs, nothing is owed: its
+	// period starts again when that ends, from its newest good backup or, with none, then.
+	held := making != "" || blocked != ""
+	switch {
+	case held && dueMs != 0 && newestAt.IsZero():
+		fields["due_ms"] = raw(0)
+	case !held && due.UnixMilli() != dueMs:
 		fields["due_ms"] = raw(due.UnixMilli())
+	}
+	if otherOpen && good {
+		d.Rows = append(d.Rows, endDiagnosis(other, "ready"))
+		said = append(said, "R0308 ends")
 	}
 
 	// 2. A run ordered when owed, one at a time.
-	if runID == "" {
+	if runID == "" && !held {
 		next := due
 		if failures > 0 && !runAt.IsZero() {
 			if r := runAt.Add(retryAfter(p)); r.After(next) {
@@ -332,12 +412,12 @@ func (c *Controllers) backupVolume(in *invocation) error {
 	}
 
 	// 3. R0307: a run was owed and a whole period passed with no good backup.
-	d := admission.Decision{Tenant: o.Tenant, RequestID: ident.New(), Target: o.ID}
 	staleAt := due.Add(p)
 	switch {
 	case isOpen && good:
 		d.Rows = append(d.Rows, endDiagnosis(stale, "ready"))
 		said = append(said, "R0307 ends")
+	case held:
 	case !isOpen && !now.Before(staleAt):
 		facts := map[string]string{"volume": name, "target": target.Address, "period": span(p)}
 		if newestAt.IsZero() {
@@ -379,7 +459,12 @@ func (c *Controllers) backupVolume(in *invocation) error {
 		}
 	}
 	waitFor := func() {
-		if !at.IsZero() {
+		switch {
+		case making != "":
+			in.waitObs(evidence.ObsVolumeBackup, "volume %s: %s; no backup is ordered and R0307 does not open until it is made", name, making)
+		case blocked != "":
+			in.waitRead("backup_target", "continues", "volume %s: %s; no backup is ordered until it does, or the target changes", name, blocked)
+		case !at.IsZero():
 			owed := "is owed"
 			if !now.Before(due) {
 				owed = "was owed"
@@ -400,6 +485,31 @@ func (c *Controllers) backupVolume(in *invocation) error {
 	// registers what is owed next. It is registered here too, so the volume is never without it.
 	waitFor()
 	return nil
+}
+
+// otherWriterRow opens R0308 on the volume o: store writer wrote the newest backup at its
+// repository, taken at newest, and this store does not carry on from it.
+func otherWriterRow(vkr kinds.KindRev, o store.Object, name, writer, newest string, said *[]string) admission.DecisionRow {
+	if newest == "" {
+		newest = "an unknown time"
+	}
+	facts := map[string]string{"volume": name, "store": writer, "newest": newest}
+	line := "R0308"
+	if decl, ok := vkr.Diagnosis("R0308"); ok {
+		line = diag.Render(decl, facts).Line()
+	}
+	*said = append(*said, "opens "+line)
+	return admission.DecisionRow{Op: "insert", Kind: "diagnosis", ID: ident.New(), Name: o.Name,
+		Fields: map[string]json.RawMessage{"target": raw(o.ID.String()), "target_rev": raw(o.Rev.String()), "code": raw("R0308"),
+			"state": raw("open"), "facts": raw(facts)}}
+}
+
+// orNone is a store's identity for a line, or none.
+func orNone(s string) string {
+	if s == "" {
+		return "none"
+	}
+	return s
 }
 
 // backupStore is controller:backups for the backup target: R0901 from the store's own backup.

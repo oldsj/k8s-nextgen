@@ -1,12 +1,14 @@
 package fakenode
 
 import (
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
+	"github.com/oldsj/k8s-nextgen/internal/secrets"
 )
 
 // FileOrders is where the fake node notes each backup and restore order it is sent (protocol
@@ -18,16 +20,22 @@ import (
 // session speaks.
 const FileOrders = "orders"
 
-// noteOrders appends a line for each order among vols to DIR/orders.
+// noteOrders appends a line for each order among vols to DIR/orders. Each run is noted once,
+// when it is first sent. The repository's key is never written: the line gives its identifier as
+// secrets.BackupKeyID makes it from the key sent ("none" for no key, "malformed" for one that is
+// not 64 hex digits), and the root key's identifier the order names (key_id).
 func (n *Node) noteOrders(vols []nodeproto.Volume) {
 	var b strings.Builder
 	for _, v := range vols {
 		if v.Backup != nil && !n.backups.noted[v.Backup.Run] {
 			n.backups.noted[v.Backup.Run] = true
-			fmt.Fprintf(&b, "backup %s run %s store %s repository %s\n", v.Name, v.Backup.Run, v.Backup.Store, v.Backup.Repository.Address)
+			fmt.Fprintf(&b, "backup %s run %s store %s continues %s repository %s key %s key_id %s\n", v.Name, v.Backup.Run, v.Backup.Store,
+				orNone(v.Backup.Continues), v.Backup.Repository.Address, keyName(v.Backup.Repository.Key), orNone(v.Backup.KeyID))
 		}
-		if v.Restore != nil {
-			fmt.Fprintf(&b, "restore %s run %s backup %s\n", v.Name, v.Restore.Run, v.Restore.Backup)
+		if v.Restore != nil && !n.backups.noted[v.Restore.Run] {
+			n.backups.noted[v.Restore.Run] = true
+			fmt.Fprintf(&b, "restore %s run %s backup %s repository %s key %s\n", v.Name, v.Restore.Run, v.Restore.Backup,
+				v.Restore.Repository.Address, keyName(v.Restore.Repository.Key))
 		}
 	}
 	if b.Len() == 0 {
@@ -39,4 +47,24 @@ func (n *Node) noteOrders(vols []nodeproto.Volume) {
 	}
 	f.WriteString(b.String())
 	f.Close()
+}
+
+// keyName is a repository key's identifier, never the key.
+func keyName(hexKey string) string {
+	if hexKey == "" {
+		return "none"
+	}
+	k, err := hex.DecodeString(hexKey)
+	if err != nil || len(k) != secrets.BackupKeyBytes {
+		return "malformed"
+	}
+	defer clear(k)
+	return secrets.BackupKeyID(k)
+}
+
+func orNone(s string) string {
+	if s == "" {
+		return "none"
+	}
+	return s
 }

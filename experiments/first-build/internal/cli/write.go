@@ -269,9 +269,13 @@ func Apply(args []string) int {
 	wf.evalTime, wf.evalMemory = evalFlags(fs)
 	waitF := fs.Bool("wait", false, "wait for each outcome, as when standard output is a terminal")
 	noWait := fs.Bool("no-wait", false, "return at the commit, as when standard output is not a terminal")
-	const use = "usage:apply -f FILE --tenant T [--request-id ID] [--wait|--no-wait] | apply --approval A --tenant T [--request-id ID] [--wait|--no-wait]; " + ApplyExits
-	if _, err := wf.parse(fs, args); err != nil || *wf.tenant == "" || (*wf.file == "") == (*wf.approval == "") {
-		return wf.usage("apply", err, use)
+	recov := fs.Bool("recover", false, "a saved file applied to a fresh store: each backed-up volume is made from its newest backup, and each workload --run does not name is held (recover.go)")
+	var run runNames
+	fs.Var(&run, "run", "with --recover, a workload that starts; once for each")
+	const use = "usage:apply -f FILE --tenant T [--request-id ID] [--wait|--no-wait] [--recover [--run NAME]...] | apply --approval A --tenant T [--request-id ID] [--wait|--no-wait]; " + ApplyExits
+	if _, err := wf.parse(fs, args); err != nil || *wf.tenant == "" || (*wf.file == "") == (*wf.approval == "") ||
+		(*recov && (*wf.file == "" || isSource(*wf.file))) || (len(run) > 0 && !*recov) {
+		return wf.usage("apply", err, use+"; --recover reads a changeset as JSON (nextgen evaluate prints a source file's)")
 	}
 	wait, err := waitChosen(*waitF, *noWait)
 	if err != nil {
@@ -294,6 +298,20 @@ func Apply(args []string) int {
 		cs, err := readSourced(*wf.file)
 		if err != nil {
 			return fail(err)
+		}
+		if *recov {
+			lines, err := recoverRewrite(&cs, run, *wf.file)
+			if err != nil {
+				return usageErr("apply", err.Error())
+			}
+			for _, l := range lines {
+				fmt.Fprintln(Out, l)
+			}
+			if !wait { // the wait plans first itself
+				if code, ok := planShown(wf, cs); !ok {
+					return code
+				}
+			}
 		}
 		req.Changeset = &cs
 	}

@@ -91,21 +91,31 @@ func BackupRepository(address, tenantPath, volume string) string {
 	return strings.TrimRight(address, "/") + "/" + strings.ReplaceAll(tenantPath, "/", ".") + "." + volume
 }
 
-// BackupOrderRef is one backup order for a node, without the credential's values or the
-// volume's key, which the caller reads outside the view.
+// BackupOrderRef is one backup or restore order for a node, without the credential's values or
+// the volume's key, which the caller reads outside the view.
 type BackupOrderRef struct {
-	Volume     int // the index in the node's volumes
-	Run        ident.ID
+	Volume int // the index in the node's volumes
+	Run    ident.ID
+	// Restore is the backup a restore order names, the volume's from_backup: a backup's
+	// identifier or "newest". "" is a backup order.
+	Restore    string
 	TenantPath string
 	Name       string // the volume's name in its tenant
 	Target     BackupTarget
 	CredVer    int64 // the credential secret's current version, 0 when it has none
 }
 
-// BackupOrders lists the backup orders among a node's volumes: each active volume whose
-// volume_backup record names a run, while the target is there. A run ordered and not yet
-// ended stays in the node's set until controller:backups ends it, so the node reports it until
-// then; the node runs each run once.
+// BackupOrders lists the backup and restore orders among a node's volumes, while the target is
+// there. A backup order is each active volume whose volume_backup record names a run. A run
+// ordered and not yet ended stays in the node's set until controller:backups ends it, so the
+// node reports it until then; the node runs each run once.
+//
+// A restore order (plans/lose-the-machine.md, L6) is each active volume that names a backup in
+// from_backup, while its node has not made it (Volume.existing is false) or controller:backups
+// has not yet recorded which backup it was made from. Its run is the volume's identity, as the
+// node's half takes it (internal/agent/agent/restore.go). A node makes a volume from the order
+// only when it first makes it, so the order kept until the record is written is not run twice:
+// it keeps the node's report of the restore in place until the controller has read it.
 func BackupOrders(v store.View, k Kinds, vols []nodeproto.Volume) ([]BackupOrderRef, error) {
 	var out []BackupOrderRef
 	if len(vols) == 0 {
@@ -146,22 +156,34 @@ func BackupOrders(v store.View, k Kinds, vols []nodeproto.Volume) ([]BackupOrder
 		if err != nil {
 			return nil, err
 		}
-		run := ident.ID{}
+		run, madeFrom := ident.ID{}, ""
 		if ok {
 			run, _ = ident.Parse(Str(rk, rec, "run"))
-		}
-		if run.IsZero() {
-			continue
+			madeFrom = Str(rk, rec, "made_from")
 		}
 		o, err := v.ObjectByID(vol.ID)
 		if err != nil {
 			return nil, err
 		}
+		okr, err := v.KindRev(o.KindRev)
+		if err != nil {
+			return nil, err
+		}
+		from := FStr(okr, o, kinds.VolumeFromBackup)
+		restore := from != "" && (!vol.Existing || madeFrom == "")
+		if run.IsZero() && !restore {
+			continue
+		}
 		tn, err := v.TenantByID(o.Tenant)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, BackupOrderRef{Volume: i, Run: run, TenantPath: tn.Path, Name: o.Name, Target: t, CredVer: credVer})
+		if restore {
+			out = append(out, BackupOrderRef{Volume: i, Run: vol.ID, Restore: from, TenantPath: tn.Path, Name: o.Name, Target: t, CredVer: credVer})
+		}
+		if !run.IsZero() {
+			out = append(out, BackupOrderRef{Volume: i, Run: run, TenantPath: tn.Path, Name: o.Name, Target: t, CredVer: credVer})
+		}
 	}
 	return out, nil
 }

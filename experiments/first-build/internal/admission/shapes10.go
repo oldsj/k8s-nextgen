@@ -49,9 +49,13 @@ func checkShapes10(root store.Tenant, objs []*pending, add func(kinds.Rejection)
 		o := pd.object()
 		switch pd.kr.Name {
 		case "volume":
-			if from := view.FStr(pd.kr, o, kinds.VolumeFromBackup); from != "" {
+			// from_backup is built (plans/lose-the-machine.md, L6) for a volume that is backed
+			// up: controller:backups records what its node made it from, and a volume with
+			// backup off has no such record. The other checks are in backups.go.
+			from := view.FStr(pd.kr, o, kinds.VolumeFromBackup)
+			if from != "" && view.FStr(pd.kr, o, kinds.VolumeBackup) == "off" {
 				add(kinds.Rejection{Code: CodeNotBuilt, Object: name, Field: "from_backup",
-					Message: fmt.Sprintf("from_backup %q is declared and not built in release 10: no node makes a volume from a backup until plans/lose-the-machine.md, L6; leave it empty", from)})
+					Message: fmt.Sprintf("from_backup %q on a volume with backup: off is not built in release 10: only a volume that is backed up has the record of what it was made from; make it with backup on, and turn backup off once it is made", from)})
 			}
 		case "tenant":
 			var hs []string

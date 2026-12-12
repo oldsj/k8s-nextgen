@@ -44,6 +44,12 @@ func (n *Node) SyncVolumes(vols []nodeproto.Volume) map[ident.ID]string {
 			missing[v.ID] = VolumeLost(v.Name)
 			continue
 		}
+		if v.Restore != nil { // made from a backup at the fake target, or not at all (restore.go)
+			if why := n.restoreVolume(v, time.Now()); why != "" {
+				missing[v.ID] = why
+			}
+			continue
+		}
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err == nil {
 			err = os.WriteFile(p, nil, 0o644)
 		}

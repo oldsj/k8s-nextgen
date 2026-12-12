@@ -23,7 +23,7 @@ var modes = map[string]mode{
 	"test":       {"test crash POINT[@N]   (the server needs NEXTGEN_TEST_HOOKS=1)", cli.Test},
 	"check":      {"check outcomes", cli.Check},
 	"plan":       {"plan -f FILE --tenant T [--timing]", cli.Plan},
-	"apply":      {"apply -f FILE --tenant T [--request-id ID] [--timing] [--wait|--no-wait] | apply --approval A --tenant T [--request-id ID] [--wait|--no-wait]   (" + cli.ApplyExits + ")", cli.Apply},
+	"apply":      {"apply -f FILE --tenant T [--request-id ID] [--timing] [--wait|--no-wait] [--recover [--run NAME]...] | apply --approval A --tenant T [--request-id ID] [--wait|--no-wait]   (" + cli.ApplyExits + ")", cli.Apply},
 	"approve":    {"approve -f FILE --tenant T [--request-id ID]", cli.Approve},
 	"delete":     {"delete KIND NAME --tenant T [--request-id ID]", cli.Delete},
 	"volume":     {cli.VolumeUsage, cli.Volume},

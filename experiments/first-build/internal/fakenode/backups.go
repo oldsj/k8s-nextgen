@@ -26,7 +26,8 @@ import (
 //
 // A run is reported in every report while its order is in the Assign, and forgotten when the
 // order is gone, as protocol 14 asks. Each volume's listed count is kept in memory: a fake node
-// restarted starts it again from zero.
+// restarted starts it again from zero. With a fake backup target (restore.go), a run answered
+// done is checked and written there instead, and listed is what the target holds.
 const FileBackupScript = "backup-script"
 
 type backupState struct {
@@ -58,6 +59,8 @@ func (n *Node) syncBackups(vols []nodeproto.Volume, now time.Time) {
 		bs.runs, bs.silent, bs.listed, bs.noted = map[ident.ID]nodeproto.BackupRun{}, map[ident.ID]bool{}, map[ident.ID]int64{}, map[ident.ID]bool{}
 	}
 	ordered := map[ident.ID]bool{}
+	restoreOrdered(vols, ordered) // restore.go
+	target := n.target()
 	for _, v := range vols {
 		o := v.Backup
 		if o == nil || o.Run.IsZero() {
@@ -77,6 +80,8 @@ func (n *Node) syncBackups(vols []nodeproto.Volume, now time.Time) {
 		case answer == "done-unlisted":
 			r.State, r.Backup, r.TakenAt, r.SizeBytes = "done", backupID(), now.UTC().Format(time.RFC3339Nano), 4096
 			r.Store = o.Store
+		case target != "":
+			n.targetRun(target, v, &r, now) // restore.go: the tag check, then the write
 		default:
 			bs.listed[v.ID]++
 			r.State, r.Backup, r.TakenAt, r.SizeBytes, r.Listed = "done", backupID(), now.UTC().Format(time.RFC3339Nano), 4096, bs.listed[v.ID]

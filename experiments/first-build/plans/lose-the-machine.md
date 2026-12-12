@@ -1017,3 +1017,107 @@ The ADR on volumes: "A volume made from a backup is marked from its creation unt
 ### The feature-table sentence
 
 "A node makes a volume from a backup: the volume is labelled and its instances start only once every file is restored and checked; a wrong key, no backup, or a labelled volume of that name makes nothing and says which, and a restore cut half way starts over."
+
+## Build log: L6
+
+Built on `382d8f2`, release 10, node protocol 14. One builder, in its own worktree, on the laptop only, with fake nodes; nothing committed. No seed, release, controller declaration or node protocol change: the seed pin and protocol 14's pin are unmoved (`release-10-shapes.sh`'s pins step passes). Kept short on the owner's word: the plan's lines, one break, and the rest listed. L6.6, the raise on a real machine, is not this slice's.
+
+### What was built
+
+- **The key (L1's open join).** `cmd/nextgen/backup_keyhook.go` (new) gives `session.Options.BackupKey` a function: on a volume's first order it reads the root key's file the server was given (`--secret-key`), derives the volume's repository key with L0b's `secrets.BackupRepoKey` over the tenant's path and the volume's name, clears the root key, and keeps the volume's key and the root key's identifier in memory. `server.go` gains that one line. An order to a node at protocol 14 now carries `Repository.Key` (64 hex digits) and `key_id`. A restore order with no key is withheld with a line saying so.
+- **`from_backup`.**
+  - Admission (`admission/frombackup.go`, new; `shapes10.go`; `backups.go`). P0525 is lifted for a volume whose backup is on. Setting `from_backup` on a volume already fixed on a node is refused with R0309 [made], unless `replacements` rises in the same changeset. With no backup target after the changeset it is refused (R0904, new words). The plan says, on the volume: "made from the newest backup the target lists then (or backup ID), in repository URL, when a node first makes it; until the node has made it whole, no instance that attaches it starts", "writes after that backup are not in it", and which workloads start on it or are held and start only when the hold is lifted.
+  - The order (`view/backups.go`, `session/backups.go`). While a volume names a backup and the controller has not recorded what it was made from, the Assign carries `Volume.Restore` (release 10's `RestoreOrder`: the run, which is the volume's identity, the repository with its key, and the backup).
+  - The controller (`controllers/backups.go`). It reads the node's restore report (order `restore`) and writes `made_from`, `made_from_at` and `made_from_store` into the volume's `volume_backup` row; a failed restore's line goes to `last_error`. While the volume is being made, no run is ordered and R0307 does not open (one of L1's two listed gaps, closed).
+  - `volume replace --empty` clears `from_backup`, as the put it makes carries the whole object.
+- **`nextgen apply --recover [--run NAME]... -f FILE`** (`cli/recover.go`, new; `cli/write.go`). Before the plan it rewrites the changeset in memory: `from_backup: newest` on each volume put whose backup is not `off` and that names no backup, and `hold: recovering` on each workload put that `--run` does not name. It prints one line for each rewrite, and one saying the file is not changed, then plans (printed) and applies. A `--run` that names no workload in the file is refused; a `.ts` source is refused, with the pointer to `nextgen evaluate`.
+- **One writer.**
+  - Each backup order carries the store's identity (the root tenant's, as L1 sent) and the target's `continues`.
+  - The controller opens R0308 [other-writer] on a volume, with facts `volume`, `store` and `newest`, in two cases: the volume was made from a backup another store wrote, and this store has no good backup of its own yet; or the node reports a run failed and names another store as the writer of the newest backup. "Another" means not this store, not `continues`, and not none. While R0308 is open and the target has not changed since it opened, no run is ordered. The controller waits on the target's `continues`. A good run ends R0308 with `ready`.
+  - `nextgen backup continue --store ID [--plan]` (`cli/backupcontinue.go`, `cmd/nextgen/backup_continue.go`, new) reads the backup target, puts it again in the root tenant with `continues` set and every other field as it was, and prints the plan before it applies. The plan says "carries on from store ID: ..." and "it lets N volumes write: PATH/NAME (made from its backup taken T | its node found its backup newest, taken T); ...".
+  - The node's half is in the fake node only (`fakenode/restore.go`, new). With a file `DIR/backup-target` naming a folder, the fake node keeps each repository's backups there, each tagged with the store and key identifier that wrote it. Before a run it reads the newest backup's tag; another store's tag, not named by `continues`, fails the run with nothing written, and the report names that store, its backup and its time. A restore order is answered from that folder, or fails ("the target holds no backup ...") and the volume is not made.
+- **`fakenode/shapes10.go`.** The orders file notes each run once, with `continues`, and the key's identifier instead of the key ("none" or "malformed" when it is not one).
+- **`scripts/backup-restore.sh`** (new; the plan's `backup-fake.sh restore`). Store A backs up to the fake target and is stopped. Store B starts fresh with A's root key file and A's sealed file beside it as `secrets.adopt`, adopts the target's credential, and recovers. Two servers and two fake nodes share one target folder.
+- **The agent's test hook for restore orders is kept** (`internal/agent/agent/agent.go`). It applies only when an Assign carries no restore order, so real orders win. `scripts/backup-node.sh restore` relies on it, since its volume names no backup. It can go when that script declares `from_backup`.
+
+### Results
+
+From `experiments/first-build`:
+
+- `NEXTGEN=<this tree's binary> bash scripts/backup-restore.sh` (period 3 s): `PASS all steps`, in 33 s:
+  - `PASS L6.0 (added) a backup order to a node at protocol 14 carries the volume's repository key and the root key's identifier: ...`: the identifier of the key the fake node was sent equals `backup key check --tenant root/home --volume pg-data`'s; app-files's key differs; `key_id` is the root key's.
+  - `PASS L6.1 apply --recover: the plan names each volume made from a backup and each workload held; pg is placed, the app is not`: pg is ready on fake-b; app is held (recovering) with no node; the saved file's SHA-256 is unchanged.
+  - `PASS L6.2 the volume's row says which backup it was made from, when that was taken and which store wrote it`: the values equal the newest backup in A's repository and A's identity, and `view volume` prints "made from backup ID, taken T".
+  - `PASS L6.3 before backup continue: no run is ordered, [other-writer] is open on each restored volume, and the fake target saw no write`: R0308 names store A and that backup's time; in two periods and 2 s, no backup order reached fake-b and the target held the same 4 backups.
+  - `PASS L6.4 after backup continue: the next run is good and the diagnosis closes`: the plan named root/home/pg-data, made from A's backup; the next order carried `continues` A; the backup is tagged store B; R0308 ended `ready`.
+  - `PASS L6.5 another tenant's token cannot set from_backup on this tenant's volume, and cannot run backup continue; nothing is written`: A0101 for the apply; H0101 for the target's read; no changeset in home or root; the owner's plan of the same file is accepted.
+  - `PASS L6.3a (added)`: store A started again is ordered one run. Its node finds the newest backup tagged by B and sends nothing. R0308 opens on A naming B, and no second run is ordered.
+  - `PASS L6.7 (added)`: a volume ordered from a backup the target lacks is not made, and its workload is not ready. `volume replace --empty` clears `from_backup`, and the volume starts empty. `from_backup` on a volume its node made is refused with R0309.
+- `scripts/backup-schedule.sh` (L1's), on the same binary: `PASS all steps`.
+- `scripts/release-10-shapes.sh` **fails at step 2.3, line 326.** It expects `{"from_backup":"newest"}` on a volume to be refused as not built (P0525). It is now built; with no target in that store it is refused with R0904. The file is not this slice's. Changed to `{"from_backup":"newest","backup":"off"}` (still P0525) in a scratch copy, the whole script passed, `PASS all steps`, stage1.sh and groups.sh's fake steps included. Its PASS 2.3 sentence should then say "volume from_backup with backup off (P0525)".
+- `gofmt -l cmd internal`: nothing. `scripts/precheck.sh scripts/backup-restore.sh`, NEXTGEN unset: build 1 s, vet 1 s, imports, stage1 62 s, stage1-symlink 61 s, backup-restore 35 s, `PRECHECK PASS`.
+
+### The break
+
+The controller's case that opens R0308 for a volume made from another store's backup was made unreachable (`case false && ...`). L6.3 failed: "store B ordered a backup run: backup home/pg-data run ... store B ... continues none repository .../root.home.pg-data ...". The fake node's own tag check still refused the run, so the target saw no write. Restored, the script passed.
+
+### Differs from the plan
+
+- **The node's tag check is in the fake node, not the agent** (`internal/agent` is not this slice's). The agent needs it in `internal/agent/agent/backup.go`, `RunBackup`, after the repository is unlocked and before `c.Backup`. It should list the repository's snapshots, read the newest one's `store=` tag, and return a failed run with `Store`, `Backup` and `TakenAt` set to that snapshot's when the tag is not the order's store, `o.Continues`, none, or empty. `BackupJob` needs `Continues`, filled from `o.Continues`. Until then a real node writes after another store's backup, and only the controller's case for a volume made from a backup holds.
+- **`view volume` does not name the store.** `get volume_backup NAME` does. `internal/cli/backups.go:91` (L2's) could add ", written by store S".
+- **Only one of L1's two gaps is closed.** No run while every workload that mounts the volume is held needs `workload.hold` and `workload.mounts` among `controller:backups`'s declared reads (`kinds.BackupsDeclaration()`), a changed declaration (P0522). Not built.
+- **A session below protocol 14 is sent the volume with no restore order**, so an agent of release 9 would make it empty. Release-10-shapes section 4 asks that such a volume and its instances be withheld. That is a line in `internal/session/serve.go` near the protocol check in `assign()`, which this slice does not hold.
+- `install.sh fresh` running `backup continue` is not built (install is not this slice's).
+- The plan says the restore report goes into "the `backup` row". It goes into the `volume_backup` row, which release 10 declares.
+
+### Not verified
+
+- A real agent sent a restore order by a control plane; a real target (restic); the derived key opening a real repository written by L3's agent.
+- A volume ordered from a backup on a node below 14 (above).
+- `replace --empty` and `from_backup` in one changeset: the old `made_from` stays until the new restore reports, and both restores share the run identity (the volume's).
+- Backup turned off before `made_from` is recorded: the restore order is sent with each Assign as long as `from_backup` stays, and the node ignores it once the volume exists.
+- A fake node restarted after a restore forgets its report.
+- Two stores alive at once beyond the one run of L6.3a; a volume restored after `backup continue` (app-files, held, is never placed in the script).
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (design).** R0309 refuses `from_backup` once the volume is fixed on a node, not only once its node reports it made, unless `replacements` rises in the same changeset.
+2. **New: for the owner to overturn (design).** `from_backup` with no backup target after the changeset is refused with R0904 and new words. Release 10 gave this case no code. R0904 is the target's "deleted while volumes are backed up to it"; a code of its own is the supervisor's to give.
+3. **New: for the owner to overturn (design).** `from_backup` with `backup: off` stays refused (P0525, new words). The record of what a volume was made from lives in `volume_backup`, which only a backed-up volume has.
+4. **New: for the owner to overturn (design).** R0307 does not open while a volume is being made from a backup, or while R0308 holds its runs. Its period starts again when that ends.
+5. **New: for the owner to overturn (design).** A backup tagged with no store, or `none` (as `agent backup` by hand may be), is not another store's.
+6. **New: for the owner to overturn (design).** A change to the backup target after R0308 opened lets one run through to the node's own check. So "give this store another target", the second way on, is decided by what the node finds there.
+7. **New: for the owner to overturn (design).** A volume made from another store's backup counts as that store's only until this store has a good backup of its own.
+8. **New: for the owner to overturn (design).** `backup continue`'s plan names the volumes made from that store's backup and not yet backed up here, and those whose node found that store's backup newest. It does not name repositories nobody has tried, since the control plane does not list the target.
+9. **New: for the owner to overturn (code).** `apply --recover` leaves a volume with backup off to be made empty, and says so. A volume that already names a backup keeps it. A workload already held `recovering` is left. It reads JSON only.
+10. **New: for the owner to overturn (code).** `backup continue` takes the earlier store's identity as `--store ID`, the identity R0308 names, rather than finding it.
+11. **New: for the owner to overturn (code).** The server reads the root key's file once per volume and keeps each derived key in memory while it runs. The secret provider keeps no root key and has no method that derives a repository key, so `internal/secrets/file.go` could gain one and the hook go.
+12. **New: for the owner to overturn (code).** A restore's run is the volume's identity, and its order is sent, with the key, in each Assign until `made_from` is recorded.
+13. **New: for the owner to overturn (code).** The agent's restore test hook is kept, for `backup-node.sh restore`.
+
+### Shapes
+
+- `RestoreOrder` has no `key_id`. The node cannot name the root key in a wrong-key line (L5 noted the same). It should gain `KeyID string \`json:"key_id,omitempty"\``, as `BackupOrder` has.
+- `controller:backups` reads neither `workload.hold` nor `workload.mounts` (above).
+
+### For others' files
+
+- `scripts/release-10-shapes.sh:326` and its PASS 2.3 sentence (above).
+- `internal/api/volumes.go`, `volumeReplace`: the put it makes carries only class, size and replacements. So it also puts `backup`, `backup_every` and `backup_keep` back to their defaults: a volume with backup off is backed up after a replace. This was there before this slice.
+- `internal/session/serve.go`, `internal/cli/backups.go:91`, `internal/agent/agent/backup.go` (above).
+
+### For the ADRs and `CONTEXT.md`
+
+The ADR on volumes: "A volume that names a backup is made from it by the node that first holds it; the plan says which backup, that later writes are not in it, and which workloads start on it; once made, its row names the backup, when it was taken and which store wrote it, and the field cannot be set again without replacing the volume." The ADR on backups: "Each backup is tagged with the store that ordered it. A store writes a volume's repository only when the newest backup there is its own, none, or the store its target says it carries on from (`continues`); otherwise nothing is sent and [other-writer] is open on the volume until a person runs `backup continue` or gives the store another target." `CONTEXT.md`: **carries on from** (a store's target names the earlier store whose backups it now writes after); avoid "takeover", "owner".
+
+### Invariants the steps prove
+
+1. A fresh store made from another store's backups writes nothing into that store's repositories until a person says it carries on (L6.3; the break).
+2. The old store, back, writes nothing after the new one carried on: the node's check refuses it (L6.3a, fake node).
+3. Nothing starts empty in place of a backup: a volume whose backup is missing is not made, and its workload does not start (L6.7).
+4. A tenant's admin cannot point another tenant's volume at a backup or let a store write (L6.5).
+5. A volume's key goes only with its own volume's orders, and is never written by the fake node (L6.0).
+
+### The feature-table sentence
+
+"A lost machine's tenant comes back on a fresh store: `apply --recover` makes each backed-up volume from its newest backup and holds every workload but those named; the row names the backup, its time and the store that wrote it; the fresh store writes into the old repositories only after `backup continue`, and the old store, back, is refused by its node."

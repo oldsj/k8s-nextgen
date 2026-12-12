@@ -283,6 +283,7 @@ func server(args []string) error {
 	}
 	reg := session.New(session.Options{Timing: t, Clock: clock, Store: s, Admit: adm, Evidence: ev, Budget: store.ScanBudget, Logf: logf, Keys: secSvc,
 		Restored: restoredAt, RestoredIndex: restoredIdx, NodesLost: nodesLost,
+		BackupKey: backupKeyHook(*secretKey), // backup_keyhook.go
 		OnPlaceable: func() {
 			if ctrls != nil {
 				ctrls.SessionsChanged()

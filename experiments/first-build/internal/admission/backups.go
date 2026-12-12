@@ -55,6 +55,9 @@ type VolumeBackupRecord struct {
 	DueMs       int64  `json:"due_ms,omitempty"` // the next run's due time, Unix ms (the wall clock)
 	MadeFrom    string `json:"made_from,omitempty"`
 	MadeFromAt  string `json:"made_from_at,omitempty"`
+	// MadeFromStore is the identity of the store that wrote the backup the volume was made
+	// from (L6); none for a backup taken by hand.
+	MadeFromStore string `json:"made_from_store,omitempty"`
 }
 
 // BackupCounts are the live volumes of every tenant: backed up to the target (on, with a
@@ -154,7 +157,7 @@ func ReadVolumeBackup(v store.View, volume ident.ID) (VolumeBackupRecord, bool, 
 			Newest: view.Str(kr, o, "newest"), NewestAt: view.Str(kr, o, "newest_at"), NewestBytes: view.Int(kr, o, "newest_bytes"),
 			Listed: view.Int(kr, o, "listed"), Run: view.Str(kr, o, "run"), RunAt: view.Str(kr, o, "run_at"),
 			Failures: view.Int(kr, o, "failures"), LastError: view.Str(kr, o, "last_error"), DueMs: view.Int(kr, o, "due_ms"),
-			MadeFrom: view.Str(kr, o, "made_from"), MadeFromAt: view.Str(kr, o, "made_from_at"),
+			MadeFrom: view.Str(kr, o, "made_from"), MadeFromAt: view.Str(kr, o, "made_from_at"), MadeFromStore: view.Str(kr, o, "made_from_store"),
 		}, true, nil
 	}
 	return VolumeBackupRecord{}, false, nil
@@ -321,6 +324,10 @@ func (a *Admitter) checkBackups(v store.View, t store.Tenant, root store.Tenant,
 		}
 	}
 
+	// A volume made from a backup, and the target's continues (frombackup.go, L6).
+	if err := checkFromBackup(v, t, root, objs, vols, tgt, after, has, lines, add); err != nil {
+		return nil, nil, err
+	}
 	if tgt == nil {
 		return lines, warns, nil
 	}

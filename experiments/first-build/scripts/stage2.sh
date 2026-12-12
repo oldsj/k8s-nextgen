@@ -1070,10 +1070,10 @@ if wants 11; then
 	need "error[R0204] page.port: page does not declare port 9999" "a port the workload lacks"
 	need "it declares: 8080" "R0204's facts"
 	rplan 2 's/"who": "public"/"who": "public", "certificate": "cluster"/'
-	need "error[R0207] page.certificate: certificate cluster needs the cluster's own authority" "certificate cluster"
+	need "error[R0215] page.certificate: page.home.example.com is not under (none: no domain has certificates: cluster), the cluster's own domain" "certificate cluster"
 	rplan 2 's/"who": "public"/"who": "public", "certificate": "own"/'
 	need "error[R0207] page.certificate: certificate own needs" "certificate own"
-	say "plan refuses R0201, R0202, R0204, R0205 (internet), R0211 (members, and signed-in with no identity provider, on a gateway with no sign-in host), R0206 and R0207 (cluster, own), each with its facts and fix"
+	say "plan refuses R0201, R0202, R0204, R0205 (internet), R0211 (members, and signed-in with no identity provider, on a gateway with no sign-in host), R0206, R0215 (cluster, with no cluster domain) and R0207 (own), each with its facts and fix"
 	nx 0 plan -f "$P" --tenant s11
 	need "ports (field 3) = [{\"port\":8080,\"protocol\":\"tcp\"}]    (default protocol)" "the page's plan"
 	need 'isolation (field 5) = "sandbox"    (default)' "the page's plan"

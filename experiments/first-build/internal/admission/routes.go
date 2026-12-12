@@ -222,8 +222,9 @@ func (e *edge) checkRoute(pd *pending) error {
 		}
 	}
 
-	// The certificate: a closed choice. The domain's shared wildcard is the one built; the
-	// cluster's own authority is never a default or a fallback.
+	// The certificate: a closed choice. Two are built: the domain's shared wildcard, and under
+	// the cluster's own domain the route authority's, which a route gets only by saying
+	// certificate: cluster. Neither is a default or a fallback for the other.
 	choice := view.FStr(rk, o, kinds.RouteCertificate)
 	if ability := derive.CertificateUnbuilt(choice); ability != "" {
 		e.refuse(name, "certificate", "R0207", map[string]string{"value": choice, "ability": ability})
@@ -237,15 +238,32 @@ func (e *edge) checkRoute(pd *pending) error {
 		names = append(names, view.FStr(e.dom, d, kinds.DomainName))
 	}
 	domain, covered := derive.CertificateFor(host, names)
+	// The cluster's own domain (first-fifteen-minutes.md, decisions 1 and 2): a route gets the
+	// route authority's certificate only by saying certificate: cluster, and only under it.
+	own := ""
+	for i, d := range doms {
+		if view.FStr(e.dom, d, kinds.DomainCertificates) == "cluster" {
+			own = names[i]
+		}
+	}
 	var dom store.Object
 	switch {
+	case choice == "cluster" && (domain == "" || domain != own):
+		facts := map[string]string{"host": host, "domain": own}
+		if own == "" {
+			facts["domain"] = "(none: no domain has certificates: cluster)"
+		}
+		e.refuse(name, "certificate", "R0215", facts)
 	case domain == "":
 		e.refuse(name, "host", "R0201", map[string]string{"host": host, "domain": parentDomain(host), "domains": jsonList(names)})
-	case !covered && choice == "shared":
+	case !covered && (choice == "shared" || choice == "cluster"):
 		e.refuse(name, "host", "R0202", map[string]string{"host": host, "domain": domain, "instead": derive.Instead(host, domain)})
 	default:
 		dom = doms[slices.Index(names, domain)]
-		if choice == "shared" && view.FStr(e.dom, dom, kinds.DomainCertificates) != "dns-challenge" {
+		switch certs := view.FStr(e.dom, dom, kinds.DomainCertificates); {
+		case choice == "shared" && certs == "cluster":
+			e.refuse(name, "certificate", "R0216", map[string]string{"host": host, "domain": domain})
+		case choice == "shared" && certs != "dns-challenge":
 			e.refuse(name, "certificate", "R0208", map[string]string{"host": host, "domain": domain, "object": dom.Name})
 		}
 		// A domain's apex is the owner's own name: with the records half on, only a route in
@@ -281,6 +299,10 @@ func (e *edge) checkRoute(pd *pending) error {
 	if !e.rejected[name] {
 		lines := derive.RouteLines(host, gwName, tenantDefault, view.FStr(e.gw, gw, kinds.GatewayAddress),
 			view.FStr(rk, o, kinds.RouteWhere), domain, dom.Name, view.FStr(e.dom, dom, kinds.DomainDirectory))
+		if choice == "cluster" {
+			lines = derive.ClusterRouteLines(host, gwName, tenantDefault, view.FStr(e.gw, gw, kinds.GatewayAddress),
+				view.FStr(rk, o, kinds.RouteWhere), domain, dom.Name)
+		}
 		if l := e.recordLine(host, dom, view.FStr(e.gw, gw, kinds.GatewayAddress)); l != "" {
 			lines = append(lines, l)
 		}
@@ -669,6 +691,9 @@ func (e *edge) checkDomain(pd *pending) error {
 			e.lines["domain/"+name] = append(e.lines["domain/"+name], "records removed at the DNS host, the ones controller:records wrote and no other: "+strings.Join(gone, ", "))
 		}
 	}
+	if view.FStr(kr, o, kinds.DomainCertificates) == "cluster" {
+		return e.checkClusterDomain(pd, d, doms)
+	}
 	if view.FStr(kr, o, kinds.DomainCertificates) != "dns-challenge" {
 		return nil
 	}
@@ -706,6 +731,74 @@ func (e *edge) checkDomain(pd *pending) error {
 			}
 			e.lines["domain/"+name] = append(e.lines["domain/"+name], line)
 		}
+	}
+	return nil
+}
+
+// checkClusterDomain checks a domain whose certificates are "cluster", the cluster's own domain
+// (first-fifteen-minutes.md, decisions 1 and 2): there is one, its name ends in .internal, and
+// plan says what its certificates are and what they are not. The route authority's root is
+// made for the domain's name, so a renamed domain is a new root, and plan says so.
+func (e *edge) checkClusterDomain(pd *pending, d string, doms []store.Object) error {
+	name := pd.row.Name
+	if !strings.HasSuffix(d, derive.ClusterDomainSuffix) {
+		e.reject(kinds.Rejection{Code: kinds.CodeRange, Object: name, Field: "certificates",
+			Message: fmt.Sprintf("certificates: cluster needs a domain under %s, the name reserved for private use, so that the cluster's root never vouches for a name held in public DNS; %s is not under it: use a name such as home%s, or certificates: dns-challenge for a domain you hold",
+				derive.ClusterDomainSuffix, d, derive.ClusterDomainSuffix)})
+	}
+	for _, other := range doms {
+		if other.Name != name && view.FStr(e.dom, other, kinds.DomainCertificates) == "cluster" {
+			e.reject(kinds.Rejection{Code: kinds.CodeRange, Object: name, Field: "certificates",
+				Message: fmt.Sprintf("domain %s (%s) already has certificates: cluster; the cluster has one domain of its own, and its root vouches for that domain alone",
+					other.Name, view.FStr(e.dom, other, kinds.DomainName))})
+		}
+	}
+	lines := derive.ClusterDomainLines(d)
+	becomes := pd.row.Op == entry.Insert // the domain is the cluster's own from this changeset on
+	if pd.row.Op == entry.Update {
+		if fd, ok := pd.kr.FieldByName(kinds.DomainName.Name); ok {
+			if _, was := pd.row.Old[fd.ID]; was {
+				becomes = true
+				lines = append(lines, fmt.Sprintf("the domain's name changes to %s: the route authority's root changes with it, every device that trusts the old root must trust the new one, and the old root vouches for nothing the cluster serves", d))
+			}
+		}
+		if fd, ok := pd.kr.FieldByName(kinds.DomainCertificates.Name); ok {
+			if _, was := pd.row.Old[fd.ID]; was {
+				becomes = true
+				lines = append(lines, "the domain's certificates change to cluster: controller:certificates issues the route authority's certificate at once, and routes under the domain must say certificate: cluster")
+			}
+		}
+	}
+	e.lines["domain/"+name] = append(e.lines["domain/"+name], lines...)
+	if !becomes {
+		return nil
+	}
+	// No route gets the route authority's certificate without saying so. A route already
+	// stored whose host the domain's certificate would now name was declared under another
+	// domain, or under none, so it did not say certificate: cluster (R0215 refuses that outside
+	// the cluster's own domain): the change is refused until such routes are gone. A route in
+	// this changeset is checked by checkRoute against the domain as the changeset leaves it.
+	names, err := e.domainNames(false)
+	if err != nil {
+		return err
+	}
+	routes, err := e.allRoutes()
+	if err != nil {
+		return err
+	}
+	var held []string
+	for _, r := range routes {
+		if _, here := e.byName[[2]string{"route", strings.TrimPrefix(r.path, e.t.Path+"/")}]; here && strings.HasPrefix(r.path, e.t.Path+"/") {
+			continue
+		}
+		if under, covered := derive.CertificateFor(r.host, names); covered && under == d {
+			held = append(held, fmt.Sprintf("%s (%s)", r.path, r.host))
+		}
+	}
+	if len(held) > 0 {
+		e.reject(kinds.Rejection{Code: kinds.CodeRange, Object: name, Field: "certificates",
+			Message: fmt.Sprintf("routes %s are under %s and were not declared with certificate: cluster; a route gets the cluster's route authority only by saying so: delete them, make the domain the cluster's own, then declare them again with certificate: \"cluster\"",
+				strings.Join(held, ", "), d)})
 	}
 	return nil
 }

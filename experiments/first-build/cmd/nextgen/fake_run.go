@@ -53,6 +53,11 @@ func fakeRun(args []string) int {
 	// sent, values included, so a test can search the store and the logs for them and compare
 	// what two nodes were sent. The test keeps the file outside what it searches, and removes it.
 	signInsOut := fs.String("test-sign-ins-out", "", "")
+	// Hidden, and refused without NEXTGEN_TEST_HOOKS=1: a file that receives the gateways and
+	// certificates as sent, each certificate's private key included, so a test can serve them
+	// with the gateway's snapshot hook (scripts/first-cert.sh). It writes a key to disk: it is
+	// the fake node's alone, and nothing that ships may carry such a hook.
+	gatewaysOut := fs.String("test-gateways-out", "", "")
 	var pmin, pmax int
 	if fs.Parse(args) != nil || fs.NArg() > 0 || *server == "" || *name == "" || *token == "" || *dir == "" {
 		fmt.Fprintln(os.Stderr, "usage: nextgen "+fakeUsage)
@@ -98,6 +103,13 @@ func fakeRun(args []string) int {
 		}
 		a.signInsOut = *signInsOut
 	}
+	if *gatewaysOut != "" {
+		if os.Getenv("NEXTGEN_TEST_HOOKS") != "1" {
+			fmt.Fprintln(os.Stderr, "nextgen fake run: --test-gateways-out is a test hook; it needs NEXTGEN_TEST_HOOKS=1")
+			return exitError
+		}
+		a.gatewaysOut = *gatewaysOut
+	}
 	for {
 		wait, code, done := a.connect(*server, *token)
 		if done {
@@ -122,6 +134,8 @@ type agent struct {
 	// capability is what the Hello carries: nodeproto.CapabilitySignIn unless a test asks for less.
 	capability int
 	signInsOut string // a test hook's file; see fakeRun
+	// gatewaysOut is a test hook's file; see fakeRun.
+	gatewaysOut string
 }
 
 // jitter is the next reconnect wait: full jitter over base doubling to cap.
@@ -286,6 +300,12 @@ func (a *agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (code int, 
 				if a.signInsOut != "" {
 					b, _ := json.Marshal(m.Assign.SignIns)
 					os.WriteFile(a.signInsOut, b, 0o600)
+				}
+				if a.gatewaysOut != "" {
+					b, _ := json.Marshal(map[string]any{"gateways": m.Assign.Gateways, "certificates": m.Assign.Certificates})
+					if os.WriteFile(a.gatewaysOut+".tmp", b, 0o600) == nil {
+						os.Rename(a.gatewaysOut+".tmp", a.gatewaysOut)
+					}
 				}
 				if g := gatewayLines(m.Assign.Gateways, m.Assign.Certificates) + signInLines(m.Assign.SignIns); g != lastGateways {
 					lastGateways = g

@@ -25,12 +25,14 @@ import (
 	"github.com/mholt/acmez/v3/acme"
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
+	"github.com/oldsj/k8s-nextgen/internal/authority"
 	"github.com/oldsj/k8s-nextgen/internal/authz"
 	"github.com/oldsj/k8s-nextgen/internal/derive"
 	"github.com/oldsj/k8s-nextgen/internal/diag"
 	"github.com/oldsj/k8s-nextgen/internal/dnswrite"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/secrets"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
@@ -46,6 +48,13 @@ import (
 //     certificate's life;
 //   - a failure opens R0401 (the self-check) or R0402 (the order) on the domain, with the
 //     cause and the days left, and the domain is tried again after a backoff.
+//
+// For the cluster's own domain, whose certificates are "cluster" (plans/first-fifteen-minutes.md,
+// slice 5), it keeps the same shared certificate, issued by the route authority
+// (internal/authority, route.go) from the secrets root key: at once, with no self-check, no
+// order and no outside call; renewed at two thirds of its 30 days; issued again at once when
+// the recorded leaf is not signed by the root made now. A restored control plane's hold does
+// not stop it, since it writes nothing outside the machine.
 //
 // It reads the store every pass, which is cheap for the few domains a cluster has. ACME and
 // the DNS credential stay in the control plane; nothing here reaches a node.
@@ -94,6 +103,9 @@ type certState struct {
 	// change then opens R0401 now, not at renewal. A restart forgets it; after a start, a
 	// domain changed since its certificate was recorded is self-checked once.
 	checked string
+	// ra is the route authority for a domain whose certificates are "cluster", made from the
+	// secrets root key at the domain's first pass and kept in memory only.
+	ra *authority.Route
 }
 
 // issued is an issued certificate's decision, ready to record.
@@ -148,6 +160,9 @@ type domainWork struct {
 	hasPrior bool
 	diag     store.Object
 	open     bool
+	// cluster: the domain's certificates are "cluster", issued by the route authority
+	// (clusterIssue), with no outside call.
+	cluster bool
 }
 
 func (c *Controllers) certPass(ctx context.Context, o CertOptions, st map[ident.ID]*certState) error {
@@ -186,10 +201,11 @@ func (c *Controllers) certPass(ctx context.Context, o CertOptions, st map[ident.
 			v.Close()
 			return err
 		}
-		if view.FStr(dkr, d, kinds.DomainCertificates) != "dns-challenge" {
+		certs := view.FStr(dkr, d, kinds.DomainCertificates)
+		if certs != "dns-challenge" && certs != "cluster" {
 			continue
 		}
-		w := domainWork{dom: d}
+		w := domainWork{dom: d, cluster: certs == "cluster"}
 		if recs, err := v.ByIndex(k.Certificate.Kind, kinds.StrValue(d.ID.String())); err == nil {
 			for _, r := range recs {
 				if r.State == store.Live {
@@ -215,6 +231,7 @@ func (c *Controllers) certPass(ctx context.Context, o CertOptions, st map[ident.
 	for _, w := range cleared {
 		c.endCertificate(ctx, w)
 	}
+	c.gatewayPass(ctx)
 	now := time.Now()
 	for _, w := range work {
 		s := st[w.dom.ID]
@@ -229,6 +246,25 @@ func (c *Controllers) certPass(ctx context.Context, o CertOptions, st map[ident.
 		}
 		if s.rev != w.dom.Rev.String() { // the domain changed: try at once
 			s.rev, s.next, s.failures = w.dom.Rev.String(), time.Time{}, 0
+		}
+		if w.cluster {
+			// The route authority's certificate: made here, from the secrets root key, with no
+			// outside call, so a restored control plane's hold does not stop it.
+			if c.clusterCurrent(o, w, s, now) || now.Before(s.next) {
+				continue
+			}
+			if err := c.clusterIssue(ctx, o, w, s); err != nil {
+				s.failures++
+				wait := o.Backoff
+				for i := 1; i < s.failures && wait < o.BackoffCap; i++ {
+					wait *= 2
+				}
+				s.next = now.Add(min(wait, o.BackoffCap))
+				c.o.Logf("controller:certificates: domain %s: %v; next attempt in %s", w.dom.Name, err, min(wait, o.BackoffCap))
+				continue
+			}
+			s.failures, s.next = 0, time.Time{}
+			continue
 		}
 		if c.held("certificates") {
 			continue // no self-check, order or challenge from a restored control plane until lifted
@@ -395,6 +431,192 @@ func (c *Controllers) certAttempt(ctx context.Context, o CertOptions, w domainWo
 			"error": err.Error(), "days_left": c.daysLeft(w)})
 		return fmt.Errorf("order: %w", err)
 	}
+	return nil
+}
+
+// gatewayPass opens R0704 on a gateway whose node reports that it does not hold the gateway's
+// address, and ends it once the node serves the gateway (plans/first-fifteen-minutes.md,
+// decision 18): a machine whose address changed serves nothing, and the server says so. It
+// judges only a node whose session opened since this control plane started, from the node's
+// last report; the node's address is the one its Hello named.
+func (c *Controllers) gatewayPass(ctx context.Context) {
+	if c.o.Sessions == nil {
+		return
+	}
+	k := c.k
+	v, err := c.o.Store.Read(ctx, c.o.Budget)
+	if err != nil {
+		return
+	}
+	gws, err := store.ListAll(v, k.Root, k.Gateway.Kind)
+	if err != nil {
+		v.Close()
+		return
+	}
+	type gwWork struct {
+		g    store.Object
+		diag store.Object
+		open bool
+	}
+	var work []gwWork
+	for _, g := range gws {
+		if g.State != store.Live {
+			continue
+		}
+		dg, open, err := view.OpenDiagnosisOf(v, k, g.ID, "R0704")
+		if err != nil {
+			continue
+		}
+		work = append(work, gwWork{g, dg, open})
+	}
+	v.Close()
+	for _, w := range work {
+		node, addr := view.FStr(k.Gateway, w.g, kinds.GatewayNode), view.FStr(k.Gateway, w.g, kinds.GatewayAddress)
+		if !c.o.Sessions.Heard(node) {
+			continue
+		}
+		in, ok, err := c.o.Sessions.Node(ctx, node)
+		if err != nil || !ok {
+			continue
+		}
+		refused, served := false, false
+		for _, l := range in.Gateways {
+			refused = refused || strings.HasPrefix(l, w.g.Name+" refused: address "+addr+" is not held by this node")
+			served = served || l == w.g.Name+" served"
+		}
+		switch {
+		case refused && !w.open:
+			facts := map[string]string{"gateway": w.g.Name, "node": node, "address": addr, "addresses": "[]"}
+			if in.Address != "" {
+				facts["addresses"] = fmt.Sprintf("[%q]", in.Address)
+			}
+			line := "R0704"
+			if decl, ok := k.Gateway.Diagnosis("R0704"); ok {
+				line = diag.Render(decl, facts).Line()
+			}
+			c.gatewayDecide(ctx, w.g, "opens "+line, admission.DecisionRow{Op: "insert", Kind: "diagnosis", ID: ident.New(), Name: w.g.Name,
+				Fields: map[string]json.RawMessage{"target": raw(w.g.ID.String()), "target_rev": raw(w.g.Rev.String()), "code": raw("R0704"),
+					"state": raw("open"), "facts": raw(facts)}})
+		case served && w.open:
+			c.gatewayDecide(ctx, w.g, fmt.Sprintf("gateway %s: node %s serves it at %s; R0704 ends", w.g.Name, node, addr),
+				admission.DecisionRow{Op: "update", Kind: "diagnosis", ID: w.diag.ID, Prev: w.diag.Rev,
+					Fields: map[string]json.RawMessage{"state": raw("ended"), "end_reason": raw("ready")}})
+		}
+	}
+}
+
+func (c *Controllers) gatewayDecide(ctx context.Context, g store.Object, reason string, row admission.DecisionRow) {
+	v, err := c.o.Store.Read(ctx, c.o.Budget)
+	if err != nil {
+		return
+	}
+	d := admission.Decision{Tenant: g.Tenant, RequestID: ident.New(), Target: g.ID, Reason: reason, Rows: []admission.DecisionRow{row}}
+	if err := c.decide(ctx, v, certificatesP, d); err != nil {
+		c.o.Logf("controller:certificates: gateway %s: %v", g.Name, err)
+	}
+}
+
+// clusterDirectory is what a certificate decision's directory holds when the route authority
+// issued it: no ACME directory was asked.
+const clusterDirectory = "cluster"
+
+// routeAuthority is the route authority for the domain, made once a start from the secrets
+// root key (plans/first-fifteen-minutes.md, decision 2). Its root's fingerprint is logged when
+// it is made, so a restart or a restore shows which root it derived.
+func (c *Controllers) routeAuthority(o CertOptions, w domainWork, s *certState) (*authority.Route, error) {
+	domain := view.FStr(c.k.Domain, w.dom, kinds.DomainName)
+	if s.ra != nil && s.ra.Domain() == domain {
+		return s.ra, nil
+	}
+	svc, ok := o.Secrets.(*secrets.Service)
+	if !ok || svc.Provider == nil {
+		return nil, errors.New("the route authority needs the secrets root key, and this control plane's secret store has none")
+	}
+	seed := svc.Provider.AuthoritySeed()
+	defer clear(seed)
+	ra, err := authority.NewRoute(seed, domain)
+	if err != nil {
+		return nil, err
+	}
+	s.ra = ra
+	c.o.Logf("controller:certificates: domain %s: the route authority's root for %s is %s, derived from the secrets root key", w.dom.Name, domain, ra.Fingerprint())
+	return ra, nil
+}
+
+// clusterCurrent says whether a cluster domain's certificate needs nothing now: it names the
+// domain and its wildcard, the route authority issued it, its leaf is signed by the root made
+// now from the secrets root key, and its renewal time has not come. A certificate signed under
+// another root (another root key, or another domain name) is issued again at once.
+func (c *Controllers) clusterCurrent(o CertOptions, w domainWork, s *certState, now time.Time) bool {
+	if !w.has {
+		return false
+	}
+	k := c.k
+	var names []string
+	view.JSON(k.Certificate, w.cert, "names", &names)
+	slices.Sort(names)
+	if !slices.Equal(names, derive.CertNames(view.FStr(k.Domain, w.dom, kinds.DomainName))) || view.Str(k.Certificate, w.cert, "directory") != clusterDirectory {
+		return false
+	}
+	ra, err := c.routeAuthority(o, w, s)
+	if err != nil {
+		return false
+	}
+	leaf, err := leafOf(view.Str(k.Certificate, w.cert, "chain"))
+	if err != nil || !ra.SignedBy(leaf) || !now.Before(leaf.NotAfter) {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339, view.Str(k.Certificate, w.cert, "renew_at"))
+	return err == nil && now.Before(at)
+}
+
+// clusterIssue issues a cluster domain's certificate from the route authority and records it
+// as the domain's certificate decision, the one the gateway already serves. The key is new for
+// each issue and kept as the secret tls-<domain object>, as an ordered certificate's is. A
+// failure opens R0402 on the domain.
+func (c *Controllers) clusterIssue(ctx context.Context, o CertOptions, w domainWork, s *certState) error {
+	domain := view.FStr(c.k.Domain, w.dom, kinds.DomainName)
+	fail := func(err error) error {
+		c.openDomainDiagnosis(ctx, w, "R0402", map[string]string{"domain": domain, "directory": "the cluster's route authority",
+			"error": err.Error(), "days_left": c.daysLeft(w)})
+		return fmt.Errorf("issue from the route authority: %w", err)
+	}
+	if err := o.Secrets.CanWrite(ctx, certificatesP, "root", derive.CertificateKeySecret(w.dom.Name)); err != nil {
+		return fail(fmt.Errorf("nothing is issued, since the certificate's key could not be kept: %w; destroy each version that has a value, nextgen secret destroy %s --version N --tenant root, and controller:certificates makes its own",
+			err, derive.CertificateKeySecret(w.dom.Name)))
+	}
+	ra, err := c.routeAuthority(o, w, s)
+	if err != nil {
+		return fail(err)
+	}
+	now := time.Now()
+	is, err := ra.Issue(derive.CertNames(domain), now, authority.RouteLife)
+	if err != nil {
+		return fail(err)
+	}
+	keep := map[string][]byte{"value": is.KeyPEM, "chain": []byte(is.ChainPEM), "directory": []byte(clusterDirectory)}
+	keyVersion, err := o.Secrets.WriteOwn(ctx, certificatesP, derive.CertificateKeySecret(w.dom.Name), keep, false)
+	clear(is.KeyPEM)
+	if err != nil {
+		return fail(fmt.Errorf("keeping the certificate key: %w", err))
+	}
+	leaf := is.Leaf
+	renewAt := leaf.NotBefore.Add(leaf.NotAfter.Sub(leaf.NotBefore) * 2 / 3)
+	got := slices.Clone(leaf.DNSNames)
+	slices.Sort(got)
+	fields := map[string]json.RawMessage{
+		"domain": raw(w.dom.ID.String()), "names": raw(got), "issuer": raw(leaf.Issuer.String()),
+		"serial": raw(leaf.SerialNumber.Text(16)), "not_before": raw(leaf.NotBefore.UTC().Format(time.RFC3339)),
+		"not_after": raw(leaf.NotAfter.UTC().Format(time.RFC3339)), "renew_at": raw(renewAt.UTC().Format(time.RFC3339)),
+		"renew_by": raw("two-thirds"), "chain": raw(is.ChainPEM), "key_secret": raw(derive.CertificateKeySecret(w.dom.Name)),
+		"key_version": raw(keyVersion), "directory": raw(clusterDirectory), "account": raw("")}
+	rec := &issued{fields: fields, notAfter: leaf.NotAfter, domRev: w.dom.Rev.String(),
+		reason: fmt.Sprintf("certificate %s issued by the cluster's route authority (root %s), with no outside call; expires %s, renew at %s (two-thirds)",
+			strings.Join(got, ","), ra.Fingerprint(), leaf.NotAfter.UTC().Format(time.RFC3339), renewAt.UTC().Format(time.RFC3339))}
+	if err := c.record(ctx, w, rec); err != nil {
+		return fail(fmt.Errorf("recording the issued certificate: %w", err))
+	}
+	c.o.Logf("controller:certificates: domain %s: %s", w.dom.Name, rec.reason)
 	return nil
 }
 

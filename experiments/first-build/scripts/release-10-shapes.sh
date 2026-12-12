@@ -326,7 +326,7 @@ nx 0 secret set backup-target --tenant root <"$WORK/target-cred"
 rm -f "$WORK/target-cred"
 nx 0 status --field last
 B4=$OUT
-py domain home cluster >"$WORK/c.json" && refused "$WORK/c.json" root R0403 "home.certificates:" "a domain with certificates cluster"
+py domain home cluster >"$WORK/c.json" && refused "$WORK/c.json" root P0104 "home.certificates:" "a domain with certificates cluster whose name is not under .internal (built since: first-fifteen-minutes slice 5)"
 py route web members >"$WORK/c.json" && refused "$WORK/c.json" a R0205 "web.who:" "a route with who members"
 py signin s1 >"$WORK/c.json" && refused "$WORK/c.json" root P0408 "s1:" "a sign_in put by a person"
 py volume restored '{"from_backup":"newest"}' >"$WORK/c.json" && refused "$WORK/c.json" a P0525 "restored.from_backup:" "a volume with from_backup"

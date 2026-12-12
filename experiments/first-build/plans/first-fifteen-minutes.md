@@ -774,3 +774,208 @@ The gateway admits a browser, shown with the gateway's snapshot test hook and no
 **Invariants the step shows.** Nothing is served on a signed-in or members route under a built-in entry without a live sign-in in the snapshot (6.3, 6.4). A code opens nothing without the cookie it was derived from (6.3, and the break). A members route's app sees no request from a non-member (6.5). The gateway keeps nothing between requests but today's bound (6.8).
 
 **The feature-table sentence.** With no identity provider, the gateway shows a browser a code at its sign-in host and lets it in once a sign-in with that code is sent. The code opens nothing in another browser, a sign-in that is no longer sent is refused within a second, and a members route serves only its members. Shown through the gateway's test hook; a real node waits for the protocol's code field (slice 7).
+## Build log: slice 5
+
+A certificate from the cluster authority: decisions 1, 2 and 3, and the diagnosis decision 18 asks for (R0704). Built at `964d386`, release 10, on one laptop with a fake node. No machine was used. No seed, kind, release or protocol change was made, and no controller declaration changed.
+
+**Built.**
+
+- **The route authority** (`internal/authority/route.go`).
+  - Its key is ECDSA P-384, from a seed derived by HKDF-SHA-384 from the cluster authority's seed under the label `nextgen route authority, ECDSA P-384, 1`. So it comes from the secrets root key and is never stored. It is a different key from the one that signs the control plane's certificate, and neither gives the other.
+  - Its root depends on the key and the domain alone:
+    - subject `nextgen route authority <domain>`;
+    - valid from 2026-12-01 to 2046-12-01 UTC;
+    - a serial taken from a hash of the public key and the domain;
+    - a deterministic signature (RFC 6979: Go's `crypto/ecdsa` with no random source);
+    - a CA with path length zero;
+    - a critical name constraint that permits the domain and the names under it, and excludes every IPv4 and IPv6 address.
+  - `Issue` refuses a name outside the domain before any client sees it.
+- **controller:certificates issues the certificate of a domain whose `certificates` is `cluster`.** It does so at its next pass (every 2 s), with no self-check, no order and no outside call.
+  - The certificate:
+    - a P-256 key, new at each issue, kept as the secret `tls-<domain object>` as an ordered certificate's key is;
+    - the names `*.D` and `D`;
+    - valid from an hour before the issue, for 30 days;
+    - renewed at two thirds of that life;
+    - a chain of the leaf, then the root.
+  - It is recorded as the certificate decision the gateway already serves, with directory `cluster` and no account.
+  - It is issued again at once when the recorded leaf is not signed by the root made now: another root key, or another domain name.
+  - At each start, the domain's first pass logs the root's fingerprint: `controller:certificates: domain NAME: the route authority's root for D is sha256:..., derived from the secrets root key`.
+  - A failure opens R0402 on the domain, with directory "the cluster's route authority".
+- **`nextgen authority root`** (`internal/cli/authority.go`).
+  - It goes through the API with slice 3's credential lookup.
+  - It finds the domain whose certificates are `cluster` and reads that domain's certificate decision.
+  - It checks the chain: the root is a self-signed CA, it carries the critical constraint to that domain alone, and it signed the leaf.
+  - It prints the root as PEM. On standard error it prints the root's fingerprint, the domain it vouches for and its end date.
+  - It never holds the route authority's key.
+- **Plan.**
+  - A route under the cluster's own domain must say `certificate: "cluster"`. With `shared`, or with no certificate line, it is refused with R0216, which names the line to add.
+  - `certificate: "cluster"` anywhere else is refused with R0215.
+  - The route's plan prints, in order:
+    - the certificate and its limits;
+    - that no DNS holds the name;
+    - the line that saves the root;
+    - the curl line, `--cacert root.pem --resolve HOST:443:ADDRESS`, with brackets round an IPv6 address;
+    - the hosts line.
+  - The domain's plan prints:
+    - what controller:certificates does;
+    - the limits;
+    - that no DNS holds a name under the domain;
+    - that the key is derived and never stored, so the same root key gives the same root after a restart or a restore, and another root key or another domain name gives a new one.
+  - A renamed cluster domain's plan says that every device must trust a new root. A domain switched to `cluster` says that routes under it must say so.
+  - Three refusals on a domain with `certificates: cluster`, each with P0104 as a placeholder (codes asked for below):
+    - its name does not end in `.internal`;
+    - another domain already has `certificates: cluster`;
+    - it is made the cluster's own (inserted, renamed or switched) while a stored route that its certificate would name does not say `certificate: cluster`.
+- **R0704** (decision 18).
+  - The timed pass of controller:certificates opens R0704 on a gateway whose node reports `refused: address A is not held by this node`. Its facts name the node, the declared address, and the address the node named in its Hello.
+  - It ends, with reason `ready`, when the node reports the gateway served.
+  - Only a node whose session opened since the control plane started is judged.
+- **Release 10's refusal of `certificates: cluster` is removed** (the R0403 case in `checkShapes10`).
+- **Two test hooks**, each refused without `NEXTGEN_TEST_HOOKS=1`:
+  - **`nextgen fake run --test-gateways-out FILE`** writes the gateways and certificates the fake node is sent, mode 600, each certificate's private key included. It is in the fake node only, never in the real agent. **It writes a certificate's private key to disk. The rewrite keeps such a hook out of anything that ships.**
+  - **`nextgen authority test-sign --dir D --secret-key K --domain D --name N --out DIR`** signs a certificate for any name with the route authority, with no check of the name, for 5.4. **It derives the route authority's key outside the server, in its own process from the secrets root key file. It does so under the test hook only.**
+- **`scripts/first-cert.sh`** runs these on this machine:
+  - a server and a fake node;
+  - the built-in gateway in its snapshot test mode, fed from what the fake node is sent;
+  - Python's `http.server` on loopback, standing in for the page's instance.
+
+  It takes steps 5.1 to 5.8 in order, and the R0704 step after 5.5. 5.8 prints GAP.
+
+**Files.**
+
+- New: `internal/authority/route.go`, `internal/cli/authority.go`, `scripts/first-cert.sh`.
+- Changed: `internal/controllers/certificates.go`, `internal/admission/routes.go`, `internal/derive/routes.go`, `cmd/nextgen/authority.go`.
+- Changed with the coordinator's approval, though not this slice's files:
+  - `internal/admission/shapes10.go`: the `domain` case of `checkShapes10`, five lines removed.
+  - `cmd/nextgen/fake_run.go`: the `--test-gateways-out` hook.
+- Not changed: `internal/kinds`, `internal/release`, `internal/nodeproto`, any pin, `docs/`.
+
+**Differences from the plan, and why.**
+
+- **Install's first-run changeset does not gain the domain here.** At this commit install writes no first-run objects: they are slice 4's, as `scripts/first/bundle.sh` says. `first-cert.sh` applies the three objects as slice 4's changeset will hold them: a gateway, a tenant's default, and `domain home {domain: "home.internal", certificates: "cluster"}`. Slice 4 adds the domain to its changeset, named `home` unless the cluster is named at install.
+- **R0704 is judged in controller:certificates' timed pass, not in a controller of its own.** A new seeded controller, or a changed declaration, would make the release refuse older stores (P0522). New: for the owner to overturn. Code.
+- **The route authority's seed is derived from the cluster authority's seed**, inside `internal/authority`. The plan's other option was a fourth key derived from the root key in `internal/secrets/file.go`, which is not this slice's file. Both come from the secrets root key. New: for the owner to overturn. Code.
+- **`authority root` reads the root from the certificate decision through the API.** It does not derive the root offline from the root key. So it works with no flags under `sudo` on the machine and from a laptop with a credential, and the route authority's key stays in the server. Its cost: it prints nothing until the first certificate is issued. New: for the owner to overturn. Design.
+- **A gateway's sign-in host under `home.internal` is refused today.** `internal/admission/signin.go` (lines 231 and 236 at this commit) accepts a sign-in host only under a `dns-challenge` domain, and needs `cluster` accepted too. It is slice 7's file, and the point was passed to its builder.
+- **5.2 appends one option to the plan's curl line on the laptop.** The gateway cannot listen at 127.0.0.1:443 as a user who is not root, so 5.2 runs the line as printed with `--connect-to HOST:443:127.0.0.1:PORT` appended. The line run alone is 5.8's, on the clean machine. New: for the owner to overturn. Code.
+
+**Decisions the plan did not take.** Each is new: for the owner to overturn.
+
+1. **The root is deterministic**: fixed dates, a serial from the key and the domain, and an RFC 6979 signature. A restart, or a restore with the same root key, gives the same root byte for byte. Another domain name gives another root. Design.
+2. **The cluster's own domain must end in `.internal`, and a cluster has at most one.** Each is refused with P0104 for now. Design.
+3. **A stored route that did not say `certificate: cluster` stops a domain becoming the cluster's own.** The person deletes those routes, makes the change, and declares them again with the line. Design.
+4. **The route authority's certificate is issued while a restored control plane is held**, since it makes no outside call. Design.
+5. **The leaf's key is P-256, new at each issue, and the chain holds the leaf and the root**, so a client that trusts the root needs nothing else. Code.
+6. **The controller reaches the root key through the secrets service's provider** (`AuthoritySeed()`), by a type assertion to the service the server builds. With any other secret store it issues nothing and opens R0402 saying why. Code.
+7. **R0215's `domain` fact names the absence when there is no cluster domain**: it reads "(none: no domain has certificates: cluster)". Code.
+8. **A cluster domain's ACME fields are accepted and ignored**, not refused: directory, DNS method, credential and the rest. Code.
+9. **R0704's `addresses` fact is the one address the node's Hello names**, not a list of the addresses the machine holds. Code.
+
+**Shortcuts.**
+
+- In `first-cert.sh` the gateway is the built-in gateway in its snapshot test mode, and the page is Python's `http.server` on loopback, not an instance.
+- The restore in 5.6 uses a backup made by hand in the form `stage3.sh` uses on macOS (snapshot, stop, copy, `backup mac`), then `nextgen restore --node-kept`.
+- Decision 3's refusal was checked once by hand with a scratch script on the laptop, outside the tree. With the shared route stored, plan refused the switch with P0104 naming the route. With the route deleted, the same switch passed plan. It is not in `first-cert.sh`.
+
+**Pins.** None moved. Release 10 already declared R0215 and R0216 on `route` and R0704 on `gateway`.
+
+**Results.**
+
+- `scripts/first-cert.sh`, with `NEXTGEN` set to a binary of this tree:
+
+  ```text
+  the certificate decision for home exists 1.6 s after apply returned:
+      3 issuer       "CN=nextgen route authority home.internal"
+      12 directory    "cluster"
+      13 account      ""
+  no DNS self-check or ACME order in the server's log; no secret acme-account; the key is secret tls-home
+  PASS 5.1 the first-run changeset declares the domain, and its certificate decision exists within seconds with no outside call
+  the plan's curl line: curl --cacert root.pem --resolve page.home.internal:443:127.0.0.1 https://page.home.internal/
+    -> exit 0: hello from scripts/first-cert.sh
+  PASS 5.2 a public route under it is served: the curl line the plan printed, copied as it is, returns the page with the certificate checked
+    -> exit 60: curl: (60) SSL certificate problem: self signed certificate in certificate chain
+  PASS 5.3 the same request without --cacert fails on the certificate
+    curl -> exit 60: curl: (60) SSL certificate problem: permitted subtree violation
+    Python's ssl -> refused: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: permitted subtree violation (_ssl.c:1032)
+  PASS 5.4 a certificate the route authority signs for a name outside the domain is refused by a client that trusts the root
+    error[R0215] other.certificate: page.example.com is not under home.internal, the cluster's own domain, and the cluster authority's root vouches only for names under it
+      help: move the route under home.internal, or declare a domain for page.example.com with its DNS method and drop the certificate line
+    error[R0216] other.certificate: other.home.internal is under home.internal, whose certificates come from the cluster authority, and the route says certificate: shared
+      help: add certificate: "cluster" to the route; it says that a browser warns until the cluster's root is trusted
+  PASS 5.5 certificate cluster on a route outside the domain, and shared on a route inside it, are each refused at plan with the fix
+  SHOWN R0704 opens on a gateway whose node does not hold its address, and ends when the node serves it
+  PASS 5.6 after a server restart and after a restore with the same root key, authority root prints a root that validates the certificate served before
+  PASS 5.7 the domain's plan and the route's plan each state the limits
+  GAP 5.8 the measurement's row: it needs the clean machine and slice 4's install, which writes the first-run changeset; not run on this machine
+  ```
+
+- In 5.4 the control passed: through the same gateway, `page.home.internal` was served to both clients, each trusting the root alone.
+- In 5.6 the restart and the restore each logged the same root fingerprint as the first start.
+- In the R0704 step, the gateway `away`, declared at 192.0.2.99, got an open R0704 naming `fake-a` and both addresses. Set to 127.0.0.2, which the fake node serves, the diagnosis ended with reason `ready`.
+- `scripts/precheck.sh scripts/first-cert.sh`, with `NEXTGEN` unset: `PRECHECK PASS` (build, vet, imports, stage1 twice, first-cert).
+- `gofmt -l cmd internal` printed nothing.
+
+**One break.** I took the name constraint out of the root in `NewRoute`: the permitted domain, its critical flag and the excluded addresses. I also turned off `authority root`'s own check of the constraint, which would otherwise refuse the root at 5.2. 5.1 to 5.3 passed, and 5.4 failed: `FAIL in step "5.4 ...": curl trusting the root exited 0 for bank.example.com, want 60 (the certificate): hello from scripts/first-cert.sh`. Both files were restored byte for byte, and the script passes again.
+
+**Limits.**
+
+- **The name constraint was shown on two clients on one laptop:** macOS's curl 8.7.1, whose message "permitted subtree violation" comes from LibreSSL, and Python 3.13's ssl module on OpenSSL 3.6. No browser and no other system was tried. The control plane's own refusal (`Issue` refuses a name outside the domain) holds whatever the client.
+- **`authority root` needs a credential and an issued certificate.** It prints nothing before the first issue. It prints the root the decision's chain holds, checked against the constraint and the leaf; the client does not derive it again.
+- **A domain switched from `cluster` to `dns-challenge` keeps the routes that say `certificate: cluster`** until each is next changed, when R0215 refuses it. Until then they are served the domain's ordered certificate, not the route authority's.
+- **R0704 has four limits:**
+  - It is judged from the node's last report, matched on the agent's words `refused: address A is not held by this node`. If that wording changes, R0704 stops opening and nothing says so.
+  - An open R0704 keeps the facts it opened with, even if the gateway moves again to another address the node lacks.
+  - Whether R0704 ends when its gateway is deleted was not checked.
+  - It runs every 2 s inside the certificates pass.
+- **The server holds the route authority's key in memory** while it runs, one key per cluster domain.
+- **Every route under the domain shares one key**, as under an ordered domain's shared certificate.
+
+**Not verified.**
+
+- 5.8, the measurement's row: it needs the clean machine and slice 4's install.
+- That browsers enforce the constraint, and that `.internal` is reserved for private use (the plan's own open points).
+- Renewal: no run reached `renew_at`.
+- R0704 on a real agent: it was shown only with the fake node's refusal, which uses the agent's words.
+- The IPv6 forms of the curl line and the hosts line: written, not run.
+- A restore with another root key, where the certificate should be issued again at once: not run.
+- Whether a person who clicks through the warning can use the page in a browser: not run.
+
+**What surprised me.**
+
+- `nextgen apply` prints the commit, not the plan's lines, so 5.7 reads them from `plan`.
+- Object fields come back from the API JSON-quoted, so `authority root` must decode the chain before parsing it.
+- On macOS a user who is not root may listen on port 443 at 0.0.0.0 but not at 127.0.0.1.
+- A name constraint on DNS names alone leaves a certificate's IP addresses unconstrained, so the root also excludes every address.
+
+**Assumptions.**
+
+- The gateway picks the certificate by SNI against the decision's names, as for an ordered domain.
+- The secrets root key stays the same through a restore when the restore is given the same key file. 5.6 shows this on one restore.
+
+**Sentences for the ADRs and `CONTEXT.md`.**
+
+- [ADR 0025](../../../docs/adr/0025-sign-in-and-route-reach.md): "A domain may have `certificates: cluster`. It is the cluster's own domain, under `.internal`, one for each cluster. Its shared certificate is issued by the route authority at once, with no outside call, and renewed at two thirds of its 30 days. A route under it says `certificate: \"cluster\"`; a route anywhere else cannot."
+- [ADR 0025](../../../docs/adr/0025-sign-in-and-route-reach.md): "The route authority's key is derived from the secrets root key under its own label and is never stored. Its root carries a critical name constraint to the cluster's own domain and excludes every IP address. It is deterministic, so the same root key gives the same root after a restart or a restore, and a renamed domain gives a new root that every device must trust again."
+- `CONTEXT.md`, under "Cluster authority": "The route authority is a second key derived the same way. Its root vouches only for names under the cluster's own domain. It signs the certificates of routes that say `certificate: \"cluster\"`; the cluster authority signs the control plane's certificate."
+- `CONTEXT.md`, a new term: "Cluster's own domain: the one domain whose certificates are `cluster`, under `.internal`. Avoid: internal domain, local domain."
+
+**Invariants.**
+
+- **No certificate from the route authority names anything outside the cluster's own domain.** `Issue` refuses such a name. The root's critical constraint makes a client that enforces constraints refuse one anyway: 5.4 shows it, with the test hook that skips `Issue`'s check.
+- **The route authority's key is never stored and never leaves the control plane.**
+  - It is derived in memory from the secrets root key at each start.
+  - The store holds the root, inside the chain, and the leaf's key, as a secret of the control plane's own. It never holds the authority's key.
+  - `authority root` reads the root through the API.
+  - The one exception is the test hook `authority test-sign`, which derives the key in its own process from the root key file.
+- **No route gets the cluster authority without saying so.**
+  - R0216 refuses a route under the domain that lacks the line.
+  - R0215 refuses the line anywhere else.
+  - A domain cannot become the cluster's own while a stored route under it lacks the line.
+
+**Codes asked for.** P0104 stands in for three refusals on a domain with `certificates: cluster`, and each wants a code of its own on `domain`:
+
+- its name is not under `.internal`;
+- another domain already has `certificates: cluster`;
+- a stored route under it does not say `certificate: cluster`.
+
+**The feature-table sentence.** Release 10 gives a private page a name under the cluster's own domain, `home.internal`, with a certificate the control plane issues at once from a route authority derived from the secrets root key, whose root vouches only for that domain. A route takes that certificate only by saying `certificate: "cluster"`, and its plan prints the curl line, the hosts line and the limits.

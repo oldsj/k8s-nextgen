@@ -14,7 +14,9 @@ import (
 //     the longest domain whose certificate names the host serves it;
 //   - Unserved: which who and where values this release serves;
 //   - RouteLines: what plan says a route gets, including that no route falls back to the
-//     cluster's own authority (CertificateFor finds a domain, or the route is refused).
+//     cluster's own authority (CertificateFor finds a domain, or the route is refused);
+//   - ClusterRouteLines: the same for a route that says certificate: cluster, under the
+//     cluster's own domain.
 
 var hostLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
@@ -119,17 +121,58 @@ func directoryHost(dir string) string {
 }
 
 // CertificateUnbuilt names what a route's certificate choice needs that this release does not
-// build, or "" for the one built: the domain's shared certificate.
+// build, or "" for the two built: the domain's shared certificate, and the shared certificate
+// of the cluster's own domain from the route authority (cluster).
 func CertificateUnbuilt(choice string) string {
 	switch choice {
 	case "own":
 		return "a certificate ordered for the route's own hostname"
 	case "supplied":
 		return "serving a certificate and key kept in a secret"
-	case "cluster":
-		return "the cluster's own authority"
 	}
 	return ""
+}
+
+// The cluster's own domain (plans/first-fifteen-minutes.md, decisions 1 to 3): the one domain
+// whose certificates are "cluster", issued by the route authority, whose root vouches only for
+// names under it. Its name ends in ClusterDomainSuffix, the name reserved for private use, so
+// that a root a person installs never vouches for a name someone holds in public DNS.
+const ClusterDomainSuffix = ".internal"
+
+// ClusterRouteLines are what plan prints under a route whose certificate is the cluster's own
+// domain's: the gateway, where it is served, the certificate and its limits, that no DNS holds
+// the name, the curl line with the address filled in, and the hosts line.
+func ClusterRouteLines(host, gateway string, tenantDefault bool, address, where, domain, object string) []string {
+	gw := "gateway: " + gateway
+	if tenantDefault {
+		gw += ", the tenant's default"
+	}
+	resolve := address
+	if strings.Contains(address, ":") {
+		resolve = "[" + address + "]"
+	}
+	return []string{
+		gw,
+		fmt.Sprintf("served: https://%s on %s port 443 (%s); port 80 redirects to it", host, address, where),
+		fmt.Sprintf("certificate: cluster, *.%s of domain %s, the cluster's own domain, issued by the cluster's route authority", domain, object),
+		fmt.Sprintf("  its limits: trusted only where the cluster's root is installed, and a browser elsewhere warns; the root vouches only for names under %s; one key for every route under %s; renewed at two thirds of its 30 days", domain, domain),
+		fmt.Sprintf("  no DNS holds %s: the cluster writes no record for it and answers no query for it", host),
+		"  with curl, once `nextgen authority root > root.pem` has saved the root:",
+		fmt.Sprintf("    curl --cacert root.pem --resolve %s:443:%s https://%s/", host, resolve, host),
+		"  in a browser on another device, the device trusts the root, and its hosts file holds this line:",
+		fmt.Sprintf("    %s %s", address, host),
+	}
+}
+
+// ClusterDomainLines are what plan prints under the cluster's own domain: where its
+// certificates come from, and their limits.
+func ClusterDomainLines(domain string) []string {
+	return []string{
+		fmt.Sprintf("certificates: cluster: controller:certificates issues one certificate for *.%s and %s from the cluster's route authority at once, with no outside call, and renews it at two thirds of its 30 days", domain, domain),
+		fmt.Sprintf("  its limits: trusted only where the cluster's root is installed (`nextgen authority root` prints it), and a browser elsewhere warns; the root vouches only for names under %s, by a name constraint, so a device that trusts it trusts the cluster for no other name", domain),
+		fmt.Sprintf("  no DNS holds a name under %s: the cluster writes no record and answers no query for it", domain),
+		"  the route authority's key is derived from the secrets root key and never stored: the same root key gives the same root after a restart or a restore; another root key, or another domain name, gives another root, which every device must trust again",
+	}
 }
 
 // MaxDomainObjectName bounds a domain object's name, so "tls-" and it fit a secret's name.

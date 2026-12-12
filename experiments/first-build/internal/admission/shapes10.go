@@ -56,11 +56,6 @@ func checkShapes10(root store.Tenant, objs []*pending, add func(kinds.Rejection)
 		}
 		o := pd.object()
 		switch pd.kr.Name {
-		case "domain":
-			if view.FStr(pd.kr, o, kinds.DomainCertificates) == "cluster" {
-				refuseDeclared(pd.kr, name, "certificates", "R0403", map[string]string{"setting": "certificates", "value": "cluster",
-					"ability": "a cluster authority that issues certificates for names under the cluster's own domain"}, add)
-			}
 		case "volume":
 			if from := view.FStr(pd.kr, o, kinds.VolumeFromBackup); from != "" {
 				add(kinds.Rejection{Code: CodeNotBuilt, Object: name, Field: "from_backup",

@@ -49,7 +49,7 @@ func debugBind(args []string) int {
 		return fail("a test hook; it needs NEXTGEN_TEST_HOOKS=1")
 	}
 	if fs.Parse(args) != nil || fs.NArg() > 0 || *server == "" || *token == "" || *node == "" || *dir == "" {
-		return fail("usage: nextgen debug bind --server https://IP:PORT --authority PIN --token T --node NAME --dir AGENTDIR [--control]")
+		return fail("usage: nextgen debug bind --server https://IP:PORT --authority PIN [--token T] --node NAME --dir AGENTDIR [--control]   (the token: --token, or NEXTGEN_TOKEN)")
 	}
 	if !strings.HasPrefix(*server, "https://") {
 		return fail("--server is https://: the attack is on the TLS channel binding")

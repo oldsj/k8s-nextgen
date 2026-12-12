@@ -38,11 +38,14 @@ func runAgent(args []string) int {
 			return agentDrain(args[1:])
 		}
 	}
+	if tokenArg(args) {
+		return refuseAgentToken()
+	}
 	fs := flag.NewFlagSet("agent", flag.ContinueOnError)
 	server := fs.String("server", "", "the control plane's URL: https://IP:PORT with --authority, or http:// to a loopback IP")
 	pin := authorityFlag(fs)
 	node := fs.String("node", "", "this node's name")
-	token := fs.String("token", os.Getenv("NEXTGEN_TOKEN"), "the node's token (default $NEXTGEN_TOKEN)")
+	tokenFile := fs.String("token-file", "", "a file holding the node's token, mode 0600 (default: $NEXTGEN_TOKEN); --token is refused")
 	dir := fs.String("dir", "/var/lib/nextgen/agent", "state directory")
 	cache := fs.String("image-cache", "", "OCI layout shared across runs (default DIR/images)")
 	pool := fs.String("ipv4-pool", "10.89.0.0/24", "node-local IPv4 pool")
@@ -69,8 +72,14 @@ func runAgent(args []string) int {
 		fmt.Fprintln(os.Stderr, "nextgen agent: --gateway-test-cert and --gateway-test-key go together, with --gateway-user")
 		return exitError
 	}
+	tok, err := nodeToken(*tokenFile)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "nextgen agent:", err)
+		return exitError
+	}
+	token := &tok
 	if *server == "" || *node == "" || *token == "" {
-		fmt.Fprintln(os.Stderr, "nextgen agent: --server, --node and --token are required")
+		fmt.Fprintln(os.Stderr, "nextgen agent: --server and --node are required, and the node's token in --token-file FILE or NEXTGEN_TOKEN")
 		return exitError
 	}
 	pins, err := dialPins(*pin)

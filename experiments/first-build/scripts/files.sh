@@ -369,12 +369,12 @@ start_server() {
 # node_up [FLAGS]: the fake node, or the agent and then the gateway as nobody.
 node_up() {
 	if [ "$MODE" = fake ]; then
-		"$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node "$NODE" --token "$(cat "$WORK/token.node")" --dir "$A" \
+		NEXTGEN_TOKEN="$(cat "$WORK/token.node")" "$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node "$NODE" --dir "$A" \
 			--script "web=listen:8080,bare=listen:8080,once=exit:0" --time-scale "$SCALE" "$@" >>"$A.out" 2>&1 &
 		NPID=$!
 		return
 	fi
-	NEXTGEN_TEST_HOOKS=1 "$BIN" agent --server "$URL" --authority "$PIN" --node "$NODE" --token "$(cat "$WORK/token.node")" --dir "$A" \
+	NEXTGEN_TEST_HOOKS=1 NEXTGEN_TOKEN="$(cat "$WORK/token.node")" "$BIN" agent --server "$URL" --authority "$PIN" --node "$NODE" --dir "$A" \
 		--image-cache "$CACHE" --gateway-user nobody --gateway-test-cert "$WORK/gw.pem" --gateway-test-key "$WORK/gw.key" >>"$A.out" 2>&1 &
 	NPID=$!
 	local i=0

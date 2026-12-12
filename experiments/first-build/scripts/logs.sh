@@ -232,9 +232,9 @@ node_up() {
 	local b=${1:-$BIN}
 	shift
 	if [ "$MODE" = node ]; then
-		"$b" agent --server "$URL" --authority "$PIN" --node "$NODE" --token "$TOKEN_node" --dir "$A" --image-cache "$CACHE" >>"$A.out" 2>&1 &
+		NEXTGEN_TOKEN="$TOKEN_node" "$b" agent --server "$URL" --authority "$PIN" --node "$NODE" --dir "$A" --image-cache "$CACHE" >>"$A.out" 2>&1 &
 	else
-		"$b" fake run --server "http://$(cat "$D/nextgen.addr")" --node "$NODE" --token "$TOKEN_node" --dir "$A" \
+		NEXTGEN_TOKEN="$TOKEN_node" "$b" fake run --server "http://$(cat "$D/nextgen.addr")" --node "$NODE" --dir "$A" \
 			--script "$SCRIPT" --time-scale "$SCALE" "$@" >>"$A.out" 2>&1 &
 	fi
 	NPID=$!
@@ -681,7 +681,7 @@ if [ "$MODE" = fake ]; then
 		P2=$!
 		FPIDS="$FPIDS $P2"
 		until [ -f "$D2/nextgen.addr" ]; do sleep 0.1; done
-		"$BIN" fake run --server "http://$(cat "$D2/nextgen.addr")" --node fake-b --token "$TN2" --dir "$A2" --script big=ok --time-scale "$SCALE" >>"$A2.out" 2>&1 &
+		NEXTGEN_TOKEN="$TN2" "$BIN" fake run --server "http://$(cat "$D2/nextgen.addr")" --node fake-b --dir "$A2" --script big=ok --time-scale "$SCALE" >>"$A2.out" 2>&1 &
 		P5=$!
 		FPIDS="$FPIDS $P5"
 		end=$((SECONDS + 20))

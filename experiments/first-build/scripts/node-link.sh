@@ -413,7 +413,7 @@ if wants 0; then
 	tap own "$OWN:0" "$SADDR"
 	P=${TAPADDR##*:}
 	A0=$WORK/agent-refused
-	timeout 10 "$BIN" agent --server "http://$OWN:$P" --node "$NODE" --token "$TOKEN_node" --dir "$A0" --image-cache "$WORK/images" >"$A0.out" 2>&1
+	timeout 10 env NEXTGEN_TOKEN="$TOKEN_node" "$BIN" agent --server "http://$OWN:$P" --node "$NODE" --dir "$A0" --image-cache "$WORK/images" >"$A0.out" 2>&1
 	c=$?
 	{ [ "$c" != 0 ] && [ "$c" != 124 ]; } || fail "the agent given http://OWN-ADDRESS:$P exited $c, want a refusal: $(mask <"$A0.out")"
 	grep -q loopback "$A0.out" || fail "the agent's refusal does not name loopback: $(mask <"$A0.out")"
@@ -442,7 +442,7 @@ if wants 0; then
 	mkdir -p "$A"
 	# The real agent dials plain http:// only under the test hook (step 2.9): this baseline is
 	# the plain link's, so it sets it.
-	NEXTGEN_TEST_HOOKS=1 "$BIN" agent --server "http://$TAPADDR" --node "$NODE" --token "$TOKEN_node" --dir "$A" --image-cache "$WORK/images" >>"$A.out" 2>&1 &
+	NEXTGEN_TEST_HOOKS=1 NEXTGEN_TOKEN="$TOKEN_node" "$BIN" agent --server "http://$TAPADDR" --node "$NODE" --dir "$A" --image-cache "$WORK/images" >>"$A.out" 2>&1 &
 	PIDS="$PIDS $!"
 	waitlog 15 "$A" 1 welcomed
 	marked
@@ -597,7 +597,7 @@ if wants 2; then
 	# agent2 DIR URL TOKEN: the real agent with the pin, in the background, its pid in $APID.
 	agent2() {
 		mkdir -p "$1"
-		"$BIN" agent --server "$2" --authority "$PIN" --node "$NODE" --token "$3" --dir "$1" --image-cache "$WORK/images" >>"$1.out" 2>&1 &
+		NEXTGEN_TOKEN="$3" "$BIN" agent --server "$2" --authority "$PIN" --node "$NODE" --dir "$1" --image-cache "$WORK/images" >>"$1.out" 2>&1 &
 		APID=$!
 		PIDS="$PIDS $APID"
 	}
@@ -676,7 +676,7 @@ if wants 2; then
 	say "2.3 a replayed hello: a proof made with one TLS connection's binding, sent on another"
 	key0=$(nodef key)
 	inc0=$(nodef incarnation)
-	OUT=$(NEXTGEN_TEST_HOOKS=1 "$BIN" debug bind --server "https://$TADDR" --authority "$PIN" --token "$TOK1" --node "$NODE" --dir "$A" --control 2>&1)
+	OUT=$(NEXTGEN_TEST_HOOKS=1 NEXTGEN_TOKEN="$TOK1" "$BIN" debug bind --server "https://$TADDR" --authority "$PIN" --node "$NODE" --dir "$A" --control 2>&1)
 	c=$?
 	say "$OUT" | grep -q '^attack: refused S0109 ' || fail "debug bind, the attack: $OUT"
 	say "$OUT" | grep -q '^attack, no binding: refused S0109 ' || fail "debug bind, the attack with no binding: $OUT"
@@ -812,7 +812,7 @@ if wants 2; then
 	MPLAIN=$(cat "$D/nextgen.addr")
 	AC=$WORK/m1plain-agent
 	mkdir -p "$AC"
-	NEXTGEN_TEST_HOOKS=1 "$BIN" agent --server "http://$MPLAIN" --node "$NODE" --token "$TM" --dir "$AC" --image-cache "$WORK/images" >>"$AC.out" 2>&1 &
+	NEXTGEN_TEST_HOOKS=1 NEXTGEN_TOKEN="$TM" "$BIN" agent --server "http://$MPLAIN" --node "$NODE" --dir "$AC" --image-cache "$WORK/images" >>"$AC.out" 2>&1 &
 	ACP=$!
 	PIDS="$PIDS $ACP"
 	waitlog 20 "$AC" 1 welcomed
@@ -834,7 +834,7 @@ if wants 2; then
 	noagents
 	# Without the hook, plain http:// is refused at start, before anything is made.
 	AR=$WORK/m1-refused
-	OUT=$(env -u NEXTGEN_TEST_HOOKS timeout 10 "$BIN" agent --server "http://$MPLAIN" --node "$NODE" --token "$TM" --dir "$AR" --image-cache "$WORK/images" 2>&1)
+	OUT=$(env -u NEXTGEN_TEST_HOOKS timeout 10 env NEXTGEN_TOKEN="$TM" "$BIN" agent --server "http://$MPLAIN" --node "$NODE" --dir "$AR" --image-cache "$WORK/images" 2>&1)
 	c=$?
 	{ [ "$c" != 0 ] && [ "$c" != 124 ]; } || fail "the agent given plain http:// on loopback without the test hook exited $c, want a refusal: $OUT"
 	say "$OUT" | grep -q 'dials only https://' && say "$OUT" | grep -q 'NEXTGEN_TEST_HOOKS=1' || fail "the agent's refusal of plain http:// does not say why: $OUT"
@@ -848,7 +848,7 @@ if wants 2; then
 	MPIN=$(pinline "$D")
 	AM=$WORK/m1-agent
 	mkdir -p "$AM"
-	env -u NEXTGEN_TEST_HOOKS "$BIN" agent --server "https://$MADDR" --authority "$MPIN" --node "$NODE" --token "$TM" --dir "$AM" --image-cache "$WORK/images" >>"$AM.out" 2>&1 &
+	env -u NEXTGEN_TEST_HOOKS NEXTGEN_TOKEN="$TM" "$BIN" agent --server "https://$MADDR" --authority "$MPIN" --node "$NODE" --dir "$AM" --image-cache "$WORK/images" >>"$AM.out" 2>&1 &
 	AMP=$!
 	PIDS="$PIDS $AMP"
 	waitlog 20 "$AM" 1 welcomed
@@ -894,7 +894,7 @@ if wants 3; then
 	# fakek DIR TOKEN: a fake node $N3 over https:// with the pin, its pid in $FPID, its lines in DIR/log.
 	fakek() {
 		mkdir -p "$1"
-		"$BIN" fake run --server "https://$KADDR" --authority "$KPIN" --node "$N3" --token "$2" --dir "$1" --time-scale 10 >>"$1/log" 2>&1 &
+		NEXTGEN_TOKEN="$2" "$BIN" fake run --server "https://$KADDR" --authority "$KPIN" --node "$N3" --dir "$1" --time-scale 10 >>"$1/log" 2>&1 &
 		FPID=$!
 		PIDS="$PIDS $FPID"
 	}
@@ -1009,7 +1009,7 @@ if wants 4; then
 	cx() {
 		local want=$1 url=$2
 		shift 2
-		OUT=$(env -u NEXTGEN_AUTHORITY "$BIN" "$@" --server "$url" --authority "$APIN" --token "$TOKEN_owner" 2>&1)
+		OUT=$(env -u NEXTGEN_AUTHORITY NEXTGEN_TOKEN="$TOKEN_owner" "$BIN" "$@" --server "$url" --authority "$APIN" 2>&1)
 		CODE=$?
 		[ "$want" = any ] || [ "$CODE" = "$want" ] || fail "nextgen $* --server $url exited $CODE, want $want: $OUT"
 	}
@@ -1044,7 +1044,7 @@ if wants 4; then
 		P4="$P4
 $(printf '%s' "${t:0:$((${#t} / 3 * 3))}" | base64 | tr -d '\n')"
 	done
-	OUT=$(env -u NEXTGEN_AUTHORITY "$BIN" secret set marker4 value=- --tenant nl4 --server "https://$TAPADDR" --authority "$APIN" --token "$TOKEN_owner" 2>&1 < <(printf '%s' "$M4")) || fail "secret set through the tap: $OUT"
+	OUT=$(env -u NEXTGEN_AUTHORITY NEXTGEN_TOKEN="$TOKEN_owner" "$BIN" secret set marker4 value=- --tenant nl4 --server "https://$TAPADDR" --authority "$APIN" 2>&1 < <(printf '%s' "$M4")) || fail "secret set through the tap: $OUT"
 	say "  secret set: $(say "$OUT" | head -1)"
 	[ "$(accepted api)" -ge 1 ] || fail "the tap accepted no connection"
 	sleep 0.5
@@ -1151,7 +1151,7 @@ if wants 5; then
 	PTAP=$(cat "$WORK/peer.addr")
 	F5=$WORK/nl-2
 	mkdir -p "$F5"
-	peer "$BIN" fake run --server "https://$PTAP" --authority "$VPIN" --node nl-2 --token "$T52" --dir "$F5" >>"$F5/log" 2>&1 &
+	peer env NEXTGEN_TOKEN="$T52" "$BIN" fake run --server "https://$PTAP" --authority "$VPIN" --node nl-2 --dir "$F5" >>"$F5/log" 2>&1 &
 	FPID5=$!
 	PIDS="$PIDS $FPID5"
 	waitlog 20 "$F5" 1 welcomed
@@ -1161,7 +1161,7 @@ if wants 5; then
 	grep -q '^secret [^ ]*marked[^ ]* generation [0-9]*: marker version 1 (value 49 bytes)' "$F5/log" || fail "nl-2 did not log the marker's delivery: $(grep '^secret' "$F5/log")"
 	A5=$WORK/nl-1
 	mkdir -p "$A5"
-	"$BIN" agent --server "https://$VADDR" --authority "$VPIN" --node nl-1 --token "$T51" --dir "$A5" --image-cache "$WORK/images" >>"$A5.out" 2>&1 &
+	NEXTGEN_TOKEN="$T51" "$BIN" agent --server "https://$VADDR" --authority "$VPIN" --node nl-1 --dir "$A5" --image-cache "$WORK/images" >>"$A5.out" 2>&1 &
 	APID5=$!
 	PIDS="$PIDS $APID5"
 	waitlog 30 "$A5" 1 welcomed
@@ -1206,7 +1206,7 @@ if wants 5; then
 	say "$OUT" | head -1 | grep -q '^HTTP/1.0 400 Bad Request' || fail "a plain request to the TLS port did not get 400: $OUT"
 	[ "$(tlsreqs "$D")" = "$n1" ] || fail "the TLS listener passed on a plain request"
 	say "  http://$H5:$VPORT (the TLS port): $(say "$OUT" | tr -d '\r' | grep -v '^$' | tr '\n' ' '), and nothing reached the API"
-	OUT=$(peer timeout 10 "$BIN" fake run --server "http://$H5:$VPORT" --authority "$VPIN" --node nl-2 --token "$T52" --dir "$WORK/nl-2-plain" 2>&1)
+	OUT=$(peer timeout 10 env NEXTGEN_TOKEN="$T52" "$BIN" fake run --server "http://$H5:$VPORT" --authority "$VPIN" --node nl-2 --dir "$WORK/nl-2-plain" 2>&1)
 	c=$?
 	[ "$c" != 0 ] && [ "$c" != 124 ] || fail "fake run --server http://$H5:$VPORT exited $c: $OUT"
 	say "$OUT" | grep -q loopback || fail "fake run's refusal does not name loopback: $OUT"

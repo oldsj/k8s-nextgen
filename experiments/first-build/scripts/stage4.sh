@@ -21,7 +21,8 @@
 # and slices 4 and 6 (A) are held to this list; change it and the script together.
 # [plan] = fixed by plans/stage4.md; [chosen] = the plan leaves it open, chosen here.
 #   Commands and flags
-#   - [plan] `nextgen agent --server URL --node NAME --token T --dir DIR --image-cache DIR`,
+#   - [plan] `NEXTGEN_TOKEN=T nextgen agent --server URL --node NAME --dir DIR --image-cache DIR`
+#     (the token in the environment: the agent refuses it on its command line; plans/two-tenants.md, C1),
 #     with `NEXTGEN_TEST_HOOKS=1` for `--die-after-ready WORKLOAD` and `--machine-id X`. URL is
 #     the server's `--listen-tls` address as https://, with `--authority PIN` from `nextgen
 #     authority` (plans/node-link.md, Build log: verification fixes).
@@ -367,7 +368,7 @@ agent() {
 	local dir=$1
 	shift
 	mkdir -p "$dir"
-	NEXTGEN_TEST_HOOKS=1 "$BIN" agent --server "$URL" --authority "$PIN" --node "$NODE" --token "$TOKEN_node" --dir "$dir" \
+	NEXTGEN_TEST_HOOKS=1 NEXTGEN_TOKEN="$TOKEN_node" "$BIN" agent --server "$URL" --authority "$PIN" --node "$NODE" --dir "$dir" \
 		--image-cache "$CACHE" "$@" >>"$dir.out" 2>&1 &
 	APID=$!
 }
@@ -593,7 +594,7 @@ if wants 3; then
 	[ "$(containers | tr '\n' ' ')" = "$c0" ] || fail "containers changed while the clone ran"
 	kill -9 "$CLONE"
 	wait "$CLONE" 2>/dev/null
-	NEXTGEN_TEST_HOOKS=1 "$BIN" agent --server "$URL" --authority "$PIN" --node "$NODE" --token "$TOKEN_node" --dir "$A2" \
+	NEXTGEN_TEST_HOOKS=1 NEXTGEN_TOKEN="$TOKEN_node" "$BIN" agent --server "$URL" --authority "$PIN" --node "$NODE" --dir "$A2" \
 		--image-cache "$CACHE" --machine-id other >"$A2.out4" 2>&1
 	code=$?
 	[ "$code" = 4 ] || fail "the clone with another machine ID exited $code, want 4: $(cat "$A2.out4")"

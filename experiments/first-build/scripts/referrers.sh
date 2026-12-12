@@ -109,7 +109,7 @@ stop() {
 # fake: run the fake node against the server; every workload runs, api listens.
 fake() {
 	mkdir -p "$WORK/fake"
-	"$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node "$NODE" --token "$TOKEN_node" --dir "$WORK/fake" --script "api=listen:8080" --time-scale "$SCALE" >>"$WORK/fake/log" 2>&1 &
+	NEXTGEN_TOKEN="$TOKEN_node" "$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node "$NODE" --dir "$WORK/fake" --script "api=listen:8080" --time-scale "$SCALE" >>"$WORK/fake/log" 2>&1 &
 	FPID=$!
 }
 
@@ -358,7 +358,7 @@ if wants 6; then
 		at "$f" demo
 	done
 	TIMEFORMAT=%R
-	T=$({ time "$BIN" referrers workload hub --tenant demo --dir "$D" --token "$TOKEN_owner" >"$WORK/page0" 2>&1; } 2>&1) || fail "referrers hub: $(cat "$WORK/page0")"
+	T=$({ time NEXTGEN_TOKEN="$TOKEN_owner" "$BIN" referrers workload hub --tenant demo --dir "$D" >"$WORK/page0" 2>&1; } 2>&1) || fail "referrers hub: $(cat "$WORK/page0")"
 	OUT=$(cat "$WORK/page0")
 	need "3000 referrers" "referrers hub"
 	need "truncated: this page shows 500 of 3000 referrers; the next page: --after " "referrers hub"

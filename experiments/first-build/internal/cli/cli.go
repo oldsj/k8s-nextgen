@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/api"
-	"github.com/oldsj/k8s-nextgen/internal/authority/trust"
 	"github.com/oldsj/k8s-nextgen/internal/authz"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
@@ -60,38 +59,52 @@ func Parse(fs *flag.FlagSet, args []string) ([]string, error) {
 	}
 }
 
-// conn holds the flags every client command takes.
-type conn struct{ dir, server, token, authority *string }
+// conn holds the flags every client command takes. Where the token and the server come from
+// is credential.go's lookup.
+type conn struct {
+	dir, server, authority *string
+	tokenGiven             *bool
+	res                    *resolved
+}
 
 func connFlags(fs *flag.FlagSet) conn {
+	given := new(bool)
+	// --token is still parsed, so that it is refused by name and its value is never echoed
+	// back as an unknown argument (plans/two-tenants.md, decision 7).
+	fs.Func("token", "refused: give the token in a credential file (NEXTGEN_CREDENTIAL), in NEXTGEN_TOKEN, or in the default credential file", func(string) error {
+		*given = true
+		return nil
+	})
 	return conn{
-		dir:       fs.String("dir", "", "the server's directory; its nextgen.addr names the server"),
-		server:    fs.String("server", "", "the server's URL: https://IP:PORT with --authority, or http:// to a loopback IP"),
-		token:     fs.String("token", "", "the bearer token (default $NEXTGEN_TOKEN)"),
-		authority: fs.String("authority", "", "the cluster's authority pin, sha256:HEX[,sha256:HEX], as `nextgen authority --dir DIR` prints it (default $NEXTGEN_AUTHORITY); https:// needs it"),
+		dir:        fs.String("dir", "", "the server's directory; its nextgen.addr names the server"),
+		server:     fs.String("server", "", "the server's URL: https://IP:PORT with --authority, or http:// to a loopback IP"),
+		authority:  fs.String("authority", "", "the cluster's authority pin, sha256:HEX[,sha256:HEX], as `nextgen authority --dir DIR` prints it (default $NEXTGEN_AUTHORITY); https:// needs it"),
+		tokenGiven: given,
+		res:        &resolved{},
 	}
 }
 
 func (c conn) client() (*api.Client, error) {
-	tok := *c.token
-	if tok == "" {
-		tok = os.Getenv("NEXTGEN_TOKEN")
+	r, err := c.resolve()
+	if err != nil {
+		return nil, err
 	}
-	if tok == "" {
-		return nil, errors.New("no token: give --token or set NEXTGEN_TOKEN")
+	return api.Dial(r.dir, r.server, r.token, r.pins)
+}
+
+// defaultTenant fills an empty --tenant with the tenant of the credential found, when it is
+// known (first-fifteen-minutes.md, slice 3: a first-day command names no tenant). A lookup
+// that fails is returned, so that a person with no credential is told that, not the usage.
+func (c conn) defaultTenant(t *string) error {
+	if *t != "" {
+		return nil
 	}
-	pin := *c.authority
-	if pin == "" {
-		pin = os.Getenv("NEXTGEN_AUTHORITY")
+	r, err := c.resolve()
+	if err != nil {
+		return err
 	}
-	var pins []string
-	if strings.TrimSpace(pin) != "" {
-		var err error
-		if pins, err = trust.ParsePins(pin); err != nil {
-			return nil, err
-		}
-	}
-	return api.Dial(*c.dir, *c.server, tok, pins)
+	*t = r.tenant
+	return nil
 }
 
 // fail prints err and returns its exit code.
@@ -129,6 +142,11 @@ func Get(args []string) int {
 	pos, err := Parse(fs, args)
 	if err != nil {
 		return usageErr("get", err.Error())
+	}
+	if *id == "" {
+		if err := cf.defaultTenant(tenant); err != nil {
+			return fail(err)
+		}
 	}
 	c, err := cf.client()
 	if err != nil {
@@ -360,6 +378,11 @@ func List(args []string) int {
 	at := fs.String("at", "", "the objects as of this log index (1.42, or 42 in the current generation) or commit time (RFC 3339), each with its fields")
 	cf := connFlags(fs)
 	pos, err := Parse(fs, args)
+	if err == nil {
+		if err := cf.defaultTenant(tenant); err != nil {
+			return fail(err)
+		}
+	}
 	if err != nil || len(pos) != 1 || *tenant == "" {
 		return usageErr("list", "usage: list KIND --tenant T [--at INDEX|TIME]")
 	}
@@ -669,13 +692,34 @@ func Token(args []string) int {
 	node := fs.String("node", "", "a node agent's token, for this node; its role is node")
 	dir := fs.String("dir", "", "the store's directory, to see whether the node was given as lost at a restore (default: looked for beside the token file and where install.sh puts it)")
 	tenant := fs.String("tenant", "", "a person's roles hold on this tenant (default root). Below the root the token is read only: it reads that tenant and the ones below it, through get, list, history and diff, never a secret, and nothing else, whatever other tokens the person holds")
+	out := fs.String("out", "", "write a credential file here (new, mode 0600: the server, its pin and the token) and print no token (plans/two-tenants.md, decision 7)")
+	server := fs.String("server", "", "with --out: the server the credential is for (default: --dir's nextgen.addr, else the install's)")
+	pin := fs.String("authority", "", "with --out and an https:// server: the cluster authority's pin, as `nextgen authority --dir DIR` prints it")
 	var roles []string
 	fs.Func("role", "a role; admin is the only one built (repeatable)", func(s string) error {
 		roles = append(roles, s)
 		return nil
 	})
 	if _, err := Parse(fs, args[1:]); err != nil || *file == "" || (*person == "") == (*node == "") {
-		return usageErr("token", "usage: token add --file F (--person P [--agent A] --role admin | --node NAME)")
+		return usageErr("token", "usage: token add --file F (--person P [--agent A] --role admin | --node NAME) [--out CREDENTIAL [--server URL] [--authority PIN]]")
+	}
+	var cred Credential
+	if *out != "" {
+		// Everything the file needs is checked before a line is added, so that a refusal
+		// leaves no token behind.
+		if _, err := os.Lstat(*out); err == nil {
+			return fail(fmt.Errorf("%s is there already: a credential file is never overwritten. Remove it first, or give another --out", *out))
+		}
+		srv, err := credentialServer(*server, *dir)
+		if err != nil {
+			return usageErr("token", err.Error())
+		}
+		if strings.HasPrefix(srv, "https://") && *pin == "" {
+			return usageErr("token", "--out for an https:// server needs --authority PIN: the file carries the pin, so that the token is sent only to that cluster")
+		}
+		cred = Credential{Server: srv, Authority: *pin}
+	} else if *server != "" || *pin != "" {
+		return usageErr("token", "--server and --authority go with --out")
 	}
 	if *node != "" && len(roles) == 0 {
 		roles = []string{"node"}
@@ -722,6 +766,20 @@ func Token(args []string) int {
 	on := ""
 	if p.Below() {
 		on = " on " + p.Tenant + ", read only, below the root"
+	}
+	if *out != "" {
+		cred.Token, cred.Actor, cred.Roles, cred.Made = tok, p.Actor(), roles, madeNow()
+		cred.Tenant = "root"
+		if p.Below() {
+			cred.Tenant = p.Tenant
+		}
+		owner, err := writeCredential(*out, cred)
+		if err != nil {
+			return fail(fmt.Errorf("the token line for %s was added to %s, but %s could not be written: %v. Remove the line with nextgen token remove --file %s, then try again", p.Actor(), *file, *out, err, *file))
+		}
+		fmt.Fprintf(Out, "token for %s, actor %s, roles %v%s, for %s: written to %s (mode 0600%s); the token is in that file only, and the token file keeps its SHA-256. Use it with NEXTGEN_CREDENTIAL=%s, or save it as %s\n",
+			p.Actor(), id, roles, on, cred.Server, *out, owner, *out, personCredentialPath())
+		return ExitOK
 	}
 	fmt.Fprintf(Out, "token for %s, actor %s, roles %v%s (shown once; the file keeps its SHA-256):\n%s\n", p.Actor(), id, roles, on, tok)
 	return ExitOK

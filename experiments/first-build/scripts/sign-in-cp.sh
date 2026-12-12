@@ -100,7 +100,7 @@ fake() {
 	shift
 	mkdir -p "$WORK/$name"
 	tok=$(eval "printf '%s' \"\$TOKEN_$(say "$name" | tr - _)\"")
-	NEXTGEN_TEST_HOOKS=1 "$BIN" fake run --server "$URL" --node "$name" --token "$tok" --dir "$WORK/$name" \
+	NEXTGEN_TEST_HOOKS=1 NEXTGEN_TOKEN="$tok" "$BIN" fake run --server "$URL" --node "$name" --dir "$WORK/$name" \
 		--script page=listen:8080,open=listen:8080,old=listen:8080 --test-sign-ins-out "$PRIV/$name.json" "$@" >>"$WORK/$name/log" 2>&1 &
 	PIDS="$PIDS $!"
 }
@@ -547,7 +547,7 @@ kill -TERM "$S2PID"; wait "$S2PID" 2>/dev/null
 serve2
 URL2="http://$(cat "$D/nextgen.addr")"
 mkdir -p "$WORK/fake-d"
-"$BIN" fake run --server "$URL2" --node fake-d --token "$TOKEN_fake_d" --dir "$WORK/fake-d" --script keythief=listen:8080 >>"$WORK/fake-d/log" 2>&1 &
+NEXTGEN_TOKEN="$TOKEN_fake_d" "$BIN" fake run --server "$URL2" --node fake-d --dir "$WORK/fake-d" --script keythief=listen:8080 >>"$WORK/fake-d/log" 2>&1 &
 PIDS="$PIDS $!"
 inlog 30 "$WORK/fake-d/log" "sign-in-key version [0-9]+: not sent: secret sign-in-key is the control plane's own, of controller:sign-in, and is given to no workload"
 grep -q 'sign-in-key version [0-9]* (value' "$WORK/fake-d/log" && fail "the workload was sent the sign-in key: $(grep sign-in-key "$WORK/fake-d/log")"

@@ -37,6 +37,29 @@ func newWriteFlags(fs *flag.FlagSet) writeFlags {
 	}
 }
 
+// credErr is a failed credential lookup met while parsing: printed as itself, not as usage.
+type credErr struct{ error }
+
+// parse is Parse, then fills an empty --tenant from the credential found
+// (first-fifteen-minutes.md, slice 3).
+func (wf writeFlags) parse(fs *flag.FlagSet, args []string) ([]string, error) {
+	pos, err := Parse(fs, args)
+	if err == nil {
+		if cerr := wf.conn.defaultTenant(wf.tenant); cerr != nil {
+			return pos, credErr{cerr}
+		}
+	}
+	return pos, err
+}
+
+// usage prints a failed credential lookup as it is, and anything else as the command's usage.
+func (wf writeFlags) usage(name string, err error, msg string) int {
+	if ce, ok := err.(credErr); ok {
+		return fail(ce.error)
+	}
+	return usageErr(name, msg)
+}
+
 func readChangeset(path string) (admission.Changeset, error) {
 	var cs admission.Changeset
 	b, err := os.ReadFile(path)
@@ -122,8 +145,8 @@ func Plan(args []string) int {
 	fs := flag.NewFlagSet("plan", flag.ContinueOnError)
 	wf := newWriteFlags(fs)
 	wf.evalTime, wf.evalMemory = evalFlags(fs)
-	if _, err := Parse(fs, args); err != nil || *wf.file == "" || *wf.tenant == "" {
-		return usageErr("plan", "usage: plan -f FILE --tenant T")
+	if _, err := wf.parse(fs, args); err != nil || *wf.file == "" || *wf.tenant == "" {
+		return wf.usage("plan", err, "usage: plan -f FILE --tenant T")
 	}
 	if isSource(*wf.file) {
 		return planSource(wf)
@@ -244,8 +267,8 @@ func Apply(args []string) int {
 	fs := flag.NewFlagSet("apply", flag.ContinueOnError)
 	wf := newWriteFlags(fs)
 	wf.evalTime, wf.evalMemory = evalFlags(fs)
-	if _, err := Parse(fs, args); err != nil || *wf.tenant == "" || (*wf.file == "") == (*wf.approval == "") {
-		return usageErr("apply", "usage: apply -f FILE --tenant T [--request-id ID] | apply --approval A --tenant T [--request-id ID]")
+	if _, err := wf.parse(fs, args); err != nil || *wf.tenant == "" || (*wf.file == "") == (*wf.approval == "") {
+		return wf.usage("apply", err, "usage:apply -f FILE --tenant T [--request-id ID] | apply --approval A --tenant T [--request-id ID]")
 	}
 	req := admission.ApplyRequest{Tenant: TenantPath(*wf.tenant)}
 	var err error
@@ -272,9 +295,9 @@ func Apply(args []string) int {
 func Delete(args []string) int {
 	fs := flag.NewFlagSet("delete", flag.ContinueOnError)
 	wf := newWriteFlags(fs)
-	pos, err := Parse(fs, args)
+	pos, err := wf.parse(fs, args)
 	if err != nil || len(pos) != 2 || *wf.tenant == "" {
-		return usageErr("delete", "usage: delete KIND NAME --tenant T [--request-id ID]")
+		return wf.usage("delete", err, "usage:delete KIND NAME --tenant T [--request-id ID]")
 	}
 	req := admission.ApplyRequest{Tenant: TenantPath(*wf.tenant),
 		Changeset: &admission.Changeset{Changes: []admission.Change{{Op: "delete", Kind: pos[0], Name: pos[1]}}}}
@@ -290,8 +313,8 @@ func Approve(args []string) int {
 	wf := newWriteFlags(fs)
 	wf.evalTime, wf.evalMemory = evalFlags(fs)
 	forP := fs.String("for", "", "the person the approval is for, who alone applies it (default: the approver)")
-	if _, err := Parse(fs, args); err != nil || *wf.file == "" || *wf.tenant == "" {
-		return usageErr("approve", "usage: approve -f FILE --tenant T [--for PERSON] [--request-id ID]")
+	if _, err := wf.parse(fs, args); err != nil || *wf.file == "" || *wf.tenant == "" {
+		return wf.usage("approve", err, "usage:approve -f FILE --tenant T [--for PERSON] [--request-id ID]")
 	}
 	if isSource(*wf.file) {
 		req := admission.ApproveRequest{Tenant: TenantPath(*wf.tenant), For: *forP}

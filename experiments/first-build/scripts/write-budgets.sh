@@ -184,7 +184,7 @@ stop() {
 # fake: run the fake node against the server; every workload runs.
 fake() {
 	mkdir -p "$WORK/fake"
-	"$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node "$NODE" --token "$TOKEN_node" --dir "$WORK/fake" --time-scale "$SCALE" >>"$WORK/fake/log" 2>&1 &
+	NEXTGEN_TOKEN="$TOKEN_node" "$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node "$NODE" --dir "$WORK/fake" --time-scale "$SCALE" >>"$WORK/fake/log" 2>&1 &
 	FPID=$!
 }
 

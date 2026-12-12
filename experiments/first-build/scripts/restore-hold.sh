@@ -202,7 +202,7 @@ until [ -f "$D/nextgen.tls-addr" ] && [ -f "$D/nextgen.addr" ]; do
 	sleep 0.1
 done
 PIN=$("$BIN" authority --dir "$D" --secret-key "$D.secrets.key") || fail "nextgen authority: $PIN"
-"$BIN" agent --server "https://$(cat "$D/nextgen.tls-addr")" --authority "$PIN" --node "$NODE" --token "$TOKEN_node" --dir "$A" --image-cache "$CACHE" --volume-group $VG >>"$A.out" 2>&1 &
+NEXTGEN_TOKEN="$TOKEN_node" "$BIN" agent --server "https://$(cat "$D/nextgen.tls-addr")" --authority "$PIN" --node "$NODE" --dir "$A" --image-cache "$CACHE" --volume-group $VG >>"$A.out" 2>&1 &
 NPID=$!
 printf '{"changes":[{"op":"put","kind":"tenant","name":"%s","fields":{"description":"made by scripts/restore-hold.sh"}}]}' $T >"$WORK/tenant.json"
 nx 0 apply -f "$WORK/tenant.json" --tenant root

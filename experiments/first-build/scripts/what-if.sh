@@ -166,7 +166,7 @@ fakenode() {
 	local n=$1 tok
 	shift
 	[ "$n" = a ] && tok=$TOKEN_a || tok=$TOKEN_b
-	"$BIN" fake run --server "$URL" --node "$n" --token "$tok" --dir "$WORK/$n" --script "$SCRIPT" --time-scale "$SCALE" "$@" >>"$WORK/$n.log" 2>&1 &
+	NEXTGEN_TOKEN="$tok" "$BIN" fake run --server "$URL" --node "$n" --dir "$WORK/$n" --script "$SCRIPT" --time-scale "$SCALE" "$@" >>"$WORK/$n.log" 2>&1 &
 	if [ "$n" = a ]; then APID=$!; else BPID=$!; fi
 }
 # session SECS NAME: until node NAME has a session open.

@@ -235,7 +235,7 @@ stop() {
 # workload runs. Its output is DIR/log.
 fake() {
 	mkdir -p "$1"
-	"$BIN" fake run --server "http://$(cat "$2/nextgen.addr")" --node "$NODE" --token "$TOKEN_node" --dir "$1" --script "page=listen:8080" --time-scale "$SCALE" >>"$1/log" 2>&1 &
+	NEXTGEN_TOKEN="$TOKEN_node" "$BIN" fake run --server "http://$(cat "$2/nextgen.addr")" --node "$NODE" --dir "$1" --script "page=listen:8080" --time-scale "$SCALE" >>"$1/log" 2>&1 &
 	FPID=$!
 }
 stopfake() {
@@ -604,7 +604,7 @@ if wants 2; then
 	# The fake node: crash exits 1 every time, every other workload runs.
 	fake2() {
 		mkdir -p "$1"
-		"$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node "$NODE" --token "$TOKEN_node" --dir "$1" --script "crash=exit:1" --time-scale "$SCALE" >>"$1/log" 2>&1 &
+		NEXTGEN_TOKEN="$TOKEN_node" "$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node "$NODE" --dir "$1" --script "crash=exit:1" --time-scale "$SCALE" >>"$1/log" 2>&1 &
 		FPID=$!
 	}
 	start "$D"
@@ -973,7 +973,7 @@ if wants 3; then
 	inv() { ctl "$1" | sed -n 's/.*, as invocation \([0-9][0-9]*\) for this object$/\1/p'; }
 	fake3() {
 		mkdir -p "$1"
-		"$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node "$NODE" --token "$TOKEN_node" --dir "$1" --script "crash=exit:1,flappy=flap:400ms/400ms" --time-scale "$SCALE" >>"$1/log" 2>&1 &
+		NEXTGEN_TOKEN="$TOKEN_node" "$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node "$NODE" --dir "$1" --script "crash=exit:1,flappy=flap:400ms/400ms" --time-scale "$SCALE" >>"$1/log" 2>&1 &
 		FPID=$!
 	}
 	# limit3 SECONDS WHAT: a time limit. A build whose explain applied what it
@@ -1405,7 +1405,7 @@ if wants 4; then
 	}
 	fake4() {
 		mkdir -p "$1"
-		"$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node "$NODE" --token "$TOKEN_node" --dir "$1" --script "page=listen:8080" --time-scale "$SCALE" >>"$1/log" 2>&1 &
+		NEXTGEN_TOKEN="$TOKEN_node" "$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node "$NODE" --dir "$1" --script "page=listen:8080" --time-scale "$SCALE" >>"$1/log" 2>&1 &
 		FPID=$!
 	}
 	# A time limit, as in step 3: past it the step's server is killed, so that a command

@@ -7,7 +7,11 @@ import (
 	"os"
 )
 
-func runAgent([]string) int {
+func runAgent(args []string) int {
+	// The refusal comes first here too, so that it reads the same on every machine.
+	if tokenArg(args) {
+		return refuseAgentToken()
+	}
 	fmt.Fprintln(os.Stderr, "nextgen agent runs on Linux")
 	return exitError
 }

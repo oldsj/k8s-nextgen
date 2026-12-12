@@ -112,7 +112,7 @@ say "== a lost node enrolled again while its old line is still in the token file
 # must not fail without a word; and with the store named it must simply work.
 addr() { a=$(cat "$1/nextgen.addr"); case $a in http*) say "$a" ;; *) say "http://$a" ;; esac; }
 fakes=""
-fake() { "$BIN" fake run --server "$1" --node n1 --token "$2" --dir "$3" >>"$3.log" 2>&1 & fakes="$fakes $!"; }
+fake() { NEXTGEN_TOKEN="$2" "$BIN" fake run --server "$1" --node n1 --dir "$3" >>"$3.log" 2>&1 & fakes="$fakes $!"; }
 opened() { grep -c "session .* opened for" "$1" || true; }
 OLDTOK=$("$BIN" token add --file "$WORK/tokens" --node n1 | tail -1)
 fake "$(addr "$D")" "$OLDTOK" "$WORK/fake-old"

@@ -248,7 +248,7 @@ fake() {
 	local name=$1 dir=$2 script=$3 bin=${4:-$BIN} url=${5:-$URL} tok
 	mkdir -p "$dir"
 	tok=$(eval "printf '%s' \"\$TOKEN_$(say "$name" | tr - _)\"")
-	"$bin" fake run --server "$url" --node "$name" --token "$tok" --dir "$dir" --script "$script" --time-scale "$SCALE" $FAKEFLAGS >>"$dir/log" 2>&1 &
+	NEXTGEN_TOKEN="$tok" "$bin" fake run --server "$url" --node "$name" --dir "$dir" --script "$script" --time-scale "$SCALE" $FAKEFLAGS >>"$dir/log" 2>&1 &
 	FPID=$!
 	FAKES="$FAKES $FPID"
 }
@@ -481,7 +481,7 @@ if wants 4; then
 	waitfor 12 '^converged$' view workload w4a --tenant s4 --field outcome.state
 	inst=$(vf s4 w4a instance.id)
 	from=$(field last)
-	OUT=$("$BIN" fake report --server "$URL" --node fake-b --token "$TOKEN_fake_b" --instance "$inst" --generation 1 --ready 2>&1)
+	OUT=$(NEXTGEN_TOKEN="$TOKEN_fake_b" "$BIN" fake report --server "$URL" --node fake-b --instance "$inst" --generation 1 --ready 2>&1)
 	CODE=$?
 	say "$OUT"
 	[ "$CODE" = 2 ] || fail "fake report exited $CODE, want 2"

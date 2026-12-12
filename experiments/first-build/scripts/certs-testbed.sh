@@ -157,7 +157,7 @@ nx 0 apply -f "$WORK/edge.json" --tenant root
 printf '{"changes":[{"op":"put","kind":"workload","name":"page","fields":{"image":"docker.io/library/busybox:1.37","ports":[{"port":8080}]}},{"op":"put","kind":"route","name":"page","fields":{"host":"page.%s","to":"page","port":8080,"who":"public"}}]}' "$TESTBED_ZONE" >"$WORK/page.json"
 nx 0 apply -f "$WORK/page.json" --tenant t1
 mkdir -p "$WORK/fake"
-"$BIN" fake run --server "$URL" --node fake-t --token "$TOKEN_node" --dir "$WORK/fake" --script page=listen:8080 >>"$WORK/fake/log" 2>&1 &
+NEXTGEN_TOKEN="$TOKEN_node" "$BIN" fake run --server "$URL" --node fake-t --dir "$WORK/fake" --script page=listen:8080 >>"$WORK/fake/log" 2>&1 &
 FPID=$!
 i=0
 until grep -q "^certificate $TESTBED_ZONE: \*\.$TESTBED_ZONE,$TESTBED_ZONE, not after .*, its key held" "$WORK/fake/log"; do
@@ -194,7 +194,7 @@ say "deleted; its certificate ends: no names, no chain, serial $OUT kept on reco
 
 # fakeup: the fake node again, serving page, for the steps below.
 fakeup() {
-	"$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node fake-t --token "$TOKEN_node" --dir "$WORK/fake" --script page=listen:8080 >>"$WORK/fake/log" 2>&1 &
+	NEXTGEN_TOKEN="$TOKEN_node" "$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node fake-t --dir "$WORK/fake" --script page=listen:8080 >>"$WORK/fake/log" 2>&1 &
 	FPID=$!
 }
 # fakewait SECS PATTERN: wait until the fake node's log, from line FROM on, matches PATTERN.

@@ -94,7 +94,7 @@ nx 0 apply -f "$WORK/tb.json" --tenant root
 i=0
 until nx any decisions --from 1.0 --kind certificate --count && [ "$OUT" = 1 ]; do i=$((i + 1)); [ $i -gt 240 ] && fail "no certificate in 120 s"; sleep 0.5; done
 mkdir -p "$WORK/fake"
-"$BIN" fake run --server "$URL" --node fake-t --token "$TOKEN_node" --dir "$WORK/fake" --script page=listen:8080 >>"$WORK/fake/log" 2>&1 &
+NEXTGEN_TOKEN="$TOKEN_node" "$BIN" fake run --server "$URL" --node fake-t --dir "$WORK/fake" --script page=listen:8080 >>"$WORK/fake/log" 2>&1 &
 FPID=$!
 from=$(($(wc -l <"$D.out") + 1))
 t0=$(ms)

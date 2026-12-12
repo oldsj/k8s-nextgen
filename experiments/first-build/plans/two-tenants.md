@@ -590,3 +590,188 @@ Two findings for the ADRs' open items, not decisions: R0203's refusal names the 
 - No real node, no VM, and nothing on the trial machine.
 - The script with a release that has `reader` (T0) or a tenant token that writes (G1): the detection of both was read, not run.
 - S1.10 broken in code (above).
+
+## Build log: C1, the credential file; no `--token` (with first-fifteen-minutes.md, slice 3)
+
+Built on `46bfec0`, release 8. One builder, in its own worktree; nothing committed. Shown on the laptop with fake nodes only, no machine. This log also covers slice 3 of [first-fifteen-minutes.md](first-fifteen-minutes.md), "The tool finds the cluster", which shares C1's code. No seed change, no release raise, no node protocol change, and no diagnosis code.
+
+### Said first
+
+- **Where the default file is.**
+  - **A person's:** `$XDG_CONFIG_HOME/nextgen/credential`, else `~/.config/nextgen/credential`. Nothing writes it by itself; `token add … --out` writes the file it is given.
+  - **A node agent's:** none by default. The agent takes `--token-file FILE` (the token alone, or a credential file, mode 0600) or `NEXTGEN_TOKEN`.
+  - **The install's** (slice 3): the owner's token where install.sh already puts it, `/etc/nextgen/owner.token`, mode 600, root's; the server from `/var/lib/nextgen/server/nextgen.addr`; the tenant from the token's line in `/etc/nextgen/tokens`.
+  - **install.sh and the units change in comments only.** The fact behind that was checked: the standing install's agent already gets its token from `/etc/nextgen/agent.env` (`EnvironmentFile`, mode 600) as `NEXTGEN_TOKEN`. It was never on the command line or in the process list. What leaked was elsewhere: every child of the agent (`supervise`, the sandbox runtime, skopeo, umoci, nft, ip) inherited `NEXTGEN_TOKEN`, and the agent's `--token` default was the token itself, so a usage error printed it. Both are fixed in the agent, not in the unit. The agent now reads the variable once and removes it from its environment, and it has no `--token` flag to default.
+- **What a credential file holds.**
+  - It is JSON with seven fields: `server`, `authority`, `token`, `actor`, `tenant`, `roles` and `made`.
+    - `server`: `http://` to a loopback address, or `https://HOST:PORT`.
+    - `authority`: the cluster authority's pin. It is required for `https://`, and it is how the file carries trust.
+    - `actor`, `tenant`, `roles` and `made`: for the person reading the file. The server judges what the token may do.
+  - It has no expiry until C2.
+  - It is created new, with `O_EXCL` and mode 0600, and never overwritten. Under `sudo`, the file and any folder made for it are given to the person who ran `sudo`.
+- **A mode wider than 0600.**
+  - A credential file or token file that group or others may read or write is refused before anything is read or sent. The message names the mode, gives `chmod 600 FILE`, and says to take the token as seen: remove its line and make a new one.
+  - The file is not used. The lookup does not fall through to the next source, because a source that is there but wrong is an error.
+- **What nextgen prints with no credential.** The places it looked, one line each, then `next:` and the command.
+  - With no install on the machine (as 3.4 printed it, the work folder shortened):
+    ```text
+    no credential, and no cluster installed on this machine. Looked, in order, at:
+      NEXTGEN_CREDENTIAL: not set
+      NEXTGEN_TOKEN: not set
+      WORK/cfg/nextgen/credential: not there
+      WORK/root/etc/nextgen/owner.token: not there (an install puts the owner's token here)
+    next: install a cluster on this machine (scripts/home-trial/install.sh install --bin PATH, as root),
+    or get a credential file from a cluster's owner and save it as WORK/cfg/nextgen/credential (mode 0600), or name it in NEXTGEN_CREDENTIAL
+    ```
+  - With an install whose token file this user cannot read, it says "there, readable by root only", gives the same command again behind `sudo`, and gives the one command that makes the person a credential of their own: `sudo nextgen token add --file /etc/nextgen/tokens --person NAME --role admin --out PATH`.
+
+### What was built
+
+- **One lookup order for both plans.** **New: for the owner to overturn (design).** Decision 7 of this plan and decision 10 of first-fifteen-minutes.md differ in two places: decision 10 keeps `--token` with a warning and reads `NEXTGEN_TOKEN_FILE`. This build follows decision 7 and drops `NEXTGEN_TOKEN_FILE`, since `NEXTGEN_CREDENTIAL` names a file already. The first source that is there wins:
+  1. `--token`: refused, before anything is read or sent, and its value is never printed.
+  2. `NEXTGEN_CREDENTIAL`: a credential file.
+  3. `NEXTGEN_TOKEN`: a token alone. It goes where `--server` or `--dir` say, else to the install's server on this machine. The CLI removes it from its own environment once read, so the authoring evaluator it starts does not inherit it.
+  4. The person's file (above).
+  5. The install's token file (above). So on the cluster's machine `sudo nextgen list tenant` names no token, server or tenant.
+  6. Otherwise the message above.
+- **Decision 8, for every file.** A token from a file (2, 4 and 5) goes only to that file's server. `--server` or `--dir` naming another server is refused, and the message names both. `--dir` is read: the server is the same when the folder's `nextgen.addr` or `nextgen.tls-addr` names it. An `--authority` that differs from the file's pin is refused. **New: for the owner to overturn (code):** decision 8 is also applied to the install's token file, so `sudo nextgen … --dir OTHER` is refused rather than sending the owner's token to another server.
+- **The tenant from the token** (slice 3). With no `--tenant`, a command takes the tenant of the token found, where it is known: a credential's `tenant`, or the install token's line. This covers plan, apply, approve, delete, list, and get without `--id`. A failed lookup is reported as that, not as a usage error.
+- **`token add … --out FILE [--server URL] [--authority PIN]`** writes the credential and prints "token for … written to FILE (mode 0600 …)". It prints no token.
+  - The server comes from `--server`, else `--dir`'s `nextgen.addr`, else the install's address file. `https://` needs `--authority`.
+  - A file already there is refused before any line is added to the token file. `--server` or `--authority` without `--out` is refused.
+- **The agent.**
+  - `--token` is refused on every system, before the flags are parsed, so its value is never echoed. The message names `--token-file` and `NEXTGEN_TOKEN`.
+  - It reads `--token-file FILE` (mode checked; a bare token or a credential file) or `NEXTGEN_TOKEN`, then removes the variable from its environment before it starts any process.
+- **The test tools** (`fake run`, `fake report`, `debug bind`) keep `--token`, as decision 7 says, and their usage says so. When `--token` is not given they take `NEXTGEN_TOKEN` and remove it from their environment. `fake_run.go` was not changed: the variable is added to the tool's arguments inside the process, so no process list shows it.
+- **The scripts.** 49 lines in 20 scripts moved their token from `--token "$T"` to `NEXTGEN_TOKEN="$T"` before the binary. That is 46 node-side lines and 3 CLI lines, the plan's count, which was right. After `timeout N` or `peer` the prefix is `env NEXTGEN_TOKEN=…`. The one comment that held `--token`, in `stage4.sh`, was reworded, and the agent unit's comment says why the token stays off the command line.
+- **One line keeps `--token`: `logs.sh`'s fake node of the earlier release** (`"$LOGS_OLD_NEXTGEN" fake run … --token`). That binary is built from an older commit and takes its token no other way. C1.6 lets it through by name.
+- **Files.**
+  - New: `internal/cli/credential.go` (the lookup, the file, the message), `cmd/nextgen/token_flag.go` (the agent's refusal and its token, the test tools' variable) and `scripts/two-tenants.d/50-credential.sh`.
+  - Changed: `internal/cli/cli.go` and `write.go`; `cmd/nextgen/agent.go`, `agent_other.go`, `agent_usage.go`, `fake.go`, `debug.go`, `debug_bind.go` and `main.go`; the 20 scripts; `scripts/home-trial/nextgen-agent.service` (comment only).
+  - Not changed: `internal/api/client.go`, `install.sh`, `fake_run.go`, `debug_oidc.go`, and the server.
+
+### Differences from the plans, and why
+
+1. **`--token` is refused, not warned** (slice 3's decision 10 and its 3.5 line). The two plans conflict. C1 is the wider decision (every command and the agent, not only a first-day install), so it wins here, and 3.5's line is reworded to say what holds.
+2. **No `NEXTGEN_TOKEN_FILE`.** `NEXTGEN_CREDENTIAL` takes its place, and it also carries the server. A bare token in a file is read by the agent's `--token-file`, not by the CLI.
+3. **The install's token comes after the person's file**, so a person with their own credential on the cluster's machine uses it, and root with none uses the owner's.
+4. **No migration of the standing install.** **New: for the owner to overturn (code).** Nothing changes there: its agent already takes the variable from its environment file.
+5. **C1.7 ran `stage2.sh` only.** `node-link.sh` needs a Linux host given by `STAGE4_SSH`, and this slice was laptop only. Its 13 changed lines were not run. The plan's fallback (`--token-file` on the far side) was not needed for the code. Whether `env NEXTGEN_TOKEN=…` survives the far host's shell is what is left unshown.
+6. **The PASS lines of C1.6, C1.7, 3.1, 3.2, 3.4 and 3.5** say more than the plan's, or less where a part was not run. They are below word for word.
+
+### Results
+
+From `experiments/first-build`, on the laptop (macOS, arm64), with the tree's binary:
+
+- `NEXTGEN=<this tree's binary> scripts/two-tenants.d/50-credential.sh`, all steps:
+
+  ```text
+running on Darwin arm64
+PASS C1.1 token add --out writes a file of mode 0600 and prints no token; a second run refuses to overwrite it
+PASS C1.2 with NEXTGEN_CREDENTIAL set and no other flag, get, plan and apply reach the file's server
+PASS C1.3 a credential file readable by group is refused before anything is sent
+PASS C1.4 --token on a CLI command and on agent is refused, and the token given is in no output
+PASS C1.5 a credential file with --server of another server is refused, naming both; the other server received no request
+PASS 3.1 with a token file and an address file in a test root, list and apply run with no flag and no variable (the test root is NEXTGEN_TEST_ROOT, under NEXTGEN_TEST_HOOKS=1)
+PASS 3.2 the token is in no process's arguments and no child's environment during the command (the arguments: checked at C1.6; no child's environment can be read on Darwin, so that half rests on the code (the token from a file is never put in the environment, and NEXTGEN_TOKEN is removed from it before a child starts))
+PASS 3.3 a token file readable by others is refused, and the message names the mode
+PASS 3.4 with no file found, the message names each path tried, and with the install's file unreadable it gives the command again with sudo
+PASS 3.5 NEXTGEN_TOKEN, --dir and --server work as before, and a variable given wins over a file; --token is refused, not warned (C1.4: two-tenants.md's decision 7 replaces decision 10's warning)
+PASS 3.6 a write with no --tenant goes to the token's tenant, and the plan's first line names it
+PASS C1.7 stage2.sh passes with its node tokens in the environment
+NOT RUN C1.7 node-link.sh: it runs on a Linux host given by STAGE4_SSH, and this slice runs on the laptop only; its 13 changed lines were not run
+PASS C1.6 no line under scripts/ holds --token, and during a run of this script no process's arguments held a token (30 distinct command lines sampled; let through by name: logs.sh's earlier-release fake node under LOGS_OLD_NEXTGEN, and this script's decoy)
+PASS credential: C1 and slice 3
+  ```
+  3.4 also printed the message shown under "Said first".
+- **This run came before the script's last two changes.** The code was the same.
+  - C1.6 now checks the process list before the lines under `scripts/`, so that each half can be broken on its own.
+  - C1.7 now runs `stage2.sh` without this script's `STEPS` and checks that all its steps ran. Its line now ends "(all its steps, 1 to 19)". The cause is in "Breaks found in the script" below.
+  - The precheck ran the script as it stands.
+
+- `scripts/stage2.sh` with `NEXTGEN` set to this tree's binary, run alone before the script existed: PASS.
+- `go vet ./cmd/... ./internal/...`, `GOOS=linux go vet ./cmd/nextgen`, and `gofmt -l cmd internal` (which prints nothing): clean.
+- `scripts/precheck.sh scripts/two-tenants.d/50-credential.sh`, `NEXTGEN` unset: build 2 s, vet 0 s, imports, stage1 56 s, stage1-symlink 53 s, 50-credential 206 s (all steps, `stage2.sh` included), `PRECHECK PASS`.
+
+### Each sub-step broken once
+
+Each break was a `go build -overlay` of one changed file, so the tree was never edited. Each binary was run through `NEXTGEN=<broken binary> STEPS="C1 3" scripts/two-tenants.d/50-credential.sh`, and C1.7's through all steps. The two breaks of C1.6 edited one script line by hand and put it back.
+
+- **C1.1**, the credential file written with mode 0644: `FAIL in step "C1.1": the credential file has mode 644, not 600`.
+- **C1.2**, `NEXTGEN_CREDENTIAL` not read: `FAIL in step "C1.2": apply with the credential: no credential, and no cluster installed on this machine. Looked, in order, at: …`.
+- **C1.3 and 3.3** (one check, `readPrivate`), the mode not checked: `FAIL in step "C1.3": the refusal does not name the mode: connection lost: Get "http://127.0.0.1:…/v1/object?kind=tenant&name=c12&tenant=root": EOF`. The request reached the listener, which is what the step guards against.
+- **C1.4**, the CLI's `--token` parsed but not refused: `FAIL in step "C1.4": get --token: no credential, and no cluster installed on this machine. …`.
+- **C1.5**, decision 8 skipped: `FAIL in step "C1.5": a credential was sent to another --server: tenant c12 in root`. With the check gone, the command went to the file's own server and ignored `--server`. The step fails either way, but its message names the wrong cause.
+- **C1.6, the lines**: `stage2.sh` line 251 put back to `--token "$tok"` by hand, and `STEPS=C1`: `FAIL in step "C1.6": lines under scripts/ hold --token: …/scripts/stage2.sh:251: "$bin" fake run --server "$url" --node "$name" --token "$tok" …`.
+- **C1.6, the process list**: the same line, and `STEPS=C1.7`. `stage2.sh` passed, since `fake run` still takes `--token`, and then: `FAIL in step "C1.6": a process ran with --token: <binary> fake run --server http://127.0.0.1:49250 --node fake-a --to…`. The line was then put back from a copy, and `git diff` shows `stage2.sh`'s two intended lines only.
+- **C1.7**, the test tools not taking `NEXTGEN_TOKEN`: `FAIL in step "C1.7": stage2.sh: … FAIL in step "1. Eight diagnoses": waited 15 s for /^ *error\[R0101\] missing: image does-not-exist:1 cannot be pulled/ …`. The fake nodes never connected.
+- **3.1**, `NEXTGEN_TEST_ROOT` ignored (so the install's paths are the real ones, absent on the laptop): `FAIL in step "3.1": apply with no flag and no variable: no credential, and no cluster installed on this machine. …`.
+- **3.4**, the message without the places tried: `FAIL in step "3.4": the message lacks "NEXTGEN_CREDENTIAL: not set": …`.
+- **3.5**, `NEXTGEN_TOKEN` not read: caught at the first use of the variable, 3.1's check that `t31` is on the install's server: `FAIL in step "3.1": t31 is not on the install's server: no credential, …`. 3.5 never ran.
+- **3.6**, the tenant default left out of the writes: caught at the first write without `--tenant`, in C1.2: `FAIL in step "C1.2": apply with the credential: nextgen apply: usage:apply -f FILE --tenant T …`.
+- **3.2** was not broken on its own. Its argument half is C1.6's process list, broken above. Its environment half cannot be read on macOS.
+
+### Breaks found in the script
+
+- **`STEPS` reached `stage2.sh`.** The first break of C1.7 passed. This script was run as `STEPS=C1.7 …`, so `STEPS` was in the environment, and `stage2.sh`, which reads the same variable, ran none of its steps and printed PASS. A run of all steps, as in Results, sets `STEPS` only in the script's shell, so it was not affected. The fix: `stage2.sh` runs under `env -u STEPS`, and C1.7 counts its step headers, at least 18 (steps 2 and 3 share one). After the fix, the same break failed as shown above.
+- **The first run's C1.6 caught this slice's own comment**: the agent unit's comment said "the agent refuses --token". It was reworded.
+
+### Limits
+
+- **`NEXTGEN_TOKEN` stays, as decision 7 says.** Root and the same user can read it from a running process. The CLI and the agent remove it from their own environment once read, so their children do not inherit it, but a script's shell still holds it.
+- **3.2's environment half was read only where the system shows it.** macOS gives no user another process's environment (`ps -E` shows none), so on the laptop that half rests on the code. On Linux the script reads `/proc/PID/environ` of the evaluator while a `.ts` apply runs.
+- **The process list is sampled every 0.1 s**, for the processes whose arguments name this script's binary or its work folder. A process shorter than that can be missed.
+- **One credential file, one server.** A person with two clusters names the other's file with `NEXTGEN_CREDENTIAL`. There is no list of contexts.
+- **The tenant default applies only where the tenant is known**: a credential's `tenant` line, or the install token's line in a token file this user can read.
+- **The test root** (`NEXTGEN_TEST_ROOT`) is read only under `NEXTGEN_TEST_HOOKS=1`, as the other test hooks are.
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (design). One lookup order for both plans**, with `NEXTGEN_CREDENTIAL` in place of `NEXTGEN_TOKEN_FILE` and `--token` refused (What was built).
+2. **New: for the owner to overturn (design). The install's token file is the last source**, after the person's file.
+3. **New: for the owner to overturn (code). Decision 8 holds for the install's token file too.**
+4. **New: for the owner to overturn (design). A source that is there but wrong is an error, never a reason to try the next.** Examples: a file of mode 0644, a credential that is not JSON, an install token file with no address file.
+5. **New: for the owner to overturn (code). The tenant default covers get and list as well as the writes.**
+6. **New: for the owner to overturn (code). Under `sudo`, `token add --out` gives the file to the person who ran it** (`SUDO_UID`), so a person's credential made by root is theirs.
+7. **New: for the owner to overturn (code). The test tools take `NEXTGEN_TOKEN` when `--token` is not given**, inside the process, so the scripts' node lines carry no flag.
+8. **New: for the owner to overturn (code). `logs.sh`'s earlier-release fake node keeps `--token`**, and C1.6 lets it through by name.
+9. **New: for the owner to overturn (code). No change to the standing install or install.sh** (What was built).
+10. **New: for the owner to overturn (code). `NEXTGEN_TEST_ROOT`** puts the install's three paths under another folder, under the test hooks only.
+
+### Found, for others
+
+- **`verify/attack/level2-image-symlink.sh` line 113 runs `agent --token`** and will now be refused. A builder may not edit it, so the checker should restate it with `NEXTGEN_TOKEN` or `--token-file`. The other 12 lines under `verify/` run the test tools, which keep the flag.
+- **The server's answer to a request with no token** (`internal/api/server.go`, G1's) still says "set NEXTGEN_TOKEN". It could name the credential file.
+- **Slice 3's invariant "the tool never writes a token"** holds for the lookup. `token add --out` is the one command that writes a token, and only to a new file.
+
+### What this means for the ADRs and `CONTEXT.md`
+
+Proposed text, for a documents pass. **`docs/design.md`** (where it describes the CLI and the agent's token) and the ADR on identity:
+
+> **A client finds its token by itself, and never takes it on the command line.** In order: a credential file named by `NEXTGEN_CREDENTIAL`; a token in `NEXTGEN_TOKEN`; the person's own credential file under their configuration folder; on the cluster's machine, the owner's token file. A credential file holds the server, its authority's pin and the token, mode 0600, and its token is sent only to that server. A token file readable by others is refused. `--token` is refused by the CLI and the agent, and the agent removes the variable from its environment before it starts any process.
+
+**`CONTEXT.md`**: **Credential file** may want an entry:
+
+> **Credential file**:
+> A file, mode 0600, that holds one token and the one server it is for (the server's URL and its authority's pin), written by `token add --out`. The CLI finds it by itself.
+> _Avoid_: kubeconfig, context (one file is for one server; there is no list)
+
+### The invariants the steps prove
+
+1. **A token from a file reaches only that file's server**: another `--server` or `--dir` is refused, and the other server receives nothing (C1.5, 3.5). Broken, C1.5 fails.
+2. **A file others can read is never used**, and nothing is sent (C1.3, 3.3). Broken, C1.3 fails.
+3. **No token is on a command line** under `scripts/` or in this script's processes (C1.6). Broken, C1.6 fails.
+4. **A flag or a variable given wins over a file** (3.5), except that a file's token never goes to another server (invariant 1).
+
+### The feature-table sentence
+
+The nearest row of `docs/design.md`'s table is about identity and tenants. Proposed addition: "A person's token is a credential file the tool finds by itself, never on a command line; on the cluster's machine, `sudo nextgen` needs no token, server or tenant."
+
+### What was not run
+
+- `node-link.sh` (C1.7's second half): it needs a Linux host, and this slice was laptop only.
+- The environment half of 3.2 on Linux: the script has the check, but it was run on macOS only.
+- The real install: `sudo nextgen …` against `/etc/nextgen` on a machine. Slice 3 was shown through `NEXTGEN_TEST_ROOT`.
+- `token add --out` under `sudo` (the chown to `SUDO_UID`) and with an `https://` server and a pin.
+- The agent with `--token-file`, on Linux. Only its refusal of `--token` ran (on macOS, where `agent` is otherwise refused). `GOOS=linux go vet` compiles it.
+- The other 18 changed scripts: only `stage2.sh` ran. Their lines were moved by one rule; `bash -n` passes on each.

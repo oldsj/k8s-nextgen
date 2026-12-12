@@ -282,9 +282,9 @@ done
 if [ "$MODE" = node ]; then
 	URL="https://$(cat "$D/nextgen.tls-addr")"
 	PIN=$("$BIN" authority --dir "$D" --secret-key "$D.secrets.key") || fail "nextgen authority: $PIN"
-	"$BIN" agent --server "$URL" --authority "$PIN" --node "$NODE" --token "$TOKEN_node" --dir "$A" --image-cache "$CACHE" --volume-group nghold >>"$A.out" 2>&1 &
+	NEXTGEN_TOKEN="$TOKEN_node" "$BIN" agent --server "$URL" --authority "$PIN" --node "$NODE" --dir "$A" --image-cache "$CACHE" --volume-group nghold >>"$A.out" 2>&1 &
 else
-	"$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node "$NODE" --token "$TOKEN_node" --dir "$A" \
+	NEXTGEN_TOKEN="$TOKEN_node" "$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node "$NODE" --dir "$A" \
 		--script "web=ok,writer=ok,job0=exit:0,job1=exit:1" --time-scale "$SCALE" >>"$A.out" 2>&1 &
 fi
 NPID=$!

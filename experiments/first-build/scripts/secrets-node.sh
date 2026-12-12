@@ -110,7 +110,7 @@ done
 URL="https://$(cat "$D/nextgen.tls-addr")"
 PIN=$("$BIN" authority --dir "$D" --secret-key "$D.secrets.key") || fail "nextgen authority: $PIN"
 mkdir -p "$A"
-"$BIN" agent --server "$URL" --authority "$PIN" --node "$NODE" --token "$TOKEN_node" --dir "$A" --image-cache "$CACHE" >>"$A.out" 2>&1 &
+NEXTGEN_TOKEN="$TOKEN_node" "$BIN" agent --server "$URL" --authority "$PIN" --node "$NODE" --dir "$A" --image-cache "$CACHE" >>"$A.out" 2>&1 &
 APID=$!
 printf '{"changes":[{"op":"put","kind":"tenant","name":"sec","fields":{"description":"made by scripts/secrets-node.sh"}}]}' >"$WORK/tenant.json"
 nx 0 apply -f "$WORK/tenant.json" --tenant root

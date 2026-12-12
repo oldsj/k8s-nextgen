@@ -271,7 +271,7 @@ fi
 # workload pg running; its output is DIR/log. FAKEFLAGS adds flags.
 fake() {
 	mkdir -p "$1"
-	"$BIN" fake run --server "http://$(cat "$2/nextgen.addr")" --node n1 --token "$TOKEN_n1" --dir "$1" --script "pg=ok" ${FAKEFLAGS:-} >>"$1/log" 2>&1 &
+	NEXTGEN_TOKEN="$TOKEN_n1" "$BIN" fake run --server "http://$(cat "$2/nextgen.addr")" --node n1 --dir "$1" --script "pg=ok" ${FAKEFLAGS:-} >>"$1/log" 2>&1 &
 	FPID=$!
 }
 stopfake() {
@@ -509,7 +509,7 @@ if wants 3; then
 	need "gateway[0] -> edge $EDGE" "get tenant demo"
 	G1b=$(say "$OUT" | grep 'gateway\[0\] -> ' | sed 's/^ *//')
 	mkdir -p "$WORK/f3"
-	"$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node n1 --token "$TOKEN_n1" --dir "$WORK/f3" --script "page=listen:8080" >>"$WORK/f3/log" 2>&1 &
+	NEXTGEN_TOKEN="$TOKEN_n1" "$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node n1 --dir "$WORK/f3" --script "page=listen:8080" >>"$WORK/f3/log" 2>&1 &
 	FPID=$!
 	waitlog "$WORK/f3/log" '^  route demo/page page\.home\.example\.com -> page port 8080'
 	waitlog "$WORK/f3/log" '^gateway edge built-in at 192\.0\.2\.10 \(private\), 2 routes'
@@ -711,7 +711,7 @@ if wants 4; then
 	# node remove n2 is refused while gateway edge3 names it. Nothing changes: not
 	# the last index, not the node object, not the session record.
 	mkdir -p "$WORK/f4"
-	"$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node n2 --token "$TOKEN_n2" --dir "$WORK/f4" --script "none=ok" >>"$WORK/f4/log" 2>&1 &
+	NEXTGEN_TOKEN="$TOKEN_n2" "$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node n2 --dir "$WORK/f4" --script "none=ok" >>"$WORK/f4/log" 2>&1 &
 	FPID=$!
 	untilok 20 node n2 --field incarnation
 	waitlog "$WORK/f4/log" '^gateway edge3 built-in at 192\.0\.2\.13'

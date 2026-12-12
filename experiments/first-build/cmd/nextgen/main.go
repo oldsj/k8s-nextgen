@@ -42,7 +42,7 @@ var modes = map[string]mode{
 	"snapshot":   {"snapshot", cli.Snapshot},
 	"id":         {"id", cli.ID},
 	"secret":     {cli.SecretUsage, cli.Secret},
-	"token":      {"token add --file F (--person P [--agent A] --role admin [--tenant T] | --node NAME)", cli.Token},
+	"token":      {"token add --file F (--person P [--agent A] --role admin [--tenant T] | --node NAME) [--out CREDENTIAL [--server URL] [--authority PIN]] | token remove --file F (--person P [--agent A] | --node NAME)", cli.Token},
 	"log":        {logUsage, runLog},
 	"logs":       {cli.LogsUsage, cli.Logs},
 	"restore":    {restoreUsage, runRestore},

@@ -77,7 +77,7 @@ if [ "${1:-}" = try ]; then
 	# One fake node, scripted to break broken.ts's workloads five ways. A name not in its
 	# script runs as it should, so demo.ts's workloads become ready on it.
 	mkdir -p "$T/fake-a"
-	bin/nextgen fake run --server "http://$(cat "$T/store/nextgen.addr")" --node fake-a --token "$NODE" --dir "$T/fake-a" \
+	NEXTGEN_TOKEN="$NODE" bin/nextgen fake run --server "http://$(cat "$T/store/nextgen.addr")" --node fake-a --dir "$T/fake-a" \
 		--script "missing=fail,crash=exit:1,listener=listen:9090,hog=oom:200,orders=needenv:DB_HOST,shop=waitfor:orders" \
 		--time-scale 10 >"$T/fake-a.log" 2>&1 &
 	FPID=$!
@@ -513,7 +513,7 @@ if wants 2; then
 		local tok
 		mkdir -p "$WORK/$1"
 		tok=$(eval "printf '%s' \"\$TOKEN_$(say "$1" | tr - _)\"")
-		"$BIN" fake run --server "$URL" --node "$1" --token "$tok" --dir "$WORK/$1" --script "$2" --time-scale $SCALE >>"$WORK/$1/log" 2>&1 &
+		NEXTGEN_TOKEN="$tok" "$BIN" fake run --server "$URL" --node "$1" --dir "$WORK/$1" --script "$2" --time-scale $SCALE >>"$WORK/$1/log" 2>&1 &
 		FPID=$!
 		FAKES="$FAKES $FPID"
 	}
@@ -831,7 +831,7 @@ if wants 3; then
 			local tok
 			mkdir -p "$WORK/$1"
 			tok=$(eval "printf '%s' \"\$TOKEN_$(say "$1" | tr - _)\"")
-			"$BIN" fake run --server "$URL" --node "$1" --token "$tok" --dir "$WORK/$1" --script "$2" --time-scale $SCALE >>"$WORK/$1/log" 2>&1 &
+			NEXTGEN_TOKEN="$tok" "$BIN" fake run --server "$URL" --node "$1" --dir "$WORK/$1" --script "$2" --time-scale $SCALE >>"$WORK/$1/log" 2>&1 &
 			FPID=$!
 			FAKES="$FAKES $FPID"
 		}

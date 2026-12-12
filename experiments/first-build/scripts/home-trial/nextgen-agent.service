@@ -22,7 +22,9 @@ Wants=nextgen-drain.service
 # agent reads from its environment), NEXTGEN_NODE, NEXTGEN_VOLUME_GROUP (empty: no volumes),
 # NEXTGEN_AGENT_FLAGS (more flags, split on spaces: install.sh writes --adopt-volume NAME
 # there for each leave it is given, and nothing otherwise; plans/recoverable.md, A1).
-# The token stays off the command line.
+# The token stays off the command line: the agent refuses one there, and once it has read
+# NEXTGEN_TOKEN it takes it out of its environment, so that no process it starts inherits it
+# (plans/two-tenants.md, C1).
 EnvironmentFile=/etc/nextgen/agent.env
 ExecStart=/usr/local/bin/nextgen agent --server ${NEXTGEN_SERVER} --node ${NEXTGEN_NODE} --dir /var/lib/nextgen/agent --image-cache /var/lib/nextgen/images --volume-group ${NEXTGEN_VOLUME_GROUP} --gateway-user nextgen-gw $NEXTGEN_AGENT_FLAGS
 KillMode=process

@@ -67,6 +67,34 @@ Of how much to test the first build, after hearing that a small correction to a 
 
 > yea dont over test, we are going to rewrite this anyways make sure that is documented
 
+Of the language of the rewrite, asking what Rust would gain over a clean rewrite in Go:
+
+> would it help with keeping resource usage minimum compared to go?
+
+Of how workloads are run, in the same conversation:
+
+> i really like sandboxing and snapshotting, but microvm feels kinda heavyweight and at odds with my low resource usage goal. do we need to think bigger on how apps are run? can we use or target wasm or a more lightweight/more safe sandbox?
+
+Of the newer sandboxes that need hardware virtualization:
+
+> im ok with requiring kvm, for some stuff/tiers
+
+Of the Sandbox class being the default, after reading that Postgres under gVisor without KVM ran at about half speed:
+
+> i thought gvisor without kvm is going to make postgres and other stuff slow and i dont want stuff to be unexpectedly slow by default is all
+
+Of clusters whose nodes differ:
+
+> so my cluster(s) will have a mix of kvm compatible nodes (some bare metal some nested virt) and some that cant do kvm like my macbook. i need to figure out how to abstract over that while providing consistent good performance. so we might want to have a built in concept of optimizing where workloads should go (ie never schedule a db like postgres on non kvm gvisor, but non kvm gvisor is still good to have in the cluster where we can make use of it). not sure how best to handle it
+
+Of stateful workloads:
+
+> running stateful apps and especially databases used to bea a big no no on k8s in the early days. what were the lessons learned and how can we support them more natively up front
+
+Of clusters on rented clouds, after reading that a cloud VM offers a database only gVisor without KVM or a nested microVM:
+
+> i dont want to have unnecessary storage or sandboxing layers on cloud. theres a couple ways to think about it. 1 is like me where i would want 'hybrid' or to 'scale out' to various clouds or vps for some extra compute for my cluster if needed. i would have the vm isolated using the lcoud's primitives and would trust/not care about their cloud level sandboxing its not my problem. others would have the cluster primarily deployed to a cloud
+
 ## What changed
 
 - **10 December.** The first build gained a finish line: running the author's home services. Before that the order of work followed the origin's ideas alone.
@@ -74,6 +102,7 @@ Of how much to test the first build, after hearing that a small correction to a 
 - **12 December.** The scope was said plainly: a successor to Kubernetes, small clusters first, with ease of the first cluster, security by default and several tenants thought of from the start. The home stays the first user and the first build's finish line.
 - **12 December, later.** The order of work changed. Progress is counted in three things the aim rests on and the first build had not shown: a first cluster and service that are easy, with nothing to learn first; two tenants on one machine that can each deploy and cannot touch each other; and an application recovered on a fresh machine after its own is lost. Moving more home services waits behind them. The work is done when those are shown, not at a date.
 - **12 December, later still.** The rewrite went from a thought ("we'll see", 11 December) to a statement: the first build will be rewritten. Testing it is kept to what the rewrite learns from and what protects real data.
+- **12 December, on how workloads run.** Low resource use was named as a goal, and the MicroVM class was questioned against it, with WASM and lighter sandboxes asked about. Sandboxing and snapshots stay wanted. No decision changed.
 
 ## What this page is not
 

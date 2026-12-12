@@ -199,8 +199,20 @@ One of a small fixed set of named levels of importance for a workload.
 _Avoid_: Priority, priority number, QoS class
 
 **Isolation class**:
-How strongly an instance is separated from its node and its neighbors: MicroVM or Sandbox. No instance runs without one.
+What stands between an instance and other instances, and who provides it: Sandbox (a user-space kernel on the node), MicroVM (a kernel of its own, in a virtual machine the cluster makes) or Whole machine (a machine of its own). No instance runs without one.
 _Avoid_: Runtime class, sandbox type
+
+**Whole machine**:
+The isolation class in which an instance has a machine to itself and runs on that machine's kernel. The machine's own boundary, its provider's hypervisor or its hardware, is the isolation.
+_Avoid_: Plain container, host class, bare-metal class, dedicated VM, dedicated machine (that is a tenant's level of separation)
+
+**Performance class**:
+What a workload needs of the speed of system calls and disk syncs where it runs: `general` or `database`. Left out, it is `general`.
+_Avoid_: QoS class, tier, instance type, node selector, standard (that is a priority class)
+
+**Qualification**:
+The cluster's statement that a combination of a node's facts and an isolation class meets a performance class. It is a table of the root tenant's, never a node's own claim.
+_Avoid_: Label, taint, toleration, node selector, benchmark score
 
 **Change effect**:
 What changing a field does to running instances: live, restart or replace.

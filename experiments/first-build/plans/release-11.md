@@ -189,7 +189,9 @@ A seed field cannot be taken out again (P0509) and a diagnosis's facts are fixed
 
 ### What the second node asks
 
-[second-node.md](second-node.md) was written beside this plan and asks four things of release 11 (its decision 6). Two of them depend on a decision the owner has not made: its decision 3, a WireGuard path between nodes, departs from `docs/build-plan.md`, "Direction", which leaves the mesh to the rewrite. So each is answered for both cases.
+[second-node.md](second-node.md) was written beside this plan and asks four things of release 11 (its decision 6). Two of them depended on a decision the owner had not made when this was written: its decision 3, a WireGuard path between nodes, which departed from `docs/build-plan.md`, "Direction", as it then stood. So each is answered for both cases.
+
+**The owner took the path on 12 December 2026, in release 12 with node protocol 16, after the standing install has taken release 11.** So release 11 holds none of the path: asks 1, 2 and 3b are OUT, and `R0118` goes to release 12. Asks 3a and 4 stay IN, as below. The table keeps both columns as they were written.
 
 | Ask | Seed | Protocol | If the path is IN | If the path is OUT |
 |---|---|---|---|---|
@@ -212,7 +214,7 @@ A seed field cannot be taken out again (P0509) and a diagnosis's facts are fixed
 
 Either way: the kind `file_content`; the two sub-fields of the file record on `workload` and `placement`; `tenant.files`; `P0409` and `Q0203` (codes in Go); the three reads and the `Due` entry of `controller:backups`; `controller:sign-in`'s read of `made`; R0210 and R0115 reworded; `R0117` on `workload`; the changed declarations of `controller:instances` and `controller:diagnoses`; the compiler's new rule. Protocol 15: a file's `digest` and `size`, `FileRequest`, `FileContent`, and `RestoreOrder.key_id`.
 
-Only if the path is IN: `node_session.mesh_key` and `mesh_endpoint`; `R0118`; and in protocol 15, second-node's seven fields and capability 3.
+Not in release 11, since the path is release 12's: `node_session.mesh_key` and `mesh_endpoint`; `R0118`; and second-node's seven protocol fields and capability 3, in protocol 16.
 
 ## Part 3. The build
 
@@ -345,8 +347,8 @@ These are for the supervisor. This plan never touches the standing install.
 
 ## Not settled
 
-- **Whether the path between nodes is in this build.** The owner's. Part 2 answers for both.
-- **Codes.** `P0409`, `Q0203`, `R0117`, `R0118`, release 11 and protocol 15 are asked of the supervisor.
+- **Whether the path between nodes is in this build.** Settled on 12 December 2026: it is, in release 12, and not in release 11 (Part 2).
+- **Codes.** `P0409`, `Q0203`, `R0117`, release 11 and protocol 15 are asked of the supervisor; `R0118` is release 12's.
 - **What the tombstone of a content gives back in the store's tables,** and whether the entry that deletes one carries its bytes. Not measured. An update carries old values; a retire was not read.
 - **Whether the compiler's `compile` gives a new sub-field the next free identity on a stored revision,** as it does a new field. Read for fields, not for sub-fields; S0's first job.
 - **Whether a carried workload could be stored the new way without a restart.** `files` has effect `restart`, and a change of form is a change to the field. Not read further; decision 11 pays one restart for each such workload, or none if they are left.

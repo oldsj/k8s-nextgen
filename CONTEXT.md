@@ -115,7 +115,7 @@ A role given to an actor on a tenant, inherited by the tenant's children. A gran
 _Avoid_: Binding, permission
 
 **Credential file**:
-A file, mode 0600, that holds one token and the one server it is for, the server's URL and its authority's pin, written by `token add --out`, with the token's expiry. The command-line tool finds it by itself, refuses it once expired, and sends its token to no other server.
+A file, mode 0600, that holds one token and the one server it is for, the server's URL and its authority's pin, written by `token add --out`, with the token's expiry. A node's file also names the node, the architecture, and the time by which it must first enrol. The command-line tool finds it by itself, refuses it once expired, and sends its token to no other server.
 _Avoid_: Kubeconfig, context (one file is for one server; there is no list), token file (that is the control plane's list of tokens)
 
 **Identity**:
@@ -306,7 +306,7 @@ A tunnel to an outside VPN provider that carries all the outbound traffic, name 
 _Avoid_: Egress gateway, VPN sidecar, proxy
 
 **Cut-off behavior**:
-When the control plane replaces an instance on a node it cannot reach: Stay, Replace after lease or Replace now. The cut-off instance itself keeps running in every case.
+When the control plane replaces an instance on a node it cannot reach: Stay, Replace after lease or Replace now. Replace now is declared, never inferred: a workload with no volume that says nothing is Stay. The cut-off instance itself keeps running in every case.
 _Avoid_: Toleration, eviction timeout, partition policy
 
 **Lease**:
@@ -326,7 +326,7 @@ A node's private key, made on the node and never leaving it. The node proves it 
 _Avoid_: Node certificate, join token, bootstrap token
 
 **Cluster authority**:
-The cluster's own certificate authority. Its key is derived from the secrets root key, and it signs the control plane's certificate, which nodes and tools pin. The route authority is a second key derived the same way. Its root vouches only for names under the cluster's own domain, and it signs the certificates of routes that say `certificate: "cluster"`.
+The cluster's own certificate authority. Its key is derived from the secrets root key, and it signs the control plane's certificate, which nodes and tools pin. In the design it also certifies each node key, for the TLS connection between two nodes from which the mesh takes its preshared key; that is not built. The route authority is a second key derived the same way. Its root vouches only for names under the cluster's own domain, and it signs the certificates of routes that say `certificate: "cluster"`.
 _Avoid_: CA, cluster CA, root CA
 
 **Supervisor**:

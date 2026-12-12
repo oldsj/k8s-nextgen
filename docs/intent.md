@@ -95,6 +95,10 @@ Of clusters on rented clouds, after reading that a cloud VM offers a database on
 
 > i dont want to have unnecessary storage or sandboxing layers on cloud. theres a couple ways to think about it. 1 is like me where i would want 'hybrid' or to 'scale out' to various clouds or vps for some extra compute for my cluster if needed. i would have the vm isolated using the lcoud's primitives and would trust/not care about their cloud level sandboxing its not my problem. others would have the cluster primarily deployed to a cloud
 
+After a second reading by another model of the plan for a second node: a path between nodes in the first build, plain WireGuard between two machines, as release 12; a workload on a silent node placed again only when it declares it may be; the path before any automatic replacement; and mutual TLS on every workload connection not a goal:
+
+> plan sounds good update docs if needed
+
 ## What changed
 
 - **10 December.** The first build gained a finish line: running the author's home services. Before that the order of work followed the origin's ideas alone.
@@ -103,6 +107,7 @@ Of clusters on rented clouds, after reading that a cloud VM offers a database on
 - **12 December, later.** The order of work changed. Progress is counted in three things the aim rests on and the first build had not shown: a first cluster and service that are easy, with nothing to learn first; two tenants on one machine that can each deploy and cannot touch each other; and an application recovered on a fresh machine after its own is lost. Moving more home services waits behind them. The work is done when those are shown, not at a date.
 - **12 December, later still.** The rewrite went from a thought ("we'll see", 11 December) to a statement: the first build will be rewritten. Testing it is kept to what the rewrite learns from and what protects real data.
 - **12 December, on how workloads run.** Low resource use was named as a goal, and the MicroVM class was questioned against it, with WASM and lighter sandboxes asked about. Sandboxing and snapshots stay wanted. No decision changed.
+- **12 December, on a second node.** The first build takes one part of the mesh it had left to the rewrite: a plain WireGuard path between two machines, below the crypto baseline, as release 12. A workload on a silent node is placed again only when it declares it may be. The rest of the mesh stays with the rewrite.
 
 ## What this page is not
 

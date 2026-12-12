@@ -791,3 +791,68 @@ Also run on this tree, each with `NEXTGEN` unset:
 ### The feature-table sentence
 
 Release 11 stores a workload's declared files once by digest in the declaring tenant, never shared across a tenant's line, removes each with its last use, and bounds each tenant by a files quota; every node is still sent the bytes inline until F2.
+
+## Build log: F1 fix
+
+One defect that an independent check of slice F1 found, fixed on `b2061e8` (release 11, open). No seed, protocol or pin changed.
+
+### What was built
+
+- **The defect.** A changes file that repeats a workload as it is, beside another workload that it changes or deletes, was refused P0301 when the two share a file's content: "workload m1 ... depends on it through files[0].content; change or delete m1 in the same changeset". Nothing was written. One changes file for several workloads that share a file, applied again after one of them changed, is the ordinary case.
+- **The cause, as run.** `storeFiles` builds `byID`, the changeset's rows by identity, before its loop. A put whose files, once stored, are the ones the workload has, and which changes nothing else, is taken out of the changeset, but it stayed in `byID`. Collection then counted that workload neither among the changeset's users (`usedNow` reads the changeset) nor as a live referrer in the store (a referrer in `byID` is skipped), so it retired the shared content, and the reference rule refused the entry. On the binary without the fix, each of the new step's four changes files was refused P0301 at plan, each naming the content it shares with m1 (`files[0]` to `files[3]`): both orders, the change and the delete.
+- **The fix** (`internal/admission/files.go`, one line and a comment on `byID`). The dropped put is taken out of `byID` when it is taken out of the changeset, so collection finds the workload in the store as the content's live user.
+- **`scripts/files.sh`**: one fake step, after the F1 sharing step. m1 declares four files, and each of m2 to m5 the bytes of one of them, so each content has two users. Four changes files repeat m1 as declared: beside m2 changed off its content (m1 first), m3 changed (m1 last), m4 deleted (m1 first) and m5 deleted (m1 last). Each plans with m1 unchanged and no removal of m1's content, applies with neither m1 nor its content written, and leaves the content found. Once m2 and m3 have restarted with their new bytes and m4 and m5 are tombstoned, `nextgen files` lists each of the four contents used by m1 alone, m1's instance keeps its generation, and the fake node's `file m1/0 ...` lines are the same four, printed again with each new set.
+
+Files: `internal/admission/files.go`, `scripts/files.sh` (the one step).
+
+### Differences from the plan, and why
+
+None. The check's suggested fix was the right place: the map was wrong, not collection's rule.
+
+### Pins
+
+Unmoved: release 11's seed `sha256:04761b6dd2ef084b9797543418953cf0d5d3c3da5fcb53c145fe886491434226`, node protocol 15 `sha256:9d95bb373a5fc0877a71155c45610d7b56e34f99cbe53d6257641b92d37d881d`, both `ok` by `nextgen debug seed --check` and `nextgen debug protocol --check`.
+
+### Results
+
+`scripts/files.sh fake`, with `NEXTGEN` unset, on a laptop with a fake node. Every earlier fake step passed as before, and then:
+
+```text
+PASS a changes file that repeats an unchanged workload beside one it changes, and beside one it deletes, the two sharing a content, is taken: the shared content stays, the unchanged workload's instance keeps its generation, and the node is sent the same bytes (m1 first and last, beside m2 and m3 changed and m4 and m5 deleted; m1 at generation 1 throughout; its four files' lines the same each of the 8 times the node printed them; each content then used by m1 alone)
+```
+
+The F1 steps after it passed as before.
+
+**The break.** With the fix's line taken out, `scripts/files.sh fake` failed at the new step:
+
+```text
+FAIL in step "F1 fix: a changes file repeats an unchanged workload beside one it changes or deletes, the two sharing a content": nextgen plan -f .../m.1 --tenant files exited 2, want 0: plan for root/files, read at index 1.77
+= workload m1 ... (unchanged)
+error[P0301] jk66shxeczo5g5s3e5s4w2lus6g57vpcjyvrq34th2lzv4wsd2tq: workload m1 ... depends on it through files[0].content; change or delete m1 in the same changeset
+```
+
+The line was restored and the script passed.
+
+Also run, with `NEXTGEN` unset: `scripts/precheck.sh scripts/files.sh` (build, vet, imports, `stage1`, `stage1-symlink` and `files` passed; with no machine named, `files` runs only its fake steps): `PRECHECK PASS (logs removed)`; `gofmt -l cmd internal` printed nothing.
+
+**Not run here:** a real node; m1 repeated with another field changed, so that its put stays in the changeset (that path does not use the stale entry, and was right before); two persons in one tenant; every script not named above.
+
+### What else the map could mislead
+
+`byID` is read in one place, collection's test for a live referrer. The quota's count (held, from the store; added, from the contents this changeset inserts; removed, from those it retires) and plan's `stored:` lines do not read it. A dropped put adds no content, since every content it refers to is held, and its plan lines are deleted with it. Before the fix the quota's `removed` also counted the content wrongly retired, but that changeset was always refused. `frameLines` runs earlier, on the declaration as written; for an update it replaces the workload's share of its node's set with the same share. That was read, not tested.
+
+### Assumptions, each new: for the owner to overturn
+
+None.
+
+### Sentences for the ADRs and CONTEXT.md
+
+None: F1's stand.
+
+### Invariants
+
+- A workload repeated unchanged in a changes file uses its contents as if it were not in the file: collection never retires a content it uses, in either order, beside a change or a delete.
+
+### The feature-table sentence
+
+F1's stands.

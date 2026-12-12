@@ -482,6 +482,8 @@ func storeFiles(v store.View, t, root store.Tenant, rr *refResolver, objs *[]*pe
 		known[name] = c
 		return c, nil
 	}
+	// byID is the changeset's rows by identity. Collection reads a workload in it by its values
+	// after the changeset (usedNow), and a stored referrer not in it as the live user it is.
 	byID := map[ident.ID]*pending{}
 	for _, pd := range *objs {
 		byID[pd.row.ID] = pd
@@ -626,6 +628,7 @@ func storeFiles(v store.View, t, root store.Tenant, rr *refResolver, objs *[]*pe
 				delete(lines, name)
 				if len(pd.row.Set) == 0 {
 					*objs = slices.DeleteFunc(*objs, func(x *pending) bool { return x == pd })
+					delete(byID, pd.row.ID) // not in the changeset: collection counts it as a live user
 					ev.plan.Objects = append(ev.plan.Objects, ObjectDiff{Op: "unchanged", Kind: pd.kr.Name, Name: name, ID: pd.row.ID, Fields: []FieldDiff{}})
 				}
 				continue

@@ -726,6 +726,70 @@ EOF
 	nx 1 get file_content "$SN" --tenant files
 	say "PASS two workloads in one tenant that declare the same file share one content; when one drops it the content stays; when the last drops it the content goes in the same entry (content sha256 ${SH:0:12}..., 2 files then 1; retired at index $DROP, the entry of s2's change)"
 
+	step "F1 fix: a changes file repeats an unchanged workload beside one it changes or deletes, the two sharing a content"
+	# m1 declares four files, and m2 to m5 each declare the bytes of one of them, so each content
+	# has two users: m1 and one other. Each changes file below repeats m1 as it was declared,
+	# beside m2 or m3 changed off its content, or m4 or m5 deleted; m1 is first in two files and
+	# last in two. Before the fix each was refused P0301: m1's dropped put still counted as part
+	# of the changeset, so its content was retired under it.
+	fl() { printf '{"path":"/etc/%s.conf","text":"%s"}' "$1" "$2"; }
+	wl() { printf '{"op":"put","kind":"workload","name":"%s","fields":{"image":"docker.io/library/busybox:1.37","files":[%s]}}' "$1" "$2"; }
+	MW=$(wl m1 "$(fl a 'shared by m1 and m2'),$(fl b 'shared by m1 and m3'),$(fl c 'shared by m1 and m4'),$(fl d 'shared by m1 and m5')")
+	printf '{"changes":[%s,%s,%s,%s,%s]}\n' "$MW" "$(wl m2 "$(fl a 'shared by m1 and m2')")" "$(wl m3 "$(fl b 'shared by m1 and m3')")" \
+		"$(wl m4 "$(fl c 'shared by m1 and m4')")" "$(wl m5 "$(fl d 'shared by m1 and m5')")" >"$WORK/m.json"
+	py cnames "$WORK/m.json" >"$WORK/m.cn" # m1's four contents, in the order of m2 to m5
+	apply_ok "$WORK/m.json"
+	for w in m1 m2 m3 m4 m5; do waitv 60 "$w" outcome.state converged; done
+	MG=$(vf m1 instance.generation)
+	while read -r cn h n; do inlog 20 "$A.out" "sha256 $h "; done <"$WORK/m.cn"
+	grep -F "file m1/0 " "$A.out" | sort -u >"$WORK/m1.sent.0"
+	[ "$(wc -l <"$WORK/m1.sent.0" | tr -d ' ')" = 4 ] || fail "the node was sent m1's files as: $(cat "$WORK/m1.sent.0"); want four lines, at generation $MG"
+	MS0=$(grep -cF "file m1/0 " "$A.out")
+	nx 0 files --tenant files
+	i=1
+	while read -r cn h n; do
+		i=$((i + 1))
+		need "sha256 $h $n bytes: 2 files, workload m1, m$i" "files after m1 to m5"
+	done <"$WORK/m.cn"
+	printf '{"changes":[%s,%s]}\n' "$MW" "$(wl m2 "$(fl a 'm2 alone')")" >"$WORK/m.1"
+	printf '{"changes":[%s,%s]}\n' "$(wl m3 "$(fl b 'm3 alone')")" "$MW" >"$WORK/m.2"
+	printf '{"changes":[%s,{"op":"delete","kind":"workload","name":"m4"}]}\n' "$MW" >"$WORK/m.3"
+	printf '{"changes":[{"op":"delete","kind":"workload","name":"m5"},%s]}\n' "$MW" >"$WORK/m.4"
+	i=0
+	while read -r cn h n <&3; do
+		i=$((i + 1))
+		nx 0 plan -f "$WORK/m.$i" --tenant files
+		need "= workload m1 " "plan of changes file $i"
+		need "(unchanged)" "plan of changes file $i"
+		has "$cn" && fail "plan of changes file $i names m1's content $cn: $OUT"
+		has "content sha256 $h, " && fail "plan of changes file $i removes m1's content: $OUT"
+		apply_ok "$WORK/m.$i"
+		has "$cn" && fail "changes file $i wrote m1's content $cn: $OUT"
+		has " workload m1 " && fail "changes file $i wrote m1: $OUT"
+		nx 0 get file_content "$cn" --tenant files
+	done 3<"$WORK/m.cn"
+	# The node: m2 and m3 restarted with their own bytes, m4 and m5 gone; m1 untouched.
+	for w in m2 m3; do
+		printf '%s alone' "$w" >"$WORK/$w.alone"
+		inlog 20 "$A.out" " 8 bytes sha256 $(sha256f "$WORK/$w.alone") "
+	done
+	END=$((SECONDS + 60))
+	until "$BIN" log read --dir "$D" --from 1 2>/dev/null | py tombs m4 m5 >"$WORK/m.tombs" && [ "$(wc -l <"$WORK/m.tombs" | tr -d ' ')" = 2 ]; do
+		[ "$SECONDS" -ge "$END" ] && fail "m4 and m5 have no tombstones 60 s after their deletes: $(cat "$WORK/m.tombs")"
+		sleep 0.3
+	done
+	nx 0 files --tenant files
+	while read -r cn h n; do
+		need "sha256 $h $n bytes: 1 file, workload m1" "files after the four changes files"
+	done <"$WORK/m.cn"
+	MG2=$(vf m1 instance.generation)
+	[ "$MG2" = "$MG" ] || fail "m1's instance went from generation $MG to $MG2"
+	grep -F "file m1/0 " "$A.out" | sort -u >"$WORK/m1.sent.1"
+	cmp -s "$WORK/m1.sent.0" "$WORK/m1.sent.1" || fail "the node was sent m1's files differently: before $(cat "$WORK/m1.sent.0"); after $(cat "$WORK/m1.sent.1")"
+	MS1=$(grep -cF "file m1/0 " "$A.out")
+	[ "$MS1" -gt "$MS0" ] || fail "the node printed m1's files $MS1 times, $MS0 before the changes files: its set was not sent again"
+	say "PASS a changes file that repeats an unchanged workload beside one it changes, and beside one it deletes, the two sharing a content, is taken: the shared content stays, the unchanged workload's instance keeps its generation, and the node is sent the same bytes (m1 first and last, beside m2 and m3 changed and m4 and m5 deleted; m1 at generation $MG throughout; its four files' lines the same each of the $((MS1 / 4)) times the node printed them; each content then used by m1 alone)"
+
 	step "F1 A deleted workload's contents wait for it and go after it"
 	read -r S2N S2H _ <<EOF
 $(py cnames "$WORK/s2b.json")

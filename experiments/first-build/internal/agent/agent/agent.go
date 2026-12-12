@@ -446,8 +446,8 @@ func (ag *Agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (int, bool
 			switch {
 			case m.Assign != nil:
 				t0 := time.Now()
-				vols := testRestoreOrders(m.Assign.Volumes) // TEST HOOK until L6 fills Volume.restore (restore.go); else the Assign's own
-				ag.vols.set(vols)                           // before the instances: their starts read it
+				vols := m.Assign.Volumes
+				ag.vols.set(vols) // before the instances: their starts read it
 				ag.backupAssign(vols)
 				ag.assign(m.Assign.Instances)
 				ag.gatewaySet(m.Assign)

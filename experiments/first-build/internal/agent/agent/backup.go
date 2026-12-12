@@ -69,6 +69,10 @@ type BackupJob struct {
 	Timeout time.Duration
 	Wait    bool // wait for a run that holds the lock; else refuse at once
 	Logf    func(format string, args ...any)
+
+	// Continues is the store whose backups this store carries on from (the order's continues,
+	// set by `nextgen backup continue`): its newest backup does not stop the run.
+	Continues string
 }
 
 func (j *BackupJob) logf(format string, args ...any) {
@@ -213,6 +217,20 @@ func RunBackup(j BackupJob) nodeproto.BackupRun {
 	if err := c.Unlock(ctx); err != nil {
 		return fail("%v", err)
 	}
+	// One writer (L6): when the newest backup at the repository was written by another store,
+	// one this store does not carry on from, nothing is sent. The report names that store, its
+	// backup and when it was taken, and the control plane opens [other-writer] on it.
+	if !made {
+		ss, err := c.Snapshots(ctx)
+		if err != nil {
+			return fail("listing the target's backups before the run: %v", err)
+		}
+		if n, other := otherWriter(ss, j.Store, j.Continues); other {
+			ns, at := tagValue(n.Tags, "store"), n.Time.UTC().Format(time.RFC3339Nano)
+			r.Store, r.Backup, r.TakenAt = ns, n.ID, at
+			return fail("the newest backup of %s at the target was written by store %s at %s, and this store does not carry on from it; nothing was sent", j.Name, ns, at)
+		}
+	}
 	store := j.Store
 	if store == "" {
 		store = "none"
@@ -221,7 +239,24 @@ func RunBackup(j BackupJob) nodeproto.BackupRun {
 	if t := topTag(data); t != "" {
 		tags = append(tags, t) // restic keeps no owner or mode for the directory it runs in (L5)
 	}
-	sum, err := c.Backup(ctx, data, tags)
+	// An empty volume (bakL6b): restic 0.16 saves no backup of an empty directory ("snapshot is
+	// empty", exit 1), so a new volume's every run would fail until its app writes. Its backup
+	// is then one empty marker file, from a folder of the agent's, tagged empty=1: a backup the
+	// target lists, which a restore reads as "the volume held nothing" and restores as an empty
+	// data directory with the owner and mode the top tag keeps.
+	src, empty := data, false
+	if ents, err := os.ReadDir(data); err == nil && len(ents) == 0 {
+		src, empty = filepath.Join(j.Dir, "backup-empty", j.Run.String()), true
+		if err := os.MkdirAll(src, 0o700); err != nil {
+			return fail("making the empty volume's marker: %v", err)
+		}
+		defer os.RemoveAll(src)
+		if err := os.WriteFile(filepath.Join(src, EmptyMarker), nil, 0o600); err != nil {
+			return fail("making the empty volume's marker: %v", err)
+		}
+		tags = append(tags, "empty=1")
+	}
+	sum, err := c.Backup(ctx, src, tags)
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -244,9 +279,36 @@ func RunBackup(j BackupJob) nodeproto.BackupRun {
 	}
 	r.State, r.Backup, r.TakenAt, r.SizeBytes, r.Listed = "done", sum.ID, got.Time.UTC().Format(time.RFC3339Nano), sum.BytesAdded, int64(len(ss))
 	writeRunRecord(j.recordPath(), r)
+	if empty {
+		j.logf("backup run %s of %s: done: backup %s records the volume empty: its data directory held nothing, and one empty marker file was sent in its place; %d backups listed at the target, %.1f s (restic %s)",
+			j.Run, j.Name, short(sum.ID), len(ss), time.Since(t0).Seconds(), tool.Version)
+		return r
+	}
 	j.logf("backup run %s of %s: done: backup %s, %d bytes added of %d read, %d backups listed at the target, %.1f s (restic %s)",
 		j.Run, j.Name, short(sum.ID), sum.BytesAdded, sum.BytesProcessed, len(ss), time.Since(t0).Seconds(), tool.Version)
 	return r
+}
+
+// EmptyMarker is the one file of the backup of an empty volume, tagged empty=1. A restore makes
+// the data directory empty and does not restore it; restic's own restore of that backup gives
+// this one empty file.
+const EmptyMarker = ".nextgen-empty-volume"
+
+// otherWriter is the one-writer check: the newest backup in ss, and whether its store tag names
+// a store other than store, other than continues, and other than "none" or nothing (a backup
+// no store wrote, such as one made by hand with no --store, stops no one).
+func otherWriter(ss []restic.Snapshot, store, continues string) (*restic.Snapshot, bool) {
+	n, _ := pickBackup(ss, "newest")
+	if n == nil {
+		return nil, false
+	}
+	switch s := tagValue(n.Tags, "store"); {
+	case s == "" || s == "none" || s == store:
+		return n, false
+	case continues != "" && s == continues:
+		return n, false
+	}
+	return n, true
 }
 
 func mustSize(l volume.LVM, id string) int64 {
@@ -451,8 +513,8 @@ func (ag *Agent) backupRun(x nodeproto.Volume, o nodeproto.BackupOrder, e *runEn
 		ag.bk.mu.Unlock()
 		ag.poke()
 	}
-	j := BackupJob{Dir: ag.o.Dir, VG: ag.o.VolumeGroup, Volume: x.ID, Name: x.Name, Run: o.Run, Store: o.Store, KeyID: o.KeyID,
-		Wait: true, Logf: ag.logf}
+	j := BackupJob{Dir: ag.o.Dir, VG: ag.o.VolumeGroup, Volume: x.ID, Name: x.Name, Run: o.Run, Store: o.Store, Continues: o.Continues,
+		KeyID: o.KeyID, Wait: true, Logf: ag.logf}
 	if ag.o.VolumeGroup == "" {
 		r := e.r
 		r.State, r.Error = "failed", "this node has no volume group"

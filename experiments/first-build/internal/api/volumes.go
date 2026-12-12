@@ -81,6 +81,18 @@ func (s *Server) volumeReplace(w http.ResponseWriter, r *http.Request, p authz.P
 	fields := map[string]json.RawMessage{"class": json.RawMessage(`"pinned"`),
 		"size":         json.RawMessage(strconv.FormatInt(view.FInt(ckr, o, kinds.VolumeSize), 10)),
 		"replacements": json.RawMessage(strconv.FormatInt(n+1, 10))}
+	// The volume's backup stays as declared: on or off, its period and how many it keeps. Its
+	// from_backup does not: the volume starts empty.
+	if view.FHas(ckr, o, kinds.VolumeBackup) {
+		b, _ := json.Marshal(view.FStr(ckr, o, kinds.VolumeBackup))
+		fields["backup"] = b
+	}
+	if view.FHas(ckr, o, kinds.VolumeBackupEvery) {
+		fields["backup_every"] = json.RawMessage(strconv.FormatInt(view.FInt(ckr, o, kinds.VolumeBackupEvery), 10))
+	}
+	if view.FHas(ckr, o, kinds.VolumeBackupKeep) {
+		fields["backup_keep"] = json.RawMessage(strconv.FormatInt(view.FInt(ckr, o, kinds.VolumeBackupKeep), 10))
+	}
 	cs := admission.Changeset{Changes: []admission.Change{{Op: "put", Kind: "volume", Name: name, Fields: fields}}}
 	if q.Get("plan") == "1" {
 		pl, err := s.Admit.Plan(r.Context(), p, admission.PlanRequest{Tenant: t.Path, Changeset: cs})

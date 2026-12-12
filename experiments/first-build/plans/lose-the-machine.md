@@ -1121,3 +1121,110 @@ The ADR on volumes: "A volume that names a backup is made from it by the node th
 ### The feature-table sentence
 
 "A lost machine's tenant comes back on a fresh store: `apply --recover` makes each backed-up volume from its newest backup and holds every workload but those named; the row names the backup, its time and the store that wrote it; the fresh store writes into the old repositories only after `backup continue`, and the old store, back, is refused by its node."
+
+## Build log: bakL6b
+
+Built on `49739dd`, release 10, node protocol 14. One builder, in its own worktree, on the laptop and on the test machine L3 and L5 used (Ubuntu 24.04, amd64, restic 0.16.4, rest-server 0.15.0); nothing committed. No seed, release, controller declaration or node protocol change, and no diagnosis code allocated: `debug seed --check` prints `ok sha256:8b24b768...` and `debug protocol --check` prints `ok sha256:86e44a6b...` at protocol 14. The real node's half of what L6 built with fake nodes, the lines L6 named outside its files, and one addition asked for during the slice: the backup of an empty volume.
+
+### What was built
+
+- **The real agent takes a restore order from the control plane.** Nothing in the agent had to change for it: L5's restore runs from `Volume.Restore` as before. What changed is that the order now comes from the server. `scripts/backup-node.sh restore` declares the backup target to the control plane (https, its credential a secret, its authority `ca`), and each volume of L5's steps is declared with `from_backup` (`newest` or an identifier); the Assign's restore order carries the volume's repository key, derived from the root key. The test hook is gone: `testRestoreOrders` and its import in `internal/agent/agent/restore.go`, and its marked line in `agent.go`. The script's hook files and `NEXTGEN_TEST_RESTORE_ORDERS` went with it.
+- **The real agent's one-writer check** (`internal/agent/agent/backup.go`). `BackupJob` gains `Continues`, filled from the order's `continues`. In `RunBackup`, after the repository is unlocked and before anything is sent, and only when the repository was already there, the agent lists its backups and reads the newest one's `store=` tag (`otherWriter`). When the tag names a store that is not this one, not `continues`, and not `none` or nothing, the run fails with nothing sent, and the report's `Store`, `Backup` and `TakenAt` are that backup's: "the newest backup of home/files at the target was written by store S at T, and this store does not carry on from it; nothing was sent". The controller then opens R0308 from the report, as it does for the fake node.
+- **A node below protocol 14 is not sent a volume to be made from a backup** (`internal/session/serve.go`, `assign()`). The backup orders are now read for every session, and `withholdRestores` leaves out of the set each volume that names a backup and goes without a restore order, and every instance that attaches it. That is any such volume sent to an agent below 14, and one sent to an agent at 14 whose order could not be made (the target's credential or the key could not be read). Each volume is one line through the existing path for a withheld assignment: the server's log ("node N: ...") and `nextgen node NAME` ("not served"): "volume home/late, to be made from backup newest, is not sent to node fake-b, nor the instances that attach it (late/0): its agent speaks protocol version 13, below 14, takes no restore order, and would make the volume empty; it is sent once the agent is upgraded". At 14 with no order the reason reads "its restore order could not be made (the line before says why) ...". `backupOrders` moved up, before the secrets are read, so no secret of a withheld instance is read for the set.
+- **`view volume` names the store** (`internal/cli/backups.go`): "made from backup B, taken T, written by store S", or "which names no store that wrote it" when the backup has no store tag or `none`.
+- **`volume replace` keeps the volume's backup** (`internal/api/volumes.go`, `volumeReplace`): the put it makes now carries `backup`, `backup_every` and `backup_keep` as stored. `from_backup` is still cleared, so the volume starts empty. Before, they went back to their defaults: a volume with backup off was backed up after a replace.
+- **The backup of an empty volume** (added during the slice; `backup.go`, `restore.go`). restic 0.16.4 saves no backup of an empty directory ("Fatal: unable to save snapshot: snapshot is empty", exit 1), and its `backup --help` has no flag for one (none of `--force`, `--stdin`, `--files-from` makes one of an empty folder). So every run of a new volume failed until its app wrote, and after one period with no good backup R0307 opened on a volume that had lost nothing. Now, when the volume's `data` is empty, the agent backs up a folder of its own (`DIR/backup-empty/RUN`) holding one empty file, `.nextgen-empty-volume`, with the usual tags plus `empty=1`, and removes the folder after. The run is good and its log line says so: "backup run R of home/blank: done: backup B records the volume empty: its data directory held nothing, and one empty marker file was sent in its place; ...". A restore of a backup tagged `empty=1` restores nothing and makes `data` empty, with the owner and mode the `top=` tag keeps. Chosen over reporting a good run that sends nothing because the target then lists a backup: the controller's "the target lists it" check holds, `backup try list` shows it, the retention count is right, and a volume made from it is made rather than refused with "the target holds no backup".
+- **The agent no longer imports `internal/secrets`** (asked for during the slice: `scripts/stage4.sh`'s import rule failed on main). `restore.go` (L5's) called `secrets.BackupKeyID` for the wrong-key line, which brought the store, admission and view into the agent. The identifier is now written out in the agent (`backupKeyID`: 16 hex digits of SHA-256 over "nextgen backup repository key id\x00" and the key), with a comment that it must equal `secrets.BackupKeyID` and that L5.3 fails if it does not. `GOOS=linux go list -deps ./internal/agent/... | grep 'k8s-nextgen/internal/' | grep -Ev '/internal/(agent|nodeproto|timing|ident|rev|authority/trust|restic)(/|$)'` prints nothing.
+- **`scripts/backup-node.sh restore`**: L6.8 (the ordered run with the order's key and authority), L5.1 to L5.6 through the control plane, L6.9 and L6.10 (the one-writer check), L6.12 (an empty volume). With no argument it runs L3's steps as before; its http path is unchanged.
+- **`scripts/backup-restore.sh`**: L6.7 now also checks that `volume replace --empty` keeps backup, backup_every and backup_keep (the volume notes declares them); a new step L6.11 with fake-b at protocol 13.
+
+### Results
+
+From `experiments/first-build`:
+
+- `BACKUP_SSH="ssh -F <config> <the machine>" BACKUP_VG=ngbackup NEXTGEN_LINUX=<this tree's Linux binary> bash scripts/backup-node.sh restore`, ending `backup-node.sh restore: L6.8, L5.1 to L5.6, L6.9, L6.10 and L6.12 passed` (L6.8 to L6.10's figures from the run before L6.12 was added, L6.12's from the first run with it; the last run passed every step):
+  - `PASS L6.8 a backup the control plane orders is taken by the real agent with the key and authority the order carries: the target lists it, tagged with this store, and volume_backup names it`: "backup run ... of home/pg-data: done: backup eeab1f21, 27026697 bytes added of 48089835 read, 1 backups listed at the target, 4.9 s"; tagged `store=` the root tenant's identity, `key=697939b911e40d1f`, `volume=home/pg-data`.
+  - `PASS L5.1 a volume made from a backup: every file has the SHA-256, owner and mode it had in the snapshot, and Postgres starts on it (the order from the control plane, with the key it carries)`: the volume declared with `from_backup: newest`; 1 299 entries equal the snapshot's; `view volume`: "made from backup 06c4eaf0..., taken 2026-12-12T18:31:36.88578549Z, written by store 01a26b85-..."; pg started with no initdb and its writer went on from row 106 (the last acknowledged before the backup, 105).
+  - `PASS L5.6`: 48 176 960 bytes in 1 271 files restored and checked in 1.1 s (40.2 MiB/s), 3.5 s in all, the target on loopback over https.
+  - `PASS L5.2 the agent is killed half way: the instance never started, and after the restart the volume is whole` (the volume declared with `from_backup` naming the backup).
+  - `PASS L5.3 a wrong key: no volume is ready, no instance started, and R0112 says the key is not the one`: a repository written under another root key; "the backups of home/wrongkey do not open under this cluster's key (identifier 0de0eebc487ff048); nothing was made, and nothing starts empty".
+  - `PASS L5.4 no backup at the target: the same, and the line says so`.
+  - `PASS L5.5 a labelled volume of the same name on the node: nothing is made, and the sentence names it`.
+  - `PASS L6.9 the real agent's one-writer check: a run this store orders on a repository whose newest backup another store wrote sends nothing, the target's count is unchanged, and [other-writer] opens naming that store`: a first store's backup of home/files written by hand with `--store`; this store's ordered run: "failed: the newest backup of home/files at the target was written by store 1caa421a-... at ..., and this store does not carry ..."; R0308 open with those facts; 20 s later the repository still lists 1.
+  - `PASS L6.10 after backup continue names the first store, the next run writes, tagged with this store, and [other-writer] ends`: "it lets 1 volumes write: root/home/files (its node found its backup newest, taken ...)"; the next run's backup tagged this store; the repository lists 2.
+  - `PASS L6.12 a new, empty volume's ordered run ends good: the target lists a backup that records it empty, the row has no failure, and a volume made from that backup is empty, with its owner and mode`: "backup run ... of home/blank: done: backup 65a3c533 records the volume empty: its data directory held nothing, and one empty marker file was sent in its place; 1 backups listed at the target, 4.8 s"; tagged `empty=1` and `top=70:70:0755`; one run ordered before the node had made the volume (below); the volume made from 65a3c533 has an empty `data`, 70:70 0755, and its own first run made backup b67d488a with no failure.
+- `NEXTGEN=<this tree's binary> bash scripts/backup-restore.sh`: `PASS all steps`, with:
+  - `PASS L6.7 (added) a volume ordered from a backup the target lacks is not made, and its workload does not start; volume replace --empty clears from_backup, keeps backup, backup_every and backup_keep, and it starts empty; from_backup on a volume its node made is refused [made]`: after the replace, `backup=on backup_every=7200000 backup_keep=3`, as declared.
+  - `PASS L6.11 (added) a node below protocol 14 is sent neither a volume to be made from a backup nor the instances that attach it, and the server and node fake-b say why; at 14 the volume goes with its restore order and is made from the backup`: at 13, the line above in the server's log and under `node fake-b`; 3 s later fake-b has no volume late, noted no restore order and was sent no instance of late; started again at 14, the restore order reached it, late was made from the newest backup and is ready, and `node fake-b` withholds nothing.
+- `BACKUP_SSH=... BACKUP_VG=ngbackup bash scripts/backup-node.sh` (no argument, L3's steps, on the new agent): `backup-node.sh: L3.1 to L3.6 passed; L3.7 not run`.
+- Pins: `nextgen debug seed --check`: `ok sha256:8b24b768f5f32fbe8e37fb700daf4b1f733f3fd77dcfc3738eef5cf731591f20`; `debug protocol --newest`: 14; `debug protocol --check`: `ok sha256:86e44a6b934af2d57b17b0c5d15e5e30dd493bf2efb7ca669bc310a0ed71a85a`. Nothing under `internal/kinds`, `internal/release`, `internal/nodeproto`, `internal/controllers` or `internal/admission` changed.
+- `gofmt -l cmd internal`: nothing. The import check above: nothing.
+- `scripts/precheck.sh scripts/backup-restore.sh`, NEXTGEN unset: build 2 s, vet 0 s, imports, stage1 53 s, stage1-symlink 53 s, backup-restore 40 s, `PRECHECK PASS`.
+- `BACKUP_SSH=... BACKUP_VG=ngbackup scripts/precheck.sh scripts/backup-node.sh restore`, NEXTGEN and NEXTGEN_LINUX unset (the script built its own Linux binary from the tree): build 2 s, vet 0 s, imports, stage1 55 s, stage1-symlink 53 s, backup-node 184 s, `PRECHECK PASS`. Both prechecks ran on the final tree, the agent's import change included.
+
+### Breaks
+
+Each on a binary built with the one change, the source restored after:
+
+- **The one break the brief asked for: the agent's tag check removed** (`if false && !made` before the snapshot listing). `scripts/backup-node.sh restore` on the machine passed L6.8 and L5.1 to L5.5, then failed at L6.9: "volume_backup files's last_error is \"\" after 120 s, want \"written by store dec3f170-...\"", and the row showed `newest f809cd57...`, `listed 3`, `failures 0`: this store wrote over the first store's backup, twice. Restored, L6.9 passes.
+- **`withholdRestores` not called** (`assign()`). `backup-restore.sh` failed at L6.11: "... is not in b.out after 20". In its kept work folder fake-b at protocol 13 had made volume home/late empty, attached it, and been sent late/0: the data loss the step guards.
+- **`volumeReplace`'s three copies off** (`if false && view.FHas(...)`). `backup-restore.sh` failed at L6.7: "replace --empty did not keep the volume's backup as declared (backup on, every 2h, keep 3): backup=on backup_every=86400000 backup_keep=14", the defaults.
+- **`view volume`'s store**: the step was written first; run against the old line, L5.1 failed at the made-from line, which had no store.
+- **The empty volume's branch off** (`false && err == nil && len(ents) == 0`). `scripts/backup-node.sh restore` passed up to L6.10, then failed at L6.12: "volume_backup blank's newest is \"\" after 120 s", with `failures 8` and `last_error "restic backup: restic failed (exit 1)"`. Restored, L6.12 passes.
+
+### Differs from the plan and the brief
+
+- **No `RestoreOrder.KeyID`** (`internal/nodeproto` is not this slice's). What it costs: a restore order carries the repository key but not the root key's identifier, so the agent cannot name the cluster's key in a wrong-key line. It names the identifier of the repository key the order gave (L5.3: "do not open under this cluster's key (identifier 0de0eebc487ff048)"), which `backup key check --tenant ... --volume ...` prints too, but which differs per volume and does not match the `key=` tag a backup carries (the root key's). A person reading R0112 has to run `backup key check` for that volume to compare, and cannot tell from the line alone whether the cluster's root key changed or the backup was written by another cluster. The script reads the expected identifier from `backup key check` for that reason. `KeyID string \`json:"key_id,omitempty"\`` on `RestoreOrder`, filled as `BackupOrder`'s is, would close it.
+- **The tag check runs only when the repository was there before the run.** A repository the run itself made holds no backup to check.
+- **The withheld line is the existing one, not a diagnosis.** The brief allowed either; a diagnosis needs a code.
+- **Withholding also at 14 when the order could not be made.** The brief named only protocols below 14; the same empty volume follows at 14 when `backupOrders` drops the order (a missing credential or key), so the same rule covers it.
+- **L6.12 is new** (the empty volume), asked for during the slice.
+
+### Shortcuts
+
+- The first store in L6.9 is a backup written by hand with `agent backup --store FIRST`, not a second control plane. The agent reads only the tag.
+- L6.9 waits 20 s after the refused run to show no second write (the volume's `backup_every` is 1m); it does not wait out a period.
+- L6.11 uses the fake node at 13, not an agent of release 9.
+
+### Not verified
+
+- An agent of release 9 (protocol 13) against this server: the fake node at 13 stands in.
+- The case at 14 where the order could not be made (a target whose credential cannot be read): read in the code, not run.
+- A volume with `from_backup` whose backup target was then deleted: `view.BackupOrders` returns no orders without a target, so no ref names the restore, and the volume would be sent to a node at 14 without an order and made empty. Admission refuses deleting a target while volumes back up to it (R0904); a volume with `from_backup` and backup on is such a volume, so the path should be closed there. Not run.
+- `nextgen backup restore` with no cluster (`cmd/nextgen/backup_offline.go`, not this slice's) of an empty volume's backup restores the one marker file into the folder it is given; the agent's restore is the one that knows the tag.
+- An empty volume that later gets data: by the code its next run is an ordinary backup. L6.12's second run is of the volume made from the empty backup, which is empty too.
+- **The first order of a new volume can reach the node before the node has made it** (seen in L6.12's first try): the run fails "the volume is not made on this node: nothing to back up", `failures` is 1, and the next order comes `min(period/4, 1h)` later, so an hour for the default period of a day. R0307 does not open for it. Not fixed: the order is the controller's and the refusal is the agent's; holding a volume's run until its node reports it made would close it. L6.12 sets `backup_every: 1m` so the retry comes in 15 s, and allows that one failure and no other.
+- By the code, a `data` directory that holds only a hidden file is not empty and is backed up as before. Not run.
+- Two stores alive at once on a real node beyond L6.9's one ordered run and its retry.
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (code).** `agent backup` by hand runs the same check. Without `--store` it names no store, so it is refused on a repository whose newest backup a store wrote, and its own backup is tagged `store=none`, which stops no one. With `--store S` it writes as S.
+2. **New: for the owner to overturn (code).** A volume to be made from a backup is withheld at protocol 14 too when its restore order could not be made.
+3. **New: for the owner to overturn (design).** A volume withheld for its restore is said through the existing withheld-assignment line (log and `node NAME`), with no diagnosis code. Nothing opens on the volume or the workload; the workload is placed and not ready. A code of its own is the supervisor's to give.
+4. **New: for the owner to overturn (design).** The backup of an empty volume is a backup the target lists, of one empty marker file tagged `empty=1`, and a restore of it makes the volume empty. The alternative, a good run that sends nothing, leaves the volume with no backup at the target.
+5. **New: for the owner to overturn (code).** The marker's name, `.nextgen-empty-volume`, and the tag `empty=1`.
+6. **New: for the owner to overturn (code).** `volume replace` keeps backup, backup_every and backup_keep, and clears from_backup.
+7. **New: for the owner to overturn (code).** `view volume` says "which names no store that wrote it" for a backup tagged with no store or `none`.
+
+### For others' files
+
+- `internal/nodeproto`: `RestoreOrder.KeyID` (above).
+- `cmd/nextgen/backup_offline.go`: a backup tagged `empty=1` could restore as an empty folder there too.
+- `scripts/release-10-shapes.sh` section 4 asks that a volume with a pending restore be withheld from a session below 14: built here.
+
+### For the ADRs and `CONTEXT.md`
+
+The ADR on backups: "Before each run the node reads the store tag of the newest backup in the volume's repository, and sends nothing when another store wrote it, one its target does not carry on from; the control plane checks the same, and either refuses. A node too old to take a restore order is not sent a volume to be made from a backup, nor the instances that attach it. An empty volume's backup is one marker, tagged empty, and restores as an empty volume." The ADR on volumes: "Replacing a volume keeps its backup settings and drops what it was made from." `CONTEXT.md`: no new term.
+
+### Invariants the steps prove
+
+1. Two stores never write one repository on a real node: the second store's ordered run sends nothing until `backup continue` names the first (L6.9, L6.10; the break).
+2. Nothing starts empty in place of a backup on an old node: a node that cannot take a restore order gets neither the volume nor its instances (L6.11; the break shows the volume made empty).
+3. A volume made through the control plane is the backup file for file (L5.1), with the key the order carries; a wrong key or no backup makes nothing (L5.3, L5.4).
+4. A new, empty volume's first run is good, and a volume made from that backup is empty (L6.12).
+5. A replace keeps the volume's backup settings (L6.7).
+
+### The feature-table sentence
+
+"A real node makes a volume from the backup its control plane names, with the key the order carries; it refuses to write a repository another store wrote last until `backup continue`; a node too old for restore orders is not sent such a volume; and a new, empty volume backs up as empty."

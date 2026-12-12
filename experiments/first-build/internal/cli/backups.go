@@ -88,7 +88,11 @@ func PrintVolume(w io.Writer, vv api.VolumeView) {
 		fmt.Fprintf(w, "  failures  %d in a row; the node said: %s\n", rec.Failures, rec.LastError)
 	}
 	if rec != nil && rec.MadeFrom != "" {
-		fmt.Fprintf(w, "  made from backup %s, taken %s\n", rec.MadeFrom, rec.MadeFromAt)
+		by := "written by store " + rec.MadeFromStore
+		if rec.MadeFromStore == "" || rec.MadeFromStore == "none" {
+			by = "which names no store that wrote it"
+		}
+		fmt.Fprintf(w, "  made from backup %s, taken %s, %s\n", rec.MadeFrom, rec.MadeFromAt, by)
 	}
 }
 

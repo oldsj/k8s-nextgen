@@ -7,7 +7,8 @@
 # secrets beside it to adopt, and applies A's saved declarations with apply --recover: each
 # backed-up volume is made from its newest backup, and each workload but the database is held.
 # B does not write into A's repositories until backup continue says it carries on from A; then
-# A, started again, does not write into them either.
+# A, started again, does not write into them either. Last, B's fake node, speaking protocol 13
+# at most, is sent neither a volume to be made from a backup nor its instances (L6.11, added).
 #
 #   scripts/backup-restore.sh
 #   NEXTGEN=/path/to/nextgen scripts/backup-restore.sh      # a prebuilt binary
@@ -34,6 +35,11 @@
 #     error[R0308] ...", "R0308 ends";
 #   - apply --recover's lines "recover: volume NAME: from_backup newest" and "recover: workload
 #     NAME: hold recovering", and backup continue's plan line "it lets N volumes write: ...".
+#   - fake run --protocol 10-13, the fake node's DIR/volumes/ID (the backup's identifier when
+#     made from one, else empty) and DIR/instances.json; the server's line "node N: volume V,
+#     to be made from backup B, is not sent to node N, ..." and node NAME's "not served" line;
+#   - volume replace --empty keeps the volume's backup, backup_every and backup_keep, which get
+#     --field prints as on, milliseconds and a number.
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -47,7 +53,7 @@ KEY=$WORK/root.key # the root key: A's, kept by hand, and given to B (the recove
 TGT=$WORK/target   # the fake target, the folder both fake nodes write
 TARGET=https://backup.example.com/nextgen
 T=root/home
-SCRIPT="pg=listen:5432,app=listen:8080,notes=listen:8081"
+SCRIPT="pg=listen:5432,app=listen:8080,notes=listen:8081,late=listen:8082"
 STEP="" PASSED=0 OUT="" CODE=0
 PID_a="" PID_b="" NPID_a="" NPID_b="" OWNER_a="" OWNER_b=""
 D="" TOK="" TOKEN_owner=""
@@ -208,10 +214,14 @@ elif cmd == "volume":  # volume NAME FROM [REPLACEMENTS]: a volume made from bac
     if len(args) > 2:
         f["replacements"] = int(args[2])
     out(put("volume", args[0], f))
-elif cmd == "notes":  # notes FROM: volume notes made from backup FROM, and a workload on it
-    out(put("volume", "notes", {"class": "pinned", "size": "1Gi", "from_backup": args[0]}),
+elif cmd == "notes":  # notes FROM: volume notes made from backup FROM, its backup declared, and a workload on it
+    out(put("volume", "notes", {"class": "pinned", "size": "1Gi", "from_backup": args[0], "backup": "on", "backup_every": "2h", "backup_keep": 3}),
         put("workload", "notes", {"image": BUSY, "ports": [{"port": 8081}],
                                   "mounts": [{"volume": "notes", "path": "/notes"}]}))
+elif cmd == "late":  # volume late made from its newest backup, and a workload on it
+    out(put("volume", "late", {"class": "pinned", "size": "1Gi", "from_backup": "newest"}),
+        put("workload", "late", {"image": BUSY, "ports": [{"port": 8082}],
+                                 "mounts": [{"volume": "late", "path": "/late"}]}))
 elif cmd == "word":  # word NAME: in the line on stdin, the word after NAME
     w = sys.stdin.read().split()
     print(w[w.index(args[0]) + 1] if args[0] in w else "")
@@ -484,6 +494,7 @@ say "  last_error: $ERR"
 nx 0 volume replace notes --empty --tenant $T
 nx 0 get volume notes --tenant $T --field from_backup
 [ -z "$OUT" ] || [ "$OUT" = '""' ] || fail "replace --empty left from_backup $OUT"
+KEPT=""; for f in backup backup_every backup_keep; do nx 0 get volume notes --tenant $T --field $f; KEPT="$KEPT $f=$OUT"; done; [ "$KEPT" = ' backup=on backup_every=7200000 backup_keep=3' ] || fail "replace --empty did not keep the volume's backup as declared (backup on, every 2h, keep 3):$KEPT"
 end=$((SECONDS + 30))
 until [ "$(vf notes ready)" = ready ]; do
 	[ "$SECONDS" -ge "$end" ] && fail "notes is not ready, empty, 30 s after the replace: $(vf notes ready)"
@@ -493,7 +504,55 @@ py volume notes newest 1 >"$WORK/notes-from.json"
 nx 2 apply -f "$WORK/notes-from.json" --tenant $T
 need "R0309"
 say "  $(say "$OUT" | grep -F R0309 | head -1)"
-say "PASS L6.7 (added) a volume ordered from a backup the target lacks is not made, and its workload does not start; volume replace --empty clears from_backup and it starts empty; from_backup on a volume its node made is refused [made]"
+say "PASS L6.7 (added) a volume ordered from a backup the target lacks is not made, and its workload does not start; volume replace --empty clears from_backup, keeps backup, backup_every and backup_keep, and it starts empty; from_backup on a volume its node made is refused [made]"
+
+# ======================================================================================
+step "L6.11 (added) A node below protocol 14 is sent no volume to be made from a backup"
+# fake-b again, speaking protocol 13 at most: it takes no restore order, and would make a volume
+# sent to it empty. Volume late names the newest backup in its repository (a copy of pg-data's
+# at the fake target), and workload late mounts it.
+kill -TERM "$NPID_b" 2>/dev/null; wait "$NPID_b" 2>/dev/null
+cp "$REPO_PG" "$TGT/root.home.late.json"
+LNEW=$(py newest "$TGT/root.home.late.json" | cut -d' ' -f1)
+NEXTGEN_TOKEN="$(cat "$WORK/token.node.b")" "$BIN" fake run --server "http://$(cat "$WORK/b/nextgen.addr")" --node fake-b \
+	--dir "$WORK/fake.b" --script "$SCRIPT" --protocol 10-13 >>"$WORK/fake.b13.log" 2>&1 &
+NPID_b=$!
+inlog 30 "$WORK/fake.b13.log" "welcomed "
+py late >"$WORK/late.json"
+nx 0 apply -f "$WORK/late.json" --tenant $T --no-wait
+nx 0 get volume late --tenant $T --field id
+LID=$OUT
+NODE_L=$(waitf 30 "late placed" vf late instance.node)
+[ "$NODE_L" = fake-b ] || fail "late is placed on $NODE_L"
+LIID=$(vf late instance.id)
+W13="volume home/late, to be made from backup newest, is not sent to node fake-b, nor the instances that attach it (late/0): its agent speaks protocol version 13, below 14, takes no restore order, and would make the volume empty; it is sent once the agent is upgraded"
+inlog 20 "$D.out" "node fake-b: $W13"
+nx 0 node fake-b
+need "not served   volume home/late, to be made from backup newest, is not sent to node fake-b" "node fake-b"
+NODEL=$(say "$OUT" | grep -F 'not served   volume home/late')
+sleep 3
+[ -e "$WORK/fake.b/volumes/$LID" ] && fail "fake-b at protocol 13 made volume late: \"$(cat "$WORK/fake.b/volumes/$LID")\" (empty when it holds nothing)"
+grep -q "^restore home/late " "$WORK/fake.b/orders" 2>/dev/null && fail "fake-b at protocol 13 noted a restore order of late"
+grep -qF "$LIID" "$WORK/fake.b/instances.json" 2>/dev/null && fail "fake-b at protocol 13 was sent late's instance $LIID"
+[ "$(vf late ready)" = ready ] && fail "late is ready on a node at protocol 13"
+say "  the server's log: node fake-b: ${W13:0:150}..."
+say "  node fake-b:$(say "$NODEL" | cut -c1-120)..."
+say "  3 s later: fake-b has no volume late ($LID) and was sent no instance of late; late is not ready"
+# The agent upgraded: at 14 the volume goes with its restore order, and late starts on it.
+kill -TERM "$NPID_b" 2>/dev/null; wait "$NPID_b" 2>/dev/null
+fake_up b
+inlog 30 "$WORK/fake.b/orders" "restore home/late run $LID backup newest"
+end=$((SECONDS + 30))
+until [ "$(vf late ready)" = ready ]; do
+	[ "$SECONDS" -ge "$end" ] && fail "late is not ready 30 s after fake-b speaks protocol 14: $(vf late ready)"
+	sleep 0.2
+done
+LB=$(cat "$WORK/fake.b/volumes/$LID" 2>/dev/null)
+[ "$LB" = "$LNEW" ] || fail "at protocol 14 volume late holds \"$LB\", not the newest backup at its repository, $LNEW"
+nx 0 node fake-b
+lacks "volume home/late" "node fake-b"
+say "  at protocol 14: the restore order of late reached fake-b, late was made from backup ${LB:0:12}... and is ready; node fake-b says nothing is withheld"
+say "PASS L6.11 (added) a node below protocol 14 is sent neither a volume to be made from a backup nor the instances that attach it, and the server and node fake-b say why; at 14 the volume goes with its restore order and is made from the backup"
 
 # ======================================================================================
 step "L6.6 is not run here"

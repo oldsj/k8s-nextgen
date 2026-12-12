@@ -25,7 +25,8 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -43,7 +44,6 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
 	"github.com/oldsj/k8s-nextgen/internal/restic"
-	"github.com/oldsj/k8s-nextgen/internal/secrets"
 )
 
 const restoreCutWords = "the run was cut: the process running it stopped before it ended; the half-made volume is formatted again and the restore starts over at the next try"
@@ -151,7 +151,7 @@ func RunRestore(j RestoreJob) nodeproto.BackupRun {
 		return fail("the target holds no backup of %s; nothing was made, and nothing starts empty", j.Name)
 	case errors.As(err, &re) && re.Kind == restic.KindWrongKey:
 		return fail("the backups of %s do not open under this cluster's key (identifier %s); nothing was made, and nothing starts empty",
-			j.Name, secrets.BackupKeyID(j.Repo.Key))
+			j.Name, backupKeyID(j.Repo.Key))
 	case err != nil:
 		return fail("not made from a backup: %v", err)
 	}
@@ -178,7 +178,12 @@ func RunRestore(j RestoreJob) nodeproto.BackupRun {
 	j.logf("restore run %s of %s: restoring backup %s taken %s", j.Run, j.Name, short(snap.ID), snap.Time.UTC().Format(time.RFC3339))
 	data := filepath.Join(j.Mount, volume.DataDir)
 	t1 := time.Now()
-	if err := c.Restore(ctx, snap.ID, data); err != nil {
+	if tagValue(snap.Tags, "empty") == "1" {
+		// The backup of an empty volume (backup.go): its marker is not restored.
+		if err := os.Mkdir(data, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+			return fail("making the data directory of an empty volume: %v", err)
+		}
+	} else if err := c.Restore(ctx, snap.ID, data); err != nil {
 		return fail("restoring backup %s of %s: %v", short(snap.ID), j.Name, err)
 	}
 	secs := time.Since(t1).Seconds()
@@ -357,37 +362,13 @@ func (ag *Agent) restoreSet(r nodeproto.BackupRun) {
 	}
 }
 
-// testRestoreOrders is a TEST HOOK, for scripts/backup-node.sh restore, until L6 has the control
-// plane send restore orders: with NEXTGEN_TEST_HOOKS=1 and NEXTGEN_TEST_RESTORE_ORDERS=FILE, FILE
-// is a JSON object from a volume's name ("home/pg-data") to a restore order
-// (nodeproto.RestoreOrder), and each active volume of the Assign that the control plane says is
-// new, has no order of its own and is named there gets that order, with the volume's identity as
-// the run when FILE gives none. FILE is read at each Assign. FILE holds a repository key and a
-// credential: the rewrite keeps this hook out of anything that ships.
-func testRestoreOrders(vols []nodeproto.Volume) []nodeproto.Volume {
-	f := os.Getenv("NEXTGEN_TEST_RESTORE_ORDERS")
-	if os.Getenv("NEXTGEN_TEST_HOOKS") != "1" || f == "" {
-		return vols
-	}
-	b, err := os.ReadFile(f)
-	if err != nil {
-		return vols
-	}
-	var orders map[string]nodeproto.RestoreOrder
-	if json.Unmarshal(b, &orders) != nil {
-		return vols
-	}
-	out := append([]nodeproto.Volume(nil), vols...)
-	for i := range out {
-		x := &out[i]
-		o, ok := orders[x.Name]
-		if !ok || x.Restore != nil || x.State != "active" || x.Existing {
-			continue
-		}
-		if o.Run.IsZero() {
-			o.Run = x.ID
-		}
-		x.Restore = &o
-	}
-	return out
+// backupKeyID names a repository's key without revealing it: 16 hex digits of a SHA-256 of the
+// label "nextgen backup repository key id\x00" followed by the key. It must equal
+// secrets.BackupKeyID, which the control plane and `nextgen backup key check` print. It is
+// written out here so that the agent does not import internal/secrets, and with it the store
+// (the import rule in scripts/stage4.sh). If the two differ, scripts/backup-node.sh restore fails
+// at L5.3, which looks for backup key check's identifier in the agent's wrong-key line.
+func backupKeyID(k []byte) string {
+	h := sha256.Sum256(append([]byte("nextgen backup repository key id\x00"), k...))
+	return hex.EncodeToString(h[:8])
 }

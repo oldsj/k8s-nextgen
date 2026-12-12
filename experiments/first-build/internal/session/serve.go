@@ -612,6 +612,49 @@ func (r *Registry) setFramed(node string, now map[ident.ID]Framed) []ident.ID {
 	return changed
 }
 
+// withholdRestores leaves out of the set each volume to be made from a backup that has no
+// restore order in it, and every instance that attaches the volume (plans/lose-the-machine.md,
+// "Build log: bakL6b"). An agent below protocol 14 takes no restore order, and an agent at 14
+// sent the volume without one (its credential or key could not be read, backups.go) would do
+// the same: make the volume empty, and start its instances on it. Nothing of the volume is made
+// on the node and none of those instances start there; each such volume is one line, for the
+// log and `node NAME`, until the order can go. It runs after backupOrders has filled the orders.
+func withholdRestores(node string, protocol int, restoring []view.BackupOrderRef, vols *[]nodeproto.Volume, set *[]nodeproto.Assignment) []string {
+	var out []string
+	drop := map[ident.ID]bool{}
+	for _, ref := range restoring {
+		vol := (*vols)[ref.Volume]
+		if vol.Restore != nil || drop[vol.ID] {
+			continue
+		}
+		drop[vol.ID] = true
+		var names []string
+		for _, a := range *set {
+			if slices.ContainsFunc(a.Volumes, func(at nodeproto.Attach) bool { return at.Volume == vol.ID }) {
+				names = append(names, a.Name)
+			}
+		}
+		insts := "no instance attaches it yet"
+		if len(names) > 0 {
+			insts = "nor the instances that attach it (" + strings.Join(names, ", ") + ")"
+		}
+		why := fmt.Sprintf("its agent speaks protocol version %d, below %d, takes no restore order, and would make the volume empty; it is sent once the agent is upgraded",
+			protocol, nodeproto.BackupSince)
+		if protocol >= nodeproto.BackupSince {
+			why = "its restore order could not be made (the line before says why), and without it the node would make the volume empty; it is sent once the order can be made"
+		}
+		out = append(out, fmt.Sprintf("volume %s, to be made from backup %s, is not sent to node %s, %s: %s", vol.Name, ref.Restore, node, insts, why))
+	}
+	if len(drop) == 0 {
+		return nil
+	}
+	*vols = slices.DeleteFunc(*vols, func(v nodeproto.Volume) bool { return drop[v.ID] })
+	*set = slices.DeleteFunc(*set, func(a nodeproto.Assignment) bool {
+		return slices.ContainsFunc(a.Volumes, func(at nodeproto.Attach) bool { return drop[at.Volume] })
+	})
+	return out
+}
+
 // assign sends the node's assignment set if it differs from the last one sent.
 func (r *Registry) assign(n *node, c *conn) {
 	v, err := r.o.Store.Read(r.ctx, r.o.Budget)
@@ -628,9 +671,10 @@ func (r *Registry) assign(n *node, c *conn) {
 		vols, err = view.NodeVolumes(v, r.k, n.name)
 	}
 	// The backup runs ordered of this node's volumes (backups.go), for an agent that can take
-	// the order.
+	// the order. They are read for every session: a volume to be made from a backup is sent
+	// only with its restore order (withholdRestores).
 	var backups []view.BackupOrderRef
-	if err == nil && c.protocol >= nodeproto.BackupSince {
+	if err == nil {
 		backups, err = view.BackupOrders(v, r.k, vols)
 	}
 	// Sign-in at the gateway (plans/c4-sign-in.md). An agent that does not say it enforces a
@@ -718,6 +762,20 @@ func (r *Registry) assign(n *node, c *conn) {
 		c.KeyPEM = string(key)
 		certs = append(certs, c)
 	}
+	// The orders this session can take, then each volume to be made from a backup that would
+	// go without its order is left out, with the instances that attach it, before any secret
+	// of theirs is read.
+	var restoring []view.BackupOrderRef
+	for _, b := range backups {
+		if b.Restore != "" {
+			restoring = append(restoring, b)
+		}
+	}
+	if c.protocol < nodeproto.BackupSince {
+		backups = nil
+	}
+	r.backupOrders(n, backups, vols)
+	withheld = append(withheld, withholdRestores(n.name, c.protocol, restoring, &vols, &set)...)
 	// Secret values go to this node only: the set holds the instances placed on it and no
 	// others. A version that cannot be read is sent as an error, which holds no value, and the
 	// node does not start the instance.
@@ -754,7 +812,6 @@ func (r *Registry) assign(n *node, c *conn) {
 			}
 		}
 	}
-	r.backupOrders(n, backups, vols)
 	// The last set sent is remembered as a digest, so no second copy of a key or a secret's
 	// value is kept for the comparison.
 	signIns := r.signIns(n, sis, signKey, withheld, c.protocol)

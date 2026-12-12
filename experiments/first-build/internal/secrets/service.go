@@ -242,6 +242,13 @@ func (s *Service) Set(ctx context.Context, p authz.Principal, r SetRequest, plan
 	if err != nil {
 		return rep, err
 	}
+	return s.setLocked(ctx, p, r, planOnly, rep, named, total, cur)
+}
+
+// setLocked is Set once the request is checked and the secret read, with s.mu held: adopt
+// reads the secret, refuses one that exists, and writes it under the one lock.
+func (s *Service) setLocked(ctx context.Context, p authz.Principal, r SetRequest, planOnly bool, rep Reply, named map[string]string, total int, cur current) (Reply, error) {
+	var err error
 	had := []string{}
 	if last, ok := cur.version(cur.latest); ok {
 		had = last.FieldNames()
@@ -356,6 +363,11 @@ func (s *Service) Set(ctx context.Context, p authz.Principal, r SetRequest, plan
 		merged[f] = g
 		defer clear(g)
 	}
+	// The sealed map of tenants learns this tenant's path, kept by the same write as the value
+	// (plans/recoverable.md, A2).
+	s.Provider.mu.Lock()
+	s.Provider.noteTenant(cur.tenant.ID, cur.tenant.Path)
+	s.Provider.mu.Unlock()
 	if err := s.Provider.Put(cur.tenant.ID, r.Name, next, merged); err != nil {
 		return rep, err
 	}

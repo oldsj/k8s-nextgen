@@ -24,6 +24,7 @@ const SecretUsage = `secret set NAME [FIELD | FIELD=@FILE | FIELD=- ...] --tenan
 secret unset NAME FIELD... --tenant T [--stage] [--plan] [--json]
 secret generate NAME [FIELD] --tenant T [--stage] [--plan] [--json]
 secret import NAME --env-file F --tenant T [--stage] [--plan] [--json]
+secret adopt [NAME...] --tenant T [--version N] [--plan] [--json]
 secret roll NAME --tenant T [--plan] [--json]
 secret destroy NAME --version N --tenant T [--plan] [--json]
 secret show NAME --tenant T [--json]
@@ -47,7 +48,7 @@ func Secret(args []string) int {
 	exact := fs.Bool("exact", false, "keep every byte of each value, a trailing newline included")
 	asJSON := fs.Bool("json", false, "print the reply as JSON")
 	envFile := fs.String("env-file", "", "import: a file of KEY=value lines")
-	version := fs.Int64("version", 0, "destroy, reveal: the version")
+	version := fs.Int64("version", 0, "destroy, reveal: the version; adopt: the earlier store's version to take")
 	cf := connFlags(fs)
 	pos, err := Parse(fs, args[1:])
 	if err != nil || *tenant == "" {
@@ -101,7 +102,7 @@ func Secret(args []string) int {
 			return usageErr("secret", "usage: secret destroy NAME --version N --tenant T")
 		}
 		op = api.SecretOp{Op: "destroy", Version: *version}
-	case "show", "list", "reveal":
+	case "show", "list", "reveal", "adopt":
 	default:
 		return usageErr("secret", "usage:\n"+SecretUsage)
 	}
@@ -112,6 +113,30 @@ func Secret(args []string) int {
 	cx, cancel := ctx()
 	defer cancel()
 	switch verb {
+	case "adopt":
+		if *version < 0 || *version > 0 && len(pos) != 1 {
+			return usageErr("secret", "usage: secret adopt [NAME...] --tenant T [--version N] [--plan]; --version takes one name")
+		}
+		rep, err := c.SecretAdopt(cx, tp, secrets.AdoptRequest{Names: pos, Version: *version}, *planOnly)
+		if err != nil {
+			return fail(err)
+		}
+		rejected := false
+		for _, a := range rep.Adopted {
+			rejected = rejected || len(a.Plan.Rejections) > 0
+		}
+		if *asJSON {
+			code := printJSON(rep)
+			if rejected {
+				return ExitRejected
+			}
+			return code
+		}
+		printAdopt(Out, rep, *planOnly)
+		if rejected {
+			return ExitRejected
+		}
+		return ExitOK
 	case "show":
 		if !need(1, 1) {
 			return usageErr("secret", "usage: secret show NAME --tenant T")
@@ -268,6 +293,46 @@ func printSecretReply(w io.Writer, verb string, rep secrets.Reply, stripped []st
 				fmt.Fprintf(w, "  %s %s: held at %d (declared), latest is %d; does not move\n", s.Kind, s.Name, s.Version, sp.To)
 			}
 		}
+	}
+}
+
+// printAdopt prints what `secret adopt` found and did, or with plan would do. It never prints
+// a value: names, version numbers and field names only.
+func printAdopt(w io.Writer, rep secrets.AdoptReply, planOnly bool) {
+	fmt.Fprintf(w, "the earlier store's file (%s) offers %d secrets for tenant %s:\n", rep.From, len(rep.Offers), rep.Tenant)
+	for _, o := range rep.Offers {
+		vs := make([]string, len(o.Versions))
+		for i, n := range o.Versions {
+			vs[i] = fmt.Sprint(n)
+		}
+		line := fmt.Sprintf("  %s/%s: versions held %s; takes %d", rep.Tenant, o.Name, strings.Join(vs, ", "), o.Take)
+		if len(o.Fields) > 0 {
+			line += "; fields " + strings.Join(o.Fields, ", ")
+		}
+		if o.Refused != "" {
+			line += "; not adopted: " + o.Refused
+		}
+		fmt.Fprintln(w, line)
+	}
+	would := ""
+	if planOnly {
+		would = "would be "
+	}
+	for i, a := range rep.Adopted {
+		if len(a.Plan.Rejections) > 0 {
+			PrintPlan(w, rep.Tenant, a.Plan)
+			continue
+		}
+		fmt.Fprintf(w, "secret %s/%s: %sadopted as version %d, imported, from the earlier store's version %d\n", a.Tenant, a.Secret, would, a.Version, rep.Taken[i])
+		for _, f := range a.Fields {
+			fmt.Fprintf(w, "  field %s: %s\n", f.Field, f.Action)
+		}
+		if a.Result != nil {
+			PrintResult(w, *a.Result)
+		}
+	}
+	if len(rep.Adopted) == 0 {
+		fmt.Fprintln(w, "nothing "+would+"adopted")
 	}
 }
 

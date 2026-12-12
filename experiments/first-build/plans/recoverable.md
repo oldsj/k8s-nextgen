@@ -162,3 +162,117 @@ A hold on a tenant; a hold set by the control plane itself after `nextgen restor
 - That `agent clean` stops every execution and unmounts nothing it should not was taken from `install.sh`'s comments, not from the agent's code.
 - LVM's tag characters were not checked on a machine. An object's name is lower-case letters, digits and hyphens (`internal/kinds/validate.go:16`) and a path joins names with `/`, which tags are expected to allow.
 - design.md and ADRs 0006, 0019 and 0029 were searched for adoption and holds, not read through. Nothing found there describes a hold on a workload or the adoption of a volume by a fresh store.
+
+## Build log: A2
+
+### What was built
+
+- **The sealed file says what it holds.** `secrets.sealed` gains `tenants`: a JSON map of tenant identity to tenant path, sealed under the root key with its own additional data ("nextgen secrets tenants"). The format stays 2; an older build ignores the field and drops it at its next write. The map is filled at each start from every live tenant (`Service.KeepTenants`, called by the server before any controller starts), and kept current at each write: `Set`, which every person's, agent's and controller's write goes through, records the tenant's path in the same save as the value. A deleted tenant's entry is kept, as its values are. `Open` and `OpenSealed` open the map, and refuse a file whose map does not open under the key.
+- **A kept key starts a new file.** With an earlier store's sealed file in the store's directory as `secrets.adopt`, `Open` reads it under the root key at every start, with the provider file's refusals (format, key id, the check value, and now the map). With no `secrets.sealed` beside a key that exists, it then makes a new, empty `secrets.sealed` under the same key, where the refusal of fact 10 stood. Without `secrets.adopt` that refusal stands, and its sentence now names `secrets.adopt` as the way to start a fresh store from an earlier store's secrets. `secrets.adopt` with no key at all is refused too: a new key would not open it. At start the server says it made the file under the kept key, and how many values and tenants `secrets.adopt` holds.
+- **`nextgen secret adopt [NAME...] --tenant T [--version N] [--plan] [--json]`**, served by `POST /v1/secret/adopt/plan` and `/apply`. It lists what `secrets.adopt` offers for the tenant's path: each name, the versions whose values it holds, the version it takes and that version's field names, and why a name would not be adopted. No value. It takes the highest version held unless `--version` names one; `--version` takes exactly one name. It writes version 1 of a new secret, `how: imported`, by whoever ran it, through `Set` under the secret service's one lock, so no other write can make the name exist between the check and the write. Every name is checked before anything is written, and any refusal writes nothing: a reserved name in the root tenant (P0507), a name the store has, a name the file does not offer, a version it does not hold, a name held under two identities that both had the path, a file with no map, a store with no `secrets.adopt`. With no name it takes every name the file offers but the reserved ones, and is refused whole if one of them is refused; with `--plan` and no name it lists them all.
+- **`scripts/recoverable-secrets.sh`**, on the laptop alone, no node: a first store with tenant home, `pg` generated twice (version 2, rolled) and `api-key` set and then set again with `--stage` (version 2 staged, version 1 running); the server stopped; a fresh store directory with the kept key and the old file as `secrets.adopt`. Steps 1.7 and 1.8 in the plan's words, and five refusals, R1 to R5.
+
+### Files
+
+- `internal/secrets/file.go`: `AdoptName`; `fileData.Tenants`; `File.tenants`, `adopt` and `made`; `Open`'s new cases; `openTenants`, `noteTenant`, `KeepTenants`; `save` seals the map.
+- `internal/secrets/restore.go`: `OpenSealed` split into `parseSealed`, which `Open` uses for `secrets.adopt`; the map is opened there.
+- `internal/secrets/adopt.go` (new): `AdoptRequest`, `Offer`, `AdoptReply`, `File.Adopting`, `File.offers`, `Service.Adopt`, `Service.KeepTenants`.
+- `internal/secrets/service.go`: `Set` split into `Set` and `setLocked`; the map learns the tenant before `Put`.
+- `internal/api/server.go` (two routes), `internal/api/secrets.go` (`secretAdopt`), `internal/api/client.go` (`SecretAdopt`).
+- `internal/cli/secret.go`: the verb, its usage line and `printAdopt`.
+- `cmd/nextgen/server.go`: `KeepTenants` at start, and the two lines about `secrets.adopt`.
+- `scripts/recoverable-secrets.sh` (new).
+
+Not touched: `internal/kinds/seed.go`, `internal/kinds/release.go`, `internal/nodeproto`, the release number, any pin, `internal/agent/**`, `scripts/home-trial/install.sh`, `scripts/home-stand.sh`, `scripts/recoverable.sh`.
+
+### Differences from the plan, and why
+
+1. **The steps are in a script of their own**, `scripts/recoverable-secrets.sh`, not in `scripts/recoverable.sh`, which the A1 builder writes at the same time. When A1 merges, 1.7 and 1.8 move into it after 1.6, against the stand's Postgres, and 1.9 follows.
+2. **`install.sh fresh` is not changed** (another builder holds the file). The wiring the plan names (the key kept in place, the old file put at `secrets.adopt`, each secret's running version read before the old server stops and passed with `--version`, adopt before the declarations in place of `secret generate`) comes after A1 merges. The command has what it needs: `--version` for one name.
+3. **A reserved name is refused in the root tenant only.** The names are reserved there and nowhere else (`derive.ReservedSecret`, `view.OwnSecret`): `tls-x` in a tenant below the root is an ordinary name today, and adopt treats it as one.
+4. **No name means every name but the reserved ones.** The plan's `[NAME...]` does not say. It is refused whole if one is refused, so a partial adoption names its secrets.
+5. **`secrets.adopt` without a key is refused.** Not in the plan. Without this case the first start would make a new key and then refuse the file under it as a wrong key, leaving the new key behind.
+6. **The refusal codes are reused, not new**: S0406 (HTTP 400) for every adopt refusal but the reserved name, which is P0507, the code for the control plane's own secret. The brief forbids allocating a code. "A name the store has" is a conflict and may want its own code and 409; asked in the hand-back.
+
+### Shortcuts
+
+- **The map is sealed again at every save** with a fresh nonce, though it changes rarely: one seal more per write, well inside the 2^32 seals per key the file already counts on.
+- **One changeset per adopted secret.** Every refusal is checked first, so only a failure of admission or of the provider's write part way leaves the earlier names adopted and the later not; the reply lists what was written.
+- **The server holds `secrets.adopt` in memory** for as long as it runs, and reads it at every start while the file is there.
+
+### Pins
+
+None changed. No seed change, no release raise, no node-protocol change. The sealed file's format stays 2.
+
+### Results
+
+One run each, on the laptop, loopback only, from `experiments/first-build`, base `4f22f51`.
+
+- `scripts/recoverable-secrets.sh`, NEXTGEN unset: PASS R1, PASS R2, PASS 1.7, PASS 1.8, PASS R3, PASS R4, PASS R5, PASS. The lines it judged:
+  - before the fresh store: the sealed file holds `"tenants":"…"`, and the path `root/home` is not in it in clear; `secret adopt` on the first store: "error[S0406] this store's directory holds no secrets.adopt, so there is nothing to adopt. …".
+  - R1: "secrets: …/no-adopt/secrets.sealed is missing, but the root key … exists: … to start a fresh store that adopts an earlier store's secrets, put its sealed file in this directory as secrets.adopt (nothing was changed)"; no `secrets.sealed` made.
+  - R2: "secrets: …/wrong/secrets.adopt, an earlier store's sealed file: the sealed file was sealed under key …, and the key given is key …: a wrong key (nothing was changed)"; no `secrets.sealed` made.
+  - 1.7: the server's "secrets: a new secrets.sealed was made under the kept root key, the key secrets.adopt is sealed under" and "secrets: secrets.adopt, an earlier store's sealed file, opens under the root key: 4 values in 2 tenants by path; …"; the plan "root/home/api-key: versions held 1, 2; takes 2; fields value" and "root/home/pg: versions held 1, 2; takes 2; fields value"; nothing written by the plan.
+  - 1.8: "secret root/home/pg: adopted as version 1, imported, from the earlier store's version 2"; `secret show pg`: "v1  …  owner  imported  fields: value"; `api-key --version 1` adopted from the earlier version 1; both SHA-256s equal the first store's, also after a restart of the fresh store, which did not make its file again.
+  - 1.7 and 1.8: none of the three values (pg v2, api-key v1 and v2) in any reply, either server's log, or any file of the work directory but the binary and the sealed files.
+  - R3: "error[P0507] secret acme-account in the root tenant is reserved for controller:certificates, the control plane's own: nobody adopts it, and controller:certificates makes its own"; also refused for `tls-www` with `--plan`.
+  - R4: "error[S0406] secret pg is not adopted: this store has a secret pg already (latest version 1, writer owner)"; pg still at v1.
+  - R5: the first store's file with `tenants` removed, as `secrets.adopt`: "error[S0406] secrets.adopt holds no map of tenants: a build before this one wrote it last, … Start the earlier store once with this build, which fills the map, …".
+- `scripts/precheck.sh scripts/recoverable-secrets.sh`, NEXTGEN unset: build, vet, imports, stage1 (51 s), stage1-symlink (56 s), recoverable-secrets (10 s), PRECHECK PASS.
+- **A release 6 store from the base build**, by hand with a scratch script: the base build (`4f22f51`) makes a store with tenant home and a generated pg, and writes no map; this build starts on that store and its sealed file, and fills the map at start; a fresh store with that file as `secrets.adopt` adopts pg, and the SHA-256 is the same. The other way: the base build opens a sealed file this build wrote, map and all, and reveals the same bytes.
+- **Each new sub-step broken once**, each break run through the script and then restored:
+  - 1.7, `secrets.adopt` not kept on the new file (`adopt: nil`): FAIL in 1.7, "the server did not say it made a new file".
+  - 1.7, the map not kept at a write (the `noteTenant` line in `Set` removed): FAIL in 1.7, the plan lacks "root/home/pg: versions held 1, 2; …"; only the root tenant was in the map at start.
+  - 1.8, `Imported` not set: FAIL in 1.8, "pg v1 is not imported by owner".
+  - R1, the missing-file refusal skipped: FAIL in R1, "the server started". This break first hung the script, whose refusal check waited for the server to exit; the check now gives a start 10 s and fails if the server is ready.
+  - R2, the error of opening `secrets.adopt` ignored: FAIL in R2, "the server started".
+  - R3, the reserved-name check removed: FAIL in R3, the reply was "secrets.adopt offers no secret acme-account …".
+  - R4, the exists check removed: FAIL in R4, "was not refused" (it would have written pg v2).
+  - R5, the no-map check removed: FAIL in R5, "was not refused" (it offered nothing).
+- `nice -n 19 go test -p 2` on the four packages touched: no test files. `go run ./cmd/nextgen debug seed --check`: `ok sha256:0ee8a35926254fc005c1d6fd2935f6a1545ff90328cc40ee8e15ffcc8a880f71`, unchanged.
+- `gofmt -l cmd internal`: nothing.
+
+### Limits
+
+- **The highest version held is not always the running one.** It may be staged and never rolled (What could go wrong 3; the script's `api-key`), or a version a set wrote to the file whose changeset then failed, which the earlier store never named. Without the earlier server nothing tells them apart. The plan lists every version held; `--version` picks one.
+- **A file last written by an older build has no map**, and adopt refuses it with the way on (R5): start the earlier store once with this build. An older build that writes the file after that drops the map again until this build's next start.
+- **`secrets.adopt` is not in a backup.** `backup.sh` copies `secrets.sealed` only. What was adopted is in the fresh store's own file and is backed up; what was not is offered only while `secrets.adopt` is in the directory. Nothing removes it: it holds the earlier store's values under the same key, as a backup of that store does, and taking it away once adoption is done is the owner's step.
+- **A controller's own secret below the root is not known by name.** The sealed file does not record writers, so only the root tenant's reserved names are refused.
+- **A tenant path that changed between the stores** is a different tenant (What could go wrong 6). A name held under two identities with one path is refused.
+- **Who may adopt** is whoever admission lets set a secret in the tenant, an agent included; the version records the agent. A version adopted by an agent is a value the agent moved and was never shown, as with `secret set` from a file.
+- **One run on the laptop**, one member, no node. The value reaching a workload, and 1.9, are not shown.
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (design). The map holds every live tenant, filled at start, and keeps a deleted tenant's entry.** The sealed file now names tenant paths, which it did not before; sealed, so a copy of the file without the key shows no path. To overturn toward tenants with values only: one filter in `KeepTenants`.
+2. **New: for the owner to overturn (design). `secret adopt` with no name takes every offered name but the reserved ones, all or nothing.**
+3. **New: for the owner to overturn (design). `secrets.adopt` is opened at every start while it is there, and nothing removes it.** To overturn toward one adoption window: the server could refuse to start with it once every offered value is adopted, or rename it; neither is built.
+4. **New: for the owner to overturn (code). `secrets.adopt` with no root key refuses the start**, rather than making a key that cannot open it.
+5. **New: for the owner to overturn (code). Adopt's refusals reuse S0406 and P0507.**
+6. **New: for the owner to overturn (design). An agent may adopt**, as it may set.
+
+### What this means for the ADRs and `CONTEXT.md`
+
+Proposed text, for a documents pass.
+
+**[ADR 0029](../../../docs/adr/0029-secrets.md)** and **`docs/design.md`**, Secrets, after "A restore asks for the root key ...":
+
+> **A fresh store keeps people's secrets under the kept root key.** The provider's file holds, sealed, the path of each tenant its values belong to. A fresh store started with the earlier store's root key and its sealed file beside it opens that file and makes a new one under the same key. `secret adopt` takes a value by tenant path and name and writes it as version 1 of a new secret, imported, by whoever ran it; its plan lists what the earlier file offers, with no value. A name the store has, or one reserved for a controller, is refused. Cost: the earlier file stays beside the store, under the same key, until the owner removes it.
+
+**`CONTEXT.md`**: the plan's decision 11 leaves the word to a documents pass. If "adopt" stays, a sense of its own:
+
+> **Adopt (a secret)**:
+> A fresh store taking a person's secret from an earlier store's sealed file under the same root key, by tenant path and name, as version 1 of a new secret.
+> _Avoid_: import (that is from an env file), restore (that brings back a whole store)
+
+### The invariants the steps prove
+
+1. **No reply, log or file but `reveal`'s holds a value**: the plan and the adopt print names, version numbers and field names; every reply, both servers' logs and every file in the work directory but the sealed files were searched for the three values (1.7, 1.8).
+2. **A value moves from one store to another only under the root key both are sealed under**: a wrong key refuses the start and no file is made (R2); with no `secrets.adopt` the start is refused as before (R1).
+3. **Adopt never writes a version of a secret that exists**: it writes version 1 of a new one, or is refused (R4).
+4. **The control plane's own secrets are not adopted by a person** (R3).
+5. **The bytes are the same**: the adopted version's SHA-256 is the earlier version's, before and after a restart of the fresh store (1.8).
+
+### The feature-table sentence
+
+No row was given. Proposed: "A fresh store on a machine with real data keeps people's secrets: under the kept root key, `secret adopt` takes each by tenant path and name from the earlier store's sealed file, as version 1, imported, and no value is printed."

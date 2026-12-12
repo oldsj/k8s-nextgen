@@ -2,6 +2,7 @@ package secrets
 
 import (
 	"context"
+	"crypto/cipher"
 	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -75,7 +76,13 @@ func OpenSealed(sealed, key []byte) (*File, error) {
 	if err != nil {
 		return nil, err
 	}
-	f := &File{aead: aead, keyID: keyID(key)}
+	return parseSealed(sealed, aead, keyID(key))
+}
+
+// parseSealed reads a sealed file's bytes under a key already loaded, for reading only: it has
+// no path and is never saved.
+func parseSealed(sealed []byte, aead cipher.AEAD, id string) (*File, error) {
+	f := &File{aead: aead, keyID: id}
 	if err := json.Unmarshal(sealed, &f.data); err != nil || f.data.Format != format || f.data.KeyID == "" {
 		return nil, fmt.Errorf("the sealed file is not a format %d provider file with a key id", format)
 	}
@@ -84,6 +91,9 @@ func OpenSealed(sealed, key []byte) (*File, error) {
 	}
 	if pt, err := f.open(f.data.Check, checkAAD); err != nil || string(pt) != checkPT {
 		return nil, fmt.Errorf("the key given does not open the sealed file: a wrong key")
+	}
+	if err := f.openTenants(); err != nil {
+		return nil, fmt.Errorf("the sealed file opens, but %v", err)
 	}
 	if f.data.Values == nil {
 		f.data.Values = map[string]string{}

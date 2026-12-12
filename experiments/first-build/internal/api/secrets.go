@@ -65,6 +65,31 @@ func (s *Server) secretOp(planOnly bool) handler {
 	}
 }
 
+// secretAdopt is POST /v1/secret/adopt/plan and /apply: `secret adopt`, which takes secrets
+// from an earlier store's sealed file by tenant path and name (plans/recoverable.md, A2). The
+// tenant is in the query; the body is a secrets.AdoptRequest, which holds no value, and so does
+// the reply.
+func (s *Server) secretAdopt(planOnly bool) handler {
+	return func(w http.ResponseWriter, r *http.Request, p authz.Principal) error {
+		if s.Secrets == nil {
+			return bad("this server holds no secrets")
+		}
+		tenant := r.URL.Query().Get("tenant")
+		if tenant == "" {
+			return bad("tenant is required")
+		}
+		var req secrets.AdoptRequest
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+			return bad("the body is not an adopt request, or is over 64 KiB")
+		}
+		rep, err := s.Secrets.Adopt(r.Context(), p, tenant, req, planOnly)
+		if err != nil {
+			return secretErr(w, err)
+		}
+		return writeJSON(w, rep)
+	}
+}
+
 // secretReveal is POST /v1/secret/reveal: the one route whose reply holds a value. The server
 // refuses it to an agent's token before anything is read.
 func (s *Server) secretReveal(w http.ResponseWriter, r *http.Request, p authz.Principal) error {

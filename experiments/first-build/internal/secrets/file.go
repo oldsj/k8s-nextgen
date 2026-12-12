@@ -34,6 +34,10 @@ import (
 const (
 	// FileName is the provider's file in the store's directory.
 	FileName = "secrets.sealed"
+	// AdoptName is an earlier store's sealed file, placed in a fresh store's directory so the
+	// fresh store starts under the kept root key and `secret adopt` can take values from it
+	// (plans/recoverable.md, A2). It is read, never written.
+	AdoptName = "secrets.adopt"
 	// RootKeyDir is the root key's default directory when the server runs as root.
 	RootKeyDir = "/etc/nextgen"
 	// MaxValue is the largest value one field holds; MaxVersion the most one version's
@@ -49,6 +53,8 @@ const (
 	keyBytes = 32 // AES-256
 	checkAAD = "nextgen secrets key check"
 	checkPT  = "nextgen secrets"
+	// tenantsAAD is the additional data of the sealed map of tenant identity to tenant path.
+	tenantsAAD = "nextgen secrets tenants"
 )
 
 // File is the default provider: every version's fields sealed together with AES-256-GCM under
@@ -72,6 +78,12 @@ type File struct {
 	// authSeed is the seed of the cluster's authority's key, derived from the root key with
 	// its own label (AuthoritySeed). It is held in memory and never written.
 	authSeed []byte
+	// tenants is the opened map of tenant identity to tenant path (fileData.Tenants).
+	tenants map[string]string
+	// adopt is an earlier store's sealed file under the same root key, opened read only from
+	// AdoptName; nil when the directory holds none. made says this start made the new file.
+	adopt *File
+	made  bool
 }
 
 type fileData struct {
@@ -80,6 +92,13 @@ type fileData struct {
 
 	Check  string            `json:"check"`  // checkPT sealed under the key: a wrong key is found at start
 	Values map[string]string `json:"values"` // address -> key id ":" base64(nonce | ciphertext)
+	// Tenants is the map of tenant identity to tenant path, a JSON object sealed under the key
+	// with its own additional data. A value's address names its tenant by identity only, and a
+	// fresh store gives every tenant a new identity, so this map is what lets a fresh store
+	// find an earlier store's values by tenant path (plans/recoverable.md, A2). The format stays
+	// 2: an older build ignores the map and drops it at its next write, and this build fills it
+	// again at its next start.
+	Tenants string `json:"tenants,omitempty"`
 }
 
 // Open opens the provider in dir with the root key at keyPath. On a first start, when
@@ -90,11 +109,25 @@ type fileData struct {
 //   - the key file is a symbolic link, is owned by another user, is readable by group or
 //     others, or is not 64 hex digits;
 //   - the key does not open the provider file (a wrong key).
+//
+// With an earlier store's sealed file in dir as AdoptName, it is opened under the same root key
+// at every start, and a wrong key or a damaged file is refused as for the provider file. A
+// missing provider file beside a key that exists is then not refused: a new, empty provider
+// file is made under that key (a fresh store that keeps its machine's secrets). Without a key,
+// AdoptName is refused: a new key would not open it.
 func Open(dir, keyPath string) (*File, error) {
 	path := filepath.Join(dir, FileName)
+	adoptPath := filepath.Join(dir, AdoptName)
 	_, ferr := os.Stat(path)
 	_, kerr := os.Stat(keyPath)
+	_, aerr := os.Stat(adoptPath)
+	if aerr != nil && !os.IsNotExist(aerr) {
+		return nil, fmt.Errorf("secrets: %v", aerr)
+	}
+	adopting := aerr == nil
 	switch {
+	case os.IsNotExist(ferr) && os.IsNotExist(kerr) && adopting:
+		return nil, fmt.Errorf("secrets: %s is an earlier store's sealed file, but the root key %s is missing: put the key the earlier store ran with there, or give it with --secret-key; a new key would not open it (nothing was changed)", adoptPath, keyPath)
 	case os.IsNotExist(ferr) && os.IsNotExist(kerr):
 		return create(path, keyPath)
 	case ferr != nil && !os.IsNotExist(ferr):
@@ -103,12 +136,34 @@ func Open(dir, keyPath string) (*File, error) {
 		return nil, fmt.Errorf("secrets: %v", kerr)
 	case os.IsNotExist(kerr):
 		return nil, fmt.Errorf("secrets: the root key %s is missing, but %s exists; restore the key file (nothing was changed)", keyPath, path)
-	case os.IsNotExist(ferr):
-		return nil, fmt.Errorf("secrets: %s is missing, but the root key %s exists: restore the sealed file from the same backup as the store; if the key belongs to another store, give this one its own key with --secret-key (nothing was changed)", path, keyPath)
+	case os.IsNotExist(ferr) && !adopting:
+		return nil, fmt.Errorf("secrets: %s is missing, but the root key %s exists: restore the sealed file from the same backup as the store; if the key belongs to another store, give this one its own key with --secret-key; to start a fresh store that adopts an earlier store's secrets, put its sealed file in this directory as %s (nothing was changed)", path, keyPath, AdoptName)
 	}
 	aead, id, dk, err := loadKey(keyPath)
 	if err != nil {
 		return nil, err
+	}
+	var old *File
+	if adopting {
+		b, err := os.ReadFile(adoptPath)
+		if err != nil {
+			return nil, fmt.Errorf("secrets: %v", err)
+		}
+		if old, err = parseSealed(b, aead, id); err != nil {
+			return nil, fmt.Errorf("secrets: %s, an earlier store's sealed file: %v (nothing was changed)", adoptPath, err)
+		}
+	}
+	if os.IsNotExist(ferr) {
+		// A fresh store under the kept key: a new provider file, empty, under the same key.
+		f := &File{path: path, aead: aead, keyID: id, ownKey: dk.own, authSeed: dk.auth, adopt: old, made: true,
+			tenants: map[string]string{}, data: fileData{Format: format, KeyID: id, Values: map[string]string{}}}
+		if f.data.Check, err = f.seal([]byte(checkPT), checkAAD); err != nil {
+			return nil, err
+		}
+		if err := f.save(); err != nil {
+			return nil, err
+		}
+		return f, nil
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -127,10 +182,62 @@ func Open(dir, keyPath string) (*File, error) {
 	if pt, err := f.open(f.data.Check, checkAAD); err != nil || string(pt) != checkPT {
 		return nil, fmt.Errorf("secrets: the root key %s does not open %s: a wrong key (nothing was changed)", keyPath, path)
 	}
+	if err := f.openTenants(); err != nil {
+		return nil, fmt.Errorf("secrets: %s: %v (nothing was changed)", path, err)
+	}
 	if f.data.Values == nil {
 		f.data.Values = map[string]string{}
 	}
+	f.adopt = old
 	return f, nil
+}
+
+// openTenants opens the sealed map of tenant identity to tenant path, if the file has one.
+func (f *File) openTenants() error {
+	f.tenants = map[string]string{}
+	if f.data.Tenants == "" {
+		return nil
+	}
+	pt, err := f.open(f.data.Tenants, tenantsAAD)
+	if err != nil {
+		return errors.New("its map of tenants does not open under the root key")
+	}
+	if json.Unmarshal(pt, &f.tenants) != nil {
+		return errors.New("its map of tenants opens, but is not a map of identity to path")
+	}
+	return nil
+}
+
+// noteTenant records a tenant's path by its identity, in memory; the next save keeps it. The
+// caller holds f.mu. It says whether the map changed.
+func (f *File) noteTenant(id ident.ID, path string) bool {
+	if f.tenants == nil {
+		f.tenants = map[string]string{}
+	}
+	k := id.String()
+	if f.tenants[k] == path {
+		return false
+	}
+	f.tenants[k] = path
+	return true
+}
+
+// KeepTenants records each tenant's path by its identity in the sealed map, and saves the file
+// if the map changed. An identity not given keeps its entry: a deleted tenant's values stay in
+// the file, and so does its path.
+func (f *File) KeepTenants(ts map[ident.ID]string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	changed := false
+	for id, p := range ts {
+		if f.noteTenant(id, p) {
+			changed = true
+		}
+	}
+	if !changed || f.path == "" {
+		return nil
+	}
+	return f.save()
 }
 
 func create(path, keyPath string) (*File, error) {
@@ -152,7 +259,7 @@ func create(path, keyPath string) (*File, error) {
 	if err != nil {
 		return nil, err
 	}
-	f := &File{path: path, aead: aead, keyID: keyID(k), ownKey: dk.own, authSeed: dk.auth, data: fileData{Format: format, KeyID: keyID(k), Values: map[string]string{}}}
+	f := &File{path: path, aead: aead, keyID: keyID(k), ownKey: dk.own, authSeed: dk.auth, tenants: map[string]string{}, data: fileData{Format: format, KeyID: keyID(k), Values: map[string]string{}}}
 	if f.data.Check, err = f.seal([]byte(checkPT), checkAAD); err != nil {
 		return nil, err
 	}
@@ -361,6 +468,15 @@ func (f *File) Destroy(tenant ident.ID, name string, version int64) error {
 }
 
 func (f *File) save() error {
+	if len(f.tenants) > 0 {
+		pt, err := json.Marshal(f.tenants)
+		if err != nil {
+			return err
+		}
+		if f.data.Tenants, err = f.seal(pt, tenantsAAD); err != nil {
+			return err
+		}
+	}
 	b, err := json.Marshal(f.data)
 	if err != nil {
 		return err

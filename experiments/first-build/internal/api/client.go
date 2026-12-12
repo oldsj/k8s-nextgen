@@ -434,6 +434,29 @@ func (c *Client) Secret(ctx context.Context, tenant, name string, op SecretOp, p
 	return o, nil
 }
 
+// SecretAdopt sends `secret adopt`; with planOnly it only plans. Neither the request nor the
+// reply holds a value.
+func (c *Client) SecretAdopt(ctx context.Context, tenant string, req secrets.AdoptRequest, planOnly bool) (secrets.AdoptReply, error) {
+	var o secrets.AdoptReply
+	path := "/v1/secret/adopt/apply"
+	if planOnly {
+		path = "/v1/secret/adopt/plan"
+	}
+	b, err := json.Marshal(req)
+	if err != nil {
+		return o, err
+	}
+	resp, err := c.do(ctx, http.MethodPost, path, url.Values{"tenant": {tenant}}, bytes.NewReader(b))
+	if err != nil {
+		return o, err
+	}
+	defer resp.Body.Close()
+	if err := json.NewDecoder(resp.Body).Decode(&o); err != nil {
+		return o, fmt.Errorf("%w: %v", ErrConnection, err)
+	}
+	return o, nil
+}
+
 // SecretReveal asks for one field's value. The server refuses an agent's token.
 func (c *Client) SecretReveal(ctx context.Context, tenant, name, field string, version int64) (secrets.Revealed, error) {
 	var o secrets.Revealed

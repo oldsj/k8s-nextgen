@@ -271,6 +271,17 @@ func server(args []string) error {
 	ev := evidence.New(t, clock)
 	var ctrls *controllers.Controllers
 	secSvc := &secrets.Service{Store: s, Admit: adm, Provider: sp, Budget: store.ScanBudget}
+	// The sealed file's map of tenant identity to path is filled at start, so a file an older
+	// build wrote gains it before any fresh store needs it (plans/recoverable.md, A2).
+	if err := secSvc.KeepTenants(ctx); err != nil {
+		return fmt.Errorf("secrets: keeping the map of tenants in %s: %v", secrets.FileName, err)
+	}
+	if found, made, nv, nt := sp.Adopting(); found {
+		if made {
+			fmt.Printf("secrets: a new %s was made under the kept root key, the key %s is sealed under\n", secrets.FileName, secrets.AdoptName)
+		}
+		fmt.Printf("secrets: %s, an earlier store's sealed file, opens under the root key: %d values in %d tenants by path; nextgen secret adopt --tenant T --plan lists a tenant's, with no value\n", secrets.AdoptName, nv, nt)
+	}
 	reg := session.New(session.Options{Timing: t, Clock: clock, Store: s, Admit: adm, Evidence: ev, Budget: store.ScanBudget, Logf: logf, Keys: secSvc,
 		Restored: restoredAt, RestoredIndex: restoredIdx, NodesLost: nodesLost,
 		OnPlaceable: func() {

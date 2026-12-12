@@ -116,6 +116,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/check/outcomes", s.auth(authz.Read, s.checkOutcomes))
 	mux.HandleFunc("POST /v1/secret/plan", s.auth(authz.Plan, s.secretOp(true)))
 	mux.HandleFunc("POST /v1/secret/apply", s.auth(authz.Apply, s.secretOp(false)))
+	mux.HandleFunc("POST /v1/secret/adopt/plan", s.auth(authz.Plan, s.secretAdopt(true))) // plans/recoverable.md, A2
+	mux.HandleFunc("POST /v1/secret/adopt/apply", s.auth(authz.Apply, s.secretAdopt(false)))
 	mux.HandleFunc("POST /v1/secret/reveal", s.auth(authz.Apply, s.secretReveal))
 	mux.HandleFunc("GET /v1/secret/show", s.auth(authz.Read, s.secretShow))
 	mux.HandleFunc("GET /v1/secret/list", s.auth(authz.Read, s.secretList))

@@ -55,11 +55,20 @@ Of this page's first draft, which called the questions above tests:
 
 > good i just dont want any rule to be too rigid at this stage while we experiement
 
+After a second model read the plan and the build and said what to work on next (ease of the first cluster, then two tenants that can each deploy, then surviving the loss of the machine, before more home services):
+
+> adopt astras order
+
+Of when that work is finished:
+
+> i want feature completion the deadline
+
 ## What changed
 
 - **10 December.** The first build gained a finish line: running the author's home services. Before that the order of work followed the origin's ideas alone.
 - **11 December.** The finish line became every service the home runs today, with a rewrite from the learnings afterwards.
 - **12 December.** The scope was said plainly: a successor to Kubernetes, small clusters first, with ease of the first cluster, security by default and several tenants thought of from the start. The home stays the first user and the first build's finish line.
+- **12 December, later.** The order of work changed. Progress is counted in three things the aim rests on and the first build had not shown: a first cluster and service that are easy, with nothing to learn first; two tenants on one machine that can each deploy and cannot touch each other; and an application recovered on a fresh machine after its own is lost. Moving more home services waits behind them. The work is done when those are shown, not at a date.
 
 ## What this page is not
 

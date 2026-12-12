@@ -2,7 +2,10 @@
 # Recoverable (plans/recoverable.md): a fresh store that keeps its machine's data. Slice A1 is
 # here: the node labels its volumes, a fresh store finds them, the node makes no empty volume
 # beside labelled data, and adopts a volume by name only with leave and only when every check
-# passes.
+# passes. So are A2 and C1a, on the node's own store: install.sh fresh keeps the secrets root
+# key, puts the old sealed file beside the new store as secrets.adopt and adopts each secret at
+# the version that ran (1.7, 1.8), and the writer signs in to Postgres again with the adopted
+# password (1.9). scripts/recoverable-secrets.sh is the same adoption on the laptop alone.
 #
 #   . ../local.env; export STAGE4_VM; scripts/recoverable.sh   # on the laptop: build, then run inside STAGE4_VM
 #
@@ -20,12 +23,23 @@
 # leave, and then the same volume with a second logical volume of its label, are left exactly
 # as they were.
 #
-# The second life applies examples/postgres alone: the writer and the dump workload sign in
-# over TCP with the old store's password, which a fresh store adopts only with slice A2. The
-# rows are read through the database's socket on the node.
+# In the first life the database's password pg is generated, and then generated again with
+# --stage: version 2 is staged and nothing runs it, so version 1 is the one that runs, and the
+# one fresh must adopt. The second life applies examples/postgres; fresh has already declared
+# the tenant and adopted pg, so nothing sets or generates a password. The rows are read through
+# the database's socket on the node (1.5), and then the writer is applied again and signs in
+# over TCP with the adopted password (1.9).
 #
-# Images. The second store's image cache is given a copy of the first's, so the Postgres image
-# is pulled once a run. RECOVERABLE_IMAGES, a folder on the machine holding an OCI layout as the
+# Then a third life from what fresh finds when the old server does not answer (1.10). The
+# machine is marked live (/etc/nextgen/live, made by this script and removed at the end), an
+# extra line is in server.env, and an unlabelled volume is beside the labelled ones. fresh
+# refuses the live machine without --allow-live; with it, it refuses the unlabelled volume,
+# naming it, and moves nothing; with --allow-unlabelled too it goes on from the node's labels
+# alone, adopts pg at the highest version held and says so, keeps the live marker and carries
+# the extra line. The declarations are applied again and the writer goes on.
+#
+# Images. install.sh fresh moves the first store's image cache into the second store, so the
+# Postgres image is pulled once a run. RECOVERABLE_IMAGES, a folder on the machine holding an OCI layout as the
 # agent's image cache keeps one (as scripts/node-link.sh and home3-postgres.sh use), is
 # copied into the first store's cache too, and only read: with it nothing is pulled, which
 # matters under a registry's pull limit.
@@ -74,9 +88,9 @@ EX=$ROOT/examples/postgres
 A=/var/lib/nextgen/agent
 T=home
 NODE=node-1
-STEP="" PASSED=0 TBOURS=0 VG=ngtestbed LVS0="" OUT=""
+STEP="" PASSED=0 TBOURS=0 VG=ngtestbed LVS0="" OUT="" LIVEOURS=0
 # The stores install.sh fresh sets aside are this run's to remove: those not there at the start.
-olds() { ls -d /var/lib/nextgen.old-* /etc/nextgen.old-* 2>/dev/null; }
+olds() { ls -d /var/lib/nextgen.old-* /etc/nextgen.old-* /var/lib/nextgen-raise* 2>/dev/null; }
 OLD0=$(olds)
 step() { STEP=$1; say ""; say "== $1"; }
 fail() {
@@ -90,6 +104,8 @@ ours() { lvs --noheadings -o lv_name "$VG" 2>/dev/null | tr -d ' ' | grep '^ngv-
 cleanup() {
 	say ""
 	umount "$WORK/held" 2>/dev/null
+	# The live marker of step 1.10 is this run's; remove refuses under it.
+	[ "$LIVEOURS" = 1 ] && rm -f /etc/nextgen/live
 	say "cleaning up: $(bash "$INSTALL" remove --purge 2>&1 | tail -1)"
 	for d in $(olds | grep -vxF -e "${OLD0:-none}"); do rm -rf --one-file-system "$d" && say "removed the store this run set aside at $d"; done
 	for lv in $(ours); do lvremove -qq -y "$VG/$lv" >/dev/null 2>&1 || say "could not remove $VG/$lv"; done
@@ -165,7 +181,16 @@ nx apply -f "$EX/writer.json" --tenant $T || fail "writer.json: $OUT"
 ready pg-writer 120
 WID=$(eid pg-writer)
 i=0
-until [ "$(acked "$A/exec/$WID/log")" -ge 100 ] 2>/dev/null; do i=$((i + 1)); [ $i -ge 90 ] && fail "the writer acknowledged $(acked "$A/exec/$WID/log") rows in 90 s"; sleep 1; done
+until [ "$(acked "$A/exec/$WID/log")" -ge 100 ] 2>/dev/null; do i=$((i + 1)); [ $i -ge 90 ] && fail "the writer acknowledged $(acked "$A/exec/$WID/log") rows in 90 s: $(tail -3 "$A/exec/$WID/log" 2>&1)"; sleep 1; done
+# A second version, staged once every workload runs version 1: nothing runs it, so version
+# 1 stays the one that runs. (A workload put after it would record the latest, version 2.)
+nx secret generate pg password --tenant $T --stage || fail "secret generate --stage: $OUT"
+# The values, for hashes and for the check that nothing prints them; never printed here.
+PW1=$(nx secret reveal pg password --tenant $T --version 1 && say "$OUT")
+PW2=$(nx secret reveal pg password --tenant $T --version 2 && say "$OUT")
+[ -n "$PW1" ] && [ -n "$PW2" ] && [ "$PW1" != "$PW2" ] || fail "revealing pg's two versions"
+SHA1=$(printf '%s' "$PW1" | sha256sum | cut -c1-64)
+IMG0=$(find /var/lib/nextgen/images -type f | wc -l)
 say "PASS 1.1 first life: pg, its dump workload and the writer are ready; $(acked "$A/exec/$WID/log") rows acknowledged"
 
 step "1.2 The node's labels against the running store"
@@ -191,9 +216,12 @@ OLDA=$(sed -n 's/^fresh: moved aside: \/var\/lib\/nextgen -> //p' "$WORK/fresh.o
 LAST=$(acked "$OLDA/agent/exec/$WID/log")
 [ -n "$LAST" ] || fail "no acknowledged row in the old store's writer log"
 say "  the writer's last acknowledged row before the fresh store: $LAST"
-seed "$OLDA/images"
+# The image cache went over by a rename: the old store has none, the new one every file.
+grep -q "^fresh: the image cache moved to the new store by a rename" "$WORK/fresh.out" || fail "fresh did not move the image cache"
+[ ! -e "$OLDA/images" ] && [ "$(find /var/lib/nextgen/images -type f | wc -l)" = "$IMG0" ] || fail "the image cache: $(find /var/lib/nextgen/images -type f | wc -l) files in the new store, $IMG0 in the old; old cache still there: $([ -e "$OLDA/images" ] && echo yes || echo no)"
+say "  the image cache moved to the new store: $IMG0 files, none copied"
+# fresh declared the tenant and adopted pg; the declarations are applied again as they are.
 nx apply -f "$WORK/tenant.json" --tenant root || fail "tenant: $OUT"
-nx secret generate pg password --tenant $T || fail "secret generate: $OUT"
 nx apply -f "$EX/postgres.json" --tenant $T || fail "postgres.json: $OUT"
 DATA1=$(vol pg-data) DUMPS1=$(vol pg-dumps)
 [ "$DATA1" != "$DATA0" ] || fail "the fresh store gave pg-data the same identity"
@@ -267,6 +295,91 @@ printf '%s' "$l" | grep -q "$VG/ngv-$DUMPS0" && printf '%s' "$l" | grep -q "$VG/
 ready pg 60
 say "  both candidates as they were, nothing made for $DUMPS1, and pg still ready"
 say "PASS 1.6 a volume named by no leave, and one with two candidates, are left exactly as they were"
+
+step "1.7 The fresh store under the kept key, and what the earlier file offers"
+grep -q "^fresh: the secrets root key is kept at /etc/nextgen/secrets.key; the old sealed file is beside the new store as secrets.adopt" "$WORK/fresh.out" || fail "fresh did not keep the key and the old file"
+cmp -s "$OLDA/server/secrets.sealed" /var/lib/nextgen/server/secrets.adopt || fail "secrets.adopt is not the old store's sealed file"
+OLDE=/etc/nextgen.old-${OLDA##*/nextgen.old-}
+cmp -s "$OLDE/secrets.key" /etc/nextgen/secrets.key || fail "the root key is not the old store's"
+journalctl -u nextgen-server --no-pager -o cat 2>/dev/null | grep "^secrets: " | tail -3 | sed 's/^/  server: /'
+journalctl -u nextgen-server --no-pager -o cat 2>/dev/null | grep -q "a new secrets.sealed was made under the kept root key" || fail "the server did not say it made a new sealed file under the kept key"
+nx secret adopt --tenant $T --plan || fail "secret adopt --plan: $OUT"
+say "$OUT" | sed 's/^/  /'
+printf '%s' "$OUT" | grep -q "root/home/pg: versions held 1, 2; takes 2; not adopted: this store has a secret pg already (latest version 1, writer owner), adopted" || fail "the plan does not offer pg's two versions, adopted"
+PLAN=$OUT
+for v in "$PW1" "$PW2"; do
+	case "$PLAN" in *"$v"*) fail "the plan printed a value" ;; esac
+	grep -qF -- "$v" "$WORK/fresh.out" && fail "fresh printed a value"
+	journalctl -u nextgen-server -u nextgen-agent --no-pager -o cat 2>/dev/null | grep -qF -- "$v" && fail "a value is in the server's or the agent's log"
+done
+say "  no value in fresh's output, the plan, or the server's and the agent's logs"
+say "PASS 1.7 the fresh store started under the kept key and offers the earlier store's secrets by tenant path and name; no value was printed"
+
+step "1.8 pg was adopted at the version that ran"
+grep "^fresh: adopted\|^fresh: declared" "$WORK/fresh.out" | sed 's/^/  /'
+grep -q "^fresh: adopted root/home/pg, version 1 of the old store (the version that runs)" "$WORK/fresh.out" || fail "fresh did not adopt pg at version 1, the version that ran"
+nx secret show pg --tenant $T || fail "secret show: $OUT"
+say "$OUT" | grep -E '^  v[0-9]' | sed 's/^/  /'
+say "$OUT" | grep -Eq '^  v1  [^ ]+  owner  imported  fields: password' || fail "pg v1 is not imported by owner: $OUT"
+say "$OUT" | grep -q '^  v2' && fail "the fresh store has a second version of pg: $OUT"
+[ "$(nx secret reveal pg password --tenant $T --version 1 && printf '%s' "$OUT" | sha256sum | cut -c1-64)" = "$SHA1" ] || fail "pg's sha256 is not the old store's version 1's"
+say "PASS 1.8 secret pg adopted in home: imported, by the owner; its value's sha256 is the same as before the fresh store"
+
+step "1.9 The writer, applied again, signs in with the adopted password"
+nx apply -f "$EX/writer.json" --tenant $T || fail "writer.json: $OUT"
+ready pg-writer 120
+WID2=$(eid pg-writer)
+i=0
+until [ "$(acked "$A/exec/$WID2/log")" -ge $((LAST + 20)) ] 2>/dev/null; do i=$((i + 1)); [ $i -ge 90 ] && fail "the writer acknowledged up to $(acked "$A/exec/$WID2/log") in 90 s: $(tail -3 "$A/exec/$WID2/log")"; sleep 1; done
+FROM=$(sed -n 's/^writer: from //p' "$A/exec/$WID2/log" | head -1)
+FIRST=$(sed -n 's/^ack //p' "$A/exec/$WID2/log" | head -1)
+say "  the writer: \"writer: from $FROM\", then ack $FIRST to $(acked "$A/exec/$WID2/log")"
+[ "${FROM:-0}" -ge "$LAST" ] 2>/dev/null && [ "$FIRST" = $((FROM + 1)) ] || fail "the writer read $FROM rows and went on from $FIRST; the last acknowledged before the fresh store was $LAST"
+read -r mx cnt mn < <(sql "select max(n), count(*), min(n) from acks" | tr '|' ' ')
+[ "$cnt" = "$mx" ] && [ "$mn" = 1 ] || fail "a gap: $cnt rows from $mn to $mx"
+say "  through pg's socket: rows 1 to $mx, $cnt rows, no gap"
+say "PASS 1.9 the app signs in to Postgres over TCP with the adopted password, nobody typed it, and shows the rows"
+
+step "1.10 The old server stopped, an unlabelled volume, a machine marked live"
+# The second store's server is stopped, so fresh has the labels alone and the earlier file's
+# map of tenants. A logical volume with no label stands for one an earlier build made.
+U=$(cat /proc/sys/kernel/random/uuid)
+lvcreate -q -y --type linear -Zn -Wn -L 64m -n "ngv-$U" "$VG" >"$WORK/lvcreate.out" 2>&1 || fail "making an unlabelled logical volume: $(cat "$WORK/lvcreate.out")"
+printf 'NEXTGEN_RECOVERABLE_MARK=1\n' >>/etc/nextgen/server.env
+: >/etc/nextgen/live && LIVEOURS=1
+WID2LAST=$(acked "$A/exec/$WID2/log")
+systemctl stop nextgen-server
+STORE2=$(stat -c %i /var/lib/nextgen/server)
+bash "$INSTALL" fresh --bin "$BIN" --adopt-volume $T/pg-data >"$WORK/fresh3.out" 2>&1 && fail "fresh ran on a machine marked live without --allow-live"
+grep -q "marks this machine live; fresh stops every execution on it. Give --allow-live" "$WORK/fresh3.out" || fail "fresh's refusal on a live machine: $(tail -2 "$WORK/fresh3.out")"
+say "  without --allow-live: $(grep -o 'refusing: .*' "$WORK/fresh3.out")"
+bash "$INSTALL" fresh --bin "$BIN" --allow-live --adopt-volume $T/pg-data >"$WORK/fresh3.out" 2>&1 && fail "fresh went on with no old server and no --no-old-server: $(cat "$WORK/fresh3.out")"
+grep -q "the old server does not answer at .* give --no-old-server" "$WORK/fresh3.out" || fail "fresh's refusal with no old server: $(tail -2 "$WORK/fresh3.out")"
+[ ! -e /var/lib/nextgen-raise ] || fail "the refused fresh left a raise recorded"
+say "  without --no-old-server: refused, nothing recorded"
+bash "$INSTALL" fresh --bin "$BIN" --allow-live --no-old-server --adopt-volume $T/pg-data >"$WORK/fresh3.out" 2>&1 && fail "fresh carried on past an unlabelled volume: $(cat "$WORK/fresh3.out")"
+grep "REFUSED" "$WORK/fresh3.out" | sed 's/^/  /'
+grep -q "^  $VG/ngv-$U: REFUSED: unlabelled" "$WORK/fresh3.out" || fail "fresh did not name the unlabelled volume: $(cat "$WORK/fresh3.out")"
+[ -d /var/lib/nextgen/server ] && [ "$(stat -c %i /var/lib/nextgen/server)" = "$STORE2" ] && [ -e /etc/nextgen/live ] && [ ! -e /var/lib/nextgen-raise ] || fail "the refused fresh moved or recorded something"
+say "  refused, nothing moved, the marker still there"
+bash "$INSTALL" fresh --bin "$BIN" --allow-live --no-old-server --allow-unlabelled --adopt-volume $T/pg-data >"$WORK/fresh3.out" 2>&1 || fail "install.sh fresh --allow-live --no-old-server --allow-unlabelled: $(tail -5 "$WORK/fresh3.out")"
+grep -E "^fresh: (the old server|adopted|declared|carried|.*marks this machine live)|carried on" "$WORK/fresh3.out" | sed 's/^/  /'
+grep -q "^fresh: the old server does not answer, and --no-old-server was given: the labels alone" "$WORK/fresh3.out" || fail "fresh did not say the labels alone are the evidence"
+grep -q "^  $VG/ngv-$U: unlabelled: .*carried on, as --allow-unlabelled was given" "$WORK/fresh3.out" || fail "fresh did not name the unlabelled volume it carried on past"
+grep -q "^fresh: adopted root/home/pg, version 1 of the old store (the highest held: it may be one that was staged)" "$WORK/fresh3.out" || fail "fresh did not adopt pg at the highest version, named"
+[ -e /etc/nextgen/live ] || fail "the live marker is gone"
+grep -q '^NEXTGEN_RECOVERABLE_MARK=1$' /etc/nextgen/server.env || fail "server.env's other line was not carried"
+nx apply -f "$WORK/tenant.json" --tenant root || fail "tenant: $OUT"
+nx apply -f "$EX/postgres.json" --tenant $T || fail "postgres.json: $OUT"
+ready pg 400
+nx apply -f "$EX/writer.json" --tenant $T || fail "writer.json: $OUT"
+ready pg-writer 120
+WID3=$(eid pg-writer)
+i=0
+until [ "$(acked "$A/exec/$WID3/log")" -ge $((WID2LAST + 10)) ] 2>/dev/null; do i=$((i + 1)); [ $i -ge 90 ] && fail "the writer acknowledged up to $(acked "$A/exec/$WID3/log") in 90 s: $(tail -3 "$A/exec/$WID3/log")"; sleep 1; done
+say "  the third store: the marker kept, server.env's other line carried; the writer: \"$(grep -m1 '^writer: from' "$A/exec/$WID3/log")\", then up to ack $(acked "$A/exec/$WID3/log")"
+rm -f /etc/nextgen/live && LIVEOURS=0
+say "PASS 1.10 with the old server stopped: a live machine and an unlabelled volume each refuse fresh until named; then the labels and the highest version of pg are taken, each named, and the writer goes on"
 
 PASSED=1
 say ""

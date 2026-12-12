@@ -45,7 +45,23 @@
 # hooks that let the control plane and the gateway reach it. A real domain and a real provider
 # are those two files changed, with their secrets set (plans/home-trial.md, "For the owner").
 #
-# The machine's half is this file run as root: home-stand.sh node CMD, with CMD up, down,
+# A raise (plans/recoverable.md, C1). When up finds that the new build refuses the stand's store
+# (a release or a seed that does not bring it forward), it does not fail and does not run down:
+# it raises the stand with install.sh fresh, which keeps the volumes, the image cache and the
+# secrets on the machine, with leave to adopt the stand's volumes (home/pg-data, home/pg-dumps),
+# and then declares everything as usual. To know, it stops the server for a copy of its store,
+# starts it again, and starts the new build on the copy for at most 60 s (the copy is removed
+# after): a store it refuses is raised; a store it opens is brought forward by the install, as
+# before; one that does neither in the time stops up with nothing installed. A raise in
+# progress (fresh's record, /var/lib/nextgen-raise) is carried on by the next up from the stage
+# it reached, whatever stopped it (a kill, a dropped link, a reboot); the live marker it owes is
+# put back first, the secrets are adopted before up's own `secret show || secret generate`, and
+# state/raised is written once, when it is done. The machine's half of up runs in a session of
+# its own, so a dropped link does not stop it.
+# check then gains a line: the count goes on from the last passing check before the raise, so
+# the stand's data are from before it. `node raise` is the same step alone.
+#
+# The machine's half is this file run as root: home-stand.sh node CMD, with CMD up, raise, down,
 # provider-post (the provider unit's step after each start) or authorize (check's provider hop).
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -81,7 +97,15 @@ if [ "${1:-}" != node ]; then
 			ssh $SSHO "$H" "sudo -n tee $SD/bin/nextgen.new >/dev/null && sudo -n chmod 755 $SD/bin/nextgen.new && sudo -n mv -f $SD/bin/nextgen.new $SD/bin/nextgen" <"$BINL"; } ||
 			die "copying to the machine"
 		say "== up, built from $COMMIT"
-		r up || die "up on the machine"
+		# The machine's half runs in a session of its own, writing to a file on the machine, so a
+		# dropped link ends only the tail that shows it here; up run again carries a raise on.
+		ssh $SSHO "$H" "sudo -n env VG=$VG bash -c 'setsid bash $SD/scripts/home-stand.sh node up >$SD/up.log 2>&1 </dev/null & p=\$!; tail --pid=\$p -n +1 -f $SD/up.log; wait \$p'" | tee "$LD/up.out"
+		[ "${PIPESTATUS[0]}" = 0 ] || die "up on the machine (its log is $SD/up.log there; if the link dropped, the machine's half goes on: run up again once it ends, and it carries a raise on)"
+		# A raise: the count of the last passing check before it is what check holds the data to.
+		if grep -q '^   raised: ' "$LD/up.out"; then
+			grep '^   raised: ' "$LD/up.out" | tail -1 | sed 's/^   raised: //' >"$LD/raised"
+			cp "$LD/last-count" "$LD/count-before-raise" 2>/dev/null || : >"$LD/count-before-raise"
+		fi
 		ssh $SSHO "$H" "sudo -n cat $SD/state/test-root.pem" >"$LD/test-root.pem" || die "reading the test root"
 		(umask 077 && ssh $SSHO "$H" "sudo -n cat /etc/nextgen/owner.token" >"$LD/owner.token") || die "reading the owner's token"
 		ssh $SSHO "$H" "sudo -n sh -c 'printf \"ADDR=%s\nZONE=%s\n\" \"\$(cat $SD/state/addr)\" \"\$(cat $SD/state/zone)\"'" >"$LD/stand.env" || die "reading the names"
@@ -167,6 +191,17 @@ if [ "${1:-}" != node ]; then
 			else
 				f=$((f + 1))
 				say "FAIL a second visit: ${n1:-no first visit}, then ${n2:-nothing}" >>"$W/out"
+			fi
+			# After a raise (plans/recoverable.md, C1): the data are from before it when the count
+			# goes on from the last passing check before the raise.
+			if [ -f "$LD/raised" ]; then
+				before=$(cat "$LD/count-before-raise" 2>/dev/null)
+				if [ -n "$n1" ] && [ -n "$before" ] && [ "$n1" -gt "$before" ]; then
+					say "PASS the stand's data are from before the raise ($(cat "$LD/raised")): down was not run, and the count goes on from $before, the last passing check before it, at $n1" >>"$W/out"
+				else
+					f=$((f + 1))
+					say "FAIL the stand was raised ($(cat "$LD/raised")), and the count ${n1:-(none)} does not go on from ${before:-(no count before the raise)}" >>"$W/out"
+				fi
 			fi
 			return $f
 		}
@@ -255,7 +290,157 @@ TEST_BED=0 TEST_IDP=0
 grep -q '"DNS_SERVER"' "$DECL/domain.json" && TEST_BED=1
 grep -q '"PROVIDER_ROOT"' "$DECL/idp.json" && TEST_IDP=1
 
+# The stand's volumes, and any other volume named one a line in $ST/adopt-volumes (a workload
+# declared on the stand by hand, such as an app's). Each install of up gives the agent leave to
+# adopt one of them while the node holds a logical volume labelled with its name that is none
+# of the running store's volumes: after a raise, until the declarations have it adopted, and for
+# a name added to the file later, at the next up. Once adopted the leave is not given again.
+STAND_VOLUMES="$T/pg-data $T/pg-dumps"
+[ -f "$ST/adopt-volumes" ] && STAND_VOLUMES="$STAND_VOLUMES $(grep -v '^#' "$ST/adopt-volumes" | tr '\n' ' ')"
+LEAVE=()
+leaveflags() {
+	LEAVE=()
+	local v t
+	if ! "$BIN" agent volumes --volume-group "$VG" --json >"$ST/node-volumes.json" 2>/dev/null; then
+		for v in $STAND_VOLUMES; do LEAVE+=(--adopt-volume "$v"); done
+		return 0
+	fi
+	: >"$ST/store-volumes"
+	for t in $(for v in $STAND_VOLUMES; do printf '%s\n' "${v%/*}"; done | sort -u); do
+		nx list volume --tenant "root/$t" && printf '%s\n' "$OUT" | awk 'NF { print $2 }' >>"$ST/store-volumes"
+	done
+	for v in $(python3 -I - "$ST/node-volumes.json" "$ST/store-volumes" $STAND_VOLUMES <<'PY'
+import json, sys
+node = json.load(open(sys.argv[1]))
+store = set(open(sys.argv[2]).read().split())
+for name in sys.argv[3:]:
+    if any(l["name"] == name and not l["aside"] and l["id"] not in store for l in node):
+        print(name)
+PY
+	); do LEAVE+=(--adopt-volume "$v"); done
+	return 0
+}
+# The record install.sh fresh keeps while a raise is in progress, and keeps beside when done.
+RAISE=/var/lib/nextgen-raise
+# runfresh ARGS: install.sh fresh, its lines shown; a failure stops up, and the next up carries
+# the raise on from its record.
+runfresh() {
+	local rc
+	bash "$INSTALL" fresh "$@" >"$ST/fresh.out" 2>&1
+	rc=$?
+	sed 's/^/   /' "$ST/fresh.out"
+	[ "$rc" = 0 ] || die "install.sh fresh stopped (exit $rc): $(tail -1 "$ST/fresh.out"). Run up again: it carries the raise on from $RAISE"
+}
+# recordraised: each raise done (fresh's record kept beside) is written in state/raised once.
+recordraised() {
+	local d stamp n=0
+	for d in "$RAISE".done-*; do
+		[ -d "$d" ] || continue
+		stamp=${d##*.done-}
+		grep -qF "nextgen.old-$stamp" "$ST/raised" 2>/dev/null && continue
+		printf '%s, the old store at /var/lib/nextgen.old-%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$stamp" >>"$ST/raised"
+		sync
+		say "   raised: $(tail -1 "$ST/raised")"
+		n=$((n + 1))
+	done
+	[ "$n" -gt 0 ]
+}
+# raise: when the stand's store is one the new build $BIN refuses, set it aside with install.sh
+# fresh, keeping the volumes, the image cache and the secrets, with leave to adopt the stand's
+# volumes; or carry on a raise in progress from fresh's record. Returns 0 when a raise was
+# finished in this run, 3 when there was none to make.
+raise() {
+	local key try=$ST/raise-try rc i=0 copy L=() v
+	if [ -d "$RAISE" ]; then
+		# A raise in progress: never asked again whether the new build opens the store (it may be
+		# half set aside); fresh carries it on from its record, with the record's binary and leave.
+		say "   a raise is in progress ($RAISE, stage $(cat "$RAISE/stage" 2>/dev/null)): carrying it on"
+		runfresh
+		recordraised
+		return 0
+	fi
+	if ! { [ -e "$ST/installed" ] && [ -e /etc/systemd/system/nextgen-server.service ] && [ -d /var/lib/nextgen/server ]; }; then
+		recordraised && return 0
+		return 3
+	fi
+	key=$(sed -n 's/^NEXTGEN_SECRET_KEY=//p' /etc/nextgen/server.env | tail -1)
+	# The trial is on a copy of the store, taken with the server stopped: even a refused start
+	# writes (a new election term), and the store itself is the old build's until fresh.
+	copy=$(mktemp -d /var/tmp/stand-raise-try.XXXXXX) || return 1
+	systemctl stop nextgen-server || return 1
+	cp -a /var/lib/nextgen/server/. "$copy/" || { rm -rf "$copy"; systemctl start nextgen-server; return 1; }
+	systemctl reset-failed nextgen-server 2>/dev/null
+	systemctl start nextgen-server || { rm -rf "$copy"; return 1; }
+	rm -f "$copy/nextgen.addr"
+	"$BIN" server --dir "$copy" --tokens /etc/nextgen/tokens --listen 127.0.0.1:0 --listen-tls 127.0.0.1:0 --secret-key "${key:-/etc/nextgen/secrets.key}" >"$try.out" 2>"$try.err" &
+	local pid=$!
+	while kill -0 "$pid" 2>/dev/null && [ ! -s "$copy/nextgen.addr" ]; do
+		i=$((i + 1))
+		[ $i -gt "${HOME_STAND_TRIAL_TENTHS:-600}" ] && break
+		sleep 0.1
+	done
+	if kill -0 "$pid" 2>/dev/null; then
+		kill -KILL "$pid" 2>/dev/null
+		wait "$pid" 2>/dev/null
+		if [ -s "$copy/nextgen.addr" ]; then
+			rm -rf "$copy" "$copy.lock"
+			say "   the new build opens the stand's store: no raise"
+			recordraised && return 0
+			return 3
+		fi
+		rm -rf "$copy" "$copy.lock"
+		# Neither opened nor refused in the time (F4): nothing is installed; the old server runs.
+		die "the new build neither opened nor refused a copy of the stand's store in $((${HOME_STAND_TRIAL_TENTHS:-600} / 10)) s; nothing was installed, and the old server runs again: $(tail -2 "$try.err" | tr '\n' ' ')"
+	fi
+	wait "$pid"
+	rc=$?
+	rm -rf "$copy" "$copy.lock"
+	if [ "$rc" = 0 ] || ! grep -q "on a new directory" "$try.err"; then
+		die "the new build could not open the stand's store, and not for a release (exit $rc): $(tail -2 "$try.err")"
+	fi
+	say "   the new build refuses the stand's store: $(grep -o 'nextgen server: .*' "$try.err" | tail -1 | cut -c17-300)"
+	# The old server, for fresh's record: what runs, and whose each volume is (F5). If it does not
+	# answer, nothing is raised: fresh would have only the labels and the highest versions.
+	i=0
+	until nx status >/dev/null; do
+		i=$((i + 1))
+		[ $i -gt 60 ] && die "the old server does not answer after the trial; nothing was raised. Look at it (journalctl -u nextgen-server), then run up again"
+		sleep 0.5
+	done
+	for v in $STAND_VOLUMES; do L+=(--adopt-volume "$v"); done
+	runfresh --bin "$BIN" --allow-live "${L[@]}"
+	recordraised
+	return 0
+}
+# install_new FLAGS: up's install, with the leave of leaveflags and systemd's start limit
+# cleared first (a refused or repeated start just before must not stop it).
+install_new() {
+	leaveflags
+	systemctl reset-failed nextgen-server.service nextgen-agent.service nextgen-gateway.service 2>/dev/null
+	bash "$INSTALL" install --bin "$BIN" --node "$NODE" --volume-group "$VG" --server-flags "$1" "${LEAVE[@]}" >"$ST/install.out" 2>&1 ||
+		die "install.sh: $(tail -5 "$ST/install.out")"
+	say "   installed${LEAVE[*]:+, with leave: ${LEAVE[*]}}"
+}
+# A raise in progress owes the live marker: it is put back first, and not taken as the stand's.
+putlive() {
+	if [ -e "$RAISE/live" ] && [ ! -e "$LIVE" ]; then
+		install -d -m 700 /etc/nextgen && : >"$LIVE" && sync
+		say "   the live marker put back at $LIVE: the raise in progress owes it"
+	fi
+}
+
 case ${2:-} in
+raise)
+	# The raise and up's install after it, as up runs them, without the test bed's settings.
+	mkdir -p "$ST" && chmod 700 "$SD" "$ST"
+	putlive
+	raise
+	rc=$?
+	case $rc in 0 | 3) ;; *) die "the raise" ;; esac
+	install_new "$(sed -n 's/^NEXTGEN_SERVER_FLAGS=//p' /etc/nextgen/server.env 2>/dev/null | tail -1)"
+	: >"$ST/installed"
+	exit $rc
+	;;
 up)
 	vgs "$VG" >/dev/null 2>&1 || die "no volume group $VG"
 	mkdir -p "$ST" && chmod 700 "$SD" "$ST"
@@ -283,7 +468,8 @@ up)
 	fi
 	say "   logical volumes that are not the stand's, which down leaves: $(wc -l <"$ST/lvs-before" | tr -d ' ')"
 	# The machine is marked live before anything else of the stand's is made, so that no other
-	# script's clean step takes it away.
+	# script's clean step takes it away. A marker a raise in progress owes is put back as it was.
+	putlive
 	if [ ! -e "$LIVE" ]; then
 		install -d -m 700 /etc/nextgen
 		: >"$ST/live-ours" && : >"$LIVE" && sync
@@ -315,8 +501,9 @@ up)
 		sflags="--dns-authority $TESTBED_DNS:$TESTBED_DNS_PORT"
 		say "   the test bed's units: $(systemctl is-active ng-testbed-named ng-testbed-pebble | tr '\n' ' ')"
 	fi
-	bash "$INSTALL" install --bin "$BIN" --node "$NODE" --volume-group "$VG" --server-flags "$sflags" >"$ST/install.out" 2>&1 ||
-		die "install.sh: $(tail -5 "$ST/install.out")"
+	raise
+	case $? in 0 | 3) ;; *) die "the raise" ;; esac
+	install_new "$sflags"
 	: >"$ST/installed"
 	if [ "$TEST_IDP" = 1 ]; then
 		# The test provider listens on loopback, which the control plane reads, and the gateway's
@@ -436,7 +623,7 @@ down)
 	fi
 	;;
 *)
-	say "usage: home-stand.sh node up | down [--volumes] | provider-post | authorize" >&2
+	say "usage: home-stand.sh node up | raise | down [--volumes] | provider-post | authorize" >&2
 	exit 2
 	;;
 esac

@@ -14,7 +14,12 @@
 # store adopts pg (the highest version) and api-key (version 1, named, as install.sh fresh
 # passes the running version). Steps 1.7 and 1.8 are the plan's; R1 to R5 are the refusals:
 # a store directory with the kept key and no secrets.adopt, a wrong key, a reserved name, a
-# name the store has, and a sealed file with no map of tenants.
+# name the store has, and a sealed file with no map of tenants. R6 and R7 are C1a's: an adopt
+# of two names that a write budget refuses after the first says what was written and what was
+# not, and a second run with no name takes the one left; a name given twice is refused.
+#
+# The same steps run on a node's own store, with Postgres signing in on the adopted password,
+# in scripts/recoverable.sh (1.7 to 1.9); this is the form for the laptop alone.
 #
 # No value is printed or written to a file by this script. Values are read into shell
 # variables only to check that no reply, log or file in the work directory holds one, and
@@ -258,6 +263,45 @@ nx 0 secret list --tenant home
 need "has no secrets"
 stop
 say "PASS R5 a file with no map of tenants is refused by adopt, which says what to do"
+
+step "R6 an adopt that a write budget stops part way says what was written, and a second run takes the rest"
+mkdir -p "$WORK/budget"
+cp "$D1/secrets.sealed" "$WORK/budget/secrets.adopt"
+start "$WORK/budget" "$KEY"
+# home with a write budget of 60 bytes a minute (600 at most): the first adopt's changeset is
+# admitted while the level is above zero and leaves it below, so the second is refused.
+printf '{"changes":[{"op":"put","kind":"tenant","name":"home","fields":{"write_budget":60}}]}' >"$WORK/tenant-budget.json"
+nx 0 apply -f "$WORK/tenant-budget.json" --tenant root
+nx 2 secret adopt --tenant home
+keep
+say "$OUT"
+need "error[Q0102] tenant root/home has spent its write budget" "the partial adopt"
+need "nothing of this changeset was written" "the partial adopt"
+has "; nothing was written" && fail "the partial adopt says nothing was written: $OUT"
+need "written: api-key; not written: pg. Run secret adopt --tenant root/home again with no name to take the names left"
+nx 0 secret show api-key --tenant home
+need "latest: v1"
+nx 1 secret show pg --tenant home
+say "the reply names api-key written and pg not; the store has api-key and no pg"
+nx 0 apply -f "$WORK/tenant.json" --tenant root
+nx 0 secret adopt --tenant home
+keep
+say "$OUT"
+need "root/home/api-key: versions held 1, 2; takes 2; not adopted: this store has a secret api-key already (latest version 1, writer owner), adopted"
+need "secret root/home/pg: adopted as version 1, imported, from the earlier store's version 2"
+has "secret root/home/api-key: adopted" && fail "the second run adopted api-key again: $OUT"
+[ "$(sha pg 1)" = "$SHA_PG" ] || fail "pg's sha256 differs from the first store's version 2"
+nowhere "$PG2" pg
+nowhere "$AK1" api-key
+nowhere "$AK2" api-key
+say "PASS R6 a partial adopt names what it wrote and what it did not; with the budget lifted, a second run with no name took pg alone"
+
+step "R7 a name given twice is refused"
+nonzero secret adopt pg pg --tenant home --plan
+need "secret pg is named twice"
+say "$OUT"
+stop
+say "PASS R7 a name given twice in one request is refused"
 
 rm -rf "$WORK"
 say ""

@@ -121,7 +121,7 @@ func Secret(args []string) int {
 		if err != nil {
 			return fail(err)
 		}
-		rejected := false
+		rejected := rep.Stopped != ""
 		for _, a := range rep.Adopted {
 			rejected = rejected || len(a.Plan.Rejections) > 0
 		}
@@ -330,6 +330,20 @@ func printAdopt(w io.Writer, rep secrets.AdoptReply, planOnly bool) {
 		if a.Result != nil {
 			PrintResult(w, *a.Result)
 		}
+	}
+	if rep.Stopped != "" {
+		// Part of the request was written (plans/recoverable.md, C1a): say which, and how to
+		// take the rest.
+		var done []string
+		for _, a := range rep.Adopted {
+			if a.Result != nil {
+				done = append(done, a.Secret)
+			}
+		}
+		fmt.Fprintf(w, "stopped: %s\n", rep.Stopped)
+		fmt.Fprintf(w, "written: %s; not written: %s. Run secret adopt --tenant %s again with no name to take the names left\n",
+			strings.Join(done, ", "), strings.Join(rep.Left, ", "), rep.Tenant)
+		return
 	}
 	if len(rep.Adopted) == 0 {
 		fmt.Fprintln(w, "nothing "+would+"adopted")

@@ -38,6 +38,9 @@ type Offer struct {
 	Take     int64    `json:"take"`
 	Fields   []string `json:"fields"`
 	Refused  string   `json:"refused,omitempty"`
+	// Here says the store has this name already as an adopted secret: its version 1 was
+	// imported. Adopt with no name passes over it, so a second run takes only the names left.
+	Here bool `json:"here,omitempty"`
 }
 
 // AdoptReply is what `secret adopt` answers: what the earlier store's file offers for the
@@ -48,6 +51,15 @@ type AdoptReply struct {
 	Offers  []Offer `json:"offers"`
 	Adopted []Reply `json:"adopted"`
 	Taken   []int64 `json:"taken"` // for each of Adopted, the earlier store's version
+	// Tenants are the tenant paths the earlier file holds values for, so that a fresh store
+	// can declare them before it adopts (scripts/home-trial/install.sh fresh). No value.
+	Tenants []string `json:"tenants"`
+	// Stopped is set when a write was refused or failed after an earlier name of the same
+	// request was written: the refusal, and Left, the names not written, the refused one
+	// first. Each of Adopted that has a Result was written. Adopt with no name, run again,
+	// takes the names left.
+	Stopped string   `json:"stopped,omitempty"`
+	Left    []string `json:"left,omitempty"`
 }
 
 // Adopting says whether this start found an earlier store's file, whether it made the provider
@@ -57,6 +69,25 @@ func (f *File) Adopting() (found, made bool, values, tenants int) {
 		return false, false, 0, 0
 	}
 	return true, f.made, len(f.adopt.data.Values), len(f.adopt.tenants)
+}
+
+// tenantPaths are the tenant paths the earlier file holds a value for, sorted, each once.
+func (f *File) tenantPaths() []string {
+	a := f.adopt
+	seen := map[string]bool{}
+	out := []string{}
+	for addr := range a.data.Values {
+		i := strings.IndexByte(addr, '/')
+		if i < 0 {
+			continue
+		}
+		if p, ok := a.tenants[addr[:i]]; ok && !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // offered is one name the earlier file holds under one tenant identity.
@@ -109,12 +140,18 @@ func (f *File) offers(path string) (map[string]*offered, error) {
 // plane's own, plans/recoverable.md A3), a name the file does not offer, a name the store
 // already has, a version the file does not hold.
 func (s *Service) Adopt(ctx context.Context, p authz.Principal, tenant string, r AdoptRequest, planOnly bool) (AdoptReply, error) {
-	rep := AdoptReply{Tenant: tenant, Offers: []Offer{}, Adopted: []Reply{}, Taken: []int64{}}
+	rep := AdoptReply{Tenant: tenant, Offers: []Offer{}, Adopted: []Reply{}, Taken: []int64{}, Tenants: []string{}}
 	f := s.Provider
 	if f.adopt == nil {
 		return rep, refused(CodeBadRequest, "this store's directory holds no %s, so there is nothing to adopt. A fresh store adopts from an earlier store's sealed file placed beside it as %s, under the earlier store's root key", AdoptName, AdoptName)
 	}
 	rep.From = fmt.Sprintf("%s, sealed under key %s", AdoptName, f.adopt.keyID)
+	rep.Tenants = f.tenantPaths()
+	for i, n := range r.Names {
+		if slices.Contains(r.Names[:i], n) {
+			return rep, refused(CodeBadRequest, "secret %s is named twice; name each secret once", n)
+		}
+	}
 	if r.Version != 0 && len(r.Names) != 1 {
 		return rep, refused(CodeBadRequest, "--version takes one name; %d were given", len(r.Names))
 	}
@@ -176,6 +213,10 @@ func (s *Service) Adopt(ctx context.Context, p authz.Principal, tenant string, r
 			of.Refused = "held under two tenants that both had this path"
 		case c.exists:
 			of.Refused = fmt.Sprintf("this store has a secret %s already (latest version %d, writer %s)", n, c.latest, c.writer)
+			if v1, ok := c.version(1); ok && v1.How == "imported" {
+				of.Here = true
+				of.Refused += ", adopted"
+			}
 		case !slices.Contains(o.versions, take):
 			of.Refused = fmt.Sprintf("version %d is not held; held: %s", take, joinInts(o.versions))
 		default:
@@ -211,6 +252,7 @@ func (s *Service) Adopt(ctx context.Context, p authz.Principal, tenant string, r
 			for _, of := range rep.Offers {
 				switch {
 				case reserved(of.Name) != "":
+				case of.Here: // adopted by an earlier run: a second run takes the names left
 				case of.Refused != "":
 					return rep, refused(CodeBadRequest, "secret %s is not adopted: %s; name the secrets to adopt", of.Name, of.Refused)
 				default:
@@ -232,11 +274,25 @@ func (s *Service) Adopt(ctx context.Context, p authz.Principal, tenant string, r
 			return rep, refused(CodeBadRequest, "secret %s is not adopted: %s", n, of.Refused)
 		}
 	}
-	for _, n := range targets {
+	// stop ends the writes at targets[i]. Before any name was written its refusal is the
+	// reply, as for any refusal; after one was, the reply says what was written and what was
+	// not, since the earlier changesets are committed (plans/recoverable.md, C1a: the check's
+	// F1). A refusal's own words say "nothing was written" of its changeset alone.
+	written := 0
+	stop := func(i int, err error) (AdoptReply, error) {
+		if written == 0 {
+			return rep, err
+		}
+		msg := strings.TrimPrefix(err.Error(), ErrRefused.Error()+": ")
+		rep.Stopped = fmt.Sprintf("secret %s was not written: %s", targets[i], strings.Replace(msg, "nothing was written", "nothing of this changeset was written", 1))
+		rep.Left = append([]string{}, targets[i:]...)
+		return rep, nil
+	}
+	for i, n := range targets {
 		of, o := byName[n], offers[n]
 		fields, err := f.adopt.Get(o.tenant, n, of.Take)
 		if err != nil {
-			return rep, err
+			return stop(i, err)
 		}
 		named := map[string]string{}
 		total := 0
@@ -248,17 +304,24 @@ func (s *Service) Adopt(ctx context.Context, p authz.Principal, tenant string, r
 		one, err := s.setLocked(ctx, p, sr, planOnly, Reply{Tenant: tenant, Secret: n, Fields: []FieldNote{}}, named, total, curs[n])
 		clearAll(fields)
 		if err != nil {
-			return rep, err
+			return stop(i, err)
 		}
-		for i := range one.Fields {
-			if one.Fields[i].Action == "set" {
-				one.Fields[i].Action, one.Fields[i].Bytes = "adopted", 0
+		for j := range one.Fields {
+			if one.Fields[j].Action == "set" {
+				one.Fields[j].Action, one.Fields[j].Bytes = "adopted", 0
 			}
 		}
 		rep.Adopted = append(rep.Adopted, one)
 		rep.Taken = append(rep.Taken, of.Take)
 		if len(one.Plan.Rejections) > 0 {
+			if written > 0 && !planOnly {
+				rep.Stopped = fmt.Sprintf("secret %s was not written: its plan was rejected (above)", n)
+				rep.Left = append([]string{}, targets[i:]...)
+			}
 			return rep, nil
+		}
+		if one.Result != nil {
+			written++
 		}
 	}
 	return rep, nil

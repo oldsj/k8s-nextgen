@@ -163,6 +163,228 @@ A hold on a tenant; a hold set by the control plane itself after `nextgen restor
 - LVM's tag characters were not checked on a machine. An object's name is lower-case letters, digits and hyphens (`internal/kinds/validate.go:16`) and a path joins names with `/`, which tags are expected to allow.
 - design.md and ADRs 0006, 0019 and 0029 were searched for adoption and holds, not read through. Nothing found there describes a hold on a workload or the adoption of a volume by a fresh store.
 
+## Build log: C1a
+
+Built on `638a6f5`, then moved to `9e2dc04` for the fix round (at the end of this log). One builder, in its own worktree; nothing committed. C1a is the first half of C1: a release raise keeps its data end to end on one machine, short of the hold. `home-restore-drill.sh` is not touched.
+
+### What was built
+
+- **`install.sh fresh`, completed.**
+  1. *The image cache* moves to the new store by a rename (`OLD/images` to `/var/lib/nextgen/images`), never copied, and `fresh` prints its size and file count.
+  2. *Secrets.* The root key is kept: `fresh` takes the old `NEXTGEN_SECRET_KEY` (or `/etc/nextgen/secrets.key`) unless `--secret-key` is given, copies it back under the new `/etc/nextgen`, and puts the old `secrets.sealed` beside the new store as `secrets.adopt`. While the old server answers, `fresh` walks the tenants (as A1 did for volumes) and records, for each secret not reserved and not the control plane's own, its running version: the highest version a workload runs (`used_by` in `secret list --json`), else the latest. After the install it declares each tenant, parents first, with its description only, and adopts each secret with `nextgen secret adopt NAME --tenant P --version N`, naming each: "adopted root/home/pg, version 1 of the old store (the version that runs)". When the old server does not answer, it says so, asks the new store which tenant paths the earlier file holds (`secret adopt --plan --json`, field `tenants`), adopts each tenant's secrets with no name, and names each: "... (the highest held: it may be one that was staged)". Any refusal stops `fresh` with the command's words.
+  3. *Settings carried.* Lines of the old `server.env` and `agent.env` other than those the install writes, and the agent's flags other than a leave, are written into the new files, and the units restarted: "carried from the old settings: NEXTGEN_SIGNIN_ALLOW_LOOPBACK NEXTGEN_TEST_HOOKS".
+  4. *A live machine.* `fresh` refuses a machine marked live unless `--allow-live` is given. With it, the marker is moved into `fresh`'s own temporary folder only while `agent clean` runs (which refuses under it), and an exit trap puts it back whatever happens. The marker is kept.
+  5. *The labels alone.* When the old server does not answer, an unlabelled `ngv-` volume refuses `fresh`, naming it, with nothing changed, unless `--allow-unlabelled` is given; with it, the volume is listed and `fresh` carries on.
+  6. A shutdown drain unit (`nextgen-drain.service`, another builder's) is stopped beside the others before `agent clean`; where none is installed the stop does nothing. And at its end `fresh` clears systemd's start limit for the server and agent (Found wrong).
+- **`nextgen secret adopt`, F1** (`internal/secrets/adopt.go`, `internal/cli/secret.go`). An adopt refused part way, after it has written one or more names (a write budget, or a later name's refusal), answers 200 with `stopped` (the refusal, with "nothing was written" said of that changeset alone) and `left` (the names not written); the command prints "stopped: ...", then "written: a; not written: b. Run secret adopt --tenant T again with no name to take the names left", and exits 2. A refusal before any write is answered as before. A name the store already has whose version 1 was imported is marked `here` in the plan, said "..., adopted", and skipped by an adopt with no names, so a second run takes the ones left. A name given twice is refused (S0406): "secret pg is named twice; name each secret once". The reply also lists `tenants`, the tenant paths the earlier file holds values for.
+- **`scripts/recoverable.sh`**, steps 1.7 to 1.10 on the node's own store, in the test VM:
+  - 1.1 generates pg's password, applies the writer, and after 100 rows stages a second version (`secret generate --stage`), so version 1 runs and version 2 is held and runs nowhere.
+  - 1.3 checks that the image cache moved: the old store has no `images`, and the new one has the same file count. The script no longer seeds the second store's cache, and no longer generates a password there.
+  - 1.7: the key and `secrets.adopt` are the old ones byte for byte; the server's journal says a new sealed file was made under the kept key; the plan shows pg with versions 1 and 2 held, already adopted. No value is in `fresh`'s output, the plan or either journal.
+  - 1.8: `fresh` adopted pg at version 1, the one that ran, not the staged 2; `secret show` has version 1, imported, by the owner, and no version 2; the value's hash is the one before.
+  - 1.9: the writer is applied again in the second life and signs in over TCP with the adopted password: "writer: from N" with N at least the last row acknowledged, then 20 more rows with no gap.
+  - 1.10: a third life, from what `fresh` finds when the old server does not answer. The script stops the server, marks the machine live, adds a line to `server.env` and makes an unlabelled 64 MiB volume. `fresh` refuses without `--allow-live`; with it, it refuses the unlabelled volume, naming it, and nothing moves (the store's folder has the same inode); with `--allow-unlabelled` too it goes on from the labels, adopts pg at the highest version held and names it, keeps the marker and carries the line. pg is ready again and the writer goes on.
+- **`scripts/recoverable-secrets.sh`** stays the laptop-only form, and gains R6 (a write budget stops an adopt of two names after the first: exit 2, "error[Q0102] ...", "nothing of this changeset was written", "written: api-key; not written: pg. Run secret adopt --tenant root/home again with no name to take the names left"; with the budget lifted, a second run with no name takes pg alone and says api-key is adopted already) and R7 (a name given twice is refused).
+- **`home-stand.sh`, the raise.** The machine's half gains `raise`, which `up` runs before its install, and `node raise` runs alone. When the stand is installed, it stops the server, copies the store's folder, starts the server again, and starts the new build on the copy with loopback listeners on port 0, for at most 60 s. If the new build writes its address file, it opens the store: the copy is removed and `up` goes on as before. If it exits with one of the refusals that end "on a new directory" (a release that does not bring the store forward, another build of the same release, declarations, usage, budgets), `raise` runs `install.sh fresh --bin NEW --allow-live` with leave for `home/pg-data`, `home/pg-dumps` and any name listed one a line in `state/adopt-volumes` on the machine; records the time and the old store's folder in `state/raised`; and the install after it gets the same leave. Any other exit stops `up` with the server's words. The laptop's `up` copies the "raised:" line and the count of the last passing check before it; `check` then gains a line: `PASS the stand's data are from before the raise (...): down was not run, and the count goes on from B, the last passing check before it, at N`, or a FAIL.
+
+### Files
+
+- `internal/secrets/adopt.go`: `Offer.Here`, `AdoptReply.Tenants`, `Stopped`, `Left`, `(*File).tenantPaths`, the duplicate refusal, the stop part way.
+- `internal/cli/secret.go`: the exit code and the lines for a stop part way.
+- `scripts/home-trial/install.sh`: `fresh` and its helpers, its header and usage. The units section is not touched.
+- `scripts/home-stand.sh`: `raise`, `node raise`, `up` on both halves, `check`'s line, the header and usage.
+- `scripts/recoverable.sh`: 1.1, 1.3, 1.7 to 1.10, the header.
+- `scripts/recoverable-secrets.sh`: R6, R7, the header.
+
+Not touched: `internal/kinds`, `internal/controllers`, `internal/view`, `internal/nodeproto`, `internal/release`, `cmd`, any pin. `git diff 638a6f5 -- internal/kinds internal/nodeproto internal/release internal/controllers internal/view cmd` is empty.
+
+### Differences from the plan, and why
+
+1. **`up` knows a refused store by starting the new build on a copy of it**, not by comparing release numbers. A lower release with the same seed is brought forward, not refused, and a seed that differs at the same release is refused; only the server knows. The copy because a refused start still writes (a new election term), and the store stays the old build's until `fresh`. The refusal is read by its words: every store refusal at start ends "start this build on a new directory" or "start this release on a new directory".
+2. **Leave for volumes other than the stand's two** comes from `state/adopt-volumes` on the machine. The standing install also runs an app declared by hand; without leave for its volumes they would be reported missing after a raise.
+3. **`check` holds the count to the last passing check before the raise.** The plan's step 3.1 says the visit count went on; the count `check` already reads is that count, and the line needs a figure from before.
+4. **The raise was shown by `node raise`, then the install with leave, then the declarations**, on a stand-like install, not by `home-stand.sh up` and `check` (Results, Limits).
+5. **"A store this build refuses" was made by a scratch copy of this tree with one live field added to a kind in the seed**, at the same release 6, built for the VM; the brief's other way, the release lowered by one, gives a store this build brings forward.
+6. **`fresh` declares the tenants with their descriptions only** before adopting, as a secret is adopted into a tenant that exists. The declarations set the rest.
+
+### Shortcuts
+
+- The refusal is matched by its text, as the server says no code for it on exit.
+- `raise` stops the stand's server twice: once for the copy (a few seconds) and once in `fresh`.
+- The running version is read from `used_by`; a secret no workload runs is adopted at its latest version, staged or not.
+- The demonstration harness for item 4 is a scratch script outside the tree: it needs a second build with a changed seed.
+
+### Found wrong
+
+- **A workload put after a staged version runs the staged one.** The first run staged version 2 before applying the writer; the writer recorded version 2 and signed in with a password Postgres did not have. 1.1 now stages after the writer's rows. Not changed: whether a new workload should take the version that rolls or the latest is the secrets design's matter.
+- **systemd's start limit.** `fresh` starts the server several times in a few seconds; the install right after it in `home-stand.sh up` met "Start request repeated too quickly". `fresh` now clears the limit at its end.
+- **`set -o pipefail`** made a `grep` with no match end `fresh` silently in 1.10; it now ends `|| true`.
+- **An apostrophe inside `${x:+...}`** broke the script under macOS's bash 3.2.
+- **The server keeps a lock file beside its folder** (`DIR.lock`); the first run of the raise left the copy's. Both are removed now.
+
+### Pins
+
+None changed. Release 6, the seed, `internal/nodeproto` and the store's schema are as at `638a6f5`. No diagnosis code was allocated: the duplicate refusal uses S0406, adopt's refusal, as A2's other refusals do.
+
+### Results
+
+On the laptop and the test VM (`STAGE4_VM`: arm64, LVM, the volume group `ngtestbed` from `testbed.sh up`), from `experiments/first-build`, NEXTGEN unset, `STAGE4_VM` exported, `RECOVERABLE_IMAGES` not set (Docker Hub answered the pulls).
+
+- `scripts/precheck.sh scripts/recoverable.sh`: build, vet, imports, stage1, stage1-symlink and recoverable passed; `PRECHECK PASS (logs removed)`.
+- `scripts/recoverable.sh`, once more after it, from clean:
+
+  ```text
+  PASS 1.1 first life: pg, its dump workload and the writer are ready; 102 rows acknowledged
+  PASS 1.2 the node lists each volume with its label, and each label matches the running store (tenant, name, identity)
+  PASS 1.3 a fresh store with the declarations applied again and no leave to adopt: pg is not started, R0112 names the labelled volume, and no new logical volume was made
+  PASS 1.4 with leave to adopt home/pg-data: the node adopted it (old identity, new identity, the same filesystem); pg is ready
+  PASS 1.5 the rows are there: the highest row is at least the last one acknowledged before the fresh store, with no gap
+  PASS 1.6 a volume named by no leave, and one with two candidates, are left exactly as they were
+  PASS 1.7 the fresh store started under the kept key and offers the earlier store's secrets by tenant path and name; no value was printed
+  PASS 1.8 secret pg adopted in home: imported, by the owner; its value's sha256 is the same as before the fresh store
+  PASS 1.9 the app signs in to Postgres over TCP with the adopted password, nobody typed it, and shows the rows
+  PASS 1.10 with the old server stopped: a live machine and an unlabelled volume each refuse fresh until named; then the labels and the highest version of pg are taken, each named, and the writer goes on
+  PASS
+  ```
+
+  The figures it judged: "the image cache moved to the new store by a rename: 113M, 14 files", 14 files and none copied; the writer's last row before the fresh store 125, through pg's socket rows 1 to 125; pg's version 1 used by pg and pg-backup; "writer: from 125", then rows 126 to 153; in 1.10 "refusing: /etc/nextgen/live marks this machine live; fresh stops every execution on it. Give --allow-live to raise a live machine (the marker is kept)", then "ngtestbed/ngv-<id>: REFUSED: unlabelled: ...", then "carried on, as --allow-unlabelled was given", "carried from the old settings: NEXTGEN_RECOVERABLE_MARK", "adopted root/home/pg, version 1 of the old store (the highest held: it may be one that was staged)", and in the third store "writer: from 160", then up to row 194.
+- `NEXTGEN=<this tree's build> scripts/recoverable-secrets.sh` on the laptop: PASS R1, R2, 1.7, 1.8, R3, R4, R5, R6, R7, PASS.
+- **The raise, on the test VM only**, by the scratch harness (as root in the VM): a stand-like install made with the old build (the seed changed, release 6): the stand's `installed` and `live-ours` notes, the live marker, the test hooks in `server.env`, tenant `home`, pg and pg-backup from `examples/postgres`, the writer, and a line `home/extra` in `state/adopt-volumes`. Then `VG=ngtestbed home-stand.sh node raise` with this tree's build, the install with the leave, and the declarations again:
+
+  ```text
+     the new build refuses the stand's store: this store was made by another build of release 6: its seed differs from this build's (P0507), and no release brings it forward: 1 changes are refused (P0509); start it with the build that made it, or start this build on a new directory
+     fresh: /etc/nextgen/live marks this machine live; --allow-live was given, and the marker is kept
+     fresh: the old server answers: 1 tenants below the root, 1 secrets to adopt at the version each runs
+     fresh: the image cache moved to the new store by a rename: 113M, 14 files
+     fresh: carried from the old settings: NEXTGEN_SIGNIN_ALLOW_LOOPBACK NEXTGEN_TEST_HOOKS
+     fresh: a new store is installed, with leave: --adopt-volume home/pg-data --adopt-volume home/pg-dumps --adopt-volume home/extra
+     fresh: adopted root/home/pg, version 1 of the old store (the version that runs)
+     raised: <time>, the old store at /var/lib/nextgen.old-<date>-<time>
+  the writer's last ack before the raise: 80; the live marker kept; the test hooks carried
+  after the raise: pg and pg-backup ready on their adopted volumes; the writer: "writer: from 80", then up to ack 106
+     the new build opens the stand's store: no raise
+  PASS the stand was raised: down was not run, the store this build refuses was set aside, and the rows went on from where they were
+  ```
+
+  The second `node raise` is the case where the new build opens the store: nothing set aside, and no trial copy left. Earlier runs: the first two met systemd's start limit, the fifth left the copy's lock file (Found wrong).
+- `gofmt -l cmd internal`: nothing. `go vet ./internal/secrets/ ./internal/cli/`: nothing.
+
+### Each sub-step broken once
+
+Each break was made in the tree, run with the one command that should catch it, and taken out again (the files compared equal to the kept copies).
+
+1. **F1, the stop part way**: the stop returns the error whatever was written. `recoverable-secrets.sh`: PASS to R5, then `FAIL in step "R6 ...": nextgen secret adopt --tenant home exited 3, want 2: error[Q0102] ... nothing was written ...`.
+2. **F1, a name twice**: the duplicate check off. `recoverable-secrets.sh`: PASS to R6, then `FAIL in step "R7 ...": output lacks "secret pg is named twice"`.
+3. **The running version**: `fresh` takes the latest version always. `recoverable.sh`: PASS 1.1 to 1.7, then `FAIL in step "1.8 pg was adopted at the version that ran": fresh did not adopt pg at version 1`. With 1.8's two checks also skipped: `FAIL in step "1.9 ...": the writer acknowledged up to  in 90 s`; the app could not sign in with the staged password.
+4. **The image cache**: the move taken out of `fresh`. `recoverable.sh`: PASS 1.1, 1.2, then `FAIL in step "1.3 ...": fresh did not move the image cache`.
+5. **A live machine**: the refusal taken out. `recoverable.sh`: PASS 1.1 to 1.9, then `FAIL in step "1.10 ...": fresh's refusal on a live machine:` showing that it went on to the unlabelled refusal.
+6. **The labels alone**: `--allow-unlabelled` always on. `recoverable.sh`: PASS 1.1 to 1.9, then `FAIL in step "1.10 ...": fresh carried on past an unlabelled volume`.
+7. **The raise's test of the store**: the refusal's words not matched. The harness: `FAIL the new build could not open the stand's store, and not for a release (exit 1): ...`, and nothing was set aside.
+8. **Not broken**: the settings carried and the key kept are checked in 1.7 and 1.10 and the raise, and were not broken alone; `check`'s new line was not run (Limits).
+
+### Limits
+
+- **`home-stand.sh up` and `check` were not run end to end.** The laptop's half refuses a `TRIAL_SSH` naming the test VM, rightly, and the trial machine is out of bounds, so the raise was shown by the machine's half alone, without the test bed's DNS and authority, the test provider, page.json and app.json. `check`'s new line has been read and parsed (`bash -n`), not run. The first real `up` after a release raise is its first run.
+- The stand's app (declared by hand on the standing install) needs its volumes named in `state/adopt-volumes` before the raise, or they are reported missing after it. Its secrets and tenant need nothing: `fresh` walks every tenant.
+- In 1.10 the earlier file is the second store's, which holds pg's version 1 only, so "the highest held" is 1 there; that the highest is taken even when staged is shown by 1.7's plan line ("versions held 1, 2; takes 2"), not by an adoption.
+- The agent's flags other than a leave are carried, but no such flag exists today, so that path was not run.
+- One node, one machine.
+
+### Assumed, for the owner to overturn
+
+1. **`fresh --allow-live` keeps the marker and takes it away only around `agent clean`.** *Design.* A release raise of a live machine is then one command with one flag, and the machine is never unmarked while anything else runs.
+2. **The running version is the highest version a workload runs.** *Code.* Two workloads on two versions: the higher is adopted, and the workload on the lower signs in with a newer password. Nothing in the home does that today.
+3. **A partial adopt answers 200 with what it wrote, and exits 2.** *Design.* The alternative, an error code with a body, would hide the names written from a client that reads only the error.
+4. **`up` raises without asking** when the new build refuses the store. *Design.* The Note asks for it; the old store is kept aside, nothing is deleted.
+5. **Leave for a raise is the stand's two volumes plus `state/adopt-volumes`.** *Code.*
+6. **The refusal is recognised by its words.** *Code.* A refusal worded otherwise stops `up`, which fails safe.
+7. **`fresh` clears systemd's start limit.** *Code.*
+8. **`fresh` stops `nextgen-drain.service` before `agent clean`.** *Code.* Asked by the supervisor for the drain builder's unit; not run with that unit.
+
+### What this means for the ADRs and `CONTEXT.md`
+
+- **ADR 0029 (secrets)**: "An adoption that stops part way says which names it wrote and which it did not, and a second adoption with no names takes those left."
+- **ADR 0020 (upgrades), and design.md, The control plane itself**: "A release that cannot bring a store forward is raised on the same machine by a fresh store that keeps the machine's volumes, image cache and secrets, each adopted by name; the old store is set aside, never deleted."
+- **CONTEXT.md**: nothing new; "raise" is used as the build plan uses it.
+
+### The invariants the steps prove
+
+1. **A raise keeps the database's rows**: the writer goes on from the row it reached, with no gap, in the second and third stores (1.9, 1.10) and after the stand's raise.
+2. **A raise adopts the secret version that ran, not one staged** (1.8), and the app signs in with it (1.9).
+3. **A raise never copies the image cache** (1.3).
+4. **`fresh` does nothing on a live machine without leave, nor past an unlabelled volume when only labels speak**, and moves nothing when it refuses (1.10).
+5. **An adoption stopped part way says what it wrote** (R6).
+
+### The feature-table sentence
+
+No row of design.md's feature table is this slice's. Nearest: upgrades. The slice shows that a release the store refuses is raised on one machine with its data, its secrets at the version that ran and its image cache, and the old store kept aside.
+
+### Fix round: a raise finished by running it again
+
+On `9e2dc04` (release 7: the hold and the drain), after an independent check found that a raise killed after the old store was moved aside was not finished by running `up` again (its F1 to F8). In none of the checker's runs was anything lost. The rule this round meets: wherever the raise is killed (kill -9, a dropped link), running the same command again finishes it, with the same data, the same secret versions and the leave given, and with the live marker there; nothing in `up` makes a new value for a secret the kept file holds.
+
+The true pair is used throughout: the old build is `638a6f5` (release 6, the build the standing install runs), taken with `git archive`, and the new build is this tree at release 7, which refuses it with P0522 ("release 7 does not bring this store forward from cluster version 6: the stored declarations of 3 controllers differ ... (P0522) ... on a new directory").
+
+- **F1, the record.** `install.sh fresh` writes `/var/lib/nextgen-raise` before anything is stopped or moved. It is written whole beside, as `nextgen-raise.new`, then renamed into place. It holds:
+  - the settings: node, volume group, listen address, server flags, key path, the date the old store goes aside under, and whether the old server answered;
+  - the leave and the tenants;
+  - each secret's version that runs, read while the old server answers;
+  - the old settings' other lines;
+  - whether the machine is marked live;
+  - a copy of the new binary.
+
+  Each stage is written to it as it is reached: `recorded`, `moved` (stopped, cleaned, moved aside), `installed` (with the leave and the carried lines) and `done` (adopted). A run that finds the record does not read its own flags, and refuses a `--bin` that is not the same build. It puts the marker back, then carries on from the stage reached. Stopping, cleaning and the moves are run again in full until `moved`; a folder already moved is not moved again. The image cache, the key and `secrets.adopt` are each skipped when already in place. The install runs again whole. A carried line is added only if it is not there. A tenant already in the store is not declared again. A secret adopted by an earlier run is recognised by adopt's refusal ("..., adopted") and counted as done. At `done` the record is kept as `nextgen-raise.done-<date>`, without the binary.
+
+  `home-stand.sh` carries a raise on from the record:
+  - When the record is there, `raise` never runs the trial again. It runs `fresh` with no flags, so the record's binary and leave are used.
+  - The secrets are adopted inside `fresh`, before `raise` returns, so `up`'s `secret show || secret generate` lines come after them.
+  - `state/raised` gets one line for each `done` record it does not hold yet, so a kill between the end of `fresh` and that line is caught at the next run.
+  - `up`'s install, and the install `node raise` now runs after the raise as `up` does, give the agent leave for each name in the stand's two and in `state/adopt-volumes` while the node holds a logical volume labelled with that name that is none of the running store's volumes. That covers the stand's volumes after a raise until the declarations have them adopted, and a name added to the file later, at the next `up`. Once a volume is adopted, its leave is not given again.
+- **F2.** `fresh` read the old settings through `sed ... | tail -1` under `pipefail`, so it exited 2 with no word when `/etc/nextgen` was gone. On a re-run the settings now come from the record, and the read no longer fails on a missing file.
+- **F3, the live marker.** It is owed in the record and taken away only while `agent clean` runs; `agent clean` is not changed. It is put back:
+  - right after `agent clean`;
+  - right after `/etc/nextgen` is moved aside, in a new `/etc/nextgen`;
+  - after the install;
+  - at the end;
+  - first thing on any run that finds the record.
+
+  `home-stand.sh up` puts back a marker the record owes, without counting it as the stand's own. It writes `live-ours` only when it makes a marker nothing owes.
+- **F4.** If the new build neither opens nor refuses the copy in 60 s, `up` stops and says so: "neither opened nor refused ... nothing was installed, and the old server runs again". The trial is killed, the copy removed, and nothing is installed.
+- **F5.** After the trial, `raise` waits up to 30 s for the old server and otherwise stops with nothing raised. `fresh` itself refuses when the old server does not answer, unless `--no-old-server` is given; only then does it take the labels path and the highest versions held. The versions are taken while the old server answers and written in the record before anything is stopped.
+- **F6.** systemd's start limit is cleared before `fresh`'s install, before each restart that follows it, at its end, in `home-stand.sh` before its own install, and before the old server is started again after the copy.
+- **F7.** The advice for an unlabelled volume names the build that made the running store (A1 or later), or the label by hand with `lvchange --addtag`. It no longer says "this build".
+- **F8.** Nothing the raise carries is lost that a plain `up` did not already drop. `up`'s install writes `server.env` afresh, as at every `up` before this slice, and `up` adds back the stand's own lines (the test hooks). `agent.env` keeps its other lines. The agent's flags are rewritten to the leave `up` gives; no other agent flag exists today. Not changed.
+- **The ssh link.** The laptop's `up` now starts the machine's half with `setsid`, writing to `/var/lib/nextgen-stand/up.log` on the machine, and shows it with `tail --pid`. A dropped link ends only the tail. Running `up` again finishes a raise in any case. The detached start was checked with `bash -n` only.
+
+Files: `scripts/home-trial/install.sh` (`fresh` and its header and usage), `scripts/home-stand.sh` (`raise`, `leaveflags`, `install_new`, `putlive`, `recordraised`, `node raise`, `up` on both halves, header), `scripts/recoverable.sh` (1.10 gives `--no-old-server` and checks the refusal without it; its clean step removes the raise records), `scripts/raise-interrupted.sh` (new).
+
+New, each for the owner to overturn:
+1. *Code.* The record lives in `/var/lib/nextgen-raise`, outside both folders that move. It is kept as `.done-<date>`.
+2. *Code.* `fresh` has a test hook, `NEXTGEN_TEST_FRESH_KILL_AT`, that kills it with -9 at a named point.
+3. *Design.* `--no-old-server` is required to raise without an answering old server, on any machine.
+4. *Design.* `up` gives leave by "a labelled candidate exists that is none of the running store's volumes", for the stand's names and `state/adopt-volumes`. It is not given only during a raise. A name stays in the file until a person takes it out.
+5. *Code.* `node raise` is the raise and `up`'s install after it, so a re-run of either does what `up` does up to the declarations.
+
+Results, on the test VM with the old build at `638a6f5` and this tree:
+
+- `scripts/raise-interrupted.sh`, all eight points (none, stopped, clean, moved1, moved2, installed, adopt1, declarations): PASS. Each kill was followed by one run of the same command (`home-stand.sh node raise`), and that run finished the raise. After each:
+  - pg is at version 1, the version that ran, with its value; version 2 was staged and not taken;
+  - api keeps its value;
+  - `up`'s pg line generated nothing;
+  - both volumes were adopted;
+  - the writer signed in and went on from its last row before the raise with no gap (for example "from 97", then rows 98 to 161);
+  - the live marker is there, `state/raised` has one line, and the drain unit is active.
+
+  At `declarations`, the next run said "no raise" and installed with leave. Killed at `clean`, the marker is absent until the next run, which puts it back first.
+- The first run of the script failed at moved2. Killed after `/etc/nextgen` was moved aside, each re-run of `fresh` exited 2 with no word: the old settings were read under `pipefail` from a file that was gone. That read was fixed (F2), and the marker is now put back right after the move.
+- Broken once: with the record not written where a run looks for it, point moved2 fails ("state/raised has no lines": the re-run tries the raise afresh and cannot finish it). With the record restored, it passes.
+- The checker's attack-e and attack-c, copied and changed only to check a finished raise at the end:
+  - attack-e: killed right after both moves aside, one run of `node raise` finished the raise, and a second said "no raise". pg is at the version that ran, the writer went on from its row 49, both volumes were adopted, `raised` has one line, and the marker is there.
+  - attack-c: killed right after "a new store is installed", with `home/extra` added to `state/adopt-volumes` before the re-run. One run of `node raise` finished the raise ("stage installed: carrying it on"), and a second said "no raise". pg is at the version that ran, and adopting it again is refused as "already adopted". pg came up ready on its adopted data. `raised` has one line, and the marker is there. Its end read the writer's current log, which starts "from 843": the agent rotates an execution's log, so this attack does not show the first start's row. `raise-interrupted.sh` checks that row at every point.
+- `scripts/recoverable.sh` (steps 1.1 to 1.10, with 1.10 now giving `--no-old-server`): PASS, run directly and through `scripts/precheck.sh scripts/recoverable.sh` (PRECHECK PASS). At 1.10, fresh without `--no-old-server` is refused and nothing is recorded.
+
+Not done: the detached `ssh` start was not run against a dropped link. A raise killed during the trial copy or before the record is written was not shown; neither has moved anything by then. A poweroff in the middle of a raise was not run.
+
 ## Build log: A2
 
 ### What was built

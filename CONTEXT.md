@@ -282,12 +282,16 @@ A declared way to reach a workload from outside the cluster, stating its hostnam
 _Avoid_: Ingress, service, load balancer, endpoint
 
 **Sign-in**:
-As an object, `sign_in`: a person's admitted browser, at every gateway with a sign-in host and no identity provider. It is written only by `sign-in admit` with that person's own token, and is sent to gateways until its end, its deletion, or the removal of the person's token. A built-in sign-in's browser is admitted by a code it shows; the code opens nothing in another browser. The word also names the act of signing in.
+As an object, `sign_in`: a person's admitted browser, at every gateway with a sign-in host and no identity provider. It is written only by `sign-in admit` with that person's own token, and is sent to gateways until its end, its deletion, or the removal of the person's token. A built-in sign-in's browser is admitted by a code it shows; the code opens nothing in another browser. Its code is sent to gateways for five minutes after its admit, and no other live sign-in holds the same code. The word also names the act of signing in.
 _Avoid_: Login, session (that is a node's), cookie
 
 **Admit**:
-To make a sign-in for a browser by typing the code it shows, with `nextgen sign-in admit`.
+To make a sign-in for a browser by typing the code it shows, with `nextgen sign-in admit`. A code a live sign-in holds is not admitted again.
 _Avoid_: Approve (that is a changeset's), log in
+
+**Sign-in host**:
+The host, one label below a domain that obtains certificates, where a gateway shows its code to a browser that is not signed in. A browser reaching a route that signs people in is sent there and back, so a device that finds the route by a hosts line needs the sign-in host's name too.
+_Avoid_: Login page
 
 **External destination**:
 A name, an IPv4 prefix or the public internet, with a port, that a workload declares it calls. Undeclared destinations are blocked unless the tenant's outbound is open.
@@ -410,8 +414,12 @@ The node's record, written on a volume it made ready, of the tenant path and nam
 _Avoid_: Tag, except when quoting LVM; label on its own
 
 **Backup target**:
-Where the cluster sends volumes' backups and the store's own. A cluster has one, named `default`, in the root tenant: a restic REST server, written by a credential that cannot delete. Each volume has its own repository there, under its own key.
+Where the cluster sends volumes' backups and the store's own. A cluster has one, named `default`, in the root tenant: a restic REST server, written by a credential that cannot delete. Each volume has its own repository there, under its own key. Each backup is tagged with the store that ordered it, and one store writes a repository.
 _Avoid_: Backup location, repository (the restic word for what is at the target)
+
+**Carries on from**:
+Said of a store whose backup target names an earlier store (`continues`) whose backups it now writes after, set with `nextgen backup continue`. Until then a store writes nothing into a repository whose newest backup another store wrote.
+_Avoid_: Takeover, owner
 
 **Good backup**:
 A backup the target lists by its identifier after the run, not one that was restored. A volume's schedule counts from its newest good backup.
@@ -498,7 +506,7 @@ A plan's prediction that a change will not work as things stand, which does not 
 _Avoid_: Lint, advisory
 
 **Finalize**:
-The changeset that records a new cluster version once every control-plane member runs the new release, carrying the release's own changes to its kinds in one log entry, after which rolling back to the previous release is refused. A member halted on an older release blocks it.
+The changeset that records a new cluster version once every control-plane member runs the new release, carrying the release's own changes to its kinds and its controllers' declarations in one log entry, after which rolling back to the previous release is refused. A member halted on an older release blocks it.
 _Avoid_: Commit, activate, complete upgrade
 
 **Release**:

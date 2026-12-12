@@ -1694,3 +1694,13 @@ This slice reshapes `docs/getting-started.md` so that a reader with no terminal 
 - The path survives the reboot for a person as well as for `./m`: what the fetches need is in files in the home folder.
 
 **The feature-table sentence.** The getting-started path is six numbered steps and twelve typed commands, each in a command block that works with and without a terminal, with the address carried in a file. The builder walked it on a fresh machine in 1:24 with no guess and no copied address. A fresh agent has not yet walked it.
+
+## Build log: the reshaped page walked by a fresh agent
+
+Run by the supervisor with `scripts/first/measure.sh`, on a machine made for the run, by a fresh agent given the same brief as slice 9's walks and the work folder only. Commit ce57a0d6aaf0, the page of "Build log: first10".
+
+- The agent reached the page's last step and wrote no stuck file. `measure.sh --check --by agent`: PASS 1.1 to 1.6, 1.2 included; the page at 8.06 s from the kernel's start after the reboot.
+- **Row: 12 steps, 2 files, 0 copied, 0 retries, 0 guesses, 1:25**, install 0:21, reboot 0:32. The plan's 9.8 (steps at most twelve, guesses zero, minutes at most fifteen) is met.
+- One value was put in by hand, the sign-in code, which the scoring does not count as copied.
+- Noted by the agent, not changed: step 4's fetch prints curl's progress meter; the `curl` line apply prints writes the root without `sudo` and step 3 with it.
+- **Not done:** the optional section by a fresh agent; a browser; a person; arm64; IPv6. 9.7, the machine's outbound connections listed, is still not built.

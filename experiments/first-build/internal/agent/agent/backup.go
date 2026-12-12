@@ -456,9 +456,18 @@ func killUnder(dir string) int {
 
 // backups is the agent's ordered runs, by run.
 type backups struct {
-	mu   sync.Mutex
-	runs map[ident.ID]*runEntry
+	mu      sync.Mutex
+	runs    map[ident.ID]*runEntry
+	ordered map[ident.ID]bool // the runs the last Assign orders
 }
+
+// backupHold is how long an ordered run waits for its volume to be made on this node. The
+// control plane orders a new volume's first run as soon as the volume is placed, so the order
+// often comes in the same Assign as the volume, while the agent is still making it (lvcreate,
+// mkfs, the mount): the run waits rather than fail and leave the volume without a backup until
+// the next order, up to an hour later. A volume this agent could not make, or set aside, or one
+// the Assign no longer holds, fails at once, as does one not made within this time.
+const backupHold = 5 * time.Minute
 
 type runEntry struct {
 	r    nodeproto.BackupRun
@@ -503,9 +512,37 @@ func (ag *Agent) backupAssign(vols []nodeproto.Volume) {
 			os.Remove(filepath.Join(ag.o.Dir, runsDir, id.String()+".json"))
 		}
 	}
+	ag.bk.ordered = ordered
 }
 
-// backupRun runs one ordered backup and records its end for the next report.
+// volMade waits while the volume id is in the node's Assign, active, and neither made, missing
+// nor aside on this node yet, and while run is still ordered, for at most backupHold. It
+// returns the volume's state then, and how long it waited (0 when it did not).
+func (ag *Agent) volMade(id, run ident.ID) (string, time.Duration) {
+	var t0 time.Time
+	for {
+		ag.vols.mu.Lock()
+		st := ag.vols.state[id].state
+		x, in := ag.vols.want[id]
+		ag.vols.mu.Unlock()
+		ag.bk.mu.Lock()
+		ordered := ag.bk.ordered[run]
+		ag.bk.mu.Unlock()
+		var waited time.Duration
+		if t0.IsZero() {
+			t0 = time.Now()
+		} else {
+			waited = time.Since(t0)
+		}
+		if st != "" || !in || x.State != "active" || !ordered || waited >= backupHold {
+			return st, waited
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// backupRun runs one ordered backup and records its end for the next report. An order for a
+// volume the agent is still making waits for it (volMade); the run is reported running meanwhile.
 func (ag *Agent) backupRun(x nodeproto.Volume, o nodeproto.BackupOrder, e *runEntry) {
 	done := func(r nodeproto.BackupRun) {
 		ag.bk.mu.Lock()
@@ -521,9 +558,14 @@ func (ag *Agent) backupRun(x nodeproto.Volume, o nodeproto.BackupOrder, e *runEn
 		done(r)
 		return
 	}
-	ag.vols.mu.Lock()
-	st := ag.vols.state[x.ID].state
-	ag.vols.mu.Unlock()
+	st, held := ag.volMade(x.ID, o.Run)
+	if held > 0 {
+		how := "until the volume was made on this node"
+		if st != "made" {
+			how = "for the volume to be made on this node, and it is not"
+		}
+		ag.logf("backup run %s of %s: held %.1f s %s", o.Run, x.Name, held.Seconds(), how)
+	}
 	if st != "made" {
 		r := e.r
 		r.State, r.Error = "failed", "the volume is not made on this node: nothing to back up"

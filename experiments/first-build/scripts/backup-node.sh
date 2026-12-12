@@ -12,8 +12,9 @@
 # the agent restores, and the instance starts or gets R0112. `nextgen agent restore`, the root
 # command, runs the same code by hand. Then the agent's one-writer check: a run the control plane
 # orders on a repository whose newest backup another store wrote sends nothing, until `nextgen
-# backup continue` names that store. Last, a new, empty volume: its run ends good, and a volume
-# made from that backup is empty.
+# backup continue` names that store. Last, a new, empty volume at the default period: its first
+# run ends good, with no failed run, though the order comes while the node is making the volume,
+# and a volume made from that backup is empty.
 #
 # BACKUP_SSH is the command that runs a shell on a test machine (root or passwordless sudo;
 # Linux with runsc, skopeo, umoci and lvm2, as scripts/stage4-vm.sh install leaves it). Without
@@ -45,8 +46,10 @@
 # also: a backup_target's fields address, credential and ca, `secret set`, `backup continue`,
 # `backup key check`, a volume's from_backup and backup_every, volume_backup's fields, R0112,
 # R0308 and its facts, the agent's lines "backup run ... done", "backup run ... failed",
-# "restore run ... done", "was left half made by run", "records the volume empty" and "the
-# volume is not made on this node", and a backup's tags empty=1 and top=UID:GID:MODE.
+# "restore run ... done", "was left half made by run", "records the volume empty" and "held N s
+# until the volume was made", the agent's record of a volume it made (DIR/volume-records/ID.json,
+# its "at"), volume_backup's newest_at and run_at, and a backup's tags empty=1 and
+# top=UID:GID:MODE.
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -703,36 +706,59 @@ PY
 	say "   the next run made backup ${NBF:0:8}, tagged store $S; the repository lists $NL; R0308 $DSTATE"
 	say "PASS L6.10 after backup continue names the first store, the next run writes, tagged with this store, and [other-writer] ends"
 
-	step "L6.12 a new, empty volume: its ordered run ends good"
-	# Volume blank and a workload that writes nothing into it: the control plane orders a run at
-	# once. restic 0.16 saves no backup of an empty directory; the agent sends one empty marker
-	# file in its place, tagged empty=1, and a volume made from that backup is empty again. The
-	# first order can reach the node before it has made the volume ("the volume is not made on
-	# this node"); every 1m retries that in 15 s. No other failure is allowed.
+	step "L6.12 a new, empty volume: its first ordered run ends good, at the default period"
+	# Volume blank, at the default period (a day: no backup_every), and a workload that writes
+	# nothing into it. The control plane orders a run as soon as the volume is placed, and the order
+	# often reaches the node while it is still making the volume: the agent holds the run until the
+	# volume is made ("held N s until the volume was made"), and does not answer "the volume is not
+	# made on this node". No run may fail: at the default period a failed run is ordered again only
+	# an hour later. The first run's backup must be taken within L612_SECS of the volume being made
+	# (the agent's own record of making it). restic 0.16 saves no backup of an empty directory; the
+	# agent sends one empty marker file in its place, tagged empty=1, and a volume made from that
+	# backup is empty again; its own first run is good too, with no failure.
+	L612_SECS=30
 	n0=$(wc -l <"$A/log")
-	newvol blank "$(volj blank "" '"backup_every":"1m"')" "$(holdj bh blank /data)"
+	t0=$(now_ms)
+	newvol blank "$(volj blank "")" "$(holdj bh blank /data)"
 	VIDB=$NVID
+	NBB=$(waitvb $((L612_SECS + 30)) blank newest "")
+	t1=$(now_ms)
 	waitv 300 bh ready ready
 	[ -z "$(ls -A "$A/volumes/$VIDB/data")" ] || fail "blank is not empty: $(ls -A "$A/volumes/$VIDB/data" | head -3)"
-	NBB=$(waitvb 120 blank newest "")
 	[ -z "$(vb blank last_error)" ] && [ "$(vb blank failures)" = 0 ] || fail "blank's row has failures $(vb blank failures): $(vb blank last_error)"
 	BL=$(tail -n +$((n0 + 1)) "$A/log" | grep "backup run .* of $T/blank: ")
 	EMPL=$(say "$BL" | grep -m1 ": done: backup ${NBB:0:8} records the volume empty")
 	[ -n "$EMPL" ] || fail "the agent's log has no good run of $T/blank that says it was empty: $BL"
-	BAD=$(say "$BL" | grep ": failed:" | grep -v ": failed: the volume is not made on this node: nothing to back up")
+	BAD=$(say "$BL" | grep ": failed:")
 	[ -z "$BAD" ] || fail "a run of $T/blank failed: $(say "$BAD" | head -1)"
-	RACE=$(say "$BL" | grep -c ": failed: the volume is not made on this node")
+	[ "$(say "$BL" | grep -c ': done:')" = 1 ] || fail "blank's first good backup is not its first run: $BL"
+	HELD=$(say "$BL" | grep -m1 ": held .* until the volume was made" | sed 's/.*: held \([0-9.]*\) s .*/\1/')
+	MADEAT=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["at"])' "$A/volume-records/$VIDB.json") || fail "the agent's record of making blank"
+	TAKEN=$(vb blank newest_at) RUNAT=$(vb blank run_at)
+	GAP=$(python3 -I - "$MADEAT" "$TAKEN" "$RUNAT" <<'PY'
+import re, sys
+from datetime import datetime
+def t(s):
+    return datetime.fromisoformat(re.sub(r"(\.\d{6})\d*", r"\1", s).replace("Z", "+00:00"))
+made, taken, ordered = (t(a) for a in sys.argv[1:4])
+print("%.1f %.1f" % ((taken - made).total_seconds(), (ordered - made).total_seconds()))
+PY
+	) || fail "reading the times: made $MADEAT, taken $TAKEN, ordered $RUNAT"
+	G=${GAP% *} GO=${GAP#* }
+	python3 -I -c 'import sys; sys.exit(0 if 0 <= float(sys.argv[1]) <= float(sys.argv[2]) else 1)' "$G" "$L612_SECS" ||
+		fail "blank's first backup was taken $G s after the volume was made (made $MADEAT, taken $TAKEN), want within $L612_SECS s"
 	listed blank "$RBASE/root.$T.blank"
 	[ "$(tagof "$NBB" empty)" = 1 ] || fail "the backup ${NBB:0:8} is not tagged empty=1: $(say "$OUT" | grep "^$NBB ")"
 	TOPB=$(tagof "$NBB" top)
 	say "   the agent: \"$(say "$EMPL" | sed 's/^agent: //' | cut -c1-230)\""
-	say "   volume_backup blank: newest ${NBB:0:8}, failures 0; the target lists it, tagged empty=1 and top=$TOPB; runs ordered before the node had made the volume: $RACE"
+	say "   at the default period: the run ordered $GO s after the volume was made (negative: before), held ${HELD:-0} s by the agent until it was made; the backup taken $G s after it was made; the row good $(((t1 - t0) / 1000)) s after the apply"
+	say "   volume_backup blank: newest ${NBB:0:8}, failures 0, no failed run in the agent's log; the target lists it, tagged empty=1 and top=$TOPB"
 	EH=$(eid bh)
 	apply_changes "$(del workload bh)" "$(del volume blank)"
 	gone "$EH" 60
 	aside "$VIDB"
 	n0=$(wc -l <"$A/log")
-	newvol blank "$(volj blank "$NBB" '"backup_every":"1m"')" "$(holdj bh blank /data)"
+	newvol blank "$(volj blank "$NBB")" "$(holdj bh blank /data)"
 	VIDB2=$NVID
 	waitv 300 bh ready ready
 	DB=$A/volumes/$VIDB2/data
@@ -743,8 +769,10 @@ PY
 	[ -n "$RL" ] || fail "the agent's log has no restore of $T/blank: $(tail -n +$((n0 + 1)) "$A/log" | grep blank | head -3)"
 	NBB2=$(waitvb 120 blank newest "")
 	[ "$(vb blank failures)" = 0 ] || fail "the run of the volume made from the empty backup failed: $(vb blank last_error)"
-	say "   made from backup ${NBB:0:8}: ngv-$VIDB2's data directory is empty, $GOT as the top tag keeps; its own first run made backup ${NBB2:0:8}, failures 0"
-	say "PASS L6.12 a new, empty volume's ordered run ends good: the target lists a backup that records it empty, the row has no failure, and a volume made from that backup is empty, with its owner and mode"
+	BAD=$(tail -n +$((n0 + 1)) "$A/log" | grep "backup run .* of $T/blank: failed:")
+	[ -z "$BAD" ] || fail "a run of the volume made from the empty backup failed: $(say "$BAD" | head -1)"
+	say "   made from backup ${NBB:0:8}: ngv-$VIDB2's data directory is empty, $GOT as the top tag keeps; its own first run made backup ${NBB2:0:8}, failures 0, no failed run"
+	say "PASS L6.12 a new, empty volume's first ordered run ends good at the default period, $G s after the volume was made, with no failed run: the target lists a backup that records it empty, and a volume made from that backup is empty, with its owner and mode"
 
 	STEP=end
 	PASSED=1

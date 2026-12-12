@@ -1347,3 +1347,74 @@ The ADR on backups: "A lost machine is brought back on a fresh one from three th
 ### The feature-table sentence
 
 "A lost machine comes back: on a fresh machine, `restore-fresh.sh` takes the recovery key, the saved declarations and the target's credential. It fetches the store's newest backup, adopts its secrets, makes each volume from its newest backup and starts the databases named. It holds everything else until a person lifts it, and prints how old each backup is."
+
+## Build log: bak1st
+
+Built on `ea159f2`, release 10, node protocol 14. One builder, in its own worktree, on the laptop and on the test machine bakL6b used (Ubuntu 24.04, amd64, restic 0.16.4, rest-server 0.15.0); nothing committed. No seed, release, controller declaration or node protocol change, and no diagnosis code allocated. The gap bakL6b listed: a new volume's first backup order reaches the node before the node has made the volume, the run fails, and at the default period the next order comes an hour later.
+
+### What was built
+
+- **The agent holds an order for a volume it is still making** (`internal/agent/agent/backup.go`, `volMade`, called from `backupRun`). Before, `backupRun` read the volume's state once, as the order came, and a volume not yet made failed at once: "the volume is not made on this node: nothing to back up". The volume and its first order often come in one Assign, and `backupAssign` starts the run while the volumes loop is still making it (lvcreate, mkfs, the mount). Now the run waits, reported `running`, while all of these hold: the volume is in the node's last Assign and active; this agent has not recorded it made, missing or aside; the run is still in the last Assign; and less than `backupHold`, five minutes, has passed. It then runs if the volume is made, and fails with today's line if it is not. The agent's log says how long it held: "backup run R of home/blank: held 0.8 s until the volume was made on this node", or "... held 300.0 s for the volume to be made on this node, and it is not" before the failure line. `backups` keeps the runs the last Assign orders (`ordered`), set at the end of `backupAssign`.
+- **What a real failure looks like is unchanged.** A volume the agent tried to make and could not (recorded missing, for example a labelled volume beside it, or no room), one set aside, one no longer in the Assign, or one whose run is no longer ordered fails at once with the same line. One never made fails after five minutes with the same line. The controller is unchanged, so its failures, its retries and R0307 are as before.
+- **Why the agent and not the controller.** The controller cannot read that the node has made the volume under its present declaration: `kinds.BackupsDeclaration()` reads `volume_node`'s `volume`, `node` and `state`, and "reported made" is `volume_node.contents` = `existing`, which it does not read. Reading it changes the declaration and moves the seed pin, so (b) was not built. The agent is where the race is, needs no message or declaration change, and its hold also covers a second window found while reading: after a restore, `restoreSet` reports the restore done before `vols.ready` records the volume made, so the backup the controller orders at once can meet the same refusal.
+- **`scripts/backup-node.sh restore`, step L6.12, tightened.** Volume blank is declared at the default period (no `backup_every`, so a day), and so is the volume made from its backup. The step now fails on any failed run of blank in the agent's log (before, it let "the volume is not made on this node" through), requires the first good backup to be the first run, and requires that backup to be taken within 30 s of the volume being made, by the agent's own record of making it (`DIR/volume-records/ID.json`, `at`) against `volume_backup.newest_at`. It prints when the run was ordered against when the volume was made, how long the agent held it, and how long after the apply the row was good. The volume made from the empty backup must have no failed run either.
+- **No step on fake nodes.** The fake node makes a volume and answers its backup order in the same call (`fakenode.SyncVolumes`, `syncBackups`), so the race does not arise there: a step in `backup-schedule.sh` or `backup-restore.sh` would pass with or without the change. Making the fake node race would test a copy of the agent's rule in the fake node, not the agent's.
+
+### Results
+
+From `experiments/first-build`:
+
+- `BACKUP_SSH="ssh -F <config> <the machine>" BACKUP_VG=ngbackup NEXTGEN_LINUX=<this tree's Linux binary> bash scripts/backup-node.sh restore`, ending `backup-node.sh restore: L6.8, L5.1 to L5.6, L6.9, L6.10 and L6.12 passed`, rc 0, the machine left as it was found. Every step before L6.12 passed unchanged. L6.12:
+  - "backup run ... of home/blank: done: backup 3dc5a108 records the volume empty: its data directory held nothing, and one empty marker file was sent in its place; 1 backups listed at the target, 5.4 s".
+  - "at the default period: the run ordered -0.7 s after the volume was made (negative: before), held 0.8 s by the agent until it was made; the backup taken 4.1 s after it was made; the row good 7 s after the apply". The race bakL6b saw happened, and the hold took it.
+  - "volume_backup blank: newest 3dc5a108, failures 0, no failed run in the agent's log; the target lists it, tagged empty=1 and top=70:70:0755".
+  - "made from backup 3dc5a108: ...'s data directory is empty, 70:70:0755 as the top tag keeps; its own first run made backup 82d1fdd7, failures 0, no failed run".
+  - `PASS L6.12 a new, empty volume's first ordered run ends good at the default period, 4.1 s after the volume was made, with no failed run: the target lists a backup that records it empty, and a volume made from that backup is empty, with its owner and mode`.
+- `BACKUP_SSH=... BACKUP_VG=ngbackup scripts/precheck.sh scripts/backup-node.sh restore`, NEXTGEN and NEXTGEN_LINUX unset (the script built its own Linux binary from the final tree): build 2 s, vet 1 s, imports 0 s, stage1 54 s, stage1-symlink 53 s, backup-node 156 s, `PRECHECK PASS`. Its L6.12 passed with the same bound; the precheck removes its logs on a pass, so its figures are not kept.
+- Pins: `nextgen debug seed --check`: `ok sha256:8b24b768f5f32fbe8e37fb700daf4b1f733f3fd77dcfc3738eef5cf731591f20`; `debug protocol --newest`: 14; `debug protocol --check`: `ok sha256:86e44a6b934af2d57b17b0c5d15e5e30dd493bf2efb7ca669bc310a0ed71a85a`. Nothing under `internal/kinds`, `internal/release`, `internal/nodeproto`, `internal/controllers`, `internal/session` or `internal/fakenode` changed.
+- `gofmt -l cmd internal`: nothing. `GOOS=linux go list -deps ./internal/agent/... | grep 'k8s-nextgen/internal/' | grep -Ev '/internal/(agent|nodeproto|timing|ident|rev|authority/trust|restic)(/|$)'`: nothing. No import was added.
+
+### The break
+
+The hold taken out: in `backupRun`, `volMade` replaced by the one read of the volume's state that was there before, on a binary built with that one change, the source restored after (`cmp` against a copy). `scripts/backup-node.sh restore` on the machine passed L6.8 to L6.10, then failed at L6.12: "volume_backup blank's newest is \"\" after 60 s", with the row at `failures 1`, `last_error "the volume is not made on this node: nothing to back up"`, `run ""` and `due_ms` one day ahead; the agent's log: "backup run ... of home/blank: failed: the volume is not made on this node: nothing to back up". At the default period the next order would have come an hour later. Restored, L6.12 passes (the precheck's run above).
+
+### Differs from the plan and the brief
+
+- No step on fake nodes (above).
+- L6.12 bounds the time from the volume being made to the backup being taken, not to the row being good; the row's figure is printed. The bound is 30 s.
+- The line of a run that waited five minutes and failed is today's line, unchanged, as the brief asks; the five minutes are said in the agent's log only.
+
+### Shortcuts
+
+- The hold polls the volume's state every 200 ms rather than being woken when the volume is made.
+
+### Not verified
+
+- A volume not made within five minutes (the timeout), and a run withdrawn from the Assign while held: read in the code, not run.
+- A volume the agent fails to make while a run is held (it fails at once by the code); a truly absent volume's runs and R0307 on a real node: the controller and the line are unchanged, not run again here.
+- The volumes loop makes volumes one at a time: a long restore ahead of a new volume in the same loop could hold the new volume's run past five minutes, and it then fails as before. Not run.
+- A period of one minute with a hold longer than a period: the controller fails the run at one period ("reported run R running for a whole period") while the agent still holds it; the held run then ends when its order leaves the Assign. Not run.
+- An agent restarted during a hold: by the code the held run has no record on disk, and the order still in the Assign starts it again. Not run.
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (code).** The agent holds an ordered run up to five minutes for a volume it is still making, reported running, and fails it with today's line after that.
+2. **New: for the owner to overturn (code).** "Still making" is: in the last Assign and active, and neither made, missing nor aside in this agent's record. A volume recorded missing fails at once, even if a later try would make it.
+3. **New: for the owner to overturn (design).** The fix is on the node, not in the control plane. A control plane that orders the first run only after the node reports the volume made (`volume_node.contents` = `existing`) would serve every node, an older agent and the fake node included, but needs `contents` among `controller:backups`'s reads, a declaration change and a seed pin that moves; or the session could withhold the order until then, outside this slice's files.
+
+### For others' files
+
+- None needed. If the control plane's form is wanted later: `kinds.BackupsDeclaration()` reads `volume_node.contents`, and `backupVolume` treats a volume whose record is not `existing` like one not fixed on a node.
+
+### For the ADRs and `CONTEXT.md`
+
+The ADR on backups: "A node holds a backup order for a volume it is still making, up to five minutes, and runs it once the volume is made; a volume it could not make fails at once." `CONTEXT.md`: no new term.
+
+### Invariants the steps prove
+
+1. A new volume's first ordered backup is good and is its first run, at the default period, with no failed run on its record (L6.12; the break).
+2. The order may come before the volume is made, and the backup is taken within 30 s of it being made (L6.12).
+
+### The feature-table sentence
+
+"A new volume's first backup is taken within seconds of its node making it, with no failed run, though the order comes while the node is still making it."

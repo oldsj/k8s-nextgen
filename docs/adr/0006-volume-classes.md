@@ -12,6 +12,10 @@ Fork, snapshot, live moves and scale to zero only mean something for stateful wo
 
 A lost volume is never silently replaced: the system never reports success over lost data. Once a node has reported a volume made, the control plane tells the node that the volume exists. A node that cannot find it reports it missing and creates nothing, and the workload is held with a diagnosis until a person acknowledges the loss with `volume replace --empty`.
 
+**A Pinned volume's data outlives its store.** A node labels each volume it makes ready with the volume's tenant path and name and its filesystem's UUID, as LVM tags in the first build. Told to make a new volume, a node first looks for a volume labelled with that name; if it finds one it makes nothing beside it and reports the volume missing, naming what it found. It adopts such a volume only with leave given at the node for that name, and only when it is the one candidate, is not open, mounted or attached, holds the labelled filesystem and is at least the declared size. It then renames it to the new identity and keeps the old one in a label. So a fresh store on the same machine gets a volume's data back by the node's label and the owner's leave, never as an empty volume made beside it.
+
+**A database is restored from a dump with its writers held.** The workloads that write to it are held ([design.md](../design.md#workload-unit)) before anything touches the database, the dump is restored as one transaction, a restore that fails leaves them held and the database as it was, and only a changeset that names `hold: none` lets them write again.
+
 ## Considered Options
 
 - **One class with every ability mandatory.** Rejected: it leaves behind shared storage, raw-disk databases and large volumes.
@@ -20,6 +24,8 @@ A lost volume is never silently replaced: the system never reports success over 
 ## Consequences
 
 - A volume lost by accident keeps its workload down until a person acknowledges the loss. In the first build the control plane, the fake node and the real node's agent hold to this.
+- A label is the node's own evidence and travels with the volume, not with the store. Costs: a volume made before labels existed has none, so a fresh store makes an empty volume beside it; a label does not follow a copy of the device to another volume group; and root on the node can copy a label onto another volume.
+- A restore needs a way into the database. The first build has no way to run a command in an instance, so its restore runs through the node as root; and only one live workload may attach a Pinned volume, so a restore without root on the node makes the dump workload a one-shot job.
 - The set of classes is closed. A storage system that fits none of them cannot be offered as a volume.
 - Cloud block storage qualifies as portable only with a stop-and-copy move, so each class has to state the cost of its move for the scheduler.
 - Software that insists on running as its own user ID may not run on a Shared volume, because its writes are made as the volume's owner.

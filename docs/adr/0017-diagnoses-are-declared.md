@@ -19,6 +19,7 @@ A diagnosis is about one object, and its cause is followed along references when
 - A kind that someone adds declares its own diagnoses along with its schema.
 - The kind revision holds them: a code, a title, typed facts, a message and help. Until tenant controllers exist, only the release's kinds declare them. Whether a process exited on start is decided by whether it was ever ready in that execution, as its node reports, not by how long it ran: a process that crashed 4 s after each ready was never reported as exiting on start.
 - A refusal the command-line tool makes before a plan has a code of its own, T0101 to T0206, declared in the tool in the form a kind declares a diagnosis. It is not stored, because nothing reached the server. The first build uses T0101 to T0105, T0201 and T0203.
+- A held workload ([design.md](../design.md#workload-unit)) is diagnosed R0113, which says since when and by whom. It replaces the workload's open diagnosis while the hold stands, through the same damping as any change of code, and ends `lifted`. Cost: while held, the workload's other diagnoses, a missing volume (R0112) among them, are not shown; they come back after the lift if they still hold.
 - A diagnosis holds no source position of its own. The view reads it from the revision of the object the diagnosis is about.
 - A changeset records an outcome, and apply waits for it by default.
 - A diagnosis reports what was observed. It does not guess at causes the system cannot see.

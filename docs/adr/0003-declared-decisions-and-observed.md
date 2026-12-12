@@ -32,6 +32,7 @@ Omega kept desired and observed state in separate records, and its builders foun
 - Decision write rates are part of the store's sizing ([research/control-plane-store-ha.md](../research/control-plane-store-ha.md)). Which part of sleeping and waking is a decision is open (below). If every sleep and every wake is one, each is at least one replicated write through the store's single writer. At the 1,000 wakes a second that agent platforms target ([research/agent-platforms.md](../research/agent-platforms.md)), wakes alone would be half the 2,000 decisions a second at which benchmark B1 sets its latency limit, and the store's commit latency at that rate on real hardware is not yet known ([ADR 0009](0009-sqlite-under-raft-in-process.md)).
 - Decisions are proposals: they pass the same admission as changesets ([ADR 0027](0027-admission-and-idempotent-requests.md)) and the same fair write queue and control-plane quota ([ADR 0022](0022-control-plane-quota-and-authorization.md)). A decision admitted between a plan's approval and its apply can take quota the plan needs; whether quota is charged when declared objects are admitted is open in ADR 0027.
 - Explain can answer "why" for as long as decision history is kept, not as long as observations are.
+- An instance's output is observed state held on its node, not in the store. It is read through the API from the node and never stored, so it is gone when the node no longer holds it ([ADR 0028](0028-evidence-outcomes-and-watches.md)).
 
 ## Open
 

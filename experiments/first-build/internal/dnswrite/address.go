@@ -290,6 +290,71 @@ func OwnedAddrs(mac MAC, cluster, host string, addrs, own []string) []string {
 	return out
 }
 
+// Earlier is an ownership record that names another cluster and whose token verifies under
+// this cluster's key for its host and one address (plans/recoverable.md, A4). The key comes
+// from the root key, so only a store under the same root key could have written it: an
+// earlier store on this machine, set aside by a fresh store. A record that names another
+// cluster and does not verify is never one.
+type Earlier struct {
+	Value   string // the record's value, without quotes
+	Cluster string // the cluster it names
+	Addr    string // the address its token is for
+}
+
+// ownerCluster is the cluster an ownership record's value names, when the value has exactly
+// the form OwnerValue writes.
+func ownerCluster(value string) (string, bool) {
+	rest, ok := strings.CutPrefix(value, "nextgen cluster=")
+	if !ok {
+		return "", false
+	}
+	c, tok, ok := strings.Cut(rest, " v=")
+	if !ok || c == "" || strings.ContainsAny(c, " \"") || len(tok) != 16 {
+		return "", false
+	}
+	return c, true
+}
+
+// EarlierOwners are host's ownership records that name a cluster other than cluster and whose
+// token verifies under mac for host and one of addrs, each with the address it is for.
+func (l Listing) EarlierOwners(mac MAC, host, cluster string, addrs []string) []Earlier {
+	var out []Earlier
+	for _, rr := range l[strings.ToLower(OwnerName(host))] {
+		if rr.Type != "TXT" {
+			continue
+		}
+		v := strings.Trim(rr.Data, `"`)
+		c, ok := ownerCluster(v)
+		if !ok || c == cluster {
+			continue
+		}
+		for _, a := range addrs {
+			if ip, err := netip.ParseAddr(a); err == nil && OwnerValue(mac, c, host, ip) == v {
+				out = append(out, Earlier{Value: v, Cluster: c, Addr: ip.String()})
+				break
+			}
+		}
+	}
+	return out
+}
+
+// EarlierHosts are the plain hosts that hold an address one of their EarlierOwners vouches
+// for.
+func (l Listing) EarlierHosts(mac MAC, cluster, zone string) []string {
+	var out []string
+	for n := range l {
+		h, ok := strings.CutPrefix(n, OwnerLabel+".")
+		if !ok || !plainHost(h) {
+			continue
+		}
+		if addrs, _ := l.Holds(h, zone); len(l.EarlierOwners(mac, h, cluster, addrs)) > 0 {
+			out = append(out, h)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // OwnedHosts are the plain hosts whose companion name holds an ownership record naming
 // cluster. Names are compared exactly as the zone lists them: a record at "_nextgen.*.D" is
 // written at the literal name "*", is no host's companion, and is passed over, so one such

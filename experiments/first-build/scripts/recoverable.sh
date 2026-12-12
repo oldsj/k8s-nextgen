@@ -38,6 +38,17 @@
 # alone, adopts pg at the highest version held and says so, keeps the live marker and carries
 # the extra line. The declarations are applied again and the writer goes on.
 #
+# Then A3 and A4 (1.11 to 1.13): a fourth store, made by fresh from the third with the test
+# bed's authority and DNS server. Its certificates controller adopts the earlier store's
+# certificate and ACME account from secrets.adopt, so the page is served with the same serial
+# and the authority sees no new account and no order; a certificate whose chain does not match
+# the key kept beside it (a test hook) is ordered again. Its records controller takes back the
+# earlier store's records, whose ownership tokens verify under the same root key, and writes
+# their ownership records again naming itself; a forged ownership record stays R0213. With
+# RECOVERABLE_ONLY=certs these three steps run alone, from a plain install. They need the
+# test bed in its own folder: brought up here when the volume group is not there, else it must
+# be up already.
+#
 # Images. install.sh fresh moves the first store's image cache into the second store, so the
 # Postgres image is pulled once a run. RECOVERABLE_IMAGES, a folder on the machine holding an OCI layout as the
 # agent's image cache keeps one (as scripts/node-link.sh and home3-postgres.sh use), is
@@ -66,7 +77,7 @@ if [ "${RECOVERABLE_INSIDE:-0}" != 1 ] && ! { [ "$(uname -s)" = Linux ] && [ "$(
 	(cd "$ROOT" && GOOS=linux GOARCH=$ARCH CGO_ENABLED=0 nice -n 19 go build -p 2 -o "$BINL" ./cmd/nextgen) || { say "FAIL: go build" >&2; rm -f "$BINL"; exit 1; }
 	SUM=$(shasum -a 256 "$BINL" | cut -d' ' -f1)
 	say "running inside the machine named by STAGE4_VM"
-	orb -m "$VM" -u root env RECOVERABLE_INSIDE=1 NEXTGEN="$BINL" NEXTGEN_SHA256="$SUM" TMPDIR=/var/tmp RECOVERABLE_IMAGES="${RECOVERABLE_IMAGES:-}" bash "$ROOT/scripts/recoverable.sh"
+	orb -m "$VM" -u root env RECOVERABLE_INSIDE=1 NEXTGEN="$BINL" NEXTGEN_SHA256="$SUM" TMPDIR=/var/tmp RECOVERABLE_IMAGES="${RECOVERABLE_IMAGES:-}" RECOVERABLE_ONLY="${RECOVERABLE_ONLY:-}" bash "$ROOT/scripts/recoverable.sh"
 	rc=$?
 	rm -f "$BINL"
 	exit $rc
@@ -107,6 +118,11 @@ cleanup() {
 	# The live marker of step 1.10 is this run's; remove refuses under it.
 	[ "$LIVEOURS" = 1 ] && rm -f /etc/nextgen/live
 	say "cleaning up: $(bash "$INSTALL" remove --purge 2>&1 | tail -1)"
+	# The names steps 1.11 to 1.13 wrote in a test bed this run did not bring up.
+	if [ "$DIRTY" = 1 ] && [ "$TBOURS" = 0 ]; then
+		for h in page www forged; do nsup "update delete $h.$TESTBED_ZONE
+update delete _nextgen.$h.$TESTBED_ZONE" || say "could not remove $h from the test zone"; done
+	fi
 	for d in $(olds | grep -vxF -e "${OLD0:-none}"); do rm -rf --one-file-system "$d" && say "removed the store this run set aside at $d"; done
 	for lv in $(ours); do lvremove -qq -y "$VG/$lv" >/dev/null 2>&1 || say "could not remove $VG/$lv"; done
 	if [ "$TBOURS" = 1 ]; then bash "$TB" down >/dev/null 2>&1 && say "the test bed is down" || say "testbed.sh down failed"; fi
@@ -160,6 +176,173 @@ seed() {
 }
 reinstall() { bash "$INSTALL" install --bin "$BIN" --node "$NODE" --volume-group "$VG" "$@" >"$WORK/install.out" 2>&1 || fail "install.sh install $*: $(tail -5 "$WORK/install.out")"; }
 
+# ---- Steps 1.11 to 1.13 (A3 and A4): the certificate, the account and the DNS records ----
+# They run after 1.10, or alone with RECOVERABLE_ONLY=certs (from a plain install). The store
+# is installed again with the test bed's DNS server as the self-check's authority, and with the
+# test hook of 1.12, which makes the order for domain sub keep, beside its chain, a key that is
+# not the certificate's. Domain tb (the test zone, with records) and sub (one label below it,
+# no records) are issued, the page is served at the machine's address, and routes page and www
+# get their records. A name forged.ZONE is planted with an address and an ownership record that
+# names another cluster with a token that is not one. The hook is taken out, and install.sh
+# fresh makes a fourth store; the same declarations are applied again, with a route at the
+# forged name.
+DIRTY=0
+# dq NAME [TYPE]: what the test bed's DNS server answers, sorted, on one line.
+dq() { dig +short +norecurse -p "$TESTBED_DNS_PORT" @"$TESTBED_DNS" "$1" "${2:-A}" | sort | paste -sd, -; }
+nsup() { printf 'server %s %s\nzone %s\n%s\nsend\n' "$TESTBED_DNS" "$TESTBED_DNS_PORT" "$TESTBED_ZONE" "$1" | nsupdate -k "$TESTBED_TSIG_FILE"; }
+# within SECS COMMAND...: true once COMMAND succeeds, trying each second for SECS seconds.
+within() {
+	local s=$1 i=0
+	shift
+	until "$@"; do
+		i=$((i + 1))
+		[ $i -ge "$s" ] && return 1
+		sleep 1
+	done
+}
+# served NAME: the serial of the certificate the gateway serves for NAME, as the store writes
+# a serial (lower-case hexadecimal, no leading zero).
+served() { openssl s_client -connect "$ADDR:443" -servername "$1" </dev/null 2>/dev/null | openssl x509 -noout -serial 2>/dev/null | sed 's/^serial=//' | tr 'A-F' 'a-f' | sed 's/^0*//'; }
+serves() { [ "$(served "$1")" = "$2" ]; }
+# The test authority's log: a file, or the journal when the test bed runs as units.
+pebblelog() {
+	if systemctl is-active -q ng-testbed-pebble 2>/dev/null; then journalctl -u ng-testbed-pebble --no-pager -o cat; else cat "$(dirname "$TESTBED_ISSUING_ROOT")/pebble.log"; fi
+}
+accounts() { pebblelog | grep -c 'accounts in memory'; }
+orders() { pebblelog | grep -c 'POST /order-plz'; }
+serial() { nx get certificate "$1" --tenant root --field serial && [ -n "$OUT" ]; }
+said() { nx decisions --from 1.0 --kind "$1" && printf '%s' "$OUT" | grep -q -- "$2"; }
+rid() { nx get route "$1" --tenant $T --field id; say "$OUT"; }
+r0213() { nx decisions --from 1.0 --target "$1" --kind diagnosis && printf '%s' "$OUT" | grep -q R0213; }
+# owner HOST: the ownership records beside HOST, one value a line, without quotes.
+owner() { dig +short +norecurse -p "$TESTBED_DNS_PORT" @"$TESTBED_DNS" "_nextgen.$1" TXT | tr -d '"' | sort; }
+# names HOST CLUSTER: HOST holds the gateway's address alone and one ownership record, naming CLUSTER.
+names() { [ "$(dq "$1")" = "$ADDR" ] && owner "$1" | grep -Eqx "nextgen cluster=$2 v=[0-9a-f]{16}" && [ "$(owner "$1" | wc -l)" = 1 ]; }
+# decls: the declarations of these steps, in $WORK.
+decls() {
+	python3 -I - "$WORK" "$Z" "$TESTBED_DNS:$TESTBED_DNS_PORT" "$TESTBED_TSIG_NAME" "$TESTBED_ACME_DIRECTORY" "$TESTBED_API_ROOT" "$NODE" "$ADDR" <<'EOF' || fail "writing the declarations"
+import json, sys
+work, zone, server, key, directory, root, node, addr = sys.argv[1:]
+def write(name, changes):
+    with open("%s/%s.json" % (work, name), "w") as f:
+        json.dump({"changes": changes}, f)
+d = {"dns": "rfc2136", "credential": "tsig", "dns_server": server, "dns_key_name": key, "directory": directory, "directory_root": open(root).read()}
+write("tb", [{"op": "put", "kind": "domain", "name": "tb", "fields": dict(d, domain=zone, records="dns")}])
+write("sub", [{"op": "put", "kind": "domain", "name": "sub", "fields": dict(d, domain="sub." + zone, zone=zone)}])
+write("edge", [{"op": "put", "kind": "gateway", "name": "edge", "fields": {"node": node, "address": addr}},
+               {"op": "put", "kind": "tenant", "name": "home", "fields": {"description": "made by scripts/recoverable.sh", "gateway": "edge"}}])
+route = lambda n: {"op": "put", "kind": "route", "name": n, "fields": {"host": "%s.%s" % (n, zone), "to": "page", "port": 8080, "who": "public"}}
+write("page", [{"op": "put", "kind": "workload", "name": "page", "fields": {"image": "docker.io/library/busybox:1.37",
+                "command": ["sh", "-c", "echo served by scripts/recoverable.sh > /tmp/index.html && exec httpd -f -p 8080 -h /tmp"], "ports": [{"port": 8080}]}},
+               route("page"), route("www")])
+write("forged", [route("forged")])
+EOF
+}
+# pageimage: busybox into the agent's image cache under Docker Hub's name, from mirror.gcr.io,
+# under the cache's own lock (as scripts/hold.sh fills its cache). Without skopeo the agent
+# pulls it.
+pageimage() {
+	local ref=docker.io/library/busybox:1.37 t
+	command -v skopeo >/dev/null 2>&1 || return 0
+	t=$(printf %s "$ref" | sha256sum | cut -c1-32)
+	grep -q "\"org.opencontainers.image.ref.name\":\"$t\"" /var/lib/nextgen/images/index.json 2>/dev/null && return 0
+	mkdir -p /var/lib/nextgen/images
+	flock /var/lib/nextgen/images/.lock skopeo copy "docker://mirror.gcr.io/library/busybox:1.37" "oci:/var/lib/nextgen/images:$t" >"$WORK/pull.out" 2>&1 ||
+		fail "copying busybox from mirror.gcr.io: $(tail -2 "$WORK/pull.out")"
+	say "  the page's image: $ref, from mirror.gcr.io"
+}
+certsteps() {
+	step "1.11 The certificate and the account are adopted by a fresh store"
+	if [ ! -s "$WORK/tb.env" ]; then
+		bash "$TB" status >"$WORK/tb.status" 2>&1 || fail "these steps need the test bed's authority and DNS server, in its own folder: $(grep missing "$WORK/tb.status" | tr '\n' ' ')"
+		bash "$TB" up >"$WORK/tb.env" 2>"$WORK/tb.err" || fail "testbed.sh up: $(tail -3 "$WORK/tb.err")"
+	fi
+	set -a
+	. "$WORK/tb.env"
+	set +a
+	Z=$TESTBED_ZONE
+	local dev
+	dev=$(ip -4 route show default | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')
+	ADDR=$(ip -4 -o addr show dev "$dev" scope global | awk '{ split($4, a, "/"); print a[1]; exit }')
+	[ -n "$ADDR" ] || fail "no IPv4 address on the default route"
+	reinstall --server-flags "--dns-authority $TESTBED_DNS:$TESTBED_DNS_PORT"
+	printf 'NEXTGEN_TEST_HOOKS=1\nNEXTGEN_TEST_CERT_KEEP_OTHER_KEY=sub\n' >>/etc/nextgen/server.env
+	systemctl restart nextgen-server
+	within 60 nx status || fail "the server does not answer after its restart: $OUT"
+	nx secret set tsig --tenant root <"$TESTBED_TSIG_SECRET_FILE" || fail "secret set tsig: $OUT"
+	decls
+	pageimage
+	DIRTY=1
+	for f in tb sub edge; do nx apply -f "$WORK/$f.json" --tenant root || fail "$f.json: $OUT"; done
+	nx apply -f "$WORK/page.json" --tenant $T || fail "page.json: $OUT"
+	within 300 serial tb || fail "no certificate for tb in 300 s: $OUT"
+	S3=$OUT
+	within 300 serial sub || fail "no certificate for sub in 300 s: $OUT"
+	SUB3=$OUT
+	nx get tenant root --tenant root --field id || fail "the root tenant's identity: $OUT"
+	C3=$OUT
+	within 120 names "page.$Z" "$C3" && within 60 names "www.$Z" "$C3" || fail "the records of page and www: $(dq "page.$Z") $(owner "page.$Z" | tr '\n' ' ') / $(dq "www.$Z") $(owner "www.$Z" | tr '\n' ' ')"
+	within 120 serves "page.$Z" "$S3" || fail "the gateway serves serial $(served "page.$Z") for page.$Z, not $S3"
+	# The forged name: an address and an ownership record naming another cluster, whose token
+	# is not one this root key gives.
+	FAKE=$(cat /proc/sys/kernel/random/uuid)
+	nsup "update add forged.$Z 60 A $ADDR
+update add _nextgen.forged.$Z 60 TXT \"nextgen cluster=$FAKE v=0123456789abcdef\"" || fail "planting the forged name"
+	FORGED="$(dq "forged.$Z") $(owner "forged.$Z")"
+	A0=$(accounts) O0=$(orders)
+	say "  the third store ($C3): tb serial $S3, sub serial $SUB3; page.$Z and www.$Z at $ADDR, each with its ownership record; the authority has logged $A0 new accounts and $O0 orders"
+	# The hook goes before fresh, which carries server.env's other lines.
+	sed -i '/^NEXTGEN_TEST_HOOKS=1$/d; /^NEXTGEN_TEST_CERT_KEEP_OTHER_KEY=/d' /etc/nextgen/server.env
+	bash "$INSTALL" fresh --bin "$BIN" >"$WORK/fresh4.out" 2>&1 || fail "install.sh fresh: $(tail -5 "$WORK/fresh4.out")"
+	grep -E "^fresh: (adopted|the secrets root key)" "$WORK/fresh4.out" | sed 's/^/  /'
+	grep -q "^fresh: adopted root/tsig, version 1" "$WORK/fresh4.out" || fail "fresh did not adopt tsig"
+	nx get tenant root --tenant root --field id || fail "the root tenant's identity: $OUT"
+	C4=$OUT
+	[ "$C4" != "$C3" ] || fail "the fresh store has the same root identity"
+	for f in tb edge; do nx apply -f "$WORK/$f.json" --tenant root || fail "$f.json: $OUT"; done
+	for f in page forged; do nx apply -f "$WORK/$f.json" --tenant $T || fail "$f.json: $OUT"; done
+	within 120 serial tb || fail "no certificate for tb in the fourth store in 120 s: $OUT"
+	[ "$OUT" = "$S3" ] || fail "tb's certificate in the fourth store has serial $OUT, not $S3"
+	said certificate "adopted from the earlier store's tls-tb version" || fail "tb's decision does not say adopted: $(printf '%s' "$OUT" | tail -2)"
+	printf '%s\n' "$OUT" | grep -o "certificate .* adopted from .*" | tail -1 | cut -c1-400 | sed 's/^/  decision: /'
+	printf '%s' "$OUT" | grep -q "the ACME account key is the earlier store's (acme-account version" || fail "tb's decision does not say the account key was adopted"
+	within 60 serves "page.$Z" "$S3" || fail "the gateway serves serial $(served "page.$Z") for page.$Z in the fourth store, not $S3"
+	ready page 120
+	body=$(curl -sS -m 10 -k --resolve "page.$Z:443:$ADDR" "https://page.$Z/" 2>&1)
+	[ "$body" = "served by scripts/recoverable.sh" ] || fail "page.$Z answers: $body"
+	[ "$(accounts)" = "$A0" ] && [ "$(orders)" = "$O0" ] || fail "the authority logged $(($(accounts) - A0)) new accounts and $(($(orders) - O0)) orders since the third store"
+	for s in tls-tb acme-account; do
+		nx secret show $s --tenant root || fail "secret show $s: $OUT"
+		say "$OUT" | grep -E '^  v[0-9]' | sed "s/^/  $s: /"
+		say "$OUT" | grep -Eq '^  v1  [^ ]+  controller:certificates  imported  ' || fail "$s v1 is not imported by controller:certificates: $OUT"
+	done
+	journalctl -u nextgen-server --no-pager -o cat 2>/dev/null | grep -q "PRIVATE KEY" && fail "a private key is in the server's log"
+	say "PASS 1.11 after the fresh store the page is served with the same certificate (serial $S3), adopted with the account key, and the test authority logged no new account and no new order"
+
+	step "1.12 A chain that does not match its key is not adopted"
+	nx apply -f "$WORK/sub.json" --tenant root || fail "sub.json: $OUT"
+	within 300 serial sub || fail "no certificate for sub in the fourth store in 300 s: $OUT"
+	SUB4=$OUT
+	[ "$SUB4" != "$SUB3" ] || fail "sub's certificate was adopted (serial $SUB3), with a key that is not its own"
+	said certificate "the earlier store's tls-sub version [0-9]* is not adopted: the chain's leaf (serial $SUB3) is not for its key" || fail "sub's decision does not say why it was not adopted: $(printf '%s' "$OUT" | tail -2)"
+	printf '%s\n' "$OUT" | grep -o "the earlier store's tls-sub .*" | tail -1 | cut -c1-200 | sed 's/^/  decision: /'
+	[ "$(orders)" -gt "$O0" ] && [ "$(accounts)" = "$A0" ] || fail "the authority logged $(($(orders) - O0)) orders and $(($(accounts) - A0)) new accounts for sub"
+	say "PASS 1.12 a chain that does not match its key is not adopted: an order is made (serial $SUB4, $(($(orders) - O0)) order logged), under the adopted account"
+
+	step "1.13 The earlier store's DNS records are recognised"
+	within 60 names "page.$Z" "$C4" && within 30 names "www.$Z" "$C4" || fail "the records of page and www: $(dq "page.$Z") $(owner "page.$Z" | tr '\n' ' ') / $(dq "www.$Z") $(owner "www.$Z" | tr '\n' ' ')"
+	for r in page www; do
+		r0213 "$(rid $r)" && fail "R0213 on route $r: $(printf '%s' "$OUT" | grep R0213 | tail -1)"
+	done
+	said dns_record "written by an earlier store under the same root key (cluster $C3)" || fail "no record's decision says the earlier store's was taken back: $(printf '%s' "$OUT" | tail -2)"
+	say "  page.$Z and www.$Z: $ADDR, each with one ownership record, naming $C4; no R0213"
+	FID=$(rid forged)
+	within 60 r0213 "$FID" || fail "no R0213 on route forged: $OUT"
+	say "  forged: $(printf '%s\n' "$OUT" | grep R0213 | tail -1 | cut -c1-200)"
+	[ "$(dq "forged.$Z") $(owner "forged.$Z")" = "$FORGED" ] || fail "the forged name changed: $(dq "forged.$Z") $(owner "forged.$Z")"
+	say "PASS 1.13 after the fresh store the zone holds one address record for each route, none is reported under R0213, and each ownership record names the new store; a forged ownership record stays R0213, and its name is as it was"
+}
+
 say "running on $(uname -s) $(uname -m), $(runsc --version 2>&1 | head -1)"
 if ! vgs "$VG" >/dev/null 2>&1; then
 	TBOURS=1
@@ -167,6 +350,13 @@ if ! vgs "$VG" >/dev/null 2>&1; then
 fi
 LVS0=$(lvs --noheadings -o lv_name "$VG" 2>/dev/null | tr -d ' ')
 say "volume group $VG: $(vgs --noheadings --units m -o vg_size,vg_free "$VG" | awk '{ print $1 " in all, " $2 " free" }'); $(lvm version | head -1 | sed 's/^ *//')"
+if [ "${RECOVERABLE_ONLY:-}" = certs ]; then
+	certsteps
+	PASSED=1
+	say ""
+	say "PASS"
+	exit 0
+fi
 
 step "1.1 First life"
 reinstall
@@ -381,6 +571,7 @@ say "  the third store: the marker kept, server.env's other line carried; the wr
 rm -f /etc/nextgen/live && LIVEOURS=0
 say "PASS 1.10 with the old server stopped: a live machine and an unlabelled volume each refuse fresh until named; then the labels and the highest version of pg are taken, each named, and the writer goes on"
 
+certsteps
 PASSED=1
 say ""
 say "PASS"

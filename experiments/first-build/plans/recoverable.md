@@ -383,6 +383,190 @@ PASS F3 run newest names its dump before the hold and in its last line, restores
 - `restore.sh` with no argument names the newest dump only from the last lines of an execution of the dump workload that ended; while the service runs it says none, and `list` asks the volume.
 - `list` restarts the dump workload twice (into the job and back); the note it leaves skips the start dump after it.
 - The interruption tests ran against a stand-in on a scratch server, not the app on the standing install.
+## Build log: A3 and A4
+
+Built on `fb278ef` (release 7), as one slice: after `install.sh fresh`, the fresh store adopts the earlier store's certificate and ACME account, not ordering again, and recognises the earlier store's DNS records, not opening R0213 on them.
+
+**The seed question, answered before the code: no declaration changes.** `controller:certificates` declares writes of `certificate` and `diagnosis`, and `controller:records` of `dns_record` and `diagnosis`. Both are timed loops with no declared reads (`internal/kinds/controllers.go`). The secrets they write go through the secrets service, as before. No kind, field, decision row, diagnosis code or node message changes. `nextgen debug seed --check` prints `ok sha256:fc30f370...a0ded2`, release 7's pin (`internal/kinds/release.go`).
+
+### What was built
+
+- **A controller's own secret carries a mark.** `secrets.Service.WriteOwn` writes a version of one of the control plane's own secrets in the root tenant, and only for the controller that the reserved name belongs to (`derive.ReservedSecret`). The version holds exactly the fields given, plus one more, `mark`. The mark is an HMAC-SHA-256 over the controller, the name and every other field, each field's name and value length-prefixed, in name order. Its key is derived from the root key with its own label (`nextgen own secret mark v1`), held in memory and never written. A field named `mark` from the caller is refused. Any other field the latest version holds is unset, so a version holds only what its writer wrote.
+- **What a certificate's secret holds.** At each issue `controller:certificates` writes `tls-<domain object>` through `WriteOwn`, with `value` (the key), `chain`, `directory` and `account` (the account's URL) in one version. It writes the account key `acme-account` through `WriteOwn` too. Each order still makes a new certificate key, as before.
+- **Reading an earlier store's own secret.** `secrets.Service.EarlierOwn` reads one of the controller's own names from `secrets.adopt`: the highest version held in the earlier store's root tenant, found by A2's tenants map. With no `secrets.adopt`, or no such secret in the earlier root tenant, it returns nothing and no error, so a domain the earlier store never had is ordered with nothing said. It refuses, with a reason and no value, when:
+  - the controller does not own the name;
+  - the file has no tenants map;
+  - the name is held under two identities with the root's path;
+  - the version does not open under the root key;
+  - the version's mark is missing, or is not the controller's for its fields.
+
+  The last case covers everything a person or another writer put under a reserved name, through the test hook or a build from before reserved names. It also covers every version written before this slice.
+- **The certificate is adopted, not ordered.** When a domain has no `certificate` decision, `certAttempt` first tries the earlier store's `tls-<domain object>`. It takes it only when every check passes, in this order:
+  1. this store has no secret of that name yet;
+  2. the version holds a chain;
+  3. its directory is the domain's;
+  4. the key parses;
+  5. the chain's leaf is for that key;
+  6. each certificate in the chain is signed by the next;
+  7. the leaf's names, sorted, are exactly the domain and its wildcard (`derive.CertNames`);
+  8. it is valid now;
+  9. its renewal time has not come. The renewal time is the authority's renewal information, or else two thirds of the certificate's life, with no floor.
+
+  The controller then writes its own `tls-<domain object>`, marked imported, and the `certificate` decision. The decision's reason reads: `certificate *.Z,Z adopted from the earlier store's tls-tb version 1, under the kept root key: issued by ISSUER at NOT_BEFORE, serial S, expires ..., renew at ... (ari); kept as version 1, and nothing was ordered; the ACME account key is the earlier store's (acme-account version 1, ...)`. Adoption contacts the authority only to read the renewal information.
+
+  When a check fails, the controller orders as before. The order's reason ends with why the earlier certificate was not adopted, for example `the earlier store's tls-sub version 1 is not adopted: the chain's leaf (serial S) is not for its key`. The reason is clipped to 1024 bytes. The same note is logged. Neither holds a key or a value.
+- **The account is adopted.** When the store has no `acme-account`, the controller takes the earlier store's before it makes one. The same rules apply: the mark, and a key that parses. It writes the key as its own, imported. An adopted certificate also adopts the account in the same pass when the store has none, and never makes one. The decision of the pass that takes or makes the account says so: that it is the earlier store's, or why the earlier one was not adopted and that a new key was made. With no `secrets.adopt`, nothing is said, as before.
+- **The earlier store's records are recognised.** `dnswrite.Listing.EarlierOwners` looks at a host's ownership name for records of the exact form `nextgen cluster=C v=T`, where C is not this cluster and T is `OwnerToken` under this store's key for C, the host and an address. The key is derived from the root key, as before. `controller:records` treats such a record as its own, not as foreign:
+  - **At a name it wants, holding the address the record vouches for:** the row is decided, and its reason says that an earlier store under the same root key (naming that cluster) wrote the record and that this store takes it back. This store's ownership record is written first and the earlier one removed second, so the name is never without one.
+  - **At a name with only an earlier ownership record and no address:** the record goes with this store's own dangling ones, and the pair is written together, as before.
+  - **At a kept row whose earlier record is still beside this store's** (a pass that stopped between the two writes): the earlier record is removed. A move or a removal removes it too.
+  - **At a name nothing wants:** the record is listed under R0411 as this cluster's, and removed only when named in `remove_records`, as before.
+
+  A record that names another cluster and does not verify is foreign, as before: R0213 on a route, R0703 on a sign-in host, and the name is left alone.
+- **A test hook**, `NEXTGEN_TEST_CERT_KEEP_OTHER_KEY=<domain object>` with `NEXTGEN_TEST_HOOKS=1`. An order for that domain keeps, beside its chain, a key that is not the certificate's, as a damaged or tampered version would.
+- **`scripts/recoverable.sh` steps 1.11 to 1.13.** They run after 1.10, or alone with `RECOVERABLE_ONLY=certs` from a plain install (used for the breaks). The setup:
+  - The third store is installed again, with the test bed's DNS server as the self-check's authority and the hook for domain `sub`.
+  - It issues `tb` (the test zone, records on) and `sub` (one label below it, no records), serves a page at the machine's address with routes `page` and `www`, and writes their records.
+  - A name `forged.ZONE` is planted with the same address and an ownership record that names a random cluster, with a token that is not one.
+  - The hook is taken out and `install.sh fresh` makes a fourth store. The declarations are applied again, now with a route at the forged name.
+
+### Files
+
+- `internal/secrets/own.go` (new): `MarkField`, `ownMark`, `marked`, `Service.WriteOwn`, `Service.EarlierOwn`.
+- `internal/secrets/file.go`: the mark key, derived with the other keys and held in memory.
+- `internal/controllers/certificates.go`:
+  - the `SecretStore` interface gains `WriteOwn` and `EarlierOwn`;
+  - `certAttempt` adopts before it orders;
+  - `order` keeps the chain, the directory and the account beside the key;
+  - new: `accountKey`, `adoptAccount`, `adoptCertificate`, `renewalTime` (split from `renewal`), `parseChain`, `clearFields`, and the hook `keepOtherKey`;
+  - `key` is gone.
+- `internal/controllers/records.go`: `zoneNow.at` returns the earlier store's records separately; the kept loop, the orphans and `writeRecord` take them back; new `earlierValues` and `earlierClusters`.
+- `internal/dnswrite/address.go`: `Earlier`, `ownerCluster`, `Listing.EarlierOwners`, `Listing.EarlierHosts`.
+- `scripts/recoverable.sh`: steps 1.11 to 1.13, `RECOVERABLE_ONLY=certs`, and the comment that describes them.
+
+Not touched:
+- `internal/controllers/secrets.go`, which needed nothing;
+- `signin.go`, whose field of type `SecretStore` is the same interface, still met by `*secrets.Service`;
+- every other controller file (`whatif.go`, `instances.go`, `outcomes.go`, `diagnoses.go`, `explain.go`, `runtime.go`, `hold.go`);
+- the seed, the release number and every pin;
+- `internal/nodeproto`, `internal/session` and `internal/agent/**`;
+- `scripts/home-trial/install.sh`, `scripts/home-stand.sh` and `scripts/home-restore-drill.sh`.
+
+### Differences from the plan, and why
+
+1. **The steps are 1.11 to 1.13, not 1.10 to 1.12**, because C1a took 1.10. Step 1.13 adds the forged name, so a token that does not verify is shown staying R0213 beside the ones that verify.
+2. **A controller's own secret is proven by its mark, not only by its value opening under the root key.** In the sealed file every value opens under the root key, whoever wrote it, and the file does not record writers. Opening alone would therefore adopt a value a person put under a reserved name through the test hook, or that a build from before reserved names let anyone write. The mark is made only on the controller's own write path.
+3. **So a certificate and an account from before this slice are both not adopted.** The plan says the first fresh store after A3 orders the certificate once, because it has no chain. With the mark, the account is not adopted either: the first fresh store makes one new account, and the earlier account stays registered at the authority, unused. What a pre-slice certificate does at the first raise was run with the base build making the third store: see Results, "Before this slice".
+4. **A certificate is adopted only while this store has no secret of its name.** The plan's condition is "no certificate decision". A secret with no decision means an order in this store got as far as writing, and adopting over it would put an older key over a newer one.
+5. **A certificate is adopted only when its names are exactly the domain and its wildcard**, not when they merely cover them. A certificate with more names is ordered again.
+6. **The order's reason says why the earlier certificate was not adopted.** The brief asks for this. The plan says only "anything else is an order".
+
+### Shortcuts
+
+- The mark is checked on the highest version held only. An older version with a valid mark is not looked for.
+- The authority's renewal information is read again at adoption, as at every renewal check. When the authority does not answer, the controller falls back to two thirds of the certificate's life.
+- Adoption is tried at each pass while a domain has no decision. Each refused try costs one read of `secrets.adopt`, which the server holds in memory, and one log line.
+- The test hook writes a version whose key is not the chain's. The only other way to make such a version is by hand in the sealed file.
+
+### Found wrong
+
+- **A domain the earlier store never had said "not adopted".** The first pre-check's run showed the third store ordering `tb` and `sub` with the note `secrets.adopt holds no secret tls-tb in the earlier store's root tenant`. `secrets.adopt` stays beside the store (A2), so every new domain for the store's whole life would have carried that note. A missing secret is now nothing to adopt and is not mentioned. The pre-check was run again after the change. The breaks were made before it; none of them touches that path.
+
+### Pins
+
+None changed. Release 7, the seed (`debug seed --check`: release 7's pin), `internal/nodeproto` and the store's schema are as at `fb278ef`. No diagnosis code was allocated. A reason says "adopted" and when the certificate was issued, renews and expires.
+
+### Results
+
+On the laptop and the test VM (`STAGE4_VM`: arm64, gVisor `release-20261130.0`, LVM, the volume group `ngtestbed` from `testbed.sh up`), from `experiments/first-build`, with NEXTGEN unset and `STAGE4_VM` exported. The test VM has no BIND or LVM tools of its own, so each run brought the test bed up and took it down again.
+
+- `scripts/recoverable.sh` from clean:
+
+  ```text
+  PASS 1.1 first life: pg, its dump workload and the writer are ready; 109 rows acknowledged
+  PASS 1.2 ... PASS 1.10 (as in C1a's log)
+  PASS 1.11 after the fresh store the page is served with the same certificate (serial 267002579536ff47), adopted with the account key, and the test authority logged no new account and no new order
+  PASS 1.12 a chain that does not match its key is not adopted: an order is made (serial 1d051b774c93a5b8, 1 order logged), under the adopted account
+  PASS 1.13 after the fresh store the zone holds one address record for each route, none is reported under R0213, and each ownership record names the new store; a forged ownership record stays R0213, and its name is as it was
+  PASS
+  ```
+
+  The figures it judged:
+  - **The third store:** `tb serial 267002579536ff47, sub serial 656a115f0e979b0e`. `page` and `www` each held the machine's address with its ownership record. The authority had logged 1 new account and 2 orders.
+  - **`fresh`:** `adopted root/tsig, version 1 of the old store (the version that runs)`.
+  - **`tb`'s decision in the fourth store:** `certificate *.trial.example.test,trial.example.test adopted from the earlier store's tls-tb version 1, under the kept root key: issued by Pebble Intermediate CA ... serial 267002579536ff47, expires 2027-03-12T09:26:38Z, renew at 2027-02-11T05:41:07Z (ari); kept as version 1, and nothing was ordered; the ACME account key is the earlier store's (acme-account version 1, ...`.
+  - **`secret show`:** `tls-tb: v1 ... controller:certificates imported fields: account, chain, directory, mark, value used by: certificate tb revealed: never` and `acme-account: v1 ... controller:certificates imported fields: mark, value`.
+  - **The authority's log:** no new account and no new order after the fresh store.
+  - **The page:** served by the gateway with serial 267002579536ff47, and its body read back.
+  - **The server's journal:** no `PRIVATE KEY`.
+  - **1.12:** `the earlier store's tls-sub version 1 is not adopted: the chain's leaf (serial 656a115f0e979b0e) is not for its key`, followed by an order. No new account.
+  - **1.13:** `page` and `www` each have one address and one ownership record, which names the fourth store's cluster. A `dns_record` decision says the record was written by an earlier store under the same root key, naming the third store's cluster. There is no R0213 on either route. The forged name: `opens error[R0213] forged.trial.example.test holds A ADDR, _nextgen.forged.trial.example.test: TXT nextgen cluster=8203d149-...`, and its records are as planted.
+- **Before this slice: a certificate issued before A3, at the first raise after it.** A copy of the script outside the tree, run with `RECOVERABLE_ONLY=certs`, installs the third store with the base build (`fb278ef`, exported from git). It drops 1.12, whose hook the base build does not have, and keeps 1.13. The fourth store runs this tree's build.
+
+  ```text
+  tb in the fourth store: serial 46ccfa78f0dc3b5c (the third store's: d51a796b7de6d36)
+  decision: certificate *.trial.example.test,trial.example.test issued by Pebble Intermediate CA ..., expires 2027-03-12T09:36:14Z, renew at 2027-02-10T05:18:03Z (ari); the earlier store's tls-tb is not adopted: version 1 carries no mark of controller:certificates, or one that is not for its fields: it was not written by controller:certificates's own write path under this root key (a build before marks, or someone else); the earlier store's acme-account is not adopted: version 1 carries no mark of controller:certificates, ...; a new account key was made
+  the authority since the third store: 1 new accounts, 1 orders
+  PASS 1.13 after the fresh store the zone holds one address record for each route, none is reported under R0213, and each ownership record names the new store; a forged ownership record stays R0213, and its name is as it was
+  ```
+
+  The plan's "orders once" holds, and the first raise also makes one new account. The records a build before A4 wrote are taken back, because the token's form has not changed. After that one order and new account, the next raise adopts both.
+- `scripts/precheck.sh scripts/recoverable.sh`, NEXTGEN unset, after the last change: build, vet, imports, stage1, stage1-symlink and recoverable passed; `PRECHECK PASS (logs removed)`. On the test VM's journal in that run: `tb` adopted, `sub` not adopted for its leaf, R0213 on the forged name, and no note for a domain the earlier store never had.
+- `gofmt -l cmd internal`: nothing. `go vet ./internal/secrets/ ./internal/controllers/ ./internal/dnswrite/`: nothing. `go test ./internal/controllers/`: ok. `nextgen debug seed --check`: `ok sha256:fc30f37089892d73baf2712f960891d19c44b8ac74987378ec1193b2a7a0ded2`.
+
+### Each sub-step broken once
+
+Each break was made in the tree, run with `RECOVERABLE_ONLY=certs scripts/recoverable.sh`, and taken out again; the files then compared equal to the kept copies.
+
+1. **The trust rule: the chain is not checked against the key** (the leaf-key check in `adoptCertificate` taken out). PASS 1.11, then `FAIL in step "1.12 A chain that does not match its key is not adopted": sub's certificate was adopted (serial 6c7c1fcbb3ec27ef), with a key that is not its own`.
+2. **No adoption** (`certAttempt` never tries the earlier store). `FAIL in step "1.11 ...": tb's certificate in the fourth store has serial 1d27472aa1987beb, not 1118c8174fb6fa18`.
+3. **The account is not adopted** (`adoptAccount` gives nothing). `FAIL in step "1.11 ...": tb's decision does not say the account key was adopted`.
+4. **An earlier store's record is not recognised** (`EarlierOwners` gives nothing, so every earlier record is foreign). PASS 1.11, 1.12, then `FAIL in step "1.13 The earlier store's DNS records are recognised": the records of page and www: ADDR nextgen cluster=01a26997-... v=c3f514fd5abb3fbb / ADDR nextgen cluster=01a26997-... v=5166f2f3d2a2d670`: the third store's ownership records stayed, and nothing was written for the fourth.
+5. **The token is not checked** (`EarlierOwners` takes any record that names another cluster). PASS 1.11, 1.12, then `FAIL in step "1.13 ...": no R0213 on route forged`: the forged name was taken as the earlier store's.
+6. **Not broken alone:** the mark itself (a version with no mark is shown refused by the before-this-slice run, not by a break), the names, the directory, the expiry and the renewal-time checks, which no step reaches, and the order of the two record writes.
+
+### Limits
+
+- **Two live stores under one root key take each other's records.** Each one's token verifies for the other. ADR 0025 already says so of two control planes from one backup. At a raise the old store is stopped before the fresh one starts.
+- **Only `controller:certificates` adopts.** The sign-in key, also a reserved name, is not adopted; people sign in again after a raise, as the plan says (Not in this plan).
+- **Of the nine checks on an earlier certificate, only the leaf-key check (5) is shown refusing**, by 1.12. The other eight are shown only passing, by 1.11. A certificate past its renewal time, one for other names, another directory and a broken chain are not run by any step.
+- **No step runs a raise of the stand.** The stand's next raise is the first. Its certificate there was issued before this slice, so it orders once (Results, "Before this slice").
+- One node, one machine, the test authority. Let's Encrypt's renewal information was not read.
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (design). A controller's own secret carries a mark, and an earlier store's version is adopted only with the controller's mark.** Cost: every certificate and account written before this slice is ordered or made once more at the first raise. To overturn toward the plan's rule: accept a version without a mark when its value opens under the root key and it sits at a reserved name in the root tenant. A person's write through the test hook, or one from a build before reserved names, would then be adopted as the controller's.
+2. **New: for the owner to overturn (design). A certificate is adopted only while this store has no secret of its name, and only when its names are exactly the domain and its wildcard.**
+3. **New: for the owner to overturn (design). The order's reason, and the log, say why the earlier certificate was not adopted.** Clipped to the reason's 1024 bytes.
+4. **New: for the owner to overturn (design). An earlier store's record at a name nothing wants is listed under R0411 as this cluster's**, and removed only when named in `remove_records`.
+5. **New: for the owner to overturn (design). Two live stores under one root key take each other's records.** It follows from decision 7. One cluster identity kept across fresh stores would end it, and is left for the rewrite.
+6. **New: for the owner to overturn (code). `RECOVERABLE_ONLY=certs` runs steps 1.11 to 1.13 alone**, for the breaks.
+
+### What this means for the ADRs and `CONTEXT.md`
+
+Proposed text, for a documents pass.
+
+**ADR 0029 (secrets)** and **`docs/design.md`**, Secrets, after the sentence on a secret someone else wrote under a reserved name:
+
+> **A controller's own secret carries its mark.** A controller writes its reserved secret with a mark, an HMAC under a key derived from the root key over the controller, the name and the fields. A fresh store started with the earlier store's root key and sealed file adopts a controller's own secret from that file only when the mark is that controller's. A certificate is also adopted only when its chain matches its key, its names are the domain and its wildcard, its directory is the domain's and its renewal time has not come. Otherwise the controller orders, and the order's reason says why. Cost: a version written before marks existed is not adopted.
+
+**ADR 0025 (sign-in and route reach)**, after "Ownership survives a restore of the store, and a credential that can write TXT records in the zone cannot forge it.":
+
+> It survives a fresh store under the kept root key too: an ownership record that names another cluster, whose token verifies under this store's key for that cluster, the name and the address, was written by an earlier store under the same root key. The controller takes it back, writes the ownership record again under its own identity, and then removes the earlier one. A token that does not verify stays foreign. Cost: as with two control planes from one backup, two live stores under one root key take each other's records.
+
+**`CONTEXT.md`**: nothing new.
+
+### The invariants the steps prove
+
+1. **A raise does not order a certificate it has**: the same serial is served, the authority logs no new account and no new order, and the decision says adopted (1.11).
+2. **A certificate whose chain is not for its key is never adopted** (1.12; break 1).
+3. **A raise does not report its own records as foreign**: no R0213 on the routes, and each ownership record names the new store (1.13).
+4. **A record whose token does not verify is never taken back**: it stays R0213, and its name is left exactly as it was (1.13; break 5).
+5. **No private key is in the server's log** (1.11).
+
+### The feature-table sentence
+
+No row of design.md's feature table is this slice's. The nearest are certificates and DNS records. Proposed: "A release raise keeps the cluster's certificates, its ACME account and its DNS records: the fresh store adopts what the same controllers wrote under the kept root key, and orders only what does not pass every check."
 
 ## Build log: C1a
 

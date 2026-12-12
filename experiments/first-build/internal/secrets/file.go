@@ -78,6 +78,9 @@ type File struct {
 	// authSeed is the seed of the cluster's authority's key, derived from the root key with
 	// its own label (AuthoritySeed). It is held in memory and never written.
 	authSeed []byte
+	// markKey keys the mark a controller's own secret carries (own.go), derived from the root
+	// key with its own label. It is held in memory and never written.
+	markKey []byte
 	// tenants is the opened map of tenant identity to tenant path (fileData.Tenants).
 	tenants map[string]string
 	// adopt is an earlier store's sealed file under the same root key, opened read only from
@@ -155,7 +158,7 @@ func Open(dir, keyPath string) (*File, error) {
 	}
 	if os.IsNotExist(ferr) {
 		// A fresh store under the kept key: a new provider file, empty, under the same key.
-		f := &File{path: path, aead: aead, keyID: id, ownKey: dk.own, authSeed: dk.auth, adopt: old, made: true,
+		f := &File{path: path, aead: aead, keyID: id, ownKey: dk.own, authSeed: dk.auth, markKey: dk.mark, adopt: old, made: true,
 			tenants: map[string]string{}, data: fileData{Format: format, KeyID: id, Values: map[string]string{}}}
 		if f.data.Check, err = f.seal([]byte(checkPT), checkAAD); err != nil {
 			return nil, err
@@ -169,7 +172,7 @@ func Open(dir, keyPath string) (*File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("secrets: %v", err)
 	}
-	f := &File{path: path, aead: aead, keyID: id, ownKey: dk.own, authSeed: dk.auth}
+	f := &File{path: path, aead: aead, keyID: id, ownKey: dk.own, authSeed: dk.auth, markKey: dk.mark}
 	if err := json.Unmarshal(b, &f.data); err == nil && f.data.Format == 1 {
 		return nil, fmt.Errorf("secrets: %s is a format 1 provider file, one unnamed value per version; this release reads format %d, a version's named fields sealed together, and converts nothing: start a fresh store directory and set the secrets again (nothing was changed)", path, format)
 	}
@@ -259,7 +262,7 @@ func create(path, keyPath string) (*File, error) {
 	if err != nil {
 		return nil, err
 	}
-	f := &File{path: path, aead: aead, keyID: keyID(k), ownKey: dk.own, authSeed: dk.auth, tenants: map[string]string{}, data: fileData{Format: format, KeyID: keyID(k), Values: map[string]string{}}}
+	f := &File{path: path, aead: aead, keyID: keyID(k), ownKey: dk.own, authSeed: dk.auth, markKey: dk.mark, tenants: map[string]string{}, data: fileData{Format: format, KeyID: keyID(k), Values: map[string]string{}}}
 	if f.data.Check, err = f.seal([]byte(checkPT), checkAAD); err != nil {
 		return nil, err
 	}
@@ -303,7 +306,7 @@ func loadKey(keyPath string) (cipher.AEAD, string, derived, error) {
 }
 
 // derived holds the keys derived from the root key at load; the root key itself is not kept.
-type derived struct{ own, auth []byte }
+type derived struct{ own, auth, mark []byte }
 
 func deriveKeys(root []byte) (derived, error) {
 	own, err := ownershipKey(root)
@@ -311,7 +314,11 @@ func deriveKeys(root []byte) (derived, error) {
 		return derived{}, err
 	}
 	auth, err := hkdf.Key(sha512.New384, root, nil, authorityInfo, 48)
-	return derived{own: own, auth: auth}, err
+	if err != nil {
+		return derived{}, err
+	}
+	mark, err := hkdf.Key(sha256.New, root, nil, markInfo, 32)
+	return derived{own: own, auth: auth, mark: mark}, err
 }
 
 // authorityInfo is the HKDF label of the cluster's authority's seed (plans/node-link.md,

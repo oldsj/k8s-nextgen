@@ -72,6 +72,12 @@ type SecretStore interface {
 	Write(ctx context.Context, p authz.Principal, tenant, name string, value []byte) (int64, error)
 	// CanWrite says why Write would refuse, writing nothing.
 	CanWrite(ctx context.Context, p authz.Principal, tenant, name string) error
+	// WriteOwn writes a version of one of p's own secrets in the root tenant holding exactly
+	// the fields given, with the mark that says p wrote it (plans/recoverable.md, A3).
+	WriteOwn(ctx context.Context, p authz.Principal, name string, fields map[string][]byte, adopted bool) (int64, error)
+	// EarlierOwn reads one of p's own secrets from an earlier store's sealed file, whose mark
+	// must be p's: nothing and no error when there is no such file or no such secret in it.
+	EarlierOwn(p authz.Principal, name string) (map[string][]byte, int64, error)
 }
 
 type certState struct {
@@ -96,6 +102,8 @@ type issued struct {
 	reason   string
 	notAfter time.Time
 	domRev   string
+	// notes are what the order says of the earlier store's account key, for the reason.
+	notes []string
 }
 
 // runCertificates is the controller's loop.
@@ -338,6 +346,24 @@ func (c *Controllers) certAttempt(ctx context.Context, o CertOptions, w domainWo
 		}
 		s.issued = nil // the domain changed or the certificate expired: order again
 	}
+	// With no certificate decision, the earlier store's certificate is taken when every check
+	// passes; else the order says why it was not.
+	var notes []string
+	if !w.has {
+		is, note := c.adoptCertificate(ctx, o, w)
+		if is != nil {
+			is.domRev = w.dom.Rev.String()
+			if err := c.record(ctx, w, is); err != nil {
+				s.issued = is
+				return fmt.Errorf("recording the adopted certificate (kept, to record again): %w", err)
+			}
+			return nil
+		}
+		if note != "" {
+			c.o.Logf("controller:certificates: domain %s: %s; it is ordered, as with no earlier store", w.dom.Name, note)
+			notes = append(notes, note)
+		}
+	}
 	m, mname, err := c.method(ctx, o, w.dom)
 	var dw *dnswrite.Writer
 	if err == nil {
@@ -356,6 +382,9 @@ func (c *Controllers) certAttempt(ctx context.Context, o CertOptions, w domainWo
 	is, err := c.order(ctx, o, w, dw)
 	if err == nil {
 		is.domRev = w.dom.Rev.String()
+		if notes = append(notes, is.notes...); len(notes) > 0 {
+			is.reason = clip(is.reason+"; "+strings.Join(notes, "; "), admission.MaxReason)
+		}
 		if err = c.record(ctx, w, is); err != nil {
 			s.issued = is
 			err = fmt.Errorf("recording the issued certificate (kept, to record again without a new order): %w", err)
@@ -429,9 +458,13 @@ func (c *Controllers) order(ctx context.Context, o CertOptions, w domainWork, dw
 		return nil, fmt.Errorf("nothing is ordered, since the certificate's key could not be kept: %w; destroy each version that has a value, nextgen secret destroy %s --version N --tenant root, and controller:certificates makes its own",
 			err, derive.CertificateKeySecret(w.dom.Name))
 	}
-	accountKey, err := c.key(octx, o, derive.AccountKeySecret, false)
+	accountKey, note, err := c.accountKey(octx, o)
 	if err != nil {
 		return nil, fmt.Errorf("the account key: %w", err)
+	}
+	var notes []string
+	if note != "" {
+		notes = append(notes, note)
 	}
 	acct := acme.Account{TermsOfServiceAgreed: true, PrivateKey: accountKey}
 	if ct := view.FStr(dkr, w.dom, kinds.DomainContact); ct != "" {
@@ -440,7 +473,9 @@ func (c *Controllers) order(ctx context.Context, o CertOptions, w domainWork, dw
 	if acct, err = cl.NewAccount(octx, acct); err != nil {
 		return nil, fmt.Errorf("the ACME account: %w", err)
 	}
-	certKey, err := c.key(octx, o, derive.CertificateKeySecret(w.dom.Name), true)
+	// The certificate's key is new for every order, and kept only once a certificate for it
+	// exists.
+	certKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("the certificate key: %w", err)
 	}
@@ -476,8 +511,22 @@ func (c *Controllers) order(ctx context.Context, o CertOptions, w domainWork, dw
 		return nil, err
 	}
 	// The key is kept only once a certificate for it exists; a failed order leaves the last
-	// version as it was.
-	keyVersion, err := o.Secrets.Write(octx, certificatesP, "root", derive.CertificateKeySecret(w.dom.Name), marshalKey(certKey))
+	// version as it was. The chain, the directory and the account are kept beside it in the
+	// same version, so a fresh store under the same root key can adopt the certificate
+	// (plans/recoverable.md, A3).
+	var kept crypto.Signer = certKey
+	if keepOtherKey(w.dom.Name) {
+		if kept, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
+			return nil, err
+		}
+		c.o.Logf("controller:certificates: domain %s: test hook NEXTGEN_TEST_CERT_KEEP_OTHER_KEY: a key that is not the certificate's is kept beside its chain", w.dom.Name)
+	}
+	keep := map[string][]byte{"value": marshalKey(kept), "chain": []byte(chain), "directory": []byte(directory)}
+	if acct.Location != "" {
+		keep["account"] = []byte(acct.Location)
+	}
+	keyVersion, err := o.Secrets.WriteOwn(octx, certificatesP, derive.CertificateKeySecret(w.dom.Name), keep, false)
+	clear(keep["value"])
 	if err != nil {
 		return nil, fmt.Errorf("keeping the certificate key: %w", err)
 	}
@@ -490,7 +539,7 @@ func (c *Controllers) order(ctx context.Context, o CertOptions, w domainWork, dw
 		"not_after": raw(leaf.NotAfter.UTC().Format(time.RFC3339)), "renew_at": raw(renewAt.UTC().Format(time.RFC3339)),
 		"renew_by": raw(renewBy), "chain": raw(chain), "key_secret": raw(derive.CertificateKeySecret(w.dom.Name)),
 		"key_version": raw(keyVersion), "directory": raw(directory), "account": raw(acct.Location)}
-	return &issued{fields: fields, notAfter: leaf.NotAfter,
+	return &issued{fields: fields, notAfter: leaf.NotAfter, notes: notes,
 		reason: fmt.Sprintf("certificate %s issued by %s, expires %s, renew at %s (%s%s)", strings.Join(got, ","),
 			leaf.Issuer.CommonName, leaf.NotAfter.UTC().Format(time.RFC3339), renewAt.UTC().Format(time.RFC3339), renewBy, floored)}, nil
 }
@@ -527,15 +576,21 @@ func (c *Controllers) record(ctx context.Context, w domainWork, is *issued) erro
 // one moments away, would order again at once after every issue, a loop that a strange
 // answer from an authority could start. The third string says when the floor was used.
 func renewal(ctx context.Context, cl *acme.Client, leaf *x509.Certificate, now time.Time) (time.Time, string, string) {
-	life := leaf.NotAfter.Sub(leaf.NotBefore)
-	at, by := leaf.NotBefore.Add(life*2/3), "two-thirds"
-	if ri, err := cl.GetRenewalInfo(ctx, leaf); err == nil && ri.HasWindow() && !ri.SelectedTime.IsZero() {
-		at, by = ri.SelectedTime, "ari"
-	}
+	at, by := renewalTime(ctx, cl, leaf)
 	if floor := renewalFloor(leaf.NotBefore, leaf.NotAfter, now); at.Before(floor) {
 		return floor, by, fmt.Sprintf("; its time %s was earlier than a third of the life from now, so that is used", at.UTC().Format(time.RFC3339))
 	}
 	return at, by, ""
+}
+
+// renewalTime is the time the issuer's renewal information selects, else two thirds of the
+// way through the certificate's life, with no floor.
+func renewalTime(ctx context.Context, cl *acme.Client, leaf *x509.Certificate) (time.Time, string) {
+	at, by := leaf.NotBefore.Add(leaf.NotAfter.Sub(leaf.NotBefore)*2/3), "two-thirds"
+	if ri, err := cl.GetRenewalInfo(ctx, leaf); err == nil && ri.HasWindow() && !ri.SelectedTime.IsZero() {
+		at, by = ri.SelectedTime, "ari"
+	}
+	return at, by
 }
 
 // renewalFloor is the earliest renewal time renewal gives: a third of the certificate's life
@@ -548,29 +603,213 @@ func renewalFloor(notBefore, notAfter, now time.Time) time.Time {
 	return from.Add(notAfter.Sub(notBefore) / 3)
 }
 
-// key reads the ECDSA P-256 key kept in secret name, or makes one. A key made for a
-// certificate (fresh) is new for every order and kept by the caller once the order succeeds;
-// the account key is kept at once and reused.
-func (c *Controllers) key(ctx context.Context, o CertOptions, name string, fresh bool) (crypto.Signer, error) {
-	if !fresh {
-		b, _, err := o.Secrets.Read(ctx, "root", name)
-		if err == nil {
-			return parseKey(b)
-		}
-		if !errors.Is(err, store.ErrNotFound) {
-			return nil, err
-		}
+// accountKey reads the ACME account key kept in secret acme-account. With none in the store it
+// adopts the earlier store's (adoptAccount), or else makes one, kept at once and reused. The
+// note says what was done with the earlier store's, for the order's reason.
+func (c *Controllers) accountKey(ctx context.Context, o CertOptions) (crypto.Signer, string, error) {
+	b, _, err := o.Secrets.Read(ctx, "root", derive.AccountKeySecret)
+	if err == nil {
+		defer clear(b)
+		k, err := parseKey(b)
+		return k, "", err
 	}
-	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if !errors.Is(err, store.ErrNotFound) {
+		return nil, "", err
+	}
+	k, note, err := c.adoptAccount(ctx, o)
+	if err != nil || k != nil {
+		return k, note, err
+	}
+	nk, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	if !fresh {
-		if _, err := o.Secrets.Write(ctx, certificatesP, "root", name, marshalKey(k)); err != nil {
-			return nil, err
+	v := marshalKey(nk)
+	defer clear(v)
+	if _, err := o.Secrets.WriteOwn(ctx, certificatesP, derive.AccountKeySecret, map[string][]byte{"value": v}, false); err != nil {
+		return nil, "", err
+	}
+	if note != "" {
+		note += "; a new account key was made"
+	}
+	return nk, note, nil
+}
+
+// adoptAccount takes the earlier store's ACME account key (plans/recoverable.md, A3 and
+// decision 6) when this store has none: the highest version of acme-account in the earlier
+// store's root tenant, which must open under the root key, carry the mark of
+// controller:certificates and hold a key. It is written as this store's own, imported. With
+// no earlier store's file it does nothing and says nothing; a key not taken is a note that
+// says why, and no error.
+func (c *Controllers) adoptAccount(ctx context.Context, o CertOptions) (crypto.Signer, string, error) {
+	name := derive.AccountKeySecret
+	fields, n, err := o.Secrets.EarlierOwn(certificatesP, name)
+	if err != nil {
+		return nil, fmt.Sprintf("the earlier store's %s is not adopted: %v", name, err), nil
+	}
+	if fields == nil {
+		return nil, "", nil
+	}
+	defer clearFields(fields)
+	k, err := parseKey(fields["value"])
+	if err != nil {
+		return nil, fmt.Sprintf("the earlier store's %s version %d is not adopted: its key: %v", name, n, err), nil
+	}
+	v, err := o.Secrets.WriteOwn(ctx, certificatesP, name, map[string][]byte{"value": fields["value"]}, true)
+	if err != nil {
+		return nil, "", fmt.Errorf("keeping the earlier store's %s in this store: %w", name, err)
+	}
+	note := fmt.Sprintf("the ACME account key is the earlier store's (%s version %d, adopted as version %d)", name, n, v)
+	c.o.Logf("controller:certificates: %s", note)
+	return k, note, nil
+}
+
+// adoptCertificate takes the domain's certificate from the earlier store's sealed file
+// (plans/recoverable.md, A3 and decision 6): the highest version of tls-<domain object> in the
+// earlier store's root tenant, taken only while this store has no secret of that name. It
+// must open under the root key and carry the mark of controller:certificates (EarlierOwn), and
+// its chain's leaf must be for its key, the chain must hold together, the names must be the
+// domain and its wildcard, the directory the domain's, the certificate valid now, and its
+// renewal time not come. It is then written as this store's own secret, imported, and the
+// decision to record is returned, with the account key adopted too when this store has none.
+// Otherwise the note says why it was not taken, and is empty when there is no earlier file.
+// It reaches the authority only to read its renewal information, never for an order.
+func (c *Controllers) adoptCertificate(ctx context.Context, o CertOptions, w domainWork) (*issued, string) {
+	dkr := c.k.Domain
+	name := derive.CertificateKeySecret(w.dom.Name)
+	domain := view.FStr(dkr, w.dom, kinds.DomainName)
+	directory := view.FStr(dkr, w.dom, kinds.DomainDirectory)
+	fields, n, err := o.Secrets.EarlierOwn(certificatesP, name)
+	if err != nil {
+		return nil, fmt.Sprintf("the earlier store's %s is not adopted: %v", name, err)
+	}
+	if fields == nil {
+		return nil, ""
+	}
+	defer clearFields(fields)
+	no := func(format string, a ...any) (*issued, string) {
+		return nil, fmt.Sprintf("the earlier store's %s version %d is not adopted: %s", name, n, fmt.Sprintf(format, a...))
+	}
+	switch b, v, err := o.Secrets.Read(ctx, "root", name); {
+	case err == nil:
+		clear(b)
+		return no("this store has its own %s already (latest version %d), which is newer", name, v)
+	case !errors.Is(err, store.ErrNotFound):
+		return no("this store's %s: %v", name, err)
+	}
+	chain, dir := string(fields["chain"]), string(fields["directory"])
+	if chain == "" {
+		return no("it holds no chain beside its key")
+	}
+	if dir != directory {
+		return no("its directory %s is not the domain's, %s", dir, directory)
+	}
+	key, err := parseKey(fields["value"])
+	if err != nil {
+		return no("its key: %v", err)
+	}
+	certs, err := parseChain(chain)
+	if err != nil {
+		return no("its chain: %v", err)
+	}
+	leaf := certs[0]
+	if pk, ok := leaf.PublicKey.(interface{ Equal(crypto.PublicKey) bool }); !ok || !pk.Equal(key.Public()) {
+		return no("the chain's leaf (serial %s) is not for its key", leaf.SerialNumber.Text(16))
+	}
+	for i := 0; i+1 < len(certs); i++ {
+		if err := certs[i].CheckSignatureFrom(certs[i+1]); err != nil {
+			return no("the chain does not hold together: certificate %d is not signed by certificate %d: %v", i+1, i+2, err)
 		}
 	}
-	return k, nil
+	got := slices.Clone(leaf.DNSNames)
+	slices.Sort(got)
+	if want := derive.CertNames(domain); !slices.Equal(got, want) {
+		return no("its names %s are not the domain and its wildcard, %s", strings.Join(got, ","), strings.Join(want, ","))
+	}
+	now := time.Now()
+	if now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
+		return no("it is not valid now: from %s to %s", leaf.NotBefore.UTC().Format(time.RFC3339), leaf.NotAfter.UTC().Format(time.RFC3339))
+	}
+	hc, err := httpClient(view.FStr(dkr, w.dom, kinds.DomainDirectoryRoot))
+	if err != nil {
+		return no("%v", err)
+	}
+	rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	renewAt, renewBy := renewalTime(rctx, &acme.Client{Directory: directory, HTTPClient: hc, UserAgent: "nextgen"}, leaf)
+	if !now.Before(renewAt) {
+		return no("its renewal time %s (%s) has come", renewAt.UTC().Format(time.RFC3339), renewBy)
+	}
+	var notes []string
+	if _, _, err := o.Secrets.Read(ctx, "root", derive.AccountKeySecret); errors.Is(err, store.ErrNotFound) {
+		if _, note, err := c.adoptAccount(ctx, o); err != nil {
+			notes = append(notes, err.Error())
+		} else if note != "" {
+			notes = append(notes, note)
+		}
+	}
+	keep := map[string][]byte{"value": fields["value"], "chain": []byte(chain), "directory": []byte(dir)}
+	if a := fields["account"]; len(a) > 0 {
+		keep["account"] = a
+	}
+	keyVersion, err := o.Secrets.WriteOwn(ctx, certificatesP, name, keep, true)
+	if err != nil {
+		return no("keeping it in this store: %v", err)
+	}
+	fs := map[string]json.RawMessage{
+		"domain": raw(w.dom.ID.String()), "names": raw(got), "issuer": raw(leaf.Issuer.String()),
+		"serial": raw(leaf.SerialNumber.Text(16)), "not_before": raw(leaf.NotBefore.UTC().Format(time.RFC3339)),
+		"not_after": raw(leaf.NotAfter.UTC().Format(time.RFC3339)), "renew_at": raw(renewAt.UTC().Format(time.RFC3339)),
+		"renew_by": raw(renewBy), "chain": raw(chain), "key_secret": raw(name),
+		"key_version": raw(keyVersion), "directory": raw(directory), "account": raw(string(fields["account"]))}
+	reason := fmt.Sprintf("certificate %s adopted from the earlier store's %s version %d, under the kept root key: issued by %s at %s, serial %s, expires %s, renew at %s (%s); kept as version %d, and nothing was ordered",
+		strings.Join(got, ","), name, n, leaf.Issuer.CommonName, leaf.NotBefore.UTC().Format(time.RFC3339), leaf.SerialNumber.Text(16),
+		leaf.NotAfter.UTC().Format(time.RFC3339), renewAt.UTC().Format(time.RFC3339), renewBy, keyVersion)
+	if len(notes) > 0 {
+		reason += "; " + strings.Join(notes, "; ")
+	}
+	c.o.Logf("controller:certificates: domain %s: %s", w.dom.Name, reason)
+	return &issued{fields: fs, notAfter: leaf.NotAfter, reason: clip(reason, admission.MaxReason)}, ""
+}
+
+// keepOtherKey is a test hook (scripts/recoverable.sh, step 1.12): with NEXTGEN_TEST_HOOKS=1
+// and NEXTGEN_TEST_CERT_KEEP_OTHER_KEY naming a domain object, an order for that domain keeps,
+// beside its chain, a key that is not the certificate's, as a damaged or tampered version
+// would hold. The certificate is then not servable, and a fresh store must not adopt it.
+func keepOtherKey(domainObject string) bool {
+	return os.Getenv("NEXTGEN_TEST_HOOKS") == "1" && domainObject != "" && os.Getenv("NEXTGEN_TEST_CERT_KEEP_OTHER_KEY") == domainObject
+}
+
+// parseChain parses every certificate of a PEM chain, the leaf first.
+func parseChain(chain string) ([]*x509.Certificate, error) {
+	var out []*x509.Certificate
+	rest := []byte(chain)
+	for {
+		var blk *pem.Block
+		blk, rest = pem.Decode(rest)
+		if blk == nil {
+			break
+		}
+		if blk.Type != "CERTIFICATE" {
+			continue
+		}
+		c, err := x509.ParseCertificate(blk.Bytes)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("it holds no certificate")
+	}
+	return out, nil
+}
+
+// clearFields overwrites every field's bytes.
+func clearFields(m map[string][]byte) {
+	for _, b := range m {
+		clear(b)
+	}
 }
 
 func marshalKey(k crypto.Signer) []byte {

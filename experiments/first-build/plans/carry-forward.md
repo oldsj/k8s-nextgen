@@ -260,3 +260,107 @@ The passing runs above are of the code as restored.
 ### The feature-table sentence
 
 "A release brings the controllers' declarations forward in its one finalize entry with the kinds: release 10 opens a release 8 or 9 store with the sign-in controller's changed declaration and controller:backups' new one, and its controllers run as on a fresh store; a store it cannot bring forward is refused by name with nothing written."
+
+## Build log: release-plan
+
+Built on `6f49871`, release 10, node protocol 14. One builder, in its own worktree, on the laptop with fake nodes; nothing committed. No seed, kind, release or protocol change and no diagnosis code: `debug seed --check` prints `ok sha256:8b24b768f5f32fbe8e37fb700daf4b1f733f3fd77dcfc3738eef5cf731591f20` and `debug protocol --check` prints `ok sha256:86e44a6b934af2d57b17b0c5d15e5e30dd493bf2efb7ca669bc310a0ed71a85a`, the pins as they were.
+
+Why: an install that holds real data at release 9 is to be raised to release 10 with its store kept. Until now the only way to learn whether release 10 carries a store, and what its one finalize entry would write, was to start the server on it. That writes the entry, or refuses and leaves the service down under the new binary.
+
+### What was built
+
+- `nextgen debug release-plan --dir D` (`cmd/nextgen/debug_release_plan.go`, new; one dispatch line and the usage in `cmd/nextgen/debug.go`). D is a copy of a store's directory that no server is using. It:
+  1. refuses a directory that holds no store (no `raft/*.seg`) before anything is opened, since opening an empty directory would make a store there;
+  2. refuses a directory a server is using, by the store's own lock (`D/LOCK`, the flock the member takes at start, read with `restore.InUse`, and the member's own refusal should a server start in between): `a server is using D (it holds D/LOCK): copy the directory first, with the server stopped, and give the copy`, exit 1;
+  3. opens the store with `store.Options{}`, as `restore` opens its throwaway copy, waits for the log to be applied, and calls `admission.ReadPlan` with `store.ScanBudget`, the call and budget the server's `Finalize` uses;
+  4. prints what `Finalize` prints before it writes. For a store it would bring forward: `release 10 would bring this store forward from cluster version 9, in one finalize entry that adds 16 schema objects; nothing is written here. The plan:`, then `Lines()`, exit 0. For a refused store: `release 10 refuses this store at cluster version 9, and writes no store entry. The plan:`, the lines, and the refusal's sentence with its code, exit 2. For a store at this release: `release 10 opens this store as it is: nothing to write`, exit 0. A store a newer release raised is refused by `store.Open` before the member opens, with the server's P0506 sentence, exit 2;
+  5. says in its last line what opening changed in D: `no store entry was written to D; opening it took and wrote again its clean-stop marker and added Raft's election entry, with no payload, at a new term, which state.db applied under release 10's stamp`.
+- It writes no store entry and no finalize entry, needs no secret key, starts no controller, opens no port and reaches no network. It does not call `admission.New`, so nothing it holds can commit.
+- `scripts/carry-forward.sh`: new steps F.0, and new checks in F.7. No earlier PASS line was reworded.
+  - **F.0, before the old server stops.** release-plan on the directory release 9's server is using exits 1 and says to copy it.
+  - **F.0, after it stops.** The directory is copied and release-plan runs on the copy. The copy's store entries (`log read`, the raft term taken out) are byte for byte what they were, and it holds no finalize entry. Every file of the store's own directory has the SHA-256 it had.
+  - **F.0, after the raise.** release-plan exited 0 and printed, line for line, the plan the server then printed (its first line put in the server's words, its last line left out).
+  - **F.7.** The same copy checks on the second store, then: release-plan exited 2 with P0508 and printed, line for line, what the server then refused the store with (the plan on its output, and its refusal's sentence on its errors after `nextgen server: `).
+  - In the REFUSED outcome, F.0 holds release-plan's exit 2 and lines to the server's refusal in the same way. That path was not run here: no pair of real releases is refused today.
+
+### What opening the store changes in D
+
+The store package has no open that writes nothing. Opening is a server's open (`member.Open`):
+- the member takes the clean-stop marker (`CLEAN`) and writes a new one at close;
+- Raft is elected at a new term and appends its election entry, an empty entry with no payload, to the live segment;
+- `state.db` applies that entry, so its applied index and its stamp move (on a release 9 store, `store_stamp` read release 9 at index 5 before and release 10 at index 6 after);
+- a database that does not show a clean stop is rebuilt from the log.
+
+No store entry is written, which F.0 and F.7 check, and the original directory, given as a copy, is untouched. In one manual run, release 9 started afterwards on a copy that release-plan had opened, and served it.
+
+A read-only open would have to take the lock without the clean-stop marker, open `state.db` read-only and refuse (not rebuild) one that does not show a clean stop, start no Raft node, checkpointer or snapshotter, serve `Status` and `Read` from the database alone, refuse `Commit`, and write nothing at `Close`. That touches `member.Open`, `Close`, the background loops and `store.Open`: more than a few lines, so it was not added. A copy is what `restore` already uses for its own dry run.
+
+### Results
+
+From `experiments/first-build`:
+
+- `OLD_BIN=<release 9, ad90aba> OLD_RELEASE=9 NEW_BIN=<this tree> NEW_RELEASE=10 scripts/carry-forward.sh`, exit 0. The new lines:
+  - `PASS F.0 release-plan refuses the directory release 9's server is using, and says to copy it (exit 1)`
+  - `PASS F.0 the copy's 34 store entries are unchanged, byte for byte, and it holds no finalize entry`
+  - `PASS F.0 the store's own directory was not touched (every file's SHA-256 the same)`
+  - `PASS F.0 release-plan on the copy exited 0 (got 0) and printed the 35 lines of the plan the raise then printed, line for line`
+  - `PASS F.7 the copy's 5 store entries are unchanged, byte for byte, and it holds no finalize entry`
+  - `PASS F.7 the store's own directory was not touched (every file's SHA-256 the same)`
+  - `PASS F.7 release-plan on a copy, before, exited 2 (got 2) with error[P0508] and the 31 lines the server then refused the store with, line for line`
+  - Every earlier F.1 to F.7 line passed as before, and `PASS carry-forward: CARRIED, release 10 on a store of release 9, in 17 s`.
+- release-plan on a copy of a fresh release 10 store: `release 10 opens this store as it is: nothing to write`, exit 0. With no `--dir`: the usage, exit 1. On a directory with no store: `... holds no store (no raft/*.seg)`, exit 1, and nothing made.
+- `scripts/precheck.sh scripts/carry-forward.sh`, with NEXTGEN unset: `carry-forward passed in 23 s`, `PRECHECK PASS (logs removed)`.
+- `gofmt -l cmd internal`: nothing.
+
+### Break
+
+Each break was built into a separate binary with `go build -overlay`, with the tree untouched, and run as `NEW_BIN` with the release 9 binary as `OLD_BIN`:
+
+- **The main break: release-plan commits the finalize entry.** Before `ReadPlan`, the command runs `admission.New(...).Finalize`, as the server does. These fail: `FAIL F.0 the copy's 34 store entries are unchanged, byte for byte, and it holds no finalize entry`, and both line-for-line checks (F.0's, since the plan then reads the raised copy as needing nothing, and F.7's).
+- **The lock check skipped.** `restore.InUse` and the in-use case are taken out. The member's own lock still keeps the command out, so nothing is opened twice, but the words are lost: `FAIL F.0 release-plan refuses the directory release 9's server is using, and says to copy it (exit 1)`.
+- **One plan line not printed** (`cluster version 9 -> 10`): `FAIL F.0 release-plan on the copy exited 0 (got 0) and printed the 35 lines of the plan the raise then printed, line for line`.
+- **A refusal exits 0:** `FAIL F.7 release-plan on a copy, before, exited 2 (got 0) ...`.
+- **The original, not a copy, given to release-plan** (in a scratch copy of the script): `FAIL F.0 the store's own directory was not touched ...`, and the same for F.7.
+
+The passing runs above are of the code as restored.
+
+### Differs from the brief
+
+- **The first line says "would bring" and "nothing is written here"**, where the server says "brings". Every plan line after it is the server's, byte for byte. The script compares the first line after putting it in the server's words.
+- **The refusal's sentence is printed on the output.** The server prints it on its errors after `nextgen server: `. The script compares them after taking that prefix off.
+- **A directory in use, or holding no store, exits 1**, an error, not 2: no plan was read.
+
+### Shortcuts
+
+- The lock is read before the store opens, and the member takes it again at open. A server could start between the two; the member's refusal is then given the same words.
+- The F.0 lock step runs release-plan against release 9's server, not this release's.
+
+### Not verified
+
+- The P0506 path (a store a newer release raised). No release above 10 exists. It is the server's own `store.Open` refusal, read, not run.
+- A store whose last stop was not clean, as a copy of a running server's directory would be. Opening it rebuilds `state.db` from the log in the copy. Not run.
+- A large store: the time and disk a copy takes. The home store was not copied or read.
+- The REFUSED outcome's new check, and release 8 to 10.
+- The independent check, if one is given.
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (code).** release-plan opens D in place and asks for a copy. It does not copy D into a scratch directory itself. A copy made by the command would leave D untouched in every byte, at the cost of the disk for a second copy on the machine that holds the store.
+2. **New: for the owner to overturn (code).** `--dir` has no default (the server's is `nextgen-data`), so leaving the flag out never runs it on a live directory.
+3. **New: for the owner to overturn (code).** Exit codes: 0 carried or nothing to write; 2 refused, P0506 included; 1 for a directory in use, one holding no store, or a store that does not open.
+4. **New: for the owner to overturn (code).** The first line's words, and the refusal on the output (above).
+
+### For the ADRs and `CONTEXT.md`
+
+- **ADR 0020, the first-build bullet**, a sentence after the finalize entry's: "Before a raise, `nextgen debug release-plan --dir D`, given a copy of the store's directory, prints the plan this release's server would print, or its refusal with its codes, and writes no store entry; it refuses a directory a server is using."
+- `CONTEXT.md`: no new term.
+
+### Invariants the steps prove
+
+1. **The plan read before the raise is the plan the raise prints** (F.0, F.7). The same function, run on a copy, prints the same lines and the same refusal.
+2. **Reading the plan writes no store entry and no finalize entry** (F.0, F.7, and the main break), and leaves the store's own directory untouched when given a copy.
+3. **It does not open a directory a server is using** (F.0).
+
+### The feature-table sentence
+
+"Before a raise, `nextgen debug release-plan` reads a copy of the store's directory and prints the plan the new release's server would print, or its refusal by code, writing no store entry: release 10's plan for a release 9 store, and its P0508 refusal, are the lines the server then prints."

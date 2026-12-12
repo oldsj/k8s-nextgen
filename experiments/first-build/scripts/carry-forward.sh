@@ -4,6 +4,10 @@
 # one with a fake node, stops it, starts this tree's binary on it, and reports one of two
 # outcomes, each with its checks:
 #
+#   F.0       before the raise: `debug release-plan` refuses the directory while a server of the
+#             old release uses it; on a copy of the stopped store's directory it prints the plan
+#             and the raise then prints the same lines (or the same refusal), the copy's store
+#             entries are unchanged with no finalize entry, and the store itself is not touched.
 #   CARRIED   F.1 one finalize entry; the store entries before it unchanged, byte for byte.
 #             F.2 every object, every secret's description and every decision reads back, as of
 #             the old store's last index, the same JSON as under the old release but for fields
@@ -23,7 +27,8 @@
 #             F.6 the old binary then refuses the carried store and writes no store entry.
 #             F.7 a second store, made by the old release, in which a person added a string
 #             field to a root kind under the name of a field the new release adds to it, is
-#             refused by name; nothing is written, and the old binary still opens it.
+#             refused by name; nothing is written, and the old binary still opens it. Before,
+#             release-plan on a copy exits 2 with the lines the server then refuses it with.
 #   REFUSED   by which code and words; the store's entries unchanged, byte for byte.
 #
 #   scripts/carry-forward.sh [--from COMMIT] [--expect carried|refused]
@@ -134,6 +139,29 @@ start_server() { # start_server BINARY: start it on D and wait for its address, 
 stop_server() { kill -TERM "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; PID=""; }
 nx() { OUT=$(NEXTGEN_TOKEN=$TOWNER "$CLI" "$@" --dir "$D" 2>&1); CODE=$?; }
 entries() { "$NEW" log read --dir "$D" --from 1 | grep '"entry":' | sed 's/"term":[0-9]*,//'; }
+entries_of() { "$NEW" log read --dir "$1" --from 1 | grep '"entry":' | sed 's/"term":[0-9]*,//'; }
+tree_sum() { (cd "$1" && find . -type f | LC_ALL=C sort | xargs shasum -a 256) | shasum -a 256; }
+said_by_server() { # said_by_server N E: the plan the server printed after line N of its output, and its refusal after line E of its errors
+	tail -n +$(($1 + 1)) "$D.out" | sed -En '/brings this store forward|refuses this store/,/finalize written/p' | grep -E '^  |^release '
+	tail -n +$(($2 + 1)) "$D.err" | sed -n 's/^nextgen server: //p'
+}
+said_by_plan() { # said_by_plan FILE: release-plan's output in the server's words, its last line (what opening changed) left out
+	sed '$d' "$1" | sed 's/ would bring this store forward / brings this store forward /; s/; nothing is written here\. The plan:$/. The plan:/'
+}
+release_plan() { # release_plan DIR OUTFILE: release-plan on a copy of DIR (DIR.copy); sets PCODE; F.0's copy checks
+	local h0 c0
+	h0=$(tree_sum "$1")
+	rm -rf "$1.copy"
+	cp -Rp "$1" "$1.copy"
+	c0=$(entries_of "$1.copy")
+	"$NEW" debug release-plan --dir "$1.copy" >"$2" 2>&1
+	PCODE=$?
+	sed 's/^/    release-plan: /' "$2" | cut -c1-200
+	check "$3 the copy's $(say "$c0" | grep -c .) store entries are unchanged, byte for byte, and it holds no finalize entry" \
+		[ "$(entries_of "$1.copy")" = "$c0" -a "$("$NEW" log read --dir "$1.copy" --from 1 | grep -c '"type":"finalize"')" = 0 ]
+	check "$3 the store's own directory was not touched (every file's SHA-256 the same)" [ "$(tree_sum "$1")" = "$h0" ]
+	rm -rf "$1.copy"
+}
 put_json() { printf '%s\n' "$2" >"$WORK/$1.json"; printf '%s' "$WORK/$1.json"; }
 apply() { # apply LABEL TENANT JSON: plan, then apply; a refusal by plan is said and skipped
 	local f
@@ -359,11 +387,20 @@ nx status --field last; IDX=$OUT
 ADDR=$(cat "$D/nextgen.addr")
 python3 -I "$WORK/dump.py" "$ADDR" "$TOWNER" "$IDX" "$WORK/old.dump" || die "reading the old store through the API"
 say "    the store as of index $IDX: $(grep -c '^object ' "$WORK/old.dump") objects, $(grep -c '^secret ' "$WORK/old.dump") secrets, $(grep -c '^decision ' "$WORK/old.dump") decisions; instances in a: $(say "$I0" | grep -c .)"
+# F.0 release-plan refuses a directory a server is using, by the store's lock.
+"$NEW" debug release-plan --dir "$D" >"$WORK/plan.inuse" 2>&1
+PCODE=$?
+sed 's/^/    release-plan: /' "$WORK/plan.inuse" | cut -c1-200
+check "F.0 release-plan refuses the directory release $RF's server is using, and says to copy it (exit $PCODE)" \
+	[ "$PCODE" = 1 -a "$(grep -c 'a server is using .*copy the directory first' "$WORK/plan.inuse")" = 1 ]
 stop_server
 E0=$(entries)
 sleep 1 # the fake node writes its state
 python3 -I "$WORK/inst.py" "$A/instances.json" >"$WORK/inst.old"
 say "    release $RF stopped: $(say "$E0" | grep -c .) store entries; the fake node of release $RF stays running, with $(grep -c . "$WORK/inst.old") instances"
+# F.0 Before the raise: release $RT's plan for the store, read on a copy of its directory.
+release_plan "$D" "$WORK/plan.out" F.0
+P0CODE=$PCODE
 
 # ---- the new release on it ----------------------------------------------------------------------
 say "== release $RT starts on it"
@@ -383,11 +420,21 @@ if [ "$OUTCOME" = REFUSED ]; then
 	check "refused by name: $(say "$WHY" | grep -o 'error\[[A-Z0-9]*\]' | sort -u | tr '\n' ' ')" [ -n "$WHY" ]
 	check "the store's entries are unchanged, byte for byte ($(say "$E0" | grep -c .) entries)" [ "$(entries)" = "$E0" ]
 	check "no finalize entry" [ "$("$NEW" log read --dir "$D" --from 1 | grep -c '"type":"finalize"')" = 0 ]
+	said_by_server "$n0" "$e0" >"$WORK/said.server"
+	said_by_plan "$WORK/plan.out" >"$WORK/said.plan"
+	diff "$WORK/said.plan" "$WORK/said.server" | head -10 | sed 's/^/    /'
+	check "F.0 release-plan on the copy exited 2 (got $P0CODE) and printed the $(grep -c . "$WORK/said.server") lines the server refused the store with, line for line" \
+		[ "$P0CODE" = 2 -a -s "$WORK/said.server" -a "$(cmp -s "$WORK/said.plan" "$WORK/said.server" && echo same)" = same ]
 else
 	CLI=$NEW
 	# F.1 One finalize entry, after the old entries, which are unchanged.
 	sed -n "$((n0 + 1)),\$p" "$D.out" | sed -n '/brings this store forward/,/finalize written/p' | sed 's/^/    /' | cut -c1-200
 	check "F.1 one finalize entry in the log" [ "$("$NEW" log read --dir "$D" --from 1 | grep -c '"type":"finalize"')" = 1 ]
+	said_by_server "$n0" "$e0" >"$WORK/said.server"
+	said_by_plan "$WORK/plan.out" >"$WORK/said.plan"
+	diff "$WORK/said.plan" "$WORK/said.server" | head -10 | sed 's/^/    /'
+	check "F.0 release-plan on the copy exited 0 (got $P0CODE) and printed the $(grep -c . "$WORK/said.server") lines of the plan the raise then printed, line for line" \
+		[ "$P0CODE" = 0 -a -s "$WORK/said.server" -a "$(cmp -s "$WORK/said.plan" "$WORK/said.server" && echo same)" = same ]
 	E1=$(entries)
 	check "F.1 the $(say "$E0" | grep -c .) store entries before it are unchanged, byte for byte" [ "$(say "$E1" | head -n "$(say "$E0" | grep -c .)")" = "$E0" ]
 	nx status --field cluster_version
@@ -520,6 +567,8 @@ else
 	if [ -n "$TAKEN" ]; then
 		say "    under release $RF, a person added a string field ${TAKEN#*:} to kind ${TAKEN%%:*} in a second store"
 		E7=$(entries)
+		release_plan "$D" "$WORK/plan7.out" F.7
+		P7CODE=$PCODE
 		n7=$(wc -l <"$D.out") e7=$(wc -l <"$D.err")
 		WHY7=""
 		if start_server "$NEW"; then
@@ -530,6 +579,11 @@ else
 			say "$WHY7" | sed 's/^/      /' | cut -c1-200
 		fi
 		check "F.7 release $RT refuses a store whose kind ${TAKEN%%:*} holds a person's field ${TAKEN#*:}, by name: $(say "$WHY7" | grep -o 'error\[[A-Z0-9]*\]' | sort -u | tr '\n' ' ')" grep -qF " ${TAKEN#*:} (field " <<<"$WHY7"
+		said_by_server "$n7" "$e7" >"$WORK/said7.server"
+		said_by_plan "$WORK/plan7.out" >"$WORK/said7.plan"
+		diff "$WORK/said7.plan" "$WORK/said7.server" | head -10 | sed 's/^/    /'
+		check "F.7 release-plan on a copy, before, exited 2 (got $P7CODE) with $(grep -o 'error\[P0508\]' "$WORK/plan7.out" | head -1) and the $(grep -c . "$WORK/said7.server") lines the server then refused the store with, line for line" \
+			[ "$P7CODE" = 2 -a "$(grep -c 'error\[P0508\]' "$WORK/plan7.out")" -ge 1 -a -s "$WORK/said7.server" -a "$(cmp -s "$WORK/said7.plan" "$WORK/said7.server" && echo same)" = same ]
 		check "F.7 and writes nothing: its $(say "$E7" | grep -c .) store entries are unchanged, byte for byte, and no finalize entry is written" \
 			[ "$(entries)" = "$E7" -a "$("$NEW" log read --dir "$D" --from 1 | grep -c '"type":"finalize"')" = 0 ]
 		if start_server "$OLD"; then

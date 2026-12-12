@@ -607,3 +607,70 @@ The rough path, measured, with no change to the product. Built at `46bfec0`, rel
 **Invariants the step shows.** The agent's brief gives the page's location, the bundle's location on the machine and `./m`, and nothing else. The check's commands are its own: it reads the token from the file inside a root shell, never from the agent's environment, and fetches at the address read before its own reboot.
 
 **The feature-table sentence.** Release 8 serves a declared page on a fresh Ubuntu 24.04 machine from one bundle and one install command, in about a minute of commands, and serves it again after a reboot with nothing run; the page has no name, refuses nobody and signs nobody in.
+
+## Build log: slice 8
+
+Apply says whether it worked. Built on `964d386`, release 10, with fake nodes on the laptop. No seed, release or node protocol change.
+
+**What apply does now, in five lines.**
+
+1. It waits when its standard output is a terminal, or with `--wait`, or with `NEXTGEN_APPLY_WAIT=1`. `--no-wait`, `NEXTGEN_APPLY_WAIT=0` or no terminal returns at the commit, as before. A flag wins over the variable, the variable over the terminal.
+2. Waiting, it prints the plan (when the plan has no rejection), commits, then reads each workload it wrote until that revision's outcome is converged, failed or superseded, or a diagnosis is open about it. It also waits for an object a delete left retiring. Every other kind converges at the commit, so an apply of a tenant, a secret reference or a route alone prints "converged: N outcomes at the commit; nothing runs, so there is nothing to wait for", then the route's lines, and exits 0 at once.
+3. Its bounds are three minutes from the commit to the process's start (the first pull), then the workload's `ready_within`, the settle time and 10 s more.
+4. While it waits it prints one line each time where a workload stands changes: no instance yet; the instance, its node, generation and state; pulling, running, ready or not. The line holds no times, so it is printed again only on a change.
+5. It ends with one of: converged, the evidence and the route's lines (exit 0); the open diagnosis, its facts, its fix, the last lines the instance printed and the `logs` and `view` commands (exit 5); the pull still running, not started, or not decided, with how to watch it (exit 6); or, on Ctrl-C, that the changeset stays committed and what is still progressing (exit 130, 143 for SIGTERM).
+
+**Built.**
+
+- `internal/cli/applywait.go` (new): the choice of the wait, the plan before the commit, the wait, its endings, and `applySourceAndWait` for a `.ts` file. Exit codes `ExitNotConverged = 5` and `ExitStillProgressing = 6`, and `ApplyExits`, the usage's sentence naming them.
+- `internal/cli/write.go`: `apply` takes `--wait` and `--no-wait` and names its exit codes in its usage; `send` is split so that the wait gets the result; `PrintResult` prints "1 outcome", not "1 outcomes".
+- `scripts/stage3.sh` line 1193: `need ", 1 outcome"`, for the word. The only line changed outside the slice's files, on the supervisor's word.
+- `scripts/first-apply.sh` (new): 8.1 to 8.6, with one server and one fake node at time scale 10.
+
+**Differences from the plan, and why.**
+
+- **The wait is the default only at a terminal.** New: for the owner to overturn (supervisor's choice: 600 call sites in 70 scripts, 30 of them not editable, and fourteen builders mid-flight). Design. Decision 13 has every apply wait and the build's scripts gain `--no-wait`. Here no script changes behaviour, and none was edited for it. The measurement's `./m` runs commands over ssh with no terminal, so the measured agent gets no wait unless `m` gives it one; see "Assumptions for the owner".
+- **The wait ends at the first diagnosis open about the revision it wrote,** not when the outcome fails at the progress deadline (10 minutes). New: for the owner to overturn. Design. The diagnosis is what a person needs to read, and it comes within seconds. **Cost:** a diagnosis that a retry would end (a registry that refused one pull) ends the wait as a failure while the cluster goes on retrying. The wait says so: the outcome is still progressing and fails at the deadline unless the cause ends.
+- **Exit codes 5 (an outcome failed or was superseded, or a diagnosis is open) and 6 (the wait ended first: the pull still running, not started, or not decided).** New: for the owner to overturn. Code. 2 stays a refusal, 4 a lost connection, and 130 and 143 a signal, as for the evaluation of a source file.
+- **The plan is printed before the commit only when it has no rejection.** A refused changeset prints apply's own refusal, as without the wait. The plan is a read of its own, so a write that lands between it and the commit can make it differ; the commit's lines are what was written. New: for the owner to overturn. Code.
+- **What is waited for:** workloads written (insert or update) and objects a delete left retiring. A superseded outcome, or a workload at a later revision than the one written, ends as not converged (5). An unchanged apply prints that there is nothing to wait for and exits 0. `--approval` waits, with no route lines, since there is no changeset to plan. New: for the owner to overturn. Design.
+- **The bounds:** three minutes for a first pull, counted from the commit to the first report of a running process; then `ready_within`, the settle time read from `status` (10 s when it cannot be read) and 10 s. New: for the owner to overturn. Code.
+- Ctrl-C while the plan is read sends nothing and exits 130. Code.
+
+**Shortcuts.** It polls the view every 250 ms, one request per workload, rather than subscribing. A changeset of hundreds of workloads makes hundreds of reads a second while it waits; not measured.
+
+**Results.**
+
+- `scripts/first-apply.sh`:
+
+  ```text
+  PASS 8.1 a workload that starts: apply ends with converged and the route's lines, and exits 0
+  PASS 8.2 an image that does not exist: apply ends with R0101, its fix and the logs command, and exits with the code the usage names for an outcome that failed
+  PASS 8.3 a process that exits on start: apply ends with R0102 and the last lines the instance printed
+  PASS 8.4 a server that listens on IPv4 only: apply ends with R0110 and names the port
+  PASS 8.5 --no-wait returns at the commit; every script of the build passes as before
+  PASS 8.6 apply interrupted during the wait leaves the changeset committed and says so
+  ```
+
+  8.5 shows `--no-wait`, no terminal and `NEXTGEN_APPLY_WAIT=0` each returning with the outcome still progressing; the same command under a pseudo-terminal (python's `pty`) with no flag waits and converges; and no script but this one passes `--wait` to apply or sets the variable. "Every script passes as before" rests on that and on `stage1.sh` under the pre-check, not on running every script.
+- `scripts/precheck.sh scripts/first-apply.sh`, with `NEXTGEN` unset: `PRECHECK PASS` (stage1 61 s and 65 s, first-apply 19 s).
+- `scripts/stage3.sh`, run for the word: it fails earlier, in step 1, because it counts 23 kinds and release 10 has 26 ("b: list kind shows"). That line is older than this slice and is not touched; the word's line was not reached.
+- **The one break.** The wait made to skip workloads, each treated as converged at the commit: apply returned 0 at once with the route's lines, and 8.1 failed with "apply returned 0, and the view says the outcome is progressing". Restored; it passes.
+
+**Limits, and what was not verified.**
+
+- No real node. A first pull longer than three minutes, with its "still pulling" ending and exit 6, was not run; nor R0105 and R0109, a delete's wait, `--approval` with the wait, Ctrl-C during the plan, or a token that cannot read `status`.
+- That `sudo` drops `NEXTGEN_APPLY_WAIT`: Ubuntu's default `env_reset` is expected to (not checked on a machine). `sudo nextgen apply` at a terminal waits by the terminal test alone.
+- That the wait changes nothing in the store: by reading the code (it calls only the view, an object, an object by identity and `status`), not by a measure.
+- The pseudo-terminal check is one run on macOS.
+
+**Assumptions for the owner.**
+
+- The measurement (`scripts/first/m`, another builder's file) must give the agent what a person gets. Its machine side runs `eval "$c"` with no terminal, so apply returns at the commit there. Either `FIRST_SSH` carries `-tt`, so that the command has a terminal and `sudo` keeps the test, or `m`'s remote script exports `NEXTGEN_APPLY_WAIT=1` before `eval "$c"` and the page's `sudo` keeps it (`sudo --preserve-env=NEXTGEN_APPLY_WAIT`), a step a person would not take. The first is recommended.
+- `cmd/nextgen/main.go` line 26, the mode table's usage for apply, does not yet name `--wait`, `--no-wait` or the exit codes; `cmd/nextgen/main.go` line 57 and `internal/cli/cli.go` lines 1 and 2 list the exit codes 0 to 4. Each needs 5 and 6. They are not this slice's files.
+
+**Sentences for the ADRs and `CONTEXT.md`.** For `design.md` (principle 4, or the build path): "Run by a person, `apply` waits for each workload's outcome and ends with how to reach it, or with the open diagnosis and its fix; run by a script, it returns at the commit unless told to wait." For `CONTEXT.md`, under Outcome: "`apply` exits 0 only when every outcome of its changeset converged."
+
+**Invariants the step shows.** The exit code is 0 only when every outcome converged: 8.1 reads the view after apply returns, and the break shows that check catching an apply that returned early. An interrupted wait leaves the changeset committed: 8.6 reads the workload's changeset after the interrupt.
+
+**The feature-table sentence.** Release 10's `apply`, run at a terminal, waits for the page and says whether it came up: converged with the route's lines, or the diagnosis with its fix, the instance's last lines and the logs command, each with an exit code of its own.

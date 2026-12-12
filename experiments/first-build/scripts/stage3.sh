@@ -609,8 +609,8 @@ EOF
 		# 3. The two changed kinds at revision 2, the new kind and every other at 1.
 		nx 0 "$bin" list kind --tenant root
 		LIST=$OUT
-		[ "$(say "$LIST" | wc -l | tr -d ' ')" = 23 ] || fail "$name: list kind shows: $LIST"
-		[ "$(say "$LIST" | grep -c 'kind revision 1$')" = 21 ] || fail "$name: not 21 kinds at revision 1: $LIST"
+		[ "$(say "$LIST" | wc -l | tr -d ' ')" = 26 ] || fail "$name: list kind shows: $LIST"
+		[ "$(say "$LIST" | grep -c 'kind revision 1$')" = 24 ] || fail "$name: not 24 kinds at revision 1: $LIST"
 		[ "$(say "$LIST" | grep -c 'kind revision 2$')" = 2 ] || fail "$name: not 2 kinds at revision 2: $LIST"
 		for k in domain workload; do
 			say "$LIST" | grep -q "^$k .*kind revision 2\$" || fail "$name: $k is not at kind revision 2: $LIST"
@@ -1190,7 +1190,7 @@ if wants 3; then
 	RID=01a25b00-0000-7000-8000-000000000005
 	nx 0 "$BIN" apply -f "$WORK/m-k5.json" --tenant demo --request-id "$RID"
 	need committed "the convert"
-	need ", 1 outcomes" "the convert"
+	need ", 1 outcome" "the convert"
 	need "500 objects rewritten into the kind's new revision, with no outcome each" "the convert"
 	[ "$(field failed_entries)" = 0 ] || fail "failed_entries is $(field failed_entries)"
 	C=$(counts)

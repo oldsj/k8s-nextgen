@@ -267,11 +267,17 @@ func Apply(args []string) int {
 	fs := flag.NewFlagSet("apply", flag.ContinueOnError)
 	wf := newWriteFlags(fs)
 	wf.evalTime, wf.evalMemory = evalFlags(fs)
+	waitF := fs.Bool("wait", false, "wait for each outcome, as when standard output is a terminal")
+	noWait := fs.Bool("no-wait", false, "return at the commit, as when standard output is not a terminal")
+	const use = "usage:apply -f FILE --tenant T [--request-id ID] [--wait|--no-wait] | apply --approval A --tenant T [--request-id ID] [--wait|--no-wait]; " + ApplyExits
 	if _, err := wf.parse(fs, args); err != nil || *wf.tenant == "" || (*wf.file == "") == (*wf.approval == "") {
-		return wf.usage("apply", err, "usage:apply -f FILE --tenant T [--request-id ID] | apply --approval A --tenant T [--request-id ID]")
+		return wf.usage("apply", err, use)
+	}
+	wait, err := waitChosen(*waitF, *noWait)
+	if err != nil {
+		return usageErr("apply", err.Error()+"; "+use)
 	}
 	req := admission.ApplyRequest{Tenant: TenantPath(*wf.tenant)}
-	var err error
 	if req.RequestID, err = parseID(*wf.requestID, "request-id"); err != nil {
 		return usageErr("apply", err.Error())
 	}
@@ -279,6 +285,9 @@ func Apply(args []string) int {
 		return usageErr("apply", err.Error())
 	}
 	if *wf.file != "" && isSource(*wf.file) {
+		if wait {
+			return applySourceAndWait(wf, req)
+		}
 		return applySource(wf, req)
 	}
 	if *wf.file != "" {
@@ -288,7 +297,37 @@ func Apply(args []string) int {
 		}
 		req.Changeset = &cs
 	}
-	return send(wf, func(ctx context.Context, c clientAPI) (admission.Result, error) { return c.Apply(ctx, req) })
+	call := func(ctx context.Context, c clientAPI) (admission.Result, error) { return c.Apply(ctx, req) }
+	if !wait {
+		return send(wf, call)
+	}
+	return sendAndWait(wf, req.Changeset, call)
+}
+
+// sendAndWait is apply with the wait (first-fifteen-minutes.md, slice 8): the plan when there
+// is a changeset to plan, the commit, then the outcomes (applywait.go).
+func sendAndWait(wf writeFlags, cs *admission.Changeset, call func(context.Context, clientAPI) (admission.Result, error)) int {
+	c, err := wf.conn.client()
+	if err != nil {
+		return fail(err)
+	}
+	var routes []routeLine
+	if cs != nil {
+		plain := *cs
+		plain.Changes = append([]admission.Change(nil), cs.Changes...)
+		for i := range plain.Changes {
+			plain.Changes[i].Source = nil
+		}
+		var stopped bool
+		if routes, stopped = planFirst(c, *wf.tenant, plain); stopped {
+			return 130
+		}
+	}
+	res, code, ok := commit(wf, call)
+	if !ok {
+		return code
+	}
+	return waitOutcomes(c, *wf.tenant, res, routes)
 }
 
 // Delete retires one object: a changeset with one delete.
@@ -342,9 +381,15 @@ type clientAPI interface {
 
 // send runs one write and prints its result.
 func send(wf writeFlags, call func(context.Context, clientAPI) (admission.Result, error)) int {
+	_, code, _ := commit(wf, call)
+	return code
+}
+
+// commit runs one write and prints its result; ok says it was written, replayed or unchanged.
+func commit(wf writeFlags, call func(context.Context, clientAPI) (admission.Result, error)) (admission.Result, int, bool) {
 	c, err := wf.conn.client()
 	if err != nil {
-		return fail(err)
+		return admission.Result{}, fail(err), false
 	}
 	ctx := context.Background()
 	if *wf.abandon > 0 {
@@ -357,11 +402,11 @@ func send(wf writeFlags, call func(context.Context, clientAPI) (admission.Result
 	if err != nil {
 		code := fail(err)
 		timing(*wf.timing, start)
-		return code
+		return res, code, false
 	}
 	PrintResult(Out, res)
 	timing(*wf.timing, start)
-	return ExitOK
+	return res, ExitOK, true
 }
 
 func PrintResult(w io.Writer, r admission.Result) {
@@ -377,7 +422,7 @@ func PrintResult(w io.Writer, r admission.Result) {
 		fmt.Fprintf(w, "approval %s\n", r.Approval)
 	}
 	if !r.Changeset.IsZero() {
-		fmt.Fprintf(w, "changeset %s, %d outcomes\n", r.Changeset, r.Outcomes)
+		fmt.Fprintf(w, "changeset %s, %s\n", r.Changeset, plural(r.Outcomes, "outcome"))
 	}
 	for _, o := range r.Objects {
 		fmt.Fprintf(w, "  %s %s %s %s rev %s\n", o.Op, o.Kind, o.Name, o.ID, o.Rev)

@@ -438,3 +438,155 @@ For a documents pass after the build, not for a builder.
 - Whether adding two fields to `tenant` trips a release check other than the two named in T0.1.
 - The count of 12 scripts that route is of scripts that declare a route, not of routes in tenants below the root.
 - Whether a route narrowed to groups ([home-cluster.md](home-cluster.md), 1.3) is built at this commit.
+
+## Build log: S1, the script's frame and what holds today
+
+Built on `46bfec0`, release 8, node protocol 12. One builder, in its own worktree; nothing committed. Laptop only, fake nodes. No Go change, no seed change, no release raise.
+
+### Say first (written after the frame and before the slice's own file)
+
+Checked against a server of this tree before any check was written, with two tenants, a token below the root for each, and a fake node:
+
+1. **Diagnoses and outcomes are read by a token below the root through list** ("Not verified", item 6): **yes.** `list diagnosis --tenant a` and `list outcome --tenant a` with a's token list a's; with b's token they give H0101, the same answer as for a tenant that does not exist; `get --id` of b's diagnosis with a's token gives H0101 too.
+2. **`token add --role reader` is accepted at release 8, and then breaks enrolment.** The CLI takes any role. Enrolment refuses the grant P0105 ("the field "role" must be one of admin, node, got "reader""), and every token added to the file after that line is then not enrolled ("enrolment after it failed, so a token added since may not work"). So the frame makes the reader token only when the binary's seed (`debug seed`) has the role `reader`, which T0 adds. A defect for T0 or C2, not fixed here: the CLI should refuse a role the seed does not have.
+3. **One person may hold two token lines, and they are one actor** (`AddToken`: "a second token for one person is the same actor"). The frame gives alice a line on a and a line on the root, and bob the same with b. At release 8 a token below the root writes nothing, so a's objects are written with alice's root line: the same writer as a's admin will be once G1 lets a's own token write. The frame finds out which token writes by planning with the tenant's own token first, so no edit is needed when G1 lands.
+4. **A token's line binds it whatever else its actor holds.** alice's token on a reads nothing of b, though alice is admin on the root through her other line (`Grants.Authorize` and `Scope`). The steps rest on this.
+5. **R0203 names the other tenant's route to the tenant refused.** b's plan of a host a routes is refused "… is already routed by root/a/s1-web": the refusal tells b that tenant a exists and holds a route of that name. Recorded as built behaviour, not changed (G3's refusals should say less, or the same).
+6. **A call to another tenant's workload is not refused: it is unresolved.** A workload in b with `calls: ["s1-log-a"]` (a workload of a) plans, and its reference is "(unresolved)", exactly as for a name that exists nowhere. A tenant path in place of a name (`root/a/s1-log-a`) is refused P0106. So "cannot be written" means: the reference never resolves to the other tenant's workload.
+7. **`types --tenant T` writes `kinds.d.ts` and `tsconfig.json` into the current directory** unless given `--out`. The script always gives `--out`.
+8. **The plan's S1 counts twelve PASS steps and names fourteen things.** The table has twelve rows marked S1 or built-and-staying: the five reads (objects to kinds, output, usage, diagnoses, and status with controllers, waits and nodes, which "stays"), P0401, volumes, R0203, P0209, an object's name, a call, the write budget. The script has one PASS step for each row, S1.1 to S1.12, in the table's order. The measured figure is printed in the LISTED line of the reads row.
+9. **The frame.** `two-tenants.sh` holds the table's 40 rows as data, each with the slice that shows it or LISTED. A slice's file claims rows in a header line (`# rows: ROW=STEP …`) and prints its PASS lines through a helper; the frame checks that each claimed row got its PASS line, and prints every unclaimed row as GAP (naming its slice) or LISTED (with its reason). Adding a file needs no edit to the frame. The count of rows printed must equal the table's.
+
+### What was built
+
+- **`scripts/two-tenants.sh`, the frame.**
+  - Setup on a fresh store, with the test hooks and one fake node: tokens for the owner (admin on the root), alice and bob (admin, one line each on the root and one on a or b), a node; tenants a and b made by the owner; the tokens below the root added once their tenants exist, and waited for until they read.
+  - `TOKEN_a_reader` only when the seed has the role `reader`. `WRITER_a` and `WRITER_b` are the tenant's own token if a plan made with it is admitted, else the same person's root line; the run says which.
+  - The fake node's script is the `# fake:` lines of every file.
+  - Each file under `scripts/two-tenants.d/` whose name starts with a digit is sourced in a subshell, in name order, with the helpers the header lists (`nx`, `as`, `need`, `lacks`, `pass`, `listed`, `put_json`, `index`, `bgpid`, `fail`). Exit 0: its claims are checked; exit 2: not run here, its rows stay as the table has them; anything else fails the run.
+  - Then every row of the table, once: claimed and shown ("  ROW: shown, PASS STEP"), GAP with today's state and the slice that closes it, or LISTED with its reason. The sum must equal the 40 rows of the table. The last line counts them; with no gap it is `PASS two tenants: N shown, M listed`.
+  - Exit 0 with gaps, unless `TWO_TENANTS_STRICT=1`. `TWO_TENANTS_FILES="05 10"` runs only the files whose names start so.
+  - Every request carries its token in `NEXTGEN_TOKEN`. The one exception is `fake run --token`, which has no other way at this commit (decision 7 keeps the flag on the test tools).
+- **`scripts/two-tenants.d/05-today.sh`, slice S1.** Objects named `s1-*` in each tenant, written by that tenant's person, and in the root a gateway, a domain and its credential, written by the owner. Twelve steps, one for each built row, each made from both sides:
+  - S1.1 get, list, history, diff, referrers by name and by identity, a declared kind, and `types`: the other tenant's give exactly the bytes a missing object gives (H0101); its own read in full, naming nothing of the other.
+  - S1.2 output: its own read; the other's H0101, the same as a missing workload, and `output_requests` unchanged, so the node was not asked.
+  - S1.3 usage: its own names only its own person; the other's H0101; the root reads both.
+  - S1.4 diagnoses and outcomes by list, and a diagnosis by identity.
+  - S1.5 `status`, `controllers`, `waits` and `node` refused A0101 to both tenants' tokens, read by the root.
+  - S1.6 bob, admin on the root through his other line, plans and applies a change and a delete of a's `s1-web`: P0401 "its writer is alice", and the store's index does not move; and alice against b's.
+  - S1.7 a mount of the other's volume: R0304. A volume name both hold (`s1-spare`) resolves to the tenant's own identity. Referrers of a's `s1-data` name a's `s1-web` and not b's. `volume replace --plan` with a tenant's token: A0101.
+  - S1.8 a route for the host the other routes: R0203; a free host plans.
+  - S1.9 a gateway, a domain and an identity provider in a tenant: P0209 each.
+  - S1.10 `s1-web` in a and in b: two identities, two writers; a change to one leaves the other's `get` byte for byte the same.
+  - S1.11 a call to the other's workload is "(unresolved)", as one to a name that exists nowhere; by tenant path P0106; applied, the other's workload gains no referrer.
+  - The reads' share, measured, printed as the LISTED line of `cp.reads`.
+  - S1.12 one tenant at 600 bytes a minute is refused Q0102 after three puts while the other applies; its budget set back to none, it applies again. Both ways round. Both budgets end at none.
+
+### Files
+
+- `experiments/first-build/scripts/two-tenants.sh` (new).
+- `experiments/first-build/scripts/two-tenants.d/05-today.sh` (new).
+- This build log.
+
+Not touched: any Go file, the seed, any pin, any other script, `verify/`, `docs/`. Nothing held by the builders beside this one, nor any file of the work named to merge first.
+
+### Differences from the plan, and why
+
+1. **No credential files.** The plan's setup makes "an admin token for each as a credential file". C1 builds them; the frame passes tokens in `NEXTGEN_TOKEN`, as the brief says, so C1 changes nothing of it.
+2. **No reader token at release 8.** It would break enrolment (say first, 2). The frame makes it when the seed has the role.
+3. **Writes in a and b by the same person's root line,** at release 8 (say first, 3). The plan's S1 says "with a root token and the tokens below the root that exist today"; this keeps the writer the person who will write once G1 is in.
+4. **Twelve steps, one per row** (say first, 8), not the done-when's list of fourteen names. Output, usage and diagnoses are steps of their own; status, controllers, waits and nodes is S1.5; an object's name is S1.10.
+5. **The figure** is the median of a's `get` measured by `nextgen probe`, which times each request in its own process, so a process start is not in it. Probe writes its objects first, so it runs with `WRITER_a` (alice's root line today), not a's own token. "b runs 32 lists in a loop" is read as 32 loops at once: 32 `probe` processes in b, started 0.2 s apart because the fair queue gives one actor 4 waiting writes (Q0101 when they started together), each doing a get and a list every millisecond for 18 s.
+6. **`GAP writes.other`**, though today a token below the root is refused every write: the row asks for A0101 in the turn, which G1 builds. The line says what holds today.
+7. **The rows are ids, not the table's words.** Each line starts with the row's id (`reads.objects`, `cp.writes` …) and then the table's group and words, so a slice's file can name the row it closes.
+
+### Shortcuts
+
+- The row table is a string in the frame. A new row in the plan is an edit to the frame; a new file is not.
+- A file's PASS lines are counted through a helper that writes them to a file in the run's directory; a PASS printed with `echo` is not counted, and a row it claims then fails the run.
+- The fake node is one, shared by every file, with one script; a file that needs another node starts its own and registers it with `bgpid`.
+
+### Results
+
+From `experiments/first-build`, on the laptop, base `46bfec0`, with other builders' runs on the laptop at the same time.
+
+- `env -u NEXTGEN bash scripts/two-tenants.sh`: exit 0, 12 shown, 17 gaps, 11 listed, of 40 rows. The PASS lines, word for word:
+  - `PASS S1.1 a's token and b's token each read their own tenant's objects, history, diff, referrers and kinds, and get H0101 for the other's, by name and by identity, the same answer as for what does not exist`
+  - `PASS S1.2 each tenant's token reads its own workload's output and gets H0101 for the other's, and the node is not asked`
+  - `PASS S1.3 each tenant's token reads its own usage, naming none of the other's actors, and gets H0101 for the other's; the root reads both`
+  - `PASS S1.4 each tenant's token lists its own diagnoses and outcomes and gets H0101 for the other's, by list and by identity`
+  - `PASS S1.5 status, controllers, waits and a node are refused A0101 to each tenant's token and read by the root`
+  - `PASS S1.6 a change and a delete of an object the other tenant's person wrote are refused P0401 from both sides, at plan and at apply, and nothing commits`
+  - `PASS S1.7 a mount of the other tenant's volume is refused R0304 from both sides, a volume name both tenants hold resolves to the tenant's own, and volume replace stays the root's`
+  - `PASS S1.8 a host the other tenant routes is refused R0203 from both sides`
+  - `PASS S1.9 a gateway, a domain and an identity provider are refused P0209 in each tenant`
+  - `PASS S1.10 the same name in a and in b is two objects, with two identities and two writers, and a change to one leaves the other as it was`
+  - `PASS S1.11 a call to the other tenant's workload never resolves to it from either side: unresolved as a missing name, P0106 by path, and no referrer in the other tenant`
+  - `PASS S1.12 a tenant over its write budget is refused Q0102 while the other applies, from both sides`
+- **The figure**, two runs: a's `get` median 0.7 ms (p99 2.2 ms, 500 gets) alone and 13.5 ms (p99 22.2 ms, 334 gets) while b ran 25,378 lists; then 0.5 ms (p99 1.4 ms) alone and 14.5 ms (p99 29.0 ms, 310 gets) while b ran 24,115 lists. No error and no refusal in either. About twenty to thirty times slower. The 32 loops also use the laptop's CPU, so the figure mixes the four readers with the laptop's cores, and other builders were running; it says that a neighbour's reads slow a tenant's by an order of magnitude here, not by how much on a server.
+- `TWO_TENANTS_FILES=none TWO_TENANTS_STRICT=1 bash scripts/two-tenants.sh` with a prebuilt binary: 29 gaps (S1's twelve rows among them, "Closed by S1"), exit 1, "FAIL: TWO_TENANTS_STRICT=1 and 29 rows are gaps".
+- `env -u NEXTGEN bash scripts/precheck.sh scripts/two-tenants.sh`: build 3 s, vet 1 s, imports 0 s, stage1 53 s, stage1-symlink 52 s, two-tenants 41 s, `PRECHECK PASS (logs removed)`.
+- `gofmt -l cmd internal`: nothing (no Go file changed).
+
+### Each step broken once
+
+Each break was a `go build -overlay` of one changed file, so the tree was never edited, run with `TWO_TENANTS_FILES=05 NEXTGEN=<broken binary> bash scripts/two-tenants.sh`. Each failed at the step it guards, with every step before it passing:
+
+- **S1.1**, `mayRead` (`internal/api/history.go`) returning true: "a's token, get workload s1-web in b: "workload s1-web in root/b …", not the answer for what does not exist".
+- **S1.2**, `logs` not checking the scope (`internal/api/logs.go`): "a's token, logs of b's s1-log-b: "workload s1-log-b in root/b: instance … on node fake-a …"".
+- **S1.3**, `usage` without its scope check (`internal/api/usage.go`): the first break, `mayRead` alone, **passed**: the route checks the token's path before it opens a view, a second guard. With both off: "a's token, usage of b: "usage of root/b and the tenants below it …"".
+- **S1.4**, list skipping the scope for the kind `diagnosis` (`internal/api/server.go`): "a's token, list diagnosis in b: "s1-crash/0 … controller:diagnoses live", not the answer for what does not exist".
+- **S1.5**, `status` registered as a scoped read (`server.go`): "a's token was answered status: member 1 …".
+- **S1.6**, the writer rule off for objects that exist (`internal/admission/evaluate.go`): "bob's plan (put) of a's s1-web lacks "error[P0401] s1-web: its writer is alice"".
+- **S1.7**, R0304 not raised (`internal/admission/volumes.go`): "nextgen plan -f …/s1-thief-a.json --tenant a exited 0, want 2".
+- **S1.8**, R0203 off (`internal/admission/routes.go`): "nextgen plan -f …/s1-steal-a.json --tenant a exited 0, want 2".
+- **S1.9**, a gateway and a domain allowed outside the root (`routes.go`): "a gateway in a lacks "error[P0209] s1-gw: a gateway lives in the root tenant"".
+- **S1.11**, a workload's name not found in its own tenant looked for in `root/a` and `root/b` (`internal/admission/refs.go`): "a call from a to b's workload lacks "s1-call.calls[0] -> s1-log-b (unresolved)"". The same break for every kind failed earlier, at S1.7: the volume `s1-vol-b` resolved from a.
+- **S1.12**, a spent budget refusing nothing (`internal/admission/budget.go`): "b at 600 bytes a minute is still not refused after 20 puts".
+- **S1.10 was not broken in code.** Every break of "a name is per tenant" found fails the setup before S1.10 runs, since the setup writes the same names in both tenants and S1.1 and S1.6 rest on it.
+- **The frame**, on a copy of the scripts in a scratch folder with a prebuilt binary: a file that claims a row and prints no PASS line: "30-quiet.sh claims row names.given for step G3.1, and printed no "PASS G3.1" line"; a file that prints it: the row is shown and the count drops to 28 gaps; a file that exits 2: "did not run here", its row stays GAP; a row claimed twice: "FAIL: row names.given is claimed twice, the second time by 31-dup.sh"; a row the table lacks: "FAIL: 31-dup.sh claims row no.such, which the table does not have"; a file that exits 1: "FAIL in step "31-dup.sh": 31-dup.sh exited 1".
+
+### Limits
+
+- Fake nodes only. Nothing about the node (network, files, volumes on disk, CPU) is shown; those rows are N1's and N2's.
+- Every write in a and b is made by a token on the root at release 8, so S1 shows what admission refuses whoever writes, not what a tenant's own token may write.
+- The figure is one run of 10 s each way on a shared laptop.
+- `fake run` takes its token on the command line: during a run the node's token is in the process list. C1.6 ("during a run of this script no process's arguments held a token") will see it unless `fake run` learns to read `NEXTGEN_TOKEN` or a file.
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (code). The frame holds the table as data, and a file claims rows in a `# rows:` header;** an unclaimed row prints as GAP or LISTED from the table. To overturn: each file prints its own GAP lines, and the frame only counts.
+2. **New: for the owner to overturn (code). A file is sourced in a subshell, and exit 2 means "not run here",** for N1 and N2 without a machine.
+3. **New: for the owner to overturn (code). At release 8 the tenants' objects are written by their person's line on the root,** found by planning with the tenant's own token first.
+4. **New: for the owner to overturn (code). The reader token is made only when the seed has `reader`.**
+5. **New: for the owner to overturn (code). The figure is probe's in-process median with a root-line token, and "32 lists in a loop" is 32 loops at once.**
+6. **New: for the owner to overturn (design). `writes.other` is a gap until G1,** though today's refusal already holds: the plan asks for the refusal in the turn.
+
+No diagnosis code was needed.
+
+### What this means for the ADRs and `CONTEXT.md`
+
+Nothing changes in a decision: S1 shows what is built. For a documents pass, ADR 0022's consequences may say, from S1:
+
+> Between two tenants, a token below the root reads its own tenant's objects, history, diff, referrers, kinds, usage, diagnoses, outcomes and output, and gets for the other's the same answer as for what does not exist, whatever else its actor holds. Admission refuses a change to an object another actor wrote (P0401), a mount of a volume the tenant does not hold (R0304), a host another tenant routes (R0203) and a gateway, domain or identity provider outside the root (P0209); a reference never resolves into another tenant.
+
+Two findings for the ADRs' open items, not decisions: R0203's refusal names the other tenant's route, so a tenant learns another's tenant path and route name by trying a host; and `token add` takes a role the seed does not have, which then stops enrolment.
+
+### The invariants the steps prove
+
+1. **"Not yours" and "absent" are the same bytes** for every read a token below the root has (S1.1 to S1.4). Broken by a scope that always holds, S1.1 fails; by one route without it, that route's step fails.
+2. **A refused read of output does not reach the node** (S1.2).
+3. **A token's line bounds it**, whatever other line its actor holds (S1.1 to S1.5: alice's token on a reads nothing of b though alice is admin on the root).
+4. **A reference resolves only in its own tenant or, for the four root kinds, in the root** (S1.7, S1.11). Broken by a fallback to another tenant, S1.7 or S1.11 fails.
+5. **Only an object's writer changes or deletes it**, across tenants (S1.6), and a refused apply leaves the index where it was.
+6. **One tenant's spent write budget does not refuse the other's writes** (S1.12).
+
+### The feature-table sentence
+
+`docs/design.md`'s row for tenants is the nearest. Proposed, until G1: "Two tenants on one control plane read only their own objects, output, usage and diagnoses, cannot change each other's objects, mount each other's volumes, take each other's hosts or name each other's workloads, and one tenant's spent write budget does not stop the other's writes (shown with fake nodes); a tenant's own token cannot yet write."
+
+### Not run
+
+- No real node, no VM, and nothing on the trial machine.
+- The script with a release that has `reader` (T0) or a tenant token that writes (G1): the detection of both was read, not run.
+- S1.10 broken in code (above).

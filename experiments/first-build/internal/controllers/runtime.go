@@ -892,7 +892,7 @@ func (in *invocation) volume(node string, vol ident.ID) nodeproto.VolumeReport {
 		rep = in.c.o.Evidence.Volume(node, vol)
 	}
 	if in.hyp != nil {
-		return in.hyp.volume(node, rep)
+		return in.hyp.volume(node, vol, rep)
 	}
 	return rep
 }

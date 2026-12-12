@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # what-if.sh: what the controllers would decide at once if a node were silent or rebooted
-# (plans/what-if.md, W1 and "Build log: W1"). The answer comes from the controllers' own
+# (plans/what-if.md, W1 and "Build log: W1"), or if the node a volume is fixed on reported it
+# missing (W3 and "Build log: W3", steps 3.1 to 3.11). The answer comes from the controllers' own
 # functions, evaluated and not applied, with the hypothesis laid over the observations; this
 # script asks it, checks that asking changes nothing, then does each thing for real and checks
 # that the controllers decide what was predicted.
@@ -10,7 +11,9 @@
 # Two fake nodes, a and b; a tenant wi with a workload pg that mounts a pinned volume db and
 # four that mount none, w1 to w4. Placement takes the smallest name, so all five are on a. w4
 # listens on 8080; its second revision declares 8081, so it never reads ready, and its
-# outcome fails at the progress deadline (the server's --progress-deadline, 20 s).
+# outcome fails at the progress deadline (the server's --progress-deadline, 20 s). Before the
+# W3 steps, the job j and the workload late are deleted, so pg and w1 to w4 are the tenant's
+# live workloads; the fake node a keeps a volume as a file under its directory, volumes/ID.
 #
 # It needs bash 3.2 and no jq or curl, prints each step's result, and on any failure prints the
 # step and exits 1. Every nextgen command it runs is bounded: one that does not return within
@@ -33,7 +36,18 @@
 #   - `decisions --from I --controller controller:instances` prints
 #     "I controller:instances workload W: REASON [update instance W/0 placed generation G2 node N, insert placement W/0.G2 REASON node N generation G2]";
 #   - `decisions --cause` prints "    cause: the due time of outcome (entry), D ms on the running clock; ...";
-#   - `get instance W/0 --tenant wi --field last_end` prints its last end, with "reason":"restarted".
+#   - `get instance W/0 --tenant wi --field last_end` prints its last end, with "reason":"restarted";
+#   - `what-if volume NAME missing --tenant T` prints "  backoff   W/0 of root/wi/W: backoff on
+#     node N, generation G, failures F (was F0), backoff B ms, last end volume wi/NAME missing: WHY",
+#     with "            when: ..." under it, "  opens  R0112 for root/wi/W (node N, volume NAME):
+#     WHY", "unchanged: root/wi/W, ...", "nothing would change: WHY" when nothing would, "node N
+#     has no session now: ..." as its third line when the node has none, and "  not a
+#     suggestion: `volume replace NAME --empty --tenant T` is the one command ...";
+#   - the fake node reports a volume missing, and makes nothing, when its file is gone and the
+#     control plane says its contents exist, and keeps a file still there when told the contents
+#     are new; `volume replace NAME --empty` exits 2 with "still reports volume NAME present
+#     (attached)" while the node reports it attached, and is accepted while it has no session;
+#   - `fake exit --dir DIR --workload W --code 1` ends W's running process on that fake node.
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -479,6 +493,350 @@ done
 say "1.12 three refused within 1.5 s with the words; the apply committed while the fourth held its reader; the fourth answered"
 say "PASS 1.12 one what-if at a time: of four asked at once three are refused at once, saying why, and an apply meanwhile commits"
 
+# W3 (plans/what-if.md, "Build log: W3"): a volume the node cannot find. j and late are
+# deleted first, so pg and w1 to w4 are the tenant's live workloads. Node b is down from 1.11
+# on, and w1 is held from 1.9. The steps run in the order 3.1, 3.3, 3.2, then 3.4 to 3.11:
+# asking must change nothing before the thing is done for real. 3.11 adds the workload cr and
+# its volume cv.
+STEP="setup for W3"
+for w in j late; do
+	nx 0 get workload $w --tenant wi --field id
+	id=$OUT
+	nx 0 delete workload $w --tenant wi
+	end=$((SECONDS + 30))
+	until nx 0 get --id "$id" --field state && [ "$OUT" = retired ]; do
+		[ "$SECONDS" -ge "$end" ] && fail "$w is $OUT 30 s after its delete, want retired"
+		sleep 0.2
+	done
+done
+waitv 60 pg ready ready
+OTHERS="w1 w2 w3 w4"
+pgput() { printf '{"changes":[{"op":"put","kind":"workload","name":"pg","fields":{"image":"%s","mounts":[{"volume":"db","path":"/data"}]%s}}]}' "$IMG" "$1"; }
+
+step "3.1 what-if volume db missing"
+G3=$(vf pg instance.generation)
+[ "$(vf pg instance.failures)" = 0 ] || fail "pg has failures $(vf pg instance.failures) before the ask, want 0"
+nx 0 what-if volume db missing --tenant wi
+say "$OUT" | sed 's/^/    /'
+PRED3=$OUT
+need "what-if volume wi/db missing: read at index " "what-if volume"
+need "hypothesis: node a, where volume wi/db is fixed, reports it missing when told it exists" "what-if volume"
+l=$(line "  backoff   pg/0 of root/wi/pg: ")
+[ -n "$l" ] || fail "what-if volume does not say pg's instance would go to backoff: $OUT"
+case $l in *": backoff on node a, generation $G3, failures 1 (was 0), backoff "*" ms, last end volume wi/db missing: pg/0: execution $G3 ended (a pinned volume is missing: wi/db (what the node says of it is not known ahead)); failures 1, backoff "*) ;; *) fail "pg's verdict is not an end with the volume named, failures 1 and a backoff: $l" ;; esac
+BO3=$(say "$l" | sed -n 's/.*, backoff \([0-9]*\) ms, last end .*/\1/p')
+[ -n "$BO3" ] && [ "$BO3" -gt 0 ] || fail "pg's verdict names no backoff in ms: $l"
+REC3=$(say "$PRED3" | grep -F -A1 -- "  backoff   pg/0 of root/wi/pg: " | sed -n 's/^ *the last end recorded, without its session: //p')
+[ -n "$REC3" ] || fail "what-if volume gives no last end record for pg: $OUT"
+n=$(say "$OUT" | sed -n '/^instances/,/^diagnoses/p' | grep -c '^  [a-z]')
+[ "$n" = 1 ] || fail "what-if volume lists $n instances, want pg's alone: $OUT"
+l=$(line "  opens  R0112 for root/wi/pg (node a, volume db): ")
+[ -n "$l" ] || fail "what-if volume does not say R0112 would open on pg naming db and a: $OUT"
+need "pg is not started: node a reports its pinned volume db missing" "R0112's reason"
+n=$(say "$OUT" | sed -n '/^diagnoses/,/^outcomes/p' | grep -c '^  opens\|^  ends')
+[ "$n" = 1 ] || fail "what-if volume names $n diagnoses, want R0112 alone: $OUT"
+need "unchanged: root/wi/w1, root/wi/w2, root/wi/w3, root/wi/w4" "what-if volume, the four others"
+for w in $OTHERS; do
+	lacks "root/wi/$w:" "what-if volume (an instance of $w)"
+	lacks "for root/wi/$w" "what-if volume (a diagnosis of $w)"
+	lacks "workload root/wi/$w rev" "what-if volume (an outcome of $w)"
+done
+lacks "other answers that differ:" "what-if volume"
+need "  volume wi/db: pinned, " "what-if volume, the facts"
+need "contents existing, fixed on a" "what-if volume, the facts"
+need "node a is told that volume wi/db's contents exist (it reported the volume made there), so it never makes it empty" "what-if volume, the facts"
+need "and does not start the instance. No controller changes that" "what-if volume, the facts"
+# The command is named in a sentence that says it is not a suggestion, what running it tells
+# the node, and what the node does with a volume it still holds; never alone on a line.
+need "  not a suggestion: \`volume replace db --empty --tenant root/wi\` is the one command that changes what node a is told, and it is for a volume whose data is known to be lost. Running it tells node a that the volume's contents are new. A node that still holds the volume (on the agent, its logical volume with a filesystem on it) keeps it and mounts it as it is, with its data; a node that cannot find it makes it, empty" "what-if volume, the facts"
+need "node a last reported it attached" "what-if volume, the facts"
+say "$OUT" | grep -q '^ *volume replace' && fail "the answer prints the command alone on a line: $OUT"
+lacks "the one command that changes what the node is told:" "what-if volume, the facts"
+# The figures are for an end of the generation running now; the when line says when the end
+# would really come, and with what figures after a revision (3.2 does it) and after a failure.
+need "            when: not at once. A running execution does not end when its volume goes: the figures are for an end of generation $G3, the one it runs now, but the volume's end comes at a later start. After a revision, which resets the failures in a row, it is with failures 1 and backoff $BO3 ms, as named; if generation $G3 fails first, it is at generation $((G3 + 1)) with failures 2 and backoff $((BO3 * 2)) ms" "what-if volume, pg's when"
+need "the node's own words are not known ahead" "what-if volume, its limits"
+need ", 0 failed" "what-if volume, its limits"
+lacks "nothing would change" "what-if volume"
+lacks "has no session now" "what-if volume, node a with a session"
+# The command the answer names is refused now, as the answer says, and changes nothing.
+nx 2 volume replace db --empty --tenant wi
+need "node a still reports volume db present (attached)" "volume replace while the volume is attached"
+say "3.1 pg/0 would end, volume wi/db missing, failures 1, backoff $BO3 ms, at a later start than generation $G3; R0112 would open naming db and a; w1 to w4 unchanged; the command named as not a suggestion; volume replace is refused now, as the answer says"
+say "PASS 3.1 what-if volume db missing: pg's instance would end with the volume named, failures 1, a backoff, at a later start, as its when line says; R0112 would open naming db and a; the four other workloads are unchanged; the one command is named as not a suggestion, with what it tells the node"
+
+step "3.3 Asking about a volume changes nothing"
+figs0=$(snap)
+idx0=$(last)
+n0=$(nx 0 decisions --from 1.0 --count && say "$OUT")
+w0=$(nx 0 waits && say "$OUT" | sed 's/, in -*[0-9]* ms (/ (/')
+for i in $(seq 1 20); do nx 0 what-if volume db missing --tenant wi; done
+figs1=$(snap)
+idx1=$(last)
+n1=$(nx 0 decisions --from 1.0 --count && say "$OUT")
+w1=$(nx 0 waits && say "$OUT" | sed 's/, in -*[0-9]* ms (/ (/')
+[ "$idx0" = "$idx1" ] || fail "the log's index moved from $idx0 to $idx1 during twenty asks"
+[ "$n0" = "$n1" ] || fail "the count of decisions moved from $n0 to $n1"
+[ "$w0" = "$w1" ] || fail "the waits changed: before \"$w0\", after \"$w1\""
+[ "$figs0" = "$figs1" ] || fail "status figures moved: before$figs0; after$figs1"
+say "3.3 twenty asks: index $idx1, $n1 decisions, $(say "$w1" | grep -c .) waits, $(say "$figs1" | grep -o 'damping_writes=[0-9]*') before and after"
+say "PASS 3.3 asking about a volume changed nothing: after twenty asks the log's index, the count of decisions, the list of waits and the figures in status (damping_writes among them) are as before"
+
+step "3.2 The fake node's volume file is removed and pg is restarted"
+VOLS=$(ls "$WORK/a/volumes")
+[ "$(say "$VOLS" | grep -c .)" = 1 ] || fail "node a holds $(say "$VOLS" | grep -c .) volume files, want db's alone: $VOLS"
+DBF=$WORK/a/volumes/$VOLS
+I32=$(last)
+rm -f "$DBF"
+# env is a restart field, so the revision needs a new generation: the node starts it and finds
+# the volume gone. A change to a live field such as ready_within leaves the running execution
+# be, and nothing ends (the first run of this step changed ready_within, and no R0112 opened).
+pgput ',"env":{"STEP":"3.2"}' >"$WORK/pg2.json"
+at "$WORK/pg2.json"
+end=$((SECONDS + 60))
+until nx 0 decisions --from "$I32" --controller controller:diagnoses && has "R0112 open"; do
+	[ "$SECONDS" -ge "$end" ] && fail "no R0112 opened within 60 s after db's file was removed: $OUT"
+	sleep 0.2
+done
+nx 0 decisions --from "$I32" --controller controller:instances
+say "$OUT" | sed 's/^/    /' | cut -c1-260
+DEC=$OUT
+l=$(say "$DEC" | grep -F "a pinned volume is missing" | head -1)
+[ -n "$l" ] || fail "controller:instances made no decision on a missing volume: $DEC"
+g=$(say "$l" | sed -n 's/.*: pg\/0: execution \([0-9]*\) ended (a pinned volume is missing: .*/\1/p')
+[ -n "$g" ] || fail "the decision on the missing volume names no generation: $l"
+say "$DEC" | grep -F -B100 -- "$l" | grep -q "restart as generation $g on a, failures in a row reset" || fail "generation $g was not the revision's restart on a: $DEC"
+[ "$g" -gt "$G3" ] || fail "the volume's end came at generation $g; 3.1's when line says a later start than generation $G3"
+OUT=$l
+need "pg/0: execution $g ended (a pinned volume is missing: " "the decision, against 3.1"
+need "); failures 1, backoff " "the decision, against 3.1's failures"
+need "[update instance pg/0 backoff generation $g node a failures 1 backoff_ms $BO3]" "the decision's row, against 3.1's failures and backoff of $BO3 ms"
+nx 0 get instance pg/0 --tenant wi --field last_end
+got=$(say "$OUT" | sed 's/,"session":"[^"]*"//; s/"session":"[^"]*",//; s/,"error":"[^"]*"//; s/"error":"[^"]*",//')
+want=$(say "$REC3" | sed 's/,"error":"[^"]*"//; s/"error":"[^"]*",//')
+[ "$got" = "$want" ] || fail "pg's last end is $got without its session and error; 3.1 named $want"
+nx 0 decisions --from "$I32" --controller controller:diagnoses
+say "$OUT" | sed 's/^/    /' | cut -c1-260
+n=$(say "$OUT" | grep -c "R0112 open")
+[ "$n" = 1 ] || fail "controller:diagnoses opened R0112 $n times, want once: $OUT"
+need "pg is not started: node a reports its pinned volume db missing" "the diagnosis"
+[ -e "$DBF" ] && fail "node a made db again, empty: $DBF"
+nx 0 decisions --from "$I32" --kind volume_node --tenant wi --count
+[ "$OUT" = 0 ] || fail "volume_node decisions were made about db: $(nx 0 decisions --from "$I32" --kind volume_node --tenant wi && say "$OUT")"
+say "3.2 generation $g failed with the volume named, failures 1, backoff $BO3 ms, the last end as 3.1 named (but the node's words and session); R0112 opened once, naming db and a; no file and no volume_node decision"
+say "PASS 3.2 the fake node's volume file is removed and pg is restarted: the decisions made are the ones 3.1 named, and no volume was made"
+
+step "3.4 The one command the answer names: volume replace db --empty"
+# The command is run as 3.1's answer named it, now that the volume's data is gone.
+CMD3=$(say "$PRED3" | sed -n 's/^  not a suggestion: `\([^`]*\)` is the one command .*/\1/p')
+[ -n "$CMD3" ] || fail "3.1's answer names no command: $PRED3"
+I34=$(last)
+nx 0 $CMD3
+say "    $CMD3: $(say "$OUT" | tail -1)"
+waitv 60 pg ready ready
+[ -e "$DBF" ] || fail "pg is ready, and node a holds no file for db"
+end=$((SECONDS + 30))
+until nx 0 decisions --from "$I34" --kind volume_node --tenant wi && has "its data now exists there"; do
+	[ "$SECONDS" -ge "$end" ] && fail "db's contents are not recorded as existing 30 s after pg read ready: $OUT"
+	sleep 0.2
+done
+say "3.4 replaced; node a made db empty, pg reads ready, db's contents existing again"
+say "PASS 3.4 the command the answer named changes what the node is told: after volume replace db --empty, node a makes db empty and pg runs"
+
+step "3.5 Nothing would change: a volume fixed on no node, and a volume no workload mounts"
+printf '{"changes":[{"op":"put","kind":"volume","name":"spare","fields":{"class":"pinned","size":"64Mi"}}]}' >"$WORK/spare.json"
+at "$WORK/spare.json"
+nx 0 what-if volume spare missing --tenant wi
+say "$OUT" | sed -n '1,/^limits:/p' | sed 's/^/    /' | cut -c1-260
+need "nothing would change: volume wi/spare is fixed on no node: no node is told of it, so none can report it missing" "what-if spare, unfixed"
+need "unchanged: root/wi/pg, root/wi/w1, root/wi/w2, root/wi/w3, root/wi/w4" "what-if spare, unfixed"
+need "  none: no workload mounts the volume, and no other answer differs" "what-if spare, unfixed"
+need "diagnoses (controller:diagnoses):
+  none would open or end" "what-if spare, unfixed"
+spput() { printf '{"changes":[{"op":"put","kind":"workload","name":"sp","fields":{"image":"%s"%s}}]}' "$IMG" "$1"; }
+spput ',"mounts":[{"volume":"spare","path":"/data"}]' >"$WORK/sp.json"
+at "$WORK/sp.json"
+waitv 60 sp ready ready
+end=$((SECONDS + 30))
+until nx 0 what-if volume spare missing --tenant wi && has "contents existing, fixed on a"; do
+	[ "$SECONDS" -ge "$end" ] && fail "spare's contents are not existing on a 30 s after sp read ready: $OUT"
+	sleep 0.2
+done
+need "  backoff   sp/0 of root/wi/sp: " "what-if spare, mounted by sp"
+n=$(say "$OUT" | sed -n '/^instances/,/^diagnoses/p' | grep -c '^  [a-z]')
+[ "$n" = 1 ] || fail "what-if spare lists $n instances, want sp's alone: $OUT"
+need "unchanged: root/wi/pg, root/wi/w1, root/wi/w2, root/wi/w3, root/wi/w4" "what-if spare, mounted by sp"
+spput '' >"$WORK/sp2.json"
+at "$WORK/sp2.json"
+waitv 60 sp ready ready
+nx 0 what-if volume spare missing --tenant wi
+say "$OUT" | sed -n '1,/^diagnoses/p' | sed 's/^/    /' | cut -c1-260
+need "nothing would change: no workload mounts volume wi/spare, so no instance would end and no diagnosis would open" "what-if spare, unmounted"
+need "unchanged: root/wi/pg, root/wi/sp, root/wi/w1, root/wi/w2, root/wi/w3, root/wi/w4" "what-if spare, unmounted"
+need "  none: no workload mounts the volume, and no other answer differs" "what-if spare, unmounted"
+need "contents existing, fixed on a" "what-if spare, unmounted"
+say "3.5 unfixed: nothing would change, fixed on no node; mounted by sp: sp alone; unmounted: nothing would change, no workload mounts it"
+say "PASS 3.5 a volume fixed on no node and a volume no workload mounts: the answer says, in words, that nothing would change and why, and every workload is unchanged"
+
+step "3.6 A volume, a tenant, a form or a token the what-if does not answer"
+printf '{"changes":[{"op":"put","kind":"tenant","name":"wj","fields":{"description":"made by scripts/what-if.sh"}}]}' >"$WORK/wj.json"
+nx 0 apply -f "$WORK/wj.json" --tenant root
+nx 2 what-if volume nosuch missing --tenant wi
+need "no volume nosuch in root/wi. The pinned volumes in root/wi: db, spare" "a volume that does not exist"
+nx 2 what-if volume db missing --tenant wj
+need "no volume db in root/wj. The pinned volumes in root/wj: none" "another tenant's volume"
+for s in root/wi pg spare sp/0 "node a"; do lacks "$s" "another tenant's volume"; done
+nx 2 what-if volume db missing --tenant nosuch
+need "no tenant root/nosuch" "an unknown tenant"
+nx 2 what-if volume db gone --tenant wi
+need 'no form "gone" for a volume' "an unknown form"
+need "what-if volume NAME missing --tenant T" "an unknown form"
+nx 1 what-if volume db missing
+need "a what-if about a volume names its tenant" "no tenant"
+bounded "$BOUND" env NEXTGEN_TOKEN="$TOKEN_wi" "$BIN" what-if volume db missing --tenant wi --dir "$D"
+[ "$CODE" = 2 ] || fail "a token below the root: what-if volume exited $CODE, want 2: $OUT"
+need "below the root, so it may only read that tenant and the tenants below it, through get, list, history and diff" "a token below the root"
+lacks "pg/0" "a token below the root"
+say "3.6 refused: an unknown volume (the asked tenant's pinned volumes listed), another tenant's (nothing of root/wi shown), an unknown tenant, an unknown form, no tenant, a token below the root"
+say "PASS 3.6 a volume that does not exist, another tenant's volume, an unknown tenant or form and a token below the root are each refused, the refusal says what may be asked, and nothing of another tenant is shown"
+
+step "3.7 A held workload that mounts the volume stays held"
+pgput ',"env":{"STEP":"3.2"},"hold":"recovering"' >"$WORK/pgh.json"
+at "$WORK/pgh.json"
+waitv 60 pg instance.state held
+nx 0 what-if volume db missing --tenant wi
+say "$OUT" | sed -n '1,/^outcomes/p' | sed 's/^/    /' | cut -c1-260
+l=$(line "  stays     pg/0 of root/wi/pg: held on node a, ")
+[ -n "$l" ] || fail "what-if volume does not say pg stays held: $OUT"
+case $l in *"(unchanged): it waits for the hold on pg to be lifted: it is held (recovering since"*) ;; *) fail "what-if volume gives pg no why, or the wrong one: $l" ;; esac
+need "diagnoses (controller:diagnoses):
+  none would open or end" "what-if volume, pg held"
+need "nothing would change: no workload that mounts volume wi/db (pg) has an execution placed on node a now" "what-if volume, pg held"
+need "contents existing, fixed on a" "what-if volume, pg held"
+pgput ',"env":{"STEP":"3.2"},"hold":"none"' >"$WORK/pgl.json"
+at "$WORK/pgl.json"
+waitv 60 pg ready ready
+say "3.7 pg held: it stays held, no diagnosis opens, and the answer says nothing would change because no execution of pg is placed on a; lifted, pg runs"
+say "PASS 3.7 a held workload that mounts the volume stays held, and the answer says why nothing would change"
+
+step "3.8 A name or tenant with a control character is printed escaped, never raw"
+ESC=$(printf '\033')
+RLO=$(printf '\342\200\256') # U+202E, which turns the text after it right to left
+nx 2 what-if volume "d${ESC}[31mb" missing --tenant wi
+need 'no volume "d\x1b[31mb" in root/wi. The pinned volumes in root/wi: db, spare' "a volume name with an escape character"
+case $OUT in *"$ESC"*) fail "the refusal holds a raw escape character: $(say "$OUT" | od -c | head -3)" ;; esac
+nx 2 what-if volume "d${RLO}b" missing --tenant wi
+need 'no volume "d\u202eb" in root/wi' "a volume name with a direction character"
+case $OUT in *"$RLO"*) fail "the refusal holds a raw direction character" ;; esac
+nx 2 what-if volume db missing --tenant "w${ESC}i"
+need 'no tenant "root/w\x1bi"' "a tenant with an escape character"
+case $OUT in *"$ESC"*) fail "the refusal holds a raw escape character: $(say "$OUT" | od -c | head -3)" ;; esac
+nx 2 what-if volume nosuch missing --tenant wi
+need "no volume nosuch in root/wi." "a plain name, printed as it is"
+say "3.8 an escape character in a volume name and in a tenant, and a direction character, are printed as \\x1b and \\u202e inside quotes; a plain name as it is"
+say "PASS 3.8 a volume name or tenant with a control or direction character is refused with the name quoted and the character escaped, and no such character reaches the terminal"
+
+step "3.9 The volume's node has no session: the answer says so at its top"
+kill -9 "$APID" 2>/dev/null
+wait "$APID" 2>/dev/null
+APID=""
+end=$((SECONDS + 30))
+until nx any node a --field session && [ "$CODE" = 0 ] && [ -z "$OUT" ]; do
+	[ "$SECONDS" -ge "$end" ] && fail "node a still has a session 30 s after its fake node was stopped: $OUT"
+	sleep 0.1
+done
+[ "$(vf pg instance.state)" = placed ] || fail "pg is $(vf pg instance.state) with node a stopped, want placed"
+nx 0 what-if volume db missing --tenant wi
+say "$OUT" | sed -n '1,/^diagnoses/p' | sed 's/^/    /' | cut -c1-260
+l=$(say "$OUT" | sed -n 3p)
+[ "$l" = "node a has no session now: it reports nothing while it is away, so none of this happens until it joins again. The answer is what the controllers would decide once it is back and reports volume wi/db missing; what they decide while it stays away is asked as \`what-if node a silent\`" ] ||
+	fail "the answer's third line does not say that node a has no session: $l"
+need "  backoff   pg/0 of root/wi/pg: " "what-if volume, node a stopped"
+need "  opens  R0112 for root/wi/pg (node a, volume db): " "what-if volume, node a stopped"
+need "The API refuses it while node a has a session and reports the volume present (made or attached); node a has no session now, so the API would accept it now" "what-if volume, node a stopped"
+lacks "node a last reported it" "what-if volume, node a stopped"
+say "3.9 node a stopped, pg still placed: the answer's third line says node a has no session and none of it happens until it joins again; the command's line says the API would accept it now"
+say "PASS 3.9 when the volume's node has no session, the answer says so at its top, before what it predicts for when the node is back"
+
+step "3.10 After volume replace --empty and before node a reports the volume made, nothing would change"
+# Node a is still stopped, so the API accepts the replace; pg stays placed on a, and the node
+# is told db's contents are new, so nothing is laid over pg. A failure laid over it anyway
+# (the told gate taken off) shows here as a backoff.
+MARK="kept by scripts/what-if.sh step 3.10"
+say "$MARK" >"$DBF"
+I310=$(last)
+nx 0 volume replace db --empty --tenant wi
+G310=$(vf pg instance.generation)
+[ "$(vf pg instance.state)" = placed ] || fail "pg is $(vf pg instance.state) after the replace, want placed"
+nx 0 what-if volume db missing --tenant wi
+say "$OUT" | sed -n '1,/^limits:/p' | sed 's/^/    /' | cut -c1-260
+need "nothing would change: node a is told that volume wi/db's contents are new (not yet reported made there, or \`volume replace --empty\` came after), and a node told so never reports the volume missing: it mounts the volume as it is when it still holds it, and makes it, empty, when it cannot find it. So the hypothesis does not hold now" "what-if volume, told new"
+l=$(line "  stays     pg/0 of root/wi/pg: placed on node a, generation $G310, ")
+[ -n "$l" ] || fail "what-if volume does not say pg stays placed at generation $G310: $OUT"
+lacks "  backoff   pg/0" "what-if volume, told new"
+lacks "R0112" "what-if volume, told new"
+need "diagnoses (controller:diagnoses):
+  none would open or end" "what-if volume, told new"
+need "contents new, fixed on a" "what-if volume, told new"
+lacks "not a suggestion:" "what-if volume, told new"
+need "the hypothesis does not hold now: the node it is fixed on is told its contents are new" "what-if volume, told new, its limits"
+fakenode a
+session 20 a
+waitv 60 pg ready ready
+end=$((SECONDS + 30))
+until nx 0 decisions --from "$I310" --kind volume_node --tenant wi && has "its data now exists there"; do
+	[ "$SECONDS" -ge "$end" ] && fail "db's contents are not recorded as existing 30 s after pg read ready: $OUT"
+	sleep 0.2
+done
+[ "$(cat "$DBF")" = "$MARK" ] || fail "node a did not keep db's file as it was: $(cat "$DBF")"
+say "3.10 replaced with node a stopped; pg placed at generation $G310: nothing would change, node a told the contents are new; back, node a kept db's file as it was and pg reads ready"
+say "PASS 3.10 after volume replace --empty, while pg is placed and before node a reports the volume made, the answer says nothing would change because node a is told the contents are new, and names no backoff and no diagnosis"
+
+step "3.11 A workload that has failed twice in a row: its when line, against the real thing"
+printf '{"changes":[{"op":"put","kind":"volume","name":"cv","fields":{"class":"pinned","size":"64Mi"}},{"op":"put","kind":"workload","name":"cr","fields":{"image":"%s","mounts":[{"volume":"cv","path":"/data"}]}}]}' "$IMG" >"$WORK/cr.json"
+at "$WORK/cr.json"
+waitv 60 cr ready ready
+[ "$(vf cr instance.node)" = a ] || fail "cr is on node $(vf cr instance.node), want a"
+for n in 1 2; do
+	g=$(vf cr instance.generation)
+	"$BIN" fake exit --dir "$WORK/a" --workload cr --code 1 || fail "fake exit"
+	waitv 60 cr instance.generation $((g + 1))
+	waitv 60 cr ready ready
+done
+FC=$(vf cr instance.failures)
+GC=$(vf cr instance.generation)
+[ "$FC" = 2 ] || fail "cr has failures $FC after two exits, want 2"
+[ "$(vf cr instance.state)" = placed ] || fail "cr is $(vf cr instance.state), want placed"
+nx 0 what-if volume cv missing --tenant wi
+say "$OUT" | sed -n '/^instances/,/^outcomes/p' | sed 's/^/    /' | cut -c1-300
+l=$(line "  backoff   cr/0 of root/wi/cr: ")
+case $l in *": backoff on node a, generation $GC, failures 3 (was 2), backoff "*" ms, last end volume wi/cv missing: "*) ;; *) fail "cr's verdict is not an end of generation $GC with failures 3: $l" ;; esac
+w=$(say "$OUT" | grep -F -A2 -- "  backoff   cr/0 of root/wi/cr: " | sed -n 's/^ *when: //p')
+case $w in "these figures may be one generation behind. Its failures in a row are 2 now, and a running execution does not end when its volume goes: the figures are for an end of generation $GC, the one it runs now, but the volume's end comes at a later start. If generation $GC fails first, as in a crash loop, the end is at generation $((GC + 1)) with failures 4 and backoff "*" ms; after a revision, which resets the failures in a row, it is with failures 1 and backoff "*" ms") ;;
+*) fail "cr's when line does not say the figures may be one generation behind, with the figures after a failure first: $w" ;; esac
+BOC=$(say "$w" | sed -n 's/.* with failures 4 and backoff \([0-9]*\) ms;.*/\1/p')
+[ -n "$BOC" ] || fail "cr's when line names no backoff after a failure first: $w"
+need "  opens  R0112 for root/wi/cr (node a, volume cv): " "what-if volume cv"
+# Now for real, as in a crash loop: cv's file goes, then generation GC fails first.
+nx 0 get volume cv --tenant wi --field id
+CVF=$WORK/a/volumes/$OUT
+[ -e "$CVF" ] || fail "node a holds no file for cv: $CVF"
+I311=$(last)
+rm -f "$CVF"
+"$BIN" fake exit --dir "$WORK/a" --workload cr --code 1 || fail "fake exit"
+end=$((SECONDS + 60))
+until nx 0 decisions --from "$I311" --controller controller:diagnoses && has "R0112"; do
+	[ "$SECONDS" -ge "$end" ] && fail "no R0112 about cr within 60 s after cv's file was removed: $OUT"
+	sleep 0.2
+done
+nx 0 decisions --from "$I311" --controller controller:instances
+say "$OUT" | sed 's/^/    /' | cut -c1-260
+need "cr/0: execution $GC ended (exit 1 after " "the decisions, generation $GC failing first"
+need "cr/0: execution $((GC + 1)) ended (a pinned volume is missing: " "the decisions, the volume's end"
+need "[update instance cr/0 backoff generation $((GC + 1)) node a failures 4 backoff_ms $BOC]" "the decisions, against cr's when line"
+say "3.11 cr at generation $GC with failures 2: the line names generation $GC, failures 3; its when line names generation $((GC + 1)), failures 4, backoff $BOC ms after a failure first; for real, generation $GC exited 1 and generation $((GC + 1)) ended on the missing volume with failures 4, backoff $BOC ms"
+say "PASS 3.11 for a workload that has failed twice in a row, the answer says at the instance's line that its figures may be one generation behind, and the figures it gives after a failure first are the ones controller:instances then decides"
+
 step "1.8 A command that does not return ends the step with a failure"
 kill -STOP "$PID"
 t0=$SECONDS
@@ -498,4 +856,4 @@ nx 0 status --field undeclared_reads
 [ -s "$NEXTGEN_READ_CHECK" ] && fail "the read check reports: $(cat "$NEXTGEN_READ_CHECK")"
 PASSED=1
 say ""
-say "what-if.sh: 12 of 12 passed"
+say "what-if.sh: 23 of 23 passed"

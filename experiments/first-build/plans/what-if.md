@@ -395,3 +395,182 @@ An independent check found the live path unchanged and asked for five fixes, all
 - `PASS 1.12 one what-if at a time: of four asked at once three are refused at once, saying why, and an apply meanwhile commits`
 
 The script's order is now 1.1 to 1.7, 1.9 to 1.12, then 1.8.
+
+## Build log: W3
+
+Base `f20e0f5`, release 8. Laptop only, fake nodes, loopback.
+
+### What was built
+
+- **A third form of hypothesis, of a volume** (`internal/controllers/whatif.go`). The hypothesis gains the volume, the node it is fixed on, whether that node is told the contents exist, and the live workloads of the volume's tenant that mount it. Three of the four overlaid accessors read it:
+  - `ended`: each instance that `view.Placements.Placed(node)` lists, whose workload mounts the volume and is not retiring, and that has no end counted for its generation, reads as an end the node reported: the execution failed, `VolumeMissing` the volume, `VolumeError` a placeholder (below), session zero. This is what the fake node and the agent report when a start finds the volume gone.
+  - `health`: the same instances read not ready, with that execution as a fresh report.
+  - `volume`: the node's report of that volume reads `missing`, with the placeholder as its error.
+  - `placeableFor` is not changed: no node's session changes.
+  - Nothing is laid over anything unless the node is told the contents exist (`view.NodeVolumes`, `Existing`): a node told to make the volume never reports it missing.
+- **`Controllers.WhatIfVolume(tenant, name, form)`.** It takes the one-at-a-time flag, reads the clock once and opens one view, as `WhatIf` does. It looks the volume up in the tenant asked and nowhere else, builds the hypothesis from that view, and runs the same evaluation as W1: the loop W1 had inside `WhatIf` is now `evaluateAll`, which both call. W1's path through it is unchanged.
+- **One difference in the loop, for the volume form only.** W1 stops evaluating an object's later controllers once one would decide about it. Under the volume form they are still evaluated, in the same view: the end the hypothesis lays over is read by controller:diagnoses as well as by controller:instances, and R0112 is the answer the slice asks for. An answer the hypothesis does not change is counted and gets W1's "not printed" line, worded for this case. One it changes is listed and marked "read before controller:instances's decision about it, which the runtime commits first". A limit says the same.
+- **The answer** adds, for the volume form: the volume asked; a `told` fact (the node it is fixed on, whether the node is told the contents exist, what the node last reported in this run, the one command that changes what it is told, and why, in words); the live workloads whose every answer is the same with and without the hypothesis (`unchanged: root/wi/w1, ...`); and `nothing would change: WHY` when no answer differs and none failed. The reasons are: the volume is fixed on no node; the node is told the contents are new; no workload mounts it; or no workload that mounts it has an execution placed on the node now (held, done, waiting or in backoff). The instance line gains the backoff in ms and names the volume in the last end. A diagnosis that opens prints its facts (`(node a, volume db)`) under the volume form; under a node form it prints as W1 built it.
+- **Asking.** `GET /v1/what-if?volume=NAME&tenant=T&form=missing` on W1's route, authorized on the root as W1's is. `nextgen what-if volume NAME missing --tenant T [--json]`. Refused with 422 (exit 2): an unknown form, an unknown tenant, a volume not in the tenant asked (the refusal lists that tenant's pinned volumes, or "none", and nothing of any other tenant), a volume that is not pinned. A volume fixed on no node is answered, not refused. `--tenant` with a node, a volume with no `--tenant`, or both a node and a volume in one request are refused as usage.
+- **`scripts/what-if.sh`** gains seven sub-steps, 3.1 to 3.7, after 1.12 and before 1.8. j and late are deleted first, so pg and w1 to w4 are the tenant's live workloads.
+
+### Files
+
+- `internal/controllers/whatif.go` (+409 −53, 1,329 lines): the form, the hypothesis's fields and three methods, `WhatIfVolume`, the told fact, `evaluateAll` (moved out of `WhatIf`, with the volume form's difference), the instance and diagnosis verdicts' new fields, the volume form's limits, and one sentence added to the node forms' limit "forms not asked".
+- `internal/controllers/runtime.go` (+1 −1): the `volume` accessor passes the volume's identity to the hypothesis, `in.hyp.volume(node, vol, rep)`. It runs only when a hypothesis is set.
+- `internal/api/whatif.go` (+34 −10): the volume branch of the route and `Client.WhatIfVolume`.
+- `internal/cli/whatif.go` (+125 −17): the command, the volume answer's lines, the told fact.
+- `scripts/what-if.sh` (+230 −4): the header, setup for W3, 3.1 to 3.7.
+
+Not touched: the seed, the release, the node protocol, every controller's declaration, `instances.go`, `diagnoses.go`, `explain.go`, `internal/kinds`, `internal/admission`, `internal/nodeproto`, `internal/session`, `internal/evidence`, `internal/fakenode`, every other script, `docs/`.
+
+### Differences from the plan, and why
+
+1. **The command takes `--tenant`.** The plan writes `what-if volume NAME missing`. A volume's name is unique only in its tenant, and `volume replace` and the other commands take `--tenant`; the refusal for another tenant's volume needs it to say nothing of that tenant.
+2. **`internal/api` changed.** The plan's package list for W3 leaves it out. The route is W1's, with a second set of parameters.
+3. **Later controllers are evaluated after a deciding one, for the volume form** (above). Without it, R0112 is never in the answer, because controller:instances decides first.
+4. **The hypothesis is laid over the generation each instance runs now.** A running execution is not ended by its node when its volume goes; the end comes at the next start. So 3.2 starts a new generation with a revision that changes `env`, a restart field. The first run of 3.2 changed `ready_within`, a live field: the fake node reported the volume missing, pg kept running, and no R0112 opened. The match in 3.2 is by failures, backoff, the last end and the diagnosis, not by generation: 3.1 named generation 2, the real end was generation 3.
+5. **Four more sub-steps than the plan: 3.3 to 3.7**, as the brief asked: asking changes nothing; the command the answer names, run as printed; a volume fixed on no node and a volume no workload mounts; refusals; a held workload. The order is 3.1, 3.3, 3.2, 3.4 to 3.7: asking must change nothing before the thing is done for real.
+
+### Shortcuts
+
+- **The node's words are a placeholder**, `wi/db (what the node says of it is not known ahead)`, in the end, the report and R0112's error fact. 3.2 compares the last end without its error and its session.
+- **The mounters are read from the volume's tenant only.** A workload of another tenant cannot mount it in this build, as far as the mount rule was read; that was not tested.
+- **"Unchanged" lists live workloads only**, from the start set. A retiring workload is evaluated but not listed there.
+
+### Pins
+
+`nextgen debug seed --check` prints `ok sha256:76eb7574f16901e4806deece66b2400467ad5de1e86c8944ba152353ac299d22` and `nextgen debug protocol --check` prints `ok sha256:c565300c4a5806681360e905831c2f1e74be9c995d6782920291773ff79ff26b`, the pins of `f20e0f5`. Neither pin file changed. Release 8. No diagnosis code was given out.
+
+### Results
+
+One run each unless said, on the laptop, loopback only, from `experiments/first-build`.
+
+- `scripts/what-if.sh`, NEXTGEN set to this tree's binary: 19 of 19. Earlier runs stopped on mistakes of the script: waiting for a deleted workload's instance to go (it stays; the workload goes to retired), the exit of a 409 (2, not 1), the revision with a live field (above), the end of a decision's row (`]`, not a space), and the first rule for "unchanged" (it left out a workload whose outcome was listed but not changed; now every workload whose answers are all the same is listed).
+- `scripts/precheck.sh scripts/what-if.sh`, NEXTGEN unset, on the final tree: build, vet, imports, stage1, stage1 with a linked temporary folder, then what-if; `PRECHECK PASS (logs removed)`.
+- `go test ./internal/controllers/...`: ok. `go vet ./cmd/... ./internal/...`: ok. `gofmt -l cmd internal`: nothing.
+- `scripts/hold.sh`, NEXTGEN set to this tree's binary: 8 of 8.
+- `experiments/conformance/run.sh`, NEXTGEN set to this tree's binary: `CONFORMANCE PASS 20/20`.
+
+The figures one run judged:
+
+- 3.1: `backoff   pg/0 of root/wi/pg: backoff on node a, generation 2, failures 1 (was 0), backoff 500 ms, last end volume wi/db missing: pg/0: execution 2 ended (a pinned volume is missing: wi/db (what the node says of it is not known ahead)); failures 1, backoff 0.5 s`, with the last end `{"error":"...","ever_ready":"false","max_ready_for_ms":"0","node":"a","reason":"volume"}`; `opens  R0112 for root/wi/pg (node a, volume db): pg: opens error[R0112] pg is not started: node a reports its pinned volume db missing`, marked as read before controller:instances's decision; `unchanged: root/wi/w1, root/wi/w2, root/wi/w3, root/wi/w4`; `volume wi/db: pinned, 67108864 bytes, active, contents existing, fixed on a`; the told fact ending `node a last reported it attached`; "5 objects, 30 evaluations: 13 answers unchanged, 2 differ, 0 failed". `volume replace db --empty --tenant wi` then exited 2: `error[P0511] node a still reports volume db present (attached)`.
+- 3.3: twenty asks; the index stayed at 50, the decisions at 34, one wait before and after, and the 32 figures equal, `damping_writes` 97 before and after in the last run (100 and 103 in two earlier ones: it counts the diagnoses that ran before, which vary with timing).
+- 3.2: `pg/0: revision 1.2 needs a new generation; restart as generation 3 on a, failures in a row reset`, then `pg/0: execution 3 ended (a pinned volume is missing: volume wi/db existed on this node and is gone from its volume group; it is not made again, empty); failures 1, backoff 0.5 s [update instance pg/0 backoff generation 3 node a failures 1 backoff_ms 500]`, then `pg: opens error[R0112] pg is not started: node a reports its pinned volume db missing [insert diagnosis pg/0 R0112 open]`, once. No file for db on node a, and no volume_node decision.
+- 3.4: the command as 3.1 printed it, `volume replace db --empty --tenant root/wi`, committed; pg read ready as generation 4, node a made the file, and a volume_node decision recorded the contents as existing again.
+- 3.5: `spare` fixed on no node: `nothing would change: volume wi/spare is fixed on no node: ...`, every workload unchanged. Mounted by `sp`: `sp/0` alone would go to backoff. With the mount removed: `nothing would change: no workload mounts volume wi/spare, ...`, with the contents still existing on a.
+- 3.6: `no volume nosuch in root/wi. The pinned volumes in root/wi: db, spare`; `no volume db in root/wj. The pinned volumes in root/wj: none`, with no `root/wi`, `pg`, `spare` or node in it; `no tenant root/nosuch`; `no form "gone" for a volume`; no `--tenant`, exit 1; a token below the root, exit 2 with W1's words.
+- 3.7: pg held: `stays     pg/0 of root/wi/pg: held on node a, generation 4, failures 0 (unchanged) (unchanged): it waits for the hold on pg to be lifted: ...`; no diagnosis; `nothing would change: no workload that mounts volume wi/db (pg) has an execution placed on node a now: ...`. Lifted, pg read ready.
+
+### PASS lines
+
+- `PASS 3.1 what-if volume db missing: pg's instance would end with the volume named, failures 1, a backoff; R0112 would open naming db and a; the four other workloads are unchanged`
+- `PASS 3.3 asking about a volume changed nothing: after twenty asks the log's index, the count of decisions, the list of waits and the figures in status (damping_writes among them) are as before`
+- `PASS 3.2 the fake node's volume file is removed and pg is restarted: the decisions made are the ones 3.1 named, and no volume was made`
+- `PASS 3.4 the command the answer named changes what the node is told: after volume replace db --empty, node a makes db empty and pg runs`
+- `PASS 3.5 a volume fixed on no node and a volume no workload mounts: the answer says, in words, that nothing would change and why, and every workload is unchanged`
+- `PASS 3.6 a volume that does not exist, another tenant's volume, an unknown tenant or form and a token below the root are each refused, the refusal says what may be asked, and nothing of another tenant is shown`
+- `PASS 3.7 a held workload that mounts the volume stays held, and the answer says why nothing would change`
+
+The script's order is now 1.1 to 1.7, 1.9 to 1.12, 3.1, 3.3, 3.2, 3.4 to 3.7, then 1.8: `what-if.sh: 19 of 19 passed`.
+
+### Each new sub-step broken once
+
+Each break was built into a binary of its own, run with NEXTGEN set to it, and taken out before the next build.
+
+- **3.1, the end names no volume**: `VolumeMissing` left out of the hypothesis's failed execution. 1.1 to 1.12 passed. 3.1 failed: `pg's verdict is not an end with the volume named, failures 1 and a backoff: ... last end stopped: pg/0: execution 2 ended (failed); failures 1, backoff 0.5 s`.
+- **3.2, the hypothesis lies in one field**: `EverReady: true` in the failed execution. 3.1 and 3.3 passed. 3.2 failed: `pg's last end is {"ever_ready":"false",...,"reason":"volume"} without its session and error; 3.1 named {"ever_ready":"true",...}`.
+- **3.3, the live damping buckets under the volume form**: `|| (in.hyp != nil && in.hyp.form == FormMissing)` in `buckets()`, `explain.go`. 3.1 passed. 3.3 failed: `status figures moved`, `damping_writes=112` before and `312` after.
+- **3.5, every workload with a mount counts as mounting the volume asked**: `m.Volume != ""` for `m.Volume == name`. 3.1 to 3.4 passed (pg is the only workload with a mount until then). 3.5 failed: `what-if spare, unfixed lacks "  none: no workload mounts the volume, and no other answer differs"`.
+- **3.6, a volume not in the tenant asked is looked for through every tenant's mounts**: on not found, take the volume of the same name from any workload that mounts one. 3.1 to 3.5 passed. 3.6 failed: `nextgen what-if volume db missing --tenant wj exited 0, want 2`.
+- **3.7, the volume form lists only answers that change**: `show = changed` for `show = changed || h.mounters[w.ID]`. 3.1 to 3.6 passed. 3.7 failed: `what-if volume does not say pg stays held`.
+
+3.4 was not broken on purpose. It runs the command as 3.1's answer printed it, and 3.1 checks that text first, so a wrong command fails 3.1. The token refusal in 3.6 is W1's rule (`authz`), not new code, and was not broken again.
+
+### Limits and assumptions
+
+- One evaluation: what the three controllers decide at once. The restart after the backoff, which meets the same missing volume, is not predicted.
+- The hypothesis is laid over the generation each instance runs now. In reality the end comes at the next start, a later generation, and the decision is the same only if the failures in a row are then what they are now. A revision resets them to zero, as in 3.2; a crash loop does not.
+- The node is taken to be up and reporting. A silent node reports nothing; that is `what-if node N silent`.
+- Held, done, waiting and backoff instances, and those of a retiring workload, get no end. What their next start meets is not predicted.
+- controller:diagnoses and controller:outcomes are read in the view before controller:instances's decision, which the runtime commits first. R0112's candidate reads the end of the instance's generation, and the backoff decision keeps the generation, so the answer matched (3.2); only R0115's branch reads the instance's state, and no file is withheld on the script's cluster. A controller whose answer depends on that decision would be answered wrongly here until W4 lays rows over the view.
+- The node's words are not known. Session 0.0.0.
+- A what-if about a volume was not measured at any size. It evaluates every workload, as W1 does.
+- Admission's verdict and a write budget's hold are not asked (W2).
+
+### Decisions, each for the owner to overturn
+
+1. **Under the volume form, the controllers after a deciding one are still evaluated, in the view before its decision, and an answer that changes is marked so.** *New; design.* The other choice, W1's rule, never shows R0112. The right fix is W4's rows laid over the view.
+2. **The hypothesis is laid over the generation each instance runs now.** *New; design.* The other choice, waiting for a next start, needs steps (W4).
+3. **The node's error reads as a placeholder that names the volume.** *New; code.*
+4. **A volume fixed on no node, or whose node is told its contents are new, is answered with "nothing would change" and why, not refused.** *New; design.* It is a true answer: no node can report it missing.
+5. **Refusals are 422, as W1's.** A volume in another tenant is refused as one that does not exist, and the refusal lists only the tenant asked. *New; code.*
+6. **The script deletes j and late before W3**, so that "the four other workloads" are w1 to w4. *New; code.*
+
+### Sentences for the documents pass
+
+- **ADR 0030**: "A what-if can also take a hypothesis about a volume: the node it is fixed on reports it missing when told it exists. It is laid over the end, readiness and volume report of each execution the node runs with the volume now. The answer states, as a fact of the store, whether the node is told the contents exist, and names `volume replace NAME --empty` as the one command that changes it. Under this form controller:diagnoses and controller:outcomes are read in the view before controller:instances's decision, and the answer says so."
+- **CONTEXT.md**, the What-if entry: "... if a node were silent or rebooted, or if the node a volume is fixed on reported it missing, ..."
+- **design.md** (Volumes, beside the restore under the hold): "`nextgen what-if volume NAME missing --tenant T` says, before the day it matters, that a lost pinned volume stops its workload with R0112 and is not made again empty, and which command makes it empty."
+
+### Invariants the step proves
+
+- Asking about a volume writes nothing, registers nothing and moves no damping bucket (3.3).
+- The prediction for a lost volume equals the decisions controller:instances and controller:diagnoses then make, but the generation, the node's words and the session (3.2).
+- A node told that a volume's contents exist does not make it again empty (3.2), and the command the answer names does (3.4).
+- The hypothesis touches only the workloads that mount the volume (3.1, 3.5), and never a held one (3.7).
+- Nothing of another tenant is shown in a refusal (3.6).
+
+### The feature table
+
+"What-if (W3): `nextgen what-if volume NAME missing --tenant T` says what the controllers would decide at once if the node a pinned volume is fixed on could not find it: the instance's end and backoff and R0112, with the four other workloads unchanged; it states that the node is told the contents exist, and names `volume replace --empty` as the command that changes that; checked against the real thing on a fake node."
+
+### Not verified
+
+- A real node and a real lost volume. The fake node's file was the volume.
+- The answer for a workload in a crash loop, or with failures in a row above zero: 3.2 started from zero.
+- A volume mounted by two workloads, or by a workload of another tenant.
+- A what-if about a volume asked while its node has no session.
+- The size of the answer on the standing install.
+
+### Fix round
+
+An independent check found no write caused by asking, and right answers for a running, a held and a done workload, a volume the node is told is new and a volume fixed on no node. It asked for five fixes. Same base, `f20e0f5`. Where this section and the text above disagree, this section holds.
+
+1. **The told gate has a check: new step 3.10.** Before, with the gate taken off (`if h.told {` made `if true {` in `WhatIfVolume`), the script still passed 19 of 19. No step asked about a fixed volume with contents new while a workload that mounts it was placed. Step 3.10 does. Node a is stopped (from 3.9), so `volume replace db --empty` is accepted, and pg stays placed on a. The answer then says `nothing would change: node a is told that volume wi/db's contents are new ...`. pg `stays ... placed on node a, generation 6`, with no backoff and no diagnosis, and the facts say `contents new`. Node a then comes back. It keeps db's file as it was (a line written into the file before the replace is still there), the contents are recorded as existing again, and pg reads ready. With the gate taken off, 1.1 to 3.9 passed and 3.10 failed. That answer laid a failure over pg with contents new: `backoff ... generation 5, failures 1 (was 0), backoff 500 ms, last end volume wi/db missing` and `opens R0112`.
+2. **A workload already failing: the instance's line says so; new step 3.11.** The right figures are not computed: they depend on how the running generation ends, and that is the workload's to decide. Instead, each instance the volume form lays an end over gets a `when:` line under it. The line says that the figures are for an end of the generation it runs now, and that the volume's end comes at a later start. With failures in a row above zero it begins "these figures may be one generation behind". It gives the figures two ways, by controller:instances' own rule (the base backoff, doubled for each failure after the first, capped): after a revision, which resets the failures in a row, and after the running generation fails first, as in a crash loop. The check's case is 3.11. `fake exit` makes the workload cr fail twice. The answer at generation 3 with failures 2 names failures 3 on its line, and its when line names generation 4, failures 4 and a backoff of 4,000 ms after a failure first. cv's file is then removed and generation 3 made to fail. The real decisions are `execution 3 ended (exit 1 after ready 0.482 s); failures 3, backoff 2 s`, a restart as generation 4, then `execution 4 ended (a pinned volume is missing: ...); failures 4, backoff 4 s [update instance cr/0 backoff generation 4 node a failures 4 backoff_ms 4000]`. 3.1 now checks pg's when line with failures 0, and 3.2 checks that the real end came at a later generation than the one 3.1's figures were for.
+3. **The command is named as not a suggestion.** The answer no longer prints the command alone on a line. The told fact now ends at "No controller changes that". The command is in the next line, which begins `not a suggestion:`. It says that running it tells the node the contents are new, that a node that still holds the volume keeps it and mounts it as it is, and that only a node that cannot find it, or finds a blank device, makes it empty. What a node does is read from the agent's code (`agent/volumes.go`, `volume.LVM.Ensure`, `volume.MountOwned`) and the fake node's (`fakenode.SyncVolumes`); 3.10 shows the fake node keep the file. The reason given when the node is told the contents are new no longer says that the node makes the volume empty. The `volume replace` decision's own words (`its data on a is lost`) are not changed.
+4. **A name asked is printed escaped: new step 3.8.** A name or tenant as asked is printed as it is when every character is printable and none is a space, a quote or a backslash. Otherwise it is printed in Go's quotes, with each such character escaped: an escape character as `\x1b`, U+202E as a backslash, `u` and `202e`. This covers the command's three refusals that echo what was asked. In an answer the names are the store's, which the rule for names keeps to lower-case letters, digits and hyphens. The same function is applied to the volume's name in the answer and in the command it names, and changes nothing there. Other commands' refusals were not looked at.
+5. **No session, at the top: new step 3.9.** When the volume's node has no session, the line after the hypothesis says so: "node a has no session now: it reports nothing while it is away, so none of this happens until it joins again. ...". Whether the node has a session is read from the registry's memory (the placeable nodes, through the what-if's reading). That reads no store, so no read is nested inside the view. The command's line then says that the API would accept it now.
+
+The JSON answer gains `no_session`, `told.session`, `told.note` and `instances[].when`. No seed, release, node protocol, declaration or diagnosis code changed; the pins are as above.
+
+**Files in this round:** `internal/controllers/whatif.go` (the when line, the backoff rule, the note, the session, the escaped names, two limits reworded; now 1,403 lines), `internal/cli/whatif.go` (the no-session line, the when line, the note in place of the command's line), `scripts/what-if.sh` (3.1's checks of the note and the when line, 3.2's generation check, 3.4 reads the command from the note, and 3.8 to 3.11). The whole slice against `f20e0f5`: `whatif.go` +484 −54, `cli/whatif.go` +133 −17, `api/whatif.go` +34 −10, `runtime.go` +1 −1, `scripts/what-if.sh` +362 −4.
+
+**Results**, one run each, on the laptop, loopback only:
+
+- `scripts/what-if.sh`, NEXTGEN set to this tree's binary: 23 of 23. The first run stopped at 3.8 on a mistake of the script: a check meant to hold the text of the escape had been written with the character itself.
+- The same script against the gate taken off: 1.1 to 3.9 passed, then `FAIL in step "3.10 After volume replace --empty and before node a reports the volume made, nothing would change": what-if volume, told new lacks "nothing would change: node a is told that volume wi/db's contents are new ..."`.
+- `scripts/controllers.sh`, NEXTGEN set to this tree's binary: 47 PASS lines, then `PASS`.
+- `scripts/precheck.sh scripts/what-if.sh`, NEXTGEN unset, on the final tree: build, vet, imports, stage1, stage1 with a linked temporary folder, then what-if; `PRECHECK PASS (logs removed)`.
+- `go test ./internal/controllers/...`: ok. `go vet ./cmd/... ./internal/...`: ok. `gofmt -l cmd internal`: nothing. `debug seed --check` and `debug protocol --check` print the pins above; release 8.
+- Not run again in this round: `scripts/hold.sh` and the conformance suite.
+
+**New PASS lines:**
+
+- `PASS 3.8 a volume name or tenant with a control or direction character is refused with the name quoted and the character escaped, and no such character reaches the terminal`
+- `PASS 3.9 when the volume's node has no session, the answer says so at its top, before what it predicts for when the node is back`
+- `PASS 3.10 after volume replace --empty, while pg is placed and before node a reports the volume made, the answer says nothing would change because node a is told the contents are new, and names no backoff and no diagnosis`
+- `PASS 3.11 for a workload that has failed twice in a row, the answer says at the instance's line that its figures may be one generation behind, and the figures it gives after a failure first are the ones controller:instances then decides`
+- 3.1's line now reads `PASS 3.1 what-if volume db missing: pg's instance would end with the volume named, failures 1, a backoff, at a later start, as its when line says; R0112 would open naming db and a; the four other workloads are unchanged; the one command is named as not a suggestion, with what it tells the node`.
+
+The script's order is now 1.1 to 1.7, 1.9 to 1.12, 3.1, 3.3, 3.2, 3.4 to 3.11, then 1.8: `what-if.sh: 23 of 23 passed`.
+
+**Listed, not fixed:**
+
+- The cost: about 1.5 s and, by the check's inference from the collector's log, about 1 GB allocated per ask at 500 workloads. The limit still says the volume form was not measured.
+- Workloads of other tenants are listed under `unchanged` and `outcomes` in a volume's answer. Only a root token may ask.
+- A volume on a draining node, and an instance placed and not yet started: neither was run.
+- The when line names two ways only. A node restart keeps the failures in a row, and a workload ready for the reset time has them reset, so a third way can give other figures.
+- 3.9 checks the top line with node a stopped. The answer was not compared with the real thing after node a came back with db's file gone.
+- The real agent was not run. Its keeping of a volume it still holds is read from the code.

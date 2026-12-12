@@ -218,6 +218,10 @@ _Avoid_: Task, batch job, run
 A workload's state of being kept stopped, with its volumes in place, while its data is restored. A held workload's instance is stopped within its stop grace and none is placed; it is neither failing nor in backoff. Only a changeset that names the hold as none lifts it; a put that leaves the hold out while it stands is refused. "Lift" is the end of a hold, as it is the end of a Held control plane.
 _Avoid_: Pause, suspend, scale to zero, cordon, sleep
 
+**Declared file**:
+A file a workload declares by path, content, mode and owner. It belongs to the workload's revision and the placement copies it; the node writes it where only root reaches and binds it read-only at its path in every instance, so an instance cannot change it. A change to one is a restart.
+_Avoid_: ConfigMap, config volume, mounted file (a mount is a volume's)
+
 **Gang**:
 A set of instances that are placed all together or not at all.
 _Avoid_: Pod group, co-scheduling group
@@ -308,6 +312,18 @@ _Avoid_: Offset, cursor (that is a watch's), line number
 **Protocol version**:
 A numbered shape of the node protocol, with a pinned schema. A node and the control plane speak the highest version both have. Within a version, a node also declares its capabilities, and is sent only rules it can enforce.
 _Avoid_: Schema hash
+
+**Assignment set**:
+What one node is told to run: every instance placed on it, with what each needs from the control plane, its declared files among them. It is sent whole when a session opens and as changes after, and always fits in one frame. It is derived from the placements and is not a decision.
+_Avoid_: Assignment on its own (the placement is the decision), pod spec, desired state
+
+**Frame**:
+One message of the node protocol, at most 4 MiB. A node's whole assignment set travels in one, which bounds the declared files a node can carry, about 3 MiB as base64.
+_Avoid_: Packet, chunk, page (that is a list's)
+
+**Withheld**:
+Said of an instance's declared files when the control plane leaves them out of a node's assignment set: because the agent speaks a protocol version below the one that carries them, or because the set would not fit in one frame. An instance whose files are withheld does not start, one already running keeps running, and its workload says why. A list's answer also says withheld, of rows the asking token may not read.
+_Avoid_: Dropped, skipped, throttled
 
 **Placement generation**:
 A number on an instance that advances with each new placement, including each restart the control plane decides. Only reports at the current placement generation count toward the instance's health. It is neither a revision of the declaration nor a volume's epoch.

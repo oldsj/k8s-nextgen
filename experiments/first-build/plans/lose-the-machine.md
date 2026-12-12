@@ -8,6 +8,14 @@ It is planned at commit `9be6143`, release 8, node protocol version 12. No code 
 
 **Numbers given out after the plan was written.** Release 9 and node protocol version 13 went to a route narrowed to groups ([home-cluster.md](home-cluster.md), slice 1.3), which carries a release 8 store forward. The seed changes of this plan, of [two-tenants.md](two-tenants.md) and of [first-fifteen-minutes.md](first-fifteen-minutes.md) are built together by one builder as **release 10**, and their node protocol changes as **version 14**, in one slice that lands first ("the shapes of release 10"); it allocates every placeholder code of the three plans and writes them here. Where this plan says a release 8 store is refused, read: the store of the release before.
 
+Built as [release-10-shapes.md](release-10-shapes.md): release 10 carries a release 9 store forward in one finalize entry, since the two controller declarations the plans ask for are left to the slices that build their controllers (its section 3). The codes given out:
+
+- [stale] is **R0307**, [other-writer] **R0308** and [made] **R0309**, declared on `volume`; [store-stale] is **R0901**, declared on `backup_target` (R08 is `scheduler.md`'s).
+- The refusals of L0.3: outside the root is **P0209** (as a gateway), a second target **R0902**, an address that is not https **R0903**; a period under a minute is the type's **P0104**. A target that passes them is refused **P0525** until L1. L2.4's refused delete is **R0904**, declared now so L2 changes no seed.
+- [no-backup] is **W0302** (W0301 is used in a research note).
+- The decision kind is named **`volume_backup`**, not `backup`: a tenant may already hold a kind named `backup` (`examples/typed-refs` declares one), and a seed kind whose name a tenant holds refuses the store at the raise.
+- `controller:backups`'s declaration is written as `kinds.BackupsDeclaration()` and checked against the seed, not seeded: L1 seeds it, and that release refuses an older store (P0522).
+
 ## The six answers, in short
 
 1. **A backup is a property of the volume, with one object for where backups go and one decision for each volume's backups.** A volume is backed up unless it says `backup: off`. The cluster has one `backup_target`. `controller:backups` keeps one step record for each volume and opens a diagnosis when the newest good backup is older than the schedule allows. The first source is a Pinned volume; the store itself is the second, by its existing timer.

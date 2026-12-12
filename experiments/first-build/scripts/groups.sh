@@ -70,6 +70,7 @@ IMAGE=docker.io/nginxinc/nginx-unprivileged:1.30.6-alpine-slim
 RD=/var/tmp/nextgen-groups
 HTTPS=8443 HTTP=8088
 R8_REF=${R8_REF:-f20e0f55f4c6e4a977c5fcf1034ac531146519a4} # the last commit of release 8
+RA=$(sed -n 's/^const Version = \([0-9][0-9]*\)$/\1/p' "$ROOT/internal/release/release.go") # this tree's release: 9, or a later one that carries release 8's store
 say() { printf '%s\n' "$*"; }
 
 if [ "$MODE" = all ]; then
@@ -382,7 +383,7 @@ if [ "$MODE" = fake ]; then
 
 	provider_up
 	if [ -n "$R8" ]; then
-		step "R8 A store made by release 8, with a signed-in route, under release 9"
+		step "R8 A store made by release 8, with a signed-in route, under release $RA"
 		CLI=$R8
 		start_server "$R8"
 		declare_edge 192.0.2.10
@@ -393,15 +394,15 @@ if [ "$MODE" = fake ]; then
 		stop_server
 		CLI=$BIN
 		start_server "$BIN"
-		inlog 10 "$D.out" "release 9 brings this store forward from cluster version 8, in one finalize entry"
+		inlog 10 "$D.out" "release $RA brings this store forward from cluster version 8, in one finalize entry"
 		grep -qF "+ groups (field 8): list of string, default []" "$D.out" || fail "the server's plan of the raise lacks route.groups: $(sed -n '/brings this store/,/finalize written/p' "$D.out")"
-		say "the release 9 server printed:"
+		say "the release $RA server printed:"
 		sed -n '/brings this store/,/finalize written/p' "$D.out" | sed 's/^/    /'
-		[ "$(fig cluster_version)" = 9 ] || fail "cluster version is $(fig cluster_version) after the raise, want 9"
+		[ "$(fig cluster_version)" = "$RA" ] || fail "cluster version is $(fig cluster_version) after the raise, want $RA"
 		[ "$(fig failed_entries)" = 0 ] || fail "failed entries after the raise: $(fig failed_entries)"
 		nx 0 get route old --tenant groups --field groups
 		[ "$OUT" = "[]" ] || fail "route old's groups after the raise: $OUT, want []"
-		say "PASS release 8 store: release 9 carries it forward in one finalize entry that adds route.groups with its default []; cluster version 9, no failed entry; route old, signed-in, reads groups []"
+		say "PASS release 8 store: release $RA carries it forward in one finalize entry that adds route.groups with its default []; cluster version $RA, no failed entry; route old, signed-in, reads groups []"
 	else
 		start_server "$BIN"
 		declare_edge 192.0.2.10

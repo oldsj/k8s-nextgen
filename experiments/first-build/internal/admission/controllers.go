@@ -134,6 +134,7 @@ func CheckStored(v store.View) ([]kinds.Rejection, error) {
 // would be refused for. One with no fault is refused too: only the release registers a
 // declaration, and extensions are not built.
 func (a *Admitter) checkControllers(v store.View, root store.Tenant, objs []*pending, add func(kinds.Rejection)) error {
+	checkShapes10(root, objs, add) // release 10's shapes, declared and not built (shapes10.go)
 	var stored []StoredDeclaration
 	for _, pd := range objs {
 		if pd.newKR != nil || pd.kr.Name != "controller" || pd.kr.Tenant != root.ID {

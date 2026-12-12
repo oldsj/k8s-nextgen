@@ -16,8 +16,8 @@ import (
 // volume replace, audit, secret adopt, the test hooks): it needs admin held on the root,
 // through a token whose line holds on the root. Node opens a node's own session (Authorize).
 var roleOps = map[string][]Op{
-	"admin": {Read, Plan, Apply, Approve},
-	// "reader": {Read}, // slice T0 (release 10) adds reader to grant.role; this row comes with it.
+	"admin":  {Read, Plan, Apply, Approve},
+	"reader": {Read}, // release 10 adds reader to grant.role
 }
 
 // RootPath is the root tenant's path.

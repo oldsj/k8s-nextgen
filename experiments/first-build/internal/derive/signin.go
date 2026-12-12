@@ -215,3 +215,21 @@ func ReservedSecret(name string) string {
 	}
 	return ""
 }
+
+// Unserved names the first of a route's who and where that this release cannot serve, with
+// the ability it needs and the fix. setting is "" when the release serves both. Nothing is
+// served with less than the route declares, so plan refuses the route instead.
+func Unserved(who, where string) (setting, value, ability, fix string) {
+	switch who {
+	case "members":
+		// Sign-in at the gateway is built (plans/c4-sign-in.md); the member list is not. This is
+		// the one place that says which who values are served: public and signed-in.
+		return "who", who, "the tenant's member list",
+			"set who to signed-in to serve anyone the identity provider signs in, or to public to serve everyone who can reach the gateway's private address"
+	}
+	if where == "internet" {
+		return "where", where, "a gateway class that is reachable from the internet",
+			"set where to private; the built-in gateway listens on a private address only"
+	}
+	return "", "", "", ""
+}

@@ -38,7 +38,10 @@ const (
 )
 
 // The observations a controller may read. They are reports held outside the log (ADR 0028).
-var Observations = []string{"instance.readiness", "instance.state", "instance.execution", "volume.state", "node.session"}
+// volume.backup (a node's report of a backup or restore run) and store.backup (the store's own
+// backup, read from backup.last) are release 10's (plans/lose-the-machine.md, L0): a
+// declaration may name them, and nothing reports them until L1.
+var Observations = []string{"instance.readiness", "instance.state", "instance.execution", "volume.state", "node.session", "volume.backup", "store.backup"}
 
 // The forms a due time takes (plans/controllers.md, decision 7).
 var DueForms = []string{
@@ -668,9 +671,39 @@ func SeedDeclarations() []Declaration {
 	return ds
 }
 
+// BackupsDeclaration is controller:backups's declaration as plans/lose-the-machine.md (L0)
+// gives it, written ahead and not seeded (plans/release-10-shapes.md, section 3): a seeded
+// controller with no function stops the runtime at start, and a new declaration refuses
+// every older store (P0522). L1, which builds the function, adds "backups" to Controllers
+// and this to SeedDeclarations, and pins the seed. CheckSeedDeclarations checks it against
+// this seed's kinds meanwhile, so its names cannot drift.
+//
+// It acts on a volume and on the backup target (R0901, the store's own backup, is on the
+// target); reads the volume's four backup fields, the target, the volume's node and its own
+// volume_backup rows and diagnoses; observes volume.backup and store.backup; writes
+// volume_backup and diagnosis; and waits on volume_backup.due_ms on the wall clock, so a
+// control plane that was stopped does not hide a missed run.
+func BackupsDeclaration() Declaration {
+	return Declaration{Name: "backups", Runs: RunsRuntime, ActsOn: []string{"volume", "backup_target"},
+		Reads: cat(
+			rd("volume", "self", false, FieldState, "backup", "backup_every", "backup_keep", "from_backup"),
+			rd("backup_target", "self", false, FieldState, "protocol", "address", "credential", "ca", "continues"),
+			rd("backup_target", "all", false, FieldState, "address", "credential", "ca", "continues"),
+			rd("volume_node", "field:volume", false, FieldState, "volume", "node", "state"),
+			rd("volume_backup", "field:volume", true, FieldState, "volume", "newest", "newest_at", "newest_bytes", "listed", "run", "run_at",
+				"failures", "last_error", "due_ms", "made_from", "made_from_at", "made_from_store"),
+			rd("diagnosis", "field:target", true, FieldState, "target", "code", "state", "facts")),
+		Observes:  []string{"volume.backup", "store.backup"},
+		Writes:    []string{"volume_backup", "diagnosis"},
+		Due:       []DeclDue{{Kind: "volume_backup", Field: "due_ms", Form: "field", Clock: "wall"}},
+		Diagnoses: []string{"R0307", "R0308", "R0901"},
+		Budget:    DefaultBudget, RefillMs: DefaultRefillMs}
+}
+
 // CheckSeedDeclarations checks the seed's declarations against the seed's kinds: every name
 // exists, no cycle, one declaration per controller, and every field of a declared kind that a
-// declaration reads is in ReleaseReads, so a person's change to it is refused.
+// declaration reads is in ReleaseReads, so a person's change to it is refused. It checks
+// BackupsDeclaration, written ahead, the same way beside them.
 func CheckSeedDeclarations() error {
 	defs := map[string]KindRev{}
 	for _, kr := range seedDefs() {
@@ -683,12 +716,16 @@ func CheckSeedDeclarations() error {
 	if len(ds) != len(Controllers) {
 		return fmt.Errorf("the seed has %d controllers and %d declarations", len(Controllers), len(ds))
 	}
+	ahead := BackupsDeclaration()
+	if rej := CheckDeclarations(append(slices.Clone(ds), ahead), func(n string) (KindRev, bool) { kr, ok := defs[n]; return kr, ok }, ahead.Name); len(rej) > 0 {
+		return fmt.Errorf("controller %s's declaration, written ahead, does not check against this seed: %v", ahead.Name, rej)
+	}
 	listed := map[ReadField]bool{}
 	for _, r := range ReleaseReads {
 		listed[ReadField{r.Kind, r.FieldName}] = true
 	}
-	for i, d := range ds {
-		if d.Name != Controllers[i] {
+	for i, d := range append(slices.Clone(ds), ahead) {
+		if i < len(ds) && d.Name != Controllers[i] {
 			return fmt.Errorf("the seed's declaration %d is %s, and its controller %d is %s", i, d.Name, i, Controllers[i])
 		}
 		for _, r := range d.Reads {

@@ -8,6 +8,14 @@ Sizes are **S** (one build and one check), **M** (two of those) and **L** (three
 
 **Numbers given out after the plan was written.** Release 9 and node protocol 13 went to a route narrowed to groups ([home-cluster.md](home-cluster.md), slice 1.3), which carries a release 8 store forward. This plan's seed changes are **release 10** and its node protocol change is **version 14**, built together with those of [first-fifteen-minutes.md](first-fifteen-minutes.md) and [lose-the-machine.md](lose-the-machine.md) by one builder, in one slice that lands first ("the shapes of release 10") and stands in for T0; it allocates every placeholder code of the three plans and writes them here.
 
+Built as [release-10-shapes.md](release-10-shapes.md): release 10 carries a release 9 store forward in one finalize entry, since the two controller declarations the plans ask for are left to the slices that build their controllers (its section 3). The codes given out:
+
+- `P04xx` (G2) is **P0407**: an object refers to a secret another actor wrote.
+- `R02xx` (G3) are four, each declared: **R0217** a host under a name given to another tenant and **R0218** a tenant given names routes outside them (on `route`); **R0219** a tenant's name not inside its parent's and **R0220** a name given while another tenant's live route sits under it (on `tenant`).
+- `Q02xx` (G4) are **Q0201** (the plan passes the tenant's memory quota) and **Q0202** (a child's quota is more than its parent has left).
+- `A01xx`: none; G1 refuses with A0101. A0102 to A0105 and P0403 to P0406 were left alone.
+- A tenant's `hostnames` is checked for form at plan (at most 16, each a DNS name, none twice: P0104); nothing else reads it or `memory` until G3 and G4.
+
 One word is used with care. A **credential file** here is a file on a person's or an agent's machine that holds a bearer token and the server it is for. It is not the glossary's issued credential, which is short-lived and belongs to an instance.
 
 ## What exists today, checked against the code

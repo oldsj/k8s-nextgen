@@ -204,11 +204,17 @@ func isScalar(t reflect.Type) bool {
 // to start (FilesSince). Version 13 is the route groups slice's (plans/home-cluster.md, 1.3):
 // a signed-in route's groups (Route.groups). The control plane still serves versions 10 to 12:
 // it sends such an agent no route that has groups, since that agent would admit every signed-in
-// person, and logs which routes it left out (GroupsSince). Earlier versions stay pinned so
-// their hashes are on record.
+// person, and logs which routes it left out (GroupsSince). Version 14 is release 10's shapes
+// (plans/release-10-shapes.md), for three plans at once: a gateway's built-in sign-in
+// (SignIn.built_in) and a route's members (Route.members); an instance's tenant path
+// (Assignment.tenant); and a volume's backup and restore orders (Volume.backup,
+// Volume.restore) and the node's runs (Report.backups). Each is a pointer or a list left out
+// when empty, and release 10 fills none, so every session is sent what release 9 sent it. The
+// control plane still serves versions 10 to 13 (BuiltInSince, TenantSince, BackupSince).
+// Earlier versions stay pinned so their hashes are on record.
 const (
 	ProtocolMin = 10
-	ProtocolMax = 13
+	ProtocolMax = 14
 )
 
 // Pinned maps each protocol version to its schema hash.
@@ -237,6 +243,10 @@ var Pinned = map[int]string{
 	12: "sha256:c565300c4a5806681360e905831c2f1e74be9c995d6782920291773ff79ff26b",
 	// 13 adds Route.groups.
 	13: "sha256:3094d3c3c78f65763ae3e1dd11fce168725a9627744c93ae94750d35ef6fa7e6",
+	// 14 adds SignIn.built_in (BuiltInSignIn, LiveSignIn), Route.members, Assignment.tenant,
+	// Volume.backup and Volume.restore (BackupOrder, RestoreOrder, Repository) and
+	// Report.backups (BackupRun).
+	14: "sha256:6bba94f7c0bf0003d6877cad522bb487ffc1a509331b886cd459e59c45f508aa",
 }
 
 // Newest is the newest pinned version. Stage 2's step 8 asks for a version above it.

@@ -131,6 +131,31 @@ type SignIn struct {
 	NameClaim             string      `json:"name_claim"`             // "sub" | "preferred_username" | "email"
 	SignedInForMs         int64       `json:"signed_in_for_ms"`       //
 	Keys                  []SignInKey `json:"keys"`                   // the gateway keys, newest first; seal with the first, open with any
+	// BuiltIn (version 14; plans/first-fifteen-minutes.md, decisions 4 and 6) is present when
+	// the gateway signs people in itself, with no identity provider: it shows a browser a code,
+	// and a token holder admits it from the command line. Absent is the mode "provider", and
+	// the fields above say how. Present, the provider's fields are empty, and Host and Keys
+	// serve as before. A session below version 14 is sent no entry for such a gateway, and so
+	// none of its signed-in or members routes (BuiltInSince). Release 10 fills none.
+	BuiltIn *BuiltInSignIn `json:"built_in,omitempty"`
+}
+
+// BuiltInSignIn is a gateway's built-in sign-in (version 14): the sign-ins admitted and not
+// ended, for the gateway to check a browser's against. A code that is shown and not admitted
+// is not here: the gateway derives it under its key and the control plane learns it only at
+// admit.
+type BuiltInSignIn struct {
+	Live []LiveSignIn `json:"live"`
+}
+
+// LiveSignIn is one admitted sign-in (version 14): the sign_in object's identity, which a
+// browser's sealed value names, the person it signs in, for the members check and the
+// header the gateway passes on, and when it ends, RFC 3339.
+type LiveSignIn struct {
+	ID         ident.ID `json:"id"`
+	Person     ident.ID `json:"person"`
+	PersonName string   `json:"person_name"` // the actor's name, for the header and for logs
+	Ends       string   `json:"ends"`
 }
 
 // SignInKey is one gateway key (version 9): 32 bytes derived from one version of the
@@ -171,6 +196,47 @@ type Volume struct {
 	// it passes in as the volume's root is owned by this user. A volume made before keeps
 	// its owner: the node never changes it.
 	Owner string `json:"owner"`
+	// Backup (version 14; plans/lose-the-machine.md) orders one backup run of the volume: a
+	// crash-consistent snapshot, sent to the repository and then let go. Absent is no run. A
+	// session below version 14 is sent none (BackupSince). Release 10 fills none.
+	Backup *BackupOrder `json:"backup,omitempty"`
+	// Restore (version 14) orders the volume made from a backup in place of empty, before any
+	// instance that attaches it starts. A session below version 14 is sent neither the volume
+	// nor any instance that attaches it while a restore is ordered: its agent would ignore the
+	// order and make the volume empty (BackupSince). Release 10 fills none.
+	Restore *RestoreOrder `json:"restore,omitempty"`
+}
+
+// Repository is where a volume's backups are (version 14): a restic REST server, the
+// credential that may write and read there and not delete, the authority of a target with a
+// private certificate, and the volume's own repository key. The node holds all of it in
+// memory only, and never logs or reports any of it.
+type Repository struct {
+	Address  string `json:"address"`  // https://HOST[:PORT]/PATH, the volume's own path at the target
+	Username string `json:"username"` //
+	Password string `json:"password"` // the value
+	CAPEM    string `json:"ca_pem"`   // one more trusted root, or ""
+	Key      string `json:"key"`      // the volume's repository key, derived from the root key
+}
+
+// BackupOrder is one backup run (version 14). Run names it in the node's report. Store is the
+// identity of the store that orders it, with which the node tags the backup; Continues is an
+// earlier store's identity whose backups this one carries on from, or "". KeyID names the
+// root key's version the volume's key was derived from.
+type BackupOrder struct {
+	Run        ident.ID   `json:"run"`
+	Repository Repository `json:"repository"`
+	Store      string     `json:"store"`
+	KeyID      string     `json:"key_id"`
+	Continues  string     `json:"continues"`
+}
+
+// RestoreOrder is one restore (version 14): make the volume from the backup named Backup at
+// the repository, "newest" for the newest the repository lists, in place of an empty volume.
+type RestoreOrder struct {
+	Run        ident.ID   `json:"run"`
+	Repository Repository `json:"repository"`
+	Backup     string     `json:"backup"`
 }
 
 // Attach is one volume an instance attaches, read-write, at a path inside it.
@@ -213,6 +279,12 @@ type Assignment struct {
 	// none, and an instance that declares any is sent with a secret delivery that carries an
 	// Error in their place, so an agent that cannot deliver them does not start it.
 	Files []File `json:"files"`
+	// Tenant is the instance's tenant path below the root, outermost first (version 14;
+	// plans/two-tenants.md, N2): ["a"] for an instance of tenant a, empty for the root's. The
+	// node places the instance's cgroup under one for each tenant on the path, so tenants share
+	// the node's CPU by weight. An older agent ignores it and keeps today's layout, so it may
+	// be sent to any session. Release 10 fills none.
+	Tenant []string `json:"tenant,omitempty"`
 }
 
 // File is one declared file of an instance (version 12). The node writes Content into a
@@ -304,7 +376,7 @@ type Gateway struct {
 type Route struct {
 	Name     string    `json:"name"`  // "home/page": the tenant's path below the root, and the route
 	Host     string    `json:"host"`  // "page.example.com"
-	Who      string    `json:"who"`   // "public" | "signed-in"
+	Who      string    `json:"who"`   // "public" | "signed-in" | "members" (version 14)
 	Where    string    `json:"where"` // "private"
 	Workload string    `json:"workload"`
 	Port     int       `json:"port"`
@@ -320,6 +392,11 @@ type Route struct {
 	// A session below version 13 is not sent a route that has any, since its agent would serve
 	// the route to every signed-in person (GroupsSince).
 	Groups []string `json:"groups,omitempty"`
+	// Members are the persons a members route admits (version 14; plans/first-fifteen-minutes.md,
+	// decision 5): the actors with a grant on the route's tenant or one above it, of any role
+	// but node. Empty, a members route admits no one. A session below version 14 is not sent a
+	// members route, since its agent does not serve one (BuiltInSince). Release 10 fills none.
+	Members []ident.ID `json:"members,omitempty"`
 }
 
 // Backend is one instance a route reaches.
@@ -338,6 +415,28 @@ type Report struct {
 	Volumes       []VolumeReport `json:"volumes"` // every volume the node holds
 	// Gateways is each gateway of the last Assign and whether the node serves it (version 8).
 	Gateways []GatewayReport `json:"gateways"`
+	// Backups are the backup and restore runs the node has from the last Assign (version 14):
+	// one per run, running, done or failed, kept until the run's order is gone. Release 10
+	// reads none.
+	Backups []BackupRun `json:"backups,omitempty"`
+}
+
+// BackupRun is one backup or restore run on the node (version 14). For a done backup, Backup
+// is the backup's identifier at the repository, TakenAt the snapshot's time (RFC 3339),
+// SizeBytes what it added, and Listed how many backups of the volume the repository then
+// lists. For a done restore, Backup, TakenAt and Store are the backup's that the volume was
+// made from. Error says why a run failed, without any secret value.
+type BackupRun struct {
+	Volume    ident.ID `json:"volume"`
+	Run       ident.ID `json:"run"`
+	Order     string   `json:"order"` // "backup" | "restore"
+	State     string   `json:"state"` // "running" | "done" | "failed"
+	Backup    string   `json:"backup"`
+	TakenAt   string   `json:"taken_at"`
+	SizeBytes int64    `json:"size_bytes"`
+	Listed    int64    `json:"listed"`
+	Store     string   `json:"store"`
+	Error     string   `json:"error"`
 }
 
 // GatewayReport is one assigned gateway's state on the node (version 8): "served", or

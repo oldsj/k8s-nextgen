@@ -26,6 +26,7 @@ func VolumeLost(name string) string {
 // missing ones, with why.
 func (n *Node) SyncVolumes(vols []nodeproto.Volume) map[ident.ID]string {
 	missing := map[ident.ID]string{}
+	n.noteOrders(vols) // release 10 sends none (shapes10.go)
 	for _, v := range vols {
 		if v.State != "active" {
 			continue

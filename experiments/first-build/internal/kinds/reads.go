@@ -36,6 +36,11 @@ var namedReads = []Read{
 	{"node", 0, "", "enrolment, which writes node objects"},
 	// A controller's declaration is read whole by the runtime, admission and the seed's check.
 	{"controller", 0, "", "the controller runtime, which reads each controller's declaration"},
+	// Release 10's two new declared kinds are the release's as a whole: a sign-in is written
+	// only by the admit path, and a backup target is read whole by controller:backups
+	// (plans/release-10-shapes.md).
+	{"sign_in", 0, "", "plan's refusal of a write (P0408); the admit path (plans/first-fifteen-minutes.md, slice 7)"},
+	{"backup_target", 0, "", "plan's backup target checks; controller:backups (plans/lose-the-machine.md, L1)"},
 }
 
 // ReadField is a declared kind's field that this release reads: the only way its code may read one.
@@ -69,6 +74,18 @@ var (
 	VolumeClass         = reads("volume", "class", "plan's volume checks; the node's volumes")
 	VolumeSize          = reads("volume", "size", "plan's volume checks; the node's volumes")
 	VolumeReplacements  = reads("volume", "replacements", "volume replace; a fixed node that is stale")
+	// Release 10's backup fields (plans/lose-the-machine.md): plan refuses from_backup until
+	// L6; controller:backups reads all four once L1 seeds it.
+	VolumeBackup      = reads("volume", "backup", "controller:backups (L1); plan's backup lines (L2)")
+	VolumeBackupEvery = reads("volume", "backup_every", "controller:backups (L1); plan's backup lines (L2)")
+	VolumeBackupKeep  = reads("volume", "backup_keep", "plan's backup lines (L2); backup prune (L7)")
+	VolumeFromBackup  = reads("volume", "from_backup", "plan, which refuses it until L6 (P0525); controller:backups (L6)")
+)
+
+// Release 10's other fields that plan reads (plans/release-10-shapes.md).
+var (
+	BackupTargetAddress = reads("backup_target", "address", "plan's backup target checks (R0903)")
+	TenantHostnames     = reads("tenant", "hostnames", "plan's check of the names' form; the name rules (plans/two-tenants.md, G3)")
 )
 
 // The secret's fields that this release reads.

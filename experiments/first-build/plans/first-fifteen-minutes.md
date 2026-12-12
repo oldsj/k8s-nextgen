@@ -12,6 +12,12 @@ Sizes are **S** (one build and one check, a few hours of one builder) and **M** 
 
 **Numbers given out after the plan was written.** Release 9 and node protocol version 13 went to a route narrowed to groups ([home-cluster.md](home-cluster.md), slice 1.3), which carries a release 8 store forward. The seed changes of this plan, of [two-tenants.md](two-tenants.md) and of [lose-the-machine.md](lose-the-machine.md) are built together by one builder as **release 10**, and their node protocol changes as **version 14**, in one slice that lands first ("the shapes of release 10"); it allocates every placeholder code of the three plans and writes them here. Where this plan says a release 8 store is refused, read: the store of the release before.
 
+Built as [release-10-shapes.md](release-10-shapes.md): release 10 carries a release 9 store forward in one finalize entry, since the two controller declarations the plans ask for are left to the slices that build their controllers (its section 3). The codes given out:
+
+- `R02XA` is **R0215** (certificate cluster outside the cluster's own domain) and `R02XB` is **R0216** (certificate shared under it), both declared on `route`; `R02XC` is **R0704** (the gateway's address is not on its node), declared on `gateway`. Slice 5 raises all three.
+- **P0408**: a `sign_in` is written only by `sign-in admit`. Release 10 refuses every write with it.
+- **P0525**: a value declared and not built (shared by the three plans). `certificates: cluster` is refused with the domain's own R0403 until slice 5, and `who: members` with R0205, as before, until slice 7.
+
 ## Where the build stands against the outcome
 
 | Part of the outcome | Today |

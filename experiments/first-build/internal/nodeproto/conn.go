@@ -58,6 +58,16 @@ const (
 	// below it.
 	GroupsSince = 13
 
+	// BuiltInSince, TenantSince and BackupSince are the first protocol version that carries
+	// release 10's shapes (plans/release-10-shapes.md): a gateway's built-in sign-in
+	// (SignIn.built_in) and a members route (Route.members); an instance's tenant path
+	// (Assignment.tenant); and a volume's backup and restore orders and the node's runs
+	// (Volume.backup, Volume.restore, Report.backups). Release 10 fills none of them. The slice
+	// that fills one withholds it from a session below its version, as GroupsSince does.
+	BuiltInSince = 14
+	TenantSince  = 14
+	BackupSince  = 14
+
 	// BindingLabel and BindingSize are RFC 9266's tls-exporter channel binding: the TLS
 	// connection's exporter value under this label, with an empty context, 32 bytes. The
 	// hello's proof signs it (protocol 10), so a proof made on one TLS connection fails on any

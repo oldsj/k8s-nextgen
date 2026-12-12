@@ -480,6 +480,14 @@ var SeedPins = map[int]string{
 	// optional list with an empty default that no controller reads. Nothing else in the seed
 	// changes, so a release 8 store is carried forward by one finalize entry.
 	9: "sha256:fa29b3f39356c1b73eb4fd6780dd5de96d104e77de5d4adb58e2c4fc1c0b7ef6",
+	// Release 10's shapes (plans/release-10-shapes.md), for three plans at once: a domain's
+	// certificates may be cluster; a grant's role may be reader; the tenant gains hostnames
+	// and memory; the volume gains backup, backup_every, backup_keep and from_backup; three new
+	// kinds, sign_in and backup_target (declared) and volume_backup (a decision); and the diagnoses
+	// R0215 to R0220, R0307 to R0309, R0704 and R0901 to R0904. Each is on the compatible list
+	// and no controller's declaration changes, so a release 9 store is carried forward by one
+	// finalize entry. Plan refuses what is declared and not built (admission/shapes10.go).
+	10: "sha256:53280be29448d421cf770f5d3a6ca0809bddc671fba73009b45cd513ae618cf5",
 }
 
 // SeedHash is "sha256:" and the hex SHA-256 of the seed's canonical form.

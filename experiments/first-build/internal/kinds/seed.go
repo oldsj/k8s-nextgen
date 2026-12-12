@@ -68,7 +68,10 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"description","type":{"base":"string","max_len":1024},"effect":"live"},
 		{"name":"gateway","type":{"base":"ref","ref":"gateway"},"effect":"live"},
 		{"name":"write_budget","type":{"base":"int","min":0,"max":1099511627776},"default":0,"effect":"live"},
-		{"name":"decision_budget","type":{"base":"int","min":0,"max":1099511627776},"default":0,"effect":"live"}]}`},
+		{"name":"decision_budget","type":{"base":"int","min":0,"max":1099511627776},"default":0,"effect":"live"},
+		{"name":"hostnames","type":{"base":"list","elem":{"base":"string","max_len":253}},"default":[],"effect":"live"},
+		{"name":"memory","type":{"base":"quantity","unit":"bytes","min":0,"max":17592186044416},"default":0,"effect":"live"}],
+		"diagnoses":` + tenantDiagnoses + `}`},
 	// Actors and grants (foundation slice 1). An actor object's name is its identity as text,
 	// so a person, an agent and a node may share a display name, and an agent's name is
 	// unique only under its person. "for" and a grant's "actor" and "tenant" hold identities
@@ -80,7 +83,7 @@ var seedKinds = []struct{ name, def string }{
 	{"grant", `{"class":"declared","converges":"commit","fields":[
 		{"name":"actor","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
 		{"name":"tenant","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
-		{"name":"role","type":{"base":"enum","values":["admin","node"]},"required":true,"effect":"live"}]}`},
+		{"name":"role","type":{"base":"enum","values":["admin","node","reader"]},"required":true,"effect":"live"}]}`},
 	// A node (plans/typed-references.md, slice 4): an object in the root tenant named by its
 	// node name, so a gateway can refer to it. actor holds the node actor's identity as text,
 	// as a grant's actor does. Only enrolment writes it: it puts one for each node token line
@@ -136,7 +139,11 @@ var seedKinds = []struct{ name, def string }{
 	{"volume", `{"class":"declared","converges":"commit","fields":[
 		{"name":"class","type":{"base":"enum","values":["portable","pinned","shared"]},"required":true,"effect":"replace"},
 		{"name":"size","type":{"base":"quantity","unit":"bytes","min":67108864,"max":17592186044416},"required":true,"effect":"replace"},
-		{"name":"replacements","type":{"base":"int","min":0},"default":0,"effect":"live"}],
+		{"name":"replacements","type":{"base":"int","min":0},"default":0,"effect":"live"},
+		{"name":"backup","type":{"base":"enum","values":["on","off"]},"default":"on","effect":"live"},
+		{"name":"backup_every","type":{"base":"quantity","unit":"duration","min":60000,"max":2592000000},"default":"24h","effect":"live"},
+		{"name":"backup_keep","type":{"base":"int","min":1,"max":10000},"default":14,"effect":"live"},
+		{"name":"from_backup","type":{"base":"string","max_len":128},"default":"","effect":"live"}],
 		"diagnoses":` + volumeDiagnoses + `}`},
 	// The edge (plans/home-trial.md, slice 3). Gateways and certificate providers live in the
 	// root tenant. A route's gateway and a tenant's gateway are references (release 3,
@@ -170,7 +177,7 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"credential","type":{"base":"ref","ref":"secret"},"effect":"live"},
 		{"name":"dns_server","type":{"base":"string","max_len":255},"default":"","effect":"live"},
 		{"name":"dns_key_name","type":{"base":"string","max_len":253},"default":"","effect":"live"},
-		{"name":"certificates","type":{"base":"enum","values":["dns-challenge","none"]},"default":"dns-challenge","effect":"live"},
+		{"name":"certificates","type":{"base":"enum","values":["dns-challenge","none","cluster"]},"default":"dns-challenge","effect":"live"},
 		{"name":"certificates_dns","type":{"base":"enum","values":["rfc2136","cloudflare"]},"effect":"live"},
 		{"name":"certificates_credential","type":{"base":"ref","ref":"secret"},"effect":"live"},
 		{"name":"records","type":{"base":"enum","values":["none","dns"]},"default":"none","effect":"live"},
@@ -371,6 +378,55 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"zone","type":{"base":"string","max_len":253},"required":true,"effect":"live"},
 		{"name":"for","type":{"base":"string","max_len":512},"default":"","effect":"live"},
 		{"name":"status","type":{"base":"enum","values":["kept","removed"]},"required":true,"effect":"live"}]}`},
+	// Release 10's shapes (plans/release-10-shapes.md). Each is declared and not built: plan
+	// refuses what is not built (admission/shapes10.go), and nothing reads the rest yet.
+	//
+	// A browser's sign-in at a gateway with no identity provider (plans/first-fifteen-minutes.md,
+	// decisions 4 and 6), in the root tenant: person is the actor's identity as text, as a
+	// grant's actor; code is the eight characters the gateway showed that browser; made and ends
+	// are RFC 3339. Only `sign-in admit` writes one (P0408); this release has no admit path, so
+	// every write is refused.
+	{"sign_in", `{"class":"declared","converges":"commit","fields":[
+		{"name":"person","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
+		{"name":"code","type":{"base":"string","max_len":16},"required":true,"effect":"live"},
+		{"name":"made","type":{"base":"string","max_len":40},"required":true,"effect":"live"},
+		{"name":"ends","type":{"base":"string","max_len":40},"required":true,"effect":"live"}]}`},
+	// Where volumes' backups go (plans/lose-the-machine.md, "The shape"): one for a cluster,
+	// named default, in the root tenant. A restic REST server at an https address; credential
+	// names a secret with username and password that may write and read, and not delete; ca is
+	// the authority of a target with a private certificate; continues is the identity of an
+	// earlier store whose backups this store carries on from. Refused as not built (P0525)
+	// until controller:backups runs.
+	{"backup_target", `{"class":"declared","converges":"commit","fields":[
+		{"name":"protocol","type":{"base":"enum","values":["restic-rest"]},"default":"restic-rest","effect":"live"},
+		{"name":"address","type":{"base":"string","max_len":2048},"required":true,"effect":"live"},
+		{"name":"credential","type":{"base":"ref","ref":"secret"},"required":true,"effect":"live"},
+		{"name":"ca","type":{"base":"string","max_len":16384},"default":"","effect":"live"},
+		{"name":"continues","type":{"base":"string","max_len":36},"default":"","effect":"live"}],
+		"diagnoses":` + backupTargetDiagnoses + `}`},
+	// One volume's backups, the step record controller:backups will keep (ADR 0030): the newest
+	// good backup (its identifier at the target, when it was taken, its size) and how many the
+	// target lists; the run ordered and when; failures in a row and the last error; the next
+	// due time, due_ms, in ms on the wall clock (Unix time), unlike the running clock's due_ms
+	// of other decisions; and, for a volume made from a backup, which backup, when it was taken
+	// and which store wrote it. No controller declares it writes volume_backup yet, so nothing
+	// can. It is not named backup, the plan's name, since a tenant may already hold a kind of
+	// that name (examples/typed-refs declares one), and a seed kind's name held below the root
+	// refuses a store at the raise.
+	{"volume_backup", `{"class":"decision","converges":"commit","fields":[
+		{"name":"volume","type":{"base":"string","max_len":36},"required":true,"indexed":true,"effect":"live"},
+		{"name":"newest","type":{"base":"string","max_len":128},"default":"","effect":"live"},
+		{"name":"newest_at","type":{"base":"string","max_len":40},"default":"","effect":"live"},
+		{"name":"newest_bytes","type":{"base":"int","min":0},"default":0,"effect":"live"},
+		{"name":"listed","type":{"base":"int","min":0},"default":0,"effect":"live"},
+		{"name":"run","type":{"base":"string","max_len":36},"default":"","effect":"live"},
+		{"name":"run_at","type":{"base":"string","max_len":40},"default":"","effect":"live"},
+		{"name":"failures","type":{"base":"int","min":0},"default":0,"effect":"live"},
+		{"name":"last_error","type":{"base":"string","max_len":1024},"default":"","effect":"live"},
+		{"name":"due_ms","type":{"base":"int","min":0},"default":0,"effect":"live"},
+		{"name":"made_from","type":{"base":"string","max_len":128},"default":"","effect":"live"},
+		{"name":"made_from_at","type":{"base":"string","max_len":40},"default":"","effect":"live"},
+		{"name":"made_from_store","type":{"base":"string","max_len":36},"default":"","effect":"live"}]}`},
 }
 
 // A secret reference (design.md, "Secrets"): the secret's name, one field or the whole secret,
@@ -535,7 +591,22 @@ const volumeDiagnoses = `[
 	          {"name":"node","type":{"base":"string"},"required":true},{"name":"other","type":{"base":"string"},"required":true},
 	          {"name":"other_node","type":{"base":"string"},"required":true}],
 	 "message":"{workload} attaches pinned volume {volume} on node {node} and pinned volume {other} on node {other_node}; it can run on only one node",
-	 "help":"attach volumes that are on one node, or split {workload} in two"}]`
+	 "help":"attach volumes that are on one node, or split {workload} in two"},
+	{"code":"R0307","title":"the volume has no good backup newer than one period",
+	 "facts":[{"name":"volume","type":{"base":"string"},"required":true},{"name":"target","type":{"base":"string"},"required":true},
+	          {"name":"newest","type":{"base":"string"},"required":true},{"name":"age","type":{"base":"string"},"required":true},
+	          {"name":"period","type":{"base":"string"},"required":true},{"name":"failures","type":{"base":"int"}},{"name":"line","type":{"base":"string"}}],
+	 "message":"the newest good backup of {volume} at {target} was made {newest}, {age} ago, and it is backed up every {period}\n{failures} runs in a row failed\nthe node said: {line}",
+	 "help":"see why the runs fail: the node's line, the target's reach and its credential; the diagnosis ends at the next good backup"},
+	{"code":"R0308","title":"the volume's newest backup was written by another store",
+	 "facts":[{"name":"volume","type":{"base":"string"},"required":true},{"name":"store","type":{"base":"string"},"required":true},
+	          {"name":"newest","type":{"base":"string"},"required":true}],
+	 "message":"the newest backup of {volume} at the target was written by store {store}, at {newest}, and this store does not carry on from it; no backup is sent",
+	 "help":"if this store replaces store {store}, run nextgen backup continue, whose plan names every volume it lets write; if both run, give this store another target"},
+	{"code":"R0309","title":"the volume is already made",
+	 "facts":[{"name":"volume","type":{"base":"string"},"required":true},{"name":"node","type":{"base":"string"},"required":true}],
+	 "message":"{volume} is already made on node {node}; from_backup is read only when a node first makes a volume",
+	 "help":"remove from_backup, or run nextgen volume replace --empty, which acknowledges the data lost, in the same changeset"}]`
 
 // ACMEDirectory is a certificate provider's default directory: the ACME CA's production one.
 const ACMEDirectory = "https://acme-v02.api.letsencrypt.org/directory"
@@ -607,7 +678,25 @@ const routeDiagnoses = `[
 	 "facts":[{"name":"host","type":{"base":"string"},"required":true},{"name":"domain","type":{"base":"string"},"required":true},
 	          {"name":"tenant","type":{"base":"string"},"required":true}],
 	 "message":"{host} is the apex of domain {domain}, whose records half writes the cluster's DNS records; a route in tenant {tenant} may not claim it",
-	 "help":"put the route in the root tenant, or use a host one label below {domain}"}]`
+	 "help":"put the route in the root tenant, or use a host one label below {domain}"},
+	{"code":"R0215","title":"certificate cluster outside the cluster's own domain",
+	 "facts":[{"name":"host","type":{"base":"string"},"required":true},{"name":"domain","type":{"base":"string"},"required":true}],
+	 "message":"{host} is not under {domain}, the cluster's own domain, and the cluster authority's root vouches only for names under it",
+	 "help":"move the route under {domain}, or declare a domain for {host} with its DNS method and drop the certificate line"},
+	{"code":"R0216","title":"certificate shared under the cluster's own domain",
+	 "facts":[{"name":"host","type":{"base":"string"},"required":true},{"name":"domain","type":{"base":"string"},"required":true}],
+	 "message":"{host} is under {domain}, whose certificates come from the cluster authority, and the route says certificate: shared",
+	 "help":"add certificate: \"cluster\" to the route; it says that a browser warns until the cluster's root is trusted"},
+	{"code":"R0217","title":"the host is under a name given to another tenant",
+	 "facts":[{"name":"host","type":{"base":"string"},"required":true},{"name":"suffix","type":{"base":"string"},"required":true},
+	          {"name":"tenant","type":{"base":"string"},"required":true}],
+	 "message":"{host} is under {suffix}, which is given to tenant {tenant}",
+	 "help":"route {host} from tenant {tenant} or a tenant below it, or choose a host outside {suffix}"},
+	{"code":"R0218","title":"the tenant routes outside the names given to it",
+	 "facts":[{"name":"host","type":{"base":"string"},"required":true},{"name":"tenant","type":{"base":"string"},"required":true},
+	          {"name":"suffixes","type":{"base":"list","elem":{"base":"string"}},"required":true}],
+	 "message":"tenant {tenant} may route only under the names given to it, and {host} is under none of them\nthe names: {suffixes}",
+	 "help":"choose a host under one of the names, or ask whoever writes tenant {tenant}'s object in its parent to give it another"}]`
 
 // gatewayDiagnoses are the gateway kind's. Plan raises each one and refuses the change.
 const gatewayDiagnoses = `[
@@ -628,7 +717,48 @@ const gatewayDiagnoses = `[
 	 "facts":[{"name":"host","type":{"base":"string"},"required":true},{"name":"domain","type":{"base":"string"},"required":true},
 	          {"name":"tenant","type":{"base":"string"},"required":true}],
 	 "message":"{host} is the apex of domain {domain}, whose records half writes the cluster's DNS records; a route in tenant {tenant} may not claim it",
-	 "help":"put the route in the root tenant, or use a host one label below {domain}"}]`
+	 "help":"put the route in the root tenant, or use a host one label below {domain}"},
+	{"code":"R0704","title":"the gateway's address is not on its node",
+	 "facts":[{"name":"gateway","type":{"base":"string"},"required":true},{"name":"node","type":{"base":"string"},"required":true},
+	          {"name":"address","type":{"base":"string"},"required":true},{"name":"addresses","type":{"base":"list","elem":{"base":"string"}}}],
+	 "message":"gateway {gateway} is declared at {address}, which node {node} does not hold, so nothing is served there\nthe node holds: {addresses}",
+	 "help":"set the gateway's address to one node {node} holds; a machine whose address changed serves nothing until the gateway is changed"}]`
+
+// tenantDiagnoses are the tenant kind's (plans/two-tenants.md, G3): plan raises each one and
+// refuses the change to the tenant object.
+const tenantDiagnoses = `[
+	{"code":"R0219","title":"the tenant's name is not inside a name given to its parent",
+	 "facts":[{"name":"suffix","type":{"base":"string"},"required":true},{"name":"tenant","type":{"base":"string"},"required":true},
+	          {"name":"parent","type":{"base":"string"},"required":true},{"name":"given","type":{"base":"list","elem":{"base":"string"}}}],
+	 "message":"{suffix} is not under a name given to tenant {parent}, the parent of tenant {tenant}\nthe names given to {parent}: {given}",
+	 "help":"give tenant {tenant} a name under one given to {parent}, or give {parent} the name first"},
+	{"code":"R0220","title":"another tenant's route is under the name",
+	 "facts":[{"name":"suffix","type":{"base":"string"},"required":true},{"name":"route","type":{"base":"string"},"required":true},
+	          {"name":"tenant","type":{"base":"string"},"required":true}],
+	 "message":"route {route} of tenant {tenant} is live under {suffix}",
+	 "help":"move or delete route {route} first, or give a narrower name"}]`
+
+// backupTargetDiagnoses are the backup target's (plans/lose-the-machine.md). Plan raises R0902
+// and R0903 and refuses the change; R0904 is a refused delete (L2); R0901 is opened by
+// controller:backups once it runs (L1).
+const backupTargetDiagnoses = `[
+	{"code":"R0901","title":"the store's own backup at the target is too old",
+	 "facts":[{"name":"target","type":{"base":"string"},"required":true},{"name":"newest","type":{"base":"string"},"required":true},
+	          {"name":"age","type":{"base":"string"},"required":true},{"name":"period","type":{"base":"string"},"required":true},{"name":"error","type":{"base":"string"}}],
+	 "message":"the store's own newest backup at {target} was made {newest}, {age} ago, and the timer runs every {period}\nthe last run said: {error}",
+	 "help":"see the backup timer's unit on the control plane's machine, and whether the target answers; the diagnosis ends at the next backup the target lists"},
+	{"code":"R0902","title":"a cluster has one backup target, named default",
+	 "facts":[{"name":"name","type":{"base":"string"},"required":true}],
+	 "message":"a cluster has one backup target in this release, named default, and this one is named {name}",
+	 "help":"name it default, or change the target named default"},
+	{"code":"R0903","title":"the backup target's address is not https",
+	 "facts":[{"name":"address","type":{"base":"string"},"required":true}],
+	 "message":"{address} is not an https address; backups and their credential go only over TLS",
+	 "help":"give the address as https://HOST[:PORT][/PATH]; for a target with a private certificate, put its authority in ca"},
+	{"code":"R0904","title":"volumes are backed up to the target",
+	 "facts":[{"name":"count","type":{"base":"int"},"required":true},{"name":"volumes","type":{"base":"list","elem":{"base":"string"}},"required":true}],
+	 "message":"{count} volumes are backed up to the target, which this change deletes\nthe volumes: {volumes}",
+	 "help":"set backup: off on each volume first, or keep the target; the backups already made stay at the target either way"}]`
 
 // identityProviderDiagnoses are the identity provider kind's. Plan raises R0605 and refuses
 // the change. controller:sign-in opens R0601 to R0604 on the object when it cannot read the

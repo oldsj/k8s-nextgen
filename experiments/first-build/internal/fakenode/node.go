@@ -55,6 +55,7 @@ type Node struct {
 	last        map[ident.ID]string // each execution's signature at the last Changed
 	dieAt       time.Time
 	missing     map[ident.ID]string // volumes the last SyncVolumes found missing, with why
+	backups     backupState         // the backup runs the node answers (backups.go)
 }
 
 // Adopted is an instance found in the state directory when the node opened.
@@ -332,11 +333,11 @@ func (n *Node) ctx() evalCtx {
 
 // Changed gives the inventory at now, and whether any execution changed since the last call:
 // its state, readiness, exit, pull error, ports or the set of executions itself. Durations that
-// count up are not changes.
+// count up are not changes. A backup run that appears, changes or goes is a change too.
 func (n *Node) Changed(now time.Time) ([]nodeproto.Execution, bool) {
 	inv := n.Inventory(now)
 	sig := map[ident.ID]string{}
-	changed := false
+	changed := n.backupsChanged()
 	for _, e := range inv {
 		s := signature(e)
 		sig[e.Instance] = s

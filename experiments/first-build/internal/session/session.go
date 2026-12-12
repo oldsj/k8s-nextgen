@@ -74,6 +74,10 @@ type Options struct {
 		ReadVersion(ctx context.Context, tenant, name string, n int64) ([]byte, error)
 		ReadFields(ctx context.Context, tenant, name string, n int64) (map[string][]byte, error)
 	}
+	// BackupKey is a volume's repository key and its identifier, sent with each backup order
+	// (backups.go). Nil sends the order with neither: the secret file offers no way yet to
+	// derive it (secrets.BackupRepoKey takes the root key, which the file does not give out).
+	BackupKey func(tenantPath, volume string) (key []byte, keyID string, err error)
 }
 
 // Registry holds every node's session state.
@@ -134,6 +138,9 @@ type node struct {
 	// (Registry.startAt) stands for it. Held in memory only (plans/node-link.md, decision 8 A),
 	// so a restart moves it to the restart.
 	seen time.Time
+	// backupSaid is each backup run whose order was withheld and said so in the log, while
+	// the run is ordered (backups.go), so it is said once.
+	backupSaid map[ident.ID]bool
 }
 
 // helloFacts are what the current session's Hello said about the node, for `node` and placement.

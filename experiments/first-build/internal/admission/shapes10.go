@@ -76,23 +76,17 @@ func checkShapes10(root store.Tenant, objs []*pending, add func(kinds.Rejection)
 			if pd.kr.Tenant != root.ID {
 				continue
 			}
-			refused := false
+			// A target that passes these checks is accepted: controller:backups runs on it
+			// (plans/lose-the-machine.md, L1).
 			if pd.row.Tenant != root.ID {
 				add(kinds.Rejection{Code: CodeRootOnly, Object: name,
 					Message: "a backup_target lives in the root tenant: one target holds the backups of every tenant's volumes"})
-				refused = true
 			}
 			if name != "default" {
 				refuseDeclared(pd.kr, name, "", "R0902", map[string]string{"name": name}, add)
-				refused = true
 			}
 			if addr := view.FStr(pd.kr, o, kinds.BackupTargetAddress); !httpsAddress(addr) {
 				refuseDeclared(pd.kr, name, "address", "R0903", map[string]string{"address": addr}, add)
-				refused = true
-			}
-			if !refused {
-				add(kinds.Rejection{Code: CodeNotBuilt, Object: name,
-					Message: "a backup target is declared and not built in release 10: nothing backs a volume up until controller:backups runs (plans/lose-the-machine.md, L1), so a target is refused rather than accepted and left silent"})
 			}
 		}
 	}

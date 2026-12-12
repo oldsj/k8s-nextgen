@@ -109,13 +109,35 @@ const feedStoppedAfter = 10 * time.Second
 // wait is a due time one controller registered for one object. It is kept in memory and
 // rebuilt at a start: each controller's start invocation registers it again from the store.
 type wait struct {
-	at     time.Duration // on the cluster's running clock
-	kind   string        // the kind and field that hold the due time
+	at time.Duration // on the cluster's running clock
+	// wall is the due time on the wall clock, for a due time whose clock is wall
+	// (controller:backups): it passes at that wall time whatever the running clock does, and
+	// at is only the running time it was computed to be, for explain's order. Zero for a due
+	// time on the running clock.
+	wall   time.Time
+	kind   string // the kind and field that hold the due time
 	field  string
 	form   string
 	reason string
 	name   string
 	timer  *time.Timer
+}
+
+// left is how long until the wait's due time passes.
+func (w *wait) left(c *Controllers) time.Duration {
+	if !w.wall.IsZero() {
+		return time.Until(w.wall)
+	}
+	return w.at - time.Duration(c.running())
+}
+
+// due is the trigger the wait invokes the controller with.
+func (w *wait) due() entry.Trigger {
+	t := entry.Trigger{Kind: entry.TriggerDue, DueKind: w.kind, DueField: w.field, DueForm: w.form, Clock: "running", DueAt: w.at.Milliseconds()}
+	if !w.wall.IsZero() {
+		t.Clock, t.DueAt = "wall", w.wall.UnixMilli()
+	}
+	return t
 }
 
 // fault is one test fault: NEXTGEN_TEST_CONTROLLER_FAULT, read only with NEXTGEN_TEST_HOOKS=1.
@@ -274,7 +296,7 @@ func (c *Controllers) load(v store.View) error {
 	r.places, _ = kinds.Order(ds)
 	fns := map[string]func(*invocation) error{"instances": c.reconcileInstance, "outcomes": c.reconcileOutcome,
 		"diagnoses": c.reconcileDiagnosis, "retirement": c.reconcileRetirement,
-		"secrets": c.reconcileSecret, "sign-in": c.reconcileSignIn}
+		"secrets": c.reconcileSecret, "sign-in": c.reconcileSignIn, "backups": c.reconcileBackup}
 	for _, name := range r.places {
 		for _, s := range stored {
 			if s.Name != name || s.Runs != kinds.RunsRuntime {
@@ -553,7 +575,7 @@ func (c *Controllers) invoke(ctx context.Context, ctl *controller, obj ident.ID,
 		// The invocation decided nothing and registered nothing: its due time stands.
 		r.mu.Lock()
 		if w := in.prev; w != nil && r.waits[p] == nil {
-			w.timer.Reset(max(w.at-time.Duration(c.running()), 0))
+			w.timer.Reset(max(w.left(c), 0))
 			r.waits[p] = w
 		}
 		if behind {
@@ -580,9 +602,8 @@ func (c *Controllers) invoke(ctx context.Context, ctl *controller, obj ident.ID,
 	began := c.noteHold(p, in)
 	if w := in.next; w != nil {
 		w.name = in.o.Name
-		d := w.at - time.Duration(c.running())
-		due := entry.Trigger{Kind: entry.TriggerDue, DueKind: w.kind, DueField: w.field, DueForm: w.form, Clock: "running", DueAt: w.at.Milliseconds()}
-		w.timer = time.AfterFunc(max(d, 0), func() { c.trigger(ctl.name, obj, due, false) })
+		due := w.due()
+		w.timer = time.AfterFunc(max(w.left(c), 0), func() { c.trigger(ctl.name, obj, due, false) })
 		r.waits[p] = w
 	}
 	r.mu.Unlock()
@@ -753,8 +774,8 @@ func (in *invocation) decide(d admission.Decision) error {
 		if later {
 			return errLater
 		}
-		if w := in.prev; in.trig.Kind == entry.TriggerAudit && w != nil && w.at <= time.Duration(c.running()) {
-			in.trig = entry.Trigger{Kind: entry.TriggerDue, DueKind: w.kind, DueField: w.field, DueForm: w.form, Clock: "running", DueAt: w.at.Milliseconds()}
+		if w := in.prev; in.trig.Kind == entry.TriggerAudit && w != nil && w.left(c) <= 0 {
+			in.trig = w.due()
 		}
 		if in.trig.Kind == entry.TriggerAudit && !caught {
 			return errFeedBehind
@@ -817,6 +838,29 @@ func (in *invocation) waitUntil(at time.Duration, kind, field, form, reason stri
 	if in.next == nil || at < in.next.at {
 		in.next = &wait{at: at, kind: kind, field: field, form: form, reason: reason}
 	}
+}
+
+// waitWall registers a due time on the wall clock (a declared due time whose clock is wall):
+// it passes at the wall time at, whether or not the control plane ran in between, so a stop
+// does not move it. It is kept beside the running clock's due times by the running time it
+// is computed to be now, and the earliest is registered.
+func (in *invocation) waitWall(at time.Time, kind, field, form, reason string) {
+	run := time.Duration(in.running()) + at.Sub(in.wallNow())
+	if in.dry != nil {
+		in.dry.dues = append(in.dry.dues, wait{at: run, wall: at, kind: kind, field: field, form: form, reason: reason})
+	}
+	if in.next == nil || run < in.next.at {
+		in.next = &wait{at: run, wall: at, kind: kind, field: field, form: form, reason: reason}
+	}
+}
+
+// wallNow is the wall time as the controller's function reads it: the clock, or a what-if's
+// one reading of it.
+func (in *invocation) wallNow() time.Time {
+	if in.reading != nil {
+		return in.reading.wall
+	}
+	return time.Now()
 }
 
 // waitReport registers a due time computed from a report: the report must go on saying what
@@ -925,7 +969,12 @@ func (in *invocation) filesWithheld(inst ident.ID, gen int64) (session.Framed, b
 // EvidenceChanged invokes the controllers that read an observation a report has changed.
 func (c *Controllers) EvidenceChanged(ch evidence.Change) {
 	key := "i:" + ch.Instance.String()
-	if ch.Instance.IsZero() {
+	switch {
+	case ch.Observation == evidence.ObsVolumeBackup:
+		key = backupRunKey(ch.Volume)
+	case ch.Observation == evidence.ObsStoreBackup:
+		key = storeBackupKey
+	case ch.Instance.IsZero():
 		key = "v:" + ch.Node + "/" + ch.Volume.String()
 	}
 	c.observed(key, entry.Trigger{Kind: entry.TriggerReport, Observation: ch.Observation, Node: ch.Node, Session: ch.Session.String(), Seq: ch.Seq})
@@ -1048,13 +1097,14 @@ func (c *Controllers) scanAll(ctx context.Context, trig string) error {
 
 // ownObjects lists, for each controller that acts on named kinds of its own and on nothing
 // else, every object it acts on that is not retired: every secret for controller:secrets,
-// and every identity provider and route for controller:sign-in (plans/controllers.md, slice
-// 5). A scan invokes such a controller for these and for no other object. keep says whether
+// every identity provider and route for controller:sign-in (plans/controllers.md, slice 5),
+// and every volume and the backup target for controller:backups (plans/lose-the-machine.md,
+// L1). A scan invokes such a controller for these and for no other object. keep says whether
 // a scan takes an object.
 func (c *Controllers) ownObjects(v store.View, keep func(store.Object) bool) (map[string][]ident.ID, error) {
 	out := map[string][]ident.ID{}
-	secrets, signIn := c.rt.byName["secrets"] != nil, c.rt.byName["sign-in"] != nil
-	if !secrets && !signIn {
+	secrets, signIn, backups := c.rt.byName["secrets"] != nil, c.rt.byName["sign-in"] != nil, c.rt.byName["backups"] != nil
+	if !secrets && !signIn && !backups {
 		return out, nil
 	}
 	list := func(name string, tenant, kind ident.ID) error {
@@ -1077,6 +1127,20 @@ func (c *Controllers) ownObjects(v store.View, keep func(store.Object) bool) (ma
 		out["sign-in"] = []ident.ID{}
 		if err := list("sign-in", c.k.Root, c.k.IdentityProvider.Kind); err != nil {
 			return nil, err
+		}
+	}
+	// controller:backups: every volume, and the backup target (backups.go).
+	if backups {
+		out["backups"] = []ident.ID{}
+		if !c.bk.target.IsZero() {
+			if err := list("backups", c.k.Root, c.bk.target); err != nil {
+				return nil, err
+			}
+		}
+		for _, t := range ts {
+			if err := list("backups", t.ID, c.k.Volume.Kind); err != nil {
+				return nil, err
+			}
 		}
 	}
 	for _, t := range ts {
@@ -1112,8 +1176,10 @@ func (c *Controllers) lifted() {
 		c.o.Logf("controllers: the read after the hold was lifted failed: %v", err)
 		return
 	}
-	for _, id := range own["sign-in"] {
-		c.trigger("sign-in", id, entry.Trigger{Kind: entry.TriggerReset}, false)
+	for _, ctl := range []string{"sign-in", "backups"} {
+		for _, id := range own[ctl] {
+			c.trigger(ctl, id, entry.Trigger{Kind: entry.TriggerReset}, false)
+		}
 	}
 }
 
@@ -1221,12 +1287,17 @@ func (c *Controllers) Waits() []WaitInfo {
 	defer r.mu.Unlock()
 	out := []WaitInfo{}
 	for p, w := range r.waits {
-		out = append(out, WaitInfo{Controller: "controller:" + p.ctl, Object: w.name, ID: p.obj.String(), Kind: w.kind, Field: w.field,
-			Form: w.form, Clock: "running", AtMs: w.at.Milliseconds(), InMs: (w.at - now).Milliseconds(), Reason: w.reason})
+		wi := WaitInfo{Controller: "controller:" + p.ctl, Object: w.name, ID: p.obj.String(), Kind: w.kind, Field: w.field,
+			Form: w.form, Clock: "running", AtMs: w.at.Milliseconds(), InMs: (w.at - now).Milliseconds(), Reason: w.reason}
+		if !w.wall.IsZero() {
+			// A wall due time: at_ms is Unix time in ms, and the order below is by when it passes.
+			wi.Clock, wi.AtMs, wi.InMs = "wall", w.wall.UnixMilli(), time.Until(w.wall).Milliseconds()
+		}
+		out = append(out, wi)
 	}
 	sort.Slice(out, func(i, j int) bool {
-		if out[i].AtMs != out[j].AtMs {
-			return out[i].AtMs < out[j].AtMs
+		if out[i].InMs != out[j].InMs {
+			return out[i].InMs < out[j].InMs
 		}
 		return out[i].Controller+out[i].ID < out[j].Controller+out[j].ID
 	})

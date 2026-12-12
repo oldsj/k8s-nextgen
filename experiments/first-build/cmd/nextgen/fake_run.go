@@ -262,7 +262,8 @@ func (a *agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (code int, 
 	report := func(inv []nodeproto.Execution, now time.Time) bool {
 		a.seq++
 		r := nodeproto.Report{Session: sess, Seq: a.seq, Echo: echo, AssignVersion: version, Executions: inv,
-			Volumes: volumeReports(vols, lost, a.n.Held(), inv, volState), Gateways: gatewayReports(gws)}
+			Volumes: volumeReports(vols, lost, a.n.Held(), inv, volState), Gateways: gatewayReports(gws),
+			Backups: a.n.BackupRuns()}
 		if err := c.Send(nodeproto.Msg{Report: &r}); err != nil {
 			return false
 		}

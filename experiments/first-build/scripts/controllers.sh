@@ -615,7 +615,7 @@ if wants 2; then
 	# 1. The declarations and the order derived from them.
 	nx 0 controllers --order
 	ORDER=$(say "$OUT" | tr '\n' ' ')
-	[ "$(say "$OUT" | wc -l | tr -d ' ')" = 9 ] || fail "controllers --order does not list nine: $OUT"
+	[ "$(say "$OUT" | wc -l | tr -d ' ')" = 10 ] || fail "controllers --order does not list ten: $OUT"
 	inorder "the derived order" '^controller:instances$' '^controller:outcomes$' '^controller:retirement$'
 	inorder "the derived order" '^controller:diagnoses$' '^controller:outcomes$'
 	[ "$(say "$OUT" | tail -1)" = controller:retirement ] || fail "a controller runs after retirement: $OUT"

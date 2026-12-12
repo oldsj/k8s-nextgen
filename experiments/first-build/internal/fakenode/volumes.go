@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
@@ -26,7 +27,8 @@ func VolumeLost(name string) string {
 // missing ones, with why.
 func (n *Node) SyncVolumes(vols []nodeproto.Volume) map[ident.ID]string {
 	missing := map[ident.ID]string{}
-	n.noteOrders(vols) // release 10 sends none (shapes10.go)
+	n.syncBackups(vols, time.Now()) // backups.go
+	n.noteOrders(vols)              // shapes10.go
 	for _, v := range vols {
 		if v.State != "active" {
 			continue

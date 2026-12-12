@@ -320,13 +320,27 @@ func server(args []string) error {
 	if os.Getenv("NEXTGEN_TEST_HOOKS") == "1" {
 		secSvc.TestRemove = os.Getenv("NEXTGEN_TEST_SECRET_REMOVE")
 	}
+	// controller:backups (plans/lose-the-machine.md, L1). A test may shorten every volume's
+	// period and the store's backup timer's hour, with the test hooks on. The store's own
+	// backup.last, beside the store, is read every second: one small file.
+	var backups controllers.BackupOptions
+	if os.Getenv("NEXTGEN_TEST_HOOKS") == "1" {
+		if d, err := time.ParseDuration(os.Getenv("NEXTGEN_BACKUP_PERIOD")); err == nil && d > 0 {
+			backups.Period = d
+		}
+		if d, err := time.ParseDuration(os.Getenv("NEXTGEN_STORE_BACKUP_PERIOD")); err == nil && d > 0 {
+			backups.StoreHour = d
+		}
+	}
 	ctrls = controllers.New(controllers.Options{Timing: t, Store: s, Admit: adm, Evidence: ev, Sessions: reg, Budget: store.ScanBudget,
 		Buckets: buckets, Clock: clock, Logf: logf,
-		Certs: controllers.CertOptions{Secrets: secSvc, DNSAuthority: *dnsAuthority}, Secrets: secSvc, SecretsPeriod: secretsPeriod, SignIn: signIn})
+		Certs: controllers.CertOptions{Secrets: secSvc, DNSAuthority: *dnsAuthority}, Secrets: secSvc, SecretsPeriod: secretsPeriod, SignIn: signIn,
+		Backups: backups})
 	ev.OnChange = ctrls.EvidenceChanged
 	if err := ctrls.Start(ctx); err != nil {
 		return err
 	}
+	ev.WatchStoreBackup(ctx, filepath.Join(*dir, evidence.BackupLastName), time.Second)
 	// The decision counters, logged when they change, at most once a minute: the run's record of
 	// how often controllers met Q0101 and the longest a decision waited.
 	go func() {

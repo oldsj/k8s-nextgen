@@ -148,8 +148,11 @@ func (c *Controllers) dispatch(ctx context.Context, batch []store.Change) {
 		// sent at once, not at the next keepalive. A kick is a send on each session's channel of
 		// one: many rows in one burst make one assignment set per node, sent only to a node whose
 		// set changed.
+		// A volume's backup run ordered or ended, or the backup target changed, changes the
+		// orders a node is sent (plans/lose-the-machine.md, L1): sent at once too.
 		if chg.Op == entry.Tombstone || o.Kind == c.k.Workload.Kind || o.Kind == c.k.Instance.Kind ||
-			o.Kind == c.k.Route.Kind || o.Kind == c.k.Gateway.Kind || o.Kind == c.k.IdentityProvider.Kind || o.Kind == c.k.Tenant.Kind {
+			o.Kind == c.k.Route.Kind || o.Kind == c.k.Gateway.Kind || o.Kind == c.k.IdentityProvider.Kind || o.Kind == c.k.Tenant.Kind ||
+			(!o.Kind.IsZero() && (o.Kind == c.bk.record.Kind || o.Kind == c.bk.target)) {
 			c.o.Sessions.Kick()
 		}
 		c.mu.Lock()
@@ -301,6 +304,13 @@ func (c *Controllers) follow(read func() (store.View, error), kr kinds.KindRev, 
 		case "self":
 			next = cur
 		case "all":
+			if ctl.name == "backups" {
+				// Every object controller:backups acts on: every volume and the target.
+				if next, err = c.backupObjects(read); err != nil {
+					return nil, err
+				}
+				break
+			}
 			c.mu.Lock()
 			for id := range c.workloads {
 				next = append(next, id)

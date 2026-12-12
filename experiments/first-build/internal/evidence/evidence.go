@@ -93,7 +93,9 @@ type rec struct {
 // that declared the observation. A report that repeats what the last one said is not one.
 type Change struct {
 	// Observation is what changed: "instance.readiness" (an instance's readiness, state or
-	// execution), "instance.execution" (an execution's first counted end) or "volume.state".
+	// execution), "instance.execution" (an execution's first counted end), "volume.state", or
+	// a backup's (backups.go): "volume.backup" (a run's state) and "store.backup" (the store's
+	// own backup.last).
 	Observation string
 	// Stale: the change is that the last counted report, the one named here, passed FreshFor
 	// with none after it: the instance's readiness now reads unknown.
@@ -130,6 +132,11 @@ type Store struct {
 	flips map[ident.ID][]time.Time
 	// vols is each node's last reported volumes, by volume.
 	vols map[string]map[ident.ID]nodeproto.VolumeReport
+	// runs is each node's last reported backup and restore runs, by run (backups.go).
+	runs map[string]map[ident.ID]nodeproto.BackupRun
+	// storeBackup is what was last read of the store's own backup.last, and raw its bytes.
+	storeBackup StoreBackup
+	storeRaw    string
 	// OnChange is called, outside the lock, with each change of state a report showed.
 	OnChange func(Change)
 }

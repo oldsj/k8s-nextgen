@@ -491,7 +491,9 @@ var SeedPins = map[int]string{
 	// due on ends, so a release 8 or 9 store is refused at start (P0522). The shapes' first pin
 	// was sha256:53280be29448d421cf770f5d3a6ca0809bddc671fba73009b45cd513ae618cf5, which
 	// carried a release 9 store forward; no keeping install took it.
-	10: "sha256:614f44d8d2cd3e4a64236864287564056c53464273e3d01801dfaf35ee564744",
+	// Amended again (plans/lose-the-machine.md, L1): controller:backups is seeded, a tenth
+	// controller declaration, which also refuses a store of an earlier release (P0522).
+	10: "sha256:8b24b768f5f32fbe8e37fb700daf4b1f733f3fd77dcfc3738eef5cf731591f20",
 }
 
 // SeedHash is "sha256:" and the hex SHA-256 of the seed's canonical form.

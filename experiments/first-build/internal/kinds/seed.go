@@ -25,7 +25,7 @@ const ReleaseActor = "release"
 
 // Controllers are the release's controllers, seeded as actors of type controller. Each acts as
 // "controller:<name>".
-var Controllers = []string{"sessions", "instances", "outcomes", "diagnoses", "retirement", "certificates", "secrets", "sign-in", "records"}
+var Controllers = []string{"sessions", "instances", "outcomes", "diagnoses", "retirement", "certificates", "secrets", "sign-in", "records", "backups"}
 
 // Actor types, as the actor kind's type field holds them.
 const (

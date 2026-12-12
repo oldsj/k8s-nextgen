@@ -1,0 +1,475 @@
+#!/usr/bin/env bash
+# backup-schedule.sh: controller:backups on fake nodes (plans/lose-the-machine.md, slice L1; the
+# plan calls this script backup-fake.sh). The controller orders each volume's backup runs on a
+# period, the fake node answers each order from its script, and the controller opens R0307
+# [stale] on a volume whose backup is stale and R0901 [store-stale] on the backup target when
+# the store's own backup.last is old.
+#
+#   scripts/backup-schedule.sh
+#   NEXTGEN=/path/to/nextgen scripts/backup-schedule.sh      # a prebuilt binary
+#   BACKUP_PERIOD_S=5 scripts/backup-schedule.sh             # the period, in whole seconds (3)
+#
+# Everything runs on this machine: a server on loopback and a fake node. No machine is used.
+# PASS L1.9 (what-if) is not shown: what-if evaluates instances, diagnoses and outcomes only.
+#
+# It needs bash 3.2 and python3, prints each step's result, and on any failure prints the step
+# and exits 1. The server runs with the test hooks; an undeclared read by a controller fails it.
+#
+# What it relies on from nextgen:
+#   - the server's test settings NEXTGEN_BACKUP_PERIOD (every volume's period) and the file
+#     backup.last in its directory, read every second;
+#   - `get KIND NAME --tenant T [--field F] [--at INDEX]`, `decisions --from 1.0 --target ID`
+#     printing "INDEX controller:NAME ... REASON [ROWS]", `history --id ID`, `delete`,
+#     `status --field last|undeclared_reads`;
+#   - controller:backups's reasons: "orders run R", "run R made backup B", "run R failed: LINE",
+#     "opens error[R0307] ...", "R0307 ends", "opens error[R0901] ...", "R0901 ends";
+#   - the fake node's file DIR/backup-script (done, done-unlisted, failed:LINE, nothing) and its
+#     file DIR/orders, one line for each backup order it is sent (internal/fakenode/backups.go).
+set -u
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+P=${BACKUP_PERIOD_S:-3}
+SLACK=2 # seconds a controller may be late on a shared machine
+TMPROOT=${TMPDIR:-/tmp}
+TMPROOT=${TMPROOT%/}
+WORK=$(mktemp -d "$TMPROOT/backup-schedule.XXXXXX")
+BIN=${NEXTGEN:-$WORK/nextgen}
+TOK=$WORK/tokens
+D=$WORK/main A=$WORK/agent
+NODE=fake-a
+TARGET=https://backup.example.com/nextgen
+STEP="" PID="" NPID="" PASSED=0 OUT="" CODE=0 TOKEN_owner=""
+
+say() { printf '%s\n' "$*"; }
+step() { STEP=$1; say ""; say "== $1"; }
+fail() {
+	say "FAIL in step \"$STEP\": $*" >&2
+	[ -s "${NEXTGEN_READ_CHECK:-}" ] && say "a nested read of the store was reported: $NEXTGEN_READ_CHECK" >&2
+	say "work directory kept: $WORK" >&2
+	kill -TERM $$ 2>/dev/null
+	exit 1
+}
+trap 'exit 1' TERM
+export NEXTGEN_READ_CHECK=$WORK/nested-reads
+cleanup() {
+	local p
+	for p in $NPID $PID; do kill -TERM "$p" 2>/dev/null; done
+	sleep 0.3
+	for p in $NPID $PID; do kill -9 "$p" 2>/dev/null; done
+	wait 2>/dev/null
+	[ "$PASSED" = 1 ] && rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+start() {
+	local i=0
+	mkdir -p "$D"
+	rm -f "$D/nextgen.addr"
+	NEXTGEN_TEST_HOOKS=1 NEXTGEN_BACKUP_PERIOD=${P}s "$BIN" server --dir "$D" --tokens "$TOK" --secret-key "$D.secrets.key" >>"$D.out" 2>>"$D.err" &
+	PID=$!
+	until [ -f "$D/nextgen.addr" ]; do
+		kill -0 "$PID" 2>/dev/null || fail "server exited while starting: $(tail -3 "$D.err")"
+		i=$((i + 1))
+		[ $i -gt 300 ] && fail "server not ready within 30 s: $(tail -3 "$D.err")"
+		sleep 0.1
+	done
+}
+stop() {
+	kill -TERM "$PID" 2>/dev/null
+	wait "$PID" 2>/dev/null
+	PID=""
+}
+fake_up() {
+	mkdir -p "$A"
+	NEXTGEN_TOKEN="$(cat "$WORK/token.node")" "$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node "$NODE" --dir "$A" \
+		--script "app=listen:8080,early=listen:8081" >>"$WORK/fake.log" 2>&1 &
+	NPID=$!
+}
+fake_down() {
+	kill -TERM "$NPID" 2>/dev/null
+	wait "$NPID" 2>/dev/null
+	NPID=""
+}
+answer() { printf '%s\n' "$1" >"$A/backup-script"; } # what the fake node answers each new run
+nx() {
+	local want=$1
+	shift
+	OUT=$(NEXTGEN_TOKEN=$TOKEN_owner "$BIN" "$@" --dir "$D" 2>&1 </dev/null)
+	CODE=$?
+	[ "$want" = any ] || [ "$CODE" = "$want" ] || fail "nextgen $* exited $CODE, want $want: $OUT"
+}
+has() { case $OUT in *"$1"*) return 0 ;; esac; return 1; }
+need() { has "$1" || fail "${2:-output} lacks \"$1\": $OUT"; }
+lacks() { has "$1" && fail "${2:-output} has \"$1\": $OUT"; return 0; }
+inlog() {
+	local end=$((SECONDS + $1))
+	until grep -qF -- "$3" "$2" 2>/dev/null; do
+		[ "$SECONDS" -ge "$end" ] && fail "\"$3\" is not in $(basename "$2") after $1 s: $(tail -3 "$2")"
+		sleep 0.2
+	done
+}
+at() { local l; l=$(decs "$1" 0.0 | tail -1); say "${l%% *}" | grep -E "^[0-9]+\.[0-9]+$" || say 0.0; } # the newest decision about ID
+# decs ID FROM: the decisions about ID after index FROM (exclusive), one a line.
+decs() {
+	nx 0 decisions --from 1.0 --target "$1"
+	say "$OUT" | py after "$2"
+}
+# waitdec SECS ID FROM TEXT: until a decision about ID after FROM has TEXT; prints its line.
+waitdec() {
+	local end=$(($(date +%s) + $1)) l
+	while :; do
+		l=$(decs "$2" "$3" | grep -F -- "$4" | head -1)
+		[ -n "$l" ] && { say "$l"; return 0; }
+		[ "$(date +%s)" -ge "$end" ] && fail "no decision about $2 after $3 has \"$4\" within $1 s: $(decs "$2" "$3" | tail -4)"
+		sleep 0.1
+	done
+}
+field() { nx 0 get "$1" "$2" --tenant "$3" --field "$4"; say "$OUT"; }
+# diag NAME TENANT: the newest diagnosis of that name (identities sort by time); sets DID, and
+# FACTS and DSTATE from its fields.
+diag() {
+	nx 0 list diagnosis --tenant "$2"
+	DID=$(say "$OUT" | awk -v n="$1" '$1 == n { print $2 }' | sort | tail -1)
+	[ -n "$DID" ] || fail "no diagnosis named $1 in $2: $OUT"
+	nx 0 get --id "$DID"
+	FACTS=$(say "$OUT" | py getfield facts)
+	DSTATE=$(say "$OUT" | py getfield state)
+}
+fieldq() { nx any get "$1" "$2" --tenant "$3" --field "$4"; [ "$CODE" = 0 ] && say "$OUT"; } # empty when not there
+py() { python3 -I "$WORK/backup.py" "$@"; }
+
+cat >"$WORK/backup.py" <<'PY'
+import datetime, json, re, sys, time
+
+cmd, args = sys.argv[1], sys.argv[2:]
+
+def put(kind, name, fields):
+    return {"op": "put", "kind": kind, "name": name, "fields": fields}
+
+def out(*changes):
+    print(json.dumps({"changes": list(changes)}))
+
+def ts(s):
+    s = s.strip().strip('"')
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    m = re.match(r"^(.*T\d\d:\d\d:\d\d)(\.\d+)?(.*)$", s)
+    frac = (m.group(2) or ".0")[:7]
+    return datetime.datetime.fromisoformat(m.group(1) + frac + m.group(3)).timestamp()
+
+def idx(s):
+    a, b = s.split(".")
+    return (int(a), int(b))
+
+if cmd == "tenant":
+    out(put("tenant", args[0], {"description": "made by scripts/backup-schedule.sh"}))
+elif cmd == "target":  # target ADDRESS
+    out(put("backup_target", "default", {"address": args[0], "credential": "backup-target"}))
+elif cmd == "app":  # app: workload app mounting data (backed up) and cold (backup off)
+    out(put("volume", "data", {"class": "pinned", "size": "1Gi"}),
+        put("volume", "cold", {"class": "pinned", "size": "1Gi", "backup": "off"}),
+        put("workload", "app", {"image": "docker.io/library/busybox:1.37", "ports": [{"port": 8080}],
+                                "mounts": [{"volume": "data", "path": "/data"}, {"volume": "cold", "path": "/cold"}]}))
+elif cmd == "early":  # early: workload early mounting volume early
+    out(put("volume", "early", {"class": "pinned", "size": "1Gi"}),
+        put("workload", "early", {"image": "docker.io/library/busybox:1.37", "ports": [{"port": 8081}],
+                                 "mounts": [{"volume": "early", "path": "/early"}]}))
+elif cmd == "now":
+    print("%.3f" % time.time())
+elif cmd == "since":  # since T: seconds from T (a Unix time or RFC 3339) to now
+    t = float(args[0]) if re.match(r"^[0-9.]+$", args[0]) else ts(args[0])
+    print("%.2f" % (time.time() - t))
+elif cmd == "diff":  # diff A B: seconds from time A to time B
+    def any_t(s):
+        return float(s) if re.match(r"^[0-9.]+$", s) else ts(s)
+    print("%.3f" % (any_t(args[1]) - any_t(args[0])))
+elif cmd == "le":  # le A B: exit 0 when A <= B (numbers)
+    sys.exit(0 if float(args[0]) <= float(args[1]) else 1)
+elif cmd == "after":  # after INDEX: the decision lines on stdin after INDEX
+    for line in sys.stdin:
+        f = line.split(" ", 1)
+        if re.match(r"^\d+\.\d+$", f[0]) and idx(f[0]) > idx(args[0]):
+            sys.stdout.write(line)
+elif cmd == "secs":  # secs SPAN: "1h2m3s" or "450ms" in seconds
+    s, total = args[0], 0.0
+    for n, u in re.findall(r"(\d+)(ms|h|m|s)", s):
+        total += int(n) * {"h": 3600, "m": 60, "s": 1, "ms": 0.001}[u]
+    print("%.3f" % total)
+elif cmd == "getfield":  # getfield NAME: a field's value in get's output on stdin, unquoted
+    for line in sys.stdin:
+        m = re.match(r"^\s+\d+ (\S+)\s+(.*)$", line)
+        if m and m.group(1) == args[0]:
+            v = m.group(2).strip()
+            print(json.loads(v) if v.startswith('"') else v)
+            break
+elif cmd == "fact":  # fact NAME: a field of the facts JSON on stdin
+    print(json.loads(sys.stdin.read()).get(args[0], ""))
+elif cmd == "second":  # second T: T truncated to the second, as the facts write it
+    print(datetime.datetime.fromtimestamp(int(ts(args[0])), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+elif cmd == "last":  # last OK GOOD-AGE-S [ERROR]: a backup.last whose good run is GOOD-AGE-S old
+    now = time.time()
+    good = datetime.datetime.fromtimestamp(now - float(args[1]), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    this = datetime.datetime.fromtimestamp(now, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    ok = args[0] == "ok"
+    print(json.dumps({"time": good if ok else this, "index": "1.9", "id": "aa" * 32 if ok else "", "ok": ok,
+                      "error": "" if ok else args[2], "good_time": good, "good_id": "aa" * 32}))
+else:
+    sys.exit("backup.py: unknown command " + cmd)
+PY
+
+if [ -z "${NEXTGEN:-}" ]; then
+	(cd "$ROOT" && nice -n 19 go vet ./cmd/... ./internal/... && nice -n 19 go build -p 2 -o "$BIN" ./cmd/nextgen) || fail "go vet or go build"
+fi
+say "running on $(uname -s) $(uname -m), a period of $P s"
+
+# ======================================================================================
+step "0 A server, a tenant, the backup target and a fake node"
+TOKEN_owner=$("$BIN" token add --file "$TOK" --person owner --role admin | tail -1)
+"$BIN" token add --file "$TOK" --node "$NODE" | tail -1 >"$WORK/token.node"
+[ -n "$TOKEN_owner" ] && [ -s "$WORK/token.node" ] || fail "token add printed no token"
+start
+py tenant a >"$WORK/tenant.json"
+nx 0 apply -f "$WORK/tenant.json" --tenant root
+umask 077
+printf 'nextgen' >"$WORK/cred.user"
+printf 'not-a-real-password' >"$WORK/cred.pass"
+nx 0 secret set backup-target "username=@$WORK/cred.user" "password=@$WORK/cred.pass" --tenant root
+rm -f "$WORK/cred.user" "$WORK/cred.pass"
+fake_up
+inlog 30 "$WORK/fake.log" "welcomed "
+# Half of L1.8, before there is a target: volume early is made on the node, and for two periods
+# it is ordered nothing and has no diagnosis. (A target cannot be deleted in this stage, P0504,
+# so a volume with no target is shown before one is declared.)
+py early >"$WORK/early.json"
+nx 0 apply -f "$WORK/early.json" --tenant a
+nx 0 get volume early --tenant a --field id
+EID=$OUT
+inlog 30 "$WORK/fake.log" "volume a/early"
+sleep $((2 * P + 1))
+nx any get volume_backup early --tenant a
+[ "$CODE" != 0 ] || fail "volume early has a volume_backup record with no target: $OUT"
+[ -e "$A/orders" ] && fail "the fake node was sent an order with no target: $(cat "$A/orders")"
+decs "$EID" 0.0 | grep -F 'diagnosis' && fail "a diagnosis about volume early with no target"
+decs "$EID" 0.0 | grep -F 'controller:backups' && fail "controller:backups decided about volume early with no target"
+L18A="volume early, made with no target: in $((2 * P + 1)) s no volume_backup record, no order, no decision of controller:backups, no diagnosis"
+say "  $L18A"
+py target "$TARGET" >"$WORK/target.json"
+nx 0 plan -f "$WORK/target.json" --tenant root
+nx 0 apply -f "$WORK/target.json" --tenant root
+nx 0 get backup_target default --tenant root --field id
+TID=$OUT
+say "backup target $TARGET ($TID); fake node $NODE welcomed"
+
+# ======================================================================================
+step "L1.1 A volume with a target is ordered a run"
+T0=$(py now)
+py app >"$WORK/app.json"
+nx 0 apply -f "$WORK/app.json" --tenant a
+nx 0 get volume data --tenant a --field id
+VID=$OUT
+nx 0 get volume cold --tenant a --field id
+CID=$OUT
+end=$((SECONDS + P + 30))
+until NEWEST=$(fieldq volume_backup data a newest) && [ -n "$NEWEST" ] && [ "$NEWEST" != '""' ]; do
+	[ "$SECONDS" -ge "$end" ] && fail "volume data has no good backup $((P + 30)) s after its apply: $(decs "$VID" 0.0 | tail -3)"
+	sleep 0.2
+done
+FIRST=$(decs "$VID" 0.0 | grep -F ' orders run ' | head -1)
+FIDX=${FIRST%% *}
+nx 0 get volume_backup data --tenant a --at "$FIDX" --field run_at
+RUN0_AT=$OUT
+ORDERED=$(py diff "$T0" "$RUN0_AT")
+py le "$ORDERED" "$P" || fail "volume data's first run was ordered $ORDERED s after the apply, past one period ($P s): $FIRST"
+NEWEST_AT=$(field volume_backup data a newest_at)
+BYTES=$(field volume_backup data a newest_bytes)
+LISTED=$(field volume_backup data a listed)
+case $NEWEST in [0-9a-f]*) [ ${#NEWEST} = 64 ] || fail "newest is not a backup's identifier: $NEWEST" ;; *) fail "newest: $NEWEST" ;; esac
+py since "$NEWEST_AT" >/dev/null || fail "newest_at does not read as a time: $NEWEST_AT"
+[ "$BYTES" -gt 0 ] || fail "newest_bytes: $BYTES"
+nx 0 get volume_backup data --tenant a
+say "$OUT" | grep -E ' (newest|newest_at|newest_bytes|listed) ' | sed 's/^/  /'
+grep -F "backup a/data run" "$A/orders" | head -1 | sed 's/^/  the fake node noted: /'
+grep -qF " repository $TARGET/root.a.data" "$A/orders" || fail "the order names no repository $TARGET/root.a.data: $(head -2 "$A/orders")"
+say "PASS L1.1 a volume with a target is ordered a run within one period of being made, and get backup shows the newest good one's identifier, time and size (ordered $ORDERED s after the apply, period $P s; get volume_backup data: newest ${NEWEST:0:12}..., newest_at $NEWEST_AT, newest_bytes $BYTES, listed $LISTED)"
+
+# ======================================================================================
+step "L1.2 Five periods, five runs, one at a time"
+I0=$FIDX
+end=$((SECONDS + 6 * P + 20))
+while :; do
+	n=$(decs "$VID" "$I0" | grep -cF ' made backup ')
+	[ "$n" -ge 6 ] && break
+	[ "$SECONDS" -ge "$end" ] && fail "only $n good runs in $((6 * P + 20)) s: $(decs "$VID" "$I0" | tail -4)"
+	sleep 0.5
+done
+# Each decision about data from the first order: an order must follow the end of the run
+# before it, and come at least a period after the newest good backup's time.
+decs "$VID" 0.0 | grep -F 'controller:backups' >"$WORK/l12.txt"
+inflight="" prevgood="" k=0 gaps="" firstgood="" fifth=""
+while read -r line; do
+	ix=${line%% *}
+	case $line in *" made backup "* | *" failed: "* | *" ends"*) inflight="" ;; esac
+	case $line in *" made backup "*)
+		nx 0 get volume_backup data --tenant a --at "$ix" --field newest_at
+		prevgood=$OUT
+		[ -z "$firstgood" ] && firstgood=$OUT
+		;;
+	esac
+	case $line in *" orders run "*)
+		[ -z "$inflight" ] || fail "a run was ordered while run $inflight was in flight: $line"
+		inflight=$(say "$line" | sed -n 's/.* orders run \([0-9a-f]*\) .*/\1/p')
+		if [ -n "$prevgood" ]; then
+			nx 0 get volume_backup data --tenant a --at "$ix" --field run_at
+			g=$(py diff "$prevgood" "$OUT")
+			py le "$P" "$g" || fail "a run was ordered $g s after the newest good backup, earlier than a period ($P s): $line"
+			k=$((k + 1))
+			gaps="$gaps $g"
+			[ $k = 5 ] && fifth=$OUT
+		fi
+		;;
+	esac
+done <"$WORK/l12.txt"
+[ "$k" -ge 5 ] || fail "only $k runs after the first good backup: $(tail -4 "$WORK/l12.txt")"
+SPAN5=$(py diff "$firstgood" "$fifth")
+py le "$SPAN5" "$((5 * P + SLACK))" || fail "the fifth run after the first good backup was ordered $SPAN5 s after it, past five periods ($((5 * P)) s) and $SLACK s"
+say "  each run ordered after the newest good backup by (s):$gaps"
+say "PASS L1.2 over five periods there are five runs, one at a time, none earlier than a period after the last (the fifth ordered $SPAN5 s after the first good backup; $((5 * P)) s is five periods)"
+
+# ======================================================================================
+stale_open() { # stale_open WHAT FROM GOOD: waits for R0307 on data after FROM; sets FACTS, AGE
+	local l
+	l=$(waitdec $((2 * P + SLACK + 10)) "$VID" "$2" "opens error[R0307]")
+	diag data a
+	AGE=$(say "$FACTS" | py fact age)
+	AGE_S=$(py secs "$AGE")
+	py le "$AGE_S" "$((2 * P + SLACK))" || fail "$1: R0307 opened $AGE after the last good backup, past two periods ($((2 * P)) s) and $SLACK s: $l"
+	py le "$((2 * P - 1))" "$AGE_S" || fail "$1: R0307 opened $AGE after the last good backup, before two periods ($((2 * P)) s): $l"
+	[ "$(say "$FACTS" | py fact target)" = "$TARGET" ] || fail "$1: R0307's target: $FACTS"
+	[ "$(say "$FACTS" | py fact newest)" = "$(py second "$3")" ] || fail "$1: R0307's newest is not the last good backup's time $3: $FACTS"
+	say "  $l"
+	say "  facts: $FACTS"
+}
+# good_now: the newest good backup's time, once no run started under the old answer can finish.
+good_now() { sleep 0.3; field volume_backup data a newest_at; }
+
+step "L1.3 The node fails every run"
+FROM=$(at "$VID")
+answer "failed:the target refused the credential: 403 Forbidden"
+GOOD=$(good_now)
+stale_open "failed" "$FROM" "$GOOD"
+FAILS=$(say "$FACTS" | py fact failures)
+[ "${FAILS:-0}" -ge 1 ] || fail "R0307 says no run failed: $FACTS"
+case "$(say "$FACTS" | py fact line)" in *"403 Forbidden"*) ;; *) fail "R0307 does not carry the node's line: $FACTS" ;; esac
+say "PASS L1.3 the node fails every run from now: [stale] opens within two periods of the last good backup, and names the target, the newest good time and the node's line (opened $AGE after the last good backup at $GOOD; $FAILS runs failed; two periods are $((2 * P)) s)"
+
+# ======================================================================================
+step "L1.5 The next good run closes it"
+FROM=$(at "$VID")
+answer done
+CLOSE=$(waitdec $((P + SLACK + 5)) "$VID" "$FROM" "R0307 ends")
+say "  $CLOSE"
+nx 0 history --id "$DID"
+say "$OUT" | sed 's/^/  /' | head -40
+need "open" "the history of R0307"
+need "ended" "the history of R0307"
+need "ready" "the history of R0307"
+OPENED_IX=$(decs "$VID" 0.0 | grep -F "opens error[R0307]" | head -1)
+OPENED_IX=${OPENED_IX%% *}
+CLOSED_IX=${CLOSE%% *}
+L15="PASS L1.5 the next good run closes it, and history shows when it was open (R0307 $DID opened at index $OPENED_IX and ended ready at $CLOSED_IX)"
+
+# ======================================================================================
+step "L1.4 The node answers nothing"
+FROM=$(at "$VID")
+answer nothing
+GOOD=$(good_now)
+stale_open "silent" "$FROM" "$GOOD"
+# The run ordered a period after the last good one is counted failed a period after its order,
+# at about the moment R0307 opens, so the line is empty or says the node did not end it.
+LINE=$(say "$FACTS" | py fact line)
+case $LINE in "" | *"did not end run"*) ;; *) fail "R0307's line, for a node that answers nothing: $FACTS" ;; esac
+say "PASS L1.4 the node answers nothing: [stale] opens within the same bound (opened $AGE after the last good backup; the node's line: ${LINE:-none, as no run had yet been counted failed})"
+say "$L15"
+FROM=$(at "$VID")
+answer done
+waitdec $((P + SLACK + 5)) "$VID" "$FROM" "R0307 ends" | sed 's/^/  /'
+
+step "L1.3a A run done whose backup the target does not list is not good"
+FROM=$(at "$VID")
+answer done-unlisted
+GOOD=$(good_now)
+stale_open "unlisted" "$FROM" "$GOOD"
+case "$(say "$FACTS" | py fact line)" in *"does not list"*) ;; *) fail "R0307's line does not say the target lists nothing: $FACTS" ;; esac
+say "PASS L1.3a (added) a run the node reports done whose backup the target does not list is a failure: [stale] opens within the same bound (opened $AGE after the last good backup)"
+FROM=$(at "$VID")
+answer done
+waitdec $((P + SLACK + 5)) "$VID" "$FROM" "R0307 ends" | sed 's/^/  /'
+
+# ======================================================================================
+step "L1.6 The control plane is stopped for three periods"
+sleep 0.5
+GOOD=$(field volume_backup data a newest_at)
+FROM=$(at "$VID")
+fake_down
+stop
+say "  stopped the server and the fake node; the last good backup was at $GOOD"
+sleep $((3 * P))
+start
+UP=$(py now)
+L=$(waitdec $((P + 10)) "$VID" "$FROM" "opens error[R0307]")
+SEEN=$(py since "$UP")
+py le "$SEEN" "$P" || fail "R0307 was open $SEEN s after the server started, past one period: $L"
+decs "$VID" "$FROM" >"$WORK/l16.txt"
+grep -F ' made backup ' "$WORK/l16.txt" && fail "a run reported before the fake node came back"
+say "  $L"
+diag data a
+say "  facts: $FACTS"
+fake_up
+CLOSE=$(waitdec $((P + SLACK + 20)) "$VID" "$FROM" "R0307 ends")
+say "  after the fake node came back: $CLOSE"
+say "PASS L1.6 the control plane is stopped for three periods: at its start [stale] is open before any new run reports (open $SEEN s after the server was up, with the fake node still down; it ended at the first good run once the node came back)"
+
+# ======================================================================================
+step "L1.7 backup.last and R0901"
+FROM=$(at "$TID")
+py last failed 10800 "the backup target refused the store's run: 503 Service Unavailable" >"$D/backup.last.new"
+mv "$D/backup.last.new" "$D/backup.last"
+L=$(waitdec 10 "$TID" "$FROM" "opens error[R0901]")
+say "  $L"
+diag default root
+say "  facts: $FACTS"
+[ "$(say "$FACTS" | py fact target)" = "$TARGET" ] || fail "R0901's target: $FACTS"
+case "$(say "$FACTS" | py fact error)" in *"503"*) ;; *) fail "R0901 does not carry the run's line: $FACTS" ;; esac
+FROM=$(at "$TID")
+py last ok 5 >"$D/backup.last.new"
+mv "$D/backup.last.new" "$D/backup.last"
+L2=$(waitdec 10 "$TID" "$FROM" "R0901 ends")
+say "  $L2"
+say "PASS L1.7 backup.last older than its hour opens [store-stale] on the target; a newer one closes it (a good run 3 h old, the timer's hour 1 h: opened at ${L%% *}; a good run 5 s old: ended at ${L2%% *})"
+
+# ======================================================================================
+step "L1.8 A volume with backup off, and a volume with no target"
+# Volume cold, declared backup off and mounted beside data since L1.1, through every step above.
+nx any get volume_backup cold --tenant a
+[ "$CODE" != 0 ] || fail "volume cold has a volume_backup record: $OUT"
+grep -F "backup a/cold run" "$A/orders" && fail "volume cold was ordered a run"
+decs "$CID" 0.0 | grep -F 'diagnosis' && fail "a diagnosis about volume cold"
+decs "$CID" 0.0 | grep -F 'controller:backups' && fail "controller:backups decided about volume cold"
+# Volume early, once the target was declared, was backed up like data.
+nx 0 get volume_backup early --tenant a --field newest
+[ -n "$OUT" ] && [ "$OUT" != '""' ] || fail "volume early has no good backup since the target was declared"
+say "  $L18A; once the target was declared it was backed up (newest ${OUT:0:12}...)"
+say "  volume cold (backup off), mounted beside data through every step: no volume_backup record, no order, no decision of controller:backups, no diagnosis"
+say "PASS L1.8 a volume with backup off, and a volume with no target, are ordered nothing and have no diagnosis"
+
+say ""
+say "SKIP L1.9 what-if with the node silent names the volumes whose backups would stop: what-if evaluates controller:instances, diagnoses and outcomes only (internal/controllers/whatif.go), so the line is dropped, as the plan allows"
+
+nx 0 status --field undeclared_reads
+[ "$OUT" = 0 ] || fail "undeclared reads: $OUT"
+grep -i 'panic' "$D.err" "$D.out" && fail "the server panicked"
+stop
+[ -s "$NEXTGEN_READ_CHECK" ] && fail "a nested read of the store: $(head -3 "$NEXTGEN_READ_CHECK")"
+PASSED=1
+say ""
+say "PASS all steps"

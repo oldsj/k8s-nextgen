@@ -552,10 +552,10 @@ const (
 	IssuerPeriodMs         = 600_000 // an identity provider's description and keys
 )
 
-// SeedDeclarations are the release's nine declarations, in the order of Controllers. The four
-// workload controllers, secrets and sign-in run on the runtime. The certificates and records
-// loops and the sessions controller state only what they write, until their own slices move
-// them.
+// SeedDeclarations are the release's ten declarations, in the order of Controllers. The four
+// workload controllers, secrets, sign-in and backups run on the runtime. The certificates and
+// records loops and the sessions controller state only what they write, until their own slices
+// move them.
 func SeedDeclarations() []Declaration {
 	ds := []Declaration{
 		{Name: "sessions", Runs: RunsSession, Writes: []string{"node_session"}},
@@ -670,6 +670,7 @@ func SeedDeclarations() []Declaration {
 			Checks:    []DeclCheck{{System: "issuer", PeriodMs: IssuerPeriodMs}},
 			Diagnoses: []string{"R0601", "R0602", "R0603", "R0604", "R0606", "R0212"}},
 		{Name: "records", Runs: RunsTimed, Writes: []string{"dns_record", "diagnosis"}},
+		BackupsDeclaration(),
 	}
 	for i := range ds {
 		ds[i].Budget, ds[i].RefillMs = DefaultBudget, DefaultRefillMs
@@ -678,11 +679,9 @@ func SeedDeclarations() []Declaration {
 }
 
 // BackupsDeclaration is controller:backups's declaration as plans/lose-the-machine.md (L0)
-// gives it, written ahead and not seeded (plans/release-10-shapes.md, section 3): a seeded
-// controller with no function stops the runtime at start, and a new declaration refuses
-// every older store (P0522). L1, which builds the function, adds "backups" to Controllers
-// and this to SeedDeclarations, and pins the seed. CheckSeedDeclarations checks it against
-// this seed's kinds meanwhile, so its names cannot drift.
+// gives it. L0 wrote it ahead and left it out of the seed (plans/release-10-shapes.md, section
+// 3); L1, which builds the function (internal/controllers/backups.go), seeds it. A new
+// declaration refuses every older store (P0522).
 //
 // It acts on a volume and on the backup target (R0901, the store's own backup, is on the
 // target); reads the volume's four backup fields, the target, the volume's node and its own
@@ -708,8 +707,7 @@ func BackupsDeclaration() Declaration {
 
 // CheckSeedDeclarations checks the seed's declarations against the seed's kinds: every name
 // exists, no cycle, one declaration per controller, and every field of a declared kind that a
-// declaration reads is in ReleaseReads, so a person's change to it is refused. It checks
-// BackupsDeclaration, written ahead, the same way beside them.
+// declaration reads is in ReleaseReads, so a person's change to it is refused.
 func CheckSeedDeclarations() error {
 	defs := map[string]KindRev{}
 	for _, kr := range seedDefs() {
@@ -722,16 +720,12 @@ func CheckSeedDeclarations() error {
 	if len(ds) != len(Controllers) {
 		return fmt.Errorf("the seed has %d controllers and %d declarations", len(Controllers), len(ds))
 	}
-	ahead := BackupsDeclaration()
-	if rej := CheckDeclarations(append(slices.Clone(ds), ahead), func(n string) (KindRev, bool) { kr, ok := defs[n]; return kr, ok }, ahead.Name); len(rej) > 0 {
-		return fmt.Errorf("controller %s's declaration, written ahead, does not check against this seed: %v", ahead.Name, rej)
-	}
 	listed := map[ReadField]bool{}
 	for _, r := range ReleaseReads {
 		listed[ReadField{r.Kind, r.FieldName}] = true
 	}
-	for i, d := range append(slices.Clone(ds), ahead) {
-		if i < len(ds) && d.Name != Controllers[i] {
+	for i, d := range ds {
+		if d.Name != Controllers[i] {
 			return fmt.Errorf("the seed's declaration %d is %s, and its controller %d is %s", i, d.Name, i, Controllers[i])
 		}
 		for _, r := range d.Reads {

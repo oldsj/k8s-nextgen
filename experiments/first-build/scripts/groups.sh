@@ -55,7 +55,7 @@
 #     groups) on gateway G is not sent to node N and not served there: its agent speaks protocol
 #     version V, below 13"; the "not served" line of `node NAME`;
 #   - the release 10 server's line "release 10 does not bring this store forward from cluster
-#     version 8: the stored declarations of 1 controllers differ from this release's (P0522): sign-in";
+#     version 8: the stored declarations of 2 controllers differ from this release's (P0522): sign-in, backups";
 #   - the gateway's "loaded:" line and "sign-in refused: T/NAME: in none of the route's groups (SUB)";
 #   - the test provider's POST /test/person?sub=S&username=U&groups=G1,G2 (or no-groups=1);
 #   - `logs workload NAME --tenant T`, which prints the app's output alone on stdout.
@@ -417,7 +417,7 @@ if [ "$MODE" = fake ]; then
 		CR=$?
 		PID=""
 		[ "$CR" != 0 ] || fail "release $RA exited 0 on release 8's store"
-		grep -qF "release $RA does not bring this store forward from cluster version 8: the stored declarations of 1 controllers differ from this release's (P0522): sign-in" "$WORK/r$RA-on-8.txt" ||
+		grep -qF "release $RA does not bring this store forward from cluster version 8: the stored declarations of 2 controllers differ from this release's (P0522): sign-in, backups" "$WORK/r$RA-on-8.txt" ||
 			fail "release $RA's refusal of release 8's store does not name P0522 and the sign-in controller: $(tail -5 "$WORK/r$RA-on-8.txt")"
 		[ "$("$BIN" log read --dir "$D" | grep -c '"entry":')" = "$E0" ] || fail "release $RA's refused start changed the store's entries"
 		[ "$("$BIN" log read --dir "$D" | grep '"entry":' | tail -1 | shasum -a 256 | cut -c1-16)" = "$L0" ] || fail "release $RA's refused start changed the store's last entry"

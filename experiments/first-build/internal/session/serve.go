@@ -517,6 +517,7 @@ func (r *Registry) report(n *node, c *conn, rep *nodeproto.Report) bool {
 	}
 	r.mu.Unlock()
 	r.o.Evidence.SetVolumes(n.name, c.sess, rep.Seq, rep.Volumes)
+	r.o.Evidence.SetBackups(n.name, c.sess, rep.Seq, rep.Backups)
 	refused := r.count(n, c, evidence.Input{Node: n.name, Session: c.sess, Seq: rep.Seq, TickAt: at, TickKnown: known,
 		Executions: rep.Executions}, rep.AssignVersion)
 	return c.nc.Send(nodeproto.Msg{Ack: &nodeproto.Ack{Session: c.sess, Seq: rep.Seq, Refused: refused}}) == nil
@@ -625,6 +626,12 @@ func (r *Registry) assign(n *node, c *conn) {
 	}
 	if err == nil {
 		vols, err = view.NodeVolumes(v, r.k, n.name)
+	}
+	// The backup runs ordered of this node's volumes (backups.go), for an agent that can take
+	// the order.
+	var backups []view.BackupOrderRef
+	if err == nil && c.protocol >= nodeproto.BackupSince {
+		backups, err = view.BackupOrders(v, r.k, vols)
 	}
 	// Sign-in at the gateway (plans/c4-sign-in.md). An agent that does not say it enforces a
 	// route's who is sent public routes only: it would serve a signed-in route to everyone.
@@ -747,6 +754,7 @@ func (r *Registry) assign(n *node, c *conn) {
 			}
 		}
 	}
+	r.backupOrders(n, backups, vols)
 	// The last set sent is remembered as a digest, so no second copy of a key or a secret's
 	// value is kept for the comparison.
 	signIns := r.signIns(n, sis, signKey, withheld, c.protocol)

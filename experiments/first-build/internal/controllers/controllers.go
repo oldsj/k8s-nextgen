@@ -1,8 +1,9 @@
-// Package controllers holds the release's controllers. Six run on the runtime (runtime.go):
+// Package controllers holds the release's controllers. Seven run on the runtime (runtime.go):
 // instances (placement, ends, restarts and resets), diagnoses (with the damping bucket),
 // outcomes (convergence and the progress deadline), retirement (the tombstone, for every
-// kind), secrets (R0501, from a check of the secret provider on a declared period) and sign-in
-// (the identity provider's description and keys as a step record, the sign-in key, R0212).
+// kind), secrets (R0501, from a check of the secret provider on a declared period), sign-in
+// (the identity provider's description and keys as a step record, the sign-in key, R0212)
+// and backups (each volume's backup runs as a step record, R0307 and R0901, on the wall clock).
 // Each is an actor of its own and a function of one object: the runtime invokes it on a
 // trigger, gives it a view of what it declared, and proposes its decision through
 // Admitter.Decide with the cause. The certificates and records controllers are still timed
@@ -53,6 +54,8 @@ type Options struct {
 	SecretsPeriod time.Duration
 	// SignIn are the sign-in controller's settings; it acts when SignIn.Secrets is set.
 	SignIn SignInOptions
+	// Backups are controller:backups's test settings (backups.go).
+	Backups BackupOptions
 }
 
 type Controllers struct {
@@ -64,6 +67,8 @@ type Controllers struct {
 	started time.Time
 
 	rt *runtime
+	// bk are the kinds controller:backups reads that view.Kinds does not hold (backups.go).
+	bk backupKinds
 
 	mu sync.Mutex
 	// workloads and retiring are the objects a path that ends in "all" leads to: every
@@ -115,6 +120,9 @@ func (c *Controllers) Start(ctx context.Context) error {
 		return err
 	}
 	c.k, err = view.LoadKinds(v)
+	if err == nil {
+		c.bk, err = loadBackupKinds(v, c.k)
+	}
 	if err == nil {
 		err = c.load(v)
 	}

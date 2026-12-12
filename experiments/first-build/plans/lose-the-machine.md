@@ -808,3 +808,136 @@ The ADR on volumes: "A backup reads a copy-on-write snapshot of the volume, made
 ### The feature-table sentence
 
 "A node backs up a volume from a copy-on-write snapshot with restic to a target that cannot delete, without stopping the app; a second backup sends only what changed, and a killed run leaves nothing behind once the agent restarts."
+## Build log: L1
+
+Built on `964d386`, release 10, node protocol 14. One builder, in its own worktree, on the laptop only, with fake nodes; nothing committed.
+
+**`controller:backups` is seeded, so release 10 now refuses a store of release 8 or 9 (P0522) and does not carry it forward.** A new controller declaration refuses every older store (`admission/declarations.go`). Release 10 is open and no install that keeps its store has taken it, so the declaration is amended into release 10 in place, not given a release 11. That was the supervisor's decision, and `controller:sign-in` is amended the same way. The seed pin moves. The protocol 14 pin and every earlier pin do not.
+
+### What was built
+
+- **`controller:backups`** (`internal/controllers/backups.go`, new) runs on the runtime for one volume, or for the backup target, at a time. Its step record is the `volume_backup` decision row that release 10 declares. The row holds the newest good backup (its identifier, when it was taken, the bytes the run added at the target), how many backups the target lists, the run ordered and when, the failures in a row with the last line, and `due_ms`.
+  - **Due.** Three things must hold: the volume is `on`, a target is declared, and the volume's `volume_node` record is fixed on a node. Then a run is ordered at `due_ms`, or at once if the volume has no record. `due_ms` is one period after the newest good backup. For a volume with none, it is the time the volume was first found due. The run's identifier goes into the row. While the row names it, the session puts the order into the node's next Assign. One run at a time.
+  - **Good.** The node reports the run done, with a backup identifier, and with `listed` above 0. The row takes the backup, the run ends, and `due_ms` moves to one period after it was taken.
+  - **Failed.** The run fails in any of three ways: it is reported failed; it is reported done with nothing listed; or it does not end within one period of its order. The third covers a silent node, an agent too old to be sent the order, and a withheld order. The run ends with one failure more and the line. The next run is ordered a quarter of a period after the failed one's order, at most an hour later, and never before `due_ms`.
+  - **[stale] R0307** opens on the volume when the wall time reaches `due_ms` plus one period. Its facts are the volume, the target, the newest good time or "never", the age, the period, the failures in a row and the last line. It ends with `ready` at the next good backup.
+  - **Stops.** A deleted volume ends its run, and R0307 ends with `retired`. A volume with backup `off`, or with no target, has its run ended, its R0307 ended with `lifted`, and no row made. While the control plane is held after `nextgen restore`, the controller waits until a person lifts the hold (`waitLive`, logged once). Nothing is decided during the hold.
+  - **[store-stale] R0901** opens on the backup target by the same rule, against the store's own backup timer. The newest good run that `backup.last` names, plus the timer's hour, is when the next run is due. R0901 opens one hour after that. With no file, the hour is counted from the control plane's start. It ends with `ready` when a newer good run is read.
+- **The runtime** (`runtime.go`). A wait on the wall clock now sits beside waits on the running clock (`waitWall`, `wallNow`). A wall due time passes at that wall time whatever the running clock did, and its trigger and `waits` carry the clock `wall`, as the declaration's `Due` says. There are two observations, `volume.backup` (one key per volume) and `store.backup`. The start, a reset of the feed and the lift of a hold now invoke `controller:backups` for every volume and for the target (`ownObjects`). The feed's "all" read lists the same set (`feed.go`).
+- **Evidence** (`internal/evidence/backups.go`, new) keeps the runs each node reports in `Report.Backups`. It also reads `backup.last` in the server's `--dir` every second, through a local `BackupLast` struct with L4's field names (`time`, `index`, `id`, `ok`, `error`, `good_time`, `good_id`). It joins `restore.BackupLast` when L4 merges. A change is a new run, a changed state or backup, or a change to the file's bytes.
+- **The order** (`internal/session/backups.go` and `internal/view/backups.go`, new). A session at protocol 14 or later is sent `Volume.Backup` while the row names a run. The order holds:
+  - the repository address, flat: the target's address, a "/", the tenant's full path with each "/" made ".", a ".", and the volume's name, for example `.../root.a.data`;
+  - the latest version of the target's credential, as `username` and `password`;
+  - the target's CA and `continues`;
+  - `Store`, which is the root tenant's identifier.
+
+  A session below protocol 14 is sent no order. An order whose credential cannot be read is withheld and said once in the log; its run fails after a period, like a silent node's.
+- **The fake node** (`internal/fakenode/backups.go`, new) answers an order from the file `backup-script` in its directory: `done`, `done-unlisted`, `failed:LINE` or `nothing`. A run that is done gets a 64-hex identifier, `listed` 1 and 4096 bytes. It reports its runs in `Report.Backups` (one line added to `cmd/nextgen/fake_run.go`), and notes each order once.
+- **Admission** (`internal/admission/shapes10.go`). A `backup_target` that passes every check is accepted. P0525 is lifted for it. P0209, R0902 and R0903 stand.
+- **The seed** (`internal/kinds`):
+  - `Controllers` gains `backups`, and `SeedDeclarations` gains `BackupsDeclaration()`, unchanged from L0;
+  - `CheckSeedDeclarations` drops its check of the declaration written ahead;
+  - `SeedPins[10]` moves.
+- **The server** reads `NEXTGEN_BACKUP_PERIOD` (every volume's period) and `NEXTGEN_STORE_BACKUP_PERIOD` (the store timer's hour), with the test hooks only. The decision budget's refill for `controller:backups` is scaled by the same test period (`hold.go`).
+- **`scripts/backup-schedule.sh`** (new) is the brief's name for the plan's `backup-fake.sh`. It uses one server, one fake node and a period of 3 s.
+
+### Pins
+
+- Seed, release 10: `sha256:d6741cce7292f0689de1dd99af2900189fd41528330b0312bcaf274d3cc5946a` (was `sha256:53280be2...f5`). `nextgen debug seed --check` prints it. The supervisor computes the final pin when the slices that seed controllers in release 10 are merged.
+- Node protocol 14: unmoved, `sha256:6bba94f7c0bf0003d6877cad522bb487ffc1a509331b886cd459e59c45f508aa`. No message shape changed.
+
+### Results
+
+From `experiments/first-build`, with a binary of this tree:
+
+- `NEXTGEN=<binary> bash scripts/backup-schedule.sh`: `PASS all steps`, with a 3 s period:
+  - L1.1 ordered 0.07 to 0.09 s after the apply;
+  - L1.2 runs ordered 3.000 to 3.001 s after each good backup, the fifth at 15.04 to 15.12 s;
+  - L1.3, L1.3a and L1.4 opened 6 s after the last good backup;
+  - L1.6 open 0.08 to 0.09 s after the server was up, with the fake node still down;
+  - L1.7 opened on a good run 3 h old and ended on one 5 s old.
+- `gofmt -l cmd internal`: nothing. `go vet` on the changed packages: ok.
+- `nextgen debug seed --check`: `ok sha256:d6741cce...946a`.
+- `scripts/carry-forward.sh --expect refused` (from `ad90aba`, release 9): `REFUSED`, "error[P0522] controller backups: the store holds no declaration for it"; the store's 34 entries are unchanged byte for byte; no finalize entry; 14 s.
+- `scripts/precheck.sh scripts/backup-schedule.sh`, NEXTGEN unset: build 2 s, vet 1 s, imports 0 s, stage1 55 s, stage1-symlink 56 s, backup-schedule 61 s, `PRECHECK PASS`.
+- Scripts outside this slice now expect what this slice changed, and are left to the supervisor and the slices that hold them:
+  - `release-10-shapes.sh` expects a release 9 store carried forward (step 2.2), a valid target refused with P0525 (step 2.3), and no version 14 field filled in `internal/session` or `internal/view` (step 2.4);
+  - `carry-forward.sh` from a release 8 or 9 commit now meets the refusal;
+  - `groups.sh` expects a release 8 store carried forward by the tree's release;
+  - `controllers.sh` line 618 expects nine controllers in `controllers --order`.
+
+  They were read, not run.
+
+### Breaks
+
+Each break is one edit to the code, run through the whole script and then undone. Each failed at its own step.
+
+- **The main claim: R0307 never opens** (its case in `backupVolume` made false). L1.3 fails: "no decision about the volume ... has `opens error[R0307]` within 18 s". The runs before it pass.
+- **Due: no wait for the period** (a run ordered as soon as none is in flight). L1.2 fails: "a run was ordered 0.006 s after the newest good backup, earlier than a period (3 s)".
+- **Good: `listed` not checked.** L1.3a fails: a run done and unlisted is taken as good, so R0307 does not open.
+- **The wall clock: R0307 held off until one period after the control plane starts**, as a running clock would. L1.6 fails: "R0307 was open 3.15 s after the server started, past one period".
+- **The store's own: a change to `backup.last` not passed to the controller.** L1.7 fails: R0901 does not open within 10 s.
+- **Backup off not read.** L1.8 fails: "volume cold has a volume_backup record".
+- **No target not read.** The setup fails before L1.1: "volume early has a volume_backup record with no target".
+- **The order not sent** (the session withholds every order). L1.1 fails: no good backup 33 s after the apply, and each run fails as "did not end run R within one period".
+
+### Differs from the plan
+
+- The script is `backup-schedule.sh`, not `backup-fake.sh`: the brief's name.
+- **L1.9 is dropped.** What-if evaluates `controller:instances`, diagnoses and outcomes only (`internal/controllers/whatif.go`), so a new controller is not carried without work. The script prints `SKIP L1.9` and the reason.
+- **L1.3a is added.** A run the node reports done, whose backup the target does not list, counts as failed.
+- "get backup" is `nextgen get volume_backup NAME`. Release 10 declares the record as the decision kind `volume_backup`, and no `get backup` command was added.
+- "Has been reported made" is read as: the volume's `volume_node` record is fixed on a node.
+- **Not built:** no run while a volume is being made from a backup, and no run while every workload that mounts the volume is held. `from_backup` is refused at plan in release 10 (P0525), so no volume is made from a backup yet. The held-workloads case is left out. The volume's line in `view` is L2's.
+- "[stale] does not open for that time" holds only during the control plane's hold. `due_ms` is on the wall clock, so after a hold longer than a period, R0307 opens as soon as the hold is lifted.
+- L1.8 shows a volume with no target *before* the target is declared. In this tree a `backup_target` cannot be deleted (P0504), so the script cannot take the target away. L2 lets a target be deleted. The controller's handling of a deleted target is the same code path as for no target, and the script does not run it.
+- **The order carries no repository key.** `secrets.File` does not give out the root key, and the method that holds the base (L0b, "The derivation") is not added here. `session.Options.BackupKey` is the hook, and it is nil in `server.go`. L3 sets it.
+- **The repository address is flat** (`ADDRESS/root.a.data`), not `ADDRESS/TENANT-PATH/VOLUME`. rest-server makes no repository deeper than two path segments, so the supervisor gave the flat form. `view.BackupRepository` duplicates `admission.BackupRepository` (L2) until they merge.
+- `newest_bytes` is the bytes the run added at the target, as the node reports `SizeBytes`. Nothing here needed the volume's size.
+
+### Shapes of release 10 that this slice would change, left as they are
+
+- The declaration reads `volume_node`'s `volume`, `node` and `state`. "Reported made" would read its `contents`.
+- "No run while every workload that mounts it is held" needs `workload.hold` through the workloads that mount the volume. The declaration does not read it, so the case is not built.
+- The declaration's `Due` names only `volume_backup.due_ms`. R0901's wall due time on the target is registered as well, and is not declared. It should be `{Kind: backup_target, Field: state, Form: period, Clock: wall}`. The runtime does not check a wait against the declaration's `Due`.
+- R0307's line for a volume with no good backup reads "made never, N ago". It wants a form of its own for "never".
+- The order has no field that says why it was withheld.
+
+### Not verified
+
+- The restore hold (`waitLive`). It was not run.
+- A real agent, the order on a real node, and the key.
+- That a node below protocol 14 is sent no order. The code checks `BackupSince`; it was not run.
+- Two volumes on two nodes, many volumes, and a tenant below another (a path with dots).
+- A real period (24 h), where the refill is not scaled, and the `backup_every` field itself: the script sets every period by the test hook.
+- A deleted target with volumes and an open R0901 (see above).
+- `explain` on a volume or on the target.
+- `backup.last` written by L4's code. The struct is a local copy.
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (code).** A run that has not ended one period after its order is failed. That one rule covers a silent node, an agent below protocol 14 and a withheld order, and so R0307's line for them says only "did not end run R within one period".
+2. **New: for the owner to overturn (code).** After a failure, the next run is ordered a quarter of a period after the failed one's order, at most an hour later, and never before it is due.
+3. **New: for the owner to overturn (code).** A volume with no good backup is due from the time it was first found due (`due_ms`), so R0307 opens one period after that if none comes.
+4. **New: for the owner to overturn (design).** A deleted volume ends R0307 with `retired`. Backup `off`, or no target, ends it with `lifted`.
+5. **New: for the owner to overturn (code).** The order's `Store` is the root tenant's identifier.
+6. **New: for the owner to overturn (code).** `backup.last` is read from the server's `--dir` every second, and a change to its bytes is a change. With no file, R0901 is measured from the control plane's start.
+7. **New: for the owner to overturn (code).** An order whose credential cannot be read, or lacks `username` or `password`, is withheld and logged once. Nothing carries the reason to the node or to R0307.
+8. **New: for the owner to overturn (code).** With the test period set, the decision budget's refill for `controller:backups` is scaled by period/24 h, so that a 3 s period is not throttled.
+9. **New: for the owner to overturn (code).** R0307's `newest` fact is cut to the second, so that a fact compares equal across reads. The row keeps nanoseconds.
+
+### For the ADRs and `CONTEXT.md`
+
+- ADR 0030: "A controller may wait on the wall clock as well as on the running clock. `controller:backups` does, so a control plane that was stopped does not hide a missed backup: at its start, R0307 opens for every period that passed." It should also say: "`volume_backup` is `controller:backups`'s step record: the newest good backup, the run in flight, and the time the next run is owed."
+- `CONTEXT.md`: "Good backup: one the target lists by its identifier after the run, not one that was restored." That term was already named in "What would change the documents".
+
+### Invariants the steps prove
+
+1. A volume has one run at a time, and no run is ordered earlier than one period after its newest good backup (L1.2).
+2. Whatever stopped the backups (a failing target, a silent node, an unlisted backup, a stopped control plane), R0307 opens no later than two periods after the last good backup (L1.3, L1.3a, L1.4, L1.6).
+3. A backup counts as good only when the target lists it (L1.3a).
+4. A volume with backup off, or with no target, is never ordered a run and has no diagnosis (L1.8).
+
+### The feature-table sentence
+
+"`controller:backups` orders each volume's backup once a period on the wall clock and counts a backup as good only when the target lists it. When two periods pass without one, it opens [stale] on the volume, and [store-stale] on the target for the store's own backup."

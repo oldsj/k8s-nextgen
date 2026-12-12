@@ -284,7 +284,7 @@ for n in 9 8; do
 	PID=""
 	[ "$CR" != 0 ] || fail "release $RA exited 0 on release $n's store"
 	cat "$WORK/r10-on-$n.out" "$WORK/r10-on-$n.err" >"$WORK/r10-on-$n.txt"
-	grep -qF "release $RA does not bring this store forward from cluster version $n: the stored declarations of 1 controllers differ from this release's (P0522): sign-in" "$WORK/r10-on-$n.txt" ||
+	grep -qF "release $RA does not bring this store forward from cluster version $n: the stored declarations of 2 controllers differ from this release's (P0522): sign-in, backups" "$WORK/r10-on-$n.txt" ||
 		fail "release $RA's refusal of release $n's store does not name P0522 and the sign-in controller: $(tail -5 "$WORK/r10-on-$n.txt")"
 	grep -qF "error[P0522] controller sign-in: its stored declaration differs from this release's in " "$WORK/r10-on-$n.txt" ||
 		fail "release $RA's plan of release $n's store does not name what differs: $(tail -5 "$WORK/r10-on-$n.txt")"
@@ -328,14 +328,18 @@ py target default https://backup.example.com/nextgen >"$WORK/c.json" && refused 
 py target second https://backup.example.com/nextgen >"$WORK/c.json" && refused "$WORK/c.json" root R0902 "second:" "a second backup_target (not named default)"
 py target default http://backup.example.com/nextgen >"$WORK/c.json" && refused "$WORK/c.json" root R0903 "default.address:" "a backup_target whose address is not https"
 py volume often '{"backup_every":"30s"}' >"$WORK/c.json" && refused "$WORK/c.json" a P0104 "often.backup_every" "a volume backed up every 30 s"
-py target default https://backup.example.com/nextgen >"$WORK/c.json" && refused "$WORK/c.json" root P0525 "default:" "a backup_target that passes every check"
+# A target that passes every check is built (plans/lose-the-machine.md, L1;
+# scripts/backup-schedule.sh): its plan is no longer refused as not built.
+py target default https://backup.example.com/nextgen >"$WORK/c.json"
+nx 0 plan -f "$WORK/c.json" --tenant root
+lacks "P0525" "the plan of a backup_target that passes every check"
 HN=$(python3 -I -c 'import json; print(json.dumps({"hostnames": ["h%d.a.example.com" % i for i in range(17)]}))')
 py tenant b "$HN" >"$WORK/c.json" && refused "$WORK/c.json" root P0104 "b.hostnames:" "a tenant given 17 names"
 py tenant b '{"hostnames":["a.example.com","Not A Name"]}' >"$WORK/c.json" && refused "$WORK/c.json" root P0104 "b.hostnames[1]:" "a tenant given a name that is not a DNS name"
 py tenant b '{"hostnames":["a.example.com","a.example.com"]}' >"$WORK/c.json" && refused "$WORK/c.json" root P0104 "b.hostnames[1]:" "a tenant given a name twice"
 nx 0 status --field last
 [ "$OUT" = "$B4" ] || fail "the store's index moved from $B4 to $OUT"
-say "PASS 2.3 L0.3 declared and not built, each refused at plan and by apply by name, the index staying $B4: a cluster domain outside .internal (P0104), a person's sign_in (P0408), volume from_backup (P0525), a backup_target outside the root (P0209), a second one (R0902), one not https (R0903), one that passes every check (P0525), a volume backed up every 30 s (P0104), and a tenant's names: 17 of them, not a DNS name, twice (P0104); route who members is built and refused only for what it lacks (R0206 here, no R0205)"
+say "PASS 2.3 L0.3 declared and not built, each refused at plan and by apply by name, the index staying $B4: a cluster domain outside .internal (P0104), a person's sign_in (P0408), volume from_backup (P0525), a backup_target outside the root (P0209), a second one (R0902), one not https (R0903), a volume backed up every 30 s (P0104), and a tenant's names: 17 of them, not a DNS name, twice (P0104); route who members is built and refused only for what it lacks (R0206 here, no R0205), and a backup_target that passes every check plans"
 
 # ======================================================================================
 step "5 What is accepted"
@@ -421,19 +425,19 @@ printf '%s' "bm90LWEtcmVhbC10c2lnLWtleQ==" >"$WORK/tsig"
 nx 0 secret set tsig --tenant root <"$WORK/tsig"
 rm -f "$WORK/tsig"
 printf '{"changes":[
-	{"op":"put","kind":"gateway","name":"gw","fields":{"node":"%s","address":"192.0.2.10","sign_in_host":"sign-in.shapes.example.com"}},
-	{"op":"put","kind":"domain","name":"shapes","fields":{"domain":"shapes.example.com","dns":"rfc2136","credential":"tsig","dns_server":"127.0.0.1:1","dns_key_name":"k"}}]}' "$NODE" >"$WORK/edge.json"
+	{"op":"put","kind":"gateway","name":"gw","fields":{"node":"%s","address":"192.0.2.10","sign_in_host":"sign-in.a.example.com"}},
+	{"op":"put","kind":"domain","name":"shapes","fields":{"domain":"a.example.com","dns":"rfc2136","credential":"tsig","dns_server":"127.0.0.1:1","dns_key_name":"k"}}]}' "$NODE" >"$WORK/edge.json"
 nx 0 apply -f "$WORK/edge.json" --tenant root
 printf '{"changes":[
-	{"op":"put","kind":"route","name":"web","fields":{"host":"web.shapes.example.com","to":"app","port":8080,"gateway":"gw"}},
-	{"op":"put","kind":"route","name":"open","fields":{"host":"open.shapes.example.com","to":"app","port":8080,"who":"public","gateway":"gw"}}]}' >"$WORK/routes.json"
+	{"op":"put","kind":"route","name":"web","fields":{"host":"web.a.example.com","to":"app","port":8080,"gateway":"gw"}},
+	{"op":"put","kind":"route","name":"open","fields":{"host":"open.a.example.com","to":"app","port":8080,"who":"public","gateway":"gw"}}]}' >"$WORK/routes.json"
 nx 0 apply -f "$WORK/routes.json" --tenant a
 NEXTGEN_TEST_HOOKS=1 NEXTGEN_TOKEN="$(cat "$WORK/token.node")" "$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node "$NODE" --dir "$A" \
 	--script "app=listen:8080" --protocol 10-13 --test-sign-ins-out "$WORK/sign-ins.13.json" >>"$WORK/fake.13b.log" 2>&1 &
 NPID=$!
-inlog 30 "$WORK/fake.13b.log" "route a/open open.shapes.example.com"
+inlog 30 "$WORK/fake.13b.log" "route a/open open.a.example.com"
 end=$((SECONDS + 30))
-until cat "$D.out" "$D.err" | grep -qF "route a/web (web.shapes.example.com, who members) on gateway gw is not sent to node $NODE"; do
+until cat "$D.out" "$D.err" | grep -qF "route a/web (web.a.example.com, who members) on gateway gw is not sent to node $NODE"; do
 	[ "$SECONDS" -ge "$end" ] && fail "the server does not say it withholds route web from node $NODE at 13: $(tail -3 "$D.err")"
 	sleep 0.2
 done
@@ -442,7 +446,7 @@ grep -F "route a/web" "$WORK/fake.13b.log" && fail "the fake node at 13 was sent
 [ -s "$WORK/sign-ins.13.json" ] || fail "the fake node at 13 wrote no sign-ins file"
 grep -qF "built_in" "$WORK/sign-ins.13.json" && fail "the fake node at 13 was sent a built-in sign-in: $(cat "$WORK/sign-ins.13.json")"
 say "fake-a at 13, with gateway gw's sign-in host and routes web (members) and open (public): sent $(grep -F 'route a/open' "$WORK/fake.13b.log" | tail -1 | sed 's/^ *//'), and not route web nor any built-in sign-in (sign-ins sent: $(cat "$WORK/sign-ins.13.json"))"
-say "the server: $(cat "$D.out" "$D.err" | grep -F 'route a/web (web.shapes.example.com, who members)' | tail -1 | sed 's/^.*node '"$NODE"': //')"
+say "the server: $(cat "$D.out" "$D.err" | grep -F 'route a/web (web.a.example.com, who members)' | tail -1 | sed 's/^.*node '"$NODE"': //')"
 fake_down
 # The slices that build these fields now fill them (the node takes a backup, a tenant's CPU
 # share, the gateway's built-in sign-in), so the search of the code for a filled field is gone:

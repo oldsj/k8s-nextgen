@@ -1,0 +1,167 @@
+package view
+
+import (
+	"errors"
+	"strings"
+
+	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
+	"github.com/oldsj/k8s-nextgen/internal/store"
+)
+
+// Backups (plans/lose-the-machine.md, L1): the backup target, a volume's volume_backup record,
+// and the backup orders a node is sent.
+
+// TargetName is the one backup target's name, in the root tenant (R0902).
+const TargetName = "default"
+
+// The backup target's fields this release reads. The kind is the release's as a whole
+// (kinds.ReleaseReads), so a person's change to any of them is refused.
+var (
+	targetAddress    = kinds.ReadField{Kind: "backup_target", Name: "address"}
+	targetCredential = kinds.ReadField{Kind: "backup_target", Name: "credential"}
+	targetCA         = kinds.ReadField{Kind: "backup_target", Name: "ca"}
+	targetContinues  = kinds.ReadField{Kind: "backup_target", Name: "continues"}
+)
+
+// BackupTarget is the live backup target.
+type BackupTarget struct {
+	Object     store.Object
+	Address    string // https://HOST[:PORT]/PATH
+	Credential string // a secret in the root tenant, with username and password
+	CA         string
+	Continues  string
+}
+
+// ReadBackupTarget reads the live backup target, if there is one. kind is the backup_target
+// kind's identity in the root tenant.
+func ReadBackupTarget(v store.View, k Kinds, kind ident.ID) (BackupTarget, bool, error) {
+	if kind.IsZero() {
+		return BackupTarget{}, false, nil
+	}
+	o, err := v.Object(k.Root, kind, TargetName)
+	if errors.Is(err, store.ErrNotFound) {
+		return BackupTarget{}, false, nil
+	}
+	if err != nil {
+		return BackupTarget{}, false, err
+	}
+	if o.State != store.Live {
+		return BackupTarget{}, false, nil
+	}
+	kr, err := v.KindRev(o.KindRev)
+	if err != nil {
+		return BackupTarget{}, false, err
+	}
+	return TargetOf(kr, o), true, nil
+}
+
+// TargetOf reads a backup target's fields.
+func TargetOf(kr kinds.KindRev, o store.Object) BackupTarget {
+	return BackupTarget{Object: o, Address: FStr(kr, o, targetAddress), Credential: FStr(kr, o, targetCredential),
+		CA: FStr(kr, o, targetCA), Continues: FStr(kr, o, targetContinues)}
+}
+
+// VolumeBackupRecord is a volume's live volume_backup decision, if it has one. kind is the
+// volume_backup kind's identity.
+func VolumeBackupRecord(v store.View, kind, volume ident.ID) (store.Object, bool, error) {
+	if kind.IsZero() {
+		return store.Object{}, false, nil
+	}
+	recs, err := v.ByIndex(kind, kinds.StrValue(volume.String()))
+	if err != nil {
+		return store.Object{}, false, err
+	}
+	for _, r := range recs {
+		if r.State == store.Live {
+			return r, true, nil
+		}
+	}
+	return store.Object{}, false, nil
+}
+
+// BackupRepository is a volume's repository at the target, one path segment below the
+// address: the tenant's full path with each "/" made ".", a ".", and the volume's name, as in
+// https://host:8000/cluster/root.home.pg-data. A REST server makes no repository deeper than
+// two segments, and a name is [a-z0-9-], so the form is flat and unambiguous. The node takes
+// the address as given. It is admission.BackupRepository (internal/admission/backups.go, L2's
+// file), written again here until the two are joined.
+func BackupRepository(address, tenantPath, volume string) string {
+	return strings.TrimRight(address, "/") + "/" + strings.ReplaceAll(tenantPath, "/", ".") + "." + volume
+}
+
+// BackupOrderRef is one backup order for a node, without the credential's values or the
+// volume's key, which the caller reads outside the view.
+type BackupOrderRef struct {
+	Volume     int // the index in the node's volumes
+	Run        ident.ID
+	TenantPath string
+	Name       string // the volume's name in its tenant
+	Target     BackupTarget
+	CredVer    int64 // the credential secret's current version, 0 when it has none
+}
+
+// BackupOrders lists the backup orders among a node's volumes: each active volume whose
+// volume_backup record names a run, while the target is there. A run ordered and not yet
+// ended stays in the node's set until controller:backups ends it, so the node reports it until
+// then; the node runs each run once.
+func BackupOrders(v store.View, k Kinds, vols []nodeproto.Volume) ([]BackupOrderRef, error) {
+	var out []BackupOrderRef
+	if len(vols) == 0 {
+		return out, nil
+	}
+	// A store without either kind has no target, so no order.
+	tk, err := v.Kind(k.Root, "backup_target")
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	t, ok, err := ReadBackupTarget(v, k, tk.Kind)
+	if err != nil || !ok {
+		return nil, err
+	}
+	rk, err := v.Kind(k.Root, "volume_backup")
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	var credVer int64
+	if c, err := v.Object(k.Root, k.Secret.Kind, t.Credential); err == nil && c.State == store.Live {
+		ckr, err := v.KindRev(c.KindRev)
+		if err != nil {
+			return nil, err
+		}
+		credVer, _ = SecretVersions(ckr, c)
+	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	for i, vol := range vols {
+		if vol.State != "active" {
+			continue
+		}
+		rec, ok, err := VolumeBackupRecord(v, rk.Kind, vol.ID)
+		if err != nil {
+			return nil, err
+		}
+		run := ident.ID{}
+		if ok {
+			run, _ = ident.Parse(Str(rk, rec, "run"))
+		}
+		if run.IsZero() {
+			continue
+		}
+		o, err := v.ObjectByID(vol.ID)
+		if err != nil {
+			return nil, err
+		}
+		tn, err := v.TenantByID(o.Tenant)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, BackupOrderRef{Volume: i, Run: run, TenantPath: tn.Path, Name: o.Name, Target: t, CredVer: credVer})
+	}
+	return out, nil
+}

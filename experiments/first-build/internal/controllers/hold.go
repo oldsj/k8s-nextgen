@@ -119,6 +119,11 @@ func (c *Controllers) refill(ctl *controller) time.Duration {
 			d = time.Duration(float64(d) * float64(test) / float64(declared))
 		}
 	}
+	// controller:backups checks no outside system: its test setting is the period of every
+	// volume's backups, against the default 24 h (backups.go).
+	if p := c.o.Backups.Period; ctl.name == "backups" && p > 0 && p < defaultBackupEvery {
+		d = time.Duration(float64(d) * float64(p) / float64(defaultBackupEvery))
+	}
 	return max(d, time.Millisecond)
 }
 

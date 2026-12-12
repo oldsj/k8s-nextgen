@@ -87,6 +87,8 @@ type Server struct {
 	// each (logs.go).
 	followMu sync.Mutex
 	follows  map[string]bool
+	// hold is the test hooks' hold of one actor's writes (POST /v1/test/hold).
+	hold testHold
 }
 
 func (s *Server) Handler() http.Handler {
@@ -121,8 +123,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/check/outcomes", s.auth(authz.Read, s.checkOutcomes))
 	mux.HandleFunc("POST /v1/secret/plan", s.auth(authz.Plan, s.secretOp(true)))
 	mux.HandleFunc("POST /v1/secret/apply", s.auth(authz.Apply, s.secretOp(false)))
-	mux.HandleFunc("POST /v1/secret/adopt/plan", s.auth(authz.Plan, s.secretAdopt(true))) // plans/recoverable.md, A2
-	mux.HandleFunc("POST /v1/secret/adopt/apply", s.auth(authz.Apply, s.secretAdopt(false)))
+	// Adopt reads an earlier store's sealed file, and its reply names every tenant in it and the
+	// writers of the secrets that exist, before admission is called: it stays the root's
+	// (plans/two-tenants.md, "Build log: G1").
+	mux.HandleFunc("POST /v1/secret/adopt/plan", s.auth(authz.Admin, s.secretAdopt(true))) // plans/recoverable.md, A2
+	mux.HandleFunc("POST /v1/secret/adopt/apply", s.auth(authz.Admin, s.secretAdopt(false)))
 	mux.HandleFunc("POST /v1/secret/reveal", s.auth(authz.Apply, s.secretReveal))
 	mux.HandleFunc("GET /v1/secret/show", s.auth(authz.Read, s.secretShow))
 	mux.HandleFunc("GET /v1/secret/list", s.auth(authz.Read, s.secretList))
@@ -137,6 +142,7 @@ func (s *Server) Handler() http.Handler {
 	}
 	if s.TestHooks {
 		mux.HandleFunc("POST /v1/test/crash", s.auth(authz.Admin, s.testCrash))
+		mux.HandleFunc("POST /v1/test/hold", s.auth(authz.Admin, s.testHoldRoute)) // plans/two-tenants.md, G1.6
 	}
 	return mux
 }
@@ -157,7 +163,7 @@ func (s *Server) authAs(op authz.Op, scoped bool, h handler) http.HandlerFunc {
 		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		p, hash, known := s.Tokens.Find(tok)
 		if !ok {
-			writeErr(w, http.StatusUnauthorized, "error[A0100] no bearer token was sent\n  help: set NEXTGEN_TOKEN to a token `nextgen token add` printed for this control plane")
+			writeErr(w, http.StatusUnauthorized, "error[A0100] no bearer token was sent\n  help: point NEXTGEN_CREDENTIAL at a credential file `nextgen token add --out FILE` wrote for this control plane, or set NEXTGEN_TOKEN to a token `nextgen token add` printed for it")
 			return
 		}
 		if !known {
@@ -209,6 +215,8 @@ func (s *Server) authAs(op authz.Op, scoped bool, h handler) http.HandlerFunc {
 				return
 			case errors.Is(err, context.Canceled) && r.Context().Err() != nil:
 				return // the client left while waiting; nothing was proposed
+			case errors.Is(err, authz.ErrDenied):
+				code = http.StatusForbidden // the grant check, at the request or in the turn
 			case errors.Is(err, store.ErrNotFound):
 				code = http.StatusNotFound
 			case errors.Is(err, store.ErrBudget):
@@ -775,9 +783,20 @@ func body(w http.ResponseWriter, r *http.Request, v any) error {
 	return nil
 }
 
+// writeIn is the grant check at the request for a write whose tenant is in its body: authAs
+// ran it before the body was read, on the token line's own tenant, and this runs it on the
+// body's (authz.Check). A refused actor takes no turn; the check in the turn decides
+// (admission, grants.go).
+func (s *Server) writeIn(r *http.Request, p authz.Principal, op authz.Op, tenant string) error {
+	return s.Authz.Authorize(r.Context(), authz.Request{Principal: p, Tenant: tenant, Op: op})
+}
+
 func (s *Server) plan(w http.ResponseWriter, r *http.Request, p authz.Principal) error {
 	var req admission.PlanRequest
 	if err := body(w, r, &req); err != nil {
+		return err
+	}
+	if err := s.writeIn(r, p, authz.Plan, req.Tenant); err != nil {
 		return err
 	}
 	pl, err := s.Admit.Plan(r.Context(), p, req)
@@ -792,7 +811,16 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request, p authz.Principal
 	if err := body(w, r, &req); err != nil {
 		return err
 	}
-	res, err := s.Admit.Apply(r.Context(), p, req)
+	if err := s.writeIn(r, p, authz.Apply, req.Tenant); err != nil {
+		return err
+	}
+	ctx := r.Context()
+	if s.hold.wait(s.TestHooks, p) {
+		// A held write stands for one whose turn was given out before its token's removal
+		// ended its request (endWithout): once a turn starts it runs to its reply.
+		ctx = context.WithoutCancel(ctx)
+	}
+	res, err := s.Admit.Apply(ctx, p, req)
 	if err != nil {
 		return err
 	}
@@ -805,11 +833,74 @@ func (s *Server) approve(w http.ResponseWriter, r *http.Request, p authz.Princip
 	if err := body(w, r, &req); err != nil {
 		return err
 	}
+	if err := s.writeIn(r, p, authz.Approve, req.Tenant); err != nil {
+		return err
+	}
 	res, err := s.Admit.Approve(r.Context(), p, req)
 	if err != nil {
 		return err
 	}
 	return writeJSON(w, res)
+}
+
+// testHold holds one actor's applies after their check at the request and before they join
+// the write queue, until released: the fallback G1.6 names (plans/two-tenants.md), so that a
+// token's line can be removed while its write waits, and the write then meet the check in its
+// turn. Served only under the test hooks. A held write is not ended by its token's removal.
+type testHold struct {
+	mu      sync.Mutex
+	actor   string        // the actor whose applies are held, as Principal.Actor; "" holds none
+	release chan struct{} // closed to release every held write
+	held    int           // writes held now
+}
+
+// wait holds p's apply while p's actor is armed, and says whether it held it.
+func (h *testHold) wait(hooks bool, p authz.Principal) bool {
+	if !hooks {
+		return false
+	}
+	h.mu.Lock()
+	if h.actor == "" || h.actor != p.Actor() {
+		h.mu.Unlock()
+		return false
+	}
+	ch := h.release
+	h.held++
+	h.mu.Unlock()
+	<-ch
+	h.mu.Lock()
+	h.held--
+	h.mu.Unlock()
+	return true
+}
+
+// HoldReply is POST /v1/test/hold's reply: the actor held, and how many writes are held now.
+type HoldReply struct {
+	Actor string `json:"actor"`
+	Held  int    `json:"held"`
+}
+
+// testHoldRoute is POST /v1/test/hold: ?actor=NAME holds that actor's applies from now on,
+// ?release=1 releases every held write and holds none, and with neither it only answers.
+func (s *Server) testHoldRoute(w http.ResponseWriter, r *http.Request, _ authz.Principal) error {
+	q := r.URL.Query()
+	h := &s.hold
+	h.mu.Lock()
+	switch {
+	case q.Get("release") != "":
+		if h.release != nil {
+			close(h.release)
+		}
+		h.actor, h.release = "", nil
+	case q.Get("actor") != "":
+		if h.release == nil {
+			h.release = make(chan struct{})
+		}
+		h.actor = q.Get("actor")
+	}
+	rep := HoldReply{Actor: h.actor, Held: h.held}
+	h.mu.Unlock()
+	return writeJSON(w, rep)
 }
 
 // CheckReply is GET /v1/check/outcomes.

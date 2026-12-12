@@ -27,7 +27,6 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
 	"github.com/oldsj/k8s-nextgen/internal/fairq"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
-	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/restore"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
 	"github.com/oldsj/k8s-nextgen/internal/runclock"
@@ -442,28 +441,15 @@ func apiReads(h http.Handler) http.Handler {
 	})
 }
 
-// grantReader reads an actor's live grants for authz.Grants, from a fresh view.
+// grantReader reads an actor's live grants for authz.Grants, from a fresh view, as admission
+// reads them in a write's turn (admission.GrantsOf).
 type grantReader struct{ s store.Store }
 
-func (g grantReader) RolesOf(ctx context.Context, actor ident.ID) (map[string][]ident.ID, ident.ID, error) {
+func (g grantReader) GrantsOf(ctx context.Context, actor ident.ID) ([]authz.Grant, error) {
 	v, err := g.s.Read(ctx, store.DefaultBudget)
 	if err != nil {
-		return nil, ident.ID{}, err
+		return nil, err
 	}
 	defer v.Close()
-	root, err := v.Tenant(kinds.RootTenant)
-	if err != nil {
-		return nil, ident.ID{}, err
-	}
-	gs, err := v.Grants()
-	if err != nil {
-		return nil, ident.ID{}, err
-	}
-	out := map[string][]ident.ID{}
-	for _, x := range gs {
-		if x.Actor == actor {
-			out[x.Role] = append(out[x.Role], x.Tenant)
-		}
-	}
-	return out, root.ID, nil
+	return admission.GrantsOf(v, actor)
 }

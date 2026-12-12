@@ -39,8 +39,10 @@ type Principal struct {
 	// Tenant is where a token's roles hold, as a path: "" or "root" for the root tenant. Below
 	// the root it binds the token itself, whatever other grants its actor holds: a request
 	// made with it may only read that tenant and the tenants below it, through the routes that
-	// check a read's scope (Scope), and never a secret object. Authorize refuses it everything
-	// else (plans/stage3.md, slice 2 and "Verification and fix: slice 2").
+	// check a read's scope (Scope), and never a secret object (plans/stage3.md, slice 2 and
+	// "Verification and fix: slice 2"); and it may write there, while its actor holds admin
+	// there, through plan, apply, approve and the secret commands (Check; plans/two-tenants.md,
+	// slice G1). Authorize refuses it everything else.
 	Tenant string
 
 	ID       ident.ID // the actor: the agent if there is one, else the person, node or controller
@@ -110,8 +112,8 @@ func (p Principal) ValidName() error {
 	return nil
 }
 
-// Below says whether the token's line holds below the root: such a token is read only,
-// limited to its tenant (Tenant).
+// Below says whether the token's line holds below the root: such a token is limited to its
+// tenant and the tenants below it (Tenant).
 func (p Principal) Below() bool { return p.Tenant != "" && p.Tenant != "root" }
 
 type Op string
@@ -141,44 +143,39 @@ type Authorizer interface {
 // ErrDenied is the hook's refusal, code A0101.
 var ErrDenied = errors.New("A0101")
 
-// GrantReader reads the live grants: (role, tenant) pairs for an actor. The store's view
-// satisfies it through an adapter in the server, so authz imports no store.
+// GrantReader reads an actor's live grants, each with its tenant's path. The store's view
+// satisfies it through an adapter in the server (admission.GrantsOf), so authz imports no
+// store.
 type GrantReader interface {
-	RolesOf(ctx context.Context, actor ident.ID) (roles map[string][]ident.ID, root ident.ID, err error)
+	GrantsOf(ctx context.Context, actor ident.ID) ([]Grant, error)
 }
 
 // Grants reads grant objects from the live store at each request. Admin on the root tenant
 // may do everything but open a node's session; node may open its own node's session (the
-// session checks the Hello names the token's node). A token whose line holds below the root
-// may do nothing here: it reads through Scope only. Nothing else of grants below the root is
-// built.
+// session checks the Hello names the token's node). Below the root, a token whose actor holds
+// admin on its line's tenant may plan, apply, approve and use the secret commands that write
+// there and below (Check; plans/two-tenants.md, slice G1). It reads through Scope only: the
+// routes that read and are not scoped stay the root's.
 type Grants struct{ Store GrantReader }
 
 func (g Grants) Authorize(ctx context.Context, r Request) error {
-	if r.Principal.Below() {
+	if r.Principal.Below() && r.Op != Plan && r.Op != Apply && r.Op != Approve {
 		// The token's own line limits it, so an actor that also holds a grant on the root
-		// gains nothing through this token: it reads through Scope, and nothing else.
-		return fmt.Errorf("error[%w] %s may not %s: this token holds on %s, below the root, so it may only read that tenant and the tenants below it, through get, list, history and diff", ErrDenied, r.Principal.Actor(), r.Op, r.Principal.Tenant)
+		// gains nothing through this token: it reads through Scope, and writes through Check.
+		// scripts/what-if.sh matches the words up to "history and diff".
+		return fmt.Errorf("error[%w] %s may not %s: this token holds on %s, below the root, so it may only read that tenant and the tenants below it, through get, list, history and diff; it writes there through plan, apply, approve and the secret commands but adopt", ErrDenied, r.Principal.Actor(), r.Op, r.Principal.Tenant)
 	}
-	roles, root, err := g.Store.RolesOf(ctx, r.Principal.ID)
+	held, err := g.Store.GrantsOf(ctx, r.Principal.ID)
 	if err != nil {
 		return err
 	}
-	on := func(role string) bool { return slices.Contains(roles[role], root) }
 	if r.Op == Node {
-		if r.Principal.Node != "" && on("node") {
+		if r.Principal.Node != "" && hasRoot(held, "node") {
 			return nil
 		}
 		return fmt.Errorf("error[%w] %s may not open a node's session: it has no grant of the role node", ErrDenied, r.Principal.Actor())
 	}
-	if r.Principal.Node == "" && on("admin") {
-		return nil
-	}
-	where := ""
-	if r.Tenant != "" {
-		where = " in tenant " + r.Tenant
-	}
-	return fmt.Errorf("error[%w] %s may not %s%s: it has no grant of the role admin on the root tenant", ErrDenied, r.Principal.Actor(), r.Op, where)
+	return Check(r.Principal, held, r.Tenant, r.Op)
 }
 
 // Scope is where a token may read through the routes that check a read's scope (the API's
@@ -186,8 +183,8 @@ func (g Grants) Authorize(ctx context.Context, r Request) error {
 // if its actor is admin on the root, else nothing. A token whose line holds below the root
 // reads Path and the tenants below it, and only while its actor holds admin on Path (in
 // Tenants, its admin grants): the scope is the token's, not the actor's. A node holds none.
-// It gives nothing else: every other route needs admin on the root, and no secret object is
-// read through it.
+// It gives no other read: every other route that reads needs admin on the root, and no secret
+// object is read through it.
 type Scope struct {
 	All     bool
 	Tenants []ident.ID
@@ -199,9 +196,10 @@ type Scoper interface {
 	Scope(ctx context.Context, p Principal) (Scope, error)
 }
 
-// Scope reads the actor's live grants.
+// Scope reads the actor's live grants. Below the root, Tenants are the tenants of the grants
+// whose role allows a read (roleOps).
 func (g Grants) Scope(ctx context.Context, p Principal) (Scope, error) {
-	roles, root, err := g.Store.RolesOf(ctx, p.ID)
+	held, err := g.Store.GrantsOf(ctx, p.ID)
 	if err != nil {
 		return Scope{}, err
 	}
@@ -209,8 +207,14 @@ func (g Grants) Scope(ctx context.Context, p Principal) (Scope, error) {
 	case p.Node != "":
 		return Scope{}, nil
 	case p.Below():
-		return Scope{Tenants: roles["admin"], Path: p.Tenant}, nil
-	case slices.Contains(roles["admin"], root):
+		var ts []ident.ID
+		for _, x := range held {
+			if Allows(x.Role, Read) {
+				ts = append(ts, x.Tenant)
+			}
+		}
+		return Scope{Tenants: ts, Path: p.Tenant}, nil
+	case hasRoot(held, "admin"):
 		return Scope{All: true}, nil
 	}
 	return Scope{}, nil

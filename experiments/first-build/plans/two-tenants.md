@@ -775,3 +775,146 @@ The nearest row of `docs/design.md`'s table is about identity and tenants. Propo
 - `token add --out` under `sudo` (the chown to `SUDO_UID`) and with an `https://` server and a pin.
 - The agent with `--token-file`, on Linux. Only its refusal of `--token` ran (on macOS, where `agent` is otherwise refused). `GOOS=linux go vet` compiles it.
 - The other 18 changed scripts: only `stage2.sh` ran. Their lines were moved by one rule; `bash -n` passes on each.
+
+## Build log: G1, the grant check in the turn
+
+Built on `46bfec0`, release 8, in one builder's worktree; nothing committed. The brief named `6254cd4` as the base; `46bfec0` differs from it only in plans. Laptop only, no node: every step is about admission and the API. No seed change, no release raise, no node protocol change. The role `reader` is not in release 8's seed, so G1.3 waits for T0 (below).
+
+### Said first, before the code
+
+Written before any code was changed, from the code at `46bfec0`.
+
+**1. Every path by which a write reaches admission, and whether the turn's check covers it.**
+
+| Path | How it reaches admission | Who writes | Covered by the check in the turn |
+|---|---|---|---|
+| `apply` | `POST /v1/apply` → `Admitter.Apply` → `turn` → `evaluate` | the token's actor | **Yes** |
+| `delete` | the CLI sends a changeset of op `delete` to `POST /v1/apply` (`internal/cli/write.go`) | the token's actor | **Yes**, as apply |
+| `plan` | `POST /v1/plan` → `Admitter.Plan` → `evaluate` on its own view, outside the queue | the token's actor | **Yes**, on plan's own view; plan proposes nothing |
+| `approve` | `POST /v1/approve` → `Admitter.Approve` → `turn` → `evaluate` as the proposer | the approver; the diff is evaluated as the proposer | **Yes**, for the approver; the proposer is checked when it applies |
+| `apply --approval` | `POST /v1/apply` with an approval → `Admitter.Apply` → `turn` | the proposer, or its agent | **Yes**, the applier; and the approval's approver, in the same turn |
+| `secret set`, `generate`, `stage`, `unset`, `import` | `POST /v1/secret/plan` and `/apply` → `secrets.Service.Set` → `setLocked` → `Admitter.Plan`, then the provider's put, then `Admitter.Apply`, as the token's actor with `SecretSet` | the token's actor | **Yes**: both calls carry the token's principal. The tenant is in the query, so the check at the request sees it |
+| `secret roll`, `destroy` | the same routes → `Roll`, `Destroy` → `Admitter.Plan` and `Apply` with `SecretSet` | the token's actor | **Yes** |
+| `secret reveal` | `POST /v1/secret/reveal` → `Reveal`: reads the secret object, then the provider's value, then `Admitter.Apply` to record the reveal; the value is returned only on a committed changeset | the token's actor | **Yes**: a refusal in the turn means no value is shown. The value is read from the provider before the turn, and dropped |
+| `secret adopt` | `POST /v1/secret/adopt/plan` and `/apply` → `Adopt` → `setLocked` | the token's actor | **Yes** for the write. But `Adopt` reads the earlier sealed file and puts every tenant path in it, and the writers of existing secrets, into its reply before admission is called. **So it stays the root's** (decision G1-c below) |
+| `volume replace` | `POST /v1/volume/replace`, an `Admin` route → `Admitter.Plan` and `Apply` as a put that raises `replacements` | the token's actor | **Yes**; the route is the root's |
+| A plain apply that raises a volume's `replacements` | `POST /v1/apply` | the volume's writer | **Yes**. `checkReplace` (`volreplace.go`) sees only the store, so the route's check that the node no longer reports the volume is skipped. The root could do this before; now a tenant's admin can too, on a volume it wrote |
+| `token add`, `token remove` | edit the token file on the control plane's machine; nothing reaches the API | | Not a write through admission |
+| Enrolment | `Admitter.Enrol` → `Apply` as the release's actor | the release | Exempt: the release is not checked against grants (decision 4) |
+| `node remove` | an `Admin` route; enrolment, then `RetireNode` → `Apply` as the release | the release | Exempt; the route is the root's |
+| A raise: the seed, finalize | committed directly at start (`admission.go`, `release.go`) | the release | Exempt |
+| Adopt at a raise | secrets: `secret adopt` above; certificates: `WriteOwn` as the controller; volumes: the node side, recorded through `Decide` | a controller | Exempt |
+| Controllers' own writes | `Admitter.Decide` → `run`, with no `evaluate`; it refuses anyone not a controller (`decide.go`) | a controller | Exempt |
+| Sessions' writes | `decider.Do` as `controller:sessions` | a controller | Exempt |
+| A controller's secret | `secrets.Write`, `WriteOwn` → `Admitter.Apply` as the controller | a controller | Exempt |
+| `what-if` | evaluates in memory; writes nothing | | Nothing to check |
+| `snapshot`, `restore/live`, `audit`, `test/crash` | `Admin` routes; `restore/live` writes a marker file, not an entry | | Not through admission; the routes are the root's |
+| `nextgen debug decide` | calls `Admitter.Apply` in the process with a principal that has no identity | | Fails at `resolve` before and after this slice; no token takes this path |
+
+**2. What a token below the root can do today, and what this slice changes.**
+
+- **Today** (`authz.go`, `Grants.Authorize`): every operation is refused A0101 to a token whose line holds below the root. It reads through `Scope` only: objects, lists, kinds, history, diff, referrers, usage and output, in its tenant and below, never a secret object, with H0101 for "absent" and "not yours".
+- **This slice gives** to a token whose line holds on T, while its actor holds `admin` on T or above: plan, apply, delete and approve in T and below; `secret set`, `generate`, `stage`, `unset`, `roll`, `destroy` and `reveal` (its writer only, as today) in T and below.
+- **This slice takes away** nothing from a token below the root. It keeps `secret adopt` for `admin` on the root through a root line, which was already everyone who could reach it.
+- **Not given in this slice:** `secret show`, `secret list`, changesets, decisions, subscribe, the workload view, explain, what-if, status. They stay the root's until R1 and R2. `Authorize` keeps refusing a read to a token below the root, so those routes are unchanged.
+- **The three attack scripts** that rest on "a token below the root is read only":
+  - `verify/attack/write-budgets-slice2-attacks.sh`, case `shape-own`: LOU, `admin` on `loop`, applies in `root` and waits for A0101. Under G1, `root` is above LOU's line, so it is still refused A0101.
+  - `verify/attack/typed-refs-slice1-scope.sh`, case A1: LOW, `admin` on `root/demo/sub`, plans in `root/demo/sub` and expects nothing outside its scope named. Under G1 the plan is evaluated instead of refused.
+  - `verify/attack/stage5-slice1-attacks.sh`, case `kinds-route`: `sub` plans in `demo/sub` and prints a NOTE if refused A0101. Under G1 it may plan there.
+  - Each was run on a binary built from `46bfec0` before any change. `write-budgets` (`ONLY=shape-`): `shape-own` prints BROKEN, because its own first step meets P0605 before LOU is reached (`shape-mixed` and `shape-child` print BROKEN for the same reason). That is on the base, not this slice's. `typed-refs`: all HELD, and LOW's plan is refused A0101. `stage5` (`ONLY=kinds-route`): `kinds-route` HELD, `kinds-route-identities` BROKEN (on the base), and the NOTE that `sub` may not plan. What each does after G1 is under Results.
+
+**3. Whether P0401 refuses a delete as it refuses a change.** Read: yes. In `evaluate`, the writer check (`exists && cur.Writer != writer`, P0401) comes before the branch for op `delete`, and a delete always names an object that exists. G1.8 runs it.
+
+**4. Codes.** A0102, A0103, A0104 and A0105 are taken (node remove with a token left, an unreadable token file, a node's session over plain HTTP, node remove while the node is named), and so is P0403 (a secret object written other than by `secret set`). P0404 to P0406 are free in the code and in every plan. This slice needs no new code: every refusal of the grant check is A0101, as the plan says, at the request and in the turn. No code is asked for.
+
+**5. Where the plan could not check a fact this slice rests on.**
+
+- The secret commands: traced in the table above. All of them reach admission with the token's own principal, so the turn's check covers them. `secret adopt` reads across tenants before admission is called, so it is kept for the root.
+- That a write can wait in the queue while its grant is retired, and then take its turn: read. Enrolment's changeset is a turn in the fair queue. A write that joined the queue behind it is dispatched inside enrolment's `t.End()` (`fairq.go`), before `tokensNow` calls `endWithout`, and once a turn starts it runs with `context.WithoutCancel` (`admit.go`, `run`). So the window is real, and the turn's check is the one that closes it. G1.6 makes it happen with a hold under the test hooks.
+- That a grant below the root waits for its tenant: read in `Enrol`. A line whose tenant does not exist yet is enrolled at the next change of the token file. The script adds each tenant's tokens after the tenant exists, as `referrers.sh` does.
+- That a person added again keeps its actor (`AddToken`), and that `token remove --person` removes the person's agents' lines too (`RemoveTokens`): read. So a removed person's agents lose their grants in the same enrolment.
+
+### What was built
+
+- **`internal/authz/roles.go` (new).** The role table, `roleOps`: `admin` allows read, plan, apply and approve. The row for `reader` is written as a comment, for T0 to uncomment. `Within` compares two tenant paths and reads nothing, so it answers the same for a tenant that does not exist. `HeldOn` finds a grant that allows the op on the tenant or above it, and is held on the token's line or above it. `Check` is the one grant check:
+  - a node's token is refused everything but its session;
+  - `admin` on the root, through a root line, may do anything;
+  - the op `Admin` (snapshot, restore, node remove, volume replace, audit, secret adopt, the test hooks) needs that, and nothing less;
+  - otherwise the tenant must be the line's or below it, and the actor must hold a role that allows the op on the line's tenant or above it.
+  
+  Every refusal is A0101. It names the actor, the op, the tenant asked for and the token's line, and nothing of any other tenant.
+- **`internal/authz/authz.go`.** `GrantReader` returns each grant with its tenant's path (`GrantsOf`, which replaces `RolesOf`). `Authorize` still refuses a token below the root every op but plan, apply and approve, with the old words and a clause added at their end ("; it writes there through plan, apply, approve and the secret commands but adopt"). `scripts/what-if.sh` matches the old words. Every other request goes to `Check`. `Scope` is unchanged in effect: below the root, the tenants of the grants whose role allows a read.
+- **`internal/admission/grants.go` (new).** `GrantsOf` reads an actor's grants on a view. `mayWrite` runs `Check` on the turn's view: controllers and the release are exempt, and a refusal ends "(the grants were read on the view at index I, the one this write is admitted against)". `approverHolds` checks that an approval's approver, or its agent, still holds a role that allows approve on the approval's tenant. Without it the approval "does not count".
+- **`internal/admission/admit.go`.** Four calls, three lines each: `mayWrite` in `Plan`, after its view is read; in `Apply`'s turn and in `Approve`'s turn, after the actor is resolved; and `approverHolds` in `Apply`'s turn, after the approval's other checks (P0704). `evaluate.go` is unchanged.
+- **`internal/api/server.go`.**
+  - The refusal from `Authorize` is now 403. Before, it fell to the generic code.
+  - `plan`, `apply` and `approve` run the request check again with the tenant in the body (`writeIn`). The first check, before the body is read, ran on the line's own tenant. So a refused write takes no turn, and "no such tenant" is never told apart from "not yours".
+  - `secret adopt` is an `Admin` route (decision G1-c).
+  - Under the test hooks, `POST /v1/test/hold` (`?actor=NAME`, `?release=1`) holds one actor's applies after the request check and before the queue. This is the plan's fallback for G1.6. A held write goes on with `context.WithoutCancel`, as a turn already given out does.
+  - The 401 help for a request with no token now names the credential file too (`NEXTGEN_CREDENTIAL`, `nextgen token add --out FILE`), as the credential slice asked.
+- **`cmd/nextgen/server.go`.** The grant adapter reads a view and calls `admission.GrantsOf`.
+- **`scripts/two-tenants.d/10-grants.sh` (new).** S1's frame was on main before this file was written, so it is written to the frame. It claims `writes.own`, `writes.other`, `writes.tenant`, `cp.tenants` and `writes.secrets`. It also runs alone, with its own store and no node, which is how the pre-check runs it. It adds three people of its own on a (ada, amy, abe) and touches no other file's token.
+
+**Differences from the plan.**
+- G1.3 is left out, and so is the role `reader`: T0 adds it to the seed.
+- The plan has `admit.go` and "a new file" for admission. `evaluate.go` needed nothing, because the check runs once per turn, before `evaluate`.
+- The plan names no hold route. It names its fallback ("a hold point before the turn's check, under the test hooks"), and the hold sits in the API, so that the request check has already passed.
+- The plan's slice text says the grant must be on the tenant "and below it". Built: on the line's tenant or above it (G1-a).
+
+### Results
+
+Every command was run from `experiments/first-build`, on the laptop, with a binary of this tree.
+
+- `scripts/two-tenants.d/10-grants.sh` (alone): exit 0, "10-grants.sh alone: 8 of 8 passed (G1.3 waits for slice T0)". Its lines:
+  - `PASS G1.1 a's admin plans and applies a workload in a, reads it, and deletes it`
+  - `PASS G1.2 a's admin is refused A0101 for plan, apply, approve and delete in b, and the refusal names no object of b`
+  - `PASS G1.4 a's admin is refused a change to a's own tenant object, and a tenant beside a under the root`
+  - `PASS G1.5 a's admin declares a child tenant under a and applies into it`
+  - `PASS G1.6 a write held in the queue while its token's line is removed is refused in its turn, and the store's index does not move`
+  - `PASS G1.7 an approval a's admin proposed cannot be applied after the line is removed, and one it gave no longer counts`
+  - `PASS G1.8 the root creates a workload in a; a's admin sees the root named in history; the root is refused a change to a workload a's admin wrote (P0401)`
+  - `PASS G1.9 a's admin sets a secret in a and reveals it; b's admin gets H0101 for the same name`
+- `scripts/two-tenants.sh` from main (S1's frame and `05-today.sh`) with this file beside it, on this tree's binary: exit 0, "writes in a are made with a's own token", every S1 line still PASS, and "two tenants: 17 shown, 12 gaps, 11 listed, of 40 rows". At S1 it was 12 shown, so the five rows above moved from gap to shown. This run was on the build just before the last three edits: the adopt line in G1.9, the clause "but adopt", and the 401 help.
+- **The break.** The check in `Apply`'s turn (`mayWrite`, three lines) was removed in a copy given to `go build -overlay`, so the tree was never edited. The file then failed at G1.6: "the held apply exited 0, want 2: committed at index 1.18". ada's write, held while her only line was removed, committed with no grant behind it. With the check restored, which is the tree as it is, it passes.
+- **The three attack scripts** on this binary, each with exit 0 (they ran before the instruction to stop at naming them):
+  - `write-budgets-slice2-attacks.sh` (`ONLY=shape-`): the same lines as on the base. `shape-own`, `shape-mixed` and `shape-child` are BROKEN on P0605 before any token below the root is reached.
+  - `typed-refs-slice1-scope.sh`: all HELD. LOW's plan is now evaluated ("plan for root/demo/sub"), and still names nothing outside its scope. A3, LOW's delete in `root/demo`, is refused A0101 by the line ("acts in root/demo/sub and the tenants below it only").
+  - `stage5-slice1-attacks.sh` (`ONLY=kinds-route`): `kinds-route` HELD and `kinds-route-identities` BROKEN, as on the base. The NOTE "may not plan or apply" is no longer printed, because the plan is admitted.
+- The scripts that make a token below the root, run on this binary: `referrers.sh`, `stage3.sh`, `write-budgets.sh`, `what-if.sh` and `logs.sh fake` each exit 0 with every PASS.
+- `gofmt -l cmd internal` prints nothing. `scripts/precheck.sh scripts/two-tenants.d/10-grants.sh`, with `NEXTGEN` unset and on the final tree: build, vet, imports, `stage1.sh` twice and `10-grants` passed, "PRECHECK PASS (logs removed)".
+
+### Decisions, each new: for the owner to overturn
+
+- **G1-a (design).** A token's reach is its line. It writes in its line's tenant and below, while its actor holds a role that allows the write on the line's tenant or above it. A grant held only below the line does not count. Reads are as they were: the grant must be on the line's tenant exactly.
+- **G1-b (design).** An approval's proposer is checked when it applies, as the applying actor through its own token. It is not checked at approve. The approver is checked at approve, and its grant again at apply.
+- **G1-c (design).** `secret adopt` stays the root's, because its reply names every tenant in the earlier store and the writers of existing secrets, before admission runs.
+- **G1-d (code).** The check at the request runs twice for a write whose tenant is in its body: before the body is read, on the line's tenant, then on the body's.
+- **G1-e (code).** The test hold sits in the API, after the check at the request and before the queue.
+- **G1-f (design).** A reveal outside the token's line is refused A0101 before anything is read, with the same answer whether or not the secret exists. `get secret` outside the scope answers H0101, as every read does.
+- **G1-g (design).** Every refusal of the grant check is A0101. The one made in the turn says which view's index it read.
+- **G1-h (design).** A tenant's admin may raise `replacements` on a volume it wrote, with a plain apply. The root already could. The route's check that the node no longer reports the volume is skipped by that path, as it was for the root.
+
+### Found, not fixed (not this slice's files)
+
+- **R0203 names the other tenant's route to a tenant's admin.** It is in `internal/admission/routes.go` (`routedBy`). The frame's run shows it: "from a: s1-b.d.example.com is refused R0203, naming root/b/s1-web". Before this slice, a token below the root could not plan, so only the root saw it. Now a's own token learns a tenant path and an object name of b that `get` would answer H0101 for. A fix that needs no seed change: when the other route is outside the writer's line, pass `other` as "a route in another tenant". G3 (names given to a tenant) is the slice that touches route admission.
+- **R0201 lists the root's domain names** (`domains`) to a tenant's admin who names a host under no domain. These are objects of the root, which that token cannot read. This is inference from the code. It was not run.
+- The CLI's help for `token add --tenant` still says "Below the root the token is read only" (`internal/cli/cli.go`), and the command prints ", read only, below the root". Both are in C1's package.
+
+### Limits and what was not verified
+
+- Not shown by any script: the check in `Plan`'s view and in `Approve`'s turn. Every script case is refused at the request first, and the hold holds applies only.
+- Not run: G1.3, until T0. The six `--role admin --tenant` lines in `logs.sh`, `what-if.sh`, `stage3.sh`, `referrers.sh` and `write-budgets.sh` stay admin until then, so those tokens can now write. Those scripts still pass.
+- Not checked: a removed person's objects can still be changed only by that person, who no longer exists ("Listed, not closed" above).
+- Not checked: whether a tenant's admin can reach anything through `volume` or `node` routes. They are `Admin` routes, refused at the request.
+- Not run: the other scripts in `scripts/`; the pre-check runs `stage1.sh`.
+- No property test, no fuzzing, no machine.
+
+### For the ADRs and CONTEXT.md
+
+- ADR 0027: "A write is authorized inside its admission turn, on the view the turn admits it against, so a removed grant ends every write whose turn comes after the removal's; the check at the request only saves a refused write its turn."
+- The ADR on identity and grants: "A token's line bounds it: it writes in its line's tenant and below while its actor holds admin on that tenant or above, and reads there while its actor holds admin on that tenant exactly. Admin on the root through a root line is the cluster's own; secret adopt, snapshot, restore, node remove, volume replace and audit need it."
+- CONTEXT.md, Grant: "A role held on a tenant holds in the tenants below it. What a role allows is fixed by the release (admin: read, plan, apply, approve)."
+
+**Invariant shown:** no changeset is admitted for an actor that holds no grant allowing it on the turn's view (G1.6, G1.7, and the break).
+
+**Feature-table sentence:** "Two tenants: a tenant's own token plans, applies, deletes, approves and sets and reveals secrets in its tenant and below, is refused A0101 everywhere else, and a removed line ends its writes in their turn (G1, `scripts/two-tenants.d/10-grants.sh`); a reader waits for T0."

@@ -25,6 +25,9 @@ func (a *Admitter) Plan(ctx context.Context, p authz.Principal, r PlanRequest) (
 		return Plan{}, err
 	}
 	defer v.Close()
+	if err := mayWrite(v, p, r.Tenant, authz.Plan); err != nil { // grants.go
+		return Plan{}, err
+	}
 	ev, err := a.evaluate(v, p, r.Tenant, r.Changeset, ident.ID{})
 	if err != nil {
 		return Plan{}, err
@@ -54,6 +57,9 @@ func (a *Admitter) Apply(ctx context.Context, p authz.Principal, r ApplyRequest)
 		if err != nil {
 			return nil, Result{}, err
 		}
+		if err := mayWrite(v, p, r.Tenant, authz.Apply); err != nil { // grants.go
+			return nil, Result{}, err
+		}
 		content := contentHash("apply", r.Tenant, r.Changeset, r.Approval)
 		if res, done, err := a.replay(v, p, r.RequestID, content); done || err != nil {
 			return nil, res, err
@@ -77,6 +83,9 @@ func (a *Admitter) Apply(ctx context.Context, p authz.Principal, r ApplyRequest)
 			if ap.For != p.WriterID() {
 				return nil, Result{}, reject(CodeNotFor, "", "approval %s is for %s; only %s, or an agent acting for them, may apply it",
 					r.Approval, v.ActorName(ap.For), v.ActorName(ap.For))
+			}
+			if err := approverHolds(v, ap, t.Path); err != nil { // grants.go
+				return nil, Result{}, err
 			}
 			cs = &Changeset{}
 			if err := json.Unmarshal(ap.Input, cs); err != nil {
@@ -118,6 +127,9 @@ func (a *Admitter) Approve(ctx context.Context, p authz.Principal, r ApproveRequ
 	return a.turn(ctx, p, r.Tenant, a.budget(&r.Changeset, false), false, r.RequestID, func(ctx context.Context, v store.View) (*entry.Entry, Result, error) {
 		p, err := a.resolve(v, p)
 		if err != nil {
+			return nil, Result{}, err
+		}
+		if err := mayWrite(v, p, r.Tenant, authz.Approve); err != nil { // grants.go; the proposer is checked when it applies
 			return nil, Result{}, err
 		}
 		content := contentHash("approve", r.Tenant, &r.Changeset, ident.ID{})

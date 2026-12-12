@@ -8,6 +8,7 @@
 docs/design.md        The design sketch. The entry point.
 docs/build-plan.md    The stages of the first build, each ending in a demonstration.
 docs/origin.md        The prompt and first answer the design grew from, word for word. The north star, not dogma. Never edited.
+docs/origin-fable-max.md, docs/origin-gpt-astra.md   The same prompt answered again on 11 December 2026, by the first model at max effort and by another model. Second readings, word for word. They decide nothing. Never edited.
 CONTEXT.md            The glossary. Each term has an "Avoid" list.
 docs/adr/             Decisions, one per file, numbered 0001 upward with no gaps.
 docs/research/        Research notes behind the decisions, with sources.

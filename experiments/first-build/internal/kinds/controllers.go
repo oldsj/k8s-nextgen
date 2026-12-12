@@ -680,8 +680,8 @@ func SeedDeclarations() []Declaration {
 
 // BackupsDeclaration is controller:backups's declaration as plans/lose-the-machine.md (L0)
 // gives it. L0 wrote it ahead and left it out of the seed (plans/release-10-shapes.md, section
-// 3); L1, which builds the function (internal/controllers/backups.go), seeds it. A new
-// declaration refuses every older store (P0522).
+// 3); L1, which builds the function (internal/controllers/backups.go), seeds it. On an older
+// store, the finalize entry of the raise writes it (PlanDeclarations).
 //
 // It acts on a volume and on the backup target (R0901, the store's own backup, is on the
 // target); reads the volume's four backup fields, the target, the volume's node and its own

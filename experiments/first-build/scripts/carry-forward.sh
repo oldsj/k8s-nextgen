@@ -4,13 +4,26 @@
 # one with a fake node, stops it, starts this tree's binary on it, and reports one of two
 # outcomes, each with its checks:
 #
-#   CARRIED   one finalize entry; the store entries before it unchanged, byte for byte; every
-#             object, every secret's description and every decision reads back, as of the old
-#             store's last index, the same JSON as under the old release but for fields the new
-#             release added (each printed with its value) and the kind revision it reads as;
-#             history still reads the old entries; no instance is started again on the fake
-#             node, which stays connected through it; the old binary then refuses the carried
-#             store and writes no store entry.
+#   CARRIED   F.1 one finalize entry; the store entries before it unchanged, byte for byte.
+#             F.2 every object, every secret's description and every decision reads back, as of
+#             the old store's last index, the same JSON as under the old release but for fields
+#             the new release added (each printed with its value) and the kind revision it
+#             reads as; history still reads the old entries; read now, every declared object
+#             but the controllers' declarations reads the same.
+#             F.3 `controllers --order` and `controllers` (each declaration's revision aside)
+#             print what they print on a fresh store of the new release, made in the same run,
+#             and each declaration holds the same fields, byte for byte.
+#             F.4 when the new release has controller:sign-in and controller:backups: a gateway
+#             with a sign-in host gets the sign-in key, and a backup target gets volume a/data
+#             a run, which the new release's fake node, taking over the node's directory, is
+#             sent; no controller reads what its declaration does not name.
+#             F.5 no instance is started again: the instance list, and the fake node's running
+#             instances with their identities, generations and start times, are the same
+#             through the raise and the fake node's change of binary.
+#             F.6 the old binary then refuses the carried store and writes no store entry.
+#             F.7 a second store, made by the old release, in which a person added a string
+#             field to a root kind under the name of a field the new release adds to it, is
+#             refused by name; nothing is written, and the old binary still opens it.
 #   REFUSED   by which code and words; the store's entries unchanged, byte for byte.
 #
 #   scripts/carry-forward.sh [--from COMMIT] [--expect carried|refused]
@@ -45,11 +58,12 @@ say() { printf '%s\n' "$*"; }
 T0=$(date +%s)
 WORK=$(mktemp -d "$TMPROOT/carry-forward.XXXXXX")
 D=$WORK/store A=$WORK/agent TOK=$WORK/tokens NODE=fake-a
-PID="" NPID="" FAILS=0 OUT="" CODE=0
+D7=$WORK/store2 # a second store: a fresh one of the new release (F.3), then one it refuses (F.7)
+PID="" NPID="" FPID="" FAILS=0 OUT="" CODE=0
 cleanup() {
-	for p in $NPID $PID; do kill -TERM "$p" 2>/dev/null; done
+	for p in $NPID $PID $FPID; do kill -TERM "$p" 2>/dev/null; done
 	sleep 0.3
-	for p in $NPID $PID; do kill -9 "$p" 2>/dev/null; done
+	for p in $NPID $PID $FPID; do kill -9 "$p" 2>/dev/null; done
 	wait 2>/dev/null
 	if [ "$FAILS" = 0 ] && [ "${KEEP:-}" != 1 ]; then rm -rf "$WORK"; else say "work directory kept: $WORK"; fi
 }
@@ -108,7 +122,7 @@ fi
 start_server() { # start_server BINARY: start it on D and wait for its address, or for it to exit
 	local i=0
 	rm -f "$D/nextgen.addr"
-	NEXTGEN_TEST_HOOKS=1 "$1" server --dir "$D" --tokens "$TOK" --secret-key "$WORK/secrets.key" >>"$D.out" 2>>"$D.err" &
+	NEXTGEN_TEST_HOOKS=1 "$1" server --dir "$D" --tokens "$TOK" --secret-key "$D.secrets.key" >>"$D.out" 2>>"$D.err" &
 	PID=$!
 	until [ -f "$D/nextgen.addr" ]; do
 		kill -0 "$PID" 2>/dev/null || { wait "$PID" 2>/dev/null; PID=""; return 1; }
@@ -132,6 +146,17 @@ apply() { # apply LABEL TENANT JSON: plan, then apply; a refusal by plan is said
 	nx apply -f "$f" --tenant "$2"
 	[ "$CODE" = 0 ] || die "release $RF planned $1 and then refused its apply: $OUT"
 	say "    $1: applied"
+}
+kindput() { # kindput KIND FIELD: root's kind KIND as it reads, put back with a string field FIELD added
+	local cl cv cp dg fs
+	nx get kind "$1" --tenant root --field class; cl=$OUT
+	nx get kind "$1" --tenant root --field converges; cv=$OUT
+	nx get kind "$1" --tenant root --field copies; cp=$OUT
+	nx get kind "$1" --tenant root --field diagnoses; dg=$OUT
+	nx get kind "$1" --tenant root --field fields
+	fs=$(say "$OUT" | sed 's/]$/,{"name":"'"$2"'","type":{"base":"string","max_len":64},"default":"","effect":"live"}]/')
+	printf '{"changes": [{"op": "put", "kind": "kind", "name": "%s", "fields": {"class": "%s", "converges": "%s", "copies": %s, "diagnoses": %s, "fields": %s}}]}\n' \
+		"$1" "$cl" "$cv" "$cp" "$dg" "$fs"
 }
 
 cat >"$WORK/dump.py" <<'PY'
@@ -213,7 +238,9 @@ if sys.argv[3:] == ["declared"]:
         if k.startswith("object root kind "):
             if any(f["name"] == "class" and f["value"] == "declared" for f in json.loads(v)["fields"]):
                 declared.add(k.split(" ")[3])
-    a = {k: v for k, v in a.items() if k.startswith("secret ") or (k.startswith("object ") and k.split(" ")[2] in declared and k.split(" ")[2] != "kind")}
+    # The controllers' declarations are the new release's after a raise: decls.py holds them to
+    # a fresh store's (F.3).
+    a = {k: v for k, v in a.items() if k.startswith("secret ") or (k.startswith("object ") and k.split(" ")[2] in declared and k.split(" ")[2] not in ("kind", "controller"))}
 added, diffs = {}, []
 def strip(o, n, where):
     # returns n with what the old o lacks removed, recording what was removed
@@ -261,6 +288,34 @@ for d in diffs:
 print("compared %d differing %d" % (len(a), len(diffs)))
 PY
 
+cat >"$WORK/decls.py" <<'PY'
+# decls.py FRESH CARRIED: each controller's declaration (object root controller NAME) in two
+# dumps, compared by its fields, byte for byte as JSON; prints each difference and a last line
+# "compared N differing M".
+import json, sys
+def load(p):
+    return dict(l.rstrip("\n").split("\t", 1) for l in open(p) if "\t" in l)
+a, b = load(sys.argv[1]), load(sys.argv[2])
+pick = lambda d: {k.split(" ")[3]: json.dumps(json.loads(v)["fields"], sort_keys=True) for k, v in d.items() if k.startswith("object root controller ")}
+fa, fb = pick(a), pick(b)
+diffs = ["MISSING %s" % n for n in sorted(set(fa) - set(fb))] + ["EXTRA %s" % n for n in sorted(set(fb) - set(fa))]
+diffs += ["DIFFERS %s\n      fresh   %s\n      carried %s" % (n, fa[n][:300], fb[n][:300]) for n in sorted(set(fa) & set(fb)) if fa[n] != fb[n]]
+for d in diffs:
+    print(d)
+print("compared %d differing %d" % (len(fa), len(diffs)))
+PY
+
+cat >"$WORK/inst.py" <<'PY'
+# inst.py FILE: the fake node's running instances in its instances.json, one line each:
+# name, instance identity, generation, and the wall time its execution was assigned.
+import json, sys
+d = json.load(open(sys.argv[1]))
+for r in sorted(d.get("instances") or [], key=lambda r: r["assignment"]["name"]):
+    if r.get("stopped_at") is None:
+        a = r["assignment"]
+        print(a["name"], a["instance"], a["generation"], r.get("start"))
+PY
+
 # ---- a store with content, under the old release -----------------------------------------------
 say "== a store made by release $RF"
 TOWNER=$("$OLD" token add --file "$TOK" --person owner --role admin | tail -1)
@@ -306,7 +361,9 @@ python3 -I "$WORK/dump.py" "$ADDR" "$TOWNER" "$IDX" "$WORK/old.dump" || die "rea
 say "    the store as of index $IDX: $(grep -c '^object ' "$WORK/old.dump") objects, $(grep -c '^secret ' "$WORK/old.dump") secrets, $(grep -c '^decision ' "$WORK/old.dump") decisions; instances in a: $(say "$I0" | grep -c .)"
 stop_server
 E0=$(entries)
-say "    release $RF stopped: $(say "$E0" | grep -c .) store entries; the fake node of release $RF stays running"
+sleep 1 # the fake node writes its state
+python3 -I "$WORK/inst.py" "$A/instances.json" >"$WORK/inst.old"
+say "    release $RF stopped: $(say "$E0" | grep -c .) store entries; the fake node of release $RF stays running, with $(grep -c . "$WORK/inst.old") instances"
 
 # ---- the new release on it ----------------------------------------------------------------------
 say "== release $RT starts on it"
@@ -328,38 +385,163 @@ if [ "$OUTCOME" = REFUSED ]; then
 	check "no finalize entry" [ "$("$NEW" log read --dir "$D" --from 1 | grep -c '"type":"finalize"')" = 0 ]
 else
 	CLI=$NEW
+	# F.1 One finalize entry, after the old entries, which are unchanged.
 	sed -n "$((n0 + 1)),\$p" "$D.out" | sed -n '/brings this store forward/,/finalize written/p' | sed 's/^/    /' | cut -c1-200
-	check "one finalize entry in the log" [ "$("$NEW" log read --dir "$D" --from 1 | grep -c '"type":"finalize"')" = 1 ]
+	check "F.1 one finalize entry in the log" [ "$("$NEW" log read --dir "$D" --from 1 | grep -c '"type":"finalize"')" = 1 ]
 	E1=$(entries)
-	check "the $(say "$E0" | grep -c .) store entries before it are unchanged, byte for byte" [ "$(say "$E1" | head -n "$(say "$E0" | grep -c .)")" = "$E0" ]
+	check "F.1 the $(say "$E0" | grep -c .) store entries before it are unchanged, byte for byte" [ "$(say "$E1" | head -n "$(say "$E0" | grep -c .)")" = "$E0" ]
 	nx status --field cluster_version
-	check "cluster version $RT (got $OUT)" [ "$OUT" = "$RT" ]
+	check "F.1 cluster version $RT (got $OUT)" [ "$OUT" = "$RT" ]
 	nx status --field failed_entries
-	check "no failed entry (got $OUT)" [ "$OUT" = 0 ]
+	check "F.1 no failed entry (got $OUT)" [ "$OUT" = 0 ]
 	sleep 5 # the fake node reconnects
+	# F.2 Every read of what existed, as of the old store's last index and now.
 	python3 -I "$WORK/dump.py" "$(cat "$D/nextgen.addr")" "$TOWNER" "$IDX" "$WORK/new.dump" || die "reading the carried store through the API"
 	python3 -I "$WORK/compare.py" "$WORK/old.dump" "$WORK/new.dump" >"$WORK/compare.out"
 	grep '^ADDED' "$WORK/compare.out" | sed 's/^/    /'
 	grep -v '^ADDED\|^compared' "$WORK/compare.out" | head -20 | sed 's/^/    /'
-	check "every object, secret description, decision and history read as of index $IDX is the same as under release $RF but for added fields ($(tail -1 "$WORK/compare.out"))" grep -q 'differing 0$' "$WORK/compare.out"
+	check "F.2 every object, secret description, decision and history read as of index $IDX is the same as under release $RF but for added fields ($(tail -1 "$WORK/compare.out"))" grep -q 'differing 0$' "$WORK/compare.out"
 	python3 -I "$WORK/dump.py" "$(cat "$D/nextgen.addr")" "$TOWNER" - "$WORK/live.dump" || die "reading the carried store through the API"
 	python3 -I "$WORK/compare.py" "$WORK/old.dump" "$WORK/live.dump" declared >"$WORK/live.out"
 	grep '^ADDED' "$WORK/live.out" | sed 's/^/    /'
 	grep -v '^ADDED\|^compared' "$WORK/live.out" | head -20 | sed 's/^/    /'
-	check "every declared object and secret description read now is the same as under release $RF but for the added fields above ($(tail -1 "$WORK/live.out"))" grep -q 'differing 0$' "$WORK/live.out"
+	check "F.2 every declared object and secret description read now is the same as under release $RF but for the added fields above, the controllers' declarations aside (F.3) ($(tail -1 "$WORK/live.out"))" grep -q 'differing 0$' "$WORK/live.out"
+	# F.5 (the raise) No instance is started again.
 	nx list instance --tenant a
-	check "the instances in a are the same after the raise, none started again ($(say "$I0" | grep -c .) lines)" [ "$OUT" = "$I0" ]
-	check "the fake node stayed up and reconnected" kill -0 "$NPID"
+	check "F.5 the instances in a are the same after the raise, none started again ($(say "$I0" | grep -c .) lines)" [ "$OUT" = "$I0" ]
+	python3 -I "$WORK/inst.py" "$A/instances.json" >"$WORK/inst.raised"
+	check "F.5 the fake node's running instances keep their identities, generations and start times through the raise ($(grep -c . "$WORK/inst.raised"): $(cut -d' ' -f1 "$WORK/inst.raised" | tr '\n' ' '))" cmp -s "$WORK/inst.old" "$WORK/inst.raised"
+	check "F.5 the fake node of release $RF stayed up and reconnected" kill -0 "$NPID"
+
+	# F.3 The controllers and their declarations are a fresh store's.
+	nx controllers
+	say "$OUT" | sed 's/declaration revision [0-9.]*/declaration revision -/' >"$WORK/ctl.carried"
+	nx controllers --order
+	say "$OUT" >"$WORK/order.carried"
+	CPID=$PID D_CARRIED=$D D=$D7
+	mkdir -p "$D"
+	start_server "$NEW"
+	ok=$?
+	FPID=$PID PID=$CPID
+	[ "$ok" = 0 ] || die "release $RT did not start on a fresh store: $(tail -3 "$D.err")"
+	nx controllers
+	say "$OUT" | sed 's/declaration revision [0-9.]*/declaration revision -/' >"$WORK/ctl.fresh"
+	nx controllers --order
+	say "$OUT" >"$WORK/order.fresh"
+	python3 -I "$WORK/dump.py" "$(cat "$D/nextgen.addr")" "$TOWNER" - "$WORK/fresh.dump" || die "reading the fresh store through the API"
+	kill -TERM "$FPID" 2>/dev/null; wait "$FPID" 2>/dev/null; FPID=""
+	rm -rf "$D" "$D.out" "$D.err" "$D.lock" "$D.secrets.key"
+	D=$D_CARRIED
+	check "F.3 controllers --order is a fresh release $RT store's ($(grep -c . "$WORK/order.fresh"): $(sed 's/^controller://' "$WORK/order.fresh" | tr '\n' ' '))" cmp -s "$WORK/order.carried" "$WORK/order.fresh"
+	diff "$WORK/ctl.fresh" "$WORK/ctl.carried" | head -10 | sed 's/^/    /'
+	check "F.3 controllers prints what it prints on a fresh release $RT store, each declaration's revision aside ($(grep -c . "$WORK/ctl.fresh") lines)" cmp -s "$WORK/ctl.carried" "$WORK/ctl.fresh"
+	python3 -I "$WORK/decls.py" "$WORK/fresh.dump" "$WORK/live.dump" >"$WORK/decls.out"
+	grep -v '^compared' "$WORK/decls.out" | head -10 | sed 's/^/    /'
+	check "F.3 each controller's declaration holds the same fields, byte for byte, as on a fresh release $RT store ($(tail -1 "$WORK/decls.out"))" grep -q 'differing 0$' "$WORK/decls.out"
+
+	# F.4 The controllers this release brings act on the carried store.
+	if grep -qx 'controller:sign-in' "$WORK/order.carried" && grep -qx 'controller:backups' "$WORK/order.carried" && grep -q '^object root kind backup_target	' "$WORK/fresh.dump"; then
+		apply signin root '{"changes": [{"op": "put", "kind": "gateway", "name": "si", "fields": {"node": "'$NODE'", "address": "192.0.2.11", "sign_in_host": "sign-in.cf.example.com"}}]}' || die "release $RT refused a gateway with a sign-in host on the carried store"
+		KEY=0
+		for i in $(seq 100); do
+			nx secret list --tenant root
+			KEY=$(say "$OUT" | grep -c '^secret root/sign-in-key .*writer: controller:sign-in')
+			[ "$KEY" = 1 ] && break
+			sleep 0.1
+		done
+		say "$OUT" | grep '^secret root/sign-in-key' | sed 's/^/    /' | cut -c1-160
+		check "F.4 controller:sign-in acts on gateway si's sign-in host: it makes the sign-in key root/sign-in-key within 10 s" [ "$KEY" = 1 ]
+		umask 077
+		printf 'nextgen' >"$WORK/cred.user"
+		printf 'not-a-real-password' >"$WORK/cred.pass"
+		nx secret set backup-target "username=@$WORK/cred.user" "password=@$WORK/cred.pass" --tenant root
+		rm -f "$WORK/cred.user" "$WORK/cred.pass"
+		apply target root '{"changes": [{"op": "put", "kind": "backup_target", "name": "default", "fields": {"address": "https://backup.example.com/nextgen", "credential": "backup-target"}}]}' || die "release $RT refused a backup target on the carried store"
+		nx get volume data --tenant a --field id
+		VID=$OUT ORDER=""
+		for i in $(seq 100); do
+			nx decisions --from 1.0 --target "$VID"
+			ORDER=$(say "$OUT" | grep -F 'controller:backups' | grep -F ' orders run ' | head -1)
+			[ -n "$ORDER" ] && break
+			sleep 0.1
+		done
+		say "    $ORDER" | cut -c1-160
+		check "F.4 controller:backups orders a run of volume a/data, which release $RF made, within 10 s of the target" [ -n "$ORDER" ]
+		# The node of release $RF speaks a protocol below the one that carries an order, so this
+		# release's fake node takes over its directory, as a node's agent is raised after the
+		# control plane.
+		kill -TERM "$NPID" 2>/dev/null; wait "$NPID" 2>/dev/null
+		NEXTGEN_TOKEN="$(cat "$WORK/token.node")" "$NEW" fake run --server "http://$(cat "$D/nextgen.addr")" --node "$NODE" --dir "$A" \
+			--script "web=listen:8080,filed=listen:8080,done=exit:0,held=listen:8080,api=listen:8080" >>"$WORK/fake.log" 2>&1 &
+		NPID=$!
+		for i in $(seq 200); do grep -qF 'backup a/data run ' "$A/orders" 2>/dev/null && break; sleep 0.1; done
+		grep -F 'backup a/data run ' "$A/orders" 2>/dev/null | head -1 | cut -c1-110 | sed 's/^/    the fake node noted: /'
+		check "F.4 the fake node of release $RT, on the same directory, is sent that order" grep -qF 'backup a/data run ' "$A/orders"
+		python3 -I "$WORK/inst.py" "$A/instances.json" >"$WORK/inst.swapped"
+		check "F.5 the fake node of release $RT adopts the same instances, with the same identities, generations and start times" cmp -s "$WORK/inst.old" "$WORK/inst.swapped"
+		nx status --field undeclared_reads
+		check "F.4 no controller read anything its declaration does not name (undeclared_reads $OUT)" [ "$OUT" = 0 ]
+	else
+		say "    F.4 not run: release $RT does not have both controller:sign-in and controller:backups, or has no backup_target kind"
+	fi
+	nx list instance --tenant a
+	check "F.5 the instances in a are still the same, none started again" [ "$OUT" = "$I0" ]
+
+	# F.6 The release that made the store refuses it now.
 	kill -TERM "$NPID" 2>/dev/null; wait "$NPID" 2>/dev/null; NPID=""
 	stop_server
 	E2=$(entries)
 	if start_server "$OLD"; then
-		bad "release $RF serves the carried store"
+		bad "F.6 release $RF serves the carried store"
 		stop_server
 	else
-		pass "release $RF refuses the carried store: $(tail -1 "$D.err" | cut -c1-200)"
+		pass "F.6 release $RF refuses the carried store: $(tail -1 "$D.err" | cut -c1-200)"
 	fi
-	check "and writes no store entry to it" [ "$(entries)" = "$E2" ]
+	check "F.6 and writes no store entry to it" [ "$(entries)" = "$E2" ]
+
+	# F.7 A store this release cannot bring forward. Under the old release, a person adds a field
+	# of type string to a root kind, named as a field the new release adds to that kind (the
+	# first such the old release lets a person add, from the ADDED lines of F.2). The new
+	# release would give the field another type: it refuses the store by name, and nothing is
+	# written.
+	D_CARRIED=$D D=$D7 CLI=$OLD TAKEN=""
+	mkdir -p "$D"
+	start_server "$OLD" || die "release $RF did not start on a fresh store: $(tail -3 "$D.err")"
+	for kf in $(sed -n 's/^ADDED \([a-z_]*\) field \([a-z0-9_-]*\) (id .*/\1:\2/p' "$WORK/live.out" | head -8); do
+		kindput "${kf%%:*}" "${kf#*:}" >"$WORK/taken.json"
+		nx plan -f "$WORK/taken.json" --tenant root
+		[ "$CODE" = 0 ] || continue
+		nx apply -f "$WORK/taken.json" --tenant root
+		[ "$CODE" = 0 ] || die "release $RF planned a field ${kf#*:} on kind ${kf%%:*} and then refused its apply: $OUT"
+		TAKEN=$kf
+		break
+	done
+	stop_server
+	if [ -n "$TAKEN" ]; then
+		say "    under release $RF, a person added a string field ${TAKEN#*:} to kind ${TAKEN%%:*} in a second store"
+		E7=$(entries)
+		n7=$(wc -l <"$D.out") e7=$(wc -l <"$D.err")
+		WHY7=""
+		if start_server "$NEW"; then
+			bad "F.7 release $RT serves a store whose kind ${TAKEN%%:*} holds a person's field ${TAKEN#*:}"
+			stop_server
+		else
+			WHY7=$({ tail -n +$((n7 + 1)) "$D.out"; tail -n +$((e7 + 1)) "$D.err"; } | grep -o 'error\[[A-Z0-9]*\].*' | head -3)
+			say "$WHY7" | sed 's/^/      /' | cut -c1-200
+		fi
+		check "F.7 release $RT refuses a store whose kind ${TAKEN%%:*} holds a person's field ${TAKEN#*:}, by name: $(say "$WHY7" | grep -o 'error\[[A-Z0-9]*\]' | sort -u | tr '\n' ' ')" grep -qF " ${TAKEN#*:} (field " <<<"$WHY7"
+		check "F.7 and writes nothing: its $(say "$E7" | grep -c .) store entries are unchanged, byte for byte, and no finalize entry is written" \
+			[ "$(entries)" = "$E7" -a "$("$NEW" log read --dir "$D" --from 1 | grep -c '"type":"finalize"')" = 0 ]
+		if start_server "$OLD"; then
+			pass "F.7 release $RF still opens it"
+			stop_server
+		else
+			bad "F.7 release $RF no longer opens it: $(tail -1 "$D.err" | cut -c1-200)"
+		fi
+	else
+		say "    F.7 not run: release $RF lets a person add none of the fields release $RT adds"
+	fi
+	D=$D_CARRIED
 fi
 
 say ""

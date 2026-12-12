@@ -75,3 +75,188 @@ first taken from the old server's output too (R0113, R0401); now only from the n
   carried store compared with those of the old release over a run after the raise.
 - An added field with a meaningful default (one that changes what old objects do) is printed and
   passes; a person reads the ADDED lines.
+
+## Build log: controller declarations
+
+Built on `382d8f2`, release 10, node protocol 14. One builder, in its own worktree, on the laptop with fake nodes; nothing committed. No seed, declaration, kind, release or protocol change and no diagnosis code allocated: `debug seed --check` prints `ok sha256:8b24b768f5f32fbe8e37fb700daf4b1f733f3fd77dcfc3738eef5cf731591f20` and `debug protocol --check` prints `ok sha256:86e44a6b934af2d57b17b0c5d15e5e30dd493bf2efb7ca669bc310a0ed71a85a`, the pins as they were. This is option A of ADR 0020's open question "Whether a finalize entry may carry controller declarations", with one member: the finalize runs at start, before any controller runs, so no controller of the new release ever decides under an old declaration.
+
+### What was built
+
+- `internal/kinds/release_declarations.go` (new). `PlanDeclarations(stored)` compares each live stored declaration with this release's seed, field by field on the JSON of its fields, and gives one step per controller that differs, in seed order. A step either adds the declaration, or changes it, naming the fields that differ. After those, by name, comes one step for each stored declaration the seed no longer has, which retires it. Each step also lists the kinds the stored declaration writes and the new one does not. Its plan lines are:
+  - `+ controller backups: declared (runs runtime; acts on volume, backup_target; writes volume_backup, diagnosis)`.
+  - `~ controller sign-in: its declaration changes in acts_on, due, reads`, then one line for each field, giving what is taken out and what is put in.
+  - `- controller NAME: retired, since this release no longer seeds it`.
+- `internal/admission/declarations.go`. `declarationsRefusal` becomes `planDeclarations`. On a store an older release made, its steps go into the plan and into the finalize entry. Three cases are still refused with P0522, before the entry is built (below).
+- `internal/admission/release.go`.
+  - `ReadPlan` reads the controller kind as stored and the controllers' actors. It asks `planDeclarations` last, with the root tenant's kinds as they will be after the entry.
+  - `entry()` appends `declarationRows`, each in the controller kind's revision after the entry and written by the release's actor:
+    - an insert for a declaration the store does not hold;
+    - for a declaration that changed, an update of only the fields that differ, with their old values;
+    - for one the release no longer seeds, a retire and a tombstone.
+  - The entry is checked by `store.CheckEntry` with the controller kind among the known revisions, so the applier's checks see the declaration rows before anything is written. It is one entry in one transaction, as before.
+  - The plan prints the declaration lines after the actors.
+- `cmd/nextgen/server.go`: no change. The store-open path already prints the plan and writes the one entry.
+- Two comments said that a new declaration refuses older stores: release 10's pin comment in `internal/kinds/release.go`, and controller:backups' comment in `internal/kinds/controllers.go`. They now say the finalize entry writes it. Only the comments changed.
+- `scripts/carry-forward.sh`: the CARRIED checks are F.1 to F.7.
+  - **F.1** One finalize entry. The entries before it are unchanged, byte for byte. Cluster version, and no failed entry.
+  - **F.2** The as-of and the read-now comparisons as before. The read-now one leaves out the controller kind, whose objects F.3 holds to a fresh store's.
+  - **F.3** A fresh store of the new release is started beside the carried one. On both:
+    - `controllers` is compared, with each declaration's revision line taken out;
+    - `controllers --order` is compared as it is;
+    - each controller's declaration fields are compared from both stores' dumps (`decls.py`).
+  - **F.4** Runs when the new release has controller:sign-in, controller:backups and the kind `backup_target`. It takes these steps:
+    1. A gateway with a sign-in host is put, and controller:sign-in makes `root/sign-in-key`.
+    2. A backup target and its secret are put, and controller:backups decides to order a run of the volume release 9 made.
+    3. Release 9's fake node is swapped for this tree's on the same directory, and the order reaches its orders file. Release 9's node speaks protocol 13, and backup orders go only to protocol 14.
+    4. `status` reads `undeclared_reads` 0.
+  - **F.5** The fake node's running instances keep their identities, generations and start times. This holds through the raise and through the swap of the node.
+  - **F.6** The old release refuses the carried store (P0506) and writes nothing.
+  - **F.7** A second store made under the old release, in which a person added a field to a root kind that the new release also adds, with another type. The new release refuses it by name, the entries are unchanged, there is no finalize entry, and the old release still opens it.
+  - The CARRIED path needs `--secret-key` per store, because two stores now run.
+- `scripts/release-10-shapes.sh` step 3: a release 9 store and a release 8 store, each made with tenant `a` and volume `data`, are carried. For each it checks:
+  - the plan's lines;
+  - one finalize entry, cluster version 10, no failed entry;
+  - the volume keeps its identity and reads `backup` on;
+  - sign-in's declaration acts on `gateway` and `sign_in`;
+  - 10 controllers with backups among them, and no undeclared read;
+  - the older release then refuses the raised store (P0506) and writes nothing.
+
+  PASS 2.2 says this.
+- `scripts/groups.sh` step R8: the release 8 store with a signed-in route is now carried. The plan names `+ groups`, sign-in's change and backups' declaration. The steps after R8 run on the carried store. `GROUPS_NO_R8` and `R8_REF` are kept.
+
+### What is still refused (P0522), before any entry, with nothing written
+
+1. **The store is at this release's version.** Another build of the release made it, and a finalize entry only raises the cluster version. The words are as before, for example `this store was made by another build of release 10: the stored declarations of 1 controllers differ from this build's (P0522): diagnoses; start it with the build that made it, or start this build on a new directory`, and per controller `error[P0522] controller diagnoses: its stored declaration differs from this release's in diagnoses`. A declaration this build does not seed now has its own line: `the store holds a declaration for it, and this build does not seed it`.
+2. **A retired or narrowed controller wrote rows the release would strand.** This is a controller the release retires, or one whose new declaration no longer writes a kind, that made a decision in the store writing a row of that kind. Such rows would be left with no controller that may change or end them, and no fresh store holds that. The line names the controller, the kind and the decision's index.
+3. **This release's declarations do not check against the store.** They are checked (`kinds.CheckDeclarations`) against the root tenant's kinds as they will be after the entry. The controllers make the same check at their start and would stop there. There is one line for each finding, with its code.
+
+Cases 2 and 3 end in one sentence: `release 10 does not bring this store forward from cluster version N: the stored declarations of K controllers differ from this release's (P0522): NAMES. A release brings a declaration forward only when the store holds nothing that depends on the one it replaces, and here WHY; nothing is written: start the store with the release that made it, or start this release on a new directory`.
+
+P0522 is still asked last, so a store refused for another reason is refused for that one: a release 5 store still gets P0512 alone (stage3.sh sub-step 14).
+
+**Release 8 to 10 is taken directly**, not only through 9. The step compares what is stored with this release's declarations, whichever release wrote them. The kind steps already compose in the same way (decision 6 (b), in `internal/admission/release.go`). release-10-shapes.sh step 3 and groups.sh R8 show it.
+
+**A real release 9 or 8 store cannot reach P0522 under release 10.** Release 10 retires no controller and drops no written kind, so case 2 cannot arise. The kinds release 10's declarations add (`sign_in`, `backup_target`, `volume_backup`) cannot be declared by a person under 9, because a name with an underscore is refused (P0106). A person's field on a root kind that release 10 also adds is refused first by the kind steps (P0508). So F.7 shows that refusal: a store the release cannot bring forward is refused by name with nothing written. It is not a P0522 case. The same-release P0522 case is stage3.sh sub-step 15, run below.
+
+### Results
+
+From `experiments/first-build`:
+
+- `scripts/carry-forward.sh --expect carried` builds the earlier commit and this tree itself: `the earlier commit: ad90aba Release 9 and node protocol version 13 ...`. The plan names `~ controller sign-in: its declaration changes in acts_on, due, reads`, then its three field lines and `+ controller backups: declared (runs runtime; acts on volume, backup_target; writes volume_backup, diagnosis)`, then `finalize written at index 1.38: cluster version 10`. Its PASS lines:
+  - `PASS F.1 one finalize entry in the log`
+  - `PASS F.1 the 34 store entries before it are unchanged, byte for byte`
+  - `PASS F.1 cluster version 10 (got 10)`
+  - `PASS F.1 no failed entry (got 0)`
+  - `PASS F.2 every object, secret description, decision and history read as of index 36 is the same as under release 9 but for added fields (compared 216 differing 0)`
+  - `PASS F.2 every declared object and secret description read now is the same as under release 9 but for the added fields above, the controllers' declarations aside (F.3) (compared 33 differing 0)`
+  - `PASS F.5 the instances in a are the same after the raise, none started again (4 lines)`
+  - `PASS F.5 the fake node's running instances keep their identities, generations and start times through the raise (3: api/0 filed/0 web/0 )`
+  - `PASS F.5 the fake node of release 9 stayed up and reconnected`
+  - `PASS F.3 controllers --order is a fresh release 10 store's (10: certificates records secrets sessions instances backups diagnoses sign-in outcomes retirement )`
+  - `PASS F.3 controllers prints what it prints on a fresh release 10 store, each declaration's revision aside (107 lines)`
+  - `PASS F.3 each controller's declaration holds the same fields, byte for byte, as on a fresh release 10 store (compared 10 differing 0)`
+  - `PASS F.4 controller:sign-in acts on gateway si's sign-in host: it makes the sign-in key root/sign-in-key within 10 s`
+  - `PASS F.4 controller:backups orders a run of volume a/data, which release 9 made, within 10 s of the target`
+  - `PASS F.4 the fake node of release 10, on the same directory, is sent that order`
+  - `PASS F.5 the fake node of release 10 adopts the same instances, with the same identities, generations and start times`
+  - `PASS F.4 no controller read anything its declaration does not name (undeclared_reads 0)`
+  - `PASS F.5 the instances in a are still the same, none started again`
+  - `PASS F.6 release 9 refuses the carried store: nextgen server: this store is at cluster version 10, above release 9: a release does not open a store that a newer release brought forward (P0506); start it with release 10 or later`
+  - `PASS F.6 and writes no store entry to it`
+  - `PASS F.7 release 10 refuses a store whose kind volume holds a person's field backup, by name: error[P0508]`. The plan line is `error[P0508] ~ backup (field 4): its type changes from string to enum`.
+  - `PASS F.7 and writes nothing: its 5 store entries are unchanged, byte for byte, and no finalize entry is written`
+  - `PASS F.7 release 9 still opens it`
+  - `PASS carry-forward: CARRIED, release 10 on a store of release 9, in 22 s`
+- `NEXTGEN=<this tree> NEXTGEN_R9=<ad90aba> NEXTGEN_R8=<f20e0f5> SHAPES_SCRIPTS=0 scripts/release-10-shapes.sh`: `PASS all steps`. Among them:
+  - `PASS pins: release 10's seed and protocol 14's schema are their pins; the release 8 and 9 seeds and protocol versions 10, 11, 12 and 13 are what they were`
+  - `PASS 2.2 T0.1 L0.1 release 10 carries a release 9 store and a release 8 store forward, each in one finalize entry that writes the kinds and the controllers' declarations together (sign-in's changed, backups' added; cluster version 10, no failed entry, volume data keeps its identity and reads backup on, 10 controllers run with no undeclared read); the older release then refuses the raised store by name (P0506) and writes nothing`
+- `NEXTGEN=<this tree> NEXTGEN_R8=<f20e0f5> scripts/groups.sh fake`: `PASS the fake node steps`. R8 prints `PASS release 8 store: release 10 carries it forward in one finalize entry that adds route.groups with its default [] and writes the sign-in controller's changed declaration and controller:backups' new one; cluster version 10, no failed entry; route old, signed-in, reads groups []; the steps below run on it`.
+- `STEPS=1 NEXTGEN=<this tree> scripts/stage3.sh`: `PASS`.
+  - Sub-step 15, a store made by another build of release 10 whose diagnoses declaration differs, is refused with the words as they were: `error[P0522] controller diagnoses: its stored declaration differs from this release's in diagnoses`.
+  - Sub-step 14, a release 5 store, still gets P0512 alone.
+- `scripts/precheck.sh scripts/carry-forward.sh`, with NEXTGEN unset: `carry-forward passed in 21 s`, `PRECHECK PASS (logs removed)`.
+- `gofmt -l cmd internal`: nothing.
+
+### Break
+
+**The main break: the declarations left out of the finalize entry.** `declarationRows` is not called in `entry()`. The break was built into a separate binary with `go build -overlay`, and the tree was not touched. `carry-forward.sh --expect carried` from release 9 then fails:
+- `FAIL the outcome is REFUSED, --expect carried` / `it said: nextgen server: the store holds no declaration for controller backups`.
+- The release wrote its finalize entry, with cluster version 10, and then died at the controllers' load. This is the old death P0522 was made for.
+- The store is now stranded:
+  - The right build refuses it: `this store was made by another build of release 10: the stored declarations of 2 controllers differ from this build's (P0522): sign-in, backups`.
+  - Release 9 refuses it too (P0506).
+
+The passing runs above are of the code as restored.
+
+**Each new sub-step, broken once:**
+- **A changed declaration left out of the entry** (only the change rows skipped, in an overlay binary). F.1, F.2, F.5, F.6 and F.7 pass, and these fail:
+  - `FAIL F.3 controllers prints what it prints on a fresh release 10 store, ...` (sign-in's acts on, reads and waits lines differ);
+  - `FAIL F.3 each controller's declaration holds the same fields, ... (compared 10 differing 1)` (`DIFFERS sign-in`);
+  - `FAIL F.4 controller:sign-in acts on gateway si's sign-in host: it makes the sign-in key root/sign-in-key within 10 s`.
+
+  F.3's `--order` check still passes: a changed declaration that adds no write edge does not move the order.
+- **Three breaks in a scratch copy of the script, run against the restored binary:**
+  - No backup target put: both of F.4's backup checks fail.
+  - This tree's fake node started on another directory: `FAIL F.5 the fake node of release 10 adopts the same instances ...`.
+  - F.7's person's field given a name release 10 does not add, so release 10 carries the store: F.7's four checks fail, starting `FAIL F.7 release 10 serves a store whose kind volume holds a person's field backup`.
+- F.1, F.2 and F.6 are the script's earlier CARRIED checks, renamed. Only F.2's read-now comparison changed, by leaving out the controller kind. They were not broken again.
+
+### Differs from the brief
+
+- **The comparison and the rows live in `internal/admission`** (`release.go` and `declarations.go`, by leave), where P0522's check already was. The comparison and the plan lines are in `internal/kinds`. `internal/release` and `cmd/nextgen/server.go` are unchanged.
+- **F.3 takes out each declaration's revision line from `controllers`.** A carried declaration's revision is the finalize entry's, a fresh one's is the bootstrap's. `controllers --order` and each declaration's fields are compared byte for byte.
+- **F.4 swaps the fake node.** Release 9's fake node speaks protocol 13 and is never sent a backup order, so this tree's fake node takes over its directory. F.5 checks that the swap keeps the instances.
+- **F.7 is a P0508 refusal, not P0522**, since no real release 9 store reaches P0522 under release 10 (above). The same-release P0522 case is stage3.sh's sub-step 15.
+
+### Shortcuts
+
+- Case 2 asks whether the controller ever made a decision writing that kind (one `Decisions` read with a limit of 1), not whether such a row is live. A row since ended still refuses. This is cautious.
+- In cases 2 and 3 the sentence keeps the old form "the stored declarations of K controllers differ", even where what fails is the store's kinds. It also keeps "1 controllers".
+
+### Not verified
+
+- **Cases 2 and 3, and the retire rows.** No real release 8 or 9 store reaches them, and no overlay was built to make one. They are read, not run.
+- **A finalize killed part way** now that it carries declaration rows. It is one transaction, as before; not killed here.
+- **`carry-forward.sh` from release 8.** Release 8 to 10 is shown only on the small stores of release-10-shapes.sh step 3 and groups.sh R8.
+- **Other script steps:**
+  - release-10-shapes.sh step 7 (SHAPES_SCRIPTS=0). Its two scripts were run apart: stage1.sh by the pre-check, groups.sh fake as above.
+  - groups.sh's node steps.
+  - stage3.sh steps R, 2, 3 and 4.
+  - The gate.
+- **The independent check** that the brief gives this slice after merge.
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (design).** Release 10 takes a release 8 store directly, not only through release 9. The declaration step compares with whatever is stored, as the kind steps compose.
+2. **New: for the owner to overturn (design).** What is not brought forward is the three cases above. Case 2 is the new rule: a declaration is brought forward only when no stored row depends on a write the new declaration drops.
+3. **New: for the owner to overturn (code).** A retired controller's declaration is retired and tombstoned in the entry. Its actor stays live, since its decisions name it.
+4. **New: for the owner to overturn (code).** A changed declaration is an update of the stored object, so it keeps its identity, and only the fields that differ are set, with their old values. It uses the controller kind's revision after the entry.
+5. **New: for the owner to overturn (code).** Case 3 is checked at plan time, against the kinds after the entry, rather than left to the controllers' start, where it would come after the entry is written.
+6. **New: for the owner to overturn (code).** A declaration of this release that fails the controller kind's own validation fails the entry. It is refused as a defect of the release (P0517), not with P0522.
+7. **New: for the owner to overturn (code).** In the same-release case (1), a declaration this build does not seed now refuses the store with its own line. Before, it was not compared, and the controllers' load died on it after start.
+8. **New: for the owner to overturn (code).** carry-forward.sh: F.3 takes out the revision line, F.4 swaps the node, and F.7 uses P0508.
+9. **New: for the owner to overturn (code).** The comments on release 10's pin (`internal/kinds/release.go`) and on controller:backups (`internal/kinds/controllers.go`) are corrected. Both files are otherwise unchanged.
+
+### For the ADRs and `CONTEXT.md`
+
+- **ADR 0020, the first-build bullet.** In place of "Two controller declarations ... refuses an older store (P0522). Whether a finalize entry may write ... is open (below).":
+
+  "The finalize entry also writes the controllers' declarations: this release's for each seeded controller whose stored declaration differs or is missing, as an update of the fields that differ or an insert, and a retire and tombstone for one the release no longer seeds. The plan names each controller and what changes, and the entry is still one, so after it every kind and declaration of the release is stored, or nothing is. Release 10 brings a release 9 or release 8 store forward this way, with the sign-in controller's changed declaration and `controller:backups`' new one. A release still refuses the store before any entry (P0522) when another build of the same release made it, when a controller it retires or narrows wrote rows no controller of the release could then change or end, or when its declarations do not check against the store's kinds."
+
+  The open question "Whether a finalize entry may carry controller declarations" is answered with option A. Its cost, decisions changing at the finalize about objects decided under the old declaration, does not arise with one member, because the finalize runs at start before any controller.
+- **ADR 0030, first-build limits.** In place of "A release whose controller declarations differ from the store's refuses the store at start, before any entry (P0522): the first build does not bring a declaration forward.":
+
+  "A release brings its controllers' declarations forward in its finalize entry; it refuses the store (P0522) only in the three cases ADR 0020 names."
+- `CONTEXT.md`: no new term.
+
+### Invariants the steps prove
+
+1. **One entry.** After a raise, every kind and declaration of the release is stored, or nothing is. Shown by F.1 and by the break: without the declaration rows, the entry is written and the release dies.
+2. **A carried store's controllers run on a fresh store's declarations,** byte for byte and in the same order (F.3), and they act on the carried store (F.4).
+3. **A raise starts no instance again** (F.5).
+4. **The older release refuses the raised store and writes nothing** (F.6).
+5. **A store the release cannot bring forward is left unchanged,** and the release that made it opens it (F.7; for P0522, stage3.sh sub-step 15).
+
+### The feature-table sentence
+
+"A release brings the controllers' declarations forward in its one finalize entry with the kinds: release 10 opens a release 8 or 9 store with the sign-in controller's changed declaration and controller:backups' new one, and its controllers run as on a fresh store; a store it cannot bring forward is refused by name with nothing written."

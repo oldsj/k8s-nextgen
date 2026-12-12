@@ -488,11 +488,12 @@ var SeedPins = map[int]string{
 	// and not built (admission/shapes10.go). Amended in place while the release was open
 	// (plans/first-fifteen-minutes.md, slice 7): the sign-in controller's declaration acts on
 	// gateway and sign_in too, reads a gateway's sign_in_host and a sign_in's ends, and has a
-	// due on ends, so a release 8 or 9 store is refused at start (P0522). The shapes' first pin
-	// was sha256:53280be29448d421cf770f5d3a6ca0809bddc671fba73009b45cd513ae618cf5, which
-	// carried a release 9 store forward; no keeping install took it.
-	// Amended again (plans/lose-the-machine.md, L1): controller:backups is seeded, a tenth
-	// controller declaration, which also refuses a store of an earlier release (P0522).
+	// due on ends. The shapes' first pin was
+	// sha256:53280be29448d421cf770f5d3a6ca0809bddc671fba73009b45cd513ae618cf5; no keeping
+	// install took it. Amended again (plans/lose-the-machine.md, L1): controller:backups is
+	// seeded, a tenth controller declaration. A release 8 or 9 store is carried forward: the
+	// finalize entry writes both declarations with the kinds (plans/carry-forward.md, "Build
+	// log: controller declarations"); before that it was refused at start (P0522).
 	10: "sha256:8b24b768f5f32fbe8e37fb700daf4b1f733f3fd77dcfc3738eef5cf731591f20",
 }
 

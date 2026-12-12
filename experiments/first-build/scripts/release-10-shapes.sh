@@ -13,8 +13,9 @@
 # The proof is kept light on purpose (release 10 stays open to amendment until the standing
 # install takes it); the gate runs the other scripts.
 #
-# Step 1: the pins. Step 2: a fresh store. Step 3: release 10 refuses a release 9 or 8 store
-# (P0522), each made by its release built from this repository's history (NEXTGEN_R9 names a
+# Step 1: the pins. Step 2: a fresh store. Step 3: release 10 carries a release 9 or 8 store
+# forward in one finalize entry, the controllers' declarations with the kinds, and the older
+# release then refuses it; each store made by its release built from this repository's history (NEXTGEN_R9 names a
 # prebuilt one; R9_REF a commit; without either, release 9's newest commit is found from
 # internal/release). Step 4: each shape that is declared and not built, refused at plan with
 # the index unmoved. Step 5: what is accepted. Step 6: a fake node at protocol version 13.
@@ -220,7 +221,7 @@ say "PASS 2.1 a release 10 server starts on a fresh store and its seed is the pi
 stop
 
 # ======================================================================================
-step "3 A release 9 or 8 store under release 10: refused (P0522)"
+step "3 A release 9 or 8 store under release 10: carried"
 # release_ref N: the newest commit of release N: the parent of the oldest commit that raised the
 # release to N+1, or HEAD when HEAD is release N.
 release_ref() {
@@ -250,9 +251,9 @@ old_release() {
 }
 entries() { "$BIN" log read --dir "$1" | grep -c '"entry":'; }
 # The sign-in controller's declaration changed in release 10 (plans/first-fifteen-minutes.md,
-# slice 7: it acts on gateway and sign_in, and has a due on a sign_in's ends), and a release
-# does not bring a declaration forward: release 10 refuses a release 8 or 9 store (P0522).
-lastentry() { "$BIN" log read --dir "$1" | grep '"entry":' | tail -1; }
+# slice 7: it acts on gateway and sign_in, and has a due on a sign_in's ends), and
+# controller:backups is new (plans/lose-the-machine.md, L1). The finalize entry writes both
+# declarations with the kinds (plans/carry-forward.md, "Build log: controller declarations").
 for n in 9 8; do
 	OLD=$(old_release $n) || fail "release $n could not be built: $(tail -2 "$WORK/r$n.err"); set NEXTGEN_R$n to a release $n binary"
 	O=$WORK/r$n
@@ -265,44 +266,57 @@ for n in 9 8; do
 	nx 0 apply -f "$WORK/tenant-a.json" --tenant root
 	py volume data >"$WORK/volume-data.json"
 	nx 0 apply -f "$WORK/volume-data.json" --tenant a
+	nx 0 get volume data --tenant a --field id
+	VID=$OUT
 	stop
 	CLI=$BIN
+	n0=$(wc -l <"$O.out")
+	start "$O"
+	inlog 10 "$O.out" "release $RA brings this store forward from cluster version $n, in one finalize entry"
+	inlog 10 "$O.out" "finalize written at index "
+	tail -n +$((n0 + 1)) "$O.out" | sed -n '/brings this store/,/finalize written/p' >"$WORK/raise-$n.txt"
+	for want in "+ hostnames (field 5)" "+ backup (field 4)" "+ kind backup_target" "+ actor controller:backups" \
+		"~ controller sign-in: its declaration changes in acts_on, due, reads" "+ controller backups: declared" "cluster version $n -> $RA"; do
+		grep -qF -- "$want" "$WORK/raise-$n.txt" || fail "the server's plan of the raise from $n lacks \"$want\": $(cat "$WORK/raise-$n.txt")"
+	done
+	say "the release $RA server, on release $n's store, printed:"
+	grep -E 'brings this store|controller|cluster version|finalize written' "$WORK/raise-$n.txt" | sed 's/^/    /'
+	[ "$("$BIN" log read --dir "$O" | grep -c '"type":"finalize"')" = 1 ] || fail "not one finalize entry after the raise from $n"
+	[ "$(fig cluster_version)" = "$RA" ] || fail "cluster version after the raise from $n: $(fig cluster_version)"
+	[ "$(fig failed_entries)" = 0 ] || fail "failed entries after the raise from $n: $(fig failed_entries)"
+	nx 0 get volume data --tenant a --field id
+	[ "$OUT" = "$VID" ] || fail "volume data's identity after the raise: $OUT, was $VID"
+	nx 0 get volume data --tenant a --field backup
+	[ "$OUT" = on ] || fail "volume data's backup after the raise: $OUT, want on"
+	nx 0 get controller sign-in --tenant root --field acts_on
+	has '"gateway"' && has '"sign_in"' || fail "controller sign-in's declaration after the raise from $n acts on $OUT"
+	nx 0 controllers --order
+	[ "$(say "$OUT" | grep -c '^controller:')" = 10 ] && has "controller:backups" || fail "controllers --order after the raise from $n: $OUT"
+	[ "$(fig undeclared_reads)" = 0 ] || fail "undeclared reads after the raise from $n: $(fig undeclared_reads)"
+	say "    cluster version $RA; volume data keeps its identity and reads backup on; sign-in's declaration acts on gateway and sign_in; 10 controllers run, backups among them"
+	stop
 	E0=$(entries "$O")
-	L0=$(lastentry "$O" | shasum -a 256 | cut -c1-16)
 	rm -f "$O/nextgen.addr"
-	NEXTGEN_TEST_HOOKS=1 "$BIN" server --dir "$O" --tokens "$TOK" --secret-key "$O.secrets.key" >"$WORK/r10-on-$n.out" 2>"$WORK/r10-on-$n.err" &
+	NEXTGEN_TEST_HOOKS=1 "$OLD" server --dir "$O" --tokens "$TOK" --secret-key "$O.secrets.key" >"$WORK/r$n-again.out" 2>"$WORK/r$n-again.err" &
 	PID=$!
 	i=0
 	while kill -0 "$PID" 2>/dev/null; do
 		i=$((i + 1))
-		[ $i -gt 300 ] && fail "release $RA neither served nor exited within 30 s on release $n's store"
-		[ -f "$O/nextgen.addr" ] && [ $i -gt 20 ] && fail "release $RA serves release $n's store"
+		[ $i -gt 300 ] && fail "release $n neither served nor exited within 30 s on the raised store"
+		[ -f "$O/nextgen.addr" ] && [ $i -gt 20 ] && fail "release $n serves the store release $RA raised"
 		sleep 0.1
 	done
 	wait "$PID"
-	CR=$?
+	CN=$?
 	PID=""
-	[ "$CR" != 0 ] || fail "release $RA exited 0 on release $n's store"
-	cat "$WORK/r10-on-$n.out" "$WORK/r10-on-$n.err" >"$WORK/r10-on-$n.txt"
-	grep -qF "release $RA does not bring this store forward from cluster version $n: the stored declarations of 2 controllers differ from this release's (P0522): sign-in, backups" "$WORK/r10-on-$n.txt" ||
-		fail "release $RA's refusal of release $n's store does not name P0522 and the sign-in controller: $(tail -5 "$WORK/r10-on-$n.txt")"
-	grep -qF "error[P0522] controller sign-in: its stored declaration differs from this release's in " "$WORK/r10-on-$n.txt" ||
-		fail "release $RA's plan of release $n's store does not name what differs: $(tail -5 "$WORK/r10-on-$n.txt")"
-	[ "$(entries "$O")" = "$E0" ] || fail "release $RA's refused start changed the store's entries from $E0 to $(entries "$O")"
-	L1=$(lastentry "$O" | shasum -a 256 | cut -c1-16)
-	[ "$L1" = "$L0" ] || fail "release $RA's refused start changed the store's last entry"
-	say "release $RA, started on release $n's store, exits $CR and says:"
-	grep -E 'P0522' "$WORK/r10-on-$n.txt" | sed 's/^/    /'
-	say "    the store keeps $E0 entries; its last entry (sha256 ${L0}…) is byte for byte the one before the start"
-	CLI=$OLD
-	start "$O" "$OLD"
-	[ "$(fig cluster_version)" = "$n" ] || fail "release $n's store has cluster version $(fig cluster_version) after the refusal"
-	say "    release $n serves its store again, at cluster version $n"
-	stop
+	[ "$CN" != 0 ] || fail "release $n exited 0 on the raised store"
+	grep -qF "(P0506)" "$WORK/r$n-again.err" || fail "release $n's refusal of the raised store does not name P0506: $(tail -3 "$WORK/r$n-again.err")"
+	[ "$(entries "$O")" = "$E0" ] || fail "release $n's refused start changed the store's entries from $E0 to $(entries "$O")"
+	say "    release $n, started again on the raised store, exits $CN and writes no store entry: $(grep -F '(P0506)' "$WORK/r$n-again.err" | tail -1 | cut -c1-120)"
 	CLI=$BIN
 	D=$DMAIN
 done
-say "PASS 2.2 T0.1 L0.1 release 10 refuses a release 9 store and a release 8 store at start by name (P0522: the sign-in controller's declaration differs, plans/first-fifteen-minutes.md, slice 7), and writes nothing to either: the entries and the last entry unchanged byte for byte, and the older release serves its store again"
+say "PASS 2.2 T0.1 L0.1 release 10 carries a release 9 store and a release 8 store forward, each in one finalize entry that writes the kinds and the controllers' declarations together (sign-in's changed, backups' added; cluster version $RA, no failed entry, volume data keeps its identity and reads backup on, 10 controllers run with no undeclared read); the older release then refuses the raised store by name (P0506) and writes nothing"
 
 # ======================================================================================
 step "4 Each shape that is declared and not built is refused at plan, by name"

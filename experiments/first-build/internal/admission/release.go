@@ -26,8 +26,10 @@ import (
 //   - a store at this release's version whose seed kinds differ from this build's was made by
 //     another build of the release, and is refused;
 //   - a store at a lower version is brought forward when every change is compatible;
-//   - a store whose controller declarations differ from this release's is refused: no
-//     finalize entry rewrites them (plans/controllers.md, slice 5, fix round).
+//   - the same finalize entry writes this release's controller declarations: each seeded
+//     controller's whose stored declaration differs or is missing, and retires each one the
+//     release no longer seeds, unless a case declarations.go names refuses the store
+//     (plans/carry-forward.md, "Build log: controller declarations").
 //
 // ADR 0020's rule that a member refuses a store more than one release below it is not
 // enforced (decision 6 (b)): compatible changes compose.
@@ -37,8 +39,11 @@ type ReleasePlan struct {
 	From, To int // the store's cluster version, and this release's
 	Kinds    kinds.ReleasePlan
 	Actors   []string // the controllers the store has no actor for
-	// Declarations says, for each controller whose stored declaration is not this release's,
-	// what differs. No release brings a declaration forward: any line here refuses the store.
+	// Decls is what the finalize entry does to each controller's declaration that is not
+	// this release's (kinds.PlanDeclarations).
+	Decls []kinds.DeclStep
+	// Declarations says, for each controller whose declaration the release does not bring
+	// forward, why: any line here refuses the store (declarations.go).
 	Declarations []string
 	// Refusal is why the store is refused, or nil. A refused store is not written.
 	Refusal error
@@ -48,7 +53,9 @@ type ReleasePlan struct {
 	writer   ident.ID                // the release's actor
 	kindKR   kinds.KindRev           // the kind that describes kinds, as stored
 	actorKR  kinds.KindRev           // the actor kind, as stored
+	ctlKR    kinds.KindRev           // the controller kind, as stored, or zero when it is not
 	kindObjs map[string]store.Object // the root tenant's kind objects, by name
+	declObjs map[string]store.Object // the root tenant's live declarations, by name
 	final    *entry.Entry            // the finalize entry, built and checked by ReadPlan
 	// unapplied is why the finalize entry would fail the applier's checks, or "".
 	unapplied string
@@ -58,8 +65,8 @@ type ReleasePlan struct {
 func (p *ReleasePlan) Changes() bool { return p.Refusal == nil && p.From < p.To }
 
 // Lines is the plan as printed: each kind's line, indented two spaces, then its changes,
-// indented four; each controller's new actor; and the cluster version. A refused change
-// starts with its code, as error[CODE].
+// indented four; each controller's new actor; each controller's declaration written or
+// retired; and the cluster version. A refused change starts with its code, as error[CODE].
 func (p *ReleasePlan) Lines() []string {
 	var out []string
 	for _, st := range p.Kinds.Steps {
@@ -77,6 +84,9 @@ func (p *ReleasePlan) Lines() []string {
 	}
 	for _, c := range p.Actors {
 		out = append(out, "  + actor controller:"+c)
+	}
+	for _, st := range p.Decls {
+		out = append(out, st.Lines()...)
 	}
 	for _, d := range p.Declarations {
 		out = append(out, fmt.Sprintf("  error[%s] %s", CodeDeclarations, d))
@@ -126,7 +136,7 @@ func ReadPlan(ctx context.Context, s store.Store, b store.Budget) (*ReleasePlan,
 		return nil, err
 	}
 	defer v.Close()
-	p := &ReleasePlan{To: release.Version, gen: v.Index().Gen, kindObjs: map[string]store.Object{}}
+	p := &ReleasePlan{To: release.Version, gen: v.Index().Gen, kindObjs: map[string]store.Object{}, declObjs: map[string]store.Object{}}
 	if p.From, err = v.ClusterVersion(); err != nil {
 		return nil, err
 	}
@@ -146,17 +156,23 @@ func ReadPlan(ctx context.Context, s store.Store, b store.Budget) (*ReleasePlan,
 	if p.actorKR, err = v.Kind(root.ID, "actor"); err != nil {
 		return nil, err
 	}
+	// A store made before the controller kind has none: the entry adds it as a new seed kind.
+	if p.ctlKR, err = v.Kind(root.ID, "controller"); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
 	actors, err := v.Actors()
 	if err != nil {
 		return nil, err
 	}
 	have := map[string]bool{}
+	ctlActors := map[string]ident.ID{}
 	for _, x := range actors {
 		switch {
 		case x.Type == kinds.ActorRelease && x.Display == kinds.ReleaseActor && x.State == store.Live:
 			p.writer = x.ID
 		case x.Type == kinds.ActorController && x.State == store.Live:
 			have[x.Display] = true
+			ctlActors[x.Display] = x.ID
 		}
 	}
 	if p.writer.IsZero() {
@@ -240,7 +256,16 @@ func ReadPlan(ctx context.Context, s store.Store, b store.Budget) (*ReleasePlan,
 		}
 	}
 	if p.Refusal == nil {
-		if err = p.declarationsRefusal(v); err != nil { // declarations.go
+		// The root tenant's kinds as they are after the entry: what this release's
+		// declarations are checked against.
+		after := map[string]kinds.KindRev{}
+		for name, sk := range stored {
+			after[name] = sk.Rev
+		}
+		for _, st := range p.Kinds.Steps {
+			after[st.Name] = st.To
+		}
+		if err = p.planDeclarations(v, ctlActors, after); err != nil { // declarations.go
 			return nil, err
 		}
 	}
@@ -253,6 +278,9 @@ func ReadPlan(ctx context.Context, s store.Store, b store.Budget) (*ReleasePlan,
 	e, err := p.entry()
 	if err == nil {
 		known := []kinds.KindRev{p.kindKR, p.actorKR}
+		if !p.ctlKR.ID.IsZero() {
+			known = append(known, p.ctlKR)
+		}
 		for _, st := range p.Kinds.Steps {
 			if st.From != nil {
 				known = append(known, *st.From)
@@ -363,8 +391,11 @@ func (a *Admitter) Finalize(ctx context.Context, out io.Writer) (Finalized, erro
 
 // entry builds the finalize entry: row-level parts only. The new kind revisions (a new kind's
 // with tables of its own, a changed kind's extending its tables), the kind objects they
-// describe, an actor for each new controller, and the new cluster version. Its writer is the
-// release's actor.
+// describe, an actor for each new controller, this release's declaration of each controller
+// whose stored one differs or is missing, the retirement of each declaration the release no
+// longer seeds, and the new cluster version. Its writer is the release's actor. It is one
+// entry, applied in one transaction: after it every kind and declaration of the release is
+// stored, or, when it fails, nothing is.
 func (p *ReleasePlan) entry() (*entry.Entry, error) {
 	e := &entry.Entry{V: entry.Format, Gen: p.gen, Type: entry.FinalizeT, Release: &entry.Release{From: p.From, To: p.To}}
 	revs := map[string]kinds.KindRev{}
@@ -423,5 +454,68 @@ func (p *ReleasePlan) entry() (*entry.Entry, error) {
 		e.Rows = append(e.Rows, entry.Row{Op: entry.Insert, KindRev: actorKR.ID, ID: id, Tenant: p.root, Name: id.String(),
 			Rev: rev.Revision{Gen: p.gen, N: 1}, Writer: p.writer, Set: vals})
 	}
+	rows, err := p.declarationRows(revs)
+	if err != nil {
+		return nil, err
+	}
+	e.Rows = append(e.Rows, rows...)
 	return e, nil
+}
+
+// declarationRows are the finalize entry's rows for the plan's declaration steps, each in the
+// controller kind as it is after the entry: an insert for a controller the store holds no
+// declaration for, an update of the fields that differ for one whose declaration changes, as
+// the seed writes them, and a retire and a tombstone for one the release no longer seeds. The
+// retired controller's actor stays: its decisions name it.
+func (p *ReleasePlan) declarationRows(revs map[string]kinds.KindRev) ([]entry.Row, error) {
+	if len(p.Decls) == 0 {
+		return nil, nil
+	}
+	ctlKR := p.ctlKR
+	if k, ok := revs["controller"]; ok {
+		ctlKR = k
+	}
+	if ctlKR.ID.IsZero() {
+		return nil, errors.New("admission: the store has no controller kind, and the entry adds none")
+	}
+	var rows []entry.Row
+	for _, st := range p.Decls {
+		if st.Op == kinds.DeclRetire {
+			o, ok := p.declObjs[st.Name]
+			if !ok {
+				return nil, fmt.Errorf("admission: controller %s has no stored declaration to retire", st.Name)
+			}
+			retire := entry.Row{Op: entry.Retire, KindRev: ctlKR.ID, ID: o.ID, Tenant: o.Tenant, Name: o.Name,
+				Rev: o.Rev.Next(p.gen), Prev: o.Rev, Writer: p.writer}
+			rows = append(rows, retire, entry.Row{Op: entry.Tombstone, KindRev: ctlKR.ID, ID: o.ID, Tenant: o.Tenant, Name: o.Name,
+				Rev: retire.Rev.Next(p.gen), Prev: retire.Rev, Writer: p.writer})
+			continue
+		}
+		vals, rej := kinds.Validate(ctlKR, st.Want.Fields())
+		if len(rej) > 0 {
+			return nil, fmt.Errorf("admission: this release's declaration of controller %s does not check: %v", st.Name, rej)
+		}
+		if st.Op == kinds.DeclAdd {
+			rows = append(rows, entry.Row{Op: entry.Insert, KindRev: ctlKR.ID, ID: ident.New(), Tenant: p.root, Name: st.Name,
+				Rev: rev.Revision{Gen: p.gen, N: 1}, Writer: p.writer, Set: vals})
+			continue
+		}
+		o, ok := p.declObjs[st.Name]
+		if !ok {
+			return nil, fmt.Errorf("admission: controller %s has no stored declaration to change", st.Name)
+		}
+		stored := kinds.WithDefaults(ctlKR, o.Fields)
+		set, old := map[kinds.FieldID]kinds.Value{}, map[kinds.FieldID]kinds.Value{}
+		for id, x := range vals {
+			if prev, ok := stored[id]; !ok || !kinds.Equal(prev, x) {
+				set[id], old[id] = x, prev
+			}
+		}
+		if len(set) == 0 {
+			continue
+		}
+		rows = append(rows, entry.Row{Op: entry.Update, KindRev: ctlKR.ID, ID: o.ID, Tenant: o.Tenant, Name: o.Name,
+			Rev: o.Rev.Next(p.gen), Prev: o.Rev, Writer: p.writer, Set: set, Old: old})
+	}
+	return rows, nil
 }

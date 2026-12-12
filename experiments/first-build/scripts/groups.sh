@@ -16,9 +16,8 @@
 #
 # The fake node steps run on this machine with `nextgen fake run` and the test provider
 # (`nextgen debug oidc-provider`) on loopback: a store made by release 8 with a signed-in route,
-# carried forward by release 9 and refused by release 10 and later (P0522), with nothing written
-# to it; then, on a fresh store, 1.3.4 and the group names plan refuses, with the store's
-# index unmoved; 1.3.2; what a node of protocol version 13 is sent; a node of version 12, sent
+# carried forward by this release, the controllers' declarations with the kinds; then, on it,
+# 1.3.4 and the group names plan refuses, with the store's index unmoved; 1.3.2; what a node of protocol version 13 is sent; a node of version 12, sent
 # the route with no groups and not the one with groups, with the server's line and the node
 # view's that say so; and version 13 again.
 #
@@ -54,8 +53,9 @@
 #     to N groups: ..."; the server's line "route T/NAME (HOST, who signed-in, narrowed to N
 #     groups) on gateway G is not sent to node N and not served there: its agent speaks protocol
 #     version V, below 13"; the "not served" line of `node NAME`;
-#   - the release 10 server's line "release 10 does not bring this store forward from cluster
-#     version 8: the stored declarations of 2 controllers differ from this release's (P0522): sign-in, backups";
+#   - the server's lines "release N brings this store forward from cluster version 8, in one
+#     finalize entry", "+ groups (field 8): ...", "~ controller sign-in: its declaration changes
+#     in ..." and "+ controller backups: declared ...";
 #   - the gateway's "loaded:" line and "sign-in refused: T/NAME: in none of the route's groups (SUB)";
 #   - the test provider's POST /test/person?sub=S&username=U&groups=G1,G2 (or no-groups=1);
 #   - `logs workload NAME --tenant T`, which prints the app's output alone on stdout.
@@ -385,13 +385,11 @@ if [ "$MODE" = fake ]; then
 
 	provider_up
 	if [ -n "$R8" ]; then
-		# Release 9 carried this store forward. From release 10 on it is refused: the sign-in
-		# controller's declaration changed (plans/first-fifteen-minutes.md, slice 7), and a
-		# release does not bring a declaration forward (P0522). The steps after this one run on
-		# a fresh store.
-		step "R8 A store made by release 8, with a signed-in route, refused by release $RA"
-		DMAIN=$D
-		D=$WORK/r8
+		# Release 9 carried this store forward, and so does release 10: its finalize entry also
+		# writes the sign-in controller's changed declaration (plans/first-fifteen-minutes.md,
+		# slice 7) and controller:backups' new one (plans/carry-forward.md, "Build log: controller
+		# declarations"). The steps after this one run on the carried store.
+		step "R8 A store made by release 8, with a signed-in route, under release $RA"
 		CLI=$R8
 		start_server "$R8"
 		declare_edge 192.0.2.10
@@ -401,35 +399,25 @@ if [ "$MODE" = fake ]; then
 		[ "$OUT" = 8 ] || fail "release 8's store has cluster version $OUT, want 8"
 		stop_server
 		CLI=$BIN
-		E0=$("$BIN" log read --dir "$D" | grep -c '"entry":')
-		L0=$("$BIN" log read --dir "$D" | grep '"entry":' | tail -1 | shasum -a 256 | cut -c1-16)
-		rm -f "$D/nextgen.addr"
-		NEXTGEN_TEST_HOOKS=1 "$BIN" server --dir "$D" --tokens "$TOK" --secret-key "$D.secrets.key" >"$WORK/r$RA-on-8.txt" 2>&1 &
-		PID=$!
-		i=0
-		while kill -0 "$PID" 2>/dev/null; do
-			i=$((i + 1))
-			[ $i -gt 300 ] && fail "release $RA neither served nor exited within 30 s on release 8's store"
-			[ -f "$D/nextgen.addr" ] && [ $i -gt 20 ] && fail "release $RA serves release 8's store: $(tail -3 "$WORK/r$RA-on-8.txt")"
-			sleep 0.1
+		start_server "$BIN"
+		inlog 10 "$D.out" "release $RA brings this store forward from cluster version 8, in one finalize entry"
+		inlog 10 "$D.out" "finalize written at index "
+		for want in "+ groups (field 8): list of string, default []" "~ controller sign-in: its declaration changes in " "+ controller backups: declared"; do
+			grep -qF -- "$want" "$D.out" || fail "the server's plan of the raise lacks \"$want\": $(sed -n '/brings this store/,/finalize written/p' "$D.out")"
 		done
-		wait "$PID"
-		CR=$?
-		PID=""
-		[ "$CR" != 0 ] || fail "release $RA exited 0 on release 8's store"
-		grep -qF "release $RA does not bring this store forward from cluster version 8: the stored declarations of 2 controllers differ from this release's (P0522): sign-in, backups" "$WORK/r$RA-on-8.txt" ||
-			fail "release $RA's refusal of release 8's store does not name P0522 and the sign-in controller: $(tail -5 "$WORK/r$RA-on-8.txt")"
-		[ "$("$BIN" log read --dir "$D" | grep -c '"entry":')" = "$E0" ] || fail "release $RA's refused start changed the store's entries"
-		[ "$("$BIN" log read --dir "$D" | grep '"entry":' | tail -1 | shasum -a 256 | cut -c1-16)" = "$L0" ] || fail "release $RA's refused start changed the store's last entry"
-		say "release $RA, started on release 8's store, exits $CR and says:"
-		grep -F 'P0522' "$WORK/r$RA-on-8.txt" | sed 's/^/    /'
-		say "PASS release 8 store: release $RA refuses it at start with P0522, by name (the sign-in controller's declaration), and writes nothing to it: $E0 entries, the last (sha256 ${L0}…) byte for byte the one before"
-		D=$DMAIN
+		say "the release $RA server printed:"
+		sed -n '/brings this store/,/finalize written/p' "$D.out" | grep -E 'brings this store|groups \(field|controller|cluster version|finalize written' | sed 's/^/    /'
+		[ "$(fig cluster_version)" = "$RA" ] || fail "cluster version is $(fig cluster_version) after the raise, want $RA"
+		[ "$(fig failed_entries)" = 0 ] || fail "failed entries after the raise: $(fig failed_entries)"
+		nx 0 get route old --tenant groups --field groups
+		[ "$OUT" = "[]" ] || fail "route old's groups after the raise: $OUT, want []"
+		say "PASS release 8 store: release $RA carries it forward in one finalize entry that adds route.groups with its default [] and writes the sign-in controller's changed declaration and controller:backups' new one; cluster version $RA, no failed entry; route old, signed-in, reads groups []; the steps below run on it"
+	else
+		start_server "$BIN"
+		declare_edge 192.0.2.10
+		py fakeapps "$ZONE" >"$WORK/apps.json"
+		nx 0 apply -f "$WORK/apps.json" --tenant groups
 	fi
-	start_server "$BIN"
-	declare_edge 192.0.2.10
-	py fakeapps "$ZONE" >"$WORK/apps.json"
-	nx 0 apply -f "$WORK/apps.json" --tenant groups
 	fake_up "$WORK/fake.1.log"
 	inlog 30 "$WORK/fake.1.log" "sign-in home: host sign-in.$ZONE, provider home"
 	inlog 10 "$WORK/fake.1.log" "route groups/old old.$ZONE -> old port 8080, who signed-in"

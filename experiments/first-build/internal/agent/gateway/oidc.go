@@ -88,10 +88,20 @@ type signIn struct {
 	client                  *http.Client
 	tr                      *http.Transport
 	tokenAddrN              int // how many addresses the agent gave for the token endpoint; none means new sign-ins fail
+	// The built-in sign-in (builtin.go). With builtIn set, the provider's fields, client and tr
+	// are empty.
+	builtIn  bool
+	live     map[string]*liveSignIn // by the sign-in's identity
+	byCode   map[string]*liveSignIn // by its code
+	codeKeys [][]byte               // one per gateway key, in the same order: the codes are derived under these
+	browser  *sealer                // the sign-in host's own cookie
 }
 
 // String names the settings without any value.
 func (si *signIn) String() string {
+	if si.builtIn {
+		return fmt.Sprintf("sign-in %s: host %s, built-in, %d keys held, %d live sign-ins", si.gateway, si.host, len(si.keys), len(si.live))
+	}
 	return fmt.Sprintf("sign-in %s: host %s, provider %s (%s), %d keys held, client secret held, %d provider keys, %d token endpoint addresses",
 		si.gateway, si.host, si.provider, si.issuer, len(si.keys), len(si.provKeys), si.tokenAddrN)
 }
@@ -105,6 +115,9 @@ func (si *signIn) callback() string { return "https://" + si.host + SignInCallba
 // newSignIn checks one entry of the snapshot. An entry that fails any check yields an error
 // that names the field and no value, and the gateway then answers 503 on its signed-in routes.
 func newSignIn(s SignIn) (*signIn, error) {
+	if s.BuiltIn != nil {
+		return newBuiltIn(s) // builtin.go
+	}
 	si := &signIn{gateway: s.Gateway, host: strings.ToLower(s.Host), provider: s.Provider,
 		issuer: s.Issuer, clientID: s.ClientID, clientSecret: s.ClientSecret, tokenAuth: s.TokenAuth, nameClaim: s.NameClaim}
 	if !validHost(si.host) {
@@ -178,22 +191,8 @@ func newSignIn(s SignIn) (*signIn, error) {
 	if s.SignedInForMs < 1000 || si.lifetime > maxSignedIn {
 		return nil, errors.New("signed_in_for_ms is not between 1 s and 30 days")
 	}
-	if len(s.Keys) == 0 || len(s.Keys) > maxKeys {
-		return nil, fmt.Errorf("keys holds %d keys; 1 to %d are served", len(s.Keys), maxKeys)
-	}
-	seen := map[string]bool{}
-	for _, k := range s.Keys {
-		if k.ID == "" || len(k.ID) > 16 || seen[k.ID] || strings.ContainsFunc(k.ID, func(r rune) bool {
-			return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z')
-		}) {
-			return nil, errors.New("keys holds an id that is repeated or not 1 to 16 letters and digits")
-		}
-		seen[k.ID] = true
-		b, err := base64.StdEncoding.DecodeString(k.Key)
-		if err != nil || len(b) != 32 {
-			return nil, errors.New("keys holds a key that is not 32 bytes of standard base64")
-		}
-		si.keys = append(si.keys, gatewayKey{id: k.ID, key: b})
+	if si.keys, err = parseKeys(s.Keys); err != nil {
+		return nil, err
 	}
 	if si.state, err = newSealer(si.keys, "state", ""); err != nil {
 		return nil, err
@@ -245,6 +244,30 @@ func newSignIn(s SignIn) (*signIn, error) {
 	si.client = &http.Client{Transport: si.tr, Timeout: tokenTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return si, nil
+}
+
+// parseKeys checks an entry's gateway keys: 1 to maxKeys, each with an id of 1 to 16 letters
+// and digits, none twice, and 32 bytes of standard base64. The error names no value.
+func parseKeys(in []SignInKey) ([]gatewayKey, error) {
+	if len(in) == 0 || len(in) > maxKeys {
+		return nil, fmt.Errorf("keys holds %d keys; 1 to %d are served", len(in), maxKeys)
+	}
+	var out []gatewayKey
+	seen := map[string]bool{}
+	for _, k := range in {
+		if k.ID == "" || len(k.ID) > 16 || seen[k.ID] || strings.ContainsFunc(k.ID, func(r rune) bool {
+			return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z')
+		}) {
+			return nil, errors.New("keys holds an id that is repeated or not 1 to 16 letters and digits")
+		}
+		seen[k.ID] = true
+		b, err := base64.StdEncoding.DecodeString(k.Key)
+		if err != nil || len(b) != 32 {
+			return nil, errors.New("keys holds a key that is not 32 bytes of standard base64")
+		}
+		out = append(out, gatewayKey{id: k.ID, key: b})
+	}
+	return out, nil
 }
 
 // httpsURL parses an endpoint: https, a host, no user and no fragment.

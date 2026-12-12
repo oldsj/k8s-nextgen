@@ -49,6 +49,11 @@ type Gateway struct {
 	// travel under their own name for the same reason: a gateway process from before groups
 	// were built serves 404 for them, and never admits every signed-in person.
 	GroupRoutes []Route `json:"group_routes,omitempty"`
+	// MemberRoutes holds the routes only their members reach (who members; plans/
+	// first-fifteen-minutes.md, decision 5): a person must hold a built-in sign-in and be in the
+	// route's Members. They travel under their own name for the same reason: a gateway process
+	// from before members were built serves 404 for them.
+	MemberRoutes []Route `json:"member_routes,omitempty"`
 }
 
 // Route is one host and the instances it reaches.
@@ -65,6 +70,9 @@ type Route struct {
 	// Groups is a route's under GroupRoutes: at least one. A person is admitted when the groups
 	// their sign-in holds include one of them, compared byte for byte.
 	Groups []string `json:"groups,omitempty"`
+	// Members is a route's under MemberRoutes: the persons' identities, in their text form, it
+	// admits. Empty, it admits no one.
+	Members []string `json:"members,omitempty"`
 }
 
 // Backend is one instance: "[v6]:port", and whether it is ready now.
@@ -111,6 +119,27 @@ type SignIn struct {
 	SignedInForMs         int64       `json:"signed_in_for_ms"`       //
 	Keys                  []SignInKey `json:"keys"`                   // the gateway keys, newest first: seal with the first, open with any
 	TokenAddrs            []string    `json:"token_addrs"`            // the token endpoint's addresses, as the agent resolved them; the gateway dials only these
+	// BuiltIn is present when the gateway signs people in itself (node protocol 14; plans/
+	// first-fifteen-minutes.md, decisions 4 and 6): the sign-in host shows a browser a code, and
+	// the browser is let in once a sign-in with that code is here. Present, every provider field
+	// above is empty, and Host and Keys serve as before.
+	BuiltIn *BuiltIn `json:"built_in,omitempty"`
+}
+
+// BuiltIn is a gateway's built-in sign-in: the sign-ins admitted and not ended.
+type BuiltIn struct {
+	Live []LiveSignIn `json:"live"`
+}
+
+// LiveSignIn is one admitted sign-in. Code is the code a browser showed and a token holder
+// admitted: it opens nothing without the browser cookie it was derived from, and the gateway
+// never logs it.
+type LiveSignIn struct {
+	ID         string `json:"id"`          // the sign_in object's identity, which the sign-in cookie names
+	Person     string `json:"person"`      // the person's identity: what a members route lists
+	PersonName string `json:"person_name"` // the actor's name, for the header the app reads
+	Ends       string `json:"ends"`        // RFC 3339
+	Code       string `json:"code"`        // CodeLength characters of CodeAlphabet
 }
 
 // SignInKey is one gateway key.
@@ -121,6 +150,9 @@ type SignInKey struct {
 
 // String keeps the client secret and the keys out of any accidental print.
 func (s SignIn) String() string {
+	if s.BuiltIn != nil {
+		return fmt.Sprintf("sign-in{gateway %s, host %s, built-in, %d keys, %d live}", s.Gateway, s.Host, len(s.Keys), len(s.BuiltIn.Live))
+	}
 	return fmt.Sprintf("sign-in{gateway %s, host %s, provider %s, %d keys}", s.Gateway, s.Host, s.Provider, len(s.Keys))
 }
 

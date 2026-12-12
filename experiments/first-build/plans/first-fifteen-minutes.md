@@ -674,3 +674,103 @@ Apply says whether it worked. Built on `964d386`, release 10, with fake nodes on
 **Invariants the step shows.** The exit code is 0 only when every outcome converged: 8.1 reads the view after apply returns, and the break shows that check catching an apply that returned early. An interrupted wait leaves the changeset committed: 8.6 reads the workload's changeset after the interrupt.
 
 **The feature-table sentence.** Release 10's `apply`, run at a terminal, waits for the page and says whether it came up: converged with the route's lines, or the diagnosis with its fix, the instance's last lines and the logs command, each with an exit code of its own.
+## Build log: slice 6
+
+The gateway admits a browser, shown with the gateway's snapshot test hook and no control plane, on release 10 (node protocol 14). Depth was cut on the owner's word ("dont over test, we are going to rewrite this anyways"): the plan's PASS lines and one break of the main claim, not one break for each sub-step.
+
+**Built.**
+
+- **The code page** (`internal/agent/gateway/builtin.go`, new). A sign-in entry with `built_in` makes the sign-in host serve one path, `/.nextgen/sign-in/code`. Everything else there answers 404, the provider's callback included.
+  - A page load at a signed-in or members route with no cookie the gateway serves gets the start cookie on the route, as with a provider, and a 302 to the code page. The URL carries a sealed state that holds no provider parameters.
+  - The first load of the code page sets the sign-in host's own cookie, `__Host-nextgen-browser`. It is sealed and holds 16 random bytes. The page shows the browser's code and `nextgen sign-in admit CODE`, and reloads itself every 5 seconds with a meta refresh. It runs no script, under `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`.
+  - When the entry's live sign-ins hold one with that code, the page answers 303 to the route's done path with a ticket. It reseals its own cookie to name the sign-in until the sign-in's end, so a second route goes straight through.
+- **How the code is made.**
+  - **Derived:** HMAC-SHA256 under a code key over a counter byte and the browser's random value. Each character is one output byte taken modulo 31, and only bytes below 248 count, so no character is favoured. The alphabet is `ABCDEFGHJKMNPQRSTUVWXYZ23456789`, 8 characters, about 39.6 bits. It is slice 7's form, agreed through the supervisor.
+  - **Keyed to:** this gateway and its sign-in host. The code key is HKDF-SHA-384 of the gateway key with the info `nextgen sign-in v1 code <sign-in host>`. A code made at one gateway matches nowhere else.
+  - **Shown:** under the newest gateway key. **Matched:** under every key held, so a key rotation during a sign-in loses nothing.
+  - **Lives:** as long as the browser's cookie before admission, five minutes. After that the page shows a new code from a new value.
+  - **Wrong tries:** the gateway takes no typed code, so there is nothing to lock. A try is a fresh browser value: a code page load with no cookie, which costs one token of the bounds. The bounds are 30 at once and then 1 a second per source (an IPv4 address or an IPv6 /64), and 60 at once and then 20 a second over all sources. At the overall bound an attacker makes 864,000 values in 12 hours, each matching a live code with chance 1 in 31^8 (852,891,037,441). With 64 live codes sent, that is about 6.5 × 10^-5 per 12 hours. That is not nothing, so the recommendation to slice 7 below cuts it.
+- **The sign-in cookie names the sign-in.** The ticket and the route's sign-in cookie carry the sign-in's identity. Under a built-in entry, a cookie opens only while the snapshot holds that sign-in, for the same person, before its end. Otherwise it is no cookie: 401 for a request that is not a page load, and the code page for a page load. The done path also refuses a ticket whose sign-in left the snapshot after it was issued. The cookie lasts until the sign-in's end.
+- **Members.** `member_routes` is a new list in the gateway's snapshot, with `members` on each route. A gateway process from before it serves 404 there. A members route is served only to a built-in sign-in whose person is listed. Any other signed-in person gets 403, at the done path and on every later request, on a page that names no tenant and no member. A members route under a provider's entry answers 503.
+- **The bound.** The code page takes a token from today's bound on code exchanges (`limit.go`), the same table, before it opens the state. It keeps nothing new between requests.
+- **The agent** (`internal/agent/agent/gateway.go`). A protocol 14 `built_in` entry is passed to the gateway with its keys and live sign-ins and no token endpoint. A route with `who: members` goes among the members routes with its identity and members.
+- **Smaller changes.**
+  - The 401 under a built-in entry names the sign-in host.
+  - Sign-out under a built-in entry says that the sign-in still opens other hosts and how to end it.
+  - The `loaded:` line counts members routes and names a built-in entry with its count of live sign-ins.
+  - Key parsing moved into `parseKeys` in `oidc.go`, unchanged.
+- **`scripts/first-gateway.sh`** (new). It runs on macOS or Linux, on loopback, with a gateway on 127.0.0.1 and ::1 in one process and three `oidc-echo` apps. The script writes the snapshot, and admits a code by adding a live sign-in with it, as slice 7's control plane will send.
+
+**Files.** `internal/agent/gateway/builtin.go` (new), `signin.go`, `proxy.go`, `oidc.go`, `snapshot.go`; `internal/agent/agent/gateway.go`; `scripts/first-gateway.sh` (new).
+
+**Differences from the plan, and why.**
+
+- **`nodeproto.LiveSignIn` has no code** in release 10's shapes. Without it the gateway cannot tell which sign-in belongs to a waiting browser's code. The gateway's own snapshot type carries `code`. The agent's translation has the line that copies it, commented out, under `TODO(first7): when LiveSignIn.Code is on main`. Slice 7 adds `Code string json:"code"` to `nodeproto.LiveSignIn` and moves protocol 14's pin, as agreed with the supervisor. Until both land, a real node never admits a code; the test hook does.
+- **One break, not one for each sub-step** (the owner's word on depth).
+- **6.7 runs `home-sign-in.sh` on the spike VM** when the laptop is not Linux, since its hook mode needs Linux (`FIRST_GATEWAY_SSH`). With no machine it prints NOT SHOWN.
+- **6.8's "another address"** is ::1, sent to the same gateway process's listener there. On macOS only 127.0.0.1 is on the loopback, so a second IPv4 source is not at hand. The bound and its table are the process's, shared by both addresses.
+
+**Shortcuts.**
+
+- The code page's HTML is a format string in Go, with the host escaped. No template.
+- No log line is written for a cookie that is no cookie: the request gets 401 or the code page. Today's provider path logs none for a 401 either.
+
+**Pins.** None moved: no seed change, no protocol change in this slice.
+
+**Results.**
+
+- `. experiments/local.env; FIRST_GATEWAY_SSH=$MICROVM_SSH scripts/first-gateway.sh` from the laptop, under the spike VM's lock (`lock.sh take spikevm first6`, freed after):
+
+  ```text
+  PASS 6.1 a page load with no cookie reaches the code page; a request that is not a page load gets 401 and no redirect (page load: 302 to the sign-in host's code page, which answers 200 with a code of 8 characters; curl with no Accept: 401, no Location: "sign-in required: open https://web.first.test/ in a browser, and admit the code that sign-in.first.test shows"; the app saw nothing)
+  PASS 6.3 with the sign-in in the snapshot, the same browser reaches the page; a second browser given the first one's URL is shown another code and does not (first browser: 303:sign-in.first.test 303:web.first.test 200:web.first.test, the app told the person's identity; second browser: a code of its own, still shown after the first one's code was admitted, and 401 at the route)
+  PASS 6.6 a second route asks for no second code (hops: 302:two.first.test 303:sign-in.first.test 303:two.first.test 200:two.first.test: the sign-in host answered with the ticket at once, and showed no code page)
+  PASS 6.5 a members route: a person in the list is served, a signed-in person not in it gets 403, and the app saw no request from the second (member: 302:mem.first.test 303:sign-in.first.test 303:mem.first.test 200:mem.first.test; the other person, signed in and served on a signed-in route: 302:mem.first.test 303:sign-in.first.test 403:mem.first.test, twice; the members app's count stayed at 1; the 403 page names no tenant: "forbidden: you are signed in, but mem.first.test admits only its members, and you are not one of them")
+  PASS 6.4 the sign-in taken out of the snapshot: the same cookie gets 401 within a second (0.19 s from the snapshot's write; a page load with it goes to the code page again)
+  PASS 6.8 ten thousand page loads from one address: the gateway's memory does not grow by them, and a load from another address is still answered (after 2000 loads to warm up, its resident size was 30464 KiB and 31296 KiB after 10,000 more, 832 KiB apart; of the 10,000, 3 were answered with the code page and 9997 with 429 by the bound per source; a load from ::1 then got the code page)
+  PASS 6.2 the code is in the page's body and in no URL, header or log line (codes 386UDU4M 4MPF9ZTF CHWGJ9B4: each in a code page's body; none in the 36 responses' headers, Location URLs among them, in the gateway's log or in the apps' logs, which hold every URL the apps were asked for)
+  PASS 6.7 a snapshot from before version 14 is served as it was, and scripts/home-sign-in.sh in its hook mode passes as before (on the machine in FIRST_GATEWAY_SSH (/var/tmp/nextgen-first-gateway, removed): "163 passed, 0 failed, 1 not shown, in 37 s"; a public route beside the built-in entry here: 200)
+  8 passed, 0 failed
+  ```
+
+- `scripts/precheck.sh scripts/first-gateway.sh`, with `NEXTGEN` unset, on the laptop (6.7 NOT SHOWN there): `PRECHECK PASS (logs removed)`. `gofmt -l cmd internal` prints nothing. `GOOS=linux go vet ./internal/agent/... ./cmd/...` passes.
+- **The break.** The code was derived without the browser's value (`m.Write([]byte(value[:0]))` in `code`). The script then failed at 6.3: `codes differ: no`. The second browser, given the first one's URL, was shown the first one's code and admitted at the sign-in host. Only the start cookie's check on the route stopped it (400). Restored, the script passed.
+
+**Limits.**
+
+- A WebSocket opened under a built-in sign-in lives until the sign-in's end, even after the sign-in leaves the snapshot. New requests are refused at once. A change to a members route's list does end its open connections.
+- In 6.8, 9,997 of the 10,000 loads were refused by the bound, so it shows that refused loads keep nothing. A page load at a route, which is not bounded and answers with a redirect, was not measured.
+- Nothing was run in a browser. The meta refresh, the `__Host-` cookies across the sign-in host and the route, and a page whose certificate warning was clicked through were not tried.
+- The agent's translation was compiled and vetted for Linux and not run: no Linux agent, no control plane.
+- The bound is shared by the code pages and the provider exchanges of every gateway in one process.
+- A built-in entry with one bad live sign-in is refused whole, so its routes answer 503 until the next snapshot.
+
+**Assumptions, each new: for the owner to overturn.**
+
+1. The code's form is slice 7's: 8 characters of `ABCDEFGHJKMNPQRSTUVWXYZ23456789`, upper case, no hyphen shown (code).
+2. A code lives five minutes, as the browser's cookie does before admission; the admitted cookie lives until the sign-in's end (design).
+3. The code page reloads every 5 seconds with a meta refresh and no script (code).
+4. Under a built-in entry the sign-in host serves only `/.nextgen/sign-in/code` (code).
+5. The code page shares today's bound and its table, so the gateway keeps nothing new (code).
+6. A members route is served only under a built-in entry; under a provider's it answers 503, since a provider's subject is never one of the cluster's persons (design).
+7. The app is told `X-Nextgen-User` as the person's name, `X-Nextgen-Subject` as the person's identity, and `X-Nextgen-Issuer` as `https://<sign-in host>` (design).
+8. The built-in 401 names the sign-in host (code).
+9. Of two live sign-ins with one code, the one that ends later is taken (code).
+10. Sign-out on a route clears that route's cookie only; the sign-in host's cookie still opens other routes until `sign-in end` (design).
+11. **For slice 7:** send a live sign-in's code only for its first five minutes after it is made, then the entry without it. An admitted browser no longer needs the code, and a guess's window shrinks from 12 hours to 5 minutes, about 144 times (design).
+
+**For other files (not held by this slice).**
+
+- `cmd/nextgen/gateway.go`, beside the other mirrored names, once slice 7's constants are on main:
+  `_ = map[bool]int{false: 0, gateway.CodeAlphabet == derive.SignInCodeAlphabet: 1}` and `_ = map[bool]int{false: 0, gateway.CodeLength == derive.SignInCodeLen: 1}`.
+- `internal/agent/agent/gateway.go`, in `gatewaySignIns`: uncomment `// Code: l.Code,` when `LiveSignIn.Code` is on main.
+
+**Sentences for the ADRs and `CONTEXT.md`.**
+
+- ADR 0025: "With no identity provider, the gateway's sign-in host shows a browser a code derived under the gateway's key from a random value in a cookie it set. A token holder admits the code, and the gateway lets in only the browser that holds that cookie. A built-in sign-in's cookie names the sign-in, and the gateway refuses it once the sign-in is no longer sent."
+- ADR 0028: "Under a built-in sign-in, the gateway serves a members route only to a sign-in whose person the route lists."
+- `CONTEXT.md`, **Sign-in**: "... A built-in sign-in's browser is admitted by a code it shows; the code opens nothing in another browser."
+
+**Invariants the step shows.** Nothing is served on a signed-in or members route under a built-in entry without a live sign-in in the snapshot (6.3, 6.4). A code opens nothing without the cookie it was derived from (6.3, and the break). A members route's app sees no request from a non-member (6.5). The gateway keeps nothing between requests but today's bound (6.8).
+
+**The feature-table sentence.** With no identity provider, the gateway shows a browser a code at its sign-in host and lets it in once a sign-in with that code is sent. The code opens nothing in another browser, a sign-in that is no longer sent is refused within a second, and a members route serves only its members. Shown through the gateway's test hook; a real node waits for the protocol's code field (slice 7).

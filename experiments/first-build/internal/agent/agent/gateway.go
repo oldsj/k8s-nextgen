@@ -19,6 +19,10 @@ package agent
 // gateway's user reach those addresses on that one port. The settings hold the client secret
 // and the gateway's keys: in memory only, never logged. A certificate whose key does not fit
 // it is not fed to the gateway: it is logged, and the last good one for its domain is kept.
+//
+// Built-in sign-in (plans/first-fifteen-minutes.md, slice 6, protocol version 14). A gateway's
+// entry with built_in is passed on with its keys and its live sign-ins and no provider; a route
+// with who members goes among the gateway's members routes with its identity and members.
 
 import (
 	"context"
@@ -347,6 +351,23 @@ func (ag *Agent) gatewaySignIns(served []nodeproto.Gateway) ([]gateway.SignIn, [
 		if !on[s.Gateway] {
 			continue
 		}
+		if s.BuiltIn != nil { // protocol 14: the gateway signs people in itself; no provider, no token endpoint
+			e := gateway.SignIn{Gateway: s.Gateway, Host: s.Host, BuiltIn: &gateway.BuiltIn{Live: []gateway.LiveSignIn{}}}
+			for _, k := range s.Keys {
+				e.Keys = append(e.Keys, gateway.SignInKey{ID: k.ID, Key: k.Key})
+			}
+			for _, l := range s.BuiltIn.Live {
+				e.BuiltIn.Live = append(e.BuiltIn.Live, gateway.LiveSignIn{ID: l.ID.String(), Person: l.Person.String(),
+					PersonName: l.PersonName, Ends: l.Ends,
+					// TODO(first7): when LiveSignIn.Code is on main, uncomment the next line. Until
+					// then no code reaches the gateway, so a browser's code is never admitted on a
+					// real node; the test hook carries it (scripts/first-gateway.sh).
+					// Code: l.Code,
+				})
+			}
+			out = append(out, e)
+			continue
+		}
 		e := gateway.SignIn{Gateway: s.Gateway, Host: s.Host, Provider: s.Provider, Issuer: s.Issuer,
 			ClientID: s.ClientID, ClientSecret: s.ClientSecret, TokenAuth: s.TokenAuth,
 			AuthorizationEndpoint: s.AuthorizationEndpoint, TokenEndpoint: s.TokenEndpoint,
@@ -467,6 +488,12 @@ func (ag *Agent) gatewayPush() {
 			case r.Who == "signed-in":
 				sr.ID = r.ID.String()
 				sg.SignedInRoutes = append(sg.SignedInRoutes, sr)
+			case r.Who == "members": // protocol 14 (plans/first-fifteen-minutes.md, decision 5)
+				sr.ID, sr.Members = r.ID.String(), []string{}
+				for _, m := range r.Members {
+					sr.Members = append(sr.Members, m.String())
+				}
+				sg.MemberRoutes = append(sg.MemberRoutes, sr)
 			default:
 				notes = append(notes, fmt.Sprintf("gateway %s: route %s asks for who %q, which this agent does not enforce; not served", g.Name, r.Name, r.Who))
 			}

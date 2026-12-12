@@ -86,14 +86,16 @@ type ticketBox struct {
 	Route   string `json:"r"`
 	RIDHash string `json:"b"`
 	Who     person `json:"w"`
+	SignIn  string `json:"s,omitempty"` // a built-in sign-in's identity (builtin.go)
 	Exp     int64  `json:"e"`
 }
 
 type cookieBox struct {
-	Route string `json:"r"`
-	Who   person `json:"w"`
-	Iat   int64  `json:"i"`
-	Exp   int64  `json:"e"`
+	Route  string `json:"r"`
+	Who    person `json:"w"`
+	SignIn string `json:"s,omitempty"` // a built-in sign-in's identity: the cookie opens only while the snapshot holds it
+	Iat    int64  `json:"i"`
+	Exp    int64  `json:"e"`
 }
 
 func (b *stateBox) expiry() int64  { return b.Exp }
@@ -122,9 +124,21 @@ func newRouteSeals(keys []gatewayKey, id string) (*routeSeals, error) {
 }
 
 // The additional data of each use (D6).
-func (si *signIn) stateParts() []string { return []string{si.issuer, si.clientID} }
-func (rt *route) hostParts() []string   { return []string{rt.host} }
-func (rt *route) cookieParts() []string { return []string{rt.host, rt.si.issuer, rt.si.clientID} }
+// A built-in sign-in's parts start with a word no provider's issuer can be, so a value sealed in
+// one mode opens in neither the other mode nor at another sign-in host.
+func (si *signIn) stateParts() []string {
+	if si.builtIn {
+		return []string{"built-in", si.host}
+	}
+	return []string{si.issuer, si.clientID}
+}
+func (rt *route) hostParts() []string { return []string{rt.host} }
+func (rt *route) cookieParts() []string {
+	if rt.si.builtIn {
+		return []string{rt.host, "built-in", rt.si.host}
+	}
+	return []string{rt.host, rt.si.issuer, rt.si.clientID}
+}
 
 // usedStates remembers each state the provider has redeemed a code for, until that state
 // expires, so a callback address works once. A state enters the list only then: before the
@@ -298,6 +312,13 @@ func (rt *route) signedIn(r *http.Request, now time.Time) (*cookieBox, bool) {
 		}
 		var b cookieBox
 		if rt.seals.cookie.open(rt.cookieParts(), c.Value, &b, now) && b.Route == rt.id {
+			// A built-in sign-in's cookie opens only while the snapshot holds its sign-in, for
+			// the same person, before its end. Otherwise it is no cookie.
+			if rt.si.builtIn {
+				if l := rt.si.liveAt(b.SignIn, now); l == nil || l.person != b.Who.Sub {
+					continue
+				}
+			}
 			return &b, true
 		}
 	}
@@ -328,6 +349,10 @@ func (g *gw) serveSignedIn(w http.ResponseWriter, r *http.Request, rt *route) {
 	}
 	now := time.Now()
 	if c, ok := rt.signedIn(r, now); ok {
+		if rt.members != nil && !rt.members[c.Who.Sub] {
+			g.notMember(w, rt, c.SignIn)
+			return
+		}
 		if !rt.admits(&c.Who) {
 			g.notInGroups(w, rt, c.Who.Sub)
 			return
@@ -342,6 +367,10 @@ func (g *gw) serveSignedIn(w http.ResponseWriter, r *http.Request, rt *route) {
 		return
 	}
 	if !pageLoad(r) {
+		if rt.si.builtIn {
+			say(w, http.StatusUnauthorized, "sign-in required: open https://"+rt.host+"/ in a browser, and admit the code that "+rt.si.host+" shows")
+			return
+		}
 		say(w, http.StatusUnauthorized, "sign-in required: open https://"+rt.host+"/ in a browser")
 		return
 	}
@@ -370,6 +399,16 @@ func (g *gw) serveStart(w http.ResponseWriter, r *http.Request, rt *route, now t
 		g.refusal(w, http.StatusInternalServerError, rt.name, "size", "start", "sign-in could not start")
 		return
 	}
+	if si.builtIn { // to the code page on the sign-in host (builtin.go), with no provider's parameters
+		state, err := si.state.seal(si.stateParts(), &stateBox{Route: rt.id, Host: rt.host, RIDHash: hashText(rid), Exp: exp})
+		if err != nil {
+			g.refusal(w, http.StatusInternalServerError, rt.name, "size", "state", "sign-in could not start")
+			return
+		}
+		setCookie(w, SignInStartName, start, int(startFor.Seconds()))
+		redirect(w, http.StatusFound, "https://"+si.host+SignInCodePath+"?state="+url.QueryEscape(state))
+		return
+	}
 	state, err := si.state.seal(si.stateParts(), &stateBox{Route: rt.id, Host: rt.host, RIDHash: hashText(rid),
 		Verifier: verifier, Nonce: nonce, Exp: exp})
 	if err != nil {
@@ -393,6 +432,14 @@ func (g *gw) serveStart(w http.ResponseWriter, r *http.Request, rt *route, now t
 
 // serveSignInHost is a request to the sign-in host: the callback, and 404 for everything else.
 func (g *gw) serveSignInHost(w http.ResponseWriter, r *http.Request, s *route, hosts map[string]*route) {
+	if s.si != nil && s.si.builtIn { // the code page, and nothing else: no provider sends codes here
+		if r.URL.Path != SignInCodePath {
+			say(w, http.StatusNotFound, "not found")
+			return
+		}
+		g.serveCode(w, r, s.si, hosts)
+		return
+	}
 	if r.URL.Path != SignInCallbackPath {
 		say(w, http.StatusNotFound, "not found")
 		return
@@ -569,13 +616,29 @@ func (g *gw) serveDone(w http.ResponseWriter, r *http.Request, rt *route) {
 		g.notInGroups(w, rt, tk.Who.Sub)
 		return
 	}
-	cookie, err := rt.seals.cookie.seal(rt.cookieParts(), &cookieBox{Route: rt.id, Who: tk.Who, Iat: now.Unix(), Exp: now.Add(rt.si.lifetime).Unix()})
+	lifetime := rt.si.lifetime
+	if rt.si.builtIn {
+		// The sign-in must still be live, and the cookie lasts until its end, no longer.
+		l := rt.si.liveAt(tk.SignIn, now)
+		if l == nil || l.person != tk.Who.Sub {
+			setCookie(w, SignInStartName, "", 0)
+			g.refusal(w, http.StatusBadRequest, rt.name, "ended", "sign-in "+tk.SignIn, "sign-in failed: this sign-in has ended", home)
+			return
+		}
+		if rt.members != nil && !rt.members[tk.Who.Sub] {
+			setCookie(w, SignInStartName, "", 0)
+			g.notMember(w, rt, tk.SignIn)
+			return
+		}
+		lifetime = l.ends.Sub(now)
+	}
+	cookie, err := rt.seals.cookie.seal(rt.cookieParts(), &cookieBox{Route: rt.id, Who: tk.Who, SignIn: tk.SignIn, Iat: now.Unix(), Exp: now.Add(lifetime).Unix()})
 	if err != nil {
 		g.refusal(w, http.StatusForbidden, rt.name, "size", "cookie", "sign-in failed: the identity provider sent more about this person than a cookie can hold", home)
 		return
 	}
 	g.logf("signed in: %s: %s", rt.name, tk.Who.Sub)
-	setCookie(w, SignInCookie, cookie, max(1, int(rt.si.lifetime/time.Second)))
+	setCookie(w, SignInCookie, cookie, max(1, int(lifetime/time.Second)))
 	setCookie(w, SignInStartName, "", 0)
 	redirect(w, http.StatusSeeOther, "https://"+rt.host+start.Return)
 }
@@ -592,6 +655,11 @@ func (g *gw) serveSignOut(w http.ResponseWriter, r *http.Request, rt *route) {
 		return
 	}
 	setCookie(w, SignInCookie, "", 0)
+	if rt.si != nil && rt.si.builtIn {
+		say(w, http.StatusOK, "signed out of "+rt.host,
+			"this browser's sign-in still opens other hosts, and the next page load here goes on with no code until the sign-in ends: `nextgen sign-in end` ends it everywhere")
+		return
+	}
 	lines := []string{"signed out of " + rt.host,
 		"sign-ins on other hosts last until they expire",
 		"this did not sign you out of the identity provider: until you do, the next page load here signs you in again with no prompt"}

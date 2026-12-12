@@ -228,8 +228,15 @@ def load(p):
 def content(f):
     return f["text"].encode() if "text" in f else base64.b64decode(f["base64"])
 
+def cname(b):  # the file_content that holds b: its SHA-256 in base32, lower case, unpadded
+    return base64.b32encode(hashlib.sha256(b).digest()).decode().rstrip("=").lower()
+
 def lines(files):
     for f in files:
+        if f.get("content"):  # stored since release 11: the digest is in the content's name
+            name = f["content"].upper()
+            print(f["path"], f["size"], base64.b32decode(name + "=" * (-len(name) % 8)).hex())
+            continue
         b = content(f)
         print(f["path"], len(b), hashlib.sha256(b).hexdigest())
 
@@ -254,6 +261,8 @@ elif cmd == "web":  # web EXAMPLE ZONE|- [hold=H] [index=TEXT] [nolisten] [name=
             f["text"] = f["text"].replace("<h1>Home</h1>", "<h1>" + opts["index"] + "</h1>")
         if f["path"].endswith("default.conf") and "nolisten" in opts:
             f["text"] = "".join(l for l in f["text"].splitlines(True) if "listen [::]" not in l)
+    if "extra" in opts:
+        w["fields"]["files"].append({"path": "/usr/share/nginx/html/extra.txt", "text": opts["extra"]})
     if "nofiles" in opts:
         del w["fields"]["files"]
     if zone == "-":
@@ -325,6 +334,54 @@ elif cmd == "entries":  # entries NAME...: from `log read` on stdin, the bytes o
                 print("placement", base, d["bytes"])
             elif base in want and n == base and e.get("type") == "changeset":
                 print("put", base, d["bytes"], r.get("op"))
+# Release 11, F1 (plans/release-11.md): declared files stored once by digest.
+elif cmd == "cnames":  # cnames FILE: each declared file's content name, SHA-256 and bytes
+    for f in load(args[0])["changes"][0]["fields"]["files"]:
+        b = content(f)
+        print(cname(b), hashlib.sha256(b).hexdigest(), len(b))
+elif cmd == "small":  # small NAME TEXT: a workload with one file, /etc/shared.conf
+    print(json.dumps({"changes": [{"op": "put", "kind": "workload", "name": args[0], "fields": {
+        "image": "docker.io/library/busybox:1.37", "files": [{"path": "/etc/shared.conf", "text": args[1]}]}}]}))
+elif cmd == "kept":  # kept TEXT1 TEXT2 [ENV]: workload kept with two files, and env V=ENV
+    fields = {"image": "docker.io/library/busybox:1.37", "files": [
+        {"path": "/etc/kept/one.conf", "text": args[0]}, {"path": "/etc/kept/two.conf", "text": args[1]}]}
+    if len(args) > 2:
+        fields["env"] = {"V": args[2]}
+    print(json.dumps({"changes": [{"op": "put", "kind": "workload", "name": "kept", "fields": fields}]}))
+elif cmd == "page":  # page NAME VERSION [env=V] [nofile] [size=N]: a workload with one text file
+    # of N bytes (204800) that does not repeat, from a SHA-256 chain of NAME/VERSION
+    opts = dict(a.split("=", 1) if "=" in a else (a, "") for a in args[2:])
+    n, h, parts, have = int(opts.get("size", 204800)), (args[0] + "/" + args[1]).encode(), [], 0
+    while have < n:
+        h = hashlib.sha256(h).digest()
+        parts.append(h.hex())
+        have += 64
+    fields = {"image": "docker.io/library/busybox:1.37"}
+    if "nofile" not in opts:
+        fields["files"] = [{"path": "/etc/page.txt", "text": "".join(parts)[:n]}]
+    if "env" in opts:
+        fields["env"] = {"V": opts["env"]}
+    print(json.dumps({"changes": [{"op": "put", "kind": "workload", "name": args[0], "fields": fields}]}))
+elif cmd == "storesize":  # storesize DIR: the log's segments and state.db, in bytes
+    import os
+    t = os.path.getsize(os.path.join(args[0], "state.db"))
+    for dp, _, fs in os.walk(os.path.join(args[0], "raft")):
+        t += sum(os.path.getsize(os.path.join(dp, f)) for f in fs if f.endswith(".seg"))
+    print(t)
+elif cmd == "placements":  # placements NAME: from `log read` on stdin, the bytes of each entry
+    # that writes a placement of NAME (NAME/0.G): G BYTES
+    for l in sys.stdin:
+        d = json.loads(l)
+        for r in (d.get("entry") or {}).get("rows", []):
+            if r.get("op") == "insert" and r.get("n", "").startswith(args[0] + "/0."):
+                print(r["n"].split(".")[-1], d["bytes"])
+elif cmd == "tombs":  # tombs NAME...: from `log read` on stdin, the log index of each tombstone of NAME
+    want = set(args)
+    for l in sys.stdin:
+        d = json.loads(l)
+        for r in (d.get("entry") or {}).get("rows", []):
+            if r.get("op") == "tombstone" and r.get("n") in want:
+                print(r["n"], d["index"])
 PY
 py() { python3 -I "$WORK/files.py" "$@"; }
 
@@ -558,8 +615,11 @@ if [ "$MODE" = fake ]; then
 	UW=$(sed -n 's/^put web \([0-9]*\) insert$/\1/p' "$WORK/entries" | head -1)
 	CW=$(sed -n 's/^put web \([0-9]*\) update$/\1/p' "$WORK/entries" | head -1)
 	[ -n "$PW" ] && [ -n "$PB" ] && [ -n "$UW" ] && [ -n "$CW" ] || fail "the log's entries were not found: $(cat "$WORK/entries")"
-	[ "$PW" -gt $((PB + TOTAL)) ] || fail "web's placement entry ($PW bytes) is not larger than bare's ($PB) by the files' $TOTAL bytes"
-	say "PASS 1.2.9 prints the bytes one placement of the example adds to the log: its entry is $PW bytes, $((PW - PB)) more than the same workload's with no files ($PB bytes), for $TOTAL bytes of files; the workload's own put is $UW bytes, and a change of one file $CW bytes"
+	# Since release 11 (F1) the placement copies each file's reference, not its bytes: the bytes
+	# are in the workload's first put, which stores each content once.
+	[ "$PW" -lt $((PB + 4096)) ] || fail "web's placement entry ($PW bytes) is not within 4 KiB of bare's ($PB): it carries the files' bytes"
+	[ "$UW" -gt "$TOTAL" ] || fail "web's first put ($UW bytes) does not carry the files' $TOTAL bytes"
+	say "PASS 1.2.9 prints the bytes one placement of the example adds to the log: its entry is $PW bytes, $((PW - PB)) more than the same workload's with no files ($PB bytes), for $TOTAL bytes of files, which since release 11 it refers to and does not copy; the workload's own put, which stores each content once, is $UW bytes, and a change of one file $CW bytes"
 
 	step "Frame (fix round): five workloads at the cap fit one node's set; the sixth, new to the node, loses its files at once with R0115, and plan says so first"
 	# Every declared file of every instance on a node travels in one assignment set, in one
@@ -603,8 +663,350 @@ if [ "$MODE" = fake ]; then
 	done
 	say "PASS frame: five workloads at the cap (512 KiB each, about 699 KB as base64) run with their files on one node; plan of a sixth warns R0115 that its files fit beside no node's; applied, the sixth, new to the node, is sent no files and R0115 opens on it at once, while the five keep theirs and open nothing; when one of the five goes, the sixth is sent its files and R0115 ends"
 
+	# ==================================================================================
+	# Release 11, F1 (plans/release-11.md, "F1. Stored once"): each distinct declared content
+	# is stored once in the declaring tenant, as a file_content named by its SHA-256, and a
+	# file refers to it. The node is still sent the bytes inline until F2.
+	# ==================================================================================
+	# as TOKEN WANT ARGS...: nextgen ARGS with another token.
+	as() {
+		local tk=$1 want=$2
+		shift 2
+		OUT=$(NEXTGEN_TOKEN=$tk "$BIN" "$@" --dir "$D" 2>&1)
+		CODE=$?
+		[ "$want" = any ] || [ "$CODE" = "$want" ] || fail "nextgen $* exited $CODE, want $want: $OUT"
+	}
+	idx() { say "$OUT" | sed -n 's/^committed at index \([0-9.]*\).*/\1/p' | head -1; }
+
+	step "F1 Plan: each file's size and digest as before, which contents are new and which the tenant holds, and no content"
+	# webcopy declares web's seven files as web holds them now, and one file of its own.
+	py web "$EX" - name=webcopy index="Home, held" extra="F1 extra file" >"$WORK/webcopy.json"
+	py expect "$WORK/webcopy.json" >"$WORK/expect.copy"
+	nx 0 plan -f "$WORK/webcopy.json" --tenant files
+	while read -r p n h; do
+		want="stored: already in this tenant"
+		case $p in */extra.txt) want="stored: new, $n bytes" ;; esac
+		say "$OUT" | grep -F "file $p: $n bytes, sha256 $h, mode " | grep -qF "; $want" || fail "plan of webcopy: file $p does not say \"$n bytes, sha256 $h\" and \"$want\": $(say "$OUT" | grep -F "file $p:")"
+	done <"$WORK/expect.copy"
+	XN=$(py cnames "$WORK/webcopy.json" | tail -1 | cut -d' ' -f1)
+	need "+ file_content $XN (new)" "plan of webcopy"
+	need 'text (field 3) = "13 characters, not shown"' "plan of webcopy"
+	[ "$(say "$OUT" | grep -c '^+ file_content ')" = 1 ] || fail "plan of webcopy stores $(say "$OUT" | grep -c '^+ file_content ') contents, want 1: $OUT"
+	need "files quota: tenant root/files holds " "plan of webcopy"
+	has "A page served from files" && fail "plan printed a file's content: $OUT"
+	has "F1 extra file" && fail "plan printed the new file's content: $OUT"
+	say "$OUT" | grep -E 'extra.txt|index.html|^\+ file_content|text \(field|files quota' | cut -c1-200 | sed 's/^/   /'
+	say "PASS plan prints each file's size and digest as before, says which contents are new and which the tenant holds, and prints no content (webcopy: 7 files \"stored: already in this tenant\", 1 \"stored: new, 13 bytes\", one file_content to create, its text shown as \"13 characters, not shown\")"
+
+	step "F1 Two workloads in one tenant share one content; it stays while one uses it, and goes in the entry that drops its last use"
+	py small s1 "shared by two" >"$WORK/s1.json"
+	py small s2 "shared by two" >"$WORK/s2.json"
+	read -r SN SH _ <<EOF
+$(py cnames "$WORK/s1.json")
+EOF
+	apply_ok "$WORK/s1.json"
+	need "insert file_content $SN " "apply of s1"
+	nx 0 plan -f "$WORK/s2.json" --tenant files
+	need "file /etc/shared.conf: 13 bytes, sha256 $SH, mode 0444, owner the process's; stored: already in this tenant" "plan of s2"
+	apply_ok "$WORK/s2.json"
+	has "file_content" && fail "s2's apply wrote a content: $OUT"
+	nx 0 files --tenant files
+	need "sha256 $SH 13 bytes: 2 files, workload s1, s2" "files after s2"
+	py small s1 "s1 alone" >"$WORK/s1b.json"
+	apply_ok "$WORK/s1b.json"
+	has "file_content $SN" && fail "the content went while s2 still uses it: $OUT"
+	nx 0 files --tenant files
+	need "sha256 $SH 13 bytes: 1 file, workload s2" "files after s1 dropped it"
+	py small s2 "s2 alone" >"$WORK/s2b.json"
+	nx 0 plan -f "$WORK/s2b.json" --tenant files
+	need "content sha256 $SH, 13 bytes: no longer used, removed" "plan of s2 dropping it"
+	apply_ok "$WORK/s2b.json"
+	need "retired file_content $SN " "apply of s2 dropping it"
+	DROP=$IDX
+	nx 1 get file_content "$SN" --tenant files
+	say "PASS two workloads in one tenant that declare the same file share one content; when one drops it the content stays; when the last drops it the content goes in the same entry (content sha256 ${SH:0:12}..., 2 files then 1; retired at index $DROP, the entry of s2's change)"
+
+	step "F1 A deleted workload's contents wait for it and go after it"
+	read -r S2N S2H _ <<EOF
+$(py cnames "$WORK/s2b.json")
+EOF
+	printf '{"changes":[{"op":"delete","kind":"workload","name":"s2"}]}' >"$WORK/s2-del.json"
+	apply_ok "$WORK/s2-del.json"
+	need "retire file_content $S2N " "delete of s2"
+	need "$S2N waits for workload s2 " "delete of s2"
+	say "$OUT" | grep -F "waits for" | cut -c1-200 | sed 's/^/   /'
+	END=$((SECONDS + 60))
+	# A retiring object is read as not found at once, so the tombstones in the log are waited for.
+	until "$BIN" log read --dir "$D" --from 1 2>/dev/null | py tombs s2 "$S2N" >"$WORK/tombs" && grep -q "^$S2N " "$WORK/tombs"; do
+		[ "$SECONDS" -ge "$END" ] && fail "s2's content has no tombstone 60 s after s2's delete: $(cat "$WORK/tombs")"
+		sleep 0.3
+	done
+	nx 1 get workload s2 --tenant files
+	nx 1 get file_content "$S2N" --tenant files
+	TW=$(sed -n 's/^s2 \([0-9]*\)$/\1/p' "$WORK/tombs") TC=$(sed -n "s/^$S2N \([0-9]*\)\$/\1/p" "$WORK/tombs")
+	[ -n "$TW" ] && [ -n "$TC" ] && [ "$TC" -gt "$TW" ] || fail "the tombstones: workload s2 at log index ${TW:-none}, its content at ${TC:-none}; want the content after"
+	say "PASS a deleted workload's contents wait for it and go after it (s2's tombstone at log index $TW, its content's at $TC)"
+
+	step "F1 Tenant b declares a file tenant a holds: new, charged, its own object; and a's object is not found with b's token"
+	printf '{"changes":[{"op":"put","kind":"tenant","name":"a","fields":{"description":"made by scripts/files.sh"}},{"op":"put","kind":"tenant","name":"b","fields":{"description":"made by scripts/files.sh"}}]}' >"$WORK/ab.json"
+	nx 0 apply -f "$WORK/ab.json" --tenant root
+	# Tokens below the root, added once their tenants exist: the file is read again and enrolled.
+	# The fresh stores below use the file as it was before, which names no tenant they lack.
+	cp "$TOK" "$WORK/tokens.base"
+	TOKEN_a=$("$BIN" token add --file "$TOK" --person alice --role admin --tenant a | tail -1)
+	TOKEN_b=$("$BIN" token add --file "$TOK" --person bob --role admin --tenant b | tail -1)
+	for t in a b; do
+		eval "tk=\$TOKEN_$t"
+		END=$((SECONDS + 20))
+		until as "$tk" any list tenant --tenant "$t" && [ "$CODE" = 0 ]; do
+			[ "$SECONDS" -ge "$END" ] && fail "the token of tenant $t reads nothing of $t after 20 s: $OUT"
+			sleep 0.2
+		done
+	done
+	py page ta iso size=20000 >"$WORK/ta.json"
+	sed 's/"name": "ta"/"name": "tb"/' "$WORK/ta.json" >"$WORK/tb.json"
+	read -r IN IH _ <<EOF
+$(py cnames "$WORK/ta.json")
+EOF
+	as "$TOKEN_a" 0 apply -f "$WORK/ta.json" --tenant a
+	need "insert file_content $IN " "a's apply"
+	as "$TOKEN_b" 0 plan -f "$WORK/tb.json" --tenant b
+	need "file /etc/page.txt: 20000 bytes, sha256 $IH, mode 0444, owner the process's; stored: new, 20000 bytes" "b's plan"
+	need "+ file_content $IN (new)" "b's plan"
+	has "already" && fail "b's plan says a content is already held: $OUT"
+	has "root/a" && fail "b's plan names tenant a: $OUT"
+	as "$TOKEN_b" 0 apply -f "$WORK/tb.json" --tenant b
+	need "insert file_content $IN " "b's apply"
+	"$BIN" log read --dir "$D" --from 1 2>/dev/null | py entries ta tb >"$WORK/entries.ab"
+	EA=$(sed -n 's/^put ta \([0-9]*\) insert$/\1/p' "$WORK/entries.ab" | head -1) EB=$(sed -n 's/^put tb \([0-9]*\) insert$/\1/p' "$WORK/entries.ab" | head -1)
+	[ -n "$EA" ] && [ -n "$EB" ] && [ "$EB" -gt 20000 ] && [ "$EA" -gt 20000 ] || fail "the entries: a's ${EA:-none} bytes, b's ${EB:-none}; want each over the file's 20000"
+	nx 0 referrers file_content "$IN" --tenant a
+	IDA=$(say "$OUT" | sed -n "s/^file_content $IN \([0-9a-f-]*\) in root\/a .*/\1/p")
+	as "$TOKEN_b" 0 referrers file_content "$IN" --tenant b
+	IDB=$(say "$OUT" | sed -n "s/^file_content $IN \([0-9a-f-]*\) in root\/b .*/\1/p")
+	need "workload tb " "b's referrers of its content"
+	has "workload ta " && fail "b's content is referred to by a's workload: $OUT"
+	[ -n "$IDA" ] && [ -n "$IDB" ] && [ "$IDA" != "$IDB" ] || fail "a's object ${IDA:-none} and b's ${IDB:-none} are not two objects"
+	as "$TOKEN_b" any get file_content "$IN" --tenant a
+	[ "$CODE" != 0 ] && has "error[H0101]" || fail "b's token reading a's content by name: exit $CODE, $OUT"
+	as "$TOKEN_b" any referrers --id "$IDA"
+	[ "$CODE" != 0 ] && has "error[H0101]" || fail "b's token reading a's content by identity: exit $CODE, $OUT"
+	as "$TOKEN_b" any files --tenant a
+	[ "$CODE" != 0 ] && has "error[H0101]" || fail "b's token listing a's contents: exit $CODE, $OUT"
+	as "$TOKEN_b" 0 files --tenant b
+	need "tenant root/b holds 1 contents, 20000 bytes" "b's files"
+	say "PASS tenant b declares a file tenant a holds: b's plan says new, b is charged for it, b holds its own object, and b's token gets the not-found answer for a's (b's entry $EB bytes, a's $EA; objects $IDA and $IDB; H0101 by name, by identity and for a's list)"
+
+	step "F1 A changeset that passes the tenant's files quota is refused, Q0203, and writes nothing"
+	printf '{"changes":[{"op":"put","kind":"tenant","name":"b","fields":{"description":"made by scripts/files.sh","files":"64Ki"}}]}' >"$WORK/b-quota.json"
+	nx 0 apply -f "$WORK/b-quota.json" --tenant root
+	py page tb2 big size=70000 >"$WORK/tb2.json"
+	nx 0 status --field last
+	B4=$OUT
+	as "$TOKEN_b" 2 plan -f "$WORK/tb2.json" --tenant b
+	need "error[Q0203] tb2.files" "plan past the quota"
+	need "tenant root/b would hold 90000 bytes of file content after this changeset, past its files quota of 65536 (64Ki): it holds 20000 now, and this changeset stores 70000 new and removes 0" "plan past the quota"
+	say "$OUT" | grep -F 'error[Q0203]' | cut -c1-220 | sed 's/^/   /'
+	as "$TOKEN_b" any apply -f "$WORK/tb2.json" --tenant b
+	[ "$CODE" != 0 ] && has "error[Q0203] tb2.files" || fail "apply past the quota: exit $CODE, $OUT"
+	nx 0 status --field last
+	[ "$OUT" = "$B4" ] || fail "the store's index moved from $B4 to $OUT"
+	say "PASS a changeset that passes the tenant's files quota is refused, Q0203, and writes nothing (tenant b at 64Ki holding 20000 bytes, asked 70000 more; plan and apply refused; the index stays $B4)"
+
+	step "F1 A person's put or delete of a file_content is refused, P0409"
+	nx 0 status --field last
+	B4=$OUT
+	printf '{"changes":[{"op":"put","kind":"file_content","name":"c1","fields":{"sha256":"%s","size":13,"text":"shared by two"}}]}' "$SH" >"$WORK/c-put.json"
+	nx 2 plan -f "$WORK/c-put.json" --tenant files
+	need "error[P0409] c1:" "a put of a file_content"
+	nx any apply -f "$WORK/c-put.json" --tenant files
+	[ "$CODE" != 0 ] && has "error[P0409] c1:" || fail "apply of a put of a file_content: exit $CODE, $OUT"
+	read -r S1N _ <<EOF
+$(py cnames "$WORK/s1b.json")
+EOF
+	printf '{"changes":[{"op":"delete","kind":"file_content","name":"%s"}]}' "$S1N" >"$WORK/c-del.json"
+	nx 2 plan -f "$WORK/c-del.json" --tenant files
+	need "error[P0409] $S1N:" "a delete of a file_content in use"
+	say "$OUT" | grep -F 'error[P0409]' | cut -c1-200 | sed 's/^/   /'
+	nx any delete file_content "$S1N" --tenant files
+	[ "$CODE" != 0 ] && has "error[P0409] $S1N:" || fail "nextgen delete of a file_content: exit $CODE, $OUT"
+	nx 0 get file_content "$S1N" --tenant files --field size
+	nx 0 status --field last
+	[ "$OUT" = "$B4" ] || fail "the store's index moved from $B4 to $OUT"
+	say "PASS a person's put or delete of a file_content is refused, P0409 (a put, by plan and apply; a delete of s1's content, by a changes file and by nextgen delete; the index stays $B4)"
+
 	nx 0 status --field undeclared_reads
 	[ "$OUT" = 0 ] || fail "undeclared reads: $OUT"
+	node_down
+	kill -TERM "$PID" 2>/dev/null
+	wait "$PID" 2>/dev/null
+	PID=""
+
+	step "F1 The store's growth: ten pages of 200 KiB, applied once and restarted twice; and applied three times, each file changed each time"
+	# As plans/release-11.md measured it: ten workloads in one tenant, each with one text file of
+	# 204800 bytes that does not repeat, each waited for on the fake node; the log's segments and
+	# state.db after a clean stop, less the same thirty applies with no file.
+	DMAIN=$D AMAIN=$A TOKMAIN=$TOK TOK=$WORK/tokens.base
+	conv() { # conv NAME GEN: until NAME converges at generation GEN, in tenant m
+		local end=$((SECONDS + 60)) s g
+		while :; do
+			s=$(NEXTGEN_TOKEN=$TOKEN_owner "$BIN" view workload "$1" --tenant m --field outcome.state --dir "$D" 2>&1)
+			g=$(NEXTGEN_TOKEN=$TOKEN_owner "$BIN" view workload "$1" --tenant m --field instance.generation --dir "$D" 2>&1)
+			[ "$s" = converged ] && [ "$g" = "$2" ] && return 0
+			[ "$SECONDS" -ge "$end" ] && fail "page $1 is $s at generation $g after 60 s, want converged at $2"
+			sleep 0.2
+		done
+	}
+	measure() { # measure RUN: a fresh store; prints its bytes after a clean stop
+		local run=$1 i v
+		D=$WORK/m-$run A=$WORK/m-$run.agent
+		mkdir -p "$D" "$A"
+		start_server
+		node_up
+		printf '{"changes":[{"op":"put","kind":"tenant","name":"m","fields":{"description":"made by scripts/files.sh"}}]}' >"$WORK/m.json"
+		nx 0 apply -f "$WORK/m.json" --tenant root
+		for i in 1 2 3 4 5 6 7 8 9 10; do
+			for v in 1 2 3; do
+				case $run in
+				A) py page "page$i" "v$v" >"$WORK/page.json" ;;
+				B) py page "page$i" v1 env="$v" >"$WORK/page.json" ;;
+				none) py page "page$i" v1 env="$v" nofile >"$WORK/page.json" ;;
+				esac
+				nx 0 apply -f "$WORK/page.json" --tenant m
+				need committed "apply of page$i, $v"
+				conv "page$i" "$v"
+			done
+		done
+		[ "$run" = B ] && "$BIN" log read --dir "$D" --from 1 2>/dev/null | py placements page1 >"$WORK/placements.B"
+		node_down
+		kill -TERM "$PID" 2>/dev/null
+		wait "$PID" 2>/dev/null
+		PID=""
+		py storesize "$D" >"$WORK/size.$run"
+		say "   run $run: $(cat "$WORK/size.$run") bytes in the log's segments and state.db"
+	}
+	measure none
+	measure B
+	measure A
+	D=$DMAIN A=$AMAIN
+	read -r SN0 SB SA <<EOF
+$(cat "$WORK/size.none" "$WORK/size.B" "$WORK/size.A" | tr '\n' ' ')
+EOF
+	GB=$((SB - SN0)) GA=$((SA - SN0))
+	RB=$(python3 -I -c "print('%.2f' % ($GB / 2048000))") RA=$(python3 -I -c "print('%.2f' % ($GA / 6144000))")
+	python3 -I -c "import sys; sys.exit(0 if $GB < 4 * 2048000 else 1)" || fail "run B grew the store by $GB bytes, $RB for each byte of content: not under 4"
+	say "PASS ten pages of 200 KiB applied once and restarted twice: the store grows by under 4 bytes for each byte of content ($GB bytes for 2048000, $RB; measured at 14 before release 11)"
+	python3 -I -c "import sys; sys.exit(0 if $GA < 3.5 * 6144000 else 1)" || fail "run A grew the store by $GA bytes, $RA for each byte declared: not under 3.5"
+	say "PASS the same ten pages applied three times, each file changed each time: the store grows by under 3.5 bytes for each byte declared ($GA bytes for 6144000, $RA; measured at 6.0 before release 11)"
+
+	step "F1 A restart of a page writes no file content"
+	[ "$(grep -c . "$WORK/placements.B")" = 3 ] || fail "run B's log holds $(grep -c . "$WORK/placements.B") placements of page1, want 3: $(cat "$WORK/placements.B")"
+	while read -r g n; do
+		[ "$n" -lt 4096 ] || fail "page1's placement at generation $g is an entry of $n bytes, not under 4 KiB"
+	done <"$WORK/placements.B"
+	say "PASS a restart of a page writes no file content: its placement's entry is under 4 KiB (page1's placements at generations 1 to 3: $(cut -d' ' -f2 "$WORK/placements.B" | tr '\n' ' ')bytes, for its file of 204800)"
+
+	step "F1 A workload carried from release 10 runs and restarts with its inline files; plan says they are inline; a change to one stores them once"
+	# Release 10, built from this repository's history (its newest commit; R10_REF a commit;
+	# NEXTGEN_R10 a binary), as scripts/release-11-shapes.sh builds it.
+	TOP=$(cd "$ROOT/../.." && pwd)
+	if [ -n "${NEXTGEN_R10:-}" ]; then
+		OLD=$NEXTGEN_R10
+	else
+		REL=experiments/first-build/internal/release/release.go
+		REF=${R10_REF:-}
+		if [ -z "$REF" ]; then
+			REF=$(cd "$TOP" && git log --reverse --format=%H -S"const Version = 11" -- "$REL" 2>/dev/null | head -1)
+			[ -n "$REF" ] && REF="$REF^"
+		fi
+		[ -n "$REF" ] || fail "release 10's commit is not found in this repository's history; set NEXTGEN_R10 to a release 10 binary"
+		mkdir -p "$WORK/r10src"
+		(cd "$TOP" && git archive "$REF" experiments/first-build) | tar -x -C "$WORK/r10src" || fail "git archive $REF"
+		grep -q '^const Version = 10$' "$WORK/r10src/$REL" || fail "commit $REF is not release 10"
+		(cd "$WORK/r10src/experiments/first-build" && nice -n 19 go build -p 2 -o "$WORK/nextgen-r10" ./cmd/nextgen) || fail "building release 10 from $REF"
+		rm -rf "$WORK/r10src"
+		OLD=$WORK/nextgen-r10
+		say "release 10: built from commit $(cd "$TOP" && git rev-parse --short "$REF")"
+	fi
+	NEWBIN=$BIN BIN=$OLD
+	D=$WORK/r10 A=$WORK/r10.agent
+	mkdir -p "$D" "$A"
+	start_server
+	node_up
+	carried() { # carried GEN: until kept converges at generation GEN in tenant carry
+		local end=$((SECONDS + 60)) s g
+		while :; do
+			s=$(NEXTGEN_TOKEN=$TOKEN_owner "$BIN" view workload kept --tenant carry --field outcome.state --dir "$D" 2>&1)
+			g=$(NEXTGEN_TOKEN=$TOKEN_owner "$BIN" view workload kept --tenant carry --field instance.generation --dir "$D" 2>&1)
+			[ "$s" = converged ] && [ "$g" = "$1" ] && return 0
+			[ "$SECONDS" -ge "$end" ] && fail "kept is $s at generation $g after 60 s, want converged at $1"
+			sleep 0.2
+		done
+	}
+	printf '{"changes":[{"op":"put","kind":"tenant","name":"carry","fields":{"description":"made by scripts/files.sh"}}]}' >"$WORK/carry.json"
+	nx 0 apply -f "$WORK/carry.json" --tenant root
+	py kept "one, as release 10 kept it" "two, as release 10 kept it" >"$WORK/kept1.json"
+	py expect "$WORK/kept1.json" >"$WORK/expect.kept1"
+	nx 0 apply -f "$WORK/kept1.json" --tenant carry
+	carried 1
+	while read -r p n h; do inlog 20 "$A.out" "file kept/0 generation 1: $p $n bytes sha256 $h"; done <"$WORK/expect.kept1"
+	node_down
+	kill -TERM "$PID" 2>/dev/null
+	wait "$PID" 2>/dev/null
+	PID=""
+	# The raise, and the node again, of this tree.
+	BIN=$NEWBIN
+	L0=$(wc -l <"$A.out")
+	start_server
+	inlog 20 "$D.out" "brings this store forward from cluster version 10"
+	node_up
+	nx 0 get workload kept --tenant carry --field files
+	need '"text":"one, as release 10 kept it"' "kept's files after the raise"
+	has '"content"' && fail "kept's files were stored at the raise: $OUT"
+	# What the node prints after the raise: each file again, the same bytes.
+	while read -r p n h; do
+		END=$((SECONDS + 30))
+		until tail -n +$((L0 + 1)) "$A.out" | grep -qF "file kept/0 generation 1: $p $n bytes sha256 $h"; do
+			[ "$SECONDS" -ge "$END" ] && fail "after the raise the node was not sent $p, $n bytes, sha256 $h: $(tail -n +$((L0 + 1)) "$A.out" | grep '^file kept' | tail -3)"
+			sleep 0.2
+		done
+	done <"$WORK/expect.kept1"
+	# A restart by another field: plan says the files are inline, and they stay so.
+	py kept "one, as release 10 kept it" "two, as release 10 kept it" 2 >"$WORK/kept2.json"
+	nx 0 plan -f "$WORK/kept2.json" --tenant carry
+	need "files stored inline since release 10; stored once at their next change" "plan of kept's restart"
+	has "file_content" && fail "plan of kept's restart stores a content: $OUT"
+	nx 0 apply -f "$WORK/kept2.json" --tenant carry
+	carried 2
+	while read -r p n h; do inlog 20 "$A.out" "file kept/0 generation 2: $p $n bytes sha256 $h"; done <"$WORK/expect.kept1"
+	nx 0 get workload kept --tenant carry --field files
+	need '"text":"one, as release 10 kept it"' "kept's files after its restart"
+	nx 0 files --tenant carry
+	need "tenant root/carry holds 0 contents, 0 bytes" "the carried tenant's contents after the restart"
+	# A change to one file stores both once.
+	py kept "one, changed under release 11" "two, as release 10 kept it" 2 >"$WORK/kept3.json"
+	py expect "$WORK/kept3.json" >"$WORK/expect.kept3"
+	nx 0 plan -f "$WORK/kept3.json" --tenant carry
+	while read -r p n h; do
+		say "$OUT" | grep -F "file $p: " | grep -qF "$h" || fail "plan of kept's change lacks $p's digest $h: $OUT"
+		say "$OUT" | grep -F "file $p: " | grep -qF "; stored: new, $n bytes" || fail "plan of kept's change does not store $p: $(say "$OUT" | grep -F "file $p: ")"
+	done <"$WORK/expect.kept3"
+	nx 0 apply -f "$WORK/kept3.json" --tenant carry
+	need "committed" "apply of kept's change"
+	carried 3
+	while read -r p n h; do inlog 20 "$A.out" "file kept/0 generation 3: $p $n bytes sha256 $h"; done <"$WORK/expect.kept3"
+	nx 0 get workload kept --tenant carry --field files
+	has '"text"' && fail "kept still holds inline files after its change: $OUT"
+	need '"content":"' "kept's files after its change"
+	nx 0 files --tenant carry
+	need "tenant root/carry holds 2 contents, " "the carried tenant's contents after the change"
+	node_down
+	kill -TERM "$PID" 2>/dev/null
+	wait "$PID" 2>/dev/null
+	PID=""
+	D=$DMAIN A=$AMAIN TOK=$TOKMAIN
+	say "PASS a workload carried from release 10 runs and restarts with its inline files, plan says they are inline, and a change to one stores them once (kept: its two files sent at generation 1 under release 10 and again after the raise, at generation 2 after a restart with the files still inline and no content stored; at generation 3, one file changed, both stored, 2 contents)"
+
 	PASSED=1
 	say ""
 	say "PASS the fake node steps"

@@ -660,3 +660,134 @@ The read was restored, and the script passed.
 ### The feature-table sentence
 
 `controller:backups` orders no run of a volume its node has not reported made, nor while every workload that mounts it is held, and orders one when the hold lifts. `controller:sign-in` drops a sign-in's code at the code's end whatever the sign-in's life.
+
+## Build log: F1
+
+A workload's declared files are stored once by digest. Each distinct content becomes one `file_content` in the declaring tenant, named by its SHA-256, and the file record refers to it by `content` with its `size`. Nothing in the seed or the protocol changed. Until F2, every node session is still sent each file's bytes inline: the session reads them from the content.
+
+### What was built
+
+- **The expansion** (`storeFiles`, `internal/admission/files.go`), called once in `evaluate.go` after every check that reads the person's own declaration (`checkFiles`, `checkShapes11`, the secret checks) and before references are resolved. For each workload put that sets `files`:
+  - each file's bytes are hashed; the content's name is the SHA-256's 32 bytes in lower-case base32 with no padding (52 characters), and its `sha256` field the hex;
+  - the content is looked up in the changeset's own tenant only, then among the contents this changeset already adds; if neither holds it, a put of a `file_content` is added (`sha256`, `size`, and `text` or `base64` as the first file that declared it);
+  - the file is rewritten to `{path, mode, user, content, size}`, and its reference is resolved by the ordinary rule, in the same tenant;
+  - a put whose files, once stored, are the ones the workload has already and which changes nothing else is dropped, and plan prints the workload unchanged.
+- **Collection** (decision 5). After the expansion, each content that the changeset's workloads stop using is retired in the same entry when no live workload in the tenant still uses it, counting the changeset's own puts and deletes. A content whose last user is a workload deleted in this changeset waits for it through its reference, and the retirement controller tombstones it after the workload, as it does a volume. The retire's row blanks `text` and `base64`, so the retired and tombstoned rows in history do not copy the bytes again.
+- **A person's delete of a `file_content` reaches P0409.** Before F1 it was refused P0504 by the delete rule in `evaluate.go` ("delete exists for workloads, volumes, ..."), so S0's P0409 branch for a delete was never reached. One condition in that rule now lets a `file_content`'s delete through to `checkShapes11`, which refuses it P0409 by name, in use or not. Nothing else about deletes changed. A file with `content: ""` is still refused P0106 by the seed's own type before any of this; both write nothing.
+- **The quota** (decision 8). `tenant.files` may now be set: S0's P0525 for it is removed from `shapes11.go`. Plan counts the bytes of the tenant's live contents, adds what the changeset stores and takes off what it retires. A changeset that adds bytes and ends past the quota is refused Q0203 on the first workload that stores a new content, field `files`, naming the bytes held, added, removed and the quota. The root tenant, which has no object, has the default.
+- **Plan's lines** (decision 7), under each workload, after each file's existing line: `; stored: new, N bytes`, `; stored: already in this tenant`, or `; stored: new in this changeset, once` for a content two workloads of one changeset add. Then `content sha256 H, N bytes: no longer used, removed`, or `...: used by no workload once this one is gone, removed after it` for a deleted workload; and `files quota: tenant T holds A bytes of file content after this changeset, of its quota of Q (64Mi)`. A carried workload whose put does not touch its files gets `files stored inline since release 10; stored once at their next change`. A `file_content`'s own lines show `text` and `base64` as `N characters, not shown`.
+- **The node's half, until F2** (`internal/view/files.go`, one line in `read.go`'s `assignment`). A stored file's bytes are read from its content in the workload's tenant when the assignment is built. A content that is gone gives the file mode -1, which the node refuses as before. The set's size bound (R0115) counts each file's base64 length from its `size` and reads no content.
+- **`nextgen files --tenant T [--json]`** (`internal/cli/files.go`, `GET /v1/files` in `internal/api/files.go`, one route line in `server.go`, one `modes` line in `cmd/nextgen/files.go`). It prints the read index, the tenant's live contents and bytes against its quota, and each content's SHA-256, size, state and the workloads and files that use it. It never prints a content. A token that may not read the tenant gets H0101, as `referrers` does.
+- **`scripts/files.sh`**: the ten F1 steps in fake mode, after the earlier fake steps; the `files-at` helper reads a stored file's digest from its content's name; step 1.2.9's expectation changed by design (below).
+
+Files: `internal/admission/files.go`, `evaluate.go` (three lines), `shapes11.go` (the tenant case removed); `internal/view/files.go`, `read.go` (one line); `internal/api/files.go` and `internal/cli/files.go`, new, with `internal/api/server.go` and `cmd/nextgen/files.go` (one line each); `scripts/files.sh`; `scripts/release-11-shapes.sh` (one expectation, below).
+
+### Differences from the plan, and why
+
+- **The expansion runs late in evaluation, not at its start.** Decision 6 says "at the start". Run late, every check that reads the person's declaration sees it as written: the file checks, `checkShapes11`'s P0409 for a file that sets `content` or `size`, and the delete rule. The added rows then go through references, plan's lines, the write budget and the entry as any others. The writer rule (P0401) is checked before the expansion, so it never applies to a content, as decision 6 asks.
+- **A person's delete of a content now gets P0409, not P0504,** because S0's P0409 branch for a delete could not be reached. One condition in `evaluate.go`'s delete rule.
+- **`nextgen files` lists the workloads using each content,** as well as how many files, since a person asking why a content is held wants the names. It lists retiring contents too, marked and not counted.
+- **`view workload` does not list the files' digests.** Decision 7 says it does. `internal/view`'s workload view is not in this slice's files beyond the assignment line; `get workload --field files` prints each file's reference and size, and `nextgen files` the digests.
+- **The quota counts live `file_content` objects,** not "the distinct contents the tenant's live workloads use". The two are the same while collection holds, except for a workload carried from release 10 whose files are still inline: those bytes are not counted until the workload's files next change.
+
+### Shortcuts
+
+- **Three lines in `evaluate.go` and one in `read.go` outside `files.go`.** The call; the delete rule's condition; the display rule that hides a content's bytes in plan. And `read.go`'s line that reads a stored file's bytes for the session, which F2 replaces.
+- **The quota reads every live content of the tenant,** bytes included, on each plan that sets files in it: `v.List` returns whole objects. At the default quota that is up to 64 MiB read for one plan. A sum kept in the store would remove it.
+- **A content keeps the form of the first file that declared it,** `text` or `base64`. A later file with the same bytes in the other form refers to it unchanged.
+- **The fake node's set size is counted, not measured:** each stored file's base64 length is computed from its size.
+
+### Pins
+
+Unmoved: release 11's seed `sha256:e3360f54c304c8faf86ad9359168295cd8a7e5e2b8c47c856b7fae34dbd53f84`, node protocol 15 `sha256:9d95bb373a5fc0877a71155c45610d7b56e34f99cbe53d6257641b92d37d881d`, by `nextgen debug seed --check` and `nextgen debug protocol --check`.
+
+### Results
+
+`scripts/files.sh fake`, with `NEXTGEN` unset, on a laptop, run by `scripts/precheck.sh scripts/files.sh fake`. Every earlier fake step passed as before, 1.2.9 with its new expectation, and then:
+
+```text
+PASS plan prints each file's size and digest as before, says which contents are new and which the tenant holds, and prints no content (webcopy: 7 files "stored: already in this tenant", 1 "stored: new, 13 bytes", one file_content to create, its text shown as "13 characters, not shown")
+PASS two workloads in one tenant that declare the same file share one content; when one drops it the content stays; when the last drops it the content goes in the same entry (content sha256 1c5394cafd60..., 2 files then 1; retired at index 1.62, the entry of s2's change)
+PASS a deleted workload's contents wait for it and go after it (s2's tombstone at log index 66, its content's at 67)
+PASS tenant b declares a file tenant a holds: b's plan says new, b is charged for it, b holds its own object, and b's token gets the not-found answer for a's (b's entry 22750 bytes, a's 22750; two objects; H0101 by name, by identity and for a's list)
+PASS a changeset that passes the tenant's files quota is refused, Q0203, and writes nothing (tenant b at 64Ki holding 20000 bytes, asked 70000 more; plan and apply refused; the index stays 78)
+PASS a person's put or delete of a file_content is refused, P0409 (a put, by plan and apply; a delete of s1's content, by a changes file and by nextgen delete; the index stays 78)
+PASS ten pages of 200 KiB applied once and restarted twice: the store grows by under 4 bytes for each byte of content (6203749 bytes for 2048000, 3.03; measured at 14 before release 11)
+PASS the same ten pages applied three times, each file changed each time: the store grows by under 3.5 bytes for each byte declared (14700299 bytes for 6144000, 2.39; measured at 6.0 before release 11)
+PASS a restart of a page writes no file content: its placement's entry is under 4 KiB (page1's placements at generations 1 to 3: 2748 2454 2454 bytes, for its file of 204800)
+PASS a workload carried from release 10 runs and restarts with its inline files, plan says they are inline, and a change to one stores them once (kept: its two files sent at generation 1 under release 10 and again after the raise, at generation 2 after a restart with the files still inline and no content stored; at generation 3, one file changed, both stored, 2 contents)
+PASS the fake node steps
+```
+
+The two bounds are measured as Part 1 measured them: ten workloads in one tenant, each with one text file of 204800 bytes that does not repeat, each waited for on the fake node; the log's segments and `state.db` after a clean stop, less the same thirty applies with no file (1.52 MB). Run B grew the store by 6.2 MB (Part 1 expected about 6) and run A by 14.7 MB (about 18 expected). A second run gave the same figures to within 10 KB. The release 10 workload of the last step is made by release 10 built from this repository's history, as `release-11-shapes.sh` builds it (commit `03cd05c` here).
+
+The step 1.2.9 changed by design: one placement of the example was 11346 bytes of files larger than the same workload's with none, and is now 849 bytes larger (3526 against 2677), the references and sizes; the workload's first put, 24851 bytes, carries the files once. The script now checks that the placement is within 4 KiB of the bare one and the first put larger than the files.
+
+**The break.** `lookupContent` was made to find a content by name in tenants a, b and files when the changeset's own tenant lacks it. `scripts/files.sh fake` then failed at tenant b's step:
+
+```text
+FAIL in step "F1 Tenant b declares a file tenant a holds: new, charged, its own object; and a's object is not found with b's token": b's plan lacks "file /etc/page.txt: 20000 bytes, sha256 fdadd5ff..., mode 0444, owner the process's; stored: new, 20000 bytes"
+    file /etc/page.txt: 20000 bytes, sha256 fdadd5ff..., mode 0444, owner the process's; stored: already in this tenant
+```
+
+The lookup was restored and the script passed.
+
+**Each new step broken once**, each with `scripts/files.sh fake`, then restored:
+
+- the quota's check off (`false &&` before it): the Q0203 step failed, plan of a changeset past the quota exiting 0;
+- the delete rule's condition for `file_content` taken out: the P0409 step failed with `error[P0504] ...: delete exists for workloads, ... not file_content`;
+- no content retired on a put, only after a deleted workload: the sharing step failed, plan of s2's drop lacking `content sha256 1c5394ca..., 13 bytes: no longer used, removed`;
+- the retire's blanking of `text` and `base64` off: run A grew by 26.8 MB, 4.36 for each byte, and the bound failed;
+- an inline file sent to the node with no bytes (`view.nodeFiles`): the carried step failed after the raise, the node printing `/etc/kept/one.conf 0 bytes`;
+- the tenant lookup, above, for the isolation step.
+
+Not broken separately: the plan step's words, and the restart step, whose break (a placement that copies the bytes) is the expansion's absence and fails the plan step first.
+
+Also run on this tree, each with `NEXTGEN` unset:
+
+- `scripts/precheck.sh scripts/files.sh fake`: build, vet, imports, `stage1`, `stage1-symlink` and `files` passed; `PRECHECK PASS (logs removed)`.
+- `scripts/precheck.sh scripts/release-11-shapes.sh`: `PRECHECK PASS (logs removed)`. Its step 4 changed by design: a tenant's files quota of 1Gi now plans, and is no longer refused P0525.
+- `scripts/precheck.sh scripts/stage2.sh`: `PRECHECK PASS (logs removed)`.
+- `scripts/precheck.sh scripts/two-tenants.sh` (its fake node; it has no other mode): `PRECHECK PASS (logs removed)`. A first run beside four other runs failed at G3.9: an outcome decision of another workload, due by the clock, landed between the refused narrowing and its index check. Run alone, it passed.
+- `scripts/carry-forward.sh --expect carried`, from `03cd05c`, the newest commit on `main` below release 11: 24 checks passed, `PASS carry-forward: CARRIED, release 11 on a store of release 10, in 21 s`.
+- `nextgen debug seed --check` and `nextgen debug protocol --check`: both `ok`, at the pins above.
+- `gofmt -l cmd internal` printed nothing.
+
+**Not run here:** a real node; `scripts/files.sh`'s real-node modes; two persons in one tenant, where the second changes a workload whose contents the first wrote; a rollback that writes a removed content again; a content waiting for a deleted workload while another workload declares it; a content declared as text by one file and as base64 by another; every script not named above.
+
+### Limits
+
+- Every node session is still sent each file's bytes inline, so the frame's bound (R0115) is as before: about fifteen pages of 200 KiB on one node.
+- A content removed by a put is gone from the store's live rows at once. An instance whose old generation restarts before its next generation is decided cannot get the removed file (decision 5's window). Not shown here.
+- What a tombstone gives back in `state.db` was not measured beyond the two bounds.
+- A rollback writes the old content again as a new object of the same name; that was not run.
+
+### Assumptions, each new: for the owner to overturn
+
+1. A retire of a content blanks its `text` and `base64` in the row, so history keeps the bytes only in the content's first revision (design).
+2. The quota counts live contents only; a carried workload's inline files are not counted until they change (design).
+3. The root tenant's files quota is the default, 64Mi; it has no object to set it on (code).
+4. Q0203 refuses a changeset only when it adds bytes and ends past the quota. A quota lowered below what the tenant holds is accepted, and a changeset that only removes is never refused (code).
+5. A content keeps the form, `text` or `base64`, of the first file that declared it (code).
+6. A person's delete of a `file_content` is refused P0409 whether or not it is in use; collection is the turn's (code).
+7. The plan lines' words, above (code).
+8. `nextgen files` shows the workloads that use each content to anyone who may read the tenant (code).
+
+### Sentences for the ADRs and CONTEXT.md
+
+- ADR 0003, in place of "the declared files, content included" and the cost after it: "A placement copies each declared file's path, mode, owner, size and a reference to its content. Each distinct content is stored once in the workload's tenant, named by its SHA-256, so a restart writes no file content (release 11)."
+- ADR 0008: "A file's content is removed by the turn in the entry that drops its last use by a live workload, or after a workload deleted in that entry; a person neither writes nor deletes one (P0409)."
+- ADR 0022: "A content is never shared, found or counted across a tenant's line: another tenant that declares the same bytes is told new, is charged for them and holds its own copy. A tenant's files quota bounds the bytes of the contents it holds; a changeset that would pass it is refused at plan (Q0203)."
+- CONTEXT.md, the content object's term, as S0's log says. The kind is `file_content`.
+
+### Invariants
+
+- A content is looked up, counted and referred to in the declaring tenant only.
+- A placement copies a file's reference, not its bytes; a restart writes no file content.
+- A content that a live workload uses is never removed; one that none uses after a changeset is removed in that changeset's entry, or after a workload deleted in it.
+- A person cannot write or delete a content (P0409); its name is always the digest of its bytes.
+- A workload carried from release 10 keeps its inline files, byte for byte, until a put changes them.
+
+### The feature-table sentence
+
+Release 11 stores a workload's declared files once by digest in the declaring tenant, never shared across a tenant's line, removes each with its last use, and bounds each tenant by a files quota; every node is still sent the bytes inline until F2.

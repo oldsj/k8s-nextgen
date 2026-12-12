@@ -392,15 +392,17 @@ B4=$OUT
 py content c1 >"$WORK/c.json" && refused "$WORK/c.json" a P0409 "c1:" "a person's put of a file_content"
 py filed w1 '{"content":"c1"}' >"$WORK/c.json" && refused "$WORK/c.json" a P0409 "w1.files[0].content:" "a declared file that sets content"
 py filed w2 '{"size":12}' >"$WORK/c.json" && refused "$WORK/c.json" a P0409 "w2.files[0].size:" "a declared file that sets size"
-py tenant b '{"files":"1Gi"}' >"$WORK/c.json" && refused "$WORK/c.json" root P0525 "b.files:" "a tenant's files quota other than the default"
 nx 0 status --field last
 [ "$OUT" = "$B4" ] || fail "the store's index moved from $B4 to $OUT"
-# What is accepted: a workload's files as before, and the quota at its default.
+# What is accepted: a workload's files as before, and the quota at its default; and, since
+# slice F1 built it (plans/release-11.md), a tenant's files quota at another value.
 py filed w3 >"$WORK/c.json"
 nx 0 plan -f "$WORK/c.json" --tenant a
 py tenant b '{"files":"64Mi"}' >"$WORK/c.json"
 nx 0 plan -f "$WORK/c.json" --tenant root
-say "PASS declared and not built, each refused at plan by name: a put of a file_content, a file that sets content, a tenant's files quota (P0409 for a file_content, a file's content and its size, P0525 for files 1Gi, by plan and by apply, the index staying $B4; a workload's files as before and a quota of 64Mi plan)"
+py tenant b '{"files":"1Gi"}' >"$WORK/c.json"
+nx 0 plan -f "$WORK/c.json" --tenant root
+say "PASS declared and not built, each refused at plan by name: a put of a file_content, a file that sets content (P0409 for a file_content, a file's content and its size, by plan and by apply, the index staying $B4; a workload's files as before, and a quota of 64Mi and, built in F1, of 1Gi plan)"
 [ "$(fig undeclared_reads)" = 0 ] || fail "undeclared reads: $(fig undeclared_reads)"
 stop
 [ -s "$NEXTGEN_READ_CHECK" ] && fail "a nested read of the store: $(head -3 "$NEXTGEN_READ_CHECK")"

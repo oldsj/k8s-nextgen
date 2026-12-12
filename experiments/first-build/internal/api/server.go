@@ -106,6 +106,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/kinds", s.authAs(authz.Read, true, s.kindsRoute)) // plans/stage5.md, decision 4
 	mux.HandleFunc("GET /v1/history", s.authAs(authz.Read, true, s.history))
 	mux.HandleFunc("GET /v1/referrers", s.authAs(authz.Read, true, s.referrers)) // plans/referrers.md
+	mux.HandleFunc("GET /v1/files", s.authAs(authz.Read, true, s.files))         // plans/release-11.md, F1
 	mux.HandleFunc("GET /v1/usage", s.authAs(authz.Read, true, s.usage))         // plans/write-budgets.md
 	mux.HandleFunc("GET /v1/diff", s.authAs(authz.Read, true, s.diff))
 	// These check a read's scope too, and leave every other tenant out with no count

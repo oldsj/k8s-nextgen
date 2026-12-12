@@ -293,7 +293,8 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			// values would stay in the provider under its name.
 			// A gateway's delete is planned so that the routes and tenants that name it refuse
 			// it by the one rule (plans/typed-references.md, slice 3).
-			if !own && kr.Name != "workload" && kr.Name != "volume" && kr.Name != "route" && kr.Name != "domain" && kr.Name != "gateway" && kr.Name != "secret" && kr.Name != "backup_target" && !(p.Release && (kr.Name == "actor" || kr.Name == "grant" || kr.Name == "node")) && !(p.SignInAdmit && kr.Name == "sign_in") {
+			// A file_content's delete is planned so that P0409 refuses it by name (shapes11.go).
+			if !own && kr.Name != "workload" && kr.Name != "volume" && kr.Name != "route" && kr.Name != "domain" && kr.Name != "gateway" && kr.Name != "secret" && kr.Name != "backup_target" && kr.Name != "file_content" && !(p.Release && (kr.Name == "actor" || kr.Name == "grant" || kr.Name == "node")) && !(p.SignInAdmit && kr.Name == "sign_in") {
 				reject(kinds.CodeKindChange, c.Name, "", "delete exists for workloads, volumes, routes, domains, gateways, the backup target and the kinds a tenant below the root declares only in this stage, not %s", kr.Name)
 				continue
 			}
@@ -414,6 +415,11 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 	// What the two-tenants checks print under an object (secretwriters.go, quota.go).
 	more := map[string][]string{}
 	if err := checkSecretWriters(v, rr, p, objs, more, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) }); err != nil {
+		return nil, err
+	}
+	// Declared files stored once (files.go, plans/release-11.md, F1). This may add and remove
+	// pending objects.
+	if err := storeFiles(v, t, root, rr, &objs, ev, fileLines, writer, gen, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) }); err != nil {
 		return nil, err
 	}
 
@@ -678,7 +684,7 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			}
 			// A declared file's content is not printed (files.go): the field shows its count and
 			// bytes, and the lines under the workload each file's size and digest.
-			files := pd.kr.Name == "workload" && f.Name == kinds.WorkloadFiles.Name
+			files := pd.kr.Name == "workload" && f.Name == kinds.WorkloadFiles.Name || pd.kr.Name == "file_content"
 			display := kinds.Display
 			if files {
 				display = filesDisplay

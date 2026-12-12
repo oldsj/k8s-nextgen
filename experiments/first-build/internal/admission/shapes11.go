@@ -71,15 +71,7 @@ func checkShapes11(root store.Tenant, objs []*pending, add func(kinds.Rejection)
 					}
 				}
 			}
-		case "tenant":
-			if pd.row.Op == entry.Retire {
-				continue
-			}
-			o := pd.object()
-			if q := view.FInt(pd.kr, o, kinds.TenantFiles); view.FHas(pd.kr, o, kinds.TenantFiles) && q != DefaultTenantFiles {
-				add(kinds.Rejection{Code: CodeNotBuilt, Object: name, Field: "files",
-					Message: fmt.Sprintf("files %d: a tenant's files quota is declared and not built in release 11; until it is, only the default, 64Mi, is accepted (plans/release-11.md, F1)", q)})
-			}
 		}
+		// A tenant's files quota is built (F1, files.go): it may be set.
 	}
 }

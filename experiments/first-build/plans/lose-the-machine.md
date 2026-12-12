@@ -494,3 +494,85 @@ ADR 0029: "The root key derives, through a base under its own label, one key for
 ### The feature-table sentence
 
 "Each volume's backups have their own restic repository under a key derived from the root key by tenant path and volume name; the wrapper keeps every secret out of the process list and tells a wrong key, a missing repository, a refused credential, an unreachable, full or silent target apart."
+
+## Build log: L4
+
+Built on `964d386`, release 10. One builder, in its own worktree, on the laptop only; nothing committed. No seed, release or node protocol change. Kept short on the owner's word: the plan's five lines, one break, and the rest listed.
+
+### What was built
+
+- `nextgen backup push --from BACKUP --dir STORE --target URL --credential FILE --secret-key FILE [--cacert F] [--restic P] [--cache D] [--timeout D]` (`cmd/nextgen/backup_store.go`, new). It refuses on a held control plane (the store's `restored` marker says held, or does not parse) and then writes nothing. Otherwise it checks the backup whole under the root key (the MANIFEST names this key, its MAC verifies, every file matches it and nothing else is beside it), makes the store's repository if it is not there, sends the directory through `internal/restic` under `secrets.BackupStoreKey`, asks the target for the list again and finds the backup by its identifier, and writes `backup.last`. Every failure after its flags are read is written to `backup.last` as not ok, with one line, and exits 1.
+- `nextgen backup fetch --target URL --credential FILE --secret-key FILE --to DIR [--id ID] [--cacert F] [--restic P] [--timeout D]`, same file. It needs no server and no store. A wrong key stops at the target's first answer, before anything is made; the line names the root key's identifier and the store key's and says it is not the key that made the backups. With the right key it restores the newest backup tagged `nextgen-store` into a scratch directory beside `--to`, checks it as push does, and only then renames it to `--to`. restic's cache is a temporary directory, removed. `--to` must not exist.
+- `internal/restore/backuplast.go` (new): `BackupLast`, `ReadBackupLast` and `WriteBackupLast` (the interface with L1, written by rename and synced, mode 0644), and `(*Backup).VerifyAll`.
+- `cmd/nextgen/restore.go`: `runBackup` dispatches `push` and `fetch`; the usage lists them.
+- `scripts/home-trial/backup.sh`: a second target, `--repo URL` with `--credential` (defaults `NEXTGEN_BACKUP_REPO`, `NEXTGEN_BACKUP_CREDENTIAL`, `NEXTGEN_BACKUP_CA`, `NEXTGEN_RESTIC`), and `--target` now defaults to `NEXTGEN_BACKUP_TARGET`. Either or both may be set. The last stage runs `nextgen backup push` on the sealed staging copy, after the directory copy is checked and named. With no `--repo` the run says "the backup has not left the machine" and exits 0, as before. With neither it makes nothing and says so. A failed push fails the run after the directory's backup is made and pruned. `stat`, `head -n -N` and `mv -T` have BSD fallbacks so the script runs on the laptop; on Linux the GNU commands run as before.
+- `scripts/home-trial/nextgen-backup.service`: the condition passes when either target is set; with neither, the run is skipped, as today, and prints one line: "no backup made: no backup target is set ... The store is on this machine only." `ExecStart` no longer passes `--target`; backup.sh reads both targets from the environment, so a line left out of `backup.env` is the same as an empty one.
+- `scripts/store-backup.sh` (new; the brief's name for the plan's `backup-store.sh`).
+
+### backup.last
+
+One JSON line in the store's directory: `time` (the run's end), `index` (the MANIFEST's `log_last`), `id` (the backup's identifier at the target, empty when not ok), `ok`, `error` (one line, empty when ok), and `good_time` and `good_id`, the newest good run's, carried over a failed run so that a failure does not hide how old the newest good backup is. The `error` is the wrapper's fixed words or a refusal of push's own; it holds no address, credential or key. It is written only by a run that tried the target: not with no target off the machine, and not on a held control plane.
+
+### Results
+
+From `experiments/first-build`, with `RESTIC` and `REST_SERVER` set to the binaries L0b checked (restic 0.16.4 and rest-server 0.15.0, from their releases, each checked against the release's SHA256SUMS):
+
+- `RESTIC=<restic 0.16.4> REST_SERVER=<rest-server 0.15.0> bash scripts/store-backup.sh`: `PASS all steps`, about 20 s:
+  - `PASS L4.1 one run of the timer's unit: the target lists the store's backup, and backup.last names it`
+  - `PASS L4.2 fetch on another directory with the key: the files match the MANIFEST and its MAC verifies`
+  - `PASS L4.3 fetch with another key: nothing is written, and the line names the key's identifier and says it is not the one`
+  - `PASS L4.4 the target unreachable: the unit fails, backup.last says not ok with one line, and the local backup is still made`
+  - `PASS L4.5 with no target declared the run makes its local backup as today and says the backup has not left the machine`
+  - and three lines beside them, each checked: with no directory target the staging copy is pushed and removed; the push refuses on a held control plane (the marker the restore of L4.2 wrote), and `backup.last` and the target do not change; no output of the unit, `backup.last`, the target's log or its files hold the credential or the root key. L4.1 also shows a marker in a volume's name and a secret's value, plain in the local backup, in no file at the target. L4.2 also restores the fetched backup with `nextgen restore`, which checks the MAC first.
+- The same with Homebrew's restic 0.19.1: `PASS all steps`.
+- The first push of a 1.2 MB store sent 1196107 bytes; the second, seconds later and with no parent (each run backs up a new staging path), 6933.
+- `RESTIC=<restic 0.16.4> REST_SERVER=<rest-server 0.15.0> scripts/precheck.sh scripts/store-backup.sh`, NEXTGEN unset: build 3 s, vet 0 s, imports, stage1 69 s, stage1-symlink 74 s, store-backup 20 s, `PRECHECK PASS`.
+- `gofmt -l cmd internal`: nothing. `go test ./internal/restic ./internal/secrets`: ok.
+
+### The break
+
+The push stage removed from backup.sh (its `"$bin" "${pa[@]}"` line made a no-op). The script failed at its first step: `no backup.last in the store's directory`. Restored, it passed.
+
+### Differs from the plan
+
+- **The target is not the declared `backup_target`.** Release 10 refuses a valid one at plan (P0525) until L1. The timer reads the target from `/etc/nextgen/backup.env`: the store's repository's whole address, a credential file and a CA file.
+- **Push sends the staging copy, not the directory target's.** They are the same bytes, since the directory copy was checked against the sealed MANIFEST, but only this user can write the staging copy, and a directory target may be another device that others write.
+- **Runs on macOS, not a Linux machine**, as the brief says: the unit's lines are run by the script, not by systemd, with the test install's paths added to the command (on a machine set up by `install.sh` they are backup.sh's defaults).
+- Go commands take the target as `--target URL`, the plan's word; backup.sh takes it as `--repo URL`, since its `--target` already means the directory.
+
+### Not verified
+
+- **Linux.** backup.sh's edits were not run on Linux; the GNU commands are the ones that ran before, by construction. Not run: systemd's own reading of the new `ExecCondition`, a run as root with no `HOME` (restic's cache is given as `/var/lib/nextgen/backup-cache` for that reason), `backup-drill.sh`, `cp-shown.sh` and `home-restore-drill.sh`, which call backup.sh with `--target`.
+- A target over TLS with a private CA (`--cacert`); a silent target (push stops restic after 30 minutes, past the timer's period); a full target; a push killed half way (no `unlock` is run before a push).
+- L1's reading of `backup.last`.
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (design).** Until L1 accepts a `backup_target`, the store's own target is set on the machine in `backup.env`, not declared in the store. Once one is declared, push could read it from the store; the credential would then come from a secret the timer opens with the root key.
+2. **New: for the owner to overturn (design).** `backup.last`'s fields as above, with `good_time` and `good_id` carried over a failure, written only by a run that tried the target. L1 reads it; the fields are its to change while neither has merged.
+3. **New: for the owner to overturn (code).** `NEXTGEN_BACKUP_REPO` is the store's repository's whole address (for a REST server with private repositories, `https://host/USER/store`). How volumes' repositories are named beside it is L3's and L6's.
+4. **New: for the owner to overturn (code).** Push sends the staging copy (above), and checks the MAC and every file again before it sends.
+5. **New: for the owner to overturn (code).** Tags on each store backup: `nextgen-store`, `made-<time>`, `log-<index>`, `key-<root key id>`. No store identity: L6's one-writer check will want one.
+6. **New: for the owner to overturn (code).** With no target at all, each hourly run is skipped and says so in the journal, one line a run.
+7. **New: for the owner to overturn (code).** `ExecStart` passes only `--secret-key`; backup.sh takes both targets from the environment.
+8. **New: for the owner to overturn (code).** backup.sh has BSD fallbacks for three commands, so it runs on the laptop.
+
+### For others' files
+
+- `scripts/home-trial/install.sh:499` (L3 holds it) writes only `NEXTGEN_BACKUP_TARGET=` into a new `backup.env`. It could write the three new names, empty, with a line on each, and check restic when `NEXTGEN_BACKUP_REPO` is set. Until then the owner adds them by hand.
+- `docs/design.md`, "Backup is a timer": the store's backup can now leave the machine, encrypted at the target; "the backup is not encrypted" holds only for the directory target; with no target the timer says so (a volume's warning at plan is L2's W0302).
+
+### For the ADRs and `CONTEXT.md`
+
+ADR 0029: "The store's own repository at the backup target is opened by a key derived from the root key; `nextgen backup fetch` brings the newest store backup back with the target, a credential that may read, and the root key alone." `CONTEXT.md`: no new term (`backup.last` is a file).
+
+### Invariants the steps prove
+
+1. The store's backup at the target opens only under the key derived from the root key that made it; another key writes nothing (L4.3).
+2. A held control plane sends nothing off the machine (the push's refusal).
+3. A backup that does not reach the target fails the unit and says so in `backup.last`, and the local copy is still made (L4.4).
+4. Nothing of the store's contents is readable at the target (L4.1's marker).
+
+### The feature-table sentence
+
+"The store's own backup leaves the machine each hour: backup.sh sends the sealed backup through restic to an append-only REST target under a key derived from the root key and writes backup.last; `nextgen backup fetch` brings the newest back on any machine with the root key; with no target the timer says the backup has not left the machine."

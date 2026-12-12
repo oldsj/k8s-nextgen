@@ -1,20 +1,33 @@
 # The control plane's backup (plans/home-trial.md, C6): one run of backup.sh, started by
 # nextgen-backup.timer. It copies the newest snapshot, the sealed log segments, the provider's
 # sealed file, the token file and the node key to the target, and never the secrets root key.
+# With a target off the machine it then sends the backup there, encrypted under the store's own
+# key, and writes backup.last (plans/lose-the-machine.md, L4).
 [Unit]
 Description=nextgen control-plane backup
 After=nextgen-server.service
 
 [Service]
 Type=oneshot
-# NEXTGEN_BACKUP_TARGET: the backup directory, not under /etc/nextgen or /var/lib/nextgen,
-# best on another device. NEXTGEN_SECRET_KEY, read from server.env, is used only to refuse a
-# target that would hold the key.
+# In backup.env, either or both:
+#   NEXTGEN_BACKUP_TARGET      a backup directory, not under /etc/nextgen or /var/lib/nextgen,
+#                              best on another device.
+#   NEXTGEN_BACKUP_REPO        the store's own repository at a backup target off the machine, a
+#                              restic REST server: https://host/path. With it,
+#                              NEXTGEN_BACKUP_CREDENTIAL (a file of USER:PASSWORD, mode 0600),
+#                              and if the target's certificate is a private one's,
+#                              NEXTGEN_BACKUP_CA. restic must be installed (NEXTGEN_RESTIC names
+#                              it if not on PATH).
+# NEXTGEN_SECRET_KEY, read from server.env, seals the backup's MANIFEST, derives the store's
+# key at the target, and refuses a directory target that would hold the key.
 EnvironmentFile=/etc/nextgen/server.env
 EnvironmentFile=-/etc/nextgen/backup.env
-# An unconfigured backup is quiet: with no target, the run is skipped, not failed (exit 1 of
-# an ExecCondition). A configured one that fails marks the unit failed, as before.
-ExecCondition=/bin/sh -c 'test -n "$${NEXTGEN_BACKUP_TARGET}"'
-ExecStart=/usr/local/lib/nextgen/backup.sh --target ${NEXTGEN_BACKUP_TARGET} --secret-key ${NEXTGEN_SECRET_KEY}
+# With no target at all, the run is skipped, not failed (exit 1 of an ExecCondition), and says
+# so in one line. A configured one that fails marks the unit failed, as before; so does a push
+# that fails, after the directory's backup is made.
+ExecCondition=/bin/sh -c 'test -n "$${NEXTGEN_BACKUP_TARGET}$${NEXTGEN_BACKUP_REPO}" && exit 0; echo "no backup made: no backup target is set in /etc/nextgen/backup.env (NEXTGEN_BACKUP_TARGET, a directory; NEXTGEN_BACKUP_REPO, a target off the machine). The store is on this machine only."; exit 1'
+# backup.sh takes both targets from the environment, so a line left out of backup.env is the
+# same as an empty one.
+ExecStart=/usr/local/lib/nextgen/backup.sh --secret-key ${NEXTGEN_SECRET_KEY}
 Nice=10
 IOSchedulingClass=idle

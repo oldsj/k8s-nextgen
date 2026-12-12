@@ -2,11 +2,28 @@
 # backup.sh: copies the control plane to a target directory while the server runs
 # (plans/home-trial.md, C6, "The control plane"). nextgen-backup.timer runs it.
 #
-#   backup.sh --target DIR [--dir /var/lib/nextgen/server] [--tokens /etc/nextgen/tokens]
+#   backup.sh [--target DIR] [--repo URL --credential FILE [--cacert FILE] [--restic PATH]
+#             [--cache DIR]] [--dir /var/lib/nextgen/server] [--tokens /etc/nextgen/tokens]
 #             [--agent-dir /var/lib/nextgen/agent] [--secret-key FILE] [--bin PATH] [--keep N]
 #             [--owner-token /etc/nextgen/owner.token] [--staging DIR]
 #
 # The owner's token ($NEXTGEN_TOKEN, else --owner-token's file) asks the server for a snapshot.
+#
+# Two targets, either or both (plans/lose-the-machine.md, slice L4):
+#   --target DIR   a directory: the backup is copied there and kept, the newest --keep of them.
+#                  Its default is NEXTGEN_BACKUP_TARGET.
+#   --repo URL     the store's own repository at a backup target off the machine, a restic REST
+#                  server (https://host/path, or http:// to this machine for a test), written
+#                  with --credential's USER:PASSWORD. Its default is NEXTGEN_BACKUP_REPO, and
+#                  NEXTGEN_BACKUP_CREDENTIAL, NEXTGEN_BACKUP_CA and NEXTGEN_RESTIC give the
+#                  others' (nextgen-backup.service reads them from /etc/nextgen/backup.env).
+# With --repo, the last stage is `nextgen backup push`: the sealed backup, checked in its
+# directory target (or, with no --target, the staging copy, removed after), goes to the
+# repository under the store's own key, derived from the root key, so the store's contents are
+# encrypted at the target; the push writes backup.last in the store's directory, ok or not
+# with one line. A push that fails fails the run, after the directory's backup is made.
+# Without --repo the run says the backup has not left the machine. With neither it makes
+# nothing and says so.
 #
 # Each run makes TARGET/nextgen-<UTC time>/ holding:
 #   server/snap/<index>.snap, .data   the newest log snapshot: the whole store at that index
@@ -81,12 +98,24 @@ set -euo pipefail
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'backup: %s\n' "$*" >&2; exit 1; }
+# A file's owner, mode (octal, as GNU stat's %a) and size: GNU stat on Linux, where the
+# install runs it; BSD stat where GNU's is not (a test on a laptop).
+fowner() { stat -c %u "$1" 2>/dev/null || stat -f %u "$1"; }
+fmode() { stat -c %a "$1" 2>/dev/null || printf '%o\n' "$((8#$(stat -f %Mp%Lp "$1")))"; }
+fsize() { stat -c %s "$1" 2>/dev/null || stat -f %z "$1"; }
 
-target="" dir=/var/lib/nextgen/server tokens=/etc/nextgen/tokens agentdir=/var/lib/nextgen/agent
+target=${NEXTGEN_BACKUP_TARGET:-} dir=/var/lib/nextgen/server tokens=/etc/nextgen/tokens agentdir=/var/lib/nextgen/agent
 key="" bin=/usr/local/bin/nextgen keep=14 ownertok=/etc/nextgen/owner.token staging=""
+repo=${NEXTGEN_BACKUP_REPO:-} cred=${NEXTGEN_BACKUP_CREDENTIAL:-} cacert=${NEXTGEN_BACKUP_CA:-}
+restic=${NEXTGEN_RESTIC:-} cache=""
 while [ $# -gt 0 ]; do
 	case $1 in
 	--target) target=$2; shift 2 ;;
+	--repo) repo=$2; shift 2 ;;
+	--credential) cred=$2; shift 2 ;;
+	--cacert) cacert=$2; shift 2 ;;
+	--restic) restic=$2; shift 2 ;;
+	--cache) cache=$2; shift 2 ;;
 	--dir) dir=$2; shift 2 ;;
 	--tokens) tokens=$2; shift 2 ;;
 	--agent-dir) agentdir=$2; shift 2 ;;
@@ -95,10 +124,11 @@ while [ $# -gt 0 ]; do
 	--keep) keep=$2; shift 2 ;;
 	--owner-token) ownertok=$2; shift 2 ;;
 	--staging) staging=$2; shift 2 ;;
-	*) die "usage: backup.sh --target DIR [--dir D] [--tokens F] [--agent-dir D] [--secret-key F] [--bin PATH] [--keep N] [--owner-token F] [--staging DIR]" ;;
+	*) die "usage: backup.sh [--target DIR] [--repo URL --credential F [--cacert F] [--restic PATH] [--cache D]] [--dir D] [--tokens F] [--agent-dir D] [--secret-key F] [--bin PATH] [--keep N] [--owner-token F] [--staging DIR]" ;;
 	esac
 done
-[ -n "$target" ] || die "--target is required"
+[ -n "$target" ] || [ -n "$repo" ] || die "no backup made: no backup target is set (--target DIR, or NEXTGEN_BACKUP_TARGET; --repo URL, or NEXTGEN_BACKUP_REPO). The store is on this machine only"
+[ -z "$repo" ] || [ -n "$cred" ] || die "--repo is given without --credential (NEXTGEN_BACKUP_CREDENTIAL): the target's USER:PASSWORD file"
 [ -d "$dir/snap" ] || die "$dir is not a store's directory (no snap/)"
 if [ -z "$key" ] && [ -r /etc/nextgen/server.env ]; then
 	key=$(sed -n 's/^NEXTGEN_SECRET_KEY=//p' /etc/nextgen/server.env)
@@ -112,13 +142,16 @@ if grep -qs '"held": *true' "$dir/restored"; then
 fi
 
 # The refusals: a target that would hold the root key.
-mkdir -p "$target"
-rt=$(cd "$target" && pwd -P)
 rd=$(cd "$dir" && pwd -P)
-case "$rt/" in "$rd"/*) die "the target $target is inside the store's directory $dir" ;; esac
-if [ -e "$key" ]; then
-	rk=$(cd "$(dirname "$key")" && pwd -P)/$(basename "$key")
-	case "$rk" in "$rt"/*) die "the target $target would hold the secrets root key $key: keep the key apart from the backup" ;; esac
+rt=""
+if [ -n "$target" ]; then
+	mkdir -p "$target"
+	rt=$(cd "$target" && pwd -P)
+	case "$rt/" in "$rd"/*) die "the target $target is inside the store's directory $dir" ;; esac
+	if [ -e "$key" ]; then
+		rk=$(cd "$(dirname "$key")" && pwd -P)/$(basename "$key")
+		case "$rk" in "$rt"/*) die "the target $target would hold the secrets root key $key: keep the key apart from the backup" ;; esac
+	fi
 fi
 
 # The snapshot, if the server runs: the backup is then the store as of now.
@@ -138,11 +171,13 @@ stamp=$(date -u +%Y%m%dT%H%M%SZ)
 [ -n "$staging" ] || staging=$(dirname "$rd")
 [ -d "$staging" ] || die "the staging directory $staging is not there"
 sp=$(cd "$staging" && pwd -P)
-case "$sp/" in "$rt"/*) die "the staging directory $staging is inside the target: the backup must be sealed where only this user can write" ;; esac
+if [ -n "$rt" ]; then
+	case "$sp/" in "$rt"/*) die "the staging directory $staging is inside the target: the backup must be sealed where only this user can write" ;; esac
+fi
 me=$(id -u)
 p=$sp
 while :; do
-	own=$(stat -c %u "$p"); mode=$(stat -c %a "$p")
+	own=$(fowner "$p"); mode=$(fmode "$p")
 	if [ "$own" != "$me" ] && [ "$own" != 0 ]; then die "the staging directory's path: $p belongs to user $own, who could put another directory in its place; give --staging a directory only this user can write"; fi
 	om=$((8#$mode))
 	if [ $((om & 8#022)) -ne 0 ] && [ $((om & 8#1000)) -eq 0 ]; then die "the staging directory's path: $p (mode $mode) can be written by other users; give --staging a directory only this user can write"; fi
@@ -150,9 +185,10 @@ while :; do
 	p=$(dirname "$p")
 done
 stage=$(mktemp -d "$sp/.nextgen-backup.XXXXXXXX") || die "no staging directory could be made under $sp"
-dest="$rt/.partial-$stamp"
-trap 'rm -rf "$stage" "$dest"' EXIT
-[ "$(stat -c '%u %a' "$stage")" = "$me 700" ] || die "the staging directory $stage is not this user's with mode 0700"
+dest=""
+[ -z "$rt" ] || dest="$rt/.partial-$stamp"
+trap 'rm -rf "$stage" ${dest:+"$dest"}' EXIT
+[ "$(fowner "$stage") $(fmode "$stage")" = "$me 700" ] || die "the staging directory $stage is not this user's with mode 0700"
 part="$stage/b"
 mkdir "$part"
 
@@ -173,7 +209,7 @@ for try in 1 2 3; do
 	want=$(LC_ALL=C grep -ao '"sha256":"[0-9a-f]*"' "$part/server/snap/$name.snap" | head -1 | cut -d'"' -f4)
 	size=$(LC_ALL=C grep -ao '"size":[0-9]*' "$part/server/snap/$name.snap" | head -1 | cut -d: -f2)
 	got=$(sha256sum "$part/server/snap/$name.data" | cut -d' ' -f1)
-	if [ -z "$want" ] || [ "$want" != "$got" ] || [ "$size" != "$(stat -c %s "$part/server/snap/$name.data")" ]; then
+	if [ -z "$want" ] || [ "$want" != "$got" ] || [ "$size" != "$(fsize "$part/server/snap/$name.data")" ]; then
 		say "snapshot $name does not match its record (try $try of 3)"
 		continue
 	fi
@@ -197,7 +233,7 @@ for try in 1 2 3; do
 		continue
 	fi
 	snapidx=$idx
-	segs=$(find "$part/server/raft" -name '*.seg' | wc -l)
+	segs=$(find "$part/server/raft" -name '*.seg' | wc -l | tr -d ' ')
 	break
 done
 [ -n "$snapidx" ] || die "no consistent copy in 3 tries"
@@ -230,25 +266,43 @@ chmod -R go-rwx "$part"
 # Sealed. Only now does it leave the staging directory. The copy on the target is checked
 # against the sealed MANIFEST before it gets its name: this guards the move, and restore
 # checks the same again under the key.
-sealed=$(sha256sum "$part/MANIFEST" | cut -d' ' -f1)
-named=$(grep -cE '^[0-9a-f]{64}  \./' "$part/MANIFEST")
-good=""
-for try in 1 2 3; do
-	rm -rf "$dest"
-	cp -a "$part" "$dest" || die "the sealed backup could not be copied to $rt"
-	if [ "$(sha256sum "$dest/MANIFEST" 2>/dev/null | cut -d' ' -f1)" = "$sealed" ] &&
-		(cd "$dest" && grep -E '^[0-9a-f]{64}  \./' MANIFEST | sha256sum --check --quiet --strict - >/dev/null 2>&1) &&
-		[ "$(cd "$dest" && find . ! -type d ! -name MANIFEST | wc -l)" = "$named" ]; then
-		good=1
-		break
+if [ -n "$rt" ]; then
+	sealed=$(sha256sum "$part/MANIFEST" | cut -d' ' -f1)
+	named=$(grep -cE '^[0-9a-f]{64}  \./' "$part/MANIFEST")
+	good=""
+	for try in 1 2 3; do
+		rm -rf "$dest"
+		cp -a "$part" "$dest" || die "the sealed backup could not be copied to $rt"
+		if [ "$(sha256sum "$dest/MANIFEST" 2>/dev/null | cut -d' ' -f1)" = "$sealed" ] &&
+			(cd "$dest" && grep -E '^[0-9a-f]{64}  \./' MANIFEST | sha256sum --check --quiet --strict - >/dev/null 2>&1) &&
+			[ "$(cd "$dest" && find . ! -type d ! -name MANIFEST | wc -l | tr -d ' ')" = "$named" ]; then
+			good=1
+			break
+		fi
+		say "the copy at $dest does not match the sealed backup: something else wrote to the target while it was copied (try $try of 3)"
+	done
+	[ -n "$good" ] || die "the copy on the target was changed 3 times while it was written, so no backup was made: something else writes $rt"
+	if mv --version >/dev/null 2>&1; then
+		mv -T "$dest" "$rt/nextgen-$stamp"
+	else
+		[ ! -e "$rt/nextgen-$stamp" ] || die "$rt/nextgen-$stamp is there already"
+		mv "$dest" "$rt/nextgen-$stamp"
 	fi
-	say "the copy at $dest does not match the sealed backup: something else wrote to the target while it was copied (try $try of 3)"
-done
-[ -n "$good" ] || die "the copy on the target was changed 3 times while it was written, so no backup was made: something else writes $rt"
-mv -T "$dest" "$rt/nextgen-$stamp"
-trap - EXIT
-rm -rf "$stage"
-say "backup $rt/nextgen-$stamp: snapshot at index $snapidx, log indexes $first..$last in $segs segments, $(du -sh "$rt/nextgen-$stamp" | cut -f1)"
+	say "backup $rt/nextgen-$stamp: snapshot at index $snapidx, log indexes $first..$last in $segs segments, $(du -sh "$rt/nextgen-$stamp" | cut -f1)"
 
-# Keep the newest N.
-ls -d "$rt"/nextgen-* 2>/dev/null | sort | head -n -"$keep" | while read -r old; do rm -rf "$old"; done
+	# Keep the newest N.
+	ls -d "$rt"/nextgen-* 2>/dev/null | sort | awk -v k="$keep" '{l[NR] = $0} END {for (i = 1; i <= NR - k; i++) print l[i]}' | while read -r old; do rm -rf "$old"; done
+fi
+
+# The last stage: off the machine. The sealed backup in the staging directory, the same bytes
+# the directory target was just checked against and writable by this user only, goes to the
+# store's repository at the target. `nextgen backup push` checks it under the root key again
+# before it sends anything, and writes backup.last. The staging directory is removed at exit.
+if [ -z "$repo" ]; then
+	say "the backup has not left the machine: no target off the machine is set (--repo, or NEXTGEN_BACKUP_REPO in /etc/nextgen/backup.env), so a lost disk loses it with the store"
+	exit 0
+fi
+pa=(backup push --from "$part" --dir "$dir" --target "$repo" --credential "$cred" --secret-key "$key" --cache "${cache:-$(dirname "$rd")/backup-cache}")
+[ -z "$cacert" ] || pa+=(--cacert "$cacert")
+[ -z "$restic" ] || pa+=(--restic "$restic")
+"$bin" "${pa[@]}" || die "the backup did not leave the machine${rt:+ (the backup in $rt is made)}: backup.last in $dir says why"

@@ -35,13 +35,24 @@ const restoreUsage = "restore --from BACKUP --secret-key FILE --dir D [--tokens 
 // serverUnit is where install.sh puts the server's unit; its ExecStart names the token file.
 const serverUnit = "/etc/systemd/system/nextgen-server.service"
 
-const backupUsage = "backup mac --dir BACKUP --secret-key FILE"
+const backupUsage = "backup mac --dir BACKUP --secret-key FILE\n       nextgen " + backupPushUsage + "\n       nextgen " + backupFetchUsage
 
 // runBackup is `nextgen backup mac`: it appends to a backup's MANIFEST the root key's id and
 // a MAC of the MANIFEST under a key derived from the root key. scripts/home-trial/backup.sh
 // runs it as its last step, where the key is readable; restore verifies it before it reads
 // anything else of the backup.
+//
+// `nextgen backup push` and `fetch` (backup_store.go) send a sealed backup to the store's own
+// repository at the target and bring one back (plans/lose-the-machine.md, slice L4).
 func runBackup(args []string) int {
+	if len(args) > 0 {
+		switch args[0] {
+		case "push":
+			return runBackupPush(args[1:])
+		case "fetch":
+			return runBackupFetch(args[1:])
+		}
+	}
 	fs := flag.NewFlagSet("backup mac", flag.ContinueOnError)
 	dir := fs.String("dir", "", "one backup's directory, with its MANIFEST written")
 	key := fs.String("secret-key", "", "the secrets root key")

@@ -79,7 +79,7 @@ A pass every hour, on `nextgen audit` and at the end of every test run, that inv
 _Avoid_: Resync, relist, periodic reconcile
 
 **What-if**:
-What the controllers would decide at once under a stated hypothesis, such as a node falling silent or rebooting, or the node a volume is fixed on reporting it missing, from their own functions evaluated twice, with the observations as they are and with the hypothesis laid over them, at one reading of the clock. Only the answers that differ are its consequences. It is never written and spends no decision budget, and what it cannot derive it calls not predicted.
+What the controllers would decide at once under a stated hypothesis, such as a node falling silent or rebooting, or the node a volume is fixed on reporting it missing, from their own functions evaluated twice, with the observations as they are and with the hypothesis laid over them, at one reading of the clock. Only the answers that differ are its consequences. It is never written and spends no decision budget, and what it cannot derive it calls not predicted. Asked with a token below the root, it answers about the token's tenants only.
 _Avoid_: Simulation, dry run, forecast, plan (that is a changeset's evaluation)
 
 **Quiescent**:
@@ -111,11 +111,11 @@ A person, an agent, a source, a node or a controller that makes a change. Each i
 _Avoid_: User, principal, subject, client
 
 **Grant**:
-A role given to an actor on a tenant, inherited by the tenant's children. A grant is an object in the store. What a role allows is fixed by the release: in the first build `admin` reads, plans, applies and approves, `reader` reads, and `node` opens its node's session.
+A role given to an actor on a tenant, inherited by the tenant's children. A grant is an object in the store. What a role allows is fixed by the release: in the first build `admin` reads, plans, applies and approves, `reader` reads, and `node` opens its node's session. A grant goes when no token line of its actor carries it: the line was removed (the actor is retired) or it expired (the actor stays).
 _Avoid_: Binding, permission
 
 **Credential file**:
-A file, mode 0600, that holds one token and the one server it is for, the server's URL and its authority's pin, written by `token add --out`. The command-line tool finds it by itself, and its token is sent to no other server.
+A file, mode 0600, that holds one token and the one server it is for, the server's URL and its authority's pin, written by `token add --out`, with the token's expiry. The command-line tool finds it by itself, refuses it once expired, and sends its token to no other server.
 _Avoid_: Kubeconfig, context (one file is for one server; there is no list), token file (that is the control plane's list of tokens)
 
 **Identity**:
@@ -157,7 +157,7 @@ _Avoid_: Attestation, approval, sign-off, health report
 ### Tenancy
 
 **Tenant**:
-A point in a tree of tenants that owns objects, quota and policy. Names are unique within a tenant.
+A point in a tree of tenants that owns objects, quota and policy. Names are unique within a tenant. In the first build its quota is `memory`, a quota in bytes, where 0 is none, set by whoever writes the tenant's object.
 _Avoid_: Namespace, project, account, organization
 
 **Control-plane quota**:
@@ -269,13 +269,25 @@ _Avoid_: Ingress class, ingress controller
 A DNS name a tenant has been granted, declared once as one object. Routes whose hostnames fall under it get their certificate, and their DNS record if the domain asks, from it. Not to be confused with a failure domain, which the documents use only in that compound.
 _Avoid_: Zone, certificate provider, issuer, external DNS
 
+**Cluster's own domain**:
+The one domain in a cluster whose certificates are `cluster`, under `.internal`. The route authority issues its certificates, and no DNS resolves its names.
+_Avoid_: Internal domain, local domain
+
+**Given hostname**:
+A DNS suffix set on a tenant's object by whoever writes it. A host under it is routed only by that tenant or a tenant below it, and a tenant given hostnames, or below one, routes only under them. Not a Domain, which is declared once with its certificates and records.
+_Avoid_: Domain, delegation, zone, claim
+
 **Route**:
 A declared way to reach a workload from outside the cluster, stating its hostname, who may use it (public, signed-in, signed-in and in one of its groups at the identity provider, or members) and where it is reachable from (internet or private). It uses a gateway of its own tenant or one offered to it.
 _Avoid_: Ingress, service, load balancer, endpoint
 
 **Sign-in**:
-As an object, `sign_in`: a person's admitted browser at a gateway that has no identity provider, kept until its end time. The word also names the act of signing in. Declared and not built in the first build.
+As an object, `sign_in`: a person's admitted browser, at every gateway with a sign-in host and no identity provider. It is written only by `sign-in admit` with that person's own token, and is sent to gateways until its end, its deletion, or the removal of the person's token. A built-in sign-in's browser is admitted by a code it shows; the code opens nothing in another browser. The word also names the act of signing in.
 _Avoid_: Login, session (that is a node's), cookie
+
+**Admit**:
+To make a sign-in for a browser by typing the code it shows, with `nextgen sign-in admit`.
+_Avoid_: Approve (that is a changeset's), log in
 
 **External destination**:
 A name, an IPv4 prefix or the public internet, with a port, that a workload declares it calls. Undeclared destinations are blocked unless the tenant's outbound is open.
@@ -310,7 +322,7 @@ A node's private key, made on the node and never leaving it. The node proves it 
 _Avoid_: Node certificate, join token, bootstrap token
 
 **Cluster authority**:
-The cluster's own certificate authority. Its key is derived from the secrets root key, and it signs the control plane's certificate, which nodes and tools pin.
+The cluster's own certificate authority. Its key is derived from the secrets root key, and it signs the control plane's certificate, which nodes and tools pin. The route authority is a second key derived the same way. Its root vouches only for names under the cluster's own domain, and it signs the certificates of routes that say `certificate: "cluster"`.
 _Avoid_: CA, cluster CA, root CA
 
 **Supervisor**:
@@ -398,8 +410,12 @@ The node's record, written on a volume it made ready, of the tenant path and nam
 _Avoid_: Tag, except when quoting LVM; label on its own
 
 **Backup target**:
-Where the cluster sends volumes' backups. A cluster has one, named `default`, in the root tenant. Declared and not built in the first build.
+Where the cluster sends volumes' backups and the store's own. A cluster has one, named `default`, in the root tenant: a restic REST server, written by a credential that cannot delete. Each volume has its own repository there, under its own key.
 _Avoid_: Backup location, repository (the restic word for what is at the target)
+
+**Good backup**:
+A backup the target lists by its identifier after the run, not one that was restored. A volume's schedule counts from its newest good backup.
+_Avoid_: Successful backup, verified backup (nothing restored it)
 
 **Shared volume**:
 A volume mounted by many instances at once. It exists on its own: the cluster attaches it and never creates or deletes it.
@@ -466,7 +482,7 @@ The server's evaluation of a changeset: the exact differences it would make and 
 _Avoid_: Dry run, diff, preview
 
 **Outcome**:
-What became of a changeset after it was applied, for each object it changed: converged, failed, superseded by a later changeset, or still progressing. It is opened in the changeset's own log entry, and a superseded outcome names the changeset that first replaced it.
+What became of a changeset after it was applied, for each object it changed: converged, failed, superseded by a later changeset, or still progressing. It is opened in the changeset's own log entry, and a superseded outcome names the changeset that first replaced it. `apply` exits 0 only when every outcome of its changeset converged.
 _Avoid_: Status, result, rollout status
 
 **Progress deadline**:

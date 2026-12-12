@@ -146,6 +146,36 @@ struct Inner {
     turn: tokio::sync::Mutex<()>,
     ledger: std::sync::Mutex<Ledger>,
     enrolled: std::sync::Mutex<Enrolled>,
+    requests: Requests,
+}
+
+/// Where a turn finds a request ID it has seen: the store's record of the entry that carried it,
+/// so the answer outlives the process. In C3's one break (`break-requests`) it is a map in memory
+/// in place of the entry, which a kill empties: the request cases then fail across a kill.
+#[derive(Default)]
+struct Requests {
+    #[cfg(feature = "break-requests")]
+    seen: std::sync::Mutex<HashMap<(Id, Id), ng_model::RequestRow>>,
+}
+
+impl Requests {
+    #[cfg(not(feature = "break-requests"))]
+    fn find(&self, r: &dyn Reader, actor: Id, id: Id) -> Result<Option<ng_model::RequestRow>, String> {
+        r.request(actor, id).map_err(|e| format!("the store's read failed: {e:?}"))
+    }
+
+    #[cfg(feature = "break-requests")]
+    fn find(&self, _r: &dyn Reader, actor: Id, id: Id) -> Result<Option<ng_model::RequestRow>, String> {
+        Ok(self.seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&(actor, id)).cloned())
+    }
+
+    #[cfg(feature = "break-requests")]
+    fn applied(&self, req: Option<Request>, index: Index) {
+        if let Some(q) = req {
+            let row = ng_model::RequestRow { content: q.content, index, reply: q.reply };
+            self.seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert((q.actor, q.id), row);
+        }
+    }
 }
 
 /// The admission handle. Cheap to clone.
@@ -214,9 +244,15 @@ impl Admission {
                 turn: tokio::sync::Mutex::new(()),
                 ledger: std::sync::Mutex::new(Ledger::default()),
                 enrolled: std::sync::Mutex::new(Enrolled::default()),
+                requests: Requests::default(),
             }),
         };
-        let empty = a.inner.engine.latest().await.map_err(|e| format!("the store: {e:?}"))?.point().index == Index(0);
+        // Empty: no entry carries a proposal. A store on disk writes entries of its own (its
+        // membership, and a blank entry each time a leader starts) at indexes that hold no entry
+        // a reader sees, so the store's index is not the test.
+        let r = a.inner.engine.latest().await.map_err(|e| format!("the store: {e:?}"))?;
+        let empty = tokio::task::block_in_place(|| r.index_at(i64::MAX)).map_err(|e| format!("the store: {e:?}"))?.is_none();
+        drop(r);
         if empty {
             a.bootstrap().await?;
         }
@@ -267,7 +303,8 @@ impl Admission {
             resolves: Vec::new(),
         };
         let c = self.inner.engine.commit(p).await.map_err(|e| format!("the bootstrap entry: {e:?}"))?;
-        if c.verdict != Verdict::Applied || c.index != Index(1) {
+        // The first entry with a proposal; on disk its index is past the store's own entries.
+        if c.verdict != Verdict::Applied {
             return Err(format!("the bootstrap entry was {:?} at index {}", c.verdict, c.index.0));
         }
         Ok(())
@@ -370,7 +407,7 @@ impl Admission {
             };
             let (ms, run) = self.inner.engine.now();
             let step = tokio::task::block_in_place(|| {
-                let at = Turn { mode, input: &input, secret: secret.as_ref(), actor: who, seed: &self.inner.seed, ms, run };
+                let at = Turn { mode, input: &input, secret: secret.as_ref(), actor: who, seed: &self.inner.seed, ms, run, requests: &self.inner.requests };
                 evaluate_turn(&at, &*r, &self.inner.ledger)
             });
             let step = match step {
@@ -381,12 +418,16 @@ impl Admission {
                 Step::Answer(r) => return r,
                 Step::Commit { proposal, reply } => (proposal, reply),
             };
+            #[cfg(feature = "break-requests")]
+            let req = proposal.request.clone();
             let committed = match self.inner.engine.commit(*proposal).await {
                 Ok(c) => c,
                 Err(e) => return store_fault(&e),
             };
             match committed.verdict {
                 Verdict::Applied => {
+                    #[cfg(feature = "break-requests")]
+                    self.inner.requests.applied(req, committed.index);
                     if let Json::Object(m) = &mut reply {
                         m.insert("index".into(), json!(ix(committed.index)));
                     }
@@ -413,6 +454,7 @@ struct Turn<'t> {
     seed: &'t Seed,
     ms: i64,
     run: i64,
+    requests: &'t Requests,
 }
 
 fn hidden_err<T>(r: Result<Option<T>, String>) -> Result<Result<T, Reply>, String> {
@@ -477,7 +519,7 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
     {
         let Some(id) = parse_id(rid) else { return Ok(Step::Answer(bad(&format!("request_id {rid:?} is not an identity")))) };
         let want = content(mode, input);
-        if let Some(row) = r.request(actor, id).map_err(|e| format!("the store's read failed: {e:?}"))? {
+        if let Some(row) = t.requests.find(r, actor, id)? {
             if row.content != want {
                 return Ok(Step::Answer(one_refusal("P0701", "", format!("the request ID {rid} was used for another request"))));
             }

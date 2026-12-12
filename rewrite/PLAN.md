@@ -147,6 +147,9 @@ pub trait Reader: Send + 'static {
 }
 ```
 
+The store writes entries of its own that carry no proposal: the membership at `init`, and a blank entry each time a leader starts. Each takes an index, and a reader sees no entry there. So index 1 need not hold an entry, a read point's index may be one of the store's own, and nothing above the store may count on indexes being dense.
+
+
 Besides the trait, track S hands over `async Member::open(dir, config) -> Result<Member, StartRefusal>` (async because `openraft`'s constructor is) with no `openraft` type in its signature, and track C hands over `ng-storecheck`. A check either store fails is fixed in that store, not in the check.
 
 ## The log format

@@ -248,8 +248,17 @@ impl Reads {
             if actor.line() != "root" || !s.sees(&c, c.root)? {
                 return Ok(None);
             }
+            // `last` is the newest entry with a proposal, `change` the newest that changed state,
+            // `digest` the store's digest at the read point (objects, references and requests).
             let p = c.r.point();
-            Ok(Some(json!([{"name": "last", "value": ix(p.index)}, {"name": "change", "value": ix(p.change)}])))
+            let last = crate::catalog::last_entry(c.r)?;
+            let digest = c.r.digest().map_err(|e| format!("the store's read failed: {e:?}"))?;
+            let hex: String = digest.0.iter().map(|b| format!("{b:02x}")).collect();
+            Ok(Some(json!([
+                {"name": "last", "value": ix(last)},
+                {"name": "change", "value": ix(p.change)},
+                {"name": "digest", "value": hex}
+            ])))
         });
         match out {
             Ok(Some(j)) => (200, j),

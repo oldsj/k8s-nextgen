@@ -22,3 +22,6 @@ serde_json.workspace = true
 # The one break of C1: takes the reference rule (P0301) out of admission, leaving the store's
 # FailedHeld as the only guard. The delete cases fail with it on.
 break-refcheck = []
+# The one break of C3: request IDs found in a map in memory in place of the entry that carried
+# them. Every case passes on one process; across a kill the request cases fail.
+break-requests = []

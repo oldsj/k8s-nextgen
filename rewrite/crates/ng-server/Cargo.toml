@@ -14,6 +14,7 @@ workspace = true
 # checks/deps.sh holds the edges between workspace crates and the bans on external ones.
 [dependencies]
 ng-memstore.workspace = true
+ng-member.workspace = true
 ng-kinds.workspace = true
 ng-authz.workspace = true
 ng-admission.workspace = true
@@ -29,3 +30,5 @@ axum.workspace = true
 break-refcheck = ["ng-admission/break-refcheck"]
 # C2's one break, passed to the authorisation crate: a read's proof given without the scope test.
 break-proof = ["ng-authz/break-proof"]
+# C3's one break, passed to admission: request IDs kept in memory in place of the entry.
+break-requests = ["ng-admission/break-requests"]

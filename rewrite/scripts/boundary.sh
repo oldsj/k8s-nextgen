@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # The tenant boundary, tried from outside against a running ngd, beside the conformance cases.
 #
-# Usage: NGD=path/to/ngd scripts/boundary.sh
+# Usage: NGD=path/to/ngd [STORE=memory|disk] scripts/boundary.sh
 #
-# Starts ngd on the memory store on a free port from 47900 to 47999, makes a root token and
+# Starts ngd on a free port from 47900 to 47999, on the memory store or, with STORE=disk, on
+# `--store DIR` in a new folder; makes a root token and
 # tokens below the root, writes two sibling tenants with objects in each, then tries:
 #
 #   1. every read route on the other tenant, by name and by identity, and the same read on a
@@ -51,7 +52,12 @@ for p in $(seq 47900 47999); do
 	fi
 done
 [ -n "$PORT" ] || die "no free port from 47900 to 47999"
-"$NGD" --store memory --listen "127.0.0.1:$PORT" --tokens "$TOKENS" >"$WORK/ngd.out" 2>"$WORK/ngd.err" &
+case "${STORE:-memory}" in
+memory) STORE_ARG=memory ;;
+disk) STORE_ARG=$WORK/store ;;
+*) die "STORE is memory or disk" ;;
+esac
+"$NGD" --store "$STORE_ARG" --listen "127.0.0.1:$PORT" --tokens "$TOKENS" >"$WORK/ngd.out" 2>"$WORK/ngd.err" &
 PID=$!
 for _ in $(seq 1 100); do
 	grep -q 'listening' "$WORK/ngd.out" 2>/dev/null && break

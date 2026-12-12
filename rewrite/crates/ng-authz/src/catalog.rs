@@ -47,9 +47,15 @@ pub struct Catalog<'a> {
 }
 
 impl<'a> Catalog<'a> {
-    /// The catalog of a reader, or an error when the store holds no bootstrap entry.
+    /// The catalog of a reader. The bootstrap entry is the first entry a reader sees: on disk the
+    /// store's own entries (its membership and the blank entry of a leader's start) come before
+    /// it. At a read point before it the store held nothing, and the catalog finds nothing: its
+    /// root and kinds are the zero identity, which no fresh identity is.
     pub fn open(r: &'a dyn Reader) -> Result<Catalog<'a>, String> {
-        let first = rd(r.entry(Index(1)))?.ok_or("the store has no bootstrap entry")?;
+        let Some(first) = first_entry(r)? else {
+            let none = Id([0; 16]);
+            return Ok(Catalog { r, root: none, tenant_kind: none, kind_kind: none, defs: RefCell::new(HashMap::new()) });
+        };
         let root = first.tenant;
         let tenant_kind = rd(r.get(root))?.ok_or("the root tenant is missing")?.kind;
         let kind_kind = rd(r.get(tenant_kind))?.ok_or("the tenant kind is missing")?.kind;
@@ -257,4 +263,28 @@ impl<'a> Catalog<'a> {
         m.insert("refs".into(), Json::Array(refs));
         Ok(Json::Object(m))
     }
+}
+
+/// The first entry a reader sees, walking up from index 1 past the store's own entries.
+fn first_entry(r: &dyn Reader) -> Result<Option<ng_model::EntryRow>, String> {
+    for i in 1..=r.point().index.0 {
+        if let Some(e) = rd(r.entry(Index(i)))? {
+            return Ok(Some(e));
+        }
+    }
+    Ok(None)
+}
+
+/// The index of the newest entry a reader sees, at or below its read point: the store's own
+/// entries (a blank entry at each leader's start, a membership change) are not counted, so a
+/// restart that writes nothing else leaves it where it was.
+pub(crate) fn last_entry(r: &dyn Reader) -> Result<Index, String> {
+    let mut i = r.point().index.0;
+    while i > 0 {
+        if rd(r.entry(Index(i)))?.is_some() {
+            break;
+        }
+        i -= 1;
+    }
+    Ok(Index(i))
 }

@@ -2,10 +2,16 @@
 //! Wiring only.
 //!
 //! ```text
-//! ngd --store memory --listen 127.0.0.1:PORT --tokens FILE
+//! ngd --store memory|DIR --listen 127.0.0.1:PORT --tokens FILE
 //! ngd token add FILE PERSON ROLE TENANT EXPIRES     prints the token
 //! ngd token remove FILE TOKEN
 //! ```
+//!
+//! `--store DIR` opens one store member in DIR with this process as its only voter, through
+//! `ng-member`'s API alone: ngd opens neither the log nor the database. Nothing a request
+//! depends on is held only in this process, so a kill loses nothing that was answered. There is
+//! no clean stop yet: any end of the process is a kill to the store, and the next start applies
+//! the log again.
 //!
 //! Every token, the root token and any other, is made by `ngd token add`; the server reads the
 //! file again when it changes.
@@ -13,11 +19,16 @@
 
 // The controller crate is linked here and called from C4 on; until then nothing names it.
 use ng_decide as _;
+use ng_storeapi::Store;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-const USAGE: &str = "usage: ngd --store memory --listen 127.0.0.1:PORT --tokens FILE\n       ngd token add FILE PERSON ROLE TENANT EXPIRES\n       ngd token remove FILE TOKEN";
+const USAGE: &str = "usage: ngd --store memory|DIR --listen 127.0.0.1:PORT --tokens FILE\n       ngd token add FILE PERSON ROLE TENANT EXPIRES\n       ngd token remove FILE TOKEN";
+
+/// How long a start waits for the member to lead and apply its whole log.
+const READY_WITHIN: Duration = Duration::from_secs(60);
 
 /// The features this binary was built with, printed at start: a build with a break says so.
 fn features() -> Vec<&'static str> {
@@ -28,6 +39,10 @@ fn features() -> Vec<&'static str> {
     if cfg!(feature = "break-proof") {
         f.push("break-proof");
     }
+    if cfg!(feature = "break-requests") {
+        f.push("break-requests");
+    }
+    f.extend(ng_member::features());
     f
 }
 
@@ -48,7 +63,13 @@ fn token(args: &[String]) -> ExitCode {
     }
 }
 
+enum StoreArg {
+    Memory,
+    Dir(PathBuf),
+}
+
 struct Opts {
+    store: StoreArg,
     listen: String,
     tokens: PathBuf,
 }
@@ -65,23 +86,71 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             other => return Err(format!("unknown argument {other:?}")),
         }
     }
-    match store.as_deref() {
-        Some("memory") => {}
-        Some(other) => return Err(format!("--store {other:?}: this build has only memory")),
+    let store = match store.as_deref() {
+        Some("memory") => StoreArg::Memory,
+        Some("") => return Err("--store needs memory or a folder".into()),
+        Some(dir) => StoreArg::Dir(PathBuf::from(dir)),
         None => return Err("--store is required".into()),
+    };
+    Ok(Opts { store, listen: listen.ok_or("--listen is required")?, tokens: PathBuf::from(tokens.ok_or("--tokens is required")?) })
+}
+
+/// Opens the member in `dir`, makes it the store's only voter when the store is new, and waits
+/// until it leads with its whole log applied. A refused start is an error naming why.
+async fn open_member(dir: &std::path::Path, listen: &str) -> Result<(ng_member::Member, String), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let member = ng_member::Member::open(dir, ng_member::MemberConfig::new(1, listen))
+        .await
+        .map_err(|r| format!("the store's start is refused: {r}"))?;
+    let made = member.init().await.map_err(|e| format!("the store's member: {e}"))?;
+    let since = Instant::now();
+    loop {
+        let st = member.status();
+        if let Some(why) = &st.halted {
+            return Err(format!("the store halted: {why}"));
+        }
+        if st.ready {
+            let torn = st.torn.as_ref().map(|t| format!("; cut a torn tail: {t}")).unwrap_or_default();
+            let made = if made { "; made a new store with this member as its only voter" } else { "" };
+            return Ok((member, format!("{}{torn}{made}; ready in {} ms", st.start, since.elapsed().as_millis())));
+        }
+        if since.elapsed() > READY_WITHIN {
+            return Err(format!("the store was not ready after {} s: {st:?}", READY_WITHIN.as_secs()));
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    Ok(Opts { listen: listen.ok_or("--listen is required")?, tokens: PathBuf::from(tokens.ok_or("--tokens is required")?) })
 }
 
 async fn serve(o: Opts) -> Result<(), String> {
     let auth = Arc::new(ng_authz::Auth::open(&o.tokens)?);
-    let store = Arc::new(ng_memstore::MemStore::new());
+    match &o.store {
+        StoreArg::Memory => serve_on(&o, auth, Arc::new(ng_memstore::MemStore::new()), "memory".into()).await,
+        StoreArg::Dir(dir) => {
+            let (member, start) = open_member(dir, &o.listen).await?;
+            // A halted member answers every write Stopped; the process ends so that a
+            // supervisor sees it, as `ngstore` does.
+            let watch = member.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    if let Some(why) = watch.halted() {
+                        eprintln!("ngd: the store halted: {why}");
+                        std::process::exit(1);
+                    }
+                }
+            });
+            serve_on(&o, auth, Arc::new(member), format!("{} ({start})", dir.display())).await
+        }
+    }
+}
+
+async fn serve_on<S: Store>(o: &Opts, auth: Arc<ng_authz::Auth>, store: Arc<S>, what: String) -> Result<(), String> {
     let admission = ng_admission::Admission::open(store.clone(), auth.clone()).await?;
     let reads = ng_authz::Reads::new(store);
     let app = ng_api::router(ng_api::Api::new(auth, reads, admission));
     let listener = tokio::net::TcpListener::bind(&o.listen).await.map_err(|e| format!("listen {}: {e}", o.listen))?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
-    println!("ngd: listening on {addr}, store memory, features {:?}", features());
+    println!("ngd: listening on {addr}, store {what}, features {:?}", features());
     axum::serve(listener, app).await.map_err(|e| format!("serve: {e}"))
 }
 

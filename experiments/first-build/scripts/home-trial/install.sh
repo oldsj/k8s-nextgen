@@ -43,9 +43,14 @@
 # /etc/nextgen/live; nothing writes it otherwise. install also makes the system user nextgen-gw,
 # with no home and no shell, for the gateway (slice 7).
 #
+# install also installs, enables and starts nextgen-drain.service, which stops every instance
+# cleanly at machine shutdown, after the agent (plans/home-cluster.md, 2.1). It is never
+# restarted: a restart of it would drain every instance, so an upgrade leaves it running.
+#
 # remove stops and disables the units and removes them and the binary, so nothing of
 # nextgen starts by itself. Stopping the agent leaves its instances running (KillMode=process);
-# remove then ends them with `nextgen agent clean` before it removes the binary. It keeps
+# stopping nextgen-drain.service after it stops each one cleanly, within its stop grace; remove
+# then ends what is left with `nextgen agent clean` before it removes the binary. It keeps
 # /var/lib/nextgen and /etc/nextgen unless --purge, which also removes the user nextgen-gw. remove refuses
 # on a machine that holds the standing install (scripts/home-stand.sh), unless NEXTGEN_STAND_DOWN=1,
 # and on a machine marked live:
@@ -54,6 +59,8 @@ set -euo pipefail
 
 UNITS="nextgen-server.service nextgen-agent.service nextgen-gateway.service"
 BACKUP_UNITS="nextgen-backup.service nextgen-backup.timer"
+# Kept out of UNITS, which install restarts: it is started, never restarted.
+DRAIN=nextgen-drain.service
 GWUSER=nextgen-gw
 LIVE=/etc/nextgen/live
 # The standing install's marker (scripts/home-stand.sh): remove refuses while it is there, so the
@@ -220,7 +227,7 @@ install)
 	sed -i '/^NEXTGEN_AGENT_FLAGS=/d' /etc/nextgen/agent.env
 	printf 'NEXTGEN_AGENT_FLAGS=%s\n' "${aflags# }" >>/etc/nextgen/agent.env
 	(umask 077 && printf 'NEXTGEN_LISTEN=%s\nNEXTGEN_LISTEN_TLS=%s\nNEXTGEN_SECRET_KEY=%s\nNEXTGEN_SERVER_FLAGS=%s\n' "$listen" "$listen_tls" "$key" "$sflags" >/etc/nextgen/server.env)
-	for u in $UNITS; do install -m 644 "$here/$u" "/etc/systemd/system/$u"; done
+	for u in $UNITS $DRAIN; do install -m 644 "$here/$u" "/etc/systemd/system/$u"; done
 	# The control plane's backup: hourly, to NEXTGEN_BACKUP_TARGET in backup.env. It stays
 	# empty until the owner sets it; until then each run is refused and copies nothing.
 	install -d -m 755 /usr/local/lib/nextgen
@@ -228,7 +235,7 @@ install)
 	for u in $BACKUP_UNITS; do install -m 644 "$here/$u" "/etc/systemd/system/$u"; done
 	[ -f /etc/nextgen/backup.env ] || (umask 077 && printf 'NEXTGEN_BACKUP_TARGET=\n' >/etc/nextgen/backup.env)
 	systemctl daemon-reload
-	systemctl enable $UNITS >/dev/null 2>&1
+	systemctl enable $UNITS $DRAIN >/dev/null 2>&1
 	systemctl enable nextgen-backup.timer >/dev/null 2>&1
 	if [ "$live" = 1 ]; then
 		: >"$LIVE"
@@ -246,21 +253,24 @@ install)
 	printf 'NEXTGEN_SERVER=https://%s\nNEXTGEN_AUTHORITY=%s\n' "$listen_tls" "$pin" >>/etc/nextgen/agent.env
 	sync
 	systemctl restart $UNITS
+	# start, not restart: on an upgrade it is already active, and this does nothing.
+	systemctl start $DRAIN
 	systemctl start nextgen-backup.timer
-	say "installed and started: $UNITS"
+	say "installed and started: $UNITS $DRAIN"
 	;;
 remove)
 	purge=0
 	[ "${1:-}" = --purge ] && purge=1
 	[ -e "$LIVE" ] && die "refusing: $LIVE marks this machine live"
 	[ -e "$STAND" ] && [ "${NEXTGEN_STAND_DOWN:-0}" != 1 ] && die "refusing: the standing install is on this machine ($STAND); scripts/home-stand.sh down --yes removes it"
-	for u in nextgen-backup.timer nextgen-backup.service $UNITS; do
+	# The drain after the agent: stopped then, it stops each instance within its grace.
+	for u in nextgen-backup.timer nextgen-backup.service $UNITS $DRAIN; do
 		systemctl disable --now "$u" >/dev/null 2>&1 || true
 		rm -f "/etc/systemd/system/$u"
 	done
 	rm -rf /usr/local/lib/nextgen
 	systemctl daemon-reload
-	systemctl reset-failed $UNITS $BACKUP_UNITS >/dev/null 2>&1 || true
+	systemctl reset-failed $UNITS $DRAIN $BACKUP_UNITS >/dev/null 2>&1 || true
 	# A binary that does not run (a broken build) must not stop the removal half way, with
 	# itself left behind for the next install to refuse (the restore drill, run 5).
 	if [ -x "$BIN" ]; then "$BIN" agent clean 2>&1 | tail -1 || say "agent clean failed (above); removing the rest"; fi
@@ -282,7 +292,7 @@ remove)
 		say "removed /var/lib/nextgen, /etc/nextgen and the user $GWUSER"
 	fi
 	sync
-	say "removed: $UNITS, $BACKUP_UNITS, /usr/local/lib/nextgen and $BIN"
+	say "removed: $UNITS, $DRAIN, $BACKUP_UNITS, /usr/local/lib/nextgen and $BIN"
 	;;
 *)
 	die "usage: install.sh install --bin PATH [--node NAME] [--listen ADDR] [--volume-group VG] [--secret-key FILE] [--server-flags FLAGS] [--live] [--adopt-volume NAME]... | fresh --bin PATH [--adopt-volume NAME]... | remove [--purge]"

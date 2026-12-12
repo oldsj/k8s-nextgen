@@ -2,7 +2,8 @@
 # server answers. It opens the gateway's socket for the user nextgen-gw (slice 7).
 # KillMode=process: stopping or restarting the agent stops the agent only. Each instance's
 # supervisor and sandbox keep running, and the next agent takes them back. A new boot ID ends
-# them instead (the agent's "new boot" line).
+# them instead (the agent's "new boot" line). At machine shutdown nextgen-drain.service stops
+# them cleanly once this unit has stopped (plans/home-cluster.md, 2.1).
 [Unit]
 Description=nextgen agent
 # After a boot it starts after LVM's own activation where lvm2 is installed (the agent also
@@ -10,6 +11,11 @@ Description=nextgen agent
 # instance that attaches it.
 After=nextgen-server.service network-online.target lvm2-monitor.service
 Wants=nextgen-server.service network-online.target
+# Each start of the agent, a restart included, also starts nextgen-drain, which is a no-op when
+# it is active: so whenever the agent runs, the drain is armed, even after a drain by hand left
+# it stopped or failed. Wants= pulls a start only: an agent restart or stop never restarts or
+# stops the drain (plans/home-cluster.md, 2.1, the fix of F1).
+Wants=nextgen-drain.service
 
 [Service]
 # NEXTGEN_TOKEN, NEXTGEN_SERVER (https:// on loopback), NEXTGEN_AUTHORITY (the pin, which the

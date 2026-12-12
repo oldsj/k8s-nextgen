@@ -627,3 +627,222 @@ The three recommendations under "The strict rules, and what each costs". Togethe
 - The logs slice's facts about what the agent keeps of an ended execution were read at the first version's commit and not read again.
 - Which of the private images listen on IPv4 only, start as root or write to their root. Shadow finds out.
 - The GPU experiment's answer.
+
+## Build log: 2.1, a clean stop at machine shutdown (part one, the laptop)
+
+Built on `638a6f5`. One builder, in its own worktree; nothing committed. Part one is the code, the unit and what the laptop can show. Part two, the PASS lines 2.1.1 to 2.1.4, needs a Linux machine that may be rebooted, and has not run.
+
+### What was built
+
+- **`nextgen agent drain [--dir DIR] [--runsc PATH]`**, run as root while the agent is down. It takes the agent's own lock on the state directory without waiting. A live agent holds that lock for its whole life, so beside one the drain says "refusing: a live agent holds DIR" and stops nothing (exit 1). It holds the lock to the end, so an agent started meanwhile cannot take back an execution half stopped. For each record that is started and has no `exit.json`, all at once: if runsc does not run the container it sends nothing; otherwise `runsc kill TERM`, a wait of up to that execution's stop grace (from the assignment in its record, 10 s when none), then `runsc kill KILL` and a wait of up to 3 s. It prints one line per execution ("stopped in 412ms (its grace 10s)", "killed after its grace of 10s; ended 10.2s after TERM", "not running", or "had not ended 3s after the KILL") and a total. It exits 1 if one did not end. It is the agent's own direct stop (`stopDirect`) without the cleanup, which the next boot does.
+- **`nextgen-drain.service`**: oneshot, `RemainAfterExit=yes`, `ExecStart=/bin/true`, `ExecStop=nextgen agent drain`, `Before=nextgen-agent.service`, `After=blk-availability.service local-fs.target lvm2-monitor.service network.target`, `TimeoutStopSec=320`, `WantedBy=multi-user.target`. No `Requires=`, `Wants=`, `BindsTo=` or `PartOf=`. The agent's unit gained `Wants=nextgen-drain.service` in the fix round below, a start only.
+- **`install.sh`** installs the unit file with the others, enables it, and starts it after the restart of the units, with `start`, which does nothing to an active unit. The unit is in a variable of its own, `DRAIN`, not in `UNITS`, which install restarts. `remove` stops and disables it after the agent's unit and before `agent clean`, so a removal now stops each instance within its grace before it kills what is left.
+- **`scripts/drain.sh`**: L1, L2 and L3 on the laptop, and a SKIP for 2.1.1 to 2.1.4.
+
+### Files
+
+- `internal/agent/drain/drain.go` (new): `Run`, `Options`, the `Sandbox` interface (`sandbox.Runsc` has both methods). No build tag, so its order is tested on the laptop.
+- `internal/agent/drain/drain_test.go` (new): `TestOrder` and `TestRefusesBesideAgent`, against a fake runsc in Go.
+- `cmd/nextgen/agent.go` (`agentDrain`, the `drain` case) and `cmd/nextgen/agent_usage.go` (the usage line).
+- `scripts/home-trial/nextgen-drain.service` (new); `scripts/home-trial/install.sh` (the units' install, enable, start and remove lines, and the header); `scripts/home-trial/nextgen-agent.service` (one comment).
+- `scripts/drain.sh` (new).
+
+Not touched: `internal/kinds/seed.go`, `internal/kinds/release.go`, `internal/controllers`, `internal/secrets`, `internal/nodeproto`, the release number, any pin, `install.sh fresh`, `scripts/home-stand.sh`, `scripts/recoverable.sh`.
+
+### The order at shutdown, and what was checked
+
+systemd.unit, `Before=` and `After=`, read from systemd's own `man/systemd.unit.xml`: "When two units with an ordering dependency between them are shut down, the inverse of the start-up order is applied. I.e. if a unit is configured with After= on another unit, the former is stopped before the latter if both are shut down." Ordering is "independent of and orthogonal to" `Requires=` and `Wants=`, so ordering alone ties no restart of one unit to the other. So:
+
+- `Before=nextgen-agent.service`: the drain stops after the agent has stopped. Checked against the text above.
+- `After=network.target`: systemd's `docs/NETWORK_ONLINE.md` says its "primary purpose is for ordering things properly at shutdown: ... any unit that has After=network.target can be sure that it is stopped before the network is shut down".
+- `After=local-fs.target`: systemd's `src/core/mount.c` (`mount_add_default_ordering_dependencies`) gives every local mount unit that is not `nofail` the orderings `Before=local-fs.target` and `Before=`/`Conflicts=umount.target`. That includes a mount systemd learns of from `/proc/self/mountinfo`, as it learns of the agent's volume mounts. So at shutdown local-fs.target stops before the volumes are unmounted, and the drain stops before local-fs.target. Inference from the source, not run.
+- `After=blk-availability.service` and `After=lvm2-monitor.service`: the drain stops before either. That blk-availability's stop unmounted the volumes under running instances is the 11 December investigation's finding. Its unit file (from lvm2) was not read for this part. Part two reads it on the machine (`systemctl cat blk-availability`, `systemctl show -p After,Before nextgen-drain`) and checks the order in the shutdown's journal.
+- Both units have default dependencies, so the shutdown transaction stops both (`Conflicts=shutdown.target`), which is when the inverse order applies. The sandboxes' cgroups are under `/sys/fs/cgroup/nextgen`, outside every unit, so no unit's stop signals them before the drain. The supervisors stay in the agent's cgroup after it stops (`KillMode=process`).
+
+### Differences from the plan, and why
+
+1. **The drain is a package of its own**, `internal/agent/drain`, not a function in `internal/agent/agent`, whose files are all Linux only. Its order is then tested on the laptop against a Go fake, the cheap form of the fake runsc the brief offered.
+2. **The drain also asks runsc whether the container is gone**, every 500 ms, besides reading `exit.json` every 50 ms. `stopDirect` reads only `exit.json`. Without the question, a container whose supervisor died before the drain would hold the shutdown for its full grace and 3 s more, though nothing runs.
+3. **A record not yet started (preparing) and one with `exit.json` are left alone.** A record with no assignment is stopped with the 10 s default grace. The plan says "each execution that has not ended".
+4. **`TimeoutStopSec=320`**, from the seed's largest `stop_grace` (300 s) and the drain's 3 s after KILL. L2 reads the seed's maximum, so a raised maximum fails the script until the unit follows.
+5. **`remove` drains before `agent clean`** (the plan: "stops it before agent clean on remove"). A removal then takes up to the largest grace in use.
+
+### Shortcuts
+
+- Every running execution costs one `runsc state` at the start of the drain and one every 500 ms while it waits.
+- The drain prints to the journal through systemd; nothing else records it.
+
+### Pins
+
+None changed. No seed change, no release raise, no node-protocol change.
+
+### Results (part one)
+
+From `experiments/first-build`, on the laptop, base `638a6f5`.
+
+- `bash scripts/drain.sh`: PASS L1, PASS L2 ("waits 320 s, above the largest grace of 300 s"), PASS L3, SKIP 2.1.1 to 2.1.4, PASS.
+- `nice -n 19 go test -p 2 -count=1 -v ./internal/agent/drain`: `TestOrder` (0.53 s) and `TestRefusesBesideAgent` pass. `TestOrder` has seven records: one that ends 100 ms after TERM with a 2 s grace (TERM only); two that ignore TERM with a 400 ms grace (KILL between 400 ms and 1.1 s after TERM, both done within 850 ms in all); and one preparing, one started with `exit.json`, one ended and one runsc reports stopped, to which nothing is sent.
+- `scripts/precheck.sh scripts/drain.sh`, NEXTGEN unset: build 4 s, vet 1 s, imports, stage1 52 s, stage1-symlink 52 s, drain 2 s, PRECHECK PASS.
+- `GOOS=linux go build ./...` and `GOOS=linux go vet ./...`: clean. `gofmt -l cmd internal`: nothing.
+- **Each new sub-step broken once**, run through `scripts/drain.sh`, and restored:
+  - L1, KILL without the grace (`waitEnd(o, r, 0)`): FAIL, "db (obeys TERM): sent TERM, KILL, want TERM only" and "stub1: KILL 11µs after TERM".
+  - L1, the lock's refusal ignored: FAIL in `TestRefusesBesideAgent`, "Run beside a live agent = 0, want 1", with five signals sent.
+  - L1, one execution after another (`wg.Wait()` inside the loop): FAIL, "drain took 1.07s: the stops did not run at once".
+  - L2, `After=nextgen-agent.service` in place of `Before=`: FAIL, "Before= is '', not nextgen-agent.service".
+  - L2, `TimeoutStopSec=300`: FAIL, "not above the largest stop grace (300000 ms) and 3 s".
+  - L2, `blk-availability.service` left out of `After=`: FAIL, "After= lacks blk-availability.service".
+  - L3, `systemctl restart $UNITS $DRAIN`: FAIL, "install.sh restarts the drain".
+  - L3, the drain before the agent in remove's loop: FAIL, "remove does not stop the drain after the agent".
+
+### Limits
+
+- **Nothing here ran on Linux.** The real runsc, the unit's order at a real shutdown, Postgres's log and the agent's next start are part two.
+- **A drain without a reboot leaves exits that the agent reports as exits.** After `systemctl stop nextgen-drain` and an agent start on the same boot, each execution has `exit.json` with code 143 or 137. The agent takes it back as exited, not stopped, so the controller sees a failure and starts a new execution. After a reboot the new boot ID ends every execution anyway, as before.
+- **`systemctl stop nextgen-drain` beside a running agent refuses**, by design (2.1.4). systemd counts the unit stopped all the same: `failed`, result `exit-code`. A drain by hand that stops instances (the agent stopped first) leaves it `inactive`; a drain killed at its `TimeoutStopSec` leaves it `failed`, result `timeout`. **In each case the unit drains nothing at a shutdown until it is started again.** The agent's next start, a restart included, starts it (its unit has `Wants=nextgen-drain.service`; the fix round below), and so do `systemctl start nextgen-drain`, `install.sh install` and the next boot. So a person who stops the drain by hand and leaves the agent running should run `systemctl start nextgen-drain` after; `systemctl is-active nextgen-drain` says which state it is in.
+- **A `runsc state` that fails for a reason other than a missing container** counts as gone, and the drain stops waiting for that execution.
+- **Only `TimeoutStopSec` bounds the shutdown.** A workload that declares a 300 s grace holds a shutdown up to 300 s.
+
+### For part two and for the other builders
+
+- **`install.sh fresh`** (another builder's) stops the units and then runs `agent clean`, which sends KILL. To stop Postgres cleanly there too, fresh would run `systemctl stop nextgen-drain` after the agent's unit is stopped and before `agent clean`. The install that fresh calls starts it again.
+- **`scripts/home-stand.sh`** needs nothing to work: `down` goes through `install.sh remove`, which now drains, and `up` through install, which starts the unit. Its status lines (`systemctl is-active` and `is-enabled` of the units) could name `nextgen-drain` too.
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (code). `remove` drains before `agent clean`**, so a removal takes up to the largest grace in use. To overturn: leave the drain out of remove's loop and stop it after `agent clean`.
+2. **New: for the owner to overturn (code). The drain counts a container that runsc no longer runs as ended**, without `exit.json`.
+3. **New: for the owner to overturn (code). `TimeoutStopSec` is fixed at 320 s**, the seed's largest grace and 3 s, rather than computed from what runs.
+
+### What this means for the ADRs and `CONTEXT.md`
+
+Proposed text, for a documents pass, after part two. **`docs/design.md`**, and the ADR that holds the node agent's packaging (home-trial.md's rule that systemd is packaging only):
+
+> **A machine shutdown stops each instance within its stop grace.** A unit of its own, ordered after the agent's and before the volumes, LVM and the network, runs `nextgen agent drain` when it stops: TERM to each execution, KILL after its grace. Restarting or upgrading the agent drains nothing. Cost: a shutdown takes up to the largest stop grace in use longer.
+
+**`CONTEXT.md`**: **Drain** may want an entry:
+
+> **Drain**:
+> The clean stop of every instance on a node at machine shutdown, by `nextgen agent drain`.
+> _Avoid_: evict, cordon (Kubernetes words for moving work off a node, which a drain does not do)
+
+### The invariants the steps prove
+
+1. **The drain never sends KILL before an execution's own stop grace has passed** (L1).
+2. **Beside a live agent the drain sends nothing** (L1, at the unit's level; 2.1.4 on a machine in part two).
+3. **An upgrade never restarts the drain**, so it never drains (L3; 2.1.2 on a machine in part two).
+4. **At shutdown the drain stops after the agent and before the volumes, LVM and the network** (L2 for the unit's lines; the journal in part two).
+
+### The feature-table sentence
+
+No row was given. Proposed: "A machine shutdown stops every instance within its stop grace, after the agent and before the volumes go: Postgres ends a reboot with its shutdown checkpoint."
+
+## Build log: 2.1, part two (a machine, rebooted)
+
+Same worktree, same base. Nothing in the drain, the unit or `install.sh` changed for part two; `scripts/drain.sh` gained its machine part.
+
+### What was built
+
+- **`scripts/drain.sh` with `DRAIN_SSH` and `DRAIN_DEV`**: after L1 to L3 it builds the Linux binary, copies it with the script, `scripts/home-trial` and `examples/postgres` to `/var/tmp/drain-src` on the machine, and runs itself there as root in three phases. **before**: a volume group on `DRAIN_DEV` (an empty disk: a loop device would not come back by itself after the reboot), `install.sh install`, Postgres and its Pinned volume from `examples/postgres` with 1000 rows, and a stub that ignores TERM with a 5 s stop grace; then 2.1.2, 2.1.4 and D1. The laptop then reboots the machine and waits for a new boot ID. **after**: 2.1.1 and 2.1.3 from the journal of the boot before and the agent's state. **clean**, pass or fail: `install.sh remove --purge`, the logical volumes, the volume group, `pvremove` and `wipefs -a` on `DRAIN_DEV` (only when this run made the group there), and `/var/tmp/drain-src`; it lists what is left.
+- **D1**, a step the plan does not name and the brief does: with the agent stopped, `systemctl stop nextgen-drain` stops Postgres cleanly, and its next start replays nothing.
+
+### Differences from the plan, and why
+
+1. **Postgres's image comes from `mirror.gcr.io/library/postgres:17.12-alpine3.25`**, the same image as `examples/postgres` names on Docker Hub, which refuses anonymous pulls at times. The script rewrites the image in its copy of the declaration; `examples/postgres` is not changed.
+2. **Only `pg` and `pg-data` from `examples/postgres`**: the dump workload is left out, so the drain stops two executions with known graces.
+3. **The upgrade is `install.sh install` with a copy of the same binary**, not a new build: install replaces the binary and restarts the units either way.
+
+### Results (part two)
+
+One machine: Ubuntu 24.04, amd64, 4 CPUs, 8 GiB, systemd 255 (255.4-1ubuntu8.18), runsc release-20261130.0; `DRAIN_DEV` its empty second disk. Three runs; the third passed whole.
+
+- Run 1 and run 2 failed in the script, not the drain: run 1 read the journal's first line of each kind, and the agent and the drain had been stopped earlier in that boot by 2.1.2 and D1; it also looked for "Unmounting", and systemd logged only "Unmounted" for that mount. Run 2 read the drain unit's journal from run 1's boot (the journal is kept across boots). Both fixed: the last line of each kind, either word, and the drain's journal since this run's start. Run 1's journal already showed the right order at its shutdown.
+- **Run 3**, `DRAIN_SSH=… DRAIN_DEV=… scripts/drain.sh` (the alias from `MICROVM_SSH` in `experiments/local.env`): PASS L1, L2, L3, setup, 2.1.2, 2.1.4, D1, 2.1.1, 2.1.3, PASS; clean-up "left on the machine: nothing of this run". The lines it judged:
+  - setup: `systemctl show` of the unit: Before= the agent; After= blk-availability.service, local-fs.target, lvm2-monitor.service, network.target.
+  - 2.1.2: "took back 2 running, 0 exited, 0 dropped"; after the agent restart and after `install.sh install` again, pg and stub ran the same executions with the same sandbox processes; nextgen-drain active since the same moment, and its journal had no drain line.
+  - 2.1.4: "nextgen agent drain: refusing: a live agent holds /var/lib/nextgen/agent (its lock: resource temporarily unavailable); drain stops nothing while the agent runs. …" (exit 1); the same executions and processes after.
+  - D1: the journal "… (workload pg): stopped in 311ms (its grace 30s)", "… (workload stub): killed after its grace of 5s; ended 5.043s after TERM"; `systemctl stop nextgen-drain` took 5.1 s; pg's log ended "LOG:  database system is shut down", and its next start's "LOG:  database system was shut down at 2026-12-12 05:45:41 UTC"; 1000 rows.
+  - The reboot: back with a new boot ID 11 s after it was asked for.
+  - 2.1.1, the journal of the boot before (`journalctl -b -1 -o short-monotonic`), seconds after that boot:
+
+    ```text
+    140.017686  Stopped nextgen-agent.service
+    140.021044  Stopping nextgen-drain.service
+    140.263635  … (workload pg): stopped in 215ms (its grace 30s)
+    145.099332  … (workload stub): killed after its grace of 5s; ended 5.049s after TERM
+    145.101339  Stopped nextgen-drain.service
+    145.101626  Stopped target network.target - Network.
+    145.120770  Stopping blk-availability.service
+    145.153514  Unmounting var-lib-nextgen-agent-volumes-….mount
+    145.160018  Unmounted var-lib-nextgen-agent-volumes-….mount
+    145.236391  Stopping lvm2-monitor.service
+    ```
+
+    network.target, blk-availability and the volume's unmount each came within 60 ms after the drain stopped: they waited for it. The agent at the new boot: "new boot: dropped 2 executions from the previous boot (node restarted)". pg's log before the reboot ended "LOG:  database system is shut down"; its next start's "LOG:  database system was shut down at 2026-12-12 05:45:59 UTC", with no "not properly shut down", "redo starts" or "automatic recovery"; 1000 rows.
+  - 2.1.3: the stub "killed after its grace of 5s; ended 5.049s after TERM"; the drain held the shutdown 5.1 s from Stopping to Stopped, against the stub's 5 s grace and pg's 30 s.
+- `blk-availability.service` on the machine (lvm2's): `DefaultDependencies=no`, `Before=shutdown.target`, `After=` iscsi, fcoe and rbdmap only, `ExecStop=/usr/sbin/blkdeactivate -u -l wholevg -m disablequeueing -r wait`, `WantedBy=sysinit.target`; enabled and active. Nothing in it orders it after local-fs.target or after any nextgen unit, which is how it unmounted the volumes under running instances; the drain's `After=` is what holds it now.
+- **The break, once, on the machine**: `systemctl start $DRAIN; systemctl try-restart $DRAIN` in install (a form L3's text check does not see): FAIL in 2.1.2, "nextgen-drain was started again: active since 76021572, now 107384939". The instances were not stopped even so: the restarted drain ran beside the live agent and refused. Restored, and `cmp` with the copy kept before the break.
+- `scripts/precheck.sh scripts/drain.sh`, NEXTGEN unset, after part two: build 3 s, vet 0 s, imports, stage1 53 s, stage1-symlink 54 s, drain 2 s (L1 to L3 and the SKIP), PRECHECK PASS. `gofmt -l cmd internal`: nothing.
+- The machine afterwards: no logical volume, volume group or physical volume; no signature on the disk (`blkid -p` exit 2); no `ip netns`, no `nextgen0`, no unit named nextgen*, no `/etc/nextgen`, `/var/lib/nextgen`, `/usr/local/bin/nextgen` or `/usr/local/lib/nextgen`, no user `nextgen-gw`, no mount; `/var/tmp` as before (`nextgen-images`, not this run's, untouched). It was rebooted twice (runs 1 and 3).
+
+### Limits
+
+- One machine, one run that passed whole, one reboot in it. A shutdown under load, many instances, or a volume group other than LVM on one disk was not tried.
+- **L3 is a text check.** A restart of the drain in another form (the break above) passes L3; 2.1.2 on a machine catches it.
+- A drain beside the live agent refuses, so a restart of the drain while the agent runs drains nothing, by the lock and not by the unit. A restart of both together (`systemctl restart nextgen-agent nextgen-drain`) would stop the agent first, by the order, and drain every instance.
+- The 2.1.3 bound shown is the stub's grace and 3 s. A workload with a longer grace that ignores TERM holds a shutdown for that grace, up to 300 s.
+
+### For `install.sh fresh` (another builder's)
+
+Two lines, after the loop that stops the units and before the `say "fresh: units stopped; agent clean: …"` line:
+
+```bash
+	# The drain after the agent: each instance stops within its grace before agent clean kills what is left (plans/home-cluster.md, 2.1).
+	systemctl stop nextgen-drain.service 2>/dev/null || true
+```
+
+The install that fresh calls at its end starts the unit again.
+
+### The invariants, shown on a machine
+
+1. **An agent restart and an upgrade stop no instance** (2.1.2): the same executions, the same sandbox processes, the drain unit not restarted.
+2. **Beside a live agent the drain sends nothing** (2.1.4), and that also held under the break.
+3. **At shutdown the drain runs after the agent and before network.target, blk-availability, the volumes' unmount and lvm2-monitor** (2.1.1, the journal).
+4. **Postgres ends a reboot with its shutdown checkpoint, and its next start replays nothing** (2.1.1).
+5. **A workload that ignores TERM is killed at its grace, and the shutdown waits no longer** (2.1.3).
+
+## Build log: 2.1, the fix round (the drain armed again)
+
+Same worktree, same base. An independent check said merge, with one high finding (F1) and a low one (F2), both closed here.
+
+### What was changed
+
+- **F1, the drain unit was not armed again.** A stop of `nextgen-drain` by hand while the agent runs is refused by the drain, and systemd leaves the unit `failed`. A drain by hand with the agent stopped leaves it `inactive`, and a drain killed at its timeout leaves it `failed`. Nothing started it again before the next boot or `install.sh install`, so the next reboot killed Postgres without its stop. **The fix: `Wants=nextgen-drain.service` on the agent's unit.** Each start of the agent, a restart included, now pulls a start of the drain. That start is a no-op when the drain is active, and it starts the drain again when it is `failed` or `inactive`. `Wants=` pulls a start only, so a restart or stop of the agent never restarts or stops the drain. The drain's own unit still has no `Requires=`, `Wants=`, `BindsTo=` or `PartOf=`. `install.sh` is unchanged: its `systemctl start` of the drain after `restart $UNITS` is now redundant and harmless.
+- **F2.** The refusal now reads "refusing: another process holds the lock of DIR (…): the live agent, or another drain; drain stops nothing while either runs. Stop the agent first: stopping it leaves every instance running. Run as nextgen-drain's stop, this refusal still leaves the unit stopped, so it does not drain at shutdown until it starts again: systemctl start nextgen-drain, or the agent's next start, which starts it". `drain_test.go` and step 2.1.4 match the new words.
+- **`scripts/drain.sh`.** L2 now also requires `Wants=nextgen-drain.service` on the agent's unit, and nothing stronger (`Requires=`, `BindsTo=`, `PartOf=`, `Requisite=`). D1 now starts the agent only, not the drain and the agent: **D1b** checks that the drain is active again. The new step **F1** comes before the reboot. It starts the drain (a no-op after D1b), stops it by hand beside the live agent, and checks that the drain refused, that the unit is not active, and that the instances are the same. It then restarts the agent and checks that the unit is active, that the instances are the same, and that the drain stopped nothing. **F1r**, after the reboot: 2.1.1's checks of Postgres's clean end now come after F1, so they show that the drain was armed again.
+
+### Chosen, for the owner to overturn
+
+- **A stop by hand while the agent keeps running stays a person's own doing.** **New: for the owner to overturn. Code.** The unit is then `failed` until the agent's next start, `systemctl start nextgen-drain`, `install.sh install` or the next boot. A shutdown in that window does not drain. The refusal says so, and the Limits of part one tell a person what state the unit is in and how to arm it. Not done: making the refusal "not a stop" (for example, the drain enqueueing a start of its own unit from inside its stop job). A unit cannot stay active through its own stop job. A start queued from there would sit behind the stop job, or replace it, and at a real shutdown such a job is refused. That is more machinery than the case is worth.
+
+### Results (the fix round)
+
+- Laptop: `go test ./internal/agent/drain/` ok; `scripts/drain.sh` with `DRAIN_SSH` unset: PASS L1, L2 (now "…; the agent's unit wants it, a start only"), L3, the SKIP, PASS.
+- The same machine as part two. **Run A**, `DRAIN_SSH=… DRAIN_DEV=… scripts/drain.sh`, before F1 started the drain first: PASS L1, L2, L3, setup, 2.1.2, 2.1.4, D1, D1b, F1, 2.1.1, F1r, 2.1.3, PASS. **Run B**, the same command with the script as it stands: the same PASS lines. Run B's judged lines:
+  - D1b: "after the drain by hand: nextgen-drain is inactive; starting the agent only", then "nextgen-drain is active again: the agent's start started it".
+  - F1: "the drain refused; systemd holds nextgen-drain failed (exit-code)". After `systemctl restart nextgen-agent` the unit was active, and pg and stub ran the same executions with the same sandbox processes. So systemd does start a unit in `failed` state again when a unit that wants it starts, and a restart counts as a start for this.
+  - 2.1.2 is unchanged and passed: after an agent restart and `install.sh install` again, the drain was active since the same moment and had drained nothing. The `Wants=` start was a no-op for an active unit.
+  - The reboot, from the journal of the boot before: agent stopped 83.082796, drain stopping 83.089354, drain stopped 88.189086, network.target 88.189544, blk-availability stopping 88.203249, the volume unmounting 88.222302, lvm2-monitor stopping 88.292252. pg's log before the reboot ended "LOG:  database system is shut down"; its next start's "LOG:  database system was shut down at 2026-12-12 06:15:04 UTC"; 1000 rows. The drain held the shutdown 5.1 s.
+- **The break, once, on the machine**: the `Wants=nextgen-drain.service` line deleted from the agent's unit. For that run only, L2's new check, D1b's, F1's after the restart, and 2.1.1's order checks were made notes instead of failures, so that the run reached the reboot. Result: D1b "after starting the agent, nextgen-drain is inactive: nothing armed it again"; F1 "after the agent restart, nextgen-drain is failed: the next shutdown would not drain". After the reboot, the journal showed no drain at the shutdown (its last "Stopping nextgen-drain" was F1's, before the agent's stop) and no clean stop of pg. Then **FAIL in 2.1.1: "pg's log before the reboot does not end with its shutdown line"**: that log ended "LOG:  database system is ready to accept connections". A first break run, before F1 started the drain itself, stopped earlier: F1 "the drain did not refuse beside the agent", because the drain was already inactive after D1. That is why F1 now starts it first. Both files were restored from copies kept before the break and compared with `cmp`.
+- The machine afterwards (four reboots this round): no logical volume, volume group or physical volume; no signature on the disk (`blkid -p` exit 2); no `ip netns`, no `nextgen0`, no unit named nextgen*, no `/etc/nextgen`, `/var/lib/nextgen`, `/usr/local/bin/nextgen` or `/usr/local/lib/nextgen`, no user `nextgen-gw`, no mount, no runsc process; `/var/tmp` as before.
+
+### Limits
+
+- **A stop by hand beside a live agent** leaves the unit `failed` until it is armed again (above). The window is the time until the agent's next start.
+- **`systemctl restart nextgen-agent nextgen-drain`** still drains every instance (the check's F4), as before.
+- **Listed, not fixed here:** a drain killed at its own `TimeoutStopSec` leaves the rest to systemd's final kill (the check's F3). A record marked started before its container exists is skipped by the drain (F5).
+- One machine and one reboot in each run. `poweroff`, many instances and a 300 s grace were not tried.
+
+### The invariants, shown on a machine
+
+6. **Whenever the agent has started, the drain unit is active**: after a drain by hand with the agent stopped (D1b), and after a refused stop beside the live agent followed by an agent restart (F1). A real reboot after that ends Postgres cleanly (F1r).
+7. **Arming the drain stops nothing**: an agent restart and an install with the drain active leave it active since the same moment (2.1.2). An agent restart that starts a failed drain leaves every execution the same (F1).

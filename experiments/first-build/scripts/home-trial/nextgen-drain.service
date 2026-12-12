@@ -1,0 +1,43 @@
+# A clean stop of every instance at machine shutdown (plans/home-cluster.md, 2.1, and its
+# decision 17). The agent's unit has KillMode=process and the agent has no handler for a stop
+# signal, so that restarting or upgrading the agent leaves its instances running. Without this
+# unit nobody stops them at a shutdown: systemd's last step signals every process at once, and
+# by then the volumes under the running instances are gone.
+#
+# Started at boot, it does nothing (ExecStart=/bin/true) and stays active. Stopped, it runs
+# `nextgen agent drain`: TERM to each execution that has not ended, all at once, KILL after
+# each one's stop grace. Beside a live agent the drain refuses and stops nothing.
+#
+# The order at shutdown is the reverse of the order at start (systemd.unit, Before=/After=):
+#   Before=nextgen-agent.service  it stops after the agent has stopped, so nothing starts or
+#                                 takes back an instance while it drains.
+#   After=...                     it stops before these: blk-availability.service unmounts and
+#                                 deactivates the volume group's devices; the agent's volume
+#                                 mounts are ordered Before=local-fs.target, so they are
+#                                 unmounted only after local-fs.target stops; lvm2-monitor;
+#                                 and network.target, so clients see their connections closed.
+# This unit has no Requires=, Wants=, BindsTo= or PartOf=: restarting, upgrading or stopping the
+# agent drains nothing. The agent's unit has Wants= on this one, which pulls a start only: each
+# start of the agent starts this unit again if a drain by hand left it stopped or failed, and
+# does nothing to it when it is active. install.sh does not restart this unit on an upgrade,
+# which would drain every instance; remove stops it, after the agent, before `agent clean`.
+#
+# A stop by hand while the agent runs is refused by the drain, and systemd still counts the unit
+# stopped (failed): until the agent next starts, or `systemctl start nextgen-drain`, nothing
+# drains at a shutdown.
+[Unit]
+Description=nextgen drain: stops every instance at shutdown, after the agent
+Before=nextgen-agent.service
+After=blk-availability.service local-fs.target lvm2-monitor.service network.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+ExecStop=/usr/local/bin/nextgen agent drain --dir /var/lib/nextgen/agent
+# Above the largest stop grace a workload may declare (300 s, the seed's maximum), with the
+# drain's 3 s after KILL. A shutdown waits this long only for a workload that declares it.
+TimeoutStopSec=320
+
+[Install]
+WantedBy=multi-user.target

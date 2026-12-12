@@ -4,7 +4,9 @@ package main
 
 // `nextgen agent` is the node agent (plans/stage4.md, "The agent"); `agent clean` removes
 // this stage's names from the machine; `agent volumes` lists the node's volumes with their
-// labels (plans/recoverable.md, A1); `agent try` is slice 1's hidden runner.
+// labels (plans/recoverable.md, A1); `agent drain` stops every instance cleanly at machine
+// shutdown, run by its own unit once the agent has stopped (plans/home-cluster.md, 2.1);
+// `agent try` is slice 1's hidden runner.
 
 import (
 	"encoding/json"
@@ -16,6 +18,8 @@ import (
 	"strings"
 
 	nodeagent "github.com/oldsj/k8s-nextgen/internal/agent/agent"
+	"github.com/oldsj/k8s-nextgen/internal/agent/drain"
+	"github.com/oldsj/k8s-nextgen/internal/agent/sandbox"
 	"github.com/oldsj/k8s-nextgen/internal/agent/volume"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
 	"github.com/oldsj/k8s-nextgen/internal/release"
@@ -30,6 +34,8 @@ func runAgent(args []string) int {
 			return agentClean(args[1:])
 		case "volumes":
 			return agentVolumes(args[1:])
+		case "drain":
+			return agentDrain(args[1:])
 		}
 	}
 	fs := flag.NewFlagSet("agent", flag.ContinueOnError)
@@ -184,6 +190,29 @@ func agentVolumes(args []string) int {
 		fmt.Printf("%s  identity %s  %s  %d bytes  %s  %s%s\n", l.Path(), l.ID, label, l.Size, fsys, use, was)
 	}
 	return exitOK
+}
+
+// agentDrain is `agent drain`: TERM to every execution that has not ended, all at once, KILL
+// after each one's stop grace. nextgen-drain.service runs it at shutdown, after the agent has
+// stopped. Beside a live agent it refuses and stops nothing.
+func agentDrain(args []string) int {
+	fs := flag.NewFlagSet("agent drain", flag.ContinueOnError)
+	dir := fs.String("dir", "/var/lib/nextgen/agent", "the agent's state directory")
+	runscPath := fs.String("runsc", "runsc", "runsc binary")
+	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
+		fmt.Fprintln(os.Stderr, "usage: nextgen agent drain [--dir DIR] [--runsc PATH]")
+		return exitError
+	}
+	if os.Geteuid() != 0 {
+		fmt.Fprintln(os.Stderr, "nextgen agent drain: runs as root")
+		return exitError
+	}
+	rp, err := lookPath(*runscPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "nextgen agent drain:", err)
+		return exitError
+	}
+	return drain.Run(drain.Options{Dir: *dir, Sandbox: sandbox.Runsc{Path: rp, Root: sandbox.Root}, Out: os.Stdout})
 }
 
 func agentClean(args []string) int {

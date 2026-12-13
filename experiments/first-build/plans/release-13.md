@@ -1975,3 +1975,123 @@ The standing install's raise to release 13, rehearsed on a fresh machine: a rele
 - A test setting that a unit needs belongs in a place install does not rewrite. A setting added after the first start is one start late, and a controller with a backoff remembers that start for an hour.
 - A periodic check that a restart does not repeat hides a missing setting until its next boundary. Test the setting at the start, not the check's outcome.
 - A new declaration of a stored object should not silently take a release's new default. The plan of such an apply should say "default changes: 24h to 1h".
+
+## Build log: X, the demonstration's remaining lines, and M
+
+The rest of the demonstration on real machines: the `backup list` half of 1.2, and 2.1 to 2.3, 3.1, 3.2, 4.1 to 4.3 and 5.2, which is slice M taken once. Built on `6de154c`. Scripts only: no code under `internal/` or `cmd/` changed. The machines were two fresh test VMs of the kind "Build log: X, the two halves on machines" names, made for these runs and deleted after them: a node (2 CPUs, 2 GiB, a 20 GiB system disk and an 8 GiB disk for volumes) and the target and second machine (2 CPUs, 2 GiB, 20 GiB). Every command ran on the node as root, by the pages.
+
+### What was built
+
+- **`scripts/release-13.d/machines.sh`**, the only file changed. It takes `1.1 1.2 t 2 3 4 5.2 w 5.1 h`, in that order with no step named. The steps already there are unchanged except 1.2's last line and the record's read (below).
+  - **1.2**, its list half: `backup list --tenant root/home` prints exactly one line `  set S, taken T:` for the set the records name, with each volume's backup, its first eight characters, and no `NOT one instant` and no `(not recorded` on it.
+  - **2.1**: `backup now tasks-db --timeout 5m` exits 0 and prints both volumes as `home/V: backup ID taken T in set S` and `one time: T, for every volume`. Each identifier is the volume's record's `newest`, the set is the record's `newest_set`, the time is at or after the ask, and both backups are at the target. Exactly one decision reads `orders set run SHORT` with `for a backup now asked by`.
+  - **2.2**: `backup now --store --timeout 10m` exits 0 and prints the store's backup identifier and a time at or after the ask. Then `backup.request` is gone, `nextgen-backup.service` has journal lines since the ask, and `backup list`'s `the store's own:` line names that backup. No `systemctl` is typed.
+  - **2.3**: both workloads held by a changeset, `hold: "recovering"`, as in X.h. `backup now tasks-db` exits 2 and prints P0526 for both volumes, each naming its held workload. 20 s later no decision since the hold orders a run, and the target's counts and the records' `newest` are the same. The hold is then lifted.
+  - **3.1**: T2's writer, extended: it appends a counter, one line at a time and each line synced, to a log in `tasks-db`'s data folder and then in `tasks-files`'s, and logs each pair's number with its wall time. During the writes, `backup now`; after it, more writes; then the writer stops. `volume restore tasks-db tasks-files --from TIME --plan`, with the time `backup now` printed, must say `one instant: every volume comes back from backup set S`. The restore then runs and waits for ready. Each restored log must run from 1 without a gap, the first volume's last number must equal the second's or be one ahead, every pair the writer logged at or before the stated time must be back, and the last pair written must not be.
+  - **3.2**: `volume restore tasks-db --from TIME` exits 2 with `refused, and nothing was written`, `tasks-files` and `--only`. The volume's identity is the same after it and nothing is held.
+  - **4.1**: a copy of the declaration with the server's call to its database removed and one setting changed (`MAXIDLECONNECTIONS` 4 to 3), so the server starts again. Its plan must say the two volumes `are no longer backed up together`. It is applied with `--no-wait`, since `apply --wait` counts R0119 as a failure. Within 300 s `problems` lists R0119 on `tasks`, naming `tasks-db`, the changeset, its writer and its time, which is within the apply's seconds. The server's generation must have changed.
+  - **4.2**: `tasks/tasks.ts` applied again. The decision `its call to tasks-db, removed by changeset C, is declared again; R0119 ends` comes, both workloads are ready with nothing open on them, an account is registered and signed in through the application's API, and the next backup, taken by `backup now`, is one set.
+  - **4.3**: the call removed with no other change, so the server is not started again. For 90 s it stays ready, nothing opens on it, its generation stays the same, and no decision of `controller:diagnoses` opens anything. The step then prints, from the plan, the line `NOT SEEN by R0119` and what the diagnosis does not see. The call is declared again.
+  - **5.2**: both volumes read `every 1h, keep 336`. One set's run by `backup now`, at rest, and one after 200 tasks of 800 bytes each written through the API. A sampler on the node every 0.1 s records restic's largest resident memory (`VmHWM`) and each snapshot's size and use (`lvs`). The agent's journal gives the milliseconds frozen and, for each volume, the bytes added at the target, the bytes read and the seconds. The PASS line prints both runs.
+  - **The record's read** (`rec`): after a restore, `nextgen get volume_backup NAME` gives the first volume's record of that name, not the record of the volume now under that name; both stay live. `rec` now finds the record whose `volume` is the identity of the volume now named. See "Found, not fixed" 1.
+
+### Differences from the brief and the plan, and why
+
+- **The new steps run before w and h, not after.** X.w declares a period of a minute on `tasks-files` and X.h holds the workloads. 2.x, 3.x, 4.x and 5.2 read one set at the default, so they come first. 5.1 stays after w, as it was.
+- **4.2's "next backup" is taken by `backup now`,** not waited for. At the default it would come in an hour.
+- **5.2 uses a sampler in the script,** not `scripts/measure-app.sh`'s ten-minute states. A run lasts about 8 s.
+- **4.3's check of the application's answer is a note, not a gate.** With the call removed and the server not started again, whether its requests fail depends on connections it already holds. The step's claim is that nothing opens.
+
+### Shortcuts
+
+- The `backup list` half of 1.2 checks the newest set's line only. It does not check older lines or `--all`.
+- 2.2 notes the path unit's state and does not check it. It checks only that the store's backup service ran after the ask.
+
+### Pins
+
+Unmoved: release 13's seed `sha256:bf954081563a77c1fcd6487ee57117bc92a9666dca636816141fc1a57596ba2f`, node protocol 17 `sha256:4c1663d1493556954652ad55d9dddde365725dcf2f7b8300affaf7262ef0c833`, release 12's seed `sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b`.
+
+### Results
+
+The whole group did not pass in one invocation. Three runs on the same two machines, with `NEXTGEN` unset and the bundle built from `6de154c`:
+
+1. Every step: 1.1 to 4.1 passed, and 4.2 failed at the record's read ("Found, not fixed" 1): `tasks-db's printed backup 8600ddb4... is not its record's newest 8bf62d7d...`, where the record read was the first volume's, from before 3.1's restore.
+2. With `rec` fixed, `4 5.2 w 5.1 h` on the same machines: exit 0.
+3. After the break, `3` with the good bundle: exit 0.
+
+The lines, from runs 1 and 2:
+
+```text
+PASS X 1.1 the application's two volumes read every 1h, keep 336, and the plan said both were defaults
+PASS X 1.2 backup target set: the first backup of both volumes is one set (records, view volume and the tags at the target)
+PASS X 1.2 and backup list prints one line for it: set 01a2717a-0f81-7f12-ba85-cf5b54e34272, with each volume's backup and no mark
+PASS X X.t the real control plane ordered it and the real agent froze it: the agent's journal prints the milliseconds frozen for that run (330 ms), both backups at the target carry one time and one set= tag, and the control plane's decision reads "orders set run"
+PASS X 2.1 backup now tasks-db prints both volumes, one time and each identifier, in the seconds printed (8 s, from the ask at 2026-12-13T22:16:15.804Z to one time 2026-12-13T22:16:15.946314488Z, set 01a2717a-62be-7d03-968b-e01757dfb80f)
+PASS X 2.2 backup now --store prints the store's backup time and identifier, with no systemctl typed (ce1f4c875a09 taken 2026-12-13T22:16:32.816358087Z, 5 s; the path unit started the store's backup unit, which took the request)
+PASS X 2.3 with the workloads held, backup now is refused [backup-now], and no backup is at the target after it (exit 2, P0526 naming tasks-db and tasks; the hold then lifted)
+PASS X 3.1 the writer of Tn.2 across both volumes, a backup now, more writes, then volume restore of both to that backup: the counters are equal or one apart, and every pair at or before the stated time is back (198 and 198; 191 pairs by the time stated, 1191 written; the restore in 6 s)
+PASS X 3.2 volume restore of tasks-db alone is refused, naming tasks-files (exit 2; the volume the same and nothing held)
+PASS X 4.1 a changeset removes the server's call to its database and changes one setting, so the server starts again; its plan says the two volumes are no longer backed up together: the server fails to start, and within the seconds printed problems lists R0119 naming the database, that changeset, who wrote it and when (13 s; in place of R0102; written by owner at 2026-12-13T22:21:24.780Z)
+PASS X 4.2 the call declared again: R0119 ends lifted, the application answers, and the next backup is one set (3 s to ready with nothing open; set 01a2717f-65f8-7808-981a-5a30139153cc by backup now)
+PASS X 4.3 the call removed with the server left running: it stays ready and nothing opens, and the script prints that this is what the diagnosis does not see
+NOT SEEN by R0119, in the plan's words: an application that stays ready while its requests fail: its port still answers, so nothing opens until it is started again and fails. The diagnosis reads the store alone: no lookup and no dropped connection on the node is read.
+PASS X 5.2 the cost of a backup at the new default, from slice M, printed for the page (at rest: backup now 8 s; tasks-db 1576.5 KiB added of 48.6 MiB read in 4.0 s; tasks-files 0.7 KiB added of 0.0 MiB read in 7.9 s; added at the target 1577.2 KiB in all; frozen 281 ms; restic's largest resident memory 55.6 MiB; snapshots: tasks-db 104 MiB given, 0.0 MiB most used; tasks-files 104 MiB given, 0.0 MiB most used. After writes: backup now 8 s; tasks-db 4888.6 KiB added of 49.6 MiB read in 4.4 s; tasks-files 0.0 KiB added of 0.0 MiB read in 8.2 s; added at the target 4888.6 KiB in all; frozen 289 ms; restic's largest resident memory 70.9 MiB; snapshots: tasks-db 104 MiB given, 0.0 MiB most used; tasks-files 104 MiB given, 0.0 MiB most used)
+PASS X X.w the writer of Tn.2 across the application's two volumes during a set's run, at backup_every 1m declared on tasks-files: in the two backups the first counter equals the second or is one ahead (6220 and 6220)
+PASS X 5.1 the node rebooted: every instance is back, no volume is frozen, and the next backup is one set
+PASS X X.h with the application's workloads held no run is ordered and nothing new is at the target; lifted, the next run is one set
+SKIP X 6.1 nothing is left on either machine that the script made: the script does not take the install, the application or the target away; the machines were made for this run, so give them back by deleting them
+```
+
+4.1 also passed in run 1, in 12 s. Run 3's 3.1: `(511 and 510; 494 pairs by the time stated, 6411 written; the restore in 461 s)`. The restore waited 455 s for room on the node: see "Found, not fixed" 2.
+
+On the laptop, with `NEXTGEN` unset: `scripts/precheck.sh scripts/release-13.d/machines.sh` printed `PRECHECK PASS`, and `gofmt -l cmd internal` printed nothing.
+
+### The break
+
+The freeze taken out of the node's binary: in a scratch copy of the tree, `internal/agent/agent/backup.go` line 728, `if err := volume.Freeze(v.dir, v.dev); err != nil {`, became `if err := error(nil); err != nil {`. The bundle's `bin/nextgen` was replaced by a binary built from that copy and `SHA256SUMS` was made again. Step 3 with that bundle, on the same machines:
+
+```text
+   restored in 6 s, ready 18 s after the command began; tasks-db holds 1 to 2389 (written first), tasks-files 1 to 2396 (written second)
+FAIL in step "3.1 the writer across both volumes, a backup now, more writes, then volume restore of both to that backup": the second counter 2396 is ahead of the first 2389 by 7: the volumes did not come back from one instant
+```
+
+Restored: step 3 again with the good bundle passed (run 3 above). The tree's `backup.go` reads `sha256:9e348a8c6daa6104ea7a7881ed099e80e7bf38eaba18d109a781d86e05b1a000`, as before the break. The scratch tree was removed.
+
+### Slice M: sentences for the application page's "What it costs"
+
+On the documented machine (2 CPUs, 2 GiB), with the application's two volumes backed up together every hour, measured once at rest and once after writes:
+
+- A run of the set took 8 s from the ask to both backups at the target. The database's volume took 4.0 to 4.4 s and the files volume, which holds almost nothing, 7.9 to 8.2 s: by the order of the agent's lines it is read after the database's, and its seconds count from the run's start (inference).
+- Both volumes were frozen for 281 ms and 289 ms. A write to either waits that long once an hour.
+- restic's largest resident memory was 56 MiB at rest and 71 MiB after writes, beside what the install already uses.
+- The run reads the database's whole volume, 49 to 50 MiB here, and adds only what changed. With no request made in the minutes since the run before, it added 1.5 MiB. After 200 new tasks of 800 bytes each, it added 4.8 MiB. The files volume added under 1 KiB. An hour of real use adds what that hour changed: at 336 backups kept, the target holds two weeks of them.
+- Each volume is given a snapshot of a tenth of its size, at least 64 MiB, 104 MiB for a 1 GiB volume, taken from the volume group while the run reads. Its use stayed near 0 MiB, read every 0.1 s, since nothing was written during the reads.
+
+### Found, not fixed
+
+1. **`nextgen get volume_backup NAME` gives the old record after a restore.** A restored volume is a new volume with the same name, and both volumes' `volume_backup` records stay live with that name. On the node, after 3.1's restore, `nextgen get volume_backup tasks-db --tenant home --field newest` printed `8bf62d7d4465f085d062d982adcd5868812a88a4ce658988acc75bfbfbc1a7bf` from before the restore, while `nextgen view volume tasks-db --tenant root/home` printed the new volume's `newest 8600ddb44dc7...`. `nextgen list volume_backup --tenant home` listed two live records named `tasks-db` and two named `tasks-files`. The script now reads the record by the volume's identity.
+2. **A restore that waits for room says so only in the agent's journal.** Each restore sets aside the copies it replaces, and nothing removes them. The node's volume group is the 8 GiB disk `install --data` was given. With the application's two 1 GiB volumes, the third restore left no room. `volume restore` waited with no line, and `nextgen problems --tenant root/home` listed only R0113 on both held workloads. The agent's journal said: `volume home/tasks-files (01a2718b-e7bd-7e51-a957-d0d51995e484): waiting: no room to make it: the volume group nextgen has 1020 MiB free, and the volume needs 1024 MiB; nothing was made, and this node tries again every 2s until there is room`. I removed the two oldest copies with `lvremove`, as the page says ("It is kept until you remove it"), and the restore finished 461 s after it began. With its 10-minute timeout it would otherwise have exited 6. The page could say that each restore of the application keeps 2 GiB on the node.
+3. **`backup target set` still says to run `systemctl start nextgen-backup.service` to back the store up now** (`internal/cli/backuptarget.go:205`), though `backup now --store` does that.
+
+### Limits
+
+- One machine size, one network, one run of each step; three runs in all, on the same two machines, and never one whole invocation that passed (see "Results").
+- 3.1's writer writes plain files, not Postgres. The database is checked after the restore only by the workloads becoming ready.
+- 5.2's snapshot use and memory are read every 0.1 s, so a peak shorter than that is missed. The at-rest run came minutes after the run before it, not an hour.
+
+### Not verified
+
+- One whole invocation of the group on fresh machines with the final script. It would take about 25 minutes on two new VMs.
+- `backup list`'s marks and `--all` on a machine; a restore by `--from ID` or `--only` on a machine.
+- The path unit under a request made while a store backup is under way.
+- R0119 on a server that is not started again (4.3 shows only that nothing opens).
+- An independent check: it comes with the set check on two machines.
+
+### Decisions, each new: for the owner to overturn
+
+1. **2.x, 3.x, 4.x and 5.2 run before w and h** (script), since those change the period and the hold.
+2. **4.2's next backup is taken by `backup now`** (script), not waited for at the hourly default.
+3. **5.2's figures come from a 0.1 s sampler in the script** (script), not from `measure-app.sh`'s states.
+4. **4.1 changes `MAXIDLECONNECTIONS` from 4 to 3** (script) so that the server starts again with the call removed.
+5. **`rec` reads the record whose `volume` is the volume now named** (script), where the CLI gives the first.
+6. **On a rerun of 3 on the same node, the oldest set-aside copies may be removed by hand** (operator action, run 3), as the page allows.

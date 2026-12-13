@@ -427,10 +427,13 @@ func (c *Controllers) pathFn(read func() (store.View, error), fn string, o store
 
 // released lists the objects a `targets` step leads to from the changed row.
 //
-// For a read of the row's existence and state: the objects the row stopped referring to with
-// this change, every one it referred to when its tombstone is written. A retiring object keeps
-// its references until its tombstone. The update half (the ones an update dropped) is written
-// and cannot run: a state read matches no update.
+// For a read of the row's existence and state: every object the row refers to when it begins
+// to retire, the objects it stopped referring to with this change, and every one it referred to
+// when its tombstone is written. A retiring object keeps its references until its tombstone, so
+// a controller whose answer rests only on references decides nothing at the retire; one that
+// reads the referrer's state through them does: controller:backups counts a retiring workload
+// with its hold (release 11, "Build log: B fix"). The update half (the ones an update dropped)
+// is written and cannot run: a state read matches no update.
 //
 // For a read of a named field, at an insert or at an update that set the field: every object
 // the row refers to now or just before the change. controller:backups reads workload.hold and
@@ -447,6 +450,8 @@ func (c *Controllers) released(read func() (store.View, error), kr kinds.KindRev
 		if !named {
 			return nil, nil
 		}
+	case entry.Retire:
+		named = true // every object it refers to, now or just before
 	case entry.Update:
 		if named {
 			break

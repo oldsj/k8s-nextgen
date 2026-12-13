@@ -16,6 +16,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
 	"github.com/oldsj/k8s-nextgen/internal/restore"
+	"github.com/oldsj/k8s-nextgen/internal/rev"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
@@ -34,8 +35,13 @@ import (
 //     the record, and the session sends the order in the node's next Assign while the record
 //     names it. One run at a time: none is ordered while one is.
 //   - Not made, or held (release 11). No run is ordered, and none is counted failed, until the
-//     node reports the volume made (its volume_node's contents existing), nor while every live
-//     workload that mounts it is held. A run in flight then is withdrawn with no failure.
+//     node reports the volume made (its volume_node's contents existing), nor while every
+//     workload that mounts it is held, a retiring one counted with its hold. A run in flight
+//     then is withdrawn with no failure. An order is made on condition that every workload
+//     that mounts the volume is still at the revision read (admission.Unchanged), so one read
+//     before a hold is refused if it would commit after it, and decided again.
+//   - Mounted by none (release 11). No run is ordered, and R0307 does not open, while no
+//     workload mounts the volume: nothing writes to it. A run in flight is left to end.
 //   - Good. A run is good when its node reports it done with a backup the target lists. The
 //     record takes it, the run ends, and due_ms moves to one period after it was taken.
 //   - Failed. A run reported failed, reported done with nothing listed, or not ended within one
@@ -330,19 +336,32 @@ func (c *Controllers) backupVolume(in *invocation) error {
 		blocked = fmt.Sprintf("it was made from a backup store %s wrote, and this store does not carry on from it", madeFromStore)
 	}
 
-	// Not made, and held (release 11). Until the node reports the volume made (controller:
-	// instances then writes its contents existing), there is nothing on the node to back up: no
-	// run is ordered and none is counted failed. While every live workload that mounts it is
-	// held, its data may be half restored: no run is ordered, so no backup of it is listed as
-	// good. A run in flight when either begins is withdrawn with no failure counted; a node that
-	// already started it is not stopped, and its report is not taken.
-	notMade, onHold := "", ""
+	// Not made, held, and mounted by none (release 11). Until the node reports the volume made
+	// (controller:instances then writes its contents existing), there is nothing on the node to
+	// back up: no run is ordered and none is counted failed. While every workload that mounts it
+	// is held, a retiring one with the hold it has, its data may be half restored: no run is
+	// ordered, so no backup of it is listed as good. A run in flight when either begins is
+	// withdrawn with no failure counted; a node that already started it is not stopped, and its
+	// report is not taken. While no workload mounts it, nothing writes to it: no run is ordered,
+	// and one in flight is left to end.
+	notMade, onHold, unmounted := "", "", ""
 	if making == "" && contents != "existing" {
 		notMade = fmt.Sprintf("node %s has not reported it made", node)
 	}
-	if names, all, err := c.mountersHeld(v, o); err != nil {
+	ms, err := c.mounters(v, o)
+	if err != nil {
 		return err
-	} else if all {
+	}
+	var names []string
+	allHeld := len(ms) > 0
+	for _, m := range ms {
+		names = append(names, m.name)
+		allHeld = allHeld && m.held
+	}
+	switch {
+	case len(ms) == 0:
+		unmounted = "no workload mounts it"
+	case allHeld:
 		onHold = fmt.Sprintf("every workload that mounts it is held (%s)", strings.Join(names, ", "))
 	}
 	if why := cmp.Or(onHold, notMade); why != "" && runID != "" {
@@ -405,9 +424,10 @@ func (c *Controllers) backupVolume(in *invocation) error {
 		}
 	}
 	// While the volume is being made from a backup or is not yet made, while every workload that
-	// mounts it is held, or while R0308 holds its runs, nothing is owed: its period starts again
-	// when that ends, from its newest good backup or, with none, then.
-	held := making != "" || notMade != "" || onHold != "" || blocked != ""
+	// mounts it is held, while no workload mounts it, or while R0308 holds its runs, nothing is
+	// owed: its period starts again when that ends, from its newest good backup or, with none,
+	// then.
+	held := making != "" || notMade != "" || onHold != "" || blocked != "" || unmounted != ""
 	switch {
 	case held && dueMs != 0 && newestAt.IsZero():
 		fields["due_ms"] = raw(0)
@@ -434,6 +454,11 @@ func (c *Controllers) backupVolume(in *invocation) error {
 			fields["run"], fields["run_at"] = raw(run.String()), raw(stamp(now))
 			said = append(said, fmt.Sprintf("orders run %s on node %s", short(run.String()), node))
 			waits = append(waits, now.Add(p))
+			// On condition that no workload that mounts the volume has changed since this read:
+			// a hold set, a retire or a mount dropped after it refuses the order (D0101).
+			for _, m := range ms {
+				d.Unchanged = append(d.Unchanged, admission.Unchanged{ID: m.id, Rev: m.rev})
+			}
 		}
 	}
 
@@ -495,6 +520,11 @@ func (c *Controllers) backupVolume(in *invocation) error {
 			in.orRead("workload", "mounts")
 		case blocked != "":
 			in.waitRead("backup_target", "continues", "volume %s: %s; no backup is ordered until it does, or the target changes", name, blocked)
+		case unmounted != "" && at.IsZero():
+			in.waitRead("workload", "mounts", "volume %s: %s; no backup is ordered and R0307 does not open until a workload mounts it", name, unmounted)
+		case unmounted != "":
+			in.waitWall(at, "volume_backup", "due_ms", "field", fmt.Sprintf("volume %s: %s, so no run is ordered and R0307 does not open; the run in flight is counted failed at %s if it has not ended",
+				name, unmounted, stamp(at.Truncate(time.Second))))
 		case !at.IsZero():
 			owed := "is owed"
 			if !now.Before(due) {
@@ -518,26 +548,34 @@ func (c *Controllers) backupVolume(in *invocation) error {
 	return nil
 }
 
-// mountersHeld lists the live workloads that mount the volume o, by name, and says whether
-// every one of them is held. A volume that no live workload mounts is not held. A retiring
-// workload is not counted, held or not.
-func (c *Controllers) mountersHeld(v store.View, o store.Object) ([]string, bool, error) {
+// mounter is a workload that mounts a volume, as controller:backups read it.
+type mounter struct {
+	id   ident.ID
+	name string // with "(retiring)" after it for one that is
+	rev  rev.Revision
+	held bool
+}
+
+// mounters lists the workloads that mount the volume o: the live ones and the retiring ones,
+// which keep their mounts and their hold until their tombstone. Each comes with the revision
+// read, so that an order of a run can be made on condition that none has changed since.
+func (c *Controllers) mounters(v store.View, o store.Object) ([]mounter, error) {
 	refs, err := v.Referrers(o.ID)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	var names []string
+	var out []mounter
 	seen := map[ident.ID]bool{}
 	for _, ref := range refs {
 		w := ref.From
-		if w.State != store.Live || seen[w.ID] {
+		if w.State == store.Retired || seen[w.ID] {
 			continue
 		}
 		wkr, err := c.kindRev(v, w.KindRev)
 		if errors.Is(err, store.ErrNotFound) {
 			continue
 		} else if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		if wkr.Name != "workload" {
 			continue
@@ -546,12 +584,15 @@ func (c *Controllers) mountersHeld(v store.View, o store.Object) ([]string, bool
 			continue
 		}
 		seen[w.ID] = true
-		if h := view.FStr(wkr, w, kinds.WorkloadHold); h == "" || h == "none" {
-			return nil, false, nil
+		m := mounter{id: w.ID, name: w.Name, rev: w.Rev}
+		if w.State == store.Retiring {
+			m.name += " (retiring)"
 		}
-		names = append(names, w.Name)
+		h := view.FStr(wkr, w, kinds.WorkloadHold)
+		m.held = h != "" && h != "none"
+		out = append(out, m)
 	}
-	return names, len(names) > 0, nil
+	return out, nil
 }
 
 // otherWriterRow opens R0308 on the volume o: store writer wrote the newest backup at its

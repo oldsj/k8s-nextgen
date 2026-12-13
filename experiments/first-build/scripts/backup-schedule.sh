@@ -17,6 +17,13 @@
 # second fake node, fake-0, whose folder for volumes is a file, so it can make none and reports
 # each missing; it is first by name, so a new workload is placed there.
 #
+# Steps B.3 to B.5 are its fix ("Build log: B fix"): an order of a run is refused when a
+# workload that mounts the volume changed after the read, so no order commits after a hold set
+# at the moment the run comes due (B.3, with holds aimed at the due time); a retiring workload
+# counts with its hold and a volume that no workload mounts is ordered nothing, so a held
+# workload's delete orders nothing (B.4, the workload's node stopped first so that it stays
+# retiring); and the audit scan decides nothing (B.5).
+#
 # It needs bash 3.2 and python3, prints each step's result, and on any failure prints the step
 # and exits 1. The server runs with the test hooks; an undeclared read by a controller fails it.
 #
@@ -34,7 +41,12 @@
 #     stat missing; the first node by name is placed first (session.PlaceableFor);
 #   - controller:instances's reason "its data now exists there", and controller:backups's
 #     "run R is withdrawn" and its waits in `explain`: "has not reported it made", "every
-#     workload that mounts it is held".
+#     workload that mounts it is held", "NAME (retiring)", "no workload mounts it";
+#   - `history --id ID` printing "rev R at index I by W, STATE" and then "  hold = VALUE";
+#     `get --id ID --field state|index`; `audit` with "C0102" for a decision it made;
+#     `status --field audit_decisions`; explain's "its last invocation failed" for a pair whose
+#     last invocation failed; and the server's line, on its standard output, "controller:backups:
+#     decision refused, read again later: ... the object ID is at rev ... (REASON)".
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -105,6 +117,11 @@ fake0_up() { # the second fake node, fake-0, for B.1
 	NEXTGEN_TOKEN="$(cat "$WORK/token.node0")" "$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node "$NODE0" --dir "$A0" \
 		--script "late=listen:8082" >>"$WORK/fake0.log" 2>&1 &
 	NPID0=$!
+}
+fake0_down() { # B.4
+	kill -TERM "$NPID0" 2>/dev/null
+	wait "$NPID0" 2>/dev/null
+	NPID0=""
 }
 answer() { printf '%s\n' "$1" >"$A/backup-script"; } # what the fake node answers each new run
 nx() {
@@ -195,6 +212,43 @@ elif cmd == "late":  # late: workload late mounting volume late (B.1)
     out(put("volume", "late", {"class": "pinned", "size": "1Gi"}),
         put("workload", "late", {"image": "docker.io/library/busybox:1.37", "ports": [{"port": 8082}],
                                 "mounts": [{"volume": "late", "path": "/late"}]}))
+elif cmd == "vw":  # vw NAME PORT [HOLD]: volume NAME and workload NAME mounting it (B.3, B.4)
+    w = {"image": "docker.io/library/busybox:1.37", "ports": [{"port": int(args[1])}], "mounts": [{"volume": args[0], "path": "/" + args[0]}]}
+    if len(args) > 2:
+        w["hold"] = args[2]
+    out(put("volume", args[0], {"class": "pinned", "size": "1Gi"}), put("workload", args[0], w))
+elif cmd == "wl":  # wl NAME PORT VOLUME: workload NAME mounting VOLUME, not held (B.4)
+    out(put("workload", args[0], {"image": "docker.io/library/busybox:1.37", "ports": [{"port": int(args[1])}],
+                                  "mounts": [{"volume": args[2], "path": "/" + args[2]}]}))
+elif cmd == "del":  # del KIND NAME
+    print(json.dumps({"changes": [{"op": "delete", "kind": args[0], "name": args[1]}]}))
+elif cmd == "until":  # until T OFF-MS PERIOD-S: sleeps until OFF-MS before T plus the period
+    d = ts(args[0]) + float(args[2]) - float(args[1]) / 1000 - time.time()
+    if d > 0:
+        time.sleep(d)
+elif cmd == "underhold":  # underhold HISTORY: the orders on stdin held against the workload's hold
+    revs, cur = [], None
+    for line in open(args[0]):
+        m = re.match(r"^rev \S+ at index (\d+\.\d+) by \S+, (\S+)", line)
+        if m:
+            cur = {"idx": idx(m.group(1)), "state": m.group(2), "hold": "none"}
+            revs.append(cur)
+        m = re.match(r'^\s+hold = "?(\w+)"?', line)
+        if m and cur:
+            cur["hold"] = m.group(1)
+    holds = sum(1 for i in range(1, len(revs)) if revs[i]["hold"] != "none" and revs[i - 1]["hold"] == "none")
+    orders, bad = 0, []
+    for line in sys.stdin:
+        f = line.split(" ", 1)
+        if not re.match(r"^\d+\.\d+$", f[0]) or " orders run " not in line:
+            continue
+        orders += 1
+        before = [r for r in revs if r["idx"] < idx(f[0])]
+        if before and before[-1]["hold"] != "none":
+            bad.append("%s, after the revision at %d.%d with hold %s: %s" % (f[0], before[-1]["idx"][0], before[-1]["idx"][1], before[-1]["hold"], line.strip()[:200]))
+    print(holds, orders, len(bad))
+    for b in bad:
+        print(b)
 elif cmd == "now":
     print("%.3f" % time.time())
 elif cmd == "since":  # since T: seconds from T (a Unix time or RFC 3339) to now
@@ -582,6 +636,139 @@ say "PASS a volume whose every workload is held has no run ordered; one is order
 nx 0 status --field undeclared_reads
 [ "$OUT" = 0 ] || fail "undeclared reads: $OUT"
 say "PASS status reads undeclared_reads 0"
+
+# ======================================================================================
+step "B.3 Holds set at the moment a run comes due"
+# Workload aim mounts volume aim, alone. Each round lifts the hold, waits for the good run the
+# lift orders, then sets the hold OFF ms before the next run comes due, by the newest good
+# backup's time and the period. An invocation that read before the hold and orders the run is
+# refused if it would commit after it (D0101: the workload is at another revision), and the
+# controller is invoked again with the hold in view.
+py vw aim 8083 >"$WORK/aim.json"
+py vw aim 8083 none >"$WORK/aim-lift.json"
+py vw aim 8083 recovering >"$WORK/aim-held.json"
+nx 0 apply -f "$WORK/aim.json" --tenant a
+nx 0 get volume aim --tenant a --field id
+AID=$OUT
+nx 0 get workload aim --tenant a --field id
+AWID=$OUT
+end=$((SECONDS + 60))
+until N=$(fieldq volume_backup aim a newest) && [ -n "$N" ] && [ "$N" != '""' ]; do
+	[ "$SECONDS" -ge "$end" ] && fail "volume aim has no good backup 60 s after its apply: $(decs "$AID" 0.0 | tail -3)"
+	sleep 0.2
+done
+NODEAIM=$(field volume_node aim a node)
+AIMED=0
+for off in 160 140 120 100 80 60 40 20 0 150 130 110 90 70 50 30 10 155 135 115 95 75 55 35 15 5 145 125 105 85 65 45 25 0 60 30; do
+	OLDN=$(fieldq volume_backup aim a newest_at)
+	[ "$AIMED" -gt 0 ] && nx 0 apply -f "$WORK/aim-lift.json" --tenant a
+	end=$((SECONDS + P + 6))
+	until NA=$(fieldq volume_backup aim a newest_at) && [ "$NA" != "$OLDN" ] && R=$(fieldq volume_backup aim a run) && { [ -z "$R" ] || [ "$R" = '""' ]; }; do
+		[ "$SECONDS" -ge "$end" ] && fail "no good run of volume aim within $((P + 6)) s (round $((AIMED + 1))): $(decs "$AID" 0.0 | tail -3)"
+		sleep 0.05
+	done
+	py until "$NA" "$off" "$P"
+	nx 0 apply -f "$WORK/aim-held.json" --tenant a
+	AIMED=$((AIMED + 1))
+	sleep 0.7
+done
+sleep $((P + 1))
+nx 0 history --id "$AWID"
+say "$OUT" >"$WORK/aim-history.txt"
+decs "$AID" 0.0 >"$WORK/aim-decs.txt"
+py underhold "$WORK/aim-history.txt" <"$WORK/aim-decs.txt" >"$WORK/aim-check.txt"
+read -r HOLDS ORDERS BAD <"$WORK/aim-check.txt"
+[ "$BAD" = 0 ] || fail "$BAD orders of volume aim were committed after a hold: $(tail -n +2 "$WORK/aim-check.txt" | head -4)"
+[ "$HOLDS" = "$AIMED" ] || fail "workload aim's history shows $HOLDS holds set, not the $AIMED aimed"
+REFUSED=$(grep -F 'controller:backups: decision refused' "$D.out" | grep -F "the object $AWID is at rev" | grep -cF ' orders run ')
+# Every order the node was sent is one a committed decision names: a refused order is not sent.
+AO=$A/orders
+[ "$NODEAIM" = "$NODE0" ] && AO=$A0/orders
+SENT=0
+for r in $(grep -F "backup a/aim run" "$AO" | sed -n 's/.* run \([^ ]*\).*/\1/p'); do
+	SENT=$((SENT + 1))
+	grep -qF " orders run ${r: -8} " "$WORK/aim-decs.txt" || fail "$NODEAIM was sent run $r of volume aim, which no committed decision orders"
+done
+WDN=$(grep -cF ' is withdrawn' "$WORK/aim-decs.txt")
+nx 0 explain volume aim --tenant a
+need "every workload that mounts it is held (aim)" "explain volume aim"
+lacks "its last invocation failed" "explain volume aim"
+say "PASS holds set at the moment a run comes due: no order is committed at or after the hold's index ($AIMED holds aimed at the due time, $REFUSED orders refused and decided again)"
+say "  $ORDERS orders of volume aim in all, none at an index after a revision of aim with a hold; $NODEAIM was sent $SENT, each named by a committed order; $WDN runs ordered before a hold and withdrawn at it; explain: held, and no failed invocation in this run's memory"
+
+# ======================================================================================
+step "B.4 A held workload that is deleted"
+# Workload gone mounts volume gone, alone. Its node is stopped first, so its instance is not
+# reported stopped and the workload, held and then deleted, stays retiring until the node is
+# back. A workload that is not held then mounts the volume.
+py vw gone 8084 >"$WORK/gone.json"
+py vw gone 8084 recovering >"$WORK/gone-held.json"
+py del workload gone >"$WORK/gone-del.json"
+py wl back 8085 gone >"$WORK/back.json"
+nx 0 apply -f "$WORK/gone.json" --tenant a
+nx 0 get volume gone --tenant a --field id
+GID=$OUT
+nx 0 get workload gone --tenant a --field id
+GWID=$OUT
+end=$((SECONDS + 60))
+until N=$(fieldq volume_backup gone a newest) && [ -n "$N" ] && [ "$N" != '""' ]; do
+	[ "$SECONDS" -ge "$end" ] && fail "volume gone has no good backup 60 s after its apply: $(decs "$GID" 0.0 | tail -3)"
+	sleep 0.2
+done
+NODEG=$(field volume_node gone a node)
+if [ "$NODEG" = "$NODE0" ]; then fake0_down; else fake_down; fi
+nx 0 apply -f "$WORK/gone-held.json" --tenant a
+nx 0 get workload gone --tenant a --field index
+GHIX=$OUT
+nx 0 apply -f "$WORK/gone-del.json" --tenant a
+nx 0 get --id "$GWID" --field state
+[ "$OUT" = retiring ] || fail "workload gone is $OUT after its delete, with its node stopped; the step needs it retiring"
+nx 0 get --id "$GWID" --field index
+GDIX=$OUT
+sleep $WAIT
+nx 0 get --id "$GWID" --field state
+[ "$OUT" = retiring ] || fail "workload gone is $OUT $WAIT s after its delete, with its node stopped; the step needs it retiring"
+decs "$GID" "$GHIX" | grep -F ' orders run ' && fail "a run of volume gone was ordered while its held workload retires"
+nx 0 explain volume gone --tenant a
+need "every workload that mounts it is held (gone (retiring))" "explain volume gone"
+RET=$(say "$OUT" | grep -F 'every workload that mounts it is held' | head -1 | sed 's/^ *//')
+if [ "$NODEG" = "$NODE0" ]; then fake0_up; else fake_up; fi
+end=$((SECONDS + 60))
+until nx 0 get --id "$GWID" --field state && [ "$OUT" = retired ]; do
+	[ "$SECONDS" -ge "$end" ] && fail "workload gone is still $OUT 60 s after its node came back"
+	sleep 0.3
+done
+nx 0 get --id "$GWID" --field index
+GTIX=$OUT
+sleep $WAIT
+decs "$GID" "$GHIX" | grep -F ' orders run ' && fail "a run of volume gone was ordered after its held workload was gone"
+nx 0 explain volume gone --tenant a
+need "no workload mounts it" "explain volume gone"
+GONE=$(say "$OUT" | grep -F 'no workload mounts it' | head -1 | sed 's/^ *//')
+say "  held at $GHIX, deleted at $GDIX, retiring $WAIT s with no order; $RET" | cut -c1-260
+say "  retired at $GTIX, then $WAIT s with no order; $GONE" | cut -c1-260
+nx 0 apply -f "$WORK/back.json" --tenant a
+nx 0 get workload back --tenant a --field index
+BIX=$OUT
+ORDL=$(waitdec $((P + SLACK + 30)) "$GID" "$BIX" " orders run ")
+ORD_IX=${ORDL%% *}
+GOODL=$(waitdec $((P + SLACK + 5)) "$GID" "$ORD_IX" " made backup ")
+say "  $ORDL" | cut -c1-220
+say "  $GOODL" | cut -c1-200
+say "PASS a held workload that is deleted: no run of its volume is ordered while it retires or after it is gone; a workload that mounts the volume and is not held brings the backups back (held at $GHIX, deleted at $GDIX, retiring with its node stopped for $WAIT s, retired at $GTIX, then $WAIT s: no order from the hold on; workload back, not held, mounted it at $BIX, a run ordered at $ORD_IX and good at ${GOODL%% *})"
+
+# ======================================================================================
+step "B.5 The audit scan"
+nx any audit
+[ "$CODE" = 0 ] || fail "the audit scan did not end clean: $OUT"
+lacks "C0102" "the audit scan"
+grep -F 'a trigger was missed' "$D.out" && fail "the server logged a decision of the audit scan"
+nx 0 status --field audit_decisions
+AD=$OUT
+nx 0 status --field undeclared_reads
+UR=$OUT
+[ "$AD" = 0 ] && [ "$UR" = 0 ] || fail "status: audit_decisions $AD, undeclared_reads $UR"
+say "PASS the audit scan decided nothing: audit_decisions $AD, undeclared_reads $UR"
 grep -i 'panic' "$D.err" "$D.out" && fail "the server panicked"
 stop
 [ -s "$NEXTGEN_READ_CHECK" ] && fail "a nested read of the store: $(head -3 "$NEXTGEN_READ_CHECK")"

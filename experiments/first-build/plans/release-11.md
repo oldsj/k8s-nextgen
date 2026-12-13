@@ -1011,3 +1011,136 @@ Release 11 sends a node at protocol 15 each stored file by digest, and gives it 
 6. **Restart.** An instance restarted with the control plane stopped starts from the node's copy.
 7. **Cleaning.** A content no instance of the set uses any more is removed from the node's copy (the fourth F3 line).
 8. **RestoreOrder.key_id**, at 15: the root key's identifier, the same value as `backup key check`'s `key` line. R0112 names the cluster's key by it.
+
+## Build log: B fix
+
+A fix of slice B for two findings of its independent check. An order of a run could commit one index after a hold was set. A held workload's delete ordered a backup that was kept as good. Built on `3fa7833` (release 11, open). No seed, protocol, pin or declaration changed: `controller:backups` already declared its reads of `workload.hold` and `workload.mounts` through `targets`, and of a workload's state.
+
+### What was built
+
+- **A decision can name what it was decided from** (`internal/admission/decide.go`). `admission.Decision` has an optional list, `Unchanged`, of objects the decision does not write, each with the revision it was read at. Admission checks each one in commit order, after the declaration's check and before any row is applied. An object at another revision, or gone, refuses the decision as stale, D0101, and nothing is written. The runtime invokes the controller again from 50 ms, doubling, and it decides from what it reads then. Every line of the change:
+  - lines 60 to 70: the field `Unchanged []Unchanged` (JSON `unchanged`, left out when empty) at the end of `Decision`, with a three-line comment; the type `Unchanged`, two fields, `ID` and `Rev`, with a one-line comment;
+  - lines 162 and 163: one case in `decide`'s first switch, which refuses a list longer than the rows' limit (`MaxChanges`) as too many, P0602, with its own message;
+  - lines 177 to 187: one loop after the declaration's check. Each object is read by identity. An error other than not found is returned. An object at another revision, or not found, which reads as revision zero, adds a D0101 naming the object, its revision and the revision the decision was made from. Then, as after the checks before it, a refusal ends the decision.
+
+  The list is not stored in the entry. A decision without it marshals to the same bytes as before, so its request hash is unchanged.
+- **An order of a run is made on condition that no workload that mounts the volume has changed** (`internal/controllers/backups.go`). `controller:backups` lists the volume's mounting workloads with the revisions it read. The decision that orders a run carries every one of them in `Unchanged`. A hold set, a mount dropped, a retire or a tombstone of any of them between the read and the commit refuses the order, and the next invocation sees the change. Only an order carries the list: a withdraw, a good run, a failure and R0307 do not.
+- **A retiring workload counts, with the hold it has.** A deleted workload keeps its mounts and its hold until its tombstone. `explain` names it "NAME (retiring)".
+- **A volume that no workload mounts is ordered nothing,** and R0307 does not open; an open R0307 stays open, as under a hold. `explain` says "no workload mounts it". A run in flight is left to end and its report is taken, since the volume's data is as it was when the run began. When a workload that is not held mounts the volume again, the period starts again from the newest good backup, so a run is ordered at once when one is owed.
+- **A workload that begins to retire invokes `controller:backups` for the volumes it mounts** (`internal/controllers/feed.go`, one case in `released`). A `targets` read of a row's state now leads, at the row's retire, to every object the row refers to. Before, it led nowhere at a retire: it led to the references an update dropped and, at the tombstone, to all of them. `controller:instances` and `controller:retirement` declare the same kind of read and are now invoked at a referrer's retire too. From their code, they decide nothing then, since a retiring row keeps its references.
+
+Files: `internal/admission/decide.go`; `internal/controllers/backups.go` and `feed.go`; `scripts/backup-schedule.sh` (steps B.3 to B.5, five commands of its helper, a helper that stops fake-0, and the header).
+
+### How the condition is expressed, and what it costs
+
+The condition is a list of identity and revision pairs on the decision. Admission checks it with one read of each object by identity, in commit order, under the same lock as the rest of the decision. It is the store's staleness rule (D0101), which an update row already applies to the row it writes, extended to rows the decision does not write.
+
+- **Refusals.** An order is refused when any field of any mounting workload changes between the read and the commit, not only `hold`: an image, a port or a file as well. The window is the time a decision waits for its commit, a few milliseconds. A refused order is decided again from 50 ms. The next invocation that succeeds clears the failure from `explain`. In B.3, 3 of 36 holds aimed at the due time met an order in that window, in each of two runs.
+- **Admission.** One read by identity for each mounting workload, for each order: one to a few for a home volume.
+- **Bytes.** None in the log, since the list is not stored.
+
+### A workload that appears or is deleted between the read and the commit
+
+A list of revisions names only the rows that were there at the read. Neither case can order a run under a hold:
+
+- **A mounting workload that did not exist at the read and is written, held, before the commit.** An order needs at least one mounting workload that is not held, read at the order's read, and in the list. At the commit that one is unchanged, so not every mounting workload is held: the new one does not make the answer "held". If the read found no mounting workload, no order is made (the rule for a volume mounted by none).
+- **A mounting workload deleted before the commit.** Its retire and its tombstone each move its revision, and a workload not found reads as revision zero. Either refuses the order.
+
+### A decision replayed
+
+Controllers give each decision a new request ID (`ident.New()`). A restarted controller therefore decides again under a new ID, and the list is checked again then. `decider.Do` resends the same decision with the same ID after Q0101 or after a result it could not learn. If the decision committed, admission replays the stored result before it checks anything; the request hash matches, since the decision is the same. If it did not commit, the list is checked again in commit order. A request stored before this change, with no list, keeps the hash it had. A temporary test, since removed, marshalled a decision without `Unchanged`, and the same decision through a copy of the old struct, and the two hashes matched. One entry added to the list changed the hash.
+
+### Differences from the brief, and why
+
+- **The rule that keeps the audit scan quiet is that a retiring workload counts, not the new trigger.** With a retiring workload counted with its hold, its retire does not change `controller:backups`' answer. So the audit scan would decide nothing at a missed retire either. The trigger keeps the runtime's promise that a change to a declared read invokes the controller, and makes `explain`'s memory name the retiring workload at once.
+- **A run in flight when the volume becomes mounted by none is not withdrawn,** unlike under a hold or for a volume not made. Nothing writes to the volume, so its backup is a backup of what the last workload left.
+- **B.4 stops the workload's node before the hold, and could not otherwise show a retiring workload.** A held workload's instance is stopped by the control plane, and a retiring workload whose instance has run nothing since the hold retires within a few indexes. With its node stopped, the instance is not reported stopped, so the workload stays retiring until the node is back.
+
+### Shortcuts
+
+- `feed.go`'s change is general: every controller with a `targets` read of a row's state is invoked at a referrer's retire. Only `controller:backups` needs it.
+- The order is not conditional on the volume's own rows (`volume`, `volume_node`). A volume found not made, or a restore begun, between the read and the commit does not refuse it. Neither was in the findings.
+
+### Pins
+
+Unchanged. `nextgen debug seed --check` printed `ok sha256:04761b6dd2ef084b9797543418953cf0d5d3c3da5fcb53c145fe886491434226` and `nextgen debug protocol --check` printed `ok sha256:9d95bb373a5fc0877a71155c45610d7b56e34f99cbe53d6257641b92d37d881d`, the same as on `3fa7833`.
+
+### Results
+
+`scripts/backup-schedule.sh`, on a laptop with fake nodes and a 3 s period, `NEXTGEN` set to a binary built from this tree. Every earlier step passed as before, then:
+
+```text
+PASS holds set at the moment a run comes due: no order is committed at or after the hold's index (36 holds aimed at the due time, 3 orders refused and decided again)
+  45 orders of volume aim in all, none at an index after a revision of aim with a hold; fake-0 was sent 45, each named by a committed order; 0 runs ordered before a hold and withdrawn at it; explain: held, and no failed invocation in this run's memory
+PASS a held workload that is deleted: no run of its volume is ordered while it retires or after it is gone; a workload that mounts the volume and is not held brings the backups back (held at 1.731, deleted at 1.733, retiring with its node stopped for 8 s, retired at 1.749, then 8 s: no order from the hold on; workload back, not held, mounted it at 1.766, a run ordered at 1.768 and good at 1.769)
+PASS the audit scan decided nothing: audit_decisions 0, undeclared_reads 0
+PASS all steps
+```
+
+B.3 holds each order against the workload's revisions from `history --id`, as the check did. Each round lifts the hold, waits for the good run the lift orders, and sets the hold a chosen 0 to 160 ms before the next run comes due. A refused order is logged by the server, one line each:
+
+```text
+controller:backups: decision refused, read again later: error[D0101] aim: stale: the object 01a26ca9-1df6-7b89-bee1-bca4972f29f1 is at rev 1.48, decided from 1.47 (volume a/aim: orders run 2af63401 on node fake-0)
+```
+
+No order of `aim` followed any of the three until the next lift, and `explain volume aim` printed no failed invocation, so a later invocation of the pair succeeded with the hold in view. The audit scan, run by `nextgen audit` at the end, decided nothing. That line is from the first run, which passed B.3 with the same figures and stopped at B.4 on a helper missing from the script (fake-0 could not be stopped), since added.
+
+In B.4, `explain volume gone` printed, while the workload retired: "waiting volume a/gone: every workload that mounts it is held (gone (retiring)); no backup is ordered and R0307 does not open until a hold is lifted". After its tombstone: "waiting volume a/gone: no workload mounts it; no backup is ordered and R0307 does not open until a workload mounts it". When `back` mounted the volume, the newest good backup was 17 s old, more than two periods, so R0307 opened with the order and ended at the good run, as slice B's third assumption says.
+
+**The break.** The order's condition was removed: the loop that adds each mounting workload to `Unchanged` was emptied. `scripts/backup-schedule.sh` passed every step through B.2 and failed B.3:
+
+```text
+FAIL in step "B.3 Holds set at the moment a run comes due": 3 orders of volume aim were committed after a hold: 1.428, after the revision at 1.427 with hold recovering: 1.428 controller:backups volume aim: volume a/aim: orders run 66371f0a on node fake-0 [update volume_backup aim]
+1.654, after the revision at 1.653 with hold recovering: ...
+1.700, after the revision at 1.699 with hold recovering: ...
+```
+
+The condition was restored, and the script passed.
+
+**Each new rule broken once**, each with a copy of the script whose B.3 ran two rounds, then restored:
+
+- the rule for a volume mounted by none removed (`unmounted` left empty): B.4 failed, "a run of volume gone was ordered after its held workload was gone", with three orders at 1.248, 1.257 and 1.265, the first opening R0307. This is the check's second finding;
+- a retiring workload not counted: B.4 failed at its first `explain`, which read "no workload mounts it" while the held workload retired. No order was made, since the rule for a volume mounted by none covered it. That rule alone keeps every order of this case away; counting a retiring workload alone keeps it away only while the workload retires.
+
+Not broken separately: the trigger at a retire. With a retiring workload counted, the retire does not change the answer, so no step can see its absence; `explain` evaluates the controller anew and does not show it either.
+
+Also run on this tree:
+
+- `scripts/precheck.sh scripts/backup-schedule.sh`, with `NEXTGEN` unset: build, vet, imports, `stage1`, `stage1-symlink` and `backup-schedule` passed; `PRECHECK PASS (logs removed)`.
+- With `NEXTGEN` set to a binary built from this tree: `scripts/controllers.sh` and `scripts/stage2.sh`, run because the runtime's `targets` step and admission changed: both `PASS`. `scripts/first-admit.sh` (its fake-node steps): `first-admit: every step passed`.
+- `scripts/lose-the-machine.sh fake` (D.0, which builds its own binary): `backup-schedule`, `backup-plan` and `backup-restore` passed all steps, so the rule for a volume mounted by none broke no earlier step; `release-10-shapes` skipped, as it does at release 11; `store-backup` and `backup-offline` skipped, with no rest-server on the laptop.
+- `go test ./internal/controllers/` passed; `gofmt -l cmd internal` printed nothing.
+
+**Not run here:** a real agent or node; a volume mounted by two workloads, one held and one deleted; a restart of the server between a refused order and its next invocation; `scripts/carry-forward.sh` and every script not named above.
+
+### Limits
+
+- **A run the node has already started when a hold begins still reaches the target.** The control plane withdraws it and records nothing, but the backup is at the target, and `from_backup: newest` reads the target's newest. The agent is told a run is withdrawn only by its absence from the next assignment. To close this, the agent would have to stop restic when a run leaves its assignment before the snapshot is written; once it is written, the target is append-only and the agent cannot remove it, so `newest` would instead have to be read from the runs the store recorded. Neither is in this slice.
+- **There is no last backup after a held workload's delete.** The volume's newest backup is the last good one before the hold, at most one period old when the hold began. The data on the node is kept until the volume is deleted.
+- **A volume that no workload mounts is backed up by nothing,** including one whose workload was deleted unheld. Its newest backup is at most one period old at the delete.
+- **Any change to a mounting workload refuses an order in the window,** not only a hold.
+
+Not in this slice: stopping a run in flight on the node (`internal/agent`), as above; and the sign-in code's end, which is not kicked after a server restart inside the code's life (low; found by the check, not examined here).
+
+### Assumptions, each new: for the owner to overturn
+
+1. A decision may carry a list of objects it was decided from, each at a revision; one at another revision refuses it, D0101. Only an order of a backup run carries one (code).
+2. A retiring workload counts as mounting the volume, with the hold it has (design).
+3. A volume that no workload mounts has no run ordered and R0307 does not open. An open R0307 stays open while it is unmounted, as under a hold (design).
+4. A run in flight when the volume becomes mounted by none is left to end, and its report is taken (design).
+5. A `targets` read of a row's state leads, at the row's retire, to every object the row refers to, for every controller that declares one (code).
+
+### Sentences for the ADRs and CONTEXT.md
+
+- ADR 0006, after slice B's sentence on holds: "A retiring workload counts with its hold, and no backup is ordered while no workload mounts the volume, so a held workload's delete orders none. An order is made on condition that no workload that mounts the volume has changed since it was read."
+- ADR 0030: "A decision may name objects it was decided from and does not write, each at the revision read; one at another revision when it commits refuses it as stale (D0101). A `targets` read of a row's state leads, at the row's retire, to every object it refers to."
+
+### Invariants
+
+- No order of a backup run commits at an index after which every workload that mounts the volume is held.
+- No backup run is ordered for a volume that no workload mounts, nor for one whose every mounting workload, retiring ones included, is held.
+- A decision with no `Unchanged` list is checked and hashed as before.
+
+### The feature-table sentence
+
+`controller:backups` orders no run of a volume while every workload that mounts it is held, retiring ones included, nor while no workload mounts it, and an order read before a hold is refused if it would commit after it.

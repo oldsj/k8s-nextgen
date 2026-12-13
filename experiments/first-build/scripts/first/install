@@ -1002,7 +1002,7 @@ fi
 #    lib/install.sh, which writes it.
 same=1
 cmp -s "$here/bin/nextgen" /usr/local/bin/nextgen || same=0
-for f in nextgen-server.service nextgen-agent.service nextgen-gateway.service nextgen-drain.service nextgen-backup.service nextgen-backup.timer; do
+for f in nextgen-server.service nextgen-agent.service nextgen-gateway.service nextgen-drain.service nextgen-backup.service nextgen-backup.timer nextgen-backup-request.path; do
 	cmp -s "$here/lib/$f" "/etc/systemd/system/$f" || same=0
 done
 cmp -s "$here/lib/backup.sh" /usr/local/lib/nextgen/backup.sh || same=0

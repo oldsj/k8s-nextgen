@@ -139,7 +139,7 @@ Only `secret reveal` prints a value, and `secret show` says whether anyone ever 
 
 > **Ran on a real machine:** one run, on two test machines with the application up: the storage, made by `backup-target.sh target up` on a clean second machine; `nextgen backup target set`, after which each volume's first backup was at the target within 12 s, with no value of the credential in the command, its output or the store's log; the store's own backup at its next run, started by hand; `backup list`, with and without `--volume`; and a target on the cluster's own machine refused. A lost machine recovered from such backups has run on real machines in earlier releases.
 > **Only against a stand-in node:** nothing more.
-> **Not yet one command:** the storage is made by a script from a checkout, not by a command of the cluster. No command takes a backup now: after the first, a volume's next backup comes at its `backup_every`, one hour unless it declares one. To have backups sooner or less often, declare a period on the volume, as below.
+> **Not yet one command:** the storage is made by a script from a checkout, not by a command of the cluster. After the first, a volume's next backup comes at its `backup_every`, one hour unless it declares one. To have backups sooner or less often, declare a period on the volume, as below; `nextgen backup now` takes one at once, shown only against a stand-in node so far.
 
 Until a backup target is declared, a volume's data is on one disk, on its node, and so is the store's own backup.
 
@@ -167,7 +167,7 @@ sudo nextgen backup list --volume tasks-db --tenant root/home
 
 With no `--volume`, one line for the store's own backups and one for each volume of the tenant, each with its newest backup and its age. A volume with none yet reads `no backups yet`.
 
-**Sooner than an hour.** Nothing takes a backup on demand. A volume is backed up every hour, and 336 good backups of it are kept, two weeks of them at that period, unless it declares its own: `backup_every`, at least one minute, and `backup_keep`. In `tasks/app.ts`, for a backup of the database every 15 minutes:
+**Sooner than an hour.** `sudo nextgen backup now tasks-db --tenant root/home` takes a backup now of the volume named and of every volume backed up with it, waits, and prints each backup's identifier and its time, which is after the ask. It exits 0 when done, 1 when a run failed, 2 when refused, and 6 when its wait ended first, after 10 minutes by default (`--timeout`). It is refused, and nothing is ordered, when no backup target is set, and when the workloads that mount a volume are held, as they are during a restore. The ask is held in the control plane's memory and changes nothing declared: if the control plane restarts while the command waits, the command asks again. `sudo nextgen backup now --store` does the same for the store's own backup. Beyond that, a volume is backed up every hour, and 336 good backups of it are kept, two weeks of them at that period, unless it declares its own: `backup_every`, at least one minute, and `backup_keep`. In `tasks/app.ts`, for a backup of the database every 15 minutes:
 
 ```ts
 const dbData = volume("tasks-db", { class: "pinned", size: "1Gi", backup_every: "15m" });

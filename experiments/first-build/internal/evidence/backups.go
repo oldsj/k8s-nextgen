@@ -118,6 +118,9 @@ func (s *Store) StoreBackup() StoreBackup {
 // whose bytes differ from the last one's, including a file that appears or goes, is a change.
 // The timer replaces the file by rename, so a read sees one whole object or the one before it.
 func (s *Store) WatchStoreBackup(ctx context.Context, path string, every time.Duration) {
+	s.mu.Lock()
+	s.asks.lastPath = path // backup.request goes beside it (asks.go)
+	s.mu.Unlock()
 	s.readStoreBackup(path)
 	go func() {
 		t := time.NewTicker(every)

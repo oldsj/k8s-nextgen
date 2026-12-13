@@ -15,6 +15,7 @@
 #   node.sh   Tn   a backup set, the node's half (slice T2): Tn.1 to Tn.5 on one machine (T2_SSH);
 #                  with no machine each step prints SKIP naming the variable
 #   listed.sh  L  a backup set listed and restored as one (slice L): L.1 to L.5 on a fake node and a fake target
+#   now.sh     N  a backup now, of a set and of the store (slice N): N.1 to N.7 on a fake node
 #   removed.sh  D  a removed call is diagnosed, R0119 (slice D): D.1 to D.5 on a fake node
 #   machines.sh X  a set's two halves together (early X): 1.1 to X.h on X_NODE_SSH and X_TARGET_SSH, else SKIP
 #
@@ -23,7 +24,7 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 # GROUPS-OF-A-FILE:FILE, in the order they run.
-TABLE="T:set.sh Tn:node.sh L:listed.sh D:removed.sh X:machines.sh"
+TABLE="T:set.sh Tn:node.sh L:listed.sh N:now.sh D:removed.sh X:machines.sh"
 ALL=""
 for row in $TABLE; do ALL="$ALL ${row%%:*}"; done
 ALL=$(echo "$ALL" | tr ',' ' ')

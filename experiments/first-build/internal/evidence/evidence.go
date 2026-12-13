@@ -137,6 +137,7 @@ type Store struct {
 	// storeBackup is what was last read of the store's own backup.last, and raw its bytes.
 	storeBackup StoreBackup
 	storeRaw    string
+	asks        askState // the asks of a backup now (asks.go)
 	// OnChange is called, outside the lock, with each change of state a report showed.
 	OnChange func(Change)
 }

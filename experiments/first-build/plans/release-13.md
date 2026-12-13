@@ -243,7 +243,7 @@ On two fresh test machines: a node with a data disk, and a second machine that h
 - **Nothing moves at the raise.** No volume's period changes, no instance is started again, and no field is rewritten.
 - **Each backup now freezes the set's volumes** for the snapshots' length. The figure comes from Tn.1.
 - **No instance gains a path it did not have.** R0119 opens there only on a workload that is already failing and whose declared call a changeset removed since it last converged. Nothing opens from a lookup, and a workload that works is not touched.
-- **One new unit,** the path unit for the store's backup on ask.
+- **One new unit,** the path unit for the store's backup on ask. The store's backup service gains one line, which removes the request file before its other conditions.
 - **A stale-backup problem for seconds, once.** The stale time is counted from the newest backup with the period read now. When a carried volume's declaration is next applied, its period becomes one hour, and a volume whose newest backup is over two hours old gets R0307 in the decision that orders its run. No run failed, and it ends when that backup is done. Found by the independent check of the carry, by the mechanism at a shorter period; not fixed.
 
 ## The default period, and what it costs
@@ -1452,3 +1452,157 @@ Release 13's backup set ran end to end on two real machines: the control plane o
 - A set should be shown to a person as one thing. Here the plan of a change to one member describes that member only, so a change that makes the set run sixty times as often says so under one volume and not under the others.
 - A test that waits for a run at a period must judge the run by its stated time, not by when it began to wait.
 - A hold that only a put naming `hold: "none"` lifts is safe. The example's own declaration then cannot lift it, so a person needs either a command or a page line that says how.
+
+## Build log: N
+
+A backup now, built on `abd0b55` (slice T1). On this computer with one fake node and a fake target; no machine.
+
+### What was built
+
+- **The ask** (`internal/evidence/asks.go`, new). An ask is held in the control plane's memory and changes no declared object (decision 10). It names its tenant, every volume it backs up, which of them the person named, who asked, when, and when it lapses: at the command's `--timeout`, 10 minutes by default, kept between 1 s and 24 h. At most 256 asks are held; one more is refused with words that say so. Taking an ask invokes `controller:backups` for each of its volumes, through the observation `volume.asked`, which S0 declared.
+- **The API** (`internal/api/backupnow.go`, new; four routes in `internal/api/server.go`). `POST /v1/backup/now?tenant=T` takes an ask from a credential that may apply in the tenant. Each volume named stands for its backup set (decision 12), so the ask holds every member. `GET /v1/backup/now?tenant=T&ask=ID` gives each volume's state, read from its `volume_backup` record against the ask's time: waiting, done, or failed with its run's line. It answers 404 when the ask is not held, as after a restart. `POST /v1/backup/now/store`, for the admin role in the root, writes `backup.request` beside the store, and `GET` gives `backup.last` as the server last read it (decision 13).
+- **The refusal, P0526** (`view.WhyNotNow`, in `internal/view/backupset.go`). An ask is refused at once, and nothing is held, when any member of the set may not be backed up now (decision 11). The reasons, in this order: every workload that mounts it is held, with their names; it is being made from a backup; its backup is off; there is no target; no node has made it; R0308 is open on it; no workload mounts it. A volume restore holds every workload that mounts its volumes from its first step to its last, so an ask during one is refused as held. A control plane restored from a backup and not yet declared live refuses an ask in the hold's own words. The rules are read from the same records as `FindSetPart` and the controller read them.
+- **The order** (`internal/controllers/backups.go`, where T1 marked the place). An ask newer than the volume's last order (`run_at`) makes a run owed now. The lead of a set takes its members' asks as its own, so an ask for one member orders the set's run. A run in flight was ordered before the ask, so the ask waits for it to end and then orders a second. The order's reason gains `for a backup now asked by PERSON`. Release 11's gate is unchanged: nothing is ordered while the volume is being made, not made, held, blocked by R0308 or mounted by none, whatever is asked.
+- **The runtime** (`internal/controllers/runtime.go`, one case). A change of `volume.asked` is keyed by the volume.
+- **The command** (`internal/cli/backupnow.go`, new; its usage and dispatch in `cmd/nextgen/main.go`). `nextgen backup now VOLUME... [--tenant T] [--timeout D]` prints who asked, when, the set and its nodes. It waits, then prints each volume's backup identifier and the time it was taken, and `one time: T, for every volume` when they are one instant, or the times when they are not. It exits 0 when every volume is done, 1 when a run failed, 2 when refused, and 6 at `--timeout`. When the control plane does not answer, it tries again until the timeout. When the control plane no longer holds the ask, it asks again and says so. `nextgen backup now --store [--timeout D]` asks for the store's own backup and waits for `backup.last` to name a run that ended after the ask. It prints that run's identifier and time and exits 0, or, for a failed run, prints its line and exits 1.
+- **The store's request on a machine** (`scripts/home-trial/nextgen-backup-request.path`, new). `PathExists=/var/lib/nextgen/server/backup.request` starts `nextgen-backup.service`. The service's new first line, `ExecCondition=/bin/rm -f /var/lib/nextgen/server/backup.request`, takes the request before anything else. `install.sh` installs, enables and starts the path unit beside the timer, stops it first in a raise, and removes it first. `bundle.sh` carries it, and the first install's same-files check compares it.
+- **Group N** (`scripts/release-13.d/now.sh`, new), and its row in `scripts/release-13.sh`.
+
+### Lines outside the holds
+
+Each is the fewest lines a PASS line needed, in a file slice L does not hold:
+
+- `internal/evidence/evidence.go`, line 140: the `asks` field in `Store`.
+- `internal/controllers/runtime.go`, lines 999 and 1000: the case for `volume.asked` in `EvidenceChanged`.
+- `internal/api/server.go`, lines 119 to 122: the four routes.
+- `scripts/first/bundle.sh`, line 68, and `scripts/first/install`, line 1005: the path unit in the bundle's list and in the same-files check.
+
+### Differences from the plan, and why
+
+- **The break fails N.3 at the exit code, not at an order.** With the ask's test of the hold taken out, the ask is taken and the command waits to its timeout. No run is ordered, since release 11's gate in `controller:backups` still holds. A second break also took that gate out, and then a run was ordered under the hold. See "The break".
+- **N.2's second run is shown from the node's side.** The first ask may print either run, since both were ordered after it: the first run ended and the second was taken within one of the command's half-second reads. So N.2 reads the fake node's `DIR/sets`. The first run was ordered before the second ask, the second after it, and the second ask printed the second.
+- **A seventh reason** beside S0's six: "no workload mounts it, so it is not backed up". Release 11 orders no run for such a volume, so without it the ask would wait for nothing. Its words are a constant in `internal/view/backupset.go`, beside `WhyNotNow`, since `internal/kinds` is outside this slice's holds. They belong beside the six in `internal/kinds/seed.go`, whose comment there still says slice N raises P0526 and until then nothing does.
+- **A control plane held after a restore refuses an ask** in the hold's own words. It orders nothing until a person lifts the hold, so an ask would only wait.
+- **Each ask that should be refused waits at most 20 s in group N,** so that a break of a refusal ends there and not after the default 10 minutes.
+
+### Shortcuts
+
+- **N.6 runs no systemd.** A loop in `now.sh` stands in for the path unit and the store's backup unit. It runs the service's first `ExecCondition` line, with `/var/lib/nextgen/server` read as the store's directory, and writes `backup.last` as `backup push` does. The path unit and the real service were not run.
+- **The ask is held in one server's memory,** not in the store (decision 10).
+- **The done rule compares times,** since nothing records which ask a run answered.
+
+### "Not settled" 4
+
+**An ask may be a report trigger in the runtime as built, with one line.** The entry's trigger needs only its observation, and `volume.asked` was already one a declaration may name. `EvidenceChanged` keys a change by instance, or by node and volume. An ask has no node, so without the new case its change went to a key nothing registers, and no controller was invoked.
+
+### Pins
+
+No seed or protocol change. At the end, `nextgen debug seed --check` and `nextgen debug protocol --check` print ok. The pins are the ones slice D left:
+
+- release 13's seed `sha256:bf954081563a77c1fcd6487ee57117bc92a9666dca636816141fc1a57596ba2f`;
+- protocol 17 `sha256:4c1663d1493556954652ad55d9dddde365725dcf2f7b8300affaf7262ef0c833`.
+
+### Results
+
+Each run was on this computer, under the lock `laptop-timed`, one take for each, with `NEXTGEN` unset.
+
+`scripts/release-13.sh N T`, its group N:
+
+```text
+PASS N.1 backup now of one member prints both volumes of its set, one time and each identifier; the decision that ordered the run names who asked (db and files, one time 2026-12-13T20:36:07.261999Z; decision 1.23: "... for a backup now asked by owner")
+PASS N.2 asked while a run is in flight: a second run follows, and the time printed is after the ask (run 230df6cf ordered at 2026-12-13T20:36:08.005Z with fake-a away; the second ask at 2026-12-13T20:36:08.344Z; run e6726a11 ordered at 2026-12-13T20:36:10.689Z, once 230df6cf ended; two runs ordered in all; the second ask printed set e6726a11, taken 2026-12-13T20:36:10.703392Z)
+PASS N.3 under a hold, and during a volume restore: refused [backup-now] with the held workloads named, exit 2, and no run is ordered (under the hold: db's "held (db)", files's "held (web)"; stopped by the test hook after the volumes were declared again: "error[P0526] a backup of t1/files cannot be taken now: every workload that mounts it is held (web)"; no run ordered in either, and the restore then finished)
+PASS N.4 with no target, with backup off, and before a node has made the volume: refused in words, and nothing is ordered ("there is no backup target", "its backup is off", "no node has made it yet"; no run ordered in t1 before the target, nor in t4)
+PASS N.5 a reader's credential is refused, and nothing is held (exit 2: "error[A0101] reader may not apply in tenant root/t1: it has no grant of the role admin on the root tenant"; no run ordered in the 3 s after, where an ask held orders one at once; --store refused too, and no request written)
+PASS N.6 backup now --store writes the request, and prints the time and identifier that backup.last then holds; a run that fails prints its line and exits 1 (backup 26e942ac4331... taken 2026-12-13T20:36:25.593565Z; the request taken by the service's first line; the failed run's line printed, exit 1)
+PASS N.7 the control plane restarted after the ask: the command asks again and ends 0 (asked, the server stopped and started on the same store, "no longer holds ask ...: asking again", db backed up 2026-12-13T20:36:29.099503Z, exit 0)
+PASS status reads undeclared_reads 0
+PASS group N
+PASS release 13: groups N T
+```
+
+- Group T in the same run: `PASS T.1` to `PASS T.8`, `PASS status reads undeclared_reads 0` and `PASS group T`. The last line is `PASS release 13: groups N T`.
+- `scripts/precheck.sh scripts/release-13.d/now.sh`: build, vet, the import rule, `stage1.sh` twice and group N each passed, and it ended `PRECHECK PASS (logs removed)`.
+- `scripts/backup-restore.sh`: `PASS all steps`, with L6.6 not run, as before, since it needs a real node and target.
+- `scripts/backup-plan.sh`: `PASS all steps`.
+- `scripts/one-application.sh X B R`: `PASS one application: groups X B R`, with 7 SKIP lines for machine steps. B.2f runs the service's `ExecCondition` lines, the new first one among them.
+- `scripts/controllers.sh`: `PASS`.
+- `scripts/stage2.sh`: `PASS`.
+- `scripts/release-13-shapes.sh`: `PASS all steps`, its seven PASS lines.
+- `go test` of the changed packages: `ok internal/controllers`. `internal/api`, `internal/cli`, `internal/evidence`, `internal/view` and `cmd/nextgen` have no tests.
+- `nextgen debug seed --check`: `ok sha256:bf954081...6ba2f`. `nextgen debug protocol --check`: `ok sha256:4c1663d1...0c833`.
+- `gofmt -l cmd internal` prints nothing.
+
+### The break
+
+The plan's break, the ask's test of the hold taken out (`WhyNotNow`'s first case), fails N.3, but not as the plan says. The ask is taken, and the command waits to its 20 s timeout and exits 6, where 2 is wanted:
+
+```text
+FAIL in step "N.3 under a hold, and during a volume restore": backup now under the hold exited 6, want 2: asked for a backup now of t1/db, by owner at ... (ask ...; held until ...)
+```
+
+No run is ordered: release 11's gate in `controller:backups` still orders nothing while every workload that mounts the volume is held. With that gate also taken out, N.3 fails at its first check:
+
+```text
+FAIL in step "N.3 under a hold, and during a volume restore": a run was ordered in t1 under the hold: 1.41 controller:backups volume db: volume t1/db: orders run b15111a5 on node fake-a; for a backup now asked by owner [update volume_backup db]
+```
+
+So the ask's refusal and the gate each stop a run under a hold. N.3 checks for an order before it reads the exit code. The first run of the break, before that order of checks, failed at the exit code with both taken out too. Each file was restored and its checksum compared.
+
+Each step's own claim was then broken once, and the step failed:
+
+- N.1, the reason's clause taken out: `no decision since the ask orders a set run for a backup now asked by owner`.
+- The done rule's "at or after the ask" taken out: N.1 fails first, `db's printed backup ... is not its record's newest`, since the ask was answered at once by the backup taken before it.
+- N.4, the refusal for no target taken out: the ask is taken and the command exits 6, where 2 is wanted.
+- N.5, the ask's route given the read role: `a run was ordered in t1 after a reader's ask: ... orders set run ... for a backup now asked by reader`.
+- N.6, the request not written: `backup now --store` exits 6, where 0 is wanted.
+- N.7, the command's ask again on a 404 taken out: `"asking again" is not in n7.out after 30 s`.
+
+### Limits
+
+- **The ask's done rule reads the node's clock for a volume backed up alone.** A run alone is done when its order time is at or after the ask, and the node's stated backup time is at or after that order time. A set's run is known by its identity, which carries the control plane's time. A node whose clock runs behind the control plane's, by more than the time between the order and the backup, leaves the command waiting to its timeout. Not run.
+- **`--store` is answered by a store backup already under way at the ask,** since `backup.last` names when a run ended, not when it began. The request then starts one more run once that one ends, which nothing waits for.
+- **`--store` with no target set** is skipped by the unit's condition, and the command waits to its timeout. The skip is in the journal, not in what the command prints.
+- **A store held after a restore** is not refused by `--store`. Its backup unit runs as it would on its timer.
+- **An ask lives in one server's memory.** A store of three members was not run. An ask taken by one member and read from another is not known there, and the command asks again.
+- **A hold set after the ask is caught twice:** by the controller's gate, and by the command's next read, which checks again and lets the ask go with P0526. A hold that comes and goes between two reads, half a second apart, is seen by the gate alone.
+- **That an ask writes no entry** is by reading the code. No step compares the store's index before and after an ask; the orders it causes write records as any order does.
+- **The new `ExecCondition` line runs on this computer too,** in `scripts/store-backup.sh` and group B of `one-application.sh`, which run each `ExecCondition` line of the service: it removes a file that is not there.
+
+### Decisions, each new: for the owner to overturn
+
+1. **An ask lapses at the command's timeout,** at most a day, and at most 256 are held (code).
+2. **One member that may not be backed up now refuses the whole ask** (design). T1 leaves a held member out of a set's run, and the rest are backed up. An ask is refused instead, by decision 11's words, so that the person learns of the hold.
+3. **A seventh reason, no workload mounts it,** with its words in `internal/view` until they move beside the six (code).
+4. **A control plane held after a restore refuses an ask** (code).
+5. **The command's read checks the refusal again** (design). A member that may not be backed up now refuses the ask at the next read, and the server lets the ask go. It does not wait for the hold to lift.
+6. **The done rule** (code): a set's run by its identity's time and `run_at`; a run alone by `run_at` and the node's stated time; a failed run by `failures` and its line.
+7. **`--store` is done when `backup.last` names a run that ended after the ask** (code), decision 13 read literally.
+8. **The path unit watches with `PathExists`, and the service takes the request by its first `ExecCondition`** (code). With `PathChanged`, a request made while a run is under way is lost. With `PathExists` and the removal anywhere later, a run skipped for want of a target would start again at once, until systemd's trigger limit.
+9. **The API's routes take the apply role for an ask and its reads,** and the admin role in the root for the store's (code).
+10. **An ask during a run in flight waits for that run and orders a second** (code), as the plan says. It does not withdraw the run in flight.
+
+### Sentences for the ADRs and CONTEXT.md
+
+- ADR 0003: "A person changes the cluster by changesets, with one exception: an ask, an action that changes no declared state, such as a backup now. The control plane holds it in memory as an observation, a controller reads it as it reads a node's report, and a restart loses it."
+- ADR 0006: "`nextgen backup now` asks for a backup of a volume's set now. The ask changes no declared object: the control plane holds it in memory until the command's timeout, and `controller:backups` orders a run for an ask newer than the volume's last order. Under a hold, during a volume restore, with no target, with backup off, before a node has made the volume, or while no workload mounts it, the ask is refused at once with P0526 and nothing is held. `backup now --store` writes `backup.request` beside the store, and a systemd path unit starts the store's backup unit."
+- CONTEXT.md, **Ask**: "A person's request for an action that changes no declared state, held in the control plane's memory and lost at a restart. Avoid: job, request object."
+
+### Invariants
+
+- No run is ordered for a volume while every workload that mounts it is held, or while a volume restore is under way, whatever is asked: the ask is refused, and the controller's gate holds without it.
+- An ask that is refused holds nothing and orders nothing.
+
+### The feature-table sentence
+
+`nextgen backup now` backs up a volume's set now, prints each backup's identifier and the one time, and is refused at once under a hold or during a restore. `backup now --store` asks for the store's own backup through a file the store's backup unit watches. Shown on a fake node; the path unit not run on a machine.
+
+### For the rewrite
+
+- **The build now has three shapes for an action that changes no declared state:** a counter a command raises (`replacements`), a field a command sets (`from_backup`), and an ask held in memory. Decide once how a person orders such an action, and give it one shape, one record and one way to read its outcome.
+- **What the ask in memory cost.** A restart loses it, so the command must notice and ask again (N.7). A second member of the store does not know it. The controller cannot tell an answered ask from a pending one, except by comparing times, which brings the node's clock into the done rule. Nothing in the store says who asked for a backup, beyond the reason of the decision that ordered it. The command needs its own refusal path, since admission never sees an ask. It needed a new runtime key, a 404 the command acts on, and a second check of the hold at each read.
+- **A request to a host unit through a file is a fourth shape,** for the store's own backup. The server gains no power to start a unit. The cost is a path unit, a removal line that must come first, and a done rule that cannot tell a run that began before the request.
+
+### Lists as not built
+
+The path unit on a real machine. A real node. A store of three members.

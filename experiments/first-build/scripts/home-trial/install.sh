@@ -97,7 +97,7 @@
 set -euo pipefail
 
 UNITS="nextgen-server.service nextgen-agent.service nextgen-gateway.service"
-BACKUP_UNITS="nextgen-backup.service nextgen-backup.timer"
+BACKUP_UNITS="nextgen-backup.service nextgen-backup.timer nextgen-backup-request.path"
 # Kept out of UNITS, which install restarts: it is started, never restarted.
 DRAIN=nextgen-drain.service
 GWUSER=nextgen-gw
@@ -295,7 +295,7 @@ PY
 	if [ "$(stage)" = recorded ]; then
 		# 2. Stop the units, then every execution, and check that none is left. Done again in
 		#    full by a run that carries on, since a boot in between starts the old units again.
-		for u in nextgen-backup.timer nextgen-backup.service nextgen-gateway.service nextgen-agent.service nextgen-server.service; do systemctl stop "$u" 2>/dev/null || true; done
+		for u in nextgen-backup-request.path nextgen-backup.timer nextgen-backup.service nextgen-gateway.service nextgen-agent.service nextgen-server.service; do systemctl stop "$u" 2>/dev/null || true; done
 		# A shutdown drain unit, where a build installs one, is stopped too before agent clean.
 		systemctl stop nextgen-drain.service 2>/dev/null || true
 		killpoint stopped
@@ -541,7 +541,7 @@ install)
 	[ -f /etc/nextgen/backup.env ] || (umask 077 && printf 'NEXTGEN_BACKUP_TARGET=\n' >/etc/nextgen/backup.env)
 	systemctl daemon-reload
 	systemctl enable $UNITS $DRAIN >/dev/null 2>&1
-	systemctl enable nextgen-backup.timer >/dev/null 2>&1
+	systemctl enable nextgen-backup.timer nextgen-backup-request.path >/dev/null 2>&1
 	if [ "$live" = 1 ]; then
 		: >"$LIVE"
 		say "marked live: $LIVE"
@@ -563,7 +563,7 @@ install)
 	systemctl restart nextgen-agent.service nextgen-gateway.service
 	# start, not restart: on an upgrade it is already active, and this does nothing.
 	systemctl start $DRAIN
-	systemctl start nextgen-backup.timer
+	systemctl start nextgen-backup.timer nextgen-backup-request.path
 	say "installed and started: $UNITS $DRAIN"
 	;;
 join)
@@ -600,6 +600,8 @@ remove)
 	[ "${1:-}" = --purge ] && purge=1
 	[ -e "$LIVE" ] && die "refusing: $LIVE marks this machine live"
 	[ -e "$STAND" ] && [ "${NEXTGEN_STAND_DOWN:-0}" != 1 ] && die "refusing: the standing install is on this machine ($STAND); scripts/home-stand.sh down --yes removes it"
+	# The request's path unit first, so that nothing starts the store's backup during the removal.
+	systemctl disable --now nextgen-backup-request.path >/dev/null 2>&1 || true; rm -f /etc/systemd/system/nextgen-backup-request.path
 	# The drain after the agent: stopped then, it stops each instance within its grace.
 	for u in nextgen-backup.timer nextgen-backup.service $UNITS $DRAIN; do
 		systemctl disable --now "$u" >/dev/null 2>&1 || true

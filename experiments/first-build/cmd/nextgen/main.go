@@ -63,6 +63,21 @@ const (
 	exitRejected = 2
 )
 
+// `nextgen backup now` (plans/release-13.md, slice N), beside the backup modes the other files
+// add; this file's init runs after theirs, so it wraps them all.
+func init() {
+	prev := modes["backup"]
+	modes["backup"] = mode{
+		usage: prev.usage + "\n       nextgen " + cli.BackupNowUsage,
+		run: func(args []string) int {
+			if len(args) > 0 && args[0] == "now" {
+				return cli.BackupNow(args[1:])
+			}
+			return prev.run(args)
+		},
+	}
+}
+
 func main() {
 	if len(os.Args) < 2 {
 		usage()

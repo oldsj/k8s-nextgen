@@ -365,3 +365,64 @@ func FindSetPart(v store.View, k Kinds, rk kinds.KindRev, set BackupSet, node, s
 
 // Joined says whether the lead's run backs up more than one member: a set run.
 func (p SetPart) Joined() bool { return len(p.Members) > 1 }
+
+// BackupNowUnmounted is the reason a backup now of a volume that no workload mounts is refused:
+// nothing writes to it, and it is not backed up (release 11). It is P0526's seventh reason,
+// beside the six in kinds (release 13, N).
+const BackupNowUnmounted = "no workload mounts it, so it is not backed up"
+
+// WhyNotNow is why a backup of the member m cannot be taken now, in P0526's words, or "" when
+// it can (release 13, N; decision 11). The rules are FindSetPart's, with the volume's backup and
+// the target's: every workload that mounts it is held, which a volume restore does from its
+// first step to its last; it is being made from a backup; its backup is off; there is no target;
+// no node has made it; another store's backup holds its runs (R0308); or no workload mounts it.
+// The hold comes first, so the words name the held workloads whatever else is true. rk is the
+// volume_backup kind, self this store's identity and target the live backup target, if any.
+func WhyNotNow(v store.View, k Kinds, rk kinds.KindRev, m SetMember, self string, target BackupTarget, hasTarget bool) (string, error) {
+	id := m.Volume.ID
+	if m.AllHeld() {
+		var names []string
+		for _, w := range m.Mounters {
+			names = append(names, w.Object.Name)
+		}
+		slices.Sort(names)
+		return strings.Replace(kinds.BackupNowHeld, "%s", strings.Join(names, ", "), 1), nil
+	}
+	var rec store.Object
+	hasRec := false
+	if !rk.Kind.IsZero() {
+		var err error
+		if rec, hasRec, err = VolumeBackupRecord(v, rk.Kind, id); err != nil {
+			return "", err
+		}
+	}
+	if FStr(m.Kind, m.Volume, kinds.VolumeFromBackup) != "" && (!hasRec || Str(rk, rec, "made_from") == "") {
+		return kinds.BackupNowRestoring, nil
+	}
+	if FStr(m.Kind, m.Volume, kinds.VolumeBackup) == "off" {
+		return kinds.BackupNowOff, nil
+	}
+	if !hasTarget {
+		return kinds.BackupNowNoTarget, nil
+	}
+	vn, ok, err := VolumeNodeRecord(v, k, id)
+	if err != nil {
+		return "", err
+	}
+	if !ok || Str(k.VolumeNode, vn, "state") != "fixed" || Str(k.VolumeNode, vn, "contents") != "existing" {
+		return kinds.BackupNowNotMade, nil
+	}
+	foreign := func(s string) bool { return s != "" && s != "none" && s != self && s != target.Continues }
+	if hasRec && foreign(Str(rk, rec, "made_from_store")) && Str(rk, rec, "newest_at") == "" {
+		return kinds.BackupNowR0308, nil
+	}
+	if d, open, err := OpenDiagnosisOf(v, k, id, "R0308"); err != nil {
+		return "", err
+	} else if open && foreign(Facts(k, d)["store"]) && target.Object.Index.Compare(d.Index) <= 0 {
+		return kinds.BackupNowR0308, nil
+	}
+	if len(m.Mounters) == 0 {
+		return BackupNowUnmounted, nil
+	}
+	return "", nil
+}

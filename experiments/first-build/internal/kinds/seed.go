@@ -837,7 +837,7 @@ const backupTargetDiagnoses = `[
 // CodeBackupNow refuses `nextgen backup now` at once (plans/release-13.md, decisions 10 to 12,
 // [backup-now]): BackupNowRefused, with the volume and one of the BackupNow reasons. It is not
 // a diagnosis and not in the seed: an ask changes no object, so nothing is stored. Slice N
-// raises it; until then nothing does.
+// raises it (internal/view/backupset.go, WhyNotNow).
 const CodeBackupNow = "P0526"
 
 // BackupNowRefused and its reasons are P0526's words.

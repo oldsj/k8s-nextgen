@@ -111,6 +111,20 @@ const storeBackupKey = "store.backup"
 
 func backupRunKey(vol ident.ID) string { return "b:" + vol.String() }
 
+// askKey is the key of the asks of a backup now that name a volume (release 13, N).
+func askKey(vol ident.ID) string { return "a:" + vol.String() }
+
+// asked is every ask of a backup now that names the volume vol and has not lapsed (release 13,
+// N; decision 10): an observation, held by the control plane in memory and never in the store.
+// An ask that is taken invokes the controller again for each volume it names.
+func (in *invocation) asked(vol ident.ID) []evidence.Ask {
+	in.observe(evidence.ObsVolumeAsked, askKey(vol))
+	if in.c.o.Evidence == nil {
+		return nil
+	}
+	return in.c.o.Evidence.Asked(vol)
+}
+
 // backupRun is a volume's run as its node last reported it: one of the accessors through which
 // a controller's function learns what a node says (runtime.go). What-if does not evaluate this
 // controller, so no hypothesis is laid over it.
@@ -277,6 +291,9 @@ func (c *Controllers) backupVolume(in *invocation) error {
 	if !hasTarget {
 		return stop("there is no backup target, so no backup is ordered", "lifted")
 	}
+	// The asks of a backup now are read before anything else is waited for, so that every
+	// invocation that may order a run is invoked again by an ask (release 13, N).
+	asks := in.asked(o.ID)
 	node, contents := "", ""
 	if vn, ok, err := view.VolumeNodeRecord(v, k, o.ID); err != nil {
 		return err
@@ -318,6 +335,13 @@ func (c *Controllers) backupVolume(in *invocation) error {
 				lead = part.Lead.Volume.ID == o.ID
 				member = !lead && slices.ContainsFunc(part.Members, func(m view.SetMember) bool { return m.Volume.ID == o.ID })
 			}
+			if lead { // the lead orders for every member of its run, so their asks are its own
+				for _, m := range part.Members {
+					if m.Volume.ID != o.ID {
+						asks = append(asks, in.asked(m.Volume.ID)...)
+					}
+				}
+			}
 		}
 	}
 	now := in.wallNow()
@@ -330,6 +354,15 @@ func (c *Controllers) backupVolume(in *invocation) error {
 		failures = view.Int(rk, rec, "failures")
 		lastErr = view.Str(rk, rec, "last_error")
 		dueMs = view.Int(rk, rec, "due_ms")
+	}
+	// An ask of a backup now that the control plane took after this volume's last order makes a
+	// run owed now (release 13, N; decisions 10 and 12). A run in flight was ordered before it,
+	// so a second follows that one. The asks of a member of the lead's run count as the lead's.
+	var askers []string
+	for _, a := range asks {
+		if a.At.After(runAt) && !slices.Contains(askers, a.By) {
+			askers = append(askers, a.By)
+		}
 	}
 	// due is the wall time the newest good backup's next run is owed.
 	var due time.Time
@@ -558,8 +591,10 @@ func (c *Controllers) backupVolume(in *invocation) error {
 
 	// 2. A run ordered when owed, one at a time. A member of a set's run orders nothing; the
 	// lead orders when the first of the run's members is owed, and not before a quarter of a
-	// period after a failed run of any of them. (Slice N's ask, a backup now, would make the
-	// run owed here.)
+	// period after a failed run of any of them. An ask of a backup now newer than the last
+	// order makes the run owed at once (slice N). Nothing is ordered while held: while the
+	// volume is being made from a backup or is not yet made, while every workload that mounts
+	// it is held, while R0308 holds its runs, or while no workload mounts it.
 	if runID == "" && !held && !member {
 		next := due
 		var retry time.Time
@@ -591,6 +626,9 @@ func (c *Controllers) backupVolume(in *invocation) error {
 		if retry.After(next) {
 			next = retry
 		}
+		if len(askers) > 0 {
+			next = now
+		}
 		if now.Before(next) {
 			waits = append(waits, next)
 		} else {
@@ -616,6 +654,9 @@ func (c *Controllers) backupVolume(in *invocation) error {
 				for _, m := range ms {
 					d.Unchanged = append(d.Unchanged, admission.Unchanged{ID: m.id, Rev: m.rev})
 				}
+			}
+			if len(askers) > 0 {
+				said = append(said, "for a backup now asked by "+strings.Join(askers, ", "))
 			}
 		}
 	}

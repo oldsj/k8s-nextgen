@@ -65,7 +65,7 @@ echo "building nextgen for linux/$arch (release $rel, commit $commit)"
 
 H=$ROOT/scripts/home-trial
 for f in install.sh backup.sh nextgen-server.service nextgen-agent.service nextgen-gateway.service \
-	nextgen-drain.service nextgen-backup.service nextgen-backup.timer; do
+	nextgen-drain.service nextgen-backup.service nextgen-backup.timer nextgen-backup-request.path; do
 	[ -f "$H/$f" ] || die "missing $H/$f"
 	cp "$H/$f" "$B/lib/$f"
 done

@@ -996,6 +996,8 @@ func (c *Controllers) EvidenceChanged(ch evidence.Change) {
 		key = backupRunKey(ch.Volume)
 	case ch.Observation == evidence.ObsStoreBackup:
 		key = storeBackupKey
+	case ch.Observation == evidence.ObsVolumeAsked:
+		key = askKey(ch.Volume)
 	case ch.Instance.IsZero():
 		key = "v:" + ch.Node + "/" + ch.Volume.String()
 	}

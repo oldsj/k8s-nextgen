@@ -118,7 +118,7 @@ Each is a proposal for the owner to accept or not.
 >
 > **Consequences**
 >
-> - Two runs on one small virtual machine, unequal jobs: a start after a kill in 0.3 s against 3.0 to 3.2 s; 26 MiB resident after a write load against 74 to 94 MiB; a stripped binary of 8.6 MiB against 35.8 MiB. Throughput gave no winner: the machine's own noise was a factor of two, and the Rust core slows as its store grows, a defect not yet found.
+> - Two runs on one small virtual machine, unequal jobs: a start after a kill in 0.3 s against 3.0 to 3.2 s; 26 MiB resident after a write load against 74 to 94 MiB; a stripped binary of 8.6 MiB against 35.8 MiB. Throughput gave no winner: the machine's own noise was a factor of two, and the Rust core slowed as its store grew, a defect since found and fixed (the read held across the commit) and not measured again in the table.
 > - The store rests on `openraft`, a 0.x crate pinned to one version, with two fixes merged and not released.
 > - Builds are slower and the build folder larger.
 > - Two of the ten compile checks are the type system proper. The rest hold only while the gate runs them.

@@ -367,6 +367,8 @@ impl Admission {
                 enrol::next(&c, &lines, ms)
             })
             .map_err(|e| fault(&e))?;
+            // Let go of the read point before the commit, as a turn does.
+            drop(r);
             let Some(p) = next.proposal else {
                 // Said once a pass settles, so each enrolment says it once.
                 for n in &next.notes {
@@ -444,6 +446,10 @@ impl Admission {
                 let at = Turn { mode, input: &input, secret: secret.as_ref(), actor: who, seed: &self.inner.seed, ms, run, requests: &self.inner.requests };
                 evaluate_turn(&at, &*r, &self.inner.ledger)
             });
+            // The read point is let go before the commit, which the store tests by `base`. A
+            // reader held across the commit keeps SQLite's write-ahead log from restarting, and
+            // past 16 MiB of log the applier then checkpoints after every commit.
+            drop(r);
             let step = match step {
                 Ok(s) => s,
                 Err(e) => return fault(&e),

@@ -51,19 +51,23 @@ Slice S4, added on 13 December after the rest of this note. Three members of one
 | The leader cut off from the other two | Another led; the cut leader's read through the check answered 421; at the heal it followed |
 | A follower cut off for 4 s, then healed | The leader and the term were the same after: the cut follower raised no election |
 | A follower down until the leader's log floor passed its last entry | It caught up through one installed snapshot |
+| A follower killed during a snapshot install, at each of three points: after the received file, after the floor, after the database is replaced | At each kill the step reads what the folder held, so the kill is known to have landed there; each start came to the leader's digest. Added after the first runs, with its own figures below |
 | A follower started with an empty folder under its old id | It applied nothing while the other two took 2,835 writes: refused, see below |
 | A voter replaced | A fourth member started empty, was added as a learner, and took the refused member's place |
 | Every voter killed and started again | They started from the logs the installs left, and took more writes |
 
 **The break,** `break-ack-local`, the leader answering once its own log holds the write: the script fails, 649 acknowledged writes lost at the merge (778 in the builder's run), most of them from the leader that was cut off.
 
+**A kill during a snapshot install,** added to the same script as step 4b and run by the builder and by the merge: 26 rounds, 20 kills, 69,649 acknowledged at the merge (47,238 in the builder's run), 0 lost, 0 applied twice, digests equal. Its break, `break-install-order`, writes the floor after the database is replaced: a member killed between the two is refused at its start ("the log ends at 41680, below the state database's applied index 44384") and the script fails. A file not synced or not tested cannot be shown with a process kill, since the page cache outlives the process; that needs the power cut.
+
 **What the runs found, each fixed in the slice:**
 
 - **A stamp that went back halted every member.** A member's clock began from its own log at its start. One that started while another led stamped behind it once it led, the members halted at that entry, and a halted member halts again at the same committed entry: a store that could not start without repair. A leader now raises its clock to the newest stamp its log has taken before it stamps. The script without the new step passed three runs of three with the defect in; the step that makes a lagging member lead fails without the fix.
 - **A membership change answered "raft stopped".** The applier dropped the answer of an entry that is not a write, and the library takes that for a stopped member. One member never showed it, since a store of one is made without such an entry.
+- **A follower killed between receiving a snapshot and writing its floor could never start again.** The start counted the received file as evidence of how far the log had reached, and refused. Found by reading before the step's first run, then shown with the fix off. A received snapshot now carries a mark until its install is whole, and a start removes a marked snapshot that lies above the log's reach.
 - **A voter that lost its log is not caught up under its old id.** `openraft` 0.10.2 refuses a log that went back unless a setting is turned on that, in its own words, "adds no safety check": with three voters, a voter that lost its log and votes again can lose a committed entry. The setting stays off. The plan's row had assumed the member would be sent a snapshot again. The member says nothing of why it is stuck; the way back is the replace under a new id, which the script shows.
 
-**Not shown with three members:** three machines; a kill during a snapshot install; a power cut; the offline rebuild and verify on a log that an install started again above index 0; a commit record pending when an install resets the log. Seen once and not explained: a follower's write-ahead log passed 64 MiB in one of the builder's runs.
+**Not shown with three members:** three machines (the script's address mode is written and has never run); a power cut; a kill inside the receive or inside the snapshot count, which are not pause points; a snapshot of the member's own made between a receive and its install, which by reading would halt the install; the offline rebuild and verify on a log that an install started again above index 0; a commit record pending when an install resets the log. Seen once and not explained: a follower's write-ahead log passed 64 MiB in one of the builder's runs.
 
 ## What the independent check found
 
@@ -90,7 +94,7 @@ The lesson: recovery deleted the evidence. A fault script must also test the ste
 
 ## Not built, not shown
 
-- Three machines, and a kill during a snapshot install. Three members on one machine came later: see "Three members, on one machine".
+- Three machines. Three members on one machine, with a kill during a snapshot install, came later: see "Three members, on one machine".
 - A power cut. The power mode ran with a process kill only.
 - `--accept-log-loss`, and the rule for a member that lost entries.
 - Run by no script: the failures after acceptance (exits 1 and 4), a snapshot's chain and reach-back tests, the history prune, a reader past its budget.

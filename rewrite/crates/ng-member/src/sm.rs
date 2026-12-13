@@ -325,8 +325,13 @@ impl RaftStateMachine<TC> for Sm {
             .map_err(io::Error::other)?
             .map_err(|e| self.halt(format!("the snapshot to install: {e}")))?;
         let chain = m.chain.ok_or_else(|| self.halt("the snapshot to install names no chain".into()))?;
-        self.log.install_floor(last, chain).await.map_err(|e| self.halt(format!("the install's floor: {e}")))?;
-        crate::pause("install-floor");
+        // The floor is written before the database is replaced. The break of slice S4c writes
+        // it after, so a stop between the two leaves a database ahead of its log.
+        let floor_first = !cfg!(feature = "break-install-order");
+        if floor_first {
+            self.log.install_floor(last, chain).await.map_err(|e| self.halt(format!("the install's floor: {e}")))?;
+            crate::pause("install-floor");
+        }
         let (done, rx) = oneshot::channel();
         self.tx.send(Work::Install { path: path.clone(), done }).map_err(|_| self.halt("the applier has stopped".into()))?;
         let after = match rx.await {
@@ -341,6 +346,11 @@ impl RaftStateMachine<TC> for Sm {
         self.shared.change.store(after.change, Ordering::Release);
         self.shared.applied_next.store(last.index + 1, Ordering::Release);
         self.log.stats.raise_stamp(after.time, after.running);
+        if !floor_first {
+            crate::pause("install-replaced");
+            self.log.install_floor(last, chain).await.map_err(|e| self.halt(format!("the install's floor: {e}")))?;
+            crate::pause("install-floor");
+        }
         crate::pause("install-replaced");
         // The two newest snapshots that pass are kept, as after a snapshot made here.
         let name = ng_sqlstate::snap::SnapName { index: last.index, term: last.leader_id.term, db: path.clone(), sum: Some(path.with_extension("sum")) };

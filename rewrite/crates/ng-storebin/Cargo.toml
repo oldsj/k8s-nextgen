@@ -23,6 +23,8 @@ break-snapshot-sum = ["ng-member/break-snapshot-sum"]
 break-checkpointer-read = ["ng-member/break-checkpointer-read"]
 # PLAN.md, S4's break, passed through to the member: the leader answers on its own log alone.
 break-ack-local = ["ng-member/break-ack-local"]
+# The install's break, passed through to the member: the database replaced before the floor.
+break-install-order = ["ng-member/break-install-order"]
 
 # checks/deps.sh holds the edges between workspace crates and the bans on external ones.
 [dependencies]

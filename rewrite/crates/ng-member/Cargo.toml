@@ -21,6 +21,8 @@ break-checkpointer-read = ["ng-sqlstate/break-checkpointer-read"]
 # PLAN.md, S4's break: the leader answers once its own log has synced the entry, whether or not
 # another member holds it.
 break-ack-local = []
+# The break of S4's install step: the database is replaced before the log's floor is written.
+break-install-order = []
 
 # checks/deps.sh holds the edges between workspace crates and the bans on external ones.
 [dependencies]

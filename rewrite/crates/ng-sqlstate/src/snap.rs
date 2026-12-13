@@ -347,9 +347,16 @@ pub fn keep(snap: &Path, made: SnapName, meta: Meta) -> Result<Made, String> {
             gone.push(sum.clone());
         }
         gone.push(s.db.clone());
+        if is_received(s) {
+            gone.push(received_mark(s));
+        }
     }
     for (s, _) in &aside {
         set_aside(snap, s).map_err(e("set a snapshot aside"))?;
+    }
+    // A received snapshot kept here has been installed.
+    if is_received(&made) {
+        gone.push(received_mark(&made));
     }
     remove(snap, &gone).map_err(e("remove old snapshots"))?;
     Ok(Made { snap: made, meta, kept, aside, removed: gone.len() })
@@ -357,6 +364,20 @@ pub fn keep(snap: &Path, made: SnapName, meta: Meta) -> Result<Made, String> {
 
 /// The copy of a received snapshot being written.
 const RECEIVING: &str = "receiving.tmp";
+
+/// The file beside a received snapshot, `INDEX-TERM.received`, that says it came from another
+/// member and its install has not finished. A snapshot made here is of entries this member
+/// applied, so the log reached its index; a received one is not, and a start that finds one
+/// above the log's end knows the install stopped before its floor, not that the log lost its
+/// tail. `keep` removes it once the install has replaced the database.
+pub fn received_mark(s: &SnapName) -> PathBuf {
+    s.db.with_extension("received")
+}
+
+/// Whether `s` carries the mark of a received snapshot whose install has not finished.
+pub fn is_received(s: &SnapName) -> bool {
+    received_mark(s).exists()
+}
 
 /// Writes a snapshot received from another member into `snap` as `INDEX-TERM.db` with its sum,
 /// the way `make` writes its own: the copy written and synced under another name, renamed, the
@@ -384,7 +405,8 @@ pub fn receive(snap: &Path, index: u64, term: u64, bytes: &[u8], store: [u8; 16]
         return Ok(s);
     }
     // A copy or a sum of this name that is not whole goes first, the sum first.
-    remove(snap, &[sump.clone(), dbp.clone()]).map_err(e("remove a part-written snapshot"))?;
+    let markp = received_mark(&s);
+    remove(snap, &[sump.clone(), dbp.clone(), markp.clone()]).map_err(e("remove a part-written snapshot"))?;
     let tmp = snap.join(RECEIVING);
     remove(snap, std::slice::from_ref(&tmp)).map_err(e("remove an old received copy"))?;
     {
@@ -394,6 +416,9 @@ pub fn receive(snap: &Path, index: u64, term: u64, bytes: &[u8], store: [u8; 16]
     }
     let (size, sha) = file_sum(&tmp).map_err(e("hash the received copy"))?;
     fs::rename(&tmp, &dbp).map_err(e("rename the received copy"))?;
+    sync_dir(snap).map_err(e("sync the snapshot folder"))?;
+    // The mark is in place before the sum makes the snapshot whole.
+    File::create(&markp).and_then(|f| f.sync_all()).map_err(e("write the received mark"))?;
     sync_dir(snap).map_err(e("sync the snapshot folder"))?;
     let stmp = snap.join(format!("{name}.sum.tmp"));
     let mut f = File::create(&stmp).map_err(e("write the sum"))?;

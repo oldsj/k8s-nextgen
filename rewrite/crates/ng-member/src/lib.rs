@@ -73,6 +73,9 @@ pub fn features() -> Vec<&'static str> {
     if cfg!(feature = "break-ack-local") {
         v.push("break-ack-local");
     }
+    if cfg!(feature = "break-install-order") {
+        v.push("break-install-order");
+    }
     v
 }
 
@@ -559,6 +562,8 @@ struct Plan {
     source: Option<Source>,
     /// Snapshots to set aside, each with why.
     aside: Vec<(SnapName, String)>,
+    /// Received snapshots above the log's end: installs that stopped before their floor.
+    unfinished: Vec<SnapName>,
     /// The newest snapshot that stays.
     current: Option<Seen>,
     /// The time and running time of the log's last normal entry.
@@ -634,6 +639,13 @@ async fn accept(dir: &Path, config: MemberConfig, read: Option<ng_seglog::Loaded
         snap::set_aside(&sd, s).map_err(|e| failed(&format!("set snapshot {} aside", s.name()), e))?;
         changed.push(format!("set snapshot {} aside", s.name()));
         aside.push_str(&format!("; snapshot {} set aside: {why}", s.name()));
+    }
+    for s in &plan.unfinished {
+        let mut files: Vec<PathBuf> = s.sum.iter().cloned().collect();
+        files.extend([s.db.clone(), snap::received_mark(s)]);
+        snap::remove(&sd, &files).map_err(|e| failed(&format!("remove snapshot {}", s.name()), e))?;
+        changed.push(format!("removed snapshot {}, received for an install that stopped before its floor", s.name()));
+        aside.push_str(&format!("; snapshot {} removed: received for an install that stopped before its floor", s.name()));
     }
     let left = snap::leftovers(&sd).map_err(|e| failed("list the snapshots' leftovers", e))?;
     snap::remove(&sd, &left).map_err(|e| failed("remove the snapshots' leftovers", e))?;
@@ -776,6 +788,12 @@ impl Member {
         let snaps = snap::list(&sd).map_err(io)?;
         let plan = match &read {
             Some(l) => {
+                // A received snapshot above the log's end is an install that stopped before
+                // its floor (slice S4c). It is removed, not taken as evidence that the log
+                // lost its tail: the log and the database are as they were before it came.
+                let reach = l.last().map(|x| x.index).or(l.before.map(|b| b.index));
+                let (unfinished, snaps): (Vec<SnapName>, Vec<SnapName>) =
+                    snaps.iter().cloned().partition(|s| s.sum.is_some() && reach.is_none_or(|r| s.index > r) && snap::is_received(s));
                 let (good, mut aside) = look(l, &snaps);
                 let trust = decide(l, &probe, &dbp, &good)?;
                 let source = match &trust {
@@ -798,7 +816,7 @@ impl Member {
                 // The newest snapshot that stays: the one a rebuild uses, or the newest that
                 // passed its test.
                 let current = good.into_iter().find(|g| !aside.iter().any(|(s, _)| s.db == g.s.db));
-                Plan { trust, source, aside, current, stamp }
+                Plan { trust, source, aside, unfinished, current, stamp }
             }
             None if probe.anything() || !snaps.is_empty() => {
                 let found = [
@@ -814,7 +832,7 @@ impl Member {
                 .join(" and ");
                 return Err(StartRefusal::NoLog { found });
             }
-            None => Plan { trust: Trust::New, source: None, aside: Vec::new(), current: None, stamp: (0, 0) },
+            None => Plan { trust: Trust::New, source: None, aside: Vec::new(), unfinished: Vec::new(), current: None, stamp: (0, 0) },
         };
         ph.mark("database tested");
 

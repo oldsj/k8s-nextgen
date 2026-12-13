@@ -13,6 +13,14 @@
 #      are the same after the heal (pre-vote: the cut follower did not raise the term);
 #   4. a follower killed and kept down until the leader's log floor has passed the follower's last
 #      entry, then started: it must catch up through a snapshot sent to it (installed >= 1);
+#   4b. the same three times under load, the follower started with NG_PAUSE at one of the
+#      install's three points in turn (install-file: the received snapshot written, before the
+#      log's floor; install-floor: the floor written, before the database is replaced;
+#      install-replaced: the database replaced, before the older snapshots are sorted), killed
+#      with kill -9 once it says it paused, its folder read, and started with no pause: it must
+#      come to the leader's digest. The line says what the folder held at the kill (the
+#      snapshots, the received mark, the log's head and segments, the database's applied index)
+#      and what the start did with it;
 #   5. a follower killed, its folder removed, and started with nothing under its old id: it must
 #      apply nothing, since openraft refuses a log that went back (a voter that lost its log can
 #      lose a committed entry if it votes again), while the other two go on;
@@ -33,18 +41,32 @@
 # own log has synced it. In step 2 the cut leader then acknowledges writes no other member holds,
 # which are gone after the heal, and the check fails.
 #
+# Step 4b's break is ngstore built with --features break-install-order: the install replaces the
+# database before it writes the log's floor. Killed at install-replaced, the member holds a
+# database ahead of its log, its start refuses it, and the step fails.
+#
 # Namespaces (the default): needs root, ip (iproute2), nft, curl, timeout, awk and od. It makes
 # the namespaces PREFIX0 (a bridge, and where the load client and curl run) and PREFIX1 to
 # PREFIX3 (one member each), joined by veth links, all inside those namespaces; it removes them
 # at the end and before it starts. Nothing else on the machine is changed. Member N listens at
 # SUBNET.N, HTTP on port 8000+ID and raft on 7000+ID.
 #
-# Addresses (--hosts A,B,C): three machines, for slice S5. Not built: the script refuses it. The
-# places that differ are on, cut, heal and the folder a check reads, below.
+# Addresses (--hosts A,B,C): three machines, for slice S5. WRITTEN AND NOT RUN: no run of this
+# mode has been made, and it needs one before any line of it is believed. A, B and C are each an
+# IPv4 address the other two reach, and an ssh destination that runs `sudo -n` without a
+# password; NG_SSH in the environment is the ssh command, split on spaces (default "ssh"). The
+# script runs on a fourth machine, which runs the load client and curl, keeps the
+# acknowledgement files and runs the end's check; it needs curl, timeout, awk, od and ssh. Each
+# of the three needs nft, and ngstore at the same path as --ngstore here; DIR on each holds its
+# members' folders and logs, and is removed first. Member N runs on the Nth address, member 4
+# beside the member it replaces, at that address, HTTP on port 8000+ID and raft on 7000+ID. The
+# places that differ: on, the cut and the heal (nft over ssh), launch, alive and kill9 (the
+# process on the machine, by its id), the member's log and folder (read over ssh), and the end's
+# check (the leader's state database copied here first). DIR must hold no space.
 #
 # NG_PAUSE for a member: PAUSE_ID=N PAUSE=POINT in the environment starts member N with
 # NG_PAUSE=POINT each time (the install's points are install-file, install-floor and
-# install-replaced), for a run by hand; the six steps do not use it.
+# install-replaced), for a run by hand; only step 4b uses the switch itself.
 #
 # Usage: fault-three.sh --data DIR [--clients 16] [--seconds 3] [--prefix ngft] [--subnet 10.231.7]
 #            [--ngstore PATH] [--loadgen PATH] [--hosts A,B,C]
@@ -89,21 +111,63 @@ fail() {
 }
 say() { echo "fault-three: $*"; }
 
-[ -z "$HOSTS" ] || fail "--hosts (three machines) is slice S5 and not built"
 [ "${#PFX}" -le 10 ] || fail "--prefix is at most 10 characters (an interface name is at most 15)"
-[ "$(id -u)" = 0 ] || fail "namespaces need root"
-for tool in ip nft curl timeout awk od; do
+case $DATA in *' '*) fail "DIR must hold no space" ;; esac
+declare -A H
+if [ -n "$HOSTS" ]; then
+    MODE=hosts
+    IFS=, read -r h1 h2 h3 extra <<<"$HOSTS"
+    [ -n "${h3:-}" ] && [ -z "${extra:-}" ] || fail "--hosts takes three addresses, A,B,C"
+    H[1]=$h1
+    H[2]=$h2
+    H[3]=$h3
+    read -ra SSH <<<"${NG_SSH:-ssh}"
+    need="curl timeout awk od ${SSH[0]}"
+else
+    MODE=namespaces
+    [ "$(id -u)" = 0 ] || fail "namespaces need root"
+    need="ip nft curl timeout awk od"
+fi
+for tool in $need; do
     command -v "$tool" >/dev/null 2>&1 || { echo "fault-three: $tool not found"; echo "FAIL"; exit 2; }
 done
 [ -x "$NGSTORE" ] || { echo "fault-three: ngstore not found at '$NGSTORE' (--ngstore or NGSTORE)"; echo "FAIL"; exit 2; }
 [ -x "$LOADGEN" ] || { echo "fault-three: loadgen not found at '$LOADGEN' (--loadgen or LOADGEN)"; echo "FAIL"; exit 2; }
 
 hex16() { od -An -tx1 -N16 /dev/urandom | tr -d ' \n'; }
-HUB=(ip netns exec "${PFX}0")
+if [ "$MODE" = hosts ]; then HUB=(); else HUB=(ip netns exec "${PFX}0"); fi
+
+# hsh N SNIPPET: runs a one-line shell snippet as root at place N: over ssh on the Nth machine,
+# or here, where every namespace shares the files. rsh ID SNIPPET: at member ID's place.
+hsh() {
+    if [ "$MODE" = hosts ]; then
+        "${SSH[@]}" -n "${H[$1]}" "sudo -n bash -c $(printf %q "$2")"
+    else
+        bash -c "$2"
+    fi
+}
+rsh() { hsh "${WHERE[$1]}" "$2"; }
+# addr_of N: the address of place N.
+addr_of() { if [ "$MODE" = hosts ]; then echo "${H[$1]#*@}"; else echo "$SUBNET.$1"; fi; }
+# mlog ID: member ID's log.
+mlog() { if [ "$MODE" = hosts ]; then rsh "$1" "cat $DATA/m$1.log"; else cat "$DATA/m$1.log"; fi; }
+# alive ID: whether member ID's process runs.
+alive() {
+    [ -n "${PID[$1]:-}" ] || return 1
+    if [ "$MODE" = hosts ]; then rsh "$1" "kill -0 ${PID[$1]}" 2>/dev/null; else kill -0 "${PID[$1]}" 2>/dev/null; fi
+}
 
 # ---- the places: namespace N (1 to 3), its address, what runs there ----
 net_down() {
     local n
+    if [ "$MODE" = hosts ]; then
+        # A member of an earlier run on DIR, and a cut left by one ([r] so pkill does not match
+        # the shell that runs it).
+        for n in 1 2 3; do
+            hsh "$n" "pkill -9 -f '[r]un --dir $DATA/m'; nft delete table inet ${PFX}cut 2>/dev/null; true"
+        done
+        return 0
+    fi
     for n in 0 1 2 3; do
         # Whatever still runs in a namespace would outlive it, so it is killed first.
         ip netns pids "$PFX$n" 2>/dev/null | xargs -r kill -9 2>/dev/null
@@ -114,6 +178,13 @@ net_down() {
 net_up() {
     local n
     net_down
+    if [ "$MODE" = hosts ]; then
+        for n in 1 2 3; do
+            hsh "$n" "command -v nft >/dev/null && test -x $NGSTORE && rm -rf $DATA && mkdir -p $DATA" ||
+                fail "machine $n (${H[$n]}): no ssh with sudo -n, no nft, no ngstore at $NGSTORE, or DIR not made"
+        done
+        return 0
+    fi
     ip netns add "${PFX}0" || fail "cannot make namespace ${PFX}0"
     "${HUB[@]}" ip link set lo up
     "${HUB[@]}" ip link add "${PFX}br" type bridge || fail "cannot make the bridge"
@@ -130,12 +201,21 @@ net_up() {
         ip netns exec "$PFX$n" ip link set lo up
     done
 }
-on() { local n=$1; shift; ip netns exec "$PFX$n" "$@"; }
-# cut_off N: drops what namespace N sends to the other members' addresses and what it gets from them.
+# on N CMD...: runs CMD at place N, its standard input passed on.
+on() {
+    local n=$1
+    shift
+    if [ "$MODE" = hosts ]; then
+        "${SSH[@]}" "${H[$n]}" "sudo -n $(printf '%q ' "$@")"
+    else
+        ip netns exec "$PFX$n" "$@"
+    fi
+}
+# cut_off N: drops what place N sends to the other members' addresses and what it gets from them.
 # The hub (the load client) still reaches it.
 cut_off() {
     local n=$1 others="" j
-    for j in 1 2 3; do [ "$j" != "$n" ] && others="$others${others:+, }$SUBNET.$j"; done
+    for j in 1 2 3; do [ "$j" != "$n" ] && others="$others${others:+, }$(addr_of "$j")"; done
     on "$n" nft -f - <<EOF || fail "the cut of $n could not be made"
 table inet ${PFX}cut {
   chain in { type filter hook input priority 0; policy accept; ip saddr { $others } drop; }
@@ -155,15 +235,26 @@ KIND=$(hex16)
 ROUND=0
 KILLS=0
 VOTERS="1 2 3"
-http_of() { echo "$SUBNET.${WHERE[$1]}:$((8000 + $1))"; }
-raft_of() { echo "$SUBNET.${WHERE[$1]}:$((7000 + $1))"; }
+http_of() { echo "$(addr_of "${WHERE[$1]}"):$((8000 + $1))"; }
+raft_of() { echo "$(addr_of "${WHERE[$1]}"):$((7000 + $1))"; }
 url_of() { echo "http://$(http_of "$1")"; }
 
-# launch ID [flags]: starts member ID in namespace WHERE[ID] on its folder.
+# launch ID [flags]: starts member ID in namespace WHERE[ID] on its folder. PAUSE_NOW=POINT
+# before the call starts it with NG_PAUSE=POINT this once (step 4b).
 launch() {
-    local id=$1 pause=""
+    local id=$1 pause=${PAUSE_NOW:-}
     shift
-    [ "${PAUSE_ID:-}" = "$id" ] && pause=${PAUSE:-}
+    [ -z "$pause" ] && [ "${PAUSE_ID:-}" = "$id" ] && pause=${PAUSE:-}
+    if [ "$MODE" = hosts ]; then
+        # Started in the background on its machine, its output to its log there; sh prints the
+        # process id, and nohup and env exec, so it is ngstore's.
+        local cmd
+        cmd="cd / && nohup env ${pause:+NG_PAUSE=$pause} $(printf '%q ' "$NGSTORE" run --dir "$(dir_of "$id")" --id "$id" \
+            --listen "$(http_of "$id")" --raft "$(raft_of "$id")" --store "$STORE" "$@")>>$DATA/m$id.log 2>&1 </dev/null & echo \$!"
+        PID[$id]=$(rsh "$id" "$cmd")
+        [ -n "${PID[$id]}" ] || fail "member $id was not started on machine ${WHERE[$id]}"
+        return 0
+    fi
     # Not through on(): a function sent to the background runs in a subshell, and $! would be
     # that subshell. ip netns exec and env both exec, so here $! is ngstore's process.
     ip netns exec "$PFX${WHERE[$id]}" env ${pause:+NG_PAUSE=$pause} "$NGSTORE" run --dir "$(dir_of "$id")" --id "$id" \
@@ -180,7 +271,7 @@ ready() {
             printf '%s' "$st" | grep -q '"halted":null' && return 0
             fail "member $id halted: $st"
         fi
-        kill -0 "${PID[$id]}" 2>/dev/null || fail "member $id ended at its start; see $DATA/m$id.log: $(tail -n 3 "$DATA/m$id.log")"
+        alive "$id" || fail "member $id ended at its start; see $DATA/m$id.log: $(mlog "$id" | tail -n 3)"
         [ "$n" -ge 2400 ] && fail "member $id did not serve its status 240 s after a start"
         sleep 0.1
         n=$((n + 1))
@@ -189,26 +280,39 @@ ready() {
 kill9() {
     local id=$1
     [ -n "${PID[$id]:-}" ] || return 0
-    kill -9 "${PID[$id]}" 2>/dev/null
-    wait "${PID[$id]}" 2>/dev/null
+    if [ "$MODE" = hosts ]; then
+        local n=0
+        rsh "$id" "kill -9 ${PID[$id]}" 2>/dev/null
+        while alive "$id"; do
+            [ "$n" -ge 50 ] && fail "member $id did not end 10 s after kill -9"
+            sleep 0.2
+            n=$((n + 1))
+        done
+    else
+        kill -9 "${PID[$id]}" 2>/dev/null
+        wait "${PID[$id]}" 2>/dev/null
+    fi
     PID[$id]=""
     KILLS=$((KILLS + 1))
 }
 stop_clean() {
     local id=$1 out n=0
     out=$(timeout 150 "${HUB[@]}" "$LOADGEN" stop --url "$(url_of "$id")" 2>&1) || fail "the clean stop of member $id failed: $out"
-    while kill -0 "${PID[$id]}" 2>/dev/null; do
+    while alive "$id"; do
         [ "$n" -ge 300 ] && fail "member $id did not end after its clean stop"
         sleep 0.1
         n=$((n + 1))
     done
-    wait "${PID[$id]}" 2>/dev/null
+    [ "$MODE" = hosts ] || wait "${PID[$id]}" 2>/dev/null
     PID[$id]=""
 }
 cleanup() {
     local id
     [ -n "${LPID:-}" ] && kill "$LPID" 2>/dev/null
-    for id in "${!PID[@]}"; do [ -n "${PID[$id]}" ] && kill -9 "${PID[$id]}" 2>/dev/null; done
+    for id in "${!PID[@]}"; do
+        [ -n "${PID[$id]}" ] || continue
+        if [ "$MODE" = hosts ]; then rsh "$id" "kill -9 ${PID[$id]}" 2>/dev/null; else kill -9 "${PID[$id]}" 2>/dev/null; fi
+    done
     wait 2>/dev/null
     net_down
 }
@@ -274,11 +378,62 @@ end_load() {
 acks_of() { grep -o 'acknowledged=[0-9]* unknown=[0-9]* failed=[0-9]*' "$DATA/acks/round-$ROUND.out"; }
 rand_pause() { awk -v s="$RANDOM" 'BEGIN { srand(s); printf "%.2f", 0.3 + rand() * 1.7 }'; }
 
+# same_digests WHAT: waits up to 30 s until every voter serves the same digest at the same index.
+same_digests() {
+    local n=0 ds id
+    while :; do
+        ds=""
+        for id in $VOTERS; do ds="$ds$(timeout 30 "${HUB[@]}" "$LOADGEN" digest --url "$(url_of "$id")" 2>/dev/null)"$'\n'; done
+        [ "$(printf '%s' "$ds" | sort -u | grep -c .)" = 1 ] && break
+        [ "$n" -ge 60 ] && { printf '%s' "$ds" | sed 's/^/fault-three: digest /'; fail "$1: the voters' digests are not equal 30 s after the load"; }
+        sleep 0.5
+        n=$((n + 1))
+    done
+    say "$1: every voter: $(printf '%s' "$ds" | head -n 1)"
+}
+
+# push_floor F WHAT: kills follower F of leader L and writes, a snapshot on the leader after each
+# round, until the leader's log floor has passed F's last entry. Sets FL and floor.
+push_floor() {
+    local f=$1 tries=0
+    FL=$(field "$f" last_log)
+    kill9 "$f"
+    while :; do
+        floor=$(field "$L" floor)
+        [ -n "$floor" ] && [ "$floor" != null ] && [ "$floor" -gt "${FL:-0}" ] && return 0
+        [ "$tries" -ge 30 ] && fail "$2: the leader's floor has not passed $FL after 30 rounds (floor ${floor:-?})"
+        start_load "$EACH"
+        end_load
+        "${HUB[@]}" curl -s -m 60 -X POST "$(url_of "$L")/snapshot" >/dev/null
+        tries=$((tries + 1))
+    done
+}
+
+# Read as root at the member's place while it is down, changing nothing in its folder:
+# snaps_of ID: its whole snapshots, INDEX-TERM each, "+received" when the received mark is there.
+snaps_of() {
+    rsh "$1" "d=$(dir_of "$1")/snap; "'out=; for s in "$d"/*.sum; do [ -e "$s" ] || continue; n=$(basename "$s" .sum); [ -e "$d/$n.db" ] || continue; out="$out${out:+ }$n"; [ -e "$d/$n.received" ] && out="$out+received"; done; echo "${out:-none}"'
+}
+# head_of ID: the first and last segment its log's head names.
+head_of() { rsh "$1" "grep -o 'first=[0-9]* last=[0-9]*' $(dir_of "$1")/log/head 2>/dev/null || echo none"; }
+# segs_of ID: the numbers of the segments in its log folder.
+segs_of() {
+    rsh "$1" "find $(dir_of "$1")/log -maxdepth 1 -name '*.seg' -printf '%f\n'"' | sed "s/\.seg\$//; s/^0*\([0-9]\)/\1/" | sort -n | paste -sd, -'
+}
+# db_index_of ID: its state database's applied index, read from a copy of the database and its
+# write-ahead log, so that nothing in the folder is opened.
+db_index_of() {
+    local d p
+    d=$(dir_of "$1")
+    p="$DATA/peek$1"
+    rsh "$1" "rm -rf $p; mkdir -p $p; if cp $d/state.db $p/state.db 2>/dev/null; then [ -e $d/state.db-wal ] && cp $d/state.db-wal $p/; $NGSTORE digest --db $p/state.db 2>/dev/null | grep -o 'index=[0-9]*' | cut -d= -f2 | grep . || echo unreadable; else echo none; fi; rm -rf $p"
+}
+
 # ---- the run ----
 rm -rf "$DATA"
 mkdir -p "$DATA/acks" || { echo "fault-three: cannot make $DATA"; echo "FAIL"; exit 2; }
 net_up
-say "store $STORE; namespaces ${PFX}0 to ${PFX}3"
+if [ "$MODE" = hosts ]; then say "store $STORE; machines ${H[1]} ${H[2]} ${H[3]}"; else say "store $STORE; namespaces ${PFX}0 to ${PFX}3"; fi
 for id in 1 2 3; do WHERE[$id]=$id; done
 launch 1 --init "1=$(raft_of 1),2=$(raft_of 2),3=$(raft_of 3)"
 launch 2
@@ -352,7 +507,7 @@ LPID=""
 for id in $VOTERS; do
     [ -n "${PID[$id]:-}" ] || continue
     h=$(field "$id" halted)
-    [ "$h" = null ] || fail "1b: member $id halted after member $F came to lead: ${h:-no status; its log: $(tail -n 1 "$DATA/m$id.log")}"
+    [ "$h" = null ] || fail "1b: member $id halted after member $F came to lead: ${h:-no status; its log: $(mlog "$id" | tail -n 1)}"
 done
 [ "$st" -eq 0 ] || fail "1b round $ROUND: the load client ended $st: $(tail -n 3 "$DATA/acks/round-$ROUND.out")"
 for id in $VOTERS; do
@@ -402,18 +557,7 @@ say "3 round $ROUND: follower $F cut off for 4 s and healed; leader $L and term 
 # 4. A member down past the floor.
 L=$(wait_leader $VOTERS) || fail "no leader among $VOTERS in 30 s"
 F=$(followers_of "$L" $VOTERS | head -n 1)
-FL=$(field "$F" last_log)
-kill9 "$F"
-tries=0
-while :; do
-    floor=$(field "$L" floor)
-    [ -n "$floor" ] && [ "$floor" != null ] && [ "$floor" -gt "${FL:-0}" ] && break
-    [ "$tries" -ge 30 ] && fail "4: the leader's floor has not passed $FL after 30 rounds (floor ${floor:-?})"
-    start_load "$EACH"
-    end_load
-    "${HUB[@]}" curl -s -m 60 -X POST "$(url_of "$L")/snapshot" >/dev/null
-    tries=$((tries + 1))
-done
+push_floor "$F" 4
 WANT=$(field "$L" last_log)
 start_load "$EACH"
 launch "$F"
@@ -423,6 +567,65 @@ end_load
 inst=$(field "$F" installed)
 [ "${inst:-0}" -ge 1 ] || fail "4: member $F caught up past the floor with no snapshot installed"
 say "4 round $ROUND: follower $F down at $FL until the leader's floor passed it ($floor); caught up to $WANT with $inst snapshot(s) installed; $(acks_of)"
+
+# 4b. A follower killed during a snapshot install, at each of the install's three points, under
+# load, and started again with no pause. The install writes the received snapshot (its copy, a
+# received mark, its sum), then the log's floor (a new segment after the snapshot's entry, which
+# the head names alone), then replaces the database. Before each kill the line says what the
+# folder held, so it shows the kill landed at that point; after, what the start did with it. The
+# member must come to the leader's digest.
+k=0
+for point in install-file install-floor install-replaced; do
+    k=$((k + 1))
+    L=$(wait_leader $VOTERS) || fail "no leader among $VOTERS in 30 s"
+    F=$(followers_of "$L" $VOTERS | sed -n "$(( (k + 1) % 2 + 1 ))p")
+    push_floor "$F" "4b $point"
+    h0=$(head_of "$F")
+    s0=$(snaps_of "$F")
+    n0=$(mlog "$F" | wc -l)
+    start_load $((EACH * 3))
+    PAUSE_NOW=$point launch "$F"
+    n=0
+    until mlog "$F" | tail -n +"$((n0 + 1))" | grep -q "ng-member: paused at $point"; do
+        alive "$F" || fail "4b $point: member $F ended before it paused: $(mlog "$F" | tail -n 3)"
+        [ "$n" -ge 300 ] && fail "4b $point: member $F did not reach $point in 60 s"
+        sleep 0.2
+        n=$((n + 1))
+    done
+    kill9 "$F"
+    h1=$(head_of "$F")
+    s1=$(snaps_of "$F")
+    g1=$(segs_of "$F")
+    d1=$(db_index_of "$F")
+    # The received snapshot: the one marked received.
+    r=$(printf '%s\n' $s1 | grep '+received$' | head -n 1 | sed 's/+received$//')
+    [ -n "$r" ] || fail "4b $point: no received snapshot in member $F's folder at the kill (snapshots $s1)"
+    ri=${r%-*}
+    # Each point's own write is there; the order of the writes is not asserted, so that the
+    # break (the floor after the replace) is met by the start, not here.
+    case $point in
+        install-file)
+            [ "$h1" = "$h0" ] || fail "4b $point: the log's head changed before the floor ($h0, then $h1)"
+            [ "$d1" != unreadable ] && [ "$d1" != none ] && [ "$d1" -lt "$ri" ] || fail "4b $point: the database is at $d1, not below snapshot $r"
+            ;;
+        install-floor)
+            [ "$h1" != "$h0" ] || fail "4b $point: the log's head is unchanged ($h1) at the floor"
+            ;;
+        install-replaced)
+            [ "$d1" = "$ri" ] || fail "4b $point: the database is at $d1, not at snapshot $r"
+            ;;
+    esac
+    held="snapshots $s1 (before: $s0); the log's head $h1 (before: $h0), segment files in the log folder: $g1; the database applied through $d1"
+    n1=$(mlog "$F" | wc -l)
+    launch "$F"
+    ready "$F"
+    WANT=$(field "$L" last_log)
+    caught_up "$F" "$WANT"
+    end_load
+    st=$(mlog "$F" | tail -n +"$((n1 + 1))" | grep 'ngstore: start:' | tail -n 1 | sed 's/^ngstore: start: //')
+    same_digests "4b $point"
+    say "4b $point round $ROUND: follower $F down at $FL past the leader's floor ($floor), started paused at $point and killed there; it held: $held; started again: $st; caught up to $WANT, $(field "$F" installed) snapshot(s) installed since; $(acks_of)"
+done
 
 # 5. A member with an empty folder under its old id. It is not caught up: openraft keeps the
 # leader's record of what the member held (Config::allow_log_reversion is off), since a voter
@@ -434,7 +637,7 @@ F=$(followers_of "$L" $VOTERS | tail -n 1)
 start_load $((EACH * 2))
 sleep 0.5
 kill9 "$F"
-rm -rf "$(dir_of "$F")"
+rsh "$F" "rm -rf $(dir_of "$F")"
 launch "$F"
 ready "$F"
 end_load
@@ -465,19 +668,6 @@ got=$(voters_of "$L")
 [ "$got" = "$NEW" ] || fail "6: the leader's voters are $got, not $NEW"
 say "6 round $ROUND: member 4 added as a learner and made a voter in $F's place; voters $got; $(acks_of)"
 
-# same_digests WHAT: waits up to 30 s until every voter serves the same digest at the same index.
-same_digests() {
-    local n=0 ds id
-    while :; do
-        ds=""
-        for id in $VOTERS; do ds="$ds$(timeout 30 "${HUB[@]}" "$LOADGEN" digest --url "$(url_of "$id")" 2>/dev/null)"$'\n'; done
-        [ "$(printf '%s' "$ds" | sort -u | grep -c .)" = 1 ] && break
-        [ "$n" -ge 60 ] && { printf '%s' "$ds" | sed 's/^/fault-three: digest /'; fail "$1: the voters' digests are not equal 30 s after the load"; }
-        sleep 0.5
-        n=$((n + 1))
-    done
-    say "$1: every voter: $(printf '%s' "$ds" | head -n 1)"
-}
 same_digests "after step 6"
 
 # 7. Every voter killed and started again: a member that took a snapshot from another starts
@@ -495,10 +685,16 @@ same_digests "at the end"
 L=$(wait_leader $VOTERS) || fail "no leader among $VOTERS in 30 s"
 for id in $(followers_of "$L" $VOTERS) "$L"; do stop_clean "$id"; done
 for id in $VOTERS; do
-    d=$("$NGSTORE" digest --db "$(dir_of "$id")/state.db" 2>&1) || fail "member $id's digest after its stop: $d"
+    d=$(rsh "$id" "$NGSTORE digest --db $(dir_of "$id")/state.db 2>&1") || fail "member $id's digest after its stop: $d"
     say "member $id stopped: $d"
 done
-"$NGSTORE" check --db "$(dir_of "$L")/state.db" --actor "$ACTOR" --tenant "$TENANT" --unrecorded 0 \
+# The leader's database, read here: in place, or copied from its machine.
+END_DB="$(dir_of "$L")/state.db"
+if [ "$MODE" = hosts ]; then
+    END_DB="$DATA/end-state.db"
+    rsh "$L" "cat $(dir_of "$L")/state.db" >"$END_DB" || fail "the leader's database was not copied from machine ${WHERE[$L]}"
+fi
+"$NGSTORE" check --db "$END_DB" --actor "$ACTOR" --tenant "$TENANT" --unrecorded 0 \
     "$DATA"/acks/round-*.txt >"$DATA/check.txt" 2>&1
 checked=$?
 grep -E '^(LOST|TWICE|WRONG|COUNT|UNRECORDED)' "$DATA/check.txt" | head -n 10 | sed 's/^/fault-three: /'
@@ -507,7 +703,7 @@ say "$summary"
 acked=$(cat "$DATA"/acks/round-*.txt | grep -c '^A ')
 lost=$(printf '%s\n' "$summary" | grep -o 'lost=[0-9]*' | cut -d= -f2)
 twice=$(printf '%s\n' "$summary" | grep -o 'twice=[0-9]*' | cut -d= -f2)
-line="mode=namespaces rounds=$ROUND kills=$KILLS acknowledged=$acked lost=${lost:-?} twice=${twice:-?} digests=equal voters=$(echo $VOTERS | tr ' ' ',')"
+line="mode=$MODE rounds=$ROUND kills=$KILLS acknowledged=$acked lost=${lost:-?} twice=${twice:-?} digests=equal voters=$(echo $VOTERS | tr ' ' ',')"
 if [ "$checked" -eq 0 ]; then
     echo "PASS $line"
 else

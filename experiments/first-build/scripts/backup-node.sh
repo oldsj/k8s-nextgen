@@ -3,7 +3,16 @@
 # "Build log: L3"). On a real node, with `nextgen agent backup`, which runs one backup with the
 # code the agent runs for an order and needs no control plane.
 #
-#   BACKUP_SSH="ssh -F CONFIG HOST" BACKUP_VG=VG scripts/backup-node.sh [restore]
+#   BACKUP_SSH="ssh -F CONFIG HOST" BACKUP_VG=VG scripts/backup-node.sh [restore|withdraw]
+#
+# With `withdraw` it runs, in place of either, the node's stop of a run whose order was withdrawn
+# (plans/release-11.md, "Build log: the node stops a withdrawn backup"), with the target declared
+# as `restore` declares it: a run in flight when a hold begins on the volume's one workload is
+# stopped on the node and leaves no backup at the target; after the lift the next run is good with
+# no command, and a volume made from_backup newest takes that backup; a run whose order stays in a
+# new set goes on to its end. A run is held open by stopping the target (SIGSTOP of the REST server)
+# once restic works in the run's snapshot, as L3.3 does. It needs about 3 GiB in the volume group:
+# without BACKUP_VG the loop device is 4096 MiB unless BACKUP_VG_MIB says otherwise.
 #
 # With `restore` it runs slice L5 in place of L3's steps: the node makes a volume from a backup
 # ("Build log: L5"), and the real node's half of slice L6 ("Build log: bakL6b"). The target is
@@ -63,7 +72,9 @@ IMAGE=docker.io/library/postgres:17.12-alpine3.25
 # ---- the laptop's half ----
 if [ "${BACKUP_INSIDE:-0}" != 1 ]; then
 	MODE=${1:-backup}
-	case $MODE in backup | restore) ;; *) say "usage: scripts/backup-node.sh [restore]" >&2; exit 1 ;; esac
+	case $MODE in backup | restore | withdraw) ;; *) say "usage: scripts/backup-node.sh [restore|withdraw]" >&2; exit 1 ;; esac
+	VGMIB=${BACKUP_VG_MIB:-1024}
+	[ "$MODE" = withdraw ] && VGMIB=${BACKUP_VG_MIB:-4096}
 	[ -n "${BACKUP_SSH:-}" ] || { say "SKIP backup-node: BACKUP_SSH is not set: no test machine"; exit 0; }
 	H=$BACKUP_SSH
 	SU="S=''; [ \"\$(id -u)\" = 0 ] || S='sudo -n';"
@@ -87,7 +98,7 @@ if [ "${BACKUP_INSIDE:-0}" != 1 ]; then
 		$H "cat > $RD/writer.json" <"$EX/writer.json" || { say "FAIL: copying to the machine" >&2; rm -rf "$W"; exit 1; }
 	rm -rf "$W"
 	say "running on the machine named by BACKUP_SSH ($ARCH), in $RD"
-	$H "$SU \$S env BACKUP_INSIDE=1 BACKUP_MODE=$MODE NEXTGEN=$RD/bin/nextgen TMPDIR=$RD BACKUP_VG=${BACKUP_VG:-} BACKUP_VG_MIB=${BACKUP_VG_MIB:-1024} BACKUP_MEASURE_MIB=${BACKUP_MEASURE_MIB:-0} bash $RD/backup-node.sh"
+	$H "$SU \$S env BACKUP_INSIDE=1 BACKUP_MODE=$MODE NEXTGEN=$RD/bin/nextgen TMPDIR=$RD BACKUP_VG=${BACKUP_VG:-} BACKUP_VG_MIB=$VGMIB BACKUP_MEASURE_MIB=${BACKUP_MEASURE_MIB:-0} bash $RD/backup-node.sh"
 	rc=$?
 	if [ "$rc" = 0 ]; then
 		$H "$SU \$S rm -rf $RD" && say "removed $RD on the machine"
@@ -226,7 +237,7 @@ CRED=$WORK/cred
 RPORT=$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 mkdir -p "$WORK/target"
 RSTLS="" CAOPT="" RBASE=http://127.0.0.1:$RPORT/$RUSER
-if [ "$MODE" = restore ]; then
+if [ "$MODE" != backup ]; then
 	# The target the control plane names must be https (R0903): a certificate for 127.0.0.1, its
 	# own authority, which the backup target declares as ca and the agent gives restic.
 	openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=backup-node-target \
@@ -238,7 +249,7 @@ RSPID=$!
 REPO=$RBASE/root-$T-pg-data
 # With restore, the repository the control plane names for root/home's pg-data (one path segment
 # below the target's address: the tenant's path with "." for "/", a ".", the volume's name).
-[ "$MODE" = restore ] && REPO=$RBASE/root.$T.pg-data
+[ "$MODE" != backup ] && REPO=$RBASE/root.$T.pg-data
 STORE=$(cat /proc/sys/kernel/random/uuid)
 
 # The volume group.
@@ -306,9 +317,9 @@ VID=$OUT
 lvs "$VG/ngv-$VID" >/dev/null 2>&1 || fail "no logical volume ngv-$VID in $VG"
 say "pg on pg-data (256 MiB, ngv-$VID in $VG) and its writer run; acknowledged $(acked); the target listens on loopback, append-only"
 
-if [ "$MODE" = restore ]; then
+if [ "$MODE" != backup ]; then
 	# ---- slice L5 and the real node's half of L6 (bakL6b): volumes made from a backup through
-	# the control plane, and the agent's one-writer check ----
+	# the control plane, and the agent's one-writer check; with withdraw, the helpers only ----
 	# manifest DIR: every entry under DIR and DIR itself: path, owner, mode, type, and a regular
 	# file's SHA-256 (a link's target), sorted.
 	manifest() {
@@ -440,6 +451,185 @@ for line in sys.stdin:
         print(json.loads(v) if v.startswith("\"") else v)
         break' "$1"; }
 	KID=$("$BIN" backup key check --secret-key "$KEY" | sed -n 's/^key //p')
+
+	if [ "$MODE" = withdraw ]; then
+		# ---- the node stops a backup run whose order was withdrawn (plans/release-11.md, "Build
+		# log: the node stops a withdrawn backup") ----
+		# Volume bs, 1 GiB, carries the runs, with bh, a workload that mounts it and does nothing:
+		# a hold on bh is a hold on every workload that mounts bs. Random data is written into it
+		# from the node, so that restic works in the run's snapshot long enough to be seen; the
+		# target is then stopped (SIGSTOP), and the run waits on it while a new set reaches the node.
+		BSREPO=$RBASE/root.$T.bs
+		BSDIR=$WORK/target/$RUSER/root.$T.bs
+		bsj() { # bsj FROM [EXTRA]: volume bs made from backup FROM ("" for none), with EXTRA fields
+			local f=""
+			[ -n "$1" ] && f=',"from_backup":"'$1'"'
+			printf '{"op":"put","kind":"volume","name":"bs","fields":{"class":"pinned","size":"1Gi"%s%s}}' "$f" "${2:+,$2}"
+		}
+		bhj() { holdj bh bs /data | sed "s/\"fields\":{/\"fields\":{\"hold\":\"$1\",/"; } # bhj recovering|none
+		fill() { head -c $(($2 << 20)) /dev/urandom >"$A/volumes/$1/data/fill-$(date +%s%N)" && sync; } # fill VID MIB
+		rstic() { # the restic working in bs's snapshot, if any
+			local p
+			for p in $(pgrep -x restic); do
+				case $(readlink "/proc/$p/cwd") in "/run/nextgen/backup/$T/bs" | "/run/nextgen/backup/$T/bs/"*) say "$p" ;; esac
+			done | head -1
+		}
+		inflight() { # inflight SECS: until restic works in bs's snapshot; its pid in RP
+			local i=0
+			RP=""
+			until RP=$(rstic) && [ -n "$RP" ]; do
+				i=$((i + 1)); [ $i -ge $(($1 * 20)) ] && fail "restic never worked in bs's snapshot within $1 s: $(grep "of $T/bs" "$A/log" | tail -3)"
+				sleep 0.05
+			done
+		}
+		bsnap() { lvs --noheadings -o lv_name "$VG" 2>/dev/null | tr -d ' ' | grep "^ngsnap-$1"; } # bsnap VID
+		atgt() { # what bs's repository holds on the target's disk
+			say "$(find "$BSDIR/snapshots" -type f 2>/dev/null | wc -l) snapshot files, $(find "$BSDIR/data" -type f 2>/dev/null | wc -l) packs, $(find "$BSDIR/index" -type f 2>/dev/null | wc -l) index files, $(find "$BSDIR/locks" -type f 2>/dev/null | wc -l) lock files"
+		}
+		logline() { # logline N0 SECS PATTERN: the first line after line N0 of the agent's log that matches, in LL; LT when seen
+			local i=0
+			LL="" LT=0
+			until LL=$(tail -n +$(($1 + 1)) "$A/log" | grep -m1 -E "$3") && [ -n "$LL" ]; do
+				i=$((i + 1)); [ $i -ge $(($2 * 20)) ] && { LL=""; return 1; }
+				sleep 0.05
+			done
+			LT=$(now_ms)
+		}
+		tail_of() { # tail_of ID SEEN_MS: when the target's disk got the run's last pack, last index file and snapshot file
+			local s p x
+			s=$(stat -c %.3Y "$BSDIR/snapshots/$1" 2>/dev/null) || { say "no snapshot file $1 at the target"; return 0; }
+			p=$(find "$BSDIR/data" -type f -printf '%T@\n' | sort -n | tail -1)
+			x=$(find "$BSDIR/index" -type f -printf '%T@\n' | sort -n | tail -1)
+			python3 -I - "$2" "$s" "$p" "$x" <<'PY'
+import sys
+t, s, p, x = (float(a) for a in sys.argv[1:5])
+print("the last pack was written %.0f ms, the last index file %.0f ms and the snapshot's file %.0f ms before the agent's done line was seen" % (t - p * 1000, t - x * 1000, t - s * 1000))
+PY
+		}
+
+		step "W.1 a backup run in flight when a hold begins"
+		newvol bs "$(bsj "")" "$(holdj bh bs /data)"
+		VIDS=$NVID
+		waitv 300 bh ready ready
+		fill "$VIDS" 128
+		# The backup target, declared as L6.8 declares it: bs and pg-data are each ordered a run.
+		umask 077
+		printf '%s' "$RUSER" >"$WORK/cred.user"
+		printf '%s' "$RPASS" >"$WORK/cred.pass"
+		umask 022
+		nx 0 secret set backup-target "username=@$WORK/cred.user" "password=@$WORK/cred.pass" --tenant root
+		rm -f "$WORK/cred.user" "$WORK/cred.pass"
+		python3 -I - "$RBASE" "$WORK/rs.crt" >"$WORK/target.json" <<'PY' || fail "writing the target's changeset"
+import json, sys
+print(json.dumps({"changes": [{"op": "put", "kind": "backup_target", "name": "default",
+    "fields": {"address": sys.argv[1], "credential": "backup-target", "ca": open(sys.argv[2]).read()}}]}))
+PY
+		n0=$(wc -l <"$A/log")
+		nx 0 apply -f "$WORK/target.json" --tenant root
+		inflight 120
+		# The target is stopped once restic has sent a first pack, so that the stop falls while it
+		# sends and what it leaves at the target can be seen.
+		i=0
+		until [ -n "$(find "$BSDIR/data" -type f 2>/dev/null | head -1)" ]; do
+			i=$((i + 1)); [ $i -ge 1200 ] && fail "restic sent no pack of bs within 60 s"
+			[ -n "$(rstic)" ] || fail "bs's run ended before restic sent a pack: give the volume more data"
+			sleep 0.05
+		done
+		kill -STOP "$RSPID"
+		AT0=$(atgt)
+		RUN1=$(vb bs run)
+		[ -n "$RUN1" ] || fail "restic works in bs's snapshot and volume_backup bs names no run in flight"
+		TH=$(now_ms)
+		apply_changes "$(bhj recovering)"
+		TH1=$(now_ms)
+		logline "$n0" 20 "backup run $RUN1 of $T/bs: withdrawn and stopped" || true
+		WL=$LL TW=$LT
+		kill -CONT "$RSPID"
+		# The run ends one way or the other: no restic in its snapshot and no snapshot of bs.
+		i=0
+		while [ -n "$(rstic)" ] || [ -n "$(bsnap "$VIDS")" ]; do i=$((i + 1)); [ $i -ge 1200 ] && fail "bs's run did not end within 60 s of the target's return"; sleep 0.05; done
+		sleep 2
+		listed bs "$BSREPO"
+		[ "$NL" = 0 ] || fail "a backup of the withdrawn run $RUN1 is at the target: it lists $NL: $(say "$OUT" | tail -2)"
+		[ -n "$WL" ] || fail "the node's log does not say run $RUN1 was withdrawn and stopped: $(grep "of $T/bs" "$A/log" | tail -3)"
+		kill -0 "$RP" 2>/dev/null && fail "restic $RP still runs after the stop"
+		[ -z "$(bmounts | grep "/$T/bs")" ] || fail "bs's snapshot is still mounted: $(bmounts)"
+		[ -z "$(vb bs newest)" ] || fail "volume_backup bs records a backup: $(vb bs newest)"
+		[ -z "$(vb bs run)" ] || fail "volume_backup bs still has a run in flight: $(vb bs run)"
+		AT1=$(atgt)
+		say "   run $RUN1 in flight, restic $RP in its snapshot, the target stopped with $AT0; the hold on bh committed in $((TH1 - TH)) ms, and the node's line was seen $((TW - TH1)) ms after the commit:"
+		say "   \"$(say "$WL" | sed 's/^agent: //' | cut -c1-320)\""
+		say "   the target lists $NL backups of bs; on its disk: $AT1; no snapshot of bs in $VG, nothing mounted, restic gone; volume_backup bs: no newest and no run"
+		say "PASS a backup run in flight when a hold begins is stopped on the node: no snapshot of it is at the target, and the node's log says it was withdrawn and stopped"
+
+		step "W.2 the hold is lifted"
+		n0=$(wc -l <"$A/log")
+		apply_changes "$(bhj none)"
+		logline "$n0" 120 "backup run .* of $T/bs: (done|failed|withdrawn)" || fail "no run of bs ended within 120 s of the lift: $(tail -n +$((n0 + 1)) "$A/log" | grep "of $T/bs" | tail -3)"
+		DL=$LL TD=$LT
+		case $DL in *": done: backup "*) ;; *) fail "the run after the lift did not end good: $DL" ;; esac
+		NB=$(waitvb 30 bs newest "")
+		case $DL in *"done: backup ${NB:0:8}"*) ;; *) fail "the agent's line names another backup than volume_backup's newest ${NB:0:8}: $DL" ;; esac
+		[ "$(vb bs failures)" = 0 ] || fail "volume_backup bs counts $(vb bs failures) failures: $(vb bs last_error)"
+		listed bs "$BSREPO"
+		[ "$NL" = 1 ] && say "$OUT" | grep -q "^$NB " || fail "the target lists $NL backups of bs, want only $NB: $OUT"
+		AT2=$(atgt)
+		TAIL2=$(tail_of "$NB" "$TD")
+		EH=$(eid bh)
+		apply_changes "$(del workload bh)" "$(del volume bs)"
+		gone "$EH" 60
+		aside "$VIDS"
+		newvol bs "$(bsj newest '"backup_every":"1m"')" "$(holdj bh bs /data)"
+		VIDS2=$NVID
+		waitv 300 bh ready ready
+		waitvb 60 bs made_from "$NB" >/dev/null
+		TG=$(tags "$VIDS2")
+		case ",$TG," in *",nextgen.from=$NB,"*) ;; *) fail "ngv-$VIDS2 does not name the backup $NB: $TG" ;; esac
+		NF=$(find "$A/volumes/$VIDS2/data" -maxdepth 1 -name 'fill-*' | wc -l)
+		[ "$NF" = 1 ] || fail "the volume made from $NB holds $NF filled files, want 1"
+		say "   the lift ordered a run, and no command was given: \"$(say "$DL" | sed 's/^agent: //' | cut -c1-220)\""
+		say "   the target lists only ${NB:0:8}; on its disk: $AT2 (after the stop: $AT1); volume_backup bs: newest ${NB:0:8}, failures 0"
+		say "   the window, 128 MiB of new data: $TAIL2"
+		say "   bs deleted and declared again with from_backup newest: ngv-$VIDS2 made from ${NB:0:8} (nextgen.from, made_from), the backup of the run ordered after the lift"
+		say "PASS after the hold is lifted the next run succeeds with no command, and from_backup newest takes a backup made when no hold was set"
+
+		step "W.3 a new set that still orders the run"
+		# The volume made from a backup is backed up at once, then every minute. 512 MiB of new
+		# data go in before the next run; that run is held open as in W.1 while a workload with no
+		# volume is added, so the node is sent a new set that still orders the run.
+		i=0
+		until N2=$(vb bs newest) && [ -n "$N2" ] && [ "$N2" != "$NB" ]; do i=$((i + 1)); [ $i -ge 240 ] && fail "the volume made from a backup had no backup of its own within 120 s"; sleep 0.5; done
+		fill "$VIDS2" 512
+		n0=$(wc -l <"$A/log")
+		inflight 150
+		kill -STOP "$RSPID"
+		RUN3=$(vb bs run)
+		[ -n "$RUN3" ] || fail "restic works in bs's snapshot and volume_backup bs names no run in flight"
+		apply_changes '{"op":"put","kind":"workload","name":"other","fields":{"image":"'"$IMAGE"'","user":"70:70","command":["sleep","1000000"],"memory":"64Mi"}}'
+		waitv 120 other ready ready
+		[ "$(vb bs run)" = "$RUN3" ] || fail "the control plane no longer orders run $RUN3: \"$(vb bs run)\""
+		kill -0 "$RP" 2>/dev/null || fail "restic $RP did not outlive the new set"
+		ST=$(tail -n +$((n0 + 1)) "$A/log" | grep "backup run $RUN3 of $T/bs: withdrawn")
+		[ -z "$ST" ] || fail "the new set stopped run $RUN3: $ST"
+		kill -CONT "$RSPID"
+		logline "$n0" 240 "backup run $RUN3 of $T/bs: (done|failed|withdrawn)" || fail "run $RUN3 did not end within 240 s: $(tail -n +$((n0 + 1)) "$A/log" | grep "of $T/bs" | tail -3)"
+		DL3=$LL TD3=$LT
+		case $DL3 in *": done: backup "*) ;; *) fail "run $RUN3 did not end good: $DL3" ;; esac
+		i=0
+		until N3=$(vb bs newest) && [ -n "$N3" ] && [ "$N3" != "$N2" ]; do i=$((i + 1)); [ $i -ge 60 ] && fail "volume_backup bs did not take run $RUN3's backup"; sleep 0.5; done
+		case $DL3 in *"done: backup ${N3:0:8}"*) ;; *) fail "the agent's line names another backup than volume_backup's newest ${N3:0:8}: $DL3" ;; esac
+		TAIL3=$(tail_of "$N3" "$TD3")
+		say "   run $RUN3 in flight, restic $RP in its snapshot and the target stopped; workload other added and ready on the node, so the node had the new set; the control plane still ordered $RUN3, restic still ran"
+		say "   \"$(say "$DL3" | sed 's/^agent: //' | cut -c1-220)\"; volume_backup bs: newest ${N3:0:8}"
+		say "   the window, 512 MiB of new data in a volume of 640 MiB of data: $TAIL3"
+		say "PASS a run whose order stays in the set is not stopped by a new set"
+
+		STEP=end
+		PASSED=1
+		say ""
+		say "backup-node.sh withdraw: W.1 to W.3 passed"
+		exit 0
+	fi
 
 	step "L6.8 a backup the control plane orders, taken by the real agent"
 	# The backup target, declared: the credential as a secret in the root tenant, the address one

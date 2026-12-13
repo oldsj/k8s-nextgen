@@ -1628,3 +1628,122 @@ None: F3's stand.
 ### The feature-table sentence
 
 Release 11's node fetches each stored file by digest once, checks it before writing it to a folder of its tenant that only root reaches, starts from that copy after a restart, removes what its set no longer uses, and names the cluster's root key when backups do not open. Run on a real node: the five lines pass, and an agent held to 14 still starts with its files inline.
+
+## Build log: the node stops a withdrawn backup
+
+Built on `f33d128` (release 11, open). It narrows the limit that "Build log: B" and "Build log: B fix" left: a backup run the node had already started when a hold began on every workload that mounts the volume was withdrawn by the control plane, and still reached the target. No change to the control plane, the seed or node protocol 15: the agent already learns that a run is withdrawn, by its order's absence from the next set it is sent.
+
+### What was built
+
+- **The agent stops a run whose order leaves its set** (`internal/agent/agent/backup.go`). Each Assign carries every order the control plane holds for the node. When one arrives that no longer carries the order of a run the agent started and has not ended, `backupAssign` closes that run's channel, `BackupJob.Withdrawn`. The run stops where it is:
+  - restic is killed by its context (`internal/restic` sends SIGKILL and waits); a process still working in the snapshot's mount is then ended, as the agent's start does for a cut run;
+  - the snapshot is unmounted and removed, as a failed run's is;
+  - the run's record and report say `failed`, with the words "withdrawn: the run's order left this node's set, and the node stopped the run while WHERE, before restic named a backup". Nothing is reported done. The control plane, which withdrew the run, does not take the report; the agent lets the run go after one report, as any ended run that is no longer ordered;
+  - one line in the agent's log: "backup run R of NAME: withdrawn and stopped while WHERE, S s after it began: its order left this node's set; restic named no backup, the run is reported failed, and its snapshot is unmounted and removed". WHERE is how far it was: waiting for the node's backup lock, making or mounting the snapshot, opening the repository, reading the target's backups, or restic sending the volume's data.
+- **Withdrawn before it began.** A run held while its volume is made (the node's own hold, "Build log: bak1st") and withdrawn meanwhile, as the control plane does for a volume it finds not made, ends with the same words and makes and sends nothing. Before, a withdrawn run whose volume was made by then went on to back it up.
+- **Too late.** Once restic has named a backup, the backup is at the target, which is append-only. A withdrawal then is logged ("withdrawn after restic named backup B ...: the backup stays at the target, and the run ends as ordered") and the run ends as it would have; the control plane does not take its report.
+- **What is not stopped.** A run whose order stays in the set, whatever else the set changes. A run for a volume that no workload mounts, which the control plane leaves ordered ("Build log: B fix"). A restore, and a run by hand (`nextgen agent backup`), which have no channel.
+- **`scripts/backup-node.sh withdraw`**, a third mode, with the target declared as `restore` declares it (https, its own authority). It makes a volume `bs` of 1 GiB with a workload `bh` that mounts it and does nothing, so a hold on `bh` is a hold on every workload that mounts `bs`. Random data is written into the volume from the node so that restic works in the snapshot long enough to be seen; once it does, the target is stopped with SIGSTOP, as L3.3 does, so the run waits on it while a new set reaches the node.
+  - W.1: the target is declared, so `bs` is ordered its first run; with restic in the snapshot and the target stopped, `bh` is held; the node's line is awaited for up to 20 s; the target is let go; once the run has ended, the target must list no backup of `bs`, the node's log must hold the line, and nothing may be left (no restic, no snapshot, no mount, no newest and no run in `volume_backup`).
+  - W.2: the hold is lifted; the run the control plane then orders must end good with no command, as the only backup the target lists; then `bs` is deleted and declared again with `from_backup: newest`, and the new volume must be made from that backup.
+  - W.3: the volume made from a backup is backed up at once and then every minute; 512 MiB more go in; the next run is held open as in W.1 while a workload with no volume is added, and becomes ready on the node, so the node has a new set that still orders the run. The control plane must still order it, restic must still run, and once the target is let go the run must end good and be taken.
+
+Files: `internal/agent/agent/backup.go`; `scripts/backup-node.sh` (the header, the mode's word in the laptop's half, the https target and the helpers shared with `restore`, and the new block); this plan. `agent.go` did not change: `backupAssign` is already called with every Assign.
+
+### Differences from the brief, and why
+
+- **A third mode, `withdraw`, not three more steps in `restore`.** The steps need the target declared to the control plane, as `restore` does, and none of `restore`'s volumes. As a mode of its own the three run in about two minutes on a clean machine. The helpers of `restore` are shared: its block now opens for both modes, and `withdraw` runs its steps and exits before L6.8.
+- **The run is held open by stopping the target**, SIGSTOP of the REST server once restic works in the run's snapshot and has sent a first pack, as L3.3 holds a run, with 128 MiB of random data written into the volume so restic is seen working. No rate limit and no test hook. What it does not show is restic killed while the target is answering (below, "Not run here").
+- **`agent.go` did not change.** `backupAssign` is already called with every Assign, and every Assign carries every order the control plane holds for the node.
+- **The process group.** restic is one process with no children. It is killed by its context, with SIGKILL, by `internal/restic`, which this slice does not hold and which runs it in no group of its own. Any process still working in the snapshot's mount is then ended by the same sweep as at the agent's start.
+
+### Shortcuts
+
+- The line says how far the run was by its stage and its seconds, not by bytes: restic's progress lines go to `internal/restic`'s reader, which keeps only the summary.
+- W.3's "the node had the new set" is read from the new workload being ready on the node, not from the set itself.
+
+### Pins
+
+Unmoved. `nextgen debug seed --check` printed `ok sha256:04761b6dd2ef084b9797543418953cf0d5d3c3da5fcb53c145fe886491434226` and `nextgen debug protocol --check` printed `ok sha256:9d95bb373a5fc0877a71155c45610d7b56e34f99cbe53d6257641b92d37d881d`, as on `f33d128`.
+
+### Results
+
+`BACKUP_SSH="ssh -F CONFIG HOST" BACKUP_VG=VG NEXTGEN_LINUX=BIN bash scripts/backup-node.sh withdraw`, on a fresh `nextgen-` test VM (amd64, Ubuntu 24.04, the default memory of 2 GiB, restic 0.16.4 from the distribution, rest-server 0.15.0), the volume group on its own 20 GiB disk, the binary built from this tree. Two runs, both `exit 0`, 133 s and 140 s for the whole script with its setup. The first run stopped the target before restic's first pack; the script was then changed to wait for one. The second run:
+
+```text
+== W.1 a backup run in flight when a hold begins
+   run 01a26d43-... in flight, restic 15074 in its snapshot, the target stopped with 0 snapshot files, 1 packs, 0 index files, 1 lock files; the hold on bh committed in 108 ms, and the node's line was seen 314 ms after the commit:
+   "backup run 01a26d43-... of home/bs: withdrawn and stopped while restic sent the volume's data to the target, 5.6 s after it began: its order left this node's set; restic named no backup, the run is reported failed, and its snapshot is unmounted and removed"
+   the target lists 0 backups of bs; on its disk: 0 snapshot files, 0 packs, 0 index files, 1 lock files; no snapshot of bs in the group, nothing mounted, restic gone; volume_backup bs: no newest and no run
+PASS a backup run in flight when a hold begins is stopped on the node: no snapshot of it is at the target, and the node's log says it was withdrawn and stopped
+
+== W.2 the hold is lifted
+   the lift ordered a run, and no command was given: "backup run 01a26d43-... of home/bs: done: backup f7049d0e, 134223933 bytes added of 134217728 read, 1 backups listed at the target, 10.5 s (restic 0.16.4)"
+   the target lists only f7049d0e; on its disk: 1 snapshot files, 9 packs, 1 index files, 0 lock files (after the stop: 0 snapshot files, 0 packs, 0 index files, 1 lock files); volume_backup bs: newest f7049d0e, failures 0
+   the window, 128 MiB of new data: the last pack was written 1024 ms, the last index file 908 ms and the snapshot's file 890 ms before the agent's done line was seen
+   bs deleted and declared again with from_backup newest: ngv-... made from f7049d0e (nextgen.from, made_from), the backup of the run ordered after the lift
+PASS after the hold is lifted the next run succeeds with no command, and from_backup newest takes a backup made when no hold was set
+
+== W.3 a new set that still orders the run
+   run 01a26d44-... in flight, restic 22518 in its snapshot and the target stopped; workload other added and ready on the node, so the node had the new set; the control plane still ordered 01a26d44-..., restic still ran
+   "backup run 01a26d44-... of home/bs: done: backup 5fff5f43, 536898586 bytes added of 671088640 read, 3 backups listed at the target, 16.4 s (restic 0.16.4)"; volume_backup bs: newest 5fff5f43
+   the window, 512 MiB of new data in a volume of 640 MiB of data: the last pack was written 1119 ms, the last index file 1007 ms and the snapshot's file 985 ms before the agent's done line was seen
+PASS a run whose order stays in the set is not stopped by a new set
+```
+
+The first run gave the same three PASS lines, with the node's line 250 ms after the hold's commit, nothing at all at the target after the stop (no pack and no lock: the target was stopped before restic's lock reached it), and the snapshot's file 888 ms (128 MiB) and 964 ms (512 MiB) before the done line. The script reads the agent's log every 50 ms.
+
+**What a stopped run leaves at the target.** Stopped while it sent its first pack: one lock file, and no pack, index or snapshot. One file was under the repository's data folder while the target was stopped and none after: the pack being received when restic was killed, which the REST server did not keep once its connection closed (inferred from the counts; the server's code was not read). The lock stays until the next run, whose `restic unlock` (the agent runs one before every backup) removes it as stale: after W.2 the target held 0 lock files, and that run needed no command. A run stopped later would leave its complete packs as unreferenced data, which an append-only target keeps until a prune with a credential that may delete; that was not seen here.
+
+**The window that remains, measured once.** Two parts, on this machine with the target on loopback:
+
+- **The time a hold takes to reach the node.** From the hold's commit to the node's line: 250 ms and 314 ms. A hold that commits less than about 0.3 s before restic writes the backup does not stop it.
+- **The last part of a run, after the backup is written.** The run's index and snapshot files are written about 0.1 s after its last pack; then the agent unmounts and removes the snapshot, lists the target and reports, about 0.9 s for 128 MiB of new data and 1.0 s for 512 MiB in a volume of 640 MiB. A withdrawal in that second is too late: the backup is at the target and stays, and the agent logs "withdrawn after restic named backup B". The part grew by about 0.1 s for four times the new data; the parts before it grow with the data.
+
+**The break.** The stop removed: `backupAssign` marked the run gone and did not close its channel, in a binary built to a scratch path; the source was put back byte for byte. With that binary W.1 failed on the target's list:
+
+```text
+FAIL in step "W.1 a backup run in flight when a hold begins": a backup of the withdrawn run 01a26d45-... is at the target: it lists 1: a52bc667... 2026-12-13T02:40:32Z host=nextgen tags=store=...,key=...,volume=home/bs,top=70:70:0755
+1 backups
+```
+
+Also run on this tree:
+
+- `scripts/precheck.sh scripts/backup-node.sh`, with `NEXTGEN` unset: build, vet, imports, `stage1`, `stage1-symlink` and `backup-node` (no machine named, so its laptop half only) passed; `PRECHECK PASS (logs removed)`.
+- `bash scripts/backup-schedule.sh`, with `NEXTGEN` unset: `PASS all steps`, `exit 0` in 260 s. It runs on fake nodes and does not run this code.
+- `GOOS=linux go vet ./...` passed; `gofmt -l cmd internal` printed nothing.
+
+**Not run here:** a stop while the target is answering, restic killed mid-stream with complete packs already sent; a run withdrawn while it waits for the node's backup lock or for its volume to be made (the control plane's "not made" case), and so a run that takes its snapshot after the hold began, which is where the stop matters most, since a run backs up the volume as its snapshot found it; a run withdrawn because its volume was deleted; a run that outlasts its period and is withdrawn for it; the agent restarted during a stop; `restore` and the default mode of this script, whose steps did not change; every script not named above.
+
+### Limits
+
+- **About the last second of a run.** A run whose backup restic has written when the set arrives is at the target and stays. With the time a hold takes to reach the node, the exposed span is about the last 1.3 s of a run on this machine; the target is append-only and the agent cannot remove a backup. `from_backup: newest` reads the target's newest, so it could still take one. To close that too, `newest` would be read from the runs the store recorded.
+- **A set that arrives after restic has written the snapshot's file and before restic has exited** is logged as stopped, with "restic named no backup", and the run is reported failed, while the backup is at the target. That span is the time restic takes to exit after its last write; it was not measured.
+- **A run that outlasts one period is now stopped.** The control plane gives up on a run not ended within one period and drops its order; the agent cannot tell that from a hold and stops it. Before, it ran on unrecorded and its backup still reached the target, so the next run sent little. At the default period of a day this needs a day-long run. At a short period a first backup longer than the period may be stopped every time, unless restic saved part of its index before the stop (inferred from restic's behaviour, not run).
+- **Unreferenced packs** from a run stopped late stay at an append-only target until a person prunes with a credential that may delete.
+- **The line's "how far"** is a stage and a time, not bytes.
+- **A run withdrawn while it is held for its volume to be made.** `volMade` already returned when the order went; before, such a run then failed as "not made", or went on to back the volume up if it had been made at that moment. It now always ends with the withdrawn words.
+
+### Assumptions, each new: for the owner to overturn
+
+1. A backup run is stopped whenever its order leaves the node's set, whatever the reason: a hold, a volume found not made, a deleted volume, or a run the control plane gave up on after one period (design).
+2. A stopped run is reported `failed`, with words that say it was withdrawn and how far it was: the protocol has no state for it, and the control plane does not take the report (code).
+3. A withdrawal after restic has named a backup does not stop the run: it ends done and is logged as withdrawn too late (design).
+4. A run withdrawn before it began, while its volume was being made, ends failed with the withdrawn words and makes and sends nothing (code).
+5. The script holds a run open by stopping the target after restic's first pack, in a mode of its own (code).
+
+### Sentences for the ADRs and CONTEXT.md
+
+- ADR 0006, in place of "A run already ordered is withdrawn; one the node has started is not stopped, and its backup reaches the target, where `from_backup: newest` can take it.": "A run already ordered is withdrawn; a node that has started it stops it when its next set no longer orders it, removes its snapshot and reports nothing done. A run whose backup restic has already written stays at the target, where `from_backup: newest` can take it: in the first build that is about the last second of a run. Cost: a run that outlasts its period is stopped at the period's end."
+- `docs/build-plan.md`, in release 11's list, in place of the limit "a run the node has already started when a hold begins still reaches the target": "a run the node has already started when a hold begins is stopped by the node, unless restic has already written its backup". `AGENTS.md`'s first paragraph states the same limit and changes with it.
+- None for `CONTEXT.md`.
+
+### Invariants
+
+- A backup run whose order leaves the node's set before restic names a backup leaves no backup at the target, and no snapshot, mount or process on the node.
+- A run whose order stays in the node's set is not stopped by a new set.
+- A stopped run leaves nothing that stops the next ordered run: it needs no command from a person.
+
+### The feature-table sentence
+
+"The node stops a backup run whose order the control plane withdrew, as at a hold, so that its backup does not reach the target unless restic had already written it."

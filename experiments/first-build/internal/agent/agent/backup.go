@@ -17,6 +17,9 @@ package agent
 // marked failed, and every snapshot in the group and every mount under BackupBase is removed,
 // after any process still working in one (a restic orphaned by the kill) is ended.
 //
+// A run is withdrawn by its order's absence from the next set the node is sent: one still
+// running then is stopped where it is, and cleaned as a failed run is (BackupJob.Withdrawn).
+//
 // `nextgen agent backup` runs one backup with the same code and needs no control plane; its
 // records go to DIR/backup-runs-by-hand, which the agent cleans the same way and never reports.
 
@@ -73,6 +76,30 @@ type BackupJob struct {
 	// Continues is the store whose backups this store carries on from (the order's continues,
 	// set by `nextgen backup continue`): its newest backup does not stop the run.
 	Continues string
+
+	// Withdrawn, for a run the control plane ordered, is closed when the run's order leaves the
+	// node's set (backupAssign). The run is then stopped where it is: restic is killed, the
+	// snapshot is unmounted and removed, and the run ends failed with nothing reported done, so
+	// a backup made under a hold does not reach the target (plans/release-11.md, "Build log: the
+	// node stops a withdrawn backup"). Once restic has named a backup it is at the target, which
+	// is append-only, and the run ends as it would have. Nil for a run by hand.
+	Withdrawn <-chan struct{}
+}
+
+// withdrawn says whether the run's order has left the node's set.
+func (j *BackupJob) withdrawn() bool {
+	select {
+	case <-j.Withdrawn:
+		return true
+	default:
+		return false
+	}
+}
+
+// withdrawnWords is the stopped run's line, for its report and its record: "while" says how far
+// it was.
+func withdrawnWords(while string) string {
+	return "withdrawn: the run's order left this node's set, and the node stopped the run while " + while + ", before restic named a backup"
 }
 
 func (j *BackupJob) logf(format string, args ...any) {
@@ -141,6 +168,31 @@ func RunBackup(j BackupJob) nodeproto.BackupRun {
 	if err := os.MkdirAll(filepath.Dir(j.recordPath()), 0o700); err != nil {
 		return fail("making the run's record: %v", err)
 	}
+	// stopped ends a run whose order was withdrawn, where it is (BackupJob.Withdrawn): a process
+	// still working in the snapshot is ended, the snapshot is unmounted and removed as a failed
+	// run's is, and one line says how far the run was.
+	t0 := time.Now()
+	while := "it waited for the node's backup lock"
+	var mnt string
+	var release func() error
+	stopped := func() nodeproto.BackupRun {
+		left := "nothing of it is left on the node"
+		if mnt != "" {
+			killUnder(mnt)
+		}
+		if release != nil {
+			if err := release(); err != nil {
+				left = "cleaning up: " + err.Error()
+			} else {
+				left = "its snapshot is unmounted and removed"
+			}
+		}
+		r.State, r.Error = "failed", withdrawnWords(while)
+		writeRunRecord(j.recordPath(), r)
+		j.logf("backup run %s of %s: withdrawn and stopped while %s, %.1f s after it began: its order left this node's set; restic named no backup, the run is reported failed, and %s",
+			j.Run, j.Name, while, time.Since(t0).Seconds(), left)
+		return r
+	}
 	lk, err := lockBackups(j.Dir, j.Wait)
 	if err != nil {
 		return fail("%v", err)
@@ -150,7 +202,9 @@ func RunBackup(j BackupJob) nodeproto.BackupRun {
 	if err := writeRunRecord(j.recordPath(), r); err != nil {
 		return fail("recording the run: %v", err)
 	}
-	t0 := time.Now()
+	if j.withdrawn() {
+		return stopped()
+	}
 	j.logf("backup run %s of %s: started", j.Run, j.Name)
 	tool, err := restic.Find(j.Restic)
 	if err != nil {
@@ -158,17 +212,21 @@ func RunBackup(j BackupJob) nodeproto.BackupRun {
 	}
 	lvm := volume.LVM{VG: j.VG}
 	id := j.Volume.String()
+	while = "it made the snapshot"
 	dev, err := lvm.Snapshot(id)
 	if err != nil {
 		if dev != "" {
 			lvm.RemoveSnapshot(id)
 		}
+		if j.withdrawn() {
+			return stopped()
+		}
 		return fail("%v", err)
 	}
-	mnt := BackupMount(j.Name, j.Volume)
+	mnt = BackupMount(j.Name, j.Volume)
 	// release unmounts and removes the snapshot, once, and says whether it filled.
 	released := false
-	release := func() error {
+	release = func() error {
 		if released {
 			return nil
 		}
@@ -189,7 +247,11 @@ func RunBackup(j BackupJob) nodeproto.BackupRun {
 		return nil
 	}
 	defer release()
+	while = "it mounted the snapshot"
 	if err := volume.MountRO(dev, mnt); err != nil {
+		if j.withdrawn() {
+			return stopped()
+		}
 		return fail("%v", err)
 	}
 	data := filepath.Join(mnt, volume.DataDir)
@@ -202,27 +264,55 @@ func RunBackup(j BackupJob) nodeproto.BackupRun {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	// sctx bounds every restic run until a backup is named: it also ends when the order is
+	// withdrawn, and restic is then killed where it is (internal/restic). The list after the
+	// backup is named runs under ctx alone.
+	sctx, stop := context.WithCancel(ctx)
+	defer stop()
+	if j.Withdrawn != nil {
+		go func() {
+			select {
+			case <-j.Withdrawn:
+				stop()
+			case <-sctx.Done():
+			}
+		}()
+	}
+	if j.withdrawn() {
+		return stopped()
+	}
 	repo := j.Repo
 	if repo.CacheDir == "" {
 		repo.CacheDir = filepath.Join(j.Dir, "restic-cache")
 	}
 	c := &restic.Client{Tool: tool, Repo: repo}
-	made, err := c.Ensure(ctx)
+	while = "it opened the volume's repository at the target"
+	made, err := c.Ensure(sctx)
 	if err != nil {
+		if j.withdrawn() {
+			return stopped()
+		}
 		return fail("%v", err)
 	}
 	if made {
 		j.logf("backup run %s of %s: made the volume's repository at the target", j.Run, j.Name)
 	}
-	if err := c.Unlock(ctx); err != nil {
+	if err := c.Unlock(sctx); err != nil {
+		if j.withdrawn() {
+			return stopped()
+		}
 		return fail("%v", err)
 	}
 	// One writer (L6): when the newest backup at the repository was written by another store,
 	// one this store does not carry on from, nothing is sent. The report names that store, its
 	// backup and when it was taken, and the control plane opens [other-writer] on it.
 	if !made {
-		ss, err := c.Snapshots(ctx)
+		while = "it read the target's backups before the run"
+		ss, err := c.Snapshots(sctx)
 		if err != nil {
+			if j.withdrawn() {
+				return stopped()
+			}
 			return fail("listing the target's backups before the run: %v", err)
 		}
 		if n, other := otherWriter(ss, j.Store, j.Continues); other {
@@ -256,9 +346,22 @@ func RunBackup(j BackupJob) nodeproto.BackupRun {
 		}
 		tags = append(tags, "empty=1")
 	}
-	sum, err := c.Backup(ctx, src, tags)
+	while = "restic sent the volume's data to the target"
+	if j.withdrawn() {
+		return stopped()
+	}
+	sum, err := c.Backup(sctx, src, tags)
 	if err != nil {
+		if j.withdrawn() {
+			return stopped()
+		}
 		return fail("%v", err)
+	}
+	// From here the backup is at the target, which is append-only: a withdrawal now is too late,
+	// and the run ends as ordered. The control plane does not take its report.
+	if j.withdrawn() {
+		j.logf("backup run %s of %s: withdrawn after restic named backup %s, %.1f s after it began: the backup stays at the target, and the run ends as ordered",
+			j.Run, j.Name, short(sum.ID), time.Since(t0).Seconds())
 	}
 	if err := release(); err != nil {
 		return fail("%v", err)
@@ -472,6 +575,11 @@ const backupHold = 5 * time.Minute
 type runEntry struct {
 	r    nodeproto.BackupRun
 	sent bool // a report has carried the run as it is now
+	// withdraw is closed when an ordered backup's order leaves the node's set while the run is
+	// running (backupAssign): the run stops where it is (BackupJob.Withdrawn). Nil for a restore
+	// and for a run read from its record at the start.
+	withdraw chan struct{}
+	gone     bool // withdraw is closed
 }
 
 // backupStart cleans what a cut run left and loads the records of ordered runs, before the
@@ -484,8 +592,11 @@ func (ag *Agent) backupStart() {
 	}
 }
 
-// backupAssign takes the Assign's volumes: a backup order not yet known starts a run; a run that
-// has ended, has been reported, and is no longer ordered is let go, with its record.
+// backupAssign takes the Assign's volumes: a backup order not yet known starts a run; a run still
+// running whose order the set no longer carries is withdrawn, and is stopped where it is; a run
+// that has ended, has been reported, and is no longer ordered is let go, with its record. The
+// set is every order the control plane holds for the node: an order is withdrawn only by its
+// absence.
 func (ag *Agent) backupAssign(vols []nodeproto.Volume) {
 	ordered := map[ident.ID]bool{}
 	ag.bk.mu.Lock()
@@ -502,11 +613,15 @@ func (ag *Agent) backupAssign(vols []nodeproto.Volume) {
 		if _, ok := ag.bk.runs[o.Run]; ok {
 			continue
 		}
-		e := &runEntry{r: nodeproto.BackupRun{Volume: x.ID, Run: o.Run, Order: "backup", State: "running", Store: o.Store}}
+		e := &runEntry{r: nodeproto.BackupRun{Volume: x.ID, Run: o.Run, Order: "backup", State: "running", Store: o.Store}, withdraw: make(chan struct{})}
 		ag.bk.runs[o.Run] = e
 		go ag.backupRun(x, *o, e)
 	}
 	for id, e := range ag.bk.runs {
+		if !ordered[id] && e.r.State == "running" && e.withdraw != nil && !e.gone {
+			e.gone = true
+			close(e.withdraw)
+		}
 		if !ordered[id] && e.r.State != "running" && e.sent {
 			delete(ag.bk.runs, id)
 			os.Remove(filepath.Join(ag.o.Dir, runsDir, id.String()+".json"))
@@ -551,7 +666,7 @@ func (ag *Agent) backupRun(x nodeproto.Volume, o nodeproto.BackupOrder, e *runEn
 		ag.poke()
 	}
 	j := BackupJob{Dir: ag.o.Dir, VG: ag.o.VolumeGroup, Volume: x.ID, Name: x.Name, Run: o.Run, Store: o.Store, Continues: o.Continues,
-		KeyID: o.KeyID, Wait: true, Logf: ag.logf}
+		KeyID: o.KeyID, Wait: true, Logf: ag.logf, Withdrawn: e.withdraw}
 	if ag.o.VolumeGroup == "" {
 		r := e.r
 		r.State, r.Error = "failed", "this node has no volume group"
@@ -565,6 +680,21 @@ func (ag *Agent) backupRun(x nodeproto.Volume, o nodeproto.BackupOrder, e *runEn
 			how = "for the volume to be made on this node, and it is not"
 		}
 		ag.logf("backup run %s of %s: held %.1f s %s", o.Run, x.Name, held.Seconds(), how)
+	}
+	// Withdrawn before it began, as when the control plane finds the volume not made: nothing
+	// was made or sent.
+	if j.withdrawn() {
+		while := "it had not begun"
+		if held > 0 {
+			while = "it waited for the volume to be made on this node"
+		}
+		r := e.r
+		r.State, r.Error = "failed", withdrawnWords(while)
+		os.MkdirAll(filepath.Dir(j.recordPath()), 0o700)
+		writeRunRecord(j.recordPath(), r)
+		ag.logf("backup run %s of %s: withdrawn and stopped while %s: its order left this node's set; nothing was made or sent, and the run is reported failed", o.Run, x.Name, while)
+		done(r)
+		return
 	}
 	if st != "made" {
 		r := e.r

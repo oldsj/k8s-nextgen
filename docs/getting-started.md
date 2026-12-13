@@ -302,10 +302,10 @@ A real browser has done this once, on one run, and not for this page: a headless
 
   The hex it prints must be the one after `sha256:` in the line that `sudo nextgen authority root` prints on the machine, all 64 characters, as in step 3. The fetch is plain HTTP, so anyone on the way can hand the device another file. The fingerprint read on the machine, over a connection you already trust, is the only defence against that: a reader who skips the comparison trusts whatever the network gave them.
 
-  Then trust it. Chromium on Linux trusts a root added to the user's own certificate store, `~/.pki/nssdb`, with `certutil` from the package `libnss3-tools`. On the test device, where no browser had run before, this did it:
+  Then trust it. Chromium on Linux trusts a root added to the user's own certificate store, `~/.pki/nssdb`, with `certutil` from the package `libnss3-tools`. On the test device this did it; the first command makes the certificate store only when there is none, since on a store that exists it asks for the store's password:
 
   ```sh
-  sudo apt-get install -y libnss3-tools && mkdir -p ~/.pki/nssdb && certutil -d sql:$HOME/.pki/nssdb -N --empty-password && certutil -d sql:$HOME/.pki/nssdb -A -t C,, -n home.internal -i root.pem
+  sudo apt-get install -y libnss3-tools && mkdir -p ~/.pki/nssdb && { [ -f ~/.pki/nssdb/cert9.db ] || certutil -d sql:$HOME/.pki/nssdb -N --empty-password; } && certutil -d sql:$HOME/.pki/nssdb -A -t C,, -n home.internal -i root.pem
   ```
 
 What it did: it asked for the application by its name over HTTPS, with no certificate warning, was sent to the sign-in host and shown a code, and loaded that page again every five seconds. The code was admitted on the machine with `sudo nextgen sign-in admit CODE --yes`, and 4 s later the browser went on to the application by itself, with no command on the device. With the root taken out of the store again, the browser refused the sign-in host's certificate with `ERR_CERT_AUTHORITY_INVALID`.

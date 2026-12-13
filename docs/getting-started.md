@@ -214,8 +214,8 @@ It prints `hello`.
 
 This is not part of the path above, and the measurement does not count it. Read its limits first: a second machine is room for workloads, and today it is fit for few.
 
-- Both machines need the same bundle, of release 11 or later. Release 10's bundle, the one the path names, has no `install node`. Release 11 is open. Its build sends a workload's declared files to a node at protocol 15 by digest, and the node checks each before it writes it; that has run on one real node, with one tenant.
-- The second machine runs Ubuntu 24.04 on the cluster's architecture, and must reach the first machine directly, on TCP port 7643.
+- Both machines need the same bundle, of release 11 or later. Release 10's bundle, the one the path names, has no `install node`. With release 11's bundle nothing between the machines is wired. Release 12 is open, and its build wires a path between them, as below.
+- The second machine runs Ubuntu 24.04 on the cluster's architecture, and must reach the first machine directly, on TCP port 7643. With release 12, each machine must also reach the other on UDP port 51820.
 - It is not a copy of the cluster. The control plane, the store and the gateway stay on the first machine: when it stops, nothing answers, with one node or with two.
 
 On the first machine, in the folder that holds the bundle:
@@ -224,7 +224,7 @@ On the first machine, in the folder that holds the bundle:
 sudo ./nextgen/install node node-2
 ```
 
-It moves the control plane's TLS port from loopback to the machine's address, with one restart of the server; this machine's agent reconnects, and its instances keep running. It writes `node-2.cred`, mode 0600, given to you, and prints no token. The file enrols one machine as `node-2`, once, within an hour; after that it opens nothing without that machine's key. Run the command again for a new file.
+It moves the control plane's TLS port from loopback to the machine's address, with one restart of the server; this machine's agent reconnects, and its instances keep running. It writes `node-2.cred`, mode 0600, given to you, and prints no token. The file enrols one machine as `node-2`, once, within an hour; after that it opens nothing without that machine's key. Run the command again for a new file. With release 12 it also installs the `wireguard-tools` package, and its summary says that each machine must reach the other on UDP port 51820 and that the path between them has no preshared key.
 
 Copy `node-2.cred` and the bundle to the second machine, unpack the bundle there, and in the folder that holds both:
 
@@ -232,14 +232,15 @@ Copy `node-2.cred` and the bundle to the second machine, unpack the bundle there
 sudo ./nextgen/install --join node-2.cred
 ```
 
-Before it changes anything, it checks the file, the architecture, the enrol-by time and that port 7643 answers. Then it installs the agent and the drain unit, and nothing else: no server, no store, no gateway and no owner's token. Near its end it prints `made:  node node-2 of the cluster at ...`. On the first machine, `sudo nextgen node node-2` shows the node.
+Before it changes anything, it checks the file, the architecture, the enrol-by time and that port 7643 answers. Then it installs the agent and the drain unit, with release 12 the `wireguard-tools` package too, and nothing else: no server, no store, no gateway and no owner's token. Near its end it prints `made:  node node-2 of the cluster at ...`. On the first machine, `sudo nextgen node node-2` shows the node.
 
 What it costs:
 
 - From `install node` on, the whole API answers at the first machine's address on port 7643, not only the nodes' sessions. Any machine that reaches it can call it with a token, a person's token included. It speaks TLS 1.3 only.
-- Placement knows no trust. A new workload with no volume goes to the node with the least declared memory placed on it, so it may land on the second machine, and its secrets go with it. Whoever holds the second machine can read what is placed there.
-- Nothing between the machines is wired yet. A workload placed on the second machine runs there, but it does not answer through the first machine's gateway, and a call to or from it across the machines is dropped, with no diagnosis. Until release 12, a second machine is fit only for workloads with no route and no caller across.
-- When a machine goes silent, its workloads stay where they are, and R0117 on each names the node and since when, until it returns. Nothing is placed again. This was shown with fake nodes, not on two machines.
+- Placement knows no trust. A new workload with no volume goes to the node with the least declared memory placed on it, so it may land on the second machine, and its secrets go with it. Whoever holds the second machine can read what is placed there. So nothing with real secrets belongs on a cluster with a second machine yet.
+- With release 11, nothing between the machines is wired. A workload placed on the second machine runs there, but it does not answer through the first machine's gateway, and a call to or from it across the machines is dropped, with no diagnosis. Such a machine is fit only for workloads with no route and no caller across.
+- With release 12, the machines have a path between them: WireGuard, each node told only the other nodes and instances its own workloads need. A workload on the second machine answers through the first machine's gateway, and a call declared inside a tenant crosses by name; anything not declared is dropped at both ends. When a node cannot make the path, R0118 names the workload and the node to install, and `sudo nextgen node NAME` shows what that node published. This has run on two test machines, on one network where they reach each other directly, with one peer each. The path has no preshared key, so it is below the crypto baseline: whoever later breaks Curve25519 can read a recording of it. One independent check of its isolation found no defect: even with root on the second machine, the first was reached only at what the second machine's own workloads declare calls and routes to. Whoever holds the second machine can still read everything placed there, so the point about trust above stands.
+- When a machine goes silent, its workloads stay where they are, and R0117 on each names the node and since when, until it returns. Nothing is placed again. This was shown with fake nodes, not on two machines. Release 12 lets a workload declare `cut_off: replace-now`, but plan refuses it until it is built.
 
 To take it away, run `sudo ./nextgen/install remove` on the second machine, then on the first:
 

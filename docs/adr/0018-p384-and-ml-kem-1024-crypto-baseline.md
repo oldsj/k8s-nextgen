@@ -9,7 +9,7 @@ Every part of the system draws its algorithms from one baseline, apart from the 
 The baseline has these exceptions, and no others:
 
 - **Public clients at the gateway.** They may negotiate X25519MLKEM768 and other common suites, because many clients lack the P-384 hybrid.
-- **WireGuard's own handshake and cipher.** The mesh starts on WireGuard, whose algorithms are fixed by the protocol ([ADR 0024](0024-mesh-transport.md)). The first build's path between two nodes, planned and not built, has no preshared key either, so its traffic rests on Curve25519 alone.
+- **WireGuard's own handshake and cipher.** The mesh starts on WireGuard, whose algorithms are fixed by the protocol ([ADR 0024](0024-mesh-transport.md)). The first build's path between two nodes, built in release 12, has no preshared key either, so its traffic rests on Curve25519 alone.
 - **Passkeys.** WebAuthn authenticators mostly sign with ES256 (P-256), and the cluster accepts what authenticators offer.
 - **TPM attestation and sealing keys.** They are usually RSA or P-256. They protect the node, not against a quantum attacker.
 - **TLS 1.3 record protection between Go endpoints.** It is the suite Go chooses, and Go does not let TLS 1.3 suites be configured. Between Go peers with AES hardware that is `TLS_AES_128_GCM_SHA256`, seen on x86_64 and arm64; without AES hardware Go puts ChaCha20-Poly1305 first. So the node's session and the API run on AES-128-GCM, not AES-256-GCM. The key exchange, which is what an attacker recording traffic today would break later, is unchanged. Whether this exception stands is open (below).

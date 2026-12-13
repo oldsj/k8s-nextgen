@@ -314,7 +314,7 @@ A tunnel to an outside VPN provider that carries all the outbound traffic, name 
 _Avoid_: Egress gateway, VPN sidecar, proxy
 
 **Cut-off behavior**:
-When the control plane replaces an instance on a node it cannot reach: Stay, Replace after lease or Replace now. Replace now is declared, never inferred: a workload with no volume that says nothing is Stay. The cut-off instance itself keeps running in every case.
+When the control plane replaces an instance on a node it cannot reach: Stay, Replace after lease or Replace now, as a workload's `cut_off` declares. Replace now is declared, never inferred: a workload with no volume that says nothing is Stay. The cut-off instance itself keeps running in every case.
 _Avoid_: Toleration, eviction timeout, partition policy
 
 **Lease**:
@@ -332,6 +332,10 @@ _Avoid_: Agent ID, boot ID
 **Node key**:
 A node's private key, made on the node and never leaving it. The node proves it in every session, and removing the node discards it.
 _Avoid_: Node certificate, join token, bootstrap token
+
+**Peer**:
+Another node that a node is told of for the encrypted path between nodes, with its mesh key (not its node key), its endpoint, its node address and the addresses of the instances there that this node may exchange packets with. A node is told only the peers its own placements need: a call, a caller, or a route whose gateway or backend is on that node. Not Peering, which is between clusters.
+_Avoid_: Neighbor, mesh member
 
 **Cluster authority**:
 The cluster's own certificate authority. Its key is derived from the secrets root key, and it signs the control plane's certificate, which nodes and tools pin. In the design it also certifies each node key, for the TLS connection between two nodes from which the mesh takes its preshared key; that is not built. The route authority is a second key derived the same way. Its root vouches only for names under the cluster's own domain, and it signs the certificates of routes that say `certificate: "cluster"`.

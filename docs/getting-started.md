@@ -226,9 +226,10 @@ sudo ./nextgen/install node node-2
 
 It moves the control plane's TLS port from loopback to the machine's address, with one restart of the server; this machine's agent reconnects, and its instances keep running. It writes `node-2.cred`, mode 0600, given to you, and prints no token. The file enrols one machine as `node-2`, once, within an hour; after that it opens nothing without that machine's key. Run the command again for a new file. With release 12 it also installs the `wireguard-tools` package, and its summary says that each machine must reach the other on UDP port 51820 and that the path between them has no preshared key.
 
-Copy `node-2.cred` and the bundle to the second machine, unpack the bundle there, and in the folder that holds both:
+Copy `node-2.cred` and the bundle to the second machine, into one folder. There, unpack the bundle, naming the file you copied (here release 12's), and join:
 
 ```sh
+tar -xzf nextgen-12-linux-amd64.tar.gz
 sudo ./nextgen/install --join node-2.cred
 ```
 
@@ -240,16 +241,23 @@ What it costs:
 - Placement knows no trust. A new workload with no volume goes to the node with the least declared memory placed on it, so it may land on the second machine, and its secrets go with it. Whoever holds the second machine can read what is placed there. So nothing with real secrets belongs on a cluster with a second machine yet.
 - With release 11, nothing between the machines is wired. A workload placed on the second machine runs there, but it does not answer through the first machine's gateway, and a call to or from it across the machines is dropped, with no diagnosis. Such a machine is fit only for workloads with no route and no caller across.
 - With release 12, the machines have a path between them: WireGuard, each node told only the other nodes and instances its own workloads need. A workload on the second machine answers through the first machine's gateway, and a call declared inside a tenant crosses by name; anything not declared is dropped at both ends. When a node cannot make the path, R0118 names the workload and the node to install, and `sudo nextgen node NAME` shows what that node published. This has run on two test machines, on one network where they reach each other directly, with one peer each. The path has no preshared key, so it is below the crypto baseline: whoever later breaks Curve25519 can read a recording of it. One independent check of its isolation found no defect: even with root on the second machine, the first was reached only at what the second machine's own workloads declare calls and routes to. Whoever holds the second machine can still read everything placed there, so the point about trust above stands.
-- When a machine goes silent, its workloads stay where they are, and R0117 on each names the node and since when, until it returns. Nothing is placed again. This was shown with fake nodes, not on two machines. Release 12 lets a workload declare `cut_off: replace-now`, but plan refuses it until it is built.
+- When a machine goes silent, its workloads stay where they are, and R0117 on each names the node, since when and why it stays, until it returns. That is `cut_off: stay`, the default, and a workload that says nothing gets it; its plan shows only the field and `(default)`. With release 12, a workload with no volume that declares `cut_off: replace-now` is started on the other machine once the silent one's session expires, about 30 s; on two test machines a page answered again from the first 33 s after the second was switched off. What it trades: a machine that is cut off but still running keeps its copy until it reaches the first machine again, so for that time two copies run. So declare it only for a workload that does no harm when it runs twice. Plan refuses it on a workload with a volume.
+- With release 12, when only the path's UDP port between the machines is blocked, every call across fails while `sudo nextgen node node-2` still reads the path ready and no diagnosis opens. Only each machine's agent log says so, 35 s to about three minutes after the block begins; that line was tested on a laptop and has not yet run on two machines.
 
-To take it away, run `sudo ./nextgen/install remove` on the second machine, then on the first:
+To take it away, on the second machine, in the folder where you unpacked the bundle:
+
+```sh
+sudo ./nextgen/install remove
+```
+
+Then on the first:
 
 ```sh
 sudo nextgen token remove --file /etc/nextgen/tokens --node node-2
 sudo nextgen node remove node-2
 ```
 
-`experiments/first-build/scripts/second-join.sh` runs these commands, with its own checks, on two fresh machines. This section was not walked as written, and was not measured.
+`experiments/first-build/scripts/second-join.sh` and `second-node.sh` run these commands, with their own checks, on two fresh machines. `second-node.sh` also walked this section with release 12, by script, not by a fresh reader: six steps and two guesses, the commands to unpack the bundle and to remove the install on the second machine, which the section did not then give. No fresh reader has walked it, and the measurement does not count it.
 
 ## When it did not work
 

@@ -27,7 +27,7 @@ An object that records what is happening, written by the system and referring to
 _Avoid_: Status, actual state
 
 **Decision**:
-An object a controller writes to record a choice it made about a declared object, such as which node an instance runs on or how many instances there are. Instances, outcomes and the start and end of each diagnosis are decisions. Decisions pass the same admission as changesets. A decision's reason carries no figure that depends on another tenant's workloads.
+An object a controller writes to record a choice it made about a declared object, such as which node an instance runs on or how many instances there are. Instances, outcomes and the start and end of each diagnosis are decisions. Decisions pass the same admission as changesets. A decision may name objects it was decided from, each at the revision read, and is refused as stale when one has changed by its commit. A decision's reason carries no figure that depends on another tenant's workloads.
 _Avoid_: Status, assignment, binding
 
 **Reference**:
@@ -314,7 +314,7 @@ A tunnel to an outside VPN provider that carries all the outbound traffic, name 
 _Avoid_: Egress gateway, VPN sidecar, proxy
 
 **Cut-off behavior**:
-When the control plane replaces an instance on a node it cannot reach: Stay, Replace after lease or Replace now, as a workload's `cut_off` declares. Replace now is declared, never inferred: a workload with no volume that says nothing is Stay. The cut-off instance itself keeps running in every case.
+When the control plane replaces an instance on a node it cannot reach: Stay, Replace after lease or Replace now, as a workload's `cut_off` declares. Replace now is declared, never inferred: a workload with no volume that says nothing is Stay. The cut-off instance itself keeps running in every case. The first build has Stay and Replace now, Replace now only for a workload with no mount; with nothing to fence, two copies run while a cut-off node stays up.
 _Avoid_: Toleration, eviction timeout, partition policy
 
 **Lease**:

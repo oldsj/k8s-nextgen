@@ -2745,3 +2745,250 @@ Each new step was broken once, the code restored, and the step passed again in t
 ### The feature table
 
 One restore at a time: a second restore that would choose another backup is refused, by the command and by admission, and writes nothing; after a restore the declaration plans as no change; the plan says what is not brought back. On a fake node and once on a real node with a writer, with one break each.
+
+## Build log: M on a machine
+
+**What was built.** Slice M ran once on two clean test machines on the build at 1aea6b3. `N` is the documented size: 2 CPUs, 2 GiB, a 20 GiB disk and an empty 8 GiB data disk. `D` held the storage and ran the load; the prober ran on the laptop. The steps:
+
+- the install from the bundle, as `docs/getting-started.md` gives it;
+- `install --data` on `N`'s data disk;
+- the storage on `D` with `target up`, then `backup target set`;
+- `scripts/measure-app.sh` through its eleven states.
+
+Every figure is from **ten-minute states** (`STATE_SECONDS=600`) and three-minute short states (`RESTART_SECONDS=180`), not the plan's half hour. `scripts/measure-app.sh -c SETTINGS check` printed PASS M.1 to M.5. Two defects of the sampler were found on the real node and fixed. One build defect stopped one of the five extra workloads.
+
+**Files.** Only `scripts/measure.sh` and the selftest in `scripts/measure-app.sh` changed. The following stay in the run's scratch folder, outside the repository: the settings file, the declarations of the probe route and of the five extra workloads, the load, the samples and the table.
+
+**What the run did, in order** (from the notes in `interventions.tsv`):
+
+| state | what was done | length |
+|---|---|---|
+| `rest` | the install with nothing declared | 10 min |
+| `app` | the two `secret generate` commands; `apply -f tasks/tasks.ts --wait`, which exited 0 through two R0102 exits of the server before Postgres answered; then a public probe route | 10 min 45 s |
+| the fill, between `app` and `use` | `fill.py fill` from `D`: 20 projects, 1,000 tasks, 40 attachments of 0.5 MiB | 61 s |
+| `use` | the load below | 10 min |
+| `more` | five more workloads declared beside the application; four ran | 10 min 27 s |
+| `backup` | both volumes given `backup_every: "1m"` until each had a backup newer than the state's start, then the declaration applied back | 11 min 5 s |
+| `restart-server`, `restart-agent`, `restart-gateway` | `systemctl restart` of each | 3 min each |
+| `reboot` | `systemctl reboot` of `N` | 3 min |
+| `setting` | `ENABLEREGISTRATION` set to `false` in the declaration, then applied | 3 min 17 s |
+| `upgrade` | `tasks-upgraded.ts` applied; then `fill.py info` printed `version v2.8.0 registration off` | 3 min 21 s |
+
+**How to read the tables** (`measure_report.py --states --settle 180`):
+
+- Memory is the median after the first 180 s, with the largest value in brackets. CPU is the mean, with the largest value between two samples in brackets.
+- The sampler took a sample every 5 s for 180 s after each note, and every 60 s otherwise. A three-minute state therefore has no samples after the settle, and its figures carry a ~.
+- Rows for `app` carry identifiers, not names. The first sampler named sandboxes by the `instance` field of `record.json`, which is an identifier on a real node. It was fixed during `app` (see Differences). In `app`, the row `…de4a…` is the server `tasks`, and `…de5d…` is Postgres `tasks-db`.
+
+Memory, MiB:
+
+| component | rest | app | use | more | backup | restart-server | restart-agent | restart-gateway | reboot | setting | upgrade |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| server RSS | 40.5 (40.6) | 44.2 (48.9) | 47.6 (48.1) | 48.4 (49.8) | 49.4 (51.5) | ~40.8 | ~41.7 | ~41.8 | ~42.2 | 43.7 | 44.7 |
+| server PSS | 28.5 | 29.6 (34.2) | 32.9 | 32.1 | 33.1 (35.2) | ~24.7 | ~25.5 | ~25.6 | ~26.5 | 27.9 | 28.9 |
+| server cgroup | 15.6 | 20.0 (25.9) | 24.6 | 25.6 | 26.4 (28.6) | ~15.8 | ~16.5 | ~16.5 | ~49.1 | 50.2 | 51.2 |
+| agent RSS | 27.1 | 28.3 | 28.5 | 29.1 | 29.1 | ~29.2 | ~27.5 | ~27.8 | ~27.5 | 27.7 | 27.9 |
+| agent PSS | 15.2 | 13.9 | 14.0 | 13.0 | 13.1 | ~13.1 | ~11.8 | ~12.1 | ~11.9 | 12.1 | 12.4 |
+| agent cgroup | 9.0 | 657.9 (719.5) | 658.8 | 831.7 (873.3) | 723.8 (838.9) | ~638.6 | ~637.5 | ~637.9 | ~968.4 | 961.7 | 990.7 |
+| gateway RSS | 24.0 | 26.8 | 29.2 (29.6) | 28.2 | 28.3 | ~28.4 | ~28.4 | ~26.2 | ~26.0 | 26.8 | 26.8 |
+| gateway PSS | 12.1 | 12.4 | 14.6 (15.0) | 12.0 | 12.1 | ~12.2 | ~12.3 | ~10.4 | ~10.5 | 11.2 | 11.2 |
+| gateway cgroup | 6.2 | 8.5 | 10.7 | 9.6 | 9.7 | ~9.7 | ~9.8 | ~8.3 | ~8.3 | 9.1 | 9.1 |
+| supervisors RSS | 0 | 44.7 (48.8) | 44.6 | 133.4 (138.3) | 133.2 | ~133.2 | ~133.3 | ~133.3 | ~137.9 | 132.5 (140.0) | 132.3 |
+| supervisors PSS | 0 | 17.6 (21.8) | 17.6 | 43.8 (49.6) | 43.6 | ~43.6 | ~43.7 | ~43.8 | ~51.7 | 44.4 (51.2) | 44.5 |
+| restic RSS / PSS, largest | 0 | 52.7 / 51.3 | 0 | 0 | 62.2 / 70.3 | 0 | 0 | 0 | 0 | 0 | 0 |
+| tasks RSS | - | 277.3 (284.8) | 376.9 (383.3) | 340.3 (377.4) | 337.4 | ~336.5 | ~334.4 | ~333.7 | ~293.9 | 275.0 (293.6) | 308.2 (312.8) |
+| tasks PSS | - | 246.8 (256.2) | 313.0 (319.8) | 276.6 (312.9) | 274.7 | ~274.1 | ~272.9 | ~272.5 | ~254.8 | 236.0 (254.3) | 268.8 (273.4) |
+| tasks cgroup | - | 41.7 (47.6) | 82.8 (85.5) | 65.6 (82.8) | 61.8 | ~58.8 | ~58.2 | ~58.0 | ~49.9 | 41.1 (47.3) | 52.1 |
+| tasks-db RSS | - | 322.1 (324.4) | 404.8 (425.5) | 402.9 | 380.1 | ~360.7 | ~363.1 | ~332.4 | ~282.2 | 425.0 | 433.9 (440.1) |
+| tasks-db PSS | - | 130.6 (138.0) | 170.5 (174.5) | 157.5 (168.0) | 147.5 | ~138.0 | ~138.1 | ~125.4 | ~101.5 | 125.3 | 130.6 (134.4) |
+| tasks-db cgroup | - | 148.3 | 188.6 (192.9) | 165.9 (188.7) | 147.1 (154.8) | ~139.8 | ~139.5 | ~131.9 | ~60.5 | 76.7 | 78.4 |
+| copyparty RSS / PSS / cgroup | - | - | - | 239.6 / 165.6 / 58.4 | 240.5 / 166.3 / 58.7 | ~240.4 / 165.9 / 58.5 | ~240.7 / 166.2 / 58.6 | ~240.9 / 166.3 / 58.7 | ~238.2 / 164.1 / 56.7 | 240.5 / 166.0 / 58.6 | 241.0 / 166.5 / 58.9 |
+| valkey RSS / PSS / cgroup | - | - | - | 78.8 / 42.6 / 15.6 | 78.9 / 42.6 / 15.6 | ~78.9 / 42.7 / 15.7 | ~78.9 / 42.7 / 15.7 | ~79.0 / 42.7 / 15.7 | ~77.0 / 41.5 / 15.0 | 77.8 / 42.0 / 15.6 | 77.9 / 42.1 / 15.7 |
+| static RSS / PSS / cgroup | - | - | - | 73.8 / 34.5 / 20.2 | 74.1 / 34.5 / 20.2 | ~74.1 / 34.6 / 20.2 | ~74.1 / 34.6 / 20.2 | ~74.1 / 34.6 / 20.2 | ~72.4 / 33.6 / 19.7 | 73.8 / 34.9 / 21.0 | 73.9 / 35.0 / 21.0 |
+| mosquitto RSS / PSS / cgroup | - | - | - | 56.5 / 24.3 / 13.2 | 56.8 / 24.4 / 13.2 | ~56.8 / 24.4 / 13.2 | ~56.8 / 24.4 / 13.2 | ~56.8 / 24.4 / 13.2 | ~55.0 / 22.9 / 12.1 | 56.4 / 24.3 / 13.5 | 56.5 / 24.3 / 13.6 |
+| **machine left** (MemAvailable, median (smallest)) | 1536.0 (1524.8) | 1283.9 (1265.0) | 1241.8 (1232.9) | 1196.1 (1180.8) | 1197.1 (1143.9) | ~1211.8 | ~1215.2 | ~1220.4 | ~1260.5 | 1248.4 (1225.7) | 1234.0 (1201.8) |
+
+CPU, % of one core:
+
+| component | rest | app | use | more | backup | restart-server | restart-agent | restart-gateway | reboot | setting | upgrade |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| server | 5.39 (7.80) | 5.34 (7.60) | 5.35 | 5.29 (12.40) | 5.27 | ~4.62 | ~4.67 | ~4.66 | ~4.55 | ~4.71 | ~4.73 |
+| agent (process) | 0.45 | 1.11 (2.80) | 1.14 | 2.29 (3.60) | 2.26 | ~2.02 | ~1.43 | ~1.44 | ~2.09 | ~2.08 | ~2.09 |
+| agent cgroup | 0.93 | 1.60 (120.90) | 1.70 | 2.82 (63.35) | 2.79 (70.60) | ~2.54 | ~1.93 | ~1.95 | ~4.54 (68.31) | ~2.57 | ~3.19 (25.39) |
+| gateway | 0.03 | 0.06 | 0.23 (3.00) | 0.07 | 0.07 | ~0.06 | ~0.06 | ~0.06 | ~0.07 | ~0.07 | ~0.07 |
+| supervisors | 0 | 0 | 0.02 | 0.03 | 0.03 | ~0.02 | ~0.03 | ~0.03 | ~0.02 | ~0.02 | ~0.02 |
+| tasks | - | 0.38 | 2.97 (15.86) | 0.40 | 0.38 | ~0.36 | ~0.34 | ~0.36 | ~0.67 (8.20) | ~0.60 (7.69) | ~0.39 |
+| tasks-db | - | 4.63 (84.50) | 8.08 (16.85) | 4.67 | 4.65 | ~4.42 | ~4.48 | ~4.57 | ~4.74 | ~4.67 | ~4.99 (21.09) |
+| copyparty / mosquitto / valkey / static | - | - | - | 0.41 / 0.71 / 0.97 / 0.20 | 0.41 / 0.71 / 0.97 / 0.21 | ~0.38 / 0.65 / 0.98 / 0.19 | ~0.38 / 0.61 / 0.90 / 0.17 | ~0.38 / 0.62 / 0.90 / 0.18 | ~0.40 / 0.65 / 1.00 / 0.21 | ~0.39 / 0.64 / 0.92 / 0.20 | ~0.39 / 0.64 / 0.98 / 0.20 |
+| **machine busy**, % of all cores | 4.04 (8.83) | 7.89 (95.99) | 10.57 (58.12) | 9.89 (75.52) | 9.97 (63.07) | 22.80 | 22.47 | 22.53 | 23.53 (84.29) | 22.87 | 23.62 (51.79) |
+
+Disk, at the state's last full sample. The first sampler counted the roots and the agent's folder in apparent bytes; Differences says what was on the disk.
+
+| item | rest | app | use | more | backup | setting | upgrade |
+|---|---|---|---|---|---|---|---|
+| unpacked roots (apparent) | 0 | 1.41 GiB | 1.41 GiB | 2.57 GiB | 2.57 GiB | 2.57 GiB | 2.57 GiB |
+| image cache | 0 | 167.4 MiB | 167.4 MiB | 266.7 MiB | 266.7 MiB | 266.7 MiB | 318.8 MiB |
+| restic's cache | - | 1.7 KiB | 1.7 KiB | 1.7 KiB | 121.4 KiB | 121.4 KiB | 121.4 KiB |
+| journal | 16 MiB | 16 MiB | 24 MiB | 48 MiB | 56 MiB | 160 MiB | 168 MiB |
+| server folder | 1.5 MiB | 3.1 MiB | 3.1 MiB | 3.2 MiB | 3.2 MiB | 3.3 MiB | 3.3 MiB |
+| store database / log / snapshots | 1.3 MiB / 189 KiB / 0 | 1.8 MiB / 240 KiB / 1.0 MiB | 1.8 MiB / 242 KiB / 1.0 MiB | 1.8 MiB / 299 KiB / 1.0 MiB | 1.9 MiB / 321 KiB / 1.0 MiB | 1.9 MiB / 356 KiB / 1.0 MiB | 1.9 MiB / 362 KiB / 1.0 MiB |
+| volume group free | 8.00 GiB | 6.00 GiB | 6.00 GiB | 6.00 GiB | 6.00 GiB | 6.00 GiB | 6.00 GiB |
+| tasks-db used of 1 GiB | - | 48.6 MiB | 66.9 MiB | 66.9 MiB | 66.9 MiB | 66.9 MiB | 67.1 MiB |
+| tasks-files used of 1 GiB | - | 32 KiB | 20.0 MiB | 20.0 MiB | 20.0 MiB | 20.0 MiB | 20.0 MiB |
+| root filesystem used | 2.40 GiB | 2.98 GiB | 2.99 GiB | 3.28 GiB | 3.32 GiB | 3.38 GiB | 3.43 GiB |
+
+After the run, one full sample on the fixed sampler gave:
+
+- the roots: **601 MiB** allocated (630,697,984 B);
+- the image cache: 319 MiB;
+- restic's cache: 272 KiB;
+- the journal: 117 MiB;
+- the root filesystem: 3.45 GiB used of 18.3 GiB.
+
+The root filesystem grew 1.03 GiB from `rest` to `upgrade`.
+
+**The backup** (state `backup`; restic 0.16.4 to the storage on `D`):
+
+| volume | run | seconds | sent of read |
+|---|---|---|---|
+| `tasks-db` | first | 4.2 | 39.5 MiB of 66.7 MiB |
+| `tasks-files` | first | 7.2 | 20.0 MiB of 20.0 MiB |
+| `tasks-db` | second, a minute later | 3.7 | 0 B of 66.7 MiB |
+| `tasks-files` | second, a minute later | 2.8 | 0 B of 20.0 MiB |
+
+- At its largest, restic used 62.2 MiB RSS and 70.3 MiB PSS. The agent's cgroup reached 838.9 MiB during the state.
+- Each volume's snapshot was given 104 MiB. The most used was 10.6 KiB, in one sample.
+- `backup target set` took the first backup during `app`. restic then used 52.7 MiB RSS, and its snapshot 6.0 MiB of 104 MiB.
+
+**Seconds not answered.** A prober on the laptop sent a request every 3 s with a 2 s timeout, to two targets:
+
+- `page`: a public route to the server's `/api/v1/info`.
+- `gw`: the members route. Its 401 counts as answered.
+
+| state | page | gw | what the journal says |
+|---|---|---|---|
+| restart-server | 0 | 0 | the server stopped and was listening again in 0.19 s |
+| restart-agent | 0 | 0 | stopped and started in 0.02 s; the gateway kept serving its last snapshot and loaded again within 1 s; no sandbox restarted |
+| restart-gateway | 0 | 0 | stopped and started within one 3 s probe interval |
+| reboot | 18 | 9 | no answer from 14:50:25 to 14:50:31; then the gateway answered 503 until the server's instance was ready, 5.6 s after the kernel's first line |
+| setting | 0 | 0 | the new image was prepared while the old instance ran; the old instance stopped and the new one started 0.16 s apart |
+| upgrade | 3 | 0 | the same order; one 503; the stop and the start 0.16 s apart |
+
+- A 0 means no probe missed. The probes run 3 s apart, so an outage shorter than 3 s can fall between two of them.
+- In `app`, `page` counts 46 s because the probe route was declared after the server was ready.
+- `rest` counts all 600 s, since nothing was declared.
+
+**The three avoidable costs** (`avoidable.tsv`, M.5). All three are the build's:
+
+1. **The server with nothing declared uses 5.3% of one core**, the same in every ten-minute state. The store's checkpointer polls the log every 1 ms (`internal/store/member/checkpoint.go`, `DefaultCheckpoints`, `Poll`). Over 10 s on the idle server, `strace -c` counted 20,553 `nanosleep`, 20,874 `epoll_pwait` and 19,199 `futex` calls. Waking on a commit, or polling every 100 ms, would remove most of it. This is inference: neither was tried.
+2. **319 MiB of pulled image blobs stay beside 601 MiB of unpacked roots**, for seven images, the upgrade's included. The image cache keeps every blob after its root is unpacked, and each execution unpacks its own full root. Two remedies:
+   - drop each blob once it is unpacked, which removes the 319 MiB;
+   - unpack each image digest once and share its root read-only, which removes most of the roots.
+3. **The supervisors of six sandboxes use 43.8 MiB PSS (133 MiB RSS)**, about 7 MiB PSS each. Each instance has its own supervisor, a copy of the nextgen binary. The agent could supervise its sandboxes itself, or one supervisor could serve the whole node; either removes most of this cost.
+
+Some larger costs are not the build's:
+
+- The application's own processes: the server `tasks` at 269 to 313 MiB PSS, Postgres at 125 to 171 MiB PSS, and copyparty at 166 MiB PSS.
+- gVisor's own share: the floor of a small sandbox by cgroup, 13 MiB for mosquitto, 16 MiB for Valkey and 20 MiB for a static nginx page.
+
+**The load, as it was.** It ran on `D` for 590 s. It called the server's own API through the gateway, with the walker's signed-in session.
+
+- Each second, it fetched one page of 50 tasks, as the page's own fetch does.
+- Every 10 s, it made one edit: create a task, read it, change its title, delete it.
+- Every 60 s, it reloaded the page.
+
+In all: 590 requests, 59 edits, 9 reloads, 0 errors. The load is made up: one session, no browser rendering, and no attachments uploaded during `use`. The plan asks for "one browser session that loads and edits, and the API at one request a second". This load is the second half only.
+
+**Differences, and why.**
+
+**1. The sampler named sandboxes by an identifier.** On a real node, `record.json`'s `instance` is the execution's identifier; the workload's name is `assignment.workload_name`.
+
+- Fixed in `measure.sh`: the name comes from `workload_name`, or from `instance` when a record has no `workload_name`.
+- The measurement was stopped and started again inside `app`, with a note.
+- The selftest's made-up record now has both fields. Its check is renamed "named from record.json (its workload_name, else its instance)".
+- **The break:** with `workload_name` changed to `no_such_key` in a copy, the selftest fails "named from record.json" and "a sandbox's PSS is the sum…".
+
+**2. The sampler counted gVisor's sparse filestore whole.** Each running sandbox's root holds a `.gvisor.filestore.*` file: 1 GiB apparent, a few KiB allocated. `du -sbx` counted 2.75 GiB of roots where 0.6 GiB was used.
+
+- Fixed: `du -sx -B1`, which counts allocated bytes.
+- The selftest's `du` stand-in gives allocated bytes for `-B1` and apparent bytes for `-b`. Its fixture gains a sparse 1 GiB filestore in a running root. Its check is renamed "as allocated (a sparse 1 GiB filestore counts nothing)".
+- **The break:** with `du -sbx` restored in a copy, the selftest fails that check and "the agent's folder still counts every child but volumes and the cache".
+- The table above keeps the run's apparent figures. The allocated figure comes from one sample taken after the run.
+
+**3. A second route for the prober.** The members route cannot be probed without a cookie. So a second, public route, `tasks-probe`, points at the same server's port for `page`, and `gw` counts the members route's 401 as answered.
+
+**4. ntfy did not run, because of a build defect.** The image is `docker.io/binwiederhier/ntfy` v2.33.0, declared by its index digest. It is a Docker manifest list (v2); the other four images are OCI indexes.
+
+- The node refused it with R0109: "the node's image cache holds manifest sha256:ecd92e… under …, not the declared …; the index does not list sha256:ecd92e… for linux/amd64". The index lists ea7f0a… for amd64.
+- Inference: the pull stores a manifest whose digest is not the one the index lists. Either the registry or the pull converts a Docker v2 manifest, or the cache keys it by the bytes after a conversion.
+- To reproduce: declare that image by its index digest on one node. R0109 appears at the first start.
+- The fix belongs in the image pull.
+- ntfy was deleted about 2 min into `more`, so `more` ran four extra workloads, not five.
+
+**5. Valkey runs beside the application, not as its cache.** The plan says "Valkey as the application's cache". Wiring it in would change the application's configuration, one more difference from the walk's example. The table has Valkey's own memory, but not its effect on the server.
+
+**6. A declaration change set off the backup**, since no command takes a backup now. Both volumes got `backup_every: "1m"`, and the declaration was applied back once each had a newer backup. The wait caught the second run of `tasks-db`, so each volume has two runs in the state. Each second run sent 0 B.
+
+**7. Dense sampling has a cost of its own.**
+
+- In a three-minute state, every sample is dense: one every 5 s, each over ssh with sudo. "Machine busy" there is 22 to 24% of all cores. After the settle in the ten-minute states, it is 4 to 11%.
+- Most of the journal's growth is the sampler's own logins: 142,819 lines and 53 MiB from ssh session scopes, against 435 lines from the gateway. The journal's 168 MiB is mostly not the install's.
+
+**8. The agent's cgroup holds more than the agent.** It reads 640 to 990 MiB, against 12 to 15 MiB of the agent's own PSS. It includes the supervisors and the page cache of the roots the agent unpacked. Linux reclaims page cache, so "machine left" (MemAvailable) is the figure to read. After the reboot the server's cgroup rose from 16 to 49 MiB and stayed there. Inference: this is the page cache of the store, read at start.
+
+**9. A sandbox's PSS can exceed its cgroup.** The server `tasks` shows 269 MiB PSS against a 52 MiB cgroup, and copyparty 166 against 59. A sandbox's mapped file pages, from the image's files and from gVisor's binary, are charged to whichever cgroup first read them. For the machine, the sum of PSS is the fairer total.
+
+**Shortcuts:**
+
+- States of ten and three minutes, not half an hour.
+- One run.
+- The fill made between two states, outside the samples.
+- ntfy left out.
+
+**Pins:**
+
+- The five extra images, each by digest: Valkey, ntfy (failed), copyparty, mosquitto and nginx-unprivileged.
+- The application's images, as in `examples/tasks`.
+- restic 0.16.4, as the bundle carries it.
+
+**Results, with the exact commands** (each run from `experiments/first-build`):
+
+- `bash scripts/measure-app.sh -c SETTINGS check` printed PASS M.1 to M.5. M.1's first sample was at 13:59:34Z: 69 figures, 2 sandboxes, 1 volume group.
+- The plan's break used the same settings with a new output folder and `MEASURE_CGROUP=/no/such/cgroup`, run as `bash scripts/measure-app.sh -c SETTINGS-BREAK check`. It exits 1 and prints:
+  - `M.1 empty:` for each of the server, the agent and the gateway (`cg_mem_b` and `cg_cpu_usec`);
+  - `processes instances (0 sandboxes found by their cgroup, 6 supervisors)`;
+  - `inst:* (no sandbox found by its cgroup)`;
+  - `FAIL M.1: the lines above name each empty field`.
+- `bash scripts/measure-app.sh selftest` passes on the laptop. Its two breaks are under Differences.
+- `shellcheck scripts/measure.sh scripts/measure-app.sh` is clean.
+
+**Limits:**
+
+- These are ten-minute states, so they say nothing of growth over a day.
+- One run of each state.
+- One machine size: 2 CPUs and 2 GiB.
+- A made-up load from one session.
+- The prober is 3 s apart, so it cannot see an outage shorter than 3 s.
+- The disk table's roots are apparent sizes. The allocated figure comes from one sample after the run.
+- Four of the five extra workloads ran. Valkey is not the application's cache.
+- Dense sampling inflates the CPU figures of the three-minute states, and the journal.
+- None of the three avoidable costs' remedies was tried.
+
+**Assumptions, for the owner to overturn:**
+
+- *Code:* the sampler counts a root's bytes as allocated, not apparent.
+- *Code:* a sandbox is named by `assignment.workload_name`.
+- *Design:* "machine left" is MemAvailable. A cgroup's figure is read beside it, not added to it.
+- *Design:* the store's 1 ms poll is named the largest avoidable cost, ahead of the image cache's blobs, because CPU used at rest is a cost that never ends. By bytes, the blobs are larger.
+
+**ADR and CONTEXT.** No sentence changes.
+
+**Invariants.** None new.
+
+**What it costs**, for the application page:
+
+> These figures come from one machine of the documented size, 2 CPUs and 2 GiB, measured once in ten-minute states under a made-up load. With nothing declared, the install leaves 1.5 GiB of memory free and uses about 5% of one core, almost all of it the store polling its log. The to-do application with its database leaves 1.28 GiB free at rest and 1.24 GiB under one person's use. With four small services beside it, 1.2 GiB is free. The application's server uses about 0.3 GiB and its database about 0.15 GiB. A backup of both volumes takes 4 to 7 s and needs about 70 MiB more memory while it runs. On disk, the images and their unpacked copies take about 0.9 GiB for seven images, the application's volumes 87 MiB with the generated data, and the install's own store under 6 MiB. Restarting the server, the agent or the gateway leaves no request unanswered that a probe every 3 s can see. Changing a setting or upgrading the application's image costs at most one unanswered probe, 3 s. Rebooting the machine costs 18 s.
+
+**Feature table:**
+
+> "The whole install's cost, measured on a real node of the documented size: memory, CPU and disk for each component in eleven states, the backup, and the seconds not answered for each restart, a reboot, a setting and an upgrade (ten-minute states, one run)."

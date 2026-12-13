@@ -351,7 +351,7 @@ group restic $RESTICS
 # Each running instance's sandbox: its cgroup, /sys/fs/cgroup/nextgen/<execution id> for a
 # session below protocol 14, or one level down in its tenant's group from 14,
 # /sys/fs/cgroup/nextgen/tenant-NAME/<execution id> or /sys/fs/cgroup/nextgen/root/<execution id>
-# (internal/agent/sandbox/cgroup.go; plans/two-tenants.md, N2), named by the instance in the
+# (internal/agent/sandbox/cgroup.go; plans/two-tenants.md, N2), named by the workload in the
 # agent's DIR/exec/<id>/record.json (internal/agent/state). The groups themselves are not
 # executions. A cgroup with no process (an ended execution not yet cleaned up) is not running
 # and is left out. The cgroup holds gVisor's own processes and the application's together.
@@ -367,7 +367,10 @@ for d in "$CG"/nextgen/*/ "$CG"/nextgen/root/*/ "$CG"/nextgen/tenant-*/*/; do
 	for a in $AGENTS; do
 		ad=$(echo "$a" | cut -d'|' -f3)
 		[ "$ad" != - ] || continue
-		name=$($S grep -o -m1 '"instance": *"[^"]*"' "$ad/exec/$id/record.json" 2>/dev/null | head -1 | sed 's/.*: *"//; s/"$//')
+		# The workload's name, from the assignment the record keeps; a record without one (the
+		# selftest's made-up machine) gives its "instance", which on a real node is an identifier.
+		name=$($S grep -o -m1 '"workload_name": *"[^"]*"' "$ad/exec/$id/record.json" 2>/dev/null | head -1 | sed 's/.*: *"//; s/"$//')
+		[ -n "$name" ] || name=$($S grep -o -m1 '"instance": *"[^"]*"' "$ad/exec/$id/record.json" 2>/dev/null | head -1 | sed 's/.*: *"//; s/"$//')
 		[ -z "$name" ] || break
 	done
 	if [ -z "$name" ]; then name=exec-$(printf '%s' "$id" | cut -c1-12); un "instance name of $name (record.json)"; fi
@@ -427,8 +430,11 @@ if [ -n "$MAP" ] && [ "$LIGHT" != 1 ]; then
 	paths=$(printf '%s' "$MAP" | cut -f2 | sort -u)
 	{
 		printf '%s' "$MAP" | sed 's/^/M	/'
+		# Bytes allocated on the disk, not apparent sizes: each running sandbox's root holds
+		# gVisor's sparse .gvisor.filestore.* file, 1 GiB apparent and a few KiB allocated, and
+		# du -b counted it whole (2.75 GiB of roots against 0.6 GiB used, on a real node).
 		# shellcheck disable=SC2086
-		$S du -sbx -- $paths 2>/dev/null | sed 's/^/D	/'
+		$S du -sx -B1 -- $paths 2>/dev/null | sed 's/^/D	/'
 	} | awk -F'\t' '$1=="M"{items[$3]=items[$3] SUBSEP $2; want[$2]=1; next}
 		$1=="D" && ($3 in items){n=split(substr(items[$3], 2), it, SUBSEP); for (k = 1; k <= n; k++) {sum[it[k]]+=$2; got[it[k]]=1}}
 		END{for (i in want) if (i in got) printf "%s\tused_b\t%d\n", i, sum[i]; else printf "sample\tunreadable\t%s (du)\n", i}'

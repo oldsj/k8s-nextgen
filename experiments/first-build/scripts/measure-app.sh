@@ -353,7 +353,10 @@ EOF
 	head -c 200 /dev/zero >"$sd/state.db-wal"
 	head -c 7000 /dev/zero >"$ad/exec/e1aaaa/bundle/rootfs/bin"
 	head -c 3000 /dev/zero >"$ad/exec/e2bbbb/bundle/rootfs/bin"
-	printf '{\n  "id": "e1aaaa",\n  "instance": "tasks-db",\n  "bundle": "x"\n}\n' >"$ad/exec/e1aaaa/record.json"
+	# gVisor's filestore in a running sandbox's root: 1 GiB apparent, nothing allocated.
+	truncate -s 1G "$ad/exec/e1aaaa/bundle/rootfs/.gvisor.filestore.e1aaaa"
+	# As a real node writes it: the instance by identifier, the workload's name in the assignment.
+	printf '{\n  "id": "e1aaaa",\n  "instance": "01a26fb0-de5d",\n  "bundle": "x",\n  "assignment": {\n    "instance": "01a26fb0-de5d",\n    "workload_name": "tasks-db"\n  }\n}\n' >"$ad/exec/e1aaaa/record.json"
 	printf '{\n  "id": "e2bbbb",\n  "instance": "gw-page",\n  "bundle": "x"\n}\n' >"$ad/exec/e2bbbb/record.json"
 	head -c 4000 /dev/zero >"$ad/restic-cache/c"
 	head -c 100 /dev/zero >"$ad/backup-runs/r"
@@ -388,13 +391,15 @@ EOF
 #!/bin/sh
 exec shasum -a 256 "$@"
 EOF
-	# du -sbx -- PATH...: the bytes of the regular files under each path.
+	# du -sx -B1 -- PATH...: the bytes of the regular files under each path, as allocated: a
+	# file's size, or its allocated blocks when fewer (a sparse file). du -sbx gives sizes.
 	cat >"$b/du" <<'EOF'
 #!/bin/sh
-while [ $# -gt 0 ]; do case $1 in --) shift; break ;; -*) shift ;; *) break ;; esac; done
+f='%z %b'
+while [ $# -gt 0 ]; do case $1 in --) shift; break ;; -sbx | -b) f='%z %z'; shift ;; -*) shift ;; *) break ;; esac; done
 for p in "$@"; do
 	[ -e "$p" ] || { echo "du: $p: no such file" >&2; continue; }
-	printf '%s\t%s\n' "$(/usr/bin/find "$p" -type f -exec /usr/bin/stat -f %z {} + | awk '{s+=$1} END{print s+0}')" "$p"
+	printf '%s\t%s\n' "$(/usr/bin/find "$p" -type f -exec /usr/bin/stat -f "$f" {} + | awk -v b="$f" '{a = (b == "%z %z") ? $2 : $2 * 512; s += ($1 < a ? $1 : a)} END{print s+0}')" "$p"
 done
 EOF
 	# find ... -printf '%s\n': the same find, each file's size by stat.
@@ -454,14 +459,14 @@ selftest() {
 	ck "the agent's unit cgroup: 150 MiB" test "$(val "$s" agent cg_mem_b)" = 157286400
 	ck "the supervisors: 2, their PSS summed (4 MiB)" test "$(val "$s" supervisors count):$(val "$s" supervisors pss_b)" = "2:4194304"
 	ck "restic during the backup: 1, PSS 50 MiB" test "$(val "$s" restic count):$(val "$s" restic pss_b)" = "1:52428800"
-	ck "each sandbox by its cgroup, named from record.json: tasks-db 100 MiB, gw-page 40 MiB" \
+	ck "each sandbox by its cgroup, named from record.json (its workload_name, else its instance): tasks-db 100 MiB, gw-page 40 MiB" \
 		test "$(val "$s" inst:tasks-db cg_mem_b):$(val "$s" inst:gw-page cg_mem_b)" = "104857600:41943040"
 	ck "a sandbox's PSS is the sum of its processes' (sandbox and gofer, 45 MiB)" test "$(val "$s" inst:tasks-db pss_b)" = 47185920
 	ck "an ended execution's empty cgroup is left out" sh -c "! grep -q 'e3ended' '$s'"
 	ck "two sandboxes, as many as supervisors" test "$(val "$s" processes instances)" = 2
 	ck "the machine's CPU: 3000 ticks busy of 53400" test "$(val "$s" machine cpu_busy_usec):$(val "$s" machine cpu_total_usec)" = "30000000:534000000"
 	rj=$(cat "$d"/fx/var/lib/nextgen/agent/exec/*/record.json | wc -c | tr -d ' ')
-	ck "the unpacked roots by themselves: 10000 B and the records beside them" test "$(val "$s" disk:agent-roots used_b)" = $((10000 + rj))
+	ck "the unpacked roots by themselves, as allocated (a sparse 1 GiB filestore counts nothing): 10000 B and the records beside them" test "$(val "$s" disk:agent-roots used_b)" = $((10000 + rj))
 	ck "restic's cache by itself: 4000 B" test "$(val "$s" disk:agent-restic-cache used_b)" = 4000
 	ck "the agent's folder still counts every child but volumes and the cache" test "$(val "$s" disk:agent-dir used_b)" = $((14100 + rj))
 	ck "the image cache: 20000 B" test "$(val "$s" disk:agent-image-cache used_b)" = 20000

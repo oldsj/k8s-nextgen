@@ -7,7 +7,8 @@ use serde_json::{Map, Value as Json};
 
 const SEED: &str = include_str!("../../../seed/kinds.json");
 
-/// One seed kind and the fields the release's code reads, which a person may not change.
+/// One seed kind and the fields the release's code reads. A person may change no field of it,
+/// and is told which rule refuses: P0501 for a field the code reads, P0519 for any other.
 #[derive(Clone, Debug)]
 pub struct SeedKind {
     pub name: String,
@@ -41,8 +42,8 @@ fn text<'a>(m: &'a Map<String, Json>, k: &str, what: &str) -> Result<&'a str, St
     m.get(k).and_then(Json::as_str).ok_or_else(|| format!("seed: {what} has no {k}"))
 }
 
-/// Reads and checks the seed. The release reads every field of a seed kind: a person may add
-/// fields to one, and change none it has.
+/// Reads and checks the seed. A kind's `reads` lists the fields the release's code reads; with
+/// no list, the code reads every field of the kind.
 pub fn seed() -> Result<Seed, String> {
     let j: Json = serde_json::from_str(SEED).map_err(|e| format!("seed: {e}"))?;
     let top = j.as_object().ok_or("seed: not an object")?;
@@ -63,7 +64,13 @@ pub fn seed() -> Result<Seed, String> {
         }
         let mut def = check_kind(&name, &authored, None, Writer::Release).map_err(|e| format!("seed kind {name}: {e:?}"))?;
         def.root_only = m.get("root_only").and_then(Json::as_bool).unwrap_or(false);
-        let reads = def.fields.iter().map(|f| f.name.clone()).collect();
+        let reads: Vec<String> = match m.get("reads").and_then(Json::as_array) {
+            Some(list) => list.iter().filter_map(Json::as_str).map(str::to_owned).collect(),
+            None => def.fields.iter().map(|f| f.name.clone()).collect(),
+        };
+        if let Some(r) = reads.iter().find(|r| def.field(r).is_none()) {
+            return Err(format!("seed kind {name}: reads names {r}, which is not one of its fields"));
+        }
         if kinds.iter().any(|x: &SeedKind| x.name == name) || name == crate::kind::KIND_KIND {
             return Err(format!("seed: kind {name} given twice"));
         }

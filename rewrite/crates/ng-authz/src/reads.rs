@@ -13,7 +13,7 @@
 use crate::catalog::{Catalog, ix, parse_index};
 use crate::erase::{Opener, boxed};
 use crate::creds::Auth;
-use crate::proof::{Actor, ReadProof, Reach, Sight, Target, covers, is_secret_kind, reach};
+use crate::proof::{Actor, ReadProof, Reach, Sight, Target, covers, is_secret_kind, reach, text_field};
 use crate::{Reply, hidden, id_text, parse_id, refusal};
 use ng_kinds::{Value, decode, display};
 use ng_model::{Body, Id, Index, Page, Paged, Row, State, Verdict};
@@ -73,6 +73,13 @@ fn all<T>(mut page: impl FnMut(Page) -> Result<Paged<T>, ReadError>) -> Result<V
 
 fn need<'q>(q: &'q Query, k: &str) -> Result<&'q str, Fail> {
     q.get(k).map(String::as_str).ok_or_else(|| Fail::Bad(format!("the query needs {k}")))
+}
+
+/// A referrer's key as a reply gives it, "IDENTITY/FIELD/POS", in the order pages follow.
+fn ref_key(s: &str) -> Option<([u8; 16], u32, u32)> {
+    let mut it = s.split('/');
+    let (id, field, pos) = (parse_id(it.next()?)?, it.next()?.parse().ok()?, it.next()?.parse().ok()?);
+    it.next().is_none().then_some((id.0, field, pos))
 }
 
 fn hex(b: &[u8]) -> String {
@@ -368,29 +375,64 @@ impl Reads {
     }
 
     async fn referrers(&self, p: &ReadProof<'_>, q: &Query) -> Reply {
+        // A page: at most `limit` (1 to 1,000, default 500) after the key `after`, a key being
+        // "IDENTITY/FIELD/POS" of the referring object, its field and the position in it, as a
+        // reply gives it. The total counts every referrer the actor sees, on every page.
+        let limit = match q.get("limit") {
+            None => 500,
+            Some(s) => match s.parse::<usize>() {
+                Ok(n) if (1..=1000).contains(&n) => n,
+                _ => return reply(Err(Fail::Bad(format!("limit {s:?} is not a number from 1 to 1000")))),
+            },
+        };
+        let after = match q.get("after") {
+            None => None,
+            Some(s) => match ref_key(s) {
+                Some(k) => Some(k),
+                None => return reply(Err(Fail::Bad(format!("after {s:?} is not a key from a reply: IDENTITY/FIELD/POS")))),
+            },
+        };
         run(p, |c, v| {
             let row = object_of(c, v, p, q)?;
-            let mut referrers = Vec::new();
+            let mut seen = Vec::new();
             for rr in all(|pg| c.r.refs_to(row.id, pg))? {
                 let Some(from) = c.get(rr.from)? else { continue };
                 if !v.sees(c, from.tenant, from.kind)? {
                     continue;
                 }
+                seen.push(((from.id.0, rr.field.0, rr.r.pos), from, rr));
+            }
+            seen.sort_by_key(|a| a.0);
+            let total = seen.len();
+            let rest: Vec<_> = seen.into_iter().filter(|(k, ..)| after.is_none_or(|a| *k > a)).collect();
+            let truncated = rest.len() > limit;
+            let mut referrers = Vec::new();
+            let mut next = None;
+            for ((id, field, pos), from, rr) in rest.into_iter().take(limit) {
                 let (_, def) = c.kind_of(&from)?;
+                let key = format!("{}/{field}/{pos}", id_text(Id(id)));
                 let mut b = c.brief(&from)?;
                 if let Json::Object(m) = &mut b {
                     m.insert("through".into(), json!(Catalog::through(&def, rr.field, rr.r.pos)));
+                    m.insert("key".into(), json!(key));
                 }
                 referrers.push(b);
+                next = Some(key);
             }
-            Ok(json!({
+            let mut out = json!({
                 "object": c.brief(&row)?,
                 "index": ix(c.r.point().index),
-                "total": referrers.len(),
+                "total": total,
                 "referrers": referrers,
                 "decisions": [],
-                "truncated": false,
-            }))
+                "truncated": truncated,
+            });
+            if truncated
+                && let (Json::Object(m), Some(n)) = (&mut out, next)
+            {
+                m.insert("next".into(), json!(n));
+            }
+            Ok(out)
         })
     }
 
@@ -426,16 +468,30 @@ impl Reads {
                 if e.tenant != t || e.verdict != Verdict::Applied {
                     continue;
                 }
-                let (id, diff, changes) = match &e.body {
-                    Body::Changeset { id, diff, changes, .. } => (*id, *diff, *changes),
+                let (id, agent, diff, changes) = match &e.body {
+                    Body::Changeset { id, agent, diff, changes } => (*id, *agent, *diff, *changes),
                     Body::Bootstrap { .. } | Body::Decision { .. } | Body::Finalize { .. } => continue,
                 };
                 let writer = c.get(e.actor)?.map(|w| w.name).unwrap_or_default();
+                // An agent's changeset: the writer is its person, and the agent is named beside
+                // it, by the actor object's display, "PERSON via AGENT".
+                let shown = match agent.map(|a| c.get(a)).transpose()?.flatten() {
+                    Some(a) => text_field(c, &c.kind_of(&a)?.0, &a, "display")?,
+                    None => None,
+                };
                 let mut m = Map::new();
                 m.insert("id".into(), json!(id_text(id)));
                 m.insert("writer".into(), json!(writer));
                 m.insert("writer_id".into(), json!(id_text(e.actor)));
-                m.insert("actor".into(), json!(writer));
+                match &shown {
+                    Some(d) => {
+                        m.insert("agent".into(), json!(d.split_once(" via ").map_or(d.as_str(), |(_, a)| a)));
+                        m.insert("actor".into(), json!(d));
+                    }
+                    None => {
+                        m.insert("actor".into(), json!(writer));
+                    }
+                }
                 if let Some(r) = e.request {
                     m.insert("request_id".into(), json!(id_text(r)));
                 }

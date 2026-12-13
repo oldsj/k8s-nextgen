@@ -21,7 +21,7 @@ mod proof;
 mod reads;
 
 pub use catalog::{Catalog, ix, parse_index, rev_text};
-pub use creds::{Auth, Line, add_token, remove_token};
+pub use creds::{Agent, Auth, Line, add_token, remove_token};
 pub use proof::{Actor, Sight, grant_name, no_write};
 pub use reads::{Read, Reads};
 

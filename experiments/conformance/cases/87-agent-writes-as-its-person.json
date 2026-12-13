@@ -1,0 +1,32 @@
+{
+  "case": "agent-writes-as-its-person",
+  "invariant": "An agent's token acts for one person: what it writes has that person as its writer, with the person's identity, and the changeset names the agent beside the writer. The person's own token then changes the same object as its writer.",
+  "tags": ["writers"],
+  "tenants": ["a"],
+  "setup": [
+    {"token": {"name": "owner", "tenant": "{t:a}", "role": "admin"}},
+    {"token": {"name": "bot", "person": "owner", "agent": "bot", "tenant": "{t:a}", "role": "admin"}},
+    {"as": "owner", "method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "own", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"as": "owner", "method": "GET", "path": "/v1/object", "save": "own", "query": {"tenant": "{t:a}", "kind": "workload", "name": "own"}}],
+  "test": {"as": "bot", "method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+  "after": [
+    {"as": "bot", "method": "GET", "path": "/v1/object", "save": "o", "query": {"tenant": "{t:a}", "kind": "workload", "name": "api"}},
+    {"method": "GET", "path": "/v1/changesets", "save": "cs", "query": {"tenant": "{t:a}"}},
+    {"as": "owner", "method": "POST", "path": "/v1/apply", "save": "again", "outcome": "accepted", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.36"}}]}}},
+    {"method": "GET", "path": "/v1/object", "save": "o2", "query": {"tenant": "{t:a}", "kind": "workload", "name": "api"}}],
+  "expect": {
+    "outcome": "accepted",
+    "indexes": [
+      {"figure": "tenant.changesets", "tenant": "{t:a}", "moves": true, "by": 1}],
+    "figures": [
+      {"figure": "o.writer", "equals": "{run}-owner"},
+      {"figure": "o.writer_id", "equals": "$own.writer_id"},
+      {"figure": "cs.-1.id", "equals": "$test.changeset"},
+      {"figure": "cs.-1.writer", "equals": "{run}-owner"},
+      {"figure": "cs.-1.writer_id", "equals": "$own.writer_id"},
+      {"figure": "cs.-1.agent", "equals": "bot"},
+      {"figure": "cs.-2.agent", "absent": true},
+      {"figure": "o2.writer_id", "equals": "$own.writer_id"},
+      {"figure": "o2.changeset", "equals": "$again.changeset"}]
+  }
+}

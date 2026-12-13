@@ -1,0 +1,17 @@
+{
+  "case": "old-shape-input-converted-forward",
+  "invariant": "A source behind a migration is told, not overridden: after a kind's field is renamed by a migration, an apply in the old shape that the kind revision still accepts is converted forward through the stored migration, and the object holds the value under the new name. The ADR's warning is not checked: the design does not fix its form.",
+  "tags": ["kinds", "adr"],
+  "follows": "ADR 0002, decision 'A source behind a migration is told, not overridden': 'The kind revision names the oldest shape it accepts. Input in an accepted older shape is converted forward through the stored migrations, with a warning, and recorded with the kind revision it was written in.'",
+  "known_failure": "the first build refuses input in the old shape: the old field name is unknown (P0103) and the renamed field is missing (P0101); a kind revision names no oldest shape it accepts",
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [{"name": "text", "type": {"base": "string", "max_len": 16}, "required": true, "effect": "live"}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [{"id": 1, "name": "body", "type": {"base": "string", "max_len": 16}, "required": true, "effect": "live"}], "migration": [{"step": "rename", "field": "text", "to": "body"}]}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "note", "name": "n1", "fields": {"text": "old"}}]}}},
+  "expect": {
+    "outcome": "accepted",
+    "objects": [
+      {"tenant": "{t:a}", "kind": "note", "name": "n1", "fields": {"body": "old"}}]
+  }
+}

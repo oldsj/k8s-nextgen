@@ -1,13 +1,18 @@
 //! The credential file: one line per token, holding the token's SHA-256 and never the token.
 //!
 //! ```text
-//! v2 <sha256 hex> <actor id> <person> <role> <tenant path> <expires unix seconds | never>
+//! v2 <sha256 hex> <actor id> <person> <role> <tenant path> <expires unix seconds | never> [<agent> <agent actor id>]
 //! ```
 //!
 //! `ngd token add` appends a line and prints the token; `ngd token remove` drops its line. A
 //! line for a person who already has one, expired or not, takes that line's actor: the same
 //! person is the same writer while any of their lines is in the file. A person whose last line
-//! went is a new actor when added again. The server reads the file again whenever it changes,
+//! went is a new actor when added again.
+//!
+//! A line with an agent is a token of that agent acting for the person (ADR 0004). The person
+//! is the writer of what it writes; the agent is an actor of its own, the one the line's role
+//! is granted to, so it holds what its own line gives and not all the person holds. A line for
+//! an agent that already has one for the same person takes that line's agent actor. The server reads the file again whenever it changes,
 //! so a token added or removed while it runs takes effect at its next request; enrolment
 //! (`ng-admission`) makes the actors and grants the lines describe.
 //!
@@ -40,6 +45,21 @@ struct Credential {
     role: Role,
     tenant: String,
     expires: Option<i64>,
+    agent: Option<Agent>,
+}
+
+/// An agent acting for a line's person: its name and its own actor identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Agent {
+    pub name: String,
+    pub actor: Id,
+}
+
+impl Credential {
+    /// The actor the line's role is granted to: its agent, if it has one, else its person.
+    fn grantee(&self) -> Id {
+        self.agent.as_ref().map_or(self.actor, |a| a.actor)
+    }
 }
 
 /// A line as enrolment reads it: whose it is, the role and tenant it holds, whether it has
@@ -52,6 +72,8 @@ pub struct Line {
     pub role: Role,
     pub tenant: String,
     pub expired: bool,
+    /// The agent the line is a token of, acting for the person; the line's role is the agent's.
+    pub agent: Option<Agent>,
 }
 
 fn hash(token: &str) -> String {
@@ -73,8 +95,13 @@ fn now_secs() -> i64 {
 
 fn parse_line(line: &str) -> Result<Credential, String> {
     let f: Vec<&str> = line.split_whitespace().collect();
-    let [v, hash, actor, person, role, tenant, expires] = f.as_slice() else {
-        return Err(format!("a line has {} words, not 7", f.len()));
+    let (v, hash, actor, person, role, tenant, expires, agent) = match f.as_slice() {
+        [v, hash, actor, person, role, tenant, expires] => (v, hash, actor, person, role, tenant, expires, None),
+        [v, hash, actor, person, role, tenant, expires, name, id] => {
+            let id = parse_id(id).ok_or_else(|| format!("agent actor {id:?}"))?;
+            (v, hash, actor, person, role, tenant, expires, Some(Agent { name: (*name).to_owned(), actor: id }))
+        }
+        _ => return Err(format!("a line has {} words, not 7 or 9", f.len())),
     };
     if *v != "v2" {
         return Err(format!("a line of version {v:?}"));
@@ -85,7 +112,7 @@ fn parse_line(line: &str) -> Result<Credential, String> {
         "never" => None,
         s => Some(s.parse::<i64>().map_err(|_| format!("expires {s:?}"))?),
     };
-    Ok(Credential { hash: (*hash).to_owned(), actor, person: (*person).to_owned(), role, tenant: (*tenant).to_owned(), expires })
+    Ok(Credential { hash: (*hash).to_owned(), actor, person: (*person).to_owned(), role, tenant: (*tenant).to_owned(), expires, agent })
 }
 
 /// Reads every credential in the file.
@@ -129,10 +156,16 @@ fn expiry(s: &str) -> Result<Option<i64>, String> {
     Ok(Some(now_secs() + secs))
 }
 
-/// Makes a token for a person and appends its line to the file. Returns the token.
-pub fn add_token(path: &Path, person: &str, role: &str, tenant: &str, expires: &str) -> Result<String, String> {
+/// Makes a token for a person, or for an agent acting for them, and appends its line to the
+/// file. Returns the token.
+pub fn add_token(path: &Path, person: &str, role: &str, tenant: &str, expires: &str, agent: Option<&str>) -> Result<String, String> {
     if !ng_kinds::valid_name(person) {
         return Err(format!("person {person:?} is not a valid name"));
+    }
+    if let Some(a) = agent
+        && !ng_kinds::valid_name(a)
+    {
+        return Err(format!("agent {a:?} is not a valid name"));
     }
     let role = Role::parse(role).ok_or_else(|| format!("role {role:?}: admin or reader"))?;
     if tenant != "root" && !tenant.starts_with("root/") {
@@ -144,9 +177,20 @@ pub fn add_token(path: &Path, person: &str, role: &str, tenant: &str, expires: &
         Some(c) => c.actor,
         None => random_actor()?,
     };
+    let agent = match agent {
+        None => String::new(),
+        Some(name) => {
+            let same = existing.iter().find_map(|c| c.agent.as_ref().filter(|a| c.person == person && a.name == name));
+            let id = match same {
+                Some(a) => a.actor,
+                None => random_actor()?,
+            };
+            format!(" {name} {}", id_text(id))
+        }
+    };
     let token = random_token()?;
     let line = format!(
-        "v2 {} {} {person} {} {tenant} {}\n",
+        "v2 {} {} {person} {} {tenant} {}{agent}\n",
         hash(&token),
         id_text(actor),
         role.name(),
@@ -258,6 +302,7 @@ impl Auth {
                 role: c.role,
                 tenant: c.tenant.clone(),
                 expired: c.expires.is_some_and(|e| e <= now),
+                agent: c.agent.clone(),
             })
             .collect();
         out.sort_by(|a, b| (&a.person, &a.tenant, a.role.name(), a.key).cmp(&(&b.person, &b.tenant, b.role.name(), b.key)));
@@ -274,7 +319,7 @@ impl Auth {
         if c.expires.is_some_and(|e| e <= now_secs()) {
             return None;
         }
-        Some(Actor::new(c.actor, c.person.clone(), c.role, c.tenant.clone(), h))
+        Some(Actor::new(c.grantee(), c.person.clone(), c.role, c.tenant.clone(), h, c.actor, c.agent.as_ref().map(|a| a.name.clone())))
     }
 
     /// Whether an actor's token is still in the file and unexpired: checked again inside a
@@ -285,6 +330,6 @@ impl Auth {
             return false;
         }
         let st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        st.by_hash.get(a.hash()).is_some_and(|c| c.actor == a.id() && !c.expires.is_some_and(|e| e <= now_secs()))
+        st.by_hash.get(a.hash()).is_some_and(|c| c.grantee() == a.id() && c.actor == a.writer() && !c.expires.is_some_and(|e| e <= now_secs()))
     }
 }

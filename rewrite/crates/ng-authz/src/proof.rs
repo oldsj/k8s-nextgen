@@ -23,7 +23,8 @@ use std::marker::PhantomData;
 use std::sync::Mutex;
 
 /// The actor a request's token is: the identity enrolment gave its line's person, the line's
-/// tenant path and role. Only `Auth::check` makes one.
+/// tenant path and role, and for an agent's token the agent's own identity and name. Only
+/// `Auth::check` makes one.
 #[derive(Debug)]
 pub struct Actor {
     id: Id,
@@ -31,15 +32,29 @@ pub struct Actor {
     role: Role,
     line: String,
     hash: String,
+    writer: Id,
+    agent: Option<String>,
 }
 
 impl Actor {
-    pub(crate) fn new(id: Id, person: String, role: Role, line: String, hash: String) -> Actor {
-        Actor { id, person, role, line, hash }
+    pub(crate) fn new(id: Id, person: String, role: Role, line: String, hash: String, writer: Id, agent: Option<String>) -> Actor {
+        Actor { id, person, role, line, hash, writer, agent }
     }
 
+    /// The actor whose grants and line bindings the token holds by: the agent, for an agent's
+    /// token, else the person. Request IDs are scoped to it.
     pub fn id(&self) -> Id {
         self.id
+    }
+
+    /// The person the token writes as: the writer of what it writes, an agent's token too.
+    pub fn writer(&self) -> Id {
+        self.writer
+    }
+
+    /// The agent's name, for an agent's token.
+    pub fn agent(&self) -> Option<&str> {
+        self.agent.as_deref()
     }
 
     pub fn person(&self) -> &str {
@@ -76,7 +91,7 @@ pub(crate) struct Reach {
     pub root: bool,
 }
 
-fn text_field(c: &Catalog<'_>, kind: &Row, row: &Row, name: &str) -> Result<Option<String>, String> {
+pub(crate) fn text_field(c: &Catalog<'_>, kind: &Row, row: &Row, name: &str) -> Result<Option<String>, String> {
     let def = c.def(kind)?;
     let Some(f) = def.field(name) else { return Ok(None) };
     match row.fields.get(&f.id).map(decode) {

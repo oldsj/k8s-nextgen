@@ -18,7 +18,7 @@
       {"name": "role", "type": {"base": "enum", "values": ["admin", "reader"]}, "required": true}]},
     {"name": "node", "class": "declared", "root_only": true, "fields": [
       {"name": "actor", "type": {"base": "string", "max_len": 36}, "required": true}]},
-    {"name": "secret", "class": "declared", "root_only": false, "fields": [
+    {"name": "secret", "class": "declared", "root_only": false, "reads": ["version", "keys"], "fields": [
       {"name": "version", "type": {"base": "int", "min": 1}, "required": true},
       {"name": "provider", "type": {"base": "enum", "values": ["file"]}, "default": "file"},
       {"name": "keys", "type": {"base": "list", "elem": {"base": "string", "max_len": 63}}, "default": []}]},

@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! ngd --store memory|DIR --listen 127.0.0.1:PORT --tokens FILE
-//! ngd token add FILE PERSON ROLE TENANT EXPIRES     prints the token
+//! ngd token add FILE PERSON ROLE TENANT EXPIRES [AGENT]   prints the token; AGENT acts for PERSON
 //! ngd token remove FILE TOKEN
 //! ```
 //!
@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tokio::signal::unix::{SignalKind, signal};
 
-const USAGE: &str = "usage: ngd --store memory|DIR --listen 127.0.0.1:PORT --tokens FILE\n       ngd token add FILE PERSON ROLE TENANT EXPIRES\n       ngd token remove FILE TOKEN";
+const USAGE: &str = "usage: ngd --store memory|DIR --listen 127.0.0.1:PORT --tokens FILE\n       ngd token add FILE PERSON ROLE TENANT EXPIRES [AGENT]\n       ngd token remove FILE TOKEN";
 
 /// How long a start waits for the member to lead and apply its whole log.
 const READY_WITHIN: Duration = Duration::from_secs(60);
@@ -51,7 +51,10 @@ fn features() -> Vec<&'static str> {
 fn token(args: &[String]) -> ExitCode {
     let out = match args {
         [op, file, person, role, tenant, expires] if op == "add" => {
-            ng_authz::add_token(&PathBuf::from(file), person, role, tenant, expires).map(|t| println!("{t}"))
+            ng_authz::add_token(&PathBuf::from(file), person, role, tenant, expires, None).map(|t| println!("{t}"))
+        }
+        [op, file, person, role, tenant, expires, agent] if op == "add" => {
+            ng_authz::add_token(&PathBuf::from(file), person, role, tenant, expires, Some(agent)).map(|t| println!("{t}"))
         }
         [op, file, token] if op == "remove" => ng_authz::remove_token(&PathBuf::from(file), token),
         _ => Err(USAGE.to_owned()),
@@ -103,7 +106,11 @@ async fn open_member(dir: &std::path::Path, listen: &str) -> Result<(ng_member::
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let member = ng_member::Member::open(dir, ng_member::MemberConfig::new(1, listen))
         .await
-        .map_err(|r| format!("the store's start is refused: {r}"))?;
+        .map_err(|r| {
+            // A refusal wrote nothing; the others failed after the start had begun to write.
+            let what = if r.is_refusal() { "is refused" } else { "failed after it began to write" };
+            format!("the store's start {what}: {r}")
+        })?;
     let made = member.init().await.map_err(|e| format!("the store's member: {e}"))?;
     let since = Instant::now();
     loop {

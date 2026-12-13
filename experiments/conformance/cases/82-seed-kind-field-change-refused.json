@@ -1,0 +1,22 @@
+{
+  "case": "seed-kind-field-change-refused",
+  "invariant": "The release owns the whole shape of a kind it seeds, whether its code reads a field or not: a person's put of the secret kind that keeps every field the release reads and adds a value to the provider enum, which no code reads, is refused P0519 for provider, at plan and at apply, and the kind object does not move. The body is the first build's secret kind as seeded, so the case is tied to that seed.",
+  "tags": ["kinds", "plan"],
+  "tenants": [],
+  "setup": [
+    {"method": "GET", "path": "/v1/object", "save": "k", "query": {"tenant": "root", "kind": "kind", "name": "secret"}},
+    {"method": "POST", "path": "/v1/plan", "save": "pl", "outcome": "refused", "body": {"tenant": "root", "changeset": {"changes": [{"op": "put", "kind": "kind", "name": "secret", "fields": {"class": "declared", "converges": "commit", "fields": [{"name": "version", "type": {"base": "int", "min": 1}, "required": true, "effect": "live"}, {"name": "versions", "type": {"base": "list", "elem": {"base": "record", "fields": [{"name": "n", "type": {"base": "int", "min": 1}, "required": true}, {"name": "by", "type": {"base": "string", "max_len": 64}, "default": ""}, {"name": "agent", "type": {"base": "string", "max_len": 64}, "default": ""}, {"name": "at", "type": {"base": "string", "max_len": 40}, "default": ""}, {"name": "how", "type": {"base": "enum", "values": ["set", "generated", "imported"]}, "default": "set"}, {"name": "fields", "type": {"base": "string", "max_len": 8192}, "default": ""}, {"name": "destroyed_at", "type": {"base": "string", "max_len": 40}, "default": ""}, {"name": "destroyed_by", "type": {"base": "string", "max_len": 64}, "default": ""}, {"name": "revealed_at", "type": {"base": "string", "max_len": 40}, "default": ""}, {"name": "revealed_by", "type": {"base": "string", "max_len": 64}, "default": ""}]}}, "required": true, "effect": "live"}, {"name": "provider", "type": {"base": "enum", "values": ["file", "vault"]}, "default": "file", "effect": "live"}]}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [{"op": "put", "kind": "kind", "name": "secret", "fields": {"class": "declared", "converges": "commit", "fields": [{"name": "version", "type": {"base": "int", "min": 1}, "required": true, "effect": "live"}, {"name": "versions", "type": {"base": "list", "elem": {"base": "record", "fields": [{"name": "n", "type": {"base": "int", "min": 1}, "required": true}, {"name": "by", "type": {"base": "string", "max_len": 64}, "default": ""}, {"name": "agent", "type": {"base": "string", "max_len": 64}, "default": ""}, {"name": "at", "type": {"base": "string", "max_len": 40}, "default": ""}, {"name": "how", "type": {"base": "enum", "values": ["set", "generated", "imported"]}, "default": "set"}, {"name": "fields", "type": {"base": "string", "max_len": 8192}, "default": ""}, {"name": "destroyed_at", "type": {"base": "string", "max_len": 40}, "default": ""}, {"name": "destroyed_by", "type": {"base": "string", "max_len": 64}, "default": ""}, {"name": "revealed_at", "type": {"base": "string", "max_len": 40}, "default": ""}, {"name": "revealed_by", "type": {"base": "string", "max_len": 64}, "default": ""}]}}, "required": true, "effect": "live"}, {"name": "provider", "type": {"base": "enum", "values": ["file", "vault"]}, "default": "file", "effect": "live"}]}}]}}},
+  "after": [
+    {"method": "GET", "path": "/v1/object", "save": "k2", "query": {"tenant": "root", "kind": "kind", "name": "secret"}}],
+  "expect": {
+    "outcome": "refused",
+    "indexes": [
+      {"figure": "object.index", "tenant": "root", "kind": "kind", "name": "secret", "moves": false},
+      {"figure": "tenant.changesets", "tenant": "root", "moves": false}],
+    "figures": [
+      {"figure": "test.rejections", "contains": {"code": "P0519", "object": "secret"}},
+      {"figure": "pl.rejections", "contains": {"code": "P0519", "object": "secret"}},
+      {"figure": "k2.fields", "equals": "$k.fields"}]
+  }
+}

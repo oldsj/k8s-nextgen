@@ -1,0 +1,27 @@
+{
+  "case": "kind-change-writes-no-object-of-it",
+  "invariant": "A changeset that changes a kind writes no object of that kind, because the change rewrites every object at the kind's current revision: a convert of a field beside a put of an object of the kind is refused P0518, and neither the kind nor the object moves.",
+  "tags": ["kinds"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [
+        {"name": "size", "type": {"base": "int"}, "required": true, "effect": "live"}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "n", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "note", "name": "n1", "fields": {"size": 3}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [
+      {"id": 1, "name": "size", "type": {"base": "string", "max_len": 16}, "required": true, "effect": "live"}],
+      "migration": [{"step": "convert", "field": "size", "fallback": "unknown"}]}},
+    {"op": "put", "kind": "note", "name": "n2", "fields": {"size": "4"}}]}}},
+  "expect": {
+    "outcome": "refused",
+    "codes": ["P0518"],
+    "objects": [
+      {"tenant": "{t:a}", "kind": "note", "name": "n1", "fields": {"size": 3}},
+      {"tenant": "{t:a}", "kind": "note", "name": "n2", "exists": false}],
+    "indexes": [
+      {"figure": "object.index", "tenant": "{t:a}", "kind": "kind", "name": "note", "moves": false},
+      {"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}]
+  }
+}

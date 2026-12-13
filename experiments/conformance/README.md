@@ -24,25 +24,27 @@ Every case carries `tags`. `-tags` runs only the cases whose every tag is in the
 
 | Tag | Cases | Needs or covers |
 |-----|-------|-----------------|
-| core | 18 | the API and the root token alone |
-| tenants | 30 | a token maker (`-token-cmd`); tokens scoped to a tenant |
-| writers | 4 | a token maker; a second actor |
-| kinds | 9 | kinds declared and changed at run time |
+| core | 19 | the API and the root token alone |
+| tenants | 31 | a token maker (`-token-cmd`); tokens scoped to a tenant |
+| writers | 8 | a token maker; a second actor, or an agent acting for a person |
+| kinds | 14 | kinds declared and changed at run time |
 | quota | 12 | memory quota, write budgets and usage |
 | history | 10 | as-of reads, history and diff |
-| plan | 5 | plan as an apply that writes nothing |
+| plan | 6 | plan as an apply that writes nothing |
 | requests | 5 | request IDs |
 | secrets | 1 | a server that holds secrets (`run.sh` starts one with a key) |
+| adr | 1 | written to an ADR line the first build does not meet (`follows`, `known_failure`); left out of a run that lists the other tags |
 
-There are 80 cases; one with several tags counts under each. Every case that makes a token carries `tenants` or `writers`, so `-tags core,kinds,quota,history,plan,requests` runs the 48 cases that need no token maker.
+There are 89 cases; one with several tags counts under each. Every case that makes a token carries `tenants` or `writers`, so `-tags core,kinds,quota,history,plan,requests` runs the 52 cases that need no token maker.
 
 ## Tokens
 
 The API has no route that makes a token. In the design, actors and grants are written by enrolment only, from the server's token file (ADR 0022), and a request that puts either is refused (P0402, case 45). So a case that needs a second person names a token and the runner asks a token maker for it:
 
 ```text
-CMD add PERSON ROLE TENANT EXPIRES   prints the token on its last line; ROLE is admin or reader, EXPIRES is Ns, Nm, Nh, Nd or never
-CMD remove TOKEN                     removes the line of that token
+CMD add PERSON ROLE TENANT EXPIRES [AGENT]   prints the token on its last line; ROLE is admin or reader, EXPIRES is Ns, Nm, Nh, Nd or never;
+                                             with AGENT, the token is that agent's, acting for PERSON
+CMD remove TOKEN                             removes the line of that token
 ```
 
 The runner names the person `{run}-NAME` (or `{run}-PERSON` when the step gives `person`), waits until the token reads its tenant (at most 20 s), and removes every token a case made when the case ends, then waits until the server refuses each one, so the enrolment its removal starts lands before the next case reads its figures. `tokens-first-build.sh` does this with `nextgen token add` and `token remove --hash` on the server's token file; it needs `NEXTGEN` (the binary) and `NEXTGEN_TOKENS` (the file). A rewrite supplies its own. Without `-token-cmd`, a case that makes a token fails and says so.
@@ -68,7 +70,7 @@ A case is one JSON object. Unknown keys are refused, so a typo fails to load rat
 - **`follows`** and **`known_failure`**: given together, for a case written to an ADR line that the first build does not meet. `follows` names the line; `known_failure` says what the first build does. The case still counts as failed, and its failure prints both. No case carries them now.
 - **`tenants`**: names of fresh tenants. The runner makes each under the root before the setup, with one apply of a `tenant` object. In the file, `{t:a}` stands for tenant `a`'s path and `{run}` for a token unique to this case in this run (for names in the root tenant, and for persons). Each tenant's creation reply is saved as `tenant_a`.
 - **A step** is one HTTP request: `method`, `path`, `query` (a map), `body` (any JSON). `save` keeps the reply's JSON under a name. `as` sends it with a token the case made; without it the root token is used. A setup or after step must be accepted unless its `outcome` says `refused` or `any`; `status` and `codes`, when given, must match too.
-- **Steps that send no request**, each alone in its step: `token` (`{name, person, tenant, role, expires}`, default expiry 1h) makes a token; `remove_token` (a name) removes one; `wait_ms` waits, for an expiry.
+- **Steps that send no request**, each alone in its step: `token` (`{name, person, tenant, role, expires, agent}`, default expiry 1h; with `agent`, the token is that agent's acting for the person) makes a token; `remove_token` (a name) removes one; `wait_ms` waits, for an expiry.
 - **`test`** is the request under test. Its reply is saved as `test`.
 - **`after`** steps run after the objects are checked. Their replies feed `figures`, and they may clean up what a case left in the root tenant.
 - **References to saved replies.** A JSON string `"$NAME.PATH"` anywhere in a step or an expectation is replaced by the value at that path: `$test.objects.0.id`, `$s.index`. A path element is a key, a list position (`-1` is the last), or `KEY=VALUE`, the first list element whose KEY is VALUE (`name=api`, `field=gateway`). `"$new:NAME"` is a fresh identity, made once per name in the case (for request IDs).
@@ -198,15 +200,38 @@ A token whose line holds on a tenant below the root. Every refused write is A010
 | 79 delete-recreate-new-identity | A name made again after a delete is a new identity at revision 1; the old identity reads retired and its history ends there. |
 | 80 referrers-by-name-and-id | Referrers are the same by identity and by name, name the field, and are empty once the referrer is deleted. |
 
+### The second round: cases 81 to 89 (ADR 0001, ADR 0002, ADR 0004, ADR 0027)
+
+Grown where the first round listed gaps. Each passes against the first build, on this branch's copy and on `main`'s at release 11, except case 86, which is written to an ADR line the first build does not meet.
+
+| Case | Invariant |
+|------|-----------|
+| 81 referrers-paged | Referrers in pages of a limit: each page says whether more follow and where the next starts, the pages hold each referrer once, the total counts all on every page; a limit outside 1 to 1,000 or a start that is not a key is refused 400. |
+| 82 seed-kind-field-change-refused | A person's change to a seed kind's field that no code reads (a value added to the secret kind's provider enum) is refused P0519 at plan and apply; the kind does not move. |
+| 83 seed-kind-field-dropped-refused | The same field dropped by a drop step: refused P0519; the field stays. |
+| 84 kind-change-writes-no-object-of-it | A changeset that changes a kind and writes an object of it is refused P0518; neither moves. |
+| 85 approval-refused-after-kind-change | A kind changed between approve and apply: the approval is planned again in the new shape and refused (P0102); nothing is written. |
+| 86 old-shape-input-converted-forward | After a rename, input in the old shape is converted forward through the stored migration (tag `adr`; the first build refuses it, P0101 and P0103). |
+| 87 agent-writes-as-its-person | An agent's write has its person as writer, with the person's identity; the changeset names the agent; the person's own token then changes the object. |
+| 88 agent-bounded-by-its-own-line | An agent holds what its own line grants: a reader agent of an admin person is refused a write (A0101) and reads. |
+| 89 agent-applies-its-persons-approval | An approval for a named proposer is applied by the proposer's agent, the proposer the writer; another person's agent is refused P0704. |
+
+Cases 82 and 83 send the secret kind whole, as the first build seeds it (version, versions, provider), since a put of a kind is the whole kind. On a release whose secret kind has other fields the put is refused for those too; the cases check only that P0519 is among the refusals, for the object `secret`, and that the kind does not move.
+
 The task behind cases 01 to 20 asked for "a reference to a missing object is refused". The design does not refuse a person's reference to a missing workload: it waits, unresolved (case 06, as `scripts/stage1.sh` step 2 shows). A reference to a missing secret is refused at once (case 07).
 
 ### Against the ADRs
 
-No case is written against an ADR line the first build fails: every case passes against it, so none carries `known_failure`. Where the design is silent, a case records what the first build does, and a rewrite may choose otherwise:
+One case is written against an ADR line the first build fails, and carries `follows`, `known_failure` and the tag `adr`, so a run that lists the other tags leaves it out:
+
+- **Case 86.** ADR 0002: "A source behind a migration is told, not overridden. The kind revision names the oldest shape it accepts. Input in an accepted older shape is converted forward through the stored migrations, with a warning". The first build names no oldest shape and refuses old-shape input (P0101, P0103). The case does not check the warning: the design does not fix its form.
+
+Every other case passes against the first build. Where the design is silent, a case records what the first build does, and a rewrite may choose otherwise:
 
 - **Case 54.** A kind and an object of it in one changeset are refused; ADR 0001 and ADR 0002 do not say whether a changeset may use a kind it declares.
 - **Cases 37 and 38.** An expired token gets 403 and a removed one 401, both A0100. ADR 0022 names the code, not the status, so case 37 does not check the status.
 - **Case 49.** The reply to an approve gives an identity for each object it would insert, and the apply of the approval makes a different one. ADR 0027 does not say what the identities in an approve's reply are; the case reads the identity from the apply's reply.
+- **Cases 87 to 89.** ADR 0022 leaves open how delegation is granted and how it limits the agent. The first build gives an agent a token line of its own, with its own role and tenant, and the cases record that: an agent holds what its line grants, not all its person holds.
 - **Codes.** Every code a case checks is the first build's numbering. A rewrite keeps the codes or maps them in the runner.
 
 ## What is not covered
@@ -217,7 +242,7 @@ Each item is left out for the reason given. None is a case written and dropped.
 
 **Needs a step the format lacks:** two writers racing for the last quota slot, a retry while the original is in flight, a reply lost after commit, a leader change between proposal and commit (ADR 0027): the runner sends one request at a time. A subscription checked change by change, and the fifth subscription of one actor refused: the runner reads no stream. A token removed while its write waits in the queue (`POST /v1/test/hold`, test hooks and two requests at once). The fair queue's bound and Q0101 (over its share): timing under load.
 
-**Possible, not built in the time:** a referrer list longer than a page (truncation and pages; about 30 minutes, a case that writes a few hundred referrers); a person's change to a field of a seed kind (P0519; the case must send a whole seed kind, which ties it to one release's seed); a person adding a field to a seed kind, which is allowed and would make that person the seed kind's writer on a server every later case shares; agents acting for a person (not tried: the token maker makes persons only); usage's exact charge (the entry's size plus 1,024 bytes; the API shows the total, not the entry's size); the seed itself (`GET /v1/kinds` at revision 1: release-specific); `GET /v1/check/outcomes`; a kind migration racing an apply in the old shape and a crash during a kind change (ADR 0002 scenarios).
+**Possible, not built in the time:** a referrer list longer than the default page of 500 (case 81 pages seven referrers by a limit); a person adding a field to a seed kind, which is allowed and would make that person the seed kind's writer on a server every later case shares; an agent's request IDs, scoped to the agent and not its person; usage's exact charge (the entry's size plus 1,024 bytes; the API shows the total, not the entry's size); the seed itself (`GET /v1/kinds` at revision 1: release-specific); `GET /v1/check/outcomes`; a crash during a kind change (an ADR 0002 scenario). A kind change racing an apply is covered only in sequence, as an approval made before the change and applied after it (case 85).
 
 ## What could not be expressed
 

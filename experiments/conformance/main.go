@@ -73,6 +73,9 @@ type TokenSpec struct {
 	Tenant  string `json:"tenant"`
 	Role    string `json:"role"`    // "admin" or "reader"
 	Expires string `json:"expires"` // Ns, Nm, Nh, Nd or never; default 1h
+	// Agent makes the token an agent's, named AGENT, acting for the person: the token maker is
+	// given AGENT as a sixth argument. Without it the token is the person's own.
+	Agent string `json:"agent"`
 }
 
 // Expect is the outcome of the request under test, as named figures.
@@ -378,7 +381,11 @@ func (r *run) makeToken(t TokenSpec) error {
 	if person == "" {
 		person = t.Name
 	}
-	out, err := exec.Command(r.maker, "add", r.tag+"-"+person, t.Role, tenant, exp).Output()
+	args := []string{"add", r.tag + "-" + person, t.Role, tenant, exp}
+	if t.Agent != "" {
+		args = append(args, t.Agent)
+	}
+	out, err := exec.Command(r.maker, args...).Output()
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {

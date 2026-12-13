@@ -231,6 +231,18 @@ pub(crate) fn evaluate(
     let mut cx = Ctx { c, seed, tenant, rejections: Vec::new() };
     let mut items: Vec<Item> = Vec::new();
     let mut seen: HashSet<(String, String)> = HashSet::new();
+    // A changeset that changes a kind writes no object of it (P0518, ADR 0002): the change
+    // rewrites every object of the kind as it stands at the read point.
+    let mut changing: HashSet<Id> = HashSet::new();
+    for ch in cs.changes.iter().filter(|ch| ch.kind == KIND_KIND && ch.op == "put") {
+        let Some(cur) = c.find(tenant, c.kind_kind, &ch.name)? else { continue };
+        let prev = c.def(&cur)?;
+        let empty = Map::new();
+        let seed = if tenant == c.root { seed.kind(&ch.name) } else { None };
+        if check_kind(&ch.name, ch.fields.as_ref().unwrap_or(&empty), Some(&prev), Writer::Person { seed }).is_ok_and(|def| def != *prev) {
+            changing.insert(cur.id);
+        }
+    }
     for ch in &cs.changes {
         let (kind, name) = (ch.kind.as_str(), ch.name.as_str());
         if !seen.insert((ch.kind.clone(), ch.name.clone())) {
@@ -245,6 +257,10 @@ pub(crate) fn evaluate(
             cx.reject("P0202", kind, name, None, format!("there is no kind {kind:?} in this tenant at the read point"));
             continue;
         };
+        if kind != KIND_KIND && changing.contains(&krow.id) {
+            cx.reject(codes::KIND_AND_OBJECT, kind, name, None, format!("this changeset changes kind {kind}; write its objects in another changeset"));
+            continue;
+        }
         let def = c.def(&krow)?;
         // Actors and grants are written by enrolment only, from the credential file: a token
         // cannot widen its own rights through the API.
@@ -679,8 +695,8 @@ fn kind_values(cx: &mut Ctx<'_, '_>, name: &str, authored: &Map<String, Json>, c
             return Ok(None);
         }
     }
-    let reads = if cx.tenant == c.root { cx.seed.kind(name).map(|k| k.reads.as_slice()) } else { None };
-    match check_kind(name, authored, prev.as_deref(), Writer::Person { reads }) {
+    let seed = if cx.tenant == c.root { cx.seed.kind(name) } else { None };
+    match check_kind(name, authored, prev.as_deref(), Writer::Person { seed }) {
         Ok(def) => Ok(Some((def.to_values().into_iter().map(|(k, v)| (k, (v, false))).collect(), def))),
         Err(bads) => {
             for b in bads {

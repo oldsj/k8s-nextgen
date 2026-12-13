@@ -12,6 +12,10 @@
 //!   tenant has its path: it gets no grant, and enrolment says so each time it runs.
 //! - An expired line keeps its actor and loses its grant; a person whose every line is gone is
 //!   retired, grants first. A person added again later is a new actor and inherits nothing.
+//! - A line with an agent makes two actors: its person's, the writer of what the agent writes,
+//!   and the agent's own, of type agent, named `agent-<identity>`, shown as "PERSON via AGENT",
+//!   with `for` holding the person's identity. The line's binding and grant are the agent's, so
+//!   an agent holds what its own line gives.
 //!
 //! Retirements are written in one entry and the rest in the next, so a person removed and
 //! added again under one name is never two live actors of one name in one entry.
@@ -94,8 +98,16 @@ pub(crate) fn next(c: &Catalog<'_>, lines: &[Line], ms: i64) -> Result<Next, Str
     let (adef, gdef) = (c.def(&ak)?, c.def(&gk)?);
     let release = c.find(c.root, ak.id, "release")?.ok_or("there is no release actor")?.id;
 
-    let wanted: BTreeMap<Id, String> = lines.iter().map(|l| (l.actor, l.person.clone())).collect();
-    let actors: Vec<Row> = all(c, c.root, ak.id)?.into_iter().filter(|a| text(&adef, a, "type").as_deref() == Some("person")).collect();
+    // Each actor the lines name: its name, what it shows, its type and whom it acts for.
+    let mut wanted: BTreeMap<Id, (String, String, &'static str, Option<Id>)> = BTreeMap::new();
+    for l in lines {
+        wanted.insert(l.actor, (l.person.clone(), l.person.clone(), "person", None));
+        if let Some(a) = &l.agent {
+            wanted.insert(a.actor, (format!("agent-{}", id_text(a.actor)), format!("{} via {}", l.person, a.name), "agent", Some(l.actor)));
+        }
+    }
+    let actors: Vec<Row> =
+        all(c, c.root, ak.id)?.into_iter().filter(|a| matches!(text(&adef, a, "type").as_deref(), Some("person" | "agent"))).collect();
     let held: BTreeMap<Id, BTreeMap<String, Value>> = actors.iter().map(|a| (a.id, bindings(&adef, a))).collect();
     let mut waiting = false;
     let mut notes = Vec::new();
@@ -104,10 +116,12 @@ pub(crate) fn next(c: &Catalog<'_>, lines: &[Line], ms: i64) -> Result<Next, Str
     let mut binds: BTreeMap<Id, BTreeMap<String, Value>> = BTreeMap::new();
     for l in lines.iter().filter(|l| !l.expired) {
         let key = id_text(l.key);
-        let bound = held.get(&l.actor).and_then(|m| bound_to(m, &key));
+        // The actor the line's role is granted to: its agent, if it has one.
+        let grantee = l.agent.as_ref().map_or(l.actor, |a| a.actor);
+        let bound = held.get(&grantee).and_then(|m| bound_to(m, &key));
         match (bound, c.tenant_id(&l.tenant)?) {
             (Some(b), Some(t)) if b == t => {
-                desired.insert(grant_name(l.role, l.actor, t), (l.actor, t, l.role.name()));
+                desired.insert(grant_name(l.role, grantee, t), (grantee, t, l.role.name()));
             }
             (Some(b), Some(_) | None) => notes.push(format!(
                 "enrolment: the {} line of {} for {} was enrolled on tenant {}, which is gone; the line is dead and gets no grant",
@@ -117,8 +131,8 @@ pub(crate) fn next(c: &Catalog<'_>, lines: &[Line], ms: i64) -> Result<Next, Str
                 id_text(b)
             )),
             (None, Some(t)) => {
-                desired.insert(grant_name(l.role, l.actor, t), (l.actor, t, l.role.name()));
-                binds.entry(l.actor).or_default().insert(key, Value::Str(id_text(t)));
+                desired.insert(grant_name(l.role, grantee, t), (grantee, t, l.role.name()));
+                binds.entry(grantee).or_default().insert(key, Value::Str(id_text(t)));
             }
             (None, None) => waiting = true,
         }
@@ -181,17 +195,21 @@ pub(crate) fn next(c: &Catalog<'_>, lines: &[Line], ms: i64) -> Result<Next, Str
         });
     }
     let live: BTreeSet<Id> = actors.iter().map(|a| a.id).collect();
-    for (id, person) in &wanted {
+    for (id, (name, display, ty, of)) in &wanted {
         if live.contains(id) {
             continue;
         }
         if c.get(*id)?.is_some() {
             // An identity once retired is not used again: the line names an actor that is gone.
-            notes.push(format!("enrolment: actor {} of {person} was retired; its line is not enrolled", id_text(*id)));
+            notes.push(format!("enrolment: actor {} of {display} was retired; its line is not enrolled", id_text(*id)));
             continue;
         }
         let new = Value::Map(binds.get(id).cloned().unwrap_or_default());
-        let set = field_values(&adef, &[("display", Value::Str(person.clone())), ("type", Value::Str("person".into())), ("lines", new)]);
+        let mut values = vec![("display", Value::Str(display.clone())), ("type", Value::Str((*ty).into())), ("lines", new)];
+        if let Some(p) = of {
+            values.push(("for", Value::Str(id_text(*p))));
+        }
+        let set = field_values(&adef, &values);
         rows.push(RowOp {
             op: Op::Insert,
             id: *id,
@@ -199,7 +217,7 @@ pub(crate) fn next(c: &Catalog<'_>, lines: &[Line], ms: i64) -> Result<Next, Str
             kind: ak.id,
             kind_rev: ak.rev,
             class: adef.class,
-            name: person.clone(),
+            name: name.clone(),
             rev: 1,
             prev: 0,
             writer: release,

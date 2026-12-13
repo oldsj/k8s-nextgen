@@ -1,0 +1,30 @@
+{
+  "case": "approval-refused-after-kind-change",
+  "invariant": "A kind change between approve and apply is a change the approval did not see: at apply the server plans the approved input again, against the kind's new shape, and refuses it (P0102: the approved values are of the field's old type). Nothing is written: the object the migration converted keeps its converted value, and the new object is not made.",
+  "tags": ["kinds", "writers"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [
+        {"name": "size", "type": {"base": "int"}, "required": true, "effect": "live"}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "note", "name": "n1", "fields": {"size": 3}}]}}},
+    {"method": "POST", "path": "/v1/approve", "save": "ap", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "note", "name": "n1", "fields": {"size": 4}},
+      {"op": "put", "kind": "note", "name": "n2", "fields": {"size": 5}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [
+        {"id": 1, "name": "size", "type": {"base": "string", "max_len": 16}, "required": true, "effect": "live"}],
+        "migration": [{"step": "convert", "field": "size", "fallback": "unknown"}]}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "approval": "$ap.approval"}},
+  "expect": {
+    "outcome": "refused",
+    "codes": ["P0102"],
+    "objects": [
+      {"tenant": "{t:a}", "kind": "note", "name": "n1", "fields": {"size": "3"}},
+      {"tenant": "{t:a}", "kind": "note", "name": "n2", "exists": false}],
+    "indexes": [
+      {"figure": "object.index", "tenant": "{t:a}", "kind": "note", "name": "n1", "moves": false},
+      {"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}]
+  }
+}

@@ -169,16 +169,24 @@ fn kb(code: &'static str, field: &str, msg: String) -> KindBad {
     KindBad { code, field: Some(field.to_owned()), msg }
 }
 
+fn seed_field(kind: &str, field: &str, id: u32, what: &str) -> KindBad {
+    kb(
+        codes::SEED_FIELD,
+        &format!("{field} (field {id})"),
+        format!("this change {what}, and it is a field of the seed kind {kind}: the release owns the shapes of its seed kinds' fields, so a person may only add fields to a seed kind"),
+    )
+}
+
 fn from_bad(b: Bad, field: &str) -> KindBad {
     KindBad { code: b.code, field: Some(field.to_owned()), msg: b.msg }
 }
 
 /// Who writes a kind object: the release (the bootstrap entry, which writes the seed), or a
-/// person by a changeset. For a person's change to a kind the release made, `reads` names the
-/// fields the release's own code reads.
+/// person by a changeset. For a person's change to a kind the release seeds, `seed` is that
+/// kind as the seed has it, with the fields the release's own code reads.
 pub enum Writer<'a> {
     Release,
-    Person { reads: Option<&'a [String]> },
+    Person { seed: Option<&'a crate::seed::SeedKind> },
 }
 
 impl Writer<'_> {
@@ -286,8 +294,14 @@ pub fn check_kind(name: &str, authored: &Map<String, Json>, prev: Option<&KindDe
             Err(b) => out.push(from_bad(b, "fields")),
         }
     }
-    // The fields the release's code reads keep their identity, name and type.
-    if let (Writer::Person { reads: Some(reads) }, Some(p)) = (&who, prev) {
+    // The release owns its seed kinds' shapes (ADR 0001): a person may add fields to one, and
+    // changes none it seeded. A field the release's code reads is refused with P0501, any
+    // other seeded field with P0519.
+    let (reads, seeded): (&[String], Vec<&str>) = match &who {
+        Writer::Person { seed: Some(s) } => (&s.reads, s.def.fields.iter().map(|f| f.name.as_str()).filter(|n| !s.reads.iter().any(|r| r == n)).collect()),
+        Writer::Person { seed: None } | Writer::Release => (&[], Vec::new()),
+    };
+    if let Some(p) = prev {
         for old in p.fields.iter().filter(|f| reads.contains(&f.name)) {
             let kept = fields.iter().any(|(id, f)| {
                 let same_id = id.is_none_or(|i| i == old.id.0);
@@ -315,6 +329,16 @@ pub fn check_kind(name: &str, authored: &Map<String, Json>, prev: Option<&KindDe
                     out.push(kb(codes::FIELD_TYPE, &f.name, "the field's type changed, and a type change needs a migration step".into()));
                 }
                 carry_ids(&mut f.ty, &o.ty);
+                let same = f.name == o.name
+                    && f.ty == o.ty
+                    && f.required == o.required
+                    && f.default == o.default
+                    && f.effect == o.effect
+                    && f.indexed == o.indexed
+                    && !converts.contains(&o.name);
+                if !same && seeded.contains(&o.name.as_str()) {
+                    out.push(seed_field(name, &o.name, o.id.0, "changes its name, type, constraints, default, requiredness, effect or index, or gives it a step"));
+                }
                 f.id = o.id;
                 matched.push(o.id);
             }
@@ -341,6 +365,9 @@ pub fn check_kind(name: &str, authored: &Map<String, Json>, prev: Option<&KindDe
     if let Some(p) = prev {
         for old in p.fields.iter().filter(|f| !matched.contains(&f.id)) {
             out.push(kb(codes::FIELD_REMOVED, &old.name, "a field cannot be removed from a kind".into()));
+            if seeded.contains(&old.name.as_str()) {
+                out.push(seed_field(name, &old.name, old.id.0, "drops it"));
+            }
         }
     }
     if !out.is_empty() {
@@ -371,14 +398,14 @@ mod tests {
     fn compatible_and_type_change() {
         let a = obj(json!({"class": "declared", "fields": [
             {"name": "text", "type": {"base": "string", "max_len": 8}, "required": true}]}));
-        let v1 = check_kind("note", &a, None, Writer::Person { reads: None }).expect("v1");
+        let v1 = check_kind("note", &a, None, Writer::Person { seed: None }).expect("v1");
         let b = obj(json!({"class": "declared", "fields": [
             {"name": "text", "type": {"base": "string", "max_len": 8}, "required": true},
             {"name": "extra", "type": {"base": "int"}, "default": 7}]}));
-        let v2 = check_kind("note", &b, Some(&v1), Writer::Person { reads: None }).expect("v2");
+        let v2 = check_kind("note", &b, Some(&v1), Writer::Person { seed: None }).expect("v2");
         assert_eq!(v2.field("extra").map(|f| f.id), Some(FieldId(2)));
         let c = obj(json!({"class": "declared", "fields": [{"name": "text", "type": {"base": "int"}, "required": true}]}));
-        let e = check_kind("note", &c, Some(&v1), Writer::Person { reads: None }).expect_err("type change");
+        let e = check_kind("note", &c, Some(&v1), Writer::Person { seed: None }).expect_err("type change");
         assert_eq!(e.iter().map(|b| b.code).collect::<Vec<_>>(), vec![codes::FIELD_TYPE]);
     }
 }

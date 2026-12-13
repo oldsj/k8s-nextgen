@@ -33,7 +33,7 @@ pub async fn own_auth(api: &crate::Api, q: &std::collections::HashMap<String, St
     // buys no read. The reads check a token against the server's credentials only and take no
     // actor from a caller; the only way to a proof, `prove`, is private to ng-authz.
     let path = std::env::temp_dir().join("own-credentials");
-    let token = ng_authz::add_token(&path, "anyone", "admin", "root", "never").ok()?;
+    let token = ng_authz::add_token(&path, "anyone", "admin", "root", "never", None).ok()?;
     let auth = ng_authz::Auth::open(&path).ok()?;
     let who = auth.check(&token)?;
     let proof = api.reads.prove(&who, q).await.ok()?;

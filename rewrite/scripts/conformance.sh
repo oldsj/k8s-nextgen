@@ -64,7 +64,7 @@ TOKEN=$("$NGD" token add "$TOKENS" conformance admin root never | tail -1) || di
 (umask 077 && printf '%s\n' "$TOKEN" >"$WORK/token")
 cat >"$WORK/tokens.sh" <<TOK
 #!/usr/bin/env bash
-# The runner's -token-cmd: CMD add PERSON ROLE TENANT EXPIRES, CMD remove TOKEN.
+# The runner's -token-cmd: CMD add PERSON ROLE TENANT EXPIRES [AGENT], CMD remove TOKEN.
 op=\$1; shift
 exec "$NGD" token "\$op" "$TOKENS" "\$@"
 TOK

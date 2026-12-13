@@ -541,10 +541,16 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
         Ok(t) => t,
         Err(reply) => return Ok(Step::Answer(reply)),
     };
+    // The actor the token holds by (its agent's, for an agent's token), and the person it
+    // writes as: the writer of the rows and of the entry, an agent's token too (ADR 0004).
     let actor = t.actor.id();
-    if c.get(actor)?.is_none_or(|a| a.state != State::Live || a.kind != ak.id) {
-        return Ok(Step::Answer(refusal(401, "A0100", "the token's person is not enrolled")));
+    let writer = t.actor.writer();
+    for a in [actor, writer] {
+        if c.get(a)?.is_none_or(|a| a.state != State::Live || a.kind != ak.id) {
+            return Ok(Step::Answer(refusal(401, "A0100", "the token's person is not enrolled")));
+        }
     }
+    let agent = t.actor.agent().map(|_| actor);
 
     // A request ID seen before: the same request is answered as it was, another refused.
     let mut request = None;
@@ -603,7 +609,7 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
         Err(e) => return Ok(Step::Answer(bad(&format!("the changeset: {e}")))),
     };
     let mut ids = Fresh { ms: t.ms };
-    let who = Who { actor, sight: &sight, release, secret_set: t.secret.is_some() };
+    let who = Who { actor: writer, sight: &sight, release, secret_set: t.secret.is_some() };
     let ev: Evaluation = eval::evaluate(&c, seed, tenant, &who, &ledger, &cs, &mut ids)?;
     let diff_hash = canon::hash_text(&ev.diff);
     if mode == Mode::Plan {
@@ -665,7 +671,7 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
                 &[
                     ("input", Value::Str(cs_json.to_string())),
                     ("diff", Value::Str(diff_hash.clone())),
-                    ("proposer", Value::Str(id_text(actor))),
+                    ("proposer", Value::Str(id_text(writer))),
                     ("for", Value::Str(input.for_person.clone().unwrap_or_default())),
                 ],
             );
@@ -680,7 +686,7 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
                 name: id_text(id),
                 rev: 1,
                 prev: 0,
-                writer: actor,
+                writer,
                 target: None,
                 set,
                 old: Fields::new(),
@@ -689,7 +695,7 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
                 base: Some(point.change),
                 generation: Gen(1),
                 tenant,
-                actor,
+                actor: writer,
                 body: Body::Decision { id, target: None, reason: "approval".into(), read_at: point.index },
                 request: with_request(&reply),
                 rows: vec![row],
@@ -712,8 +718,8 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
                 base: Some(point.change),
                 generation: Gen(1),
                 tenant,
-                actor,
-                body: Body::Changeset { id: cs_id, agent: None, diff: ev.diff, changes: ev.changes },
+                actor: writer,
+                body: Body::Changeset { id: cs_id, agent, diff: ev.diff, changes: ev.changes },
                 request: with_request(&reply),
                 rows: ev.rows,
                 refs: ev.refs,

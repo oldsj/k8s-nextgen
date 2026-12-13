@@ -16,3 +16,5 @@ pub const NOT_BUILT: &str = "P0505"; // a construct or step this release does no
 pub const FIELD_TYPE: &str = "P0508"; // a field's type changed with no migration step
 pub const FIELD_REMOVED: &str = "P0509"; // a field removed
 pub const FIELD_REQUIRED: &str = "P0510"; // a new field that is required, so has no default
+pub const KIND_AND_OBJECT: &str = "P0518"; // a changeset that changes a kind writes an object of it
+pub const SEED_FIELD: &str = "P0519"; // a person's change to a seed kind's field, other than adding one

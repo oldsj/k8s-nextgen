@@ -856,3 +856,158 @@ None: F1's stand.
 ### The feature-table sentence
 
 F1's stands.
+
+## Build log: F2
+
+The control plane's half of node protocol 15. To a session at 15 a stored file travels as its digest and size, and the node asks for each content it lacks with a `FileRequest`. The session answers with the bytes only when the instance the request names is in the set last sent on that session and was sent that digest, and reads them in that instance's tenant. A session from 12 to 14 is sent the bytes inline, as release 10 sent them. A restore order to a session at 15 names the root key's identifier. The fake node speaks 15 and can still be held to 14. Nothing in the seed or the protocol changed.
+
+### What was built
+
+- **The assignment** (`internal/view/files.go`, `nodeFiles`, and its one line in `read.go`). A stored file is sent as `digest: {sha256, size}` with empty content, and no content is read when the assignment is built. A file stored inline before release 11 is sent with its bytes, as before, at every version. A stored file whose reference is not a content's name is sent under mode -1, which the node refuses. `view.ContentOf` turns a SHA-256 in hex into the content's name.
+- **The session** (`internal/session/files.go`, with lines in `serve.go` and `session.go`):
+  - `assign` finds the tenant of each workload whose files go by digest (`fileTenants`).
+  - For a session from 12 to 14, `inlineFiles` reads each content in its workload's tenant, puts the bytes in the file and takes the digest away, so the frame is release 10's and R0115 counts as before. It keeps what it read for the next set on that session, up to one frame's bytes (the plan's "What could go wrong", 6). A content it cannot read gives the file mode -1.
+  - Under the registry's lock, just before the set is sent, `c.files` records what each instance of the set was sent by digest: its tenant, its generation and each SHA-256 (`filesByDigest`).
+  - The reader answers each `FileRequest` with one `FileContent` of the same digest (`fileRequest`). The bytes come only when the named instance is in `c.files` and was sent that digest. They are read in that instance's workload's tenant (`view.StoredContent`). Otherwise the answer holds an error and no bytes, and the log names the node, the digest, the instance and the generation. A request that names no SHA-256 is refused the same way. A failed send closes the session.
+- **The restore order** (`internal/session/backups.go`). `RestoreOrder.KeyID` is set to the root key's identifier for a session at 15 or above. Below 15 it is absent, so the frame is release 10's.
+- **The fake node** (`cmd/nextgen/fake_run.go`). At 15:
+  - it prints one line for each set that carries a file: its encoded size and how many files go by digest;
+  - it asks once in a session for each content it lacks, by tenant and digest, naming the first instance that uses it;
+  - it checks each answer's SHA-256 and size against the set, and keeps a matching content in memory while an instance of its set uses it, across sessions;
+  - it applies a set, and its reports acknowledge it, only once no answer is awaited;
+  - it prints a file's line, with the size and digest of the bytes it holds, only for an instance that holds every content.
+
+  `--protocol 10-14` holds it to 14 as before. A hidden `--test-ask DIGEST`, refused without `NEXTGEN_TEST_HOOKS=1`, asks once for a digest as the first instance with a file by digest, and prints the answer.
+- **`scripts/files.sh`**:
+  - the fix round's frame step now runs on the fake node held to 14, and is followed by the fourth PASS line's checks;
+  - four F2 steps on a fresh store with tenant `f` and a second fake node, `fake-b`, after the F1 steps.
+
+Files: `internal/session/files.go`, `serve.go`, `session.go` (two fields), `backups.go`; `internal/view/files.go`, `read.go` (one line); `cmd/nextgen/fake_run.go`; `scripts/files.sh`.
+
+### Differences from the plan, and why
+
+- **A request is answered for the instance it names, not for any instance that uses the digest.** Decision 9 says the session answers "for a digest that an instance in that node's own current assignment set uses". F2 asks more: the named instance is in the set last sent on that session and was sent that digest, and the bytes are read in that instance's tenant. An honest node names such an instance anyway. A node that names the wrong instance gets no bytes, so a digest is never read in another tenant on its word.
+- **A file carried inline from release 10 goes inline at 15 too.** Decision 10 says the session computes the digest of a carried inline file, so an agent at 15 is sent every file by digest. Its bytes are in the placement, not in a content, so answering a request for it would mean the session keeping every carried file's bytes for each node. The schema already allows a file with content and no digest. The file is stored, and goes by digest, at its next change (F1). Until then a carried workload's files count against the frame at 15 as before.
+- **The fourth PASS line is shown by the existing frame step,** run on a node held to 14, and not by a step of its own. The step and its PASS line are as they were; the new checks follow it.
+- **The fake node acknowledges a set only once it holds every content.** The control plane counts an instance of an acknowledged set that is missing from the node's report as lost. A fake node that acknowledged at once and started the instance late saw `web/0` lost seven times in a row, with backoff. The real agent must do one or the other (F3, below).
+- **"No R0115" in the first PASS line is the instances' diagnosis.** The session opens no R0115, and every page reads diagnosis none. Plan still prints `warning[R0115]` for 10 of the 25 applies. Admission's count of a node's set (`frameLines`, `internal/admission/files.go`) takes every file as inline whatever the node speaks. It is outside this slice's files, and the script prints the count.
+
+### Shortcuts
+
+- **Each `FileRequest` opens a read of the store and reads one content,** on the session's reader goroutine, so the reader takes no report while it reads. A node that lacks 25 contents of 200 KiB asks 25 times.
+- **The cache for a session below 15 lives in memory, one for each session,** at most one frame's bytes, and is not shared between sessions.
+- **The fake node keeps contents in memory only.** A new process asks again for everything.
+- **The fake node does not refuse an instance that lacks a file** after a refused or mismatched answer. It logs the answer and runs the set. The real agent does not start such an instance (R0114).
+
+### Pins
+
+Unmoved: release 11's seed `sha256:04761b6dd2ef084b9797543418953cf0d5d3c3da5fcb53c145fe886491434226` and node protocol 15 `sha256:9d95bb373a5fc0877a71155c45610d7b56e34f99cbe53d6257641b92d37d881d`, by `nextgen debug seed --check` and `nextgen debug protocol --check`.
+
+### Results
+
+`scripts/files.sh fake`, with `NEXTGEN` unset, on a laptop, run by `scripts/precheck.sh scripts/files.sh fake`. Build, vet, imports, `stage1`, `stage1-symlink` and `files` passed: `PRECHECK PASS (logs removed)`. Every earlier fake step passed as before, the F1 steps among them. Then the fix round's frame step, now on a node held to 14, and the F2 steps:
+
+```text
+PASS frame: five workloads at the cap (512 KiB each, about 699 KB as base64) run with their files on one node; plan of a sixth warns R0115 that its files fit beside no node's; applied, the sixth, new to the node, is sent no files and R0115 opens on it at once, while the five keep theirs and open nothing; when one of the five goes, the sixth is sent its files and R0115 ends
+PASS a fake node held to version 14 is sent the bytes inline, and the sixth workload at the cap opens R0115, as before (the frame step above, run on a node at --protocol 10-14: no set by digest, no fetch and no file request, each cap's 524288 bytes printed with its digest)
+PASS twenty-five pages of 200 KiB run on one fake node at version 15: every file is delivered, no R0115, and the assignment set encodes to under 64 KiB (the set of 25 files by digest is 17155 bytes as sent, for 5120000 bytes of content; each page's file printed by the fake node with the size and digest computed here; 25 contents fetched, 25 sent)
+PASS the fake node is sent each content once, however many sets carry its digest (p1's content: sent once by the server and fetched once by the fake node, while 36 sets carried its digest, through p1 to p5 restarted twice and q1, which declares p1's file; 25 contents sent in all, for 26 workloads and 36 instance generations)
+PASS a node that asks for a digest no instance in its set uses is answered with an error and no bytes, and the server's log names the node (fake-a asked as its own instance p1/0 for the content of other, which runs on fake-b in the same tenant)
+PASS a restore order carries the root key's identifier (late's order to fake-a at 15 names key_id 487c16b4557871c0, the root key's as backup key check gives it; the same order to fake-a held to 14 names none)
+PASS the fake node steps
+```
+
+The lines the script prints with them, cut:
+
+```text
+   assignment set version 26: 17155 bytes as sent, 25 declared files, 25 of them by digest
+   plan warned R0115 for 10 of the 25 applies: admission's count of a node's set (frameLines) takes every file as inline, whatever the node speaks
+   fake-a: test ask: content sha256 a1de490f..., as instance p1/0 generation 3
+   fake-a: test ask: content sha256 a1de490f...: refused, 0 bytes: no instance of this node's assignment set is sent content sha256 a1de490f... as instance ...
+   server: node fake-a: file request refused: content sha256 a1de490f... for instance ... generation 3, and no instance of the node's assignment set is sent that content as that instance
+   at 15: restore f/late run ... backup newest ... key_id 487c16b4557871c0
+   at 14: restore f/late run ... backup newest ... key_id none
+```
+
+The 25 pages are 5,120,000 bytes of content. Inline they would be about 6.8 MB of base64 in one set, past one frame. By digest the set is 17155 bytes. The step ends with `status --field undeclared_reads` at 0.
+
+**The break.** The session's check that the named instance was sent the digest was removed (`case !ok || !s.sums[q.SHA256]:` made `case !ok:` in `fileRequest`). The refusal step failed, the node given another node's content:
+
+```text
+FAIL in step "F2 A node that asks for a digest no instance in its set uses is answered with an error and no bytes": fake-a's ask for other's content was answered: test ask: content sha256 a1de490f...: given, 204800 bytes, sha256 a1de490f...
+```
+
+The check was restored and the script passed.
+
+**Each new step broken once,** each restored after its run. Each ran on a scratch copy of `files.sh`: its setup, the frame step for the fourth break only, and the F2 steps, with a binary built with the break.
+
+- Bytes inline at 15 too (the session's bound `< FileDigestSince` taken off): the 25-page step failed. The node's set passed the frame, the pages from `p16` on were sent no files, and R0115 opened on them.
+- The fake node asks for every content of every set (its check of what it holds and has asked taken out): the 25-page step's count failed first, `fetched 325 contents and the server sent 325, want 25 each`. The once step was not reached. Its own count is the same check after more sets.
+- No bytes read for a session below 15 (`inlineFiles` not called): the frame step on the node held to 14 failed, `cap5/0`'s file never printed.
+- No key identifier in a restore order: the restore step failed, `the restore order's key_id is none, want the root key's ...`.
+
+**Found while building, and fixed in the fake node.** The first runs failed in the earlier fake steps. At 1.2.1 the fake node acknowledged each set at once, and the control plane counted `web/0` lost seven times while its contents were fetched. At the held step, a content dropped while the workload was held was never asked for again, because the fake node remembered having asked. The fake node now applies and acknowledges a set only once it holds every content, and forgets an ask when it drops the content.
+
+Also run on this tree, each with `NEXTGEN` unset:
+
+- `scripts/release-11-shapes.sh`: `PASS all steps`. Step 3's line, unchanged: `PASS a fake node held to version 14 is sent what release 10 sent it (... each of filed's four files as sent, an empty one and one of 6144 bytes among them, the same size and SHA-256 before and after; no file sent by digest)`.
+- `scripts/carry-forward.sh --expect carried`, from `03cd05c`, the newest commit on `main` below release 11: 24 checks passed, `PASS carry-forward: CARRIED, release 11 on a store of release 10`.
+- `scripts/stage2.sh`: `PASS`.
+- `scripts/node-link.sh`: `SKIP node-link: STAGE4_SSH is not set`.
+- `nextgen debug seed --check` and `nextgen debug protocol --check`: both `ok`, at the pins above.
+- `gofmt -l cmd internal` printed nothing.
+
+After the pre-check, `files.sh`'s header comment gained the F2 steps and the lines they rely on. That was a comment only, checked with `bash -n`.
+
+**Not run here:**
+
+- a real node, and `files.sh`'s real-node modes;
+- `scripts/precheck.sh` for any script but `files.sh`;
+- two tenants with the same digest on one node, and their answers matched in order;
+- a request after a set that dropped the instance, and a content retired between a set and its request;
+- a session below 15 whose cached copy outlives a content;
+- every script not named above.
+
+### Limits
+
+- **This tree's real agent offers protocol 15 and writes each file's `content` as sent.** On a real node it would start an instance with every stored file empty, until F3. Nothing of F2 should reach a real node, or a real-node step with declared files, before F3.
+- **`FileContent` names neither the instance nor the tenant.** A node that asks for one digest in two tenants matches the two answers to its requests by order. The session answers in the order it reads, so the order holds. A shape that named the instance would remove the question; it is protocol 15's and was not changed.
+- **A request is answered from the set last sent on that session.** A node that asks after a newer set dropped the instance gets an error. One that reconnects asks again on the new session.
+- **A content retired between a set and the node's request** is answered with an error ("could not be read"). The fake node does not ask again in that session.
+- Plan's R0115 warning at 15, above.
+
+### Assumptions, each new: for the owner to overturn
+
+1. A request is answered only for an instance of the set last sent on the same session that was sent that digest, read in that instance's tenant (design, isolation).
+2. The generation a request names is logged and not checked. A set sent while the node asked may move the instance to a new generation with the same file (code).
+3. A refusal says the same thing whether or not a content of that digest exists anywhere (design, isolation).
+4. A file carried inline from release 10 goes inline at every version until its next change (design; decision 10 said otherwise, above).
+5. For a session below 15 the session keeps up to one frame of contents and does not read them again. A content retired while a set still carries its digest can be sent from that copy, where a fresh read would send a file that does not decode (code).
+6. The fake node acknowledges a set only when it holds every content the set sends by digest (code).
+7. The test hook `--test-ask` (code).
+
+### Sentences for the ADRs and CONTEXT.md
+
+- ADR 0028, after S0's sentence on protocol 15: "A node at protocol 15 is sent each stored file by its digest and size, and asks for a content it does not hold. The control plane answers only for an instance of the set it last sent on that session that was sent that digest, and reads the content in that instance's tenant. An older node is sent the bytes inline."
+- ADR 0014, beside what root on a node reaches: "A node is given the content of a declared file only for an instance placed on it; asking for another digest gets an error and no bytes."
+
+### Invariants
+
+- A node is given a content's bytes only for an instance of the set last sent to it, that was sent that digest, read in that instance's tenant.
+- A session below 15 is sent what release 10 sent it: every file's bytes inline, under the frame's bound, with no digest and no key identifier.
+- The assignment carries no content's bytes for a stored file; it is built without reading one.
+
+### The feature-table sentence
+
+Release 11 sends a node at protocol 15 each stored file by digest, and gives it a content's bytes only for an instance placed on it, once for each node; an older node is sent the bytes inline, and a restore order names the root key's identifier.
+
+### For slice F3: what the agent must do, message by message
+
+1. **Hello.** It offers versions up to 15 already. Held to 14 (`NEXTGEN_TEST_PROTOCOL_MAX=14` with `NEXTGEN_TEST_HOOKS=1`) it is sent release 10's frames.
+2. **Assign.** A file with `digest` set has empty `content`. A file with no `digest` carries its bytes, as before; a workload carried from release 10 sends files this way until they change. Mode -1 is still a file to refuse. For each `digest` file the agent looks for the content in its own copy, one folder for each tenant (the assignment's `tenant` path), only root reaching it.
+3. **FileRequest** `{instance, generation, sha256}`, for each content it lacks: once for each tenant and digest, however many instances use it, naming an instance of that tenant whose file has that digest in the set just received. It must be sent on the session the set came on, after the set came. The generation is logged, not checked.
+4. **FileContent** `{sha256, content, error}`, one for each request, in the order of the requests. It names no instance or tenant, so two requests for one digest are matched in order. With `error` set, or with bytes whose SHA-256 or length differ from the set's, nothing is written and the instances that need the content do not start (R0114, in the node's words). Otherwise the content is written to the tenant's folder before any instance uses it.
+5. **The report.** An instance of an acknowledged set that is missing from the report is counted lost. The agent already reports a new execution as `pulling` while its image is pulled; a fetch can fall in the same state. The fake node instead does not acknowledge the set until it holds every content.
+6. **Restart.** An instance restarted with the control plane stopped starts from the node's copy.
+7. **Cleaning.** A content no instance of the set uses any more is removed from the node's copy (the fourth F3 line).
+8. **RestoreOrder.key_id**, at 15: the root key's identifier, the same value as `backup key check`'s `key` line. R0112 names the cluster's key by it.

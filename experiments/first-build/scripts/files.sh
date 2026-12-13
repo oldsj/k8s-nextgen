@@ -12,7 +12,11 @@
 # of examples/home4 and the digests the fake node is sent, a change of one file and `get --at`,
 # a held workload and a job, an agent of protocol version 11, each refusal of 1.2.4 with the
 # store's index unmoved, the bytes a placement of the example adds to the log (1.2.9), and six
-# workloads at the cap on one node, where the sixth loses its files to the frame (R0115).
+# workloads at the cap on one node, where the sixth loses its files to the frame (R0115). Since
+# release 11 the cap steps run on a fake node held to protocol 14, and two groups follow
+# (plans/release-11.md): F1, each content stored once in its tenant; and F2, on a fresh store
+# with a second fake node, a node at 15 sent each file by digest, asking for each content it
+# lacks once, refused one its set does not use, and a restore order's key identifier.
 #
 # With FILES_SSH naming a machine (root or passwordless sudo, Linux with runsc, that may be
 # rebooted once), the script builds the Linux binary, copies it, itself and examples/home4 to
@@ -40,7 +44,11 @@
 #   - plan's "frame: ..." line under a workload and "warning[R0115]: ..."; the server's line
 #     "the declared files of NAME/0 were not sent";
 #   - the fake node's line "file NAME/0 generation G: PATH B bytes sha256 H mode M user U" and
-#     "secret NAME/0 generation G: declared-files version 0: not sent: ...";
+#     "secret NAME/0 generation G: declared-files version 0: not sent: ..."; at protocol 15 its
+#     lines "assignment set version V: B bytes as sent, N declared files, M of them by digest",
+#     "fetched file content sha256 H, B bytes" and "test ask: content sha256 H: ...", and the
+#     server's "node N: file content sha256 H sent, B bytes, ..." and "node N: file request
+#     refused: content sha256 H ..."; the fake node's orders file, "restore ... key_id K";
 #   - `view workload NAME --field` instance.generation, instance.state, instance.id,
 #     instance.address, outcome.state, diagnosis.code, diagnosis.line, ready;
 #   - `get workload NAME --at INDEX --field files`; `log read --dir D`, each entry's "bytes" and
@@ -625,6 +633,14 @@ if [ "$MODE" = fake ]; then
 	# Every declared file of every instance on a node travels in one assignment set, in one
 	# 4 MiB frame, as base64: a workload at the 512 KiB cap adds about 699 KB, so five fit and
 	# a sixth does not. The newcomer loses its files, not the largest; the five keep theirs.
+	# Since release 11 (F2) a node at protocol 15 is sent each stored file by digest and asks
+	# for what it lacks, so this holds for a node below 15 only: the step runs on one held to 14.
+	node_down
+	sessions 0
+	L14=$(wc -l <"$A.out")
+	S14=$(cat "$D.out" "$D.err" 2>/dev/null | wc -l)
+	node_up --protocol 10-14
+	sessions 1
 	for i in 1 2 3 4 5; do
 		py cap "cap$i" >"$WORK/cap$i.json"
 		apply_ok "$WORK/cap$i.json"
@@ -663,10 +679,24 @@ if [ "$MODE" = fake ]; then
 	done
 	say "PASS frame: five workloads at the cap (512 KiB each, about 699 KB as base64) run with their files on one node; plan of a sixth warns R0115 that its files fit beside no node's; applied, the sixth, new to the node, is sent no files and R0115 opens on it at once, while the five keep theirs and open nothing; when one of the five goes, the sixth is sent its files and R0115 ends"
 
+	# What the node held to 14 was sent: every file inline, nothing by digest, nothing fetched.
+	tail -n +$((L14 + 1)) "$A.out" | grep -E '^(fetched file content|assignment set version|test ask)' && fail "the node held to 14 was sent a set by digest or fetched a content"
+	# Its running instances' files (instances.json keeps ended executions of earlier sessions too).
+	DG=$(python3 -I -c 'import json,sys; print(" ".join(x["assignment"]["name"] + ":" + f["path"] for x in json.load(open(sys.argv[1]))["instances"] for f in x["assignment"].get("files") or [] if f.get("digest")))' "$A/instances.json")
+	[ -z "$DG" ] || fail "the node held to 14 was sent a file by digest: $DG"
+	cat "$D.out" "$D.err" 2>/dev/null | tail -n +$((S14 + 1)) | grep -F "node $NODE: file " && fail "the server answered a file request of the node held to 14"
+	N14=$(tail -n +$((L14 + 1)) "$A.out" | grep -c '^file cap[2-6]/0 generation 1: /etc/cap.bin 524288 bytes sha256 ')
+	[ "$N14" -ge 5 ] || fail "the node held to 14 printed $N14 lines of cap2 to cap6's files, want 5 or more"
+	say "PASS a fake node held to version 14 is sent the bytes inline, and the sixth workload at the cap opens R0115, as before (the frame step above, run on a node at --protocol 10-14: no set by digest, no fetch and no file request, each cap's 524288 bytes printed with its digest)"
+	node_down
+	sessions 0
+	node_up
+	sessions 1
+
 	# ==================================================================================
 	# Release 11, F1 (plans/release-11.md, "F1. Stored once"): each distinct declared content
 	# is stored once in the declaring tenant, as a file_content named by its SHA-256, and a
-	# file refers to it. The node is still sent the bytes inline until F2.
+	# file refers to it. Since F2 a node at 15 is sent it by digest and asks for it.
 	# ==================================================================================
 	# as TOKEN WANT ARGS...: nextgen ARGS with another token.
 	as() {
@@ -865,6 +895,15 @@ EOF
 	printf '{"changes":[{"op":"put","kind":"tenant","name":"b","fields":{"description":"made by scripts/files.sh","files":"64Ki"}}]}' >"$WORK/b-quota.json"
 	nx 0 apply -f "$WORK/b-quota.json" --tenant root
 	py page tb2 big size=70000 >"$WORK/tb2.json"
+	# The controllers may still be deciding for the workloads of earlier steps (an outcome that
+	# converges some seconds after its instance is ready): wait until the index stands still.
+	B4=
+	for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+		nx 0 status --field last
+		[ "$OUT" = "$B4" ] && break
+		B4=$OUT
+		sleep 3
+	done
 	nx 0 status --field last
 	B4=$OUT
 	as "$TOKEN_b" 2 plan -f "$WORK/tb2.json" --tenant b
@@ -1070,6 +1109,178 @@ EOF
 	PID=""
 	D=$DMAIN A=$AMAIN TOK=$TOKMAIN
 	say "PASS a workload carried from release 10 runs and restarts with its inline files, plan says they are inline, and a change to one stores them once (kept: its two files sent at generation 1 under release 10 and again after the raise, at generation 2 after a restart with the files still inline and no content stored; at generation 3, one file changed, both stored, 2 contents)"
+
+	# ==================================================================================
+	# Release 11, F2 (plans/release-11.md, "F2. The control plane's half of protocol 15"): to a
+	# session at 15 a stored file travels as its digest and size, and the node asks for each
+	# content it lacks; it is answered only when the instance it names is in its own set and
+	# was sent that digest. A fresh store with tenant f, and a second fake node, fake-b.
+	# ==================================================================================
+	step "F2 Twenty-five pages of 200 KiB on one fake node at version 15"
+	cp "$WORK/tokens.base" "$WORK/tokens.f2"
+	TOK=$WORK/tokens.f2
+	"$BIN" token add --file "$TOK" --node fake-b | tail -1 >"$WORK/token.node.b"
+	[ -s "$WORK/token.node.b" ] || fail "token add printed no token for fake-b"
+	D=$WORK/f2 A=$WORK/f2.a B=$WORK/f2.b
+	mkdir -p "$D" "$A" "$B"
+	# fake_up NODE DIR TOKENFILE [FLAGS]: a fake node of this tree; its pid in NPID, its lines in DIR.out.
+	fake_up() {
+		local node=$1 dir=$2 tk=$3
+		shift 3
+		NEXTGEN_TEST_HOOKS=1 NEXTGEN_TOKEN="$(cat "$tk")" "$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node "$node" --dir "$dir" \
+			--time-scale "$SCALE" "$@" >>"$dir.out" 2>&1 &
+		NPID=$!
+	}
+	slog() { cat "$D.out" "$D.err" 2>/dev/null; } # the server's lines
+	fv() { nx 0 view workload "$1" --tenant f --field "$2"; say "$OUT"; }
+	conv_f() { # conv_f NAME GEN: until NAME converges at generation GEN, in tenant f
+		local end=$((SECONDS + 60)) s g
+		while :; do
+			s=$(fv "$1" outcome.state)
+			g=$(fv "$1" instance.generation)
+			[ "$s" = converged ] && [ "$g" = "$2" ] && return 0
+			[ "$SECONDS" -ge "$end" ] && fail "$1 is $s at generation $g after 60 s, want converged at $2"
+			sleep 0.2
+		done
+	}
+	start_server
+	fake_up "$NODE" "$A" "$WORK/token.node"
+	sessions 1
+	printf '{"changes":[{"op":"put","kind":"tenant","name":"f","fields":{"description":"made by scripts/files.sh"}}]}' >"$WORK/f.json"
+	nx 0 apply -f "$WORK/f.json" --tenant root
+	: >"$WORK/f2.sums" # NAME CONTENT SHA256 BYTES, for each page
+	W115=0 # applies whose plan warned R0115: admission counts every node's files as inline
+	for i in $(seq 1 25); do
+		py page "p$i" v1 >"$WORK/p$i.json"
+		nx 0 apply -f "$WORK/p$i.json" --tenant f
+		need committed "apply of p$i"
+		has "warning[R0115]" && W115=$((W115 + 1))
+		say "p$i $(py cnames "$WORK/p$i.json")" >>"$WORK/f2.sums"
+	done
+	for i in $(seq 1 25); do conv_f "p$i" 1; done
+	while read -r w _ h n; do inlog 30 "$A.out" "file $w/0 generation 1: /etc/page.txt $n bytes sha256 $h mode "; done <"$WORK/f2.sums"
+	for i in $(seq 1 25); do
+		G=$(fv "p$i" diagnosis.code)
+		[ -z "$G" ] || [ "$G" = "-" ] || fail "p$i has diagnosis $G: $(fv "p$i" diagnosis.line)"
+	done
+	slog | grep -F "were not sent: with them the assignment set" && fail "the server withheld declared files for the frame"
+	SET=$(grep '^assignment set version [0-9]*: [0-9]* bytes as sent, 25 declared files, 25 of them by digest$' "$A.out" | tail -1)
+	[ -n "$SET" ] || fail "the fake node logged no set of 25 files by digest: $(grep '^assignment set version' "$A.out" | tail -2)"
+	SB=$(say "$SET" | sed 's/^assignment set version [0-9]*: \([0-9]*\) bytes.*/\1/')
+	[ "$SB" -lt 65536 ] || fail "the set of 25 pages encodes to $SB bytes, not under 64 KiB"
+	NF=$(grep -c '^fetched file content sha256 [0-9a-f]*, 204800 bytes$' "$A.out")
+	NS=$(slog | grep -c "node $NODE: file content sha256 [0-9a-f]* sent, 204800 bytes, for instance ")
+	[ "$NF" = 25 ] && [ "$NS" = 25 ] || fail "the fake node fetched $NF contents and the server sent $NS, want 25 each"
+	say "   $SET"
+	say "   plan warned R0115 for $W115 of the 25 applies: admission's count of a node's set (frameLines) takes every file as inline, whatever the node speaks"
+	say "PASS twenty-five pages of 200 KiB run on one fake node at version 15: every file is delivered, no R0115, and the assignment set encodes to under 64 KiB (the set of 25 files by digest is $SB bytes as sent, for 5120000 bytes of content; each page's file printed by the fake node with the size and digest computed here; 25 contents fetched, 25 sent)"
+
+	step "F2 Each content is sent to the node once, however many sets carry its digest"
+	# p1 to p5 restarted twice by another field, and q1, which declares p1's file: each new set
+	# carries the same digests again. A set's line is printed when it carries a file, and every
+	# set since p1 came carries p1's.
+	H1=$(sed -n 's/^p1 [a-z0-9]* \([0-9a-f]*\) .*/\1/p' "$WORK/f2.sums")
+	for v in 2 3; do
+		for i in 1 2 3 4 5; do
+			py page "p$i" v1 env="$v" >"$WORK/p.json"
+			nx 0 apply -f "$WORK/p.json" --tenant f
+			need committed "restart of p$i"
+		done
+	done
+	sed 's/"name": "p1"/"name": "q1"/' "$WORK/p1.json" >"$WORK/q1.json"
+	nx 0 plan -f "$WORK/q1.json" --tenant f
+	need "stored: already in this tenant" "the plan of q1"
+	nx 0 apply -f "$WORK/q1.json" --tenant f
+	need committed "apply of q1"
+	for i in 1 2 3 4 5; do conv_f "p$i" 3; done
+	conv_f q1 1
+	inlog 30 "$A.out" "file q1/0 generation 1: /etc/page.txt 204800 bytes sha256 $H1 mode "
+	while read -r w _ h n; do
+		case $w in p[1-5]) inlog 30 "$A.out" "file $w/0 generation 3: /etc/page.txt $n bytes sha256 $h mode " ;; esac
+	done <"$WORK/f2.sums"
+	NSETS=$(grep -c '^assignment set version ' "$A.out")
+	[ "$(grep -c "^fetched file content sha256 $H1, " "$A.out")" = 1 ] || fail "the fake node fetched p1's content $(grep -c "^fetched file content sha256 $H1, " "$A.out") times"
+	[ "$(slog | grep -c "node $NODE: file content sha256 $H1 sent, ")" = 1 ] || fail "the server sent p1's content $(slog | grep -c "node $NODE: file content sha256 $H1 sent, ") times"
+	NF=$(grep -c '^fetched file content sha256 ' "$A.out")
+	NS=$(slog | grep -c "node $NODE: file content sha256 [0-9a-f]* sent, ")
+	[ "$NF" = 25 ] && [ "$NS" = 25 ] || fail "after the restarts and q1 the fake node fetched $NF contents and the server sent $NS, want 25 each"
+	say "PASS the fake node is sent each content once, however many sets carry its digest (p1's content: sent once by the server and fetched once by the fake node, while $NSETS sets carried its digest, through p1 to p5 restarted twice and q1, which declares p1's file; 25 contents sent in all, for 26 workloads and 36 instance generations)"
+
+	step "F2 A node that asks for a digest no instance in its set uses is answered with an error and no bytes"
+	# other, in the same tenant, runs on fake-b alone; then fake-a, its set without other, asks
+	# for other's content as its own instance p1/0.
+	node_down
+	sessions 0
+	fake_up fake-b "$B" "$WORK/token.node.b"
+	sessions 1
+	py page other v1 >"$WORK/other.json"
+	OH=$(py cnames "$WORK/other.json" | cut -d' ' -f2)
+	nx 0 apply -f "$WORK/other.json" --tenant f
+	need committed "apply of other"
+	conv_f other 1
+	[ "$(fv other instance.node)" = fake-b ] || fail "other is placed on $(fv other instance.node), want fake-b"
+	inlog 30 "$B.out" "file other/0 generation 1: /etc/page.txt 204800 bytes sha256 $OH mode "
+	node_down
+	sessions 0
+	S0=$(slog | wc -l)
+	L0=$(wc -l <"$A.out")
+	fake_up "$NODE" "$A" "$WORK/token.node" --test-ask "$OH"
+	sessions 1
+	inlog 30 "$A.out" "test ask: content sha256 $OH: "
+	ASK=$(tail -n +$((L0 + 1)) "$A.out" | grep "^test ask: content sha256 $OH: " | tail -1)
+	AS=$(tail -n +$((L0 + 1)) "$A.out" | grep "^test ask: content sha256 $OH, as instance " | tail -1)
+	case $ASK in "test ask: content sha256 $OH: refused, 0 bytes: no instance of this node's assignment set is sent content sha256 $OH as instance "*) ;;
+	*) fail "fake-a's ask for other's content was answered: $ASK" ;; esac
+	SL=$(slog | tail -n +$((S0 + 1)) | grep -F "node $NODE: file request refused: content sha256 $OH for instance " | tail -1)
+	[ -n "$SL" ] || fail "the server's log does not name $NODE's refused request: $(slog | tail -n +$((S0 + 1)) | grep -F 'file request' | tail -2)"
+	tail -n +$((L0 + 1)) "$A.out" | grep -F "fetched file content sha256 $OH" && fail "fake-a holds other's content"
+	say "   fake-a: $AS"
+	say "   fake-a: $(say "$ASK" | cut -c1-200)"
+	say "   server: $(say "$SL" | sed 's/.*\(node '"$NODE"': \)/\1/' | cut -c1-200)"
+	say "PASS a node that asks for a digest no instance in its set uses is answered with an error and no bytes, and the server's log names the node (fake-a asked as its own instance p1/0 for the content of other, which runs on fake-b in the same tenant)"
+
+	step "F2 A restore order carries the root key's identifier"
+	# A volume made from its newest backup, and a workload on it: the order goes to fake-a
+	# with the volume. The fake node has no target, so the restore fails and is ordered again.
+	printf 'nextgen' >"$WORK/cred.user"
+	printf 'not-a-real-password' >"$WORK/cred.pass"
+	nx 0 secret set backup-target "username=@$WORK/cred.user" "password=@$WORK/cred.pass" --tenant root
+	rm -f "$WORK/cred.user" "$WORK/cred.pass"
+	printf '{"changes":[{"op":"put","kind":"backup_target","name":"default","fields":{"address":"https://backup.example.com/nextgen","credential":"backup-target"}}]}' >"$WORK/target.json"
+	nx 0 apply -f "$WORK/target.json" --tenant root
+	printf '{"changes":[{"op":"put","kind":"volume","name":"late","fields":{"class":"pinned","size":"1Gi","from_backup":"newest"}},{"op":"put","kind":"workload","name":"late","fields":{"image":"docker.io/library/busybox:1.37","mounts":[{"volume":"late","path":"/late"}]}}]}' >"$WORK/late.json"
+	nx 0 apply -f "$WORK/late.json" --tenant f --no-wait
+	nx 0 get volume late --tenant f --field id
+	LID=$OUT
+	inlog 30 "$A/orders" "restore f/late run $LID backup newest "
+	RL=$(grep -F "restore f/late run $LID backup newest " "$A/orders" | head -1)
+	"$BIN" backup key check --secret-key "$D.secrets.key" --tenant f --volume late >"$WORK/keycheck" 2>&1 || fail "backup key check: $(cat "$WORK/keycheck")"
+	ROOTKEY=$(awk '$1 == "key" { print $2 }' "$WORK/keycheck")
+	[ -n "$ROOTKEY" ] || fail "backup key check printed no key line: $(cat "$WORK/keycheck")"
+	[ "${RL##* key_id }" = "$ROOTKEY" ] || fail "the restore order's key_id is ${RL##* key_id }, want the root key's $ROOTKEY: $RL"
+	# The same order to the node held to 14 names none.
+	node_down
+	sessions 0
+	O0=$(wc -l <"$A/orders")
+	fake_up "$NODE" "$A" "$WORK/token.node" --protocol 10-14
+	sessions 1
+	END=$((SECONDS + 30))
+	until tail -n +$((O0 + 1)) "$A/orders" | grep -qF "restore f/late run $LID backup newest "; do
+		[ "$SECONDS" -ge "$END" ] && fail "the node held to 14 noted no restore order of late after 30 s: $(tail -2 "$A/orders")"
+		sleep 0.2
+	done
+	RL14=$(tail -n +$((O0 + 1)) "$A/orders" | grep -F "restore f/late run $LID backup newest " | head -1)
+	[ "${RL14##* key_id }" = none ] || fail "the restore order to the node held to 14 names key_id ${RL14##* key_id }: $RL14"
+	say "   at 15: ${RL%% repository *} ... key_id ${RL##* key_id }"
+	say "   at 14: ${RL14%% repository *} ... key_id ${RL14##* key_id }"
+	say "PASS a restore order carries the root key's identifier (late's order to fake-a at 15 names key_id $ROOTKEY, the root key's as backup key check gives it; the same order to fake-a held to 14 names none)"
+	nx 0 status --field undeclared_reads
+	[ "$OUT" = 0 ] || fail "undeclared reads: $OUT"
+	node_down
+	kill -TERM "$PID" 2>/dev/null
+	wait "$PID" 2>/dev/null
+	PID=""
+	D=$DMAIN A=$AMAIN TOK=$TOKMAIN
 
 	PASSED=1
 	say ""

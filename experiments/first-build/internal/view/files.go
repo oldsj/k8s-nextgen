@@ -142,25 +142,26 @@ func Files(kr kinds.KindRev, o store.Object) []File {
 	return fs
 }
 
-// nodeFiles is a placement's files as the node is sent them, with their content decoded. A
-// file plan would have refused is sent as it reads, and the node refuses it in turn
-// (nodeproto.CheckFiles); one whose content cannot be decoded is sent empty, under a mode no
-// file may have, so the node refuses that too and names its path. A stored file's bytes are
-// read from its content in the workload's tenant (release 11, F1): until node protocol 15's
-// fetch is built (F2), every session is sent them inline, as release 10 sent them. A content
-// that is gone (plans/release-11.md, decision 5's window) is sent as one that does not decode.
-func nodeFiles(v store.View, k Kinds, tenant ident.ID, fs []File) []nodeproto.File {
+// nodeFiles is a placement's files as the node is sent them. A file plan would have refused is
+// sent as it reads, and the node refuses it in turn (nodeproto.CheckFiles); one whose content
+// cannot be decoded is sent empty, under a mode no file may have, so the node refuses that too
+// and names its path. A stored file (release 11, F1) is sent by its digest and size with no
+// content, and no content is read here (F2): the session reads it in the workload's tenant for
+// an agent below node protocol 15, and answers an agent at 15 that asks for it
+// (internal/session, files.go). A file stored before release 11 is sent with its bytes, as
+// release 10 sent it, at every version. A stored file whose reference is not a content's name
+// is sent as one that does not decode.
+func nodeFiles(fs []File) []nodeproto.File {
 	out := []nodeproto.File{}
 	for _, f := range fs {
-		var b []byte
-		var err error
-		if f.IsStored() {
-			b, err = StoredContent(v, k.Root, tenant, *f.Stored)
-		} else {
-			b, err = f.Content()
-		}
 		nf := nodeFile(f)
-		if err == nil {
+		if f.IsStored() {
+			if sum := ContentSum(*f.Stored); sum != "" && f.Size != nil && *f.Size >= 0 {
+				nf.Digest = &nodeproto.FileDigest{SHA256: sum, Size: *f.Size}
+			} else {
+				nf.Mode = -1
+			}
+		} else if b, err := f.Content(); err == nil {
 			nf.Content = b
 		} else {
 			nf.Mode = -1
@@ -168,6 +169,16 @@ func nodeFiles(v store.View, k Kinds, tenant ident.ID, fs []File) []nodeproto.Fi
 		out = append(out, nf)
 	}
 	return out
+}
+
+// ContentOf is the name of the file_content whose SHA-256 is sum, as 64 lower-case hex digits:
+// the name ContentName gives the bytes. It is "" when sum is not such a digest.
+func ContentOf(sum string) string {
+	s, err := hex.DecodeString(sum)
+	if err != nil || len(s) != sha256.Size || hex.EncodeToString(s) != sum {
+		return ""
+	}
+	return strings.ToLower(contentName.EncodeToString(s))
 }
 
 // nodeFile is one file as the node is sent it, without its content.

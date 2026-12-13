@@ -27,11 +27,12 @@ import (
 // An order whose credential cannot be read is withheld, said once in the log, and its run fails
 // the same way: the order has no field to carry the reason to the node.
 
-// backupOrders fills the backup or restore order of each volume refs names, in vols.
-func (r *Registry) backupOrders(n *node, refs []view.BackupOrderRef, vols []nodeproto.Volume) {
+// backupOrders fills the backup or restore order of each volume refs names, in vols, for a
+// session at protocol version protocol.
+func (r *Registry) backupOrders(n *node, refs []view.BackupOrderRef, vols []nodeproto.Volume, protocol int) {
 	said := map[ident.ID]bool{}
 	for _, ref := range refs {
-		if why := r.backupOrder(ref, &vols[ref.Volume]); why != "" {
+		if why := r.backupOrder(ref, &vols[ref.Volume], protocol); why != "" {
 			said[ref.Run] = true
 			r.mu.Lock()
 			old := n.backupSaid[ref.Run]
@@ -50,8 +51,11 @@ func (r *Registry) backupOrders(n *node, refs []view.BackupOrderRef, vols []node
 	r.mu.Unlock()
 }
 
-// backupOrder makes one order, or says why it cannot.
-func (r *Registry) backupOrder(ref view.BackupOrderRef, vol *nodeproto.Volume) string {
+// backupOrder makes one order, or says why it cannot. A restore order names the root key's
+// identifier from protocol version 15 (plans/release-11.md, Part 2), so a restore that fails can
+// say whether the cluster's key changed or another cluster wrote the backup; one to a session
+// below 15 is release 10's, byte for byte.
+func (r *Registry) backupOrder(ref view.BackupOrderRef, vol *nodeproto.Volume, protocol int) string {
 	cred := ref.Target.Credential
 	if r.o.Keys == nil {
 		return "this control plane holds no secrets, so it cannot read the backup target's credential"
@@ -89,6 +93,9 @@ func (r *Registry) backupOrder(ref view.BackupOrderRef, vol *nodeproto.Volume) s
 	}
 	if ref.Restore != "" {
 		vol.Restore = &nodeproto.RestoreOrder{Run: ref.Run, Repository: repo, Backup: ref.Restore}
+		if protocol >= nodeproto.FileDigestSince && keyID != "" {
+			vol.Restore.KeyID = &keyID
+		}
 		return ""
 	}
 	vol.Backup = &nodeproto.BackupOrder{Run: ref.Run, Store: r.k.Root.String(), Continues: ref.Target.Continues, Repository: repo, KeyID: keyID}

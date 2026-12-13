@@ -471,6 +471,13 @@ func (r *Registry) reader(n *node, c *conn) {
 			r.output(c, m.Output)
 			continue
 		}
+		if m.FileRequest != nil {
+			if !r.fileRequest(n, c, m.FileRequest) {
+				r.close(n, c, false)
+				return
+			}
+			continue
+		}
 		if m.Report == nil {
 			continue
 		}
@@ -744,6 +751,15 @@ func (r *Registry) assign(n *node, c *conn) {
 	if err == nil && c.protocol >= nodeproto.TenantSince {
 		err = tenantPaths(v, set)
 	}
+	// The tenant of each workload whose files go by digest, and for a session from version 12
+	// to 14 those files' bytes (files.go): one below 12 is sent no file.
+	var fileTen map[ident.ID]ident.ID
+	if err == nil {
+		fileTen, err = fileTenants(v, set)
+	}
+	if err == nil && c.protocol >= nodeproto.FilesSince && c.protocol < nodeproto.FileDigestSince {
+		c.inline = inlineFiles(v, r.k.Root, set, fileTen, c.inline)
+	}
 	v.Close()
 	if err != nil {
 		return
@@ -783,7 +799,7 @@ func (r *Registry) assign(n *node, c *conn) {
 	if c.protocol < nodeproto.BackupSince {
 		backups = nil
 	}
-	r.backupOrders(n, backups, vols)
+	r.backupOrders(n, backups, vols, c.protocol)
 	withheld = append(withheld, withholdRestores(n.name, c.protocol, restoring, &vols, &set)...)
 	// Secret values go to this node only: the set holds the instances placed on it and no
 	// others. A version that cannot be read is sent as an error, which holds no value, and the
@@ -869,6 +885,8 @@ func (r *Registry) assign(n *node, c *conn) {
 		}
 	}
 	n.filed = keep
+	// What the node may ask for (files.go), from the moment the set goes.
+	c.files = filesByDigest(set, fileTen)
 	c.lastSet = digest
 	c.version++
 	for _, a := range set {

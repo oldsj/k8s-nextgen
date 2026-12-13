@@ -172,6 +172,10 @@ type conn struct {
 	// protocol is the version negotiated for the session: below nodeproto.OutputSince the
 	// node is sent no output request.
 	protocol int
+	// inline is each stored content the last set built for a session below
+	// nodeproto.FileDigestSince carried, at most one frame's bytes (files.go, inlineFiles). Only
+	// the writer's goroutine uses it.
+	inline map[fileKey][]byte
 
 	// Guarded by Registry.mu.
 	closed  bool
@@ -183,6 +187,9 @@ type conn struct {
 	version uint64
 	sentAt  map[instGen]uint64 // the first assign version that carried it
 	lastSet string
+	// files is, for each instance of the last set sent, the contents it was sent by digest:
+	// the only ones a FileRequest is answered for (files.go, fileRequest).
+	files map[ident.ID]sentFiles
 }
 
 func New(o Options) *Registry {

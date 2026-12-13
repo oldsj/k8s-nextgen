@@ -8,7 +8,7 @@
 docs/design.md        The design sketch. The entry point.
 docs/build-plan.md    The stages of the first build, each ending in a demonstration.
 docs/getting-started.md   The written path to a first cluster on one machine, measured from a clean one.
-docs/an-application.md   The written path from the first page to an application with data. A first draft, not yet walked: each section says what has run on a real machine.
+docs/an-application.md   The written path from the first page to an application with data. Walked once to its end by a fresh agent given only the two pages, nine tasks with no hint: each section says what has run on a real machine.
 docs/rewrite-lessons.md   What a rewrite should retain and change, drawn from the first build's logs, ADRs, checks and commits, each with where it is shown.
 docs/origin.md        The prompt and first answer the design grew from, word for word. The north star, not dogma. Never edited.
 docs/intent.md        What the author has said they want since, word for word with dates, and four questions cut from it. A direction, not a rulebook. Add to it when the author says more.

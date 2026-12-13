@@ -2,7 +2,7 @@
 
 After [the first page](getting-started.md), one household application with data: a to-do list, Vikunja, with its own Postgres, on volumes of the node, backed up off the machine, opened from another device, changed, upgraded, diagnosed, and brought back to yesterday.
 
-> **This is a first draft, for release 12.** Nobody has walked it as written. Its commands are copied from the build's scripts, hints and usage text. Sections 4, 5, 8, 10 and part of 9 have since run on real test machines through the build's harness, once each, with no command typed by a person. Each section starts with a box that says what has run on a real machine, what has run only against a stand-in node on a laptop, and what is not yet one command. Where something ran once, it says one run. The first build is a prototype that tests a design; do not put anything on it that you need to keep.
+> **This is a first draft, for release 12.** A fresh agent given only this page and the first one has walked it once to its end on two clean test machines, nine tasks with no hint and 36 commands; no person has. Its commands are copied from the build's scripts, hints and usage text. Sections 4, 5, 8, 10 and part of 9 have since run on real test machines through the build's harness, once each, with no command typed by a person. Each section starts with a box that says what has run on a real machine, what has run only against a stand-in node on a laptop, and what is not yet one command. Where something ran once, it says one run. The first build is a prototype that tests a design; do not put anything on it that you need to keep.
 
 Each section needs only the sections before it, and you can stop after any of them.
 

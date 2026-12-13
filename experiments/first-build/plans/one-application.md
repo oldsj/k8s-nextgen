@@ -2524,3 +2524,42 @@ The check was run once before the fix to task 9's objects and said 8 of 9. Its `
 - The stop line read by a fresh walker after a real failure of a `--before` on machines; only W0.self shows it, on the laptop.
 - Hints 4.1 and 4.2 as a walker would take them; they are what I did.
 - `--warning=no-unknown-keyword` needs GNU tar on N; the check needs a Linux node anyway.
+
+## Build log: the second walk, by a fresh agent
+
+Walked on `0a1c5a1`, release 12, once, on two clean test machines made for it: the node with 2 GiB and an empty 8 GiB second disk, the device with 2 GiB and a browser. The walker was a fresh agent with no terminal, given the work folder that `scripts/oneapp/walk.sh` prepares and nothing else: the two pages, the task card, the application's compose example, the storage's three files, the bundle on the node, and `./m` and `./b`. The supervisor prepared the machines, started the walker, and ran the check and the score after it.
+
+**The check: 9 of 9 tasks done.** No hint asked. No `stuck.txt`.
+
+| Task | Done | Commands | Files | Copied | Retries | Guesses | Looks | Hints | Concepts | Details | Manual | Minutes | Thinking |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | done | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0.3 | 0.0 |
+| 2 | done | 7 | 1 | 0 | 0 | 7 | 0 | 0 | 8 | 1 | 0 | 1.1 | 0.5 |
+| 3 | done | 5 | 1 | 1 | 0 | 3 | 1 | 0 | 6 | 0 | 4 | 0.3 | 0.9 |
+| 4 | done | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1.2 | 0.5 |
+| 5 | done | 5 | 1 | 0 | 0 | 4 | 1 | 0 | 2 | 0 | 0 | 0.4 | 0.4 |
+| 6 | done | 3 | 0 | 0 | 0 | 2 | 1 | 0 | 3 | 0 | 0 | 0.4 | 0.2 |
+| 7 | done | 3 | 0 | 0 | 0 | 3 | 0 | 0 | 0 | 0 | 0 | 0.1 | 0.7 |
+| 8 | done | 5 | 0 | 2 | 0 | 4 | 1 | 0 | 2 | 0 | 0 | 0.5 | 0.4 |
+| 9 | done | 6 | 1 | 1 | 0 | 6 | 0 | 0 | 1 | 1 | 0 | 2.6 | 1.2 |
+| total | 9 of 9 | 36 | 4 | 4 | 0 | 30 | 5 | 0 | 22 | 2 | 4 | 6.8 | 4.6 |
+
+Minutes are the commands' own time and Thinking the time between them, by the scorer's rule; the walker's whole run took about 13 minutes. A step in the browser is not counted as a command, which is why task 4 shows none. The sign-in code was typed once, counted apart.
+
+**How to read the 30 guesses.** The scorer calls a command a guess when it is not word for word on a page. Most of these are the pages' commands joined on one line or given the walker's own file names, so the count overstates guessing; the scorer's rule is left as it is and the figure is given as it came. What the walker itself named as guessed is below.
+
+**What the check saw, task by task.** 1: the four units active, the node answers. 2: converged and ready; a page load is sent to the sign-in host and an API request gets 401; both volumes backed up; no secret's value found. 3: signed in as the account it made. 4: 20 projects, 1,000 tasks, 40 attachments, and the code word in the note. 5: a new account refused, the named task there, the note names the setting. 6: the newer version runs, and the note holds the digest that runs. 7: a task written and read back, the old password refused, the note gives each workload's version of the secret. 8: the application answers with its data, its image and its call are put right, the note names both causes. 9: the deleted project is back with its 50 tasks and one attachment's same bytes, and the task made after the mark is gone.
+
+**What cost the walker most, in its words.**
+
+- **Seeing a change before making it, and finding what changed.** `apply` has no `--plan`. The page's troubleshooting section names `problems`, `explain`, `logs` and `view`, and not `nextgen plan`, `changesets` or `diff`; the walker found them in the usage text. They are what found task 8's second break, the removed call, which no diagnosis reports.
+- **What the pages leave to the reader.** How often to back up: the walker added `backup_every: "10m"` to both volumes by its own choice, since the default of 24 hours would have left nothing to restore to. Where the application's own account password comes from when no password may be typed. Whether to follow the compose file's Postgres 18 or the example's 17.
+- **After a restore.** The pages give no way to list the writes that were lost; declarations are not restored, so a backup period changed after the backup's time stays as changed.
+- **Words not explained:** superseded and progressing as outcomes; set aside, and how to look inside a copy set aside; a changeset "by owner" when the question is who changed it; `backup_every` shown in milliseconds in a plan though declared as "10m".
+- **Details it typed that a reader should not need:** `systemctl start nextgen-backup.service` for the store's backup, and `vgs` once.
+
+**Against the first walk** ("Build log: the first walk, and the harness mended"): 9 of 9 where the harness had counted 1 and the walker 6; 36 commands for nine tasks where 49 went to six; no hint where five were asked. The differences that explain it: the example is in the bundle, the storage's credential is in the shape the command reads, and the harness's changes ran.
+
+**Not verified.** One walk, one agent, one machine size. The walker's notes were read by the supervisor and not checked line by line against the recorded steps. A person has not walked it.
+
+**For the next fixes, in the order the walk suggests:** a way to take a backup now and a sensible default period for an application's volumes; `plan`, `changesets` and `diff` on the page, or `apply --plan`; a diagnosis for a declared call that is gone; a restore that says which objects it does not bring back.

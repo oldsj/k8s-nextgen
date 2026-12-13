@@ -1019,3 +1019,136 @@ FAIL in step "C.6 node-5 held to 15, and node-6 at 16 with no key": nokey's R011
 ### The feature-table sentence
 
 Unchanged. R0118 now names which of the two nodes to install.
+
+## Build log: X
+
+Slice X on two real nodes: second-node's X.1, X.2, X.3 and X.5, and this plan's X.4, as one new script, `scripts/second-disagree.sh`, on the tree as "Build log: tidy" and the documents' commit left it. No code of the build changed. It ran four times, each on two fresh machines made for that run (Ubuntu 24.04, amd64, 2 GiB, 2 CPUs, one network, nothing of nextgen on them): a first run that found three faults in the script's own checks, a second that passed every step, the break, and the last run on the tree as handed back. Nothing failed for a reason in the agent or the control plane. Two things the steps print are gaps, not failures of a step: nothing says the tunnel is cut (X.2), and a route's backend on a silent node stops answering through the gateway while it runs and its path is up (X.1).
+
+### What was built
+
+- **No code.** `internal/session`, `internal/agent` and `internal/view` are as the base commit left them.
+- **`scripts/second-disagree.sh`**, new. Its set-up is `second-path.sh wired`'s, cut to what the steps need: the bundle built once and copied to both machines, a cluster on the first (`install`), `install node node-2`, `install --join` on the second, both mesh keys waited for. Three busybox workloads, placed by declared memory: srv (1 GiB, serving 8080, with a CGI stream of timestamps every 0.1 s) on node-1; page (256 MiB, a route on node-1's gateway) and cli (256 MiB, a declared call to srv) on node-2. Then one comparison of the two machines' clocks through the laptop, best of three; every figure across the machines is corrected by it, and the offset is printed.
+  - **A cut** is a table of the script's own, `inet ngx-cut`, on the second machine, at priority -50, dropping the one port to and from the first machine's address in both directions. The script adds it and removes it. No service a step is about is stopped.
+  - **X.1** cuts TCP 7643. While it lasts, cli calls srv and the page is fetched through node-1's gateway, each every two seconds or so. The step reads node-2's session until it has expired, then waits for R0117 on page and cli. It passes when every call answered, R0117 names node-2 and its `then` reads "it stays on node node-2", and neither instance moved or changed its generation. It then removes the cut and reads the seconds to the "welcomed" line in node-2's agent log. The page's answers through the gateway are printed, not judged.
+  - **X.2** cuts UDP 51820 for 60 s, twice the session's expiry. It passes when node-2 stays in the same session with time left at every read, page reads ready at every read, and every call from cli to srv fails. What said so is printed: R0118 on cli or srv, a line in either agent's log, `nextgen node node-2`'s path, and each device's last handshake. Then the seconds from the cut's end until a call answers.
+  - **X.3** starts a stream from srv inside cli, then applies cli with no calls. A watcher on each machine reads every 0.1 s until the caller's node has neither the call in its `calls` set nor srv's address in its peer, and the callee's node has neither cli in its `callers` set nor cli's address in its peer. Then a new connection must fail, and the stream's last line, stamped by srv, is set against the apply. Then the call is put back, so that X.4 moves a caller as well as a route's backend.
+  - **X.4 and X.5** share one removal of node-2: `token remove`, then `node remove`. Before it, the script saves node-2's WireGuard key, starts a capture on page's interface on node-2 of what node-1 sends it, a sampler on each machine every 0.1 s (node-2's peer present; for page's and cli's addresses, in a peer's allowed addresses, on a local route), and a loop of page fetches through the gateway. X.4 passes when page and cli are on node-1 with their addresses, no sample on either machine has an address on a local interface and in a peer at once, node-2's peer never allowed its own instances, no packet reached node-2's copy after `node remove` returned, the page answers from node-1's copy, and node-1's peer stopped allowing each address within the bound. X.5 passes when node-2's peer left node-1's device within the bound and is not there now, and a WireGuard device on the second machine, in a namespace of its own, with node-2's old key, claiming node-2's address, its peer node-1, gets no handshake and no connection to srv.
+  - The work folder on each machine, `/var/tmp/nextgen-disagree`, and what the steps made (the cut table, captures, samplers, the stream, the namespace) are removed at the end. The cluster on the first machine is left, and the last line says how to remove it.
+
+### Differences from the plan, and why
+
+- **X.4 moves the instances by removing their node.** Release 12 has no replacement (`cut_off: replace-now` is refused), and the plan let the slice choose among what the build offers. The move must keep the address, or there is no "wrong copy" to reach and no address in a peer and on an interface at once. A revision, a lost execution and a lifted hold place on the same node; a new workload has a new identity and so a new address; a drain is the agent's own at machine shutdown, and the node it leaves is silent, so its workloads stay (decision 4). Removing the node places page and cli on node-1 with the same addresses, so it is the one move that tests the claim. X.4 and X.5 therefore measure one removal.
+- **X.4's "wrong copy" is node-2's copy.** Node-2's agent stops its instances and removes its device as soon as it is told it was removed (S0110), within about a second, so the two copies overlap only that long. The capture shows nothing from node-1 reached node-2's copy after `node remove` returned. The overlap the plan describes, a cut-off node that keeps its copy running, needs replace-now and is not reached.
+- **X.2's "what says so" is printed, and passes when nothing says so.** The plan's line asks for it to be printed. Nothing does: see "Found".
+- **X.3's "refuse" is read on the machines,** as the call and the address gone from each node's set and peer, then shown by one new connection that fails. The drop counters are printed and not judged. A new connection was refused with `drop_out` and `drop_leak` both +0, since once srv's address leaves node-2's peer, WireGuard has nowhere to send it.
+- **The bounds the plan left to the first run** (Not settled 4) are in "Results".
+
+### Shortcuts
+
+- The page fetched through the gateway in X.1 is printed, not judged.
+- X.1's reads of the session are about every two seconds, so the expiry is known to about that.
+- The stream in X.3 is one wget inside cli's sandbox, run through `runsc exec`.
+- One break, the plan's, as AGENTS.md asks of a builder. The builder's checklist also asks for a break of each new sub-step. X.1 to X.4 were not broken.
+
+### Pins
+
+Unmoved. No pin was read on these machines, since no code changed. The seed is `sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b` and node protocol 16 `sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92`, as "Build log: tidy" gives them.
+
+### Results
+
+From `experiments/first-build`, with `NEXTGEN` unset:
+
+```sh
+NODEPATH_A_SSH=<first machine> NODEPATH_B_SSH=<second machine> NODEPATH_SSH_CONFIG=<file> bash scripts/second-disagree.sh
+```
+
+The last run, on two fresh machines with the tree as handed back, in 315 s from the bundle's build to the last line:
+
+```text
+PASS X.1 the node's connection to the control plane cut with the tunnel up: calls across the path go on; the node's session expires and the control plane decides what decision 4 says; the seconds from the cut's end to the node's next session are printed
+PASS X.2 the tunnel cut with the control connection up: the node stays in session and reports; calls across fail; what says so, and after how long, is printed
+PASS X.3 a declared call removed: the seconds until the caller's node and the callee's node each refuse a new connection, and whether a connection open before stays open and for how long, are printed
+PASS X.4 an instance placed again on the other node: the seconds during which each node's peer accepts its address are printed; on neither node is the address on a local interface and in a peer at once; no packet reaches the wrong copy
+PASS X.5 a node removed: the seconds until its peer leaves the other node's device and its addresses are refused are printed
+
+second-disagree: X.1 to X.5 passed
+```
+
+What the last run's notes printed, with the second run's figure and the break run's where they differ:
+
+- **X.1.** Every call from cli to srv answered while the node link was cut (23 of 23). Node-2's session expired 25.9 s after the cut began (30.9 s in the second run, read every two seconds or so). R0117 opened on page and cli 42.8 s after the cut began, naming node-2, with its `then` "it stays on node node-2". Nothing moved and no generation changed. The page through node-1's gateway first failed 13.1 s after the cut began and answered 6 of 21 fetches: see "Found" 2. From the cut's end to node-2's next session: 5.2 s (5.6 s; 9.6 s in the break run), read from the "welcomed" line in node-2's agent log. R0117 ended with that session.
+- **X.2.** UDP 51820 was cut for 66.1 s. Node-2 stayed in the same session with time left at every read, page read ready at every read, every call from cli to srv failed, and the page through the gateway never answered. Nothing said so: see "Found" 1. Each device's last handshake was 160 s old when the cut ended. From the cut's end to a call answering again: 0.8 s (0.9 s).
+- **X.3.** The caller's node held neither the call nor srv's address 0.1 s after the apply. The callee's node held neither cli as a caller nor cli's address 0.1 s after it (0.2 s each in the second run). A new connection then failed. The stream opened before the apply stopped: its last line, stamped by srv, was 0.9 s before the apply's start (0.3 s in the second run), and nothing came after it. The rules check each packet's conntrack direction, so an open connection does not outlive its call.
+- **X.4.** `token remove` and `node remove` took 0.7 s together. page and cli went to node-1 as generation 2 with their addresses. On node-1, its peer last allowed page's and cli's addresses 0.4 s after the first command. page's address was on a local interface from 0.9 s and cli's from 1.4 s. None of 78 samples had an address in both. On node-2, its peer never allowed its own instances. Their addresses left its interfaces at 0.8 to 0.9 s, and its device was gone at 1.1 s. No sample had both. The capture on page's interface on node-2 held 50 packets from node-1 in the 2 s before the first command and none after `node remove` returned. The page through the gateway failed from 0.7 s and answered again from node-1's copy at 2.0 s.
+- **X.5.** Node-2's peer left node-1's device 0.5 s after the first command (0.6 s in the second run). A WireGuard device with node-2's old key, claiming its address, got no handshake from node-1 and no connection to srv.
+- **The clocks** differed by 1 ms (2 ms and -5 ms in the other runs), measured over round trips of about 0.2 s each.
+
+**The bounds** the plan left to the first run (Not settled 4), with what the second run, the break run and the last run measured:
+
+| Bound | Value | Measured |
+|---|---|---|
+| X.1, the cut's end to the next session | 45 s, the 5.5 figure of "When the cut-off node returns" | 5.6 s, 9.6 s, 5.2 s |
+| X.2, how long the tunnel is cut | 60 s, twice the session's expiry | held 62.3 s, 67.4 s, 66.1 s |
+| X.3, the apply to both nodes holding neither the call nor its address | 5 s | 0.2 s, 0.2 s, 0.1 s |
+| X.4 and X.5, the first command to node-1's peer no longer allowing each address, and to node-2's peer leaving | 5 s | 0.5 to 0.6 s, kept (the break), 0.4 to 0.5 s |
+
+**The first run** failed three steps, each for a fault in the script's own check. Its figures matched the later runs'. X.1 looked for "stays" in R0117's line, but the word is in the `then` that `view workload` prints. X.2 compared page's `ready` field with `true`, but the field reads `ready`. X.3 required node-2's `drop_out` to count the refused connection, and it did not. Each was fixed in the script, and X.3 now puts the call back before X.4. The bounds of X.3 and X.4 were narrowed from 15 s to 5 s after the second run.
+
+**The break,** as the plan gives it: keep a removed node's peer in the set. `pathFor` in `internal/session/path.go` was wrapped so that it remembered each node's last peers. It put a peer back, with no instances, in every later set once that peer's node was removed or its actor was no longer live. The bundle was built from that tree and the steps ran on two fresh machines. X.5 alone failed:
+
+```text
+  node-2's peer left node-1's device never after the first command (in it last at 93.5 s); node-1 now lists 1 peers
+  a WireGuard device on B with node-2's old key, claiming N2, its peer node-1: to srv:8080 closed; its latest handshake 1797137188 (0 is never)
+FAIL X.5 (above; the bound is 5 s)
+```
+
+The old key made a handshake with node-1. srv's port stayed closed, because once the instances left node-2, node-1's own rule allows no caller at node-2's address. X.1 to X.4 passed. X.4 passed because the kept peer carries no instances, so once page and cli moved, no peer on node-1 held their addresses. The file was put back from its copy, and `git status` no longer lists it. After the break run, before the last run, X.5's two notes were reworded to cover a kept peer and a handshake's age.
+
+Also run on this tree, each with `NEXTGEN` unset:
+
+- `scripts/precheck.sh scripts/second-disagree.sh`: build, vet, imports, `stage1`, `stage1-symlink` and `second-disagree` passed (the last a SKIP, with no machines named); `PRECHECK PASS (logs removed)`.
+- `gofmt -l cmd internal` printed nothing. `bash -n` and `shellcheck -S warning` on `scripts/second-disagree.sh`: clean.
+
+### Limits
+
+- **One run of each** that counts, on one machine size and one network where the two machines reach each other directly. The second run and the last agree to within a few seconds on every figure; that is two runs, not a spread.
+- **One peer a node, no third node.**
+- **No replace-now, so no two copies on two live, cut-off machines.** X.4's copies overlap for about a second, and only because node-2 was removed.
+- **X.2 cut both directions of one UDP port.** A path that loses packets, or one direction only, was not run.
+- **X.1 cut the node link in both directions.** A half-open connection, where the agent keeps writing into a dead socket, was not run; nor was a cut shorter than the session's expiry.
+- **A connection open across an apply was one stream,** from a gVisor sandbox, of small lines every 0.1 s.
+- **X.1 to X.4 were not broken,** only X.5, by the plan's break.
+- **The clock offset** is one measure through the laptop, with round trips of about 0.2 s each, so a figure across the machines is good to about a tenth of a second.
+
+### Assumptions, each new: for the owner to overturn
+
+1. **X.4 moves the instances by removing their node,** the one move that keeps an address in release 12, and X.4 and X.5 share that removal (code).
+2. **A cut is a table of the script's own on the second machine,** both directions of one port with the first machine's address, at priority -50 (code).
+3. **X.2 holds the cut for 60 s,** twice the session's expiry, and passes when what says so is printed, even when it is nothing (code).
+4. **X.3's refusal is read in each node's sets and peer** and then shown by one new connection; drop counters are not required (code).
+5. **X.3 puts the call back before X.4,** so that the removal moves a caller as well as a route's backend (code).
+6. **X.5's "its addresses are refused" is shown by a WireGuard device with the removed node's old key** that claims its address and gets no handshake (code).
+7. **X.1 asks R0117's `then` to read "it stays on node node-2"** as what decision 4 says, with no instance moved or started again (code).
+8. **The bounds,** in "Results", each set from the first runs with a margin (plan: Not settled 4).
+
+### Found
+
+1. **Nothing says the tunnel is cut** (the agent; the design's assumption 1 under "Build log: S0"). With UDP 51820 cut in both directions for 60 s and the node link up, every call across failed, and nothing said so: no diagnosis on cli or srv, no line in either agent's log but "no change", `nextgen node node-2` read path `ready`, and each device's last handshake was about 160 s old when the cut ended (`nextgen debug path show` prints it). S0's first assumption took Not settled 1 as (a), "the agent logs a peer with no handshake"; that log line was never built. Smallest reproduction: two nodes with a path and a declared call across; on the second, drop UDP 51820 to and from the first in a table of its own; call across for a minute; read `journalctl -u nextgen-agent` on both and `nextgen node node-2`. Not fixed here.
+2. **A route's backend on a silent node stops answering through the gateway while it runs and its path is up** (the control plane: a backend's ready comes from `evidence.Health`, which reads unknown once the last report is older than `Fresh`, 15 s). In X.1 the page through node-1's gateway first failed 13.1 s after the cut began, while page ran on node-2 and the tunnel was up, and answered 6 of 21 of the fetches. Declared calls are not gated by ready and answered every time. Decision 4 says the workload stays; nothing in the plan says whether its route should go on. Smallest reproduction: a route on node-1's gateway to a backend on node-2; cut TCP 7643 on node-2; fetch through the gateway every two seconds. For the owner: whether a route to a silent node's backend should go on while the path is up.
+
+### Sentences for the ADRs and CONTEXT.md
+
+- ADR 0023 or the path's ADR: "A node cut from the control plane keeps its path: declared calls across go on, and its session expires as for any silent node. A path cut while the node link is up is not seen: the node stays in session and nothing says the calls fail." (The second sentence is true of the prototype and is a gap; see "Found" 1.)
+- ADR 0023: "A removed node's peer leaves every other node's device within a second, and its key gets no handshake."
+- None for CONTEXT.md.
+
+### Invariants
+
+- A removed node's peer leaves the other node's device, and its old key gets no handshake (X.5; the break).
+- An address is never on a local interface and in a peer of the same node at once while an instance moves with its address (X.4).
+- A removed call leaves both nodes' sets and peers within a second, and an open connection across stops with it (X.3).
+- A node cut from the control plane keeps its path and its workloads, and nothing is placed again (X.1).
+
+### The feature-table sentence
+
+Release 12's path between two nodes holds when the machines disagree: a node cut from the control plane keeps its calls across, a removed call or node is refused within a second, and an instance moved with its address is never in a peer and on an interface at once (X.1 to X.5). A cut path is not yet seen by anything.

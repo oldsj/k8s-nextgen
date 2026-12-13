@@ -7,9 +7,12 @@
 //! start rules of ADR 0009 as PLAN.md restates them: the start decides from a read-only pass of
 //! the log and the database and writes nothing before it has accepted the store; the database
 //! is trusted only after a clean stop it can verify, and otherwise removed and applied again
-//! from the log. No `openraft` type leaves this crate: `Member`, `MemberConfig`, `StartRefusal`
-//! and `MemberStatus` are its own, and what is stored is in PLAN.md's encodings. More than one
-//! member and snapshots are S3 and S4.
+//! from the log. Slice S3 builds snapshots and the cut: a snapshot file every 10,000 entries or
+//! when asked, two kept, the floor record synced before any segment moves to history, and a
+//! start after an unclean stop that rebuilds the database from the newest whole snapshot plus
+//! the log, falling back to the older one when the newest fails its test. No `openraft` type
+//! leaves this crate: `Member`, `MemberConfig`, `StartRefusal` and `MemberStatus` are its own,
+//! and what is stored is in PLAN.md's encodings. More than one member is S4.
 #![forbid(unsafe_code)]
 
 mod logstore;
@@ -28,7 +31,8 @@ use openraft::error::{LinearizableReadError, RaftError};
 use openraft::raft::ReadPolicy;
 use openraft::{BasicNode, Config, ServerState, SnapshotPolicy};
 use serde::Serialize;
-use sm::{Sm, SmShared};
+use ng_sqlstate::snap::{self, SnapName};
+use sm::{Sm, SmShared, Snaps};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::File;
@@ -50,7 +54,28 @@ pub fn features() -> Vec<&'static str> {
     if cfg!(feature = "break-trust-db") {
         v.push("break-trust-db");
     }
+    if cfg!(feature = "break-no-sync") {
+        v.push("break-no-sync");
+    }
+    if cfg!(feature = "break-snapshot-sum") {
+        v.push("break-snapshot-sum");
+    }
     v
+}
+
+/// A pause point for the fault script. When the environment's `NG_PAUSE` names `point` (a
+/// comma-separated list), the thread that reaches it says so on standard error and sleeps until
+/// the process is killed. The points: `snapshot-copied`, `snapshot-renamed`, `snapshot-summed`,
+/// `cut-floor-synced` and `cut-moved`.
+pub(crate) fn pause(point: &str) {
+    static WANT: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    let want = WANT.get_or_init(|| std::env::var("NG_PAUSE").map(|v| v.split(',').map(str::to_string).collect()).unwrap_or_default());
+    if want.iter().any(|w| w == point) {
+        eprintln!("ng-member: paused at {point}");
+        loop {
+            std::thread::sleep(Duration::from_secs(3600));
+        }
+    }
 }
 
 /// How a member is run.
@@ -85,6 +110,9 @@ pub enum StartRefusal {
     ChainDiffers { index: u64 },
     /// The database's stamp names a release above this one.
     HigherRelease { stamp: u32 },
+    /// The database must be rebuilt, the log starts above index 0, and no snapshot the log
+    /// reaches back to passed its test.
+    NoSnapshot { first: u64, why: String },
     Io(String),
     Database(String),
     Raft(String),
@@ -101,6 +129,9 @@ impl fmt::Display for StartRefusal {
                 None => write!(f, "the log is empty, below {by} {reach}"),
             },
             StartRefusal::ChainDiffers { index } => write!(f, "the log's chain at {index} is not the one the state database recorded"),
+            StartRefusal::NoSnapshot { first, why } => {
+                write!(f, "the log starts at {first} and no snapshot it reaches back to passed its test: {why}")
+            }
             StartRefusal::HigherRelease { stamp } => {
                 write!(f, "the state database was last applied by release {stamp}, above this release {}", ng_sqlstate::RELEASE)
             }
@@ -138,6 +169,14 @@ pub struct MemberStatus {
     pub segments: u64,
     pub rolls: u64,
     pub stopping: bool,
+    /// The newest whole snapshot, INDEX-TERM.
+    pub snapshot: Option<String>,
+    /// Snapshots made since start.
+    pub snapshots: u64,
+    /// The newest floor synced.
+    pub floor: Option<u64>,
+    /// Segments moved to history since start.
+    pub moved: u64,
 }
 
 /// The settings PLAN.md says are set and not inherited ("openraft"). The test below fails if
@@ -199,6 +238,7 @@ struct Inner {
     dir: PathBuf,
     stopper: sm::Stopper,
     stopping: AtomicBool,
+    snaps: Arc<Snaps>,
 }
 
 /// One store member.
@@ -228,6 +268,10 @@ pub(crate) fn marker_path(dir: &Path) -> PathBuf {
     dir.join("state.clean")
 }
 
+pub(crate) fn snap_dir(dir: &Path) -> PathBuf {
+    dir.join("snap")
+}
+
 /// The newest stamp in the log: the time and running time of its last normal entry.
 fn last_stamp(l: &ng_seglog::Loaded) -> Result<(i64, i64), StartRefusal> {
     let Some(s) = l.slots.iter().rev().find(|s| s.kind == EntryKind::Normal) else {
@@ -255,7 +299,7 @@ fn io(e: impl fmt::Display) -> StartRefusal {
 
 /// The evidence of the read-only pass, tested before anything is written. `Ok` says whether the
 /// database is trusted.
-fn decide(l: &ng_seglog::Loaded, p: &ng_sqlstate::Probe, db: &Path) -> Result<Trust, StartRefusal> {
+fn decide(l: &ng_seglog::Loaded, p: &ng_sqlstate::Probe, db: &Path, snaps: &[SnapName]) -> Result<Trust, StartRefusal> {
     let log_store = ng_sqlstate::hex(&l.store);
     let marker = match &p.marker {
         Some(Ok(m)) => Some(m),
@@ -285,6 +329,8 @@ fn decide(l: &ng_seglog::Loaded, p: &ng_sqlstate::Probe, db: &Path) -> Result<Tr
         (marker.and_then(|m| m.applied).map(|(i, _)| i), "the clean-stop marker's applied index"),
         (meta.and_then(|m| m.applied).map(|(i, _)| i), "the state database's applied index"),
         (l.commit.map(|c| c.index), "the log's own commit"),
+        // A snapshot is made only of entries applied, so the log reached its index.
+        (snaps.first().map(|s| s.index), "the newest snapshot's index"),
     ];
     for (reach, by) in evidence {
         if let Some(reach) = reach
@@ -300,9 +346,8 @@ fn decide(l: &ng_seglog::Loaded, p: &ng_sqlstate::Probe, db: &Path) -> Result<Tr
     match ng_sqlstate::trust(db, p) {
         Ok(m) => {
             if let Some((ai, at)) = m.applied {
-                let slot = ai.checked_sub(l.first).and_then(|i| l.slots.get(i as usize));
-                match slot {
-                    Some(s) if s.term == at && m.chain == Some(s.chain) => {}
+                match l.chain_at(ai) {
+                    Some((term, chain)) if term == at && m.chain == Some(chain) => {}
                     Some(_) | None => return Err(StartRefusal::ChainDiffers { index: ai }),
                 }
             }
@@ -310,6 +355,47 @@ fn decide(l: &ng_seglog::Loaded, p: &ng_sqlstate::Probe, db: &Path) -> Result<Tr
         }
         Err(why) => Ok(Trust::Rebuilt(why)),
     }
+}
+
+/// What an untrusted database is rebuilt from.
+enum Source {
+    /// The newest snapshot that passed its test, plus the log after it.
+    Snapshot(SnapName),
+    /// The log alone, from index 0.
+    Log,
+}
+
+/// Chooses what an untrusted database is rebuilt from, reading and hashing without writing: the
+/// newest snapshot that passes its test (its sum, its `meta`, its chain the log's at its index)
+/// and that the log reaches back to; else the log alone when it starts at 0. Returns the
+/// snapshots that failed, each with why, to be set aside once the start is accepted.
+fn choose(l: &ng_seglog::Loaded, snaps: &[SnapName]) -> Result<(Source, Vec<(SnapName, String)>), StartRefusal> {
+    let mut failed = Vec::new();
+    let mut unreached = Vec::new();
+    for s in snaps.iter().filter(|s| s.sum.is_some()) {
+        if s.index.saturating_add(1) < l.first {
+            unreached.push(format!("snapshot {} is below the log's first entry {}", s.name(), l.first));
+            continue;
+        }
+        let tested = snap::check(s, l.store).and_then(|m| match l.chain_at(s.index) {
+            Some((term, chain)) if term == s.term && m.chain == Some(chain) => Ok(()),
+            Some(_) => Err(format!("its chain is not the log's at {}", s.index)),
+            None => Err(format!("the log does not hold its index {}", s.index)),
+        });
+        match tested {
+            Ok(()) => return Ok((Source::Snapshot(s.clone()), failed)),
+            Err(why) => failed.push((s.clone(), why)),
+        }
+    }
+    if l.first == 0 {
+        return Ok((Source::Log, failed));
+    }
+    let mut why: Vec<String> = failed.iter().map(|(s, w)| format!("snapshot {}: {w}", s.name())).collect();
+    why.extend(unreached);
+    if why.is_empty() {
+        why.push("there is none".into());
+    }
+    Err(StartRefusal::NoSnapshot { first: l.first, why: why.join("; ") })
 }
 
 /// The times of a start's phases.
@@ -336,12 +422,13 @@ impl Phases {
 
 impl Member {
     /// Opens the member in `dir`, making its store when the folder holds nothing. The start
-    /// reads the log and the database without writing and decides: a refusal has written
-    /// nothing. Only once it has accepted the store does it write: the marker removed, a torn
-    /// tail cut, and an untrusted database removed so that the log is applied again.
+    /// reads the log, the database and the snapshots without writing and decides: a refusal has
+    /// written nothing. Only once it has accepted the store does it write: the marker removed, a
+    /// torn tail cut, snapshots that failed their test set aside, and an untrusted database
+    /// removed and rebuilt from the newest snapshot that passed plus the log, or from the log.
     pub async fn open(dir: &Path, config: MemberConfig) -> Result<Member, StartRefusal> {
         let mut ph = Phases::new();
-        let (ld, dbp, mk) = (log_dir(dir), db_path(dir), marker_path(dir));
+        let (ld, dbp, mk, sd) = (log_dir(dir), db_path(dir), marker_path(dir), snap_dir(dir));
         // The read-only pass.
         let read = match ng_seglog::read(&ld) {
             Ok(r) => r,
@@ -350,10 +437,16 @@ impl Member {
         };
         ph.mark("log read");
         let probe = ng_sqlstate::probe(&dbp, &mk);
+        let snaps = snap::list(&sd).map_err(io)?;
         let trust = match &read {
-            Some(l) => decide(l, &probe, &dbp)?,
-            None if probe.anything() => {
-                let found = [(probe.exists, "a state database"), (probe.wal_bytes.is_some(), "a write-ahead log"), (probe.marker.is_some(), "a clean-stop marker")]
+            Some(l) => decide(l, &probe, &dbp, &snaps)?,
+            None if probe.anything() || !snaps.is_empty() => {
+                let found = [
+                    (probe.exists, "a state database"),
+                    (probe.wal_bytes.is_some(), "a write-ahead log"),
+                    (probe.marker.is_some(), "a clean-stop marker"),
+                    (!snaps.is_empty(), "snapshots"),
+                ]
                     .iter()
                     .filter(|(b, _)| *b)
                     .map(|(_, w)| *w)
@@ -362,6 +455,13 @@ impl Member {
                 return Err(StartRefusal::NoLog { found });
             }
             None => Trust::New,
+        };
+        let (source, damaged) = match (&trust, &read) {
+            (Trust::Rebuilt(_), Some(l)) => {
+                let (s, d) = choose(l, &snaps)?;
+                (Some(s), d)
+            }
+            (Trust::Rebuilt(_) | Trust::Kept | Trust::New, _) => (None, Vec::new()),
         };
         ph.mark("database tested");
 
@@ -379,22 +479,42 @@ impl Member {
             None => None,
         };
         ng_seglog::remove_leftovers(&ld).map_err(io)?;
-        let how = match &trust {
-            Trust::Kept => "the database was trusted".to_string(),
-            Trust::New => "a new store".to_string(),
-            Trust::Rebuilt(why) => {
+        let mut aside = String::new();
+        for (s, why) in &damaged {
+            snap::set_aside(&sd, s).map_err(io)?;
+            aside.push_str(&format!("; snapshot {} set aside: {why}", s.name()));
+        }
+        snap::remove(&sd, &snap::leftovers(&sd).map_err(io)?).map_err(io)?;
+        let how = match (&trust, &source) {
+            (Trust::Kept, _) => "the database was trusted".to_string(),
+            (Trust::New, _) => "a new store".to_string(),
+            (Trust::Rebuilt(why), Some(Source::Snapshot(s))) => {
                 ng_sqlstate::remove_database(&dbp).map_err(io)?;
-                format!("the database is applied again from the log: {why}")
+                snap::restore(s, &dbp).map_err(io)?;
+                format!("the database is rebuilt from snapshot {} and the log: {why}{aside}", s.name())
+            }
+            (Trust::Rebuilt(why), Some(Source::Log) | None) => {
+                ng_sqlstate::remove_database(&dbp).map_err(io)?;
+                format!("the database is applied again from the log: {why}{aside}")
             }
         };
 
-        let db = match Db::open(&dbp, loaded.store) {
+        let mut db = match Db::open(&dbp, loaded.store) {
             Ok(db) => db,
             Err(DbError::OtherStore { found }) => {
                 return Err(StartRefusal::OtherStore { log: ng_sqlstate::hex(&loaded.store), database: ng_sqlstate::hex(&found) });
             }
             Err(e @ (DbError::Format(_) | DbError::Sql(_))) => return Err(StartRefusal::Database(e.to_string())),
         };
+        // The store replays the entries at or below the floor that the database has not
+        // applied: `openraft` serves none of them.
+        let mut replayed = 0;
+        if let Some((f, _)) = loaded.floor {
+            let from = db.meta().applied.map(|(i, _)| i + 1).unwrap_or(0);
+            if from <= f.index {
+                replayed = offline::replay(&mut db, &loaded, from, f.index + 1).map_err(StartRefusal::Database)?;
+            }
+        }
         let meta = db.meta().clone();
         let (lt, lr) = last_stamp(&loaded)?;
         let clock = Clock {
@@ -403,11 +523,20 @@ impl Member {
             base_running: lr.max(meta.running),
             started: Instant::now(),
         };
-        ph.mark("opened");
+        ph.mark(&format!("opened ({replayed} replayed to the floor)"));
 
+        let current = sm::newest_in(&sd).map_err(StartRefusal::Database)?;
+        let kept = snap::list(&sd).map_err(io)?.into_iter().filter(|s| s.sum.is_some()).collect::<Vec<_>>();
+        let snaps = Arc::new(Snaps {
+            db: dbp.clone(),
+            dir: sd,
+            current: std::sync::Mutex::new(current),
+            lock: tokio::sync::Mutex::new(()),
+            made: std::sync::atomic::AtomicU64::new(0),
+        });
         let readers = Arc::new(Readers::open(&dbp, 4).map_err(StartRefusal::Database)?);
-        let log = LogStore::start(&loaded).map_err(io)?;
-        let sm = Sm::start(db, log.clone()).map_err(StartRefusal::Database)?;
+        let log = LogStore::start(&loaded, kept.get(1).map(|s| s.index)).map_err(io)?;
+        let sm = Sm::start(db, log.clone(), snaps.clone()).map_err(StartRefusal::Database)?;
         let shared = sm.shared.clone();
         let stopper = sm.stopper();
         let cfg = Arc::new(raft_config().map_err(StartRefusal::Raft)?);
@@ -440,6 +569,7 @@ impl Member {
                 dir: dir.to_path_buf(),
                 stopper,
                 stopping: AtomicBool::new(false),
+                snaps,
             }),
         })
     }
@@ -454,6 +584,8 @@ impl Member {
         // No commit is between its stamp and `openraft` while the order lock is held.
         let _order = i.order.lock().await;
         i.raft.shutdown().await.map_err(|e| format!("raft: {e}"))?;
+        // No snapshot is being made, and none starts, while the applier closes the database.
+        let _snap = i.snaps.lock.lock().await;
         i.log.flush().await.map_err(|e| format!("the log: {e}"))?;
         let m = i.stopper.stop(marker_path(&i.dir)).await?;
         Ok(format!(
@@ -474,6 +606,11 @@ impl Member {
         nodes.insert(self.inner.id, BasicNode::new(&self.inner.addr));
         r.initialize(nodes).await.map_err(|e| e.to_string())?;
         Ok(true)
+    }
+
+    /// Asks for a snapshot now. It is made off the applier; `status` shows it once it is whole.
+    pub async fn snapshot_now(&self) -> Result<(), String> {
+        self.inner.raft.trigger().snapshot().await.map_err(|e| e.to_string())
     }
 
     /// Why the member halted, if it did. A halted member answers every commit `Stopped`.
@@ -517,6 +654,10 @@ impl Member {
             segments: i.log.segments(),
             rolls: i.log.stats.rolls.load(std::sync::atomic::Ordering::Relaxed),
             stopping: i.stopping.load(Ordering::Acquire),
+            snapshot: i.snaps.newest(),
+            snapshots: i.snaps.made.load(Ordering::Relaxed),
+            floor: i.log.floor(),
+            moved: i.log.stats.moved.load(Ordering::Relaxed),
         }
     }
 
@@ -539,13 +680,13 @@ impl Member {
 
     async fn reader(&self, at: Option<u64>, b: Budget) -> Result<SqlReader, StoreError> {
         let readers = self.inner.readers.clone();
-        let r = tokio::task::spawn_blocking(move || readers.reader(at, &b)).await.map_err(|_| StoreError::Stopped)?;
+        let r = tokio::task::spawn_blocking(move || readers.reader(at, &b)).await.map_err(|e| StoreError::Engine(format!("a reader's task: {e}")))?;
         r.map_err(|e| match e {
             OpenReadError::Busy => StoreError::Busy,
             OpenReadError::NotYet { .. } => StoreError::NotYet,
             OpenReadError::Engine(why) => {
                 eprintln!("ng-member: a reader did not open: {why}");
-                StoreError::Busy
+                StoreError::Engine(format!("a reader did not open: {why}"))
             }
         })
     }
@@ -563,10 +704,10 @@ impl Store for Member {
         if i.stopping.load(Ordering::Acquire) {
             return Err(StoreError::Stopped);
         }
-        let (time, running) = i.clock.lock().map_err(|_| StoreError::Stopped)?.next();
+        let (time, running) = i.clock.lock().map_err(|_| StoreError::Engine("the clock's lock is poisoned".into()))?.next();
         let bytes = ng_sqlstate::payload::encode(ng_sqlstate::RELEASE, time, running, &p).map_err(|e| {
             eprintln!("ng-member: a proposal did not encode: {e}");
-            StoreError::Stopped
+            StoreError::Engine(format!("a proposal did not encode: {e}"))
         })?;
         if bytes.len() > MAX_PAYLOAD {
             return Err(StoreError::TooLarge);

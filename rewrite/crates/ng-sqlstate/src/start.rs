@@ -337,7 +337,7 @@ pub fn remove_database(db: &Path) -> io::Result<()> {
 }
 
 /// An immutable, read-only connection: no lock, no shared-memory file, the main file only.
-fn open_immutable(path: &Path) -> rusqlite::Result<Connection> {
+pub(crate) fn open_immutable(path: &Path) -> rusqlite::Result<Connection> {
     let mut uri = String::from("file:");
     for c in path.to_string_lossy().chars() {
         match c {

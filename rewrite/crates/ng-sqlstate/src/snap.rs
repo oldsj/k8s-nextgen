@@ -1,0 +1,284 @@
+//! Snapshot files, slice S3 (PLAN.md, "A snapshot and the cut behind it").
+//!
+//! A snapshot is `snap/INDEX-TERM.db`, made by `VACUUM INTO` on a connection of its own, off the
+//! applier, its index and term read from the copy itself. The copy is synced and renamed into
+//! place, then `INDEX-TERM.sum` (its size and SHA-256) is written, synced and renamed, and the
+//! folder synced. A snapshot is whole only when its sum is there and matches. The two newest
+//! whole snapshots are kept; every other file is removed once a new one is whole. Its index,
+//! term, membership, chain and stamp are its `meta` row.
+//!
+//! The start tests a snapshot before it uses one (`check`): the sum, then the `meta` row read
+//! immutably (the store, the index and term its name gives, the stamp, a chain). A snapshot that
+//! fails is set aside in `snap/damaged/`, never repaired.
+
+use crate::start::{file_sum, open_immutable};
+use crate::{FORMAT, Meta, RELEASE, hex, read_meta};
+use rusqlite::{Connection, OpenFlags};
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// The first word of a sum, naming its format.
+const SUM_FORMAT: &str = "nextgen-snap-1";
+/// The copy being made.
+const MAKING: &str = "making.tmp";
+/// Where a snapshot that failed its test is set aside.
+pub const DAMAGED: &str = "damaged";
+/// How many whole snapshots are kept.
+pub const KEEP: usize = 2;
+
+/// A snapshot file found in `snap/`, by its name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnapName {
+    pub index: u64,
+    pub term: u64,
+    pub db: PathBuf,
+    /// Its sum, when there is one.
+    pub sum: Option<PathBuf>,
+}
+
+impl SnapName {
+    pub fn name(&self) -> String {
+        format!("{}-{}", self.index, self.term)
+    }
+}
+
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    File::open(dir)?.sync_all()
+}
+
+fn parse_name(stem: &str) -> Option<(u64, u64)> {
+    let (i, t) = stem.split_once('-')?;
+    Some((i.parse().ok()?, t.parse().ok()?))
+}
+
+/// The snapshots in `snap`, newest first. Reads names only.
+pub fn list(snap: &Path) -> io::Result<Vec<SnapName>> {
+    let rd = match fs::read_dir(snap) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut out = Vec::new();
+    for e in rd {
+        let e = e?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        if let Some(stem) = name.strip_suffix(".db")
+            && let Some((index, term)) = parse_name(stem)
+        {
+            let sum = snap.join(format!("{stem}.sum"));
+            out.push(SnapName { index, term, db: e.path(), sum: sum.exists().then_some(sum) });
+        }
+    }
+    out.sort_by_key(|s| std::cmp::Reverse((s.index, s.term)));
+    Ok(out)
+}
+
+/// What a snapshot made or stopped part-way leaves: the copy being made, a sum being written, a
+/// copy with no sum, a sum with no copy. Removed only once the start has accepted the store.
+pub fn leftovers(snap: &Path) -> io::Result<Vec<PathBuf>> {
+    let rd = match fs::read_dir(snap) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut out = Vec::new();
+    for e in rd {
+        let e = e?;
+        if e.file_type()?.is_dir() {
+            continue;
+        }
+        let name = e.file_name().to_string_lossy().into_owned();
+        let keep = if let Some(stem) = name.strip_suffix(".db") {
+            parse_name(stem).is_some() && snap.join(format!("{stem}.sum")).exists()
+        } else if let Some(stem) = name.strip_suffix(".sum") {
+            parse_name(stem).is_some() && snap.join(format!("{stem}.db")).exists()
+        } else {
+            false
+        };
+        if !keep {
+            out.push(e.path());
+        }
+    }
+    Ok(out)
+}
+
+/// Removes files of `snap` and syncs it.
+pub fn remove(snap: &Path, paths: &[PathBuf]) -> io::Result<()> {
+    for p in paths {
+        match fs::remove_file(p) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    if !paths.is_empty() {
+        sync_dir(snap)?;
+    }
+    Ok(())
+}
+
+/// Sets a snapshot that failed its test aside in `snap/damaged/`, its sum with it.
+pub fn set_aside(snap: &Path, s: &SnapName) -> io::Result<()> {
+    let dir = snap.join(DAMAGED);
+    if !dir.exists() {
+        fs::create_dir(&dir)?;
+        sync_dir(snap)?;
+    }
+    if let Some(sum) = &s.sum {
+        fs::rename(sum, dir.join(format!("{}.sum", s.name())))?;
+    }
+    fs::rename(&s.db, dir.join(format!("{}.db", s.name())))?;
+    sync_dir(&dir)?;
+    sync_dir(snap)
+}
+
+fn read_sum(path: &Path) -> Result<(u64, [u8; 32]), String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("its sum does not read: {e}"))?;
+    let mut w = text.split_whitespace();
+    if w.next() != Some(SUM_FORMAT) {
+        return Err("its sum is not of this format".into());
+    }
+    let mut field = |name: &str| -> Result<String, String> {
+        w.next()
+            .and_then(|kv| kv.strip_prefix(name)?.strip_prefix('=').map(str::to_string))
+            .ok_or_else(|| format!("its sum has no {name}"))
+    };
+    let size = field("size")?.parse::<u64>().map_err(|e| format!("its sum's size: {e}"))?;
+    let h = field("sha256")?;
+    if h.len() != 64 {
+        return Err("its sum's SHA-256 is not 32 bytes of hex".into());
+    }
+    let mut sha = [0u8; 32];
+    for (i, o) in sha.iter_mut().enumerate() {
+        *o = u8::from_str_radix(&h[2 * i..2 * i + 2], 16).map_err(|e| format!("its sum's SHA-256: {e}"))?;
+    }
+    Ok((size, sha))
+}
+
+/// The start's test of a snapshot: `Ok` with its `meta` when it may be used, `Err` with why
+/// not. Hashes the file; writes nothing.
+pub fn check(s: &SnapName, store: [u8; 16]) -> Result<Meta, String> {
+    let sum = s.sum.as_ref().ok_or("it has no sum")?;
+    let (size, sha) = read_sum(sum)?;
+    if !cfg!(feature = "break-snapshot-sum") {
+        let (n, h) = file_sum(&s.db).map_err(|e| format!("it does not read: {e}"))?;
+        if n != size || h != sha {
+            return Err(format!("it is {n} bytes with SHA-256 {}, its sum says {size} bytes with {}", hex(&h), hex(&sha)));
+        }
+    }
+    let c = open_immutable(&s.db).map_err(|e| format!("it does not open: {e}"))?;
+    let (m, format) = read_meta(&c).map_err(|e| format!("its meta does not read: {e}"))?.ok_or("it has no meta row")?;
+    if format != FORMAT {
+        return Err(format!("it has layout {format}, this build reads {FORMAT}"));
+    }
+    if m.store != store {
+        return Err(format!("it belongs to store {}", hex(&m.store)));
+    }
+    if m.applied != Some((s.index, s.term)) {
+        return Err(format!("its meta says it applied {:?}, its name says {}", m.applied, s.name()));
+    }
+    if m.stamp_index != Some(s.index) || m.stamp_release != RELEASE {
+        return Err(format!("its stamp names release {} at {:?}, not this release {RELEASE} at {}", m.stamp_release, m.stamp_index, s.index));
+    }
+    if m.chain.is_none() {
+        return Err("its meta names no chain".into());
+    }
+    Ok(m)
+}
+
+/// A snapshot's `meta` row, read immutably, without testing its sum.
+pub fn meta_of(db: &Path) -> Result<Meta, String> {
+    let c = open_immutable(db).map_err(|e| format!("{} does not open: {e}", db.display()))?;
+    read_meta(&c).map_err(|e| format!("{}: {e}", db.display()))?.map(|(m, _)| m).ok_or_else(|| format!("{} has no meta row", db.display()))
+}
+
+/// Copies a snapshot to `db`, which must not exist, and syncs it and its folder.
+pub fn restore(s: &SnapName, db: &Path) -> io::Result<()> {
+    if db.exists() {
+        return Err(io::Error::other(format!("{} exists; a restore writes a new database", db.display())));
+    }
+    fs::copy(&s.db, db)?;
+    File::open(db)?.sync_all()?;
+    if let Some(dir) = db.parent() {
+        sync_dir(dir)?;
+    }
+    Ok(())
+}
+
+/// What `make` made.
+#[derive(Debug)]
+pub struct Made {
+    pub snap: SnapName,
+    pub meta: Meta,
+    /// The whole snapshots kept, newest first: this one and at most one older.
+    pub kept: Vec<SnapName>,
+    /// Files removed.
+    pub removed: usize,
+}
+
+/// Makes a snapshot of the database at `db` in `snap`: `VACUUM INTO` on a connection of its
+/// own, the copy's `meta` read, the copy synced and renamed to INDEX-TERM.db, its sum written,
+/// synced and renamed, the folder synced; then every file but the two newest whole snapshots
+/// removed. `pause` is called at three points, for the fault script.
+pub fn make(db: &Path, snap: &Path, pause: &dyn Fn(&str)) -> Result<Made, String> {
+    let e = |what: &str| {
+        let what = what.to_string();
+        move |x: io::Error| format!("{what}: {x}")
+    };
+    if !snap.exists() {
+        fs::create_dir_all(snap).map_err(e("make the snapshot folder"))?;
+        if let Some(parent) = snap.parent() {
+            sync_dir(parent).map_err(e("sync the member folder"))?;
+        }
+    }
+    let tmp = snap.join(MAKING);
+    remove(snap, std::slice::from_ref(&tmp)).map_err(e("remove an old copy"))?;
+    {
+        let c = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+            .map_err(|x| format!("the snapshot's connection: {x}"))?;
+        c.busy_timeout(Duration::from_secs(5)).map_err(|x| format!("the snapshot's connection: {x}"))?;
+        c.execute("VACUUM INTO ?1", [tmp.to_string_lossy().as_ref()]).map_err(|x| format!("VACUUM INTO: {x}"))?;
+    }
+    pause("snapshot-copied");
+    let meta = {
+        let c = open_immutable(&tmp).map_err(|x| format!("the copy does not open: {x}"))?;
+        read_meta(&c).map_err(|x| format!("the copy's meta: {x}"))?.ok_or("the copy has no meta row")?.0
+    };
+    let (index, term) = meta.applied.ok_or("a snapshot of a database that applied nothing")?;
+    File::open(&tmp).and_then(|f| f.sync_all()).map_err(e("sync the copy"))?;
+    let (size, sha) = file_sum(&tmp).map_err(e("hash the copy"))?;
+    let name = format!("{index}-{term}");
+    let dbp = snap.join(format!("{name}.db"));
+    let sump = snap.join(format!("{name}.sum"));
+    if sump.exists() && dbp.exists() {
+        // Nothing was applied since the last snapshot: it stands.
+        remove(snap, &[tmp]).map_err(e("remove the copy"))?;
+    } else {
+        fs::rename(&tmp, &dbp).map_err(e("rename the copy"))?;
+        sync_dir(snap).map_err(e("sync the snapshot folder"))?;
+        pause("snapshot-renamed");
+        let stmp = snap.join(format!("{name}.sum.tmp"));
+        let mut f = File::create(&stmp).map_err(e("write the sum"))?;
+        f.write_all(format!("{SUM_FORMAT} size={size} sha256={}\n", hex(&sha)).as_bytes()).map_err(e("write the sum"))?;
+        f.sync_all().map_err(e("sync the sum"))?;
+        drop(f);
+        fs::rename(&stmp, &sump).map_err(e("rename the sum"))?;
+        sync_dir(snap).map_err(e("sync the snapshot folder"))?;
+        pause("snapshot-summed");
+    }
+    // Keep the two newest whole snapshots; remove every other copy and sum, the sum first.
+    let all = list(snap).map_err(e("list the snapshots"))?;
+    let kept: Vec<SnapName> = all.iter().filter(|s| s.sum.is_some()).take(KEEP).cloned().collect();
+    let mut gone = Vec::new();
+    for s in all.iter().filter(|s| !kept.contains(s)) {
+        if let Some(sum) = &s.sum {
+            gone.push(sum.clone());
+        }
+        gone.push(s.db.clone());
+    }
+    remove(snap, &gone).map_err(e("remove old snapshots"))?;
+    let snap = SnapName { index, term, db: dbp, sum: Some(sump) };
+    Ok(Made { snap, meta, kept, removed: gone.len() })
+}

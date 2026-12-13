@@ -11,3 +11,8 @@ workspace = true
 [dependencies]
 crc32c.workspace = true
 sha2.workspace = true
+
+[features]
+# PLAN.md, S3's break, for the power cut: the log's groups, segments and floors are written and
+# never synced. Off in every default build.
+break-no-sync = []

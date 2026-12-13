@@ -2,6 +2,7 @@
 //! client; if it does, every call answers that the peer cannot be reached. The transport, with
 //! its floor of 200 ms on the append timeout, is S4.
 
+use crate::sm::SnapFile;
 use crate::types::{TC, VoteT};
 use openraft::BasicNode;
 use openraft::alias::SnapshotOf;
@@ -31,7 +32,7 @@ impl RaftNetworkFactory<TC> for NoPeers {
 }
 
 impl RaftNetworkV2<TC> for NoPeer {
-    type SnapshotData = Vec<u8>;
+    type SnapshotData = SnapFile;
 
     async fn append_entries(&mut self, _rpc: AppendEntriesRequest<TC>, _option: RPCOption) -> Result<AppendResult<TC>, RPCError<TC>> {
         Err(RPCError::Unreachable(self.why()))
@@ -44,7 +45,7 @@ impl RaftNetworkV2<TC> for NoPeer {
     async fn full_snapshot(
         &mut self,
         _vote: VoteT,
-        _snapshot: SnapshotOf<TC, Vec<u8>>,
+        _snapshot: SnapshotOf<TC, SnapFile>,
         _cancel: impl Future<Output = ReplicationClosed> + OptionalSend + 'static,
         _option: RPCOption,
     ) -> Result<SnapshotResponse<TC>, StreamingError<TC>> {

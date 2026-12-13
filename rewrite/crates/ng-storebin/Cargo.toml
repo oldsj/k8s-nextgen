@@ -16,6 +16,10 @@ workspace = true
 break-ack-early = ["ng-member/break-ack-early"]
 # PLAN.md, S2's break, passed through to the member: the marker test removed.
 break-trust-db = ["ng-member/break-trust-db"]
+# PLAN.md, S3's break, passed through to the log: nothing the log writes is synced.
+break-no-sync = ["ng-member/break-no-sync"]
+# A snapshot's sum not tested, passed through to the snapshot files.
+break-snapshot-sum = ["ng-member/break-snapshot-sum"]
 
 # checks/deps.sh holds the edges between workspace crates and the bans on external ones.
 [dependencies]

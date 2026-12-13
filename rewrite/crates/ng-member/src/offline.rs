@@ -1,5 +1,6 @@
-//! The store's tools that need no running member: rebuild a state database from the log alone,
-//! take a database's digest, verify a log, and open a reader over a database file.
+//! The store's tools that need no running member: rebuild a state database from the log alone
+//! (its history included), take a database's digest, verify a log, and open a reader over a
+//! database file. Also the replay a start runs for entries at or below the floor.
 
 use crate::{db_path, log_dir};
 use ng_seglog::EntryKind;
@@ -25,28 +26,48 @@ pub struct Rebuilt {
     pub torn: Option<String>,
 }
 
-/// Applies the log in `dir` to a new state database at `out`, through `through` or the log's
-/// last entry, with the same applier a member runs. Reads the log; writes only `out`.
+/// Applies the log in `dir`, its history first, to a new state database at `out`, through
+/// `through` or the log's last entry, with the same applier a member runs. Reads the log;
+/// writes only `out`. The log and its history must reach back to index 0.
 pub fn rebuild(dir: &Path, out: &Path, through: Option<u64>) -> Result<Rebuilt, String> {
     if out.exists() {
         return Err(format!("{} exists; a rebuild writes a new database", out.display()));
     }
-    let l = ng_seglog::read(&log_dir(dir)).map_err(|e| e.to_string())?.ok_or_else(|| format!("{} holds no log", dir.display()))?;
+    let l = ng_seglog::read_with_history(&log_dir(dir)).map_err(|e| e.to_string())?.ok_or_else(|| format!("{} holds no log", dir.display()))?;
     if l.first != 0 {
-        return Err(format!("the log starts at {}; a rebuild from a snapshot is S3", l.first));
+        return Err(format!("the log and its history start at {}: a rebuild from the log alone needs it from 0", l.first));
     }
     let mut db = Db::open(out, l.store).map_err(|e| e.to_string())?;
-    let mut files = BTreeMap::new();
-    for s in &l.segments {
-        files.insert(s.seq, File::open(&s.path).map_err(|e| e.to_string())?);
-    }
     let end = match (l.last(), through) {
         (None, _) => 0,
         (Some(last), None) => last.index + 1,
         (Some(last), Some(t)) => last.index.min(t) + 1,
     };
+    let n = replay(&mut db, &l, l.first, end)?;
+    let m = db.meta();
+    Ok(Rebuilt {
+        store: ng_sqlstate::hex(&l.store),
+        applied: m.applied.map(|(i, _)| i),
+        change: m.change,
+        entries: n,
+        torn: l.torn.as_ref().map(|t| format!("{} bytes at offset {}", t.bytes, t.offset)),
+    })
+}
+
+/// Applies the log's entries from `from` to before `end` to `db`, with the same applier a member
+/// runs, `REBUILD_GROUP` to a transaction, its checkpointer running beside it as in a member.
+/// Returns how many it applied.
+pub(crate) fn replay(db: &mut Db, l: &ng_seglog::Loaded, from: u64, end: u64) -> Result<u64, String> {
+    if from < l.first || end > l.end() {
+        return Err(format!("a replay of {from} to {end}, and the log holds {} to {}", l.first, l.end()));
+    }
+    let mut files = BTreeMap::new();
+    for s in &l.segments {
+        files.insert(s.seq, File::open(&s.path).map_err(|e| e.to_string())?);
+    }
+    let cp = db.start_checkpointer()?;
     let mut n = 0u64;
-    let mut index = l.first;
+    let mut index = from;
     while index < end {
         let stop = (index + REBUILD_GROUP as u64).min(end);
         let mut owned = Vec::with_capacity((stop - index) as usize);
@@ -70,19 +91,12 @@ pub fn rebuild(dir: &Path, out: &Path, through: Option<u64>) -> Result<Rebuilt, 
             .collect();
         let chain = l.slots[(stop - 1 - l.first) as usize].chain;
         db.apply_group(&items, chain).map_err(|h| format!("halted: {h}"))?;
-        // The applier's own checkpoints keep the write-ahead log bounded; no checkpointer runs.
         db.after_commit()?;
         n += items.len() as u64;
         index = stop;
     }
-    let m = db.meta();
-    Ok(Rebuilt {
-        store: ng_sqlstate::hex(&l.store),
-        applied: m.applied.map(|(i, _)| i),
-        change: m.change,
-        entries: n,
-        torn: l.torn.as_ref().map(|t| format!("{} bytes at offset {}", t.bytes, t.offset)),
-    })
+    cp.stop();
+    Ok(n)
 }
 
 /// The digest of a state database file at its applied index: (index, SHA-256).
@@ -105,9 +119,10 @@ pub fn verify(dir: &Path) -> Result<String, String> {
     match ng_seglog::verify(&log_dir(dir)) {
         Ok(None) => Err(format!("{} holds no log", dir.display())),
         Ok(Some(s)) => Ok(format!(
-            "store={} segments={} bytes={} groups={} records={} first={} last={} commit={} vote={} torn={}",
+            "store={} segments={} history={} bytes={} groups={} records={} first={} last={} commit={} vote={} floor={} torn={}",
             ng_sqlstate::hex(&s.store),
             s.segments,
+            s.history,
             s.bytes,
             s.groups,
             s.records,
@@ -115,6 +130,7 @@ pub fn verify(dir: &Path) -> Result<String, String> {
             s.last.map(|l| format!("{}/{}", l.index, l.term)).unwrap_or_else(|| "-".into()),
             s.commit.map(|l| format!("{}/{}", l.index, l.term)).unwrap_or_else(|| "-".into()),
             s.vote.map(|v| format!("{}/{}/{}", v.term, v.node, v.committed)).unwrap_or_else(|| "-".into()),
+            s.floor.map(|l| format!("{}/{}", l.index, l.term)).unwrap_or_else(|| "-".into()),
             s.torn.map(|t| format!("{}@{}", t.bytes, t.offset)).unwrap_or_else(|| "-".into()),
         )),
         Err(e) => Err(e.to_string()),

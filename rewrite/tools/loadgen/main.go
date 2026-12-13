@@ -75,23 +75,6 @@ func usage() {
 	os.Exit(2)
 }
 
-// nums is a byte string as serde reads a Vec<u8>: a JSON array of numbers.
-func nums(b []byte) []int {
-	out := make([]int, len(b))
-	for i, x := range b {
-		out[i] = int(x)
-	}
-	return out
-}
-
-func bytesOf(n []int) []byte {
-	out := make([]byte, len(n))
-	for i, x := range n {
-		out[i] = byte(x)
-	}
-	return out
-}
-
 func random16() []byte {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
@@ -108,13 +91,13 @@ func id16(s string) ([]byte, error) {
 	return b, nil
 }
 
-// Identities, hashes and field values (ng-model's Id, Hash and Raw) are lowercase hex strings.
-// Other byte strings (a request's reply) are JSON arrays of numbers, as serde writes a Vec<u8>.
+// Every byte string is a lowercase hex string: identities, hashes and field values (ng-model's
+// Id, Hash and Raw), a request's reply, and a commit's reply.
 type request struct {
 	Actor   string `json:"actor"`
 	ID      string `json:"id"`
 	Content string `json:"content"`
-	Reply   []int  `json:"reply"`
+	Reply   string `json:"reply"`
 }
 
 type rowOp struct {
@@ -156,8 +139,8 @@ type committed struct {
 	Index   uint64 `json:"index"`
 	Time    int64  `json:"time"`
 	Running int64  `json:"running"`
-	Verdict string `json:"verdict"`
-	Reply   []int  `json:"reply"`
+	Verdict string  `json:"verdict"`
+	Reply   *string `json:"reply"`
 }
 
 type load struct {
@@ -190,7 +173,7 @@ func (l *load) attempt(reqID, content, obj []byte) (c committed, ok bool, err er
 		Tenant:     h(l.tenant),
 		Actor:      h(l.actor),
 		Body:       map[string]changeset{"Changeset": {ID: h(obj), Diff: h(diff[:]), Changes: 1}},
-		Request:    &request{Actor: h(l.actor), ID: h(reqID), Content: h(content), Reply: nums(obj)},
+		Request:    &request{Actor: h(l.actor), ID: h(reqID), Content: h(content), Reply: h(obj)},
 		Rows: []rowOp{{
 			Op: "Insert", ID: h(obj), Tenant: h(l.tenant), Kind: h(l.kind), KindRev: 1,
 			Class: "Declared", Name: "o-" + h(obj), Rev: 1, Prev: 0,
@@ -246,8 +229,15 @@ func (l *load) client1(wg *sync.WaitGroup, errs chan<- error) {
 				switch c.Verdict {
 				case "Applied", "Replayed":
 					landed := obj
-					if c.Verdict == "Replayed" || len(c.Reply) == 16 {
-						landed = bytesOf(c.Reply)
+					var reply []byte
+					if c.Reply != nil {
+						if reply, err = hex.DecodeString(*c.Reply); err != nil {
+							errs <- fmt.Errorf("a %s answer with a reply that is not hex: %q", c.Verdict, *c.Reply)
+							return
+						}
+					}
+					if c.Verdict == "Replayed" || len(reply) == 16 {
+						landed = reply
 					}
 					if len(landed) != 16 {
 						errs <- fmt.Errorf("a %s answer with a reply of %d bytes", c.Verdict, len(landed))
@@ -287,6 +277,7 @@ func run(args []string) error {
 	actor := fs.String("actor", "", "the actor, 16 bytes of hex")
 	tenant := fs.String("tenant", "", "the tenant, 16 bytes of hex")
 	kind := fs.String("kind", "", "the kind, 16 bytes of hex")
+	syncEvery := fs.Duration("sync-every", 0, "flush and sync the acknowledgement file this often, so that a power cut leaves what was synced (0: only at the end)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -323,8 +314,40 @@ func run(args []string) error {
 		wg.Add(1)
 		go l.client1(&wg, errs)
 	}
+	stopSync := make(chan struct{})
+	synced := make(chan error, 1)
+	if *syncEvery > 0 {
+		go func() {
+			t := time.NewTicker(*syncEvery)
+			defer t.Stop()
+			for {
+				select {
+				case <-stopSync:
+					synced <- nil
+					return
+				case <-t.C:
+					l.mu.Lock()
+					err := l.out.Flush()
+					if err == nil {
+						err = f.Sync()
+					}
+					l.mu.Unlock()
+					if err != nil {
+						synced <- err
+						return
+					}
+				}
+			}
+		}()
+	}
 	wg.Wait()
 	close(errs)
+	if *syncEvery > 0 {
+		close(stopSync)
+		if err := <-synced; err != nil {
+			return err
+		}
+	}
 	if err := l.out.Flush(); err != nil {
 		return err
 	}

@@ -4,6 +4,11 @@
 //! answers sent; then the applier runs its own checkpoints if the write-ahead log has grown past
 //! 16 MiB. An entry that fails outside the named verdicts halts the member, naming it. At a clean
 //! stop the applier stops the checkpointer, closes the database clean and writes the marker.
+//!
+//! Snapshots (slice S3) are files made by `ng-sqlstate::snap` on a blocking thread of their
+//! own, off the applier, so applies go on while one is made. `openraft` builds one every 10,000
+//! entries or when asked, then purges the log behind it. Installing one from another member is
+//! S4.
 
 use crate::logstore::LogStore;
 use crate::types::{Ent, LogIdT, StoredMem, TC, decode_membership, encode_membership, log_id};
@@ -14,7 +19,7 @@ use openraft::alias::{SnapshotMetaOf, SnapshotOf};
 use openraft::storage::{ApplyResponder, EntryResponder, RaftSnapshotBuilder, RaftStateMachine};
 use openraft::{EntryPayload, OptionalSend};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -44,6 +49,49 @@ enum Owned {
     Normal(Vec<u8>),
 }
 
+/// A snapshot as `openraft` holds it: the file.
+#[derive(Debug)]
+pub(crate) struct SnapFile {
+    #[allow(dead_code, reason = "read by the install and the transport of S4")]
+    pub(crate) path: PathBuf,
+}
+
+pub(crate) type SnapMetaT = SnapshotMetaOf<TC>;
+
+/// The member's snapshots: where they are made, the newest, and the lock a build and the clean
+/// stop share.
+pub(crate) struct Snaps {
+    pub(crate) db: PathBuf,
+    pub(crate) dir: PathBuf,
+    pub(crate) current: Mutex<Option<(SnapMetaT, PathBuf)>>,
+    pub(crate) lock: tokio::sync::Mutex<()>,
+    /// Snapshots made since start.
+    pub(crate) made: AtomicU64,
+}
+
+impl Snaps {
+    pub(crate) fn newest(&self) -> Option<String> {
+        self.current.lock().ok()?.as_ref().and_then(|(m, _)| m.last_log_id.map(|l| format!("{}-{}", l.index, l.leader_id.term)))
+    }
+}
+
+/// The meta `openraft` keeps of a snapshot, from its `meta` row.
+pub(crate) fn snap_meta(m: &Meta) -> Result<SnapMetaT, String> {
+    let (last_log_id, last_membership) = stored_of(m)?;
+    Ok(SnapMetaT { last_log_id, last_membership })
+}
+
+/// The newest whole snapshot in `dir` and its meta, read without hashing: `None` when there is
+/// none.
+pub(crate) fn newest_in(dir: &Path) -> Result<Option<(SnapMetaT, PathBuf)>, String> {
+    let all = ng_sqlstate::snap::list(dir).map_err(|e| e.to_string())?;
+    let Some(s) = all.into_iter().find(|s| s.sum.is_some()) else {
+        return Ok(None);
+    };
+    let m = ng_sqlstate::snap::meta_of(&s.db)?;
+    Ok(Some((snap_meta(&m)?, s.db)))
+}
+
 /// The applier's answer to one group: each entry's answer, and `meta` after the commit.
 type Applied = Result<(Vec<Option<Committed>>, Meta), Halt>;
 
@@ -66,6 +114,7 @@ pub(crate) struct Sm {
     tx: mpsc::Sender<Work>,
     log: LogStore,
     pub(crate) shared: Arc<SmShared>,
+    snaps: Arc<Snaps>,
 }
 
 fn stored_of(m: &Meta) -> Result<(Option<LogIdT>, StoredMem), String> {
@@ -78,7 +127,7 @@ fn stored_of(m: &Meta) -> Result<(Option<LogIdT>, StoredMem), String> {
 }
 
 impl Sm {
-    pub(crate) fn start(db: Db, log: LogStore) -> Result<Sm, String> {
+    pub(crate) fn start(db: Db, log: LogStore, snaps: Arc<Snaps>) -> Result<Sm, String> {
         let m = db.meta().clone();
         let cp = db.start_checkpointer()?;
         let shared = Arc::new(SmShared {
@@ -92,7 +141,7 @@ impl Sm {
             .name("ng-applier".into())
             .spawn(move || applier_loop(db, cp, rx))
             .map_err(|e| e.to_string())?;
-        Ok(Sm { tx, log, shared })
+        Ok(Sm { tx, log, shared, snaps })
     }
 
     /// A handle that sends the clean stop to the applier.
@@ -190,8 +239,8 @@ fn applier_loop(mut db: Db, cp: Checkpointer, rx: mpsc::Receiver<Work>) {
 }
 
 impl RaftStateMachine<TC> for Sm {
-    type SnapshotData = Vec<u8>;
-    type SnapshotBuilder = NoSnapshot;
+    type SnapshotData = SnapFile;
+    type SnapshotBuilder = Builder;
 
     async fn applied_state(&mut self) -> Result<(Option<LogIdT>, StoredMem), io::Error> {
         let g = self.shared.applied.lock().map_err(|_| io::Error::other("poisoned"))?;
@@ -230,31 +279,53 @@ impl RaftStateMachine<TC> for Sm {
         }
     }
 
-    async fn try_create_snapshot_builder(&mut self, force: bool) -> Option<Self::SnapshotBuilder> {
-        // Snapshots are S3. A snapshot the policy asks for is refused; one forced fails.
-        if force { Some(NoSnapshot) } else { None }
+    async fn try_create_snapshot_builder(&mut self, _force: bool) -> Option<Self::SnapshotBuilder> {
+        Some(self.get_snapshot_builder().await)
     }
 
     async fn get_snapshot_builder(&mut self) -> Self::SnapshotBuilder {
-        NoSnapshot
+        Builder { snaps: self.snaps.clone(), log: self.log.clone() }
     }
 
-    async fn install_snapshot(&mut self, _meta: &SnapshotMetaOf<TC>, _snapshot: Vec<u8>) -> Result<(), io::Error> {
-        Err(io::Error::other("snapshots are built in S3"))
+    async fn install_snapshot(&mut self, _meta: &SnapshotMetaOf<TC>, _snapshot: SnapFile) -> Result<(), io::Error> {
+        Err(io::Error::other("installing a snapshot from another member is S4"))
     }
 
-    async fn get_current_snapshot(&mut self) -> Result<Option<SnapshotOf<TC, Vec<u8>>>, io::Error> {
-        Ok(None)
+    async fn get_current_snapshot(&mut self) -> Result<Option<SnapshotOf<TC, SnapFile>>, io::Error> {
+        let g = self.snaps.current.lock().map_err(|_| io::Error::other("poisoned"))?;
+        Ok(g.as_ref().map(|(meta, path)| openraft::storage::Snapshot { meta: meta.clone(), snapshot: SnapFile { path: path.clone() } }))
     }
 }
 
-/// The snapshot builder of a member that makes none yet.
-pub(crate) struct NoSnapshot;
+/// Makes a snapshot file of the database as it stands, off the applier.
+pub(crate) struct Builder {
+    snaps: Arc<Snaps>,
+    log: LogStore,
+}
 
-impl RaftSnapshotBuilder<TC> for NoSnapshot {
-    type SnapshotData = Vec<u8>;
+impl RaftSnapshotBuilder<TC> for Builder {
+    type SnapshotData = SnapFile;
 
-    async fn build_snapshot(&mut self) -> Result<SnapshotOf<TC, Vec<u8>>, io::Error> {
-        Err(io::Error::other("snapshots are built in S3"))
+    async fn build_snapshot(&mut self) -> Result<SnapshotOf<TC, SnapFile>, io::Error> {
+        let snaps = self.snaps.clone();
+        // The clean stop takes this lock after `openraft` is shut down, so no copy is being made
+        // while the applier closes the database.
+        let _g = snaps.lock.lock().await;
+        let (db, dir) = (snaps.db.clone(), snaps.dir.clone());
+        let made = tokio::task::spawn_blocking(move || ng_sqlstate::snap::make(&db, &dir, &crate::pause))
+            .await
+            .map_err(io::Error::other)?
+            .map_err(|e| {
+                eprintln!("ng-member: a snapshot was not made: {e}");
+                io::Error::other(e)
+            })?;
+        // The cut keeps the log reaching back to the older kept snapshot.
+        self.log.set_cut_limit(made.kept.get(1).map(|s| s.index));
+        let meta = snap_meta(&made.meta).map_err(io::Error::other)?;
+        if let Ok(mut g) = snaps.current.lock() {
+            *g = Some((meta.clone(), made.snap.db.clone()));
+        }
+        snaps.made.fetch_add(1, Ordering::Relaxed);
+        Ok(openraft::storage::Snapshot { meta, snapshot: SnapFile { path: made.snap.db } })
     }
 }

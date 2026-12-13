@@ -1,9 +1,14 @@
-//! The log's files: groups, records, checksums, the chain, segments, the torn-tail rule and
-//! `verify`. Owned by track S. Format 1 of PLAN.md, "The log format", as far as slice S2 needs:
+//! The log's files: groups, records, checksums, the chain, segments, the floor, history, the
+//! torn-tail rule and `verify`. Owned by track S. Format 1 of PLAN.md, "The log format":
 //! segments that roll at 8 MiB, each starting with its header and a base record, groups, and the
-//! entry, vote, commit, cut-back and base records. The floor record and history are S3: the
-//! floor's record type is reserved here and refused when read, and a base that names a floor is
-//! refused.
+//! entry, vote, commit, cut-back, floor and base records.
+//!
+//! The floor (slice S3) is a log id and its chain at or below which a snapshot covers the log.
+//! It is written in a group and synced before any segment leaves the log folder, and every base
+//! written after it names it. A log whose first segment starts above index 0 is read only when a
+//! floor at or above the entry before that segment is found in it: segments that left without a
+//! floor are damage. Segments that left go to `history/` inside the log folder, which only
+//! `read_with_history` (for `verify` and the rebuild) reads, never a start.
 //!
 //! All integers are little-endian.
 //!
@@ -52,7 +57,7 @@ pub const REC_ENTRY: u8 = 1;
 pub const REC_VOTE: u8 = 2;
 pub const REC_COMMIT: u8 = 3;
 pub const REC_CUT_BACK: u8 = 4;
-/// Reserved for S3: a log id and its chain below which a snapshot covers the log.
+/// A log id and its chain at or below which a snapshot covers the log.
 pub const REC_FLOOR: u8 = 5;
 /// The first record of every segment.
 pub const REC_BASE: u8 = 6;
@@ -60,6 +65,14 @@ pub const REC_BASE: u8 = 6;
 pub const SEGMENT_ROLL: u64 = 8 << 20;
 /// A base record's body: prev (16), chain (32), vote (17), commit (16), floor (16 + 32).
 pub const BASE_LEN: usize = 16 + 32 + 17 + 16 + 16 + 32;
+/// A floor record's body: the log id (16) and the chain there (32).
+pub const FLOOR_LEN: usize = 16 + 32;
+/// The folder inside the log folder that segments move to once a snapshot covers them.
+pub const HISTORY: &str = "history";
+/// History is capped by size, oldest removed first.
+pub const HISTORY_CAP: u64 = 1 << 30;
+/// Whether this build syncs what the log writes: not with the break of PLAN.md's slice S3.
+pub const SYNCS: bool = !cfg!(feature = "break-no-sync");
 
 /// The kind of an entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,6 +190,13 @@ pub fn put_cut_back(out: &mut Vec<u8>, index: u64) {
     put_u64(out, index);
 }
 
+pub fn put_floor(out: &mut Vec<u8>, floor: LogId, chain: &Hash) {
+    record_header(out, REC_FLOOR, FLOOR_LEN);
+    put_u64(out, floor.index);
+    put_u64(out, floor.term);
+    out.extend_from_slice(chain);
+}
+
 /// A segment's base record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Base {
@@ -186,7 +206,7 @@ pub struct Base {
     pub chain: Hash,
     pub vote: Option<Vote>,
     pub commit: Option<LogId>,
-    /// The floor and its chain. Always `None` before S3.
+    /// The newest floor synced before the segment was made, and its chain.
     pub floor: Option<(LogId, Hash)>,
 }
 
@@ -275,8 +295,11 @@ pub fn segment_name(seq: u64) -> String {
     format!("{seq:020}.seg")
 }
 
-/// Syncs a folder, so a file made or renamed in it stays.
+/// Syncs a folder, so a file made or renamed in it stays. Nothing with the no-sync break.
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    if !SYNCS {
+        return Ok(());
+    }
     File::open(dir)?.sync_all()
 }
 
@@ -349,6 +372,10 @@ pub struct Loaded {
     pub slots: Vec<Slot>,
     pub vote: Option<Vote>,
     pub commit: Option<LogId>,
+    /// The newest floor and its chain.
+    pub floor: Option<(LogId, Hash)>,
+    /// How many of `segments`, from the front, were read from `history/`.
+    pub history: u64,
     pub groups: u64,
     pub records: u64,
     /// Bytes read, the torn tail's included.
@@ -375,6 +402,16 @@ impl Loaded {
     /// The segment written to.
     pub fn tail(&self) -> Option<&Segment> {
         self.segments.last()
+    }
+
+    /// The term and chain at `index`, when the log holds it or it is the entry before the first.
+    pub fn chain_at(&self, index: u64) -> Option<(u64, Hash)> {
+        if let Some(b) = self.before
+            && b.index == index
+        {
+            return Some((b.term, self.before_chain));
+        }
+        index.checked_sub(self.first).and_then(|i| self.slots.get(i as usize)).map(|s| (s.term, s.chain))
     }
 }
 
@@ -522,7 +559,19 @@ fn read_full(r: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
 /// the last segment and no whole group follows it, searched byte by byte to the end; anywhere
 /// else it is damage. `None` when the folder holds no segment.
 pub fn read(dir: &Path) -> Result<Option<Loaded>, OpenError> {
-    let segs = list_segments(dir)?;
+    read_segments(dir, list_segments(dir)?, 0)
+}
+
+/// The read pass over `history/` and the log folder together, as one log: for `verify` and the
+/// rebuild, never for a start. Writes nothing.
+pub fn read_with_history(dir: &Path) -> Result<Option<Loaded>, OpenError> {
+    let mut segs = list_segments(&dir.join(HISTORY))?;
+    let history = segs.len() as u64;
+    segs.extend(list_segments(dir)?);
+    read_segments(dir, segs, history)
+}
+
+fn read_segments(dir: &Path, segs: Vec<(u64, PathBuf)>, history: u64) -> Result<Option<Loaded>, OpenError> {
     if segs.is_empty() {
         return Ok(None);
     }
@@ -542,6 +591,8 @@ pub fn read(dir: &Path) -> Result<Option<Loaded>, OpenError> {
         slots: Vec::new(),
         vote: None,
         commit: None,
+        floor: None,
+        history,
         groups: 0,
         records: 0,
         bytes: 0,
@@ -550,6 +601,22 @@ pub fn read(dir: &Path) -> Result<Option<Loaded>, OpenError> {
     let n = segs.len();
     for (i, (seq, path)) in segs.iter().enumerate() {
         read_segment(&mut l, *seq, path, i == 0, i + 1 == n, &mut buf)?;
+    }
+    // Segments leave the log only below a floor synced before they left.
+    if let Some(b) = l.before
+        && l.floor.is_none_or(|(f, _)| f.index < b.index)
+    {
+        let (_, first_path) = &segs[0];
+        return Err(damage(
+            first_path,
+            HEADER_LEN as u64,
+            format!(
+                "the log starts after entry {} and its newest floor is {}: segments before it are missing",
+                b.index,
+                l.floor.map(|(f, _)| f.index.to_string()).unwrap_or_else(|| "none".into())
+            ),
+        )
+        .into());
     }
     Ok(Some(l))
 }
@@ -638,27 +705,26 @@ fn bad_group(l: &mut Loaded, file: &File, path: &Path, seq: u64, first_index: u6
 
 fn apply_base(l: &mut Loaded, path: &Path, r: &RecordRef<'_>, first_seg: bool, first_index: u64) -> Result<(), Damage> {
     let b = read_base(r.body).ok_or_else(|| damage(path, r.off, "a base record of the wrong length"))?;
-    if b.floor.is_some() {
-        return Err(damage(path, r.off, "a base that names a floor, which this build does not read"));
-    }
     let expect_first = b.prev.map(|p| p.index + 1).unwrap_or(0);
     if expect_first != first_index {
         return Err(damage(path, r.off, format!("the base's entry before is {:?}, the header's first index is {first_index}", b.prev)));
     }
     if first_seg {
-        if let Some(p) = b.prev {
-            // Only a floor lets the log start above index 0, and floors are S3.
-            return Err(damage(path, r.off, format!("the log starts after entry {} with no floor: segments before it are missing", p.index)));
-        }
-        if b.chain != chain_genesis(&l.store) {
+        // A log that starts above index 0 is read only with a floor at or above the entry
+        // before it, tested once every segment is read. Its chain there is taken from the base.
+        if b.prev.is_none() && b.chain != chain_genesis(&l.store) {
             return Err(damage(path, r.off, "the base's chain is not the store's first"));
         }
-        l.before = None;
+        l.before = b.prev;
         l.before_chain = b.chain;
-        l.first = 0;
+        l.first = expect_first;
         l.vote = b.vote;
         l.commit = b.commit;
+        l.floor = b.floor;
         return Ok(());
+    }
+    if b.floor != l.floor {
+        return Err(damage(path, r.off, "the base's floor is not the newest floor before it"));
     }
     if b.prev != l.last() || b.chain != l.last_chain() {
         return Err(damage(path, r.off, format!("the base names entry {:?} and its chain, which are not where the log before it ends ({:?})", b.prev, l.last())));
@@ -721,10 +787,37 @@ fn apply_record(l: &mut Loaded, path: &Path, seq: u64, r: &RecordRef<'_>) -> Res
             if index < l.first || index > end {
                 return Err(damage(path, at, format!("a cut-back to {index} outside the log, which holds {} to {end}", l.first)));
             }
+            if let Some((f, _)) = l.floor
+                && index <= f.index
+            {
+                return Err(damage(path, at, format!("a cut-back to {index}, at or below the floor {}", f.index)));
+            }
             l.slots.truncate((index - l.first) as usize);
         }
+        REC_FLOOR => {
+            if b.len() != FLOOR_LEN {
+                return Err(damage(path, at, "a floor record of the wrong length"));
+            }
+            let floor = LogId { index: u64_at(b, 0), term: u64_at(b, 8) };
+            let mut chain = [0u8; 32];
+            chain.copy_from_slice(&b[16..48]);
+            if let Some((f, _)) = l.floor
+                && floor.index < f.index
+            {
+                return Err(damage(path, at, format!("a floor at {} below the floor before it at {}", floor.index, f.index)));
+            }
+            if floor.index >= l.end() {
+                return Err(damage(path, at, format!("a floor at {}, past the log's last entry", floor.index)));
+            }
+            // A floor the log still holds, or the entry before it, must be the log's own.
+            if let Some((term, c)) = l.chain_at(floor.index)
+                && (term != floor.term || c != chain)
+            {
+                return Err(damage(path, at, format!("the floor at {} is not the log's entry there", floor.index)));
+            }
+            l.floor = Some((floor, chain));
+        }
         REC_BASE => return Err(damage(path, at, "a base record that is not the first record of its segment")),
-        REC_FLOOR => return Err(damage(path, at, format!("record type {} is not read by this build", r.typ))),
         t => return Err(damage(path, at, format!("unknown record type {t}"))),
     }
     Ok(())
@@ -745,7 +838,9 @@ pub fn create_segment(dir: &Path, store: &StoreId, seq: u64, base: &Base) -> io:
     bytes.extend_from_slice(&g);
     let mut f = File::create(&tmp)?;
     f.write_all(&bytes)?;
-    f.sync_all()?;
+    if SYNCS {
+        f.sync_all()?;
+    }
     drop(f);
     fs::rename(&tmp, &path)?;
     sync_dir(dir)?;
@@ -772,17 +867,60 @@ pub fn create(dir: &Path, store: &StoreId) -> io::Result<Loaded> {
         slots: Vec::new(),
         vote: None,
         commit: None,
+        floor: None,
+        history: 0,
         groups: 1,
         records: 1,
         bytes,
     })
 }
 
+/// Moves a segment the floor covers to `history/`: the rename, then both folders synced. The
+/// caller has synced the floor record that covers it.
+pub fn move_to_history(dir: &Path, seg: &Path) -> io::Result<PathBuf> {
+    let hist = dir.join(HISTORY);
+    if !hist.exists() {
+        fs::create_dir(&hist)?;
+        sync_dir(dir)?;
+    }
+    let name = seg.file_name().ok_or_else(|| io::Error::other(format!("{} has no file name", seg.display())))?;
+    let to = hist.join(name);
+    fs::rename(seg, &to)?;
+    sync_dir(&hist)?;
+    sync_dir(dir)?;
+    Ok(to)
+}
+
+/// Removes the oldest segments of `history/` until it holds at most `cap` bytes. Returns how
+/// many it removed.
+pub fn prune_history(dir: &Path, cap: u64) -> io::Result<u64> {
+    let hist = dir.join(HISTORY);
+    let segs = list_segments(&hist)?;
+    let mut sizes = Vec::with_capacity(segs.len());
+    for (_, p) in &segs {
+        sizes.push(fs::metadata(p)?.len());
+    }
+    let mut total: u64 = sizes.iter().sum();
+    let mut n = 0;
+    for ((_, p), size) in segs.iter().zip(sizes) {
+        if total <= cap {
+            break;
+        }
+        fs::remove_file(p)?;
+        total -= size;
+        n += 1;
+    }
+    if n > 0 {
+        sync_dir(&hist)?;
+    }
+    Ok(n)
+}
+
 /// Cuts a torn tail the read pass found, and syncs.
 pub fn cut_torn(t: &Torn) -> io::Result<()> {
     let f = OpenOptions::new().write(true).open(&t.segment)?;
     f.set_len(t.offset)?;
-    f.sync_all()
+    if SYNCS { f.sync_all() } else { Ok(()) }
 }
 
 /// Removes what a roll that did not finish left: `.seg.tmp` files. Run only after the read pass
@@ -827,7 +965,9 @@ impl Writer {
     pub fn write_group(&mut self, sealed: &[u8]) -> io::Result<u64> {
         let at = self.len;
         self.file.write_all_at(sealed, at)?;
-        self.file.sync_data()?;
+        if SYNCS {
+            self.file.sync_data()?;
+        }
         self.len += sealed.len() as u64;
         self.groups += 1;
         Ok(at)
@@ -862,11 +1002,15 @@ pub struct Summary {
     pub commit: Option<LogId>,
     pub vote: Option<Vote>,
     pub torn: Option<Torn>,
+    pub floor: Option<LogId>,
+    /// Segments read from `history/`.
+    pub history: u64,
 }
 
-/// Verifies a log folder: the read pass, reporting what it found. Writes nothing.
+/// Verifies a log folder with its history: the read pass over both, reporting what it found.
+/// Writes nothing.
 pub fn verify(dir: &Path) -> Result<Option<Summary>, OpenError> {
-    Ok(read(dir)?.map(|l| Summary {
+    Ok(read_with_history(dir)?.map(|l| Summary {
         store: l.store,
         segments: l.segments.len() as u64,
         groups: l.groups,
@@ -877,6 +1021,8 @@ pub fn verify(dir: &Path) -> Result<Option<Summary>, OpenError> {
         commit: l.commit,
         vote: l.vote,
         torn: l.torn.clone(),
+        floor: l.floor.map(|(f, _)| f),
+        history: l.history,
     }))
 }
 
@@ -1096,6 +1242,40 @@ mod tests {
         // A deleted last segment leaves a log that reads: the start's evidence must refuse it.
         fs::remove_file(t.path(3)).unwrap();
         assert_eq!(read(&d).unwrap().unwrap().last(), Some(LogId { index: 4, term: 1 }));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// PLAN.md, S3: a segment leaves the log only behind a synced floor, and a log whose first
+    /// segment starts above 0 is read only when a floor at or above the entry before it is there.
+    #[test]
+    fn a_log_starts_above_zero_only_behind_a_floor() {
+        let d = tmpdir("floor");
+        let mut t = T::new(&d, [6u8; 16]);
+        t.entries(3);
+        t.roll();
+        t.entries(2);
+        // Segment 1 moved with no floor: damage. With history read too, the log is whole.
+        let seg1 = t.path(1);
+        let moved = move_to_history(&d, &seg1).unwrap();
+        assert!(expect_damage(&d).why.contains("segments before it are missing"));
+        let l = read_with_history(&d).unwrap().unwrap();
+        assert_eq!((l.first, l.history, l.slots.len()), (0, 1, 5));
+        // A floor at entry 2, the last of segment 1, synced in segment 2: the log starts at 3.
+        fs::rename(&moved, &seg1).unwrap();
+        let chain2 = read(&d).unwrap().unwrap().slots[2].chain;
+        let mut g = new_group();
+        put_floor(&mut g, LogId { index: 2, term: 1 }, &chain2);
+        seal_group(&mut g);
+        t.w.write_group(&g).unwrap();
+        move_to_history(&d, &seg1).unwrap();
+        let l = read(&d).unwrap().unwrap();
+        assert_eq!((l.first, l.slots.len(), l.floor.map(|(f, _)| f.index)), (3, 2, Some(2)));
+        // A floor that is not the log's entry there is damage.
+        let mut g = new_group();
+        put_floor(&mut g, LogId { index: 3, term: 1 }, &[0u8; 32]);
+        seal_group(&mut g);
+        t.w.write_group(&g).unwrap();
+        assert!(expect_damage(&d).why.contains("not the log's entry"));
         let _ = fs::remove_dir_all(&d);
     }
 

@@ -5,7 +5,9 @@
 //! never decodes a field value and knows no kind: a kind is an object like any other (ADR 0001).
 //! Every type derives `Clone`, `Debug`, `PartialEq`, `Eq`, `Serialize` and `Deserialize`
 //! (`deny_unknown_fields`), but for the three byte types `Id`, `Hash` and `Raw`: they serialise
-//! as lowercase hex strings and deserialise only from that form, by hand below. The identities
+//! as lowercase hex strings and deserialise only from that form, by hand below. So do three byte
+//! strings that keep the type `Vec<u8>`: `Request.reply`, `Committed.reply` and `Page.after`,
+//! through the `with` modules below. The identities
 //! and indexes also derive `Copy`, `Hash` and `Ord`, and the enums with no data `Copy`.
 #![forbid(unsafe_code)]
 
@@ -135,6 +137,37 @@ impl<'de> Deserialize<'de> for Raw {
     }
 }
 
+/// A byte string held as `Vec<u8>` in serde's forms: lowercase hex, two digits a byte, read back
+/// only in that form. For `#[serde(with = "hex_bytes")]`.
+mod hex_bytes {
+    use super::{HexVisitor, to_hex};
+    use serde::{Deserializer, Serializer};
+
+    pub(crate) fn serialize<S: Serializer>(v: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&to_hex(v))
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        d.deserialize_str(HexVisitor { len: None })
+    }
+}
+
+/// The same for `Option<Vec<u8>>`: a hex string or null. A missing field is None only with
+/// `#[serde(default)]` beside it.
+mod hex_opt {
+    use super::{Raw, to_hex};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    // serde's `with` hands the field by reference.
+    pub(crate) fn serialize<S: Serializer>(v: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+        v.as_deref().map(to_hex).serialize(s)
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<u8>>, D::Error> {
+        Option::<Raw>::deserialize(d).map(|o| o.map(|r| r.0))
+    }
+}
+
 /// Field values keyed by field identity.
 pub type Fields = std::collections::BTreeMap<FieldId, Raw>;
 
@@ -236,6 +269,8 @@ pub struct Request {
     pub actor: Id,
     pub id: Id,
     pub content: Hash,
+    /// Lowercase hex in serde's forms.
+    #[serde(with = "hex_bytes")]
     pub reply: Vec<u8>,
 }
 
@@ -306,6 +341,8 @@ pub struct Committed {
     pub time: i64,
     pub running: i64,
     pub verdict: Verdict,
+    /// Lowercase hex in serde's forms.
+    #[serde(default, with = "hex_opt")]
     pub reply: Option<Vec<u8>>,
 }
 
@@ -377,7 +414,8 @@ pub struct Point {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Page {
-    /// An opaque position on name and identity.
+    /// An opaque position on name and identity. Lowercase hex in serde's forms.
+    #[serde(default, with = "hex_opt")]
     pub after: Option<Vec<u8>>,
     pub limit: u32,
 }

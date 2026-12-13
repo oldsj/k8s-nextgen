@@ -12,6 +12,11 @@ workspace = true
 break-ack-early = []
 # PLAN.md, S2's break: the marker test removed, so the database is trusted after any stop.
 break-trust-db = []
+# PLAN.md, S3's break, passed through to the log: nothing the log writes is synced.
+break-no-sync = ["ng-seglog/break-no-sync"]
+# The break S3 can run without a power cut: a snapshot's sum is not tested, so a damaged newest
+# snapshot is served.
+break-snapshot-sum = ["ng-sqlstate/break-snapshot-sum"]
 
 # checks/deps.sh holds the edges between workspace crates and the bans on external ones.
 [dependencies]

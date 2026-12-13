@@ -9,8 +9,13 @@
 //!
 //! The segment rolls at 8 MiB, between groups: before a group would be written to a segment
 //! that holds 8 MiB or more, the writer makes the next segment with its header and a base
-//! record (the last entry written and its chain, the newest vote and commit), synced and
+//! record (the last entry written and its chain, the newest vote, commit and floor), synced and
 //! renamed into place, and writes the group there.
+//!
+//! A purge (slice S3) writes the floor record in a group and waits for its sync. Only then, on
+//! the writer thread, does the cut move to `log/history/` each segment, from the first, whose
+//! every entry is at or below both that floor and the older kept snapshot, so the log always
+//! reaches back to the snapshot a start falls back to. Moved segments' entries leave memory.
 
 use crate::types::{Ent, LogIdT, TC, VoteT, entry_bytes, entry_of, log_id, seg_id, seg_vote, vote_of};
 use ng_seglog::{EntryKind, Hash, Loaded, StoreId};
@@ -45,6 +50,11 @@ struct MemSlot {
 }
 
 pub(crate) struct Shared {
+    /// The newest floor synced: entries at or below it are no longer served.
+    floor: Option<LogIdT>,
+    /// The older kept snapshot's index: the cut moves no segment with an entry above it. None
+    /// while fewer than two snapshots are kept, and then nothing moves.
+    cut_limit: Option<u64>,
     first: u64,
     /// The log id before `first` and the chain there.
     before: Option<ng_seglog::LogId>,
@@ -65,6 +75,15 @@ impl Shared {
     fn last(&self) -> Option<LogIdT> {
         self.slots.last().map(|s| log_id(self.end() - 1, s.term))
     }
+    /// The term and chain at an index the log holds, or at the entry before the first.
+    fn chain_at(&self, index: u64) -> Option<(u64, Hash)> {
+        if let Some(b) = self.before
+            && b.index == index
+        {
+            return Some((b.term, self.before_chain));
+        }
+        index.checked_sub(self.first).and_then(|i| self.slots.get(i as usize)).map(|s| (s.term, s.chain))
+    }
 }
 
 /// Counters the status reads.
@@ -73,6 +92,8 @@ pub(crate) struct LogStats {
     pub(crate) groups: AtomicU64,
     pub(crate) entries: AtomicU64,
     pub(crate) rolls: AtomicU64,
+    /// Segments moved to history since start.
+    pub(crate) moved: AtomicU64,
 }
 
 /// Where the log ends, as a base record names it.
@@ -82,6 +103,7 @@ struct Tail {
     chain: Hash,
     vote: Option<ng_seglog::Vote>,
     commit: Option<ng_seglog::LogId>,
+    floor: Option<(ng_seglog::LogId, Hash)>,
 }
 
 type Done = oneshot::Sender<io::Result<()>>;
@@ -91,6 +113,8 @@ enum WOp {
     Vote { rec: Vec<u8>, vote: ng_seglog::Vote, done: Done },
     Commit { rec: Vec<u8>, commit: Option<ng_seglog::LogId> },
     CutBack { rec: Vec<u8>, last: Option<ng_seglog::LogId>, chain: Hash, done: Done },
+    /// A floor record: answered once synced; then the cut moves segments at or below `cut`.
+    Floor { rec: Vec<u8>, floor: (ng_seglog::LogId, Hash), cut: Option<u64>, done: Done },
     /// Answered once every operation sent before it is synced.
     Flush { done: Done },
 }
@@ -108,7 +132,7 @@ fn poisoned<T>(_: T) -> io::Error {
 
 impl LogStore {
     /// Starts the log store on a log the read pass accepted (its torn tail already cut).
-    pub(crate) fn start(l: &Loaded) -> io::Result<LogStore> {
+    pub(crate) fn start(l: &Loaded, cut_limit: Option<u64>) -> io::Result<LogStore> {
         let tail_seg = l.tail().ok_or_else(|| io::Error::other("a log with no segment"))?;
         let writer = ng_seglog::Writer::open(tail_seg)?;
         let mut files = BTreeMap::new();
@@ -116,6 +140,8 @@ impl LogStore {
             files.insert(s.seq, Arc::new(File::open(&s.path)?));
         }
         let shared = Arc::new(Mutex::new(Shared {
+            floor: l.floor.map(|(f, _)| log_id(f.index, f.term)),
+            cut_limit,
             first: l.first,
             before: l.before,
             before_chain: l.before_chain,
@@ -130,8 +156,9 @@ impl LogStore {
             failed: None,
             files,
         }));
-        let tail = Tail { last: l.last(), chain: l.last_chain(), vote: l.vote, commit: l.commit };
-        let ws = WState { dir: l.dir.clone(), store: l.store, w: writer, written: tail.clone(), cur: tail, broken: None };
+        let tail = Tail { last: l.last(), chain: l.last_chain(), vote: l.vote, commit: l.commit, floor: l.floor };
+        let segs = l.segments.iter().map(|s| (s.seq, s.first, s.path.clone())).collect();
+        let ws = WState { dir: l.dir.clone(), store: l.store, w: writer, segs, written: tail.clone(), cur: tail, broken: None };
         let stats = Arc::new(LogStats::default());
         let (tx, rx) = mpsc::channel();
         let (sh, st) = (shared.clone(), stats.clone());
@@ -163,6 +190,18 @@ impl LogStore {
     /// How many segments the log has.
     pub(crate) fn segments(&self) -> u64 {
         self.shared.lock().map(|g| g.files.len() as u64).unwrap_or(0)
+    }
+
+    /// The newest floor synced.
+    pub(crate) fn floor(&self) -> Option<u64> {
+        self.shared.lock().ok().and_then(|g| g.floor.map(|f| f.index))
+    }
+
+    /// Sets the older kept snapshot's index, after a snapshot is made.
+    pub(crate) fn set_cut_limit(&self, older: Option<u64>) {
+        if let Ok(mut g) = self.shared.lock() {
+            g.cut_limit = older;
+        }
     }
 
     fn send(&self, op: WOp) -> io::Result<()> {
@@ -226,8 +265,7 @@ impl RaftLogStorage<TC> for LogStore {
 
     async fn get_log_state(&mut self) -> Result<LogState<TC>, io::Error> {
         let g = self.shared.lock().map_err(poisoned)?;
-        // Nothing is purged before snapshots exist (S3).
-        Ok(LogState { last_purged_log_id: None, last_log_id: g.last() })
+        Ok(LogState { last_purged_log_id: g.floor, last_log_id: g.last().or(g.floor) })
     }
 
     async fn get_log_reader(&mut self) -> Self::LogReader {
@@ -324,9 +362,30 @@ impl RaftLogStorage<TC> for LogStore {
         rx.await.map_err(|_| io::Error::other("the log writer has stopped"))?
     }
 
-    async fn purge(&mut self, _log_id: LogIdT) -> Result<(), io::Error> {
-        // Snapshots and the floor are S3: no snapshot is ever made in S1, so nothing asks for
-        // a purge, and keeping the log is always safe.
+    /// Writes the floor record and returns once it is synced. The writer moves segments only
+    /// after that sync.
+    async fn purge(&mut self, upto: LogIdT) -> Result<(), io::Error> {
+        let (rec, floor, cut) = {
+            let g = self.shared.lock().map_err(poisoned)?;
+            if g.floor.is_some_and(|f| f.index >= upto.index) {
+                return Ok(());
+            }
+            let f = seg_id(&upto);
+            let (term, chain) = g.chain_at(f.index).ok_or_else(|| io::Error::other(format!("a purge to {}, which the log does not hold", f.index)))?;
+            if term != f.term {
+                return Err(io::Error::other(format!("a purge to {}/{}, the log holds term {term} there", f.index, f.term)));
+            }
+            let mut rec = Vec::with_capacity(64);
+            ng_seglog::put_floor(&mut rec, f, &chain);
+            (rec, (f, chain), g.cut_limit.map(|c| c.min(f.index)))
+        };
+        let (done, rx) = oneshot::channel();
+        self.send(WOp::Floor { rec, floor, cut, done })?;
+        rx.await.map_err(|_| io::Error::other("the log writer has stopped"))??;
+        let mut g = self.shared.lock().map_err(poisoned)?;
+        if g.floor.is_none_or(|f| f.index < upto.index) {
+            g.floor = Some(upto);
+        }
         Ok(())
     }
 }
@@ -356,6 +415,8 @@ struct WState {
     dir: PathBuf,
     store: StoreId,
     w: ng_seglog::Writer,
+    /// Every segment in the log folder, in order: SEQ, first index, path.
+    segs: Vec<(u64, u64, PathBuf)>,
     /// Where the synced log ends.
     written: Tail,
     /// Where it ends with every operation taken so far, the commit waiting included.
@@ -385,12 +446,13 @@ fn roll(ws: &mut WState, shared: &Mutex<Shared>, stats: &LogStats) -> io::Result
         chain: ws.written.chain,
         vote: ws.written.vote,
         commit: ws.written.commit,
-        floor: None,
+        floor: ws.written.floor,
     };
     let seg = ng_seglog::create_segment(&ws.dir, &ws.store, ws.w.seq + 1, &base)?;
     let file = Arc::new(File::open(&seg.path)?);
     let w = ng_seglog::Writer::open(&seg)?;
     shared.lock().map_err(poisoned)?.files.insert(seg.seq, file);
+    ws.segs.push((seg.seq, seg.first, seg.path.clone()));
     ws.w = w;
     stats.rolls.fetch_add(1, Ordering::Relaxed);
     Ok(())
@@ -443,9 +505,49 @@ fn flush(ws: &mut WState, mut b: Batch, shared: &Mutex<Shared>, stats: &LogStats
     finish(b, &r);
 }
 
+/// The cut, run on the writer thread once a floor record is synced: moves to history, from the
+/// first, each segment that another follows and whose every entry is at or below `upto`, and
+/// drops its entries from memory. A move that fails stops the cut and is said; the segment
+/// stays, which is always safe.
+fn cut(ws: &mut WState, shared: &Mutex<Shared>, stats: &LogStats, upto: u64) {
+    crate::pause("cut-floor-synced");
+    while ws.segs.len() >= 2 {
+        let next_first = ws.segs[1].1;
+        let Some(last) = next_first.checked_sub(1) else { break };
+        if last > upto {
+            break;
+        }
+        let (seq, _, path) = ws.segs[0].clone();
+        if let Err(e) = ng_seglog::move_to_history(&ws.dir, &path) {
+            eprintln!("ng-member: segment {seq} did not move to history: {e}");
+            return;
+        }
+        ws.segs.remove(0);
+        if let Ok(mut g) = shared.lock() {
+            g.files.remove(&seq);
+            let n = next_first.saturating_sub(g.first) as usize;
+            if n > 0 && n <= g.slots.len() {
+                let s = &g.slots[n - 1];
+                let (term, chain) = (s.term, s.chain);
+                g.slots.drain(..n);
+                g.before = Some(ng_seglog::LogId { index: next_first - 1, term });
+                g.before_chain = chain;
+                g.first = next_first;
+            }
+        }
+        stats.moved.fetch_add(1, Ordering::Relaxed);
+        crate::pause("cut-moved");
+    }
+    if let Err(e) = ng_seglog::prune_history(&ws.dir, ng_seglog::HISTORY_CAP) {
+        eprintln!("ng-member: history was not pruned: {e}");
+    }
+}
+
 fn writer_loop(mut ws: WState, rx: mpsc::Receiver<WOp>, shared: Arc<Mutex<Shared>>, stats: Arc<LogStats>) {
     let mut pending_commit: Option<Vec<u8>> = None;
     while let Ok(first) = rx.recv() {
+        // The cut asked for by a floor record in these operations, run once they are synced.
+        let mut cut_upto: Option<u64> = None;
         let mut ops = vec![first];
         while let Ok(op) = rx.try_recv() {
             ops.push(op);
@@ -454,7 +556,7 @@ fn writer_loop(mut ws: WState, rx: mpsc::Receiver<WOp>, shared: Arc<Mutex<Shared
         for op in ops {
             let size = match &op {
                 WOp::Append { recs, .. } => recs.len(),
-                WOp::Vote { rec, .. } | WOp::Commit { rec, .. } | WOp::CutBack { rec, .. } => rec.len(),
+                WOp::Vote { rec, .. } | WOp::Commit { rec, .. } | WOp::CutBack { rec, .. } | WOp::Floor { rec, .. } => rec.len(),
                 WOp::Flush { .. } => 0,
             };
             // A group holds at most 64 MiB of records; one entry is at most 8 MiB.
@@ -487,6 +589,14 @@ fn writer_loop(mut ws: WState, rx: mpsc::Receiver<WOp>, shared: Arc<Mutex<Shared
                     pending_commit = Some(rec);
                     ws.cur.commit = commit;
                 }
+                WOp::Floor { rec, floor, cut, done } => {
+                    b.buf.extend_from_slice(&rec);
+                    b.dones.push(done);
+                    ws.cur.floor = Some(floor);
+                    if let Some(c) = cut {
+                        cut_upto = Some(cut_upto.map_or(c, |u| u.max(c)));
+                    }
+                }
                 WOp::Flush { done } => b.dones.push(done),
             }
             b.tail = ws.cur.clone();
@@ -498,5 +608,11 @@ fn writer_loop(mut ws: WState, rx: mpsc::Receiver<WOp>, shared: Arc<Mutex<Shared
             }
         }
         flush(&mut ws, b, &shared, &stats);
+        // PLAN.md, S3: no segment moves before its floor record is synced.
+        if let Some(upto) = cut_upto
+            && ws.broken.is_none()
+        {
+            cut(&mut ws, &shared, &stats, upto);
+        }
     }
 }

@@ -3,15 +3,16 @@
 //! Owned by track S.
 //!
 //! Slice S1 built the tables, the applier with its verdicts, and the readers; S2 the checkpoints
-//! off the commit and the database's side of the start rules (`start`). The store knows no kind
-//! and never decodes a field value: fields are kept as one encoded column, each value keyed by
-//! its field identity (PLAN.md, open decision 1). Snapshot files are S3.
+//! off the commit and the database's side of the start rules (`start`); S3 the snapshot files
+//! (`snap`). The store knows no kind and never decodes a field value: fields are kept as one
+//! encoded column, each value keyed by its field identity (PLAN.md, open decision 1).
 //!
 //! No system call here needs `unsafe`.
 #![forbid(unsafe_code)]
 
 pub mod payload;
 mod read;
+pub mod snap;
 mod start;
 
 pub use read::{OpenReadError, Readers, SqlReader, file_reader};

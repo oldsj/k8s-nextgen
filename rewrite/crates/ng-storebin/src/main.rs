@@ -1,13 +1,15 @@
 //! The binary `ngstore`: a member served over HTTP for the fault scripts and the measurements,
 //! with `rebuild`, `verify`, `digest`, `check` and `meta-page` commands on files. Owned by track
-//! S. `POST /stop` makes a clean stop, answers, and ends the process.
+//! S. `POST /stop` makes a clean stop, answers, and ends the process. `POST /snapshot` asks for a
+//! snapshot now; `GET /status` shows the newest once it is whole. `NG_PAUSE` in the environment
+//! names pause points for the fault script (ng-member's `pause`).
 //!
 //! ```text
 //! ngstore run --dir DIR --listen 127.0.0.1:PORT [--id N] [--commit-timeout-ms MS]
 //! ngstore rebuild --dir DIR --out FILE [--through INDEX]
 //! ngstore verify --dir DIR
 //! ngstore digest --db FILE
-//! ngstore check --db FILE --actor HEX --tenant HEX ACKFILE...
+//! ngstore check --db FILE --actor HEX --tenant HEX [--unrecorded N] ACKFILE...
 //! ngstore meta-page --db FILE
 //! ```
 #![forbid(unsafe_code)]
@@ -30,7 +32,7 @@ const USAGE: &str = "usage:
   ngstore rebuild --dir DIR --out FILE [--through INDEX]
   ngstore verify --dir DIR
   ngstore digest --db FILE
-  ngstore check --db FILE --actor HEX --tenant HEX ACKFILE...
+  ngstore check --db FILE --actor HEX --tenant HEX [--unrecorded N] ACKFILE...
   ngstore meta-page --db FILE";
 
 /// Flags of the form `--name value`, every name known, and the words left over.
@@ -154,6 +156,7 @@ async fn serve(dir: PathBuf, listen: String, cfg: MemberConfig) -> Result<ExitCo
         .route("/status", get(status))
         .route("/digest", get(live_digest))
         .route("/stop", post(stop))
+        .route("/snapshot", post(snapshot))
         .layer(DefaultBodyLimit::max(ng_member::MAX_PAYLOAD + (1 << 20)))
         .with_state(member);
     axum::serve(listener, app).await.map_err(|e| e.to_string())?;
@@ -203,6 +206,13 @@ async fn stop(State(m): State<Member>) -> Response {
     match r {
         Ok(line) => Json(serde_json::json!({ "stopped": line })).into_response(),
         Err(e) => refused(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+async fn snapshot(State(m): State<Member>) -> Response {
+    match m.snapshot_now().await {
+        Ok(()) => Json(serde_json::json!({ "asked": true, "snapshot": m.status().snapshot })).into_response(),
+        Err(e) => refused(StatusCode::SERVICE_UNAVAILABLE, &e),
     }
 }
 
@@ -284,7 +294,10 @@ fn parse_ack(line: &str) -> Result<Ack, String> {
 /// write is there at the index it was acknowledged at, no request landed twice, and the
 /// tenant's Applied entries are exactly the objects the attempts made.
 fn check(words: &[String]) -> Result<ExitCode, String> {
-    let a = Args::parse(words, &["db", "actor", "tenant"])?;
+    let a = Args::parse(words, &["db", "actor", "tenant", "unrecorded"])?;
+    // When the client died with the machine, writes it had in flight or had not yet synced may
+    // have landed with no line naming them: at most this many are allowed, and counted.
+    let unrecorded_ok = a.num("unrecorded")?.unwrap_or(0);
     let r = offline::open_reader(&PathBuf::from(a.need("db")?))?;
     let actor = Id(unhex::<16>(a.need("actor")?)?);
     let tenant = Id(unhex::<16>(a.need("tenant")?)?);
@@ -361,12 +374,15 @@ fn check(words: &[String]) -> Result<ExitCode, String> {
         }
     }
     let applied = r.count(tenant, true).map_err(e)?;
-    if applied != objects {
+    let unrecorded = applied.saturating_sub(objects);
+    if applied < objects || unrecorded > unrecorded_ok {
         wrong += 1;
         println!("COUNT the tenant has {applied} entries Applied and the attempts made {objects} objects");
+    } else if unrecorded > 0 {
+        println!("UNRECORDED {unrecorded} entries Applied that no recorded attempt names (at most {unrecorded_ok} allowed: the client died with writes in flight)");
     }
     println!(
-        "check: index={} acknowledged={acked} unknown={unknown} failed={failed} objects={objects} applied={applied} lost={lost} twice={twice} wrong={wrong}",
+        "check: index={} acknowledged={acked} unknown={unknown} failed={failed} objects={objects} applied={applied} lost={lost} twice={twice} wrong={wrong} unrecorded={unrecorded}",
         r.point().index.0
     );
     Ok(if lost == 0 && twice == 0 && wrong == 0 { ExitCode::SUCCESS } else { ExitCode::from(1) })

@@ -306,6 +306,13 @@ func pathCutLines(was map[string]pathCut, peers []pathPeerFacts, now time.Time) 
 	cut := map[string]pathCut{}
 	seen := map[string]bool{}
 	stamp := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+	// age is rounded up to the next whole second: a peer is cut once its age is past the bound,
+	// a whole number of seconds, so the age printed is always greater than the bound (cut to
+	// whole seconds, 180.4 s read "180 s, past the bound of 180 s").
+	age := func(t time.Time) int64 {
+		d := now.Sub(t)
+		return int64((d + time.Second - 1) / time.Second)
+	}
 	for _, f := range peers {
 		seen[f.Key] = true
 		c, since := pathPeerCut(f, now)
@@ -316,11 +323,11 @@ func pathCutLines(was map[string]pathCut, peers []pathPeerFacts, now time.Time) 
 		case c && f.Handshake.IsZero():
 			cut[f.Key] = pathCut{f.Name, since}
 			lines = append(lines, fmt.Sprintf("path: peer %s has had no handshake since it was added at %s (%d s, past the bound of %d s): every call across between this node and node %s fails",
-				f.Name, stamp(since), int(now.Sub(since).Seconds()), int(pathNeverAfter.Seconds()), f.Name))
+				f.Name, stamp(since), age(since), int(pathNeverAfter.Seconds()), f.Name))
 		case c:
 			cut[f.Key] = pathCut{f.Name, since}
 			lines = append(lines, fmt.Sprintf("path: peer %s has had no handshake since %s (%d s, past the bound of %d s): every call across between this node and node %s fails",
-				f.Name, stamp(since), int(now.Sub(since).Seconds()), int(pathCutAfter.Seconds()), f.Name))
+				f.Name, stamp(since), age(since), int(pathCutAfter.Seconds()), f.Name))
 		case wasCut && f.InUse:
 			lines = append(lines, fmt.Sprintf("path: peer %s has a handshake again at %s, after none since %s: calls across between this node and node %s pass again",
 				f.Name, stamp(f.Handshake), stamp(before.Since), f.Name))

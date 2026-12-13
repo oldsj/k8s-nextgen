@@ -2135,3 +2135,88 @@ No diagnosis code was needed.
 - That no setting stored on the role or the database can still log the statement: `log_statement`, `log_min_error_statement` and `log_min_duration_statement` are set again in the session; `auto_explain`, `pgaudit` and other modules are not loaded by the image and were not considered further.
 - The time the step adds to a start, and to a restart under the agent's stop grace.
 - A server that keeps its old connections across the database's restart.
+
+## Build log: U, the check and its fix
+
+An independent check of slice U's claim, on one test machine, narrowed it. One writer of a Pinned volume at a time held on every attack, read from the kernel and from a file on the volume: never two sandboxes of one instance with the volume, never two writers. "A generation the control plane has already replaced or stopped never starts on the volume" was broken in a window, reproduced in two runs of two. Nothing was lost and no two writers were seen, but a hold is what a restore rests on, so the window is closed in the agent, not reworded. The check's scripts are kept in `verify/attack/ucheck/`, with a README. Built on `54d6d9f`; nothing committed.
+
+### The defect
+
+A generation that had taken over read once, under the agent's lock, whether it was told to stop, when the old instance had ended (`exe.go`, the `late` read after `prepareThenReplace`). It then made its volumes, its cgroup, namespace and address, wrote its record as started, started its supervisor and was counted running, and nothing read the stop again in between: about 0.4 s on the check's machine. A newer generation or a hold that reached the agent in that stretch did not prevent the start. The replaced or held generation started on the volume and wrote until its stop ended, its whole stop grace when it ignores TERM. In the check's runs that was 99 and 102 lines by a replaced image's generation (`attacks.sh a3t`, twice) and 99 by a held workload's instance (`a4t`). The agent's log of the first: `prepared ...14 ... stopping ...13`, `stopped ...13`, `started ...14`, `stopped ...14`, `started ...15`. It has no `prepared ...15 ... while ...14 ran`, which the hand-over logs whenever a newer generation finds the current one running, so the newer set reached the agent before 14 was counted running. `run`, the path of an execution that is not pending, read the stop once in the same way, before `start`, and nothing read it after its preparation. By reading, the shape predates the slice.
+
+### The fix
+
+`internal/agent/agent/exe.go`, in `start`, which both paths share. The stop is read again under the agent's lock at each point after which the execution would touch the node:
+
+- **Before the volumes are made**, after the preparation, and for a pending execution after its wait for the generations it replaces. For a pending execution this comes a few lines after the read that was there. For one made by `run` it is new: it also covers a stop that came during its pull and unpack, which nothing read before.
+- **Before the supervisor is started**, after the record is written as started, in the same lock that marks the execution as never to start again (`ag.finished`).
+
+An execution found stopped at either read starts nothing. The same `cleanup` a failed start uses undoes what this start made: the namespace and veth, the cgroup, the bundle, the secrets and the declared files. The record is marked ended. A volume is left as it is, mounted, with its data, as on a failed start and across every hand-over. The execution is reported `stopped`, as the existing "stopped ... before it started" case is, and the agent's log says which read caught it:
+
+- `stopped ID after the generation it replaces ended, before it started`: a pending execution, before its volumes, the line the first read already printed;
+- `stopped ID after it was prepared, before it started`: an execution made by `run`, before its volumes;
+- `stopped ID after its volumes and namespace were made, before it started`: either, before its supervisor.
+
+The ending is one function now, `stoppedBefore`, which the preparation's stopped case uses too, with its words unchanged. No seed, protocol, kind or diagnosis change. `handover.go`, `handover_test.go` and `agent.go` are unchanged.
+
+### What is left of the window
+
+A stop that lands after the second read and before the supervisor exists is not seen until the execution's `watch`, which stops it as a running one: TERM, then KILL at the end of its stop grace. That stretch is the supervisor's fork and exec in `sandbox.StartSupervisor`: finding the agent's own binary, opening `supervise.log` and `cmd.Start`, with no lock taken. It was not measured. By its steps it is about a millisecond, against about 0.4 s before. It cannot be closed while the read and the fork are two steps: closing it would need the agent's lock held across a process start, which this fix does not do, or a supervisor that reads the stop itself, which is more than this fix.
+
+Seen by reading, not attacked, and not part of the window: a stop that lands just after the supervisor's fork, while `runsc run` is still making the sandbox, sends TERM to a container that may not exist yet. `runsc kill` then fails, and the instance runs until the KILL at the end of its stop grace. That is the stop of an execution that has started, as it was before the slice.
+
+### No unit test
+
+The frame in `handover_test.go` covers the order inside `prepareThenReplace` only, with no agent, no lock and no execution. `start` is built for Linux only and touches the machine at every step: records, volumes, namespaces, the supervisor. To land a stop between two of its steps, `start` would need a seam made only for the test. The machine's reproduction below is the evidence.
+
+### The supervisor's addition: the cut tunnel's line
+
+Added at the supervisor's request, from the last run of release 12 on two machines (`plans/release-12.md` on main has that build log; this tree's base does not). The line for a cut tunnel printed `has had no handshake since ... (180 s, past the bound of 180 s)`: the age was cut to whole seconds, so it could equal the bound it says it is past. `internal/agent/agent/path.go`, `pathCutLines`: the age in both of its cut lines is now rounded up to the next whole second. A peer is cut only once its age is past the bound, and the bound is a whole number of seconds, so the age printed is always greater than the bound. `path_test.go`, `TestPathCutLines`, gains two looks: 180.4 s reads `(181 s, past the bound of 180 s)`, and 30.001 s after a peer was added reads `(31 s, past the bound of 30 s)`. The break: the age cut to whole seconds again, and the test fails with `at 180.4 s: ["path: peer node-2 has had no handshake since 2027-01-15T08:00:00Z (180 s, past the bound of 180 s): ..."]`. Restored, it passes. Not run on a machine.
+
+### Results, with the commands
+
+One test machine made for the run through the supervisor's tool: Ubuntu 24.04 amd64, 2 CPUs, 2 GiB, a 20 GiB disk and an empty 8 GiB data disk. The check's own scripts were copied to it with this tree's Linux binary (`GOOS=linux GOARCH=amd64 CGO_ENABLED=0 nice -n 19 go build -p 2 ./cmd/nextgen`) at `bin/nextgen` beside them. Then `sudo UCHECK_HOST=<its hostname> bash setup.sh` ran, ending `started ...-0000000001`, and the attacks below each ran once with `sudo bash attacks.sh NAME`. The identifiers below are cut to the generation.
+
+- **`a3t`, first run.** The old instance was setup's, which exits on TERM. The old instance's `stopped` line was seen at ...059584, and the newer apply returned at ...059639. The agent's log: `prepared ...02, its image pulled and unpacked, while ...01 ran: stopping ...01`, `stopped ...01`, `stopped ...02 after its volumes and namespace were made, before it started`, `started ...03`. The file: `2 writers, 2 runs`, generation 1's `m1` lines and then generation 3's `m12t2`. No line was written by generation 2 (`m12t1`), the replaced one. `file: longest overlap of two writers: 0 lines; never two writers interleaved`; `samples with two generations: device in mountinfo 0, an fd on the volume 0, runsc processes alive 0`.
+- **`a3t`, second run.** The old instance ignores TERM for its 6 s grace, as in the check's runs. `stopped` was seen at ...085463, and the newer apply returned at ...085500. The log: `prepared ...04 ... stopping ...03`, `stopped ...03`, `stopped ...04 after its volumes and namespace were made, before it started`, `started ...05`. The file has 2 writers and 2 runs, generation 3's lines then generation 5's, with none by generation 4. The overlap is 0, and no sample has two generations.
+- **`a4t`.** The hold's apply returned 39 ms after `stopped ...05` was seen. The log: `prepared ...06 ... stopping ...05`, `stopped ...05`, `stopped ...06 after its volumes and namespace were made, before it started`. While held: `runsc list: ; the file's last line: e4d5f013 m12t2 v1.36.1 398`, generation 5's last line. After the hold was lifted: `started ...07`. The file has 2 writers and 2 runs, generation 5's lines then generation 7's `m12t3 v1.37.0`. Generation 6 wrote nothing, and the overlap is 0.
+- **`a1`, `a2pre`, `a2`: the plain change still works.** Each logged `prepared N ... stopping N-1`, `stopped N-1`, `started N`, with 2 writers, 2 runs, an overlap of 0 and no sample with two generations. The time with no sandbox was read from the samples' list of runsc processes, from the first sample without the old generation's sandbox to the first with the new one's. It came to 402 ms in `a1` and 426 ms in `a2`; the check read 416 and 402 ms on its machine. The fix adds a lock and a field read on this path and nothing else, so the difference is between runs.
+- **The cost in `a3t`.** The replaced generation makes its volumes and namespace and then undoes them before the newest starts. With no sandbox: 1114 ms in the first run and 947 ms in the second. With the break (below) the newest started 7.2 s after the old instance ended, the replaced one's stop grace in between.
+- After the runs, `view workload app`: `generation 14, running`, `outcome ... converged at 1.46 for rev 1.15`; `problems --tenant uc`: `no problems in root/uc: no diagnosis is open`.
+
+Every stop the fix caught on the machine was caught by the second read, before the supervisor. The newer set reached the agent while the replaced generation made its volumes and namespace. The read before the volumes was never the one that caught it.
+
+On the laptop, with `NEXTGEN` unset, once each after both changes:
+
+- `nice -n 19 go test -p 2 -count=1 ./internal/agent/...`: `ok` for agent, drain, gateway, image, outlog, volume.
+- `bash scripts/one-application.sh U`: `PASS U.1`, `PASS U.2`, `PASS U.5`; U.3 and U.4 `SKIP ... ONEAPP_B_SSH is not set: no machine b`; `PASS one application: groups U`.
+- `bash scripts/precheck.sh scripts/first-apply.sh`: `PRECHECK PASS (logs removed)`.
+- `nextgen debug seed --check`: `ok sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b`. `nextgen debug protocol --check`: `ok sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92`.
+- `gofmt -l internal/agent`: nothing. `GOOS=linux go vet ./internal/agent/agent/`: clean.
+- The scripts in `verify/attack/ucheck/` pass neither `apply --wait` nor `NEXTGEN_APPLY_WAIT`: `scripts/first-apply.sh` 8.5's grep finds nothing in them.
+
+### The break
+
+Both new reads were taken out (`if false && ...`), built, and run on the same machine. The agent was killed with SIGKILL and started again on that binary: `took back 1 running`. Then `a3t`: `stopped ...10`, `started ...11`, `stopped ...11`, `started ...12`, with no `prepared ...12 ... while ...11 ran`. The file: `3 writers, 3 runs`, and `lines 2084-2182  id 37335392 m12t1 v1.37.0  counts 0-98`, 99 lines by the replaced generation over its whole stop grace, as in the check. The newer apply returned at ...181491, and the replaced generation's first runsc process was sampled at ...181648. Restored: `exe.go` is byte for byte the fixed file again, and the fixed binary was put back on the machine with the agent started again. One more `a3t` gave `stopped ...13 after its volumes and namespace were made, before it started`, `started ...14`, with no line by generation 13.
+
+### For the documents
+
+- **`docs/design.md`**, beside build log U's sentence: "A generation told to stop before it starts starts nothing: the agent reads the stop again before it makes the volumes and before it starts the sandbox. A stop that lands during the sandbox's own start, about a millisecond, stops it as a running instance." This replaces the narrower sentence that build log "U on a machine" proposed.
+- No new term.
+
+### New: for the owner to overturn
+
+- **Code.** The stop is read at three points of a start: after the hand-over's wait (as before), before the volumes and before the supervisor. The last two are new, and they apply to every execution, not only to a pending one.
+- **Code.** A stop found at the last read undoes the namespace, cgroup, bundle, secrets and files that this start made and leaves the volume mounted, as a failed start does.
+- **Code.** Two new log lines: `stopped ID after it was prepared, before it started` and `stopped ID after its volumes and namespace were made, before it started`.
+- **Code.** About a millisecond, the supervisor's fork and exec, is left open, and is not closed by holding the agent's lock across it.
+- **Code, the supervisor's addition.** A cut tunnel's age is rounded up to the next whole second.
+
+### Not verified
+
+- `run`'s path, an execution that is not pending, told to stop during its preparation or after it. The new read before the volumes was never the one that caught a stop on the machine; it is shown by reading only.
+- The width of what is left, the supervisor's fork and exec: by its steps, not measured.
+- A stop that lands while `runsc run` makes the sandbox, after the fork.
+- One run of each attack on one machine size, with one small image, and the server and agent run by hand, not by the installer's units. The check's other attacks (a3a, a3w, a3h, a4hp, a4hw, a4dp, a4dw, a5w, a5p, a6, end) were not run again on the fixed agent.
+- Everything the check lists as not attacked, in `verify/attack/ucheck/README`.
+- The cut tunnel's line on a machine.

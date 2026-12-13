@@ -230,6 +230,10 @@ func TestPathCutLines(t *testing.T) {
 	// Past the bound: one line for node-2, which is in use, and none for node-3, which is not.
 	lines, cut = look(cut, facts, 181*time.Second)
 	one("at 181 s", lines, "path: peer node-2 has had no handshake since 2027-01-15T08:00:00Z (181 s, past the bound of 180 s): every call across between this node and node node-2 fails")
+	// The age is rounded up, so it always reads past the bound: 180.4 s is 181 s, not 180 s.
+	if l, _ := look(nil, facts, 180*time.Second+400*time.Millisecond); len(l) != 1 || !strings.Contains(l[0], "(181 s, past the bound of 180 s)") {
+		t.Fatalf("at 180.4 s: %q", l)
+	}
 	// Once a change, not once a look.
 	if lines, cut = look(cut, facts, 186*time.Second); len(lines) != 0 || cut[tKey2].Name != "node-2" {
 		t.Fatalf("at 186 s, still cut: %q %v", lines, cut)
@@ -245,6 +249,9 @@ func TestPathCutLines(t *testing.T) {
 	never := pathPeersOf(d, pathParseHandshakes(tKey2+"\t0\n"+tKey3+"\t0\n"), added)
 	if lines, _ = look(nil, never, 20*time.Second); len(lines) != 0 {
 		t.Fatalf("30 s after it was added, the bound itself: %q", lines)
+	}
+	if l, _ := look(nil, never, 20*time.Second+time.Millisecond); len(l) != 1 || !strings.Contains(l[0], "(31 s, past the bound of 30 s)") {
+		t.Fatalf("30.001 s after it was added: %q", l)
 	}
 	lines, cut = look(nil, never, 21*time.Second)
 	one("31 s after it was added", lines, "path: peer node-2 has had no handshake since it was added at 2027-01-15T07:59:50Z (31 s, past the bound of 30 s)")

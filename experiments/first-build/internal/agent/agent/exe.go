@@ -122,6 +122,13 @@ func (x *exe) requestStop() {
 	}
 }
 
+// toldToStop reads, under the mutex, whether the execution was asked to stop.
+func (x *exe) toldToStop() bool {
+	x.ag.mu.Lock()
+	defer x.ag.mu.Unlock()
+	return x.stopOn
+}
+
 func (x *exe) running() bool { return x.state == "running" }
 
 func (x *exe) set(f func()) {
@@ -322,6 +329,16 @@ func (x *exe) start() bool {
 		}
 		return nil
 	}
+	// stoppedBefore ends an execution told to stop before its supervisor was started: it starts
+	// nothing, and what this start made is undone (cleanup: the namespace, the cgroup, the bundle,
+	// the secrets and the files; a volume stays as it is, with its data).
+	stoppedBefore := func(why string) bool {
+		x.cleanup(r)
+		clearSecretValues(a)
+		x.set(func() { x.state, x.ended = "stopped", true; x.a = withoutSecretValues(x.a) })
+		ag.logf("stopped %s %s", x.id, why)
+		return false
+	}
 	// The order (decision 9): an execution made while the current one runs prepares first, then
 	// takes over and waits for the earlier generations to end; a failure is reported after that.
 	var perr error
@@ -347,9 +364,6 @@ func (x *exe) start() bool {
 		case !ok:
 			return fail(func() { x.startErr = perr.Error() })
 		case pf.stopped:
-			x.cleanup(r)
-			clearSecretValues(a)
-			x.set(func() { x.state, x.ended = "stopped", true; x.a = withoutSecretValues(x.a) })
 			why := "while its declared files were fetched"
 			switch {
 			case late:
@@ -357,13 +371,26 @@ func (x *exe) start() bool {
 			case x.pending:
 				why = "before it took over from the generation it replaces"
 			}
-			ag.logf("stopped %s %s", x.id, why)
-			return false
+			return stoppedBefore(why)
 		case pf.file:
 			return fileFail(pf.path, pf.msg)
 		default:
 			return fail(pf.set)
 		}
+	}
+	// The stop is read again, under the lock, at each point after which the execution would
+	// touch the node: here, before its volumes are made, and below, before its supervisor is
+	// started. A newer generation or a hold that reaches the agent after the read above, while
+	// this one makes its volumes and its namespace (about 0.4 s on a test machine), would
+	// otherwise not prevent its start: a replaced or held generation would run on the volume
+	// until its stop ended (plans/one-application.md, "Build log: U, the check and its fix").
+	// The same in run's path: it reads the stop only before start, and nothing read it again
+	// after a preparation that was not pending.
+	if x.toldToStop() {
+		if x.pending {
+			return stoppedBefore("after the generation it replaces ended, before it started")
+		}
+		return stoppedBefore("after it was prepared, before it started")
 	}
 	if x.pending {
 		x.set(func() { x.r = r })
@@ -458,9 +485,16 @@ func (x *exe) start() bool {
 	if err := ag.d.WriteRecord(r); err != nil {
 		return fail(func() { x.startErr = err.Error() })
 	}
+	// The second read, as late as it can be without holding the lock across the start: a stop
+	// that lands after it is the supervisor's fork and exec away from being seen, and is handled
+	// by watch, as the stop of a running execution.
 	ag.mu.Lock()
 	ag.finished[x.id] = true
+	stop := x.stopOn
 	ag.mu.Unlock()
+	if stop {
+		return stoppedBefore("after its volumes and namespace were made, before it started")
+	}
 	pid, start, err := sandbox.StartSupervisor(x.dir, false)
 	if err != nil {
 		return fail(func() { x.startErr = err.Error() })

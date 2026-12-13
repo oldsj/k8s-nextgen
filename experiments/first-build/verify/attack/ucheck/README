@@ -1,0 +1,83 @@
+The independent check of the one-application plan's slice U (plans/one-application.md, "Build
+log: U, the check and its fix"): the hand-over of an instance with a Pinned volume, on a real
+test machine. Copied as the checker left them, with the scratch paths replaced by the scripts'
+own folder and the machine's name by UCHECK_HOST; the tree's own steps are group U of
+scripts/one-application.sh.
+
+The claim: a Pinned volume has one writer through an image change, and a generation the control
+plane has already replaced or stopped never starts on the volume.
+
+What the check found, on the agent before the fix:
+
+- Held: never two sandboxes of one instance with the volume, never two writers. Read from the
+  kernel (every runsc process's command line, mount namespace and open files, every 3 to 4 ms)
+  and from a file on the volume that each generation appends to: in 6925 lines from 21 writers,
+  each writer's lines in one unbroken run, through image changes, quick successive changes, a
+  hold, a delete, the agent killed and a forced reboot.
+- Broken, in a window: a generation that had taken over read once whether it was told to stop,
+  when the old instance had ended, then made its volumes and namespace and started its
+  supervisor, about 0.4 s on the check's machine, with nothing reading the stop again. A newer
+  generation or a hold that reached the agent in that stretch did not prevent the start: the
+  replaced or held generation started on the volume and wrote until its stop ended, its whole
+  stop grace when it ignores TERM (99 and 102 lines in two runs of a3t, 99 in a4t). The same
+  shape was in run, the path of an execution that is not pending, by reading.
+
+The fix, in internal/agent/agent/exe.go: the stop is read again under the agent's lock before
+the volumes are made and before the supervisor is started, in both paths. An execution found
+stopped there starts nothing, undoes what it made in this start (never a volume's data), and is
+reported stopped. A stop that lands between the second read and the supervisor's fork is not
+seen until the execution's watch, which stops it as a running one. After the fix, a3t twice and
+a4t once: no line by the replaced or held generation, the agent's log "stopped ID after its
+volumes and namespace were made, before it started", and the newest generation running. With
+both reads taken out, a3t showed the replaced generation's 99 lines again.
+
+lib.sh      sourced by the others: the server and agent of RD/bin/nextgen run by hand with the
+            test hooks (NEXTGEN_TEST_HOLD_UNPACK holds a start between its pull and its unpack),
+            the workload's declaration, apply, begin, await and finish of an attack
+setup.sh    runsc at the pinned gVisor release, skopeo, umoci, bzip2; a volume group made by hand
+            on the empty data disk; the server, the agent, a tenant, a Pinned volume and the
+            workload: busybox appending "ID mMARK VERSION N" to /data/log every 50 ms
+attacks.sh  one attack each:
+              a1     a plain image change; the old instance exits on TERM
+              a2pre  the running instance made to ignore TERM, stop grace 6 s
+              a2     an image change while the old instance ignores TERM for its whole grace
+              a3a    three changes 0.3 s apart
+              a3w    a change, then two more while the next generation waits for the old one
+              a3h    a pull held; N+1 takes over; N+2 arrives while N+1 waits
+              a3t    a newer change applied the moment the old instance's stopped line appears:
+                     the window the fix closes
+              a4t    the workload held at that same moment
+              a4hp   held while the next generation prepares (pull held)
+              a4hw   held while the next generation waits
+              a4dp   deleted while the next generation prepares (pull held)
+              a4dw   deleted while the next generation waits
+              a5w    the agent killed with SIGKILL while a generation waits, then started
+              a5p    the agent killed while a generation prepares (held after its pull), then
+                     started
+              a6     reboot -f during a hand-over; a6up after it: server and agent by hand
+              end    the workload held, the agent stopped, the volume unmounted, fsck -n -f
+sampler.py  the kernel sampler: for each sample, the generations whose runsc processes are alive,
+            have the device in their mount namespace, or hold an open file on the volume
+analyze.py  the volume's file read for two writers interleaved, and the samples for two
+            generations at once
+
+Each runs on a throwaway test machine (Ubuntu 24.04, amd64, 2 GiB, an empty second disk of
+8 GiB), as root. Copy this folder to the machine, put the Linux binary under test at bin/nextgen
+in it, then:
+
+  sudo UCHECK_HOST=$(hostname) bash setup.sh
+  sudo bash attacks.sh a3t
+
+setup.sh refuses a machine marked live (/etc/nextgen/live) and one whose hostname is not
+UCHECK_HOST. a2 expects the instance in the mode a2pre leaves it in; a6up runs after a6's
+reboot; end leaves the workload held and the agent stopped. Every attack prints the agent's log
+since it began, the file's runs of writers and the samples' count of two generations at once.
+What to read in a3t and a4t: no line in the file written by the generation that was replaced or
+held, and in the agent's log a line "stopped ID ... before it started" for it. Give the machine
+back after a run: delete it.
+
+Not attacked by the check: a preparation that fails; a kill of the agent during a running skopeo
+or umoci, or between the old instance's end and the new one's start; the old instance exiting by
+itself while the next prepares; an orderly shutdown; two nodes, more than one Pinned volume,
+declared files or secrets on the workload, a backup or a restore during a hand-over; what waits
+on a hold when the hold lands in the window; the installer's own service units.

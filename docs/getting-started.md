@@ -210,6 +210,46 @@ curl -s -K page.curl -H 'Accept: text/html' -b cookies.txt -c cookies.txt -L htt
 
 It prints `hello`.
 
+## Optional: a second machine
+
+This is not part of the path above, and the measurement does not count it. Read its limits first: a second machine is room for workloads, and today it is fit for few.
+
+- Both machines need the same bundle, of release 11 or later. Release 10's bundle, the one the path names, has no `install node`. Release 11 is open. Declare no files in a workload on it yet: the node's half of files sent by digest has not run on a real node.
+- The second machine runs Ubuntu 24.04 on the cluster's architecture, and must reach the first machine directly, on TCP port 7643.
+- It is not a copy of the cluster. The control plane, the store and the gateway stay on the first machine: when it stops, nothing answers, with one node or with two.
+
+On the first machine, in the folder that holds the bundle:
+
+```sh
+sudo ./nextgen/install node node-2
+```
+
+It moves the control plane's TLS port from loopback to the machine's address, with one restart of the server; this machine's agent reconnects, and its instances keep running. It writes `node-2.cred`, mode 0600, given to you, and prints no token. The file enrols one machine as `node-2`, once, within an hour; after that it opens nothing without that machine's key. Run the command again for a new file.
+
+Copy `node-2.cred` and the bundle to the second machine, unpack the bundle there, and in the folder that holds both:
+
+```sh
+sudo ./nextgen/install --join node-2.cred
+```
+
+Before it changes anything, it checks the file, the architecture, the enrol-by time and that port 7643 answers. Then it installs the agent and the drain unit, and nothing else: no server, no store, no gateway and no owner's token. Near its end it prints `made:  node node-2 of the cluster at ...`. On the first machine, `sudo nextgen node node-2` shows the node.
+
+What it costs:
+
+- From `install node` on, the whole API answers at the first machine's address on port 7643, not only the nodes' sessions. Any machine that reaches it can call it with a token, a person's token included. It speaks TLS 1.3 only.
+- Placement knows no trust. A new workload with no volume goes to the node with the least declared memory placed on it, so it may land on the second machine, and its secrets go with it. Whoever holds the second machine can read what is placed there.
+- Nothing between the machines is wired yet. A workload placed on the second machine runs there, but it does not answer through the first machine's gateway, and a call to or from it across the machines is dropped, with no diagnosis. Until release 12, a second machine is fit only for workloads with no route and no caller across.
+- When a machine goes silent, its workloads stay where they are, and R0117 on each names the node and since when, until it returns. Nothing is placed again. This was shown with fake nodes, not on two machines.
+
+To take it away, run `sudo ./nextgen/install remove` on the second machine, then on the first:
+
+```sh
+sudo nextgen token remove --file /etc/nextgen/tokens --node node-2
+sudo nextgen node remove node-2
+```
+
+`experiments/first-build/scripts/second-join.sh` runs these commands, with its own checks, on two fresh machines. This section was not walked as written, and was not measured.
+
 ## When it did not work
 
 `sudo nextgen apply -f page.ts --wait` waits for the page and, when it does not come up, ends with one line that begins with a code, the facts and a fix, the last lines the page printed, and the commands that show more. It exits 5 then, and 6 when it stopped waiting before the page was decided (a pull still running). The codes a first page meets:

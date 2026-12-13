@@ -1401,3 +1401,115 @@ The scratch copy was removed. The tree has the count at 15.
 ### The feature-table sentence
 
 Plan warns of R0115 on what a node at protocol 15 is sent, and says in a line where a node below 15 may still open it.
+
+## Build log: the rehearsal of release 11, early
+
+Run on `5802897`, release 11, open. One builder, in its own worktree; nothing committed. No Go change, and no change to `scripts/raise-rehearsal.sh`: every expectation it holds was still right for release 11, ten controllers included. This is a run, not a slice, so no break was made.
+
+**No manual step was needed** at any point of the three runs: not after the raise, not after the reboot, not after the agent's restart.
+
+### The machine and the command
+
+- A fresh `nextgen-` test VM: amd64, Ubuntu 24.04, 2 CPUs and 2 GiB, the default memory. The stand fit in it.
+- Prerequisites from `scripts/stage4-vm.sh install`; lvm2, python3, openssl and the DNS tools were already in the image. The volume group `nextgen` on a second, empty 20 GiB disk (`pvcreate`, `vgcreate`).
+- The old tree: `git archive ba6b56f experiments/first-build`, release 10's last code commit, which the standing install runs.
+- From `experiments/first-build`, with `NEXTGEN` unset: `REHEARSAL_SSH="ssh -F CONFIG HOST" REHEARSAL_OLD_TREE=<ba6b56f's experiments/first-build> bash scripts/raise-rehearsal.sh`. The script is committed without its executable bit, so `scripts/raise-rehearsal.sh` alone is refused by the shell (`Permission denied`, exit 126, before it reaches the machine). `bash` in front runs it.
+- Run 1 exited 0 in 107 s from start to the machine clean again.
+
+### Results, run 1
+
+- `PASS H.1 release 10's stand is up and its check passes: count 2, cluster version 10, 5 of 5 instances running`
+- `PASS H.1d release 10 runs the workload digest, declared by index digest, as execution ...-0000000001; release 10's image cache holds the index blob`
+- `PASS H.2 up from release 11 brought the store forward in 1 finalize entry, and check passes with the count gone on: 2 -> 4`
+- `PASS H.2 the cluster version is 11 (got 11); controllers lists 10; undeclared reads 0; every instance runs (5 kept, 0 started again)`
+- `PASS H.3d after the reboot the workload digest runs again as ...-0000000002 (it was ...-0000000001), from the cache release 10's agent filled; pulled again: 0`
+- `PASS H.3 after the reboot every instance runs with no command but reads, check passes and the count goes on: 4 -> 6; the page answered 16 s after the kernel's start; images pulled again: 0`
+- `PASS H.4 after the agent's restart every instance runs (5 kept their execution and start, 0 started again), check passes and the count goes on: 6 -> 8`
+- `PASS H.5 the recovery drill: backup.sh, then restore-drill.sh on it, rc 0`
+- `the machine is clean again`, `PASS raise-rehearsal: release 10 to 11 under data, a reboot, an agent restart and a drill, with no manual step, in 107 s`
+
+What up printed about the store, word for word: `the new build opens the stand's store: no raise`. The server's plan at its first start under release 11, from its journal:
+
+```text
+release 11 brings this store forward from cluster version 10, in one finalize entry that adds 5 schema objects. The plan:
+  ~ kind tenant revision 1 -> 2
+    + files (field 7): quantity (bytes), default 67108864
+  ~ kind workload revision 1 -> 2
+    + sub-field content (field 38) of files (field 17): ref to file_content, not required, no default
+    + sub-field size (field 39) of files (field 17): int, not required, no default
+    ~ diagnosis R0115: reworded
+    + diagnosis R0117
+  ~ kind route revision 1 -> 2
+    ~ diagnosis R0210: reworded
+  ~ kind placement revision 1 -> 2
+    + sub-field content (field 37) of files (field 19): ref to file_content, not required, no default
+    + sub-field size (field 38) of files (field 19): int, not required, no default
+  + kind file_content: declared, 4 fields
+  ~ controller instances: its declaration changes in reads
+      reads: + placement [(exists) node memory] by all (its own rows)
+  ~ controller diagnoses: its declaration changes in diagnoses
+      diagnoses: + R0117
+  ~ controller sign-in: its declaration changes in reads
+      reads: + sign_in [made] by self
+  ~ controller backups: its declaration changes in due, reads
+      due: + backup_target (field, wall clock)
+      reads: + volume_node [contents] by field:volume; + workload [(exists) hold mounts] by targets
+  cluster version 10 -> 11
+finalize written at index 1.43: cluster version 11
+```
+
+- **The instances through the raise.** All five (page, pg, pg-backup, app, digest) kept their execution (generation 1), sandbox pid and creation time. The agent's journal shows the order of step 6 above: release 10's agent kept its session to the new server at protocol 14 (`welcomed 1.5.1, protocol 14`). The install then restarted it as release 11's agent: `welcomed 1.8.1, protocol 15` and `took back 5 running, 0 exited, 0 dropped, 0 orphans removed`.
+- **After the reboot.** The agent logged `new boot: dropped 5 executions from the previous boot (node restarted)`. The instances controller's decision for each reads `execution 1 lost: node node-1 restarted (session 1.9.1); restart at once as generation 2`. The agent's only line about the digest image is `started ...-0000000002`; no line names a pull or the cache.
+- **The drill.** `backup ... snapshot at index 54, log indexes 1..54 in 2 segments, 1.7M`, then the restore drill, rc 0. The backup did not leave the machine, because the stand sets no repository.
+
+### Declared files: two more runs, from a copy of the script outside the tree
+
+No workload of the stand declares a file, so the script says nothing about files. Two more runs on the same machine, from clean each time, used a copy of the script kept outside the repository. The copy added one workload, `filed` (busybox 1.37 by tag, user 1000, `sleep`), with one file `/etc/raise.conf` declared inline under release 10. At the end of each part the copy printed what the instance reads at that path through `runsc exec`, the agent's lines about file content, the node's copy on disk, and the workload's `files`. Both runs passed every line above, with `6 kept` in place of `5 kept`.
+
+- **Run 2: a file carried from release 10 and never changed.**
+  - Through the raise, `filed` kept execution 1, which reads `carried from release 10`.
+  - After the reboot, generation 2 reads the same.
+  - The agent has no file content line, and no node's copy was made. The server sent no content.
+  - The workload's `files` still holds the bytes inline (`{"mode":"0444","path":"/etc/raise.conf","text":"carried from release 10\n"}`). As the F2 log decided, a carried file goes inline to an agent at 15 until its next change, and the agent at 15 writes inline bytes as before.
+- **Run 3: the same, and the file changed once after the raise.**
+  - The put printed `update workload filed ... rev 1.2` and `insert file_content cheowbop... rev 1.1`. The instances controller decided `revision 1.2 needs a new generation; restart as generation 2 on node-1`.
+  - The server logged `node node-1: file content sha256 11c8eb05... sent, 25 bytes, for instance ... generation 2`.
+  - The agent logged, word for word:
+    - `file content sha256 11c8eb05cfc4e776c9715336224d101be2e0a1376a2efdaa29fff2af6d40d3da of tenant root/home: asked, as instance filed/0 generation 2`
+    - `file content sha256 11c8eb05cfc4e776c9715336224d101be2e0a1376a2efdaa29fff2af6d40d3da of tenant root/home: fetched, 25 bytes, checked and kept`
+  - The node's copy is `DIR/file-contents/root.home/11c8eb05...`, and generation 2 reads `changed under release 11`.
+  - **After the reboot,** generation 3 started from that copy. The agent asked for nothing and the server sent nothing in that boot, and the instance reads the changed text.
+  - **After the agent's restart,** generation 3 kept its execution and start.
+
+This is the first time the node's half of protocol 15 ran on a real node: one content, one tenant, one fetch, kept through a reboot. It is not `scripts/files.sh`'s real steps, and it stands in for none of them.
+
+### Differs from the brief
+
+- The script's expectations needed no change. `controllers` lists ten under release 11 as under release 10, since release 11 adds no controller.
+- The files runs are an addition, from a copy outside the tree, so the script the supervisor runs is unchanged.
+
+### Limits
+
+- One run of the script itself. The machine had 2 GiB, not the standing install's 4 GiB. amd64 only. No household app beyond the stand's own and the two added workloads. No backup off the machine.
+- The node's copy was not checked for its owner and modes (0700 folders, 0400 contents). Not shown: a content removed when its last user goes, or two tenants with one digest.
+- The digest case is a cache hit from release 10's cache, as it was from release 9's in the last rehearsal.
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (code).** The script's executable bit was left as committed. The brief's command needs `bash` in front of it, or the bit set.
+
+### For the ADRs and `CONTEXT.md`
+
+- ADR 0020, first build: "Release 11 brought a release 10 stand forward on a real node, with Postgres's data, a signed-in route and five running instances. One finalize entry was written at the server's start after the install, and no instance was started again. The release 10 agent kept its session at protocol 14 until the install restarted it at 15, and it took back every running sandbox. After a reboot every instance started with no manual step."
+- `CONTEXT.md`: no new term.
+
+### Invariants the run shows
+
+1. **A raise keeps the data.** The count goes on through the raise, the reboot and the agent's restart.
+2. **On a real node, a raise starts no instance again** when no declaration changed, and a workload with a file carried inline keeps its execution.
+3. **A file stored before release 11 reaches a protocol 15 agent inline,** with no fetch. A file changed after the raise is fetched once by digest, and is started from the node's copy after a reboot with no fetch.
+4. **The raised store backs up and restores.**
+
+### The feature-table sentence
+
+"One script rehearses the standing install's raise from release 10 to release 11 on a test machine. The store is brought forward in one finalize entry, Postgres's data are kept, and no instance is started again. After a reboot and an agent restart, every instance is back with no manual step. A file changed after the raise is fetched by digest once, and a reboot starts it from the node's copy."

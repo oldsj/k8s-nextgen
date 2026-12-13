@@ -213,6 +213,16 @@ func RunBackup(j BackupJob) nodeproto.BackupRun {
 	lvm := volume.LVM{VG: j.VG}
 	id := j.Volume.String()
 	while = "it made the snapshot"
+	// The backup's time is the instant its data is from: read just before the snapshot is made,
+	// given to restic as the backup's time (restic.BackupAt), and recorded as the run's TakenAt,
+	// so the target's listing, `backup list`, the store's record and a restore's plan say one
+	// time. The error is on one side only: the snapshot is made after this instant, by the
+	// checks Snapshot runs and lvcreate's suspend, so the time is never later than the data. A
+	// write in that stretch is in the backup though it is after the stated time; none at or
+	// before the stated time is missing from it. restic's own time, which it stamps when it
+	// starts, was 2 to 4 s later than the data (plans/one-application.md, "Build log: R, the
+	// check and its fix").
+	at := time.Now().UTC()
 	dev, err := lvm.Snapshot(id)
 	if err != nil {
 		if dev != "" {
@@ -350,7 +360,7 @@ func RunBackup(j BackupJob) nodeproto.BackupRun {
 	if j.withdrawn() {
 		return stopped()
 	}
-	sum, err := c.Backup(sctx, src, tags)
+	sum, err := c.BackupAt(sctx, src, tags, at)
 	if err != nil {
 		if j.withdrawn() {
 			return stopped()
@@ -380,7 +390,13 @@ func RunBackup(j BackupJob) nodeproto.BackupRun {
 	if got == nil {
 		return fail("the backup %s was sent, and the target does not list it", short(sum.ID))
 	}
-	r.State, r.Backup, r.TakenAt, r.SizeBytes, r.Listed = "done", sum.ID, got.Time.UTC().Format(time.RFC3339Nano), sum.BytesAdded, int64(len(ss))
+	if !got.Time.Equal(at) {
+		// A restic that did not take the time it was given: the store records the instant the
+		// data is from all the same, and the line says the target lists another.
+		j.logf("backup run %s of %s: the target lists backup %s at %s, not at %s, the instant before its snapshot, which is the time recorded",
+			j.Run, j.Name, short(sum.ID), got.Time.UTC().Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
+	}
+	r.State, r.Backup, r.TakenAt, r.SizeBytes, r.Listed = "done", sum.ID, at.Format(time.RFC3339Nano), sum.BytesAdded, int64(len(ss))
 	writeRunRecord(j.recordPath(), r)
 	if empty {
 		j.logf("backup run %s of %s: done: backup %s records the volume empty: its data directory held nothing, and one empty marker file was sent in its place; %d backups listed at the target, %.1f s (restic %s)",

@@ -55,10 +55,19 @@ nfail=0 npass=0 nskip=0
 pass() { npass=$((npass + 1)); say "PASS $*"; }
 fail() { nfail=$((nfail + 1)); say "FAIL $*"; }
 skip() { nskip=$((nskip + 1)); say "SKIP $*"; }
-T=$(mktemp -d "${TMPDIR:-/tmp}/nextgen-oneapp.XXXXXX")
+# A folder that could not be made stops the group: with T empty, the cleanup's copy would be of
+# the computer's root folder.
+T=$(mktemp -d "${TMPDIR:-/tmp}/nextgen-oneapp.XXXXXX") && [ -n "$T" ] && [ -d "$T" ] ||
+	{ say "FAIL W0: no temporary folder could be made under ${TMPDIR:-/tmp}: set TMPDIR to a folder that exists"; exit 1; }
 SRVPID=""
 # ONEAPP_KEEP=DIR keeps the run's own files there (the install's output, the traces, the facts).
-cleanup() { [ -n "$SRVPID" ] && kill "$SRVPID" 2>/dev/null; wait 2>/dev/null; [ -n "${ONEAPP_KEEP:-}" ] && mkdir -p "$ONEAPP_KEEP" && cp -R "$T/." "$ONEAPP_KEEP/" 2>/dev/null; rm -rf "$T"; }
+cleanup() {
+	[ -n "$SRVPID" ] && kill "$SRVPID" 2>/dev/null
+	wait 2>/dev/null
+	[ -n "$T" ] && [ -d "$T" ] || return 0
+	[ -n "${ONEAPP_KEEP:-}" ] && mkdir -p "$ONEAPP_KEEP" && cp -R "$T/." "$ONEAPP_KEEP/" 2>/dev/null
+	rm -rf "$T"
+}
 trap cleanup EXIT
 
 # ================================ W0 ================================

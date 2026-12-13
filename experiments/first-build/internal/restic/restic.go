@@ -139,6 +139,7 @@ type Client struct {
 	Host string
 
 	dir string // the child's working directory, for one run
+	utc bool   // the child runs with TZ=UTC, for one run (BackupAt)
 }
 
 // location is the repository's location as restic reads it, with the credential: it goes down
@@ -257,6 +258,9 @@ func (c *Client) run(ctx context.Context, op string, line func([]byte), args ...
 	if c.Repo.CACert != "" {
 		env = append(env, "RESTIC_CACERT="+c.Repo.CACert)
 	}
+	if c.utc {
+		env = append(env, "TZ=UTC")
+	}
 	cmd.Env = env
 	cmd.Stdin = nil
 	var tail tailBuffer
@@ -352,6 +356,20 @@ type Summary struct {
 // and names no backup is an error, as is a run that could not read every file (restic's exit
 // 3): that backup is made but incomplete, and its summary is returned with the error.
 func (c *Client) Backup(ctx context.Context, dir string, tags []string) (Summary, error) {
+	return c.BackupAt(ctx, dir, tags, time.Time{})
+}
+
+// BackupTimeLayout is how a backup's time is given to restic (`restic backup --time`): restic
+// reads it in its own local time with the layout "2006-01-02 15:04:05", and takes a fraction of
+// a second after the seconds, as Go's time.Parse does; the child is run with TZ=UTC, so the time
+// is given in UTC.
+const BackupTimeLayout = "2006-01-02 15:04:05.000000000"
+
+// BackupAt is Backup with the backup's time given: restic records at as the backup's time, and
+// lists it so, in place of the time it starts. A zero at leaves the time to restic. The volume's
+// backup gives the instant its data is from (internal/agent/agent, RunBackup), so the time a
+// backup is listed at, recorded at and restored to is never later than its data.
+func (c *Client) BackupAt(ctx context.Context, dir string, tags []string, at time.Time) (Summary, error) {
 	fi, err := os.Stat(dir)
 	if err != nil || !fi.IsDir() {
 		return Summary{}, &Error{Op: "backup", Kind: KindNoDir}
@@ -361,6 +379,11 @@ func (c *Client) Backup(ctx context.Context, dir string, tags []string) (Summary
 		host = "nextgen"
 	}
 	args := []string{"backup", "--json", "--host", host, "--one-file-system"}
+	cc := *c
+	if !at.IsZero() {
+		args = append(args, "--time", at.UTC().Format(BackupTimeLayout))
+		cc.utc = true
+	}
 	for _, t := range tags {
 		if t == "" || strings.ContainsAny(t, ",\n") {
 			return Summary{}, &Error{Op: "backup", Kind: KindBadTag}
@@ -370,7 +393,7 @@ func (c *Client) Backup(ctx context.Context, dir string, tags []string) (Summary
 	args = append(args, ".")
 	var sum Summary
 	var seen bool
-	_, err = c.runIn(ctx, dir, "backup", func(b []byte) {
+	_, err = cc.runIn(ctx, dir, "backup", func(b []byte) {
 		var m struct {
 			Type string `json:"message_type"`
 		}

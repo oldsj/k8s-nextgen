@@ -2334,3 +2334,104 @@ The unit test fails on three of its seven lines, `x:.evil.example/` among them, 
 - The fix on a machine: D.1 on N and D was not run, and the `nc` request of the check was not sent to a real agent's gateway.
 - Other request lines that Go's server passes to the handler with a target that does not begin with `/`, beyond the two the test sends.
 - The header comment at the top of `proxy.go` still lists port 80's answers without the 400; this round held `plain()` only.
+
+## Build log: R, the check and its fix
+
+An independent check of slice R's claim, that `nextgen volume restore` brings volumes back as they were at a time and loses nothing but the writes after it, ran on two test machines. What it attacked held, except for five findings: one claim broken narrowly, two narrowed, one wording and one danger in the harness. Each is fixed here. No field, seed, protocol or diagnosis code changed, and both pins are unmoved. Then one run on two fresh test machines: after a restore to a backup, no row the database stamped at or before the backup's stated time was missing, on a volume's first backup and on a later one. With the fix taken out, 40 were.
+
+### The check's verdict, in short
+
+- **Held.** No sandbox of a workload that mounts a restored volume ran between the delete and the lift: 5,137 samples over six restores. No backup ran during a hold. A run killed at each of four places and run again finished the same restore, and the copy set aside was unchanged. A second restore begun 18 ms after the first's delete was refused by admission. Six refusals each changed nothing. A forced reboot just after the declare was survived.
+- **1. Broken, narrowly: a backup's time.** The time a backup was listed at, recorded at and restored to was the one restic stamps when it starts. The volume's snapshot is made earlier in the same run. The stated time was later than the data by 3.58 s on a volume's first backup and by 2.17 to 2.42 s on four later ones. With a writer adding a row every 50 ms, 64, 44, 41, 40 and 39 rows stamped at or before the stated time were missing after five restores. The plan's "every write to V after then is lost" did not cover them.
+- **2. Narrowed: room.** The present copy is set aside before anything checks that the volume group has room for the new volume. With 892 MiB free and 1 GiB needed, the command waited with the workloads held and printed lvcreate's error every 30 s. `problems` showed only R0113. After room was made by hand the agent did not try again in 62 s, and had to be restarted. No data was lost.
+- **3. Narrowed: a restore killed and not run again.** After a kill between the delete and the declare, `problems` says only R0113, whose help is to lift the hold. Lifting it started both workloads with no volume, and the command then refused to finish. What worked was to hold both again and run the same command. Nothing named that way back.
+- **4. Words.** A second restore's refusal ended "the same command run again finishes this restore", which would start another restore.
+- **5. The harness, on a laptop.** `walk.sh` and `device.sh` made their temporary folder with mktemp and did not stop when it failed, as it does when TMPDIR names no folder. Their cleanup with `ONEAPP_KEEP` set then ran `cp -R "$T/." KEEP/` with T empty, which copies the computer's root folder.
+
+### The fix
+
+- **1. `internal/agent/agent/backup.go` and `internal/restic/restic.go`.** The backup run reads the time just before it makes the LVM snapshot. It gives that instant to restic as the backup's time (`restic backup --time`), and records the same instant as the run's TakenAt, so the target's listing, `backup list`, the store's record and a restore's plan say one time. The error is on one side only, and the comment says so: the snapshot is made after the instant, by the checks `Snapshot` runs and lvcreate's suspend, so the time is never later than the data. A write in that stretch is in the backup though it is after the stated time. The wrapper gains `BackupAt`; `Backup` is `BackupAt` with no time and is unchanged for its other caller, the store's own backup. restic reads `--time` in its local time with the layout `2006-01-02 15:04:05` and takes a fraction of a second, so the child is run with `TZ=UTC` and given the instant in UTC to the nanosecond. On the machines' restic 0.16.4, `--time "2026-12-13 11:20:00.123456789"` under `TZ=UTC` was listed as `2026-12-13T11:20:00.123456789Z`. If the target ever lists another time, the run records the instant all the same and logs a line that says so; the break below shows that line.
+- **2. `internal/agent/agent/volumes.go` and `internal/cli/volumerestore.go`.** The store does not hold a volume group's free room, so the command cannot refuse before it changes anything, and no field was added. The plan now says, for each node, how much room the volumes it makes again need beside the present copies, that the copies set aside keep their room, and what happens with less. The agent, before it makes a volume whose logical volume is not there, reads the group's free room. With less than the volume's size it makes nothing and does not ask the target. A restore's run is reported failed with the words, so the command's wait carries them. The agent logs the lack of room once until the volume is made, and tries again every 2 s, the period it already used for a group that is not there yet (`volRetry`), with no restart. lvcreate's own "insufficient free space" is treated the same way, for room that went elsewhere between the read and lvcreate. Before, a volume not made was tried again only at the next Assign that changed it, or at the agent's next start.
+- **3. `internal/cli/volumerestore.go` and `docs/an-application.md`.** Every run prints, before its first change: `if this command is interrupted, run the same command again: it finishes this restore; do not lift the hold by hand, which starts the workloads without their volumes`. R0113's help is in the seed, so it is unchanged, and section 10 of the application page gains the sentence instead: if a restore was interrupted, run the same command again, and do not lift the hold by hand, though `problems` shows R0113, whose help says to.
+- **4. `internal/cli/volumerestore.go`.** When admission refuses a changeset of this run with a code that is not an access code, the run had written nothing, and the workloads were already held when it read the store, the last line is now: `nothing was written by this run, and the workloads stay held: the store changed after this run read it, as it does while another nextgen volume restore of these volumes is under way; wait for that one to end (it prints "restored in" and lifts the hold), and do not run this command again while it runs: run after its lift, it starts another restore`. Every other stop keeps its words.
+- **5. `scripts/one-application.d/walk.sh` and `device.sh`.** A temporary folder that cannot be made, or comes back empty or not a folder, ends the group with a FAIL line that names TMPDIR, before the cleanup is set. The cleanup copies and removes nothing unless T names a folder.
+- **The page, section 10.** One sentence for the time, after the sentence on how a backup is chosen: a backup's time is read just before the node takes the volume's snapshot, so every write at or before it is in the backup, and a write in the moment after it may be too. One for the interrupted restore, above.
+- **The checks.** Group R gains R.7, on a real node (`R_SSH` and a new `R_PSQL`, SKIP without them): a writer adds a row stamped by Postgres every 50 ms while a backup of the database's volume is taken; after a restore to that backup alone, every row stamped at or before its stated time must be back. The writer and the counter are also kept on their own in `verify/attack/rcheck2/`, with a README, for the first-backup case and the break.
+
+### Fix round
+
+Each finding, what changed, and the command that shows it.
+
+| Finding | What changed | Shown by |
+|---|---|---|
+| 1, the time | the instant before the snapshot, given to restic and recorded | R.7 on N; `verify/attack/rcheck2/` on N, first backup; the break |
+| 2, room | a room line in the plan; the agent checks room and tries again every 2 s, no restart | R.1's plan on the laptop; on N, a restore with 512 MiB free, then room made |
+| 3, killed | a line before the first change; a sentence on the page | R.1 and R.6 on the laptop print it; R.2 on N |
+| 4, words | the second restore's last sentence | a temporary copy of group R on the laptop, two runs at once after a kill at the hold |
+| 5, harness | the group stops when mktemp fails; the cleanup needs a folder | `TMPDIR=<no such folder> ONEAPP_KEEP=<folder> bash scripts/one-application.d/walk.sh W0`, and `device.sh D` |
+
+### Results, with the commands
+
+On the laptop, from `experiments/first-build` with `NEXTGEN` unset:
+
+- `nice -n 19 go test -p 2 -count=1 ./internal/agent/... ./internal/restic/ ./internal/cli/`: `ok` for agent, drain, gateway, image, outlog, volume and restic. `GOOS=linux go vet ./...`: clean. `gofmt -l cmd internal`: nothing. `shellcheck -S warning` passes on the three changed scripts and the two new ones.
+- `nextgen debug seed --check`: `ok sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b`. `nextgen debug protocol --check`: `ok sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92`.
+- `bash scripts/one-application.sh X B R`: X.1 to X.3, B.4, B.1f to B.3f, R.1, R.4, R.5 and R.6 pass; B.1 to B.4, R.2, R.3 and R.7 SKIP by name; `PASS one application: groups X B R`. R.1's plan prints `room: node fake-a needs 2 GiB free in its volume group to make db 1 GiB, files 1 GiB again, beside the present copies, ...`. R.6's runs print the interrupted line.
+- Finding 5: with TMPDIR naming no folder and `ONEAPP_KEEP` set, `walk.sh W0` printed `FAIL W0: no temporary folder could be made under <TMPDIR>: set TMPDIR to a folder that exists` and exited 1; `device.sh D` printed the same for D and exited 1; the keep folder was not made.
+- Finding 4: a temporary copy of `fake.sh`, removed after, ran two re-runs at once after a kill at the hold. One finished the restore. The other exited 2: `volume restore: refused: the delete: error[P0205] db: there is no live volume db to delete; error[P0205] files: there is no live volume files to delete`, then the new last sentence. By reading the old code, its last line was `nothing is lost: the workloads stay held, and the same command run again finishes this restore`; the old code was not run.
+- `bash scripts/precheck.sh scripts/one-application.sh`: `PRECHECK PASS (logs removed)`.
+- `bash scripts/first-apply.sh`: every step passed, 8.5 among them (`PASS 8.5 --no-wait returns at the commit; every script of the build passes as before`). The scripts in `verify/attack/rcheck2/` call no apply.
+
+On two test machines made for the run: N, Ubuntu 24.04 amd64, 2 CPUs, 2 GiB, a 20 GiB system disk and an empty 8 GiB second disk; D, the same with no second disk, which held the backup target. With `NEXTGEN` set to a build of this tree, the machines named as in "Build log: B, R, C and D on machines", one run each, in this order:
+
+- **W0**, `scripts/one-application.sh W0` with N alone, 127 s: `PASS W0.0`, the application of `examples/tasks` up from a bundle of this tree.
+- **The first backup.** The writer started on N (`verify/attack/rcheck2/writer.sh`), and then **B**, `scripts/one-application.sh B`, 46 s, every step passing as in that build log. `backup target set` took each volume's first backup with the writer running. Then the writer was stopped 3 s after the database volume's first backup was listed, and `count.sh tasks-db <that backup>` printed: `stated 2026-12-13T11:20:44.552049278Z; rows at or before it 542 (107 in its last 5 s), missing after the restore 0; rows after it 659, back after the restore 3`.
+- Both volumes were given `backup_every "5m"` by hand, through the harness's `reput` and `apply`, as before. `examples/tasks` was not changed. The copies set aside were removed by hand between runs, since each restore keeps 1 GiB of an 8 GiB group.
+- **R**, `scripts/one-application.sh R` with the `R_*` variables and `R_PSQL`, 642 s, most of it waiting for backups. R.1 to R.7 passed. R.2's two backups were 37.8 s apart, since each volume's period counts from its own newest backup. **R.7** caught a later backup, the second of the volume R.2 had restored: `stated 2026-12-13T11:31:49.697355185Z; rows at or before it 5931, missing after the restore 0; rows after it 172, back after the restore 2`. The restored volume's first backup came 2 s after it was made, just after the lift, while Postgres started, and before R.7 began; R.7 waits for the next backup after it begins.
+- **Room.** On N, a filler logical volume left 512 MiB free in the group. `volume restore tasks-db --from <the newest backup>` printed in its plan `room: node node-1 needs 1 GiB free in its volume group to make tasks-db 1 GiB again, ...`, then held, deleted and declared again. The agent logged once `waiting: no room to make it: the volume group nextgen has 512 MiB free, and the volume needs 1024 MiB; nothing was made, and this node tries again every 2s until there is room`, and the command's wait line carried the same words. `problems` showed R0113 for the database and R0104 for the server, which exited while its database was held. The filler was removed at 11:33:20.19. The agent began the restore at 11:33:22 and finished it at 11:33:23, and the command lifted the hold and ended 0. The agent was the same process throughout.
+
+### The break
+
+The time given to restic was taken out, and restic's own time recorded again: `c.Backup` in place of `c.BackupAt`, and TakenAt from the target's listing, as before the fix. It was built outside the tree with a Go build overlay, put on N as the agent's binary, and only the agent was restarted (`took back 3 running`). The writer ran until the next backup of the database's volume. The agent's own line showed the gap: `the target lists backup c50a66c6 at 2026-12-13T11:38:26.326699331Z, not at 2026-12-13T11:38:24.150063215Z, the instant before its snapshot`, 2.18 s. `count.sh` then printed: `stated 2026-12-13T11:38:26.326699331Z; rows at or before it 10646 (103 in its last 5 s), missing after the restore 40; rows after it 256, back after the restore 0`, and exited 1. The missing rows ran from 11:38:24.275484 to 11:38:26.293227: the snapshot froze the volume between 0 and 125 ms after the instant the fix states. The tree's `backup.go` was never changed for the break.
+
+### What is left
+
+- **The margin is not a bound.** A row is stamped when its statement runs, and is in the backup once its commit reaches the disk. A row stamped just before the stated instant, whose commit reaches the disk after the snapshot's freeze, would be missing. The stretch between the instant and the freeze, about 0.1 s in the break's run, covered every commit of this writer. Nothing measures it on a slower disk.
+- **Room is said, not refused.** The store does not hold a group's free room, so the command still sets the present copy aside before the node finds it lacks room. The workloads then stay held until there is room. `problems` still shows only R0113 meanwhile; the command's wait and the agent's log say why.
+- **R0113's help** still says to lift the hold. The page says not to, after an interrupted restore. Changing the help is a seed change.
+
+### Found, not fixed
+
+- **Two restores of the same volumes at once, with different times.** In the temporary copy of group R, after a kill at the delete, two runs started together, one with the same time and one with an earlier time. Both declares were admitted, at indexes 1.152 and 1.153. The later one's backup was made. The other run waited its 60 s and exited 6 with `nothing is lost: the workloads stay held, and the same command run again finishes this restore`. No data was lost: the volume came from one of the two backups asked for, and the copy set aside was intact. Admission accepts a change of `from_backup` on a volume that is not yet made. The fix of finding 4 covers a refusal; this case is not refused.
+- **A change that changes nothing is printed at index 0.0.** Two re-runs at once with the same time, after a kill at the delete, both exited 0. One printed `declared again at index 0.0`, the other `lifted at index 0.0`: the second of each pair of identical changes committed nothing.
+- **After an agent restart**, the agent logged `volume home/tasks-db (...) set aside as nextgen/ngv-aside-...` for each volume a restore had deleted, five lines, though those copies had been removed by hand and nothing was made.
+- `fake.sh`, `install.sh`, `upgrade.sh` and `credential.sh` make their work folder with mktemp and no check. Their cleanups only remove the folder, so an empty name copies nothing.
+
+### Listed by the brief, not built
+
+- A backup the target lists and the store did not record, when it finished 0.18 s after a hold.
+- `secret generate` under a hold prints "restarted" for workloads that are held.
+- A workload a person held for another reason is lifted at the restore's end.
+- The run starts with no question after the plan.
+
+### New: for the owner to overturn
+
+- **Code.** The stated time is read before `Snapshot`'s own checks and lvcreate, not inside lvcreate's suspend. It is earlier than the data by those steps, about 0.1 s here, and never later.
+- **Code.** A target that lists another time than the one given: the store records the instant before the snapshot all the same, and the agent logs a line. The done line's words are unchanged, since the measurement's scripts read them.
+- **Code.** restic's backup child runs with `TZ=UTC` and is given nanoseconds. The store's own backup keeps restic's time.
+- **Code.** The agent reads the group's free room before it makes a volume whose logical volume is not there, at each try. A restore that lacks room is reported failed with the words, and tried again every 2 s, one pending try for each volume, logged once until made.
+- **Design.** No refusal before the run, since the store does not hold the room: a line in the plan, which counts only the volumes this run makes again.
+- **Code.** The interrupted line is printed by every run, re-runs included, before the hold.
+- **Code.** The second restore's sentence is chosen when a refusal carries a code that is not an access code, nothing was written by this run, and the workloads were held when it read. A workload a person held for another reason, with an unrelated refusal, gets the same sentence.
+- **Design.** The first-backup case was shown with the writer running through `backup target set`, a volume's first backup ever. A restored volume's first backup is taken just after the lift, while its database starts, so it holds few or no new rows to count.
+- **Code.** R.7 is a step of group R on a real node, with a new optional variable, `R_PSQL`.
+
+### Not verified
+
+- One run of each step, of the room case and of the break, on one machine size with one disk.
+- A restore across two volumes with the writer; a writer on the second volume's files.
+- The time on restic other than 0.16.4 on the machines and 0.19.1 on the laptop.
+- The interrupted line and the page's sentence read by a person after a real interruption.
+- The retry for room when lvcreate itself refuses, rather than the check before it.
+- The second restore's sentence on a machine, and the old words run; the case where both restores pass admission is above.
+- The independent check's other attacks, not run again on the fixed build.

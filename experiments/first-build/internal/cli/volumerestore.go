@@ -14,6 +14,7 @@ import (
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
 	"github.com/oldsj/k8s-nextgen/internal/api"
+	"github.com/oldsj/k8s-nextgen/internal/diag"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
 )
@@ -91,12 +92,16 @@ func VolumeRestore(args []string) int {
 	return r.run()
 }
 
-// refusal is a restore that is not begun: nothing is written.
-type refusal struct{ msg string }
+// refusal is a restore that is not begun: nothing is written. Or, from run, a changeset that
+// admission refused: codes are its rejections' codes.
+type refusal struct {
+	msg   string
+	codes []string
+}
 
 func (r refusal) Error() string { return r.msg }
 
-func refuse(format string, a ...any) error { return refusal{fmt.Sprintf(format, a...)} }
+func refuse(format string, a ...any) error { return refusal{msg: fmt.Sprintf(format, a...)} }
 
 // waitEnded is a wait that reached --timeout. Nothing is lost: the workloads stay held.
 type waitEnded struct{ msg string }
@@ -533,33 +538,77 @@ func (r *volRestore) printPlan() {
 		}
 		fmt.Fprintf(Out, "  set aside, never deleted: the present copy of %s (volume %s) on node %s, as logical volume %s\n", v.name, v.old.ID, node, fmt.Sprintf(restoreAsideFmt, v.old.ID))
 	}
+	r.printRoom()
 	fmt.Fprintln(Out, "  no backup is ordered between the hold and the lift")
+}
+
+// printRoom says how much free room each node's volume group needs for the volumes this run
+// makes again. A copy set aside keeps its room, so each new volume needs its whole size beside
+// it. The store does not hold a group's free room, so the plan cannot check it: a node with too
+// little makes nothing and tries again every 2 s (the agent's volRetry), with the workloads held.
+func (r *volRestore) printRoom() {
+	need := map[string]int64{}
+	names := map[string][]string{}
+	var nodes []string
+	for _, v := range r.vols {
+		if v.state != restoreFresh && v.state != restoreDeleted {
+			continue // declared again already: the node has it, or is making it
+		}
+		n := v.node
+		if n == "" {
+			n = "(its node)"
+		}
+		if _, ok := need[n]; !ok {
+			nodes = append(nodes, n)
+		}
+		size := oint(v.old, "size")
+		need[n] += size
+		names[n] = append(names[n], fmt.Sprintf("%s %s", v.name, diag.Bytes(size)))
+	}
+	for _, n := range nodes {
+		fmt.Fprintf(Out, "  room: node %s needs %s free in its volume group to make %s again, beside the present copies, which keep their room once set aside; "+
+			"with less, the node makes nothing, tries again every 2 s, and the workloads stay held until there is room (on the node, `sudo vgs` shows what is free)\n",
+			n, diag.Bytes(need[n]), strings.Join(names[n], ", "))
+	}
 }
 
 // run carries the restore out, from the state read to the lift. Each step is skipped when an
 // earlier run did it.
 func (r *volRestore) run() int {
 	wrote := false // a changeset of this run was committed
+	heldBefore := len(r.ws) > 0 && r.ws[0].held
 	stop := func(err error) int {
 		var we waitEnded
 		var no refusal
 		code := ExitRejected
+		changed := false // admission refused a changeset of this run for what the store holds now
 		switch {
 		case errors.As(err, &we):
 			fmt.Fprintf(Err, "volume restore: %s\n", we.msg)
 			code = ExitStillProgressing
 		case errors.As(err, &no):
 			fmt.Fprintf(Err, "volume restore: refused: %s\n", no.msg)
+			changed = len(no.codes) > 0 && !slices.ContainsFunc(no.codes, func(c string) bool { return strings.HasPrefix(c, "A") })
 		default:
 			code = fail(fmt.Errorf("volume restore: %w", err))
 		}
-		if wrote || len(r.ws) > 0 && r.ws[0].held {
+		switch {
+		case changed && !wrote && heldBefore:
+			// The workloads were held when this run read the store, and its first change was
+			// refused: the store changed under it, as another restore of these volumes changes
+			// it. Run again after that one's lift, the command starts another restore.
+			fmt.Fprintln(Err, "nothing was written by this run, and the workloads stay held: the store changed after this run read it, as it does while another `nextgen volume restore` of these volumes is under way; "+
+				"wait for that one to end (it prints \"restored in\" and lifts the hold), and do not run this command again while it runs: run after its lift, it starts another restore")
+		case wrote || heldBefore:
 			fmt.Fprintln(Err, "nothing is lost: the workloads stay held, and the same command run again finishes this restore")
-		} else {
+		default:
 			fmt.Fprintln(Err, "nothing was written")
 		}
 		return code
 	}
+	// From the first change on, a stop leaves the workloads held, and the same command finishes
+	// the restore from the store alone. A hold lifted by hand starts them with no volume.
+	fmt.Fprintln(Out, "if this command is interrupted, run the same command again: it finishes this restore; do not lift the hold by hand, which starts the workloads without their volumes")
 	// 1. The hold.
 	var changes []admission.Change
 	for _, w := range r.ws {
@@ -617,6 +666,7 @@ func (r *volRestore) run() int {
 		if err != nil {
 			return stop(err)
 		}
+		wrote = true
 		fmt.Fprintf(Out, "deleted at index %s, each to be set aside by its node: %s\n", at, r.volNames(restoreFresh))
 		for _, v := range r.vols {
 			if fresh[v.name] {
@@ -651,6 +701,7 @@ func (r *volRestore) run() int {
 		if err != nil {
 			return stop(err)
 		}
+		wrote = true
 		fmt.Fprintf(Out, "declared again at index %s, each from its backup: %s\n", at, r.volNames(restoreDeleted))
 		r.testExit("declared")
 	}
@@ -682,6 +733,7 @@ func (r *volRestore) run() int {
 		if err != nil {
 			return stop(err)
 		}
+		wrote = true
 		fmt.Fprintf(Out, "lifted at index %s: %s\n", at, r.names())
 	}
 	fmt.Fprintf(Out, "restored in %s:\n", r.t)
@@ -797,11 +849,12 @@ func (r *volRestore) apply(what string, changes []admission.Change) (rev.Index, 
 	if err != nil {
 		var se *api.StatusError
 		if errors.As(err, &se) && len(se.Rejections) > 0 {
-			var lines []string
+			var lines, codes []string
 			for _, rj := range se.Rejections {
 				lines = append(lines, rj.String())
+				codes = append(codes, rj.Code)
 			}
-			return rev.Index{}, refusal{fmt.Sprintf("%s: %s", what, strings.Join(lines, "; "))}
+			return rev.Index{}, refusal{msg: fmt.Sprintf("%s: %s", what, strings.Join(lines, "; ")), codes: codes}
 		}
 		return rev.Index{}, fmt.Errorf("%s: %w", what, err)
 	}

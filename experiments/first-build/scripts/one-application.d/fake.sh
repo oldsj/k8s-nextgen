@@ -15,7 +15,7 @@
 #       (decision 5). B.4 and B.1f to B.3f on the fake node; B.1 to B.4 on two machines only
 #       when OA_NODE_SSH and OA_TARGET_SSH are set (the block's own header says how).
 #   R   yesterday's data by one command: `nextgen volume restore` (decision 7). Fake node for R.1,
-#       R.4, R.5, R.6; R.2 and R.3 on a real node from R_SSH (see the group), SKIP without it.
+#       R.4, R.5, R.6; R.2, R.3 and R.7 on a real node from R_SSH (see the group), SKIP without it.
 #
 # It needs bash 3.2 and no jq or curl, works in a fresh temporary directory kept on failure and
 # removed on a pass, never touches a machine, and runs the server with the test hooks. No token
@@ -535,6 +535,13 @@ fi
 #   R_ADD, R_DEL   commands run on the node that add, and delete, the row whose text is $ROW
 #   R_FILE         the file written in the second volume (restore-check.txt)
 #   R_BACKUP_WAIT  seconds to wait for a backup of each volume after a write (900)
+#   R_PSQL         for R.7: a command run on the node that runs psql in the database, one
+#                  statement a line on its standard input, each its own transaction, rows printed
+#                  one a line (psql -X -q -At); R.7 prints SKIP without it
+# R.7 runs on the node after R.3: a writer adds a row stamped by Postgres every 50 ms while a
+# backup of the database's volume is taken; after a restore to that backup, every row stamped at
+# or before its stated time must be back (plans/one-application.md, "Build log: R, the check and
+# its fix").
 # R.4 and R.6 need controller:instances to fix a pinned volume declared again while its
 # workload is held, on the node its instance is on (plans/one-application.md, "Build log: R").
 if wants R; then
@@ -690,6 +697,67 @@ NODE
 	else
 		say "SKIP R.2 (R_SSH is not set: a real node with the application, its two volumes backed up)"
 		say "SKIP R.3 (R_SSH is not set: a real node with the application, its two volumes backed up)"
+	fi
+
+	step "R.7 on a real node: a backup's stated time is the instant its data is from"
+	if [ -n "${R_SSH:-}" ] && [ -n "${R_PSQL:-}" ]; then
+		# The node's side, as root. A writer adds a row stamped by Postgres (clock_timestamp())
+		# every 50 ms, each its own transaction, while a backup of the database's volume is taken.
+		# The rows are listed, the volume restored to that backup alone, and listed again: every
+		# row stamped at or before the backup's stated time must be back. Before the fix the stated
+		# time was restic's, 2 to 4 s after the snapshot, and 39 to 64 such rows were missing.
+		{
+			printf 'T=%q DBV=%q PG=%q WAIT=%q\n' "${R_TENANT:-home}" "$R_DB_VOLUME" "$R_DB_WORKLOAD" "${R_BACKUP_WAIT:-900}"
+			printf 'r_psql() { %s\n}\n' "$R_PSQL"
+			cat <<'NODE'
+set -u
+D=$(mktemp -d /run/r7.XXXXXX) || { echo "FAIL no folder for R.7"; exit 1; }
+newest() { nextgen view volume "$DBV" --tenant "$T" | sed -n 's/^  newest    \([0-9a-f]*\), taken \([^ ,]*\).*/\1 \2/p'; }
+stamps() { printf '%s\n' "SELECT to_char(t AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM restore_tick ORDER BY t;" | r_psql | grep -E '^[0-9]{4}-' | sort; }
+printf '%s\n' "CREATE TABLE IF NOT EXISTS restore_tick (t timestamptz PRIMARY KEY DEFAULT clock_timestamp());" | r_psql >/dev/null || { echo "FAIL making restore_tick"; exit 1; }
+set -- $(newest)
+B0=${1:-none}
+(while :; do echo 'INSERT INTO restore_tick DEFAULT VALUES;'; sleep 0.05; done | r_psql >/dev/null 2>&1) &
+WP=$!
+end=$(($(date +%s) + WAIT))
+while :; do
+	set -- $(newest)
+	[ -n "${1:-}" ] && [ "$1" != "$B0" ] && break
+	[ "$(date +%s)" -ge "$end" ] && { kill $WP; echo "FAIL no new backup of $DBV in $WAIT s with the writer running"; exit 1; }
+	sleep 2
+done
+ID=$1 AT=$2
+sleep 3
+pkill -P $WP 2>/dev/null; kill $WP 2>/dev/null; wait $WP 2>/dev/null # the loop and psql, then their shell
+sleep 1
+stamps >"$D/before"
+nextgen volume restore "$DBV" --tenant "$T" --from "$ID" >"$D/restore.out" 2>&1 || { echo "FAIL the restore exited $?"; cat "$D/restore.out"; exit 1; }
+grep -q "volume $DBV: backup $ID, taken $AT;" "$D/restore.out" || { echo "FAIL the plan does not name backup $ID taken $AT, the time the store recorded"; cat "$D/restore.out"; exit 1; }
+end=$(($(date +%s) + 600))
+until [ "$(nextgen view workload "$PG" --tenant "$T" --field outcome.state)" = converged ]; do
+	[ "$(date +%s)" -ge "$end" ] && { echo "FAIL $PG did not converge in 600 s after the lift"; exit 1; }
+	sleep 2
+done
+end=$(($(date +%s) + 120))
+until stamps >"$D/after" && [ -s "$D/after" ]; do [ "$(date +%s)" -ge "$end" ] && break; sleep 2; done
+CUT=$(date -u -d "$AT" +%Y-%m-%dT%H:%M:%S.%6NZ)
+awk -v c="$CUT" '$1 <= c' "$D/before" >"$D/at-or-before"
+awk -v c="$CUT" '$1 > c' "$D/before" >"$D/later"
+MISSING=$(comm -23 "$D/at-or-before" "$D/after" | wc -l | tr -d ' ')
+BACK=$(comm -12 "$D/later" "$D/after" | wc -l | tr -d ' ')
+echo "R.7: backup $ID, stated $AT; rows at or before it $(wc -l <"$D/at-or-before" | tr -d ' '), missing after the restore $MISSING; rows after it $(wc -l <"$D/later" | tr -d ' '), back after the restore $BACK (written between the stated time and the snapshot)"
+[ "$MISSING" = 0 ] || { echo "FAIL $MISSING rows stamped at or before the backup's stated time are missing after the restore"; exit 1; }
+[ -s "$D/at-or-before" ] || { echo "FAIL no row was written at or before the backup's stated time: the writer did not run"; exit 1; }
+rm -rf "$D"
+echo "R.7 ok"
+NODE
+		} >"$WORK/r7-node.sh"
+		ROUT=$($R_SSH bash -s <"$WORK/r7-node.sh" 2>&1)
+		say "$ROUT"
+		say "$ROUT" | grep -q '^R\.7 ok' || fail "R.7 on the node: $(say "$ROUT" | grep '^FAIL' | head -1)"
+		say "PASS R.7 a backup's stated time is the instant its data is from: after a restore to it, every row the database stamped at or before that time is back"
+	else
+		say "SKIP R.7 (R_SSH or R_PSQL is not set: a real node with the application, and a command that runs psql in its database)"
 	fi
 
 	step "R.4 the restore: held, made again, lifted, with no backup ordered between"

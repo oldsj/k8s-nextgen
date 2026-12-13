@@ -59,7 +59,10 @@ pass() { npass=$((npass + 1)); say "PASS $*"; }
 fail() { nfail=$((nfail + 1)); say "FAIL $*"; }
 skip() { nskip=$((nskip + 1)); say "SKIP $*"; }
 summary() { say ""; say "one-application.sh: $npass passed, $nfail failed, $nskip skipped"; }
-T=$(mktemp -d "${TMPDIR:-/tmp}/nextgen-oneapp-d.XXXXXX")
+# A folder that could not be made stops the group: with T empty, the cleanup's copy would be of
+# the computer's root folder.
+T=$(mktemp -d "${TMPDIR:-/tmp}/nextgen-oneapp-d.XXXXXX") && [ -n "$T" ] && [ -d "$T" ] ||
+	{ say "FAIL D: no temporary folder could be made under ${TMPDIR:-/tmp}: set TMPDIR to a folder that exists"; exit 1; }
 PIDS=""
 # ONEAPP_KEEP=DIR keeps the run's own files there.
 cleanup() {
@@ -68,6 +71,7 @@ cleanup() {
 	sleep 0.3
 	for p in $PIDS; do kill -9 "$p" 2>/dev/null; done
 	wait 2>/dev/null
+	[ -n "$T" ] && [ -d "$T" ] || return 0
 	[ -n "${ONEAPP_KEEP:-}" ] && mkdir -p "$ONEAPP_KEEP" && cp -R "$T/." "$ONEAPP_KEEP/" 2>/dev/null
 	rm -rf "$T"
 }

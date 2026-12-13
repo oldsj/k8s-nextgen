@@ -22,6 +22,9 @@ import (
 	"fmt"
 	"net/netip"
 	"sort"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/agent/nodepath"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
@@ -29,6 +32,24 @@ import (
 
 // PathPort is the path's UDP port when the agent is given none (plans/release-12.md, decision 7).
 const PathPort = 51820
+
+// The cut tunnel's log line (plans/release-12.md, "Build log: the cut tunnel's log line"). Every
+// pathLookEvery the agent reads each applied peer's latest handshake from the device, and logs one
+// line when a peer in use passes no traffic and one when its handshake returns.
+//
+// WireGuard's own timers set the bounds. Every peer here has a persistent keepalive of 25 s
+// (nodepath.Keepalive), so the device sends to each peer at least that often, idle or not, and
+// the initiator of a session makes a new handshake once the session is 120 s old
+// (REKEY_AFTER_TIME): a working peer's latest handshake is not much older than 120 s plus one
+// keepalive. A session's keys are refused 180 s after its handshake (REJECT_AFTER_TIME), so a
+// peer whose latest handshake is older than pathCutAfter passes no packet at all. A peer with no
+// handshake yet was sent one at once, by the keepalive set when it was added, and one every 5 s
+// after (REKEY_TIMEOUT); with none pathNeverAfter after it was added, six have gone unanswered.
+const (
+	pathLookEvery  = 5 * time.Second
+	pathCutAfter   = 180 * time.Second
+	pathNeverAfter = 30 * time.Second
+)
 
 // pathInput is what this node's half of the path is built from, read under the agent's lock.
 type pathInput struct {
@@ -241,4 +262,142 @@ func sortTargets(ts []nodepath.Target) []nodepath.Target {
 		return nil
 	}
 	return out
+}
+
+// pathPeerFacts is what one look knows of one applied peer.
+type pathPeerFacts struct {
+	Name      string    // the peer's node
+	Key       string    // its public key
+	InUse     bool      // an instance here calls across to it or takes calls from it, or the gateway here sends to a backend there
+	Handshake time.Time // its latest handshake, as the device gives it; zero: never
+	Added     time.Time // when this process first applied it
+}
+
+// pathCut is a peer a look found cut: its node, and since when it has had no handshake.
+type pathCut struct {
+	Name  string
+	Since time.Time
+}
+
+// pathPeerCut is the verdict on one peer at now: whether it passes no traffic, and since when.
+// A peer not in use is never judged: with no call across, nothing is lost. A peer with a
+// handshake is cut once that handshake is older than pathCutAfter, since the handshake; one with
+// none is cut pathNeverAfter after it was added, since it was added.
+func pathPeerCut(f pathPeerFacts, now time.Time) (bool, time.Time) {
+	switch {
+	case !f.InUse:
+		return false, time.Time{}
+	case f.Handshake.IsZero():
+		if f.Added.IsZero() || now.Sub(f.Added) <= pathNeverAfter {
+			return false, time.Time{}
+		}
+		return true, f.Added
+	case now.Sub(f.Handshake) > pathCutAfter:
+		return true, f.Handshake
+	}
+	return false, time.Time{}
+}
+
+// pathCutLines is one look over the applied peers. was is the peers the last look found cut, by
+// key. It returns the lines to log, one for each peer whose verdict changed, and the peers cut
+// now, for the next look: a line is logged once a change, not once a look.
+func pathCutLines(was map[string]pathCut, peers []pathPeerFacts, now time.Time) ([]string, map[string]pathCut) {
+	var lines []string
+	cut := map[string]pathCut{}
+	seen := map[string]bool{}
+	stamp := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+	for _, f := range peers {
+		seen[f.Key] = true
+		c, since := pathPeerCut(f, now)
+		before, wasCut := was[f.Key]
+		switch {
+		case c && wasCut:
+			cut[f.Key] = before
+		case c && f.Handshake.IsZero():
+			cut[f.Key] = pathCut{f.Name, since}
+			lines = append(lines, fmt.Sprintf("path: peer %s has had no handshake since it was added at %s (%d s, past the bound of %d s): every call across between this node and node %s fails",
+				f.Name, stamp(since), int(now.Sub(since).Seconds()), int(pathNeverAfter.Seconds()), f.Name))
+		case c:
+			cut[f.Key] = pathCut{f.Name, since}
+			lines = append(lines, fmt.Sprintf("path: peer %s has had no handshake since %s (%d s, past the bound of %d s): every call across between this node and node %s fails",
+				f.Name, stamp(since), int(now.Sub(since).Seconds()), int(pathCutAfter.Seconds()), f.Name))
+		case wasCut && f.InUse:
+			lines = append(lines, fmt.Sprintf("path: peer %s has a handshake again at %s, after none since %s: calls across between this node and node %s pass again",
+				f.Name, stamp(f.Handshake), stamp(before.Since), f.Name))
+		case wasCut:
+			lines = append(lines, fmt.Sprintf("path: peer %s is no longer reported: no call across uses it now", f.Name))
+		}
+	}
+	var gone []string
+	for k, c := range was {
+		if !seen[k] {
+			gone = append(gone, c.Name)
+		}
+	}
+	sort.Strings(gone)
+	for _, n := range gone {
+		lines = append(lines, fmt.Sprintf("path: peer %s is no longer reported: it is not on the device now", n))
+	}
+	return lines, cut
+}
+
+// pathPeersOf is the facts of each peer of the applied description that the device lists. A peer
+// is in use when one of its allowed addresses is a caller or a call of an instance here, or a
+// node call of the gateway here. hs is each key's latest handshake (zero: never); added, when
+// this process first applied each key.
+func pathPeersOf(d *nodepath.Description, hs, added map[string]time.Time) []pathPeerFacts {
+	if d == nil {
+		return nil
+	}
+	used := map[netip.Addr]bool{}
+	for _, in := range d.Instances {
+		for _, t := range in.Callers {
+			used[t.Address] = true
+		}
+		for _, t := range in.Calls {
+			used[t.Address] = true
+		}
+	}
+	for _, t := range d.NodeCalls {
+		used[t.Address] = true
+	}
+	var out []pathPeerFacts
+	for i := range d.Peers {
+		pe := &d.Peers[i]
+		h, on := hs[pe.PublicKey]
+		if !on {
+			continue // not on the device: the apply's own lines say why
+		}
+		f := pathPeerFacts{Name: pe.Name, Key: pe.PublicKey, Handshake: h, Added: added[pe.PublicKey]}
+		for _, p := range pe.Allowed() {
+			if used[p.Addr()] {
+				f.InUse = true
+				break
+			}
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+// pathParseHandshakes reads `wg show DEVICE latest-handshakes`: on each line a key, a tab and a
+// time in seconds since the epoch, 0 for never.
+func pathParseHandshakes(out string) map[string]time.Time {
+	hs := map[string]time.Time{}
+	for _, l := range strings.Split(out, "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(l), "\t")
+		if !ok || k == "" {
+			continue
+		}
+		n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		if err != nil {
+			continue
+		}
+		var t time.Time
+		if n > 0 {
+			t = time.Unix(n, 0)
+		}
+		hs[k] = t
+	}
+	return hs
 }

@@ -21,6 +21,10 @@ package agent
 //     nothing (N.0); one whose last peer goes keeps its device with no peer (Not settled 2, (a)).
 //   - The gateway. A backend on another node is ready as the set says (Backend.ready, decision
 //     10) once an applied peer allows its address, and never before.
+//   - A cut tunnel. Every 5 s the rules goroutine reads each applied peer's latest handshake
+//     and logs one line when a peer in use has had none past the bound, and one when it has a
+//     handshake again (pathLook; the bounds and the verdict are in path.go). The node's report
+//     carries none of it: nextgen node still reads the path ready.
 //   - Stopping. A stopped agent leaves the device, its peers and the rules (they are the
 //     kernel's); S0102 and S0110 take them away with everything else, and S0110 the key too.
 
@@ -31,6 +35,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/agent/netns"
 	"github.com/oldsj/k8s-nextgen/internal/agent/nodepath"
@@ -53,6 +58,10 @@ type pathState struct {
 	applied string // the description this process last applied, as JSON; "": none
 	notes   string // the last notes logged
 	errNote string // the last failure logged
+	// The cut tunnel's log line (pathLook), under ag.rulesMu.
+	added   map[string]time.Time // each applied peer's key, to when this process first applied it
+	cut     map[string]pathCut   // the peers the last look found cut
+	lookErr string               // the last failure of a look logged
 }
 
 // pathPort is the device's UDP port.
@@ -231,6 +240,15 @@ func (ag *Agent) pathApply(d *nodepath.Description) {
 	}
 	b, _ := json.Marshal(d)
 	ag.path.applied = string(b)
+	added := map[string]time.Time{}
+	for _, pe := range d.Peers {
+		if t, ok := ag.path.added[pe.PublicKey]; ok {
+			added[pe.PublicKey] = t
+		} else {
+			added[pe.PublicKey] = time.Now()
+		}
+	}
+	ag.path.added = added
 	allowed := pathAllowed(d)
 	ag.mu.Lock()
 	ag.path.allowed = allowed
@@ -253,9 +271,40 @@ func (ag *Agent) pathRemove(code string) {
 		}
 	}
 	ag.path.applied = ""
+	ag.path.added, ag.path.cut = nil, nil
 	ag.mu.Lock()
 	ag.path.allowed = nil
 	ag.mu.Unlock()
+}
+
+// pathLook reads each applied peer's latest handshake from the device and logs one line for each
+// peer whose verdict changed (path.go, pathCutLines): a peer in use with no handshake past the
+// bound, and its handshake again. It runs every pathLookEvery from the rules goroutine, and
+// changes nothing on the machine. With no description applied by this process it reads nothing.
+func (ag *Agent) pathLook() {
+	ag.rulesMu.Lock()
+	defer ag.rulesMu.Unlock()
+	if ag.rulesOff || ag.path.applied == "" {
+		return
+	}
+	var d nodepath.Description
+	if err := json.Unmarshal([]byte(ag.path.applied), &d); err != nil || len(d.Peers) == 0 && len(ag.path.cut) == 0 {
+		return
+	}
+	out, err := exec.Command("wg", "show", nodepath.Device, "latest-handshakes").Output()
+	if err != nil {
+		if m := err.Error(); m != ag.path.lookErr {
+			ag.path.lookErr = m
+			ag.logf("path: the peers' handshakes could not be read (wg show %s latest-handshakes: %v); tried again in %s", nodepath.Device, err, pathLookEvery)
+		}
+		return
+	}
+	ag.path.lookErr = ""
+	lines, cut := pathCutLines(ag.path.cut, pathPeersOf(&d, pathParseHandshakes(string(out)), ag.path.added), time.Now())
+	for _, l := range lines {
+		ag.logf("%s", l)
+	}
+	ag.path.cut = cut
 }
 
 // pathReady is a backend's readiness for the gateway. A backend on another node carries it in

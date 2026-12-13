@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/agent/nodepath"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
@@ -173,5 +174,84 @@ func TestPathLeavesOutWhatItCannotApply(t *testing.T) {
 		if !strings.Contains(n, s) {
 			t.Errorf("no note says %q:\n%s", s, n)
 		}
+	}
+}
+
+// The cut tunnel's log line (path.go): peer facts in, a verdict out, and one line a change.
+func TestPathCutVerdict(t *testing.T) {
+	t0 := time.Unix(1_800_000_000, 0)
+	for _, c := range []struct {
+		why   string
+		f     pathPeerFacts
+		now   time.Time
+		cut   bool
+		since time.Time
+	}{
+		{"in use, a handshake 100 s ago", pathPeerFacts{InUse: true, Handshake: t0, Added: t0}, t0.Add(100 * time.Second), false, time.Time{}},
+		{"in use, a handshake 180 s ago, the bound itself", pathPeerFacts{InUse: true, Handshake: t0, Added: t0}, t0.Add(pathCutAfter), false, time.Time{}},
+		{"in use, a handshake 181 s ago", pathPeerFacts{InUse: true, Handshake: t0, Added: t0}, t0.Add(181 * time.Second), true, t0},
+		{"idle, a handshake an hour ago", pathPeerFacts{Handshake: t0, Added: t0}, t0.Add(time.Hour), false, time.Time{}},
+		{"in use, none, added 30 s ago", pathPeerFacts{InUse: true, Added: t0}, t0.Add(pathNeverAfter), false, time.Time{}},
+		{"in use, none, added 31 s ago", pathPeerFacts{InUse: true, Added: t0}, t0.Add(31 * time.Second), true, t0},
+		{"idle, none, added an hour ago", pathPeerFacts{Added: t0}, t0.Add(time.Hour), false, time.Time{}},
+	} {
+		cut, since := pathPeerCut(c.f, c.now)
+		if cut != c.cut || !since.Equal(c.since) {
+			t.Errorf("%s: got cut %v since %v, want %v since %v", c.why, cut, since.UTC(), c.cut, c.since.UTC())
+		}
+	}
+}
+
+func TestPathCutLines(t *testing.T) {
+	t0 := time.Unix(1_800_000_000, 0)
+	// node-1 as tInput has it, in use with node-2 (i2 calls i1; the gateway sends to w2), and a
+	// peer node-3 that nothing here calls or is called by.
+	in := tInput()
+	in.Peers = append(in.Peers, nodeproto.Peer{Name: "node-3", PublicKey: tKey3, Endpoint: "192.0.2.3:51820", NodeAddress: tN3.String()})
+	d := mustDesc(t, in)
+	added := map[string]time.Time{tKey2: t0.Add(-10 * time.Second), tKey3: t0.Add(-10 * time.Second)}
+	facts := pathPeersOf(d, pathParseHandshakes(tKey2+"\t1800000000\n"+tKey3+"\t1800000000\n"), added)
+	if len(facts) != 2 || !facts[0].InUse || facts[1].InUse || !facts[0].Handshake.Equal(t0) {
+		t.Fatalf("the facts: node-2 in use with its handshake at t0, node-3 idle: %+v", facts)
+	}
+	look := func(was map[string]pathCut, facts []pathPeerFacts, now time.Duration) ([]string, map[string]pathCut) {
+		return pathCutLines(was, facts, t0.Add(now))
+	}
+	one := func(step string, lines []string, want string) {
+		t.Helper()
+		if len(lines) != 1 || !strings.Contains(lines[0], want) {
+			t.Fatalf("%s: want one line with %q, got %q", step, want, lines)
+		}
+	}
+	lines, cut := look(nil, facts, 100*time.Second)
+	if len(lines) != 0 || len(cut) != 0 {
+		t.Fatalf("at 100 s: %q %v", lines, cut)
+	}
+	// Past the bound: one line for node-2, which is in use, and none for node-3, which is not.
+	lines, cut = look(cut, facts, 181*time.Second)
+	one("at 181 s", lines, "path: peer node-2 has had no handshake since 2027-01-15T08:00:00Z (181 s, past the bound of 180 s): every call across between this node and node node-2 fails")
+	// Once a change, not once a look.
+	if lines, cut = look(cut, facts, 186*time.Second); len(lines) != 0 || cut[tKey2].Name != "node-2" {
+		t.Fatalf("at 186 s, still cut: %q %v", lines, cut)
+	}
+	// The handshake returns.
+	back := pathPeersOf(d, pathParseHandshakes(tKey2+"\t1800000190\n"+tKey3+"\t1800000000\n"), added)
+	lines, cut = look(cut, back, 192*time.Second)
+	one("at 192 s", lines, "path: peer node-2 has a handshake again at 2027-01-15T08:03:10Z, after none since 2027-01-15T08:00:00Z: calls across between this node and node node-2 pass again")
+	if len(cut) != 0 {
+		t.Fatalf("after the handshake, still cut: %v", cut)
+	}
+	// A peer that never answered, counted from when it was added.
+	never := pathPeersOf(d, pathParseHandshakes(tKey2+"\t0\n"+tKey3+"\t0\n"), added)
+	if lines, _ = look(nil, never, 20*time.Second); len(lines) != 0 {
+		t.Fatalf("30 s after it was added, the bound itself: %q", lines)
+	}
+	lines, cut = look(nil, never, 21*time.Second)
+	one("31 s after it was added", lines, "path: peer node-2 has had no handshake since it was added at 2027-01-15T07:59:50Z (31 s, past the bound of 30 s)")
+	// A cut peer that leaves the device is said once more, and then not at all.
+	lines, cut = look(cut, nil, 40*time.Second)
+	one("gone", lines, "path: peer node-2 is no longer reported")
+	if len(cut) != 0 {
+		t.Fatalf("a peer gone is still cut: %v", cut)
 	}
 }

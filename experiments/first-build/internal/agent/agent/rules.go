@@ -4,6 +4,7 @@ package agent
 
 import (
 	"net/netip"
+	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/agent/netns"
 	"github.com/oldsj/k8s-nextgen/internal/agent/nodepath"
@@ -26,11 +27,20 @@ func (ag *Agent) rulesLater() {
 	}
 }
 
-// rulesLoop runs for the life of the process once welcomed.
+// rulesLoop runs for the life of the process once welcomed. Between rebuilds, every
+// pathLookEvery, it reads the path's peers' handshakes (pathLook), which changes nothing; its
+// timer is slower than the gateway's 0.5 s and the session's 50 ms.
 func (ag *Agent) rulesLoop() {
-	for range ag.rulesc {
-		if err := ag.rulesNow(); err != nil {
-			ag.logf("rules: %v", err)
+	look := time.NewTicker(pathLookEvery)
+	defer look.Stop()
+	for {
+		select {
+		case <-ag.rulesc:
+			if err := ag.rulesNow(); err != nil {
+				ag.logf("rules: %v", err)
+			}
+		case <-look.C:
+			ag.pathLook()
 		}
 	}
 }

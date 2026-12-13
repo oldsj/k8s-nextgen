@@ -1556,3 +1556,129 @@ The stop of the old copy on M with its stop grace and the start on N with the vo
 - **The finding:** a placed workload given a mount of a pinned volume fixed on another node, or fixed nowhere, was restarted where it was (data safety: a volume the store has on one node, mounted on another).
 - **What changed:** the revision's restart in `internal/controllers/instances.go`, above.
 - **The check that failed before and passes after:** `scripts/second-place.sh`, V.1 to V.3, with `NEXTGEN` unset. Before, shown by the break below: `FAIL in step "V.1 …": v1 is at generation 2 on node b, want a, where va1 is fixed: it was restarted where it was`.
+
+## Build log: the cut tunnel's log line
+
+A fix in the node's agent for "Build log: X", "Found" 1: nothing said the tunnel between two nodes is cut. It builds S0's first assumption, which took Not settled 1 as (a): the agent logs a peer with no handshake. No seed or protocol change. **Built and tested on the laptop only.** The real step is written into X.2 of `scripts/second-disagree.sh` and has not run on two machines.
+
+### Fix round
+
+- **The finding** ("Build log: X", "Found" 1): with UDP 51820 cut both ways and the node link up, every call across failed, no diagnosis opened, neither agent logged anything but "no change", and `nextgen node node-2` read the path `ready`.
+- **What changed:** each agent logs one line when a peer in use has had no handshake past the bound, and one when its handshake returns.
+- **The check that failed before and passes after:** X.2 of `scripts/second-disagree.sh` now requires both lines on both agents; on the tree before this fix it would fail, since no such line exists (by reading: not run). On the laptop, `go test -count=1 -run TestPathCut ./internal/agent/agent/`: the two new tests fail under the break below and pass on the fixed tree.
+
+### What was built
+
+- **`internal/agent/agent/path.go`** (any system, so its test runs on the laptop). The bounds and the pure functions that decide, from facts that touch no machine:
+  - `pathPeerCut`: one peer's facts (in use or not, its latest handshake, when this process first applied it) and the time in; whether it passes no traffic, and since when, out.
+  - `pathCutLines`: one look over every applied peer, given the peers the last look found cut; the lines to log, one for each peer whose verdict changed, and the peers cut now. A line is logged once a change, not once a look.
+  - `pathPeersOf`: the facts of each peer of the applied description that the device lists, with whether it is in use.
+  - `pathParseHandshakes`: the output of `wg show nextgen-wg latest-handshakes`.
+- **`internal/agent/agent/pathnode.go`** (Linux). `pathLook` reads the handshakes with one `wg show` and logs the lines, under the rules' lock; with no description applied by this process it reads nothing. `pathApply` records when each peer's key was first applied by this process; `pathRemove` forgets it and the cut peers. A failed read of the handshakes is logged once a change.
+- **`internal/agent/agent/rules.go`.** The rules goroutine calls `pathLook` every 5 s between rebuilds. The timer is new and slower than the agent's existing ones (the gateway's 0.5 s, the session's 50 ms). It is the only loop that runs on every node: a node with no gateway rebuilds its rules only on a change, so the rebuild alone would never look.
+- **`internal/agent/agent/path_test.go`** gains `TestPathCutVerdict` (seven cases of facts in, verdict out) and `TestPathCutLines` (a peer in use and an idle one, both with a handshake at t0: nothing at 100 s; one line for the peer in use at 181 s and none for the idle one; nothing more at 186 s; one line when the handshake returns; a peer never answered, nothing at 30 s after it was added and one line at 31 s; a cut peer that leaves the device, one line and then nothing).
+- **`scripts/second-disagree.sh`, X.2 only.** The cut is held at least 60 s, as before, and then until both agents have logged that the tunnel is cut, up to 200 s. After the cut ends it waits up to 45 s for each agent's line that the handshake is back. Each line is read from the agent's journal with its time, and the notes print it and after how long. X.2 now passes only when both agents logged exactly one line that the tunnel is cut while it lasted and one that the handshake is back, besides what it required before. Its `PASS` line is word for word as before.
+
+### The bound, and why
+
+WireGuard's own timers set it. Every peer on a node has a persistent keepalive of 25 s (`nodepath.Keepalive`, slice N0), so the device sends to each peer at least that often, idle or not, and the side that began a session makes a new handshake once the session is 120 s old (REKEY_AFTER_TIME). A working peer's latest handshake is therefore not much older than 120 s plus one keepalive; "Build log: X" saw handshakes about 94 s old before its cut. A session's keys are refused 180 s after its handshake (REJECT_AFTER_TIME), so past 180 s no packet passes at all.
+
+- **A peer with a handshake** is cut once its latest handshake is older than **180 s**, and the line says since that handshake. Past it the claim "every call across fails" is certain, not inferred.
+- **A peer with no handshake yet** is cut **30 s** after this process first applied it, and the line says since then. Adding a peer with a keepalive sends a handshake at once, and one is retried every 5 s (REKEY_TIMEOUT), so six have gone unanswered.
+- **The look** is every 5 s, so a line comes up to 5 s after its bound.
+
+The cost of the certain bound: a cut is said between 35 s and 185 s after it begins, depending on how old the handshake was when it began. A tighter bound, such as 150 s, would say it sooner but rests on the keepalive's timing rather than the protocol's refusal.
+
+### A peer in use, and an idle one
+
+A peer is **in use** when one of its allowed addresses (its node's address or an instance there) is a caller or a call of an instance on this node, or a node call of this node's gateway: what the applied description already holds. Only a peer in use is reported.
+
+What could not be told: with a keepalive on every peer, the device's transfer counters grow on an idle peer too, and an idle peer has a fresh handshake as often as a busy one, so neither tells wanted from idle. The declaration does, and it is what the brief asks for. What the agent cannot tell is whether an instance actually tried a call during the cut: a peer in use whose calls are all quiet is still reported, which is right here, since with the keepalive a stale handshake means the tunnel is down whatever is sent. An idle peer whose tunnel is cut is not reported at all.
+
+### The lines, exactly
+
+```text
+path: peer node-2 has had no handshake since 2027-01-15T08:00:00Z (181 s, past the bound of 180 s): every call across between this node and node node-2 fails
+path: peer node-2 has had no handshake since it was added at 2027-01-15T07:59:50Z (31 s, past the bound of 30 s): every call across between this node and node node-2 fails
+path: peer node-2 has a handshake again at 2027-01-15T08:03:10Z, after none since 2027-01-15T08:00:00Z: calls across between this node and node node-2 pass again
+path: peer node-2 is no longer reported: no call across uses it now
+path: peer node-2 is no longer reported: it is not on the device now
+```
+
+The last two close a reported cut when the peer stops being in use or leaves the device, so that the log's last word on a peer is not a cut that no one watches.
+
+### What X.2 should print on two machines
+
+```sh
+NODEPATH_A_SSH=<first machine> NODEPATH_B_SSH=<second machine> NODEPATH_SSH_CONFIG=<file> bash scripts/second-disagree.sh
+```
+
+X.1, X.3, X.4 and X.5 as before. X.2's notes, with the figures expected from the timers and "Build log: X":
+
+- the cut held between 60 s and 200 s, longer than before; node-2 in session at every read, page ready at every read, every call from cli to srv failed;
+- `what said so: agent log: …`, the first line found, where before it printed nothing;
+- `node-1's agent said the tunnel is cut S s after the cut began: path: peer node-2 has had no handshake since T (A s, past the bound of 180 s): every call across between this node and node node-2 fails`, with S between 35 and 190 and A between 180 and 190; the same for node-2's agent naming peer node-1, within about 5 s of node-1's, since both ends share one handshake;
+- `lines that the tunnel is cut while it lasted: node-1's agent 1, node-2's 1 (one a change, not one a look); nextgen node node-2 reads path 'ready', since the node's report carries none of it`;
+- each device's last handshake when the cut ended, over 180 s old;
+- the cut's end to cli's call answering again, about 1 s;
+- `node-1's agent said the handshake is back S s after the cut's end: path: peer node-2 has a handshake again at …`, and the same for node-2's naming node-1, each S under about 6 s: X.2's own calls start a handshake at once, and the look adds up to 5 s;
+- then, word for word as before: `PASS X.2 the tunnel cut with the control connection up: the node stays in session and reports; calls across fail; what says so, and after how long, is printed`.
+
+The script runs up to about 140 s longer than before.
+
+### Differences from the brief, and why
+
+- **The laptop test is `go test`, not a script step.** A script step would sit outside X.2's block, the only part of the script held.
+- **X.2 now requires the lines.** Before, it passed when nothing said so; a pass that did not need the fix would not test it. The cut is held longer so that the line can come.
+- **`nextgen node NAME` is unchanged** and still reads the path `ready` during a cut: carrying this would need a protocol field. A diagnosis (R0118 with "no handshake from node X since T", Not settled 1 (b)) is left to the rewrite.
+
+### Pins
+
+Unmoved, from a build of `cmd/nextgen` on this tree:
+
+```text
+$ nextgen debug seed --check
+ok sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b
+$ nextgen debug protocol --check
+ok sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92
+```
+
+### Results
+
+On the laptop only, each once, with `NEXTGEN` unset:
+
+- `go test -count=1 -v -run TestPath ./internal/agent/agent/`: seven tests pass, the five of slice N and `TestPathCutVerdict` and `TestPathCutLines`.
+- `GOOS=linux go build ./...` and `GOOS=linux go vet ./internal/agent/...`: clean. `gofmt -l cmd internal` prints nothing. `bash -n` and `shellcheck -S warning` on `scripts/second-disagree.sh`: clean.
+- X.2's reading of the journal (`x2lines` with its patterns), run on the laptop against a made-up journal in the `short-unix` format: the line that the tunnel is cut found with its time, counted once, the line that the handshake is back found, and nothing from before the cut.
+- `scripts/precheck.sh scripts/second-disagree.sh`: build, vet, imports, `stage1`, `stage1-symlink` and `second-disagree` (its `SKIP`, with no machines named) passed; `PRECHECK PASS (logs removed)`.
+- `scripts/second-peers.sh`: `8 of 8 passed`. `scripts/second-place.sh`: `16 of 16 passed`.
+
+**The break,** at the function level: the handshake's age taken out of `pathPeerCut`, so that only a peer that never had a handshake is judged cut. `go test -count=1 -run TestPath ./internal/agent/agent/`:
+
+```text
+--- FAIL: TestPathCutVerdict (0.00s)
+    path_test.go:200: in use, a handshake 181 s ago: got cut false since 0001-01-01 00:00:00 +0000 UTC, want true since 2027-01-15 08:00:00 +0000 UTC
+--- FAIL: TestPathCutLines (0.00s)
+    path_test.go:232: at 181 s: want one line with "path: peer node-2 has had no handshake since 2027-01-15T08:00:00Z (181 s, past the bound of 180 s): every call across between this node and node node-2 fails", got []
+FAIL
+```
+
+The five older path tests still passed. `path.go` was restored from its copy and compared byte for byte, and the tests passed again. On two machines the same break should fail X.2 alone, with no line that the tunnel is cut on either agent.
+
+### Limits
+
+- **Nothing here has run on a kernel.** The reading of `wg show nextgen-wg latest-handshakes`, the journal's lines and the timings above are from the code and WireGuard's documented timers.
+- **The page and `nextgen node` still read ready.** Only the agents' logs say so; a person must read `journalctl -u nextgen-agent` on a node.
+- **A cut is said 35 s to 185 s after it begins.**
+- **A peer cut in one direction only, or one that loses some packets,** is said only if no handshake gets through for 180 s.
+- **A restarted agent** counts a peer that never had a handshake from its own first apply, and forgets what it had reported: a cut still there is said again past the bound.
+- **A node cut from the control plane** looks at its peers just the same: the look is in the rules goroutine, not the session.
+
+### Assumptions, each new: for the owner to overturn
+
+1. **The bound is 180 s for a peer that has had a handshake, WireGuard's REJECT_AFTER_TIME, and 30 s for one that never had** (code).
+2. **"In use" is read from the applied description**, not from counters or attempts: a caller, a call or a node call across names one of the peer's addresses (code).
+3. **The look is every 5 s,** on a new timer in the rules goroutine (code).
+4. **A reported cut is closed by a line when the peer stops being in use or leaves the device** (code).
+5. **X.2 holds the cut until both agents say so, up to 200 s, and requires the lines** to pass (code).
+6. **No diagnosis and no report field**: the page reads ready during a cut until the rewrite (design; the brief's).

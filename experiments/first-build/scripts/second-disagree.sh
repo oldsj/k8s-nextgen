@@ -398,12 +398,26 @@ until [ "$(pageget)" = "$MARK" ] && [ "$(fetch home cli http://srv:8080/)" = srv
 
 # ---- X.2 ----------------------------------------------------------------------------------------
 step "X.2 the tunnel cut, the control connection up"
+# Each agent logs one line when a peer in use has had no handshake past the bound, and one when
+# it has a handshake again (plans/release-12.md, "Build log: the cut tunnel's log line"). The cut
+# is held at least B_X2_SAYS and until both agents have said so, up to B_X2_LINE.
+B_X2_LINE=200 # the cut's start to each agent's line: a session's keys are refused 180 s after its handshake, and the agent looks every 5 s
+B_X2_BACK=45  # the cut's end to each agent's line that the handshake is back: a keepalive every 25 s, a look every 5 s
+CUTRE=' path: peer [^ ]+ has had no handshake'
+BACKRE=' path: peer [^ ]+ has a handshake again'
+# x2lines A|B SECS MS: the agent's lines from MS on (its own clock), read from epoch SECS, each as "MS LINE"
+x2lines() {
+	"ssh$1" "sudo -n journalctl -u nextgen-agent.service --since @$2 -o short-unix 2>/dev/null" |
+		sed -n 's/^\([0-9]*\)\.\([0-9][0-9][0-9]\)[0-9]* [^ ]* [^ ]*: /\1\2 /p' | while read -r ms l; do
+		[ "$ms" -ge "$3" ] && printf '%s %s\n' "$ms" "$l"
+	done
+}
 SESS0=$(nx node node-2 --field session)
 TC=$(dB cut udp 51820 "$ADDR_A") || die "the cut on B"
 TCA=$((TC - OFF))
-stay=0 polls=0 rdy=0 fail=0 tries=0 gwok=0 SAYS="" SAYST=""
-end=$((SECONDS + B_X2_SAYS))
-while [ $SECONDS -lt $end ]; do
+stay=0 polls=0 rdy=0 fail=0 tries=0 gwok=0 SAYS="" SAYST="" CLA="" CLB=""
+end=$((SECONDS + B_X2_SAYS)) last=$((SECONDS + B_X2_LINE))
+while [ $SECONDS -lt $end ] || { [ $SECONDS -lt $last ] && { [ -z "$CLA" ] || [ -z "$CLB" ]; }; }; do
 	s=$(nx node node-2 --field session) e=$(nx node node-2 --field expires_in_ms)
 	polls=$((polls + 1))
 	[ "$s" = "$SESS0" ] && [ "${e:-0}" -gt 0 ] && stay=$((stay + 1))
@@ -420,17 +434,27 @@ while [ $SECONDS -lt $end ]; do
 		lb=$(dB log $((TC / 1000)) | grep -E '^path: ' | grep -v 'no change' | head -2)
 		[ -n "$la$lb" ] && [ -z "$SAYS" ] && { SAYS="agent log: A '$la' B '$lb'"; SAYST=$(dA ms); }
 	fi
+	[ -n "$CLA" ] || CLA=$(x2lines A $((TCA / 1000)) "$TCA" | grep -E "$CUTRE" | head -1)
+	[ -n "$CLB" ] || CLB=$(x2lines B $((TC / 1000)) "$TC" | grep -E "$CUTRE" | head -1)
 	sleep 1
 done
 TE=$(dA ms)
 HA=$(dA hs | cut -f2) HB=$(dB hs | cut -f2) NA=$(dA ms) NB=$(dB ms)
 PATHF=$(nx node node-2 --field path)
+NCA=$(x2lines A $((TCA / 1000)) "$TCA" | grep -cE "$CUTRE") NCB=$(x2lines B $((TC / 1000)) "$TC" | grep -cE "$CUTRE")
 TU=$(dB uncut) || die "ending the cut on B"
+SU=$SECONDS
 back=""
 end=$((SECONDS + 60))
 while [ $SECONDS -lt $end ]; do
 	[ "$(fetch home cli http://srv:8080/)" = srv ] && { back=$(dB ms); break; }
 	sleep 0.5
+done
+BLA="" BLB=""
+while [ $SECONDS -lt $((SU + B_X2_BACK)) ] && { [ -z "$BLA" ] || [ -z "$BLB" ]; }; do
+	[ -n "$BLA" ] || BLA=$(x2lines A $(((TU - OFF) / 1000)) $((TU - OFF)) | grep -E "$BACKRE" | head -1)
+	[ -n "$BLB" ] || BLB=$(x2lines B $((TU / 1000)) "$TU" | grep -E "$BACKRE" | head -1)
+	[ -n "$BLA" ] && [ -n "$BLB" ] || sleep 1
 done
 note "the cut, on B for UDP 51820 to and from A, held $(secs $((TE - TCA))) s (the session's expiry is 30 s): node-2 in session $SESS0 with time left at $stay of $polls reads; page ready at $rdy of $polls; cli's calls to srv failed $fail of $tries; the page through node-1's gateway answered $gwok of $polls"
 if [ -n "$SAYS" ]; then
@@ -440,7 +464,17 @@ else
 fi
 note "each device's last handshake when the cut ended: node-1's $(((NA / 1000) - ${HA:-0})) s ago, node-2's $(((NB / 1000) - ${HB:-0})) s ago (nextgen debug path show prints it)"
 [ -n "$back" ] && note "the cut's end to cli's call answering again: $(secs $((back - TU))) s" || note "cli's call did not answer within 60 s of the cut's end"
-if [ "$stay" = "$polls" ] && [ "$polls" -ge 5 ] && [ "$rdy" = "$polls" ] && [ "$fail" = "$tries" ] && [ "$tries" -ge 5 ] && [ -n "$back" ]; then
+[ -n "$CLA" ] && note "node-1's agent said the tunnel is cut $(secs $((${CLA%% *} - TCA))) s after the cut began: ${CLA#* }" ||
+	note "node-1's agent logged no line that the tunnel is cut in $(secs $((TE - TCA))) s (the bound is $B_X2_LINE s)"
+[ -n "$CLB" ] && note "node-2's agent said the tunnel is cut $(secs $((${CLB%% *} - TC))) s after the cut began: ${CLB#* }" ||
+	note "node-2's agent logged no line that the tunnel is cut in $(secs $((TE - TCA))) s (the bound is $B_X2_LINE s)"
+note "lines that the tunnel is cut while it lasted: node-1's agent $NCA, node-2's $NCB (one a change, not one a look); nextgen node node-2 reads path '$PATHF', since the node's report carries none of it"
+[ -n "$BLA" ] && note "node-1's agent said the handshake is back $(secs $((${BLA%% *} + OFF - TU))) s after the cut's end: ${BLA#* }" ||
+	note "node-1's agent logged no line that the handshake is back within $B_X2_BACK s of the cut's end"
+[ -n "$BLB" ] && note "node-2's agent said the handshake is back $(secs $((${BLB%% *} - TU))) s after the cut's end: ${BLB#* }" ||
+	note "node-2's agent logged no line that the handshake is back within $B_X2_BACK s of the cut's end"
+if [ "$stay" = "$polls" ] && [ "$polls" -ge 5 ] && [ "$rdy" = "$polls" ] && [ "$fail" = "$tries" ] && [ "$tries" -ge 5 ] && [ -n "$back" ] &&
+	[ -n "$CLA" ] && [ -n "$CLB" ] && [ "$NCA" = 1 ] && [ "$NCB" = 1 ] && [ -n "$BLA" ] && [ -n "$BLB" ]; then
 	pass "X.2 the tunnel cut with the control connection up: the node stays in session and reports; calls across fail; what says so, and after how long, is printed"
 else
 	bad "X.2 (above)"

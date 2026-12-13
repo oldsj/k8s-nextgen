@@ -623,3 +623,127 @@ It listed the three ended diagnoses. The code was put back, and the script passe
 - Kinds other than the workload, as Limits says.
 - A tenant with many open diagnoses: the cost is three reads for each, and no figure was taken.
 - A diagnosis carried over a restart or a restore ("not known").
+
+## Build log: M, the tooling
+
+Built on `6edcb4e`, release 12 (open), node protocol 16. One builder in its own worktree; nothing committed. This pass builds slice M's tools only, on the laptop against a made-up machine. No machine was made or used, nothing ran over ssh, and the measurement already running against a live install was not touched: its processes, its settings and its folder were left alone. No Go file changed; no seed, protocol or release change.
+
+### What was built
+
+- **`scripts/measure.sh`, the sampler**, still one read-only shell a sample, now reads:
+  - **PSS beside RSS** for the server, the agent and the gateway, from each process's `/proc/PID/smaps_rollup` (root, or `sudo -n`, for another user's process). A process whose PSS cannot be read is named in a `sample unreadable` line and its PSS is left out, never written as 0.
+  - **The supervisors and restic** as two groups: their number, summed RSS, PSS and CPU, and an identity made of their pids, so CPU is taken between two samples only of the same set. restic is found by its executable's name; it runs only during a backup or a restore.
+  - **Each sandbox by its cgroup**, as before (`memory.current`, `memory.peak`, `cpu.stat`), named from `record.json`, now with the summed PSS of the processes in it, so the database, the cache and the application are apart. A count of the sandboxes found is written beside the supervisors' count.
+  - **The machine's CPU**, busy and total, from the first line of `/proc/stat`, so the report gives the share of all cores in use.
+  - **Disk by part**: the store, its log, its database and snapshots (as before); the image cache (the pulled blobs); the unpacked roots (`exec/` in the agent's folder) and restic's cache (`restic-cache/`), each also by itself, while `disk:agent-dir` keeps the meaning it had; the journal (`/var/log/journal` or `/run/log/journal`); each volume's size and use; the group's size and free room; and **the room a backup's snapshot takes while it stands**: `lvs` on the group, for each `ngsnap-*` volume the room it was given and the share of it the volume's writes used (`internal/agent/volume/snapshot.go`).
+  - **A sample every ten seconds from a note until ten minutes after it** (`SAMPLE_DENSE_EVERY`, 10; `SAMPLE_DENSE_FOR`, 600; 0 turns it off). The sampler sees a note by the size of `interventions.tsv`, within one dense interval, and takes the first sample at once. A dense sample is light: no `du`, no `log verify`, no executable hash, so the sampler's own work stays small while it watches. Each sample records `every_s` as the seconds until the next one, and `light`.
+  - `MEASURE_CGROUP` (the cgroup mount, `/sys/fs/cgroup`) and `MEASURE_FAKE_ROOT` (for the selftest only: read `/proc`, the cgroup mount and the journal under a made-up machine's folder).
+  - The watchdog of each sample now ends its own `sleep`. Before, each sample left a `sleep 120` behind until it ran out; at one sample every ten seconds that would have been twelve at once.
+- **`scripts/measure_report.py`**, reading the same three files:
+  - Memory rows give `rss`, `pss` and `cgroup` where a sample has them; CPU as before; the machine's CPU busy, as a share of all cores; restic among the components; for each volume group, the largest snapshot room given and used. A sampler gap is now judged by the larger of the two samples' own intervals, so the change between dense and sparse samples is not a gap.
+  - **AROUND EACH NOTE**: for the 600 s after each note (`--around`), the machine's least memory left, each component's largest PSS (or cgroup), and the snapshots' largest room.
+  - **`--states`**: the one table across the states that `measure-app.sh` marks with the notes `state NAME begin` and `state NAME end`. Memory for each component, median after the first `--settle` seconds (600, the dense time) and the largest in the state; CPU, the mean share of one core after the settle and the largest between two samples; the machine's memory left and its CPU busy; disk at the state's last sample; for each probed label, the seconds not answered in the state and the longest outage; in the state `backup`, each run the agent's journal reported (its seconds, the bytes added at the target and the bytes read), the largest memory of the agent and of restic, and the largest snapshot room; and a LARGEST list, the three largest memory and disk figures, as candidates for M.5. A `~` marks a figure taken before the settle because the state was shorter.
+  - **`--check-sample first|last`**: M.1's check of one full sample, the first taken while an instance ran when there is one. It names every figure that is missing, empty or `-`, every `sample unreadable` line, an agent with no unit of its own, and a count of sandboxes that differs from the count of supervisors.
+  - A `sample.tsv` written before this change reads the same. Its rows keep the wording they had.
+- **`scripts/measure-app.sh`** (new):
+  - `run [STATE...]` drives the states in order, each between two notes: `rest`; `app` (`APP_UP` on the node); `use` (`LOAD_CMD` on the laptop for the state, then ended); `more` (`MORE_UP`); `backup` (`BACKUP_UP` at its start and `BACKUP_DOWN` at its end, and the agent's journal lines `backup run ... done:` kept in `app-backup.tsv`); `restart-server`, `restart-agent`, `restart-gateway` (`systemctl restart`, `RESTARTS=1`); `reboot` (`REBOOT=1`); `setting` (`SETTING_CHANGE`); `upgrade` (`UPGRADE`). Thirty minutes each (`STATE_SECONDS`), ten for the last six (`RESTART_SECONDS`). A state whose variable is not set prints `SKIP state NAME: VARIABLE is not set`. It refuses to start unless the measurement's prober and sampler are running in the same folder, and it refuses a missing `MEASURE_OUT`, so it never writes into the tool's default folder. It ends by printing the table.
+  - `table [--tsv]`: the one table, from the output folder alone.
+  - `check`: M.1 to M.5, each PASS line word for word from this plan, each SKIP with its reason when its machine, state or file is missing, FAIL with what is missing.
+  - `selftest`, on the laptop, no machine: a made-up machine of release 12 under a temporary folder (its `/proc` with nine processes, its cgroups with two running sandboxes and one ended, the build's folders with files of known sizes, a backup running with its snapshot), with stand-ins for the commands a Linux machine has and the laptop lacks (`ps`, `du -b`, `find -printf`, `df --output`, `date +%3N`, `vgs`, `lvs`, `sha256sum`, `getconf`). The sampler runs by `/bin/bash` against it through `MEASURE_SSH="env PATH=..."`. 43 checks, below.
+
+### Files
+
+`scripts/measure.sh`, `scripts/measure_report.py`, `scripts/measure-app.sh` (new), this log. Nothing else.
+
+### Differences from the plan, and why
+
+- **`scripts/one-application.sh` is not created.** This pass held only the three files above and this log. M's PASS lines print from `scripts/measure-app.sh check`, which exits 1 when a step fails. The supervisor joins it to the piece's script as M's block, one line: `bash scripts/measure-app.sh ${MEASURE_SETTINGS:+-c "$MEASURE_SETTINGS"} check`, with its SKIP lines as they are.
+- **The prober runs where `measure.sh` runs.** The plan names a prober on `D`. `measure-app.sh` reads `probe.tsv` wherever it was written; on the walk's machines, run the measurement on `D` or on the laptop, which reaches `N` the same way for this purpose. Nothing here starts a prober on another machine.
+- **Bytes sent are restic's bytes added**, read from the agent's own line at the end of each run (`internal/agent/agent/backup.go:390`), with its seconds. No figure of bytes on the wire is taken.
+- **M.5 needs a person.** The table prints the largest figures; which are avoidable, and what removes each, is written by a person into `MEASURE_OUT/avoidable.tsv`, three lines of `FIGURE<TAB>WHAT WOULD REMOVE IT`, and `check` prints them under its PASS line.
+- **The application, the five more, the load and the fill are commands given by variables.** `examples/tasks/` and `scripts/oneapp/fill.py` are W0's and do not exist yet.
+- **Dense samples are light**, and the table's medians start after the first ten minutes of each state, so the dense samples near the note do not outweigh the state.
+
+### Results
+
+From `experiments/first-build` on the laptop, `MEASURE_SSH`, `MEASURE_OUT` and `APP_SSH` unset, `TMPDIR` in a scratch folder:
+
+- `bash -n` on both scripts, `shellcheck scripts/measure.sh scripts/measure-app.sh`: clean. The sampler taken out of its heredoc: `bash -n` clean; `shellcheck -s bash -e SC2086,SC2046`: one info note, SC2016, on an awk program in single quotes, which is meant. `python3 -I -m py_compile scripts/measure_report.py`: ok.
+- `bash scripts/measure-app.sh selftest`: `measure-app selftest: PASS`, 43 checks. They are:
+  - one full sample of the made-up machine with no error, and in it: the server's PSS 30 MiB beside its RSS 40 MiB; the agent's unit cgroup; two supervisors with their PSS summed; restic during the backup, one process, PSS 50 MiB; each sandbox by its cgroup and named from `record.json`; a sandbox's PSS the sum of its sandbox and gofer processes; the ended execution's empty cgroup left out; two sandboxes, as many as supervisors; the machine's CPU, 3000 busy ticks of 53400; the unpacked roots, restic's cache, the agent's folder as before, the image cache, the journal and the store's log, each to the byte; the last index from `log verify`; a volume's size and use; the snapshot, one, 64 MiB given and 8 MiB used; `agent drain` and a `grep` not counted; M.1's check passes on it, 69 figures asked;
+  - the plan's break as a setting: with `MEASURE_CGROUP=/no/such/cgroup`, M.1's check fails and its first line is `M.1 empty: server cg_mem_b`;
+  - with `SAMPLE_EVERY=30`, `SAMPLE_DENSE_EVERY=1` and `SAMPLE_DENSE_FOR=6`: one full sample before a note, at least three light samples a second apart after it, none with a `du` figure or a hash, then full again; the report counts the light samples, finds no sampler gap, and gives under AROUND EACH NOTE the machine's least memory left (1171.9 MiB) and restic's largest PSS;
+  - a made-up `sample.tsv` in the format written before this change (no PSS, restic, light, machine CPU or snapshots): the report runs and prints `server, rss 40.0 MiB / 40.0 MiB, cgroup 50.0 MiB / 50.0 MiB, cpu 1.00% / 1.00%`, the supervisors' RSS alone, and the disk's growth per day, as before;
+  - that old file with a new sample after it, as a measurement that took the new sampler after a stop and a start would hold: the report runs and gives the server's PSS from the new sample;
+  - the table on made-up states (`rest`, `app`, `backup`, `restart-agent`): each state named; the server's PSS in each state; the machine's memory left; the server's CPU, 1 to 4% of one core, the last marked `~`; the machine busy, 5% of all cores; `page` not answered 20 s in `restart-agent` and 0 elsewhere; the backup's 42.5 s, 5.0 MiB added of 20.0 MiB read, restic's largest PSS 70.0 MiB and the snapshot's 3.0 MiB used of 64.0 MiB; the largest three by memory;
+  - `check` on those states: `SKIP M.1` (no install), `PASS M.2`, `PASS M.3`, `SKIP M.4: not every one of the six states ran (ran: restart-agent)`, `SKIP M.5`.
+- `bash scripts/measure.sh selftest` (the prober's, unchanged): `measure selftest: PASS`.
+- `nice -n 19 go build -p 2 -o SCRATCH/nextgen ./cmd/nextgen`, then `debug seed --check`: `ok sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b`; `debug protocol --check`: `ok sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92`.
+- `gofmt -l cmd internal`: nothing. `GOOS=linux go vet ./...`: clean.
+- `scripts/precheck.sh scripts/measure-app.sh selftest`, NEXTGEN unset: build 2 s, vet 1 s, imports 1 s, stage1 58 s, stage1-symlink 59 s, measure-app 18 s, `PRECHECK PASS (logs removed)`.
+
+### The break, and each new sub-step broken once
+
+Each break was made with `sed` in a copy of the three files in a scratch folder, so the tree was never edited, and run through `measure-app.sh selftest`. The clean run before and after each passed.
+
+- **The plan's break: the sampler pointed at a cgroup path that does not exist** (the first sample of the selftest given `MEASURE_CGROUP=/no/such/cgroup`): `selftest FAIL: M.1's check finds a figure for every component in it`, its lines `M.1 empty: server cg_mem_b`, `server cg_cpu_usec`, `agent cg_mem_b`, and the sandbox checks fail with it.
+- **PSS not read** (`pss()` made empty): the four PSS checks fail, and M.1's check names `server pss_b`, `agent pss_b`, `gateway pss_b`, `supervisors pss_b`, `restic pss_b`.
+- **A note not seen** (the size of `interventions.tsv` read as 0): `after the note, at least 3 light samples every second` fails, and so do the report's light count and AROUND EACH NOTE, which then has no sample after the note.
+- **`-` not counted as empty in M.1's check**: `... naming the empty field: server cg_mem_b` fails.
+
+### The steps written and not run
+
+Each needs a real install, and the supervisor schedules it:
+
+- **M.1**: `measure-app.sh -c SETTINGS check` with `MEASURE_SSH` set and the measurement running, on the documented machine with the application declared.
+- **M.2 to M.4**: `measure-app.sh -c SETTINGS run`, with `APP_UP`, `LOAD_CMD`, `MORE_UP`, `BACKUP_UP` and `BACKUP_DOWN`, `RESTARTS=1`, `REBOOT=1`, `SETTING_CHANGE` and `UPGRADE` set, then `check`. About four and a half hours with the defaults.
+- **M.5**: a person writes `avoidable.tsv` from the table, then `check`.
+- `run` itself, the reading of the journal in the state `backup`, and every command given by a variable.
+
+### What a running measurement must do to take the new sampler
+
+Stop and start, with the same settings file: `scripts/measure.sh -c SETTINGS stop`, then `start`. A running sampler is a bash process that parsed its sampler when it started, and keeps sampling with the old one until it is stopped; a change to the file does nothing to it. The new samples append to the same `sample.tsv`; the report reads the old lines and the new together, as the selftest shows on a made-up file. The stop and start also restart the prober, which leaves one gap in `probe.tsv`, reported as a gap and not an outage. The settings need nothing new: dense sampling is on by default, and a note written by any copy of the script counts. *Inference*: a checkout that replaces the file writes a new file, and a running shell keeps reading the one it opened, so merging this change does not disturb the running measurement either way.
+
+### Limits
+
+- The made-up machine's `/proc`, cgroup and `lvs` text was written from the formats as known, not captured from a real machine. The sampler's new reads (`smaps_rollup`, `/proc/stat`, `lvs ... snap_percent`, the journal's folders) have not met a real node.
+- A backup shorter than the dense interval can fall between two samples, so restic's memory and the snapshot's room may not be seen; `check` says so when M.3 fails. `SAMPLE_DENSE_EVERY` can be lowered for the run.
+- Reading `smaps_rollup` walks each process's page tables. Its cost on the node every ten seconds was not measured; the sampler's own shell is not among the figures.
+- The agent's unit cgroup holds the supervisors and restic (`KillMode=process`), so the agent's `cgroup` figure includes them; its PSS is its own.
+- A state's median is over samples, not over time. One run of each state, one machine size, a made-up load, as the plan says.
+
+### New: for the owner to overturn
+
+1. **New: for the owner to overturn (code). A dense sample is light**: no `du`, no `log verify`, no executable hash.
+2. **New: for the owner to overturn (code). The sampler sees a note by the size of `interventions.tsv`**, so a note from any copy of the script counts.
+3. **New: for the owner to overturn (code). `measure-app.sh` needs `MEASURE_OUT` set**, and refuses the tool's default folder.
+4. **New: for the owner to overturn (code). States are marked by the notes `state NAME begin` and `state NAME end`; the table's median starts after the first `SAMPLE_DENSE_FOR` seconds, and CPU is the mean after it.**
+5. **New: for the owner to overturn (code). M.1 is judged on the first full sample taken while an instance ran.** The first state is the install at rest, with no sandbox to read.
+6. **New: for the owner to overturn (code). A backup's bytes sent are restic's bytes added**, from the agent's journal line.
+7. **New: for the owner to overturn (code). M.5's three costs are a person's file**, `avoidable.tsv`; the table gives candidates.
+8. **New: for the owner to overturn (code). The prober runs where `measure.sh` runs**; nothing starts one on `D`.
+9. **New: for the owner to overturn (code). M's PASS lines print from `measure-app.sh check`**, joined into `scripts/one-application.sh` by one line.
+10. **New: for the owner to overturn (code). The restarts are `systemctl restart` of each unit and the reboot is `systemctl reboot`**; every other state's change is a command in a variable, and a state without its variable is skipped by name.
+11. **New: for the owner to overturn (code). `MEASURE_FAKE_ROOT`, a setting for the selftest only, is in the shipped tool.**
+
+No diagnosis code was needed.
+
+### For the ADRs and `CONTEXT.md`
+
+None: a measuring script is not a decision of the design. No new term.
+
+### Invariants the tools keep
+
+The sampler writes nothing on the machine and runs one read-only shell a sample. The table and the report read the output folder alone. The output folder is never under the repository. A file written by the tool before this change is read by the report after it.
+
+### For the feature table
+
+> The whole install's cost is measured from outside: memory as RSS, PSS and each unit's and sandbox's cgroup, CPU as a share of one core, disk by part with its growth and a backup's snapshot room, a sample every ten seconds for ten minutes after each note, and one table across the states (`scripts/measure.sh`, `scripts/measure-app.sh`). Built and shown on a made-up machine on the laptop; not yet run on a real install.
+
+### Not verified
+
+- Every step on a real install: M.1 to M.5, `run`, the journal lines read in the state `backup`.
+- That `smaps_rollup` of gVisor's processes is readable with `sudo -n`, and what PSS shows for a sandbox.
+- That a node's supervisors and running sandboxes are always equal in number, which M.1's check asks; a job that has ended may break it.
+- M.4's and M.5's PASS paths in `check`: only their SKIP paths ran.
+- The sampler as a user without root on a real machine, for the new reads.

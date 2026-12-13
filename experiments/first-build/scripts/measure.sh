@@ -33,22 +33,37 @@
 #                         MEASURE_SSH="orb -m nextgen-test -u root"
 #   MEASURE_SUDO        auto (default: root as is, else `sudo -n` if it works, else plain) or no
 #   SAMPLE_EVERY        seconds between samples (300); SAMPLE_TIMEOUT, one sample's limit (120)
+#   SAMPLE_DENSE_EVERY  seconds between samples from a note until SAMPLE_DENSE_FOR seconds after
+#                       it (10 and 600; SAMPLE_DENSE_FOR=0 turns it off). The sampler sees a note
+#                       by the size of interventions.tsv, so a note from any copy of this script
+#                       counts. A dense sample is light: no du, no `log verify`, no executable hash
+#   MEASURE_CGROUP      the cgroup v2 mount on the machine (/sys/fs/cgroup)
+#   MEASURE_FAKE_ROOT   for scripts/measure-app.sh selftest only: read /proc, the cgroup mount and
+#                       the journal under this folder, on a made-up machine
 #   MEASURE_LOG_INDEX   1 (default) runs the server's own `nextgen log verify --dir` read-only for
 #                       the store's last index; 0 leaves it out (it reads the whole kept log)
 #   MEASURE_IDLE_GUARD  seconds after a note during which samples are not idle (900)
 #
 # What it does to the target: probe sends GET only, never follows a redirect (a 302 is
 # recorded as 302), and writes nothing there. sample runs one shell per sample on the machine
-# that only reads: /proc, cgroup files, ps, df, one du (-x, never into a volume's mount), find
-# with -maxdepth 1, sha256sum of each process's executable, and the build's own read-only
-# commands `nextgen agent volumes --json` and `nextgen log verify`. It writes no file there.
+# that only reads: /proc (with each process's smaps_rollup for its PSS), cgroup files, ps, df,
+# one du (-x, never into a volume's mount), find with -maxdepth 1, sha256sum of each process's
+# executable, lvs and vgs, and the build's own read-only commands `nextgen agent volumes --json`
+# and `nextgen log verify`. It writes no file there.
 #
 # Files in MEASURE_OUT (all TSV, UTC times):
 #   probe.tsv          time, label, status (an HTTP code, curl:N for curl's error N, CODE:body
 #                      when the body lacks the text), seconds, ok|fail. Each round starts with
 #                      a heartbeat line (label "-", status "heartbeat", seconds = PROBE_EVERY),
 #                      so the report tells "no samples" (a gap) from "down" (failures).
-#   sample.tsv         time, component, figure, value: one line per figure.
+#   sample.tsv         time, component, figure, value: one line per figure. Components: machine
+#                      (memory left, load, CPU busy), server, agent, gateway (each its RSS, PSS,
+#                      CPU, its unit's cgroup), supervisors and restic (summed over their
+#                      processes), inst:NAME (each sandbox by its cgroup, with the PSS of its
+#                      processes), disk:* (the store, its log, the image cache, the unpacked
+#                      roots, restic's cache, the journal, the root filesystem), volume:NAME and
+#                      vg:VG (with the room its backup snapshots take while they stand). A file
+#                      written before PSS, restic and the snapshots were added reads the same.
 #   interventions.tsv  time, text.
 set -u
 
@@ -83,15 +98,20 @@ PROBE_EVERY=${PROBE_EVERY:-10}
 PROBE_TIMEOUT=${PROBE_TIMEOUT:-5}
 SAMPLE_EVERY=${SAMPLE_EVERY:-300}
 SAMPLE_TIMEOUT=${SAMPLE_TIMEOUT:-120}
+SAMPLE_DENSE_EVERY=${SAMPLE_DENSE_EVERY:-10}
+SAMPLE_DENSE_FOR=${SAMPLE_DENSE_FOR:-600}
+MEASURE_CGROUP=${MEASURE_CGROUP:-/sys/fs/cgroup}
+MEASURE_FAKE_ROOT=${MEASURE_FAKE_ROOT:-}
 MEASURE_SUDO=${MEASURE_SUDO:-auto}
 MEASURE_LOG_INDEX=${MEASURE_LOG_INDEX:-1}
 MEASURE_IDLE_GUARD=${MEASURE_IDLE_GUARD:-900}
-for v in PROBE_EVERY PROBE_TIMEOUT SAMPLE_EVERY SAMPLE_TIMEOUT MEASURE_IDLE_GUARD; do
+for v in PROBE_EVERY PROBE_TIMEOUT SAMPLE_EVERY SAMPLE_TIMEOUT MEASURE_IDLE_GUARD SAMPLE_DENSE_EVERY SAMPLE_DENSE_FOR; do
 	x=${!v}
 	case $x in '' | *[!0-9]*) die "$v must be a whole number of seconds, not '$x'" ;; esac
 done
 [ "$PROBE_EVERY" -ge 2 ] || die "PROBE_EVERY must be at least 2"
 [ "$PROBE_TIMEOUT" -lt "$PROBE_EVERY" ] || PROBE_TIMEOUT=$((PROBE_EVERY - 1))
+[ "$SAMPLE_DENSE_EVERY" -ge 1 ] || die "SAMPLE_DENSE_EVERY must be at least 1"
 
 # The output folder is never under the repository: resolve its nearest existing folder, then
 # compare it with the repository's root.
@@ -202,25 +222,37 @@ export LC_ALL=C
 t0=$(date +%s%3N)
 o() { printf '%s\t%s\t%s\n' "$1" "$2" "$3"; }
 un() { o sample unreadable "$1"; }
+# P is empty on a real machine; scripts/measure-app.sh selftest sets it to a made-up machine.
+P=${MS_ROOT:-}
+CG=$P${MS_CGROUP:-/sys/fs/cgroup}
+LIGHT=${MS_LIGHT:-0}
 S=
 if [ "$(id -u)" = 0 ]; then how=root
 elif [ "$MS_SUDO" != no ] && sudo -n true 2>/dev/null; then S="sudo -n"; how=sudo
 else how=plain; fi
 o sample access "$how"
+o sample light "$LIGHT"
 
 # The machine.
-o machine boot_id "$(cut -c1-8 /proc/sys/kernel/random/boot_id)"
-read -r up _ </proc/uptime; o machine uptime_s "${up%.*}"
-read -r l1 l5 l15 _ </proc/loadavg; o machine load1 "$l1"; o machine load5 "$l5"; o machine load15 "$l15"
+o machine boot_id "$(cut -c1-8 "$P/proc/sys/kernel/random/boot_id")"
+read -r up _ <"$P/proc/uptime"; o machine uptime_s "${up%.*}"
+read -r l1 l5 l15 _ <"$P/proc/loadavg"; o machine load1 "$l1"; o machine load5 "$l5"; o machine load15 "$l15"
 o machine ncpu "$(getconf _NPROCESSORS_ONLN)"
-awk '$1=="MemTotal:"{printf "machine\tmem_total_b\t%.0f\n",$2*1024} $1=="MemAvailable:"{printf "machine\tmem_available_b\t%.0f\n",$2*1024}' /proc/meminfo
+awk '$1=="MemTotal:"{printf "machine\tmem_total_b\t%.0f\n",$2*1024} $1=="MemAvailable:"{printf "machine\tmem_available_b\t%.0f\n",$2*1024}' "$P/proc/meminfo"
 TCK=$(getconf CLK_TCK)
+# The machine's CPU, all cores, from the first line of /proc/stat: busy is everything but idle
+# and iowait. The report divides the change of busy by the change of total.
+awk -v tck="$TCK" '$1=="cpu"{t=0; for (i = 2; i <= 9 && i <= NF; i++) t += $i; b = t - $5 - $6
+	printf "machine\tcpu_busy_usec\t%.0f\nmachine\tcpu_total_usec\t%.0f\n", b * 1e6 / tck, t * 1e6 / tck; exit}' "$P/proc/stat"
 
 # The build's processes, found by their arguments (the units' ExecStart lines in
 # scripts/home-trial/*.service; supervisors per internal/agent/sandbox/supervise.go):
 # "<path>/nextgen* server|agent|gateway|supervise ...". Not agent drain, volumes or clean.
+# restic, which the agent runs for a backup or a restore (internal/restic), by its name.
 PROCS=$(ps -eo pid=,args= | awk '{
-	n = split($2, a, "/"); if (a[n] !~ /^nextgen/) next
+	n = split($2, a, "/")
+	if (a[n] == "restic") { print "restic", $1, "-", "-", "-"; next }
+	if (a[n] !~ /^nextgen/) next
 	r = $3
 	if (r == "agent") { if ($4 == "drain" || $4 == "volumes" || $4 == "clean") next }
 	else if (r != "server" && r != "gateway" && r != "supervise") next
@@ -236,33 +268,65 @@ PROCS=$(ps -eo pid=,args= | awk '{
 	}
 	print r, $1, dir, cache, vg }' | sort -k1,1 -k2,2n)
 
-# proc NAME PID: its identity (pid and start), CPU, resident memory, its unit's cgroup when it
-# has one of its own (a nextgen-*.service), and a short hash of its executable.
+# rss PID, pss PID, cpu PID: resident memory in bytes; proportional set size in bytes, each page
+# shared with other processes counted as its share (smaps_rollup, root for another user's
+# process; empty when it cannot be read); CPU in microseconds (utime + stime).
+rss() { awk '$1=="VmRSS:"{printf "%.0f", $2*1024}' "$P/proc/$1/status" 2>/dev/null; }
+pss() { $S awk '$1=="Pss:"{printf "%.0f", $2*1024; exit}' "$P/proc/$1/smaps_rollup" 2>/dev/null; }
+cpu() {
+	local st rest
+	st=$(cat "$P/proc/$1/stat" 2>/dev/null) || return 0
+	rest=${st##*) }
+	set -- $rest
+	echo $(( (${12} + ${13}) * 1000000 / TCK ))
+}
+
+# proc NAME PID: its identity (pid and start), CPU, resident memory and PSS, its unit's cgroup
+# when it has one of its own (a nextgen-*.service), and a short hash of its executable.
 proc() {
-	local c=$1 pid=$2 st rest cg u sha rss
-	st=$(cat "/proc/$pid/stat" 2>/dev/null) || return 0
+	local c=$1 pid=$2 st rest cg u sha r p
+	st=$(cat "$P/proc/$pid/stat" 2>/dev/null) || return 0
 	rest=${st##*) }
 	set -- $rest
 	o "$c" ident "$pid:${20}"
 	o "$c" cpu_usec $(( (${12} + ${13}) * 1000000 / TCK ))
-	rss=$(awk '$1=="VmRSS:"{printf "%.0f", $2*1024}' "/proc/$pid/status" 2>/dev/null)
-	o "$c" rss_b "${rss:-0}"
-	cg=$(sed -n 's/^0:://p' "/proc/$pid/cgroup" 2>/dev/null)
+	r=$(rss "$pid")
+	o "$c" rss_b "${r:-0}"
+	p=$(pss "$pid")
+	if [ -n "$p" ]; then o "$c" pss_b "$p"; else un "$c pss (smaps_rollup)"; fi
+	cg=$(sed -n 's/^0:://p' "$P/proc/$pid/cgroup" 2>/dev/null)
 	case $cg in
 	*/nextgen*.service)
 		u=${cg##*/}
 		o "$c" unit "$u"
-		o "$c" cg_mem_b "$(cat "/sys/fs/cgroup$cg/memory.current" 2>/dev/null || echo -)"
-		o "$c" cg_cpu_usec "$(awk '$1=="usage_usec"{print $2}' "/sys/fs/cgroup$cg/cpu.stat" 2>/dev/null)"
+		o "$c" cg_mem_b "$(cat "$CG$cg/memory.current" 2>/dev/null || echo -)"
+		o "$c" cg_cpu_usec "$(awk '$1=="usage_usec"{print $2}' "$CG$cg/cpu.stat" 2>/dev/null)"
 		;;
 	*) o "$c" unit shared ;;
 	esac
-	sha=$($S sha256sum "/proc/$pid/exe" 2>/dev/null | cut -c1-12)
+	[ "$LIGHT" = 1 ] && return 0
+	sha=$($S sha256sum "$P/proc/$pid/exe" 2>/dev/null | cut -c1-12)
 	if [ -n "$sha" ]; then o "$c" exe_sha "$sha"; else un "$c executable (sha256sum /proc/PID/exe)"; fi
 }
 
-ns=0 na=0 ng=0 nsup=0 suprss=0
-SERVERS="" AGENTS=""
+# group NAME PID...: processes counted together (the supervisors, restic): their number, the
+# sums of RSS, PSS and CPU, and an identity made of their pids, so that CPU is taken between two
+# samples only of the same set.
+group() {
+	local c=$1 n=0 r=0 p=0 u=0 ids="" x y nop=0
+	shift
+	for x in "$@"; do
+		n=$((n + 1)); ids="$ids${ids:+,}$x"
+		y=$(rss "$x"); r=$((r + ${y:-0}))
+		y=$(pss "$x"); if [ -n "$y" ]; then p=$((p + y)); else nop=$((nop + 1)); fi
+		y=$(cpu "$x"); u=$((u + ${y:-0}))
+	done
+	o "$c" count $n; o "$c" rss_b $r; o "$c" cpu_usec $u; o "$c" ident "${ids:--}"
+	if [ $nop -eq 0 ]; then o "$c" pss_b $p; else un "$c pss of $nop of $n processes (smaps_rollup)"; fi
+}
+
+ns=0 na=0 ng=0
+SERVERS="" AGENTS="" SUPS="" RESTICS=""
 while read -r role pid dir cache vg; do
 	[ -n "${role:-}" ] || continue
 	case $role in
@@ -272,15 +336,17 @@ while read -r role pid dir cache vg; do
 		proc "$c" "$pid"; AGENTS="$AGENTS $c|$pid|$dir|$cache|$vg" ;;
 	gateway) ng=$((ng + 1)); c=gateway; [ $ng -eq 1 ] || c=gateway-$ng
 		proc "$c" "$pid" ;;
-	supervise) nsup=$((nsup + 1))
-		r=$(awk '$1=="VmRSS:"{printf "%.0f", $2*1024}' "/proc/$pid/status" 2>/dev/null)
-		suprss=$((suprss + ${r:-0})) ;;
+	supervise) SUPS="$SUPS $pid" ;;
+	restic) RESTICS="$RESTICS $pid" ;;
 	esac
 done <<EOF
 $PROCS
 EOF
 o processes server $ns; o processes agent $na; o processes gateway $ng
-o supervisors count $nsup; o supervisors rss_b $suprss
+# shellcheck disable=SC2086
+group supervisors $SUPS
+# shellcheck disable=SC2086
+group restic $RESTICS
 
 # Each running instance's sandbox: its cgroup, /sys/fs/cgroup/nextgen/<execution id> for a
 # session below protocol 14, or one level down in its tenant's group from 14,
@@ -288,9 +354,10 @@ o supervisors count $nsup; o supervisors rss_b $suprss
 # (internal/agent/sandbox/cgroup.go; plans/two-tenants.md, N2), named by the instance in the
 # agent's DIR/exec/<id>/record.json (internal/agent/state). The groups themselves are not
 # executions. A cgroup with no process (an ended execution not yet cleaned up) is not running
-# and is left out.
+# and is left out. The cgroup holds gVisor's own processes and the application's together.
 seen=" "
-for d in /sys/fs/cgroup/nextgen/*/ /sys/fs/cgroup/nextgen/root/*/ /sys/fs/cgroup/nextgen/tenant-*/*/; do
+ni=0
+for d in "$CG"/nextgen/*/ "$CG"/nextgen/root/*/ "$CG"/nextgen/tenant-*/*/; do
 	[ -d "$d" ] || continue
 	id=$(basename "$d")
 	case $(basename "$(dirname "$d")")/$id in nextgen/root | nextgen/tenant-*) continue ;; esac
@@ -306,22 +373,29 @@ for d in /sys/fs/cgroup/nextgen/*/ /sys/fs/cgroup/nextgen/root/*/ /sys/fs/cgroup
 	if [ -z "$name" ]; then name=exec-$(printf '%s' "$id" | cut -c1-12); un "instance name of $name (record.json)"; fi
 	case $seen in *" $name "*) name=$name~$(printf '%s' "$id" | cut -c1-8) ;; esac
 	seen="$seen$name "
+	ni=$((ni + 1))
 	c=inst:$name
 	o "$c" ident "$id"
 	o "$c" cg_mem_b "$(cat "$d/memory.current" 2>/dev/null || echo -)"
 	o "$c" cg_mem_peak_b "$(cat "$d/memory.peak" 2>/dev/null || echo -)"
 	o "$c" cg_cpu_usec "$(awk '$1=="usage_usec"{print $2}' "$d/cpu.stat" 2>/dev/null)"
-	rss=0; np=0
+	rss=0; pt=0; np=0; nop=0
 	for p in $procs; do
-		r=$(awk '$1=="VmRSS:"{printf "%.0f", $2*1024}' "/proc/$p/status" 2>/dev/null)
-		rss=$((rss + ${r:-0})); np=$((np + 1))
+		r=$(rss "$p"); rss=$((rss + ${r:-0}))
+		y=$(pss "$p"); if [ -n "$y" ]; then pt=$((pt + y)); else nop=$((nop + 1)); fi
+		np=$((np + 1))
 	done
 	o "$c" rss_b $rss; o "$c" procs $np
+	if [ $nop -eq 0 ]; then o "$c" pss_b $pt; else un "$c pss of $nop of $np processes (smaps_rollup)"; fi
 done
+o processes instances $ni
 
 # Disk. One du, -x so that it never crosses into a volume's mount (the agent mounts volumes at
-# DIR/volumes/<id>), over: each server's folder, each image cache, and each agent's folder
-# without volumes/ and without the image cache.
+# DIR/volumes/<id>), over: each server's folder, each image cache (the pulled blobs), and each
+# agent's folder without volumes/ and without the image cache. Inside the agent's folder, exec/
+# holds each execution's bundle, so its unpacked root, and restic-cache/ restic's own cache
+# (internal/agent/agent/backup.go); each is also counted by itself. Then the journal. A light
+# sample has none of it.
 MAP=
 add() { MAP="$MAP$1	$2
 "; }
@@ -340,16 +414,23 @@ for a in $AGENTS; do
 		[ "$k" != volumes ] || continue
 		[ "$ad/$k" != "$ic" ] || continue
 		add "disk:$c-dir" "$ad/$k"
+		case $k in
+		exec) add "disk:$c-roots" "$ad/$k" ;;
+		restic-cache) add "disk:$c-restic-cache" "$ad/$k" ;;
+		esac
 	done
 done
-if [ -n "$MAP" ]; then
-	paths=$(printf '%s' "$MAP" | cut -f2)
+for j in "$P/var/log/journal" "$P/run/log/journal"; do
+	if $S test -d "$j" 2>/dev/null; then add disk:journal "$j"; fi
+done
+if [ -n "$MAP" ] && [ "$LIGHT" != 1 ]; then
+	paths=$(printf '%s' "$MAP" | cut -f2 | sort -u)
 	{
 		printf '%s' "$MAP" | sed 's/^/M	/'
 		# shellcheck disable=SC2086
 		$S du -sbx -- $paths 2>/dev/null | sed 's/^/D	/'
-	} | awk -F'\t' '$1=="M"{item[$3]=$2; want[$2]=1; next}
-		$1=="D" && ($3 in item){sum[item[$3]]+=$2; got[item[$3]]=1}
+	} | awk -F'\t' '$1=="M"{items[$3]=items[$3] SUBSEP $2; want[$2]=1; next}
+		$1=="D" && ($3 in items){n=split(substr(items[$3], 2), it, SUBSEP); for (k = 1; k <= n; k++) {sum[it[k]]+=$2; got[it[k]]=1}}
 		END{for (i in want) if (i in got) printf "%s\tused_b\t%d\n", i, sum[i]; else printf "sample\tunreadable\t%s (du)\n", i}'
 fi
 
@@ -365,8 +446,8 @@ for s in $SERVERS; do
 		o "disk:$c-store-db" used_b "$($S find "$sd" -maxdepth 1 -type f -name 'state.db*' -printf '%s\n' 2>/dev/null | awk '{s+=$1} END{print s+0}')"
 		o "disk:$c-store-snap" used_b "$(sz "$sd/snap")"
 	else un "$c store log ($sd/raft)"; fi
-	if [ "$MS_LOG_INDEX" = 1 ]; then
-		v=$($S "/proc/$pid/exe" log verify --dir "$sd" 2>/dev/null | head -1)
+	if [ "$MS_LOG_INDEX" = 1 ] && [ "$LIGHT" != 1 ]; then
+		v=$($S "$P/proc/$pid/exe" log verify --dir "$sd" 2>/dev/null | head -1)
 		idx=$(printf '%s' "$v" | sed -n 's/^log ok: indexes [0-9]*\.\.\([0-9]*\) .*/\1/p')
 		if [ -n "$idx" ]; then o "store:$c" last_index "$idx"; else un "$c last index (nextgen log verify)"; fi
 	fi
@@ -376,10 +457,13 @@ done
 # Volumes: the build's own `nextgen agent volumes --volume-group VG --json` (LV size, label,
 # where mounted), each mounted one's filesystem by df (statfs, no walk), and the group's
 # size and free space. The build's volumes are thick logical volumes: there is no thin pool.
+# A backup run's snapshot, ngsnap-<id> (internal/agent/volume/snapshot.go), stands only while
+# the run reads it: the room it was given (lv_size) and what the volume's writes have used of
+# it (snap_percent of lv_size), summed over the snapshots standing at the sample.
 for a in $AGENTS; do
 	c=$(echo "$a" | cut -d'|' -f1); pid=$(echo "$a" | cut -d'|' -f2); vg=$(echo "$a" | cut -d'|' -f5)
 	[ "$vg" != - ] || { o "$c" volume_group none; continue; }
-	vj=$($S "/proc/$pid/exe" agent volumes --volume-group "$vg" --json 2>/dev/null) || { un "$c volumes (nextgen agent volumes)"; continue; }
+	vj=$($S "$P/proc/$pid/exe" agent volumes --volume-group "$vg" --json 2>/dev/null) || { un "$c volumes (nextgen agent volumes)"; continue; }
 	printf '%s\n' "$vj" | awk -F'"' '/"lv":/{lv=$4} /"name":/{nm=$4} /"size_bytes":/{gsub(/[^0-9]/,"",$3); sz=$3}
 		/"mounted":/{mt=$4} /^  }/{ if (nm == "") nm = lv; print nm "\t" sz "\t" mt; lv = nm = sz = mt = "" }' |
 	while IFS='	' read -r nm sz mt; do
@@ -393,6 +477,10 @@ for a in $AGENTS; do
 	g=$($S vgs --noheadings --units b --nosuffix -o vg_size,vg_free "$vg" 2>/dev/null)
 	set -- $g
 	if [ $# -eq 2 ]; then o "vg:$vg" size_b "$1"; o "vg:$vg" free_b "$2"; else un "vg $vg (vgs)"; fi
+	if l=$($S lvs --noheadings --units b --nosuffix -o lv_name,lv_size,snap_percent "$vg" 2>/dev/null); then
+		printf '%s\n' "$l" | awk -v vg="$vg" '$1 ~ /^ngsnap-/{n++; room += $2; if ($3 != "") used += $2 * $3 / 100}
+			END{printf "vg:%s\tsnapshots\t%d\nvg:%s\tsnap_room_b\t%.0f\nvg:%s\tsnap_used_b\t%.0f\n", vg, n, vg, room, vg, used}'
+	else un "snapshots of $vg (lvs)"; fi
 done
 
 set -- $(df -B1 --output=used,size / | tail -1)
@@ -401,19 +489,27 @@ o sample took_ms $(( $(date +%s%3N) - t0 ))
 REMOTE
 }
 
-# sample_once FILE: one sample, its lines appended to FILE with the time; 0 if it ran.
+# sample_once FILE [EVERY [LIGHT]]: one sample, its lines appended to FILE with the time; 0 if
+# it ran. EVERY is the seconds until the next sample (SAMPLE_EVERY), written as every_s so that
+# the report knows a gap; LIGHT 1 leaves out the du, the log's index and the executable hashes.
 sample_once() {
-	local f=$1 t tmp pid w rc
+	local f=$1 every=${2:-$SAMPLE_EVERY} light=${3:-0} t tmp pid w rc
 	t=$(utc)
 	tmp=$OUT/tmp/sample.$$
 	# shellcheck disable=SC2086
 	{
-		printf 'MS_SUDO=%q\nMS_LOG_INDEX=%q\n' "$MEASURE_SUDO" "$MEASURE_LOG_INDEX"
+		printf 'MS_SUDO=%q\nMS_LOG_INDEX=%q\nMS_LIGHT=%q\nMS_CGROUP=%q\nMS_ROOT=%q\n' "$MEASURE_SUDO" "$MEASURE_LOG_INDEX" \
+			"$light" "$MEASURE_CGROUP" "$MEASURE_FAKE_ROOT"
 		remote
 	} | $MEASURE_SSH bash -s >"$tmp" 2>"$tmp.err" &
 	pid=$!
+	# The watchdog: its sleep is ended with it, so that no sleep outlives a sample.
 	(
-		sleep "$SAMPLE_TIMEOUT"
+		s=
+		trap 'kill $s 2>/dev/null; exit 0' TERM
+		sleep "$SAMPLE_TIMEOUT" &
+		s=$!
+		wait "$s"
 		kill "$pid" 2>/dev/null
 	) &
 	w=$!
@@ -422,7 +518,7 @@ sample_once() {
 	kill "$w" 2>/dev/null
 	wait "$w" 2>/dev/null
 	{
-		printf '%s\tsample\tevery_s\t%s\n' "$t" "$SAMPLE_EVERY"
+		printf '%s\tsample\tevery_s\t%s\n' "$t" "$every"
 		awk -F'\t' -v t="$t" 'NF == 3 { print t "\t" $0 }' "$tmp"
 		[ "$rc" -eq 0 ] || printf '%s\tsample\terror\texit %s: %s\n' "$t" "$rc" "$(head -c 160 "$tmp.err" | tr '\t\n' '  ')"
 	} >>"$f"
@@ -430,8 +526,16 @@ sample_once() {
 	return "$rc"
 }
 
+# notes_size: the bytes of interventions.tsv, which every note makes larger.
+notes_size() {
+	if [ -f "$OUT/interventions.tsv" ]; then wc -c <"$OUT/interventions.tsv" | tr -d ' '; else echo 0; fi
+}
+
+# sample [--once]: every SAMPLE_EVERY s; from a note until SAMPLE_DENSE_FOR s after it, every
+# SAMPLE_DENSE_EVERY s, light. A note is seen within SAMPLE_DENSE_EVERY s, and the sample after
+# it is taken at once.
 sample() {
-	local once=0 next now
+	local once=0 next now every light seen cur dense_until=0
 	[ "${1:-}" != --once ] || once=1
 	[ -n "${MEASURE_SSH:-}" ] || die "MEASURE_SSH is not set"
 	if [ $once = 1 ]; then
@@ -439,14 +543,30 @@ sample() {
 		return
 	fi
 	keepawake
-	echo "measure.sh sample: every $SAMPLE_EVERY s into $OUT/sample.tsv"
+	echo "measure.sh sample: every $SAMPLE_EVERY s into $OUT/sample.tsv; every $SAMPLE_DENSE_EVERY s for $SAMPLE_DENSE_FOR s after a note"
+	seen=$(notes_size)
 	next=$(date +%s)
 	while :; do
-		sample_once "$OUT/sample.tsv"
-		next=$((next + SAMPLE_EVERY))
 		now=$(date +%s)
-		[ "$next" -gt "$now" ] || next=$((now + SAMPLE_EVERY))
-		sleep $((next - now))
+		cur=$(notes_size)
+		if [ "$cur" != "$seen" ]; then
+			seen=$cur
+			dense_until=$((now + SAMPLE_DENSE_FOR))
+		fi
+		if [ "$now" -lt "$dense_until" ]; then every=$SAMPLE_DENSE_EVERY light=1; else every=$SAMPLE_EVERY light=0; fi
+		sample_once "$OUT/sample.tsv" "$every" "$light"
+		next=$((next + every))
+		now=$(date +%s)
+		[ "$next" -gt "$now" ] || next=$((now + every))
+		# Sleep to the next sample, looking for a new note every SAMPLE_DENSE_EVERY s.
+		while [ "$now" -lt "$next" ]; do
+			if [ "$SAMPLE_DENSE_FOR" -gt 0 ] && [ "$(notes_size)" != "$seen" ]; then
+				next=$now
+				break
+			fi
+			if [ $((next - now)) -lt "$SAMPLE_DENSE_EVERY" ]; then sleep $((next - now)); else sleep "$SAMPLE_DENSE_EVERY"; fi
+			now=$(date +%s)
+		done
 	done
 }
 

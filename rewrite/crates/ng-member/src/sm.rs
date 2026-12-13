@@ -7,8 +7,13 @@
 //!
 //! Snapshots (slice S3) are files made by `ng-sqlstate::snap` on a blocking thread of their
 //! own, off the applier, so applies go on while one is made. `openraft` builds one every 10,000
-//! entries or when asked, then purges the log behind it. Installing one from another member is
-//! S4.
+//! entries or when asked, then purges the log behind it.
+//!
+//! An install from another member (slice S4) runs in PLAN.md's order: the transport writes the
+//! received file into `snap/` whole, with its sum, and tests it (`net`); then the floor at its
+//! entry is synced on the log (`LogStore::install_floor`); then the applier replaces the
+//! database's tables with the snapshot's in one transaction (`Db::install`). A kill at any
+//! point is finished by the next start, which rebuilds a database below the newest snapshot.
 
 use crate::logstore::LogStore;
 use crate::types::{Ent, LogIdT, StoredMem, TC, decode_membership, encode_membership, log_id};
@@ -32,6 +37,10 @@ pub(crate) struct SmShared {
     pub(crate) applied_next: AtomicU64,
     pub(crate) change: AtomicU64,
     pub(crate) halted: Mutex<Option<String>>,
+    /// The write-ahead log's counts, for the status.
+    pub(crate) wal: ng_sqlstate::WalView,
+    /// Snapshots installed from another member since start.
+    pub(crate) installed: AtomicU64,
 }
 
 impl SmShared {
@@ -52,7 +61,6 @@ enum Owned {
 /// A snapshot as `openraft` holds it: the file.
 #[derive(Debug)]
 pub(crate) struct SnapFile {
-    #[allow(dead_code, reason = "read by the install and the transport of S4")]
     pub(crate) path: PathBuf,
 }
 
@@ -97,6 +105,9 @@ enum Work {
     Apply(Job),
     /// The clean stop: the marker's path, and the answer.
     Stop { marker: PathBuf, done: oneshot::Sender<Result<Marker, String>> },
+    /// The install's last step: the database replaced by the snapshot at the path; the answer
+    /// is `meta` after it.
+    Install { path: PathBuf, done: oneshot::Sender<Result<Meta, String>> },
 }
 
 pub(crate) struct Sm {
@@ -124,6 +135,8 @@ impl Sm {
             applied_next: AtomicU64::new(m.applied.map(|(i, _)| i + 1).unwrap_or(0)),
             change: AtomicU64::new(m.change),
             halted: Mutex::new(None),
+            wal: db.wal_view(),
+            installed: AtomicU64::new(0),
         });
         let (tx, rx) = mpsc::channel::<Work>();
         std::thread::Builder::new()
@@ -144,6 +157,7 @@ impl Sm {
             return Ok(());
         };
         let chain = self.log.chain_of(last)?;
+        let indexes: Vec<u64> = job.iter().map(|&(i, _, _)| i).collect();
         let (done, rx) = oneshot::channel();
         self.tx.send(Work::Apply(Job { entries: job, chain, done })).map_err(|_| self.halt("the applier has stopped".into()))?;
         let (answers, meta) = match rx.await {
@@ -157,9 +171,19 @@ impl Sm {
         }
         self.shared.change.store(meta.change, Ordering::Release);
         self.shared.applied_next.store(last + 1, Ordering::Release);
-        for (r, a) in responders.into_iter().zip(answers) {
-            if let (Some(r), Some(a)) = (r, a) {
-                r.send(a);
+        self.log.stats.raise_stamp(meta.time, meta.running);
+        // Every responder is answered: openraft takes one dropped without an answer for a
+        // stopped core. A blank or membership entry has no answer of its own; its caller (a
+        // membership change, slice S4) reads only the log id, so it gets one naming the index.
+        for ((r, a), index) in responders.into_iter().zip(answers).zip(indexes) {
+            if let Some(r) = r {
+                r.send(a.unwrap_or(Committed {
+                    index: ng_model::Index(index),
+                    time: 0,
+                    running: 0,
+                    verdict: ng_model::Verdict::Applied,
+                    reply: None,
+                }));
             }
         }
         Ok(())
@@ -199,6 +223,16 @@ fn applier_loop(mut db: Db, cp: Checkpointer, rx: mpsc::Receiver<Work>) {
                 }
                 let _ = done.send(db.close_clean(&marker));
                 return;
+            }
+            Work::Install { path, done } => {
+                let r = db.install(&path).map(|()| db.meta().clone());
+                let failed = r.is_err();
+                let _ = done.send(r);
+                if failed {
+                    // The member halts: the floor is past a database that did not take it.
+                    return;
+                }
+                continue;
             }
         };
         let items: Vec<ApplyEntry<'_>> = job
@@ -276,8 +310,56 @@ impl RaftStateMachine<TC> for Sm {
         Builder { snaps: self.snaps.clone(), log: self.log.clone() }
     }
 
-    async fn install_snapshot(&mut self, _meta: &SnapshotMetaOf<TC>, _snapshot: SnapFile) -> Result<(), io::Error> {
-        Err(io::Error::other("installing a snapshot from another member is S4"))
+    /// The install's second and third steps; the transport did the first (`net::install`).
+    async fn install_snapshot(&mut self, meta: &SnapshotMetaOf<TC>, snapshot: SnapFile) -> Result<(), io::Error> {
+        let Some(last) = meta.last_log_id else {
+            return Err(self.halt("an install of a snapshot that names no entry".into()));
+        };
+        let snaps = self.snaps.clone();
+        // No snapshot is made, and the clean stop does not close the database, during an install.
+        let _g = snaps.lock.lock().await;
+        let path = snapshot.path;
+        let p = path.clone();
+        let m = tokio::task::spawn_blocking(move || ng_sqlstate::snap::meta_of(&p))
+            .await
+            .map_err(io::Error::other)?
+            .map_err(|e| self.halt(format!("the snapshot to install: {e}")))?;
+        let chain = m.chain.ok_or_else(|| self.halt("the snapshot to install names no chain".into()))?;
+        self.log.install_floor(last, chain).await.map_err(|e| self.halt(format!("the install's floor: {e}")))?;
+        crate::pause("install-floor");
+        let (done, rx) = oneshot::channel();
+        self.tx.send(Work::Install { path: path.clone(), done }).map_err(|_| self.halt("the applier has stopped".into()))?;
+        let after = match rx.await {
+            Ok(Ok(m)) => m,
+            Ok(Err(why)) => return Err(self.halt(format!("the install did not replace the database: {why}"))),
+            Err(_) => return Err(self.halt("the applier has stopped".into())),
+        };
+        let stored = stored_of(&after).map_err(|e| self.halt(e))?;
+        if let Ok(mut g) = self.shared.applied.lock() {
+            *g = stored;
+        }
+        self.shared.change.store(after.change, Ordering::Release);
+        self.shared.applied_next.store(last.index + 1, Ordering::Release);
+        self.log.stats.raise_stamp(after.time, after.running);
+        crate::pause("install-replaced");
+        // The two newest snapshots that pass are kept, as after a snapshot made here.
+        let name = ng_sqlstate::snap::SnapName { index: last.index, term: last.leader_id.term, db: path.clone(), sum: Some(path.with_extension("sum")) };
+        let dir = snaps.dir.clone();
+        match tokio::task::spawn_blocking(move || ng_sqlstate::snap::keep(&dir, name, after)).await {
+            Ok(Ok(made)) => {
+                for (s, why) in &made.aside {
+                    eprintln!("ng-member: snapshot {} set aside: {why}", s.name());
+                }
+                self.log.set_cut_limit(made.kept.get(1).map(|s| s.index));
+            }
+            Ok(Err(e)) => eprintln!("ng-member: after an install, the older snapshots were not sorted: {e}"),
+            Err(e) => eprintln!("ng-member: after an install, the older snapshots were not sorted: {e}"),
+        }
+        if let Ok(mut g) = snaps.current.lock() {
+            *g = Some((meta.clone(), path));
+        }
+        self.shared.installed.fetch_add(1, Ordering::Relaxed);
+        Ok(())
     }
 
     async fn get_current_snapshot(&mut self) -> Result<Option<SnapshotOf<TC, SnapFile>>, io::Error> {

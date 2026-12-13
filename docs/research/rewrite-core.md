@@ -127,7 +127,7 @@ Each is a proposal for the owner to accept or not.
 >
 > **Open**
 >
-> - The node agent, the gateway and the command-line tool. Three members and a power cut are not built here.
+> - The node agent, the gateway and the command-line tool. Three members run on one machine; three machines and a power cut are not built here.
 
 **Proposals 2 to 5. ADR 0022.**
 

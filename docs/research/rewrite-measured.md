@@ -65,7 +65,7 @@ After 20 lists of 1,000 objects, the Rust server held 103.6 and 85.5 MiB, agains
 ## What these runs do not show
 
 - **Rank in throughput.** The Go build's applies a second were 45, 62 and 84 in one run and 89, 138 and 129 in the next, on a quiet virtual machine whose host was not. A comparison needs a machine of its own and several runs.
-- **Three members.** The plan's table asks for commits a second with three members on three machines. Three members are not built.
+- **Three members.** The plan's table asks for commits a second with three members on three machines. Three members now run on one machine ([the store's note](rewrite-store.md)); three machines are not built, and no figure was taken with three.
 - **The Go store alone.** The plan asks for `ngstore` beside the first build's store member under the same load client. Only the Rust side was run.
 - **Start at 100,000 entries.** The start row is at about 5,000. The store's own fault runs give the Rust store's start after a kill at about 132,000 entries: 1.8 s with snapshots, 19.4 s from the log alone ([the store's note](rewrite-store.md)). No Go figure stands beside it.
 - **Idle memory over time, and anything under real workloads.** Neither build ran a node.

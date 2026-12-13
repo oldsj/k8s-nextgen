@@ -470,6 +470,10 @@ pub struct Loaded {
     pub records: u64,
     /// Bytes read, the torn tail's included.
     pub bytes: u64,
+    /// Segments of the log folder before a reset (slice S4): a snapshot installed past the
+    /// log's end starts the log again in a new segment, and those before it are moved to
+    /// `history/` once the start has accepted the store. Read but not part of the log.
+    pub dropped: Vec<PathBuf>,
 }
 
 impl Loaded {
@@ -716,11 +720,16 @@ fn read_segments(dir: &Path, segs: Vec<(u64, PathBuf)>, history: u64) -> Result<
         groups: 0,
         records: 0,
         bytes: 0,
+        dropped: Vec::new(),
     };
     let mut buf: Vec<u8> = Vec::new();
     let n = segs.len();
     for (i, (seq, path)) in segs.iter().enumerate() {
         read_segment(&mut l, *seq, path, i == 0, i + 1 == n, &mut buf)?;
+    }
+    if !l.dropped.is_empty() {
+        let hist = dir.join(HISTORY);
+        l.history = l.segments.iter().filter(|s| s.path.starts_with(&hist)).count() as u64;
     }
     match head {
         Some(h) => {
@@ -778,6 +787,11 @@ fn read_segment(l: &mut Loaded, seq: u64, path: &Path, first_seg: bool, last_seg
         if store != l.store {
             return Err(damage(path, 12, "a segment of another store").into());
         }
+        if first_index > l.end() && is_reset(&file, path, first_index)? {
+            // A reset (slice S4): the log starts again here, and what came before is dropped.
+            restart(l);
+            return read_segment(l, seq, path, true, last_seg, buf);
+        }
         if first_index != l.end() {
             return Err(damage(path, 36, format!("the header's first index is {first_index}, the log ends before {}", l.end())).into());
         }
@@ -820,6 +834,43 @@ fn read_segment(l: &mut Loaded, seq: u64, path: &Path, first_seg: bool, last_seg
     l.bytes += at;
     l.segments.push(Segment { seq, path: path.to_path_buf(), first: first_index, end: at });
     Ok(())
+}
+
+/// Whether the segment in `file` starts the log again (slice S4): its base group is whole and
+/// its base names the entry before `first_index` with a floor there whose chain is the base's.
+/// Such a segment is made only by the install of a snapshot past the log's end, after the
+/// snapshot file is whole and before the head names it. Reads the base group only.
+fn is_reset(file: &File, path: &Path, first_index: u64) -> Result<bool, OpenError> {
+    let size = file.metadata()?.len();
+    let want = (HEADER_LEN + GROUP_HEADER_LEN + 4096) as u64;
+    let mut data = vec![0u8; size.min(want) as usize];
+    file.read_exact_at(&mut data, 0)?;
+    let Some(len) = group_at(&data, HEADER_LEN) else {
+        return Ok(false);
+    };
+    let recs = split_records(path, HEADER_LEN as u64, &data[HEADER_LEN + GROUP_HEADER_LEN..HEADER_LEN + GROUP_HEADER_LEN + len])?;
+    let Some(r) = recs.first().filter(|r| r.typ == REC_BASE) else {
+        return Ok(false);
+    };
+    let Some(b) = read_base(r.body) else {
+        return Ok(false);
+    };
+    Ok(match (b.prev, b.floor) {
+        (Some(p), Some((f, fc))) => p.index + 1 == first_index && f == p && fc == b.chain,
+        (Some(_), None) | (None, Some(_)) | (None, None) => false,
+    })
+}
+
+/// Drops what the read pass has read so far: a reset starts the log again.
+fn restart(l: &mut Loaded) {
+    l.dropped.extend(l.segments.drain(..).map(|s| s.path));
+    l.slots.clear();
+    l.before = None;
+    l.before_chain = [0u8; 32];
+    l.first = 0;
+    l.vote = None;
+    l.commit = None;
+    l.floor = None;
 }
 
 /// A group at `at` of segment `seq` that failed its checksum or ran past the end of the file.
@@ -1035,6 +1086,7 @@ pub fn create(dir: &Path, store: &StoreId) -> io::Result<Loaded> {
         groups: 1,
         records: 1,
         bytes,
+        dropped: Vec::new(),
     })
 }
 
@@ -1556,5 +1608,56 @@ mod tests {
         let l = read(&d).unwrap().unwrap();
         assert_eq!(l.last(), Some(LogId { index: 1, term: 2 }));
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// PLAN.md, S4: an install whose snapshot the log does not hold starts the log again in a
+    /// new segment whose base names the snapshot's entry as both prev and floor. Read before its
+    /// head, after its head, after the old segments moved, and with history; a segment above the
+    /// log's end without that base is still damage.
+    #[test]
+    fn a_reset_starts_the_log_again_behind_its_floor() {
+        let d = tmpdir("reset");
+        let store = [9u8; 16];
+        let mut t = T::new(&d, store);
+        t.entries(3);
+        t.roll();
+        t.entries(2);
+        let at = LogId { index: 9, term: 2 };
+        let chain = [7u8; 32];
+        let base = Base { prev: Some(at), chain, vote: None, commit: Some(at), floor: Some((at, chain)) };
+        let seg3 = create_segment(&d, &store, 3, &base).unwrap();
+        // Stopped before its head: the old segments are dropped, the log starts at 10.
+        let l = read(&d).unwrap().unwrap();
+        assert_eq!((l.first, l.segments.len(), l.dropped.len(), l.slots.len()), (10, 1, 2, 0));
+        assert_eq!((l.before, l.floor), (Some(at), Some((at, chain))));
+        // After its head, with an entry in it.
+        t.head(3, 3);
+        t.w = Writer::open(&seg3).unwrap();
+        let ph = sha256(b"after");
+        let c = chain_next(&chain, 10, 2, EntryKind::Normal, &ph);
+        let mut g = new_group();
+        put_entry(&mut g, 10, 2, EntryKind::Normal, &ph, &c, b"after");
+        seal_group(&mut g);
+        t.w.write_group(&g).unwrap();
+        let l = read(&d).unwrap().unwrap();
+        assert_eq!((l.first, l.last(), l.dropped.len()), (10, Some(LogId { index: 10, term: 2 }), 2));
+        // After the moves, and with history read too.
+        move_to_history(&d, &t.path(1)).unwrap();
+        move_to_history(&d, &t.path(2)).unwrap();
+        let l = read(&d).unwrap().unwrap();
+        assert_eq!((l.first, l.segments.len(), l.dropped.len()), (10, 1, 0));
+        let l = read_with_history(&d).unwrap().unwrap();
+        assert_eq!((l.first, l.segments.len(), l.dropped.len(), l.history), (10, 1, 2, 0));
+
+        // A segment above the log's end whose base names no floor at its prev is damage.
+        let d2 = tmpdir("reset-bad");
+        let mut t = T::new(&d2, store);
+        t.entries(3);
+        let base = Base { prev: Some(at), chain, vote: None, commit: Some(at), floor: None };
+        create_segment(&d2, &store, 2, &base).unwrap();
+        t.head(1, 2);
+        expect_damage(&d2);
+        let _ = fs::remove_dir_all(&d);
+        let _ = fs::remove_dir_all(&d2);
     }
 }

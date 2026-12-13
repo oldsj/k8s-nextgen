@@ -21,6 +21,8 @@ break-no-sync = ["ng-member/break-no-sync"]
 # A snapshot's sum not tested, passed through to the snapshot files.
 break-snapshot-sum = ["ng-member/break-snapshot-sum"]
 break-checkpointer-read = ["ng-member/break-checkpointer-read"]
+# PLAN.md, S4's break, passed through to the member: the leader answers on its own log alone.
+break-ack-local = ["ng-member/break-ack-local"]
 
 # checks/deps.sh holds the edges between workspace crates and the bans on external ones.
 [dependencies]

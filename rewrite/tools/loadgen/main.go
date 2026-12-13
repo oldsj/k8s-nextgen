@@ -21,6 +21,10 @@
 //
 // stop asks the member for a clean stop and waits for its answer.
 //
+// run's --url may name several members, comma-separated (PLAN.md, slice S4): each client sends
+// to one, and after an answer that is not definite (421 from a member that does not lead, 503,
+// 504, 425, or no answer) it sends the same write's next attempt to the next member.
+//
 // Standard library only.
 package main
 
@@ -136,15 +140,15 @@ type proposal struct {
 }
 
 type committed struct {
-	Index   uint64 `json:"index"`
-	Time    int64  `json:"time"`
-	Running int64  `json:"running"`
+	Index   uint64  `json:"index"`
+	Time    int64   `json:"time"`
+	Running int64   `json:"running"`
 	Verdict string  `json:"verdict"`
 	Reply   *string `json:"reply"`
 }
 
 type load struct {
-	url                 string
+	urls                []string
 	actor, tenant, kind []byte
 	client              *http.Client
 	deadline, giveUp    time.Time
@@ -163,7 +167,7 @@ func (l *load) line(s string) {
 }
 
 // attempt sends one attempt. ok is false when there was no definite answer.
-func (l *load) attempt(reqID, content, obj []byte) (c committed, ok bool, err error) {
+func (l *load) attempt(url string, reqID, content, obj []byte) (c committed, ok bool, err error) {
 	diff := sha256.Sum256(obj)
 	value := make([]byte, 64)
 	copy(value, obj)
@@ -186,7 +190,7 @@ func (l *load) attempt(reqID, content, obj []byte) (c committed, ok bool, err er
 	if err != nil {
 		return c, false, err
 	}
-	resp, err := l.client.Post(l.url+"/commit", "application/json", bytes.NewReader(body))
+	resp, err := l.client.Post(url+"/commit", "application/json", bytes.NewReader(body))
 	if err != nil {
 		return c, false, nil
 	}
@@ -208,8 +212,9 @@ func (l *load) attempt(reqID, content, obj []byte) (c committed, ok bool, err er
 	}
 }
 
-func (l *load) client1(wg *sync.WaitGroup, errs chan<- error) {
+func (l *load) client1(n int, wg *sync.WaitGroup, errs chan<- error) {
 	defer wg.Done()
+	cur := n % len(l.urls)
 	for time.Now().Before(l.deadline) {
 		reqID := random16()
 		sum := sha256.Sum256(reqID)
@@ -219,7 +224,7 @@ func (l *load) client1(wg *sync.WaitGroup, errs chan<- error) {
 			obj := random16()
 			tried = append(tried, hex.EncodeToString(obj))
 			l.attempts.Add(1)
-			c, ok, err := l.attempt(reqID, sum[:], obj)
+			c, ok, err := l.attempt(l.urls[cur], reqID, sum[:], obj)
 			if err != nil {
 				errs <- err
 				l.line(fmt.Sprintf("U %x - 0 - %s", reqID, strings.Join(tried, ",")))
@@ -254,6 +259,7 @@ func (l *load) client1(wg *sync.WaitGroup, errs chan<- error) {
 				}
 				break
 			}
+			cur = (cur + 1) % len(l.urls)
 			if time.Now().After(l.giveUp) {
 				l.unknown.Add(1)
 				l.line(fmt.Sprintf("U %x - 0 - %s", reqID, strings.Join(tried, ",")))
@@ -284,7 +290,15 @@ func run(args []string) error {
 	if fs.NArg() > 0 || *url == "" || *out == "" || *clients < 1 {
 		return errors.New("run needs --url and --out, at least one client, and no other words")
 	}
-	l := &load{url: strings.TrimRight(*url, "/")}
+	l := &load{}
+	for _, u := range strings.Split(*url, ",") {
+		if u = strings.TrimRight(strings.TrimSpace(u), "/"); u != "" {
+			l.urls = append(l.urls, u)
+		}
+	}
+	if len(l.urls) == 0 {
+		return errors.New("run needs --url")
+	}
 	var err error
 	if l.actor, err = id16(*actor); err != nil {
 		return err
@@ -310,9 +324,9 @@ func run(args []string) error {
 	l.giveUp = l.deadline.Add(*grace)
 	var wg sync.WaitGroup
 	errs := make(chan error, *clients)
-	for range *clients {
+	for n := range *clients {
 		wg.Add(1)
-		go l.client1(&wg, errs)
+		go l.client1(n, &wg, errs)
 	}
 	stopSync := make(chan struct{})
 	synced := make(chan error, 1)

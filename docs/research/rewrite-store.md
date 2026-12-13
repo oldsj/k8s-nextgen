@@ -1,6 +1,6 @@
 # The rewrite's store: one member, built, checked and fixed
 
-Date: 2026-12-12. A branch holds the start of the first build's rewrite, in Rust under `rewrite/`. This note covers its store: one member on `openraft` 0.10.2 and C SQLite bundled by `rusqlite` 0.44.0, with a segmented log of its own. It was built in slices S1 to S3, checked once independently, and fixed in slice S3b (`rewrite/PLAN.md`, "Track S"). The note holds it against [ADR 0009](../adr/0009-sqlite-under-raft-in-process.md). It decides nothing.
+Date: 2026-12-12. A branch holds the start of the first build's rewrite, in Rust under `rewrite/`. This note covers its store: one member on `openraft` 0.10.2 and C SQLite bundled by `rusqlite` 0.44.0, with a segmented log of its own. It was built in slices S1 to S3, checked once independently, and fixed in slice S3b (`rewrite/PLAN.md`, "Track S"). Three members on one machine, slice S4, came a day later and have a section of their own, "Three members, on one machine". The note holds it against [ADR 0009](../adr/0009-sqlite-under-raft-in-process.md). It decides nothing.
 
 Runs were on Linux virtual machines: 2 CPUs and 2 GiB for the merge's runs of S3 and S3b, 4 cores for the builder's S3 runs. The S1 and S2 commits name no machine. Each figure is one run, from a commit message on the branch, the plan or the code. Nothing was run for this note. The comparison with the first build is in [the measurements](rewrite-measured.md), and the typed core that runs on this store in [its own note](rewrite-core.md).
 
@@ -36,6 +36,35 @@ The crates are `ng-seglog`, `ng-sqlstate`, `ng-member` and `ng-storebin` under `
 | After the fixes: `kill -9`, 16 clients | `fault-one.sh kill`, then `snapshot` | 6 rounds: 18,252 acknowledged. 34 rounds, 44 kills: 131,980. Each 0 lost, 0 twice, digests equal | Merge | `break-checkpointer-read`: the log reaches 64.7 MiB and the script fails. Builder; at the merge the script fails on that build |
 | The core's 80 cases, a kill before every write | `rewrite/scripts/conformance.sh` | 80 of 80 after S3 and after S3b; 88 of 88 once the contract grew | Merge | |
 
+## Three members, on one machine
+
+Slice S4, added on 13 December after the rest of this note. Three members of one store, each in its own network namespace on one virtual machine (2 CPUs, 2 GiB), one disk under all three. It is not three machines: a member's sync shares the disk with the others', and nothing here cut a machine's power. No independent check has looked at it.
+
+**Built:** a transport between members over TCP that names the store in every message; a store made with its voters named; a learner added and the voters replaced; a snapshot sent by the leader and installed in three steps (the file written, synced and tested; the log's floor; every table replaced in one transaction); a read that answers only once the member has confirmed it leads; the 421 answer naming the leader. The rules are in `rewrite/PLAN.md`, "The store's rules with three members".
+
+**Shown,** by `rewrite/scripts/fault-three.sh`, 16 clients spread over the members, a write with no definite answer sent to the next member under the same request ID. The builder ran it, and the merge ran it again on the merged tree: 17 rounds, 14 kills, 28,659 acknowledged, 0 lost, 0 applied twice, every voter's digest equal at the same index (the builder's run: 33,954 acknowledged, the same result).
+
+| Step | What it showed, at the merge |
+|---|---|
+| The leader killed five times | Another member led each time; nothing acknowledged was lost |
+| A member that started while another led comes to lead | No stamp went back; no member halted |
+| The leader cut off from the other two | Another led; the cut leader's read through the check answered 421; at the heal it followed |
+| A follower cut off for 4 s, then healed | The leader and the term were the same after: the cut follower raised no election |
+| A follower down until the leader's log floor passed its last entry | It caught up through one installed snapshot |
+| A follower started with an empty folder under its old id | It applied nothing while the other two took 2,835 writes: refused, see below |
+| A voter replaced | A fourth member started empty, was added as a learner, and took the refused member's place |
+| Every voter killed and started again | They started from the logs the installs left, and took more writes |
+
+**The break,** `break-ack-local`, the leader answering once its own log holds the write: the script fails, 649 acknowledged writes lost at the merge (778 in the builder's run), most of them from the leader that was cut off.
+
+**What the runs found, each fixed in the slice:**
+
+- **A stamp that went back halted every member.** A member's clock began from its own log at its start. One that started while another led stamped behind it once it led, the members halted at that entry, and a halted member halts again at the same committed entry: a store that could not start without repair. A leader now raises its clock to the newest stamp its log has taken before it stamps. The script without the new step passed three runs of three with the defect in; the step that makes a lagging member lead fails without the fix.
+- **A membership change answered "raft stopped".** The applier dropped the answer of an entry that is not a write, and the library takes that for a stopped member. One member never showed it, since a store of one is made without such an entry.
+- **A voter that lost its log is not caught up under its old id.** `openraft` 0.10.2 refuses a log that went back unless a setting is turned on that, in its own words, "adds no safety check": with three voters, a voter that lost its log and votes again can lose a committed entry. The setting stays off. The plan's row had assumed the member would be sent a snapshot again. The member says nothing of why it is stuck; the way back is the replace under a new id, which the script shows.
+
+**Not shown with three members:** three machines; a kill during a snapshot install; a power cut; the offline rebuild and verify on a log that an install started again above index 0; a commit record pending when an install resets the log. Seen once and not explained: a follower's write-ahead log passed 64 MiB in one of the builder's runs.
+
 ## What the independent check found
 
 The fixes are S3b's. Each script named was run by the builder and again at the merge.
@@ -61,7 +90,7 @@ The lesson: recovery deleted the evidence. A fault script must also test the ste
 
 ## Not built, not shown
 
-- Three members and three machines: a member brought current from a snapshot, a voter replaced, a kill during a snapshot install.
+- Three machines, and a kill during a snapshot install. Three members on one machine came later: see "Three members, on one machine".
 - A power cut. The power mode ran with a process kill only.
 - `--accept-log-loss`, and the rule for a member that lost entries.
 - Run by no script: the failures after acceptance (exits 1 and 4), a snapshot's chain and reach-back tests, the history prune, a reader past its budget.

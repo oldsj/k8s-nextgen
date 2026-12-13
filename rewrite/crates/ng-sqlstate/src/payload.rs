@@ -57,6 +57,27 @@ pub fn stamp_of(payload: &[u8]) -> Result<(i64, i64), String> {
     Ok((s.time, s.running))
 }
 
+/// The stamp, read from the front of the JSON this build writes (`{"time":N,"running":M,`)
+/// without decoding the proposal; the whole decode when the front is in another form. Read for
+/// every normal entry a member's log takes, so that a member that comes to lead stamps after it.
+pub fn stamp_fast(payload: &[u8]) -> Result<(i64, i64), String> {
+    release_of(payload)?;
+    let j = &payload[PREFIX..];
+    let num = |s: &[u8], key: &[u8]| -> Option<(i64, usize)> {
+        let rest = s.strip_prefix(key)?;
+        let n = rest.iter().take_while(|c| c.is_ascii_digit() || **c == b'-').count();
+        let v = std::str::from_utf8(&rest[..n]).ok()?.parse::<i64>().ok()?;
+        Some((v, key.len() + n))
+    };
+    if let Some((t, a)) = num(j, b"{\"time\":")
+        && let Some((r, b)) = num(&j[a..], b",\"running\":")
+        && j.get(a + b) == Some(&b',')
+    {
+        return Ok((t, r));
+    }
+    stamp_of(payload)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,6 +113,16 @@ mod tests {
 
     /// Identities, hashes and field values are lowercase hex strings in an entry, and only that
     /// form is read back.
+    #[test]
+    fn the_fast_stamp_is_the_decoded_stamp() {
+        let p = proposal();
+        for (t, r) in [(0, 0), (7, 8), (1_797_154_147_136, 11_299), (-5, 3)] {
+            let enc = encode(1, t, r, &p).unwrap();
+            assert_eq!(stamp_fast(&enc).unwrap(), (t, r));
+            assert_eq!(stamp_fast(&enc).unwrap(), stamp_of(&enc).unwrap());
+        }
+    }
+
     #[test]
     fn byte_strings_are_lowercase_hex() {
         let p = proposal();

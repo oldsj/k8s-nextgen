@@ -18,6 +18,9 @@ break-no-sync = ["ng-seglog/break-no-sync"]
 # snapshot is served.
 break-snapshot-sum = ["ng-sqlstate/break-snapshot-sum"]
 break-checkpointer-read = ["ng-sqlstate/break-checkpointer-read"]
+# PLAN.md, S4's break: the leader answers once its own log has synced the entry, whether or not
+# another member holds it.
+break-ack-local = []
 
 # checks/deps.sh holds the edges between workspace crates and the bans on external ones.
 [dependencies]

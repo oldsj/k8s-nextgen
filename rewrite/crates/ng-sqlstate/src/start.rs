@@ -69,6 +69,14 @@ struct Counts {
     at_checkpoint: u64,
     /// Frames the last checkpoint left uncopied.
     left: u64,
+    /// Times the log restarted from its first frame since the database opened.
+    restarts: u64,
+    /// The applier's 16 MiB rule stands down from a copy of its own that left frames uncopied
+    /// (a reader holds them) until the log next restarts; the checkpointer and the 64 MiB rule
+    /// go on.
+    stood_down: bool,
+    /// Whether the line for a log past 64 MiB with no restart has been printed.
+    warned: bool,
 }
 
 impl Counts {
@@ -94,11 +102,25 @@ impl Wal {
     pub(crate) fn committed(&self, frames: u64) {
         let Ok(mut c) = self.counts.lock() else { return };
         // The log restarts from its first frame after a checkpoint copied all of it.
-        let delta = if frames >= c.last { frames - c.last } else { frames };
+        let delta = if frames >= c.last {
+            frames - c.last
+        } else {
+            c.restarts += 1;
+            c.stood_down = false;
+            frames
+        };
         c.written += delta;
         c.last = frames;
         if c.pending() * self.page >= CHECKPOINT_EVERY {
             self.grew.notify_one();
+        }
+        if !c.warned && c.last * self.page >= APPLIER_WAITS {
+            c.warned = true;
+            eprintln!(
+                "ng-sqlstate: the write-ahead log has passed 64 MiB ({} bytes) and has not restarted (restarts since open: {}): a reader may be holding it",
+                c.last * self.page,
+                c.restarts
+            );
         }
     }
 
@@ -167,10 +189,44 @@ pub(crate) fn after_commit(wal: &Wal, conn: &Connection) -> Result<(), String> {
         }
         return Ok(());
     }
-    if log >= APPLIER_CHECKPOINTS && pending <= CHECKPOINT_EVERY {
+    let stood_down = wal.counts.lock().map(|c| c.stood_down).unwrap_or(false);
+    if log >= APPLIER_CHECKPOINTS && pending <= CHECKPOINT_EVERY && !stood_down {
         wal.checkpoint(conn)?;
+        // A copy that left frames: a reader holds them, and the log cannot restart until it lets
+        // go. Copying again after every commit would cost a sync each time and gain nothing, so
+        // the rule stands down until the log restarts.
+        if let Ok(mut c) = wal.counts.lock()
+            && c.left > 0
+        {
+            c.stood_down = true;
+        }
     }
     Ok(())
+}
+
+/// The write-ahead log's counts, read by the member's status.
+#[derive(Clone)]
+pub struct WalView(pub(crate) Arc<Wal>);
+
+/// What `WalView::read` says.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WalCounts {
+    /// The log's length since its last restart, in bytes.
+    pub log: u64,
+    /// Bytes not yet copied to the database file, at most.
+    pub pending: u64,
+    /// Times the log restarted since the database opened.
+    pub restarts: u64,
+    /// Whether the applier's 16 MiB rule stands down until the next restart.
+    pub stood_down: bool,
+}
+
+impl WalView {
+    pub fn read(&self) -> WalCounts {
+        let (log, pending) = self.0.sizes();
+        let (restarts, stood_down) = self.0.counts.lock().map(|c| (c.restarts, c.stood_down)).unwrap_or((0, false));
+        WalCounts { log, pending, restarts, stood_down }
+    }
 }
 
 /// The replay's checkpoint after each group it applies. A group is many entries in one

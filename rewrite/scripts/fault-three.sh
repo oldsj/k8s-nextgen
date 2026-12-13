@@ -1,0 +1,516 @@
+#!/usr/bin/env bash
+# PLAN.md, slice S4: three members of one store under load, each in its own network namespace
+# on one machine, through six faults in turn and then a start of every member:
+#
+#   1. the leader killed with kill -9 five times, each started again;
+#   1b. a follower killed while the others write, started, and made to lead (the leader and the
+#      other follower killed, the other started a second later; up to three tries): its first
+#      stamps must not go back, or every member halts;
+#   2. the leader cut off from the other two (an nftables table in its namespace drops what it
+#      sends to them and what they send it): the other two elect a leader, the cut leader does
+#      not answer a read through the check, and at the heal it follows;
+#   3. a follower cut off for longer than an election takes, then healed: the leader and the term
+#      are the same after the heal (pre-vote: the cut follower did not raise the term);
+#   4. a follower killed and kept down until the leader's log floor has passed the follower's last
+#      entry, then started: it must catch up through a snapshot sent to it (installed >= 1);
+#   5. a follower killed, its folder removed, and started with nothing under its old id: it must
+#      apply nothing, since openraft refuses a log that went back (a voter that lost its log can
+#      lose a committed entry if it votes again), while the other two go on;
+#   6. a voter replaced: member 4 starts empty beside step 5's member, is added as a learner (a
+#      snapshot into an empty log), the voters are replaced with it in that member's place, and
+#      that member is stopped;
+#   7. once their digests are equal, every voter killed and started again, and more writes: the
+#      members that took a snapshot from another start from the log the install left.
+#
+# The load client spreads its clients over the members and sends a write that had no definite
+# answer (421 from a member that does not lead, 503, 504, or no answer) to the next member under
+# the same request ID. At the end, once no write is running, every voter's live digest must be
+# the same at the same index; the voters are stopped cleanly and the rebuilt check runs against
+# one of them: every acknowledged write in the state at the index it was acknowledged at, none
+# applied twice. The last line says PASS or FAIL.
+#
+# The break is ngstore built with --features break-ack-local: the leader answers a write once its
+# own log has synced it. In step 2 the cut leader then acknowledges writes no other member holds,
+# which are gone after the heal, and the check fails.
+#
+# Namespaces (the default): needs root, ip (iproute2), nft, curl, timeout, awk and od. It makes
+# the namespaces PREFIX0 (a bridge, and where the load client and curl run) and PREFIX1 to
+# PREFIX3 (one member each), joined by veth links, all inside those namespaces; it removes them
+# at the end and before it starts. Nothing else on the machine is changed. Member N listens at
+# SUBNET.N, HTTP on port 8000+ID and raft on 7000+ID.
+#
+# Addresses (--hosts A,B,C): three machines, for slice S5. Not built: the script refuses it. The
+# places that differ are on, cut, heal and the folder a check reads, below.
+#
+# NG_PAUSE for a member: PAUSE_ID=N PAUSE=POINT in the environment starts member N with
+# NG_PAUSE=POINT each time (the install's points are install-file, install-floor and
+# install-replaced), for a run by hand; the six steps do not use it.
+#
+# Usage: fault-three.sh --data DIR [--clients 16] [--seconds 3] [--prefix ngft] [--subnet 10.231.7]
+#            [--ngstore PATH] [--loadgen PATH] [--hosts A,B,C]
+# NGSTORE and LOADGEN in the environment stand for --ngstore and --loadgen. DIR is removed first.
+set -uo pipefail
+
+usage() {
+    echo "usage: fault-three.sh --data DIR [--clients N] [--seconds S] [--prefix P] [--subnet A.B.C] [--ngstore PATH] [--loadgen PATH] [--hosts A,B,C]" >&2
+    echo "FAIL"
+    exit 2
+}
+
+CLIENTS=16
+EACH=3
+PFX=ngft
+SUBNET=10.231.7
+DATA=""
+HOSTS=""
+NGSTORE=${NGSTORE:-}
+LOADGEN=${LOADGEN:-}
+while [ "$#" -gt 0 ]; do
+    [ "$#" -ge 2 ] || usage
+    case "$1" in
+        --clients) CLIENTS=$2 ;;
+        --seconds) EACH=$2 ;;
+        --prefix) PFX=$2 ;;
+        --subnet) SUBNET=$2 ;;
+        --data) DATA=$2 ;;
+        --ngstore) NGSTORE=$2 ;;
+        --loadgen) LOADGEN=$2 ;;
+        --hosts) HOSTS=$2 ;;
+        *) usage ;;
+    esac
+    shift 2
+done
+[ -n "$DATA" ] || usage
+
+fail() {
+    echo "fault-three: $*"
+    echo "FAIL"
+    exit 1
+}
+say() { echo "fault-three: $*"; }
+
+[ -z "$HOSTS" ] || fail "--hosts (three machines) is slice S5 and not built"
+[ "${#PFX}" -le 10 ] || fail "--prefix is at most 10 characters (an interface name is at most 15)"
+[ "$(id -u)" = 0 ] || fail "namespaces need root"
+for tool in ip nft curl timeout awk od; do
+    command -v "$tool" >/dev/null 2>&1 || { echo "fault-three: $tool not found"; echo "FAIL"; exit 2; }
+done
+[ -x "$NGSTORE" ] || { echo "fault-three: ngstore not found at '$NGSTORE' (--ngstore or NGSTORE)"; echo "FAIL"; exit 2; }
+[ -x "$LOADGEN" ] || { echo "fault-three: loadgen not found at '$LOADGEN' (--loadgen or LOADGEN)"; echo "FAIL"; exit 2; }
+
+hex16() { od -An -tx1 -N16 /dev/urandom | tr -d ' \n'; }
+HUB=(ip netns exec "${PFX}0")
+
+# ---- the places: namespace N (1 to 3), its address, what runs there ----
+net_down() {
+    local n
+    for n in 0 1 2 3; do
+        # Whatever still runs in a namespace would outlive it, so it is killed first.
+        ip netns pids "$PFX$n" 2>/dev/null | xargs -r kill -9 2>/dev/null
+        ip netns del "$PFX$n" 2>/dev/null
+    done
+    return 0
+}
+net_up() {
+    local n
+    net_down
+    ip netns add "${PFX}0" || fail "cannot make namespace ${PFX}0"
+    "${HUB[@]}" ip link set lo up
+    "${HUB[@]}" ip link add "${PFX}br" type bridge || fail "cannot make the bridge"
+    "${HUB[@]}" ip addr add "$SUBNET.254/24" dev "${PFX}br"
+    "${HUB[@]}" ip link set "${PFX}br" up
+    for n in 1 2 3; do
+        ip netns add "$PFX$n" || fail "cannot make namespace $PFX$n"
+        ip link add "$PFX${n}h" type veth peer name "$PFX${n}m" || fail "cannot make the link of $PFX$n"
+        ip link set "$PFX${n}h" netns "${PFX}0"
+        ip link set "$PFX${n}m" netns "$PFX$n"
+        "${HUB[@]}" ip link set "$PFX${n}h" master "${PFX}br" up
+        ip netns exec "$PFX$n" ip addr add "$SUBNET.$n/24" dev "$PFX${n}m"
+        ip netns exec "$PFX$n" ip link set "$PFX${n}m" up
+        ip netns exec "$PFX$n" ip link set lo up
+    done
+}
+on() { local n=$1; shift; ip netns exec "$PFX$n" "$@"; }
+# cut_off N: drops what namespace N sends to the other members' addresses and what it gets from them.
+# The hub (the load client) still reaches it.
+cut_off() {
+    local n=$1 others="" j
+    for j in 1 2 3; do [ "$j" != "$n" ] && others="$others${others:+, }$SUBNET.$j"; done
+    on "$n" nft -f - <<EOF || fail "the cut of $n could not be made"
+table inet ${PFX}cut {
+  chain in { type filter hook input priority 0; policy accept; ip saddr { $others } drop; }
+  chain out { type filter hook output priority 0; policy accept; ip daddr { $others } drop; }
+}
+EOF
+}
+heal() { on "$1" nft delete table inet "${PFX}cut" 2>/dev/null; return 0; }
+dir_of() { echo "$DATA/m$1"; }
+
+# ---- members, by node id; WHERE[id] is the namespace each runs in ----
+declare -A PID WHERE
+STORE=$(hex16)
+ACTOR=$(hex16)
+TENANT=$(hex16)
+KIND=$(hex16)
+ROUND=0
+KILLS=0
+VOTERS="1 2 3"
+http_of() { echo "$SUBNET.${WHERE[$1]}:$((8000 + $1))"; }
+raft_of() { echo "$SUBNET.${WHERE[$1]}:$((7000 + $1))"; }
+url_of() { echo "http://$(http_of "$1")"; }
+
+# launch ID [flags]: starts member ID in namespace WHERE[ID] on its folder.
+launch() {
+    local id=$1 pause=""
+    shift
+    [ "${PAUSE_ID:-}" = "$id" ] && pause=${PAUSE:-}
+    # Not through on(): a function sent to the background runs in a subshell, and $! would be
+    # that subshell. ip netns exec and env both exec, so here $! is ngstore's process.
+    ip netns exec "$PFX${WHERE[$id]}" env ${pause:+NG_PAUSE=$pause} "$NGSTORE" run --dir "$(dir_of "$id")" --id "$id" \
+        --listen "$(http_of "$id")" --raft "$(raft_of "$id")" --store "$STORE" "$@" >>"$DATA/m$id.log" 2>&1 &
+    PID[$id]=$!
+}
+# ready ID: waits up to 240 s until member ID serves its status and has not halted. A member's
+# own "ready" is true on the leader only, so it is not used here.
+ready() {
+    local id=$1 n=0 st
+    while :; do
+        st=$("${HUB[@]}" curl -s -m 3 "$(url_of "$id")/status")
+        if [ -n "$st" ]; then
+            printf '%s' "$st" | grep -q '"halted":null' && return 0
+            fail "member $id halted: $st"
+        fi
+        kill -0 "${PID[$id]}" 2>/dev/null || fail "member $id ended at its start; see $DATA/m$id.log: $(tail -n 3 "$DATA/m$id.log")"
+        [ "$n" -ge 2400 ] && fail "member $id did not serve its status 240 s after a start"
+        sleep 0.1
+        n=$((n + 1))
+    done
+}
+kill9() {
+    local id=$1
+    [ -n "${PID[$id]:-}" ] || return 0
+    kill -9 "${PID[$id]}" 2>/dev/null
+    wait "${PID[$id]}" 2>/dev/null
+    PID[$id]=""
+    KILLS=$((KILLS + 1))
+}
+stop_clean() {
+    local id=$1 out n=0
+    out=$(timeout 150 "${HUB[@]}" "$LOADGEN" stop --url "$(url_of "$id")" 2>&1) || fail "the clean stop of member $id failed: $out"
+    while kill -0 "${PID[$id]}" 2>/dev/null; do
+        [ "$n" -ge 300 ] && fail "member $id did not end after its clean stop"
+        sleep 0.1
+        n=$((n + 1))
+    done
+    wait "${PID[$id]}" 2>/dev/null
+    PID[$id]=""
+}
+cleanup() {
+    local id
+    [ -n "${LPID:-}" ] && kill "$LPID" 2>/dev/null
+    for id in "${!PID[@]}"; do [ -n "${PID[$id]}" ] && kill -9 "${PID[$id]}" 2>/dev/null; done
+    wait 2>/dev/null
+    net_down
+}
+trap cleanup EXIT
+
+# field ID NAME: a scalar field of member ID's status, quotes removed; empty when it does not answer.
+field() {
+    "${HUB[@]}" curl -s -m 3 "$(url_of "$1")/status" | grep -o "\"$2\":[^,}]*" | head -n 1 | cut -d: -f2- | tr -d '"'
+}
+voters_of() { "${HUB[@]}" curl -s -m 3 "$(url_of "$1")/status" | grep -o '"voters":\[[^]]*\]' | sed 's/.*\[\(.*\)\]/\1/'; }
+# leader IDS...: the member among IDS that says it leads, once one does and the others agree.
+leader() {
+    local id
+    for id in "$@"; do
+        [ -n "${PID[$id]:-}" ] || continue
+        if [ "$(field "$id" state)" = leader ]; then
+            echo "$id"
+            return 0
+        fi
+    done
+    return 1
+}
+# wait_leader IDS...: as leader, waiting up to 30 s. Run in $(...), so it returns 1 and the
+# caller fails.
+wait_leader() {
+    local n=0 l
+    until l=$(leader "$@"); do
+        [ "$n" -ge 150 ] && return 1
+        sleep 0.2
+        n=$((n + 1))
+    done
+    echo "$l"
+}
+followers_of() { local l=$1 id; shift; for id in "$@"; do [ "$id" != "$l" ] && echo "$id"; done; }
+# caught_up ID WANT: waits up to 120 s until member ID has applied index WANT.
+caught_up() {
+    local id=$1 want=$2 n=0 a
+    while :; do
+        a=$(field "$id" applied)
+        [ -n "$a" ] && [ "$a" != null ] && [ "$a" -ge "$want" ] && return 0
+        [ "$n" -ge 1200 ] && fail "member $id has not applied $want in 120 s (applied ${a:-?})"
+        sleep 0.1
+        n=$((n + 1))
+    done
+}
+
+# ---- load ----
+urls() { local id u=""; for id in $VOTERS; do u="$u${u:+,}$(url_of "$id")"; done; echo "$u"; }
+start_load() {
+    ROUND=$((ROUND + 1))
+    "${HUB[@]}" "$LOADGEN" run --url "$(urls)" --clients "$CLIENTS" --duration "${1}s" --grace 60s \
+        --out "$DATA/acks/round-$ROUND.txt" --actor "$ACTOR" --tenant "$TENANT" --kind "$KIND" \
+        >"$DATA/acks/round-$ROUND.out" 2>&1 &
+    LPID=$!
+}
+end_load() {
+    local st
+    wait "$LPID"
+    st=$?
+    LPID=""
+    [ "$st" -eq 0 ] || fail "round $ROUND: the load client ended $st: $(tail -n 3 "$DATA/acks/round-$ROUND.out")"
+}
+acks_of() { grep -o 'acknowledged=[0-9]* unknown=[0-9]* failed=[0-9]*' "$DATA/acks/round-$ROUND.out"; }
+rand_pause() { awk -v s="$RANDOM" 'BEGIN { srand(s); printf "%.2f", 0.3 + rand() * 1.7 }'; }
+
+# ---- the run ----
+rm -rf "$DATA"
+mkdir -p "$DATA/acks" || { echo "fault-three: cannot make $DATA"; echo "FAIL"; exit 2; }
+net_up
+say "store $STORE; namespaces ${PFX}0 to ${PFX}3"
+for id in 1 2 3; do WHERE[$id]=$id; done
+launch 1 --init "1=$(raft_of 1),2=$(raft_of 2),3=$(raft_of 3)"
+launch 2
+launch 3
+for id in 1 2 3; do ready "$id"; done
+L=$(wait_leader 1 2 3) || fail "no leader among 1 2 3 in 30 s"
+say "made the store with voters 1 2 3; leader $L"
+start_load "$EACH"
+end_load
+say "round $ROUND: no fault; $(acks_of)"
+
+# 1. The leader killed five times.
+for k in 1 2 3 4 5; do
+    L=$(wait_leader $VOTERS) || fail "no leader among $VOTERS in 30 s"
+    start_load "$EACH"
+    p=$(rand_pause)
+    sleep "$p"
+    kill9 "$L"
+    sleep 0.5
+    launch "$L"
+    ready "$L"
+    end_load
+    say "1.$k round $ROUND: leader $L killed after ${p}s and started; $(acks_of); leader now $(wait_leader $VOTERS || echo none)"
+done
+
+# 1b. A member that started while another led comes to lead. Its clock goes on from the newest
+# stamp its log held at its start, so it is behind the stamps written while it was down; as
+# leader it must stamp after every entry its log holds, or every member halts on "the stamp goes
+# back". It is behind by its time down, so it is kept down for three rounds' time, and each try
+# writes a round just before it, so that the newest stamp is younger than that. To make it lead:
+# the leader and the other follower are killed, it stands alone for a second, and the other is
+# started, which most often grants it its vote before its own election timer runs out. Up to
+# three tries.
+L=$(wait_leader $VOTERS) || fail "no leader among $VOTERS in 30 s"
+F=$(followers_of "$L" $VOTERS | head -n 1)
+kill9 "$F"
+start_load $((EACH * 3))
+end_load
+launch "$F"
+ready "$F"
+caught_up "$F" "$(field "$L" last_log)"
+led=""
+for try in 1 2 3; do
+    L=$(wait_leader $VOTERS) || fail "1b: no leader among $VOTERS in 30 s"
+    if [ "$L" = "$F" ]; then
+        led=$try
+        break
+    fi
+    O=$(followers_of "$L" $VOTERS | grep -vx "$F")
+    start_load "$EACH"
+    end_load
+    kill9 "$L"
+    kill9 "$O"
+    sleep 1
+    launch "$O"
+    ready "$O"
+    N=$(wait_leader "$F" "$O") || fail "1b: no leader among $F and $O in 30 s"
+    if [ "$N" = "$F" ]; then
+        led=$try
+        break
+    fi
+    launch "$L"
+    ready "$L"
+done
+[ -n "$led" ] || fail "1b: member $F did not come to lead in 3 tries"
+# It stamps now, while the member killed last is still down.
+start_load "$EACH"
+wait "$LPID"
+st=$?
+LPID=""
+for id in $VOTERS; do
+    [ -n "${PID[$id]:-}" ] || continue
+    h=$(field "$id" halted)
+    [ "$h" = null ] || fail "1b: member $id halted after member $F came to lead: ${h:-no status; its log: $(tail -n 1 "$DATA/m$id.log")}"
+done
+[ "$st" -eq 0 ] || fail "1b round $ROUND: the load client ended $st: $(tail -n 3 "$DATA/acks/round-$ROUND.out")"
+for id in $VOTERS; do
+    if [ -z "${PID[$id]:-}" ]; then
+        launch "$id"
+        ready "$id"
+    fi
+done
+say "1b round $ROUND: member $F, started while $L led, came to lead at try $led and stamped; no member halted; $(acks_of)"
+
+# 2. The leader cut off.
+L=$(wait_leader $VOTERS) || fail "no leader among $VOTERS in 30 s"
+start_load $((EACH * 2))
+sleep 1
+cut_off "$L"
+n=0
+# shellcheck disable=SC2046 # the ids are split on purpose
+until N=$(leader $(followers_of "$L" $VOTERS)); do
+    [ "$n" -ge 100 ] && fail "2: no new leader among the others 20 s after leader $L was cut off"
+    sleep 0.2
+    n=$((n + 1))
+done
+code=$("${HUB[@]}" curl -s -o /dev/null -w '%{http_code}' -m 8 "$(url_of "$L")/latest")
+[ "$code" = 200 ] && fail "2: the cut leader $L answered a read through the check"
+end_load
+heal "$L"
+sleep 2
+# shellcheck disable=SC2046 # the ids are split on purpose
+[ "$(field "$L" state)" = leader ] && [ -n "$(leader $(followers_of "$L" $VOTERS))" ] && fail "2: two members say they lead after the heal"
+say "2 round $ROUND: leader $L cut off; $N leads; the cut leader's read answered $code; $(acks_of); after the heal $L is $(field "$L" state)"
+
+# 3. A follower cut off, and no election at the heal.
+L=$(wait_leader $VOTERS) || fail "no leader among $VOTERS in 30 s"
+F=$(followers_of "$L" $VOTERS | head -n 1)
+T=$(field "$L" term)
+start_load $((EACH * 3))
+sleep 0.5
+cut_off "$F"
+sleep 4
+heal "$F"
+end_load
+sleep 1
+[ "$(leader $VOTERS)" = "$L" ] || fail "3: the leader changed at the heal of follower $F ($L before, $(leader $VOTERS) after)"
+[ "$(field "$L" term)" = "$T" ] || fail "3: the term changed at the heal of follower $F ($T before, $(field "$L" term) after)"
+say "3 round $ROUND: follower $F cut off for 4 s and healed; leader $L and term $T unchanged; $(acks_of)"
+
+# 4. A member down past the floor.
+L=$(wait_leader $VOTERS) || fail "no leader among $VOTERS in 30 s"
+F=$(followers_of "$L" $VOTERS | head -n 1)
+FL=$(field "$F" last_log)
+kill9 "$F"
+tries=0
+while :; do
+    floor=$(field "$L" floor)
+    [ -n "$floor" ] && [ "$floor" != null ] && [ "$floor" -gt "${FL:-0}" ] && break
+    [ "$tries" -ge 30 ] && fail "4: the leader's floor has not passed $FL after 30 rounds (floor ${floor:-?})"
+    start_load "$EACH"
+    end_load
+    "${HUB[@]}" curl -s -m 60 -X POST "$(url_of "$L")/snapshot" >/dev/null
+    tries=$((tries + 1))
+done
+WANT=$(field "$L" last_log)
+start_load "$EACH"
+launch "$F"
+ready "$F"
+caught_up "$F" "$WANT"
+end_load
+inst=$(field "$F" installed)
+[ "${inst:-0}" -ge 1 ] || fail "4: member $F caught up past the floor with no snapshot installed"
+say "4 round $ROUND: follower $F down at $FL until the leader's floor passed it ($floor); caught up to $WANT with $inst snapshot(s) installed; $(acks_of)"
+
+# 5. A member with an empty folder under its old id. It is not caught up: openraft keeps the
+# leader's record of what the member held (Config::allow_log_reversion is off), since a voter
+# that lost its log and votes again can lose a committed entry (openraft's FAQ, "Can I wipe out
+# the data of ONE node"). The other two go on taking writes. The safe form is step 6, which
+# replaces this member under a new id.
+L=$(wait_leader $VOTERS) || fail "no leader among $VOTERS in 30 s"
+F=$(followers_of "$L" $VOTERS | tail -n 1)
+start_load $((EACH * 2))
+sleep 0.5
+kill9 "$F"
+rm -rf "$(dir_of "$F")"
+launch "$F"
+ready "$F"
+end_load
+a=$(field "$F" applied)
+[ -z "$a" ] || [ "$a" = null ] || fail "5: member $F, started with an empty folder under its old id, applied $a: the leader took a log that went back"
+say "5 round $ROUND: follower $F started with an empty folder under its old id; applied ${a:-null} after the round, while the others took $(acks_of)"
+WIPED=$F
+
+# 6. A voter replaced: member 4 in the place of step 5's member, which lost its folder.
+L=$(wait_leader $VOTERS) || fail "no leader among $VOTERS in 30 s"
+F=$WIPED
+[ "$F" = "$L" ] && fail "6: member $F, which lost its folder, leads"
+WHERE[4]=${WHERE[$F]}
+launch 4
+ready 4
+start_load $((EACH * 2))
+out=$("${HUB[@]}" curl -s -m 120 -X POST "$(url_of "$L")/add-learner?id=4&addr=$(raft_of 4)")
+printf '%s' "$out" | grep -q '"learner":4' || fail "6: the learner was not added: $out"
+NEW=$(for id in $VOTERS; do [ "$id" != "$F" ] && echo "$id"; done; echo 4)
+NEW=$(echo $NEW | tr ' ' ',')
+out=$("${HUB[@]}" curl -s -m 60 -X POST "$(url_of "$L")/replace-voters?ids=$NEW")
+printf '%s' "$out" | grep -q '"voters"' || fail "6: the voters were not replaced: $out"
+end_load
+kill9 "$F"
+VOTERS=$(echo "$NEW" | tr ',' ' ')
+L=$(wait_leader $VOTERS) || fail "no leader among $VOTERS in 30 s"
+got=$(voters_of "$L")
+[ "$got" = "$NEW" ] || fail "6: the leader's voters are $got, not $NEW"
+say "6 round $ROUND: member 4 added as a learner and made a voter in $F's place; voters $got; $(acks_of)"
+
+# same_digests WHAT: waits up to 30 s until every voter serves the same digest at the same index.
+same_digests() {
+    local n=0 ds id
+    while :; do
+        ds=""
+        for id in $VOTERS; do ds="$ds$(timeout 30 "${HUB[@]}" "$LOADGEN" digest --url "$(url_of "$id")" 2>/dev/null)"$'\n'; done
+        [ "$(printf '%s' "$ds" | sort -u | grep -c .)" = 1 ] && break
+        [ "$n" -ge 60 ] && { printf '%s' "$ds" | sed 's/^/fault-three: digest /'; fail "$1: the voters' digests are not equal 30 s after the load"; }
+        sleep 0.5
+        n=$((n + 1))
+    done
+    say "$1: every voter: $(printf '%s' "$ds" | head -n 1)"
+}
+same_digests "after step 6"
+
+# 7. Every voter killed and started again: a member that took a snapshot from another starts
+# from its log as the install left it, and all of them take more writes.
+for id in $VOTERS; do kill9 "$id"; done
+for id in $VOTERS; do launch "$id"; done
+for id in $VOTERS; do ready "$id"; done
+L=$(wait_leader $VOTERS) || fail "7: no leader among $VOTERS in 30 s after they started again"
+start_load "$EACH"
+end_load
+say "7 round $ROUND: every voter killed and started again; leader $L; $(acks_of)"
+
+# ---- the end: digests equal on every voter, a clean stop of each, and the check ----
+same_digests "at the end"
+L=$(wait_leader $VOTERS) || fail "no leader among $VOTERS in 30 s"
+for id in $(followers_of "$L" $VOTERS) "$L"; do stop_clean "$id"; done
+for id in $VOTERS; do
+    d=$("$NGSTORE" digest --db "$(dir_of "$id")/state.db" 2>&1) || fail "member $id's digest after its stop: $d"
+    say "member $id stopped: $d"
+done
+"$NGSTORE" check --db "$(dir_of "$L")/state.db" --actor "$ACTOR" --tenant "$TENANT" --unrecorded 0 \
+    "$DATA"/acks/round-*.txt >"$DATA/check.txt" 2>&1
+checked=$?
+grep -E '^(LOST|TWICE|WRONG|COUNT|UNRECORDED)' "$DATA/check.txt" | head -n 10 | sed 's/^/fault-three: /'
+summary=$(grep '^check:' "$DATA/check.txt" || tail -n 1 "$DATA/check.txt")
+say "$summary"
+acked=$(cat "$DATA"/acks/round-*.txt | grep -c '^A ')
+lost=$(printf '%s\n' "$summary" | grep -o 'lost=[0-9]*' | cut -d= -f2)
+twice=$(printf '%s\n' "$summary" | grep -o 'twice=[0-9]*' | cut -d= -f2)
+line="mode=namespaces rounds=$ROUND kills=$KILLS acknowledged=$acked lost=${lost:-?} twice=${twice:-?} digests=equal voters=$(echo $VOTERS | tr ' ' ',')"
+if [ "$checked" -eq 0 ]; then
+    echo "PASS $line"
+else
+    echo "FAIL $line"
+    exit 1
+fi

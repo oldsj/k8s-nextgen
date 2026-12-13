@@ -4,8 +4,17 @@
 //! snapshot now; `GET /status` shows the newest once it is whole. `NG_PAUSE` in the environment
 //! names pause points for the fault script (ng-member's `pause`).
 //!
+//! With `--raft ADDR` (slice S4) the member is one of several: it serves raft messages at ADDR,
+//! takes the store identity `--store HEX` (the same on every member), and makes the store only
+//! when given `--init ID=ADDR,...`, the first voters and their raft addresses. Without `--raft`
+//! it is a store of one, made at its first start. `POST /add-learner?id=N&addr=ADDR` and
+//! `POST /replace-voters?ids=1,2,3` change the membership on the leader. `GET /latest` reads
+//! through the check and answers the newest applied index. A member that does not lead answers
+//! a commit or a read 421 with the leader's id and raft address when it knows them.
+//!
 //! ```text
-//! ngstore run --dir DIR --listen 127.0.0.1:PORT [--id N] [--commit-timeout-ms MS]
+//! ngstore run --dir DIR --listen ADDR:PORT [--id N] [--commit-timeout-ms MS]
+//!             [--raft ADDR:PORT --store HEX [--init ID=ADDR:PORT,...]]
 //! ngstore rebuild --dir DIR --out FILE [--through INDEX]
 //! ngstore verify --dir DIR
 //! ngstore digest --db FILE
@@ -14,7 +23,7 @@
 //! ```
 #![forbid(unsafe_code)]
 
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -28,7 +37,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 const USAGE: &str = "usage:
-  ngstore run --dir DIR --listen 127.0.0.1:PORT [--id N] [--commit-timeout-ms MS]
+  ngstore run --dir DIR --listen ADDR:PORT [--id N] [--commit-timeout-ms MS] [--raft ADDR:PORT --store HEX [--init ID=ADDR:PORT,...]]
   ngstore rebuild --dir DIR --out FILE [--through INDEX]
   ngstore verify --dir DIR
   ngstore digest --db FILE
@@ -106,22 +115,59 @@ fn main() -> ExitCode {
     }
 }
 
+/// How the member takes part: a store of one, or one of several.
+enum Mode {
+    One,
+    /// The first voters when this member makes the store, else empty.
+    Several { init: Vec<(u64, String)> },
+}
+
+fn parse_init(v: &str) -> Result<Vec<(u64, String)>, String> {
+    v.split(',')
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let (id, addr) = w.split_once('=').ok_or_else(|| format!("--init: {w:?} is not ID=ADDR"))?;
+            Ok((id.parse::<u64>().map_err(|e| format!("--init: {id:?}: {e}"))?, addr.to_string()))
+        })
+        .collect()
+}
+
 fn run(words: &[String]) -> Result<ExitCode, String> {
-    let a = Args::parse(words, &["dir", "listen", "id", "commit-timeout-ms"])?;
+    let a = Args::parse(words, &["dir", "listen", "id", "commit-timeout-ms", "raft", "store", "init"])?;
     if !a.rest.is_empty() {
         return Err(format!("unexpected words {:?}", a.rest));
     }
     let dir = PathBuf::from(a.need("dir")?);
     let listen = a.need("listen")?.to_string();
-    let mut cfg = MemberConfig::new(a.num("id")?.unwrap_or(1), listen.clone());
+    let (addr, mode) = match a.flags.get("raft") {
+        Some(raft) => {
+            let init = match a.flags.get("init") {
+                Some(v) => parse_init(v)?,
+                None => Vec::new(),
+            };
+            (raft.clone(), Mode::Several { init })
+        }
+        None => {
+            if a.flags.contains_key("init") {
+                return Err("--init needs --raft".into());
+            }
+            (listen.clone(), Mode::One)
+        }
+    };
+    let mut cfg = MemberConfig::new(a.num("id")?.unwrap_or(1), addr);
     if let Some(ms) = a.num("commit-timeout-ms")? {
         cfg.commit_timeout = Duration::from_millis(ms);
     }
+    match (a.flags.get("store"), &mode) {
+        (Some(h), Mode::One | Mode::Several { .. }) => cfg.store = Some(unhex::<16>(h)?),
+        (None, Mode::Several { .. }) => return Err("--raft needs --store: every member of a store has its identity".into()),
+        (None, Mode::One) => {}
+    }
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())?;
-    rt.block_on(serve(dir, listen, cfg))
+    rt.block_on(serve(dir, listen, cfg, mode))
 }
 
-async fn serve(dir: PathBuf, listen: String, cfg: MemberConfig) -> Result<ExitCode, String> {
+async fn serve(dir: PathBuf, listen: String, cfg: MemberConfig, mode: Mode) -> Result<ExitCode, String> {
     let f = ng_member::features();
     eprintln!("ngstore: features: {}", if f.is_empty() { "none".to_string() } else { f.join(",") });
     // Exit 3: refused, nothing written. Exit 1: halted on an entry. Exit 4: failed after the
@@ -146,8 +192,19 @@ async fn serve(dir: PathBuf, listen: String, cfg: MemberConfig) -> Result<ExitCo
         eprintln!("ngstore: cut a torn tail: {t}");
     }
     eprintln!("ngstore: start: {}", st.start);
-    if member.init().await? {
-        eprintln!("ngstore: made a new store with this member as its only voter");
+    match &mode {
+        Mode::One => {
+            if member.init().await? {
+                eprintln!("ngstore: made a new store with this member as its only voter");
+            }
+        }
+        Mode::Several { init } => {
+            member.serve_raft().await?;
+            eprintln!("ngstore: serving raft");
+            if !init.is_empty() && member.init_with(init).await? {
+                eprintln!("ngstore: made a new store with voters {:?}", init.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+            }
+        }
     }
     let listener = tokio::net::TcpListener::bind(&listen).await.map_err(|e| format!("{listen}: {e}"))?;
     eprintln!("ngstore: listening on {listen}");
@@ -167,6 +224,9 @@ async fn serve(dir: PathBuf, listen: String, cfg: MemberConfig) -> Result<ExitCo
         .route("/digest", get(live_digest))
         .route("/stop", post(stop))
         .route("/snapshot", post(snapshot))
+        .route("/latest", get(latest))
+        .route("/add-learner", post(add_learner))
+        .route("/replace-voters", post(replace_voters))
         .layer(DefaultBodyLimit::max(ng_member::MAX_PAYLOAD + (1 << 20)))
         .with_state(member);
     axum::serve(listener, app).await.map_err(|e| e.to_string())?;
@@ -177,18 +237,58 @@ fn refused(code: StatusCode, why: &str) -> Response {
     (code, Json(serde_json::json!({ "error": why }))).into_response()
 }
 
+/// A store error as an answer. A member that does not lead answers 421 with the leader's id and
+/// the raft address its membership gives, when it knows them.
+fn store_error(m: &Member, e: StoreError) -> Response {
+    match e {
+        StoreError::NotLeader { leader } => {
+            let raft = leader.and_then(|l| m.leader_addr(l));
+            (StatusCode::MISDIRECTED_REQUEST, Json(serde_json::json!({ "error": "not leader", "leader": leader, "leader_raft": raft }))).into_response()
+        }
+        StoreError::Unknown => refused(StatusCode::GATEWAY_TIMEOUT, "unknown"),
+        StoreError::TooLarge => refused(StatusCode::PAYLOAD_TOO_LARGE, "too large"),
+        StoreError::NotYet => refused(StatusCode::TOO_EARLY, "not yet"),
+        StoreError::Busy => refused(StatusCode::SERVICE_UNAVAILABLE, "busy"),
+        StoreError::Stopped => refused(StatusCode::SERVICE_UNAVAILABLE, "stopped"),
+        StoreError::Engine(_) => refused(StatusCode::INTERNAL_SERVER_ERROR, "engine"),
+    }
+}
+
 async fn commit(State(m): State<Member>, Json(p): Json<Proposal>) -> Response {
     match m.commit(p).await {
         Ok(c) => Json(c).into_response(),
-        Err(StoreError::NotLeader { leader }) => {
-            (StatusCode::MISDIRECTED_REQUEST, Json(serde_json::json!({ "error": "not leader", "leader": leader }))).into_response()
-        }
-        Err(StoreError::Unknown) => refused(StatusCode::GATEWAY_TIMEOUT, "unknown"),
-        Err(StoreError::TooLarge) => refused(StatusCode::PAYLOAD_TOO_LARGE, "too large"),
-        Err(StoreError::NotYet) => refused(StatusCode::TOO_EARLY, "not yet"),
-        Err(StoreError::Busy) => refused(StatusCode::SERVICE_UNAVAILABLE, "busy"),
-        Err(StoreError::Stopped) => refused(StatusCode::SERVICE_UNAVAILABLE, "stopped"),
-        Err(StoreError::Engine(_)) => refused(StatusCode::INTERNAL_SERVER_ERROR, "engine"),
+        Err(e) => store_error(&m, e),
+    }
+}
+
+/// A read through the check: the newest applied index once this member has confirmed it leads.
+async fn latest(State(m): State<Member>) -> Response {
+    let b = ng_model::Budget { caller: ng_model::Caller::System, millis: 5_000 };
+    match m.read_latest(b).await {
+        Ok(r) => Json(serde_json::json!({ "index": r.point().index.0 })).into_response(),
+        Err(e) => store_error(&m, e),
+    }
+}
+
+async fn add_learner(State(m): State<Member>, Query(q): Query<BTreeMap<String, String>>) -> Response {
+    let (Some(id), Some(addr)) = (q.get("id").and_then(|v| v.parse::<u64>().ok()), q.get("addr")) else {
+        return refused(StatusCode::BAD_REQUEST, "id and addr are required");
+    };
+    match m.add_learner(id, addr).await {
+        Ok(index) => Json(serde_json::json!({ "learner": id, "index": index })).into_response(),
+        Err(e) => refused(StatusCode::SERVICE_UNAVAILABLE, &e),
+    }
+}
+
+async fn replace_voters(State(m): State<Member>, Query(q): Query<BTreeMap<String, String>>) -> Response {
+    let ids: Result<Vec<u64>, _> = q.get("ids").map(String::as_str).unwrap_or("").split(',').filter(|w| !w.is_empty()).map(str::parse::<u64>).collect();
+    let ids = match ids {
+        Ok(v) if !v.is_empty() => v,
+        Ok(_) | Err(_) => return refused(StatusCode::BAD_REQUEST, "ids is a list of node ids"),
+    };
+    match m.replace_voters(&ids).await {
+        Ok(index) => Json(serde_json::json!({ "voters": ids, "index": index })).into_response(),
+        Err(e) => refused(StatusCode::SERVICE_UNAVAILABLE, &e),
     }
 }
 

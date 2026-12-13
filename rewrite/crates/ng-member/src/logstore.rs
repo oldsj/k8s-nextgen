@@ -27,7 +27,7 @@ use std::fs::File;
 use std::io;
 use std::ops::{Bound, RangeBounds};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
@@ -94,6 +94,23 @@ pub(crate) struct LogStats {
     pub(crate) rolls: AtomicU64,
     /// Segments moved to history since start.
     pub(crate) moved: AtomicU64,
+    /// The index after the last entry synced; read by the break of slice S4.
+    pub(crate) durable: AtomicU64,
+    /// The newest stamp of any normal entry this member's log has taken, applied or installed
+    /// (slice S4): a member that comes to lead stamps after it, since the leader before it ran
+    /// on another clock.
+    pub(crate) newest_time: AtomicI64,
+    pub(crate) newest_running: AtomicI64,
+}
+
+impl LogStats {
+    pub(crate) fn raise_stamp(&self, time: i64, running: i64) {
+        self.newest_time.fetch_max(time, Ordering::AcqRel);
+        self.newest_running.fetch_max(running, Ordering::AcqRel);
+    }
+    pub(crate) fn newest_stamp(&self) -> (i64, i64) {
+        (self.newest_time.load(Ordering::Acquire), self.newest_running.load(Ordering::Acquire))
+    }
 }
 
 /// Where the log ends, as a base record names it.
@@ -117,6 +134,9 @@ enum WOp {
     Floor { rec: Vec<u8>, floor: (ng_seglog::LogId, Hash), cut: Option<u64>, done: Done },
     /// Answered once every operation sent before it is synced.
     Flush { done: Done },
+    /// The floor of a snapshot installed past the log's end (slice S4): every operation before
+    /// it is synced, then the log starts again after the floor (`reset`).
+    Reset { floor: (ng_seglog::LogId, Hash), done: Done },
 }
 
 #[derive(Clone)]
@@ -200,6 +220,38 @@ impl LogStore {
     /// The newest floor synced.
     pub(crate) fn floor(&self) -> Option<u64> {
         self.shared.lock().ok().and_then(|g| g.floor.map(|f| f.index))
+    }
+
+    /// The install's second step (PLAN.md, "Snapshots"): the floor at the installed snapshot's
+    /// entry, synced before the database is replaced. When the log holds that entry with that
+    /// chain it is a purge; otherwise (the log ends below it, or `openraft` has cut back a log
+    /// that disagreed there) the log starts again in a new segment after the floor.
+    pub(crate) async fn install_floor(&self, upto: LogIdT, chain: Hash) -> io::Result<()> {
+        let f = seg_id(&upto);
+        let (done_already, holds) = {
+            let g = self.shared.lock().map_err(poisoned)?;
+            (g.floor.is_some_and(|x| x.index >= upto.index), g.chain_at(f.index) == Some((f.term, chain)))
+        };
+        if done_already {
+            return Ok(());
+        }
+        if holds {
+            let mut me = self.clone();
+            return RaftLogStorage::purge(&mut me, upto).await;
+        }
+        let (done, rx) = oneshot::channel();
+        self.send(WOp::Reset { floor: (f, chain), done })?;
+        rx.await.map_err(|_| io::Error::other("the log writer has stopped"))??;
+        let mut g = self.shared.lock().map_err(poisoned)?;
+        g.slots.clear();
+        g.first = f.index + 1;
+        g.before = Some(f);
+        g.before_chain = chain;
+        g.floor = Some(upto);
+        if g.committed.is_none_or(|c| c.index < upto.index) {
+            g.committed = Some(upto);
+        }
+        Ok(())
     }
 
     /// Sets the older kept snapshot's index, after a snapshot is made.
@@ -325,6 +377,11 @@ impl RaftLogStorage<TC> for LogStore {
                     None => return Err(io::Error::other(format!("entry {index} first in a log that starts at {}", g.first))),
                 };
                 let (kind, payload) = entry_bytes(&e);
+                if kind == EntryKind::Normal
+                    && let Ok((t, r)) = ng_sqlstate::payload::stamp_fast(&payload)
+                {
+                    self.stats.raise_stamp(t, r);
+                }
                 let ph = ng_seglog::sha256(&payload);
                 let chain = ng_seglog::chain_next(&prev, index, term, kind, &ph);
                 let rel = ng_seglog::put_entry(&mut recs, index, term, kind, &ph, &chain, &payload);
@@ -502,7 +559,12 @@ fn flush(ws: &mut WState, mut b: Batch, shared: &Mutex<Shared>, stats: &LogStats
         })
     });
     match &r {
-        Ok(()) => ws.written = b.tail.clone(),
+        Ok(()) => {
+            ws.written = b.tail.clone();
+            if let Some(l) = b.tail.last {
+                stats.durable.store(l.index + 1, Ordering::Release);
+            }
+        }
         Err(e) => {
             let why = format!("the log write or sync failed: {e}");
             eprintln!("ng-member: {why}");
@@ -565,6 +627,45 @@ fn cut(ws: &mut WState, shared: &Mutex<Shared>, stats: &LogStats, upto: u64) {
     }
 }
 
+/// The floor of a snapshot installed past the log's end: a segment whose base names the
+/// snapshot's entry and chain as the entry before it and as the floor, the head naming it alone,
+/// then every older segment moved to history. The read pass takes such a segment as the log's
+/// start (`ng_seglog`, `is_reset`), so a kill at any point leaves a log the next start reads: before
+/// the head, the old log and a base-only segment after it; after, the new log, with the older
+/// segments not yet moved dropped and moved by the start.
+fn reset(ws: &mut WState, shared: &Mutex<Shared>, floor: (ng_seglog::LogId, Hash)) -> io::Result<()> {
+    if let Some(why) = &ws.broken {
+        return Err(io::Error::other(why.clone()));
+    }
+    let commit = match ws.cur.commit {
+        Some(c) if c.index >= floor.0.index => Some(c),
+        Some(_) | None => Some(floor.0),
+    };
+    let tail = Tail { last: Some(floor.0), chain: floor.1, vote: ws.cur.vote, commit, floor: Some(floor) };
+    let base = ng_seglog::Base { prev: tail.last, chain: tail.chain, vote: tail.vote, commit: tail.commit, floor: tail.floor };
+    let seg = ng_seglog::create_segment(&ws.dir, &ws.store, ws.w.seq + 1, &base)?;
+    ng_seglog::write_head(&ws.dir, &ng_seglog::Head { store: ws.store, first: seg.seq, last: seg.seq })?;
+    let file = Arc::new(File::open(&seg.path)?);
+    let w = ng_seglog::Writer::open(&seg)?;
+    let old = std::mem::take(&mut ws.segs);
+    ws.segs.push((seg.seq, seg.first, seg.path.clone()));
+    ws.w = w;
+    ws.written = tail.clone();
+    ws.cur = tail;
+    shared.lock().map_err(poisoned)?.files.insert(seg.seq, file);
+    for (seq, _, path) in &old {
+        // A segment left here is dropped by the next start's read pass and moved then.
+        if let Err(e) = ng_seglog::move_to_history(&ws.dir, path) {
+            eprintln!("ng-member: segment {seq} did not move to history after a reset: {e}");
+            break;
+        }
+        if let Ok(mut g) = shared.lock() {
+            g.files.remove(seq);
+        }
+    }
+    Ok(())
+}
+
 fn writer_loop(mut ws: WState, rx: mpsc::Receiver<WOp>, shared: Arc<Mutex<Shared>>, stats: Arc<LogStats>) {
     let mut pending_commit: Option<Vec<u8>> = None;
     while let Ok(first) = rx.recv() {
@@ -579,7 +680,7 @@ fn writer_loop(mut ws: WState, rx: mpsc::Receiver<WOp>, shared: Arc<Mutex<Shared
             let size = match &op {
                 WOp::Append { recs, .. } => recs.len(),
                 WOp::Vote { rec, .. } | WOp::Commit { rec, .. } | WOp::CutBack { rec, .. } | WOp::Floor { rec, .. } => rec.len(),
-                WOp::Flush { .. } => 0,
+                WOp::Flush { .. } | WOp::Reset { .. } => 0,
             };
             // A group holds at most 64 MiB of records; one entry is at most 8 MiB.
             if b.has_records() && b.buf.len() + size + 64 > ng_seglog::GROUP_MAX {
@@ -620,6 +721,13 @@ fn writer_loop(mut ws: WState, rx: mpsc::Receiver<WOp>, shared: Arc<Mutex<Shared
                     }
                 }
                 WOp::Flush { done } => b.dones.push(done),
+                WOp::Reset { floor, done } => {
+                    // Everything before the reset is synced first.
+                    let next = Batch::new(ws.cur.clone());
+                    flush(&mut ws, std::mem::replace(&mut b, next), &shared, &stats);
+                    let _ = done.send(reset(&mut ws, &shared, floor));
+                    b = Batch::new(ws.cur.clone());
+                }
             }
             b.tail = ws.cur.clone();
         }

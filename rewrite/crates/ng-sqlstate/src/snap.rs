@@ -310,21 +310,30 @@ pub fn make(db: &Path, snap: &Path, pause: &dyn Fn(&str)) -> Result<Made, String
         sync_dir(snap).map_err(e("sync the snapshot folder"))?;
         pause("snapshot-summed");
     }
-    // Keep this one and the newest older one that passes its test; set aside each that fails,
-    // and each above this one, which the database has not reached; remove every other copy and
-    // sum, the sum first.
     let made = SnapName { index, term, db: dbp.clone(), sum: Some(sump.clone()) };
     if let Err(why) = check_once(&made, meta.store) {
         return Err(format!("the snapshot just made, {name}, does not pass its test: {why}"));
     }
+    keep(snap, made, meta)
+}
+
+/// After a snapshot is made or installed: keep it and the newest older one that passes its
+/// test; set aside each that fails, and each above it, which the database has not reached;
+/// remove every other copy and sum, the sum first.
+pub fn keep(snap: &Path, made: SnapName, meta: Meta) -> Result<Made, String> {
+    let e = |what: &str| {
+        let what = what.to_string();
+        move |x: io::Error| format!("{what}: {x}")
+    };
+    let (index, term, name) = (made.index, made.term, made.name());
     let all = list(snap).map_err(e("list the snapshots"))?;
     let (mut kept, mut aside, mut gone) = (vec![made.clone()], Vec::new(), Vec::new());
     for s in &all {
-        if s.db == dbp {
+        if s.db == made.db {
             continue;
         }
         if s.sum.is_some() && (s.index, s.term) > (index, term) {
-            aside.push((s.clone(), format!("it is above the snapshot just made, {name}, which the database has not reached")));
+            aside.push((s.clone(), format!("it is above the snapshot {name}, which the database has not reached")));
             continue;
         }
         if s.sum.is_some() && kept.len() < KEEP {
@@ -344,4 +353,63 @@ pub fn make(db: &Path, snap: &Path, pause: &dyn Fn(&str)) -> Result<Made, String
     }
     remove(snap, &gone).map_err(e("remove old snapshots"))?;
     Ok(Made { snap: made, meta, kept, aside, removed: gone.len() })
+}
+
+/// The copy of a received snapshot being written.
+const RECEIVING: &str = "receiving.tmp";
+
+/// Writes a snapshot received from another member into `snap` as `INDEX-TERM.db` with its sum,
+/// the way `make` writes its own: the copy written and synced under another name, renamed, the
+/// folder synced, the sum written, synced and renamed, the folder synced. Then tests it as a
+/// start would (`check`): it must name this store and the index and term it was sent as. A
+/// snapshot already whole under that name is tested and used as it is. On any failure the file
+/// is not left under its name. Nothing older is removed here: `keep` does that once the install
+/// has replaced the database.
+pub fn receive(snap: &Path, index: u64, term: u64, bytes: &[u8], store: [u8; 16]) -> Result<SnapName, String> {
+    let e = |what: &str| {
+        let what = what.to_string();
+        move |x: io::Error| format!("{what}: {x}")
+    };
+    if !snap.exists() {
+        fs::create_dir_all(snap).map_err(e("make the snapshot folder"))?;
+        if let Some(parent) = snap.parent() {
+            sync_dir(parent).map_err(e("sync the member folder"))?;
+        }
+    }
+    let name = format!("{index}-{term}");
+    let dbp = snap.join(format!("{name}.db"));
+    let sump = snap.join(format!("{name}.sum"));
+    let s = SnapName { index, term, db: dbp.clone(), sum: Some(sump.clone()) };
+    if dbp.exists() && sump.exists() && check_once(&s, store).is_ok() {
+        return Ok(s);
+    }
+    // A copy or a sum of this name that is not whole goes first, the sum first.
+    remove(snap, &[sump.clone(), dbp.clone()]).map_err(e("remove a part-written snapshot"))?;
+    let tmp = snap.join(RECEIVING);
+    remove(snap, std::slice::from_ref(&tmp)).map_err(e("remove an old received copy"))?;
+    {
+        let mut f = File::create(&tmp).map_err(e("write the received copy"))?;
+        f.write_all(bytes).map_err(e("write the received copy"))?;
+        f.sync_all().map_err(e("sync the received copy"))?;
+    }
+    let (size, sha) = file_sum(&tmp).map_err(e("hash the received copy"))?;
+    fs::rename(&tmp, &dbp).map_err(e("rename the received copy"))?;
+    sync_dir(snap).map_err(e("sync the snapshot folder"))?;
+    let stmp = snap.join(format!("{name}.sum.tmp"));
+    let mut f = File::create(&stmp).map_err(e("write the sum"))?;
+    f.write_all(format!("{SUM_FORMAT} size={size} sha256={}\n", hex(&sha)).as_bytes()).map_err(e("write the sum"))?;
+    f.sync_all().map_err(e("sync the sum"))?;
+    drop(f);
+    fs::rename(&stmp, &sump).map_err(e("rename the sum"))?;
+    sync_dir(snap).map_err(e("sync the snapshot folder"))?;
+    match check_meta(&s, store) {
+        Ok(_) => {
+            note_tested(&dbp);
+            Ok(s)
+        }
+        Err(why) => {
+            let _ = remove(snap, &[sump, dbp]);
+            Err(format!("the snapshot received as {name} does not pass its test: {why}"))
+        }
+    }
 }

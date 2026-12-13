@@ -16,7 +16,7 @@ pub mod snap;
 mod start;
 
 pub use read::{OpenReadError, Readers, SqlReader, file_reader};
-pub use start::{Checkpointer, Marker, Probe, file_sum, meta_page, probe, remove_database, remove_marker, side_files, trust};
+pub use start::{Checkpointer, Marker, Probe, WalCounts, WalView, file_sum, meta_page, probe, remove_database, remove_marker, side_files, trust};
 
 use ng_model::{
     Body, Class, Committed, FieldId, Fields, Hash, Id, Index, Obligation, Op, Proposal, Raw, RowOp,
@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS history (
   PRIMARY KEY (id, rev)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS history_by_name ON history (tenant, kind, name, id);
+CREATE INDEX IF NOT EXISTS history_by_name_live ON history (tenant, kind, name, replaced_at) WHERE state = 0;
 CREATE INDEX IF NOT EXISTS history_by_target ON history (target) WHERE target IS NOT NULL;
 CREATE INDEX IF NOT EXISTS history_by_written ON history (written_at);
 CREATE TABLE IF NOT EXISTS refs (
@@ -327,6 +328,57 @@ impl Db {
     /// Bytes of write-ahead log not yet copied to the database file, at most.
     pub fn wal_pending(&self) -> u64 {
         self.wal.pending_bytes()
+    }
+
+    /// A handle on the write-ahead log's counts, for the member's status.
+    pub fn wal_view(&self) -> WalView {
+        WalView(self.wal.clone())
+    }
+
+    /// The install's last step (PLAN.md, "Snapshots"): every table of the database replaced by
+    /// the snapshot's at `snap`, in one transaction on this connection, so readers go on and see
+    /// the old state or the new, never a mix, and no file is replaced under an open connection.
+    /// Then `meta` is read again and the write-ahead log copied past 16 MiB. A kill before the
+    /// commit leaves the old state, which the next start finds below the newest snapshot and
+    /// rebuilds from it. The caller has tested the snapshot (`snap::check`).
+    pub fn install(&mut self, snap: &Path) -> Result<(), String> {
+        fn tables(c: &Connection, schema: &str) -> Result<Vec<String>, String> {
+            let sql = format!("SELECT name FROM {schema}.sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name");
+            let mut st = c.prepare(&sql).map_err(|e| format!("list the tables of {schema}: {e}"))?;
+            let rows = st.query_map([], |r| r.get::<_, String>(0)).map_err(|e| format!("list the tables of {schema}: {e}"))?;
+            rows.collect::<Result<Vec<String>, _>>().map_err(|e| format!("list the tables of {schema}: {e}"))
+        }
+        let path = snap.to_string_lossy().into_owned();
+        self.conn.execute("ATTACH DATABASE ?1 AS snap", [path.as_str()]).map_err(|e| format!("attach the snapshot: {e}"))?;
+        let copied = (|| -> Result<(), String> {
+            let theirs = tables(&self.conn, "snap")?;
+            let ours = tables(&self.conn, "main")?;
+            if theirs != ours {
+                return Err(format!("the snapshot's tables {theirs:?} are not this database's {ours:?}"));
+            }
+            self.conn.execute_batch("BEGIN IMMEDIATE").map_err(|e| format!("begin: {e}"))?;
+            for t in &ours {
+                let q = format!("DELETE FROM main.\"{t}\"; INSERT INTO main.\"{t}\" SELECT * FROM snap.\"{t}\";");
+                if let Err(e) = self.conn.execute_batch(&q) {
+                    let _ = self.conn.execute_batch("ROLLBACK");
+                    return Err(format!("copy table {t}: {e}"));
+                }
+            }
+            if let Err(e) = self.conn.execute_batch("COMMIT") {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                return Err(format!("commit: {e}"));
+            }
+            Ok(())
+        })();
+        let detached = self.conn.execute_batch("DETACH DATABASE snap").map_err(|e| format!("detach the snapshot: {e}"));
+        copied?;
+        detached?;
+        let (m, format) = read_meta(&self.conn).map_err(|e| format!("read the installed meta: {e}"))?.ok_or("the installed database has no meta row")?;
+        if format != FORMAT || m.store != self.meta.store {
+            return Err(format!("the installed database is layout {format} of store {}", hex(&m.store)));
+        }
+        self.meta = m;
+        start::after_group(&self.wal, &self.conn)
     }
 
     /// The clean stop: the whole write-ahead log checkpointed and truncated, the connection

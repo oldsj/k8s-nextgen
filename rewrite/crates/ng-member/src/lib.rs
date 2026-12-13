@@ -12,7 +12,14 @@
 //! start after an unclean stop that rebuilds the database from the newest whole snapshot plus
 //! the log, falling back to the older one when the newest fails its test. No `openraft` type
 //! leaves this crate: `Member`, `MemberConfig`, `StartRefusal` and `MemberStatus` are its own,
-//! and what is stored is in PLAN.md's encodings. More than one member is S4.
+//! and what is stored is in PLAN.md's encodings.
+//!
+//! Slice S4 builds more than one member: the framed TCP transport (`net`), `init` with the
+//! first voters, a learner added and voters replaced, the install of a snapshot from another
+//! member in PLAN.md's order, and every member of one store started with that store's identity.
+//! `read_latest` goes through `ensure_linearizable(ReadIndex)` and a write through the commit,
+//! so a member that has not passed the check or the commit answers neither; a member that does
+//! not lead answers `NotLeader` with the leader's id, and `leader_addr` names its address.
 #![forbid(unsafe_code)]
 
 mod logstore;
@@ -63,13 +70,18 @@ pub fn features() -> Vec<&'static str> {
     if cfg!(feature = "break-checkpointer-read") {
         v.push("break-checkpointer-read");
     }
+    if cfg!(feature = "break-ack-local") {
+        v.push("break-ack-local");
+    }
     v
 }
 
 /// A pause point for the fault script. When the environment's `NG_PAUSE` names `point` (a
 /// comma-separated list), the thread that reaches it says so on standard error and sleeps until
 /// the process is killed. The points: `snapshot-copied`, `snapshot-renamed`, `snapshot-summed`,
-/// `cut-floor-synced`, `cut-head-synced` and `cut-moved`.
+/// `cut-floor-synced`, `cut-head-synced` and `cut-moved`; and the install's three (slice S4, for
+/// S5): `install-file` (the received file whole in `snap/`), `install-floor` (the floor synced),
+/// `install-replaced` (the database replaced).
 pub(crate) fn pause(point: &str) {
     static WANT: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     let want = WANT.get_or_init(|| std::env::var("NG_PAUSE").map(|v| v.split(',').map(str::to_string).collect()).unwrap_or_default());
@@ -89,11 +101,15 @@ pub struct MemberConfig {
     pub addr: String,
     /// How long a commit waits for its apply before it answers `Unknown`.
     pub commit_timeout: Duration,
+    /// The store's identity. Every member of one store must have the same: a member that makes
+    /// its store takes this one, and one whose log is of another store is refused. `None` makes
+    /// a new identity, for a store of one member.
+    pub store: Option<[u8; 16]>,
 }
 
 impl MemberConfig {
     pub fn new(id: u64, addr: impl Into<String>) -> MemberConfig {
-        MemberConfig { id, addr: addr.into(), commit_timeout: Duration::from_secs(5) }
+        MemberConfig { id, addr: addr.into(), commit_timeout: Duration::from_secs(5), store: None }
     }
 }
 
@@ -108,6 +124,8 @@ pub enum StartRefusal {
     NoLog { found: String },
     /// The state database or the marker belongs to another store than the log.
     OtherStore { log: String, database: String },
+    /// The log belongs to another store than the one this member was started for.
+    NotThisStore { log: String, given: String },
     /// The log ends below an index that `by` shows it reached: the clean-stop marker's applied
     /// index, the database's applied index, or the log's own commit.
     LogEndsEarly { reach: u64, by: &'static str, log_last: Option<u64> },
@@ -139,6 +157,7 @@ impl StartRefusal {
             StartRefusal::Damage { .. }
             | StartRefusal::NoLog { .. }
             | StartRefusal::OtherStore { .. }
+            | StartRefusal::NotThisStore { .. }
             | StartRefusal::LogEndsEarly { .. }
             | StartRefusal::ChainDiffers { .. }
             | StartRefusal::HigherRelease { .. }
@@ -161,6 +180,7 @@ impl fmt::Display for StartRefusal {
             StartRefusal::Damage { segment, offset, why } => write!(f, "the log is damaged: {segment} at offset {offset}: {why}"),
             StartRefusal::NoLog { found } => write!(f, "the folder holds {found} and no log"),
             StartRefusal::OtherStore { log, database } => write!(f, "the log is store {log} and the state database is store {database}"),
+            StartRefusal::NotThisStore { log, given } => write!(f, "the log is store {log} and this member was started for store {given}"),
             StartRefusal::LogEndsEarly { reach, by, log_last } => match log_last {
                 Some(l) => write!(f, "the log ends at {l}, below {by} {reach}"),
                 None => write!(f, "the log is empty, below {by} {reach}"),
@@ -221,6 +241,18 @@ pub struct MemberStatus {
     pub floor: Option<u64>,
     /// Segments moved to history since start.
     pub moved: u64,
+    /// The voters and the learners of the membership this member holds.
+    pub voters: Vec<u64>,
+    pub learners: Vec<u64>,
+    /// Snapshots installed from another member since start.
+    pub installed: u64,
+    /// The write-ahead log's length since its last restart and the bytes not yet copied, in
+    /// bytes; how often it restarted since start; whether the applier's 16 MiB rule stands down
+    /// until the next restart.
+    pub wal_log: u64,
+    pub wal_pending: u64,
+    pub wal_restarts: u64,
+    pub wal_stood_down: bool,
 }
 
 /// The settings PLAN.md says are set and not inherited ("openraft"). The test below fails if
@@ -258,6 +290,16 @@ impl Clock {
         let running = self.base_running + self.started.elapsed().as_millis() as i64;
         (wall_ms().max(self.last_time), running.max(self.last_running))
     }
+    /// Raises the clock to a stamp another leader wrote: the next stamp is at or after it, and
+    /// the running time goes on from it.
+    fn raise(&mut self, time: i64, running: i64) {
+        self.last_time = self.last_time.max(time);
+        let now = self.base_running + self.started.elapsed().as_millis() as i64;
+        if running > now {
+            self.base_running += running - now;
+        }
+        self.last_running = self.last_running.max(running);
+    }
     fn next(&mut self) -> (i64, i64) {
         let (t, r) = self.peek();
         self.last_time = t;
@@ -268,6 +310,7 @@ impl Clock {
 
 struct Inner {
     id: u64,
+    store: [u8; 16],
     addr: String,
     raft: openraft::Raft<TC, Sm>,
     sm: Arc<SmShared>,
@@ -399,7 +442,9 @@ fn decide(l: &ng_seglog::Loaded, p: &ng_sqlstate::Probe, db: &Path, good: &[Seen
     }
     // How far the log is known to have reached. The database's applied index is read from its
     // main file without the write-ahead log: after an unclean stop that is the last checkpoint's.
-    let last = l.last().map(|x| x.index);
+    // A log with no entry after its first segment's base reached the entry that base names (a
+    // reset after an install, slice S4).
+    let last = l.last().map(|x| x.index).or(l.before.map(|b| b.index));
     let evidence = [
         (marker.and_then(|m| m.applied).map(|(i, _)| i), "the clean-stop marker's applied index"),
         (meta.and_then(|m| m.applied).map(|(i, _)| i), "the state database's applied index"),
@@ -550,7 +595,10 @@ async fn accept(dir: &Path, config: MemberConfig, read: Option<ng_seglog::Loaded
     let loaded = match read {
         Some(l) => l,
         None => {
-            let id = random_store_id().map_err(|e| failed("a store id", e))?;
+            let id = match config.store {
+                Some(id) => id,
+                None => random_store_id().map_err(|e| failed("a store id", e))?,
+            };
             let l = ng_seglog::create(&ld, &id).map_err(|e| failed("make the log", e))?;
             changed.push("made a new log".into());
             l
@@ -571,6 +619,11 @@ async fn accept(dir: &Path, config: MemberConfig, read: Option<ng_seglog::Loaded
             ng_seglog::write_head(&ld, &want).map_err(|e| failed("write the log's head", e))?;
             changed.push(format!("wrote the log's head, segments {} to {}", want.first, want.last));
         }
+    }
+    // Segments before a reset (slice S4), which the head no longer names, go to history.
+    for p in &loaded.dropped {
+        ng_seglog::move_to_history(&ld, p).map_err(|e| failed("move a segment before a reset to history", e))?;
+        changed.push(format!("moved {} to history, before a reset", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
     }
     let n = ng_seglog::remove_leftovers(&ld).map_err(|e| failed("remove the log's leftovers", e))?;
     if n > 0 {
@@ -661,7 +714,7 @@ async fn accept(dir: &Path, config: MemberConfig, read: Option<ng_seglog::Loaded
     let stopper = sm.stopper();
     let cfg = Arc::new(raft_config().map_err(|e| failed("raft's settings", e))?);
     // `openraft` applies again here every committed entry the database has not.
-    let raft = openraft::Raft::new(config.id, cfg, net::NoPeers, log.clone(), sm).await.map_err(|e| failed("start raft", e))?;
+    let raft = openraft::Raft::new(config.id, cfg, net::Net { store: loaded.store }, log.clone(), sm).await.map_err(|e| failed("start raft", e))?;
     ph.mark("raft started");
     let start = format!(
         "{how}; {} entries in {} segments ({} bytes); {}; {} ms",
@@ -674,6 +727,7 @@ async fn accept(dir: &Path, config: MemberConfig, read: Option<ng_seglog::Loaded
     Ok(Member {
         inner: Arc::new(Inner {
             id: config.id,
+            store: loaded.store,
             addr: config.addr,
             raft,
             sm: shared,
@@ -712,6 +766,11 @@ impl Member {
             Err(ng_seglog::OpenError::Damage(d)) => return Err(StartRefusal::Damage { segment: d.segment, offset: d.offset, why: d.why }),
             Err(ng_seglog::OpenError::Io(e)) => return Err(io(e)),
         };
+        if let (Some(l), Some(want)) = (&read, config.store)
+            && l.store != want
+        {
+            return Err(StartRefusal::NotThisStore { log: ng_sqlstate::hex(&l.store), given: ng_sqlstate::hex(&want) });
+        }
         ph.mark("log read");
         let probe = ng_sqlstate::probe(&dbp, &mk);
         let snaps = snap::list(&sd).map_err(io)?;
@@ -792,14 +851,60 @@ impl Member {
 
     /// Makes this member the store's only voter. `false` when the store was already made.
     pub async fn init(&self) -> Result<bool, String> {
+        self.init_with(&[(self.inner.id, self.inner.addr.clone())]).await
+    }
+
+    /// Makes the store with these voters, each a node id and the address its raft listener is
+    /// reached at; this member must be one of them. `false` when the store was already made,
+    /// here or by a message from another member. Run on one member only: the others learn the
+    /// membership from it.
+    pub async fn init_with(&self, voters: &[(u64, String)]) -> Result<bool, String> {
         let r = &self.inner.raft;
         if r.is_initialized().await.map_err(|e| e.to_string())? {
             return Ok(false);
         }
-        let mut nodes = BTreeMap::new();
-        nodes.insert(self.inner.id, BasicNode::new(&self.inner.addr));
+        if !voters.iter().any(|(id, _)| *id == self.inner.id) {
+            return Err(format!("member {} is not among the voters it was asked to make the store with", self.inner.id));
+        }
+        let nodes: BTreeMap<u64, BasicNode> = voters.iter().map(|(id, a)| (*id, BasicNode::new(a))).collect();
         r.initialize(nodes).await.map_err(|e| e.to_string())?;
         Ok(true)
+    }
+
+    /// Binds this member's raft listener at its address and serves messages from the other
+    /// members until the process ends. A store of one member needs none.
+    pub async fn serve_raft(&self) -> Result<(), String> {
+        let i = &self.inner;
+        let ln = tokio::net::TcpListener::bind(&i.addr).await.map_err(|e| format!("the raft listener on {}: {e}", i.addr))?;
+        let s = net::Serve { raft: i.raft.clone(), store: i.store, snaps: i.snaps.clone() };
+        tokio::spawn(net::serve(s, ln));
+        Ok(())
+    }
+
+    /// Adds a learner, a node id and the address its raft listener is reached at, and waits
+    /// until it has caught up. On the leader only. Returns the index of the membership entry.
+    pub async fn add_learner(&self, id: u64, addr: &str) -> Result<u64, String> {
+        self.inner.raft.add_learner(id, BasicNode::new(addr), true).await.map(|r| r.log_id.index).map_err(|e| e.to_string())
+    }
+
+    /// Replaces the voters with these node ids, each already a learner or a voter. Members that
+    /// are no longer voters are removed. On the leader only. Returns the index of the last
+    /// membership entry.
+    pub async fn replace_voters(&self, ids: &[u64]) -> Result<u64, String> {
+        let set: std::collections::BTreeSet<u64> = ids.iter().copied().collect();
+        self.inner
+            .raft
+            .change_membership(openraft::impls::ChangeMembers::ReplaceAllVoters(set), false)
+            .await
+            .map(|r| r.log_id.index)
+            .map_err(|e| e.to_string())
+    }
+
+    /// The raft address the membership this member holds gives for `id`.
+    pub fn leader_addr(&self, id: u64) -> Option<String> {
+        let m = self.inner.raft.metrics();
+        let m = m.borrow_watched();
+        m.membership_config.membership().get_node(&id).map(|n| n.addr.clone())
     }
 
     /// Asks for a snapshot now. It is made off the applier; `status` shows it once it is whole.
@@ -815,7 +920,7 @@ impl Member {
 
     pub fn status(&self) -> MemberStatus {
         let i = &self.inner;
-        let (state, leader, term, committed) = {
+        let (state, leader, term, committed, voters, learners) = {
             let m = i.raft.metrics();
             let m = m.borrow_watched();
             let state = match m.state {
@@ -825,11 +930,15 @@ impl Member {
                 ServerState::Leader => "leader",
                 ServerState::Shutdown => "shutdown",
             };
-            (state, m.current_leader, m.current_term, m.cluster_committed.map(|c| c.index))
+            let mem = m.membership_config.membership();
+            let voters: Vec<u64> = mem.voter_ids().collect();
+            let learners: Vec<u64> = mem.non_write_voter_ids().collect();
+            (state, m.current_leader, m.current_term, m.cluster_committed.map(|c| c.index), voters, learners)
         };
         let halted = self.halted();
         let last_log = i.log.last().map(|l| l.index);
         let applied = i.sm.applied_index();
+        let wal = i.sm.wal.read();
         MemberStatus {
             id: i.id,
             state,
@@ -853,6 +962,13 @@ impl Member {
             snapshots: i.snaps.made.load(Ordering::Relaxed),
             floor: i.log.floor(),
             moved: i.log.stats.moved.load(Ordering::Relaxed),
+            voters,
+            learners,
+            installed: i.sm.installed.load(Ordering::Relaxed),
+            wal_log: wal.log,
+            wal_pending: wal.pending,
+            wal_restarts: wal.restarts,
+            wal_stood_down: wal.stood_down,
         }
     }
 
@@ -899,7 +1015,14 @@ impl Store for Member {
         if i.stopping.load(Ordering::Acquire) {
             return Err(StoreError::Stopped);
         }
-        let (time, running) = i.clock.lock().map_err(|_| StoreError::Engine("the clock's lock is poisoned".into()))?.next();
+        // A member that comes to lead stamps after every entry its log holds: the leader before
+        // it stamped on its own clock (slice S4).
+        let (time, running) = {
+            let (lt, lr) = i.log.stats.newest_stamp();
+            let mut c = i.clock.lock().map_err(|_| StoreError::Engine("the clock's lock is poisoned".into()))?;
+            c.raise(lt, lr);
+            c.next()
+        };
         let bytes = ng_sqlstate::payload::encode(ng_sqlstate::RELEASE, time, running, &p).map_err(|e| {
             eprintln!("ng-member: a proposal did not encode: {e}");
             StoreError::Engine(format!("a proposal did not encode: {e}"))
@@ -918,6 +1041,30 @@ impl Store for Member {
                 verdict: ng_model::Verdict::Applied,
                 reply: p.request.map(|r| r.reply),
             });
+        }
+        if cfg!(feature = "break-ack-local") {
+            // The break of PLAN.md's slice S4: the leader answers once its own log has synced
+            // the entry, whether or not any other member holds it. The index is a guess, so the
+            // answer names none. A member that does not lead answers as without the break.
+            let (leads, leader) = {
+                let m = i.raft.metrics();
+                let m = m.borrow_watched();
+                (m.state == ServerState::Leader, m.current_leader)
+            };
+            if !leads {
+                return Err(StoreError::NotLeader { leader });
+            }
+            let want = i.log.last().map(|l| l.index + 2).unwrap_or(1);
+            i.raft.client_write_ff(Payload(bytes), None).await.map_err(|_| StoreError::Stopped)?;
+            drop(order);
+            let started = Instant::now();
+            while i.log.stats.durable.load(Ordering::Acquire) < want {
+                if started.elapsed() > i.commit_timeout {
+                    return Err(StoreError::Unknown);
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            return Ok(Committed { index: Index(0), time, running, verdict: ng_model::Verdict::Applied, reply: p.request.map(|r| r.reply) });
         }
         let (responder, rx) = openraft::impls::ProgressResponder::complete_only();
         i.raft.client_write_ff(Payload(bytes), Some(responder)).await.map_err(|_| StoreError::Stopped)?;

@@ -299,7 +299,7 @@ impl Reader for SqlReader {
     }
 
     fn get(&self, id: Id) -> Result<Option<Row>, ReadError> {
-        let sql = format!("SELECT {ROW_COLS} FROM history WHERE id = ?1 AND written_at <= ?2 AND replaced_at > ?2");
+        let sql = format!("SELECT {ROW_COLS} FROM history WHERE id = ?1 AND written_at <= ?2 AND replaced_at > ?2 ORDER BY rev DESC LIMIT 1");
         Ok(self.rows(&sql, params![&id.0[..], self.at])?.pop())
     }
 

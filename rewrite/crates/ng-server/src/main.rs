@@ -9,9 +9,9 @@
 //!
 //! `--store DIR` opens one store member in DIR with this process as its only voter, through
 //! `ng-member`'s API alone: ngd opens neither the log nor the database. Nothing a request
-//! depends on is held only in this process, so a kill loses nothing that was answered. There is
-//! no clean stop yet: any end of the process is a kill to the store, and the next start applies
-//! the log again.
+//! depends on is held only in this process, so a kill loses nothing that was answered. SIGTERM
+//! is a clean stop (`Member::stop`), after which the next start trusts the database; any other
+//! end of the process is a kill to the store, and the next start applies the log again.
 //!
 //! Every token, the root token and any other, is made by `ngd token add`; the server reads the
 //! file again when it changes.
@@ -23,7 +23,9 @@ use ng_storeapi::Store;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use tokio::signal::unix::{SignalKind, signal};
 
 const USAGE: &str = "usage: ngd --store memory|DIR --listen 127.0.0.1:PORT --tokens FILE\n       ngd token add FILE PERSON ROLE TENANT EXPIRES\n       ngd token remove FILE TOKEN";
 
@@ -127,14 +129,37 @@ async fn serve(o: Opts) -> Result<(), String> {
         StoreArg::Memory => serve_on(&o, auth, Arc::new(ng_memstore::MemStore::new()), "memory".into()).await,
         StoreArg::Dir(dir) => {
             let (member, start) = open_member(dir, &o.listen).await?;
+            let stopping = Arc::new(AtomicBool::new(false));
             // A halted member answers every write Stopped; the process ends so that a
-            // supervisor sees it, as `ngstore` does.
-            let watch = member.clone();
+            // supervisor sees it, as `ngstore` does. Not while a clean stop runs.
+            let (watch, quiet) = (member.clone(), Arc::clone(&stopping));
             tokio::spawn(async move {
                 loop {
                     tokio::time::sleep(Duration::from_millis(100)).await;
+                    if quiet.load(Ordering::Acquire) {
+                        return;
+                    }
                     if let Some(why) = watch.halted() {
                         eprintln!("ngd: the store halted: {why}");
+                        std::process::exit(1);
+                    }
+                }
+            });
+            // SIGTERM is a clean stop: the member writes its clean-stop marker, so the next
+            // start trusts the database and does not apply the log again. Any other end of
+            // the process is a kill to the store.
+            let mut term = signal(SignalKind::terminate()).map_err(|e| format!("SIGTERM: {e}"))?;
+            let stopper = member.clone();
+            tokio::spawn(async move {
+                term.recv().await;
+                stopping.store(true, Ordering::Release);
+                match stopper.stop().await {
+                    Ok(how) => {
+                        eprintln!("ngd: stopped on SIGTERM: {how}");
+                        std::process::exit(0);
+                    }
+                    Err(e) => {
+                        eprintln!("ngd: the clean stop on SIGTERM failed, so the next start applies the log again: {e}");
                         std::process::exit(1);
                     }
                 }
@@ -145,9 +170,8 @@ async fn serve(o: Opts) -> Result<(), String> {
 }
 
 async fn serve_on<S: Store>(o: &Opts, auth: Arc<ng_authz::Auth>, store: Arc<S>, what: String) -> Result<(), String> {
-    let admission = ng_admission::Admission::open(store.clone(), auth.clone()).await?;
-    let reads = ng_authz::Reads::new(store);
-    let app = ng_api::router(ng_api::Api::new(auth, reads, admission));
+    let admission = ng_admission::Admission::open(store, auth).await?;
+    let app = ng_api::router(ng_api::Api::new(admission));
     let listener = tokio::net::TcpListener::bind(&o.listen).await.map_err(|e| format!("listen {}: {e}", o.listen))?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     println!("ngd: listening on {addr}, store {what}, features {:?}", features());

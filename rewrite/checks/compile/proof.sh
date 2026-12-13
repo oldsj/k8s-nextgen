@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Shared by the four proof checks (proof-literal, proof-default, proof-kept, raw-read).
+# Shared by the five proof checks (proof-literal, proof-default, proof-kept, own-auth, raw-read).
 #
 # Usage: proof.sh NAME FEATURE CODE
 #
 # Builds ng-api with the feature FEATURE, which adds one mistake to ng-api's src/mistakes.rs: a
-# way a handler could try to read a tenant without a proof `Reads::prove` made. It wants the
-# compiler to refuse it with error CODE and with no other error code, every error in that file,
-# then builds ng-api without the feature and wants no error.
+# way a handler could try to read a tenant without the server's credentials and a proof made
+# for them inside ng-authz. It wants the compiler to refuse it with error CODE and with no other
+# error code, every error in that file, then builds ng-api without the feature and wants no
+# error.
 set -uo pipefail
 NAME=$1
 FEATURE=$2

@@ -144,7 +144,7 @@ impl Ledger {
 
     /// Carries the levels forward to the reader's point.
     pub fn fold(&mut self, c: &Catalog<'_>, release: Id) -> Result<(), String> {
-        let to = c.r.point().index;
+        let to = c.reader().point().index;
         if to.0 <= self.folded.0 {
             return Ok(());
         }
@@ -156,7 +156,7 @@ impl Ledger {
         let mut after = self.folded;
         let mut limit = 1000u32;
         loop {
-            let batch = c.r.changed(after, limit).map_err(rd)?;
+            let batch = c.reader().changed(after, limit).map_err(rd)?;
             let (Some(first), Some(last)) = (batch.first().map(|ch| ch.index), batch.last().map(|ch| ch.index)) else { break };
             let full = batch.len() == limit as usize;
             if full && first == last {
@@ -177,7 +177,7 @@ impl Ledger {
             after = Index(last.0 - 1);
         }
         for i in self.folded.0 + 1..=to.0 {
-            let Some(e) = c.r.entry(Index(i)).map_err(rd)? else { continue };
+            let Some(e) = c.reader().entry(Index(i)).map_err(rd)? else { continue };
             if e.verdict != Verdict::Applied {
                 continue;
             }
@@ -316,7 +316,7 @@ fn budget_at(c: &Catalog<'_>, id: Id, i: Index, wb: Option<FieldId>) -> Result<i
     let Some(f) = wb else { return Ok(0) };
     let mut after = None;
     loop {
-        let p = c.r.history(id, Page { after: after.take(), limit: 0 }).map_err(|e| format!("the store's read failed: {e:?}"))?;
+        let p = c.reader().history(id, Page { after: after.take(), limit: 0 }).map_err(|e| format!("the store's read failed: {e:?}"))?;
         for row in &p.items {
             if row.index == i {
                 return Ok(match row.fields.get(&f).map(decode) {

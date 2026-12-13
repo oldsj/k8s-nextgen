@@ -63,7 +63,7 @@ fn all(c: &Catalog<'_>, tenant: Id, kind: Id) -> Result<Vec<Row>, String> {
     let mut out = Vec::new();
     let mut after = None;
     loop {
-        let p = c.r.list(tenant, kind, Page { after: after.take(), limit: 0 }).map_err(|e| format!("the store's read failed: {e:?}"))?;
+        let p = c.reader().list(tenant, kind, Page { after: after.take(), limit: 0 }).map_err(|e| format!("the store's read failed: {e:?}"))?;
         out.extend(p.items);
         match p.next {
             Some(n) => after = Some(n),
@@ -121,15 +121,15 @@ impl Tree<'_, '_> {
     }
 }
 
-/// Checks a changeset's memory in tenant `t`. `shows` says whether the actor may read a
-/// tenant: a refusal gives the figures of the tenant whose quota it passes only then.
+/// Checks a changeset's memory in tenant `t`. A refusal gives the figures of the tenant whose
+/// quota it passes only when the actor may read that tenant (`Sight::tell`).
 pub(crate) fn check(
     c: &Catalog<'_>,
     t: Id,
     wk: Id,
     wls: &[Workload],
     quotas: &[Quota],
-    shows: &dyn Fn(Id) -> Result<bool, String>,
+    sight: &ng_authz::Sight<'_>,
 ) -> Result<Vec<Refusal>, String> {
     let mut out = Vec::new();
     if wls.is_empty() && quotas.is_empty() {
@@ -165,11 +165,12 @@ pub(crate) fn check(
     if after_w.total() > limit && after_w.total() > before.total() {
         let object = wls.iter().find(|w| !w.retire).map_or("workload".to_owned(), |w| w.name.clone());
         let asks = after_w.total() - before.total();
-        let msg = if shows(top)? {
-            format!("tenant {} has a memory quota of {limit} bytes and holds {} bytes, and this changeset asks {asks} more", c.tenant_path(top)?, before.total())
-        } else {
-            format!("this changeset asks {asks} bytes more than the memory quota of a tenant above this one has left")
-        };
+        let msg = sight.tell(
+            c,
+            top,
+            |path| format!("tenant {path} has a memory quota of {limit} bytes and holds {} bytes, and this changeset asks {asks} more", before.total()),
+            &format!("this changeset asks {asks} bytes more than the memory quota of a tenant above this one has left"),
+        )?;
         out.push(("Q0201", object, msg));
         return Ok(out);
     }

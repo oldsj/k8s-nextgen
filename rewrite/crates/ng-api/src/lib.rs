@@ -1,13 +1,14 @@
-//! The HTTP routes the conformance cases use. Plumbing only: a route authenticates the bearer
-//! token into an `Actor`, then hands the request to `ng-authz` (reads) or `ng-admission`
-//! (writes) and sends back the reply they make.
+//! The HTTP routes the conformance cases use. Plumbing only: a route takes the request's bearer
+//! token and hands it, with the request, to `ng-authz` (reads) or `ng-admission` (writes), and
+//! sends back the reply they make.
 //!
-//! A read route asks `Reads::prove` for a `ReadProof` and passes it to the read; there is no
-//! other way into a read. A write route passes the actor to admission, which authorises the
-//! write inside its turn. This crate names no store crate (`checks/deps.sh`), so a handler
-//! cannot read the store but through the authorisation crate, and `checks/compile` holds the
-//! four ways a handler could try: a proof made by field literal, by `Default`, kept past its
-//! actor, and a raw read named here.
+//! A route never holds an actor, a credential or a proof. Both crates check the token against
+//! the server's own credentials, the one `Auth` admission enrols; a read route names its read
+//! (`Reads::read`) and the proof is made and spent inside `ng-authz`. This crate names no store
+//! crate (`checks/deps.sh`), so a handler cannot read the store but through the authorisation
+//! crate, and `checks/compile` holds the ways a handler could try: a proof made by field literal
+//! or by `Default`, a proof asked for and kept past its request, a credential file of its own
+//! opened and its actor offered for a read, and a raw read named here.
 #![forbid(unsafe_code)]
 
 use axum::Router;
@@ -17,24 +18,29 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use ng_admission::Admission;
-use ng_authz::{Actor, Auth, Reads, Reply, refusal};
+use ng_authz::{Read, Reads, Reply, refusal};
 use std::collections::HashMap;
-use std::sync::Arc;
 
-#[cfg(any(feature = "mistake-proof-literal", feature = "mistake-proof-default", feature = "mistake-proof-kept", feature = "mistake-raw-read"))]
+#[cfg(any(
+    feature = "mistake-proof-literal",
+    feature = "mistake-proof-default",
+    feature = "mistake-proof-kept",
+    feature = "mistake-own-auth",
+    feature = "mistake-raw-read"
+))]
 mod mistakes;
 
 /// What the routes share.
 #[derive(Clone)]
 pub struct Api {
-    auth: Arc<Auth>,
     reads: Reads,
     admission: Admission,
 }
 
 impl Api {
-    pub fn new(auth: Arc<Auth>, reads: Reads, admission: Admission) -> Api {
-        Api { auth, reads, admission }
+    /// The routes over admission and its reads, which share the server's credentials.
+    pub fn new(admission: Admission) -> Api {
+        Api { reads: admission.reads(), admission }
     }
 }
 
@@ -45,9 +51,9 @@ fn send((status, body): Reply) -> Response {
     (status, axum::Json(body)).into_response()
 }
 
-/// The actor a request's bearer token is, or the reply for no token or an unknown one. A
-/// changed credential file is enrolled first, so a token added a moment ago works at once.
-async fn actor(api: &Api, h: &HeaderMap) -> Result<Actor, Response> {
+/// The request's bearer token, or the reply for no token or an unknown one. A changed
+/// credential file is enrolled first, so a token added a moment ago works at once.
+async fn token(api: &Api, h: &HeaderMap) -> Result<String, Response> {
     let token = h
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -57,42 +63,37 @@ async fn actor(api: &Api, h: &HeaderMap) -> Result<Actor, Response> {
     if token.is_empty() {
         return Err(send(refusal(401, "A0100", "a request needs a bearer token")));
     }
-    let who = api.auth.check(token).ok_or_else(|| send(refusal(401, "A0100", "the token is unknown or has expired")))?;
-    api.admission.enrol().await.map_err(send)?;
-    Ok(who)
+    api.admission.admit(token).await.map_err(send)?;
+    Ok(token.to_owned())
 }
 
 macro_rules! read_route {
-    ($name:ident, $method:ident) => {
+    ($name:ident, $read:ident) => {
         async fn $name(State(api): State<Api>, h: HeaderMap, Query(q): Q) -> Response {
-            let who = match actor(&api, &h).await {
-                Ok(a) => a,
-                Err(r) => return r,
-            };
-            match api.reads.prove(&who, &q).await {
-                Ok(proof) => send(api.reads.$method(&proof, &q).await),
-                Err(r) => send(r),
+            match token(&api, &h).await {
+                Ok(t) => send(api.reads.read(Read::$read, &t, &q).await),
+                Err(r) => r,
             }
         }
     };
 }
 
-read_route!(object, object);
-read_route!(objects, objects);
-read_route!(history, history);
-read_route!(referrers, referrers);
-read_route!(kinds, kinds);
-read_route!(changesets, changesets);
-read_route!(decisions, decisions);
-read_route!(diff, diff);
-read_route!(usage, usage);
-read_route!(secret_list, secrets);
+read_route!(object, Object);
+read_route!(objects, Objects);
+read_route!(history, History);
+read_route!(referrers, Referrers);
+read_route!(kinds, Kinds);
+read_route!(changesets, Changesets);
+read_route!(decisions, Decisions);
+read_route!(diff, Diff);
+read_route!(usage, Usage);
+read_route!(secret_list, Secrets);
 
 macro_rules! write_route {
     ($name:ident, $method:ident) => {
         async fn $name(State(api): State<Api>, h: HeaderMap, body: Bytes) -> Response {
-            match actor(&api, &h).await {
-                Ok(who) => send(api.admission.$method(&who, &body).await),
+            match token(&api, &h).await {
+                Ok(t) => send(api.admission.$method(&t, &body).await),
                 Err(r) => r,
             }
         }
@@ -104,27 +105,27 @@ write_route!(plan, plan);
 write_route!(approve, approve);
 
 async fn secret_apply(State(api): State<Api>, h: HeaderMap, Query(q): Q, body: Bytes) -> Response {
-    let who = match actor(&api, &h).await {
-        Ok(a) => a,
+    let t = match token(&api, &h).await {
+        Ok(t) => t,
         Err(r) => return r,
     };
     let (Some(tenant), Some(name)) = (q.get("tenant"), q.get("name")) else {
         return send(refusal(400, "A0400", "the query needs tenant and name"));
     };
-    send(api.admission.secret_apply(&who, tenant, name, &body).await)
+    send(api.admission.secret_apply(&t, tenant, name, &body).await)
 }
 
 async fn status(State(api): State<Api>, h: HeaderMap) -> Response {
-    match actor(&api, &h).await {
-        Ok(who) => send(api.reads.status(&who).await),
+    match token(&api, &h).await {
+        Ok(t) => send(api.reads.status(&t).await),
         Err(r) => r,
     }
 }
 
 /// The cluster's own operations: refused to all but a root admin, and not built.
 async fn cluster_op(State(api): State<Api>, h: HeaderMap) -> Response {
-    match actor(&api, &h).await {
-        Ok(who) => send(api.reads.cluster_op(&who).await),
+    match token(&api, &h).await {
+        Ok(t) => send(api.reads.cluster_op(&t).await),
         Err(r) => r,
     }
 }

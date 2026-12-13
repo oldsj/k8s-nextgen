@@ -50,7 +50,7 @@ ng-decide = { path = "crates/ng-decide" }
 
 openraft = { version = "=0.10.2", default-features = false, features = ["tokio-rt", "serde"] }
 rusqlite = { version = "=0.44.0", features = ["bundled"] }
-tokio = { version = "=1.54.2", features = ["rt", "rt-multi-thread", "net", "time", "sync", "io-util", "macros"] }
+tokio = { version = "=1.54.2", features = ["rt", "rt-multi-thread", "net", "time", "sync", "io-util", "macros", "signal"] }
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio", "query", "json"] }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"

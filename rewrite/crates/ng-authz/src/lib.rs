@@ -1,10 +1,13 @@
 //! Actors, tokens, grants, and every read a request may make of a tenant.
 //!
-//! A request reaches the store's reads only through this crate. `Reads` is made from a store by
-//! its one generic constructor; its reads each take a `ReadProof`, which only `Reads::prove`
-//! makes, from the actor a token is, after testing the actor's reach at the read point. No
-//! public item returns a reader. A read the actor may not make gets the same reply as a read of
-//! something that does not exist, made in one place, `hidden`.
+//! A request reaches the store's reads only through this crate. `Reads` is made from a store and
+//! the server's credentials by its one generic constructor. A route gives it the request's
+//! bearer token and names the read; the token is checked against those credentials, never an
+//! actor the caller made, and each read takes a `ReadProof`, made here from the actor the token
+//! is after testing its reach at the read point. The proof is private to this crate, so no
+//! route holds one, keeps one or makes one. No public item returns a reader. A read the actor
+//! may not make gets the same reply as a read of something that does not exist, made in one
+//! place, `hidden`.
 //!
 //! The catalog (tenant paths, kinds up the tenant tree, an object as the API shows it) is here
 //! too, because both the reads and admission need it; admission calls it with its own reader,
@@ -19,8 +22,8 @@ mod reads;
 
 pub use catalog::{Catalog, ix, parse_index, rev_text};
 pub use creds::{Auth, Line, add_token, remove_token};
-pub use proof::{Actor, ReadProof, Sight, grant_name, no_write};
-pub use reads::Reads;
+pub use proof::{Actor, Sight, grant_name, no_write};
+pub use reads::{Read, Reads};
 
 use ng_model::Id;
 use serde_json::{Value as Json, json};

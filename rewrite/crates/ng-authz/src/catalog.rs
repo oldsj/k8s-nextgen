@@ -38,8 +38,11 @@ fn rd<T>(r: Result<T, ReadError>) -> Result<T, String> {
     r.map_err(|e| format!("the store's read failed: {e:?}"))
 }
 
+/// The catalog over one reader, unscoped: it reads every tenant. Only this crate and admission
+/// hold one, each over a reader of its own; it cannot be opened from a crate that names no store
+/// crate, since it needs a reader and no public item returns one.
 pub struct Catalog<'a> {
-    pub r: &'a dyn Reader,
+    pub(crate) r: &'a dyn Reader,
     pub root: Id,
     pub tenant_kind: Id,
     pub kind_kind: Id,
@@ -60,6 +63,11 @@ impl<'a> Catalog<'a> {
         let tenant_kind = rd(r.get(root))?.ok_or("the root tenant is missing")?.kind;
         let kind_kind = rd(r.get(tenant_kind))?.ok_or("the tenant kind is missing")?.kind;
         Ok(Catalog { r, root, tenant_kind, kind_kind, defs: RefCell::new(HashMap::new()) })
+    }
+
+    /// The reader the catalog was opened on: for admission, which reads unscoped by design.
+    pub fn reader(&self) -> &'a dyn Reader {
+        self.r
     }
 
     pub fn get(&self, id: Id) -> Result<Option<Row>, String> {
@@ -148,7 +156,7 @@ impl<'a> Catalog<'a> {
     }
 
     /// A kind revision as the API names it: the kind object's identity and revision.
-    pub fn kind_rev_text(&self, kind_row: &Row) -> String {
+    pub(crate) fn kind_rev_text(&self, kind_row: &Row) -> String {
         format!("{}/{}", id_text(kind_row.id), kind_row.rev)
     }
 
@@ -162,7 +170,7 @@ impl<'a> Catalog<'a> {
     }
 
     /// A field's reference path as the API names it: "calls", or "mounts.volume".
-    pub fn ref_field_name(def: &KindDef, field: FieldId) -> String {
+    pub(crate) fn ref_field_name(def: &KindDef, field: FieldId) -> String {
         let Some(f) = def.by_id(field) else { return format!("field {}", field.0) };
         let mut paths = Vec::new();
         ref_paths(&f.ty, "", &mut paths);
@@ -201,7 +209,7 @@ impl<'a> Catalog<'a> {
     }
 
     /// The short form of an object, as a referrers list shows it.
-    pub fn brief(&self, row: &Row) -> Result<Json, String> {
+    pub(crate) fn brief(&self, row: &Row) -> Result<Json, String> {
         let kind = self.get(row.kind)?.map(|k| k.name).unwrap_or_default();
         Ok(json!({
             "kind": kind,

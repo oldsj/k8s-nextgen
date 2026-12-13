@@ -2,7 +2,9 @@
 //! a plan as the same with no commit; an approval as an evaluation kept for later; request IDs;
 //! the bootstrap entry; enrolment; `secret set` in its smallest form.
 //!
-//! A write is authorised inside its turn, at the turn's read point: the actor's token is
+//! A write takes the request's bearer token, never an actor: the token is checked against the
+//! server's credentials, the one `Auth` admission enrols and makes its reads with
+//! (`Admission::reads`). It is authorised inside its turn, at the turn's read point: the token is
 //! checked again against the credential file, then `Sight::may_write` tests the tenant path
 //! against the token's line and the actor's grants (A0101, 403, the same for a tenant that does
 //! not exist), then the changeset's own rules (P0402, P0401, P0704), quotas and budgets.
@@ -22,7 +24,7 @@ mod quota;
 
 use eval::{Changeset, Evaluation, Ids, Who};
 use ledger::{Ledger, Seen, always_admitted, budget_field};
-use ng_authz::{Actor, Auth, Catalog, Reply, Sight, hidden, id_text, ix, parse_id, refusal};
+use ng_authz::{Actor, Auth, Catalog, Reads, Reply, Sight, hidden, id_text, ix, parse_id, refusal};
 use ng_kinds::{Seed, Value, encode, kind_kind};
 use ng_model::{Body, Budget, Caller as ReadCaller, Class, Committed, Fields, Gen, Hash, Id, Index, Op, Proposal, Request, RowOp, State, Verdict};
 use ng_storeapi::{Reader, Store, StoreError};
@@ -143,6 +145,7 @@ struct Inner {
     engine: Box<dyn Engine>,
     seed: Seed,
     auth: Arc<Auth>,
+    reads: Reads,
     turn: tokio::sync::Mutex<()>,
     ledger: std::sync::Mutex<Ledger>,
     enrolled: std::sync::Mutex<Enrolled>,
@@ -182,6 +185,10 @@ impl Requests {
 #[derive(Clone)]
 pub struct Admission {
     inner: Arc<Inner>,
+}
+
+fn unknown_token() -> Reply {
+    refusal(401, "A0100", "the token is unknown or has expired")
 }
 
 fn bad(msg: &str) -> Reply {
@@ -233,14 +240,17 @@ fn field_values(def: &ng_kinds::KindDef, pairs: &[(&str, Value)]) -> Fields {
 impl Admission {
     /// Opens admission on a store, writing the bootstrap entry when the store is empty (the
     /// root tenant, the kind that describes kinds, the seed's kinds and the release's actor),
-    /// then enrols the credential file's lines.
+    /// then enrols the credential file's lines. `auth` is the server's credentials, the one
+    /// `Auth` both admission and the reads (`Admission::reads`) check tokens against.
     pub async fn open<S: Store>(store: Arc<S>, auth: Arc<Auth>) -> Result<Admission, String> {
         let seed = ng_kinds::seed()?;
+        let reads = Reads::new(Arc::clone(&store), Arc::clone(&auth));
         let a = Admission {
             inner: Arc::new(Inner {
                 engine: Box::new(Boxed(store)),
                 seed,
                 auth,
+                reads,
                 turn: tokio::sync::Mutex::new(()),
                 ledger: std::sync::Mutex::new(Ledger::default()),
                 enrolled: std::sync::Mutex::new(Enrolled::default()),
@@ -310,6 +320,20 @@ impl Admission {
         Ok(())
     }
 
+    /// The reads, on the same store and the same credentials as admission.
+    pub fn reads(&self) -> Reads {
+        self.inner.reads.clone()
+    }
+
+    /// A request's token, before its read or turn: refused when the server's credentials do
+    /// not hold it, and then the file's lines enrolled if they changed.
+    pub async fn admit(&self, token: &str) -> Result<(), Reply> {
+        if self.inner.auth.check(token).is_none() {
+            return Err(unknown_token());
+        }
+        self.enrol().await
+    }
+
     /// Enrols the credential file's lines when the file changed since the last enrolment, or
     /// when a line waited for its tenant and the store has moved since. Cheap when neither: the
     /// API calls it at every request, before the request's own read or turn.
@@ -338,15 +362,19 @@ impl Admission {
             let r = self.inner.engine.latest().await.map_err(|e| store_fault(&e))?;
             let ms = self.inner.engine.now().0;
             let at = r.point().index;
-            let (proposal, waiting) = tokio::task::block_in_place(|| {
+            let next = tokio::task::block_in_place(|| {
                 let c = Catalog::open(&*r)?;
                 enrol::next(&c, &lines, ms)
             })
             .map_err(|e| fault(&e))?;
-            let Some(p) = proposal else {
+            let Some(p) = next.proposal else {
+                // Said once a pass settles, so each enrolment says it once.
+                for n in &next.notes {
+                    eprintln!("{n}");
+                }
                 let mut st = self.inner.enrolled.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 st.generation = generation;
-                st.waiting = waiting.then_some(at);
+                st.waiting = next.waiting.then_some(at);
                 return Ok(());
             };
             let c = self.inner.engine.commit(p).await.map_err(|e| store_fault(&e))?;
@@ -360,22 +388,28 @@ impl Admission {
         Err(fault("enrolment did not settle"))
     }
 
-    pub async fn apply(&self, who: &Actor, body: &[u8]) -> Reply {
-        self.turn(Mode::Apply, who, body, None).await
+    /// Each write takes the request's bearer token, checked against the server's credentials,
+    /// never an actor the caller made.
+    pub async fn apply(&self, token: &str, body: &[u8]) -> Reply {
+        let Some(who) = self.inner.auth.check(token) else { return unknown_token() };
+        self.turn(Mode::Apply, &who, body, None).await
     }
 
-    pub async fn plan(&self, who: &Actor, body: &[u8]) -> Reply {
-        self.turn(Mode::Plan, who, body, None).await
+    pub async fn plan(&self, token: &str, body: &[u8]) -> Reply {
+        let Some(who) = self.inner.auth.check(token) else { return unknown_token() };
+        self.turn(Mode::Plan, &who, body, None).await
     }
 
-    pub async fn approve(&self, who: &Actor, body: &[u8]) -> Reply {
-        self.turn(Mode::Approve, who, body, None).await
+    pub async fn approve(&self, token: &str, body: &[u8]) -> Reply {
+        let Some(who) = self.inner.auth.check(token) else { return unknown_token() };
+        self.turn(Mode::Approve, &who, body, None).await
     }
 
     /// `secret set` in its smallest form: `{"op": "set", "set": {"generate": [names]}}` writes
     /// the secret object `name` in `tenant` with those field names and its next version. The
     /// values are neither made nor kept in this slice.
-    pub async fn secret_apply(&self, who: &Actor, tenant: &str, name: &str, body: &[u8]) -> Reply {
+    pub async fn secret_apply(&self, token: &str, tenant: &str, name: &str, body: &[u8]) -> Reply {
+        let Some(who) = self.inner.auth.check(token) else { return unknown_token() };
         let doc: Json = match serde_json::from_slice(body) {
             Ok(d) => d,
             Err(e) => return bad(&format!("the request body: {e}")),
@@ -387,7 +421,7 @@ impl Admission {
         keys.sort();
         keys.dedup();
         let input = serde_json::to_vec(&json!({"tenant": tenant})).unwrap_or_default();
-        self.turn(Mode::Apply, who, &input, Some(SecretSet { name: name.to_owned(), keys })).await
+        self.turn(Mode::Apply, &who, &input, Some(SecretSet { name: name.to_owned(), keys })).await
     }
 
     async fn turn(&self, mode: Mode, who: &Actor, body: &[u8], secret: Option<SecretSet>) -> Reply {
@@ -398,7 +432,7 @@ impl Admission {
         let _turn = self.inner.turn.lock().await;
         // The token again, inside the turn: one removed while its request waited writes nothing.
         if !self.inner.auth.still(who) {
-            return refusal(401, "A0100", "the token is unknown or has expired");
+            return unknown_token();
         }
         for _ in 0..TRIES {
             let r = match self.inner.engine.latest().await {
@@ -601,12 +635,19 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
         let keys: Vec<Vec<ng_model::FieldId>> = ev.rows.iter().map(|r| r.set.keys().copied().collect()).collect();
         let seen: Vec<Seen<'_>> = ev.rows.iter().zip(&keys).map(|(r, k)| Seen { op: r.op, id: r.id, kind: r.kind, fields: k }).collect();
         let always = mode == Mode::Apply && ev.refs.is_empty() && ev.resolves.is_empty() && always_admitted(tenant, c.tenant_kind, wb, &seen);
-        let path = c.tenant_path(h)?;
+        // The tenant whose budget is spent is named only to an actor that may read it.
         if always && b.allowance.at(t.run) <= 0 {
-            return Ok(Step::Answer(refusal(429, "Q0104", &format!("the write budget of tenant {path} has spent its allowance; try again later"))));
+            let msg = sight.tell(
+                &c,
+                h,
+                |path| format!("the write budget of tenant {path} has spent its allowance; try again later"),
+                "the write budget of a tenant above this one has spent its allowance; try again later",
+            )?;
+            return Ok(Step::Answer(refusal(429, "Q0104", &msg)));
         }
         if !always && b.changes.at(t.run) <= 0 {
-            return Ok(Step::Answer(refusal(429, "Q0102", &format!("the write budget of tenant {path} is spent; try again later"))));
+            let msg = sight.tell(&c, h, |path| format!("the write budget of tenant {path} is spent; try again later"), "the write budget of a tenant above this one is spent; try again later")?;
+            return Ok(Step::Answer(refusal(429, "Q0102", &msg)));
         }
     }
     drop(ledger);

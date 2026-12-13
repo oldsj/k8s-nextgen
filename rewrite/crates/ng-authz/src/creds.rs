@@ -10,6 +10,16 @@
 //! went is a new actor when added again. The server reads the file again whenever it changes,
 //! so a token added or removed while it runs takes effect at its next request; enrolment
 //! (`ng-admission`) makes the actors and grants the lines describe.
+//!
+//! A file that is missing or does not parse admits no token until it reads again, and the
+//! server prints why when it finds it so: when the file goes, and at each changed file that
+//! still does not parse. The last lines read are kept for enrolment meanwhile, so a slip in the
+//! file retires no actor and no grant.
+//!
+//! Each line has a key, derived from its token's SHA-256 and not the hash itself. Enrolment
+//! binds a line's key to the tenant its path named when the line was first enrolled, and a token
+//! reaches only the tenant its line is bound to: a line whose tenant was deleted is dead, even
+//! when a new tenant is made at the same path.
 
 use crate::proof::Actor;
 use crate::{Role, id_text, parse_id};
@@ -32,10 +42,11 @@ struct Credential {
     expires: Option<i64>,
 }
 
-/// A line as enrolment reads it: whose it is, the role and tenant it holds, and whether it
-/// has expired. It carries no token and no hash.
+/// A line as enrolment reads it: whose it is, the role and tenant it holds, whether it has
+/// expired, and its key. It carries no token and no hash.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
+    pub key: Id,
     pub actor: Id,
     pub person: String,
     pub role: Role,
@@ -45,6 +56,15 @@ pub struct Line {
 
 fn hash(token: &str) -> String {
     Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A line's key: the first 16 bytes of the SHA-256 of a fixed prefix and the line's hash, so
+/// the store can hold it without holding the hash the file holds.
+pub(crate) fn line_key(hash: &str) -> Id {
+    let d = Sha256::digest(format!("ng line key\n{hash}").as_bytes());
+    let mut b = [0u8; 16];
+    b.copy_from_slice(&d[..16]);
+    Id(b)
 }
 
 fn now_secs() -> i64 {
@@ -157,10 +177,15 @@ pub fn remove_token(path: &Path, token: &str) -> Result<(), String> {
     std::fs::write(&tmp, out).and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+type Stamp = (SystemTime, u64);
+
 struct Loaded {
-    stamp: Option<(SystemTime, u64)>,
+    /// The file's modification time and length at the last read, whether it parsed or not.
+    seen: Option<Stamp>,
     by_hash: HashMap<String, Credential>,
     generation: u64,
+    /// Why the file does not read, while it does not. No token is admitted meanwhile.
+    trouble: Option<String>,
 }
 
 /// The server's view of the credential file, read again when it changes.
@@ -170,36 +195,64 @@ pub struct Auth {
 }
 
 impl Auth {
+    /// Opens the file. One that is missing or does not parse is refused here, so a server
+    /// does not start on it.
     pub fn open(path: &Path) -> Result<Auth, String> {
-        let a = Auth { path: path.to_owned(), state: Mutex::new(Loaded { stamp: None, by_hash: HashMap::new(), generation: 0 }) };
-        a.reload(true)?;
+        let a = Auth { path: path.to_owned(), state: Mutex::new(Loaded { seen: None, by_hash: HashMap::new(), generation: 0, trouble: None }) };
+        a.reload()?;
         Ok(a)
     }
 
-    fn reload(&self, first: bool) -> Result<(), String> {
-        let meta = std::fs::metadata(&self.path).map_err(|e| format!("{}: {e}", self.path.display()))?;
-        let stamp = Some((meta.modified().unwrap_or(UNIX_EPOCH), meta.len()));
+    /// Reads the file again when its stamp moved. Err while the file is missing or does not
+    /// parse; the reason is printed when it is new, and at each changed file that still fails.
+    fn reload(&self) -> Result<(), String> {
         let mut st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !first && st.stamp == stamp {
-            return Ok(());
+        let stamp = match std::fs::metadata(&self.path) {
+            Ok(m) => (m.modified().unwrap_or(UNIX_EPOCH), m.len()),
+            Err(e) => {
+                // Read it again once it is back, whatever its stamp.
+                st.seen = None;
+                let why = format!("{}: {e}", self.path.display());
+                if st.trouble.as_deref() != Some(why.as_str()) {
+                    eprintln!("tokens: the credential file does not read: {why}. No token is admitted until it reads again");
+                    st.trouble = Some(why.clone());
+                }
+                return Err(why);
+            }
+        };
+        if st.seen == Some(stamp) {
+            return st.trouble.clone().map_or(Ok(()), Err);
         }
-        let creds = read_file(&self.path)?;
-        st.by_hash = creds.into_iter().map(|c| (c.hash.clone(), c)).collect();
-        st.stamp = stamp;
-        st.generation += 1;
-        Ok(())
+        st.seen = Some(stamp);
+        match read_file(&self.path) {
+            Ok(creds) => {
+                if let Some(old) = st.trouble.take() {
+                    eprintln!("tokens: the credential file {} reads again (it did not: {old}); its tokens are admitted", self.path.display());
+                }
+                st.by_hash = creds.into_iter().map(|c| (c.hash.clone(), c)).collect();
+                st.generation += 1;
+                Ok(())
+            }
+            Err(why) => {
+                eprintln!("tokens: the credential file {} does not parse: {why}. No token is admitted until it reads again", self.path.display());
+                st.trouble = Some(why.clone());
+                Err(why)
+            }
+        }
     }
 
-    /// The file's lines, and a number that moves each time the file is read again. A file that
-    /// cannot be read keeps the last lines read.
+    /// The file's lines, and a number that moves each time the file is read again. While the
+    /// file does not read, the last lines read and their number stay, so enrolment changes
+    /// nothing; no token is admitted meanwhile.
     pub fn lines(&self) -> (u64, Vec<Line>) {
-        let _ = self.reload(false);
+        let _ = self.reload();
         let st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let now = now_secs();
         let mut out: Vec<Line> = st
             .by_hash
             .values()
             .map(|c| Line {
+                key: line_key(&c.hash),
                 actor: c.actor,
                 person: c.person.clone(),
                 role: c.role,
@@ -207,14 +260,14 @@ impl Auth {
                 expired: c.expires.is_some_and(|e| e <= now),
             })
             .collect();
-        out.sort_by(|a, b| (&a.person, &a.tenant, a.role.name()).cmp(&(&b.person, &b.tenant, b.role.name())));
+        out.sort_by(|a, b| (&a.person, &a.tenant, a.role.name(), a.key).cmp(&(&b.person, &b.tenant, b.role.name(), b.key)));
         (st.generation, out)
     }
 
-    /// The actor a bearer token is, or None for a token that is unknown or has expired. A file
-    /// that cannot be read keeps the last credentials read.
+    /// The actor a bearer token is, or None for a token that is unknown or has expired, and
+    /// for every token while the file does not read.
     pub fn check(&self, token: &str) -> Option<Actor> {
-        let _ = self.reload(false);
+        self.reload().ok()?;
         let st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let h = hash(token);
         let c = st.by_hash.get(&h)?;
@@ -225,9 +278,12 @@ impl Auth {
     }
 
     /// Whether an actor's token is still in the file and unexpired: checked again inside a
-    /// write's turn, so a token removed while its request waited writes nothing.
+    /// write's turn, so a token removed while its request waited writes nothing. False while
+    /// the file does not read.
     pub fn still(&self, a: &Actor) -> bool {
-        let _ = self.reload(false);
+        if self.reload().is_err() {
+            return false;
+        }
         let st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         st.by_hash.get(a.hash()).is_some_and(|c| c.actor == a.id() && !c.expires.is_some_and(|e| e <= now_secs()))
     }

@@ -144,7 +144,7 @@ impl Ctx<'_, '_> {
             loop {
                 let p = self
                     .c
-                    .r
+                    .reader()
                     .list(at, self.c.tenant_kind, Page { after: after.take(), limit: 0 })
                     .map_err(|e| format!("the store's read failed: {e:?}"))?;
                 for row in p.items {
@@ -343,7 +343,7 @@ pub(crate) fn evaluate(
             Action::Unchanged | Action::Delete { .. } => continue,
         };
         let old_refs = match existing {
-            Some(cur) => c.r.refs_from(cur.id).map_err(|e| format!("the store's read failed: {e:?}"))?,
+            Some(cur) => c.reader().refs_from(cur.id).map_err(|e| format!("the store's read failed: {e:?}"))?,
             None => Vec::new(),
         };
         for f in &it.def.fields {
@@ -431,7 +431,7 @@ pub(crate) fn evaluate(
         }
         let mut after = None;
         loop {
-            let p = c.r.refs_to(it.id, Page { after: after.take(), limit: 0 }).map_err(|e| format!("the store's read failed: {e:?}"))?;
+            let p = c.reader().refs_to(it.id, Page { after: after.take(), limit: 0 }).map_err(|e| format!("the store's read failed: {e:?}"))?;
             for rr in p.items {
                 if rr.r.obligation != Obligation::Dependency || deleted.contains(&rr.from) || replaced.contains(&(rr.from, rr.field)) {
                     continue;
@@ -461,7 +461,7 @@ pub(crate) fn evaluate(
     // Resolves: references waiting for an object this changeset makes.
     let mut resolves = Vec::new();
     for it in items.iter().filter(|i| i.action.is_insert()) {
-        let waiting = c.r.refs_waiting(tenant, it.krow.id, &it.name).map_err(|e| format!("the store's read failed: {e:?}"))?;
+        let waiting = c.reader().refs_waiting(tenant, it.krow.id, &it.name).map_err(|e| format!("the store's read failed: {e:?}"))?;
         for w in waiting {
             if deleted.contains(&w.from) || replaced.contains(&(w.from, w.field)) {
                 continue;
@@ -562,7 +562,7 @@ pub(crate) fn evaluate(
             }
             let mut after = None;
             loop {
-                let p = c.r.list(t, it.id, Page { after: after.take(), limit: 0 }).map_err(|e| format!("the store's read failed: {e:?}"))?;
+                let p = c.reader().list(t, it.id, Page { after: after.take(), limit: 0 }).map_err(|e| format!("the store's read failed: {e:?}"))?;
                 for obj in p.items.iter().filter(|o| o.state == State::Live) {
                     let mut set = Fields::new();
                     let mut olds = Fields::new();
@@ -715,7 +715,6 @@ fn convert_value(old_ty: &Type, new_ty: &Type, old: &Value, fallback: &Json) -> 
 /// The memory quota and write budget checks of a changeset's puts and deletes.
 fn limits(cx: &mut Ctx<'_, '_>, items: &[Item], ledger: &Ledger, sight: &Sight<'_>) -> Result<(), String> {
     let c = cx.c;
-    let shows = |t: Id| sight.sees(c, t);
     let tenant = cx.tenant;
     let wk = c.kind_row(c.root, "workload")?.map(|k| k.id);
     let mut wls = Vec::new();
@@ -769,7 +768,7 @@ fn limits(cx: &mut Ctx<'_, '_>, items: &[Item], ledger: &Ledger, sight: &Sight<'
         }
     }
     if let Some(wk) = wk {
-        for (code, object, msg) in quota::check(c, tenant, wk, &wls, &quotas, &shows)? {
+        for (code, object, msg) in quota::check(c, tenant, wk, &wls, &quotas, sight)? {
             cx.reject(code, if code == "Q0201" && wls.iter().any(|w| w.name == object) { "workload" } else { "tenant" }, &object, Some("memory"), msg);
         }
     }
@@ -807,12 +806,12 @@ fn limits(cx: &mut Ctx<'_, '_>, items: &[Item], ledger: &Ledger, sight: &Sight<'
         let (budget, own) = (bg.allowance.rate, bg.changes.rate);
         let total = budget - own + delta;
         if total > budget {
-            let msg = if shows(h)? {
-                let path = c.tenant_path(h)?;
-                format!("tenant {path} has a write budget of {budget} bytes a minute, and the budgets of its nearest budgeted tenants below would total {total}")
-            } else {
-                "the budgets below the nearest tenant above with a write budget would total more than its own".to_owned()
-            };
+            let msg = sight.tell(
+                c,
+                h,
+                |path| format!("tenant {path} has a write budget of {budget} bytes a minute, and the budgets of its nearest budgeted tenants below would total {total}"),
+                "the budgets below the nearest tenant above with a write budget would total more than its own",
+            )?;
             let object = budgets.iter().find(|b| b.1 != tenant).map_or("tenant".to_owned(), |b| b.2.clone());
             cx.reject("P0605", "tenant", &object, Some("write_budget"), msg);
         }

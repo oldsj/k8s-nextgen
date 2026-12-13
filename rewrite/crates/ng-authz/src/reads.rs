@@ -1,13 +1,18 @@
-//! Every read the API makes. Each takes a `ReadProof`, which `prove` makes after testing the
-//! actor's reach: the target (a tenant, or an object named by identity) is resolved at the
-//! read's point and the reach at the latest point, so an as-of read is authorized by today's
-//! grants. A target that does not exist and one the actor may not read both end in `hidden`.
+//! Every read the API makes. A route gives the request's bearer token and names the read
+//! (`Reads::read`); the token is checked against the server's own credentials, the `Auth` the
+//! reads were made with, and a `ReadProof` is made for the actor it is, after testing the
+//! actor's reach. The proof never leaves this crate: no route is given one, so none can keep
+//! one past its request, and none can be made from an actor a caller built. The target (a
+//! tenant, or an object named by identity) is resolved at the read's point and the reach at the
+//! latest point, so an as-of read is authorized by today's grants. A target that does not exist
+//! and one the actor may not read both end in `hidden`.
 //!
 //! Reads run on the async thread inside `block_in_place`, so they may borrow the proof; the
 //! server runs on tokio's multi-thread runtime, which that needs.
 
 use crate::catalog::{Catalog, ix, parse_index};
 use crate::erase::{Opener, boxed};
+use crate::creds::Auth;
 use crate::proof::{Actor, ReadProof, Reach, Sight, Target, covers, is_secret_kind, reach};
 use crate::{Reply, hidden, id_text, parse_id, refusal};
 use ng_kinds::{Value, decode, display};
@@ -83,10 +88,30 @@ fn written(body: &Body) -> bool {
     }
 }
 
-/// The reads, with the store boxed behind them.
+/// The reads, with the store boxed behind them and the server's credentials beside it.
 #[derive(Clone)]
 pub struct Reads {
     store: Arc<dyn Opener>,
+    auth: Arc<Auth>,
+}
+
+/// The reads a route may name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Read {
+    Object,
+    Objects,
+    History,
+    Referrers,
+    Kinds,
+    Changesets,
+    Decisions,
+    Diff,
+    Usage,
+    Secrets,
+}
+
+fn unknown_token() -> Reply {
+    refusal(401, "A0100", "the token is unknown or has expired")
 }
 
 /// A read's view of what its proof allows, for the catalog's rendering.
@@ -158,9 +183,32 @@ fn subtree(c: &Catalog<'_>, t: Id) -> Result<Vec<Id>, Fail> {
 }
 
 impl Reads {
-    /// The one public item with a store type parameter.
-    pub fn new<S: Store>(store: Arc<S>) -> Reads {
-        Reads { store: boxed(store) }
+    /// The one public item with a store type parameter. `auth` is the server's credentials:
+    /// admission makes the reads with the `Auth` it enrols (`Admission::reads`).
+    pub fn new<S: Store>(store: Arc<S>, auth: Arc<Auth>) -> Reads {
+        Reads { store: boxed(store), auth }
+    }
+
+    /// A read for a request: the token is checked against the server's credentials, a proof
+    /// is made for the actor it is, and the read is made with it. The proof ends with the call.
+    pub async fn read(&self, which: Read, token: &str, q: &Query) -> Reply {
+        let Some(actor) = self.auth.check(token) else { return unknown_token() };
+        let p = match self.prove(&actor, q).await {
+            Ok(p) => p,
+            Err(r) => return r,
+        };
+        match which {
+            Read::Object => self.object(&p, q).await,
+            Read::Objects => self.objects(&p, q).await,
+            Read::History => self.history(&p, q).await,
+            Read::Referrers => self.referrers(&p, q).await,
+            Read::Kinds => self.kinds(&p, q).await,
+            Read::Changesets => self.changesets(&p, q).await,
+            Read::Decisions => self.decisions(&p, q).await,
+            Read::Diff => self.diff(&p, q).await,
+            Read::Usage => self.usage(&p, q).await,
+            Read::Secrets => self.secrets(&p, q).await,
+        }
     }
 
     async fn reader(&self, at: Option<&String>) -> Result<Box<dyn Reader>, Fail> {
@@ -187,7 +235,7 @@ impl Reads {
     /// Proves that an actor may make the read a query names: of the tenant `tenant`, or of the
     /// object `id` and its tenant, at the point `at` (or `to`, for a diff), else the latest.
     /// The actor's reach is read at the latest point. Every failure is `hidden`.
-    pub async fn prove<'a>(&self, actor: &'a Actor, q: &Query) -> Result<ReadProof<'a>, Reply> {
+    async fn prove<'a>(&self, actor: &'a Actor, q: &Query) -> Result<ReadProof<'a>, Reply> {
         let at = q.get("at").or_else(|| q.get("to"));
         let latest = self.reader(None).await.map_err(fail_reply)?;
         let point = match at {
@@ -237,7 +285,9 @@ impl Reads {
     }
 
     /// The store's figures: for a root token only.
-    pub async fn status(&self, actor: &Actor) -> Reply {
+    pub async fn status(&self, token: &str) -> Reply {
+        let Some(actor) = self.auth.check(token) else { return unknown_token() };
+        let actor = &actor;
         let r = match self.reader(None).await {
             Ok(r) => r,
             Err(e) => return fail_reply(e),
@@ -270,7 +320,9 @@ impl Reads {
     /// An operation on the cluster itself (a snapshot, a restore, a node or volume replaced, a
     /// secret adopted, the controllers listed): admin on the root through a root token, and
     /// then not built in this slice.
-    pub async fn cluster_op(&self, actor: &Actor) -> Reply {
+    pub async fn cluster_op(&self, token: &str) -> Reply {
+        let Some(actor) = self.auth.check(token) else { return unknown_token() };
+        let actor = &actor;
         let r = match self.reader(None).await {
             Ok(r) => r,
             Err(e) => return fail_reply(e),
@@ -286,14 +338,14 @@ impl Reads {
         }
     }
 
-    pub async fn object(&self, p: &ReadProof<'_>, q: &Query) -> Reply {
+    async fn object(&self, p: &ReadProof<'_>, q: &Query) -> Reply {
         run(p, |c, v| {
             let row = object_of(c, v, p, q)?;
             Ok(v.render(c, &row)?)
         })
     }
 
-    pub async fn objects(&self, p: &ReadProof<'_>, q: &Query) -> Reply {
+    async fn objects(&self, p: &ReadProof<'_>, q: &Query) -> Reply {
         run(p, |c, v| {
             let t = tenant_of(p)?;
             let kind = c.kind_row(t, need(q, "kind")?)?.ok_or(Fail::Hidden)?;
@@ -306,7 +358,7 @@ impl Reads {
         })
     }
 
-    pub async fn history(&self, p: &ReadProof<'_>, q: &Query) -> Reply {
+    async fn history(&self, p: &ReadProof<'_>, q: &Query) -> Reply {
         run(p, |c, v| {
             let row = object_of(c, v, p, q)?;
             let revs = all(|pg| c.r.history(row.id, pg))?;
@@ -315,7 +367,7 @@ impl Reads {
         })
     }
 
-    pub async fn referrers(&self, p: &ReadProof<'_>, q: &Query) -> Reply {
+    async fn referrers(&self, p: &ReadProof<'_>, q: &Query) -> Reply {
         run(p, |c, v| {
             let row = object_of(c, v, p, q)?;
             let mut referrers = Vec::new();
@@ -342,7 +394,7 @@ impl Reads {
         })
     }
 
-    pub async fn kinds(&self, p: &ReadProof<'_>, _q: &Query) -> Reply {
+    async fn kinds(&self, p: &ReadProof<'_>, _q: &Query) -> Reply {
         run(p, |c, _v| {
             let t = tenant_of(p)?;
             let mut by_name: BTreeMap<String, Json> = BTreeMap::new();
@@ -365,7 +417,7 @@ impl Reads {
         })
     }
 
-    pub async fn changesets(&self, p: &ReadProof<'_>, _q: &Query) -> Reply {
+    async fn changesets(&self, p: &ReadProof<'_>, _q: &Query) -> Reply {
         run(p, |c, _v| {
             let t = tenant_of(p)?;
             let mut out = Vec::new();
@@ -398,7 +450,7 @@ impl Reads {
     }
 
     /// The decision entries written in a tenant after an index.
-    pub async fn decisions(&self, p: &ReadProof<'_>, q: &Query) -> Reply {
+    async fn decisions(&self, p: &ReadProof<'_>, q: &Query) -> Reply {
         run(p, |c, _v| {
             let t = tenant_of(p)?;
             let from = match q.get("from") {
@@ -422,7 +474,7 @@ impl Reads {
         })
     }
 
-    pub async fn diff(&self, p: &ReadProof<'_>, q: &Query) -> Reply {
+    async fn diff(&self, p: &ReadProof<'_>, q: &Query) -> Reply {
         let Some(from_s) = q.get("from") else { return reply(Err(Fail::Bad("the query needs from".into()))) };
         let from_r = match self.reader(Some(from_s)).await {
             Ok(r) => r,
@@ -494,7 +546,7 @@ impl Reads {
 
     /// What the people's writes in a tenant and the tenants below it came to: for each, the
     /// entries and bytes charged to it, and who wrote most.
-    pub async fn usage(&self, p: &ReadProof<'_>, _q: &Query) -> Reply {
+    async fn usage(&self, p: &ReadProof<'_>, _q: &Query) -> Reply {
         run(p, |c, _v| {
             let t = tenant_of(p)?;
             let tenants = subtree(c, t)?;
@@ -538,7 +590,7 @@ impl Reads {
 
     /// A tenant's secrets: names and the names of their fields, never a value (this slice keeps
     /// none).
-    pub async fn secrets(&self, p: &ReadProof<'_>, _q: &Query) -> Reply {
+    async fn secrets(&self, p: &ReadProof<'_>, _q: &Query) -> Reply {
         run(p, |c, _v| {
             let t = tenant_of(p)?;
             let Some(sk) = c.find(c.root, c.kind_kind, "secret")? else { return Ok(Json::Array(Vec::new())) };

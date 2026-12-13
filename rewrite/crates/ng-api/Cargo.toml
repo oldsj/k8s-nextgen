@@ -19,8 +19,9 @@ serde.workspace = true
 serde_json.workspace = true
 
 [features]
-# The mistakes of checks/compile/proof-*: each must fail to compile (src/mistakes.rs).
+# The mistakes of checks/compile: each must fail to compile (src/mistakes.rs).
 mistake-proof-literal = []
 mistake-proof-default = []
 mistake-proof-kept = []
+mistake-own-auth = []
 mistake-raw-read = []

@@ -1,15 +1,18 @@
 //! The actor a token is, what it reaches, and the proof a read needs.
 //!
-//! An actor's reach is resolved at a read point from two things: its token's line (the tenant
-//! path it holds on) and the grant objects enrolment wrote for it there or above. It reads a
-//! tenant at or below its line's tenant while a grant gives it a role; it writes there while a
-//! grant gives it admin. Both are tested by tenant identity up the tree, so a tenant that does
-//! not exist and one outside the line fail the same test after the same reads.
+//! An actor's reach is resolved at a read point from three things: its token's line (the tenant
+//! path it holds on), the tenant enrolment bound that line to when it was first enrolled (the
+//! actor object's `lines`), and the grant objects enrolment wrote for it there or above. It
+//! reads a tenant at or below its line's tenant while the line is bound to that tenant and a
+//! grant gives it a role; it writes there while a grant gives it admin. Both are tested by
+//! tenant identity up the tree, so a tenant that does not exist and one outside the line fail
+//! the same test.
 //!
-//! `ReadProof` is the only way into the reads of `Reads`. It has private fields and no
-//! `Clone`, `Default` or `Deserialize`; only this crate makes one, and it borrows the actor it
-//! was made for, so it cannot outlive the request. `Sight` is the same test for admission,
-//! which reads unscoped and asks before it names another tenant's object in an answer.
+//! `ReadProof` is the only way into the reads of `Reads`, and it is private to this crate: it
+//! is made inside `Reads::read` from the actor the request's token is and spent there. It has
+//! private fields and no `Clone`, `Default` or `Deserialize`, and it borrows the actor it was
+//! made for. `Sight` is the same test for admission, which reads unscoped and asks before it
+//! names another tenant, its object or a figure of it, in an answer (`Sight::tell`).
 
 use crate::catalog::Catalog;
 use crate::{Reply, Role, id_text, refusal};
@@ -51,6 +54,11 @@ impl Actor {
     pub(crate) fn hash(&self) -> &str {
         &self.hash
     }
+
+    /// The key of the token's line, as enrolment binds it to a tenant.
+    pub(crate) fn key(&self) -> Id {
+        crate::creds::line_key(&self.hash)
+    }
 }
 
 /// The name of the grant enrolment writes for an actor's role on a tenant.
@@ -79,10 +87,34 @@ fn text_field(c: &Catalog<'_>, kind: &Row, row: &Row, name: &str) -> Result<Opti
     }
 }
 
-/// An actor's reach, or None when its line's tenant does not exist or no grant gives it a role.
-/// The same lookups run whatever the answer.
+/// The tenant enrolment bound a token's line to: the actor object's `lines` holds the line's
+/// key and the tenant its path named when the line was first enrolled. None for a line not
+/// enrolled yet, and for an actor that is not live.
+pub(crate) fn bound(c: &Catalog<'_>, a: &Actor) -> Result<Option<Id>, String> {
+    let Some(ak) = c.find(c.root, c.kind_kind, "actor")? else { return Ok(None) };
+    let Some(row) = c.get(a.id)?.filter(|r| r.state == State::Live && r.kind == ak.id) else { return Ok(None) };
+    let def = c.def(&ak)?;
+    let Some(f) = def.field("lines") else { return Ok(None) };
+    let lines = match row.fields.get(&f.id).map(decode) {
+        Some(Ok(Value::Map(m))) => m,
+        Some(Ok(Value::Absent | Value::Int(_) | Value::Bool(_) | Value::Str(_) | Value::List(_) | Value::Record(_))) | Some(Err(_)) | None => {
+            return Ok(None);
+        }
+    };
+    match lines.get(&id_text(a.key())) {
+        Some(Value::Str(t)) => Ok(crate::parse_id(t)),
+        Some(Value::Absent | Value::Int(_) | Value::Bool(_) | Value::List(_) | Value::Map(_) | Value::Record(_)) | None => Ok(None),
+    }
+}
+
+/// An actor's reach, or None when its line's tenant does not exist, when the line is bound to
+/// another tenant (one deleted since, though a new one has its path), or when no grant gives it
+/// a role.
 pub(crate) fn reach(c: &Catalog<'_>, a: &Actor) -> Result<Option<Reach>, String> {
     let Some(top) = c.tenant_id(&a.line)? else { return Ok(None) };
+    if bound(c, a)? != Some(top) {
+        return Ok(None);
+    }
     let Some(gk) = c.find(c.root, c.kind_kind, "grant")? else { return Ok(None) };
     let actor_text = id_text(a.id);
     let mut best: Option<Role> = None;
@@ -122,7 +154,7 @@ pub(crate) enum Target {
 }
 
 /// The proof a read needs: the actor may read this tenant (or this object's tenant) at this
-/// read point. Made only by `Reads::prove`; borrowed from the actor.
+/// read point. Made only by `Reads::prove`, inside `Reads::read`; borrowed from the actor.
 pub struct ReadProof<'a> {
     actor: PhantomData<&'a Actor>,
     pub(crate) reach: Reach,
@@ -159,6 +191,13 @@ impl<'a> Sight<'a> {
             Some(r) => covers(c, r, tenant),
             None => Ok(false),
         }
+    }
+
+    /// What a refusal says of a tenant: `named` with the tenant's path when the actor may read
+    /// the tenant, and `unnamed` when not. Every refusal that names a tenant, or gives a figure
+    /// of one, says it through here, so a refusal never tells more of a tenant than a read would.
+    pub fn tell(&self, c: &Catalog<'_>, tenant: Id, named: impl FnOnce(&str) -> String, unnamed: &str) -> Result<String, String> {
+        if self.sees(c, tenant)? { Ok(named(&c.tenant_path(tenant)?)) } else { Ok(unnamed.to_owned()) }
     }
 
     /// Whether the actor may read objects of a kind: a secret object only through the root.

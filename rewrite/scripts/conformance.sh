@@ -12,7 +12,9 @@
 # runner's -token-cmd. The last line is CONFORMANCE PASS n/n or CONFORMANCE FAIL p/n.
 #
 # The store is `--store memory` unless a flag says otherwise:
-#   --disk   `--store DIR`, a new folder for the run.
+#   --disk   `--store DIR`, a new folder for the run. After the cases ngd is stopped with
+#            SIGTERM, a clean stop, and started again on the folder: the run passes only when
+#            that start says "the database was trusted".
 #   --kill   `--store DIR`, with ngd behind `harness kill-proxy` (HARNESS=/path/to/harness, built
 #            from scripts/harness with go build). Before every request that is not a GET, the
 #            first of each case included, ngd is killed with SIGKILL and started again, and the
@@ -117,6 +119,21 @@ pass=$(say "$line" | awk '{print $2}')
 total=$(say "$line" | awk '{print $4}')
 cleanup
 PID=""
+trusted=0
+if [ "$MODE" = disk ]; then
+	say "the stop: $(grep 'on SIGTERM' "$WORK/ngd.err" | tail -1)"
+	"$NGD" --store "$STORE" --listen "127.0.0.1:$PORT" --tokens "$TOKENS" >"$WORK/again.out" 2>"$WORK/again.err" &
+	PID=$!
+	for _ in $(seq 1 600); do
+		grep -q 'listening' "$WORK/again.out" 2>/dev/null && break
+		kill -0 "$PID" 2>/dev/null || break
+		sleep 0.1
+	done
+	say "the start after it: $(grep 'listening' "$WORK/again.out" || cat "$WORK/again.err")"
+	grep -q 'the database was trusted' "$WORK/again.out" && trusted=1
+	cleanup
+	PID=""
+fi
 killed=0
 if [ "$MODE" = kill ]; then
 	grep '^kill-proxy: [0-9]' "$WORK/proxy.out" || say "the kill proxy printed no summary"
@@ -134,7 +151,8 @@ if [ -s "$WORK/ngd.err" ]; then
 fi
 say "conformance.sh: store $MODE, $((SECONDS - started)) s from the start of ngd to the end of the cases"
 rm -rf "$WORK"
-if [ "$rc" -eq 0 ] && [ -n "$total" ] && [ "$pass" = "$total" ] && [ "$total" -gt 0 ] && { [ "$MODE" != kill ] || [ "$killed" = 1 ]; }; then
+if [ "$rc" -eq 0 ] && [ -n "$total" ] && [ "$pass" = "$total" ] && [ "$total" -gt 0 ] && { [ "$MODE" != kill ] || [ "$killed" = 1 ]; } &&
+	{ [ "$MODE" != disk ] || [ "$trusted" = 1 ]; }; then
 	say "CONFORMANCE PASS $pass/$total"
 	exit 0
 fi

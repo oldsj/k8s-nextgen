@@ -2220,3 +2220,67 @@ Both new reads were taken out (`if false && ...`), built, and run on the same ma
 - One run of each attack on one machine size, with one small image, and the server and agent run by hand, not by the installer's units. The check's other attacks (a3a, a3w, a3h, a4hp, a4hw, a4dp, a4dw, a5w, a5p, a6, end) were not run again on the fixed agent.
 - Everything the check lists as not attacked, in `verify/attack/ucheck/README`.
 - The cut tunnel's line on a machine.
+
+## Build log: B, R, C and D on machines
+
+The machine steps of slices B, R, C and D run on two test machines made for the run. N: Ubuntu 24.04 amd64, 2 CPUs, 2 GiB, a 20 GiB system disk and an empty second disk of 8 GiB. D: the same, with no second disk. N first ran W0.0, which installs the bundle of this tree, gives the node its data with `install --data`, and starts the application of `examples/tasks`. D held the backup target for B and R, and the browser for D. Every group passes. Both breaks fail as they should. The run found two faults, both in steps of the scripts that had never met a machine, and they are fixed there. Nothing in the product, the seed, the protocol, `examples/tasks` or the hints changed.
+
+### Results, with the commands
+
+From `experiments/first-build`, with `NEXTGEN` set to a build of this tree for the laptop. `ONEAPP_N_SSH`, `ONEAPP_D_SSH`, `ONEAPP_C_SSH` and `ONEAPP_SSH_CONFIG`, `OA_NODE_SSH`, `OA_TARGET_SSH` and `OA_SSH_CONFIG`, and the `R_*` variables of R's header name the two machines. Each time is the whole command's, the laptop's own steps included. One run each, in this order: W0, C, B, R, D. C ran before B because the second machine could not be made yet: the host had too little free memory, and the tool refused.
+
+- **W0**, `scripts/one-application.sh W0`, with N alone, 127 s. `PASS W0.0 the application starts in the Sandbox class from the harness's own declaration: ...`, word for word. Its figures:
+  - the bundle built in 32.4 s and copied in 4.3 s; install took 17.0 s and `install --data` 8.5 s;
+  - from the apply, Postgres was ready in 15.8 s and the server in 26.1 s, each with its first pull;
+  - `apply --wait` exited 0, riding out the server's first exit; there were three exits with a code that was not 0;
+  - `free -m` on N with the application up: 1,902 MiB in all, 484 used, 518 free, 1,417 available, no swap.
+- **C**, `scripts/one-application.sh C`, 58 s. The laptop's five steps passed as in "Build log: C". Then on N:
+  - `PASS C.1 one command, secret generate, on a running application with real Postgres: both workloads restart, the application reads and writes after it, and Postgres refuses the old password`. Before the rotation, an account was registered and a project written and read back. The command printed its changeset of three outcomes and its four last lines. Afterwards a new account wrote and read a project, and a probe with the old password was refused.
+  - `PASS C.3 no value of either version is in the command, its output, either instance's output as the API serves it, or a file outside an instance`. Four secret values were looked for in 8 places; 5,537 files were read, none over 1 GiB was skipped, and nothing was found.
+  - `PASS C.5 the database's volume put back as it was before the rotation, the database starts, takes the present password, and the application reads and writes`. The data folder held 50 MB.
+- **B**, `scripts/one-application.sh B`, 41 s. The laptop's B.4, B.1f, B.2f and B.3f passed. Then, word for word:
+  - `PASS target up: rest-server 0.15.0 answers https on port 8000 under the target's authority as <D>; ...`;
+  - `PASS B.1 backup target set, given an address, a credential file and an authority file, prints its plan and then every volume has a backup at the target; no value of the credential is in the command, its output or the store's log`. Its plan counted four volumes, the application's two among them. Each test volume's first backup was at the target within 12 s of the command.
+  - `PASS B.2 the store's own backup goes to the same target at its next run, with no file edited by hand`. The unit exited 0, and the backup was listed 2 s later.
+  - `PASS B.3 backup list --volume NAME prints each backup's identifier and time, newest first, with no address, repository name or key file given`;
+  - `PASS B.4 a target on the cluster's own machine is refused in words that say why`.
+  - Afterwards `backup list --tenant root/home` on N printed one line for the store and one for each of the application's volumes, each with its newest backup, taken by the command.
+- **R**, `scripts/one-application.sh R`, 285 s, most of it waiting for a backup after the writes. The laptop's R.1, R.4, R.5 and R.6 passed. On N:
+  - `PASS R.2 the restore: a row deleted after the time is back, a row written after the time is gone, a file in the second volume has the bytes it had then, and Postgres starts with no command`. Postgres's output said `Skipping initialization`. The gap between the two volumes' backups was 4 to 5 s.
+  - `PASS R.3 the copy that was there is set aside on the node, and the command's last lines say where and how long it is kept`. Both `ngv-aside-...` volumes were in the volume group.
+  - Before R, both volumes of the application were given `backup_every "5m"` by hand, through the harness's `reput` and `apply`, since by default the next backup after `backup target set` comes 24 hours later. `examples/tasks` was not changed.
+- **D**, `scripts/one-application.sh D`, 86 s, the reboot included. `PASS D.1p` and the laptop's `PASS D.1`, then on N and D:
+  - `PASS D.1 ...`, word for word: D fetched the root from N's gateway on port 80, its fingerprint the one `authority root` prints on N, and 6 other paths gave 404.
+  - `PASS D.2 with the root trusted and the hosts line added, the browser loads the application with no warning, is shown a code, and after admit reaches the application with no further command`. The page went on by itself to the application's login page 2 s after the admit.
+  - `PASS D.3 a second browser profile that types the first one's code is not signed in`. Before and after the admit, the second profile was shown a code of its own.
+  - `PASS D.4 the application works through the gateway in the browser: its own sign-in, a page that updates, an upload of 5 MiB and its download`. The upload was 5,242,880 bytes and came back as the same bytes.
+  - `PASS D.5 after a reboot of the node the same profile opens the application with no command`. N went down and was up again 16 s later. The profile was signed in at the gateway and in the application about 30 s after the reboot began.
+- `scripts/precheck.sh scripts/one-application.sh` with `NEXTGEN` unset: `PRECHECK PASS`, 215 s. `gofmt -l cmd internal` prints nothing. `shellcheck -S warning` passes on the three changed scripts.
+
+### The breaks
+
+- **C, `ONEAPP_BREAK=pwstep ONEAPP_C_STEPS=node`**, run after the passing run, 333 s. The node's step applies `examples/tasks` with the password step taken out of the database's command, and the steps go on as before. The output was `FAIL in step "C.1 the rotation on a real node": tasks: generation 15, ready unknown, after 300 s`. The server's last output was `failed SASL auth: FATAL: password authentication failed for user "vikunja" (SQLSTATE 28P01)`. The rotation's own command had succeeded and named both workloads. That is the defect the step guards against: Postgres kept the old password. Restored by applying this tree's `examples/tasks` again. The database was ready 11.7 s later, the server about 80 s later after its backoff, and `nextgen problems` printed none.
+- **D, `ONEAPP_BREAK=root`**, run before the passing run, 10 s. The laptop's D.1 failed by its own break, on two fingerprints. On the machines, D fetched the root from a stand-in on N, port 8080, that served a root of the same shape this cluster never made. The output was `FAIL D.1 on N and D: the root D fetched is sha256:8ee7…; authority root on N prints sha256:aea0…`. D.2 to D.5 were skipped, so N was not rebooted. The stand-in was stopped after the fetch, and an unset variable restores the step.
+
+### What the run changed, and why
+
+- **`scripts/one-application.d/fake.sh`, R.2 on the node.** The first run failed `restore-check.txt in tasks-files reads:` (empty). The step wrote the file at the root of the volume's filesystem. An instance sees, and a backup holds, the filesystem's `data` folder (`internal/agent/volume`, `DataDir`); the root holds `lost+found`. The copy set aside held the file and the restored volume did not, so the restore was right and the step was wrong. The step now writes and reads in `data`, and a failed write ends it. Postgres's rows had already passed on that run.
+- **`scripts/one-application.d/credential.sh`, the node's half.** The first run failed `workload tasks runs docker.io/vikunja/vikunja@sha256:f7dc… and this tree declares secret: not changed`. The `app` step's loop over the two secrets runs `set --`, which replaced the step's own arguments, the image and the break, before they were read. They are now kept in variables before the loop.
+- **`scripts/one-application.d/credential.sh`, the break on a node.** `ONEAPP_C_STEPS=node` skips the laptop's five steps and runs only the node's, so that the break meets the node. Under `ONEAPP_BREAK=pwstep` the node's `app` step requires that the database's command has no password step, rather than refusing it. The header says so, and says how to restore the node afterwards.
+- **`scripts/one-application.d/device.sh`, the break on the machines.** `ONEAPP_BREAK=root` now also breaks the machine half of D.1. The real gateway serves only the chains the control plane sends it, so it cannot be handed another cluster's root without a change to the product. Instead the file is swapped on the way: a stand-in on N serves another root at the same path on port 8080, and D fetches it from there. The comment says so.
+
+### Seen on the machines
+
+- After `backup target set`, the next backup of a volume comes at its own period, 24 hours by default. On an install younger than a day, the page's `volume restore ... --from 24h` asks for a time before the oldest backup, and R.5 shows that such a time is refused.
+- After the break of C, the server took about 80 s to become ready, most of it the backoff from its failed starts.
+- After the reboot, the server's first start failed once while its database came up, as on the first start. It was ready about 24 s after the boot.
+- `certutil -d sql:DIR -N --empty-password` on a store that already exists does not do nothing: it asks for the store's password. With no terminal it prints `Error opening input terminal for read` and `Invalid password.  Try again.` without end. D.2 makes the store only when it is missing.
+
+### Not verified
+
+- The application page's commands typed by a person: the steps run the same commands through the harness, with `--yes` where the page has the reader type `yes`.
+- A restore by a span such as `--from 24h`, or by a backup's identifier, on a machine: R.2 gave an RFC 3339 time.
+- The restore's plan for a secret that changed since the backup ("What could go wrong", 2).
+- The independent checks of C's and R's claims, still to come.
+- The time the password step adds to a start; a second architecture; a device other than headless Chromium on Ubuntu.
+- One run of each step and one run of each break.

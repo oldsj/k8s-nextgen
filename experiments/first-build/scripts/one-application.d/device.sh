@@ -479,7 +479,24 @@ m_d1() {
 	case $gw in *:*) u="http://[$gw]/.nextgen/root.pem" ;; esac
 	fpN=$(askN authority root 2>&1 >/dev/null | sed -n 's/.*, \(sha256:[0-9a-f]\{64\}\), valid until .*/\1/p' | head -1)
 	[ -n "$fpN" ] || { echo "authority root on N named no fingerprint"; return 1; }
-	c=$(onD "rm -f ~/root.pem; curl -s -m 10 -o ~/root.pem -w '%{http_code}' '$u'")
+	local fu=$u
+	if [ "${ONEAPP_BREAK:-}" = root ]; then
+		# The break on the machines: the file swapped on the way. The real gateway serves only the
+		# chains the control plane sends it, so it cannot be handed another cluster's root without a
+		# change to the product; instead a stand-in on N, on port 8080, serves at the same path a
+		# root of the same shape (self-signed, an authority, a critical constraint to
+		# home.internal) that this cluster never made, and D fetches it from there. D.1 must fail on
+		# the fingerprint.
+		rootN "set -e; t=/run/oneapp-d-break; [ -f \$t/pid ] && kill \$(cat \$t/pid) 2>/dev/null || true; rm -rf \$t; install -d -m 755 \$t \$t/w \$t/w/.nextgen
+			printf 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nnameConstraints=critical,permitted;DNS:home.internal\n' >\$t/ext
+			openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 -subj '/CN=another cluster' -keyout \$t/key -out \$t/w/.nextgen/root.pem -extensions v3 -config <(printf '[req]\ndistinguished_name=d\n[d]\n[v3]\n'; cat \$t/ext) 2>/dev/null
+			(cd \$t/w && exec python3 -m http.server 8080 --bind 0.0.0.0 </dev/null >/dev/null 2>&1) & echo \$! >\$t/pid; sleep 1" >/dev/null 2>&1 || { echo "the break's stand-in on N"; return 1; }
+		fu="http://$gw:8080/.nextgen/root.pem"
+		case $gw in *:*) fu="http://[$gw]:8080/.nextgen/root.pem" ;; esac
+		echo "BREAK: D fetches the root from a stand-in on N that serves another root at the same path ($fu)" >&2
+	fi
+	c=$(onD "rm -f ~/root.pem; curl -s -m 10 -o ~/root.pem -w '%{http_code}' '$fu'")
+	[ "${ONEAPP_BREAK:-}" = root ] && rootN 't=/run/oneapp-d-break; [ -f $t/pid ] && kill $(cat $t/pid) 2>/dev/null; rm -rf $t' >/dev/null 2>&1
 	[ "$c" = 200 ] || { echo "D's GET $u: HTTP $c"; return 1; }
 	fpD=sha256:$(onD 'openssl x509 -in ~/root.pem -outform DER | sha256sum | cut -d" " -f1')
 	[ "$fpD" = "$fpN" ] || { echo "the root D fetched is $fpD; authority root on N prints $fpN"; return 1; }

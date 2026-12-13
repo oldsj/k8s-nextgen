@@ -637,12 +637,15 @@ if wants R; then
 			printf 'r_rows() { %s\n}\nr_add() { %s\n}\nr_del() { %s\n}\n' "$R_ROWS" "$R_ADD" "$R_DEL"
 			cat <<'NODE'
 set -u
-mnt() { findmnt -n -o TARGET "/dev/$VG/ngv-$(nextgen get volume "$1" --tenant "$T" --field id)"; }
+# The folder an instance sees at its mount path, and the one a backup holds: the filesystem's
+# data folder (internal/agent/volume, DataDir), not its root, which holds lost+found.
+mnt() { printf '%s/data' "$(findmnt -n -o TARGET "/dev/$VG/ngv-$(nextgen get volume "$1" --tenant "$T" --field id)")"; }
 taken() { nextgen view volume "$1" --tenant "$T" | sed -n 's/^  newest    [0-9a-f]*, taken \([^ ,]*\).*/\1/p'; }
 after() { local s; s=$(taken "$1"); [ -n "$s" ] && [ "$(date -u -d "$s" +%s)" -gt "$2" ]; }
 K=restore-kept-$$ G=restore-gone-$$
 ROW=$K r_add || { echo "FAIL adding row $K"; exit 1; }
-printf 'before %s\n' "$$" >"$(mnt "$FV")/$FILE" && sync
+printf 'before %s\n' "$$" >"$(mnt "$FV")/$FILE" || { echo "FAIL writing $FILE in $FV"; exit 1; }
+sync
 W=$(date -u +%s) end=$(($(date +%s) + WAIT))
 until after "$DBV" "$W" && after "$FV" "$W"; do
 	[ "$(date +%s)" -ge "$end" ] && { echo "FAIL no backup of $DBV and $FV after the writes in $WAIT s"; exit 1; }
@@ -653,7 +656,8 @@ AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 sleep 1
 ROW=$K r_del || { echo "FAIL deleting row $K"; exit 1; }
 ROW=$G r_add || { echo "FAIL adding row $G"; exit 1; }
-printf 'after %s\n' "$$" >"$(mnt "$FV")/$FILE" && sync
+printf 'after %s\n' "$$" >"$(mnt "$FV")/$FILE" || { echo "FAIL rewriting $FILE in $FV"; exit 1; }
+sync
 OLD_DB=$(nextgen get volume "$DBV" --tenant "$T" --field id) OLD_F=$(nextgen get volume "$FV" --tenant "$T" --field id)
 nextgen volume restore "$DBV" "$FV" --tenant "$T" --from "$AT" >/tmp/r-restore.out 2>&1 || { echo "FAIL the restore exited $?"; cat /tmp/r-restore.out; exit 1; }
 cat /tmp/r-restore.out

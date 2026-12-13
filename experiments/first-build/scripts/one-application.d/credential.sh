@@ -63,7 +63,11 @@
 # ONEAPP_BREAK=pwstep takes the password step out of the database's start command, in the run's
 # copy of examples/tasks (the "${passwordStep}" in app.ts). C.1s fails: on data that is there the
 # server starts with no password step before it. The fake node does not run the command, so C.1f
-# to C.4 pass. On a real node C.1 fails with the application refused by its database.
+# to C.4 pass. On a real node C.1 fails with the application refused by its database. Since the
+# script stops at its first failure, the break on a node is run with ONEAPP_C_STEPS=node, which
+# skips the steps on this computer and runs the node's alone; the node then runs the broken copy.
+# After it, the node's /var/tmp/oneapp-c is kept, and applying this tree's examples/tasks again
+# puts the password step back.
 #
 # What it relies on from nextgen: `evaluate -f FILE.ts --tenant T --json`; the secret commands'
 # last lines "restarted: workload W, which now runs version N of secret S", "would restart: ...",
@@ -396,7 +400,7 @@ c_machine() {
 	cn check
 	[ "$CODE" = 0 ] || fail "$OUT"
 	t0=$(onC 'date +%s')
-	cn app "$(python3 -I -c 'import json,sys; print([c["fields"]["image"] for c in json.load(open(sys.argv[1]))["changes"] if c.get("kind") == "workload" and c.get("name") == "tasks"][0])' "$WORK/tasks.json")"
+	cn app "$(python3 -I -c 'import json,sys; print([c["fields"]["image"] for c in json.load(open(sys.argv[1]))["changes"] if c.get("kind") == "workload" and c.get("name") == "tasks"][0])' "$WORK/tasks.json")" "${ONEAPP_BREAK:-}"
 	[ "$CODE" = 0 ] || fail "the application did not come up: $OUT"
 	say "$OUT" | sed 's/^/  /'
 	cn view tasks-db instance.generation
@@ -516,6 +520,8 @@ check)
 	for p in python3 curl tar mountpoint; do command -v $p >/dev/null || die "needs $p"; done
 	;;
 app)
+	# app IMAGE [BREAK]: kept before the loop, whose set -- replaces the arguments.
+	img=$2 brk=${3:-}
 	for s in "tasks-db password" "tasks secret"; do
 		set -- $s
 		nx secret show "$1" --tenant $T >/dev/null 2>&1 || nx secret generate "$1" "$2" --tenant $T >/dev/null || die "secret generate $1"
@@ -523,7 +529,7 @@ app)
 	# app IMAGE: IMAGE is the server's image as this tree declares it. An application that runs
 	# another (the walk's task 6 upgrades it) is not taken back to an older one.
 	have=$(nx get workload tasks --tenant $T --field image 2>/dev/null)
-	[ -z "$have" ] || [ "$have" = "$2" ] || die "workload tasks runs $have and this tree declares $2: not changed; a node whose application is this tree's, or has none"
+	[ -z "$have" ] || [ "$have" = "$img" ] || die "workload tasks runs $have and this tree declares $img: not changed; a node whose application is this tree's, or has none"
 	g1=$(view tasks-db instance.generation) g2=$(view tasks instance.generation)
 	cd $RD/tasks && nx apply -f tasks.ts --tenant $T --no-wait >$RD/apply.out 2>&1 || die "apply: $(tail -3 $RD/apply.out)"
 	# A workload the apply made or changed is waited for at a new generation (W0.0 leaves an
@@ -533,7 +539,11 @@ app)
 		grep -Eq "^  (create|update) workload $w " $RD/apply.out && [ -n "$was" ] || was=-1
 		wait_ready $w "$was" 300
 	done
-	nx get workload tasks-db --tenant $T --field command | grep -q 'password step' || die "tasks-db runs a command with no password step: not this tree's examples/tasks"
+	if [ "$brk" = pwstep ]; then
+		nx get workload tasks-db --tenant $T --field command | grep -q 'password step' && die "ONEAPP_BREAK=pwstep: tasks-db still runs the password step"
+	else
+		nx get workload tasks-db --tenant $T --field command | grep -q 'password step' || die "tasks-db runs a command with no password step: not this tree's examples/tasks"
+	fi
 	echo "the application of this tree's examples/tasks is ready in $T: tasks-db generation $(view tasks-db instance.generation) (was ${g1:-none}), tasks $(view tasks instance.generation) (was ${g2:-none})"
 	;;
 nx) shift; nx "$@" ;;
@@ -687,8 +697,15 @@ nx 0 secret generate tasks-db password --tenant "$T"
 nx 0 secret generate tasks secret --tenant "$T"
 
 c_decl
-c_stub
-c_fake
+if [ "${ONEAPP_C_STEPS:-}" = node ]; then
+	# ONEAPP_C_STEPS=node: the node's steps alone, as for the break on a machine, where C.1s
+	# would fail first on this computer and stop the script before the node is reached.
+	say ""
+	say "SKIP C.1s, C.2, C.1f, C.4, C.3f: ONEAPP_C_STEPS=node, the node's steps alone"
+else
+	c_stub
+	c_fake
+fi
 c_machine
 
 PASSED=1

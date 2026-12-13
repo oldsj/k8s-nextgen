@@ -240,7 +240,7 @@ On two fresh test machines: a node with a data disk, and a second machine that h
 
 ## What the standing install should expect
 
-- **Nothing moves at the raise.** No volume's period changes, no instance is started again, and no field is rewritten.
+- **Nothing moves at the finalize.** No volume's period changes, no instance is started again, and no field is rewritten. (Corrected after the rehearsal: the stand's own script applies its example again at a raise, and that apply writes release 13's defaults, so the stand's two volumes go from 24 hours and 14 kept to one hour and 336 kept, about 24 times the runs to the target. A volume whose declaration is not applied again keeps what it read.)
 - **Each backup now freezes the set's volumes** for the snapshots' length. The figure comes from Tn.1.
 - **No instance gains a path it did not have.** R0119 opens there only on a workload that is already failing and whose declared call a changeset removed since it last converged. Nothing opens from a lookup, and a workload that works is not touched.
 - **One new unit,** the path unit for the store's backup on ask. The store's backup service gains one line, which removes the request file before its other conditions.
@@ -1742,3 +1742,236 @@ The plan of a change that moves a backup set's period, by shortening one member'
 
 - A plan should show every object a change moves, not only the objects it writes. Here a volume whose runs go from every hour to every minute prints `(unchanged)`, and the line that says so is written under another object. The same holds for anything derived across objects: a set, a quota, a route's backend.
 - A build script should say where its version came from, and build from whatever tree it is given. A failure in a line that only records the version stopped the whole build, with no message.
+
+## Build log: X, the raise rehearsed
+
+A release 12 install with data, raised to release 13 on a fresh test machine with one node, and the stand script's start order mended. Scripts only, apart from one fix to the recovery drill: no code under `internal/` or `cmd/` changed. Built on `abd0b55` and brought level with `6de154c` before the final run. The machine was a fresh test VM, made for the runs and deleted:
+
+- 4 GiB of memory and 2 CPUs;
+- a 30 GiB disk, and an 8 GiB second disk for the volume group `nextgen`;
+- prepared with `scripts/stage4-vm.sh install` and restic from the distribution.
+
+### What was built
+
+- **`scripts/home-stand.sh`: the start order mended.**
+  - The old order: `up` ran install, which writes `/etc/nextgen/server.env` afresh and starts the server. Only then did it append the stand's two test lines (`NEXTGEN_TEST_HOOKS=1`, `NEXTGEN_SIGNIN_ALLOW_LOOPBACK=1`) and restart.
+  - The new order: `up` writes the two lines first, before the raise and the install. They go into systemd drop-ins of the stand's own, `stand-test-hooks.conf`, under `nextgen-server.service.d` and `nextgen-agent.service.d`.
+  - install.sh's `daemon-reload` reads the drop-ins before its first start. So every start of the server and the agent has the settings, including the first start under a new build.
+  - Install never writes a drop-in, so they hold across every later install and across `home-stand.sh raise`.
+  - `up` removes them when the stand has no test provider. `down` removes them and their empty folders.
+  - The appends and the restart after install are gone.
+- **`scripts/raise-rehearsal.sh`: the plan's six, and what they needed.** Every step it had is kept. Added:
+  - **H.1**: no R0601 is open, and the diagnosis history holds none (`decisions --from 1.0 --kind diagnosis`).
+  - **H.1d** also declares `rehearsal-idle`, a volume that nothing mounts and that declares no period. `up` never applies its declaration again, as with a household app's volume.
+  - **H.1b**: a backup target on the machine's loopback. `nextgen backup target set` refuses a target on the same machine, so the script declares it directly:
+    - restic's REST server 0.15.0, checked against its pinned SHA-256;
+    - https, under a certificate made for 127.0.0.1;
+    - append-only, with private repositories;
+    - run as a unit that outlives the reboot;
+    - the secret `backup-target` and `backup_target default` declared as `scripts/backup-node.sh` declares them.
+
+    pg-data and pg-dumps each get a first backup under release 12; `pg-backup`'s declared call to `pg` joins their workloads. The machine needs restic, curl and openssl, and the script checks for them first.
+  - **H.2, before `up`**: the agent is held at release 12 through the raise, as the standing install takes the control plane first and its agent after.
+    - Release 12's binary is kept beside the new one.
+    - A drop-in of the script's own (`rehearsal-old-agent.conf`) starts it with this tree's unit's flags.
+    - So install's restart of the agent starts release 12's agent under this tree's unit.
+  - **H.2, after `up`**:
+    - The plan, from 12 to 13 only, as "Build log: D" counts it: the two defaults changed with "objects keep their values"; `+ newest_set`; `+ diagnosis R0119`; `~ diagnosis R0113: reworded`; the declarations of controllers backups and diagnoses changed; no kind or controller added; 16 lines from the first line to `cluster version 12 -> 13`.
+    - Every volume reads, at the finalize entry's index (`get volume --at`), the `backup_every` and `backup_keep` it read under release 12. `rehearsal-idle` still reads them after `up`. What `up`'s own apply did to the stand's two volumes is printed.
+    - No diagnosis (code and object, from `problems` in root and home) is open after the raise that was not open before it.
+    - The first start under release 13 had `NEXTGEN_SIGNIN_ALLOW_LOOPBACK=1` in its environment. The H.2s watcher reads it from `/proc/PID/environ` before it stops that start.
+    - No R0601 is open, and the history holds none.
+    - The agent's process runs release 12's binary, and its session is at protocol 16.
+    - No volume is frozen.
+  - **No volume frozen** (H.2, H.2a, H.3, H.4): in each mounted folder under `/var/lib/nextgen/agent/volumes`, a file is written, removed and synced in the background. The step waits up to 10 s for each write to end. A write to a frozen filesystem waits for the thaw.
+  - **H.2b**, after H.2k, whose step needs release 12's log snapshot still the newest:
+    - The stand's two volumes are declared with `backup_every: "1m"`: postgres.json's fields, plus that one.
+    - Release 12's agent backs up each volume alone: a new `newest_at` on each, one decision `orders run` for each, none `orders set run`, and no record names a set.
+  - **H.2a**: between two runs, the agent's drop-in is taken away, systemd reloaded, and the agent restarted.
+    - It is now release 13's binary under release 13's unit, whose `ExecStopPost` carries T2's thaw. Its session is at protocol 17, and every sandbox kept its execution and start.
+    - The next due run is one set: both records name one `newest_set` at one `newest_at`, and one decision reads `orders set run`.
+    - The agent's line giving the milliseconds frozen is printed.
+    - Then postgres.json is applied again, and both volumes read what they read after `up`.
+  - **At the end**: after `down`, the target, the kept binary and the drop-in are removed. The clean check covers them and any `ngsnap-` volume.
+- **`scripts/home-trial/restore-drill.sh`: a secret of more than one field.** Step 4 revealed each secret version without naming a field, and a version of two fields is refused that way (S0406). Now, on that refusal, the drill reveals by name each field the refusal lists. The version counts as opened only when every field opens. No value is printed.
+
+### Differences from the plan, and why
+
+- **The R0601 line rests on the first start's environment, not on the diagnosis alone.** The old order does not open R0601 on a short rehearsal:
+  - After a read that passed, the sign-in controller reads the provider again only at check boundaries. They are 10 min apart, counted from its record's last entry.
+  - After a restart nothing is registered, so the first read comes at the next boundary (`internal/controllers/signin.go`, the due time; `internal/controllers/explain.go`, `period`).
+  - So a start without the setting does harm only if it runs across a boundary. On the standing install it did, because `up` ended at install and left the server that way (the supervisor's log, 12 December).
+  - The rehearsal ran twice with the old order put back, once plain and once with the window held 30 s. It saw no R0601 either time.
+  - The line that tells the two orders apart is the environment of the first start under the new release. Under the old order that start is install's, and it lacks the setting.
+- **The script holds the agent at release 12.** `up` installs both halves at once, so a raise "while the agent is still release 12's" does not happen by itself. A drop-in makes it happen.
+- **The volumes' values are read at the finalize entry's index.** `up` applies examples/postgres/postgres.json again at every raise, which writes release 13's defaults into the stand's two volumes (finding 2). The claim "objects keep their values" is about the raise. `rehearsal-idle` shows that it holds after `up` as well.
+- **Backups run at a period of one minute** for H.2b and H.2a, the least `backup_every` takes, and go back to the declared period afterwards.
+
+### Shortcuts
+
+- The target is on the node itself, on loopback. `backup target set` refuses such a target on purpose, because it dies with the machine.
+- The frozen check writes from the host into the volume's mounted folder, beside Postgres's own files, not from inside a sandbox. Its file, `.rehearsal-write`, is removed at once.
+
+### Pins
+
+No seed or protocol change. On `6de154c` with these files:
+
+- `nextgen debug seed --check` prints `ok sha256:bf954081563a77c1fcd6487ee57117bc92a9666dca636816141fc1a57596ba2f`;
+- `nextgen debug protocol --check` prints `ok sha256:4c1663d1493556954652ad55d9dddde365725dcf2f7b8300affaf7262ef0c833`;
+- `gofmt -l cmd internal` prints nothing.
+
+### Results
+
+Run from `experiments/first-build` with NEXTGEN unset:
+
+```
+REHEARSAL_SSH="ssh -F CONFIG HOST" REHEARSAL_OLD_TREE=DIR bash scripts/raise-rehearsal.sh
+```
+
+DIR is a copy of release 12's `experiments/first-build` (`9b2f223`).
+
+Run 1 was on `abd0b55`, before the first-start line and the drill's fix. It took about 3 min 40 s in all: 36 PASS and one FAIL.
+
+```
+PASS H.1 release 12's stand is up and its check passes: count 2, cluster version 12, 5 of 5 instances running
+PASS H.1 no R0601 is open, and the diagnosis history holds 0 decisions that name R0601: the sign-in controller read the test provider at every start
+PASS H.1d release 12 runs the workload digest, declared by index digest, as execution ID; release 12's image cache holds the index blob
+PASS H.1b release 12 backed up the stand's two volumes to a target on the machine's loopback: pg-data at 2026-12-13T19:41:29.933585134Z; pg-dumps at 2026-12-13T19:41:24.612915411Z;
+PASS H.1s the store's backup ran under release 12 just before the raise: its log snapshot at index 45 is the newest on disk (the applied index was 45)
+PASS H.2 up from release 13 brought the store forward in 1 finalize entry, and check passes with the count gone on: 2 -> 4
+PASS H.2 the cluster version is 13 (got 13); controllers lists 10; undeclared reads 0; every instance runs (5 kept, 0 started again)
+PASS H.2s the server was stopped 61 ms after its first start under release 13 (systemd's Started to its Stopping), and its next start read "last stop: clean"
+PASS H.2s after five more restarts each straight after a start, since the raise no start refused the store, no stop said the store did not stop cleanly, and the 11 starts after the first under release 13 read "last stop: clean"
+PASS H.2 reading 1: ip link show nextgen-wg fails (exit 1): the machine has no device nextgen-wg
+PASS H.2 reading 2: nft list table inet nextgen-path fails (exit 1): the machine has no table nextgen-path
+PASS H.2 reading 3: no UDP socket on port 51820 (ss -uan lists 0)
+PASS H.2 reading 4: every instance kept its execution and start through the raise: 5 of 5 kept
+PASS H.2 reading 5: status reads undeclared_reads 0
+PASS H.2 the server's plan from 12 to 13: backup_every 24h to 1h and backup_keep 14 to 336, each with "objects keep their values"; + newest_set; + R0119; R0113 reworded; the declarations of controllers changed: backups diagnoses ; no kind or controller added; 16 lines (16 wanted)
+PASS H.2 every volume reads at the finalize entry's index 1.48 the backup_every and backup_keep it read under release 12 (pg-data 86400000 14;pg-dumps 86400000 14;rehearsal-idle 86400000 14;), and rehearsal-idle, which up does not declare again, reads them after up too (rehearsal-idle 86400000 14)
+PASS H.2 no diagnosis is open after the raise that was not open before it (0 before, 0 after)
+PASS H.2 no R0601 is open, and the diagnosis history holds 0 decisions that name R0601: the sign-in controller read the test provider at every start
+PASS H.2 the agent is still release 12's through the raise: its process runs /var/tmp/rehearsal-agent-old, and its session is at protocol 16
+PASS H.2 no volume is frozen: a write to each of the 2 volumes the node mounts ended within 10 s
+PASS H.2k the server killed while release 12's log snapshot at 45 was the newest: its next start rebuilt from that snapshot and the log after it, the finalize entry included; check passes, the count goes on: 4 -> 6, 5 of 5 instances kept their execution and start
+PASS H.2b release 12's agent, at protocol 16, backs up each volume alone, as before: pg-data at 2026-12-13T19:42:30.022653444Z, set -; pg-dumps at 2026-12-13T19:42:24.71337613Z, set -; 2 decisions "orders run", 0 "orders set run"
+PASS H.2a the agent restarted as release 13's (/usr/local/bin/nextgen) under release 13's unit, whose ExecStopPost thaws (1 line): its session at protocol 17 (it was 16), and every sandbox kept: 5 of 5 kept their execution and start
+PASS H.2a release 13's agent backs up the joined volumes as one set: pg-data and pg-dumps name set ID and ID, at 2026-12-13T19:43:24.833093844Z and 2026-12-13T19:43:24.833093844Z; 1 decision "orders set run"
+PASS H.2a no volume is frozen: a write to each of the 2 volumes the node mounts ended within 10 s
+PASS H.2a examples/postgres/postgres.json applied again, as up applies it: every volume reads what it read after up (pg-data 3600000 336;pg-dumps 3600000 336;rehearsal-idle 86400000 14;)
+PASS H.3 reading 1: ip link show nextgen-wg fails (exit 1): the machine has no device nextgen-wg
+PASS H.3 reading 2: nft list table inet nextgen-path fails (exit 1): the machine has no table nextgen-path
+PASS H.3 reading 3: no UDP socket on port 51820 (ss -uan lists 0)
+PASS H.3 reading 4: no sandbox outlives a reboot: each instance was started again once, at the next generation, for the node's restart: 5 of 5
+PASS H.3 reading 5: status reads undeclared_reads 0
+PASS H.3 no volume is frozen: a write to each of the 2 volumes the node mounts ended within 10 s
+PASS H.3d after the reboot the workload digest runs again as ID (it was ID), from the cache release 12's agent filled; pulled again: 0
+PASS H.3 after the reboot every instance runs with no command but reads, check passes and the count goes on: 6 -> 8; the page answered 8 s after the kernel's start; images pulled again: 0
+PASS H.4 after the agent's restart every instance runs (5 kept their execution and start, 0 started again), check passes and the count goes on: 8 -> 10
+PASS H.4 no volume is frozen: a write to each of the 2 volumes the node mounts ended within 10 s
+FAIL H.5 the recovery drill: backup.sh, then restore-drill.sh on it, rc 1
+FAIL raise-rehearsal: 1 failed; the machine is left as it is
+```
+
+In these lines, ID stands for an instance or set identifier.
+
+The agent's line at H.2a: `backup run SET of set SET: 2 volumes frozen for 234 ms, and their snapshots taken at one instant (freezes 29 ms, snapshots 198 ms, thaws 7 ms)`.
+
+H.5 failed in the drill's step 4, with `FAIL: secret backup-target version 1 in root does not open: error[S0406] secret backup-target has 2 fields; name one: password, username`. This is finding 1, fixed since.
+
+The rehearsal ran twice more with the old order put back in `home-stand.sh`, on the script before the first-start line: once plain, and once with the window between install's start and the stand's restart held 30 s.
+
+- Both runs passed every R0601 line.
+- In the second, H.2s read 112 ms, over its bound of 100 ms, with the stop clean.
+
+That is why the line moved onto the first start's environment.
+
+The final run was on `6de154c` with these files, on a fresh machine of the same size, made after the host restarted. It took 251 s: 38 PASS and no FAIL, and the machine was clean again after it. It differs from run 1 in these lines:
+
+```
+PASS H.2s the server was stopped 8 ms after its first start under release 13 (systemd's Started to its Stopping), and its next start read "last stop: clean"
+PASS H.2 the first start under release 13 had the stand's test settings in its environment (NEXTGEN_SIGNIN_ALLOW_LOOPBACK=1: 1), so no start ran without them
+PASS H.2a release 13's agent backs up the joined volumes as one set: pg-data and pg-dumps name set ID and ID, at 2026-12-13T21:45:28.00475218Z and 2026-12-13T21:45:28.00475218Z; 1 decision "orders set run"
+PASS H.3 after the reboot every instance runs with no command but reads, check passes and the count goes on: 6 -> 8; the page answered 15 s after the kernel's start; images pulled again: 0
+PASS H.5 the recovery drill: backup.sh, then restore-drill.sh on it, rc 0
+PASS raise-rehearsal: release 12 to 13 under data, after the store's backup, with the server stopped straight after its first start under release 13 and killed while release 12's log snapshot was the newest, then a reboot, an agent restart and a drill, with no manual step, in 251 s
+```
+
+The rest of the lines read as in run 1, with these figures:
+
+- the store's newest log snapshot at index 48;
+- the finalize entry at index 1.51;
+- each volume backed up alone under release 12's agent;
+- a count of 2 -> 4 -> 6 -> 8 -> 10.
+
+The agent's line at H.2a: `2 volumes frozen for 453 ms, and their snapshots taken at one instant (freezes 62 ms, snapshots 357 ms, thaws 34 ms)`.
+
+The drill's step 4 read `0 secret versions open; 7 not shown to this token by rule`. With each field named, `backup-target`'s version was refused by rule, as every other secret version was. No version of several fields was opened in this run.
+
+The break was run on the same machine, after the final run: `home-stand.sh` put back to the old order (`6de154c`'s file) in a copy of the tree, with the final scripts. It took about 4 min: 36 PASS and 2 FAIL.
+
+```
+FAIL H.2s the server was stopped 140 ms after its first start under release 13 (systemd's Started to its Stopping), and its next start read "last stop: clean"
+FAIL H.2 the first start under release 13 had the stand's test settings in its environment (NEXTGEN_SIGNIN_ALLOW_LOOPBACK=1: 1
+FAIL raise-rehearsal: 2 failed; the machine is left as it is
+```
+
+- The watcher of this run read `first start: loopback 0`: install's first start under the old order did not have the settings.
+- The line is cut short because the watcher's read of its journal also held the final run's `loopback 1` (finding 4, fixed since). On a fresh machine the line would read `: 0`, and it would still fail.
+- H.2s read 140 ms, over its bound of 100 ms. In the old order the stand's own restart follows install's start, so the gap measured is not the watcher's alone.
+- No R0601 opened, as finding 3 says.
+
+The worktree's mended `home-stand.sh` was never touched by the break, and it reads the same checksum after.
+
+### Findings
+
+1. **The recovery drill failed on any install with a backup target.** Fixed here.
+   - `restore-drill.sh` revealed each secret version without naming a field. The secret `backup-target`, which a target needs, has two fields, so the reveal was refused with S0406 and the drill said "NOT RESTORED WHOLE".
+   - The file was the same in release 12. The standing install has had a way to set a target since release 10's work, and its drill would have failed once one was set.
+2. **The stand's own volumes change at the raise.** "What the standing install should expect" says nothing changes.
+   - The raise itself keeps every value. But `home-stand.sh up` applies examples/postgres/postgres.json again at every raise, and a put fills in the defaults it leaves out.
+   - Under release 13, the stand's pg-data and pg-dumps go from a backup every 24 hours, keeping 14, to one every hour, keeping 336: about 24 times the runs to the target.
+   - A volume declared by hand and not applied again keeps its values (`rehearsal-idle`).
+   - Not changed here: the stand's declarations, or that section, are for the owner.
+3. **R0601 after a raise needs a start without the setting that runs across a check boundary.** It is not a race of seconds: the provider is read at boundaries 10 min apart, and never at a restart's first pass. With the drop-ins, no start runs without the setting.
+4. **The rehearsal read an earlier run's watcher on a machine run twice.** Fixed here, after the final run.
+   - The H.2s watcher runs as the transient unit `rehearsal-stopper`, and its lines were read with `journalctl -u`. The journal persists, so a second run on the same machine read both runs' lines.
+   - The check `restarted, rc 0` could then pass on the earlier run's line.
+   - The read now takes this boot only (`-b`). The watcher runs before H.3's reboot, and an earlier run rebooted after its own watcher.
+   - The final run was on a fresh machine, so its lines were its own.
+
+### Limits
+
+- One machine size, one network, one run of each step. The target is on the node itself.
+- The backup set is two volumes of one tenant, joined by one call, with Postgres writing to one of them.
+- Not run: a raise whose finalize rewrites the identity provider, which would make a read due at the first start. The first-start line covers it by reading the environment.
+- Not run: `home-stand.sh raise`, the raise without `up`. It relies on drop-ins that an earlier `up` wrote.
+- The drill's reveal field by field was run once, and the rule refused it there. A version of several fields that the drill's token may open was not run.
+
+### Decisions, each new: for the owner to overturn
+
+- **The stand's test settings live in systemd drop-ins of the stand's own,** not in `server.env`, which install writes afresh. Code.
+- **The rehearsal holds the agent at the old release through the raise.** A drop-in starts the old binary under the new unit's flags. This shows the old agent under a new control plane, and then the new unit's restart after it. Code.
+- **The rehearsal's target is on the node's loopback, declared directly,** since `backup target set` refuses it. Code.
+- **"No volume frozen" means a write from the host that ends within 10 s.** Code.
+- **The drill reveals a version of several fields one field at a time,** and counts it opened only when every field opens. Code.
+
+### Sentences for the ADRs and CONTEXT.md
+
+None: no decision of the design moved. For ADR 0020's first build, as a fact shown: "A release 12 install with data was raised to release 13 with its store kept: every stored value kept, one finalize entry, its agent at protocol 16 under the new control plane, then at 17 with one backup set."
+
+### Invariants
+
+- No start of the stand's server runs without its test settings.
+- A raise changes no stored `backup_every` or `backup_keep`. A later apply that leaves them out writes the release's defaults.
+- After the agent's restart under release 13's unit, no volume stays frozen.
+
+### The feature-table sentence
+
+The standing install's raise to release 13, rehearsed on a fresh machine: a release 12 install with data raised with its store kept, its agent then moved to protocol 17, and its two joined volumes backed up as one set at one time.
+
+### For the rewrite
+
+- A test setting that a unit needs belongs in a place install does not rewrite. A setting added after the first start is one start late, and a controller with a backoff remembers that start for an hour.
+- A periodic check that a restart does not repeat hides a missing setting until its next boundary. Test the setting at the start, not the check's outcome.
+- A new declaration of a stored object should not silently take a release's new default. The plan of such an apply should say "default changes: 24h to 1h".

@@ -25,6 +25,11 @@
 #  H.1d  before the raise, one more workload in the stand's tenant, digest, whose image is
 #        busybox declared by its index digest (as the household apps are declared): it runs
 #        under the old release, and whether the old agent's cache holds the index is said
+#  H.1s  the store's own backup, the old release's backup.sh to a folder on the machine, run once
+#        just before the raise, so the old release's log snapshot is the newest, at or near the
+#        applied index, as on an install whose backup ran shortly before its raise
+#        (plans/release-12.md, "Build log: the standing install's raise, and the start that
+#        refused"); its snapshot index and the applied index are said
 #   H.2  home-stand.sh up from this tree on the same machine: its lines about the store, and the
 #        server's plan (one finalize entry); check passes, and the count goes on; which instances
 #        kept their execution and start and which were started again, with the decision's
@@ -35,6 +40,20 @@
 #        own: `ip link show nextgen-wg` fails; `nft list table inet nextgen-path` fails; no UDP
 #        socket on 51820; every instance kept its execution and start through the raise, or the
 #        ones that did not are named with the decision's reason; `status` reads undeclared_reads 0
+#  H.2s  a stop straight after the first start under the new release: before up, a watcher on the
+#        machine (a transient unit) follows the server's journal to that start's finalize line,
+#        waits with systemctl start for systemd to say the unit started, and restarts it at once,
+#        as install.sh's second restart did. The milliseconds from systemd's Started to its
+#        Stopping must be under 100, and the next start read "last stop: clean". After up, five
+#        times, each after systemctl reset-failed: a restart, then
+#        another as soon as it returns, when the controllers' first passes still read. Then: no
+#        start since the raise refused the store, none said the store did not stop cleanly, and
+#        every start after the first under the new release read "last stop: clean". A refusal is
+#        printed word for word in the FAIL line
+#  H.2k  the server killed with SIGKILL while the old release's log snapshot of H.1s is still the
+#        newest: systemd starts it again, which rebuilds from that snapshot and the log after it,
+#        the finalize entry included, and serves; its lines about the rebuild word for word; check
+#        passes, the count goes on, and every instance kept its execution and start
 #   H.3  the machine rebooted; once ssh answers, reads only: every instance runs, check --wait
 #        passes and the count goes on; the agent's log lines about images since the boot; the
 #        seconds from the kernel's start to the page's first 200. The five readings again, the
@@ -146,9 +165,15 @@ hide() {
 	a=$(sed -n 's/^ADDR=//p' "$LD/stand.env" 2>/dev/null)
 	if [ -n "$a" ]; then sed "s/$(printf '%s' "$a" | sed 's/\./\\./g')/ADDRESS/g"; else cat; fi
 }
+# refusal SINCE: the server's first refusal of its store since SINCE, word for word, or nothing.
+refusal() {
+	root "journalctl -u nextgen-server --since '$1' --no-pager -o cat | grep -m1 'refusing to start'" 2>/dev/null | hide
+}
 # stop WHY: the stop the brief asks for: the output, the journals, the machine left as it is.
 stop() {
 	say "FAIL $*"
+	root 'systemctl stop rehearsal-stopper 2>/dev/null; rm -f /var/tmp/rehearsal-stopper.sh' >/dev/null 2>&1
+	[ -z "${SINCE:-}" ] || { r=$(refusal "$SINCE") && [ -n "$r" ] && say "FAIL the server refused its store since the raise: $r"; }
 	say "-- the server's journal, last 40 lines:"
 	root 'journalctl -u nextgen-server -n 40 --no-pager -o short-iso' 2>&1 | hide | sed 's/^/   /'
 	say "-- the agent's journal, last 40 lines:"
@@ -160,7 +185,7 @@ stop() {
 
 # ---- clean at the start ------------------------------------------------------------------
 CLEAN='[ -e /etc/nextgen/live ] && echo "live /etc/nextgen/live"
-for p in /etc/nextgen /var/lib/nextgen /var/lib/nextgen-stand /var/lib/nextgen-raise /usr/local/bin/nextgen /var/tmp/rehearsal-backup /var/tmp/rehearsal-drill; do [ -e "$p" ] && echo "path $p"; done
+for p in /etc/nextgen /var/lib/nextgen /var/lib/nextgen-stand /var/lib/nextgen-raise /usr/local/bin/nextgen /var/tmp/rehearsal-backup /var/tmp/rehearsal-drill /var/tmp/rehearsal-stopper.sh; do [ -e "$p" ] && echo "path $p"; done
 ls -d /var/lib/nextgen.old-* /etc/nextgen.old-* /var/lib/nextgen-raise.done-* 2>/dev/null | sed "s/^/path /"
 systemctl list-unit-files --no-legend "nextgen-*" "ng-testbed-*" 2>/dev/null | awk "{ print \"unit \" \$1 }"
 lvs --noheadings -o lv_name "$VG" 2>/dev/null | tr -d " " | grep "^ngv-" | sed "s/^/volume /"
@@ -251,13 +276,48 @@ awk '$5 != "running" { exit 1 }' "$W/inst1" || die "H.1 an instance does not run
 say "PASS H.1 release $RO's stand is up and its check passes: count $C1, cluster version $V1, 5 of 5 instances running"
 say "PASS H.1d release $RO runs the workload digest, declared by index digest, as execution $DEID; release $RO's image cache $([ -n "$icache" ] && echo holds || echo does not hold) the index blob"
 
+# ---- H.1s the store's backup, just before the raise --------------------------------------
+say "== H.1s the store's own backup under release $RO, just before the raise"
+root 'key=$(sed -n "s/^NEXTGEN_SECRET_KEY=//p" /etc/nextgen/server.env | tail -1); key=${key:-/etc/nextgen/secrets.key}
+B=/var/tmp/rehearsal-backup
+mkdir -m 700 "$B" && /usr/local/lib/nextgen/backup.sh --target "$B" --secret-key "$key" >/var/tmp/rehearsal-backup.out 2>&1
+rc=$?
+tail -1 /var/tmp/rehearsal-backup.out
+rm -rf "$B" /var/tmp/rehearsal-backup.out
+newest=$(ls /var/lib/nextgen/server/snap/ 2>/dev/null | sed -n "s/^\([0-9a-f]*\)\.snap$/\1/p" | sort | tail -1)
+echo "snapshot $(nx status --field snapshot) applied $(nx status --field applied) newest $((16#${newest:-0}))"
+exit $rc' >"$W/backup1.out" 2>&1 || { hide <"$W/backup1.out" | sed 's/^/   /'; die "H.1s the store's backup under release $RO"; }
+hide <"$W/backup1.out" | sed 's/^/   /'
+read -r _ S1 _ A1 _ N1 < <(grep '^snapshot ' "$W/backup1.out")
+[ -n "${S1:-}" ] && [ "$S1" -gt 0 ] 2>/dev/null && [ "$S1" = "$N1" ] && [ "$S1" -le "$A1" ] ||
+	die "H.1s the store's backup left no log snapshot of release $RO as the newest: $(grep '^snapshot ' "$W/backup1.out")"
+say "PASS H.1s the store's backup ran under release $RO just before the raise: its log snapshot at index $S1 is the newest on disk (the applied index was $A1)"
+
 # ---- H.2 the raise -----------------------------------------------------------------------
 say "== H.2 home-stand.sh up from this tree, release $RN, on the same machine"
 SINCE=$(root 'date -u "+%Y-%m-%d %H:%M:%S"')
+# H.2s: the watcher that stops the server straight after its first start under release $RN.
+# journalctl runs as a coprocess, so it is ended as soon as the finalize line is read.
+on 'sudo -n tee /var/tmp/rehearsal-stopper.sh >/dev/null' <<'STOPPER' || die "H.2s copying the watcher"
+set -u
+coproc J { exec journalctl -u nextgen-server -f -n 0 -o cat; }
+while IFS= read -r l <&"${J[0]}"; do
+	case $l in "finalize written at index"*) break ;; esac
+done
+kill "$J_PID" 2>/dev/null
+# start joins the start under way and returns when systemd says it started, as install.sh's
+# restart did; the restart then follows at once.
+systemctl start nextgen-server
+systemctl restart nextgen-server
+echo "restarted, rc $?"
+STOPPER
+root 'systemd-run --unit=rehearsal-stopper --collect --quiet --property=RuntimeMaxSec=1800 bash /var/tmp/rehearsal-stopper.sh' || die "H.2s starting the watcher"
 stand "$ROOT" up >"$W/up-new.out" 2>&1
 rc=$?
 hide <"$W/up-new.out" | sed 's/^/   /'
 [ "$rc" = 0 ] || stop "H.2 up from release $RN (exit $rc)"
+root 'journalctl -u rehearsal-stopper --no-pager -o cat | grep "^restarted"; systemctl stop rehearsal-stopper 2>/dev/null; rm -f /var/tmp/rehearsal-stopper.sh' >"$W/stopper.out" 2>&1
+say "-- the watcher: $(cat "$W/stopper.out")"
 say "-- what up printed about the store:"
 grep -E 'store|raise|raised' "$W/up-new.out" | hide | sed 's/^/   /'
 root "journalctl -u nextgen-server --since '$SINCE' --no-pager -o cat" >"$W/server-h2.log" 2>&1
@@ -294,6 +354,28 @@ ur=$(root 'nx status --field undeclared_reads')
 res $? H.2 "up from release $RN brought the store forward in $nfin finalize entry, and check passes with the count gone on: $C1 -> $C2"
 [ "$V2" = "$RN" ] && [ "$ctl" = 10 ] && [ "$ur" = 0 ]
 res $? H.2 "the cluster version is $RN (got $V2); controllers lists $ctl; undeclared reads $ur; every instance runs ($(grep -c 'kept' "$W/cmp2") kept, $(grep -c 'started again' "$W/cmp2") started again)"
+# H.2s, again: the server restarted, then restarted again as soon as that restart returns, which
+# is when systemd says it started, five times; a restart that fails ends the tries. Ten starts
+# in a few seconds pass systemd's start limit (five in 10 s), which refuses a start with no word
+# from the server: reset-failed clears that count before each try, and does nothing else.
+root 'exec 2>&1; for i in 1 2 3 4 5; do systemctl reset-failed nextgen-server; systemctl restart nextgen-server || { echo "try $i: the first restart failed"; exit 1; }; systemctl restart nextgen-server || { echo "try $i: the second restart failed"; exit 1; }; done; echo "five tries"' >"$W/twice.out" 2>&1
+say "-- restarted twice in a row: $(tail -1 "$W/twice.out")"
+# H.2s: from the first start under release $RN on. systemd's lines carry the unit's name; the
+# server's own lines are read after the finalize line.
+root "journalctl -u nextgen-server --since '$SINCE' --no-pager -o short-unix" >"$W/server-h2u.log" 2>&1
+read -r gap after < <(awk '/finalize written at index/ { f = 1 }
+	f && !t1 && /Started nextgen-server.service/ { t1 = $1 }
+	t1 && !t2 && /Stopping nextgen-server.service/ { t2 = $1 }
+	t2 && ls == "" && /: last stop: / { ls = $0; sub(/.*: last stop: /, "", ls) }
+	END { g = -1; if (t1 && t2) g = (t2 - t1) * 1000; if (ls == "") ls = "-"; printf "%d %s\n", g, ls }' "$W/server-h2u.log")
+awk '/finalize written at index/ { f = 1 } f && /: last stop: / { n++ } END { print n + 0 }' "$W/server-h2u.log" >"$W/h2s.n"
+awk '/finalize written at index/ { f = 1 } f && /: last stop: / && !/: last stop: clean$/ { sub(/.*: last stop: /, ""); print }' "$W/server-h2u.log" >"$W/h2s.unclean"
+ref=$(grep -m1 'refusing to start' "$W/server-h2u.log" | sed 's/.*nextgen server: //' | hide)
+dirty=$(grep -m1 'did not stop cleanly' "$W/server-h2u.log" | sed 's/.*nextgen server: //' | hide)
+grep -q '^restarted, rc 0' "$W/stopper.out" && [ "$gap" -ge 0 ] && [ "$gap" -lt 100 ] && [ "$after" = clean ]
+res $? H.2s "the server was stopped $gap ms after its first start under release $RN (systemd's Started to its Stopping), and its next start read \"last stop: $after\""
+[ -z "$ref" ] && [ -z "$dirty" ] && [ ! -s "$W/h2s.unclean" ] && grep -q "^five tries" "$W/twice.out"
+res $? H.2s "after five more restarts each straight after a start, since the raise no start refused the store${ref:+ (it did: $ref)}, no stop said the store did not stop cleanly${dirty:+ (one did: $dirty)}, and the $(cat "$W/h2s.n") starts after the first under release $RN read \"last stop: clean\"$([ -s "$W/h2s.unclean" ] && printf '; not so: %s' "$(tr '\n' ';' <"$W/h2s.unclean")")$(grep -q '^five tries' "$W/twice.out" || printf '; the restarts: %s' "$(tail -1 "$W/twice.out")")"
 say "-- read once: wireguard-tools on the machine, and the agent's lines about the path since the raise, word for word:"
 root 'if dpkg -s wireguard-tools >/dev/null 2>&1; then echo "wireguard-tools is installed; wg is $(command -v wg || echo "not on the PATH")"; else echo "wireguard-tools is not installed; wg is $(command -v wg || echo "not on the PATH")"; fi' 2>&1 | sed 's/^/   /'
 root "journalctl -u nextgen-agent --since '$SINCE' --no-pager -o cat" >"$W/agent-h2.log" 2>&1
@@ -301,6 +383,40 @@ grep -E '(^|[^a-z])path: ' "$W/agent-h2.log" | hide | sed 's/^/   agent: /'
 grep -qE '(^|[^a-z])path: ' "$W/agent-h2.log" || say "   agent: no line about the path since the raise"
 say "-- the five readings after the raise, before the reboot:"
 readings H.2 "$W/cmp2" "$W/inst1" "$W/inst2"
+
+# ---- H.2k the server killed while the old release's snapshot is the newest ----------------
+say "== H.2k the server killed with SIGKILL while release $RO's log snapshot at $S1 is the newest"
+SN=$(root 'nx status --field snapshot')
+if [ "$SN" != "$S1" ]; then
+	res 1 H.2k "the newest log snapshot is at ${SN:-?}, not release $RO's at $S1: the case was not run"
+else
+	SINCEK=$(root 'date -u "+%Y-%m-%d %H:%M:%S"')
+	sleep 1
+	root 'kill -KILL "$(systemctl show -p MainPID --value nextgen-server)"' || stop "H.2k the kill"
+	sleep 3
+	i=0
+	# A refused start keeps the unit starting for up to 60 s (its ExecStartPost), and systemd
+	# starts it again after that: up to 150 s is waited for, so a refusal is seen and said.
+	until root 'nx status --field applied' 2>/dev/null | grep -qx '[0-9][0-9]*'; do
+		i=$((i + 1))
+		[ $i -gt 75 ] && break
+		sleep 2
+	done
+	root "journalctl -u nextgen-server --since '$SINCEK' --no-pager -o cat" >"$W/server-h2k.log" 2>&1
+	say "-- the server's lines about its start after the kill, word for word:"
+	grep -E 'rebuilding|log snapshot at|last stop|rebuilt from snapshot|refusing to start' "$W/server-h2k.log" | hide | sed 's/^/   /'
+	refk=$(grep -m1 'refusing to start' "$W/server-h2k.log" | sed 's/^nextgen server: //' | hide)
+	stand "$ROOT" check --wait 300 >"$W/check2k.out" 2>&1
+	ck=$?
+	C2K=$(count)
+	root inst >"$W/inst2k"
+	compare "$W/inst2" "$W/inst2k" >"$W/cmp2k"
+	[ -z "$refk" ] && [ "$ck" = 0 ] && grep -q '^last stop: not clean' "$W/server-h2k.log" &&
+		grep -q "^rebuilt from snapshot $S1, and entries" "$W/server-h2k.log" &&
+		[ -n "$C2K" ] && [ "$C2K" -gt "$C2" ] && [ "$(grep -c ': kept execution' "$W/cmp2k")" = "$(grep -c . "$W/inst2")" ]
+	res $? H.2k "the server killed while release $RO's log snapshot at $S1 was the newest: its next start rebuilt from that snapshot and the log after it, the finalize entry included${refk:+, but a start refused: $refk}; check $([ "$ck" = 0 ] && echo passes || echo fails), the count goes on: $C2 -> ${C2K:-?}, $(grep -c ': kept execution' "$W/cmp2k") of $(grep -c . "$W/inst2") instances kept their execution and start"
+	C2=${C2K:-$C2}
+fi
 
 # ---- H.3 a reboot ------------------------------------------------------------------------
 say "== H.3 the machine rebooted; after it, reads only"
@@ -390,4 +506,4 @@ stand "$ROOT" down --yes --volumes 2>&1 | hide | sed 's/^/   /'
 left=$(root "$CLEAN")
 [ -z "$left" ] || die "the machine is not clean after down: $(printf '%s' "$left" | tr '\n' ';')"
 say "the machine is clean again"
-say "PASS raise-rehearsal: release $RO to $RN under data, a reboot, an agent restart and a drill, with no manual step, in $(($(date +%s) - T0)) s; outputs in $W"
+say "PASS raise-rehearsal: release $RO to $RN under data, after the store's backup, with the server stopped straight after its first start under release $RN and killed while release $RO's log snapshot was the newest, then a reboot, an agent restart and a drill, with no manual step, in $(($(date +%s) - T0)) s; outputs in $W"

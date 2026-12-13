@@ -381,6 +381,8 @@ PY
 		fi
 		if [ -n "$added" ]; then
 			sync
+			# The server install just started answers first, so it is not restarted mid-start.
+			for _ in $(seq 60); do NEXTGEN_TOKEN=$(cat /etc/nextgen/owner.token 2>/dev/null) "$src" status --server "http://$listen" >/dev/null 2>&1 && break; sleep 0.5; done
 			systemctl reset-failed nextgen-server.service nextgen-agent.service 2>/dev/null || true
 			systemctl restart nextgen-server.service && systemctl restart nextgen-agent.service nextgen-gateway.service
 			say "fresh: carried from the old settings:$added"
@@ -555,7 +557,10 @@ install)
 	sed -i '/^NEXTGEN_SERVER=/d; /^NEXTGEN_AUTHORITY=/d' /etc/nextgen/agent.env
 	printf 'NEXTGEN_SERVER=https://%s\nNEXTGEN_AUTHORITY=%s\n' "$listen_tls" "$pin" >>/etc/nextgen/agent.env
 	sync
-	systemctl restart $UNITS
+	# The agent and the gateway only: the server was started just above, with this binary and
+	# these settings. Restarted with them, it was stopped tens of milliseconds after a new
+	# release's first start (plans/release-12.md, "Build log: the standing install's raise").
+	systemctl restart nextgen-agent.service nextgen-gateway.service
 	# start, not restart: on an upgrade it is already active, and this does nothing.
 	systemctl start $DRAIN
 	systemctl start nextgen-backup.timer

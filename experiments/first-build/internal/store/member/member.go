@@ -398,14 +398,16 @@ func (m *Member) openDatabase() error {
 			return err
 		}
 		if snapIndex > 0 && m.opts.Stamp != 0 {
-			// The snapshot's copy must carry this release's stamp too. Rebuilding from the
-			// log's start below a snapshot is not built: refuse, changing nothing more.
+			// The snapshot's copy must carry a stamp this release trusts, by the copy's own
+			// cluster version (snapshotStamp): not by SameRelease, which the store set from the
+			// database just replaced. Rebuilding from the log's start below a snapshot is not
+			// built: refuse, changing nothing more.
 			db, err := sqlite.Open(path, false)
 			if err != nil {
 				return err
 			}
 			applied, _, err := readApplied(db)
-			why := m.stampProblem(db, applied)
+			why, rel, cv := m.snapshotStamp(db, applied)
 			if m.newerStore(db) {
 				why = "" // the release plan refuses it
 			}
@@ -415,6 +417,10 @@ func (m *Member) openDatabase() error {
 			}
 			if err != nil {
 				return fmt.Errorf("member: refusing to start: the log snapshot at %d was not written by this release's applier (%v); this build does not rebuild from the log below a snapshot", snapIndex, err)
+			}
+			if rel != 0 && rel < m.opts.Stamp && cv < m.opts.Stamp {
+				fmt.Fprintf(os.Stderr, "member: the log snapshot at %d is release %d's, at cluster version %d, from before this release's finalize: release %d goes on from it and applies the log after it, as on a store it brings forward\n",
+					snapIndex, rel, cv, m.opts.Stamp)
 			}
 		}
 		if m.dbDamage != "" && snapIndex > 0 && m.opts.DBCheck != "rebuild" {
@@ -800,12 +806,25 @@ func (m *Member) Close() error {
 	}
 	m.subs = nil
 	m.mu.Unlock()
+	// A read still open holds a connection, and SQLite keeps its write-ahead log at close
+	// while any connection is open, so no clean-stop marker could be written. No read begins
+	// once closed is set (Read); wait for those begun to end, and for a log snapshot under way.
+	// A reader whose context was cancelled, as the server's are at a stop, ends at once.
+	m.snapMu.Lock()
+	m.snapMu.Unlock()
+	for deadline := time.Now().Add(closeWait); m.readers.Stats().InUse > 0 && time.Now().Before(deadline); {
+		time.Sleep(5 * time.Millisecond)
+	}
 	index, term, err := readApplied(m.db)
 	if err != nil {
 		return errors.Join(err, m.closeFiles(nil))
 	}
 	return m.closeFiles(func() error { return m.writeCleanMarker(index, term) })
 }
+
+// closeWait bounds how long Close waits for reads still open. Past it Close goes on, and
+// writes no clean-stop marker if a read still holds its connection (writeCleanMarker says so).
+const closeWait = 5 * time.Second
 
 // closeFiles closes the connections and files. clean, if given, runs once the
 // connections and the database's files have closed without error, before the

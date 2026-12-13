@@ -27,6 +27,13 @@ type ReadTx struct {
 // interrupts a running statement; the connection is then discarded, and its
 // replacement parses the schema again.
 func (m *Member) Read(ctx context.Context) (*ReadTx, error) {
+	// None begins once Close has begun: Close waits for the open ones to end (member.go).
+	m.mu.Lock()
+	closed := m.closed
+	m.mu.Unlock()
+	if closed {
+		return nil, ErrClosed
+	}
 	tx, err := m.readers.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err

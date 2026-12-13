@@ -1955,3 +1955,147 @@ Also, with `NEXTGEN` unset: `scripts/precheck.sh scripts/second-node.sh` and `sc
 ### The feature-table sentence
 
 Release 12's two nodes pass their whole demonstration on two real machines on the tree as it stands, `second-node.sh`'s eighteen lines and `second-disagree.sh`'s five. A tunnel cut while the node link is up is said in each node's agent log, 82 s and 86 s after the cut began, and its return 1 to 2 s after the cut ended. The control plane, `nextgen node` and the page still read ready.
+
+## Build log: the standing install's raise, and the start that refused
+
+Run on `d03c467`, release 12, which the standing install had just taken with its store kept. One builder, in its own worktree; nothing committed. No seed, protocol, schema or code-number change: both pins print `ok`, unmoved.
+
+### What happened on the install
+
+About eleven minutes before the raise, the store's own backup ran under release 11. It took a log snapshot at index 361, which was also the applied index, and compacted the log below it. In the raise the server unit was stopped and started four times in fifteen seconds: once for a cold copy of the store's folder, then by the stand's up and by install. The first three starts read `database check (rebuild): ok` and `last stop: clean`. The third was release 12's first start: it wrote the finalize entry at index 365 and listened, and systemd said Started. 43 ms later systemd stopped it. It printed `stopped` and exited 0.
+
+The fourth start, 20 ms later, read `the last stop was not clean: no clean-stop marker`, rebuilt from the log snapshot, and refused: the snapshot at 361 "was not written by this release's applier". It exited 1, and install failed there. The unit stayed starting for 60 s, the bound of its ExecStartPost. Then systemd started the same binary on the same folder again. That start rebuilt from the same snapshot, applied entries 362 to 366, and ran. The agent took back all 14 running instances, every check of the install passed, and no data was lost. The control plane was away 63 s; the applications served throughout. Three rehearsals of this raise had passed, and none of them took a store backup just before the raise.
+
+### Q1: why a clean stop left no marker
+
+The member writes the clean-stop marker only when the database's write-ahead log is gone after every connection closes. SQLite removes that log when its last connection closes. `Close` closed the reader pool with Go's `database/sql` `DB.Close`, which closes only idle connections. A connection that a read still holds is closed when that read ends, after `Close` has returned. So a stop that came while a read was open found the log still there. `writeCleanMarker` returned an error, and the server threw it away: `defer s.Close()` in `server.go` kept no error, and `stopped` is printed before it runs. The process exited 0 with no marker.
+
+A stop tens of milliseconds after a start lands while the controllers' first passes still read. install.sh's `install` restarted the server before `nextgen authority`, then restarted all its units, the server again, a few commands later. That second restart is the stop 43 ms after Started.
+
+Shown on a test machine with the fix taken out (below): a restart issued as soon as the previous one returned stopped the server 7.5 ms after systemd's Started. It printed `stopped` and exited 0, and the line this change adds said why:
+
+```
+nextgen server: the store did not stop cleanly, so its next start rebuilds the database: member: no clean-stop marker: state.db-wal still holds 8272 bytes after close, with 1 reader connections still open
+```
+
+### Q2: why one start refused and the next accepted, and which was right
+
+The release test of the stamp depends on `SameRelease`. The store sets it from the cluster version in `state.db`, read before the member opens. The member then judged the snapshot's copy by that flag. That is a fact about the database the rebuild was about to replace, not about the copy.
+
+- The fourth start read cluster version 12 in `state.db`, since the finalize was applied, so `SameRelease` was set. The rebuild removed `state.db` and put the snapshot's copy in its place, at cluster version 11, stamped release 11 at index 361. The copy's stamp had to name release 12, so it refused. The copy stayed in place.
+- The fifth start read cluster version 11 from that copy, so `SameRelease` was not set. The same copy passed: its stamp names a release no newer than 12, at the applied index. It applied 362 to 366, the finalize included.
+
+**The acceptance was right; the refusal was too strict.** It was not a safety catch. The stamp guards one thing: that the database was written by the applier of the release that will go on from it, so that state another release's applier wrote, perhaps differently, is not trusted. A downgrade is one case, and a newer release's database another. A snapshot's copy at cluster version 11, stamped by release 11 at its own index, is exactly what every raise starts from. There release 12 opens a database that release 11's applier wrote at cluster version 11, and applies the log after it, the finalize included. The rebuild from the log's start, used when there is no snapshot, does the same with no stamp test at all. That is why the three rehearsals passed: their stores had no log snapshot.
+
+What could differ is how release 12's applier applies the entries after the snapshot that release 11's would have applied. Here there were no such entries. 362, 363, 364 and 366 are the empty entries a leader appends when it is elected, one for each start that got that far (the journal's `log 362..362` to `362..366`). 365 is the finalize, which release 11 never applies. And from release 11's last code commit (`57a2675`) to this tree, `internal/store`, `internal/store/member` and `internal/entry` are unchanged. Only `internal/kinds` changed (the seed, the controllers' declarations, the reads, the release plan), and the finalize carries that.
+
+**The install now running is sound and needs no mending.** Its `state.db` is the snapshot's copy plus the same five entries the first release 12 start applied. The one step worth taking is a store backup under release 12, so that the newest log snapshot is release 12's. The install's hourly backup does that by itself. Until it runs, an unclean stop rebuilds from release 11's snapshot. That is now accepted on every start (below).
+
+### Q3: what else leaves the marker missing after a stop
+
+By the code, besides an open read:
+
+- An error from any step of `Close`: reading the applied index, closing a pool or a file, the fsync of `state.db`, or the marker's write, rename or directory sync. Each now prints the line above.
+- A log snapshot under way at the stop (the store's backup). `Close` now waits for it.
+- Another process that holds `state.db` open, such as a person's `sqlite3`. The log stays while it is open.
+- A stop signal between the store's open, which takes the marker, and the line that began to catch stop signals. That line came after the open and after the restore checks, so a stop there killed the process. The line is now before the open.
+- The deliberate exits: admission's `os.Exit(1)` at the commit deadline, a member halt, the crash points of the tests.
+- SIGKILL after systemd's 30 s TimeoutStopSec, or any signal the server does not catch.
+
+Each of these is a stop that the next start must treat as not clean, and it now does so from the snapshot as well as from the log's start.
+
+### The fix
+
+- **The same folder gets the same answer.** `internal/store/member/stamp.go`, `snapshotStamp`: a snapshot's copy is judged by its own cluster version, read from the copy. A copy at this release's cluster version, or at none it can read, must carry this release's stamp, as before. A copy at an earlier cluster version predates this release's finalize, so its stamp may name any release from the copy's cluster version up to this one. One below the copy's cluster version is still refused: that release applied a finalize above its own release. The index test is unchanged. An accepted earlier stamp prints one line:
+
+  ```
+  member: the log snapshot at 39 is release 11's, at cluster version 11, from before this release's finalize: release 12 goes on from it and applies the log after it, as on a store it brings forward
+  ```
+
+- **A clean stop leaves its marker however soon it comes.** `member.go`, `Close`: once `closed` is set, no read begins (`read.go`, `Read` returns `ErrClosed`). `Close` waits for a log snapshot under way, then for the reads already begun to end, up to 5 s, before it closes the pools. The server's reads run under the context a stop cancels, so most end at once. Past 5 s it goes on and writes no marker, and says so.
+- **A stop that leaves no marker is said.** `cmd/nextgen/server.go` prints `Close`'s error. The exit status is unchanged. The stop signals are caught from just before the store opens.
+- **Restarts in a row**, found and changed:
+  - `scripts/home-trial/install.sh`, `install`: it restarted the server, then restarted all of `$UNITS`, the server again, a few commands later. Removed: the second restart now restarts the agent and the gateway only.
+  - `install.sh`, `fresh`, when old settings are carried: a restart right after `install`. It now waits for `status` to answer first.
+  - `scripts/home-stand.sh`, `up`, when the test identity provider is set (every stand): a restart right after install. It now waits for `status` to answer first.
+  - `raise` in `home-stand.sh`: stop, copy, start. `systemctl start` returns only once the server answers, so it is unchanged.
+- **The rehearsal gains the case.** In `scripts/raise-rehearsal.sh`, H.1s runs release 11's `backup.sh` just before the raise, so release 11's log snapshot is the newest, at the applied index. H.2s puts a watcher on the machine before up. It follows the server's journal to release 12's finalize line. Then `systemctl start` joins the start under way and returns when systemd says Started, and the watcher restarts the server at once, as install.sh's second restart did. The stop must come under 100 ms after Started. A watcher that followed the journal to systemd's own Started line came 54 to 108 ms after it, so the bound failed once on the fixed tree for the watcher's own slowness. After up, it restarts the server, then again as soon as that returns, five times, with `systemctl reset-failed` before each pair (below). H.2k kills the server with SIGKILL while release 11's snapshot is still the newest. Systemd's next start must rebuild from it and serve.
+- Tests: `internal/store/member/stop_test.go`. `Close` with a read open leaves the marker, and a read after `Close` gets `ErrClosed`. `snapshotStamp` gets eight cases.
+
+### The runs
+
+- **The machine,** made for the run and deleted after it: Ubuntu 24.04 amd64, 2 GiB, a second disk of 20 GiB with the volume group `nextgen` on it, and the prerequisites from `scripts/stage4-vm.sh install`, run on the machine itself. The old tree is `git archive 57a2675 experiments/first-build`.
+- **The command,** from `experiments/first-build` with `NEXTGEN` unset: `REHEARSAL_SSH="ssh -F CONFIG HOST" REHEARSAL_OLD_TREE=<57a2675's experiments/first-build> bash scripts/raise-rehearsal.sh`.
+- **On the laptop,** with `NEXTGEN` unset: gofmt lists nothing; `go test ./internal/store/... ./cmd/nextgen/` passes (of these, only the member package has tests); `bash scripts/stage1.sh` and `bash scripts/stage2.sh` print PASS; `nextgen debug seed --check` prints `ok sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b` and `nextgen debug protocol --check` prints `ok sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92`, both unmoved; `scripts/precheck.sh scripts/raise-rehearsal.sh` prints `PRECHECK PASS`.
+- **The fixed tree, whole,** exit 0 in 145 s, and again in 151 s with the script as it stands, whose only change since is that the restarts' errors come in order (`exec 2>&1`). The new lines of the first, word for word:
+
+  ```
+  PASS H.1s the store's backup ran under release 11 just before the raise: its log snapshot at index 39 is the newest on disk (the applied index was 39)
+  -- the watcher: restarted, rc 0
+  -- restarted twice in a row: five tries
+  PASS H.2s the server was stopped 16 ms after its first start under release 12 (systemd's Started to its Stopping), and its next start read "last stop: clean"
+  PASS H.2s after five more restarts each straight after a start, since the raise no start refused the store, no stop said the store did not stop cleanly, and the 12 starts after the first under release 12 read "last stop: clean"
+     member: rebuilding /var/lib/nextgen/server/state.db: the last stop was not clean: no clean-stop marker
+     member: the log snapshot at 39 is release 11's, at cluster version 11, from before this release's finalize: release 12 goes on from it and applies the log after it, as on a store it brings forward
+     last stop: not clean: no clean-stop marker
+     rebuilt from snapshot 39, and entries 40..56
+  PASS H.2k the server killed while release 11's log snapshot at 39 was the newest: its next start rebuilt from that snapshot and the log after it, the finalize entry included; check passes, the count goes on: 4 -> 6, 5 of 5 instances kept their execution and start
+  PASS raise-rehearsal: release 11 to 12 under data, after the store's backup, with the server stopped straight after its first start under release 12 and killed while release 11's log snapshot was the newest, then a reboot, an agent restart and a drill, with no manual step, in 145 s
+  ```
+
+  Every line of the earlier rehearsal passed as before: H.1, H.1d, H.2 and its five readings, H.3 and its readings, H.3d, H.4 and H.5. In the second run the watcher's stop came 80 ms after Started, and every other line read as above.
+- **The fixed tree, the run before those:** every line passed but one. The watcher of that run followed the journal to systemd's Started line and stopped the server 108 ms after it, past the bound, and its next start read `last stop: clean`. The watcher was changed to wait with `systemctl start`, as above.
+
+### The break
+
+The tree with `member.go`, `stamp.go` and `read.go` as they were at `d03c467`, so with neither the snapshot rule nor the wait in `Close`. The new lines in `server.go` and `clean.go` were kept, to see why a stop left no marker. Same machine, same command.
+
+- **With the script as it stands, the rehearsal fails twice with the refusal's line.** At H.2s, one of the back-to-back restarts stopped the server while a read was open. That stop printed the Q1 line, `state.db-wal still holds 8272 bytes after close, with 1 reader connections still open`, and the next start refused:
+
+  ```
+  FAIL H.2s after five more restarts each straight after a start, since the raise no start refused the store (it did: member: refusing to start: the log snapshot at 37 was not written by this release's applier (state.db is at applied index 37, but its stamp says release 11 applied through index 37: another release's applier wrote it, and this is release 12); this build does not rebuild from the log below a snapshot), no stop said the store did not stop cleanly (one did: the store did not stop cleanly, so its next start rebuilds the database: member: no clean-stop marker: state.db-wal still holds 8272 bytes after close, with 1 reader connections still open), ...
+  ```
+
+  At H.2k the kill gives the same refusal, then the next start accepts the same snapshot, as on the install:
+
+  ```
+  member: rebuilding /var/lib/nextgen/server/state.db: the last stop was not clean: no clean-stop marker
+  nextgen server: member: refusing to start: the log snapshot at 37 was not written by this release's applier (state.db is at applied index 37, but its stamp says release 11 applied through index 37: another release's applier wrote it, and this is release 12); this build does not rebuild from the log below a snapshot
+  member: rebuilding /var/lib/nextgen/server/state.db: the last stop was not clean: no clean-stop marker
+  last stop: not clean: no clean-stop marker
+  rebuilt from snapshot 37, and entries 38..51
+  FAIL H.2k the server killed while release 11's log snapshot at 37 was the newest: its next start rebuilt from that snapshot and the log after it, the finalize entry included, but a start refused: member: refusing to start: the log snapshot at 37 ...
+  FAIL raise-rehearsal: 2 failed; the machine is left as it is
+  ```
+
+  Every other line passed.
+- **The open read at a stop is a race; the kill is not.** In the break's earlier run, H.2k failed with the same refusal and H.2s passed: every stop straight after a start left its marker. Over all the runs with the fix taken out, 26 stops came within 100 ms of systemd's Started, and two left no marker: the one above, 13.3 ms after Started, and one by hand 7.5 ms after it, whose line is under Q1. The others were the watcher at 54 to 79 ms and back-to-back restarts at 5 to 11 ms. So H.2s catches the first fault only sometimes on the stand's five workloads. H.2k fails every time.
+- **The unit test fails on the old member:** `Close with a read open: member: no clean-stop marker: state.db-wal still holds 24752 bytes after close, with 1 reader connections still open`.
+
+### Found, not fixed
+
+- **systemd's start limit refuses a start with no word from the server.** Five starts in 10 s is the default. The first form of H.2s, ten restarts in about 2 s, met it: `Start request repeated too quickly`, the unit failed, and the server stayed down until the next step's reboot. The rehearsal now clears the count before each pair of restarts. The raise on the install made four starts in fifteen seconds, under it. A raise with more restarts in a row could meet it, and the control plane would then stay down with no line of its own.
+- **A refused start holds the unit starting for 60 s.** ExecStartPost waits for `nextgen.addr` up to 60 s even after the main process has exited. So the control plane was away 63 s and not about 2 s. Making the wait end when the main process is gone would shorten every failed start.
+- **The applier does not halt at a finalize above its release.** ADR 0020 says a binary does. `finalize` in `internal/store/apply.go` checks only that the entry starts from the store's cluster version. A release 11 binary would apply a finalize to 12, and refuse the store only at its next start. On one node this needs a person to start the old binary against a raised log.
+
+### Limits
+
+- One run of each on one machine size (2 GiB, amd64), with the stand's five workloads and not the install's fourteen.
+- The open read at the stop is a race, hit twice in 26 stops with the fix taken out (above). That the fix closes it rests on the unit test and on the fixed runs' clean stops, 30 within 100 ms of a start in three runs, not on a run that is known to have had a read open at the stop.
+- The watcher's stop came 16, 80 and 108 ms after Started in the three fixed runs, by two forms of the watcher. Its own latency can pass the bound of 100 ms with no fault of the product, as it did once.
+- Not run: a stop with a read held past 5 s, a log snapshot under way at the stop, or a second process holding `state.db` open.
+- The snapshot rule was run only with release 11's copy under release 12. A copy two or more releases older was not run. The rule accepts it, since its stamp names a release from its own cluster version up, as the rebuild from the log's start accepts every release's entries.
+
+### Assumptions, each new: for the owner to overturn
+
+1. **A snapshot's copy at an earlier cluster version is trusted with a stamp from that version up to this release** (design and code). The other way was for release 12's first start to write a log snapshot of its own once the finalize is applied. That would still leave the window between the finalize and the snapshot, and a start refusing its own store in it.
+2. **`Close` waits up to 5 s for open reads** (code). TimeoutStopSec is 30 s.
+3. **A close that writes no marker prints a line and still exits 0** (code). The next start's rebuild is the recovery, and an exit 1 would only make systemd count a failure.
+4. **The stop signals are caught from before the store opens** (code). A stop during the open now waits for the open to finish, then closes.
+5. **Two of the three restarts in a row wait for `status` rather than being removed** (code, in the scripts): each follows a change to the server's settings that only a restart applies.
+
+### For the ADRs and `CONTEXT.md`
+
+- ADR 0020, first build: "A rebuild from a log snapshot taken before a release's finalize trusts the earlier release's stamp, from the snapshot's cluster version up to this release, and applies the log after it, the finalize included. That is the same base a raise starts from."
+- The "Open" item in ADR 0020 and `docs/design.md` on a start after a store is brought forward and a kill can say this case is settled.
+- `CONTEXT.md`: no new term.

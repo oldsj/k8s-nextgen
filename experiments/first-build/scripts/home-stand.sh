@@ -549,6 +549,8 @@ up)
 		printf 'NEXTGEN_TEST_HOOKS=1\nNEXTGEN_SIGNIN_ALLOW_LOOPBACK=1\n' >>/etc/nextgen/server.env
 		grep -q '^NEXTGEN_TEST_HOOKS=1' /etc/nextgen/agent.env || printf 'NEXTGEN_TEST_HOOKS=1\n' >>/etc/nextgen/agent.env
 		sync
+		# The server install started answers first, so it is not restarted mid-start.
+		for _ in $(seq 60); do nx status >/dev/null && break; sleep 0.5; done
 		systemctl restart nextgen-server nextgen-agent
 	fi
 	for _ in $(seq 60); do nx status >/dev/null && break; sleep 0.5; done

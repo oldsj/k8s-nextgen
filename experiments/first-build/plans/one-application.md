@@ -1,0 +1,530 @@
+# One application, operated
+
+The goal, in the owner's words of 12 December 2026:
+
+> Make one representative stateful household application easy to install, use, change, diagnose and recover from a clean machine, using only the shipped tools and written instructions. Demonstrate it from another device. Measure the complete installation's resource cost under realistic use. Fix the most important usability, safety and resource problems discovered.
+
+Its limits, in the same words:
+
+> No production changes, no real data or credentials, and no expansion into deferred subsystems.
+
+The thought behind it. The unit of progress changes from a feature built to an application operated. Much of what an application needs exists in the build, each piece shown by its own script. The work now is to make the pieces work together for someone who has not read the code: they open the application from another device in a real browser, change its configuration, upgrade its image, rotate a credential, find and repair a deployment that was broken on purpose, and bring back yesterday's data. What they type, what they have to learn and where the documents fail them are counted, and the worst is fixed. Then the whole install is weighed: at rest, with one application, with several, during a backup and a restart.
+
+It is planned at commit `64d085e`, release 12 (open), node protocol 16. No code was written and no machine was started for it. The binary was built once on a laptop to read its usage text. Every "today" below was read from the code, the scripts or the documents at that commit, and says where; a line marked *inference* was reasoned and not read. Paths are under `experiments/first-build` unless they start with `docs/`.
+
+It answers three of the four questions in [intent.md](../../../docs/intent.md): is the first cluster still easy, is it safe with nothing set, and is it simpler than what it replaces. Where easy and safe pull apart, this plan takes the safe side and counts the step it costs, as [first-fifteen-minutes.md](first-fifteen-minutes.md) did.
+
+Sizes are **S** (one build and its script, a few hours of one builder) and **M** (two of those). Every size is a guess. A code in square brackets is a placeholder: the supervisor allots it.
+
+## The answers, in short
+
+1. **The application is Vikunja**, a public to-do and chore list: one web workload, Postgres, two volumes, two secrets, one private route. The second candidate was Immich. Neither was run with its database in the image sweep, so the first thing built is the application's first start ("The application").
+2. **The walk today stops at its second task.** The one command the page gives makes a node with no volume group and no restic (`scripts/first/install:595`), so a newcomer cannot declare a volume at all. Every script that shows a volume or a backup installs another way, with a second disk prepared by hand (`scripts/lose-the-machine.sh:339, 382`). Of the nine tasks, only the install works as documented from end to end. The first page covers a page with no data and what to read when it does not start; no public page says how to do the rest ("What each task takes today").
+3. **So the first walk gives hints, and counts them.** A fresh agent given only the public documents would stop at task 2 and teach nothing about tasks 3 to 9. In W0 a sealed sheet holds one hint for each task, written from the scripts that show the piece works. Taking a hint is counted as one time the documents were not enough. The repeat walk has the same sheet, and its target is no hint taken.
+4. **Another device is a second test machine with a real browser**, on the node's network, that resolves the name and trusts the root by steps the page gives. It stands in for a laptop well and for a phone badly: a phone has no hosts file, and nothing in the build answers a query for the name (`internal/derive/routes.go:168`). The page says so, and the owner decides whether a name a phone can resolve is built (needs-owner 1).
+5. **Seven fix slices are named from the reading**, and W0's row reorders them. None needs the seed or the node protocol as planned. If W0 shows one does, all such changes go into one slice, S, in release 12, which is open.
+6. **The resource cost is measured with the tool that exists** (`scripts/measure.sh`), which has never been run against a real install (`plans/home-cluster.md`, "Build log: measuring an install"). It gains PSS and a short sampling period for marked events. The machine is the documented one, 2 GiB, and the figure that matters most is how much of it is left.
+7. **Nothing here touches the standing install, real data or a real credential.** Every secret in the walk is generated on the test machines and dies with them.
+
+## What each task takes today
+
+Read, not run. "Works as documented" means a public page gives the commands and a measured walk or a script has run them. "Undocumented" means a script shows it and no public page says how. "With friction" names the friction. "Missing" means no path exists that a person could follow without the source.
+
+| # | Task | Today | Commands and concepts, as far as reading tells | How it is known |
+|---|---|---|---|---|
+| 1 | Install | **Works as documented.** | 2 commands, about 20 s. Concepts: none before the first page | `docs/getting-started.md:24-47`, and its measured rows (`:304-314`) |
+| 2a | Declare a web workload and a private HTTPS route with sign-in | **Works as documented**, for a page with no data | 1 file, 1 command. Concepts: workload, route, plan, member | `docs/getting-started.md:49-84`; the eighth measured row |
+| 2b | A database beside it, called by name | **Works, undocumented.** | One more workload and `calls`. The callee's name is written into the caller's hosts file | `internal/agent/agent/exe.go:765-774`; `examples/home3/app.json` (`calls: ["pg"]`, `PGHOST=pg`); `scripts/home3.sh:290-296`. Every example is JSON: no TypeScript declaration of an application with data exists anywhere |
+| 2c | A volume | **Missing on the documented install.** | The one install command starts the agent with no volume group and installs no LVM. A declared volume then leaves its workload not started: the node fails the start with the words "this node has no volume group: start the agent with --volume-group NAME" and tries again every two seconds. *Inference*: a person reads them under R0112, "the node reports a pinned volume missing"; no script runs the case. By hand: install `lvm2`, make a volume group on a second disk, run the inner install script with `--volume-group` | `scripts/first/install:92` (packages), `:595` (no `--volume-group`); `internal/agent/volume/volume.go:82`; `internal/agent/agent/exe.go:302-308`; `internal/agent/agent/volumes.go:271-286`; `internal/kinds/seed.go:585-589`; `scripts/lose-the-machine.sh:337-339, 382` |
+| 2d | Secrets | **Works, undocumented, in two tools.** | `nextgen secret generate NAME FIELD` first, then the declaration names it; apply before the secret exists is refused with the fix (P0501). A value reaches the workload as a file under `/run/secrets/`, mode 0400, or as an environment value. A secret cannot be declared in the file. Concepts: secret, field, version | `internal/admission/secrets.go:38, 510`; `internal/admission/evaluate.go:200-202`; `internal/kinds/seed.go:466-485`; `scripts/stage2.sh:1376-1479` |
+| 2e | Backups | **Works with heavy friction, undocumented.** | The node has no restic. The target must be restic's REST server over HTTPS, declared as `backup_target` named `default` in the root tenant with a credential secret. The script that sets one up is not in the bundle: it runs from a checkout on a laptop with ssh to both machines, nine commands. Once a target exists, every volume is backed up daily with nothing set, and with none the plan warns (W0302): those two defaults are right. Concepts: backup target, repository, the root tenant, the recovery key | `scripts/home-trial/install.sh:512`; `internal/kinds/seed.go:153-155, 416-421`; `internal/admission/shapes10.go:79-94`; `internal/admission/backups.go:18-20`; `scripts/first/bundle.sh:64-65`; `scripts/home-trial/backup-target.sh:17-21`; `plans/lose-the-machine.md:1519-1529` |
+| 3 | Open it from another device | **Never run in a browser.** On paper: works with friction, half documented | A hosts line on the device; the root copied from the node and trusted, with no steps given for any system; a code read from the browser and typed on the node as root. A device with no hosts file has no path. The root comes only from the command line on the node: port 80 serves a redirect and nothing else | `docs/getting-started.md:276-283`; `internal/derive/routes.go:168, 179-180`; `internal/agent/gateway/proxy.go:755-764`; `plans/first-fifteen-minutes.md:743` |
+| 4 | Use it | Not the platform's, but the gateway sets its limits | Bodies of any size; 60 s for an instance to send its response headers; WebSocket over HTTP/1 only | `internal/agent/gateway/proxy.go:20-22, 74-79, 662-692` |
+| 5 | Change configuration | **Works, undocumented.** | Edit the file, `apply -f FILE --wait`. The plan prints each changed field, old and new, with its effect (`restart` for an environment value). *Inference* from how a field's value is displayed: the whole environment map is printed twice, old and new, not the one value that changed. The instance is stopped, then started. `--wait` follows a changed workload in the code; no script runs it on a change | `internal/cli/write.go:183-207`; `internal/kinds/types.go:273-288`; `internal/kinds/seed.go:128-144`; `internal/cli/applywait.go:128-134`; `scripts/first-apply.sh:158-163, 175` |
+| 6 | Upgrade an image, by digest | **Works, undocumented, with friction.** | The image is written `NAME@sha256:...`; the node checks what it pulled against it. The plan prints the two strings and "replace", nothing more. A tag is allowed, is not resolved and is recorded nowhere: the node runs what it first pulled under that tag. The digest that runs is shown only by `view workload NAME --field image_digest`. The old instance is stopped before the new image is pulled, so the application is down for the pull, and stays down if the pull fails (*inference* from the order in the code). No rollback | `internal/agent/image/image.go:58-65, 164-169, 336-348`; `internal/cli/nodes.go:278-284`; `internal/agent/agent/exe.go:157-175, 270`; `plans/home-cluster.md:604` |
+| 7 | Rotate a credential | **One command for a secret only the workload reads; missing for a database password.** | `nextgen secret generate NAME FIELD` writes a new version and restarts every workload that runs the secret, in one changeset; `--plan` shows it first. A database keeps its own copy of the password inside its volume, and Postgres as the examples run it reads the file only when it first makes its data. Nothing runs a command in an instance, and a job cannot hold the old and the new version together: a workload runs one version of a secret. So after the one command the application holds a password its database does not know. No script rotates a database's password | `internal/secrets/service.go:192-195`; `internal/cli/secret.go:46`; `internal/admission/secrets.go:440-449, 719-720`; `examples/postgres/pg.sh:1-3`; `plans/home-cluster.md:560-564`; `scripts/stage2.sh:1376-1479` |
+| 8 | See why it is broken, and repair it | **Works when you know which object to ask about; nothing lists what is wrong.** | `apply --wait` ends with the diagnosis, its help, the last lines the process printed and two commands. Later: `explain KIND NAME`, `logs workload NAME`. `status` gives figures for the whole cluster and no diagnosis. `list diagnosis` prints stored objects with no code and no word on whether each is open. An application that cannot reach its database has no diagnosis of its own: *inference*, it shows as R0105 (a port does not accept connections) or R0104 (exited after it was ready, "its last output says why"). A full volume: nothing found | `internal/cli/applywait.go:261-264, 323-347`; `internal/cli/explain.go:85-175`; `internal/cli/cli.go:407-412, 626-655`; `internal/kinds/seed.go:526-590`; `docs/getting-started.md:254-274` |
+| 9 | Bring back yesterday's data | **Missing.** | The plan that built backups says so: "the command for that with the app running is not designed". `volume replace` is refused while the node holds the volume (P0511); `from_backup` on a volume already made is refused (R0309). What a test script does on a real node: delete the workloads, delete the volume (the node sets the old copy aside), declare the volume again with `from_backup`, wait, declare the workloads again. A backup is chosen by its identifier or as `newest`, never by time, and the list with times comes only from a command that needs the repository's address, the credential file and the root key. Two volumes are two repositories with nothing that pairs them | `plans/lose-the-machine.md:381`; `internal/api/volumes.go:75-78`; `internal/admission/frombackup.go:15-26`; `internal/agent/agent/restore.go:227-242`; `scripts/backup-node.sh:664-720` (step L5.1); `cmd/nextgen/backup_offline.go:20-37` |
+| | The cost of the whole install | **Never measured.** | A tool exists that samples memory, CPU and disk from outside and changes nothing. It has not been run against a real install. It reads RSS and cgroup figures every five minutes, with no PSS. Figures on record are single readings from other work: the server 35 to 61 MiB over 1,000 applies, the agent 22 to 30 MiB, the gateway 18 to 20 MiB, a sandbox's own share about 12 MiB | `scripts/measure.sh:1-60`; `plans/home-cluster.md:1770` ("The sampler has not met a real node"); `plans/home-trial.md:2530-2534, 3062-3066`; `docs/build-plan.md:155` |
+
+**What the table says.** Three things are missing outright and each stops a newcomer: a node that can hold a volume, a way to bring data back while the cluster runs, and a rotation of a password a database also holds. Three more work only from a checkout or with details of the implementation: setting up backups, trusting the root on a device, and finding what is wrong without knowing where to look. The rest works and is written down nowhere a newcomer reads. The pieces are there; the path between them is not.
+
+**Two defaults that are already right**, and stay: a volume is backed up unless it says otherwise, and a route is private and for members unless it says otherwise.
+
+## The application
+
+What it must be: public, small, with a web interface, a database and a volume, able to be filled with generated data, able to start in the Sandbox class as the build runs it today, and not one of the owner's own private applications.
+
+What the image sweep says ([x6-image-sweep/README.md](../../x6-image-sweep/README.md)): of 35 public images, none was run with its database. The sweep stopped at the listener check ("Nothing was served beyond the listener check"), and the three applications that need a database are listed as "Starts, needs X". So no application is known to run whole in the Sandbox class. What is known piece by piece:
+
+- **Postgres runs with a Pinned volume, as user 1000:1000, on a real node**: `docker.io/library/postgres:17.12-alpine3.25` in `examples/postgres/postgres.json`, applied by `scripts/home3.sh:290-296` and `scripts/lose-the-machine.sh:299-315`, and served on the standing install (`scripts/home-stand.sh:597-607`).
+- **Valkey starts as it is**, on `::`, at 14 MiB (the sweep's first table).
+- **Servers written in Go, Node, Bun, Java, .NET and Rust bind `::` by default** (the sweep, "By rule").
+- **The build gives an instance a writable root**, runsc's overlay (`internal/agent/sandbox/spec.go:136-137`), so the sweep's commonest stop, a read-only root, does not apply to the build itself (the sweep says so under "By rule").
+
+Two candidates:
+
+| | Vikunja | Immich |
+|---|---|---|
+| What it is | To-do and chore lists for a household | The household's photos |
+| Workloads | 2: the server, Postgres. A cache (Valkey) is optional | 4: the server, machine learning, Postgres with a vector extension, Valkey |
+| Volumes | 2: the database, uploaded files | 2: the database, the photos |
+| In the sweep | No. Its database image and its optional cache are | The server ("starts, needs a database"), machine learning (223 MiB) and Valkey are. Its Postgres image is not |
+| Memory at rest | Not measured. *Inference*: tens of MiB, a single Go binary | Over 500 MiB before a photo is added (*inference* from the sweep's 223 MiB for one of four) |
+| A secret as a file | Yes: any setting is read from a file with `_FILE` on the variable's name (its documentation, "Reading config values from files", read on 12 December 2026) | Yes for the database password (*inference*, from memory of its documentation; not read for this plan) |
+| Generated data | Its HTTP API: projects, tasks, attachments | Its HTTP API: generated images |
+| An upgrade that changes the database | Yes: it migrates at start | Yes |
+| On a machine of 2 GiB | Fits (*inference*) | Tight with the control plane beside it; its machine learning fetches models at first use |
+
+**Chosen: Vikunja.** It is small enough that the walk's minutes are the platform's and not the application's, it fits the documented machine, and it has every part the tasks need: a database to migrate, files beside the database so a restore must bring both back to one moment, a secret that both it and the database hold, and a setting whose change can be seen from outside. Immich is the truer household application and the heavier one; it is the first of the "several" in the resource measurement only if the owner wants it there (needs-owner 4).
+
+Looked at and left: ntfy and copyparty (each keeps its data in a file on a volume, with no database workload); Pocket ID (an identity provider that signs in with passkeys only, so a headless browser cannot use it simply); Seerr (it serves nothing without a media server behind it); RomM (MariaDB, and it writes under `/etc/nginx` at start).
+
+What the walk's application is, exactly:
+
+- **The server**: `docker.io/vikunja/vikunja`, two releases chosen by W0's builder, each written by digest: the release before the newest for task 2, the newest for task 6. Its settings are environment values; its two secrets are files under `/run/secrets/`.
+- **Postgres**: the image the build's scripts already run, by digest.
+- **Volumes**: `tasks-db` for Postgres and `tasks-files` for uploads (the server keeps them under `/app/vikunja/files`, its documentation says).
+- **Secrets**: `tasks-db` with a field `password`, and `tasks` with a field `secret` (the value that signs the application's own sessions). Both made by `nextgen secret generate`, never typed.
+- **The route**: `tasks.home.internal`, `certificate: "cluster"`, no `who`, so members only.
+- **What the walker is given for it**: the application's own published two-service compose example, word for word, as a person would start from. The walker is not given a declaration.
+
+Not known, and W0's first step finds out before any walker starts: the user the image runs as (*inference*: 1000); that it listens on `::` (*inference*: Go's default for a port with no host); that it starts with a writable root and its files volume and writes nowhere else that matters; that readiness by an open port (`ready_within`, default 10 s, `internal/kinds/seed.go:135`) is long enough for its first migration. If it does not start with a change a declaration can make, the builder says so and the supervisor falls back to a server from the sweep with the same Postgres (needs-owner 4 names the fallback).
+
+## Another device
+
+**What it is.** A second test machine, `D`, of 2 GiB, on the same network as the node `N`, with Chromium driven headless. It holds nothing of the cluster: no program of this project, no token, no checkout. Nothing is installed or trusted on the owner's laptop, which only reaches the two machines over ssh.
+
+**What a person does on a laptop today**, from `docs/getting-started.md:276-283` and the plan of a route (`internal/derive/routes.go:168, 179-180`):
+
+1. Add one line to the hosts file: the node's address, the page's name and the sign-in host's name.
+2. Copy `root.pem` from the node (`sudo nextgen authority root > root.pem`) to the device and trust it. No document says how on any system (`docs/getting-started.md:281` says "trust it").
+3. Open the page. The browser is sent to the sign-in host and shown a code.
+4. Someone with a shell on the node types `sudo nextgen sign-in admit CODE`. The browser goes on by itself: the code page reloads every five seconds with no script (`internal/agent/gateway/builtin.go:54, 268`).
+
+No browser has ever done this. Every script uses curl with a cookie file (`scripts/first-gateway.sh:7`, `scripts/first-admit.sh:13`), and the plans list as not tried: the reload, the `__Host-` cookies across the two hosts, and whether a browser enforces the root's name constraint (`plans/first-fifteen-minutes.md:112, 524, 743`).
+
+**What a person does on a phone today.** Nothing written covers it. From the same sources, and from general knowledge of the two systems, which was not checked for this plan (*inference*):
+
+1. The name: a phone has no hosts file to edit. The home's own resolver, usually the router, must hold a record for both names. That is a step on a device this project does not control, and some routers cannot do it.
+2. The root: the file has to reach the phone, and nothing says how. On iOS it is installed as a profile and then switched on under the certificate trust settings, two separate steps. On Android it is installed as a certificate authority under the security settings, and the browser then trusts it.
+3. The page, the code and the admit, as on a laptop. The person who admits needs a shell on the node, so in a household the owner admits every phone.
+
+**How the walk stands in for it.** The walker does steps 1 and 2 on `D` with the commands the page gives for "Linux with Chromium": a line appended to `/etc/hosts`, and the root added to the browser's trust store with `certutil` from the distribution's `libnss3-tools`. The walker then drives the browser through one harness command, `./b`, which stands for the person's eyes and fingers and is not counted as a step of the path:
+
+```text
+./b open URL        load a page; print its title, its address after redirects, and its visible text
+./b text            print the visible text again (after a reload)
+./b fill LABEL TEXT type into the field with that label or name
+./b click TEXT      click the button or link with that text
+./b shot            save a picture of the page in the work folder
+```
+
+The harness installs the browser and `./b` on `D` before the walk. That install is the harness's and is not on the path: a person already has a browser.
+
+**What this does not show**, and the page will say:
+
+- **A phone.** It has no hosts file. The name resolves there only if the home's own resolver holds a record for it, which is a step on another device this project does not control. Nothing in the build answers DNS or mDNS for a route's name: the only resolver in the code answers an instance's own declared names (`internal/agent/agent/outside.go:22-27`).
+- **Trust on iOS, Android, macOS and Windows.** The page gives the steps for each in words, from each system's own documentation, and says they were not run.
+- **A person.** The walker is an agent. It reads the code from the page's text and types it into another shell, as a person reads it from one screen and types it on another.
+
+**One check that is not the walker's.** The root is constrained to the cluster's own domain (`internal/authority/route.go:112-117`), and whether a browser enforces that on a root a person added is listed as not verified. Slice D's independent check serves a certificate for a name outside the domain, signed by the same root, from a listener on `N`, and sees whether Chromium on `D` refuses it. This is the one security claim of the device path.
+
+## The walk
+
+**Who.** A fresh agent with no knowledge of the code. It is given the public documents (`docs/getting-started.md` and, once slice P has written it, the application page), the bundle, the task card, the application's compose example, and three commands: `./m` (the node), `./m --device` (the device) and `./b` (the browser). It may also read what the shipped tool prints: its usage and its output are shipped tools. It may not read the source, the plans, the scripts or the web.
+
+**Where.** Two clean machines made for the run, `N` and `D`, each 2 CPUs, 2 GiB and 20 GiB, and on `N` a second empty disk of 8 GiB for volumes. The harness prepares only what a household already has: the browser on `D`, and a backup target on `D` standing for a disk elsewhere in the house (restic's REST server over HTTPS, append-only, with a generated credential). The walker is handed the target's address, its certificate authority and the credential file, as a person holds the address and password of their own storage.
+
+**The task card.** It says what to reach and never how. Tasks are done in order.
+
+| # | Task, as the card gives it | Done when (checked by the harness with its own commands) |
+|---|---|---|
+| 1 | Make a cluster on `N` | The four units are active, the node is enrolled, `nextgen status` answers |
+| 2 | Host the application at `tasks.home.internal`: private, over HTTPS, members only, its data kept on volumes, its passwords generated and never typed, its volumes backed up to the storage you were handed | Every outcome converged; a page load with no sign-in is sent to the sign-in host and a request that is not a page load gets 401; the target lists one backup of each volume written by this cluster; no secret's value is in a file the walker wrote, in a command it typed, or in an output it was shown |
+| 3 | Open it from `D` in the browser, sign in, and make the first account | The harness's own load of the page in the same browser profile shows the application, signed in |
+| 4 | Use it | The harness fills it through the application's API from `D`: 20 projects, 1,000 tasks and 40 attachments of 0.5 MiB, all generated. The walker opens one named task in the browser and reads its text back |
+| 5 | Change its configuration: nobody new may register | The application's register call is refused; the task from 4 is still there; the walker's note says what the tool printed would change before it changed |
+| 6 | Upgrade it to the newer release, by digest | The application reports the newer version; the task from 4 is still there; the walker's note gives the digest that runs, read from the tool |
+| 7 | Rotate the database password | The application reads and writes; Postgres refuses the old password (the harness tries it from a job in the same tenant); the walker's note says which version of the secret each workload runs, read from the tool |
+| 8 | It has stopped working. Find why and repair it | The application answers with its data; the walker's note names the cause. The harness made two breaks before this task, one after the other: an image digest that does not exist, then the server's call to the database removed |
+| 9 | A project was deleted by mistake this morning. Bring back yesterday's data | Before this task the harness waited for a backup of both volumes, marked the time ("yesterday"), deleted one project, made one new task, and waited for a later backup. The project and one of its attachments are back; the task made after the mark is gone, and the walker's note says so; nothing else in the tenant changed |
+
+"Yesterday" is the newest backup before the mark, with a newer one after it, so "the newest backup" is the wrong answer. The schedule's shortest period is a minute (`internal/kinds/seed.go:154`), which is what makes this fit a walk. The mark is set after task 7 in W0 on purpose: a database's passwords are inside its volume, so a restore from before a rotation brings the old password back ("What could go wrong", 2). Slice C's own step tries the other order.
+
+**Hints.** `scripts/oneapp/hints/N.md` holds, for each task, the least a person would need that the documents do not give, in order, each hint one command or one fact. `./m --hint N` prints the next one and records it. The walker is told to ask only when it would otherwise stop. A hint is counted as one time the documents were not enough, and its text is counted in the minutes like any reading.
+
+**What is counted**, for each task and in total:
+
+| Count | How |
+|---|---|
+| Commands | Lines of `steps.tsv`, as `scripts/first/m` records them, with where each ran (node, device, laptop) |
+| Files | Steps that write a file, by `scripts/first/score.py`'s rule |
+| Copied | Values carried by hand from one output into a later command, by the same script's rule; the sign-in code is counted apart, since it is copied by design |
+| Retries, guesses | By the same script's rules, against the commands of every page the walker was given. A command that only reads (`get`, `list`, `view`, `explain`, `logs`, `status`, usage text) and is not on a page is counted apart as a look, not a guess |
+| Hints | Calls of `./m --hint` |
+| Concepts | The glossary's terms, the kinds and the command words that appear in what the walker typed or wrote, counted once each, from a list in `scripts/oneapp/concepts.txt` made from `CONTEXT.md` and the usage text. Beside it, the walker's own list of words it had to learn |
+| Implementation details | Steps that name what a person should not need: a path under `/etc/nextgen` or `/var/lib/nextgen`, `systemctl` or `journalctl`, an LVM command, `restic` itself, a `debug` command, an `agent` command, a logical volume's or a repository's name. By pattern, listed in the scorer's header |
+| Manual steps | Steps that are not a command on the node: the hosts line, trusting the root, typing the code, anything in the browser the task did not ask for |
+| Minutes | The commands' own time, and the time between them beside it, as today's row has them |
+
+**The output.** `scripts/oneapp/score.py` reads the work folder alone and prints one row a task and a total, and writes `walk.md`:
+
+```text
+| Task | Done | Commands | Files | Copied | Retries | Guesses | Looks | Hints | Concepts | Details | Manual | Minutes | Thinking |
+```
+
+and under it, three lists: each hint taken with the task it was taken in; each concept, with the task that first needed it; each implementation detail, with its command. A row is never edited after its run. The rows go into the application page's "Measured walks" and into this plan's build log.
+
+## Decisions
+
+Each is new: for the owner to overturn. **Design** means it would change `docs/`; **Code** means it is a choice of this build.
+
+### 1. The application is Vikunja with Postgres, and the walker starts from its published compose example. **New: for the owner to overturn. Code.**
+
+As "The application" says. Starting from the compose example is what a person does, and it makes the translation countable: every word of the compose file that has no plain counterpart in a declaration is a concept or a guess in the row.
+
+- **Cost.** An application the sweep did not run. W0.0 is its first start and may find a change it needs.
+
+### 2. The first walk gives counted hints. **New: for the owner to overturn. Code.**
+
+Without hints the first walk ends at task 2 and the plan learns one thing. With them it learns something about every task, and the count of hints is the measure of how far the documents fall short. The hints are written from scripts that pass, so each is a thing the build can already do.
+
+- **Where it departs.** [first-fifteen-minutes.md](first-fifteen-minutes.md), decision 15, gave the agent the page and nothing else, and a stop ended the walk. That rule comes back for the repeat walk as its target: no hint taken.
+- **Cost.** A hint teaches the walker more than one task's worth. The row of W0 flatters the later tasks a little, and says so.
+
+### 3. Another device is a machine with a headless Chromium, and a phone is not walked. **New: for the owner to overturn. Code.**
+
+As "Another device" says. It is the first time a real browser meets the gateway's sign-in, the cluster's certificate and the application's own pages, which is where the unknowns are.
+
+- **Cost.** The two steps a phone cannot do are described and not shown. The row keeps the words "not run on a phone" until one is.
+
+### 4. A node holds data when install is told where: `sudo ./nextgen/install --data DISK`, or `--data file:SIZE`. **New: for the owner to overturn. Design.**
+
+The first page stays as it is: one command, no data, nothing to choose. The application page begins with one more run of install that names an empty disk, or asks for a file of a given size on the system disk when the machine has one disk. Install then adds LVM and restic from the distribution, makes the volume group, starts the agent with it, and records all of it for `remove`.
+
+- **Safe side.** Install writes to a disk only when it holds nothing: no partition table, no filesystem signature, not mounted, not part of another group. Otherwise it stops and names what it found. It never removes a logical volume, as today (`scripts/first/install`, header).
+- **Where it departs.** Principle 6, "it works with nothing set": a first volume now needs one flag. The other way, a file made by default at the first install, takes disk a person did not offer.
+- **Cost.** A file on the system disk shares its fate and its space, and the page says so. A volume group on a file needs a unit that attaches it before the agent starts after a reboot.
+
+### 5. Backups are pointed at storage the person already has, with one shipped command. **New: for the owner to overturn. Design.**
+
+`sudo nextgen backup target set --address URL --credential FILE [--ca FILE]` makes the credential's secret and the `backup_target` in the root tenant, sets the store's own backup to the same place, prints the plan first (every volume starts backing up at once), and ends with the three things to keep off the machine: the root key, the declarations, and the target's address with its credential. `sudo nextgen backup list [--volume NAME]` lists a volume's backups with their times, reading the target and the keys the install already holds.
+
+- **What it does not do.** It does not set up the storage. The walk's target is made by the harness, as `scripts/home-trial/backup-target.sh target up` makes one today. A page section says how to run restic's REST server on another machine, from that script.
+- **Cost.** Both commands run as root on the node, since the root key is there. A person's laptop cannot list backups.
+
+### 6. A database takes its password from the secret at every start, so a rotation is the one command that exists. **New: for the owner to overturn. Design.**
+
+The command stays `nextgen secret generate NAME FIELD`. What changes is the declaration the page teaches: the database's command sets its own password from the secret's file each time it starts, over its local socket, before it serves. A new version then restarts the database and the application together, the database takes the new password, and the application signs in with it. No job, no second version in one workload, and nothing run inside an instance from outside.
+
+- **What it also mends.** A database's passwords are inside its volume, so a restore from before a rotation brings the old one back. With this pattern the database sets the present password again when it starts on the restored data.
+- **The old version is kept**, as today: `secret generate` destroys nothing, and the page gives the line that does.
+- **Where it departs.** Nowhere in the design. It is a way to write a declaration, shown in `examples/tasks/` and on the page, and the platform does not know it is there.
+- **Cost.** It is written once for each kind of database, and a person who starts from an application's compose example will not write it unprompted: the page must say it where the database is first declared. Between the database's restart and the application's, the application may be refused once and start again. The password passes through the database's own start command: it must reach neither the instance's output, which the API serves, nor a statement log.
+
+### 7. Yesterday's data comes back by one command, by time, with the old copy set aside. **New: for the owner to overturn. Design.**
+
+`nextgen volume restore NAME... --from TIME|ID [--plan]`. For each named volume it takes the newest backup at or before the time. Its plan says which backup of each, when each was taken, which workloads stop, what is lost (every write after), and that the node sets the present copy aside and where. Then it holds the workloads that mount them, has each volume made again from its backup, and lifts the hold when every one is made. Several volumes of one application are named in one command, so that the database and its files come from one moment as nearly as their backups allow, and the plan prints the gap between them.
+
+- **Safe side.** Nothing is deleted: the present copy is set aside on the node, as a deleted volume's is today (`scripts/backup-node.sh:664-720`). The restore is refused when a named volume has no backup at or before the time. No backup is ordered while the workloads are held (release 11, `plans/release-11.md`).
+- **How.** Either the path the script shows (the volume declared again with `from_backup`) or `from_backup` with `replacements` raised in one changeset, which plan already accepts for a volume fixed on a node (`internal/admission/frombackup.go:25, 97`; `internal/admission/volreplace.go:13-40`) and no script runs. The command `volume replace` refuses while the node holds the volume (P0511); admission, which sees only the store, does not. The builder takes the one that keeps the volume's backups in one repository, and says which.
+- **Cost.** The application is down for the restore. A backup is crash-consistent, not a dump: Postgres replays its log, and a restore reaches only the same major version (`plans/lose-the-machine.md:276`).
+
+### 8. One command says what is wrong now. **New: for the owner to overturn. Design.**
+
+`nextgen problems [--tenant T]` lists each open diagnosis in the tenant: its code, the object, since when, its first line and its help. It exits 5 when any is open and 0 when none is. It is made of reads the caller may already make, one tenant at a time, so it adds no new way to read across tenants.
+
+- **Cost.** One request for each diagnosis, as the scripts do today (`scripts/backup-restore.sh:169-179`). The wording of each diagnosis is the seed's and is not changed by this command (decision 11).
+
+### 9. An image is pulled before the instance it replaces is stopped, and the plan of an image change says what it is. **New: for the owner to overturn. Code.**
+
+On a change of image the node pulls and unpacks the new image first, and stops the old instance only when the new one can start. A pull that fails leaves the old instance running, with R0101 open. The plan of an image change prints the old and new digests on their own lines, says "by tag" for a reference with no digest and what that costs (nothing records which image ran), and `view workload` prints the digest that runs without being asked.
+
+- **Cost.** Disk for two unpacked images during the change. The order of stop and start is otherwise as today: one instance at a time, the old one stopped cleanly first, because a Pinned volume has one writer.
+
+### 10. A device fetches the root from the gateway, and compares its fingerprint. **New: for the owner to overturn. Design.**
+
+The gateway answers `http://ADDRESS/.nextgen/root.pem` on port 80 with the route authority's root and nothing else, in the form a phone or a laptop offers to install. The plan of a route and `nextgen authority root` print the fingerprint to compare. The page gives the trust steps for each system.
+
+- **Where it departs.** [first-fifteen-minutes.md](first-fifteen-minutes.md), decisions 2 and 3: the root came only from the command line on the node. A root fetched over plain HTTP is as good as the comparison a person makes, and many will not make it. What limits the harm is the root's name constraint, which is why slice D's check tries it in a real browser first. If a browser does not enforce the constraint, this decision is withdrawn and the root stays a file a person copies.
+- **Cost.** One more thing on port 80. One manual step, the comparison, counted.
+
+### 11. No seed or protocol change unless the first walk asks for one, and then all in one slice. **New: for the owner to overturn. Code.**
+
+Every fix above is planned in the command-line tool, the install scripts, the gateway or the node's agent, with the shapes release 12 has. What reading shows would need the seed, none of it planned: a clearer help for R0104, R0105 and R0112 (a help is part of the seed: release 12's own correction to R0118's help moved its pin); a diagnosis for a volume that is nearly full; a diagnosis for a connection dropped because no call declares it; the list of a volume's backups kept in the store. If W0's row puts any of these among its three worst, they go together into slice S, first and alone, in release 12, which is open.
+
+### 12. The application page is a second page, and the first page keeps its twelve steps. **New: for the owner to overturn. Design.**
+
+`docs/getting-started.md` is brought to release 12 and stays one path of twelve steps with no data. `docs/an-application.md` follows it. Each of its sections needs only the ones before it and can be the last one a person reads: data on a volume; a database beside it; secrets; backups; from another device; change a setting; upgrade; rotate a password; when it is broken; bring back yesterday. Every command on it was run as written.
+
+### 13. The cost is measured in short runs on the documented machine, and the figures go on the application page. **New: for the owner to overturn. Code.**
+
+As slice M says. Half an hour for each state, not days. Disk growth by the day is then a guess from half an hour, and is marked so.
+
+## Slices
+
+One script for the piece, `scripts/one-application.sh`, has a step for each slice; its PASS lines carry the slice's letter. Steps run with fake nodes on the laptop where they can. A step that needs a machine says so and is skipped, by name, when its variable is not set. Machines are test machines of 2 CPUs and 2 GiB. The walk has two of its own, `N` and `D`; besides them at most two are in use at a time, `a` and `b`.
+
+| | Slice | Size | Seed, protocol | Holds | Builder | Machines | Separate check | Needs |
+|---|---|---|---|---|---|---|---|---|
+| W0 | The walk as it stands today | M | no | `scripts/oneapp/` (new), `examples/tasks/` (new) | lighter; the walker is a fresh agent | `N`, `D` | no | nothing |
+| P1 | The first page at release 12, and the application page as today allows | S | no | `docs/getting-started.md`, `docs/an-application.md` (new) | lighter | none | no | W0.0 |
+| I | A node that holds data | M | no | `scripts/first/install`, `scripts/first/bundle.sh`, `scripts/home-trial/install.sh`, one error string in `internal/agent/volume` | lighter | `a` | **yes**: install never writes to a disk that holds anything | W0 |
+| B | Backups pointed with one command | S | no | `internal/cli/backuptarget.go` (new), `cmd/nextgen/backuptarget.go` (new) | lighter | `a`, `b` | with R | I |
+| R | Yesterday's data, by one command | M | no | `internal/cli/volumerestore.go` (new), `cmd/nextgen/volumerestore.go` (new); `internal/api/volumes.go` and `internal/admission/frombackup.go` only if the second way is taken | **strongest** | `a`, `b` | **yes**: nothing is lost by a restore, and nothing of another tenant is touched | B |
+| C | A credential rotated by one command | S | no | `examples/tasks/` (after W0), `scripts/rotate.sh` (new), `internal/cli/secret.go` (its last lines only) | lighter | `b` | **yes**: the password reaches no output and no log | W0 |
+| X | One command says what is wrong | S | no | `internal/cli/problems.go` (new), `cmd/nextgen/problems.go` (new) | lighter | none (fake nodes) | no | W0 |
+| U | An upgrade that says what it is, and pulls first | M | no | `internal/cli/write.go`, `internal/cli/applywait.go`, `internal/cli/nodes.go`; `internal/agent/agent/exe.go`, `internal/agent/image` | lighter for the printing; **strongest** for the node's order | `b` | no | W0 |
+| D | Another device | M | no | `internal/agent/gateway`, `internal/derive/routes.go`, `internal/cli/authority.go`, `scripts/device.sh` (new) | **strongest** | `N`, `D` (free between the walks) | **yes**: the root's constraint in a real browser; a code opens only the browser it was shown in; port 80 serves the root and nothing more | W0 |
+| M | The cost, measured | M | no | `scripts/measure.sh`, `scripts/measure_report.py`, `scripts/measure-app.sh` (new) | lighter | `a`, `b` | no | W0.0; again after U and R |
+| S | Seed changes, gathered | S | **yes, if any** | `internal/kinds`, `internal/release`, `internal/controllers/diagnoses.go` | **strongest** | none (fake nodes) | only if a new diagnosis makes a safety claim | W0's row |
+| P2 | The pages, with every fix | S | no | `docs/getting-started.md`, `docs/an-application.md` | lighter | `N`, `D` | no | every fix |
+| W1 | The walk repeated | S | no | `scripts/oneapp/` (the row only) | the walker is a fresh agent | `N`, `D` | no | P2 |
+| F | The largest avoidable cost, fixed | S or M | not known | named by M | named by M | `a` | no | M |
+
+**Side by side.** W0 runs first and alone, with P1's draft of the first page beside it, which needs no machine. After W0, six builders at once: I, C, X, U, D and M's tooling. None shares a package with another: I holds the install scripts; X, B and R each add their own two files to `internal/cli` and `cmd/nextgen`, where each mode registers itself from its own file (as `cmd/nextgen/controllers.go:8` does); U holds three existing files of `internal/cli` and the node's instance code; C holds the example and one existing file of `internal/cli` that no other slice holds; D holds the gateway and the route's plan lines. B waits for I, and R for B. S, if it exists, goes before all of them. **W0's row may reorder this**: the supervisor ranks the fix slices by the hints, the implementation details and the minutes each would remove, and says in the plan's build log what moved and why.
+
+**Machines.** W0 uses `N` and `D`. Then I on `a`; C and U share `b`, one after the other; D on `N` and `D`; M on `a` and `b` once I and C are off them. Then B and R on `a` and `b`. Then P2 and W1 on `N` and `D`, made clean again. Never more than `a` and `b` besides the walk's two.
+
+### W0. The walk as it stands today
+
+It changes nothing in the product. It exists so that every later slice is judged by the row it changes.
+
+- **Built.**
+  - `examples/tasks/`: the harness's own declaration of the application, in TypeScript, the first of an application with data in this tree. The walker never sees it. The hints, the checks and slice M use it.
+  - `scripts/oneapp/walk.sh`: prepare, as `scripts/first/measure.sh` does (refuse a machine that is not clean, build the bundle, copy it, write the brief), for two machines; `--check`, the harness's own check of each task; `--break N` and `--mark`, the changes the harness makes before tasks 8 and 9.
+  - `scripts/oneapp/m` (the node, `--device`, `--local`, `--hint N`, `--task N` to mark where a task begins), modelled on `scripts/first/m` and writing the same `steps.tsv` with one more column, the task.
+  - `scripts/oneapp/b`, the browser's five verbs, and its install on `D`.
+  - `scripts/oneapp/fill.py`, the generated data through the application's API, with a fixed seed so that two walks hold the same data.
+  - `scripts/oneapp/hints/1.md` to `9.md`, each written from a script that passes and naming it.
+  - `scripts/oneapp/score.py`, the row and the three lists, using `scripts/first/score.py`'s rules for commands, files, copied values, retries and guesses unchanged.
+  - `scripts/oneapp/target.sh`, the backup target on `D`, from `scripts/home-trial/backup-target.sh target up`.
+- **Done when:**
+  - `PASS W0.0 the application starts in the Sandbox class from the harness's own declaration: both workloads ready, a task written through its API from the node is read back after both workloads were restarted, and what the declaration had to say that the compose example does not is listed`
+  - `PASS W0.1 a headless browser on the device loads the private page by its name over HTTPS with no certificate warning, is shown a code, and reaches the application once the code is admitted; each thing a browser did that curl did not is listed`
+  - `PASS W0.2 a fresh agent given the public documents, the task card and the hint sheet attempts every task; steps.tsv has a line for each command and each hint`
+  - `PASS W0.3 the harness's own check says done or not done for each task, with none of the walker's commands`
+  - `PASS W0.4 the row is printed for each task and in total: commands, files, copied, retries, guesses, looks, hints, concepts, details, manual, minutes`
+  - `PASS W0.5 the three lists are printed: each hint with its task, each concept with the task that first needed it, each implementation detail with its command`
+  - `PASS W0.6 every place a secret's value appeared in a command, a written file or an output is listed, or none did`
+- **The break.** After the walk, the harness applies a digest that does not exist to the server. W0.3 then says tasks 3 to 9 are not done, and names the workload. Put back, it passes.
+- **Invariants.** The walker is given nothing but the public documents, the bundle, the task card, the compose example, the storage's address and credential, and its three commands. The check uses none of the walker's commands. A row is never edited after its run.
+- **Could go wrong.** The application needs something no declaration can give today. **Fallback:** the builder says what, the supervisor takes the fallback application (needs-owner 4), and W0.0 runs again. The agent cannot be started from a script: the script prints the brief and the folder, as `scripts/first/measure.sh` does.
+- **Not in this slice.** Any change to the product. W0.0 and W0.1 are the builder's, with the source in hand, and are not a walk.
+
+### P1 and P2. The pages
+
+- **P1, built.** `docs/getting-started.md` at release 12: the bundle's name, the banner (what is still not there: a name in DNS, passkeys), and "In a browser" rewritten from W0.1, with what a browser did. `docs/an-application.md`, first draft, telling the truth about today: each section gives the commands that work now, from W0's hints, and a box at its top says what is not yet one command.
+- **P2, built.** Both pages with every fix that merged, each command copied from a run on `N` and `D`, and the two tables: "Measured walks" and "What it costs".
+- **Done when:**
+  - `PASS P.1 every command in a command block of both pages was run as written on clean machines, and the page holds none that was not`
+  - `PASS P.2 the first page's path is still twelve steps with no data, and its measurement's selftest passes`
+  - `PASS P.3 each section of the application page was reached with only the sections above it`
+- **The break.** One command on the application page is changed by a word; P.1 fails and names the block.
+- **Not in these slices.** A design decision. A change the pages need in `docs/design.md`, `CONTEXT.md` or an ADR is listed under "For the documents" and made in the documents pass.
+
+### I. A node that holds data
+
+- **Built.** Decision 4. `install --data DISK` and `--data file:SIZE`; LVM and restic added and recorded; the group made, named and recorded; the agent started with it; a second run of install with `--data` on a cluster that runs adds data and restarts only the agent, whose instances come back. `remove` and `remove --purge` say what they leave: the group and every logical volume. The node's words for a volume it cannot make name the install command, not the agent's flag.
+- **Done when:**
+  - `PASS I.1 on a machine installed with no --data, a declared volume leaves its workload not started with one line that names the install command which adds data`
+  - `PASS I.2 install --data DISK on that running cluster: the page is still served, the volume is made, and Postgres starts on it`
+  - `PASS I.3 a disk with a partition table, a filesystem, a mount or a volume group of another name is refused, named, and not written to: its first and last mebibyte are unchanged`
+  - `PASS I.4 --data file:SIZE: the same as I.2 on a machine with one disk, and after a reboot Postgres is back on its data with no command`
+  - `PASS I.5 remove --purge leaves the volume group and its volumes, and says so; a second install with the same --data serves the same data`
+- **The break.** The check for a filesystem signature is removed; I.3 fails on the disk with a filesystem, before anything is written, because the step compares the disk's bytes itself.
+- **Separate check.** One short pass at I.3's claim: a disk that holds anything is never written, by any order of flags, a second run, or a device named by a link.
+- **Not in this slice.** A choice of group name, a second group, growing a group, thin volumes.
+
+### B. Backups pointed with one command
+
+- **Built.** Decision 5.
+- **Done when:**
+  - `PASS B.1 backup target set, given an address, a credential file and an authority file, prints its plan and then every volume has a backup at the target; no value of the credential is in the command, its output or the store's log`
+  - `PASS B.2 the store's own backup goes to the same target at its next run, with no file edited by hand`
+  - `PASS B.3 backup list --volume NAME prints each backup's identifier and time, newest first, with no address, repository name or key file given`
+  - `PASS B.4 a target on the cluster's own machine is refused in words that say why`
+- **The break.** The command skips the store's own settings; B.2 fails with the journal's line that the store's backup was skipped.
+- **Not in this slice.** Setting up the storage. A second target. A target that is not restic's REST server.
+
+### R. Yesterday's data, by one command
+
+- **Built.** Decision 7.
+- **Done when:**
+  - `PASS R.1 volume restore --plan, for two volumes and a time, names the backup of each with its time and the gap between them, the workloads that stop, and what is lost; it changes nothing`
+  - `PASS R.2 the restore: a row deleted after the time is back, a row written after the time is gone, a file in the second volume has the bytes it had then, and Postgres starts with no command`
+  - `PASS R.3 the copy that was there is set aside on the node, and the command's last lines say where and how long it is kept`
+  - `PASS R.4 no backup is ordered between the hold and the lift, and the first backup after the lift is of the restored data`
+  - `PASS R.5 a time before the oldest backup is refused, and nothing stops`
+  - `PASS R.6 killed between the hold and the lift, the command run again finishes the same restore and does not start a second`
+- **The break.** The hold is left out; R.4 fails, with a backup ordered while a volume was being made.
+- **Separate check.** One short pass with B: a restore loses nothing but the writes after the time; it touches no volume it was not given and none of another tenant; a credential or key appears in no output.
+- **Not in this slice.** A restore to a point between two backups. A dump. A restore onto another machine, which `scripts/lose-the-machine.sh` shows.
+
+### C. A credential rotated by one command
+
+- **Built.** Decision 6: the database's start command in `examples/tasks/`, and `scripts/rotate.sh`, which shows it on a real Postgres. No new command. `secret generate` and `secret set` end by naming the workloads that restarted and the version each now runs, if they do not already.
+- **Done when:**
+  - `PASS C.1 one command, secret generate, on a running application with real Postgres: both workloads restart, the application reads and writes after it, and Postgres refuses the old password`
+  - `PASS C.2 the plan of that command, shown first with --plan, names the workloads that restart and writes nothing`
+  - `PASS C.3 no value of either version is in the command, its output, either instance's output as the API serves it, or a file outside an instance`
+  - `PASS C.4 the old version is kept, and the output gives the command that destroys it`
+  - `PASS C.5 the database's volume put back as it was before the rotation, the database starts, takes the present password, and the application reads and writes`
+- **The break.** The password step is taken out of the database's start command; C.1 fails, the application refused by its database.
+- **Separate check.** One short pass at C.3: the value in the instance's output, in Postgres's own log, in the process list as another workload of the tenant could see it.
+- **Not in this slice.** A rotation on a timer. A person's or the owner's token: `token add` and `token remove` do that today, and the page says how. A database that is not Postgres.
+
+### X. One command says what is wrong
+
+- **Built.** Decision 8.
+- **Done when:**
+  - `PASS X.1 with three workloads broken three ways, problems lists three lines, each with its code, its object, since when and its help, and exits 5`
+  - `PASS X.2 with nothing broken it prints one line and exits 0`
+  - `PASS X.3 a credential scoped to one tenant lists that tenant's and is refused another's, as every read is`
+- **The break.** The command lists stored diagnoses without asking whether each is open; X.2 fails, listing one that ended.
+- **Not in this slice.** New wording for any diagnosis (decision 11).
+
+### U. An upgrade that says what it is, and pulls first
+
+- **Built.** Decision 9. Also the plan of a change to one environment value prints that value's line and not the whole map twice.
+- **Done when:**
+  - `PASS U.1 the plan of an image change prints the old and the new digest, and for a tag says nothing records which image ran`
+  - `PASS U.2 view workload prints the digest that runs`
+  - `PASS U.3 on a real node, during an image change of a workload with a volume, the old instance answers until the new image is unpacked; the seconds it did not answer are printed, beside the same change before this slice`
+  - `PASS U.4 an image that cannot be pulled leaves the old instance answering, with R0101 open and apply --wait ending 5`
+  - `PASS U.5 apply --wait on a change waits for the new revision and ends converged`
+- **The break.** The node stops the old instance first, as today; U.4 fails, the application not answering.
+- **Not in this slice.** Two instances at once. Rollback. Resolving a tag to a digest in the store, which would need the seed.
+
+### D. Another device
+
+- **Built.** Decision 10. The plan of a route names the address of the root and its fingerprint, and gives the hosts line as today. `scripts/device.sh` drives the browser on `D` through the whole of the device path, with its own commands.
+- **Done when:**
+  - `PASS D.1 the device fetches the root from the gateway on port 80, and its fingerprint is the one authority root prints; any other path on port 80 with no route gets 404`
+  - `PASS D.2 with the root trusted and the hosts line added, the browser loads the application with no warning, is shown a code, and after admit reaches the application with no further command`
+  - `PASS D.3 a second browser profile that types the first one's code is not signed in`
+  - `PASS D.4 the application works through the gateway in the browser: its own sign-in, a page that updates, an upload of 5 MiB and its download`
+  - `PASS D.5 after a reboot of the node the same profile opens the application with no command`
+- **The break.** The root the gateway serves is another cluster's; D.1 fails on the fingerprint.
+- **Separate check.** One short pass: a certificate for a name outside the cluster's domain, signed by the same root and served from the node, is refused by the browser that trusts the root; the code page gives nothing to a browser that was not shown the code; port 80 serves nothing but the root and the redirect.
+- **Could go wrong.** The browser does not enforce the constraint. Then decision 10 is withdrawn, the root stays a copied file, and the page says what trusting it means.
+- **Not in this slice.** A name a phone can resolve (needs-owner 1). Passkeys. A phone.
+
+### M. The cost, measured
+
+- **What is measured.** With `scripts/measure.sh`, from outside, changing nothing:
+  - **Memory**, for each of: the server, the agent, the gateway, the supervisors (one for each instance), each sandbox by its cgroup (which holds gVisor's own share and the application's), and so the database, the cache and the application apart; and what the machine has left. Added: PSS beside RSS, so that pages shared between processes are counted once.
+  - **CPU**, as a share of one core, for the same.
+  - **Disk**: the store and its log, the image cache (the blobs and the unpacked roots), each volume's size and what is used of it, the room a snapshot takes during a backup, restic's own cache, the journal. And its growth.
+  - **Seconds not answered**, from the prober on `D`, for each of: a restart of the server, of the agent and of the gateway; a reboot; a change of one setting; an image upgrade.
+- **The states**, half an hour each, on the documented machine (2 CPUs, 2 GiB, 20 GiB and a data disk): the install at rest with nothing declared; with the application at rest; with the application under use (from `D`: one browser session that loads and edits, and the API at one request a second); with the application and five more from the sweep's "as they are" and "named change" tables (Valkey as the application's cache, ntfy, copyparty, mosquitto, a static page); during a backup of both volumes after the fill; during each restart above. Added to the tool: a sample every ten seconds from a note until ten minutes after it, where today it samples every five minutes.
+- **Where the figures go.** `scripts/measure-app.sh` runs the states in order and prints one table; it goes into the application page as "What it costs" and into this plan's build log. The samples stay outside the repository, as the tool already insists.
+- **Done when:**
+  - `PASS M.1 the sampler's first sample on a real install has a figure for every component, with no empty field`
+  - `PASS M.2 the table: memory, CPU and disk for each component in each state, and what the machine has left`
+  - `PASS M.3 the backup: its seconds, its bytes sent, the largest memory of the agent and of restic during it, and the room its snapshot took`
+  - `PASS M.4 the seconds not answered, for each restart, the reboot, the setting and the upgrade`
+  - `PASS M.5 the three largest costs that could be avoided are named, each with its figure and what would remove it`
+- **The break.** The sampler is pointed at a cgroup path that does not exist; M.1 fails naming the empty field.
+- **Limits, known now.** One run of each state. Half an hour is not a day: growth by the day is a guess from it. One machine size. The load is made up.
+- **Not in this slice.** Any fix. The store's commit rate. A second node.
+
+### S. Seed changes, gathered
+
+Only if W0's row asks (decision 11). Then: every change to the seed that the fix slices need, in one slice, first and alone, on release 12, with its pin moved once and `scripts/release-12-shapes.sh` and `scripts/carry-forward.sh` run. The supervisor allots each code. What it would hold is not known until W0; the candidates are in decision 11.
+
+- **Done when:** `PASS S.1 release 12's seed pin is the new one, a release 11 store is carried forward in one finalize entry, and each new or reworded diagnosis is raised by a fake node in the words the plan gives`
+- **The break.** One reworded help put back; S.1 fails on the words.
+
+### W1. The walk repeated
+
+A fresh agent, clean machines, the pages of P2, the same task card, the same data, the same hint sheet.
+
+- **Done when:**
+  - `PASS W1.1 a fresh agent given the two pages and the task card reaches the end of every task, each checked by the harness`
+  - `PASS W1.2 the row, beside W0's: hints none, implementation details none, guesses none, or the row and what would bring each to none`
+  - `PASS W1.3 no secret's value appeared in a command, a written file or an output`
+  - `PASS W1.4 what is still not shown is printed by name: a phone, a person, a restore on another machine`
+- **The break.** The application page's section on backups is removed from the walker's copy; W1.2 fails with a hint taken in task 2.
+- **Invariants.** A row is never edited after its run. The walker is not the agent of W0.
+
+### F. The largest avoidable cost, fixed
+
+- **Done when:** `PASS F.1 the cost M.5 named first is measured again by M's own table after the fix, and the table prints its figure before and after`
+- **The break.** The fix is taken out; F.1 prints the figure it had before.
+
+Named by M.5, so its size and its files are not known. Candidates from reading, none measured: the seconds an upgrade is down for its pull (slice U removes it); the server's memory, which grew from 35 to 61 MiB over 1,000 applies in one earlier reading (`plans/home-trial.md:3062-3066`); one supervisor process for each instance; two copies of an image on disk, the blobs and the unpacked root. One slice, with the figure before and after from M's own table. If it would touch a deferred subsystem, it is written down for the rewrite and not built.
+
+## What could go wrong
+
+1. **The walk flatters the path.** An agent reads usage text faster and more exactly than a person, and never mistypes a code. **Guard:** the counts are of what was typed and learned, not of how hard it felt; the row keeps "not walked by a person" until one walks it (needs-owner 6).
+2. **A restore undoes a rotation.** A database's passwords are in its volume. Restoring yesterday's volume after today's rotation brings back yesterday's password, and the application, on the new version, is refused. **Guard:** the database sets the present password at every start (decision 6), and C.5 shows it; the plan of a restore says when a secret that the volume's workloads run has changed since the backup; the old version is kept. A database declared without the pattern is not guarded, and the page says so.
+3. **The application is the problem, not the platform.** An application that will not start as its own user, or binds IPv4 only, costs the walk its first day. **Guard:** W0.0 runs before any walker, and a fallback is named.
+4. **Hints leak the answer to later tasks.** **Guard:** each hint is one command or one fact for its own task; the scorer prints which hint preceded which command.
+5. **Install writes to the wrong disk.** It is the one step in this plan that can destroy data on a real machine. **Guard:** decision 4's checks, I.3, its separate check, and the walk's machines hold nothing.
+6. **The root served on port 80 is trusted without the comparison.** **Guard:** the name constraint, tried in a real browser before decision 10 stands; the comparison is a counted manual step on the page.
+7. **A registry refuses an anonymous pull** on the day of a walk, as it did late in the image sweep. **Guard:** the walk's images are pulled once by W0.0 and their digests are fixed; a refused pull is reported as the registry's, with R0101's own words.
+8. **The measurement measures the test machine.** A nested machine's disk and CPU are not a household's. **Guard:** the table says what it ran on; memory and disk sizes carry over, seconds less so.
+9. **Six builders in `internal/cli`.** Each holds its own new files, but a shared helper is tempting. **Guard:** a slice that needs a line in another's file says so in its hand-back and the supervisor makes it at the merge.
+
+## What this plan does not do
+
+- **Nothing in the deferred subsystems**: a GPU, the MicroVM class, WASM, a general scheduler, the store's throughput, more what-if, and the long tail of images beyond what this one application needs. Each waits by the owner's word, and none is on the path of one application on one machine.
+- **No second node.** The application, its database, its volumes, the gateway and the control plane are on one machine. Another device is a browser and a place for backups, not a node.
+- **No real data, no real credential, no real name.** Every value is generated on a test machine. The name is under the cluster's own domain. No DNS credential and no identity provider is used.
+- **No change to the standing install.** Release 12 is open and the standing install is not raised by this plan.
+- **A lost machine.** `scripts/lose-the-machine.sh` shows it on two machines. The walk does not, since it needs a third machine and storage that outlives two (needs-owner 5).
+- **A name that resolves by itself**, passkeys, and a phone. Described on the page; not built here unless the owner says (needs-owner 1).
+- **An outside identity provider.** The built-in sign-in by an admitted code is the one walked.
+- **Rollback, two instances during a change, a dump on a schedule, a restore between two backups.**
+- **A second application walked.** The measurement runs five more workloads for their cost and does not operate them.
+
+## What needs the owner
+
+Nothing here stops W0. Each has a default that is taken if nothing is said.
+
+1. **A name a phone can resolve.** Nothing in the build answers a query for a route's name, and a phone has no hosts file. To build it is a small DNS answer on the node for the cluster's own domain, and the home's resolver pointed at it for that domain. **Default: not built.** The page gives the hosts line for a laptop and says a phone needs a record at the home's own resolver.
+2. **The root fetched from the gateway over plain HTTP** (decision 10). **Default: built, if a real browser enforces the root's constraint; withdrawn if not.**
+3. **A node's data on a file when the machine has one disk** (decision 4). **Default: both forms built; the page's path names a second disk, and a box gives the file form with its cost.**
+4. **The application.** **Default: Vikunja.** If it will not start with a change a declaration can make, the fallback is Immich's server without its machine learning, on a machine of 4 GiB, and the row says the documented size was exceeded. The "several" of the measurement are from the sweep's tables and do not include Immich.
+5. **A lost machine in the walk**, as a tenth task on a third machine. **Default: no.** The script that shows it stays the showing.
+6. **A person's walk.** Half an hour of the owner with a phone and the two pages would say more than a second agent. **Default: not asked for.** The row says "not walked by a person".
+7. **Seed changes** (decision 11). **Default: none, unless one is among the three worst things W0 finds; then slice S, and the supervisor allots the codes.**
+8. **A database that sets its own password at every start** (decision 6), in place of a new rotation command. **Default: taught on the page and in the example, with no new command; the old version of a secret is kept until a person destroys it.**
+9. **The load that counts as realistic use** (slice M). **Default: one browser session and one API request a second for half an hour, on data of 1,000 tasks and 20 MiB of files.**
+
+## For the documents
+
+Lines for the documents pass, each when its slice is shown and not before.
+
+- **`AGENTS.md`**, first paragraph, now: "Planned and not built: one application operated from a clean machine by a reader of the public pages (`plans/one-application.md`): installed, opened from another device in a real browser, changed, upgraded, a credential rotated, a broken deployment repaired, yesterday's data brought back, and the whole install's cost measured." Layout line: `docs/an-application.md   The written path from the first page to an application with data, each section walked as written.` when P1 lands.
+- **`docs/intent.md`**, "In the author's words", 12 December 2026: the goal and its limits, word for word, as at the head of this plan. "What changed": "**12 December, evening.** The unit of progress changed from a feature built to an application operated: one household application with data, run by someone who reads only the public pages, with what they type and learn counted and the install's cost measured."
+- **`docs/build-plan.md`**: an entry after release 12's, "One application, operated", with the slices built and the two rows; and under "Direction", that progress is also counted by the row of the walk.
+- **`docs/getting-started.md`**: the banner at release 12; "In a browser" from a real run; "Next" points at the application page first.
+- **`docs/design.md`**: principle 6, where a first volume needs install to be told where data goes (decision 4). "Access" or the sign-in section, for the root served by the gateway (decision 10). The secrets section, for a database that takes its password from the secret at every start (decision 6). The volumes and backups section, for a restore in place by time (decision 7), and the order of pull and stop at an image change (decision 9).
+- **[ADR 0025](../../../docs/adr/0025-sign-in-and-route-reach.md)**: the root fetched from the gateway, and what a real browser was seen to do with its constraint, its cookies and the code page.
+- **[ADR 0006](../../../docs/adr/0006-volume-classes.md)**: a Pinned volume restored in place, by time, with the present copy set aside. **[ADR 0029](../../../docs/adr/0029-secrets.md)**: rotating a secret that a database also holds, by the database's own start.
+- **`CONTEXT.md`**: no new term is planned. "Restore" gains the case of a running cluster if it does not have it; "Rotate" is added only if decision 6 stands.
+
+None is changed by this plan.
+
+## Not verified
+
+Nothing was run but the build of the binary and its usage text. What reading could not settle:
+
+- **Whether Vikunja starts in the Sandbox class**: its user, its listener's address family, what it writes outside its files folder, how long its first migration takes against `ready_within`. Its settings were read from its own documentation on 12 December 2026; its image was not pulled.
+- **Under which diagnosis a person reads the node's words when a volume is declared on a node with no volume group.** The node's side was read (`internal/agent/agent/exe.go:302-308`); that it surfaces as R0112 is an inference, and no script runs the case.
+- **Whether `apply --wait` on a changed workload has ever run end to end.** The code follows changed workloads; no script calls it on a change.
+- **Which diagnosis opens when an application cannot reach its database**, for a wrong password and for a missing call. Not run by any script.
+- **What happens when a volume fills.** No code for it was found.
+- **Whether the Postgres image the examples use lets its own start command change a role's password over the local socket with no password**, which decision 6 rests on. *Inference* from the image's documented behaviour; `examples/postgres/backup.sh:51` starts a throwaway Postgres with `-A trust`, which is not the same case.
+- **Whether `from_backup` with `replacements` raised makes a present volume again on a real node.** Admission reads as accepting the pair in a person's changeset; `volume replace` itself refuses while the node holds the volume; what the node then does with the copy it holds was not read.
+- **Whether a volume declared again under the same name writes to the same repository** as before, or starts a new one.
+- **Whether the node can pull a new image while the old instance runs** with no change to the node protocol. The order was read in `internal/agent/agent/exe.go`; what the control plane sends at a change of generation was not traced.
+- **Whether a bundle install run again keeps a volume group set by hand.** `scripts/home-trial/install.sh:524-526` writes the setting from its flag each time, which suggests not.
+- **Anything a real browser does**: the code page's reload, the cookies across the two hosts, the root's name constraint, a name under `.internal` typed with no scheme, HTTP/2, a WebSocket through the gateway from a browser.
+- **How a phone would trust the root**, on any system. The steps on the page will come from each system's documentation and will not have been run.
+- **What `nextgen waits` prints.** It is in the usage text and was not read.
+- **Every figure of cost.** The sampler has never met a real install (`plans/home-cluster.md`, "Build log: measuring an install", Limits).
+- **Where the ADRs speak of a restore in place or of rotation.** Their titles were read (0006, volume classes; 0029, secrets); their text was not.

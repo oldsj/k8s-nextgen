@@ -139,7 +139,9 @@ type target struct {
 }
 
 // mendable are the diagnoses another start can mend, which the wait does not end at while the
-// workload is inside its ready_within, counted from the first start it watches. One code:
+// workload is inside its ready_within, counted from the first start it watches. Two codes:
+// R0119, which stands in R0102's place when a declared call was removed since the workload was
+// last ready and may name a removal that is not the cause; and
 // R0102, a process that exits before it was ever ready, as a server does whose database does
 // not answer yet; nothing in a declaration orders two workloads' starts, and the node starts
 // it again after its backoff. Every other diagnosis ends the wait at once, as before:
@@ -154,7 +156,7 @@ type target struct {
 //   - R0105, R0107 and R0110: they open only once the process has run its ready_within, so
 //     the time the wait would give is already spent;
 //   - R0111, R0113, R0117 and R0118: a node, a hold or a path, which a start does not change.
-var mendable = map[string]bool{"R0102": true}
+var mendable = map[string]bool{"R0102": true, "R0119": true}
 
 // waitOutcomes reads each outcome of the changeset res committed until it is decided, and
 // prints how it ended. It returns the exit code.

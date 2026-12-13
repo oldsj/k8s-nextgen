@@ -624,7 +624,11 @@ var SeedPins = map[int]string{
 	// and reads no outcome, which would be a cycle (P0801). A release 12 store is carried
 	// forward in one finalize entry. Release 12 is taken, so its pin above does not move;
 	// release 13 stays open, amended in place, until an install that keeps its store takes it.
-	13: "sha256:2eee7aca4033e3c55d7308133313da23cfa6a92add8ed669fe2cafdd65329ec0",
+	// Amended in place by slice D (plans/release-13.md, "Build log: D"): controller:diagnoses
+	// also reads instance.last_end, to find the workload's last ready generation without its
+	// outcomes. S0's pin was
+	// sha256:2eee7aca4033e3c55d7308133313da23cfa6a92add8ed669fe2cafdd65329ec0; no install took it.
+	13: "sha256:bf954081563a77c1fcd6487ee57117bc92a9666dca636816141fc1a57596ba2f",
 }
 
 // SeedHash is "sha256:" and the hex SHA-256 of the seed's canonical form.

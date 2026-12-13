@@ -618,7 +618,9 @@ func SeedDeclarations() []Declaration {
 				rd("workload", "self", false, append([]string{FieldAny, FieldState, "ready_within", "calls", "hold", "cut_off"}, copied...)...),
 				// A workload that is made or goes is read by the workloads that call it.
 				rd("workload", "referrers:workload.calls", false, FieldState),
-				rd("instance", "field:workload", false, FieldState, "generation", "state", "placement", "node"),
+				// last_end (release 13, R0119): each end the instance recorded says whether that
+				// generation was ever ready and for how long, from its history.
+				rd("instance", "field:workload", false, FieldState, "generation", "state", "placement", "node", "last_end"),
 				rd("instance", "field:workload/referrers:workload.calls", false, FieldState, "generation"),
 				rd("placement", "field:workload", false, append([]string{FieldState, "workload_rev"}, copied...)...),
 				rd("diagnosis", "field:target", true, FieldState, "target", "target_rev", "code", "state"),
@@ -636,10 +638,11 @@ func SeedDeclarations() []Declaration {
 			// R0118 (release 12): an instance has no path to a node it needs, from the session's
 			// record read as the node.session observation (plans/release-12.md, decision 12).
 			// R0119 (release 13): a changeset removed a declared call and the workload has failed
-			// since (plans/release-13.md, decision 18), from the workload's history of calls and
-			// its placements, read above. It does not read the workload's outcomes, as the plan
-			// has it: controller:outcomes reads diagnosis, so a read of outcome here is a cycle
-			// (P0801) and no order can be derived ("Build log: S0").
+			// since (plans/release-13.md, decision 18), from the workload's history of calls, its
+			// instance's history of generations and recorded ends (last_end, above) and its own
+			// diagnoses, read above. It does not read the workload's outcomes, as the plan has it:
+			// controller:outcomes reads diagnosis, so a read of outcome here is a cycle (P0801)
+			// and no order can be derived ("Build log: S0", "Build log: D").
 			Diagnoses: []string{"R0101", "R0102", "R0103", "R0104", "R0105", "R0106", "R0107", "R0108", "R0109", "R0110", "R0111", "R0112", "R0113", "R0114", "R0115", "R0117", "R0118", "R0119"}},
 		{Name: "retirement", Runs: RunsRuntime, ActsOn: []string{AnyKind},
 			Reads: cat(

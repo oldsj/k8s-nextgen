@@ -891,3 +891,178 @@ Release 13's node backs up a set's volumes at one instant: it freezes them for t
 - Check a set's room from the group's figures, added up in the order the snapshots are taken. `lvcreate -L` larger than the room is reduced without a refusal.
 - A frozen filesystem blocks a process's exit as well as its writes. A test that fails while something is frozen must thaw before it stops anything.
 - A set needs one run with members, each with its own report and withdrawal. Keying the node's runs by run and volume, not by run alone, made that possible without a new message.
+
+## Build log: D
+
+Slice D, a removed call diagnosed (R0119), built on `d2c4fc4`, on a laptop with one fake node and with no node half. `controller:diagnoses` takes a workload that is failing and finds a declared call that a changeset removed since the workload's last ready generation. It then opens R0119 in place of R0102, R0104 or R0105. It works from the store alone. Nothing on the node is read, and no path out of a sandbox is added. The alternative, the node reporting a name asked for, is not built.
+
+### What was built
+
+- **The rule** (`internal/controllers/diagnoses.go`: `removedCall`, `lastReadyStart`, `execOf`, `openAt`, and two places in `reconcileDiagnosis`):
+  - A **removal** is a revision of the workload whose `calls` lack a name that its previous revision had. Its changeset, writer and commit time are that revision's. Only the newest removal of each name is read.
+  - The **other workload** is the one with that name in the caller's own tenant at the previous revision, found by identity. A removal **stands** while the name is still missing from `calls` and that object is live. A workload deleted and declared again under the same name is another object, so the removal does not stand.
+  - The **last ready generation** is read without the workload's outcomes (P0801, "Build log: S0"). It is the newest generation of the workload's instance, placed after the oldest removal, that the instance's history shows ready for the settle time an outcome waits. The history shows a generation ready in one of three ways:
+    1. **An end the instance recorded** says `ever_ready` is true and `max_ready_for_ms` is at least the settle time. The end is in `last_end`, which is written at an exit, a loss, a lift, a hold or a job done.
+    2. **The current generation** has no recorded end yet, and a counted end or report in this run says so.
+    3. **A generation replaced by a new revision while it ran** records no end. It stands in for the outcome its changeset converged when three things hold: its last row is `placed`, it ran for its `ready_within` and the settle time on the running clock, and no diagnosis of the workload was open when the next generation was placed.
+  - **R0119 opens** when R0102, R0104 or R0105 is the candidate, the workload is not held, and a standing removal falls after the start of the last ready generation. It opens in place of that code, and names the newest such removal:
+    - `other`, the workload the call named;
+    - `changeset`;
+    - `by`, the writer's name;
+    - `at`, the commit time in UTC;
+    - `failing`, the replaced code and its first line, as in `R0102: d1-app exits on start: code 1 after 0.1 s, before it was ever ready`.
+  - **R0119 ends `lifted`** once a removal since the last ready generation exists and none stands: the call is declared again, or the other workload is gone. It ends whatever the damping bucket holds, as R0113's lift does, then spends one from the bucket. What the node reports next then opens, or does not, by the rules of before.
+  - **R0119 ends `ready`** by the ready path of before, but only once the generation has reported ready for the settle time. Until then it waits for a report (`waitReport`) and stays open. A job that exits 0 ends it at once, as before.
+  - **It ends `retired`** with the workload, by the path of before. While it is open, a different candidate code, such as R0101 or R0107, replaces it by the rules of before.
+- **One new read** (`internal/kinds/controllers.go`). `controller:diagnoses`' read of the workload's instance by `field:workload` gains `last_end`, and the comment on R0119 says what it reads. Nothing else in the seed changes. R0119's six facts are as S0 wrote them, and each is filled.
+- **The seed pin** (`internal/kinds/release.go`). `SeedPins[13]` is set anew, and its comment gains three lines.
+- **Explain and problems: no change.** Both render a diagnosis from the seed's declaration (`internal/view/explain.go`, `internal/cli/explain.go`), so R0119 prints as any diagnosis does. `internal/controllers/explain.go` was not touched.
+- **Group D** is in `scripts/release-13.d/removed.sh`, new, and runs alone. It does not create the driver `scripts/release-13.sh`. The driver's line for group D is for the supervisor at the merge.
+
+### Differences from the plan, and why
+
+- **The last ready generation comes from the instance's history, not from outcomes.** Decision 18 reads it "from its outcomes and its placements". S0 found that a read of `outcome` by `controller:diagnoses` is a cycle (P0801). The fewest new reads that find it are one field, `instance.last_end`. The controller already read the rest: the instance's generations and states, the workload's history of `calls`, its own diagnoses and the running clock. The cost is clause 3, a stand-in, and what it misses is listed below.
+- **R0119 opens only in place of a candidate R0102, R0104 or R0105.** It never opens with `failing` "not ready". Decision 18 also opens it on a workload that "is not ready" with no such code. In this build, a workload that is not ready and has no such code has evidence that is not yet judged: it is still starting, within `ready_within`, or unknown. R0119 there would race R0105. So the words "not ready" are never written.
+- **The ready end does not check that the generation started after the removal.** Decision 18 says "ready once a generation started since the removal has stayed ready". R0119 can stand in for R0105 on a generation placed before the removal, one that was ready and then stopped answering. If that generation is ready again, the plan's rule would keep R0119 open on a ready workload. Here it ends `ready` after the settle time.
+- **The lifted end does not wait for the bucket.** The plan does not say. It is a person's change, as R0113's lift is.
+
+### Shortcuts
+
+- **The instance's history and the workload's are read whole.** This happens at each invocation for a workload that fails with R0102, R0104 or R0105, or that has R0119 open. A workload that fails in a loop has a generation for each start, so its history grows with each failure. Not measured.
+- **The settle wait before the ready end is a report wait,** not a declared due time (`Due`), as `controller:outcomes`' own settle wait is.
+- **`apply --wait` treats R0119 as a failure, not as something a later start may mend.** Its list of mendable codes (`internal/cli/applywait.go`, `mendable`) names only R0102. A wait on a changeset whose start fails with R0119 ends at once, where with R0102 it waits. That file is not this slice's; it is named for the supervisor.
+
+### Pins
+
+- Release 13's seed: `sha256:bf954081563a77c1fcd6487ee57117bc92a9666dca636816141fc1a57596ba2f`. S0's pin was `sha256:2eee7aca4033e3c55d7308133313da23cfa6a92add8ed669fe2cafdd65329ec0`, and no install took it.
+- Node protocol 17's schema: `sha256:4c1663d1493556954652ad55d9dddde365725dcf2f7b8300affaf7262ef0c833`, unmoved.
+- Release 12's seed, `sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b`, and the pins of protocols 10 to 16 are unmoved. Step 1 of `release-13-shapes.sh` checks them.
+
+`nextgen debug seed --check` prints `ok sha256:bf954081563a77c1fcd6487ee57117bc92a9666dca636816141fc1a57596ba2f`, and `nextgen debug protocol --check` prints `ok sha256:4c1663d1493556954652ad55d9dddde365725dcf2f7b8300affaf7262ef0c833`.
+
+### Results
+
+`bash scripts/release-13.d/removed.sh`, on a laptop with one fake node and `NEXTGEN` unset, at time scale 10, in 24 s:
+
+```text
+PASS D.1 a changeset removes app's call to db and app's next start fails: R0119 opens in place of R0102, naming db, the changeset, who wrote it and when, and what is failing; problems exits 5 and explain prints it
+PASS D.2 the call removed and app left running and ready: nothing opens; app then started again and failing: R0119 opens, naming that changeset
+PASS D.3 the call declared again: R0119 ends lifted, and what the node reports next opens, or does not, by the rules of before
+PASS D.4 a later changeset to app converges with the call still removed: R0119 ends ready, and does not open for that removal when app fails again
+PASS D.5 a workload that fails with no call removed since it last converged, and one whose removed callee was deleted: R0102 as before, and no R0119
+PASS status reads undeclared_reads 0
+PASS release 13 removed calls: groups D
+```
+
+D.1's line from `problems`:
+
+```text
+R0119 workload d1-app, open since 2026-12-13T17:51:27.500Z: d1-app is failing (R0102: d1-app exits on start: code 1 after 0.1 s, before it was ever ready), and changeset 01a27087-f24f-799d-98e5-9721d05dc98c, written by owner at 2026-12-13T17:51:27.311Z, removed its declared call to d1-db; no generation of d1-app started since then has been ready; help: if d1-app needs d1-db, declare the call again: add d1-db to its calls and apply; nextgen diff shows what changeset 01a27087-f24f-799d-98e5-9721d05dc98c changed. If it does not need it, the removal is not the cause: nextgen explain workload d1-app and nextgen logs show the failure itself
+```
+
+What each step checks, beyond its words:
+
+- **D.1:** the changeset is the one `apply` printed. The time lies within the seconds of the apply. No decision opened R0102 first. `problems` prints one line and exits 5. `explain` prints the diagnosis line, open.
+- **D.2:** `controller:diagnoses` made no decision on the app while it was ready, over 3 s after its outcome converged. R0119 names the changeset that removed the call, not the later one that broke the start.
+- **D.3:** the end reason is `lifted`. The decision says "its call to d1-db, removed by changeset C, is declared again; R0119 ends". The next decision opens R0102.
+- **D.4:** the end reason is `ready`. With the call still removed, the process then exits after ready (`fake exit`): R0104 opens, through clause 1 or 2. A changeset then makes the start fail: R0102 opens and stays for 2 s, through clause 2 or 3. No decision from the ready end on names R0119.
+- **D.5:**
+  - d4-app: its call was removed, a changeset to its env converged, and 1.5 s later a changeset made its start fail. R0102 opened, through clause 3.
+  - d5-app: its call was removed, d5-db was deleted, and then its start failed. R0102 opened.
+  - d2-app: R0119 was open from D.2 when d2-db was deleted. R0119 ended `lifted` ("workload d2-db (ID), whose call changeset C removed, is gone"), and R0102 opened.
+
+**The break,** as the plan gives it. The test `e.cur.Index.Compare(ready) <= 0` in `removedCall` was made to fall through, so every standing removal counts. Group D then failed in D.4, at the exit after ready:
+
+```text
+FAIL in step "D.4 d3-app: the call removed with OK dropped; then OK set again with the call still removed": the decision on d3-app's exit after ready lacks "d3-app: opens error[R0104]": 1.61 controller:diagnoses workload d3-app: d3-app: opens error[R0119] d3-app is failing (R0104: d3-app exited with code 1 after it had been ready for 1.7 s), and changeset 01a2708a-40e7-7ebe-a2c8-a9c1c678c716, written by owner at 2026-12-13T17:53:58.503Z, removed its declared call to d3-db; no generation of d3-app started since then has been ready [insert diagnosis d3-app/0 R0119 open]
+```
+
+D.1 to D.3 passed first. The line R0119 wrote under the break is false: its own words say no generation since was ready, and one was ready for 1.7 s. The file was put back, and `diagnoses.go` read as before by checksum.
+
+**A second break, of clause 3.** Clause 3 was made never to count a generation. D.1 to D.4 passed, and D.5 failed at d4-app: "opens error[R0119] d4-app is failing (R0102: ...)". So D.5's first case rests on clause 3, the stand-in for the outcome. The file was put back and checked by checksum.
+
+Also run on this tree, under the lock, each with `NEXTGEN` unset:
+
+- `scripts/release-13-shapes.sh`, with release 12 built by the script from `9b2f223`: its seven PASS lines and `PASS all steps`. The raise's plan now has one more line under `controller diagnoses`: `reads: + instance [last_end] by field:workload`, so `debug release-plan` printed 16 lines, where S0's printed 15.
+- `scripts/carry-forward.sh --from a8bf889 --expect carried`: `PASS carry-forward: CARRIED, release 13 on a store of release 12, in 20 s`, after its 24 checks.
+- `scripts/one-application.sh X`: `PASS one application: groups X`.
+- `scripts/controllers.sh`: `PASS`.
+- `scripts/stage2.sh`: `PASS`.
+- `scripts/first-apply.sh`: `first-apply.sh: 8.1 to 8.8 passed`.
+- `go test ./internal/controllers/ ./internal/kinds/`: `ok` for `controllers`; `kinds` has no test files. `go vet` on both was clean.
+- `gofmt -l cmd internal` printed nothing.
+- `scripts/precheck.sh scripts/release-13.d/removed.sh`: build, vet, imports, `stage1`, `stage1-symlink` and `removed` passed; `PRECHECK PASS (logs removed)`.
+
+**Not run here:**
+- a real node, and any script not named above;
+- a workload with many generations or a long history of `calls`;
+- a store of three members;
+- explain's view of R0119 while it waits out the settle time;
+- R0119 in place of R0105;
+- a removal and a failure in the same changeset as a callee's deletion;
+- two removals in one changeset.
+
+Breaks of D.1, D.2, D.3 and D.5's lift were not made, nor breaks of clause 1 or 2.
+
+### What R0119 cannot see, said plainly
+
+In the plan's words:
+
+- an application that stays ready while its requests fail: its port still answers, so nothing opens until it is started again and fails (D.2);
+- a call that was never declared: there is no changeset to name;
+- a lookup or a packet: nothing on the node is read, so it does not know that the instance tried to reach the other workload;
+- a callee deleted and declared again under its name: it is a new object, and the removed call named the old one;
+- a call removed from another workload on the way.
+
+It says what changed since the workload last converged. It does not say that this is why the workload fails, and it can name a removal that is not the cause.
+
+What the missing outcome read costs, from this build's way of finding the last ready generation:
+
+- **Clause 3 can be wrong both ways.**
+  - A generation that was ready, and that a new revision replaced sooner than its `ready_within` and the settle time, is not counted ready. A removal before it still counts: R0119 where the plan has R0102.
+  - A generation that ran that long and was never ready, with no diagnosis open when it was replaced, is counted ready. Its reports may have been unknown, or its pull slow. A removal before it no longer counts: R0102 where the plan has R0119.
+  - Clause 3 reads the workload's `ready_within` as it is now, not as it was.
+- **A loss records no readiness.** An execution lost from a full inventory, or lost with its node's reboot, records `last_end` without `ever_ready`. So that generation is not counted ready.
+- **A deleted callee does not invoke the caller.** R0119 for a deleted callee ends `lifted` at the caller's next invocation. For a workload that fails in a loop, that is its next start or end, after its restart backoff (D.5).
+- **Two ends alike read as one.** A recorded end is told from the one before by comparing the two `last_end` maps. If two generations in a row end with maps equal in every field, node, session and run time included, they read as one end.
+
+### Limits
+
+- Laptop and one fake node only, each script run once. No real agent reported the executions, so `ever_ready` and `max_ready_for_ms` come from the fake node's clock at time scale 10.
+- `ready_within` is not scaled, and the settle time is. Group D declares `ready_within` 1 s, so clause 3 needs 2 s of running in the script. A workload left at the default, 10 s, needs its generation to run for 20 s at real timing before clause 3 counts it.
+- A removal and the generation it is compared with are ordered by index in one store. Their order across a store's members was not looked at, since one member writes both.
+
+### Decisions, each new: for the owner to overturn
+
+1. **The last ready generation is read from the instance's history and its recorded ends, with one new read, `instance.last_end`** (design). The alternatives are: `controller:outcomes` stops reading diagnosis, so this controller may read outcomes; the order rule allows the one cycle; or readiness by generation is stored, as the plan's note for the rewrite asks.
+2. **A generation replaced by a revision while it ran counts as ready when it ran for `ready_within` and the settle time with no diagnosis open** (code). It is the stand-in for the outcome its changeset converged.
+3. **R0119 stands in only for a candidate R0102, R0104 or R0105, and "not ready" is never written** (code).
+4. **R0119 ends `ready` once the current generation has been ready for the settle time, whichever generation it is** (code).
+5. **R0119 ends `lifted` whatever the bucket holds, and spends one** (code), as R0113's lift does.
+6. **The removal named is the newest one since the last ready generation that stands.** Two names removed by one revision go by the order of the previous revision's `calls` (code).
+7. **`at` is the commit time in UTC, as `store.FormatTime` writes it, and `by` is the writer's name, as the hold's `by` is** (code).
+8. **A different candidate code replaces an open R0119** (code), as it replaces any code.
+9. **R0119's lift and ready end are checked before the ready path of before, and the settle wait keeps it open on a ready workload** (code). An outcome and R0119's end then agree on what counts as ready.
+
+### Sentences for the ADRs and CONTEXT.md
+
+- ADR 0017: "R0119 opens on a workload that fails with R0102, R0104 or R0105, in place of that code, when three things hold: a changeset removed a declared call after the start of the workload's last ready generation, the call is still removed, and the workload it named still exists. It names the other workload, the changeset, its writer and its time, and keeps the code and first line it stands for. It ends `lifted` when the call is declared again or the other workload is gone, `ready` once a generation has stayed ready for the settle time, and `retired` with the workload. It is read from the store alone, and it says what changed, not why the workload fails."
+- ADR 0017, first build: "`controller:diagnoses` finds the last ready generation from its instance's history and recorded ends, not from outcomes, since `controller:outcomes` reads diagnoses. A generation replaced by a new revision records no end, and counts as ready when it ran for its `ready_within` and the settle time with no diagnosis open."
+- CONTEXT.md: nothing new.
+
+### Invariants
+
+- R0119 opens only on a workload whose start or run failed with R0102, R0104 or R0105. It opens only for a removal after the start of the newest generation the store shows ready.
+- No other tenant's workload is named, since the other workload is looked up in the caller's tenant.
+- Nothing on the node is read, and no instance gains a path.
+- Release 12's seed pin and the protocol pins do not move. A release 12 store is still carried forward in one finalize entry.
+
+### The feature-table sentence
+
+Release 13 diagnoses a removed call from the store alone. A workload that fails after a changeset removed one of its declared calls, since its last ready generation, gets R0119, which names the other workload, the changeset, who wrote it and when, and what is failing.
+
+### For the rewrite
+
+- The plan's note holds: "what changed since this last worked" should be one read of the store, and readiness by generation should be in it. This build walks two histories and keeps a stand-in for the generation an outcome converged, because the controller that knows convergence may not be read.
+- A revision restart writes no end, so the store forgets whether the generation it replaced was ever ready. Record every generation's end, whatever ends it.
+- A diagnosis that stands in for another should keep the other's code as a fact, as `failing` does, so `problems` still says what the node saw.

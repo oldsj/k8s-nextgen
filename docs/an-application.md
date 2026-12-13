@@ -304,7 +304,7 @@ A password you choose by hand with `secret set` that has the shape of a Postgres
 ## 9. When it is broken
 
 > **Ran on a real machine:** `view workload` and `nextgen problems` for this application, one run each.
-> **Only against a stand-in node:** `changesets`, `diff` and `plan -f` finding a removed call, below, one run.
+> **Only against a stand-in node:** `changesets`, `diff` and `plan -f` finding a removed call, and R0119 for a server that fails after one, below, one run each.
 > **Not yet one command:** a diagnosis for a declared call that a changeset removed. `explain` and `logs` have run in the build's other scripts, not on this application.
 
 What is wrong now, in the tenant:
@@ -358,7 +358,7 @@ and `plan -f` of the declaration that declares the call:
     calls (field 4): [] -> ["tasks-db"]    live: applies without a restart
 ```
 
-A call removed by a changeset opens no diagnosis today: the server can no longer reach the database, and `nextgen problems` does not name the call. Applying your declaration again puts the call back.
+A call removed by a changeset is diagnosed once the server fails, in release 13, which is open: when the server is started again after the removal and fails, `nextgen problems` shows R0119 in place of the start's own diagnosis. It names the database, the changeset that removed the call, who wrote it and when, and what is failing, and its help says how to declare the call again. It says what changed since the server last worked, not that this is why it fails, and it can name a removal that is not the cause. While the server stays running and ready nothing opens, though its requests to the database are dropped: the diagnosis is made from the store, and nothing on the node tells it that the server tried to reach the database. Applying your declaration again puts the call back.
 
 ## 10. Bring back yesterday
 

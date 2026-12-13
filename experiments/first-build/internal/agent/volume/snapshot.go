@@ -45,12 +45,17 @@ type NoRoomError struct {
 	VG         string
 	Free, Need int64
 	Size       int64 // the volume's
+	Others     int64 // in a backup set, the room the snapshots of its other volumes take first (SetRoom)
 }
 
 func (e *NoRoomError) Error() string {
-	return fmt.Sprintf("no room for a snapshot: the volume group %s has %d bytes free, and a snapshot of this volume needs %d "+
+	beside := ""
+	if e.Others > 0 {
+		beside = fmt.Sprintf(" beside the %d its set's other snapshots take", e.Others)
+	}
+	return fmt.Sprintf("no room for a snapshot: the volume group %s has %d bytes free%s, and a snapshot of this volume needs %d "+
 		"(a tenth of its %d bytes, at least %d); nothing was changed: free room in the group, or make it larger",
-		e.VG, e.Free, e.Need, e.Size, int64(SnapMin))
+		e.VG, e.Free, beside, e.Need, e.Size, int64(SnapMin))
 }
 
 // Free is the group's free room in bytes.
@@ -81,16 +86,10 @@ func (l LVM) Snapshot(id string) (string, error) {
 	if err := l.Check(); err != nil {
 		return "", err
 	}
-	size, err := l.Size(id)
+	need, size, err := l.snapCheck(id)
 	if err != nil {
 		return "", err
 	}
-	if have, err := l.size(SnapPrefix + id); err != nil {
-		return "", err
-	} else if have >= 0 {
-		return "", fmt.Errorf("a snapshot of this volume is there already (%s/%s%s): another run holds it, or a run was cut", l.VG, SnapPrefix, id)
-	}
-	need := SnapNeed(size)
 	free, err := l.Free()
 	if err != nil {
 		return "", err
@@ -98,9 +97,70 @@ func (l LVM) Snapshot(id string) (string, error) {
 	if free < need {
 		return "", &NoRoomError{VG: l.VG, Free: free, Need: need, Size: size}
 	}
-	if _, err := run("lvcreate", "-q", "-y", "--snapshot", "-L", strconv.FormatInt(need, 10)+"b", "-n", SnapPrefix+id, l.VG+"/"+Prefix+id); err != nil {
-		return "", fmt.Errorf("taking a snapshot of %s/%s%s: %v", l.VG, Prefix, id, err)
+	if err := l.TakeSnapshot(id, need); err != nil {
+		return "", err
 	}
+	return l.SnapshotWait(id)
+}
+
+// snapCheck is a snapshot's checks before it is taken: the volume's size, and no snapshot of it
+// there already. It returns the room the snapshot needs.
+func (l LVM) snapCheck(id string) (need, size int64, err error) {
+	if size, err = l.Size(id); err != nil {
+		return 0, 0, err
+	}
+	if have, err := l.size(SnapPrefix + id); err != nil {
+		return 0, 0, err
+	} else if have >= 0 {
+		return 0, 0, fmt.Errorf("a snapshot of this volume is there already (%s/%s%s): another run holds it, or a run was cut", l.VG, SnapPrefix, id)
+	}
+	return SnapNeed(size), size, nil
+}
+
+// SetRoom is the room check of a backup set's snapshots, made before anything is frozen
+// (plans/release-13.md, decision 3): for each volume, in the order given, its checks, and the
+// room its snapshot needs beside the room of the volumes before it that passed. It reads the
+// group's free room once, as vgs gives it, since lvcreate cuts a snapshot larger than the room
+// down without a refusal (experiments/x7-frozen-snapshot, run 4b). It returns the room each
+// volume that passed needs, and the error of each that did not: a *NoRoomError, or a snapshot
+// there already. err is a group that cannot be read, and then no volume passed.
+func (l LVM) SetRoom(ids []string) (need map[string]int64, refused map[string]error, err error) {
+	if err := l.Check(); err != nil {
+		return nil, nil, err
+	}
+	free, err := l.Free()
+	if err != nil {
+		return nil, nil, err
+	}
+	need, refused = map[string]int64{}, map[string]error{}
+	var taken int64
+	for _, id := range ids {
+		n, size, err := l.snapCheck(id)
+		switch {
+		case err != nil:
+			refused[id] = err
+		case free-taken < n:
+			refused[id] = &NoRoomError{VG: l.VG, Free: free - taken, Need: n, Size: size, Others: taken}
+		default:
+			need[id] = n
+			taken += n
+		}
+	}
+	return need, refused, nil
+}
+
+// TakeSnapshot runs lvcreate for the volume's snapshot of need bytes, and nothing else: no check
+// and no wait for its device, so that under a set's freeze only the snapshots are taken
+// (experiments/x7-frozen-snapshot, "What T2 should take from this").
+func (l LVM) TakeSnapshot(id string, need int64) error {
+	if _, err := run("lvcreate", "-q", "-y", "--snapshot", "-L", strconv.FormatInt(need, 10)+"b", "-n", SnapPrefix+id, l.VG+"/"+Prefix+id); err != nil {
+		return fmt.Errorf("taking a snapshot of %s/%s%s: %v", l.VG, Prefix, id, err)
+	}
+	return nil
+}
+
+// SnapshotWait waits up to 5 s for the device of the volume's snapshot to appear, and returns it.
+func (l LVM) SnapshotWait(id string) (string, error) {
 	dev := l.SnapDev(id)
 	for i := 0; i < 50; i++ {
 		if _, err := os.Stat(dev); err == nil {

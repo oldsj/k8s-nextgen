@@ -669,3 +669,225 @@ Release 13's applier halts at a finalize entry above its release, as ADR 0020 sa
 - A halt that ends the process can be tested only from a child process, and every caller says it in the member's words. The member should hand the halt back to whoever opened it, so that the server, a restore and a release plan can each say it in their own words, with their own exit codes, and clean up after themselves.
 - A halt during a replay rolls back the whole batch. That is safe, but the database at rest then says less than the log. Apply entry by entry up to the halt, or record where it halted.
 - As the plan says: the applier knows its release, and every rule in ADR 0020's list has a test from its first day. This one went untested from the ADR to release 13.
+
+## Build log: T2
+
+A backup set's run on the node, built on `9ca9946`. The run was shown on one real node: a test machine of the documented kind (2 CPUs, 2 GiB, kernel 6.8, LVM 2.03.16), installed with `install --data`. Slice T1, the control plane's half, is being built beside this one and is not in this tree, so no server sends a set yet. A stand-in for the control plane drives the real agent instead. It is a hidden `nextgen debug backup-set` and speaks protocol 17 to the agent on the same machine. The backups go to a real restic REST target on that machine.
+
+### What was built
+
+- **Freeze and thaw** (`internal/agent/volume/freeze.go`, new, Linux only).
+  - `Freeze(dir, dev)` freezes the filesystem mounted at `dir` with `FIFREEZE`. It first checks that `dir` is the mount of `dev`. If it is not, it returns `ErrNotMounted` and freezes nothing.
+  - `Thaw(dir)` treats `Invalid argument` (the filesystem was not frozen), a directory that is gone and a directory that is not a mount point as "nothing to thaw", not as errors.
+  - `ThawUnder(base)` thaws every volume mounted under the agent's `volumes` folder.
+- **The snapshot split in two** (`internal/agent/volume/snapshot.go`).
+  - `Snapshot` is unchanged for a run alone. Its parts are now separate:
+    - `snapCheck`: the volume's size, and no snapshot of that name already there;
+    - `TakeSnapshot`: `lvcreate` and nothing else;
+    - `SnapshotWait`: the wait for the device.
+  - `SetRoom(ids)` is the set's room check, made before anything is frozen. It reads the group's free room once and adds up each volume's need in the order given. It refuses a volume that would not fit beside the ones before it, and a volume whose snapshot name already exists. `NoRoomError` gains the room the set's other snapshots take, and its words say so.
+- **The set's run** (`internal/agent/agent/backup.go`). `BackupJob` gains `Set`. `RunBackup`, a run alone, is unchanged in what it does. It now uses a `part` type that holds one volume's report, record, snapshot and send, so a set's members share that code. `RunSet` runs a set in this order:
+  1. the records and the node's backup lock, as a run alone takes them;
+  2. the stated time, read once;
+  3. the room check;
+  4. a freeze of each member in identity order;
+  5. each snapshot;
+  6. a thaw of all;
+  7. only then, one member after another: the wait for the device, the mount, restic and the list.
+
+  Both backups carry the same `--time` and the tag `set=SET`. The agent's line prints the milliseconds frozen, split into freezes, snapshots and thaws, and the stated time, "read before the first freeze".
+- **Every way out thaws:**
+  - a `defer` on every return;
+  - a watchdog `time.AfterFunc(10 s)` from the first freeze, which thaws all and fails the whole set;
+  - `thawAtStart` in the agent's start, before the backup records are cleaned and before anything else touches a volume;
+  - the unit's thaw at its stop (below).
+
+  A freeze or snapshot that fails under the freeze thaws every volume, removes the snapshots this run made, and fails every member. Each member's line names the member that failed and the milliseconds it stayed frozen.
+- **The agent's side of the session** (`backup.go`).
+  - Orders in one Assign that carry one `set` and one run start one `RunSet`, once, keyed by that run. Every member's order carries the lead's run, as the stand-in sends them. Orders with one `set` and different runs would each start a run of their own.
+  - Each member keeps its own report, record (`RUN-VOLUME.json`, where a run alone keeps `RUN.json`) and withdrawal: a member is withdrawn by its own order's absence.
+  - A member's order that arrives after its set's run has begun is failed with "the set's run had begun without this volume, and its instant is past: it is backed up at the set's next run".
+  - Reports are sent sorted by run, then volume.
+  - At the start, the records of a cut run are grouped by `set` and marked failed, as a run alone's are.
+  - An order with no set runs `RunBackup`, as release 12's does.
+- **A test hook** (`backup.go`, `freezeHold`). It is used only when `NEXTGEN_TEST_HOOKS=1` and `NEXTGEN_TEST_FREEZE_HOLD` names a file. The file is read once and removed. Its milliseconds hold the freeze after the snapshots, so a script can kill the agent inside the freeze or let the watchdog fire.
+- **The stand-in** (`cmd/nextgen/debug_backupset.go`, new): `nextgen debug backup-set serve|list|fetch`.
+  - `serve` accepts one node session on loopback with protocol 13 to 17, verifies the node's proof, and sends an Assign built from `assign.json` in its folder each time that file changes. It writes the node's reports to `report.json` and `reports.jsonl`.
+  - `list` and `fetch` read a volume's repository with the stand-in's keys. `fetch` restores one backup into a folder.
+  - The set identifier is the lead's run, as decision 6 says.
+- **The thaw at the agent's stop** (`scripts/home-trial/nextgen-agent.service`): one `ExecStopPost` line with its four-line comment, after `KillMode=process`:
+
+  ```text
+  ExecStopPost=-/bin/sh -c 'for m in /var/lib/nextgen/agent/volumes/*; do mountpoint -q "$$m" && fsfreeze -u "$$m" 2>/dev/null && echo "thawed $$m as the agent stopped"; done; exit 0'
+  ```
+
+  systemd runs it after every stop, a kill and a crash included.
+- **Group Tn** (`scripts/release-13.d/node.sh`, new). It runs alone, as `bash scripts/release-13.d/node.sh [STEP]`, and takes its machine from `T2_SSH`, read from the environment or `experiments/local.env`. Unset, it prints a `SKIP` line naming the variable for each step. Set, it builds the bundle as `scripts/first/bundle.sh` does, copies it to the machine and runs itself there as root:
+  1. the first time, the documented `install --data`; on a later run, the new binary and agent unit put in place;
+  2. rest-server 0.15.0 by its pinned SHA-256, append-only, with private repositories;
+  3. the stand-in;
+  4. the agent pointed at the stand-in by a drop-in;
+  5. three volumes made through the stand-in;
+  6. a writer that adds one to a counter on the first volume, then on the second, without pause;
+  7. Tn.1 to Tn.5.
+
+  At its end it thaws anything a failed step left frozen, takes its drop-ins away and points the agent back at the cluster's own server.
+
+### Differences from the plan, and why
+
+- **The experiment was not run again.** It has run (`experiments/x7-frozen-snapshot`), and decision 2 stands. Each point the plan takes from it is built:
+  - the room is checked with the group's own figures;
+  - an existing snapshot's name is refused before the freeze;
+  - only the snapshots happen under the freeze;
+  - `Invalid argument` at a thaw is not an error;
+  - a failure under the freeze fails the set;
+  - the unit thaws at its stop.
+- **The set is driven by a stand-in, not by the control plane.** T1 is not in this tree. The stand-in sends what decision 6 says the session sends: every member's order in one Assign, with the lead's run as the set.
+- **With three or more members, a member with no room fails alone, and the rest are frozen together.** Tn.4 has two members, so one is left, and the plan's "nothing is frozen" holds.
+- **One member left after the room check is snapshotted with no freeze.** The line says "nothing was frozen: one volume of the set ... one snapshot is one instant by itself".
+- **Tn.3 covers the watchdog.** The plan's experiment listed "the watchdog firing" as not run. Here the hook holds the freeze 12 s, the watchdog thaws at 10 s, and both members fail.
+- **The thaw at stop is a shell line in the unit,** not a Go command. The unit is the only thing that runs after a kill of the agent, and `fsfreeze` is in util-linux, which the documented machine has.
+
+### Shortcuts
+
+- **The stand-in is one session for one node.** It has no store, no admission, no controller and no hold. Its keys are made at random in its folder. It writes no store record, so no `newest_set` is written.
+- **The test hook is in the agent's code,** behind two environment variables, as earlier hooks are.
+- **A later run of `node.sh` on the same machine** puts the binary and unit in place directly, not by install's path. Install's path refuses an installation it finds.
+- **restic 0.16.4 comes from the machine's packages,** as `install --data` installs it.
+
+### Pins
+
+No seed or protocol change. The seed is `sha256:2eee7aca4033e3c55d7308133313da23cfa6a92add8ed669fe2cafdd65329ec0` and protocol 17 is `sha256:4c1663d1493556954652ad55d9dddde365725dcf2f7b8300affaf7262ef0c833`, as S0 pinned them. See Results for the checks.
+
+### Results
+
+`T2_SSH=MACHINE bash scripts/release-13.d/node.sh`, from a laptop with `NEXTGEN` unset, on the test machine, the last of three whole runs:
+
+```text
+PASS Tn.1 a set of two volumes: both backups at the target carry one time and one set tag, and the agent's line prints the milliseconds the volumes were frozen
+PASS Tn.2 a writer that writes a counter to the first volume and then to the second, without pause, during the run: in the two backups, fetched into a scratch folder, the first counter equals the second or is one ahead
+PASS Tn.3 the agent killed between the freeze and the thaw: the writer goes on within the seconds printed, once the agent is started again; the run is reported failed; no snapshot is left; the next run is good
+PASS Tn.4 a group with no room for one member's snapshot: nothing is frozen, that member fails with the room's words, and the others are backed up
+PASS Tn.5 a set's run withdrawn by a hold: it stops as release 11's does, and every volume is thawed
+```
+
+What each step counted, in that run:
+
+- **Tn.1.**
+  - The agent's line: "2 volumes frozen for 262 ms, and their snapshots taken at one instant (freezes 40 ms, snapshots 212 ms, thaws 9 ms); the stated time ..., read before the first freeze".
+  - Both backups have that time and one `set=` tag.
+  - An order of the first volume alone, with no set: done, with no set in its report or its tags, and its record named `RUN.json`, where the set's were `RUN-VOLUME.json`.
+- **Tn.2.**
+  - The writer was at 365 when the run was ordered and at 1,291 when it ended.
+  - The two backups, fetched, hold 398 and 398.
+- **Tn.3,** three variants:
+  - **The unit as installed:** the writer went on 0.0 s after the kill, by the unit's thaw at its stop, before the agent started again.
+  - **The unit's thaw taken away by a drop-in:** the writer went on 4.2 s after the kill, 0.1 s after the agent started again, by its thaw at the start.
+  - **The hook holding the freeze 12 s:** the watchdog thawed both volumes, and the writer's longest stall was 10.0 s.
+
+  Each run was reported failed and left no snapshot, and the next run was done.
+- **Tn.4.**
+  - The group's free room was cut to 80 MiB by a filler volume. The 1 GiB volume's snapshot needs 104 MiB and the 256 MiB volume's 64.
+  - The larger fails with "no room for a snapshot: the volume group nextgen has 16777216 bytes free beside the 67108864 its set's other snapshots take, and a snapshot of this volume needs 109051904 (a tenth of its 1073741824 bytes, at least 67108864); nothing was changed: free room in the group, or make it larger".
+  - The other is backed up with "nothing was frozen".
+- **Tn.5,** two withdrawals:
+  - **Withdrawn while frozen** (the hook holding the freeze 3 s): both failed with "withdrawn: ... while it waited, its snapshot made, for its turn among the set's volumes". The writer went on 2.8 s after the withdrawal, when the hold ended.
+  - **Withdrawn while restic waited on a stopped target:** the first volume stopped "while it opened the volume's repository at the target", and the second "while it waited, its snapshot made, for its turn".
+
+  Afterwards no snapshot was left, the writer went on on both volumes, and the target listed the same backups as before.
+
+The first whole run failed in Tn.1. The script looked for the set's records after its orders had left, and the agent removes them then, as it does a run alone's. The script now looks while the orders stand. The second and third runs passed all five.
+
+**The break,** as the plan gives it. `volume.Freeze` was replaced by a call that freezes nothing:
+
+```text
+PASS Tn.1 a set of two volumes: ...
+   the writer was at 385 when the run was ordered and at 1416 when it ended; the backups hold 421 (first) and 428 (second)
+FAIL in step "Tn.2 the two backups fetched: the first counter equals the second or is one ahead": the second counter 428 is ahead of the first 421 by 7: the snapshots are not of one instant
+```
+
+The freeze was put back, and the four files read as before by checksum.
+
+**One break of each new sub-step.** Each was run on the machine with the step it guards, then undone, and checked by checksum.
+
+| Break | Where it failed |
+|---|---|
+| the unit's `ExecStopPost` line taken out | Tn.3: "with the unit as installed: no line of the unit's thaw at the agent's stop" |
+| the thaw at the agent's start taken out (with the unit's thaw also away, as the variant has it) | Tn.3: "with no thaw at the unit's stop: the writer has not gone on 30 s after the kill" |
+| the watchdog's bound made 1,000 times longer | Tn.3: "the watchdog: run ... is not failed: done" |
+| the set's room check refusing nothing | Tn.4: "c fails with other words: the set's backup failed: the snapshot of volume t2/c could not be taken while the set was frozen (... lvcreate: Volume group "nextgen" has insufficient free space (4 extents): 26 required.); every volume was thawed after 158 ms; no snapshot of the set was kept" |
+| a member's withdrawal not acted on | Tn.5: "withdrawn while frozen: ... is not failed: done" |
+| the `set=` tag left off | Tn.1: "a's backup carries no tag set=...: ..." |
+
+The room-check break also exercised, on the machine, a snapshot that fails under the freeze. Both members failed with the set's words, the agent thawed both volumes after 158 ms, and no snapshot was left. No PASS line shows this path.
+
+With both thaws taken out, the volumes stayed frozen when the step failed. The script's end then waited on `systemctl stop` of the writer, whose process was blocked in the kernel, until the volumes were thawed by hand. The script now thaws every volume first at its end.
+
+Also run on this tree, on a laptop, each with `NEXTGEN` unset:
+
+- `go test ./internal/agent/... ./cmd/nextgen/`: `ok` for every package that has tests, `internal/agent/agent` and `internal/agent/volume` among them. `GOOS=linux go vet` and `go vet` of the same packages were clean, and `gofmt -l cmd internal` printed nothing.
+- `nextgen debug seed --check`: `ok sha256:2eee7aca4033e3c55d7308133313da23cfa6a92add8ed669fe2cafdd65329ec0`. `nextgen debug protocol --check`: `ok sha256:4c1663d1493556954652ad55d9dddde365725dcf2f7b8300affaf7262ef0c833`.
+- `scripts/backup-restore.sh`: `PASS all steps`, with L6.6 not run, as it says.
+- `scripts/stage4.sh` on the laptop's test machine: `PASS`.
+- `scripts/precheck.sh scripts/release-13.d/node.sh`: build, vet, imports, `stage1`, `stage1-symlink` and `node` passed; `PRECHECK PASS (logs removed)`. With no `T2_SSH`, `node.sh` prints `SKIP Tn.N: T2_SSH is not set: no machine` for each step and exits 0.
+
+**Not run here:**
+
+- a set driven by the real control plane (T1);
+- a snapshot failing under the freeze, as a PASS line (only by the room break above);
+- that the stated time comes before the first freeze, by any check but the code and the agent's words;
+- a kill during `lvcreate` itself;
+- a database or a sandbox on a member;
+- more than two members frozen;
+- an agent of release 13 meeting release 12's control plane;
+- the standing install.
+
+### Limits
+
+- **More than one set at a time on a node: not built.** The node's backup lock lets one run go at a time, a set or alone. A second set waits for the lock.
+- **A volume class other than pinned: not built.** A set's members are LVM volumes on the node's group.
+- **A set driven by the real control plane: not built here.** It is T1's, and the demonstration's.
+- **A writer on any member waits for the whole freeze:** 262 ms in the last run, about 0.2 to 0.3 s in each run, of which the snapshots were most.
+- **A withdrawal under the freeze is acted on after the thaw,** at most 10 s later.
+- **The watchdog fails the whole set when it fires,** and the hook is the only way the script can make it fire.
+- **A frozen volume blocks more than writes.** With nothing to thaw it, `systemctl stop` of a writer on it waits.
+- **The unit's thaw needs `fsfreeze` and `mountpoint`** (util-linux) on the node.
+
+### Decisions, each new: for the owner to overturn
+
+1. **A member with no room fails alone, and the rest go on at one instant** (design). They are frozen together if two or more remain, and with one left nothing is frozen. The alternative: fail the whole set when one member has no room.
+2. **A failure under the freeze fails the whole set,** thaws all and removes this run's snapshots (design, as the plan's paragraph says). The alternative: keep the members whose snapshots were taken.
+3. **When the watchdog fires, the whole set fails,** since the snapshots may not be of one instant (code).
+4. **A volume not mounted on the node is not frozen,** and its snapshot is taken beside the frozen ones; the line names it (code).
+5. **The thaw at the agent's stop is an `ExecStopPost` shell line in the unit** (code). The alternative is a small Go command, `nextgen agent thaw`. Slice N adds a path unit to the same folder later.
+6. **A member's order that arrives after its set's run has begun is failed,** and is backed up at the next run (code).
+7. **A set member's record is `RUN-VOLUME.json`** (code).
+8. **A withdrawal is not acted on during the freeze.** The member is stopped after the thaw (code).
+9. **Every member's order carries the lead's run as its run and as its `set`, and the node groups a set by that run** (code). This is how decision 6 reads, and the stand-in sends orders that way. If T1 gives each member its own run, the node groups by run alone and makes a one-volume run per member, with no freeze.
+10. **A later run of `node.sh` on the same machine puts the binary and unit in place directly** (code).
+
+### Sentences for the ADRs and CONTEXT.md
+
+- ADR 0006, first build: "A backup set's run on a node reads the time, checks the room for every member's snapshot, freezes each member's filesystem, takes each snapshot, and thaws them all, before any device is waited for. Writes to every member wait for the freeze, about a quarter of a second for two volumes on the documented machine. The freeze is undone on every way out of the run, after 10 seconds at most, at every start of the agent, and by the agent's unit when it stops for any reason."
+- ADR 0006: "A snapshot that fails while the set is frozen fails the whole set's run, and no snapshot of it is kept. A member without room for its snapshot fails alone, before anything is frozen."
+- ADR 0028: "Orders in one assignment set that carry one `set` are one run on the node. Each member is withdrawn by its own order's absence. A member ordered after its set's run has begun fails and waits for the next run."
+- CONTEXT.md, for T1's "Backup set": "A set's instant is made by a freeze on its node. A member alone on its node, or left alone by the room check, is one instant with no freeze."
+
+### Invariants
+
+- In a set's two backups, the first counter equals the second or is one ahead.
+- No path out of a set's run leaves a member frozen: a return, the watchdog, a kill of the agent (the unit's stop, or the agent's next start).
+- A failed set leaves no snapshot.
+- An order with no set runs as release 12's does, and its record is `RUN.json`.
+
+### The feature-table sentence
+
+Release 13's node backs up a set's volumes at one instant: it freezes them for the snapshots only, about a quarter of a second for two, and always thaws them, at the run's end, after 10 s at most, at the agent's start and at its unit's stop. Shown on one real node with a stand-in for the control plane.
+
+### For the rewrite
+
+- A freeze outlives the process that took it, so the thaw belongs to something that outlives the process too: the service manager's stop hook and the next start. A watchdog inside the process covers only a process that is still running.
+- Do only the snapshots under the freeze. The device wait, the mount and the send come after the thaw, or the freeze's length depends on the slowest disk and the network.
+- Check a set's room from the group's figures, added up in the order the snapshots are taken. `lvcreate -L` larger than the room is reduced without a refusal.
+- A frozen filesystem blocks a process's exit as well as its writes. A test that fails while something is frozen must thaw before it stops anything.
+- A set needs one run with members, each with its own report and withdrawal. Keying the node's runs by run and volume, not by run alone, made that possible without a new message.

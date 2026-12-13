@@ -302,12 +302,29 @@ type NodeSession struct {
 	Key         string // the fingerprint of the incarnation's node key
 	Removed     bool   // node remove ended it; the next join starts afresh
 	Boot        string // the node's last boot identifier, "" when its agent sent none
+	// MeshKey and MeshEndpoint are what the node's agent last published for the path between
+	// nodes (release 12): its WireGuard public key in base64 and ADDR:PORT, "" when none. A
+	// store before release 12 has neither field, and reads "". They are filled only by
+	// WithMesh, so a controller that reads a node_session reads neither field unless its
+	// declaration lists them (none does at release 12's seed).
+	MeshKey      string
+	MeshEndpoint string
 }
 
 func nodeSession(k Kinds, o store.Object) NodeSession {
 	ns := NodeSession{Object: o, Incarnation: ID(k.NodeSession, o, "incarnation"), Agent: Str(k.NodeSession, o, "agent"),
 		Key: Str(k.NodeSession, o, "key"), Removed: Str(k.NodeSession, o, "state") == "removed", Boot: Str(k.NodeSession, o, "boot")}
 	JSON(k.NodeSession, o, "replaced", &ns.Replaced)
+	return ns
+}
+
+// WithMesh is ns with MeshKey and MeshEndpoint read from its record. A record never written
+// (the zero NodeSession) reads "" for both.
+func (ns NodeSession) WithMesh(k Kinds) NodeSession {
+	if ns.Object.ID.IsZero() {
+		return ns
+	}
+	ns.MeshKey, ns.MeshEndpoint = Str(k.NodeSession, ns.Object, "mesh_key"), Str(k.NodeSession, ns.Object, "mesh_endpoint")
 	return ns
 }
 

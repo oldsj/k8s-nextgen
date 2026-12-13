@@ -258,6 +258,9 @@ func (pe *Peer) Allowed() []netip.Prefix {
 	return out
 }
 
+// AllowedIPs is the allowed-ips argument wg set is given for a peer: what the device is to hold.
+func (d *Description) AllowedIPs(pe *Peer) string { return allowedArg(d, pe) }
+
 // allowedArg is the allowed-ips argument wg set is given for a peer.
 func allowedArg(d *Description, pe *Peer) string {
 	var s []string

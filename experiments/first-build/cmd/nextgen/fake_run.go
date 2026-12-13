@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/ecdh"
+	crand "crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -70,6 +72,12 @@ func fakeRun(args []string) int {
 	// values and file contents are in it: the test keeps it outside what it searches, and
 	// removes it.
 	framesOut := fs.String("test-frames", "", "")
+	// The path between nodes (plans/release-12.md, decision 17). From protocol 16 the fake
+	// node publishes a WireGuard public key made for this run, and the endpoint given here; a
+	// fake node dials loopback, so it states its address. --no-path publishes neither: an agent
+	// that found no WireGuard.
+	endpoint := fs.String("endpoint", "127.0.0.1:51820", "the endpoint the Hello publishes for the path between nodes, ADDR:PORT or :PORT")
+	noPath := fs.Bool("no-path", false, "publish no key and no endpoint for the path between nodes")
 	var pmin, pmax int
 	if fs.Parse(args) != nil || fs.NArg() > 0 || *server == "" || *name == "" || *token == "" || *dir == "" {
 		fmt.Fprintln(os.Stderr, "usage: nextgen "+fakeUsage)
@@ -108,6 +116,15 @@ func fakeRun(args []string) int {
 	}
 	logf := func(format string, args ...any) { fmt.Printf(format+"\n", args...) }
 	a := &agent{n: n, name: *name, pins: pins, logf: logf, silence: t.Silence, base: t.ReconnectBase, cap: t.ReconnectCap, pmin: pmin, pmax: pmax, release: *rel, capability: *capability, held: map[string][]byte{}}
+	if pmax >= nodeproto.PathSince && !*noPath {
+		k, err := ecdh.X25519().GenerateKey(crand.Reader)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "nextgen fake run:", err)
+			return exitError
+		}
+		a.meshKey, a.meshEndpoint = base64.StdEncoding.EncodeToString(k.PublicKey().Bytes()), *endpoint
+		fmt.Printf("path key %s, endpoint %s\n", a.meshKey, a.meshEndpoint)
+	}
 	if *signInsOut != "" {
 		if os.Getenv("NEXTGEN_TEST_HOOKS") != "1" {
 			fmt.Fprintln(os.Stderr, "nextgen fake run: --test-sign-ins-out is a test hook; it needs NEXTGEN_TEST_HOOKS=1")
@@ -177,6 +194,9 @@ type agent struct {
 	testAsked bool
 	// frames is a test hook's writer of each received frame; see fakeRun.
 	frames func([]byte)
+	// meshKey and meshEndpoint are what the Hello publishes for the path between nodes, from
+	// protocol 16: a key made for this run, so each start publishes a new one. Empty for none.
+	meshKey, meshEndpoint string
 }
 
 // jitter is the next reconnect wait: full jitter over base doubling to cap.
@@ -214,6 +234,12 @@ func (a *agent) connect(server, token string) (time.Duration, int, bool) {
 		Schema: schema, Inventory: a.n.Inventory(now),
 		ProtocolMin: a.pmin, ProtocolMax: a.pmax, Release: a.release,
 		Run: a.n.Run, Classes: []string{"sandbox"}, Runtime: "fake", Boot: a.n.Boot}
+	if a.meshKey != "" {
+		hello.MeshKey = &a.meshKey
+		if a.meshEndpoint != "" {
+			hello.MeshEndpoint = &a.meshEndpoint
+		}
+	}
 	if err := nodeproto.Prove(a.n.Key, c.Nonce(), c.Binding(), &hello); err != nil {
 		a.logf("proof: %v", err)
 		return a.jitter(), 0, false
@@ -297,7 +323,7 @@ func (a *agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo, protocol in
 		}
 	}()
 	var echo, version uint64
-	lastGateways, lastOutside, lastSecrets, lastFiles := "", "", "", ""
+	lastGateways, lastOutside, lastSecrets, lastFiles, lastPath := "", "", "", "", ""
 	var vols []nodeproto.Volume
 	var gws []nodeproto.Gateway
 	var insts []nodeproto.Assignment
@@ -378,6 +404,12 @@ func (a *agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo, protocol in
 				}
 				if o := secretLines(m.Assign.Instances); o != lastSecrets {
 					lastSecrets = o
+					fmt.Print(o)
+				}
+				if o := pathLines(m.Assign); o != lastPath {
+					if lastPath = o; o == "" {
+						fmt.Println("path: no peer, no caller, no backend's readiness")
+					}
 					fmt.Print(o)
 				}
 				insts = m.Assign.Instances
@@ -869,4 +901,38 @@ func volumeReports(vols []nodeproto.Volume, lost map[ident.ID]string, held []nod
 		out = append(out, r)
 	}
 	return out
+}
+
+// pathLines is what the fake node prints when what its set says of the path between nodes
+// changes (plans/release-12.md, decision 17): one line per peer with its key, endpoint, node
+// address and allowed instances; one per caller of an instance, by the instance's name; and
+// one per backend whose readiness the set carries. "" when the set says none of it.
+func pathLines(m *nodeproto.Assign) string {
+	var b strings.Builder
+	for _, p := range m.Peers {
+		insts := strings.Join(p.Instances, ",")
+		if insts == "" {
+			insts = "none"
+		}
+		fmt.Fprintf(&b, "peer %s key %s endpoint %s node_address %s instances %s\n", p.Name, p.PublicKey, p.Endpoint, p.NodeAddress, insts)
+	}
+	for _, a := range m.Instances {
+		for _, c := range a.Callers {
+			var ps []string
+			for _, p := range c.Ports {
+				ps = append(ps, fmt.Sprintf("%d/%s", p.Port, p.Protocol))
+			}
+			fmt.Fprintf(&b, "caller of %s: %s on node %s, ports %s\n", a.Name, c.Address, c.Node, strings.Join(ps, ","))
+		}
+	}
+	for _, g := range m.Gateways {
+		for _, r := range g.Routes {
+			for _, be := range r.Backends {
+				if be.Ready != nil {
+					fmt.Fprintf(&b, "backend of %s on gateway %s: %s ready %t\n", r.Host, g.Name, be.Address, *be.Ready)
+				}
+			}
+		}
+	}
+	return b.String()
 }

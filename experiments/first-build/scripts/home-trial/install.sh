@@ -87,8 +87,10 @@
 # remove stops and disables the units and removes them and the binary, so nothing of
 # nextgen starts by itself. Stopping the agent leaves its instances running (KillMode=process);
 # stopping nextgen-drain.service after it stops each one cleanly, within its stop grace; remove
-# then ends what is left with `nextgen agent clean` before it removes the binary. It keeps
-# /var/lib/nextgen and /etc/nextgen unless --purge, which also removes the user nextgen-gw. remove refuses
+# then ends what is left with `nextgen agent clean` before it removes the binary, the path
+# between nodes included (its device nextgen-wg and its table inet nextgen-path; plans/release-12.md,
+# slice N). It keeps /var/lib/nextgen and /etc/nextgen unless --purge, which also removes the user
+# nextgen-gw; the path's key, path.key, goes with the agent's directory, as the node's key does. remove refuses
 # on a machine that holds the standing install (scripts/home-stand.sh), unless NEXTGEN_STAND_DOWN=1,
 # and on a machine marked live:
 # take the marker away by hand first.
@@ -606,6 +608,9 @@ remove)
 	# The node's address device, runsc's state directory, where runsc leaves a bind-mounted
 	# null-netns, and the secrets' ramfs. All come back at the agent's next start.
 	ip link del nextgen0 2>/dev/null || true
+	# The path between nodes, should agent clean not have run: the device, then its table.
+	ip link del nextgen-wg 2>/dev/null || true
+	nft delete table inet nextgen-path 2>/dev/null || true
 	umount /run/nextgen/runsc/null-netns 2>/dev/null || true
 	# The secrets' ramfs: unmounting it drops every delivered value with it.
 	umount /run/nextgen/secrets 2>/dev/null && rmdir /run/nextgen/secrets

@@ -104,6 +104,9 @@ type Registry struct {
 	// framed is each instance whose files its node's last assignment set withheld because the
 	// set would pass one frame (files.go), held in memory only.
 	framed map[ident.ID]Framed
+	// pathless is each instance its node's last assignment set recorded as needing a node it
+	// has no path to (path.go), held in memory only.
+	pathless map[ident.ID]Pathless
 }
 
 type instGen struct {
@@ -141,6 +144,10 @@ type node struct {
 	// backupSaid is each backup run whose order was withheld and said so in the log, while
 	// the run is ordered (backups.go), so it is said once.
 	backupSaid map[ident.ID]bool
+	// peers are the nodes the last set built for the node named as its peers, and meshNote why
+	// something its Hello published was recorded as none (path.go): for `node`.
+	peers    []string
+	meshNote string
 }
 
 // helloFacts are what the current session's Hello said about the node, for `node` and placement.
@@ -153,6 +160,9 @@ type helloFacts struct {
 	// capability is the Hello's: nodeproto.CapabilitySignIn or more says the agent enforces a
 	// route's who. Below it, the node is sent no signed-in route (serve.go, assign).
 	capability int
+	// protocol is the version negotiated for the session: below nodeproto.PathSince the node
+	// has no path to any other, whatever its record holds (path.go).
+	protocol int
 }
 
 type tick struct {
@@ -196,7 +206,7 @@ func New(o Options) *Registry {
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
 	}
-	return &Registry{o: o, nodes: map[string]*node{}, framed: map[ident.ID]Framed{}}
+	return &Registry{o: o, nodes: map[string]*node{}, framed: map[ident.ID]Framed{}, pathless: map[ident.ID]Pathless{}}
 }
 
 // Start loads the recorded nodes, then ends the record of each node given as lost at a
@@ -345,6 +355,16 @@ type Info struct {
 	// SessionNote says what is known of the node's session when none has opened since this
 	// control plane started: nothing observed before the start is shown as if it held now.
 	SessionNote string `json:"session_note"`
+	// The path between nodes (release 12): the key and endpoint the record holds, the protocol
+	// of the current session's Hello (0 when none since the control plane started), why the
+	// node has no path if it has none, why something its Hello published was recorded as none,
+	// and the peers the last set built for it named.
+	MeshKey      string   `json:"mesh_key"`
+	MeshEndpoint string   `json:"mesh_endpoint"`
+	Protocol     int      `json:"protocol"`
+	PathNote     string   `json:"path_note"`
+	MeshNote     string   `json:"mesh_note"`
+	Peers        []string `json:"peers"`
 }
 
 // Heard says whether a node has opened a session since this control plane started.
@@ -362,6 +382,7 @@ func (r *Registry) Node(ctx context.Context, name string) (Info, bool, error) {
 		return Info{}, false, err
 	}
 	ns, rec, err := view.ReadNodeSession(v, r.k, name)
+	ns = ns.WithMesh(r.k)
 	v.Close()
 	if err != nil {
 		return Info{}, false, err
@@ -372,10 +393,11 @@ func (r *Registry) Node(ctx context.Context, name string) (Info, bool, error) {
 	if !rec && n == nil {
 		return Info{}, false, nil
 	}
-	in := Info{Name: name, Replaced: []string{}, Classes: []string{}, Gateways: []string{}, Withheld: []string{}}
+	in := Info{Name: name, Replaced: []string{}, Classes: []string{}, Gateways: []string{}, Withheld: []string{}, Peers: []string{}}
 	if rec {
 		in.Incarnation, in.Agent, in.Replaced, in.Index = ns.Incarnation.String(), ns.Agent, ns.Replaced, ns.Object.Index.String()
 		in.Key, in.Removed = ns.Key, ns.Removed
+		in.MeshKey, in.MeshEndpoint = ns.MeshKey, ns.MeshEndpoint
 		if in.Replaced == nil {
 			in.Replaced = []string{}
 		}
@@ -392,7 +414,10 @@ func (r *Registry) Node(ctx context.Context, name string) (Info, bool, error) {
 		in.Withheld = append(in.Withheld, n.withheld...)
 		if !n.hello.run.IsZero() {
 			in.Run, in.Classes, in.Runtime, in.Address = n.hello.run.String(), slices.Clone(n.hello.classes), n.hello.runtime, n.hello.address
+			in.Protocol = n.hello.protocol
 		}
+		in.Peers = append(in.Peers, n.peers...)
+		in.MeshNote = n.meshNote
 		if n.cur != nil && !n.cur.closed {
 			in.Session = n.cur.sess.String()
 		}
@@ -409,6 +434,9 @@ func (r *Registry) Node(ctx context.Context, name string) (Info, bool, error) {
 			in.SessionNote = fmt.Sprintf("not known since %s: none has opened since. The recorded agent is waited for; another agent under this name is refused for %s",
 				since, secs(time.Duration(max(0, r.deadlineLocked(n)-r.o.Clock.Now()))))
 		}
+	}
+	if rec && !ns.Removed {
+		in.PathNote = whyNoPath(name, ns, in.Protocol, in.Protocol != 0)
 	}
 	return in, true, nil
 }

@@ -139,6 +139,26 @@ func (c *Controllers) reconcileDiagnosis(in *invocation) error {
 		cand = c.candidate(in, w, inst, running)
 	}
 	switch {
+	case hasOpen && view.Str(k.Diagnosis, open, "code") == "R0118" && (cand.ready || cand.code == ""):
+		// R0118 ends lifted once the node's set no longer records the instance as lacking a
+		// path (plans/release-12.md, decision 12), whatever the reports say. A session that
+		// comes and goes can flap it, so the end draws on the bucket as a ready end does.
+		ok, wait := bk.CanEnd(wid, now)
+		if !ok {
+			bk.SetDamped(wid, wait, now)
+			in.waitUntil(time.Duration(running)+wait+10*time.Millisecond, "diagnosis", "", "entry",
+				fmt.Sprintf("%s: its diagnosis ends once the damping bucket holds two", w.Name))
+			return nil
+		}
+		// The open diagnosis's facts are not among the reads controller:diagnoses declares, so
+		// the reason names no node.
+		d.Reason = fmt.Sprintf("%s: its instance's node has a path to every node it needs, or needs none now; R0118 ends", w.Name)
+		d.Rows = []admission.DecisionRow{end("lifted")}
+		if err := in.decide(d); err != nil {
+			return err
+		}
+		bk.Spend(wid, 1, now)
+		return nil
 	case cand.ready:
 		if !hasOpen {
 			bk.ClearDamped(wid)
@@ -304,6 +324,13 @@ func (c *Controllers) candidate(in *invocation, w, inst store.Object, now runclo
 		if fr, ok := in.filesWithheld(inst.ID, gen); ok {
 			facts["node"], facts["total"], facts["cap"] = fr.Node, strconv.Itoa(fr.Total), strconv.Itoa(fr.Cap)
 			return candidate{code: "R0115", facts: facts}
+		}
+		// The instance needs a node its node's set could not name as a peer (R0118,
+		// plans/release-12.md, decision 12): said while it runs, since what crosses is dropped
+		// at both ends whatever its reports say.
+		if p, ok := in.pathless(inst.ID, gen); ok {
+			facts["node"], facts["other"], facts["why"] = p.Node, p.Other, p.Why
+			return candidate{code: "R0118", facts: facts}
 		}
 	}
 	if end, ok := in.ended(inst.ID, gen); ok && !end.Lost {

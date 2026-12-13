@@ -59,6 +59,7 @@ type Options struct {
 	// plans/recoverable.md, A1). Without a name here a candidate is reported, never adopted.
 	AdoptVolumes    []string
 	GatewayUser     string // the gateway's user, for its socket and its output rule; "" for no gateway
+	PathPort        int    // the path's UDP port (--path-port; plans/release-12.md, decision 7); 0: 51820
 	GatewayTestCert string // test hook: a certificate chain (PEM) the gateway serves
 	GatewayTestKey  string // test hook: its key (PEM)
 	DieAfterReady   string // test hook: exit after the first report showing this workload ready
@@ -93,6 +94,7 @@ type Agent struct {
 	gw       *gwState  // the gateway's socket; nil with no gateway user
 	out      *outside  // the resolver and its answers (outside.go)
 	files    *fetcher  // the node's copy of declared files' contents, and their fetches (files.go)
+	path     pathState // the node's half of the path between nodes (pathnode.go)
 	// gwReports is each gateway of the last Assign, served or refused (Report.gateways).
 	gwReports []nodeproto.GatewayReport
 	newBoot   bool // the state was written in another boot: nothing is taken back
@@ -148,6 +150,7 @@ func Run(o Options) int {
 		fmt.Fprintln(os.Stderr, "nextgen agent:", err)
 		return ExitError
 	}
+	ag.pathKeyInit() // path.key, made whether or not this machine has WireGuard (decision 6)
 	ag.runtime = "runsc " + ag.rs.Version()
 	if err := ag.bootCheck(); err != nil {
 		fmt.Fprintln(os.Stderr, "nextgen agent:", err)
@@ -223,6 +226,7 @@ func (ag *Agent) stopEverything(code string) int {
 	ag.rulesOff = true
 	unforward4() // before the table goes: its guard is what keeps other traffic from passing
 	unforward6()
+	ag.pathRemove(code) // the device first, then the path's table, then the agent's (N0-i)
 	netns.RemoveTable()
 	ag.rulesMu.Unlock()
 	if code == "S0110" {
@@ -269,6 +273,7 @@ func (ag *Agent) connect() (time.Duration, int, bool) {
 	// missing executions as lost at a restart, with no failure. A boot ID that does not parse
 	// is sent as zero, which the server ignores.
 	hello.Boot, _ = ident.Parse(ag.bootID)
+	ag.pathHello(&hello, pmax) // the mesh key and endpoint, at 16, when this machine can make the path
 	if err := nodeproto.Prove(ag.key, c.Nonce(), c.Binding(), &hello); err != nil {
 		ag.logf("proof: %v", err)
 		return ag.jitter(), 0, false
@@ -458,6 +463,7 @@ func (ag *Agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (int, bool
 				ag.assign(m.Assign.Instances)
 				ag.files.assign(c, m.Assign.Instances)
 				ag.gatewaySet(m.Assign)
+				ag.pathTake(m.Assign.Peers)
 				ag.rulesLater()
 				timed("assign", t0)
 				version = m.Assign.Version
@@ -613,6 +619,8 @@ func (ag *Agent) assign(set []nodeproto.Assignment) {
 		default:
 			changed := !reflect.DeepEqual(x.a.Calls, a.Calls)
 			x.a.ReadyWithinMs, x.a.Calls, x.a.Outside = a.ReadyWithinMs, a.Calls, a.Outside // live fields
+			// The path's (pathnode.go), read at the rules' rebuild.
+			x.a.Callers = a.Callers
 			if changed {
 				x.rewriteHosts() // the rules follow from the rebuild after every assignment
 			}

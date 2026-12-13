@@ -326,7 +326,8 @@ func Differences(dir string) ([]string, error) {
 }
 
 // Remove takes the device, its peers, its routes and the table away, and the record of the last
-// apply. The key file stays; it returns what it removed and what it kept.
+// apply. The key file stays; it returns what it removed and what it kept. With dir "" it takes
+// only what is the kernel's: agent clean has no state directory.
 func Remove(dir string) (removed, kept []string, err error) {
 	if _, err := os.Stat("/sys/class/net/" + Device); err == nil {
 		if _, err := run("", "ip", "link", "del", Device); err != nil {
@@ -339,6 +340,9 @@ func Remove(dir string) (removed, kept []string, err error) {
 			return removed, kept, err
 		}
 		removed = append(removed, "rules: table inet "+Table)
+	}
+	if dir == "" {
+		return removed, kept, nil
 	}
 	if err := os.Remove(filepath.Join(dir, AppliedFile)); err == nil {
 		removed = append(removed, filepath.Join(dir, AppliedFile))

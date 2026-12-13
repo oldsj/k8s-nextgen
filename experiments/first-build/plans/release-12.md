@@ -477,3 +477,334 @@ For the supervisor's pass after slice D:
 ### The feature-table sentence
 
 Release 12 (node protocol 16) declares a workload's cut-off behaviour and what a node publishes for the path between nodes, and refuses `replace-now` at plan. It carries a release 11 store forward in one finalize entry, and sends a node held to protocol 15 what release 11 sends it.
+
+## Build log: C
+
+The control plane's half of the path between nodes, on fake nodes, built on slice S0 and held unmerged with it. A node at protocol 16 publishes a key and an endpoint, and its `node_session` records them. Each node is sent the peers its own placements need and no others, its instances' callers on other nodes, and the readiness of a route's backend on another node. A session below 16 is sent none of it. R0118 opens on an instance that needs a node it has no path to, and ends when the path exists. No agent was changed, and no real node was used.
+
+### What was built
+
+- **What a Hello publishes** (`internal/session/path.go`, new: `meshOf`). Only at protocol 16 or above. A key is recorded when it is base64 of 32 bytes. An endpoint `ADDR:PORT` is recorded as stated, in its canonical form. `:PORT` takes the address from the connection's source, and a loopback or unspecified source records none (decision 7). A port of 0, a zone, an unspecified or a multicast address records none. Anything malformed records none, with one line in the server's log, and `nextgen node` shows the same line under "published".
+- **The record** (`internal/session/serve.go`, `open`). The key and endpoint go into the one decision each case of `open` already writes (a first join, a join after removal, a takeover), and only where they differ from the record. The reason gains "; for the path between nodes, key K and endpoint E". The same agent again writes nothing when nothing changed. With a new key or endpoint it writes one decision, "node N: the same agent again, run R; for the path between nodes, …", or adds them to the decision for a new boot. A session below 16 publishes nothing, so a node that returns at 15 has its key and endpoint cleared.
+- **What each node is sent** (`internal/session/path.go`, `pathFor`, called from `assign` in `serve.go`). It reads the placement facts from the store at the set's own read (`internal/view/path.go`, new: `Path` and `NodeActors`): each live, placed, not held instance with an address, on a joined node; each instance's declared calls, resolved in the workload's own tenant to instances among those; each route on a gateway of those nodes, to its backend's instance. For the node whose set is built:
+  - a call from one of its instances to one on node M: M is a peer, allowing the callee's address;
+  - a call from an instance on M to one of its instances: M is a peer, allowing the caller's address, and the callee's assignment names the caller, with its node and the callee's ports;
+  - its gateway's route to a backend on M: M is a peer, allowing the backend's address, and the backend carries `ready` as M last reported it (`evidence.Health`);
+  - a gateway on M with a route to one of its instances: M is a peer allowing its node address alone, and the instance's assignment names M's node address as a caller on the route's port.
+
+  A pair has a path when neither node has a reason against it: a session below 16, no key, or no endpoint. Peers, callers and readiness are filled only at 16 and only for a pair with a path. Peers are sorted by name, with each one's key and endpoint from its record and its node address from its actor. With fewer than two joined nodes nothing is read and nothing is sent. A node whose token was removed is left out, as a removed node is.
+- **R0118** (`pathFor` and `setPathless` in `path.go`; R0118's lines in `internal/controllers/diagnoses.go` and `runtime.go`). At every protocol, the set records each of the node's instances that needs a node it has no path to: the first such node by name, and why, the other node's reason named before this node's own. The record is in memory only, as R0115's is. A change to it reaches `controller:diagnoses` through `OnFramed`, as the observation `node.session` with the key `p:` and the instance. The candidate is checked for a placed instance after R0115. R0118 ends `lifted` once the record ends, and the end draws on the damping bucket as a ready end does.
+- **A kick on every open** (`serve.go`). A new session can change what every other node is sent (its protocol, its record), so every session rebuilds its set at once, not at its next keepalive.
+- **`nextgen node NAME`** (`internal/cli/nodes.go`; `Info` in `internal/session/session.go`). Three lines for a joined node: `path` (ready, or none and why; the recorded key and endpoint), `published` (why something the Hello gave was recorded as none, when it was) and `peers` (the peers of the last set built for it). `--field` takes `protocol`, `mesh_key`, `mesh_endpoint`, `path` and `peers`.
+- **The fake node** (`cmd/nextgen/fake_run.go`), as decision 17 gives it. At 16 it makes an X25519 key for each run and prints "path key K, endpoint E" at its start. `--endpoint ADDR:PORT` (default `127.0.0.1:51820`) and `--no-path` are new. It prints its peers, its instances' callers and its backends' readiness each time they change. `internal/fakenode` was not changed.
+- **`scripts/second-peers.sh`**, new: three fake nodes, two tenants, a gateway on the first node, and two more nodes for C.5 and C.6, then a second control plane with one node for C.8. Each fake node writes the frames it receives (`--test-frames`), and the script reads each node's last set from them.
+
+### Differences from the plan, and why
+
+- **No controller reads the two new fields.** Controllers read `node_session` through `view.NodeSession`. When it read `mesh_key` and `mesh_endpoint`, the read check failed `controller:instances` with C0101. The two fields are now read only by `NodeSession.WithMesh`, which only `internal/session` calls. A controller that needs them would need its declaration changed, which is a change to the seed.
+- **R0118's end names no node.** The plan gives no words. `controller:diagnoses` does not declare `diagnosis.facts`, so the end cannot read which node the open diagnosis named. The reason is "W: its instance's node has a path to every node it needs, or needs none now; R0118 ends".
+- **A node whose token was removed, and not yet removed itself, is left out of the path.** The plan does not say. Without this, R0118 opened on the callee of an instance there, for the moment between `token remove` and `node remove`, with a reason the plan does not have.
+
+### Shortcuts
+
+- **Each set reads every tenant's placements, calls and routes.** `view.Path` reads them at each rebuild of each node's set, which is at each keepalive. The cost grows with nodes times instances, and was not measured.
+- **A what-if reads the registry's record of what a set lacks as it is now.** It has no copy of its own.
+- **The records of a removed node stay in memory** until the control plane restarts. Each is keyed by instance and generation, so none applies to a later generation.
+
+### Pins
+
+Unmoved. `nextgen debug seed --check` prints `ok sha256:132f59ca6a6e5cfa5d85b70ef372c02d04ba4affde3619caebe99aef6c985546`, and `nextgen debug protocol --check` prints `ok sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92`.
+
+### Results
+
+`scripts/second-peers.sh`, on a laptop, with fake nodes and `NEXTGEN` unset, so it vets and builds the binary:
+
+```text
+PASS C.1 each node's node_session records its mesh key and endpoint in one decision, shown in history; the same Hello again writes nothing; a new key writes one decision
+PASS C.2 a route on node A's gateway to an instance on node B: A is sent B as a peer allowing B's node address and that instance alone; B is sent A allowing A's node address alone, and the instance's assignment names A's node address as a caller on the route's port; the backend carries ready as B last reported it
+PASS C.3 a declared call from an instance on B to one on A: B is sent A as a peer allowing the callee; the callee's assignment names the caller's address and node, with the callee's ports
+PASS C.4 a node with no call, caller or route across is sent no peer
+PASS C.5 an instance placed again on another node leaves the old node's allowed addresses and enters the new one's in the next set each node is sent
+PASS C.6 a node held to 15, and one at 16 with no key: neither is anyone's peer; a backend there is sent without ready; R0118 names both nodes and why, and ends once the node speaks 16 with a key
+PASS C.7 three nodes and two tenants: each pair is told only what it needs, and no instance of tenant b is in a peer or a caller list because of tenant a's calls
+PASS C.8 one node alone at 16 with a key is sent no peer and no caller: its frames are byte for byte what it is sent at 15
+PASS status reads undeclared_reads 0
+second-peers.sh: 8 of 8 passed
+```
+
+What the nodes were sent in the passing run, as the script sums each node's last set:
+
+```text
+C.6, once node-5 and node-6 speak 16 with a key:
+node-1: caller of a/db: a/front from node-2 ports 5432/tcp; caller of a/db: a/mover from node-3 ports 5432/tcp; peer node-2 instances a/front,a/slow,a/web; peer node-3 instances a/mover; peer node-5 instances a/old; peer node-6 instances a/nokey; ready a/nokey true; ready a/old true; ready a/slow false; ready a/web true
+node-5: caller of a/old: node:node-1 from node-1 ports 8080/tcp; peer node-1 instances none
+C.7:
+node-1: caller of a/db: a/front from node-2 ports 5432/tcp; caller of a/db: a/mover from node-3 ports 5432/tcp; peer node-2 instances a/front,a/slow,a/web; peer node-3 instances a/mover; ready a/slow false; ready a/web true
+node-2: caller of a/slow: node:node-1 from node-1 ports 8080/tcp; caller of a/web: node:node-1 from node-1 ports 8080/tcp; caller of b/api: b/front from node-3 ports 9000/tcp; peer node-1 instances a/db; peer node-3 instances b/front
+node-3: peer node-1 instances a/db; peer node-2 instances b/api
+```
+
+**The break,** as the plan gives it: every node sent every other node's instances, a loop added to `pathFor` that allowed each instance on another node. With `SECOND_PEERS_KEEP_GOING=1`, which judges each step and goes on, C.2 to C.7 failed and C.1 and C.8 passed. C.4 and C.7 failed as the plan says:
+
+```text
+MISS in step "C.4 node-3 has a call (b/front to b/db) but nothing across": node node-3's last set says
+      peer node-1 instances a/db; peer node-2 instances a/front,a/slow,a/web,b/api
+    want
+      nothing
+MISS in step "C.7 three nodes and two tenants; b/front now calls db and api": node node-3's last set says
+      peer node-1 instances a/db; peer node-2 instances a/front,a/slow,a/web,b/api
+    want
+      peer node-1 instances a/db; peer node-2 instances b/api
+second-peers.sh: FAILED: C.2 C.3 C.4 C.5 C.6 C.7
+```
+
+The loop was taken out, and the binary built again.
+
+**One break of each new step.** Each was built into a binary of its own, and the code was put back at once.
+
+| Break | Where it failed |
+|---|---|
+| every node sent every other node's instances (the plan's) | C.2 to C.7, as above |
+| the key and endpoint not recorded: `withMesh` given no fields | C.1: "node_session node-1 reads mesh_key "", want the key its fake node printed" |
+| R0118 never opened: the candidate's check skipped | C.6: "a/old: diagnosis.code is "" after 30 s, want "R0118"" |
+| a node alone given a path, and readiness sent for a backend on the gateway's own node | C.8: "a frame at 16 holds ready", "the last set at 16 is not the last set at 15, byte for byte" |
+
+The C.8 break first passed. Its node, solo, stated the endpoint `192.0.2.1solo:51820`, which is recorded as none, so solo had no path and nothing was sent. The script now gives solo `192.0.2.20:51820`, and checks at 16 that solo's record holds its key and endpoint and that `nextgen node solo --field path` reads `ready`. The break then failed C.8, run from a copy of the script holding only C.8.
+
+Also run on this tree, each with `NEXTGEN` unset:
+
+- `scripts/precheck.sh scripts/second-peers.sh`: build, vet, imports, `stage1`, `stage1-symlink` and `second-peers` passed; `PRECHECK PASS (logs removed)`.
+- `scripts/release-12-shapes.sh`: `PASS all steps`. Its fake node at 15 is sent what release 11 sends it, byte for byte, with release 11 built from commit `6638be9`.
+- `scripts/second-place.sh`: `second-place.sh: 7 of 7 passed`. Its two fake nodes now publish a key at 16. Nothing crosses between them, since none of its workloads calls another or has a route, and nothing it checks changed.
+- `scripts/files.sh` (the fake node steps): `PASS the fake node steps`, and `SKIP` for the real steps.
+- `nextgen debug seed --check` and `nextgen debug protocol --check`: both pins, as above.
+- `gofmt -l cmd internal` printed nothing, and `GOOS=linux go vet ./...` was clean.
+
+**Not run here:** a real node or the agent; any script not named above. Among those are scripts that start a fake node at 16 more than once on one folder (`node-link.sh`, `drain.sh`, `controllers.sh`, `hold.sh`, `second-join.sh`, `two-tenants.sh` and others). Each such start now writes one `node_session` decision, since the fake node makes a key for each run, and the fake node prints one more line at its start. A script that counts the decisions or waits for a still index around a restart could see that.
+
+### Limits
+
+- **No real agent.** Slice N builds the node's half. Nothing here shows that a node applies what it is sent.
+- **A closed UDP port is not seen** (Not settled, 1). A pair with keys and endpoints has a path as far as the control plane knows.
+- **A backend's readiness is as old as its node's last report** plus one keepalive, since the set is rebuilt at each keepalive and sent only when it changed.
+- **R0118's help names the wrong node when the lack is the instance's own node's.** See "Found wrong in the shapes" below.
+- **A node that goes silent keeps its last record of what its instances lack.** Whether R0117 or R0118 shows while both apply was not read.
+- **`fake run`'s usage text** (`cmd/nextgen/fake.go`, not this slice's file) does not list `--endpoint` and `--no-path`.
+- **Not tried:** two tenants whose instances share one node pair in both directions at once; a node that changes its endpoint alone; a removed node that joins again with a key; a takeover by a new incarnation with a key; a malformed key or endpoint from a fake node; a session that ends while its set is being built.
+
+### Found wrong in the shapes
+
+- **R0118's help names `{other}` only:** "install this release on node {other} … nextgen node {other} shows what it published". When the node without a path is the instance's own, the help names the wrong node. In C.6, a route backend on a node held to 15 reads "old's instance on node node-5 has no path to node node-1: node node-5's agent speaks node protocol 15, below 16", and its help says to install this release on node-1. The message is right; the help needs words that name the node the reason names, which is a change to the seed and moves its pin. Not changed here.
+
+### Assumptions, each new: for the owner to overturn
+
+1. A key or endpoint that is malformed is recorded as none, with a line in the server's log and in `nextgen node` (code).
+2. A stated loopback endpoint is recorded. Only a loopback source address, for `:PORT`, records none (code).
+3. The fake node's default endpoint is `127.0.0.1:51820` (code).
+4. A node is judged from its record and the protocol of its open session. A node with no open session since the control plane started is judged by its record alone (code).
+5. A node that returns at 15 has its key and endpoint cleared from the record (design).
+6. Nothing of the path is read or sent with fewer than two joined nodes (code).
+7. A node whose token was removed is left out of the path, as a removed node is (design).
+8. Every new session makes every session rebuild its set (code).
+9. R0118 goes on the instances at both ends of a call, and on a route's backend, not on anything on the gateway's side (design).
+10. R0118 names the first needed node by name, and the other node's reason before the instance's own node's (code).
+11. R0118 is checked after R0115 and before the codes from an execution's end, so while it is open it hides those (code).
+12. R0118's record reaches `controller:diagnoses` through `OnFramed`, with the key `p:` (code).
+13. R0118's end draws on the damping bucket (code).
+14. R0118's end names no node (code).
+15. `nextgen node` shows the path, what was refused of the Hello, and the last set's peers (code).
+16. The fake node prints its peers, callers and readiness when they change (code).
+
+### Sentences for the ADRs and CONTEXT.md
+
+- ADR 0024: "A node is sent as peers only the nodes its own instances call, are called by, or share a route with. Each peer allows that node's address and those instances' addresses alone. A call is resolved in its own tenant, so another tenant's calls give no reason."
+- ADR 0024: "A node's key and endpoint are recorded on its `node_session` in the decision that opens its session, and only when they changed."
+- ADR 0023: "A route's backend on another node carries its readiness as its node last reported it."
+- ADR 0017: "R0118 is opened from the session's record of what a node's set lacks. It is held in memory and written nowhere."
+- CONTEXT.md, a "Peer" entry, apart from "Peering", which is between clusters: "A node another node's assignment set names for the path between nodes, with that node's key, endpoint and node address and the instance addresses there it may exchange packets with. Avoid: neighbour."
+
+### Invariants
+
+- A node is sent a peer only for a placement of its own: a call, a caller, or a route with a backend or gateway on that node.
+- A call is resolved in the caller's tenant. Another tenant's calls add no peer and no caller.
+- A session below 16 is sent no peer, no caller and no readiness, and no node is sent a peer for it.
+- One node alone at 16 is sent what it is sent at 15, byte for byte, but for the welcome's protocol.
+- No controller reads `mesh_key` or `mesh_endpoint`.
+
+### The feature-table sentence
+
+Release 12's control plane records each node's key and endpoint, tells each node only the peers, callers and backends' readiness its own placements need, and names in R0118 an instance with no path to a node it needs.
+
+## Build log: N
+
+**BUILT AND NOT YET RUN ON A REAL NODE.** The real agent's half of the path between nodes, at node protocol 16, built on the ahead branch above slice S0, without slice C. No machine was used. The laptop tests cover what touches no session: from a set to the description that `internal/agent/nodepath` applies. `scripts/second-path.sh` has real steps N.0 to N.10, written and never run; with no machines they print `SKIP`. Nothing here is proved on a kernel until those steps pass on two machines with C merged.
+
+### The run on two machines, and what to look at first
+
+Two fresh Ubuntu 24.04 machines (amd64, 2 GiB each, passwordless sudo, nothing of nextgen on them), which reach each other over IPv4 on TCP 7643 and UDP 51820 and can fetch packages and one image. A tree with C merged on this slice. From `experiments/first-build`:
+
+```sh
+NODEPATH_A_SSH=<first machine> NODEPATH_B_SSH=<second machine> scripts/second-path.sh wired
+# with an ssh configuration file for them:
+NODEPATH_A_SSH=<first machine> NODEPATH_B_SSH=<second machine> NODEPATH_SSH_CONFIG=<file> scripts/second-path.sh wired
+# or the three set in experiments/local.env, and then:
+scripts/second-path.sh wired
+```
+
+`PATH_KEEP=1` keeps the captures on the machines after a failure. The steps reboot the second machine once (N.10), leave the cluster on the first and node-2 on the second, and print how to remove them. `scripts/second-path.sh` with no mode runs P.0, P.1 to P.10 (with `PATH_A_SSH` and `PATH_B_SSH`) and then N.0 to N.10; P leaves its machines as it found them, so the same two may serve both.
+
+Look first at, on each machine:
+
+1. `journalctl -u nextgen-agent.service -o cat | grep '^path: '`. The hello's line says the key it published, or why it published none. Then one line for each thing the description left out, each change an apply made, and `path: no change: the path is as described (N peers)`. An apply that failed says so once and is tried again at each rebuild of the rules.
+2. `sudo nextgen debug path show`: the description as applied, whether the machine is still as applied, and the five counters.
+3. `sudo wg show nextgen-wg`: the peer, its endpoint, its allowed addresses and its last handshake.
+4. On the first machine, `sudo nextgen get node_session node-2 --tenant root --field mesh_key`, and the same for `mesh_endpoint` and for node-1: what C recorded from each hello.
+
+If a set carries no peer, the agent logs the hello's line and nothing more about the path: look at C. If the page does not answer at N.1 while both devices list their peer, look at the gateway's readiness. A backend on another node counts as ready only once an applied peer allows its address (assumption 5 below).
+
+### What was built
+
+- **`internal/agent/agent/path.go`** (new, any system). From what the agent holds (this node's name, key, prefix and address, the set's peers, its live instances with their veths, callers and calls, the addresses its interfaces still hold, and the gateway's backends), it builds the `nodepath.Description` for one apply:
+  - one peer for each node the set names, allowed that node's address and the instances there that the set names;
+  - for each local instance with something across, its callers on other nodes and its calls to them;
+  - `node_calls`: the gateway's backends that a peer allows, at the route's port (decision 9).
+
+  What it cannot apply it leaves out and says in a note, and it applies the rest:
+  - a peer whose key, name, endpoint or node address cannot be applied as sent;
+  - a peer with this node's own key;
+  - a second peer with a name, key or node address already given;
+  - an address an interface of this node still holds (decision 15);
+  - an address another peer is allowed;
+  - a caller that no peer allows, or that the peer allowing it does not name as its node.
+
+  A port that is not TCP is left out without a note. So are a call and a backend that no peer allows. With no peer it gives nothing, unless the device or a record is already there (N.0, and Not settled 2 as (a)). `nodepath`'s own check runs last. `PathPort` is 51820.
+- **`internal/agent/agent/pathnode.go`** (new, Linux):
+  - **The key.** At the agent's start, `path.key` is made or read with `nodepath.EnsureKey`, mode 0600, whether or not WireGuard is on the machine.
+  - **The hello.** At each connection the agent looks for `wg` on its PATH and for the kernel's module (loaded, built in, or a dry run of `modprobe`). With both, and a session that may speak 16, the hello carries the key and `:PORT`. Without them it carries no key, and one line, logged once per change, names what is missing.
+  - **Each set.** Its peers are kept, and none below 16 (decision 11). The rebuild of the rules that follows applies the description only when it differs from what this process last applied. Nothing is applied before the process's first set.
+  - **The gateway.** `pathReady` gives a backend's readiness.
+  - **S0102 and S0110** take the path away with everything else, and S0110 takes the key too.
+- **`internal/agent/agent/path_test.go`** (new). Five tests on the laptop: a set's peers and callers to the device's peers and allowed addresses, the three sets and the counters; the description unchanged when the set repeats; a peer gone when it leaves the set, and the device kept with none; nothing made with no peer; what is left out and its note.
+- **`internal/agent/agent/agent.go`** gains:
+  - `Options.PathPort` and the agent's `path` state;
+  - the key made after the node's identity;
+  - the hello's fields;
+  - the set's peers taken after its gateways;
+  - each execution keeping its assignment's `callers`;
+  - the path removed when the agent stops everything, after the IPv6 forward is undone and before its own table goes (N0-i).
+- **`internal/agent/agent/rules.go`.** Each rebuild of the rules builds the description, writes the agent's table, with the device's lines while the path is in use, and then applies the path when it changed.
+- **`internal/agent/netns/rules.go`.** `Ruleset` takes the device's name. When given one, it adds two lines before `iifname "ngh*" drop`: IPv6 from an instance's veth to the device is accepted, and from the device to a veth. Without them the agent's own table drops everything that crosses. The path's table is what checks it.
+- **`internal/agent/agent/gateway.go`.** A backend's `ready` comes from `pathReady`. A backend on another node has its readiness in the set (decision 10), and counts only while an applied peer allows its address. One on this node counts as its execution last reported.
+- **`internal/agent/agent/adopt.go`.** `nextgen agent clean` also removes the device, its routes and its table.
+- **`internal/agent/nodepath/apply.go`.** `Remove("")` takes only the kernel's parts, because `agent clean` has no state directory. **`internal/agent/nodepath/desc.go`** gains `AllowedIPs`, for the test.
+- **`cmd/nextgen/agent.go`.** `--path-port`, 1 to 65535, default 51820 (decision 7).
+- **`scripts/first/install`:**
+  - `install node` installs `wireguard-tools`, recorded, after its checks and before the listener moves. When the listener did not move, it restarts the agent so that the hello publishes the key, and waits for the session.
+  - Its summary says which packages it installed, that each machine must reach the other on UDP 51820, and, in one line, that the path has no preshared key and is below the crypto baseline. The line that said nothing between the machines is built is gone.
+  - `install --join` installs `wireguard-tools` with its packages.
+- **`scripts/home-trial/install.sh`.** `remove` deletes `nextgen-wg` and the table `inet nextgen-path`, should `agent clean` not have run. Its header says that `path.key` goes with the agent's directory.
+- **`scripts/second-path.sh`.** The mode `wired`, the steps N.0 to N.10 with their helper `wlib.sh`, and the order above. P.0 to P.10 are unchanged. The `SKIP` of P.1 to P.10 now exits 1 when an earlier step failed, where it exited 0.
+
+### Differences from the plan, and why
+
+- **No address flag.** Decision 7 says that a machine with more than one address states its address. The real agent has a port flag only, so such a machine's endpoint is the source address of its TLS connection. The plan names only the port's flag for the agent.
+- **`cmd/nextgen/agent_usage.go` does not show `--path-port`.** It is not this slice's file. One line is wanted there: `[--path-port PORT]`.
+- **N.0 to N.10 read the session's key and endpoint with `nextgen get node_session NAME --tenant root --field mesh_key`.** That works on the pinned shapes. Step 1.2 of the plan expects `nextgen node node-2` to show them, which is C's to add.
+- **The brief's general rule asks for a break of each new sub-step; this slice has one break,** as its own brief says.
+
+### Shortcuts
+
+- The path is applied from the agent's rebuild of its rules, with no loop of its own. A failing apply is tried again at every rebuild: after each set, each change to an execution, and every 0.5 s on a node with a gateway. Its failure is logged once until it changes.
+- N.6 opens a node's check by deleting the path table's rule that counts into `drop_out` or `drop_in`, by its handle. It puts the table back by applying, with `nextgen debug path apply`, the description the agent last applied, read from the record of the last apply.
+- The N steps install `tcpdump` on the first machine when it is missing, and leave it.
+
+### Pins
+
+Unchanged. On this tree, from a build of `cmd/nextgen`:
+
+```text
+$ nextgen debug seed --check
+ok sha256:132f59ca6a6e5cfa5d85b70ef372c02d04ba4affde3619caebe99aef6c985546
+$ nextgen debug protocol --check
+ok sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92
+```
+
+### Results
+
+On a laptop only. Each was run once, with `NEXTGEN` unset.
+
+- `go test -count=1 -v ./internal/agent/agent/`: nine tests pass, the four of the node's copy of files and the five new ones (`TestPathFromASet`, `TestPathUnchangedWhenTheSetRepeats`, `TestPathPeerLeavesTheSet`, `TestPathNothingMadeWithNoPeer`, `TestPathLeavesOutWhatItCannotApply`).
+- `GOOS=linux go build ./...` and `GOOS=linux go vet ./...`: clean. `gofmt -l cmd internal` prints nothing.
+- `scripts/precheck.sh scripts/second-path.sh`: build, vet, imports, `stage1`, `stage1-symlink` and `second-path` passed; `PRECHECK PASS (logs removed)`. `scripts/second-path.sh` alone prints P.0's `PASS`, `SKIP P.1 to P.10` and `SKIP N.0 to N.10`, and exits 0. `scripts/second-path.sh wired` prints its `SKIP` and exits 0.
+- `scripts/files.sh`, the fake node steps: 24 `PASS` lines, the real steps `SKIP`, exit 0.
+- `bash -n` and `shellcheck` on `scripts/second-path.sh`: clean. `shellcheck -S warning` on `scripts/first/install`: clean.
+
+**The break,** as the plan gives it. `allowedArg` in `nodepath/desc.go` was made to return the whole prefix for every peer. `go test ./internal/agent/agent/`:
+
+```text
+--- FAIL: TestPathFromASet (0.00s)
+    path_test.go:75: the device:
+         got  ["node-2 AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI= 192.0.2.2:51820 fd00:1:2::/48"]
+         want ["node-2 AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI= 192.0.2.2:51820 fd00:1:2::2/128,fd00:1:2:1::a2/128,fd00:1:2:1::c2/128"]
+--- FAIL: TestPathLeavesOutWhatItCannotApply (0.00s)
+    path_test.go:166: the device:
+         got  ["node-2 AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI= 192.0.2.2:51820 fd00:1:2::/48"]
+         want ["node-2 AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI= 192.0.2.2:51820 fd00:1:2::2/128,fd00:1:2:1::c2/128"]
+FAIL
+```
+
+The other three tests still passed. The file was restored and compared byte for byte with its copy, and the tests passed again. On two machines the same break should fail N.3, and N.6's third part at the callee's node, where WireGuard is the only check left.
+
+**Not run:** every real step, N.0 to N.10; the agent on any Linux machine; a session at 16 with a control plane, since C is not on this base; the install scripts' new lines; the gateway reaching a backend across.
+
+### Limits
+
+- **Nothing here has run on a kernel.** The description and its notes are tested. The device, the routes, both tables, the hello's key and the gateway across are not.
+- **For a short time after the gateway's node restarts its agent,** a backend on another node counts as not ready: from the first push to the gateway until the first apply, which follows the first set (inferred, not run).
+- **`scripts/second-join.sh`, J.3,** fails on this tree: it requires that WireGuard is not installed on the second machine, and `install --join` now installs it. Its check is not this slice's to change. It wants the opposite.
+- **`scripts/two-tenants.d/80-cpu.sh`** still accepts sessions at 14 or 15 only, as S0's log says.
+- **`docs/getting-started.md`, "Optional: a second machine",** says nothing between the machines is wired until release 12. That is for the documents pass when release 12 lands.
+- **N.5 checks IPv4 by the body that answers.** Each node gives IPv4 from its own pool, the same range on both, so srv's IPv4 may be a local instance's on node-2. Only srv's own answer counts as reached.
+- **One peer only:** the steps never give a node more than one peer.
+
+### Assumptions, each new: for the owner to overturn
+
+1. **The agent has a port flag and no address flag** (code).
+2. **`wg` and the module are looked for at each connection,** so the hello changes at the next session after `wireguard-tools` is installed (code).
+3. **Not settled 2, taken as (a).** A node whose last peer goes keeps its device with no peer. A node that never had one makes nothing (design; the plan's leaning).
+4. **What counts as "the path is in use":** a description applied by this process, or the device on the machine. Only then is a description with no peer applied, and only then does the agent's table carry the device's lines (code).
+5. **The gateway counts a backend on another node as ready only while an applied peer allows its address,** as well as when the set says ready (design).
+6. **A caller is kept only when the peer allowing its address has the name the caller gives as its node** (design).
+7. **The description lists only instances with something across.** An instance with no caller and no call across is in no set (code).
+8. **`nextgen agent clean` removes the path's device and table** (code).
+9. **The key is made whether or not WireGuard is present,** and published only with both (decision 6, as read; code).
+10. **Nothing is applied before the first set of a process,** so a restarted agent changes nothing until it is told (code).
+11. **An ended execution's address stays out of every peer while its veth exists** (decision 15, as read; code).
+12. **A failing apply is tried again at every rebuild of the rules,** every 0.5 s on a node with a gateway (code).
+13. **`install node` restarts the agent when it installed `wireguard-tools` and the listener did not move** (code).
+14. **`path.key` goes only with `remove --purge`,** or after S0110 (code).
+15. **The variable names `NODEPATH_A_SSH`, `NODEPATH_B_SSH` and `NODEPATH_SSH_CONFIG`** (code).
+16. **In `scripts/second-path.sh` with no mode, P.1 to P.10 run before N.0 to N.10** (code).
+
+### Sentences for the ADRs and CONTEXT.md
+
+For the documents pass once the steps have run:
+
+- ADR 0023: "A node publishes its WireGuard key in its hello only when it finds `wg` and the kernel's module. The key is its promise to enforce the path. A node with no peer makes no device, no table and no socket."
+- ADR 0023: "A node applies its peers and rules from each set only when they changed. An agent that stops leaves the device, its peers and its rules in place. An agent that starts again changes nothing until a set says otherwise."
+- ADR 0014 or the gateway's ADR: "A gateway counts a backend on another node as ready when the set says so and the node's path allows its address."
+- CONTEXT.md, Path: "A node's half of the path is its device, one peer for each node it reaches, and the path's table. All three are built from the assignment set."
+
+### Invariants
+
+The laptop tests prove these of the description. N.0 to N.10 are to prove them on a kernel.
+
+- A peer is allowed only its node's address and the instances there that the set names, never the whole prefix.
+- An address an interface of this node holds is never allowed from a peer.
+- A caller, a call and a node call that no peer allows are never in the rules.
+- A node sent no peer, with no device, makes nothing.
+- The same set gives the same description, and the agent applies nothing for it.
+
+### The feature-table sentence
+
+Release 12's node agent (node protocol 16) publishes its WireGuard key when it can enforce the path, applies the peers and callers of each set to its device and rules, lets the gateway reach a backend on another node, and keeps the path while it is stopped. It is built and not yet run on a real node.

@@ -979,6 +979,15 @@ func (in *invocation) filesWithheld(inst ident.ID, gen int64) (session.Framed, b
 	return in.c.o.Sessions.FilesWithheld(inst, gen)
 }
 
+// pathless says whether the node's last assignment set recorded inst at gen as needing a node
+// it has no path to (R0118, plans/release-12.md, decision 12). A what-if reads it as it is
+// now, with no copy of its own: what a set lacks follows from the store and each node's
+// protocol, not from whether the node is heard.
+func (in *invocation) pathless(inst ident.ID, gen int64) (session.Pathless, bool) {
+	in.observe("node.session", "p:"+inst.String())
+	return in.c.o.Sessions.PathlessOf(inst, gen)
+}
+
 // EvidenceChanged invokes the controllers that read an observation a report has changed.
 func (c *Controllers) EvidenceChanged(ch evidence.Change) {
 	key := "i:" + ch.Instance.String()
@@ -1001,10 +1010,12 @@ func (c *Controllers) SessionsChanged() {
 }
 
 // FramedChanged invokes the controllers that read whether an instance's files were withheld
-// from its node's assignment set for the frame (R0115), when that changes.
+// from its node's assignment set for the frame (R0115), or whether the set lacks a path the
+// instance needs (R0118), when either changes.
 func (c *Controllers) FramedChanged(insts []ident.ID) {
 	for _, id := range insts {
 		c.observed("f:"+id.String(), entry.Trigger{Kind: entry.TriggerReport, Observation: "node.session"})
+		c.observed("p:"+id.String(), entry.Trigger{Kind: entry.TriggerReport, Observation: "node.session"})
 	}
 }
 

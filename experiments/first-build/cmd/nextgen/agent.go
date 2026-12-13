@@ -63,6 +63,7 @@ func runAgent(args []string) int {
 	gwCert := fs.String("gateway-test-cert", "", "test hook: a certificate chain (PEM) for the gateway to serve")
 	gwKey := fs.String("gateway-test-key", "", "test hook: its key (PEM)")
 	bootFile := fs.String("boot-id-file", "", "test hook: read the boot ID from this file instead of /proc/sys/kernel/random/boot_id")
+	pathPort := fs.Int("path-port", nodeagent.PathPort, "the UDP port of the path between nodes, which the hello publishes as the endpoint :PORT")
 	var adopt names
 	fs.Var(&adopt, "adopt-volume", "leave to adopt the labelled logical volume of the volume NAME (\"home/db\") from an earlier store, when told to make it new; repeatable")
 	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
@@ -113,6 +114,10 @@ func runAgent(args []string) int {
 		fmt.Fprintln(os.Stderr, "nextgen agent: runs as root")
 		return exitError
 	}
+	if *pathPort < 1 || *pathPort > 65535 {
+		fmt.Fprintln(os.Stderr, "nextgen agent: --path-port: a UDP port is 1 to 65535:", *pathPort)
+		return exitError
+	}
 	p4, err := netip.ParsePrefix(*pool)
 	if err != nil || !p4.Addr().Is4() {
 		fmt.Fprintln(os.Stderr, "nextgen agent: --ipv4-pool:", *pool)
@@ -136,7 +141,7 @@ func runAgent(args []string) int {
 		Dir: *dir, ImageCache: *cache, Runsc: rp, IPv4Pool: p4.Masked(), Prefix: p6.Masked(),
 		Release: release.Version, RootfsWrites: release.RootfsWrites, Version: fmt.Sprintf("nextgen-agent release %d", release.Version),
 		DieAfterReady: *die, MachineID: *machine, BootIDFile: *bootFile, VolumeGroup: *vg, AdoptVolumes: adopt,
-		GatewayUser: *gwUser, GatewayTestCert: *gwCert, GatewayTestKey: *gwKey})
+		GatewayUser: *gwUser, GatewayTestCert: *gwCert, GatewayTestKey: *gwKey, PathPort: *pathPort})
 }
 
 // names is a repeatable flag of volume names as the Assign gives them.

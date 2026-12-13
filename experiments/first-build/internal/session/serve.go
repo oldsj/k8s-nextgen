@@ -98,7 +98,12 @@ func (r *Registry) Serve(w http.ResponseWriter, req *http.Request, p authz.Princ
 		return
 	}
 
-	c, lossAll, restarted, ok := r.open(n, nc, h, tok, protocol, refuse)
+	// What the Hello publishes for the path between nodes (path.go), recorded by open.
+	pub := meshOf(h, protocol, req.RemoteAddr)
+	if pub.note != "" {
+		r.logf("node %s: %s", h.Node, pub.note)
+	}
+	c, lossAll, restarted, ok := r.open(n, nc, h, tok, protocol, pub, refuse)
 	if !ok {
 		return
 	}
@@ -124,6 +129,9 @@ func (r *Registry) Serve(w http.ResponseWriter, req *http.Request, p authz.Princ
 	r.count(n, c, evidence.Input{Node: n.name, Session: c.sess, TickAt: heardAt, TickKnown: true,
 		Executions: h.Inventory, LossAll: lossAll, Restarted: restarted}, c.version)
 	r.placeableChanged()
+	// What every other node is sent for the path follows from this session's protocol and
+	// record (path.go): each rebuilds its set now, not at its next keepalive.
+	r.Kick()
 	go r.writer(n, c)
 	r.reader(n, c)
 }
@@ -145,7 +153,12 @@ type refuseFunc func(n *node, code string, retry time.Duration, stopAll bool, fo
 // the key cannot take the node over, and a reinstalled machine needs a token added after its
 // old agent was last seen. A first join, a join after removal, and a takeover with the
 // recorded key are not asked.
-func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, tok Token, protocol int, refuse refuseFunc) (*conn, bool, bool, bool) {
+//
+// What the Hello publishes for the path between nodes, m, goes into the decision each case
+// writes, and only where it differs from the record (plans/release-12.md, decision 8). The
+// same agent again with nothing changed writes nothing; with a new key or endpoint, or a boot
+// recorded, it writes one decision.
+func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, tok Token, protocol int, m mesh, refuse refuseFunc) (*conn, bool, bool, bool) {
 	token := tok.Hash
 	n.open.Lock()
 	defer n.open.Unlock()
@@ -156,6 +169,7 @@ func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, tok Tok
 		return nil, false, false, false
 	}
 	ns, recorded, err := view.ReadNodeSession(v, r.k, h.Node)
+	ns = ns.WithMesh(r.k)
 	v.Close()
 	if err != nil {
 		refuse(n, "S0104", 200*time.Millisecond, false, "the control plane cannot read its store: %v", err)
@@ -172,11 +186,24 @@ func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, tok Tok
 	if !h.Boot.IsZero() {
 		boot = h.Boot.String()
 	}
+	// withMesh adds to fields what m changes over the record rec, and to reason what it says.
+	withMesh := func(reason string, fields map[string]json.RawMessage, rec view.NodeSession) string {
+		ch := m.fields(rec)
+		if len(ch) == 0 {
+			return reason
+		}
+		for f, val := range ch {
+			fields[f] = raw(val)
+		}
+		return reason + "; " + m.phrase()
+	}
 	switch {
 	case !recorded:
-		d := admission.Decision{RequestID: ident.New(), Reason: fmt.Sprintf("node %s joined: first session, agent %s, key %s", h.Node, agent, key),
-			Rows: []admission.DecisionRow{{Op: "insert", Kind: "node_session", Name: h.Node, Fields: map[string]json.RawMessage{
-				"node": raw(h.Node), "incarnation": raw(h.Incarnation.String()), "agent": raw(agent), "key": raw(key), "boot": raw(boot)}}}}
+		fields := map[string]json.RawMessage{
+			"node": raw(h.Node), "incarnation": raw(h.Incarnation.String()), "agent": raw(agent), "key": raw(key), "boot": raw(boot)}
+		reason := withMesh(fmt.Sprintf("node %s joined: first session, agent %s, key %s", h.Node, agent, key), fields, view.NodeSession{})
+		d := admission.Decision{RequestID: ident.New(), Reason: reason,
+			Rows: []admission.DecisionRow{{Op: "insert", Kind: "node_session", Name: h.Node, Fields: fields}}}
 		if !r.decide(n, d, refuse) {
 			return nil, false, false, false
 		}
@@ -187,9 +214,11 @@ func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, tok Tok
 		if len(replaced) > replacedKept {
 			replaced = replaced[len(replaced)-replacedKept:]
 		}
-		d := admission.Decision{RequestID: ident.New(), Reason: fmt.Sprintf("node %s joined again after its removal: agent %s, key %s", h.Node, agent, key),
-			Rows: []admission.DecisionRow{{Op: "update", Kind: "node_session", ID: ns.Object.ID, Prev: ns.Object.Rev, Fields: map[string]json.RawMessage{
-				"incarnation": raw(h.Incarnation.String()), "agent": raw(agent), "key": raw(key), "state": raw("joined"), "replaced": raw(replaced), "boot": raw(boot)}}}}
+		fields := map[string]json.RawMessage{
+			"incarnation": raw(h.Incarnation.String()), "agent": raw(agent), "key": raw(key), "state": raw("joined"), "replaced": raw(replaced), "boot": raw(boot)}
+		reason := withMesh(fmt.Sprintf("node %s joined again after its removal: agent %s, key %s", h.Node, agent, key), fields, ns)
+		d := admission.Decision{RequestID: ident.New(), Reason: reason,
+			Rows: []admission.DecisionRow{{Op: "update", Kind: "node_session", ID: ns.Object.ID, Prev: ns.Object.Rev, Fields: fields}}}
 		if !r.decide(n, d, refuse) {
 			return nil, false, false, false
 		}
@@ -212,15 +241,25 @@ func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, tok Tok
 		}
 		// A new boot of the node: the executions it lacks are gone with the old boot. A boot
 		// the server has not seen before (an agent that sent none, then one) is recorded only.
+		// A new key or endpoint for the path is recorded in the same decision, or alone.
+		fields := map[string]json.RawMessage{}
+		reason := ""
 		if boot != "" && boot != ns.Boot {
-			reason := fmt.Sprintf("node %s: boot %s recorded", h.Node, boot)
+			fields["boot"] = raw(boot)
+			reason = fmt.Sprintf("node %s: boot %s recorded", h.Node, boot)
 			if ns.Boot != "" {
 				reason = fmt.Sprintf("node %s restarted: boot %s, after boot %s", h.Node, boot, ns.Boot)
 				lossAll, restarted = true, true
 			}
+		}
+		if reason == "" {
+			reason = withMesh(fmt.Sprintf("node %s: the same agent again, run %s", h.Node, h.Run), fields, ns)
+		} else {
+			reason = withMesh(reason, fields, ns)
+		}
+		if len(fields) > 0 {
 			d := admission.Decision{RequestID: ident.New(), Reason: reason,
-				Rows: []admission.DecisionRow{{Op: "update", Kind: "node_session", ID: ns.Object.ID, Prev: ns.Object.Rev, Fields: map[string]json.RawMessage{
-					"boot": raw(boot)}}}}
+				Rows: []admission.DecisionRow{{Op: "update", Kind: "node_session", ID: ns.Object.ID, Prev: ns.Object.Rev, Fields: fields}}}
 			if !r.decide(n, d, refuse) {
 				return nil, false, false, false
 			}
@@ -275,10 +314,11 @@ func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, tok Tok
 		if len(replaced) > replacedKept {
 			replaced = replaced[len(replaced)-replacedKept:]
 		}
-		d := admission.Decision{RequestID: ident.New(),
-			Reason: fmt.Sprintf("node %s taken over by incarnation %s, agent %s: the session of incarnation %s expired", h.Node, h.Incarnation, agent, ns.Incarnation),
-			Rows: []admission.DecisionRow{{Op: "update", Kind: "node_session", ID: ns.Object.ID, Prev: ns.Object.Rev, Fields: map[string]json.RawMessage{
-				"incarnation": raw(h.Incarnation.String()), "agent": raw(agent), "key": raw(key), "replaced": raw(replaced), "boot": raw(boot)}}}}
+		fields := map[string]json.RawMessage{
+			"incarnation": raw(h.Incarnation.String()), "agent": raw(agent), "key": raw(key), "replaced": raw(replaced), "boot": raw(boot)}
+		reason := withMesh(fmt.Sprintf("node %s taken over by incarnation %s, agent %s: the session of incarnation %s expired", h.Node, h.Incarnation, agent, ns.Incarnation), fields, ns)
+		d := admission.Decision{RequestID: ident.New(), Reason: reason,
+			Rows: []admission.DecisionRow{{Op: "update", Kind: "node_session", ID: ns.Object.ID, Prev: ns.Object.Rev, Fields: fields}}}
 		if !r.decide(n, d, refuse) {
 			return nil, false, false, false
 		}
@@ -302,7 +342,8 @@ func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, tok Tok
 	if len(rt) > 128 {
 		rt = rt[:128]
 	}
-	n.hello = helloFacts{key: key, run: h.Run, classes: classes, runtime: rt, capability: h.Capability}
+	n.hello = helloFacts{key: key, run: h.Run, classes: classes, runtime: rt, capability: h.Capability, protocol: protocol}
+	n.meshNote = m.note
 	if n.inc != h.Incarnation {
 		n.inc, n.told, n.filed = h.Incarnation, map[instGen]bool{}, map[instGen]bool{}
 	}
@@ -760,10 +801,17 @@ func (r *Registry) assign(n *node, c *conn) {
 	if err == nil && c.protocol >= nodeproto.FilesSince && c.protocol < nodeproto.FileDigestSince {
 		c.inline = inlineFiles(v, r.k.Root, set, fileTen, c.inline)
 	}
+	// The path between nodes (path.go): the peers, callers and readiness this node needs, from
+	// protocol 16, and for every session what its instances lack (R0118).
+	var path pathSet
+	if err == nil {
+		path, err = r.pathFor(v, n.name, c.protocol)
+	}
 	v.Close()
 	if err != nil {
 		return
 	}
+	path.apply(set, gws)
 	certs := []nodeproto.Certificate{}
 	for _, ref := range refs {
 		key, err := r.o.Keys.ReadVersion(r.ctx, "root", ref.KeySecret, ref.KeyVersion)
@@ -847,7 +895,7 @@ func (r *Registry) assign(n *node, c *conn) {
 	filed := maps.Clone(n.filed)
 	r.mu.Unlock()
 	over, total := fitFrame(set, func() int {
-		b, _ := json.Marshal(nodeproto.Assign{Instances: set, Gateways: gws, Volumes: vols, Certificates: certs, SignIns: signIns})
+		b, _ := json.Marshal(nodeproto.Assign{Instances: set, Gateways: gws, Volumes: vols, Certificates: certs, SignIns: signIns, Peers: path.peers})
 		defer clear(b)
 		return len(b)
 	}, func(a nodeproto.Assignment) bool { return filed[instGen{a.Instance, a.Generation}] })
@@ -862,14 +910,22 @@ func (r *Registry) assign(n *node, c *conn) {
 		r.o.Logf("node %s: the declared files of %s were not sent: with them the assignment set would encode to %d bytes, past the %d one frame carries", n.name, strings.Join(names, ", "), total, nodeproto.AssignBudget)
 	}
 	changed := r.setFramed(n.name, framed)
+	for _, id := range r.setPathless(n.name, path.lacks) {
+		if !slices.Contains(changed, id) {
+			changed = append(changed, id)
+		}
+	}
 	if len(changed) > 0 && r.o.OnFramed != nil {
 		r.o.OnFramed(changed)
 	}
-	b, _ := json.Marshal(nodeproto.Assign{Instances: set, Gateways: gws, Volumes: vols, Certificates: certs, SignIns: signIns})
+	b, _ := json.Marshal(nodeproto.Assign{Instances: set, Gateways: gws, Volumes: vols, Certificates: certs, SignIns: signIns, Peers: path.peers})
 	sum := sha256.Sum256(b)
 	clear(b)
 	digest := hex.EncodeToString(sum[:])
 	r.mu.Lock()
+	if !c.closed {
+		n.peers = path.names()
+	}
 	if digest == c.lastSet || c.closed {
 		r.mu.Unlock()
 		return
@@ -895,7 +951,7 @@ func (r *Registry) assign(n *node, c *conn) {
 			c.sentAt[k] = c.version
 		}
 	}
-	msg := nodeproto.Assign{Session: c.sess, Version: c.version, Instances: set, Gateways: gws, Volumes: vols, Certificates: certs, SignIns: signIns}
+	msg := nodeproto.Assign{Session: c.sess, Version: c.version, Instances: set, Gateways: gws, Volumes: vols, Certificates: certs, SignIns: signIns, Peers: path.peers}
 	r.mu.Unlock()
 	if c.nc.Send(nodeproto.Msg{Assign: &msg}) != nil {
 		r.close(n, c, false)

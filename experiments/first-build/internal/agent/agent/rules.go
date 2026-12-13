@@ -6,12 +6,17 @@ import (
 	"net/netip"
 
 	"github.com/oldsj/k8s-nextgen/internal/agent/netns"
+	"github.com/oldsj/k8s-nextgen/internal/agent/nodepath"
 )
 
 // The L4 rules are rebuilt whole from the held executions and their live calls: at once when
 // an execution's network is made (before its sandbox starts), and soon after every
 // assignment and every end. A rebuild that would not change the table is skipped. An agent
 // restart leaves the table in place; the first assignment after the welcome rebuilds it.
+//
+// The path between nodes follows the agent's table at each rebuild (pathnode.go): the table
+// first, which lets an instance's interface and the path's device reach each other and leaves
+// what crosses to the path's own table; then the path, only when its description changed.
 
 // rulesLater asks the rules goroutine for a rebuild.
 func (ag *Agent) rulesLater() {
@@ -37,20 +42,28 @@ func (ag *Agent) rulesNow() error {
 	if ag.rulesOff {
 		return nil
 	}
-	text := ag.ruleset()
-	if text == ag.rulesText {
-		return nil
+	gw := ag.gatewayOut() // before the lock: it takes it
+	pd, apply := ag.pathWanted(gw)
+	dev := ""
+	if pd != nil || pathDevice() {
+		dev = nodepath.Device
 	}
-	if err := netns.Apply(text); err != nil {
-		return err
+	text := ag.ruleset(gw, dev)
+	if text != ag.rulesText {
+		if err := netns.Apply(text); err != nil {
+			return err
+		}
+		ag.rulesText = text
 	}
-	ag.rulesText = text
+	if apply {
+		ag.pathApply(pd)
+	}
 	return nil
 }
 
-// ruleset is the table for the executions held now.
-func (ag *Agent) ruleset() string {
-	gw := ag.gatewayOut() // before the lock: it takes it
+// ruleset is the table for the executions held now. dev is the path's device, or "" when the
+// node has no path.
+func (ag *Agent) ruleset(gw *netns.GatewayOut, dev string) string {
 	ag.mu.Lock()
 	defer ag.mu.Unlock()
 	var insts []netns.Instance
@@ -87,7 +100,7 @@ func (ag *Agent) ruleset() string {
 			}
 		}
 	}
-	return netns.Ruleset(insts, flows, gw, ag.outbound(live), ag.forward6Ours())
+	return netns.Ruleset(insts, flows, gw, ag.outbound(live), ag.forward6Ours(), dev)
 }
 
 // outbound is the IPv4 outbound block for the executions held now. The caller holds ag.mu.

@@ -9,9 +9,47 @@
 # instances, and the script stands for the agent (the node's address on nextgen0, IPv6
 # forwarding on).
 #
-#   scripts/second-path.sh            P.0 on the laptop, then P.1 to P.10 on two machines
+#   scripts/second-path.sh            P.0 on the laptop, then P.1 to P.10 and N.0 to N.10, each on two machines
 #   scripts/second-path.sh laptop     P.0 only
 #   scripts/second-path.sh machines   P.1 to P.10 only
+#   scripts/second-path.sh wired      N.0 to N.10 only
+#
+# N.0 to N.10 are release 12's slice N (plans/release-12.md): the real agents at node protocol 16,
+# wired to the control plane, which sends each node its peers and each instance its callers. They
+# need NODEPATH_A_SSH and NODEPATH_B_SSH, two fresh machines as ssh hosts, and NODEPATH_SSH_CONFIG,
+# if set, the ssh configuration file for them; each from the environment or experiments/local.env,
+# and none printed. Each machine is a fresh Ubuntu 24.04 (amd64) with passwordless sudo, the
+# network to fetch packages and one image, nothing of nextgen installed, and the two reach each
+# other directly over IPv4, on TCP 7643 and UDP 51820. Without them N.0 to N.10 print SKIP. The
+# script builds the bundle, installs a cluster on A (sudo ./nextgen/install), and then:
+#   N.0   node-1 alone at 16: no device, no nextgen-path table, no socket on the path's port, before
+#         and after install node gives it wireguard-tools and its key; path.key is mode 600; with no
+#         wg on the PATH (wg moved aside if the machine had it), the hello says no key and the log
+#         says why; install node says the path is below the crypto baseline
+#   then  node-2 joins with install --join; tenant b; busybox workloads, placed by declared memory:
+#         srv (1Gi) on node-1, and page (with a public route), cli (calls srv), other, and b's
+#         bother on node-2, each checked where it was placed
+#   N.1   the page on node-2 answers at its name through the gateway on node-1
+#   N.2   a capture on A between the machines during twenty fetches: only TCP 7643 and UDP between
+#         the two 51820s, and the page's marker in none of it
+#   N.3   each device lists one peer: node-1 allows N2, page and cli; node-2 allows N1 and srv
+#   N.4   cli on node-2 reaches srv on node-1 by name
+#   N.5   page and other (no call) and b/bother on node-2 reach srv neither by IPv6 nor by IPv4
+#   N.6   both agents stopped; each check alone, the other two opened by hand: node-1's drop_in
+#         (page -> srv, node-2's drop_out deleted), node-2's drop_out (node-1's drop_in deleted),
+#         node-1's WireGuard (both deleted, from other, outside node-1's allowed addresses: its
+#         rx_frame_errors, and no packet at srv's interface); the rules put back as each agent
+#         last applied them
+#   N.6a  cli to srv on a port no call names, node-2's rule deleted: node-1's drop_in counts it
+#   N.7   node-2 itself to srv: drop_node_out
+#   N.8   1 MiB from srv to cli, and from the page through the gateway, whole by SHA-256
+#   N.9   each agent stopped in turn: the page answers and the path stays; started, "path: no change"
+#   N.10  node-2 rebooted: the page answers again with no command, and node-2's peer is as before
+# Its work folder on each machine is /var/tmp/nextgen-wired, removed at the end; the cluster on A
+# and node-2 on B are left installed, and the last line says how to remove them. P.1 to P.10 run
+# first and leave their machines as they found them, so the same two may serve both. It installs
+# tcpdump on A when missing, and leaves it. It reboots B once (N.10); it never creates, starts,
+# stops or deletes a machine.
 #
 # The addresses are one cluster /48 and addresses in it as internal/netaddr gives them, for new
 # identities (`nextgen debug path addresses 2 4`): node-1 and node-2 in subnet 0, four instances
@@ -65,7 +103,7 @@ set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 MODE=${1:-all}
-case $MODE in all | laptop | machines) ;; *) echo "usage: scripts/second-path.sh [laptop|machines]" >&2; exit 1 ;; esac
+case $MODE in all | laptop | machines | wired) ;; *) echo "usage: scripts/second-path.sh [laptop|machines|wired]" >&2; exit 1 ;; esac
 say() { printf '%s\n' "$*"; }
 STEP=setup FAILED=0 DONE=0
 TMPROOT=${TMPDIR:-/tmp}
@@ -461,12 +499,456 @@ PY
 	pass "P.0 a description is checked before anything changes: a caller allowed from no peer and an address outside the cluster's prefix are refused, each by its field"
 }
 
-[ "$MODE" = machines ] || laptop
+# ---- N.0 to N.10: the real agents, wired to the control plane (plans/release-12.md, slice N) ----
+# wlib.sh: run as root on each machine by the N steps.
+cat >"$WORK/wlib.sh" <<'SH'
+W=/var/tmp/nextgen-wired/w
+AD=/var/lib/nextgen/agent
+mkdir -p $W
+cmd=$1
+shift
+case $cmd in
+fresh)
+	[ -e /etc/nextgen/live ] && { echo "marked live (/etc/nextgen/live)"; exit 0; }
+	for p in /etc/nextgen /var/lib/nextgen /usr/local/bin/nextgen; do [ -e $p ] && { echo "holds a nextgen install ($p)"; exit 0; }; done
+	[ "$(uname -m)" = x86_64 ] || { echo "not amd64"; exit 0; }
+	echo "fresh $(ip -o -4 route get 192.0.2.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p') $(hostname)"
+	;;
+tools) # tcpdump, for the captures: installed when missing, and left
+	if ! command -v tcpdump >/dev/null; then
+		{ DEBIAN_FRONTEND=noninteractive apt-get -qq install -y tcpdump || { apt-get -qq update && DEBIAN_FRONTEND=noninteractive apt-get -qq install -y tcpdump; }; } >/dev/null 2>&1 || { echo "tcpdump could not be installed"; exit 1; }
+		echo "installed tcpdump"
+	fi
+	;;
+now) date '+%Y-%m-%d %H:%M:%S' ;;
+boot) cat /proc/sys/kernel/random/boot_id ;;
+iface) ip -o -4 route get "$1" | sed -n 's/.* dev \([^ ]*\).*/\1/p' ;;
+state) # the path on this machine: its device, its table, sockets on its port, the key's mode, wg
+	echo "device $([ -e /sys/class/net/nextgen-wg ] && echo yes || echo no)"
+	echo "table $(nft list table inet nextgen-path >/dev/null 2>&1 && echo yes || echo no)"
+	echo "udp $(ss -Huan 'sport = :51820' | grep -c .)"
+	echo "key $(stat -c '%a %U' $AD/path.key 2>/dev/null || echo none)"
+	echo "wg $(command -v wg || echo none)"
+	;;
+pub) [ -f $AD/path.key ] && nextgen debug path key --dir $AD 2>/dev/null ;; # read only: debug path key makes a key that is missing
+wgoff) # wg taken off the agent's PATH, into the work folder, and the agent restarted
+	p=$(command -v wg) || { echo "no wg"; exit 1; }
+	mv "$p" $W/wg.off && echo "$p" >$W/wg.path && systemctl restart nextgen-agent.service
+	;;
+wgon) # wg put back, and the agent restarted
+	[ -f $W/wg.path ] || exit 0
+	mv $W/wg.off "$(cat $W/wg.path)" && rm -f $W/wg.path && systemctl restart nextgen-agent.service
+	;;
+log) # log SINCE: the agent's lines since SINCE
+	journalctl -u nextgen-agent.service --since "$1" -o cat 2>/dev/null
+	;;
+agent) systemctl "$1" nextgen-agent.service ;;
+allowed) wg show nextgen-wg allowed-ips 2>/dev/null ;;
+counter) nft list counter inet nextgen-path "$1" 2>/dev/null | awk '/packets/ {print $2}' ;;
+rxfe) cat /sys/class/net/nextgen-wg/statistics/rx_frame_errors ;;
+ruledel) # ruledel CHAIN NAME: delete the rule that counts into NAME, by hand
+	h=$(nft -a list chain inet nextgen-path "$1" | grep "counter name \"$2\" drop" | sed -n 's/.*# handle \([0-9]*\).*/\1/p')
+	[ -n "$h" ] || { echo "no rule counting $2 in $1"; exit 1; }
+	nft delete rule inet nextgen-path "$1" handle "$h" && echo "deleted rule $h of $1 ($2)"
+	;;
+reapply) # the description the agent last applied, applied again by hand: its table as it left it
+	python3 -I -c 'import json, sys; json.dump(json.load(open(sys.argv[1]))["description"], open(sys.argv[2], "w"))' $AD/path.applied.json $W/desc.json &&
+		nextgen debug path apply --dir $AD $W/desc.json
+	;;
+snap) # what an apply could change, with no counter
+	{
+		wg show nextgen-wg public-key; wg show nextgen-wg listen-port; wg show nextgen-wg allowed-ips
+		wg show nextgen-wg endpoints; ip -o link show nextgen-wg | sed 's/^[0-9]*: //'
+		ip -6 route show dev nextgen-wg; nft -s list table inet nextgen-path
+	} 2>&1
+	;;
+rx) # rx EID ARGS...: a command in an instance's sandbox
+	e=$1
+	shift
+	runsc --root /run/nextgen/runsc exec "$e" "$@"
+	;;
+vethof) ip -6 route show "$1/128" | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -1 ;;
+tcp) # tcp ADDR PORT: a connection from the node itself, outside any instance
+	timeout 5 bash -c "exec 3<>/dev/tcp/$1/$2" 2>/dev/null && echo open || echo closed
+	;;
+cap) # cap NAME IFACE FILTER: a capture in the background, written to W/NAME.pcap
+	setsid -f tcpdump -i "$2" -nn -U -w "$W/$1.pcap" "$3" </dev/null >"$W/$1.cap.out" 2>&1
+	for _ in $(seq 50); do grep -q listening "$W/$1.cap.out" && exit 0; sleep 0.1; done
+	echo "tcpdump did not start: $(cat "$W/$1.cap.out")"; exit 1
+	;;
+capstop) pkill -INT -f "tcpdump -i .* -w $W/$1.pcap"; sleep 0.5 ;;
+capcount) tcpdump -nn -r "$W/$1.pcap" ${2:+"$2"} 2>/dev/null | grep -c . ;;
+capgrep) grep -c -a -F "$2" "$W/$1.pcap" || true ;;
+clean) # what the steps left: captures, files, the join file's copy; wg put back first. The bundle stays, for install remove
+	pkill -INT -f "tcpdump -i .* -w $W/" 2>/dev/null
+	if [ -f $W/wg.path ]; then mv $W/wg.off "$(cat $W/wg.path)"; systemctl restart nextgen-agent.service; fi
+	rm -rf --one-file-system $W
+	rm -f /var/tmp/nextgen-wired/node-2.cred /var/tmp/nextgen-wired/*.json /var/tmp/nextgen-wired/b.tar.gz
+	echo "captures and files removed"
+	;;
+*) echo "wlib.sh: no command $cmd"; exit 1 ;;
+esac
+SH
+
+NWD=/var/tmp/nextgen-wired # the N steps' work folder on each machine
+wired() {
+	local r m a h BUNDLE OUT
+	if [ -f "$ROOT/../local.env" ]; then
+		for v in NODEPATH_A_SSH NODEPATH_B_SSH NODEPATH_SSH_CONFIG; do
+			eval "[ -n \"\${$v:-}\" ]" || eval "$v=\$(sed -n 's/^\\(export \\)\\{0,1\\}$v=//p' \"\$ROOT/../local.env\" | tail -1 | tr -d '\"')"
+		done
+	fi
+	if [ -z "${NODEPATH_A_SSH:-}" ] || [ -z "${NODEPATH_B_SSH:-}" ]; then
+		say ""
+		say "SKIP N.0 to N.10: NODEPATH_A_SSH and NODEPATH_B_SSH are not set: no machines"
+		return 0
+	fi
+	WSSHO=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=8 -o LogLevel=ERROR)
+	[ -n "${NODEPATH_SSH_CONFIG:-}" ] && WSSHO=(-F "$NODEPATH_SSH_CONFIG" "${WSSHO[@]}")
+	# shellcheck disable=SC2029 # the commands are this script's, expanded here on purpose
+	wsshA() { ssh "${WSSHO[@]}" "$NODEPATH_A_SSH" "$@"; }
+	# shellcheck disable=SC2029
+	wsshB() { ssh "${WSSHO[@]}" "$NODEPATH_B_SSH" "$@"; }
+	wA() { wsshA "sudo -n bash $NWD/wlib.sh $(printf '%q ' "$@")"; }
+	wB() { wsshB "sudo -n bash $NWD/wlib.sh $(printf '%q ' "$@")"; }
+	wnx() { wsshA "sudo -n nextgen $(printf '%q ' "$@")"; } # the command-line tool on A, as root (the owner)
+	wvf() { wnx view workload "$2" --tenant "$1" --field "$3" 2>/dev/null; }
+	weid() { printf '%s-%010d' "$(wvf "$1" "$2" instance.id)" "$(wvf "$1" "$2" instance.generation)"; }
+	wsv() { say "$1" | sed -n "s/^$2 //p"; }
+	# wput TENANT NAME FIELDS NODE: one workload of busybox, applied with --wait; it must be placed on NODE
+	wput() {
+		local got out
+		printf '{"changes":[{"op":"put","kind":"workload","name":"%s","fields":{"image":"docker.io/library/busybox:1.37","user":"1000",%s}}%s]}\n' "$2" "$3" "${5:-}" | wsshA "cat >$NWD/$2.json"
+		out=$(wnx apply -f "$NWD/$2.json" --tenant "$1" --wait 2>&1) || die "apply of $1/$2: $(say "$out" | tail -4)"
+		got=$(wvf "$1" "$2" instance.node)
+		[ "$got" = "$4" ] || die "$1/$2 was placed on ${got:-no node}, not $4: the steps need it there (the placement rule: least declared memory placed, ties by name)"
+		note "$1/$2 placed on $got"
+	}
+	# pageget PATH: the body of https://page.home.internal/PATH through the gateway on A, checked against the cluster's root
+	pageget() { wsshA "curl -s -m 10 --cacert $NWD/root.pem --resolve page.home.internal:443:$GWR https://page.home.internal/$1"; }
+	# fetch M TENANT NAME URL: wget in an instance's sandbox on machine M; prints the body, fails as wget does
+	fetch() { "w$1" rx "$(weid "$2" "$3")" wget -q -T 3 -O - "$4" 2>/dev/null; }
+	# waitlog M SINCE TEXT SECS: until the agent's log on M since SINCE holds TEXT
+	waitlog() {
+		local end=$((SECONDS + $4))
+		until "w$1" log "$2" | grep -qF -- "$3"; do [ $SECONDS -lt $end ] || return 1; sleep 1; done
+	}
+	# allowed_is M KEY ADDRS...: the device on M lists one peer, KEY, allowed exactly ADDRS (/128)
+	allowed_is() {
+		local m=$1 key=$2 got want
+		shift 2
+		got=$("w$m" allowed)
+		want=$(printf '%s/128\n' "$@" | sort | tr '\n' ' ')
+		[ "$(say "$got" | grep -c .)" = 1 ] || { say "$m's device lists $(say "$got" | grep -c .) peers"; return 1; }
+		[ "$(say "$got" | cut -f1)" = "$key" ] || { say "$m's peer is not the other node's key"; return 1; }
+		[ "$(say "$got" | cut -f2 | tr ' ' '\n' | grep . | sort | tr '\n' ' ')" = "$want" ] || { say "$m allows $(say "$got" | cut -f2) where C.2 and C.3 name $want"; return 1; }
+	}
+
+	WIRED_RAN=1
+	step "N setup: two fresh machines, the bundle, a cluster on A"
+	for m in A B; do
+		r=$("wssh$m" "mkdir -p $NWD && cat >$NWD/wlib.sh && sudo -n bash $NWD/wlib.sh fresh" <"$WORK/wlib.sh" 2>&1)
+		case $r in "fresh "*) ;; *) die "machine $m refused: ${r:-does not answer over ssh}" ;; esac
+		# shellcheck disable=SC2034 # read by the eval below
+		read -r _ a h <<<"$r"
+		eval "WADDR_$m=\$a WHOST_$m=\$h"
+	done
+	[ -n "$WADDR_A" ] && [ -n "$WADDR_B" ] || die "a machine has no IPv4 default route"
+	MASK="s/$WADDR_A/A-ADDRESS/g; s/$WADDR_B/B-ADDRESS/g; s/$WHOST_A/A-HOST/g; s/$WHOST_B/B-HOST/g; s/$NODEPATH_A_SSH/A-HOST/g; s/$NODEPATH_B_SSH/B-HOST/g"
+	CLEAN="wA clean >/dev/null 2>&1; wB clean >/dev/null 2>&1"
+	BUNDLE=$(cd "$ROOT" && bash scripts/first/bundle.sh --out "$WORK" 2>"$WORK/bundle.err" | tail -1)
+	[ -f "$BUNDLE" ] || die "scripts/first/bundle.sh: $(tail -3 "$WORK/bundle.err")"
+	for m in A B; do
+		"wssh$m" "cd $NWD && cat >b.tar.gz && tar xzf b.tar.gz" <"$BUNDLE" || die "copying the bundle to $m"
+	done
+	r=$(wA tools) || die "tools on A: $r"
+	OUT=$(wsshA "cd $NWD && sudo -n ./nextgen/install" 2>&1) || die "install on A: $(say "$OUT" | tail -5)"
+	note "A: $(say "$OUT" | grep '^install: done' | mask)"
+
+	step "N.0 node-1 alone at 16: nothing of the path is made, and with no wg the hello says no key"
+	local s0 since wgoff=0 k1 l
+	s0=$(wA state)
+	if [ "$(wsv "$s0" wg)" != none ]; then
+		since=$(wA now)
+		wA wgoff >/dev/null || die "taking wg off A's PATH"
+		wgoff=1
+		note "wg was on A before install node; moved off the PATH and the agent restarted"
+	else
+		since=$(wA now | sed 's/ .*/ 00:00:00/')
+	fi
+	waitlog A "$since" "path: the hello publishes no key" 60 || bad "N.0: A's agent logged no line that its hello publishes no key"
+	l=$(wA log "$since" | grep -F "path: the hello publishes no key" | tail -1)
+	k1=$(wnx get node_session node-1 --tenant root --field mesh_key)
+	s0=$(wA state)
+	note "with no wg: $(say "$l" | mask)"
+	note "node-1's mesh_key: '${k1}'; $(say "$s0" | tr '\n' ';' | sed 's/;/; /g')"
+	[ "$wgoff" = 0 ] || { wA wgon >/dev/null || die "putting wg back on A"; }
+	OUT=$(wsshA "cd $NWD && sudo -n ./nextgen/install node node-2" 2>&1) || die "install node node-2: $(say "$OUT" | tail -5)"
+	note "install node: $(say "$OUT" | grep -E '^(installed|path):' | mask | tr '\n' ' ')"
+	case $OUT in *"path:  the path between the machines is WireGuard with no preshared key, below the crypto baseline"*) ;; *) bad "N.0: install node did not say the path is below the crypto baseline" ;; esac
+	KEY_A=$(wA pub) KEY_B=""
+	[ -n "$KEY_A" ] || die "no public key in A's path.key"
+	MASK="$MASK; s|$KEY_A|KEY-A|g"
+	since=$(wA now | sed 's/ .*/ 00:00:00/')
+	waitlog A "$since" "path: the hello publishes key $KEY_A" 60 || bad "N.0: after install node, A's agent logged no hello with its key"
+	local k2 s1
+	k2=$(wnx get node_session node-1 --tenant root --field mesh_key)
+	s1=$(wA state)
+	note "after install node: node-1's mesh_key $(say "$k2" | mask), endpoint $(wnx get node_session node-1 --tenant root --field mesh_endpoint | mask); $(say "$s1" | tr '\n' ';' | sed 's/;/; /g')"
+	if [ "$(wsv "$s0" device) $(wsv "$s0" table) $(wsv "$s0" udp)" = "no no 0" ] && [ "$(wsv "$s1" device) $(wsv "$s1" table) $(wsv "$s1" udp)" = "no no 0" ] &&
+		[ "$(wsv "$s0" key)" = "600 root" ] && [ -n "$l" ] && { [ -z "$k1" ] || [ "$wgoff" = 1 ]; } && [ "$k2" = "$KEY_A" ]; then
+		pass "N.0 node-1 alone at 16: no device, no nextgen-path table, no socket on the path's port, with and without its key published; path.key is mode 600; with no wg on the PATH the hello says no key (node-1's mesh_key empty) and the log says why"
+	else
+		bad "N.0 node-1 alone at 16 (above: the state with no wg and with wg, the key's mode, the log line, the recorded key)"
+	fi
+
+	step "N setup: node-2 joins; two tenants; the workloads placed where the steps need them"
+	wsshA "cat $NWD/node-2.cred" | wsshB "umask 077 && cat >$NWD/node-2.cred" || die "copying node-2.cred to B"
+	OUT=$(wsshB "cd $NWD && sudo -n ./nextgen/install --join node-2.cred" 2>&1) || die "install --join on B: $(say "$OUT" | tail -6 | mask)"
+	note "B: $(say "$OUT" | grep '^install: done' | mask)"
+	KEY_B=$(wB pub)
+	[ -n "$KEY_B" ] || die "no public key in B's path.key"
+	MASK="$MASK; s|$KEY_B|KEY-B|g"
+	local end=$((SECONDS + 60))
+	until [ "$(wnx get node_session node-2 --tenant root --field mesh_key 2>/dev/null)" = "$KEY_B" ]; do
+		[ $SECONDS -lt $end ] || die "node-2's mesh_key is not B's key 60 s after the join: $(wnx get node_session node-2 --tenant root --field mesh_key 2>&1 | mask)"
+		sleep 1
+	done
+	local e1 e2
+	e1=$(wnx get node_session node-1 --tenant root --field mesh_endpoint 2>&1) e2=$(wnx get node_session node-2 --tenant root --field mesh_endpoint 2>&1)
+	note "node-1 published KEY-A, endpoint $(say "$e1" | mask); node-2 KEY-B, endpoint $(say "$e2" | mask)"
+	[ "$e1" = "$WADDR_A:51820" ] && [ "$e2" = "$WADDR_B:51820" ] || bad "N setup: the endpoints are not each machine's address and 51820"
+	N1=$(wnx node node-1 --field address) N2=$(wnx node node-2 --field address)
+	MARK="nextgen-wired-marker-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+	printf '{"changes":[{"op":"put","kind":"tenant","name":"b","fields":{"description":"made by scripts/second-path.sh"}}]}\n' | wsshA "cat >$NWD/tenant.json"
+	OUT=$(wnx apply -f "$NWD/tenant.json" --tenant root 2>&1) || die "tenant b: $(say "$OUT" | tail -3)"
+	local BIG='head -c 1048576 /dev/urandom >/tmp/big && '
+	wput home srv '"command":["sh","-c","'"$BIG"'echo srv >/tmp/index.html && exec httpd -f -p 8080 -h /tmp"],"ports":[{"port":8080}],"memory":"1Gi"' node-1
+	wput home page '"command":["sh","-c","'"$BIG"'echo '"$MARK"' >/tmp/index.html && exec httpd -f -p 8080 -h /tmp"],"ports":[{"port":8080}],"memory":"256Mi"' node-2 \
+		',{"op":"put","kind":"route","name":"page","fields":{"host":"page.home.internal","to":"page","port":8080,"who":"public","certificate":"cluster"}}'
+	wput home cli '"command":["sh","-c","echo cli >/tmp/index.html && exec httpd -f -p 8080 -h /tmp"],"ports":[{"port":8080}],"memory":"256Mi","calls":["srv"]' node-2
+	wput home other '"command":["sh","-c","echo other >/tmp/index.html && exec httpd -f -p 8080 -h /tmp"],"ports":[{"port":8080}],"memory":"256Mi"' node-2
+	wput b bother '"command":["sh","-c","echo bother >/tmp/index.html && exec httpd -f -p 8080 -h /tmp"],"ports":[{"port":8080}],"memory":"256Mi"' node-2
+	SRV6=$(wvf home srv instance.address) SRV4=$(wvf home srv ipv4)
+	PAGE6=$(wvf home page instance.address) CLI6=$(wvf home cli instance.address) OTHER6=$(wvf home other instance.address) BOTHER6=$(wvf b bother instance.address)
+	MASK="$MASK; s/$N1/N1/g; s/$N2/N2/g; s/$SRV6/SRV6/g; s/$PAGE6/PAGE6/g; s/$CLI6/CLI6/g; s/$OTHER6/OTHER6/g; s/$BOTHER6/BOTHER6/g"
+	[ -z "$SRV4" ] || MASK="$MASK; s/$SRV4/SRV4/g"
+	note "node-1 N1: srv SRV6; node-2 N2: page PAGE6, cli CLI6 (calls srv), other OTHER6, b/bother BOTHER6"
+	wnx authority root 2>/dev/null | wsshA "cat >$NWD/root.pem"
+	GW=$(wnx get gateway home --tenant root --field address)
+	GWR=$GW
+	case $GW in *:*) GWR="[$GW]" ;; esac
+	end=$((SECONDS + 60))
+	until [ -n "$(wA allowed)" ] && [ -n "$(wB allowed)" ]; do
+		[ $SECONDS -lt $end ] || die "60 s after the placements, a device lists no peer: A '$(wA allowed | mask)', B '$(wB allowed | mask)'; the agents' path lines: A $(wA log "$(wA now | sed 's/ .*/ 00:00:00/')" | grep '^path: ' | tail -3 | mask | tr '\n' ' ') B $(wB log "$(wB now | sed 's/ .*/ 00:00:00/')" | grep '^path: ' | tail -3 | mask | tr '\n' ' ')"
+		sleep 1
+	done
+
+	step "N.1 the page on node-2 answers at its name through the gateway on node-1"
+	local body t0=$SECONDS
+	end=$((SECONDS + 60))
+	until body=$(pageget "") && [ "$body" = "$MARK" ]; do
+		[ $SECONDS -lt $end ] || break
+		sleep 1
+	done
+	if [ "$body" = "$MARK" ]; then
+		pass "N.1 the page on node-2 answers at https://page.home.internal through the gateway on node-1, its certificate checked against the cluster's root ($((SECONDS - t0)) s after the path's first peer)"
+	else
+		bad "N.1 the page did not answer through the gateway in 60 s: '$(say "$body" | head -3 | mask)'"
+	fi
+
+	step "N.2 between the machines: the node link's TLS and the path's UDP port, and the page's marker in none of it"
+	local IF_A n ok20=0 tot tls udp oth mk
+	IF_A=$(wA iface "$WADDR_B")
+	wA cap n2 "$IF_A" "ip and host $WADDR_B" >/dev/null || die "the capture on A"
+	for n in $(seq 20); do [ "$(pageget "")" = "$MARK" ] && ok20=$((ok20 + 1)); done
+	wA capstop n2
+	tot=$(wA capcount n2) tls=$(wA capcount n2 "tcp port 7643") udp=$(wA capcount n2 "udp src port 51820 and udp dst port 51820")
+	oth=$((tot - tls - udp)) mk=$(wA capgrep n2 "$MARK")
+	note "twenty fetches: $ok20 answered; captured on A between A and B: $tot packets: $tls TCP on 7643, $udp UDP between the two 51820s, $oth other; the marker $mk times"
+	[ "$oth" = 0 ] || note "the others: $(wsshA "sudo -n tcpdump -nn -r $NWD/n2.pcap 'not (tcp port 7643) and not (udp src port 51820 and udp dst port 51820)' 2>/dev/null | head -3" | mask | tr '\n' ' ')"
+	if [ "$ok20" = 20 ] && [ "$oth" = 0 ] && [ "$udp" -gt 0 ] && [ "$mk" = 0 ]; then
+		pass "N.2 a capture between the machines during twenty fetches holds the node link's TLS and the path's UDP port and nothing else; the page's marker is in none of it"
+	else
+		bad "N.2 the capture between the machines (above)"
+	fi
+
+	step "N.3 each node's device lists one peer, allowed what C.2 and C.3 name"
+	local why=""
+	r=$(allowed_is A "$KEY_B" "$N2" "$PAGE6" "$CLI6") || why="$r"
+	r=$(allowed_is B "$KEY_A" "$N1" "$SRV6") || why="$why ${r}"
+	note "A: $(wA allowed | mask | tr '\t' ' ')"
+	note "B: $(wB allowed | mask | tr '\t' ' ')"
+	if [ -z "$why" ]; then
+		pass "N.3 node-1's device lists node-2, allowed N2, the page (the gateway's backend) and cli (which calls srv); node-2's lists node-1, allowed N1 and srv; no other address"
+	else
+		bad "N.3 $(say "$why" | mask)"
+	fi
+
+	step "N.4 a call declared inside a tenant crosses, by name"
+	body=$(fetch B home cli "http://srv:8080/")
+	if [ "$body" = srv ]; then pass "N.4 cli on node-2 reaches srv on node-1 by name (http://srv:8080/), its call declared"
+	else bad "N.4 cli on node-2 did not reach srv by name: '$(say "$body" | mask)'"; fi
+
+	step "N.5 the same tenant's instance with no call, and another tenant's, reach nothing across"
+	local d0 d1 reached=""
+	d0=$(wB counter drop_out)
+	for w in home/page home/other b/bother; do
+		[ "$(fetch B "${w%/*}" "${w#*/}" "http://[$SRV6]:8080/")" = srv ] && reached="$reached $w(IPv6)"
+		# Each node gives IPv4 from its own pool, the same range on both, so srv's IPv4 may be a local
+		# instance's on node-2: only srv's own answer counts as reached.
+		[ -z "$SRV4" ] || { [ "$(fetch B "${w%/*}" "${w#*/}" "http://$SRV4:8080/")" = srv ] && reached="$reached $w(IPv4)"; }
+	done
+	d1=$(wB counter drop_out)
+	note "node-2's drop_out counted $((d1 - d0)) packets for the three by IPv6; srv's IPv4 SRV4 is from node-1's own pool, with no route across"
+	if [ -z "$reached" ] && [ "$((d1 - d0))" -gt 0 ]; then
+		pass "N.5 page and other (home, no call to srv) and b/bother on node-2 reach srv on node-1 neither by its IPv6 nor by its IPv4 address, on its port; node-2's drop_out counts them"
+	else
+		bad "N.5 reached:${reached:- none}; drop_out +$((d1 - d0))"
+	fi
+
+	step "N.6 with both agents stopped, each check holds alone"
+	local a0 a1 b0 b1 x0 x1 vsrv seen p1=0 p2=0 p3=0
+	wA agent stop || die "stopping A's agent"
+	wB agent stop || die "stopping B's agent"
+	# 1: node-2's rule opened: node-1's drop_in drops page -> srv:8080 (page is in node-1's allowed addresses).
+	wB ruledel forward drop_out >/dev/null || die "opening node-2's rule"
+	a0=$(wA counter drop_in)
+	fetch B home page "http://[$SRV6]:8080/" >/dev/null || { a1=$(wA counter drop_in); [ "$a1" -gt "$a0" ] && p1=1; }
+	note "1. node-2's drop_out deleted by hand: page -> srv:8080 $([ $p1 = 1 ] && echo "dropped at node-1's drop_in (+$((a1 - a0)))" || echo "NOT dropped at node-1's drop_in")"
+	# 2: node-1's rule opened, node-2's back: node-2's drop_out drops it.
+	wB reapply >/dev/null || die "putting node-2's rules back"
+	wA ruledel forward drop_in >/dev/null || die "opening node-1's rule"
+	b0=$(wB counter drop_out)
+	fetch B home page "http://[$SRV6]:8080/" >/dev/null || { b1=$(wB counter drop_out); [ "$b1" -gt "$b0" ] && p2=1; }
+	note "2. node-1's drop_in deleted, node-2's back: page -> srv:8080 $([ $p2 = 1 ] && echo "dropped at node-2's drop_out (+$((b1 - b0)))" || echo "NOT dropped at node-2's drop_out")"
+	# 3: both opened, the source outside node-1's allowed addresses: node-1's WireGuard drops it.
+	wB ruledel forward drop_out >/dev/null || die "opening node-2's rule again"
+	vsrv=$(wA vethof "$SRV6")
+	[ -n "$vsrv" ] || die "no route on node-1 names srv's interface"
+	wA cap n6 "$vsrv" "ip6 src $OTHER6" >/dev/null || die "the capture on srv's interface"
+	x0=$(wA rxfe)
+	fetch B home other "http://[$SRV6]:8080/" >/dev/null || { x1=$(wA rxfe); wA capstop n6; seen=$(wA capcount n6); [ "$x1" -gt "$x0" ] && [ "$seen" = 0 ] && p3=1; }
+	wA capstop n6 2>/dev/null
+	note "3. both deleted, other (not in node-1's allowed addresses) -> srv:8080: $([ $p3 = 1 ] && echo "dropped by node-1's WireGuard (rx_frame_errors +$((x1 - x0))), 0 packets at srv's interface" || echo "NOT dropped by WireGuard alone (rx_frame_errors ${x0:-?} -> ${x1:-?}, ${seen:-?} packets at srv's interface)")"
+	if [ $p1 = 1 ] && [ $p2 = 1 ] && [ $p3 = 1 ]; then
+		pass "N.6 with both agents stopped, each check holds alone: node-1's drop_in, node-2's drop_out, and node-1's WireGuard, with nothing reaching the instance's interface"
+	else
+		bad "N.6 each check alone (above)"
+	fi
+
+	step "N.6a a source WireGuard accepts, to a port no call names: node-1's own rule drops it"
+	local c0 c1 p6a=0
+	wA reapply >/dev/null || die "putting node-1's rules back"
+	c0=$(wA counter drop_in)
+	fetch B home cli "http://[$SRV6]:9999/" >/dev/null || { c1=$(wA counter drop_in); [ "$c1" -gt "$c0" ] && p6a=1; }
+	wB reapply >/dev/null || die "putting node-2's rules back"
+	if [ $p6a = 1 ]; then
+		pass "N.6a cli (allowed by node-1's WireGuard, as it calls srv:8080) to srv:9999, with node-2's rule opened: node-1's drop_in drops it (+$((c1 - c0)))"
+	else
+		bad "N.6a cli -> srv:9999 was not counted by node-1's drop_in (${c0:-?} -> ${c1:-?})"
+	fi
+	local sa sb
+	sa=$(wA now) sb=$(wB now)
+	wA agent start || die "starting A's agent again"
+	wB agent start || die "starting B's agent again"
+	waitlog A "$sa" "welcomed" 60 || die "A's agent was not welcomed again within 60 s of its start"
+	waitlog B "$sb" "welcomed" 60 || die "B's agent was not welcomed again within 60 s of its start"
+
+	step "N.7 from node-2 itself, outside any instance, nothing reaches an instance on node-1"
+	local n0 n1x tr
+	n0=$(wB counter drop_node_out)
+	tr=$(wB tcp "$SRV6" 8080)
+	n1x=$(wB counter drop_node_out)
+	if [ "$tr" = closed ] && [ "$((n1x - n0))" -gt 0 ]; then pass "N.7 a connection from node-2 itself to srv:8080 on node-1 is dropped by node-2's drop_node_out (+$((n1x - n0)))"
+	else bad "N.7 node-2 itself to srv:8080: $tr; drop_node_out +$((n1x - n0))"; fi
+
+	step "N.8 a 1 MiB body crosses whole in both directions"
+	local s_srv s_page g1 g2
+	s_srv=$(wA rx "$(weid home srv)" sha256sum /tmp/big | cut -d' ' -f1)
+	g1=$(wB rx "$(weid home cli)" sh -c "wget -q -T 10 -O - http://srv:8080/big | sha256sum" | cut -d' ' -f1)
+	s_page=$(wB rx "$(weid home page)" sha256sum /tmp/big | cut -d' ' -f1)
+	g2=$(wsshA "curl -s -m 20 --cacert $NWD/root.pem --resolve page.home.internal:443:$GWR https://page.home.internal/big | sha256sum" | cut -d' ' -f1)
+	note "node-1 -> node-2: srv's /tmp/big ${s_srv:0:16}, as cli received it ${g1:0:16}; node-2 -> node-1: page's ${s_page:0:16}, through the gateway ${g2:0:16}"
+	if [ -n "$s_srv" ] && [ "$s_srv" = "$g1" ] && [ -n "$s_page" ] && [ "$s_page" = "$g2" ]; then
+		pass "N.8 a 1 MiB body crosses whole in both directions: srv on node-1 to cli on node-2, and the page on node-2 to the gateway on node-1, by SHA-256"
+	else
+		bad "N.8 a 1 MiB body did not cross whole (above)"
+	fi
+
+	step "N.9 an agent stopped: the page answers, and the path stays; started again, its apply changes nothing"
+	local p9=1 sn0 sn1 sn2
+	for m in A B; do
+		sn0=$("w$m" snap)
+		"w$m" agent stop || die "stopping $m's agent"
+		body=$(pageget "")
+		sn1=$("w$m" snap)
+		since=$("w$m" now)
+		"w$m" agent start || die "starting $m's agent"
+		if waitlog "$m" "$since" "path: no change" 60; then
+			sn2=$("w$m" snap)
+			local ans9=marker
+			[ "$body" = "$MARK" ] || ans9=$(say "$body" | head -1 | mask)
+			note "$m: stopped, the page answered '$ans9', the path $([ "$sn1" = "$sn0" ] && echo stayed || echo CHANGED); started: $("w$m" log "$since" | grep -F 'path: no change' | head -1 | mask); the path $([ "$sn2" = "$sn0" ] && echo unchanged || echo CHANGED)"
+			[ "$body" = "$MARK" ] && [ "$sn1" = "$sn0" ] && [ "$sn2" = "$sn0" ] || p9=0
+		else
+			note "$m: started again, no \"path: no change\" in 60 s: $("w$m" log "$since" | grep '^path: ' | head -5 | mask | tr '\n' ' ')"
+			p9=0
+		fi
+	done
+	if [ $p9 = 1 ]; then pass "N.9 the agent stopped on either node: the page still answers, and the device, its peers and the rules stay; started again, its apply changes nothing"
+	else bad "N.9 (above)"; fi
+
+	step "N.10 node-2 rebooted: the page answers again with no command"
+	local b0x b1x t1 t2 ans=0
+	b0x=$(wB boot)
+	t1=$SECONDS
+	wsshB "sudo -n systemctl reboot" >/dev/null 2>&1
+	sleep 10
+	end=$((SECONDS + 300))
+	until b1x=$(wB boot 2>/dev/null) && [ -n "$b1x" ] && [ "$b1x" != "$b0x" ]; do
+		[ $SECONDS -lt $end ] || die "B did not come back over ssh within 300 s of its reboot"
+		sleep 3
+	done
+	t2=$SECONDS
+	end=$((SECONDS + 180))
+	until [ "$(pageget "")" = "$MARK" ]; do
+		[ $SECONDS -lt $end ] || break
+		sleep 2
+	done
+	[ "$(pageget "")" = "$MARK" ] && ans=1
+	note "B answered ssh $((t2 - t1)) s after the reboot command; the page answered $((SECONDS - t1)) s after it"
+	r=$(allowed_is B "$KEY_A" "$N1" "$SRV6") || note "after the reboot: $(say "$r" | mask)"
+	if [ $ans = 1 ] && [ -z "$r" ]; then
+		pass "N.10 node-2 rebooted: the page answers again through node-1's gateway with no command once its agent is back, and node-2's device lists node-1 as before"
+	else
+		bad "N.10 after node-2's reboot (above)"
+	fi
+
+	step "N cleanup"
+	eval "$CLEAN"
+	CLEAN=""
+	note "left on purpose: the cluster on A and node-2 on B, installed, with the bundle in $NWD on each. To remove: on B, cd $NWD && sudo ./nextgen/install remove; then on A, cd $NWD && sudo ./nextgen/install remove --purge"
+}
+
+[ "$MODE" = machines ] || [ "$MODE" = wired ] || laptop
+WIRED_RAN=0
+# wired_end: N.0 to N.10 when the mode asks for them, then the end: exit 1 if any step failed.
+wired_end() {
+	if [ "$MODE" = all ] || [ "$MODE" = wired ]; then wired; fi
+	DONE=1
+	[ "$FAILED" = 0 ] || { say ""; say "FAILED: at least one step failed (above)"; exit 1; }
+}
+if [ "$MODE" = wired ]; then
+	wired_end
+	[ "$WIRED_RAN" = 0 ] || { say ""; say "second-path: N.0 to N.10 passed"; }
+	exit 0
+fi
 
 # ---- the two machines ------------------------------------------------------------------------
 if [ "$MODE" = laptop ] || [ -z "${PATH_A_SSH:-}" ] || [ -z "${PATH_B_SSH:-}" ]; then
 	[ "$MODE" = laptop ] || say "SKIP P.1 to P.10: PATH_A_SSH and PATH_B_SSH are not set: no machines"
-	DONE=1
+	wired_end
 	exit 0
 fi
 SSHO=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=8 -o LogLevel=ERROR)
@@ -897,7 +1379,6 @@ left="ip -o link | grep -cE 'nextgen|ngh' ; sudo -n nft list tables | grep -c ne
 lA=$(sshA "$left" | tr '\n' ' ') lB=$(sshB "$left" | tr '\n' ' ')
 note "A: $cA ($lA: links, tables, work folder, processes, mounts); B: $cB ($lB)"
 [ "$lA" = "0 0 0 0 0 " ] && [ "$lB" = "0 0 0 0 0 " ] || bad "something of the script's is left on a machine"
-DONE=1
-[ "$FAILED" = 0 ] || { say ""; say "FAILED: at least one step failed (above)"; exit 1; }
+wired_end
 say ""
 say "second-path: every step passed"

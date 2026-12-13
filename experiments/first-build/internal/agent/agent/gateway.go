@@ -471,7 +471,8 @@ func (ag *Agent) gatewayPush() {
 				if err != nil {
 					continue
 				}
-				sr.Backends = append(sr.Backends, gateway.Backend{Addr: netip.AddrPortFrom(a, uint16(r.Port)).String(), Ready: ready[b.Instance]})
+				// A backend on another node is ready as the set says, once a peer allows it.
+				sr.Backends = append(sr.Backends, gateway.Backend{Addr: netip.AddrPortFrom(a, uint16(r.Port)).String(), Ready: ag.pathReady(b, a, ready)})
 			}
 			// A route is served only as what it asks for. One that asks for anything this
 			// agent does not enforce is left out: never served to anyone as if it were public.

@@ -22,9 +22,11 @@
 # not only the nodes' sessions, so from then on any machine that reaches that address can call it
 # with a token, and the summary says so. A name that is this machine's node,
 # or a node that is live on another machine, is refused; for a node enrolled and silent, the file
-# lets a new machine take it over with its own key. Nothing between the nodes is built:
-# no path, no mesh; a workload placed on the second node runs there, and nothing reaches it
-# through this machine's gateway.
+# lets a new machine take it over with its own key. After those checks, and before anything else
+# changes, it installs wireguard-tools, recorded, for the path between the machines
+# (plans/release-12.md, slice N): an agent publishes its WireGuard key only once it finds wg, and
+# this machine's agent is restarted to publish it. The path has no preshared key, so it is below
+# the crypto baseline, and the summary says so in one line.
 #
 # --join FILE, on a second machine with the same bundle, installs the agent and the drain unit
 # and nothing else (lib/install.sh join): no server, no gateway, no store, no owner's token. In
@@ -32,8 +34,9 @@
 # its architecture against this machine's and the bundle's, which stops it when they differ; its
 # enrol-by time, which stops it once passed, unless this machine's agent already holds a key;
 # no control plane installed here; the machine's checks as for install, without the address and
-# its ports; and that the control plane's TLS port answers from here. Then the packages and
-# runsc as for install, recorded (joined=NAME), lib/install.sh join, and a wait of 60 s at most
+# its ports; and that the control plane's TLS port answers from here. Then the packages, with
+# wireguard-tools for the path between the machines, and runsc as for install, recorded
+# (joined=NAME), lib/install.sh join, and a wait of 60 s at most
 # for the agent's welcome; when it is refused because another key holds the node (S0101, S0111),
 # install says so in one line, with the command that makes a new file. remove on a machine that
 # joined takes everything install added (there is no store to keep), as remove --purge does,
@@ -166,6 +169,27 @@ if [ "${1:-}" = node ]; then
 	fi
 	[ -n "$naddr" ] || die "no address for the control plane to listen on: give one of this machine's with --address; nothing was changed"
 	holds "$naddr" || die "the address $naddr ($how) is not this machine's: give one of its own with --address (ip -brief addr lists them); nothing was changed"
+	# The path between the machines (plans/release-12.md, slice N): the agent publishes its
+	# WireGuard key only when it finds wg, so wireguard-tools is installed here, recorded, and
+	# remove --purge takes it away as it does install's other packages.
+	wgadded=""
+	if ! dpkg -s wireguard-tools >/dev/null 2>&1; then
+		command -v apt-get >/dev/null || die "wireguard-tools is not installed and there is no apt: install it with this system's package manager, then run install node again; nothing was changed"
+		say "install: from Ubuntu's archive: wireguard-tools, for the path between the machines ..."
+		before=$(dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' 2>/dev/null | awk '$1 == "ii" { print $2 }' | sort)
+		log=$(mktemp /var/tmp/nextgen-apt.XXXXXX)
+		apt=(env DEBIAN_FRONTEND=noninteractive apt-get -yq -o Acquire::Languages=none install --no-install-recommends wireguard-tools)
+		if ! "${apt[@]}" >>"$log" 2>&1; then
+			{ apt-get -q -o Acquire::Languages=none update && "${apt[@]}"; } >>"$log" 2>&1 || {
+				tail -5 "$log" | sed 's/^/  /'
+				die "apt-get could not install wireguard-tools; its whole output is in $log. No file was made and the listener did not move"
+			}
+		fi
+		rm -f "$log"
+		added=$(comm -13 <(printf '%s\n' "$before") <(dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' | awk '$1 == "ii" { print $2 }' | sort))
+		for p in $added; do addrec "package=$p"; done
+		wgadded="installed: $(printf '%s ' $added | sed 's/ $//'), for the path between the machines; recorded in $RECORD"
+	fi
 	case $naddr in *:*) lt="[$naddr]:7643" ;; *) lt="$naddr:7643" ;; esac
 	key=$( { sed -n 's/^NEXTGEN_SECRET_KEY=//p' /etc/nextgen/server.env 2>/dev/null || true; } | tail -1)
 	cur=$( { sed -n 's/^NEXTGEN_LISTEN_TLS=//p' /etc/nextgen/server.env 2>/dev/null || true; } | tail -1)
@@ -193,6 +217,15 @@ if [ "${1:-}" = node ]; then
 		done
 		[ "$up" = 1 ] || die "this machine's node $own did not reconnect within 60 s: journalctl -u nextgen-agent says why"
 		moved="moved: the control plane's TLS port, from ${cur:-none} to $lt (one restart of the server); node $own reconnected there"
+	elif [ -n "$wgadded" ]; then
+		# The agent looks for wg at each session: a restart opens one, and its instances run on.
+		systemctl restart nextgen-agent.service
+		up=0
+		for _ in $(seq 120); do
+			[ -n "$(ng node "$own" --field session 2>/dev/null)" ] && up=1 && break
+			sleep 0.5
+		done
+		[ "$up" = 1 ] || die "this machine's node $own did not reconnect within 60 s after its agent was restarted to publish its WireGuard key: journalctl -u nextgen-agent says why"
 	fi
 	pin=$(ng authority --dir /var/lib/nextgen/server --secret-key "${key:-/etc/nextgen/secrets.key}") || die "nextgen authority: no pin to write into the file"
 	# token add checks everything before it adds the line, writes the file mode 0600 for the
@@ -206,6 +239,7 @@ if [ "${1:-}" = node ]; then
 	say "       without that machine's key. Whoever enrols receives what is placed on $nname, its secrets included. Unused by"
 	say "       $by it enrols nothing: run sudo $0 node $nname again for a new one"
 	[ -z "$moved" ] || say "$moved"
+	[ -z "$wgadded" ] || say "$wgadded"
 	if [ -n "$moved" ]; then
 		say "also:  the whole API now answers at $lt, not only the nodes' sessions: any machine that reaches that address and port can"
 	else
@@ -214,11 +248,12 @@ if [ "${1:-}" = node ]; then
 	say "       call it, and a token opens it there as it does on this machine, a person's token included. It speaks TLS 1.3 only"
 	[ -z "$takeover" ] || say "note:  $takeover"
 	say "next:  copy $nname.cred and the bundle to the second machine (Ubuntu 24.04, linux/$arch), unpack the bundle there, and in"
-	say "       the folder that holds both: sudo ./nextgen/install --join $nname.cred. It must reach $naddr on TCP port 7643"
+	say "       the folder that holds both: sudo ./nextgen/install --join $nname.cred. It must reach $naddr on TCP port 7643,"
+	say "       and each machine must reach the other on UDP port 51820, the path between them"
+	say "path:  the path between the machines is WireGuard with no preshared key, below the crypto baseline: whoever later breaks Curve25519 can read a recording of it"
 	say "not:   a second machine is room for workloads, not a copy of the cluster. The control plane, the store and the gateway"
 	say "       stay on this machine: when it stops, nothing answers, with one node or with two. Backups that leave the machine cover that"
-	say "       (plans/lose-the-machine.md). Nothing between the machines is built yet: a workload placed on $nname runs there,"
-	say "       and nothing reaches it through this machine's gateway"
+	say "       (plans/lose-the-machine.md)"
 	say "undo:  on the second machine, sudo ./nextgen/install remove; here, sudo nextgen token remove --file /etc/nextgen/tokens --node $nname"
 	say "       and then sudo nextgen node remove $nname"
 	exit 0
@@ -297,6 +332,8 @@ while [ $# -gt 0 ]; do
 	*) die "unknown flag $1. usage: install [--name NAME] [--address ADDRESS] [--node NODE] [--unsupported] | install node NAME [--address ADDRESS] | install --join NAME.cred [--unsupported] | install remove [--purge]" ;;
 	esac
 done
+# A second machine is a node of the path between the machines (plans/release-12.md, slice N).
+[ -z "$join" ] || PACKAGES="$PACKAGES wireguard-tools"
 if [ -n "$join" ]; then
 	[ -z "$name$address$node" ] || die "--join takes only --unsupported: the node's name, the server and the pin come from the file"
 elif [ -n "$(rec joined)" ]; then

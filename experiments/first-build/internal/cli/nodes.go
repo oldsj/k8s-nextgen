@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/oldsj/k8s-nextgen/internal/diag"
+	"github.com/oldsj/k8s-nextgen/internal/session"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
 
@@ -18,7 +19,7 @@ func Node(args []string) int {
 		return nodeRemove(args[1:])
 	}
 	fs := flag.NewFlagSet("node", flag.ContinueOnError)
-	field := fs.String("field", "", "print one value alone: incarnation, session, refusals, agent, expires_in_ms, key, run, classes, runtime, address, removed")
+	field := fs.String("field", "", "print one value alone: incarnation, session, refusals, agent, expires_in_ms, key, run, classes, runtime, address, removed, protocol, mesh_key, mesh_endpoint, path, peers")
 	cf := connFlags(fs)
 	pos, err := Parse(fs, args)
 	if err != nil || len(pos) != 1 {
@@ -37,7 +38,9 @@ func Node(args []string) int {
 	vals := map[string]string{"name": in.Name, "incarnation": in.Incarnation, "agent": in.Agent, "session": in.Session,
 		"refusals": strconv.Itoa(in.Refusals), "expires_in_ms": strconv.FormatInt(in.ExpiresInMs, 10),
 		"replaced": strings.Join(in.Replaced, ","), "index": in.Index, "key": in.Key, "run": in.Run,
-		"classes": strings.Join(in.Classes, ","), "runtime": in.Runtime, "address": in.Address, "removed": strconv.FormatBool(in.Removed)}
+		"classes": strings.Join(in.Classes, ","), "runtime": in.Runtime, "address": in.Address, "removed": strconv.FormatBool(in.Removed),
+		"protocol": strconv.Itoa(in.Protocol), "mesh_key": in.MeshKey, "mesh_endpoint": in.MeshEndpoint, "path": pathLine(in),
+		"peers": strings.Join(in.Peers, ",")}
 	if *field != "" {
 		v, ok := vals[*field]
 		if !ok {
@@ -76,7 +79,37 @@ func Node(args []string) int {
 	for _, w := range in.Withheld {
 		fmt.Fprintf(Out, "  not served   %s\n", w)
 	}
+	if !in.Removed && in.Incarnation != "" {
+		key, ep := in.MeshKey, in.MeshEndpoint
+		if key == "" {
+			key = "none"
+		}
+		if ep == "" {
+			ep = "none"
+		}
+		fmt.Fprintf(Out, "  path         %s; key %s; endpoint %s\n", pathLine(in), key, ep)
+		if in.MeshNote != "" {
+			fmt.Fprintf(Out, "  published    %s\n", in.MeshNote)
+		}
+		peers := "none"
+		if len(in.Peers) > 0 {
+			peers = strings.Join(in.Peers, ", ")
+		}
+		fmt.Fprintf(Out, "  peers        %s, in the last set built for it\n", peers)
+	}
 	return ExitOK
+}
+
+// pathLine says whether the node has a path to other nodes (release 12): "ready" when its
+// agent speaks node protocol 16 and its record holds a key and an endpoint, or why not.
+func pathLine(in session.Info) string {
+	if in.PathNote != "" {
+		return "none: " + in.PathNote
+	}
+	if in.Removed || in.Incarnation == "" {
+		return "none"
+	}
+	return "ready"
 }
 
 // View prints a workload's view (plans/stage2.md, "The view"). Slice 6 adds the diagnosis

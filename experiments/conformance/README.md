@@ -67,7 +67,7 @@ A case is one JSON object. Unknown keys are refused, so a typo fails to load rat
 ```
 
 - **`tags`**: required, at least one (above).
-- **`follows`** and **`known_failure`**: given together, for a case written to an ADR line that the first build does not meet. `follows` names the line; `known_failure` says what the first build does. The case still counts as failed, and its failure prints both. No case carries them now.
+- **`follows`** and **`known_failure`**: given together, for a case written to an ADR line that the first build does not meet. `follows` names the line; `known_failure` says what the first build does. The case still counts as failed, and its failure prints both. One case carries them now, case 86.
 - **`tenants`**: names of fresh tenants. The runner makes each under the root before the setup, with one apply of a `tenant` object. In the file, `{t:a}` stands for tenant `a`'s path and `{run}` for a token unique to this case in this run (for names in the root tenant, and for persons). Each tenant's creation reply is saved as `tenant_a`.
 - **A step** is one HTTP request: `method`, `path`, `query` (a map), `body` (any JSON). `save` keeps the reply's JSON under a name. `as` sends it with a token the case made; without it the root token is used. A setup or after step must be accepted unless its `outcome` says `refused` or `any`; `status` and `codes`, when given, must match too.
 - **Steps that send no request**, each alone in its step: `token` (`{name, person, tenant, role, expires, agent}`, default expiry 1h; with `agent`, the token is that agent's acting for the person) makes a token; `remove_token` (a name) removes one; `wait_ms` waits, for an expiry.

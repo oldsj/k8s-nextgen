@@ -15,7 +15,8 @@
 # store on disk in a fresh folder, and are stopped by their process id. One client for both:
 # the conformance runner (experiments/conformance) and scripts/harness, which speak only the
 # HTTP API. Each figure is one run. For each build it takes:
-#   1. the 80 cases on a fresh server: pass count and wall time;
+#   1. every case on a fresh server, the one written to an ADR included (it fails on both):
+#      pass count and wall time;
 #   2. one small apply in sequence, 200 times: median and 90th percentile;
 #   3. applies a second with 1, 8 and 32 clients, 10 s each, each client with its own token
 #      and its own tenant;
@@ -282,7 +283,7 @@ print(v.split(".")[-1])  # ngd shows the index as generation.index' 2>/dev/null 
 
 measure_one() {
     local kind=$1 dir line o
-    # Row 1: the 80 cases, on a fresh server.
+    # Row 1: every case, on a fresh server.
     dir=$WORK/$kind-cases
     serve "$kind" "$dir"
     o=$(beside)
@@ -344,7 +345,7 @@ r = {}
 for line in open(sys.argv[1], encoding="utf-8"):
     k, _, v = line.rstrip("\n").partition("\t")
     r[k] = v
-rows = [("1. The 80 cases", "cases"), ("2. One apply, 200 in sequence", "apply"),
+rows = [("1. Every case", "cases"), ("2. One apply, 200 in sequence", "apply"),
         ("3. Applies, 1 client, 10 s", "load.1"), ("3. Applies, 8 clients, 10 s", "load.8"),
         ("3. Applies, 32 clients, 10 s", "load.32"), ("4. Reads", "read"),
         ("5. Start after kill -9", "start.kill"), ("   Start on an empty store", "start.fresh"),

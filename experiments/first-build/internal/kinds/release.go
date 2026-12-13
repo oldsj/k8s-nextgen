@@ -296,7 +296,11 @@ func fieldChanges(f, t Field) []PlanLine {
 		out = append(out, PlanLine{Text: fmt.Sprintf("~ %s: widened (no longer required)", name)})
 	}
 	if !sameJSON(f.Default, t.Default) && !(f.Required && !t.Required) {
-		out = append(out, PlanLine{Code: CodeNotCompatible, Text: fmt.Sprintf("~ %s: its default changes; not brought forward in this build", name)})
+		if l, ok := defaultChanges(name, f, t); ok {
+			out = append(out, l)
+		} else {
+			out = append(out, PlanLine{Code: CodeNotCompatible, Text: fmt.Sprintf("~ %s: its default changes; not brought forward in this build", name)})
+		}
 	}
 	if f.Effect != t.Effect {
 		out = append(out, PlanLine{Code: CodeNotCompatible, Text: fmt.Sprintf("~ %s: its effect changes from %s to %s; not brought forward in this build", name, f.Effect, t.Effect)})
@@ -311,6 +315,45 @@ func fieldChanges(f, t Field) []PlanLine {
 		out = append(out, PlanLine{Code: CodeNotCompatible, Text: fmt.Sprintf("~ %s: changes in a way this build does not bring forward", name)})
 	}
 	return out
+}
+
+// defaultChanges is release 13's compatible change to a field's default (plans/release-13.md,
+// decision 15): a field that is required in neither revision, with a default in both, takes a
+// new default. ok says the change has that form. A default added where there was none, or
+// taken away, is not this change, and stays refused (P0516).
+//
+// It is sound because of where a default is used. Admission fills a field's default when an
+// object is written (Validate), and the applier writes every field of an insert (the store's
+// insertComplete), so a stored row holds a value of its own and never reads the kind's
+// default. A column keeps the SQL default it was added with (the store's extendTable adds
+// columns only for new fields), so a row from before the field was added reads what it read.
+// Every stored object therefore keeps its value; an object written from then on without the
+// field takes the new default, and its plan marks the field as defaulted.
+func defaultChanges(name string, f, t Field) (PlanLine, bool) {
+	if f.Required || t.Required || f.Default == nil || t.Default == nil {
+		return PlanLine{}, false
+	}
+	return PlanLine{Text: fmt.Sprintf("~ %s: its default changes from %s to %s; objects keep their values",
+		name, defaultWords(f), defaultWords(t))}, true
+}
+
+// defaultWords is a field's default as a person writes it: a duration in the largest whole
+// unit of h, m and s, else in ms; any other value as Display gives it.
+func defaultWords(f Field) string {
+	v := *f.Default
+	if f.Type.Base == "quantity" && f.Type.Unit == "duration" && v.Int != nil {
+		ms := *v.Int
+		switch {
+		case ms > 0 && ms%3_600_000 == 0:
+			return fmt.Sprintf("%dh", ms/3_600_000)
+		case ms > 0 && ms%60_000 == 0:
+			return fmt.Sprintf("%dm", ms/60_000)
+		case ms > 0 && ms%1000 == 0:
+			return fmt.Sprintf("%ds", ms/1000)
+		}
+		return fmt.Sprintf("%dms", ms)
+	}
+	return string(Display(f, v))
 }
 
 // subFieldsAdded is release 11's compatible change to a list of records (plans/release-11.md,
@@ -572,6 +615,16 @@ var SeedPins = map[int]string{
 	// node whichever lacked the path. S0's first pin was
 	// sha256:132f59ca6a6e5cfa5d85b70ef372c02d04ba4affde3619caebe99aef6c985546; no install took it.
 	12: "sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b",
+	// Release 13 (plans/release-13.md, slice S0), its whole seed first: volume.backup_every's
+	// default 1h, where it was 24h, and backup_keep's 336, where it was 14, a change a release
+	// now carries (decision 15); volume_backup.newest_set; R0119 on workload; R0113's help
+	// reworded, its facts unchanged; controller:backups reads every volume's backup fields, node
+	// and record and every workload's calls, mounts and hold by the path all, its records'
+	// newest_set, and observes volume.asked and node.session; controller:diagnoses lists R0119,
+	// and reads no outcome, which would be a cycle (P0801). A release 12 store is carried
+	// forward in one finalize entry. Release 12 is taken, so its pin above does not move;
+	// release 13 stays open, amended in place, until an install that keeps its store takes it.
+	13: "sha256:2eee7aca4033e3c55d7308133313da23cfa6a92add8ed669fe2cafdd65329ec0",
 }
 
 // SeedHash is "sha256:" and the hex SHA-256 of the seed's canonical form.

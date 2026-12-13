@@ -139,7 +139,7 @@ Only `secret reveal` prints a value, and `secret show` says whether anyone ever 
 
 > **Ran on a real machine:** one run, on two test machines with the application up: the storage, made by `backup-target.sh target up` on a clean second machine; `nextgen backup target set`, after which each volume's first backup was at the target within 12 s, with no value of the credential in the command, its output or the store's log; the store's own backup at its next run, started by hand; `backup list`, with and without `--volume`; and a target on the cluster's own machine refused. A lost machine recovered from such backups has run on real machines in earlier releases.
 > **Only against a stand-in node:** nothing more.
-> **Not yet one command:** the storage is made by a script from a checkout, not by a command of the cluster. No command takes a backup now: after the first, a volume's next backup comes at its `backup_every`, 24 hours unless it declares one. To have backups sooner, declare a shorter period on the volume, as below.
+> **Not yet one command:** the storage is made by a script from a checkout, not by a command of the cluster. No command takes a backup now: after the first, a volume's next backup comes at its `backup_every`, one hour unless it declares one. To have backups sooner or less often, declare a period on the volume, as below.
 
 Until a backup target is declared, a volume's data is on one disk, on its node, and so is the store's own backup.
 
@@ -157,7 +157,7 @@ It shows what it will change and asks you to type `yes`; with `--yes` it does no
 sudo nextgen backup target set --address https://NAME:8000/cluster --credential credential --ca ca.pem
 ```
 
-It refuses an address that is this machine. It tries the storage from this machine with the credential, unless `--no-check`. It puts the credential in the secret `backup-target` in the root tenant without printing it, prints the plan of the target's declaration, writes the store's own backup settings, and applies. Its last lines: every volume that does not say `backup: off` is backed up there now, and then at its own period, every 24 hours by default; the store's own backup goes there at its next run, within the hour, and `sudo systemctl start nextgen-backup.service` runs it now; and three things to keep off this machine, for when it is lost: the root key, `/etc/nextgen/secrets.key`, without which no backup opens; your declarations, the files you applied; and the target's address, credential and authority.
+It refuses an address that is this machine. It tries the storage from this machine with the credential, unless `--no-check`. It puts the credential in the secret `backup-target` in the root tenant without printing it, prints the plan of the target's declaration, writes the store's own backup settings, and applies. Its last lines: every volume that does not say `backup: off` is backed up there now, and then at its own period, every hour by default; the store's own backup goes there at its next run, within the hour, and `sudo systemctl start nextgen-backup.service` runs it now; and three things to keep off this machine, for when it is lost: the root key, `/etc/nextgen/secrets.key`, without which no backup opens; your declarations, the files you applied; and the target's address, credential and authority.
 
 **What is there.** Each volume's backups, newest first, read from the storage with the install's own credential and keys:
 
@@ -167,10 +167,10 @@ sudo nextgen backup list --volume tasks-db --tenant root/home
 
 With no `--volume`, one line for the store's own backups and one for each volume of the tenant, each with its newest backup and its age. A volume with none yet reads `no backups yet`.
 
-**Sooner than a day.** Nothing takes a backup on demand. A volume declares its own period with `backup_every`, at least one minute. In `tasks/app.ts`, for a backup of the database every hour:
+**Sooner than an hour.** Nothing takes a backup on demand. A volume is backed up every hour, and 336 good backups of it are kept, two weeks of them at that period, unless it declares its own: `backup_every`, at least one minute, and `backup_keep`. In `tasks/app.ts`, for a backup of the database every 15 minutes:
 
 ```ts
-const dbData = volume("tasks-db", { class: "pinned", size: "1Gi", backup_every: "1h" });
+const dbData = volume("tasks-db", { class: "pinned", size: "1Gi", backup_every: "15m" });
 ```
 
 Apply the file again. Until a volume has a backup at or before the time you want, section 10 cannot bring it back to that time.

@@ -143,7 +143,7 @@ step "L2.6 (no target) status counts, and view volume"
 [ "$(fig volumes_no_target)" = 1 ] || fail "volumes_no_target is $(fig volumes_no_target), want 1"
 nx 0 view volume pg-data --tenant home
 show
-need "backup    on, every 24h, keep 14; no backup target is declared, so its data is on one disk only (W0302)" "view volume with no target"
+need "backup    on, every 1h, keep 336; no backup target is declared, so its data is on one disk only (W0302)" "view volume with no target"
 need "newest    none: no good backup of it is recorded" "view volume"
 need "next due  none: nothing backs it up" "view volume with no target"
 nx 0 view volume scratch --tenant home
@@ -173,7 +173,7 @@ if [ $TARGET = 1 ]; then
 	nx 0 plan -f "$WORK/c.json" --tenant home
 	show
 	lacks "W0302" "the plan of new volumes with a target"
-	need "backed up to https://backup.test:8000/cluster, in repository https://backup.test:8000/cluster/root.home.pg-dump, every 24h; 14 good backups wanted" "the plan of pg-dump"
+	need "backed up to https://backup.test:8000/cluster, in repository https://backup.test:8000/cluster/root.home.pg-dump, every 1h; 336 good backups wanted" "the plan of pg-dump"
 	need "in repository https://backup.test:8000/cluster/root.home.media, every 1h; 30 good backups wanted" "the plan of media"
 	need "not backed up: the volume says backup: off" "the plan of cache"
 	nx 0 apply -f "$WORK/c.json" --tenant home
@@ -221,7 +221,7 @@ cs "$WORK/c.json" "$(vol pg-data '{"class":"portable","backup_every":"12h"}')"
 nx 2 plan -f "$WORK/c.json" --tenant home
 show
 need "warning[W0303]: volume pg-data in root/home: class portable has no way to be backed up yet" "the plan of a change of class"
-need "its backup fields are kept as declared (backup on, every 12h, keep 14)" "the plan of a change of class"
+need "its backup fields are kept as declared (backup on, every 12h, keep 336)" "the plan of a change of class"
 need "error[R0305] pg-data.class:" "the plan of a change of class"
 nx 2 apply -f "$WORK/c.json" --tenant home
 nx 0 get volume pg-data --tenant home --field class
@@ -246,7 +246,7 @@ show
 need "newest    none: no good backup of it is recorded" "view volume"
 need "  next due  " "view volume"
 if [ $TARGET = 1 ]; then
-	need "backup    on, every 24h, keep 14, to https://backup.test:8000/cluster, in repository https://backup.test:8000/cluster/root.home.pg-data" "view volume with a target"
+	need "backup    on, every 1h, keep 336, to https://backup.test:8000/cluster, in repository https://backup.test:8000/cluster/root.home.pg-data" "view volume with a target"
 	pass "L2.6 status says how many volumes are backed up, how many are off and how many have no target; view volume says the newest good backup and the next due time (none recorded: nothing writes a backup's record before L1)"
 else
 	gap "L2.6 (the backed-up count with a target)"

@@ -40,8 +40,10 @@ const (
 // The observations a controller may read. They are reports held outside the log (ADR 0028).
 // volume.backup (a node's report of a backup or restore run) and store.backup (the store's own
 // backup, read from backup.last) are release 10's (plans/lose-the-machine.md, L0): a
-// declaration may name them, and nothing reports them until L1.
-var Observations = []string{"instance.readiness", "instance.state", "instance.execution", "volume.state", "node.session", "volume.backup", "store.backup"}
+// declaration may name them, and nothing reports them until L1. volume.asked (a person's ask
+// for a backup now, held in memory) is release 13's (plans/release-13.md, decision 10): a
+// declaration may name it, and nothing reports it until slice N.
+var Observations = []string{"instance.readiness", "instance.state", "instance.execution", "volume.state", "node.session", "volume.backup", "store.backup", "volume.asked"}
 
 // The forms a due time takes (plans/controllers.md, decision 7).
 var DueForms = []string{
@@ -633,7 +635,12 @@ func SeedDeclarations() []Declaration {
 			// needs no new read: whether a node is heard is the node.session observation above.
 			// R0118 (release 12): an instance has no path to a node it needs, from the session's
 			// record read as the node.session observation (plans/release-12.md, decision 12).
-			Diagnoses: []string{"R0101", "R0102", "R0103", "R0104", "R0105", "R0106", "R0107", "R0108", "R0109", "R0110", "R0111", "R0112", "R0113", "R0114", "R0115", "R0117", "R0118"}},
+			// R0119 (release 13): a changeset removed a declared call and the workload has failed
+			// since (plans/release-13.md, decision 18), from the workload's history of calls and
+			// its placements, read above. It does not read the workload's outcomes, as the plan
+			// has it: controller:outcomes reads diagnosis, so a read of outcome here is a cycle
+			// (P0801) and no order can be derived ("Build log: S0").
+			Diagnoses: []string{"R0101", "R0102", "R0103", "R0104", "R0105", "R0106", "R0107", "R0108", "R0109", "R0110", "R0111", "R0112", "R0113", "R0114", "R0115", "R0117", "R0118", "R0119"}},
 		{Name: "retirement", Runs: RunsRuntime, ActsOn: []string{AnyKind},
 			Reads: cat(
 				rd(AnyKind, "self", false, FieldState),
@@ -709,6 +716,13 @@ func SeedDeclarations() []Declaration {
 // the hold and mounts of each workload that mounts the volume, reached from the workload by
 // what it refers to, so that no run is ordered while every such workload is held; and the
 // target's own wall-clock due time, at which R0901 opens.
+//
+// Release 13 (plans/release-13.md, "The shapes, exactly") adds, by the path all, every
+// volume's backup fields, node and record, and every workload's calls, mounts and hold, from
+// which slice T1 finds a volume's backup set; the record's newest_set; and the observations
+// volume.asked (slice N's ask) and node.session (a node's protocol version). Until T1 and N
+// the function reads none of them, and each such change only invokes it for every volume and
+// the target, which decides what it decided before.
 func BackupsDeclaration() Declaration {
 	return Declaration{Name: "backups", Runs: RunsRuntime, ActsOn: []string{"volume", "backup_target"},
 		Reads: cat(
@@ -718,9 +732,20 @@ func BackupsDeclaration() Declaration {
 			rd("volume_node", "field:volume", false, FieldState, "volume", "node", "state", "contents"),
 			rd("workload", "targets", false, FieldState, "hold", "mounts"),
 			rd("volume_backup", "field:volume", true, FieldState, "volume", "newest", "newest_at", "newest_bytes", "listed", "run", "run_at",
-				"failures", "last_error", "due_ms", "made_from", "made_from_at", "made_from_store"),
-			rd("diagnosis", "field:target", true, FieldState, "target", "code", "state", "facts")),
-		Observes: []string{"volume.backup", "store.backup"},
+				"failures", "last_error", "due_ms", "made_from", "made_from_at", "made_from_store", "newest_set"),
+			rd("diagnosis", "field:target", true, FieldState, "target", "code", "state", "facts"),
+			// Release 13 (plans/release-13.md, "The shapes, exactly"): a volume's backup set is
+			// the volumes whose workloads are joined by declared calls, so a change to any
+			// volume, its node, its record, or a workload's calls, mounts or hold can change
+			// another volume's set. These reads take the path all, every volume and the target.
+			rd("volume", "all", false, FieldState, "backup", "backup_every", "backup_keep", "from_backup"),
+			rd("volume_node", "all", false, FieldState, "volume", "node", "state", "contents"),
+			rd("volume_backup", "all", true, FieldState, "volume", "newest", "newest_at", "newest_bytes", "listed", "run", "run_at",
+				"failures", "last_error", "due_ms", "made_from", "made_from_at", "made_from_store", "newest_set"),
+			rd("workload", "all", false, FieldState, "calls", "mounts", "hold")),
+		// volume.asked (release 13, decision 10) is a person's ask for a backup now; node.session
+		// gives the node's protocol version, below 17 of which a set is not ordered (decision 8).
+		Observes: []string{"volume.backup", "store.backup", "volume.asked", "node.session"},
 		Writes:   []string{"volume_backup", "diagnosis"},
 		Due: []DeclDue{
 			{Kind: "volume_backup", Field: "due_ms", Form: "field", Clock: "wall"},

@@ -74,8 +74,9 @@ type BackupOptions struct {
 	StoreHour time.Duration
 }
 
-// defaultBackupEvery is a volume's period when nothing says another.
-const defaultBackupEvery = 24 * time.Hour
+// defaultBackupEvery is a volume's period when nothing says another: the seed's default for
+// backup_every, one hour from release 13 (plans/release-13.md, decision 14), where it was 24.
+const defaultBackupEvery = time.Hour
 
 // storeBackupHour is the store's own backup timer's period (scripts/home-trial/nextgen-backup.timer).
 const storeBackupHour = time.Hour

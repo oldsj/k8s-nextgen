@@ -259,12 +259,19 @@ type Repository struct {
 // identity of the store that orders it, with which the node tags the backup; Continues is an
 // earlier store's identity whose backups this one carries on from, or "". KeyID names the
 // root key's version the volume's key was derived from.
+//
+// Set (version 17; plans/release-13.md, "Node protocol 17") names the backup set the order is
+// part of: the orders in one Assign with the same Set are one run at one instant, and each
+// carries the lead's Run. It is nil for a volume backed up alone. It is a pointer, left out
+// when nil, so an order sent to a session below 17 is byte for byte release 12's (SetSince).
+// Release 13's slice T1 fills it for a session at 17 and leaves it nil below.
 type BackupOrder struct {
 	Run        ident.ID   `json:"run"`
 	Repository Repository `json:"repository"`
 	Store      string     `json:"store"`
 	KeyID      string     `json:"key_id"`
 	Continues  string     `json:"continues"`
+	Set        *string    `json:"set,omitempty"`
 }
 
 // RestoreOrder is one restore (version 14): make the volume from the backup named Backup at
@@ -523,6 +530,10 @@ type Report struct {
 // SizeBytes what it added, and Listed how many backups of the volume the repository then
 // lists. For a done restore, Backup, TakenAt and Store are the backup's that the volume was
 // made from. Error says why a run failed, without any secret value.
+//
+// Set (version 17) is the backup set the backup was taken in, as its order named it, and nil
+// for a backup taken alone. One run of a set has several volumes, so a node keys its runs by
+// run and volume. An agent below 17 sends none; release 12's control plane reads none.
 type BackupRun struct {
 	Volume    ident.ID `json:"volume"`
 	Run       ident.ID `json:"run"`
@@ -534,6 +545,7 @@ type BackupRun struct {
 	Listed    int64    `json:"listed"`
 	Store     string   `json:"store"`
 	Error     string   `json:"error"`
+	Set       *string  `json:"set,omitempty"`
 }
 
 // GatewayReport is one assigned gateway's state on the node (version 8): "served", or

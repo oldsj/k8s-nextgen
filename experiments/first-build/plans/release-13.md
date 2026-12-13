@@ -359,3 +359,212 @@ Every decision above, in one line, with the default taken and the alternative.
 | 20 | Which stores release 13 is shown to carry | Release 12's | Also release 11's and 10's, by `--also-from` |
 | 21 | How the shapes land | Once, in S0, before every other slice | Each slice lands its own, and the pins move four times |
 | 22 | In protocol 17 or the seed only if said before S0 | Neither: the cut tunnel's report field, and trust in placement | Either, added to S0 |
+
+## Build log: S0
+
+Release 13's whole seed and node protocol 17's schema, built on `a8bf889`, release 12's last commit, which the standing install took. Nothing new is served. Nothing writes `newest_set` or a set, nothing opens R0119, nothing raises P0526, and `controller:backups` decides as it did. "Release 12", for the carry-forward and step 5, is a binary built from `a8bf889`.
+
+### What was built
+
+- **Release 13 and its pin** (`internal/release/release.go`, `internal/kinds/release.go`). `SeedPins[12]` is not touched.
+- **The seed** (`internal/kinds/seed.go`), as "The seed" above gives it:
+  - `volume.backup_every` defaults to `1h`, where it was `24h`, and `backup_keep` to 336, where it was 14;
+  - `volume_backup.newest_set`, last, after `made_from_store`;
+  - R0119, last of the workload's diagnoses, with the plan's title, six facts, message and help;
+  - R0113's help reworded, its facts unchanged.
+
+  R0118's line differs only by the comma after it.
+- **P0526 [backup-now]** is not a diagnosis, and it is not in the seed: an ask changes no object, so nothing is stored. Its code and words are Go constants in `seed.go` (`CodeBackupNow`, `BackupNowRefused` and six reasons), for slice N to raise.
+- **The declarations** (`internal/kinds/controllers.go`):
+  - `controller:backups` gains four reads by the path `all`: `volume` (its existence, `backup`, `backup_every`, `backup_keep`, `from_backup`); `volume_node` (its existence, `volume`, `node`, `state`, `contents`); `volume_backup` (every field, `newest_set` among them, as its own rows); and `workload` (its existence, `calls`, `mounts`, `hold`). Its read of its own records by `field:volume` gains `newest_set`. It observes `volume.asked` and `node.session`.
+  - `volume.asked` joins the observations a declaration may name.
+  - `controller:diagnoses` lists R0119 and reads no outcome: see the first difference below.
+  - `internal/kinds/reads.go`: the reader text of `WorkloadCalls`, `WorkloadMounts`, `WorkloadHold` and `VolumeBackupKeep` names `controller:backups`, and `WorkloadCalls` names R0119.
+- **The release compiler** (`internal/kinds/release.go`, `defaultChanges`). A field that is required in neither revision, with a default in both, may take a new default. The plan's line is `~ NAME (field N): its default changes from A to B; objects keep their values`, with a duration written in whole hours, minutes or seconds. A default added where there was none, or taken away, is still refused with P0516, and so is every other P0516 case.
+- **`defaultBackupEvery`** is one hour (`internal/controllers/backups.go`), as the seed's default.
+- **Node protocol 17** (`internal/nodeproto`): `BackupOrder.set` and `BackupRun.set`, each a pointer to a string left out when absent; `SetSince = 17`; `ProtocolMax = 17`; `Pinned[17]`. Nothing fills either field.
+- **The fake node: no change.** It decodes 17 with the schema's own types and offers 10 to 17 by the constants. `--protocol 10-16` holds it to 16. It sends no set: slice T1 holds `internal/fakenode/backups.go`.
+- **Scripts:** `scripts/release-13-shapes.sh`, new. `scripts/release-12-shapes.sh` is unchanged: on a tree that is not release 12 it already prints `SKIP` and exits 0.
+
+### Differences from the plan, and why
+
+- **`controller:diagnoses` does not read the workload's outcomes.** The plan has it read `state`, `changeset` and `target_rev`. Declared, `nextgen debug seed --check` refuses the seed with P0801: "diagnoses writes diagnosis, which outcomes reads (diagnosis); outcomes writes outcome, which diagnoses reads (outcome)". `controller:outcomes` already reads diagnosis, so the two cannot be ordered. This touches decision 18 and "Not settled" 6. Slice D must find the last ready generation from what the controller already reads, the workload's history and its placements. Otherwise the seed changes again, which is allowed while release 13 is open. There are two other ways: `controller:outcomes` stops reading diagnosis, which changes how an outcome copies an open diagnosis; or the order rule allows this one cycle.
+- **A plan still prints `backup_every` in milliseconds.** "Faults found and not fixed" puts this fault in S0. The value is rendered by `kinds.Display`, which history, the API, migration and record conversion also use, and which this slice's brief did not give it. So a plan prints `3600000` and `86400000`. Only the release's own plan line writes `24h` and `1h`. The PASS lines give the milliseconds as printed. It is left for the supervisor to place.
+- **Step 3 holds a third volume, `spool`, whose first run the fake node never answers.** Its order stays in the node's set through the stop, the raise and step 5. Release 12's step 5 had no backup or restore order in either session. Here the frames compared carry one, the message to which protocol 17 adds its field.
+- **Step 4 plans two declarations,** the application's and `spool`'s, so both volumes that declared no period are shown.
+- **The PASS lines carry the plan's words, each with a parenthetical of what was counted.**
+
+### Shortcuts
+
+- **The new reads only invoke.** `controller:backups` reads none of them until T1 and N. Each change they match invokes it for every volume and the target, and it decides what it decided before.
+- **P0526's words are constants with no caller.** Slice N may move them.
+- **`carry-forward.sh` prints no ADDED line for `newest_set`.** Its own store holds no `volume_backup`. `release-13-shapes.sh` reads each record itself, after the raise and after the fake node reconnects.
+
+### Pins
+
+- Release 13's seed: `sha256:2eee7aca4033e3c55d7308133313da23cfa6a92add8ed669fe2cafdd65329ec0`.
+- Node protocol 17's schema: `sha256:4c1663d1493556954652ad55d9dddde365725dcf2f7b8300affaf7262ef0c833`.
+
+Both are first pins. These are unmoved, as step 1 checks against the list in `release-13-shapes.sh`:
+
+| Pin | Value |
+|---|---|
+| release 12 | `sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b` |
+| protocol 10 | `sha256:7fa0c5f344bac1ff2b8ddd29f4af9a09ddcd8c6cc9857400e3fd22438779ae28` |
+| protocol 11 | `sha256:a9a7ea71bb130327123449407ffb1ba8ff99a2ba046e40fcd031a2fe58150679` |
+| protocol 12 | `sha256:c565300c4a5806681360e905831c2f1e74be9c995d6782920291773ff79ff26b` |
+| protocol 13 | `sha256:3094d3c3c78f65763ae3e1dd11fce168725a9627744c93ae94750d35ef6fa7e6` |
+| protocol 14 | `sha256:86e44a6b934af2d57b17b0c5d15e5e30dd493bf2efb7ca669bc310a0ed71a85a` |
+| protocol 15 | `sha256:9d95bb373a5fc0877a71155c45610d7b56e34f99cbe53d6257641b92d37d881d` |
+| protocol 16 | `sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92` |
+
+### Results
+
+`scripts/release-13-shapes.sh`, on a laptop, with fake nodes, `NEXTGEN` unset, and `NEXTGEN_R12` naming a binary built from `a8bf889`:
+
+```text
+PASS pins: release 13's seed and protocol 17's schema are their pins; release 12's seed and protocol versions 10 to 16 are what they were
+PASS a release 13 server starts on a fresh store; a volume declared with no period reads every 1h, keep 336, and its plan marks both as defaults (cluster version 13, seed sha256:2eee7aca4033e3c55d7308133313da23cfa6a92add8ed669fe2cafdd65329ec0, no failed entry; backup_every 3600000 ms and backup_keep 336, each "(default)" in the plan and read back after the apply)
+PASS a release 12 store is carried forward in one finalize entry: every volume reads the backup_every and backup_keep it read before, every volume_backup reads newest_set empty, and no instance is started again (volumes data and spool, which declared no period, 86400000 ms and 14; volume logs, which declared its own, 21600000 ms and 7; each volume_backup's newest, newest_at, listed, run, run_at, failures, last_error and made_from the same, data's and logs' of a run done and spool's of a run in flight, through the raise and after the fake node at 16 reconnected; the instance list and the fake node's instances, each with its identity, generation, start time and assignment, the same byte for byte; the 34 entries before it unchanged, cluster version 13, no failed entry; scripts/carry-forward.sh --expect carried with the same binaries: 24 checks passed, among them 5 that no instance is started again)
+PASS on the carried store, the unchanged declaration planned again shows backup_every 24h to 1h and backup_keep 14 to 336, each marked a default, and nothing else (volumes data and spool, which declared no period: 86400000 -> 3600000 ms and 14 -> 336, each "(default)"; volume logs, which declared 6h and 7, and every workload and the route unchanged; the index staying 43, 5 entries after the finalize entry at 38, with the fake node at 16 connected and the controllers at rest)
+PASS nextgen debug release-plan on a copy of the release 12 store prints the plan the server then prints, and writes no entry (15 lines, line for line; the copy's 34 entries unchanged, no finalize entry; the store's own directory untouched)
+PASS a fake node held to version 16 is sent, byte for byte, the frames a release 12 control plane sends it (release 12 reopened on a copy of the same stopped store, with a fake node at 16 on a copy of the node's directory at the stop, against release 13 after the raise: every frame release 13 sent it is the same bytes as one release 12 sent, its session number, a set's version, an ack's sequence number, a ping's tick and the welcome's cluster version, 12 then 13, aside; release 13's sets are release 12's last set, which orders volume spool's run in flight; no set)
+PASS status reads undeclared_reads 0 (the carried store, with a backup target, once the fake node at 16 had taken its set from release 13; the fresh store, after step 2)
+PASS all steps
+```
+
+The raise's plan, as the server printed it and as `debug release-plan` printed it first:
+
+```text
+release 13 brings this store forward from cluster version 12, in one finalize entry that adds 0 schema objects. The plan:
+  ~ kind workload revision 1 -> 2
+    ~ diagnosis R0113: reworded
+    + diagnosis R0119
+  ~ kind volume revision 1 -> 2
+    ~ backup_every (field 5): its default changes from 24h to 1h; objects keep their values
+    ~ backup_keep (field 6): its default changes from 14 to 336; objects keep their values
+  ~ kind volume_backup revision 1 -> 2
+    + newest_set (field 14): string, default ""
+  ~ controller diagnoses: its declaration changes in diagnoses
+      diagnoses: + R0119
+  ~ controller backups: its declaration changes in observes, reads
+      observes: + volume.asked; + node.session
+      reads: + volume_backup [newest_set] by field:volume (its own rows); + volume [(exists) backup backup_every backup_keep from_backup] by all; + volume_node [(exists) volume node state contents] by all; + volume_backup [(exists) volume newest newest_at newest_bytes listed run run_at failures last_error due_ms made_from made_from_at made_from_store newest_set] by all (its own rows); + workload [(exists) calls mounts hold] by all
+  cluster version 12 -> 13
+```
+
+Step 4's plans of the unchanged declarations on the carried store, each object written and its fields:
+
+```text
+~ volume data
+    backup_every (field 5): 86400000 -> 3600000    (default)
+    backup_keep (field 6): 14 -> 336    (default)
+~ volume spool
+    backup_every (field 5): 86400000 -> 3600000    (default)
+    backup_keep (field 6): 14 -> 336    (default)
+```
+
+Step 5 compared release 12's session of 8 frames (welcome, assign, ack, ping, file_content) with release 13's of 11 (welcome, assign, ack, ping). Both were at protocol 16. The last set was 4947 bytes and held `spool`'s backup order, with no `set`. Release 12's last set before its stop was the same bytes.
+
+Also run on this tree, each with `NEXTGEN` unset:
+
+- `scripts/carry-forward.sh --from a8bf889 --expect carried`: `PASS carry-forward: CARRIED, release 13 on a store of release 12, in 22 s`. Its 24 checks passed. Five F.5 checks say no instance was started again. F.4 says `controller:backups` orders a run of a volume release 12 made within 10 s of the target, and F.6 says release 12 refuses the carried store and writes no entry to it.
+- `scripts/stage1.sh`, `stage2.sh`, `stage3.sh`, `typed-refs.sh` and `controllers.sh`: each `PASS`.
+- `scripts/one-application.sh X B R`: `PASS one application: groups X B R`. The steps that need a machine skipped, as they say.
+- `scripts/release-12-shapes.sh`: `SKIP release-12-shapes.sh: this tree is release 13, and the script tests release 12 itself; run it at release 12's last commit`, exit 0.
+- `go test ./internal/kinds/ ./internal/nodeproto/ ./internal/controllers/ ./internal/release/ ./internal/fakenode/`: `ok` for `nodeproto` and `controllers`; the other three have no test files. `go vet` on the same packages was clean, and `gofmt -l cmd internal` printed nothing.
+- `scripts/precheck.sh scripts/release-13-shapes.sh`: build, vet, imports, `stage1`, `stage1-symlink` and `release-13-shapes` passed; `PRECHECK PASS (logs removed)`. Run that way, with no `NEXTGEN_R12`, the script built release 12 from this repository's HEAD, which is release 12.
+
+**Scripts that fail only for the release's numbers or its default, not changed here:**
+
+- `scripts/second-peers.sh`, run: C.1 to C.7 pass, then C.8 fails at line 667, `[ "$OUT" = "$p" ] || fail "solo's session is at protocol $OUT, want $p"`, with "solo's session is at protocol 17, want 16". Line 656 starts the session meant to be at 16 with no `--protocol`, and the fake node now offers 17. By reading, line 260's frame check, `'"protocol":16,' not in a[0][1]`, fails next. The fix is `--protocol 10-16` on line 656.
+- `scripts/two-tenants.d/80-cpu.sh`, by reading, needs a real node: line 378 accepts a session at protocol 14, 15 or 16 only, and an agent of release 13 speaks 17. The fix is one more case, `*", protocol 17"`.
+- `scripts/backup-plan.sh`, run, fails for the new default: L2.1 passes, then L2.6 fails at line 146, `need "backup    on, every 24h, keep 14; no backup target is declared, so its data is on one disk only (W0302)"`, since `view volume` of a volume declared with no period now says every 1h, keep 336. By reading, lines 176 (`every 24h; 14 good backups wanted`) and 249 (`backup    on, every 24h, keep 14, to ...`) fail next for the same reason.
+- `scripts/release-12-shapes.sh` skips, as above.
+- `internal/controllers/hold.go`, lines 122 to 126: the comment says the backups controller's test period is scaled "against the default 24 h". The code reads `defaultBackupEvery`, so the scale is now against one hour, and the comment is stale. The file is not this slice's.
+
+**Sentences the new default makes stale.** `docs/getting-started.md` has none. In `docs/an-application.md`:
+
+1. Section 4's box: "No command takes a backup now: after the first, a volume's next backup comes at its `backup_every`, 24 hours unless it declares one. To have backups sooner, declare a shorter period on the volume, as below." A volume made from release 13 on is backed up every hour unless it declares one. A volume made before keeps 24 hours until its declaration is applied again. Its first clause goes stale with slice N, not with S0.
+2. Section 4, `backup target set`'s last lines: "and then at its own period, every 24 hours by default". The command's own line says "at its own period" and no figure.
+3. Section 4, "**Sooner than a day.** Nothing takes a backup on demand. A volume declares its own period with `backup_every`, at least one minute. In `tasks/app.ts`, for a backup of the database every hour:", with the example `backup_every: "1h"`. The example now declares the default.
+
+Section 10's "on an install younger than a day ... `--from 24h` asks for a time before the oldest backup and is refused" stays true: a span reaches back only as far as the backups do.
+
+**The break,** as the plan gives it. `defaultChanges` was taken out of `fieldChanges`, so every changed default was refused again, and the binary was built. `OLD_BIN` (release 12) and `NEW_BIN` (the break) were given to `scripts/carry-forward.sh --expect carried`, which then failed:
+
+```text
+REFUSED: release 13 on a store of release 12
+FAIL the outcome is REFUSED, --expect carried
+    it said: release 13 refuses this store at cluster version 12, and writes no store entry. The plan:
+      error[P0516] ~ backup_every (field 5): its default changes; not brought forward in this build
+      error[P0516] ~ backup_keep (field 6): its default changes; not brought forward in this build
+PASS refused by name: error[P0516]
+PASS the store's entries are unchanged, byte for byte (34 entries)
+PASS no finalize entry
+FAIL carry-forward: REFUSED with 1 failed checks, in 8 s
+```
+
+`release-13-shapes.sh` with the same binary failed in step 3: `debug release-plan` on the copy exited 2 with the same refusal. The case was put back, and `release.go` read as before by checksum.
+
+**One break of each new step.** Each was undone at once and checked by checksum. A break that changed the seed set release 13's pin to the broken seed for its run, since step 1 would fail first otherwise.
+
+| Break | Where it failed |
+|---|---|
+| protocol 13's pin changed by one character in the source | step 1: "an earlier pin moved" |
+| `backup_keep`'s default left at 14 | step 2: "the plan of a volume with no period does not show backup_keep 336 as a default" |
+| `newest_set`'s default set to `x` | step 3: "volume_backup data reads newest_set "x" through the raise, want empty" |
+| admission keeping a stored value for a field the declaration leaves out | step 4: "the unchanged declarations' plans on the carried store are not the two defaults of volumes data and spool and nothing else" |
+| `BackupOrder.set` without `omitempty` | step 5: release 13's set holds `"set":null`, and its sets are not release 12's last set |
+
+The last break did not move protocol 17's pin. The schema's hash covers each field's wire name and type, not `omitempty`, so only the frame comparison sees it.
+
+**Not run here:** a real node, or the agent at 17. An agent at 17 meeting a release 12 control plane, and the real agent at 16 meeting release 13. `scripts/raise-rehearsal.sh`, the standing install's store, a release 11 store, and any script not named above. The path `all` with many volumes or workloads. Whether a report trigger for `volume.asked` reaches the controller.
+
+### Limits
+
+- Nothing new is served. No order or report carries a set, no record's `newest_set` is written, nothing opens R0119, and nothing raises P0526.
+- **The path `all` is not scoped.** A change to any volume's backup fields, any `volume_node`, any `volume_backup` (its own writes included) or any workload's `calls`, `mounts` or `hold`, and the making or retiring of any of them, invokes `controller:backups` for every volume that is not retired and for the target, in every tenant. In step 4's run the index stood 5 entries after the finalize entry, with the fake node at 16 connected, a backup run in flight and the controllers at rest. With many volumes it was not measured.
+- **"Not settled" 3, by reading, not by a run:** the path `all` serves a read of a decision kind. The feed matches a change by its kind's name (`match`, `internal/controllers/feed.go`), and `all` leads to every object `controller:backups` acts on (`backupObjects`). Whether one member's invocation takes another's record, as decision 6 needs, is T1's to show.
+- **"Not settled" 4, by reading:** an observation invokes a controller under a key it read the observation by (`observed`, `internal/controllers/runtime.go`). The declaration accepts `volume.asked`. Slice N needs a key for the ask and a call to `observed` when the ask comes: one line in the runtime.
+- Step 5 compares one scenario's frames: a set with secrets, declared files, mounts, a call, a job, a held workload, a gateway's route and one backup order. No restore order was in either session. Release 13's session sent no `file_content`, since the fake node already held the files.
+- A volume carried from release 12 keeps 24 hours and 14. A plan of its unchanged declaration shows both changing, marked as defaults. Decision 16 accepts this. A person may read it as a change they did not make.
+
+### Decisions, each new: for the owner to overturn
+
+1. **`controller:diagnoses` lists R0119 and reads no outcome** (design). A read of outcome is a cycle (P0801). Slice D reads the last ready generation from the workload's history and placements, or the seed changes again while release 13 is open. The alternatives: `controller:outcomes` stops reading diagnosis, or the order rule allows the cycle.
+2. **A changed default is carried only for a field that is required in neither revision and has a default in both** (code). A default added or removed stays P0516.
+3. **The release plan writes a duration default in its largest whole unit of h, m and s,** else in ms, and any other default as `Display` gives it (code).
+4. **A plan's field values still print a duration in ms** (code). Left from the Faults list, since `kinds.Display` is shared.
+5. **P0526 is Go constants beside the seed, not seed text** (code).
+6. **The four new reads trigger on each named field,** and the read of `volume_backup` by `all` is of its own rows (code). A read of a kind it writes that is not its own would be a cycle with itself.
+7. **`controller:backups` observes `node.session`, and `volume.asked` joins the observations** (code). Neither invokes it until T1 and N read them.
+8. **The fake node is unchanged** (code). It speaks 17 by the constants, and `--protocol 10-16` holds it to 16.
+9. **`release-12-shapes.sh` is left to skip** (code), as release 11's and 10's do.
+10. **Step 3 puts a backup order in flight,** so step 5 compares a frame protocol 17 changes (code).
+
+### Sentences for the ADRs and CONTEXT.md
+
+For the supervisor's pass after slice X:
+
+- ADR 0020, first build: "A release may change the default of a field that is required in neither revision and has a default in both. A default is filled when an object is written, so stored objects keep their values, and the release's plan says `its default changes from A to B; objects keep their values`. A default added or taken away is still refused (P0516)."
+- ADR 0028: "Protocol version 17 adds `set` to a backup's order and to a node's report of a run. Each is a pointer left out when absent, so a session below 17 is sent what release 12 sends it."
+- ADR 0006: "A volume's `backup_every` defaults to one hour and its `backup_keep` to 336. A volume written before release 13 keeps 24 hours and 14 until its declaration is applied again."
+- ADR 0017: "R0119 is declared on workload. `controller:diagnoses` cannot read a workload's outcomes, since `controller:outcomes` reads diagnoses."
+- CONTEXT.md: nothing from S0. "Backup set" comes with T1.
+
+### Invariants
+
+- A release 12 store is carried forward in one finalize entry. Every volume reads the `backup_every` and `backup_keep` it read before, every `volume_backup` reads `newest_set` empty, and no instance is started again.
+- A session at protocol 16 is sent what release 12 sends it, byte for byte, but for the session number, the set's version, the ack's sequence number, the ping's tick and the welcome's cluster version. No frame holds `set`.
+- Release 12's seed pin and the pins of protocol 10 to 16 do not move.
+
+### The feature-table sentence
+
+Release 13 (node protocol 17) declares a volume's new default period, one hour kept 336, a backup set's identifier in the store and in protocol 17, and R0119. It carries a release 12 store forward in one finalize entry with every volume's period kept, and sends a node held to protocol 16 what release 12 sends it.
+
+### For the rewrite
+
+- A default belongs to the write that used it, as the plan says. Keep with the object which fields were defaulted, so a later release can tell a declared 24 hours from a defaulted one. The first build cannot, and a plan of an unchanged declaration on a carried store shows a change nobody made.
+- The protocol's pin covers each field's name and type, not whether it is left out when absent. A field that would change the bytes an older node is sent is caught only by comparing frames. Pin the encoding too, or keep the frame comparison.
+- A diagnosis that needs an outcome, and an outcome that copies a diagnosis, cannot both be declared reads under a rule that orders controllers by what they read. Decide which way the dependency runs before either is built.

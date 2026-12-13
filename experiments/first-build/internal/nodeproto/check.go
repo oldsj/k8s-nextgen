@@ -226,11 +226,15 @@ func isScalar(t reflect.Type) bool {
 // Release 12 declares them and fills none until its slices C and N; the control plane still
 // serves versions 10 to 15, and sends a session below 16 none of them (PathSince), so its frames
 // are release 11's byte for byte. There is no capability 3: a key in the Hello is the agent's
-// promise to enforce the path.
+// promise to enforce the path. Version 17 is release 13's (plans/release-13.md, slice S0): a
+// backup set's identifier on a backup order and on the node's report of the run
+// (BackupOrder.set, BackupRun.set), each a pointer left out when nil. Release 13 declares them
+// and fills none until its slice T1; the control plane still serves versions 10 to 16, and
+// sends a session below 17 no set (SetSince), so its frames are release 12's byte for byte.
 // Earlier versions stay pinned so their hashes are on record.
 const (
 	ProtocolMin = 10
-	ProtocolMax = 16
+	ProtocolMax = 17
 )
 
 // Pinned maps each protocol version to its schema hash.
@@ -275,6 +279,10 @@ var Pinned = map[int]string{
 	// and held until it closes: if release 11's protocol 15 changes before then, 15's pin above
 	// and this one are both taken again (plans/release-12.md, "Build log: S0").
 	16: "sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92",
+	// 17 adds BackupOrder.set and BackupRun.set. This is release 13's S0 pin; release 13 is
+	// open, and a change to protocol 17 before an install takes it is pinned here again
+	// (plans/release-13.md, "Build log: S0").
+	17: "sha256:4c1663d1493556954652ad55d9dddde365725dcf2f7b8300affaf7262ef0c833",
 }
 
 // Newest is the newest pinned version. Stage 2's step 8 asks for a version above it.

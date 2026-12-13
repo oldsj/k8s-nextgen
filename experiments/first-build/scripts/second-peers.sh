@@ -653,7 +653,7 @@ for p in 16 15; do
 	if [ "$p" = 15 ]; then
 		fakenode solo --protocol 10-15 --test-frames "$WORK/solo.$p"
 	else
-		fakenode solo --test-frames "$WORK/solo.$p"
+		fakenode solo --protocol 10-16 --test-frames "$WORK/solo.$p"
 	fi
 	session 30 solo "$S"
 	sleep 2

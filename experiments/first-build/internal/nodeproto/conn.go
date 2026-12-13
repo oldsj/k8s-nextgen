@@ -84,6 +84,12 @@ const (
 	// across fail closed. Release 12's slice C fills them.
 	PathSince = 16
 
+	// SetSince is the first protocol version that carries a backup set (plans/release-13.md,
+	// "Node protocol 17"): BackupOrder.set and BackupRun.set. A session below it is sent each
+	// order alone, with no set, as release 12 sends it (decision 8). Release 13's slice T1 fills
+	// them.
+	SetSince = 17
+
 	// BindingLabel and BindingSize are RFC 9266's tls-exporter channel binding: the TLS
 	// connection's exporter value under this label, with an empty context, 32 bytes. The
 	// hello's proof signs it (protocol 10), so a proof made on one TLS connection fails on any

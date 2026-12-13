@@ -361,7 +361,7 @@ and `plan -f` of the declaration that declares the call:
     calls (field 4): [] -> ["tasks-db"]    live: applies without a restart
 ```
 
-A call removed by a changeset is diagnosed once the server fails, in release 13, which is open: when the server is started again after the removal and fails, `nextgen problems` shows R0119 in place of the start's own diagnosis. It names the database, the changeset that removed the call, who wrote it and when, and what is failing, and its help says how to declare the call again. It says what changed since the server last worked, not that this is why it fails, and it can name a removal that is not the cause. While the server stays running and ready nothing opens, though its requests to the database are dropped: the diagnosis is made from the store, and nothing on the node tells it that the server tried to reach the database. Applying your declaration again puts the call back.
+A call removed by a changeset is diagnosed once the server fails: when the server is started again after the removal and fails, `nextgen problems` shows R0119 in place of the start's own diagnosis. It names the database, the changeset that removed the call, who wrote it and when, and what is failing, and its help says how to declare the call again. It says what changed since the server last worked, not that this is why it fails, and it can name a removal that is not the cause. While the server stays running and ready nothing opens, though its requests to the database are dropped: the diagnosis is made from the store, and nothing on the node tells it that the server tried to reach the database. Applying your declaration again puts the call back.
 
 ## 10. Bring back yesterday
 

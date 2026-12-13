@@ -1,5 +1,7 @@
 # Release 13: a backup set at one instant, a backup now, a default period, and a removed call diagnosed
 
+**Closed on 13 December 2026:** every slice below is built, the demonstration passed whole on two machines, and the standing install took the release with its store kept ("Build log: the demonstration whole, and the standing install's raise", at the end). The plan below is as it was written; the build logs say where the build differs.
+
 Release 13 carries the parts of the owner's goal that change the seed, the node protocol or a code. The goal, in the owner's words: "Make recovery trustworthy for one application: only one restore of a volume set can be under way, an application's volumes are backed up at one instant, a backup can be taken now, and a restore says what it does not bring back. Check the data-safety claims independently." and "Make operating that application easier than the second walk found it: a change can be seen before it is made from the page's own commands, a removed dependency is diagnosed, and volumes get a sensible backup period by default." Release 12 is taken: an install with data took it with its store kept, so its seed and node protocol 16 no longer move. Release 13 does five things. Volumes whose workloads are joined by declared calls are backed up together, on one node at one instant. One command takes a backup now, of volumes or of the store. A volume's default period becomes one hour. A workload that fails after a changeset removed one of its declared calls gets a diagnosis that names the changeset. And the applier halts at a finalize entry above its release, as [ADR 0020](../../../docs/adr/0020-upgrades-expand-finalize-contract.md) says it does.
 
 This plan was written at commit `1aea6b3`: release 12, node protocol 16. No code was written for it. Every "today" below was read from the code at that commit, and the place is named. Two pieces of the goal need no seed change and are release 12's: `nextgen apply -f FILE --plan`, which has merged, and one restore at a time with the plan's "not brought back" block, which is being built. This plan does not cover them. Slice L below starts after the second one merges, since both hold `internal/cli/volumerestore.go`. That `finalize` does not halt was found in [release-12.md](release-12.md), "Build log: the standing install's raise, and the start that refused", and was checked here against `internal/store/apply.go`. The supervisor gave out the codes: R0119 for the diagnosis and P0526 for a refused `backup now`. R0116, which the seed skips, is not used. Release 13 and protocol 17 are the next numbers.
@@ -2248,3 +2250,31 @@ After the control plane restarts, a backup set's volumes wait for their node's s
 
 - A decision that depends on what a node can do must wait until the node has said what it can do. Here the protocol lived only in memory, and "not known" was read as "below 17" after every restart. A rewrite should keep "not known" as its own state wherever a capability is read, and decide nothing that depends on it.
 - A write budget can hold one member of a set and so delay the whole set's end. The set run here waited 30 s on one member's budget. The budget and the set were each built alone: a rewrite should count a set run's decisions once, or exempt the decision that takes a run's result.
+
+## Build log: the demonstration whole, and the standing install's raise
+
+Written by the supervisor, who ran both. Commit `2aeb8f1`: the tree with every slice, the fix of a set after a restart, and both pins unmoved.
+
+### The demonstration, whole, in one run
+
+`bash scripts/release-13.sh X` on two fresh test machines of the documented size, made for the run and deleted after it, with a bundle built from `2aeb8f1`: `PASS release 13: groups X`, 18 PASS, no FAIL, in 15 minutes from the machines' creation to their deletion. The lines, in the script's order: 1.1; the target made; 1.2, both halves; X.t, the volumes frozen 331 ms; 2.1, a backup now in 8 s; 2.2, the store's in 6 s with no `systemctl` typed; 2.3, P0526 under a hold; 3.1, a set restored with the writer's counters 588 and 588; 3.2; 4.1 and 4.2, R0119 opened and ended; 4.3, the call removed alone, which nothing sees; 5.2, slice M's figures; X.w, 6916 and 6916; 5.1, a reboot; X.h. 6.1 is a SKIP: the machines are given back by deleting them. Before this run the group had passed only in two parts.
+
+The fix of a set after a restart, on a machine: after the group, the server was restarted and `nextgen backup now tasks-db` asked as soon as it answered. Both volumes were backed up in one set at one time, the command printed the one time "for every volume" and exited 0, and no decision since the restart ordered a run of one volume alone. One run. The backup's time was 30 s after the ask; why was not looked into here, and "Build log: a set after a restart" gives one cause it saw on fake nodes, the decision budget.
+
+### The standing install's raise
+
+The install ran release 12 with two applications' test data, six volumes, fourteen sandboxes and a backup target on a second machine. What was done, in order, with no manual step between:
+
+1. Read before: its check passed, no diagnosis open, six volumes at "every 24h, keep 14", none frozen (a file made and removed in each within 10 s).
+2. The store's own backup started and listed at the target, and a cold copy of the store's folder kept on the machine.
+3. The stand's script run from this tree. The new build opened the release 12 store and carried it forward: one finalize entry, cluster version 13, no schema object added. Last stop clean, no failed entry, no undeclared read.
+4. The applications' declarations applied again.
+
+What was read after: fourteen of fourteen sandboxes kept, none new; the check passed, its visit count going on; no diagnosis open in any tenant; the agent welcomed at protocol 16 and then, restarted under its new unit, at 17; the request path unit active. The six volumes read "every 1h, keep 336": the apply wrote the new default, as "What the standing install should expect" says of a declaration applied again. Within a minute each application's two volumes were backed up as one set, the first frozen 278 ms, and none alone. The stale-backup diagnosis that an independent check saw open for seconds on a shortened period was not seen. A backup now of one application's set, and of the store through the path unit, each ended 0 on the install, and `backup list` shows the new sets above the earlier backups, marked alone. No volume was frozen after.
+
+### Not done, and what stays open
+
+- No restore was run on the standing install, of a set or of one volume.
+- The three narrowings of the independent check stand as the build logs and the application page give them; one is fixed.
+- A restore that waits for room on the node says so only in the agent's journal; `backup target set` still ends by naming `systemctl`; after a restore `get volume_backup NAME` gives the old volume's record.
+- One raise, one machine, one run of each line.

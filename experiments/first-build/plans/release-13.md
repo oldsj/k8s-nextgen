@@ -568,3 +568,104 @@ Release 13 (node protocol 17) declares a volume's new default period, one hour k
 - A default belongs to the write that used it, as the plan says. Keep with the object which fields were defaulted, so a later release can tell a declared 24 hours from a defaulted one. The first build cannot, and a plan of an unchanged declaration on a carried store shows a change nobody made.
 - The protocol's pin covers each field's name and type, not whether it is left out when absent. A field that would change the bytes an older node is sent is caught only by comparing frames. Pin the encoding too, or keep the frame comparison.
 - A diagnosis that needs an outcome, and an outcome that copies a diagnosis, cannot both be declared reads under a rule that orders controllers by what they read. Decide which way the dependency runs before either is built.
+
+## Build log: F
+
+The applier of release 13 halts at a finalize entry above its release, as [ADR 0020](../../../docs/adr/0020-upgrades-expand-finalize-contract.md) says. Built on `9ca9946`, which changes only documents on top of S0's `73b65ac`. Laptop only. The seed and protocol 17 did not move.
+
+### What was built
+
+- **`finalize`** (`internal/store/apply.go`) gains one case. A finalize entry whose `To` is above `release.Version` returns an error that wraps `member.ErrHalt`, with the plan's words: "a finalize entry to cluster version N, above this release, M: start release N or later". The case comes once the entry is known to be a finalize entry with its cluster versions, and before its other checks. `Apply` already passes a halt through without a verdict. The member then rolls back the batch it is applying and ends the process with exit 1, as for every other halt (`member.fatal`). Nothing of the entry is applied: no row, no `store_log` row and no failed entry, and the cluster version stays at `From`. The function's comment says so. `apply.go` now imports `internal/release`.
+- **Its one test**, `internal/store/finalize_halt_test.go`, new: `TestFinalizeAboveTheReleaseHalts`. A halt ends the process, so each open of the store runs in a child: the test's own binary, run again with two environment variables. The first child opens a fresh store, commits the bootstrap (`entry.FromSeed`), takes a log snapshot, and commits a finalize entry from 13 to 14. It must exit 1, with the member's halt line holding the words. The stopped store is then read through `store.ReadFile`. It is at cluster version 13. The entry's index is in neither `store_log` nor `store_failed_entries`, and `store_meta`'s applied index is below it. The second child opens the store and waits for its log to be applied. It must exit 1 at the same index, and the same reads hold after it.
+
+### Differences from the plan, and why
+
+- **The test takes a log snapshot after the bootstrap.** Without one, the checks after the second open failed: "after the second open: the cluster version: SQL logic error: no such table: store_info (1)". The halt was the same, at the same index. The cause: a halt leaves no clean-stop marker, so the next start rebuilds the database under the default check (`rebuild`). With no log snapshot, it replays from the log's start, and a halt rolls back the whole batch being applied. Here that batch held the bootstrap too, so the database at rest held nothing. A store that has run has a log snapshot, and a restore rebuilds from the backup's snapshot, so the test does as they do. The finding is under Limits.
+- **Beyond the plan, `scripts/stage3.sh` was run.** Its step 10 starts this release's binary on a newer release's store, and restores that store's backup with it.
+
+### Shortcuts
+
+- The test's finalize entry carries only its cluster versions, with no kind revision or row. Admission never writes one like it. The applier takes it, as the break shows.
+- The test reads `state.db` through `store.ReadFile`, which reads through the write-ahead log the halt left. It does not compare files.
+
+### What an operator sees
+
+On the laptop, a store halted by the test's first child, then `nextgen server --dir` of this tree started on it twice. Each start printed nothing on stdout, wrote no `nextgen.addr`, and exited 1 with these two lines on stderr (raft's own lines aside):
+
+```text
+member: rebuilding .../state.db: the last stop was not clean: no clean-stop marker
+member: halt: entry 4: halt: a finalize entry to cluster version 14, above this release, 13: start release 14 or later
+```
+
+The words name the release to start, so nothing was changed for them. `nextgen debug release-plan --dir` on the same store printed the same two lines and exited 1, with no plan and no line saying nothing was written.
+
+By reading, not run:
+
+- **Under the install's unit** (`scripts/home-trial/nextgen-server.service`): `Restart=always`, starting 2 s after an exit and growing to 60 s over five restarts, and it never gives up. The server is started again and again, and each start halts at the same index with the same line in the journal. `systemctl status nextgen-server` shows the unit restarting after exit code 1, with that line among the last lines.
+- **`sudo nextgen status` on the install:** the unit's `ExecStartPre` removes the address file, and a halted server never writes it. So the command says "/etc/nextgen/owner.token holds the owner's token, but /var/lib/nextgen/server/nextgen.addr names no server: is nextgen-server running? (systemctl status nextgen-server)". The release to start is named in the journal, not by `nextgen status`.
+- **`nextgen restore` with this binary,** of a backup whose log holds such an entry after its newest log snapshot. The copy that restore opens to read the store halts the restore's own process, with the same line and exit 1, before anything is put in place. Its scratch directory is left behind. Restore's own words say the next restore removes it. Before F, the copy applied the entry and the release plan refused the store, with its own words and exit code. Step 10 of `stage3.sh` does not reach this case: its backup's log snapshot was taken after the newer release's finalize entry.
+
+### Results
+
+Each with `NEXTGEN` unset, under the laptop's timed lock:
+
+- `go test -count=1 -v -run '^TestFinalizeAboveTheReleaseHalts$' ./internal/store/`: `halted twice at entry 4: member: halt: entry 4: halt: a finalize entry to cluster version 14, above this release, 13: start release 14 or later`, then `PASS`.
+- `go test -count=1 ./internal/store/...`: `ok` for `internal/store` and `internal/store/member`. The other three packages have no test files.
+- `scripts/stage1.sh`: `PASS`.
+- `scripts/stage2.sh`: `PASS`.
+- `scripts/carry-forward.sh --from a8bf889 --expect carried`: `PASS carry-forward: CARRIED, release 13 on a store of release 12, in 21 s`, with 24 checks passed. Among them: `PASS F.6 release 12 refuses the carried store: nextgen server: this store is at cluster version 13, above release 12: a release does not open a store that a newer release brought forward (P0506); start it with release 13 or later`.
+- `scripts/release-13-shapes.sh`, with release 12 built from `9b2f223`, S0's parent: its seven PASS lines, each as in "Build log: S0", then `PASS all steps`.
+- `scripts/stage3.sh`: `PASS`. Step 10 printed as before: `10. A on the store: exit 1: nextgen server: this store is at cluster version 14, above release 13: a release does not open a store that a newer release brought forward (P0506); start it with release 14 or later`, and for A's restore of the newer store's backup, `nextgen restore: the backup's store is not one this release opens: this store is at cluster version 14, above release 13: ... (P0506); start it with release 14 or later (nothing was changed)`.
+- `nextgen debug seed --check`: `ok sha256:2eee7aca4033e3c55d7308133313da23cfa6a92add8ed669fe2cafdd65329ec0`. `nextgen debug protocol --check`: `ok sha256:4c1663d1493556954652ad55d9dddde365725dcf2f7b8300affaf7262ef0c833`. Both are S0's pins.
+- `scripts/precheck.sh scripts/release-13-shapes.sh`: build, vet, imports, `stage1`, `stage1-symlink` and `release-13-shapes` passed; `PRECHECK PASS (logs removed)`.
+- `gofmt -l cmd internal` printed nothing.
+
+**The break,** as the plan gives it. The case was taken out of `finalize`, with its import, and the test failed:
+
+```text
+the finalize entry from 13 to 14 did not halt the member: exit 0, the store reads cluster version 14 (<nil>), want 13
+stdout:
+bootstrap 3
+the finalize entry returned: index 4, failed "", error <nil>
+```
+
+The entry was applied, and the store read 14. The case was put back, and `apply.go`'s SHA-256 was again `1d3373102e465f6a3b003bfeb14695b238111496aceb0ba6f2fd5f7f9991f75c`, as before the break.
+
+**Not run:** a real machine; a store with data; a finalize entry in the middle of a replayed batch; a log snapshot older than an earlier finalize entry; `nextgen restore` of a backup whose log holds a newer finalize entry after its snapshot; the install's unit; an independent check, which comes with S0's.
+
+### Limits
+
+- **Release 13 only.** Release 12's applier is not changed, by decision 19. A release 12 binary still applies a finalize entry to 13 or above, and serves until its next start refuses the store (P0506).
+- **A halted start leaves the database where its batch began, not just before the entry.** With the default check, every start after a halt rebuilds from the newest log snapshot. That is the snapshot's index, possibly well below the finalize entry, and with no snapshot an empty database. The log keeps every entry, nothing serves, and the next start halts at the same index. A log snapshot older than an earlier finalize entry leaves the database at that older cluster version at rest. Nothing serves it.
+- **Restore and release-plan say the halt in the member's words,** with exit 1, and not in their own words with their own codes (above). Changing that is in `cmd/nextgen`, which F does not hold.
+
+### Found, not fixed
+
+- **A bootstrap entry above the release is not halted.** `bootstrap` sets the cluster version the entry gives. Suppose a store made by a newer release loses its database while its log still begins at the bootstrap. This release rebuilds it and serves it at the newer version, until its next start refuses it (P0506). The same test in `finalize`'s bootstrap branch would close the gap. It is not in the plan, so it was left.
+- **The halt line says "halt" twice:** "member: halt: entry 4: halt: a finalize entry ...". `member.fatal`'s format prefixes "halt: entry N: ", and `ErrHalt`'s own text is "halt". The member's other halts read the same. The fix is in `internal/store/member`, which F does not hold.
+
+### Decisions, each new: for the owner to overturn
+
+1. **The halt comes before the finalize entry's other checks** (code). A finalize entry above the release halts whatever its `From`, or whether it goes up. A newer release wrote it, and that release's rules judge the rest. The alternative is to check `From` first, which would record a failed entry where the newer release might rule otherwise.
+2. **No code for the halt** (design). The words are the plan's and carry no P-code. A halt is not a refusal of a request, and no diagnosis code may be given out here. P0506, "a store a newer release brought forward", is the nearest. Restore's and release-plan's own refusals carry it today, and a halt does not.
+3. **The test takes a log snapshot before the finalize entry** (code), as above. The case without one was seen once, and it is not kept as a test.
+
+### Sentences for the ADRs and CONTEXT.md
+
+- ADR 0020, first build: "Release 13's applier halts at a finalize entry whose cluster version is above its release, before it applies anything of it. The store stays where it was, the server exits saying `start release N or later`, and every later start halts at the same index. Release 12's applier, which is taken, does not halt."
+- CONTEXT.md: nothing.
+
+### Invariants
+
+- A release's applier applies nothing of a finalize entry above its release: no row, no `store_log` row and no failed entry, and the cluster version does not change.
+- Every later start of the same binary halts at the same index.
+
+### The feature-table sentence
+
+Release 13's applier halts at a finalize entry above its release, as ADR 0020 says, so a binary older than its store's log stops and names the release to start, where before it served.
+
+### For the rewrite
+
+- A halt that ends the process can be tested only from a child process, and every caller says it in the member's words. The member should hand the halt back to whoever opened it, so that the server, a restore and a release plan can each say it in their own words, with their own exit codes, and clean up after themselves.
+- A halt during a replay rolls back the whole batch. That is safe, but the database at rest then says less than the log. Apply entry by entry up to the halt, or record where it halted.
+- As the plan says: the applier knows its release, and every rule in ADR 0020's list has a test from its first day. This one went untested from the ADR to release 13.

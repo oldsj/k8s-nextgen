@@ -11,6 +11,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/entry"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/release"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
 	"github.com/oldsj/k8s-nextgen/internal/store/member"
 )
@@ -515,6 +516,12 @@ func refHistoryRow(tx member.Tx, src ident.ID, field kinds.FieldID, r *entry.Ref
 // them; bootstrap applies its own. A finalize entry's kind revisions and rows are applied as
 // any entry's are, in the same transaction, so a crash anywhere in it leaves the store at
 // From, and the restart applies the entry from the log.
+//
+// A finalize entry to a cluster version above this release halts the member (ADR 0020;
+// plans/release-13.md, slice F): a newer release wrote it, and this binary cannot know what
+// that version means. Nothing of the entry is applied, the store stays at From, and every
+// later start of this binary halts at the same index. It comes before the entry's other
+// checks, which are the newer release's to judge.
 func finalize(tx member.Tx, e *entry.Entry) error {
 	switch {
 	case e.Type == entry.Bootstrap:
@@ -525,6 +532,9 @@ func finalize(tx member.Tx, e *entry.Entry) error {
 		return fmt.Errorf("a %s entry carries cluster versions; only a finalize entry does", e.Type)
 	case e.Release == nil:
 		return errors.New("a finalize entry without its cluster versions")
+	case e.Release.To > release.Version:
+		return fmt.Errorf("%w: a finalize entry to cluster version %d, above this release, %d: start release %d or later",
+			member.ErrHalt, e.Release.To, release.Version, e.Release.To)
 	case e.Release.To <= e.Release.From:
 		return fmt.Errorf("a finalize entry from cluster version %d to %d: it only goes up", e.Release.From, e.Release.To)
 	}

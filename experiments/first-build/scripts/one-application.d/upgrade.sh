@@ -128,6 +128,9 @@ u_fake() {
 	nx 0 view workload up --tenant "$T"
 	say "$OUT" | sed 's/^/  | /'
 	need "  image     sha256:$(sha "$U_IMG_A") (generation $g0, "
+	# Under it the declared reference. The fake node's digest is never the declared one, so the
+	# line for an index shows here; that the declared digest is an index is shown only on a node.
+	need "            declared $U_IMG_A, an index: an index names one manifest for each platform"
 	[ "$(vf up image_digest)" = "sha256:$(sha "$U_IMG_A")" ] || fail "--field image_digest is not the digest the node reported for $U_IMG_A"
 	say "PASS U.2 view workload prints the digest that runs"
 

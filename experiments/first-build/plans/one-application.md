@@ -1802,3 +1802,75 @@ Install took the disk and wrote its group there: the defect, back. The met line'
 - **The lower findings left,** listed under The fix.
 - **Not run on a machine:** btrfs with its first mebibyte zeroed, an ext4 mounted through a loop device with an offset, and `volumes.img` holding data in its middle. Each is refused by reading: the first two put a byte that is not zero in the first 64 MiB of a 1 GiB disk, read whole; the third is a file of 16 GiB or less, read whole.
 - **Not verified:** a real disk larger than 16 GiB (the 17 GiB cases are sparse files, which read faster than any disk); a spinning disk's time for the sampled read, computed and not measured; NVMe, 4096-byte sectors, a disk with a real table from another system; the lock wait under a held lock, and whether `apt-get update` honours it; a group made by an install before this fix, tagged by hand with the command the refusal names; three nodes or a joined machine, where `--data` is refused as before.
+
+## Build log: apply --wait through a start that mends itself
+
+Built on `a412f28`, release 12, node protocol 16, on the laptop with the fake node; no machine. Two faults the first start of the application showed ("Build log: W0.0 and W0.1 on machines", "Found and not fixed" and task 6). No seed, protocol, kind, diagnosis or release change: the seed check prints `ok sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b` and the protocol check `ok sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92`.
+
+### What was built
+
+- **`apply --wait` goes on past an exit on start** (`internal/cli/applywait.go`, `rideOut`). When the open diagnosis about the revision the apply wrote is R0102, and the workload is still inside its ready_within counted from the first start the wait counted (for a change, the generation the change placed, as slice U made it count), the wait does not end. It prints one line for each such exit and reads on. It ends converged, exit 0, if the outcome converges, with one more line that counts the starts. It ends 5 with the diagnosis, as before, when R0102 is still open once ready_within has passed, or at once for any other diagnosis, also after it has gone on past an R0102. `--no-wait` and a pipe do not wait, as before.
+- **Which diagnoses, and why.** Waited out: R0102 alone, a process that exits before it was ever ready, which the node starts again after its backoff, and which a server whose database does not answer yet shows. End the wait at once, as before:
+  - R0101, R0109, R0112, R0114, R0115: the image, the runtime, the volume and the files do not change by themselves, so the next start fails the same way (8.2 keeps R0101);
+  - R0106 and R0108: the memory limit is the same at the next start;
+  - R0103: a job is judged by its exit;
+  - R0104: the process was ready and then exited, which is not a start failure;
+  - R0105, R0107 and R0110: they open only once the process has run its ready_within, so the time the wait would give is spent already (8.4 keeps R0110);
+  - R0111, R0113, R0117, R0118: a node, a hold or a path, which a start does not change.
+- **The lines, word for word** (from 8.7's run):
+  - going on: `  workload mends: exited on start, code 1 after 0.3 s, before it was ever ready (R0102; failures in a row 1); another start can mend that, as when a workload it needs does not answer yet: the node starts it again after its backoff (0.5 s), and the wait goes on until its ready_within (20s) from its first start has passed, 19.8 s more`
+  - converged: `  workload mends: it took 2 starts: the ones before generation 2 exited on start, and generation 2 became ready inside its ready_within (20s)`, under `converged: workload mends rev 1.1: ready for 1.4 s at generation 2 on fake-a`;
+  - out of time: `  workload crashes still exits on start after its ready_within (4s), counted from its first start`, under the `not converged: ...` line and above the diagnosis, as before.
+- **The usage** (`ApplyExits`): exit 5 is "when an outcome failed or a diagnosis is open (a process that exits on start, R0102, is started again and waited for until its ready_within has passed; every other diagnosis ends the wait at once)". 8.2 reads the words before the brackets, unchanged.
+- **`view workload`'s image line** (`internal/cli/nodes.go`, `declaredImageLine`). The line of the digest that runs is as it was; under it, the reference the generation's placement declares, read by one more request:
+  - the digests differ: `declared REF@sha256:AAA, an index: an index names one manifest for each platform, and a node runs a digest other than the declared one only when the declared one is an index that lists it for linux on the node's architecture; the node's report does not name the platform`;
+  - they are the same: `declared REF, the digest that runs`;
+  - by tag: `declared REF:TAG, by tag: the digest above is the one the node ran for the tag, and nothing else records it`;
+  - nothing reported yet: `declared REF`.
+
+  The node reports a manifest's digest and not its platform, so the line gives the agent's rule (`internal/agent/image`, `agrees` and `indexLists`) and not the platform. `--field image_digest` is unchanged: the digest that runs, as six scripts read it.
+- **`scripts/oneapp/hints/6.md`**, 6.3: the field gives the manifest the node runs, not the index digest written, and `view workload` prints both.
+- **`scripts/first-apply.sh`, 8.7.** `mends` is not ready for 3 s after each start; while its first start runs, `fake exit` ends it before it was ready, and its second start is ready: apply --wait prints the line, ends converged, exit 0, and the view says converged. `crashes` exits at every start, with ready_within 4s: apply --wait goes on past each exit and ends 5 with R0102, 4 s or more after it began. Two items join the fake node's script at the set-up (`mends=late:3s,crashes=exit:1`), and the header and the last line say 8.7.
+- **`scripts/one-application.d/upgrade.sh`, U.2,** checks the line under the image line for a declared digest the node does not run. The fake node's digest is never the declared one, so the fake shows the line for an index; that the declared digest is an index holds only on a node (U.3's busybox 1.37 by its index's digest), and was not run here.
+
+### Results, with the commands
+
+From `experiments/first-build`, `NEXTGEN` unset, the temporary folder a scratch folder, one run each:
+
+- `bash scripts/first-apply.sh`: exit 1. 8.1 to 8.4 pass; 8.5 fails on its check that no older script passes `--wait`, which names `verify/attack/icheck/k2.sh` and `k3.sh`, added by `a412f28`: the check reads files only, so it fails on `a412f28` as it stands. A copy with that one line left out and its root set to this tree, run from a scratch folder: `first-apply.sh: 8.1 to 8.7 passed`.
+- 8.3, unchanged, now goes on past `quits`' exits for its default ready_within of 10 s, five lines, and then ends 5 with R0102 and the last lines, as its checks want.
+- `bash scripts/one-application.sh U`: exit 0; U.1, U.2 and U.5 pass, U.3 and U.4 skip with no machine. U.2 printed `            declared docker.io/library/busybox@sha256:0e04b963..., an index: an index names one manifest for each platform, ...` under `  image     sha256:48239e3c... (generation 1, running)`.
+- `bash scripts/stage5.sh`: exit 0, its last line `PASS`; 4L skips on the laptop.
+- `bash scripts/precheck.sh scripts/first-apply.sh`: build, vet, imports, stage1 and stage1 through a symbolic link pass; `PRECHECK FAIL: first-apply`, at 8.5's check above.
+- `gofmt -l cmd internal`: nothing. `GOOS=linux go vet ./internal/cli/ ./cmd/nextgen/`: clean. `shellcheck -S warning` of the two scripts: clean.
+
+### The break
+
+The new branch taken out: the diagnosis's test without `&& !t.rideOut(w, d)`, as before this change. The copy of first-apply.sh: 8.1 to 8.6 pass, and `FAIL in step "8.7 a start that exits, and the next start ready": apply --wait through a start that exited and one that was ready exited 5, want 0`, its output ending at mends' first exit: `not converged: workload mends rev 1.1 has a diagnosis open` and `error[R0102] mends exits on start: code 1 after 0.3 s, before it was ever ready`. Restored, 8.7 passes.
+
+### Fix round
+
+- **Fault 1, apply --wait ends 5 at a first exit that mends itself.** Changed: `internal/cli/applywait.go`. Fails before, passes after: 8.7's first half, in the copy of `scripts/first-apply.sh` (the break above is the code before).
+- **Fault 2, view shows a digest other than the one declared, with no word why.** Changed: `internal/cli/nodes.go`, `scripts/oneapp/hints/6.md`. Shown by `bash scripts/one-application.sh U`, U.2's new check; before, view printed no `declared` line.
+
+### For the documents
+
+- **`docs/getting-started.md`, "When it did not work",** after "It exits 5 then, and 6 when it stopped waiting before the page was decided (a pull still running).": "A process that exits as it starts (R0102), as a server does whose database does not answer yet, is started again after a short backoff, and apply waits for it until its `ready_within` has passed: it says so, and ends with 0 if a later start is ready. Every other code ends the wait at once." The row of R0102 gains: "Apply waits for another start until `ready_within`."
+- **`docs/design.md`**, where apply --wait is described: the same sentence, and that it reads one diagnosis, R0102, as one a start can mend.
+- No ADR changes and no new term.
+
+### New: for the owner to overturn
+
+- **Design.** Only R0102 is waited out. R0104 (exited after it was ready) ends the wait at once, though a restart may mend it too.
+- **Design.** The time is the workload's ready_within from the first start the wait counted, not from each start. A backoff longer than what is left of it ends the wait with 5 while the node still starts the workload again.
+- **Code.** One line for each exit the wait goes on past, keyed on the instance's failures in a row; the count of starts is the generations from the first start counted to the one that converged.
+- **Code.** view's image line is unchanged, and the declared reference is a second line, read from the generation's placement by one more request; the line names the agent's rule, not the platform, which no report carries.
+- **Code.** 8.7's two workloads are two items in the fake node's script at the set-up, outside 8.7's own lines.
+
+### Not verified
+
+- Anything on a node: the application of `examples/tasks` was not started again with this change; whether its server's restart lands inside its ready_within of 60 s is from W0.0's figures (ready about 10 s after Postgres), not run.
+- A backoff longer than the time left: by reading it ends 5, as before.
+- An R0102 whose start and end both fall between two reads of the wait (every 0.25 s): the first generation is then guessed from the instance's state, and the count of starts may be one off. Not forced.
+- Two workloads in one apply, one waiting out an R0102 while the other converges: by reading each is decided on its own, as before.
+- The `an index` line on a real node, where the declared digest is an index: the fake node only stands in.

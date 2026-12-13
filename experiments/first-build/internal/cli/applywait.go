@@ -34,7 +34,7 @@ const (
 )
 
 // ApplyExits is the line the usage gives for apply's exit codes.
-const ApplyExits = "exits 0 when every outcome converged, 2 when refused, 5 when an outcome failed or a diagnosis is open, 6 when the wait ended first; with --no-wait, 0 at the commit"
+const ApplyExits = "exits 0 when every outcome converged, 2 when refused, 5 when an outcome failed or a diagnosis is open (a process that exits on start, R0102, is started again and waited for until its ready_within has passed; every other diagnosis ends the wait at once), 6 when the wait ended first; with --no-wait, 0 at the commit"
 
 // waitEnv is the variable that chooses the wait where there is no terminal: 1 waits, 0 does not.
 const waitEnv = "NEXTGEN_APPLY_WAIT"
@@ -130,7 +130,31 @@ type target struct {
 	last    string    // the last progress line printed
 	done    bool
 	result  string // "converged", "failed", "progressing"
+	// A start failure another start can mend (mendable), waited out inside ready_within:
+	// firstGen is the generation of the first start counted, rodeOut whether the wait went on
+	// past such a failure, and said the failures in a row its last line named.
+	firstGen int64
+	rodeOut  bool
+	said     int64
 }
+
+// mendable are the diagnoses another start can mend, which the wait does not end at while the
+// workload is inside its ready_within, counted from the first start it watches. One code:
+// R0102, a process that exits before it was ever ready, as a server does whose database does
+// not answer yet; nothing in a declaration orders two workloads' starts, and the node starts
+// it again after its backoff. Every other diagnosis ends the wait at once, as before:
+//   - R0101 (the image cannot be pulled), R0109 (the sandbox did not start), R0112 (a pinned
+//     volume missing), R0114 and R0115 (declared files): the node fails the same way at the
+//     next start, since the image, the runtime, the volume and the files do not change by
+//     themselves;
+//   - R0106 (out of memory) and R0108 (a child killed for memory): the limit is the same at
+//     the next start;
+//   - R0103: a job's exit, and a job is judged by that exit;
+//   - R0104: the process was ready and then exited, which is not a start failure;
+//   - R0105, R0107 and R0110: they open only once the process has run its ready_within, so
+//     the time the wait would give is already spent;
+//   - R0111, R0113, R0117 and R0118: a node, a hold or a path, which a start does not change.
+var mendable = map[string]bool{"R0102": true}
 
 // waitOutcomes reads each outcome of the changeset res committed until it is decided, and
 // prints how it ended. It returns the exit code.
@@ -268,6 +292,17 @@ func checkWorkload(cx context.Context, c *api.Client, tenant, cs string, t *targ
 		case "converged":
 			end("converged")
 			fmt.Fprintf(Out, "converged: workload %s rev %s%s\n", t.name, t.rev, outcomeEvidence(o))
+			if t.rodeOut {
+				gen := t.firstGen
+				if w.Instance != nil {
+					gen = w.Instance.Generation
+				}
+				if g, err := strconv.ParseInt(o.Evidence["generation"], 10, 64); err == nil {
+					gen = g
+				}
+				fmt.Fprintf(Out, "  workload %s: it took %d starts: the ones before generation %d exited on start, and generation %d became ready inside its ready_within (%s)\n",
+					t.name, gen-t.firstGen+1, gen, gen, t.readyWithin)
+			}
 			return nil
 		case "failed":
 			end("failed")
@@ -281,9 +316,13 @@ func checkWorkload(cx context.Context, c *api.Client, tenant, cs string, t *targ
 			return nil
 		}
 	}
-	if d := w.Diagnosis; d != nil && d.TargetRev == t.rev && d.NotKnown == "" {
+	if d := w.Diagnosis; d != nil && d.TargetRev == t.rev && d.NotKnown == "" && !t.rideOut(w, d) {
 		end("failed")
 		fmt.Fprintf(Out, "not converged: workload %s rev %s has a diagnosis open; its outcome is still progressing and fails at the progress deadline unless the cause ends\n", t.name, t.rev)
+		if t.rodeOut && d.Code == "R0102" {
+			fmt.Fprintf(Out, "  workload %s still exits on start after its ready_within (%s), counted from its first start\n",
+				t.name, t.readyWithin)
+		}
 		printTrouble(w, t, tenant)
 		return nil
 	}
@@ -291,8 +330,8 @@ func checkWorkload(cx context.Context, c *api.Client, tenant, cs string, t *targ
 		fmt.Fprintf(Out, "  workload %s: %s\n", t.name, p)
 		t.last = p
 	}
-	if t.started.IsZero() && processStarted(w) && (!t.newGen || placedAfter(w, t.after)) {
-		t.started = time.Now()
+	if t.started.IsZero() && w.Instance != nil && processStarted(w) && (!t.newGen || placedAfter(w, t.after)) {
+		t.started, t.firstGen = time.Now(), w.Instance.Generation
 		if t.newGen {
 			fmt.Fprintf(Out, "  workload %s: generation %d, placed by this change, started; up to ready_within (%s) and the settle time (%s) from now\n",
 				t.name, w.Instance.Generation, t.readyWithin, settle)
@@ -321,6 +360,48 @@ func checkWorkload(cx context.Context, c *api.Client, tenant, cs string, t *targ
 	fmt.Fprintf(Out, "  watch it with: nextgen view workload %s --tenant %s\n", t.name, tenant)
 	fmt.Fprintf(Out, "  its output:    nextgen logs workload %s --tenant %s --follow\n", t.name, tenant)
 	return nil
+}
+
+// rideOut says whether the wait goes on past diagnosis d: d is mendable, and the workload is
+// still inside its ready_within, counted from the first start the wait counted. It prints one
+// line for each failure it goes on past.
+func (t *target) rideOut(w view.Workload, d *view.Diagnosis) bool {
+	in := w.Instance
+	if !mendable[d.Code] || in == nil || (t.newGen && !placedAfter(w, t.after)) {
+		return false
+	}
+	if t.started.IsZero() {
+		// The start and its end came between two reads. In backoff the instance is still at
+		// the generation that ended; placed, the next one is already placed.
+		t.started, t.firstGen = time.Now(), in.Generation
+		if in.State == "placed" {
+			t.firstGen--
+		}
+	}
+	left := time.Until(t.started.Add(t.readyWithin))
+	if left <= 0 {
+		return false
+	}
+	t.rodeOut = true
+	if f := failuresOf(w); f > t.said || t.said == 0 {
+		t.said = max(f, 1)
+		backoff := "after its backoff"
+		if in.BackoffMs > 0 {
+			backoff = fmt.Sprintf("after its backoff (%.1f s)", float64(in.BackoffMs)/1000)
+		}
+		ran, _ := strconv.ParseFloat(d.Facts["ran"], 64)
+		fmt.Fprintf(Out, "  workload %s: exited on start, code %s after %.1f s, before it was ever ready (%s; failures in a row %d); another start can mend that, as when a workload it needs does not answer yet: the node starts it again %s, and the wait goes on until its ready_within (%s) from its first start has passed, %.1f s more\n",
+			t.name, d.Facts["code"], ran/1000, d.Code, f, backoff, t.readyWithin, left.Seconds())
+	}
+	return true
+}
+
+// failuresOf is the instance's failures in a row, 0 with no instance.
+func failuresOf(w view.Workload) int64 {
+	if w.Instance == nil {
+		return 0
+	}
+	return w.Instance.Failures
 }
 
 // checkRetire reads an object a delete is retiring: its outcome converges when it is retired.

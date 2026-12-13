@@ -1,11 +1,14 @@
 package cli
 
 import (
+	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"strconv"
 	"strings"
 
+	"github.com/oldsj/k8s-nextgen/internal/api"
 	"github.com/oldsj/k8s-nextgen/internal/diag"
 	"github.com/oldsj/k8s-nextgen/internal/session"
 	"github.com/oldsj/k8s-nextgen/internal/view"
@@ -153,13 +156,17 @@ func View(args []string) int {
 	fmt.Fprintf(Out, "  ready     %s\n", ready)
 	// The digest the node reported for the instance's generation: what runs, without being
 	// asked for (plans/one-application.md, decision 9). A reference by tag is recorded nowhere
-	// else.
+	// else. Under it, the reference the generation's placement declares, and why the two
+	// digests differ when they do.
 	if h := w.Health; h != nil && w.Instance != nil {
 		img := h.Image
 		if img == "" {
 			img = "none reported yet"
 		}
 		fmt.Fprintf(Out, "  image     %s (generation %d, %s)\n", img, w.Instance.Generation, h.State)
+		if l := declaredImageLine(cx, c, w.Instance.Placement, h.Image); l != "" {
+			fmt.Fprintf(Out, "            %s\n", l)
+		}
 	}
 	if h := w.Hold; h != nil {
 		fmt.Fprintf(Out, "  hold      %s\n", h.Line())
@@ -257,6 +264,41 @@ func View(args []string) int {
 		}
 	}
 	return ExitOK
+}
+
+// declaredImageLine is the line under view's image line: the image reference the instance's
+// placement declares, and what it says of the digest that runs. "" when the placement cannot
+// be read. The node reports a manifest's digest and not its platform, so the line names the
+// rule by which the two differ and not the platform: this release's node agent runs a digest
+// other than the declared one only when the declared one is an index that lists it for linux
+// on the node's architecture (internal/agent/image, agrees and indexLists).
+func declaredImageLine(cx context.Context, c *api.Client, placement, runs string) string {
+	if placement == "" {
+		return ""
+	}
+	p, err := c.ObjectByID(cx, placement, "")
+	if err != nil {
+		return ""
+	}
+	var ref string
+	for _, f := range p.Fields {
+		if f.Name == "image" {
+			_ = json.Unmarshal(f.Value, &ref)
+		}
+	}
+	if ref == "" {
+		return ""
+	}
+	_, digest, byDigest := strings.Cut(ref, "@")
+	switch {
+	case runs == "":
+		return "declared " + ref
+	case !byDigest:
+		return fmt.Sprintf("declared %s, by tag: the digest above is the one the node ran for the tag, and nothing else records it", ref)
+	case digest == runs:
+		return fmt.Sprintf("declared %s, the digest that runs", ref)
+	}
+	return fmt.Sprintf("declared %s, an index: an index names one manifest for each platform, and a node runs a digest other than the declared one only when the declared one is an index that lists it for linux on the node's architecture; the node's report does not name the platform", ref)
 }
 
 func viewField(w view.Workload, name string) (string, bool) {

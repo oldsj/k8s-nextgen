@@ -36,6 +36,14 @@
 # holds rn now, after 4.5 s (R.6). h and j are as they were (R.7). Last, a then b are stopped,
 # so no node can take rn, and a comes back (R.8). The audit scan ends it.
 #
+# Before the audit scan, a mount of a pinned volume fixed elsewhere, on the same cluster
+# (plans/release-12.md, "Build log: a mount of a volume fixed elsewhere"). vfix fixes pinned
+# volumes va1 and va2 on a, and is deleted. v1, v2 and v3 have no volume and go to b, which
+# then holds less memory than a. v1 is given va1 and is restarted on a (V.1). v3 is given vn,
+# a new pinned volume fixed nowhere: vn is fixed on b, and v3 restarts there (V.3). a is
+# stopped, and v2 is given va2: it stays at generation 1 on b, and explain says it waits for a;
+# once a returns it is restarted there (V.2).
+#
 # It needs bash 3.2 and no jq or curl, prints each step's result, and on any failure prints the
 # step and exits 1. Every nextgen command it runs is bounded. The server runs with the test
 # hooks at time scale 10 (Expiry 3 s, the grace 6.5 s), and an undeclared read by a controller
@@ -77,6 +85,14 @@
 #   - plan's refusal "error[P0108] W.cut_off: workload W mounts volume V, which is fixed on its
 #     node, so it cannot be placed elsewhere while that node is silent", exit 2;
 #   - `audit` exits 0 with no C0102, and `status --field audit_decisions` and undeclared_reads.
+#   - controller:instances' restart for a revision that mounts a pinned volume fixed on another
+#     node reads "W/0: revision R needs a new generation; restart as generation G on N, failures
+#     in a row reset; it moves from node M; pinned volume V, which it mounts, is fixed there";
+#     while N has no session, explain reads "waiting for node N to have a session, to restart
+#     W/0 for revision R: a pinned volume it mounts is fixed there, and it is placed nowhere
+#     else; generation G stays on M until then"; a volume fixed nowhere is fixed first by a
+#     decision reading "volume V: fixed on node N, for the restart of W/0 at revision R";
+#   - `delete workload W` leaves its pinned volumes fixed where they are.
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -799,6 +815,109 @@ session 20 b
 say "R.8 a then b stopped: rn stayed on b at $G1 with R0117 saying no other node can take it; a back: rn on a at $G2, reason lost, and R0117 ended lifted naming node a"
 say "PASS R.8 replace-now with no other placeable node stays, and R0117 says no other node can take it; once one is placeable the instance is placed there, and R0117 ends lifted, naming that node"
 
+# ======================================================================================
+# A mount of a pinned volume fixed elsewhere (plans/release-12.md, "Build log: a mount of a
+# volume fixed elsewhere"): a placed workload given a mount of a pinned volume is restarted
+# where the volume is fixed, or waits for that node, and a volume fixed nowhere is fixed first
+# on the instance's node.
+
+# vplace W: apply W with no volume, on b, the node the rule picks from root's reads.
+vplace() {
+	local f
+	f=$(figs)
+	[ "$(least $f)" = b ] || fail "the rule picks node a for $1 (a $(human ${f% *}), b $(human ${f#* })), and V wants it on b"
+	put "$1" ''
+	[ "$(vf "$1" instance.node)" = b ] || fail "$1 is on node $(vf "$1" instance.node), want b"
+	[ "$(vf "$1" instance.generation)" = 1 ] || fail "$1 is at generation $(vf "$1" instance.generation), want 1"
+}
+# vmount W VOL [CHANGES]: W given a mount of VOL at /data, after any CHANGES in the same changeset.
+vmount() {
+	printf '{"changes":[%s{"op":"put","kind":"workload","name":"%s","fields":{"image":"%s","mounts":[{"volume":"%s","path":"/data"}]}}]}' "${3:-}" "$1" "$IMG" "$2" >"$WORK/$1-mount.json"
+	at "$WORK/$1-mount.json"
+}
+# vreason I W: controller:instances' last decision about W from index I, after "W: ".
+vreason() {
+	nx 0 decisions --from "$1" --controller controller:instances
+	say "$OUT" | grep -F " controller:instances workload $2: " | tail -1 | sed "s/.* controller:instances workload $2: //"
+}
+# vplacement W: the reason of W's current placement.
+vplacement() {
+	nx 0 get instance "$1/0" --tenant sp --field placement
+	nx 0 get --id "$OUT" --field reason
+	say "$OUT"
+}
+
+step "V setup: pinned volumes va1 and va2 fixed on a, with no workload attaching them"
+printf '{"changes":[{"op":"put","kind":"volume","name":"va1","fields":{"class":"pinned","size":"64Mi"}},{"op":"put","kind":"volume","name":"va2","fields":{"class":"pinned","size":"64Mi"}}]}' >"$WORK/va.json"
+at "$WORK/va.json"
+put vfix ',"mounts":[{"volume":"va1","path":"/a1"},{"volume":"va2","path":"/a2"}]'
+[ "$(vf vfix instance.node)" = a ] || fail "vfix is on node $(vf vfix instance.node), want a, the smallest name"
+nx 0 decisions --from 1.0 --kind volume_node --tenant sp
+for vol in va1 va2; do need "volume $vol: fixed on node a, for the first placement of vfix" "the volume_node decisions"; done
+# A pinned volume is attached by one workload (R0302): vfix goes, and the volumes stay on a.
+nx 0 delete workload vfix --tenant sp
+end=$((SECONDS + 30))
+until nx any view workload vfix --tenant sp && [ "$CODE" != 0 ]; do
+	[ "$SECONDS" -ge "$end" ] && fail "vfix is still there 30 s after its delete: $OUT"
+	sleep 0.1
+done
+say "setup: va1 and va2 fixed on a by vfix's first placement; vfix deleted and gone"
+
+step "V.1 A workload placed on b, given a mount of a pinned volume fixed on a, is restarted on a"
+vplace v1
+IV1=$(last)
+vmount v1 va1
+waitv 30 v1 instance.generation 2
+[ "$(vf v1 instance.node)" = a ] || fail "v1 is at generation 2 on node $(vf v1 instance.node), want a, where va1 is fixed: it was restarted where it was"
+[ "$(vplacement v1)" = revision ] || fail "v1's placement at generation 2 has reason \"$(vplacement v1)\", want revision"
+VR=$(vreason "$IV1" v1)
+case $VR in "v1/0: revision "*" needs a new generation; restart as generation 2 on a, failures in a row reset; it moves from node b; pinned volume va1, which it mounts, is fixed there ["*) ;;
+*) fail "v1's restart does not say it moves from b to a for va1: $VR" ;; esac
+say "    $VR" | cut -c1-260
+waitv 60 v1 ready ready
+say "V.1 v1 on b at generation 1; given va1, fixed on a: on a at generation 2, placement reason revision, ready; the reason names b and va1"
+say "PASS V.1 a placed workload given a mount of a pinned volume fixed on another node is restarted on that node, and its reason says it moves there for that volume"
+
+step "V.3 A workload placed on b, given a mount of a pinned volume fixed nowhere, has it fixed on b and starts there"
+vplace v3
+IV3=$(last)
+vmount v3 vn '{"op":"put","kind":"volume","name":"vn","fields":{"class":"pinned","size":"64Mi"}},'
+waitv 30 v3 instance.generation 2
+[ "$(vf v3 instance.node)" = b ] || fail "v3 is at generation 2 on node $(vf v3 instance.node), want b, where it ran"
+nx 0 decisions --from "$IV3" --kind volume_node --tenant sp
+FL=$(say "$OUT" | grep -F "volume vn: fixed on node b, for the restart of v3/0 at revision " | head -1)
+[ -n "$FL" ] || fail "no decision from $IV3 fixes vn on node b for v3's restart: $OUT"
+say "    volume ${FL#*: volume }" | cut -c1-200
+VR=$(vreason "$IV3" v3)
+case $VR in "v3/0: revision "*" needs a new generation; restart as generation 2 on b, failures in a row reset ["*) ;;
+*) fail "v3's restart is not on b: $VR" ;; esac
+waitv 60 v3 ready ready
+say "V.3 v3 on b at generation 1; given vn, fixed nowhere: vn fixed on b first, then v3 on b at generation 2, ready"
+say "PASS V.3 a placed workload given a mount of a pinned volume fixed nowhere has the volume fixed on its node first, and is restarted there"
+
+step "V.2 With a silent, a workload on b given a mount of a pinned volume fixed on a waits for a, and is not started on b"
+vplace v2
+stopnode a
+nosession 30 a
+IV2=$(last)
+vmount v2 va2
+sleep 2 # anything controller:instances would decide for v2 has been decided by now
+[ "$(vf v2 instance.node)" = b ] && [ "$(vf v2 instance.generation)" = 1 ] || fail "v2 is on node $(vf v2 instance.node) at generation $(vf v2 instance.generation) with a silent, want b at 1"
+nx 0 decisions --from "$IV2" --controller controller:instances
+lacks " controller:instances workload v2: " "controller:instances' decisions from $IV2"
+nx 0 explain workload v2 --tenant sp
+need "waiting for node a to have a session, to restart v2/0 for revision " "explain workload v2"
+need "a pinned volume it mounts is fixed there, and it is placed nowhere else; generation 1 stays on b until then" "explain workload v2"
+say "    $(line 'waiting for node a to have a session')" | cut -c1-260
+fakenode a
+session 20 a
+waitv 30 v2 instance.generation 2
+[ "$(vf v2 instance.node)" = a ] || fail "v2 is at generation 2 on node $(vf v2 instance.node) once a returned, want a"
+[ "$(vplacement v2)" = revision ] || fail "v2's placement at generation 2 has reason \"$(vplacement v2)\", want revision"
+waitv 60 v2 ready ready
+say "V.2 a stopped; v2 given va2, fixed on a: no decision, v2 stays at generation 1 on b, and explain says it waits for a; a back: v2 on a at generation 2, reason revision, ready"
+say "PASS V.2 with the volume's node silent, the restart waits for that node and is not started where the instance is; explain says what it waits for, and the restart goes there once the node returns"
+
 STEP=end
 for w in w1 w2 pg rn; do waitv 60 "$w" ready ready; done
 quiet
@@ -816,4 +935,4 @@ say "undeclared_reads $UR, audit_decisions $AD"
 say "PASS status reads undeclared_reads 0, and the audit scan decides nothing"
 PASSED=1
 say ""
-say "second-place.sh: 16 of 16 passed"
+say "second-place.sh: 19 of 19 passed"

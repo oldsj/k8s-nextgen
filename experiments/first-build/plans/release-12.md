@@ -1441,3 +1441,118 @@ Figures only, from the same run of `scripts/second-node.sh` on two fresh test ma
 - **Time to place again and to stop,** from 5.2 and 5.5 above: 33 s from the poweroff command to the replace-now page answering from node-1, against a session expiry of 30 s; 43 and 44 s into a cut for the move; 1 and 6 s after the cut for node-2's copy to stop.
 
 **Limits.** One run each, two machines on one network and one host, one stream each way and one size of page. The latency includes a process start per call. The CPU figure is the whole machine's, with the sandbox, the gateway and the agent in it, and the window is wider than the stream. No figure was taken with more than one peer, on a network with loss, or for the time a node takes to join.
+
+## Build log: a mount of a volume fixed elsewhere
+
+One fix in controller:instances, on fake nodes, after slice R and its check: the case "The check, and its fix" leaves at its end. No seed or protocol change.
+
+### The finding
+
+A workload placed on one node, then given a mount of a pinned volume fixed on another node, was restarted for its new revision where it was, with no refusal and no diagnosis. Given a mount of a pinned volume fixed nowhere, it was restarted where it was, and the volume was never fixed. The first placement and the placement after `node remove` already followed the volume; the revision's restart did not. By the code, a real agent told to start such an instance does not find the volume among its node's volumes, reports it missing (R0112), and the instance fails in backoff where it is.
+
+### What was built
+
+- **`internal/controllers/instances.go`, the revision's restart only.** Before it decides, it reads the pinned volumes the new revision mounts (`pins`), as the first placement does, and takes the node of the first one fixed (`pinnedNode`):
+  - **Fixed on another node that has a session offering the workload's isolation class:** the restart goes there, as the next generation with reason `revision` and failures in a row reset, as before. Its reason ends with where it moves from and the first placement's words for a fixed volume (`fixedWhy`): `W/0: revision R needs a new generation; restart as generation G on N, failures in a row reset; it moves from node M; pinned volume V, which it mounts, is fixed there`. A job that is done reads `it runs again as generation G on N` with the same ending. The move takes the placement lock, since the memory placed on two nodes changes, so the next choice by memory reads after it.
+  - **Fixed on another node with no such session:** no decision. It waits on `node.session`, as the first placement does, and explain reads `waiting for node N to have a session, to restart W/0 for revision R: a pinned volume it mounts is fixed there, and it is placed nowhere else; generation G stays on M until then`. A node's session opening invokes it again.
+  - **Fixed nowhere:** fixed first, by a decision on the volume, on the node the instance will run on: the node of a pinned volume it mounts that is fixed, or else the instance's own. The decision reads `volume V: fixed on node N, for the restart of W/0 at revision R, which mounts it`, then the fixed volume's words when there is one. Its entry invokes the controller again, and the restart follows. `fixVolume` takes the words for the placement it fixes the volume for; the first placement's, the placement's after `node remove` and `volumeContents`' are unchanged.
+  - **Fixed on the instance's node, or no pinned volume:** as before, word for word.
+  The decision keeps its condition on the workload at the revision read (D0101 when the workload changed since).
+- **`scripts/second-place.sh`.** A setup and V.1 to V.3 after R.8, before the audit scan, on the same cluster. In the setup, `vfix` mounts two new pinned volumes, va1 and va2, is placed on a, the smallest name, which fixes both there, and is deleted: a pinned volume is attached by one workload (R0302), and a deleted workload's volumes stay fixed. v1, v2 and v3 have no volume and are placed on b, which holds less memory than a by then; each placement checks the rule picks b from root's reads first. The count line reads `19 of 19 passed`.
+- **`internal/controllers/whatif.go`.** Unchanged: what-if evaluates the same function, and no line of its words says where a revision restarts.
+
+### Two pinned volumes fixed on two nodes
+
+Not built, as the brief says. What happens to it after this change:
+
+- **Admission refuses it at the workload's commit,** with R0306: `W attaches pinned volume V on node N and pinned volume O on node M; it can run on only one node`. A pinned volume is attached by one workload (R0302), so a volume is fixed only for its own workload's placements, and each of those fixes it on the node of the first volume already fixed. A change to the workload does not reach the case.
+- **It can still be stored, by reading, not run:** the decision that fixes a volume names the volume and carries no condition on the workload. A workload at revision R mounting V, fixed nowhere, has V fixed on M decided from R; a revision R+1 that adds O, fixed on N, admitted before that decision commits, sees only O fixed and passes R0306; then V is fixed on M. A store written before R0306 could hold it too.
+- **Once stored, the first fixed volume in the mounts' order decides,** in the revision's restart as in the first placement and the placement after `node remove`. The restart goes to that volume's node, or waits for it, and its reason names that volume alone. The other volume is not on that node: the node is told to attach it and does not hold it, so by the code a real agent reports it missing (R0112) and the instance fails in backoff there. Nothing refuses it, and no diagnosis says the workload's volumes are on two nodes. That wants a code of its own for a stored workload, beside R0306 at admission.
+
+### Differences from the brief, and why
+
+- **V.3 runs before V.2,** so V.1 and V.3 run on two live nodes, and the stop of a in V.2 comes last. V.2 also shows the restart going to a once a returns.
+- **The move takes the placement lock;** the brief did not say. The restart on the same node takes none, as before.
+- **The words for a volume fixed for a restart are new:** `for the restart of W/0 at revision R, which mounts it` in place of `for the first placement of W`, which would be wrong there. The placement's reason is `revision`, which exists.
+
+### Shortcuts
+
+- The break was one build with the new block cut out of the revision's restart; the whole script ran against it, and V.1 is the first step it reaches.
+- V.2 reads that nothing was decided for v2 two seconds after the apply, as P.3 and R.2 wait two seconds.
+
+### Pins
+
+Unchanged. On this tree, from a build of `cmd/nextgen`:
+
+```text
+$ nextgen debug seed --check
+ok sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b
+$ nextgen debug protocol --check
+ok sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92
+```
+
+### Results
+
+On a laptop, with fake nodes. Each was run once, with `NEXTGEN` unset unless named.
+
+- `scripts/second-place.sh`: `second-place.sh: 19 of 19 passed`. V.1 to V.3 printed:
+
+```text
+    v1/0: revision 1.2 needs a new generation; restart as generation 2 on a, failures in a row reset; it moves from node b; pinned volume va1, which it mounts, is fixed there [update instance v1/0 placed generation 2 node a, insert placement v1/0.2 revision …]
+PASS V.1 a placed workload given a mount of a pinned volume fixed on another node is restarted on that node, and its reason says it moves there for that volume
+    volume vn: fixed on node b, for the restart of v3/0 at revision 1.2, which mounts it [insert volume_node vn node b fixed]
+PASS V.3 a placed workload given a mount of a pinned volume fixed nowhere has the volume fixed on its node first, and is restarted there
+    evaluated now, not applied: waiting for node a to have a session, to restart v2/0 for revision 1.2: a pinned volume it mounts is fixed there, and it is placed nowhere else; generation 1 stays on b until then. No due time: …
+PASS V.2 with the volume's node silent, the restart waits for that node and is not started where the instance is; explain says what it waits for, and the restart goes there once the node returns
+```
+
+- `scripts/what-if.sh`: `what-if.sh: 23 of 23 passed`. `scripts/controllers.sh`: `PASS`. `scripts/stage2.sh`: `PASS`. `scripts/hold.sh`: `hold.sh (fake): 8 of 8 passed`. `scripts/release-12-shapes.sh`: `PASS all steps`.
+- `scripts/precheck.sh scripts/second-place.sh`: build, vet, imports, `stage1`, `stage1-symlink` and `second-place` passed; `PRECHECK PASS (logs removed)`.
+- The race fix of slice R still holds. With `NEXTGEN` set to a build of this tree, `NEXTGEN=BINARY WORKDIR=FOLDER bash verify/attack/rcheck/a2-loop.sh MODE 3`, three tries of each mode: no break, and the race met in eight of the nine tries. Mode mount gives a mount of a volume fixed on the instance's own node, so the new branch does not move it.
+
+```text
+stay   0 placed again after their change in each try; decisions refused on the server's log: 4, 3, 2
+mount  0 placed again after their change in each try; decisions refused on the server's log: 1, 1, 2
+hold   0 placed again after their change in each try; decisions refused on the server's log: 1, 0, 2
+```
+
+- `gofmt -l cmd internal` printed nothing, and `GOOS=linux go vet ./...` was clean.
+
+**The break.** The new block cut out of the revision's restart, leaving the restart on the instance's node, built into a binary of its own. With `NEXTGEN` set to it, `scripts/second-place.sh` passed P.1 to R.8 and failed V.1:
+
+```text
+FAIL in step "V.1 A workload placed on b, given a mount of a pinned volume fixed on a, is restarted on a": v1 is at generation 2 on node b, want a, where va1 is fixed: it was restarted where it was
+```
+
+`instances.go` was restored and compared byte for byte with its copy. The runs above are of the restored tree.
+
+**Not run here:** `files.sh`, `two-tenants.sh`, `carry-forward.sh`, `second-node.sh`, `second-peers.sh` and every real node; the race against the revision's restart; a move from a node that is silent; a job that is done given a mount; a volume after `volume replace --empty`; two pinned volumes fixed on two nodes.
+
+### Limits
+
+- **No diagnosis while it waits.** R0111 opens only for an instance waiting for a node. Here the instance stays placed on M, runs the old revision and can read ready; only explain says what it waits for. By reading.
+- **While it waits, an end of the old generation is not counted.** The controller returns at the wait, before the end of an execution is read, so the old generation on M that exits is not restarted there, and no failure or backoff is recorded until N returns and the restart goes there. By reading.
+- **Two copies can run while M is silent and N is not.** The restart moves the instance to N; M keeps its copy of the old revision, which mounts nothing of the volume, until it reaches the control plane and is sent its set, as for replace-now.
+- **The chosen node's record is not a condition of the move,** unlike replace-now's. A node removed between the read and the commit is given the instance; the next invocation sees it removed and the instance waits for a node, then for the volume's node. By reading, not run.
+- **A volume fixed nowhere is fixed on the instance's node even when that node is silent.** The first placement fixes one only on a placeable node. The restart went to that node before this change too. By reading.
+- **A volume after `volume replace --empty`** counts as fixed nowhere here, as it does in the first placement and the placement after `node remove`: the restart fixes it again, empty, on the node the instance will run on, with the words `fixVolume` already has for it. Not run.
+
+### Assumptions, each new: for the owner to overturn
+
+1. **The move keeps reason `revision`** and resets the failures in a row, as a restart on the same node does; no new reason (code).
+2. **While the volume's node has no session, the old generation stays where it is and runs,** and its ends are not counted until the restart; nothing is stopped (code).
+3. **A volume fixed nowhere is fixed on the node the instance will run on, whether or not that node has a session** (code).
+4. **The move takes the placement lock,** and only the workload's revision is its condition (code).
+5. **The words:** `; it moves from node M; pinned volume V, which it mounts, is fixed there`, the wait's, and `for the restart of W/0 at revision R, which mounts it` (design: the words).
+6. **Two pinned volumes fixed on two nodes, once stored, follow the first fixed in the mounts' order,** with no refusal and no code, as every placement does (code).
+7. **No diagnosis while the restart waits;** explain alone says it (design).
+
+### What a real node would add
+
+The stop of the old copy on M with its stop grace and the start on N with the volume attached, in that order or overlapping; the volume's data as N holds it; and, for V.3, the volume made by the node and recorded as existing. None was run: fake nodes only.
+
+### Fix round
+
+- **The finding:** a placed workload given a mount of a pinned volume fixed on another node, or fixed nowhere, was restarted where it was (data safety: a volume the store has on one node, mounted on another).
+- **What changed:** the revision's restart in `internal/controllers/instances.go`, above.
+- **The check that failed before and passes after:** `scripts/second-place.sh`, V.1 to V.3, with `NEXTGEN` unset. Before, shown by the break below: `FAIL in step "V.1 …": v1 is at generation 2 on node b, want a, where va1 is fixed: it was restarted where it was`.

@@ -35,7 +35,8 @@ func raw(x any) json.RawMessage { b, _ := json.Marshal(x); return b }
 //   - once the cluster's running time passes the backoff entry's plus backoff_ms, the restart is one decision: a new placement
 //     generation on the same node;
 //   - a revision that needs a new generation restarts the instance at once on the same node,
-//     with reason revision, and resets its failures in a row;
+//     with reason revision, and resets its failures in a row; when it mounts a pinned volume
+//     fixed on another node, on that node, waiting while that node has no session;
 //   - one counted fresh report showing the instance ready for ResetAfter resets the failures
 //     in a row (the reset rule);
 //   - a retiring workload's instance is stopped once the node reports the stop or the
@@ -116,7 +117,7 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 		for _, pn := range pins {
 			if pn.node == "" {
 				done(false)
-				return c.fixVolume(in, w, pn, node, why)
+				return c.fixVolume(in, w, pn, node, why, "")
 			}
 		}
 		instID, placeID, name := ident.New(), ident.New(), w.Name+"/0"
@@ -268,7 +269,7 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 		for _, pn := range pins {
 			if pn.node == "" {
 				done(false)
-				return c.fixVolume(in, w, pn, node, why) // after volume replace --empty
+				return c.fixVolume(in, w, pn, node, why, "") // after volume replace --empty
 			}
 		}
 		d.Reason = fmt.Sprintf("%s: placed again as generation %d on %s, after its node was removed%s", inst.Name, gen+1, node, why)
@@ -339,19 +340,55 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 			return err
 		}
 		if !derive.Runs(view.Named(k.Placement, p), view.Named(k.Workload, w)) {
-			d.Reason = fmt.Sprintf("%s: revision %s needs a new generation; restart as generation %d on %s, failures in a row reset",
-				inst.Name, w.Rev, gen+1, node)
-			if state == "done" {
-				d.Reason = fmt.Sprintf("%s: the job is done, and revision %s needs a new generation: it runs again as generation %d on %s",
-					inst.Name, w.Rev, gen+1, node)
+			// A pinned volume the revision mounts keeps the instance on that volume's node, as at
+			// a first placement: fixed on another node, the restart goes there, and waits for that
+			// node while it has no session; fixed nowhere, it is fixed first on the node the
+			// instance will run on. Two pinned volumes fixed on two nodes are refused at
+			// admission (R0306); were they stored, the first fixed, in the mounts' order, decides.
+			pins, err := c.pins(v, w)
+			if err != nil {
+				return err
 			}
-			d.Rows = restart("revision", 0)
+			from, why := node, ""
+			if fixed := pinnedNode(pins); fixed != "" && fixed != node {
+				if !slices.Contains(in.placeableFor(isolation(k, w)), fixed) {
+					// Invoked again when a node opens a session. Generation gen stays where it is.
+					return in.waitObs("node.session", "for node %s to have a session, to restart %s for revision %s: a pinned volume it mounts is fixed there, and it is placed nowhere else; generation %d stays on %s until then",
+						fixed, inst.Name, w.Rev, gen, from)
+				}
+				node, why = fixed, fixedWhy(pins, fixed)
+			}
+			for _, pn := range pins {
+				if pn.node == "" {
+					return c.fixVolume(in, w, pn, node, why, fmt.Sprintf("for the restart of %s at revision %s, which mounts it", inst.Name, w.Rev))
+				}
+			}
+			done := func(bool) {}
+			if node != from {
+				// The memory placed on two nodes changes: a choice by memory reads it after this.
+				if done, err = c.placing(in); err != nil {
+					return err
+				}
+				why = fmt.Sprintf("; it moves from node %s%s", from, why)
+			}
+			d.Reason = fmt.Sprintf("%s: revision %s needs a new generation; restart as generation %d on %s, failures in a row reset%s",
+				inst.Name, w.Rev, gen+1, node, why)
+			if state == "done" {
+				d.Reason = fmt.Sprintf("%s: the job is done, and revision %s needs a new generation: it runs again as generation %d on %s%s",
+					inst.Name, w.Rev, gen+1, node, why)
+			}
+			d.Rows = restart("revision", 0) // restart's placement row reads node, the volume's when it moves
 			d.Rows[0].Fields["failures"] = raw(0)
 			d.Rows[0].Fields["backoff_ms"] = raw(0)
+			if node != from {
+				d.Rows[0].Fields["node"] = raw(node)
+			}
 			// On condition that the workload is at the revision this restart names: a later one,
 			// a hold among them, refuses it (D0101), and the restart is decided from that one.
 			d.Unchanged = append(d.Unchanged, admission.Unchanged{ID: w.ID, Rev: w.Rev})
-			return in.decide(d)
+			err = in.decide(d)
+			done(err == nil)
+			return err
 		}
 	}
 
@@ -735,11 +772,15 @@ func pinnedNode(pins []pin) string {
 
 // fixVolume records a pinned volume's node, once, before the placement that needs it. The
 // entry that records it invokes this controller for the workload again, to be placed there.
-func (c *Controllers) fixVolume(in *invocation, w store.Object, pn pin, node, why string) error {
+// what names that placement; "" is the first placement of w.
+func (c *Controllers) fixVolume(in *invocation, w store.Object, pn pin, node, why, what string) error {
 	vol := pn.vol
 	n := view.FInt(c.k.Volume, vol, kinds.VolumeReplacements)
+	if what == "" {
+		what = "for the first placement of " + w.Name
+	}
 	d := admission.Decision{Tenant: vol.Tenant, RequestID: ident.New(), Target: vol.ID,
-		Reason: fmt.Sprintf("volume %s: fixed on node %s, for the first placement of %s", vol.Name, node, w.Name),
+		Reason: fmt.Sprintf("volume %s: fixed on node %s, %s", vol.Name, node, what),
 		Rows: []admission.DecisionRow{{Op: "insert", Kind: "volume_node", Name: vol.Name,
 			Fields: map[string]json.RawMessage{"node": raw(node), "replacement": raw(n)}}}}
 	if pn.hasStale {
@@ -827,7 +868,7 @@ func (c *Controllers) volumeContents(in *invocation, w, inst store.Object, has b
 		switch {
 		case pn.hasStale && has && view.Str(c.k.Instance, inst, "node") == view.Str(c.k.VolumeNode, pn.stale, "node") &&
 			slices.Contains(in.placeableFor(""), view.Str(c.k.VolumeNode, pn.stale, "node")):
-			return true, c.fixVolume(in, w, pn, view.Str(c.k.VolumeNode, pn.stale, "node"), "")
+			return true, c.fixVolume(in, w, pn, view.Str(c.k.VolumeNode, pn.stale, "node"), "", "")
 		case pn.node != "" && c.o.Evidence != nil:
 			rec, ok, err := view.VolumeNodeRecord(v, c.k, pn.vol.ID)
 			if err != nil || !ok {

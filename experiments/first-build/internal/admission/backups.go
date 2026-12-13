@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -58,6 +59,8 @@ type VolumeBackupRecord struct {
 	// MadeFromStore is the identity of the store that wrote the backup the volume was made
 	// from (L6); none for a backup taken by hand.
 	MadeFromStore string `json:"made_from_store,omitempty"`
+	// NewestSet is the backup set the newest good backup was taken in (release 13, T1), "" alone.
+	NewestSet string `json:"newest_set,omitempty"`
 }
 
 // BackupCounts are the live volumes of every tenant: backed up to the target (on, with a
@@ -158,6 +161,7 @@ func ReadVolumeBackup(v store.View, volume ident.ID) (VolumeBackupRecord, bool, 
 			Listed: view.Int(kr, o, "listed"), Run: view.Str(kr, o, "run"), RunAt: view.Str(kr, o, "run_at"),
 			Failures: view.Int(kr, o, "failures"), LastError: view.Str(kr, o, "last_error"), DueMs: view.Int(kr, o, "due_ms"),
 			MadeFrom: view.Str(kr, o, "made_from"), MadeFromAt: view.Str(kr, o, "made_from_at"), MadeFromStore: view.Str(kr, o, "made_from_store"),
+			NewestSet: view.Str(kr, o, "newest_set"),
 		}, true, nil
 	}
 	return VolumeBackupRecord{}, false, nil
@@ -220,11 +224,221 @@ func CountBackups(v store.View) (BackupCounts, BackupTarget, bool, error) {
 	return c, tg, has, err
 }
 
+// setLines adds what plan says about backup sets (release 13, T1; plans/release-13.md,
+// decisions 1 and 5): under each volume the changeset puts, the volumes it is backed up together
+// with and, when another member's period is shorter, the set's period; under each workload the
+// changeset writes, the volumes that are no longer, or are now, backed up together because of
+// it. A set is the volumes of tenant t, with backup on, whose workloads are joined by declared
+// calls (view.SetGroups), before the changeset and after it.
+func setLines(v store.View, t, root store.Tenant, vols, wls []*pending, lines map[string][]string) error {
+	type wl struct {
+		kr kinds.KindRev
+		o  store.Object
+	}
+	wkr, err := v.Kind(root.ID, "workload")
+	if err != nil {
+		return err
+	}
+	vk, err := v.Kind(root.ID, "volume")
+	if err != nil {
+		return err
+	}
+	stored, err := store.ListAll(v, t.ID, wkr.Kind)
+	if err != nil {
+		return err
+	}
+	storedVols, err := store.ListAll(v, t.ID, vk.Kind)
+	if err != nil {
+		return err
+	}
+	krs := map[ident.ID]kinds.KindRev{}
+	kindRev := func(o store.Object) (kinds.KindRev, error) {
+		if kr, ok := krs[o.KindRev]; ok {
+			return kr, nil
+		}
+		kr, err := v.KindRev(o.KindRev)
+		krs[o.KindRev] = kr
+		return kr, err
+	}
+	asSet := func(kr kinds.KindRev, o store.Object) view.SetWorkload {
+		w := view.SetWorkload{Name: o.Name}
+		view.FJSON(kr, o, kinds.WorkloadCalls, &w.Calls)
+		for _, m := range view.FMounts(kr, o) {
+			w.Mounts = append(w.Mounts, m.Volume)
+		}
+		return w
+	}
+	// Each volume's backup and period, before and after; a volume that is off or gone is in no set.
+	type vol struct {
+		on    bool
+		every int64
+	}
+	beforeV, afterV := map[string]vol{}, map[string]vol{}
+	for _, o := range storedVols {
+		if o.State != store.Live {
+			continue
+		}
+		kr, err := kindRev(o)
+		if err != nil {
+			return err
+		}
+		x := vol{on: view.FStr(kr, o, kinds.VolumeBackup) != "off", every: view.FInt(kr, o, kinds.VolumeBackupEvery)}
+		beforeV[o.Name], afterV[o.Name] = x, x
+	}
+	for _, pd := range vols {
+		if pd.row.Op == entry.Retire {
+			delete(afterV, pd.row.Name)
+			continue
+		}
+		afterV[pd.row.Name] = vol{on: view.FStr(pd.kr, pd.object(), kinds.VolumeBackup) != "off", every: view.FInt(pd.kr, pd.object(), kinds.VolumeBackupEvery)}
+	}
+	var before, after []view.SetWorkload
+	pend := map[string]*pending{}
+	for _, pd := range wls {
+		pend[pd.row.Name] = pd
+	}
+	for _, o := range stored {
+		if o.State == store.Retired {
+			continue
+		}
+		kr, err := kindRev(o)
+		if err != nil {
+			return err
+		}
+		before = append(before, asSet(kr, o))
+		if _, ok := pend[o.Name]; !ok {
+			after = append(after, asSet(kr, o))
+		}
+	}
+	for _, pd := range wls {
+		if pd.row.Op != entry.Retire {
+			after = append(after, asSet(pd.kr, pd.object()))
+		}
+	}
+	groups := func(ws []view.SetWorkload, vs map[string]vol) ([]view.SetGroup, map[string][]string) {
+		var out []view.SetGroup
+		of := map[string][]string{}
+		for _, g := range view.SetGroups(ws) {
+			var on []string
+			for _, n := range g.Volumes {
+				if x, ok := vs[n]; ok && x.on {
+					on = append(on, n)
+				}
+			}
+			g.Volumes = on
+			out = append(out, g)
+			for _, n := range on {
+				of[n] = on
+			}
+		}
+		return out, of
+	}
+	beforeG, beforeOf := groups(before, beforeV)
+	afterG, afterOf := groups(after, afterV)
+	and := func(ns []string) string {
+		if len(ns) < 2 {
+			return strings.Join(ns, "")
+		}
+		return strings.Join(ns[:len(ns)-1], ", ") + " and " + ns[len(ns)-1]
+	}
+	others := func(set []string, self string) []string {
+		var out []string
+		for _, n := range set {
+			if n != self {
+				out = append(out, n)
+			}
+		}
+		return out
+	}
+	// Under each volume put: the set after the changeset, and its period.
+	for _, pd := range vols {
+		set := afterOf[pd.row.Name]
+		if pd.row.Op == entry.Retire || len(set) < 2 {
+			continue
+		}
+		key := "volume/" + pd.row.Name
+		lines[key] = append(lines[key], fmt.Sprintf("backed up together with %s, as one set: their workloads are joined by declared calls, and one run on their node backs them up at one instant (a set whose volumes are on two nodes is backed up in parts, one instant each)", and(others(set, pd.row.Name))))
+		own, short, by := afterV[pd.row.Name].every, afterV[pd.row.Name].every, ""
+		for _, n := range set {
+			if e := afterV[n].every; e > 0 && e < short {
+				short, by = e, n
+			}
+		}
+		if by != "" {
+			lines[key] = append(lines[key], fmt.Sprintf("runs at the set's period, every %s, which is %s's: its own, every %s, is longer, so it is backed up more often than it says", Every(short), by, Every(own)))
+		}
+	}
+	// Under each workload written: the sets it splits and the sets it joins.
+	touches := func(g view.SetGroup) []string {
+		var out []string
+		for _, w := range g.Workloads {
+			if _, ok := pend[w]; ok {
+				out = append(out, w)
+			}
+		}
+		return out
+	}
+	parts := func(vs []string, of map[string][]string) string {
+		var out []string
+		seen := map[string]bool{}
+		for _, n := range vs {
+			if seen[n] {
+				continue
+			}
+			var p []string
+			for _, m := range vs {
+				if slices.Contains(of[n], m) || m == n {
+					p = append(p, m)
+					seen[m] = true
+				}
+			}
+			if len(p) == 1 {
+				out = append(out, p[0]+" alone")
+			} else {
+				out = append(out, and(p)+" together")
+			}
+		}
+		return and(out)
+	}
+	add := func(ws []string, line string) {
+		for _, w := range ws {
+			lines["workload/"+w] = append(lines["workload/"+w], line)
+		}
+	}
+	for _, g := range beforeG {
+		// Split: two of its volumes are no longer in one set. One that grew is not split.
+		split := false
+		for _, n := range g.Volumes {
+			for _, m := range g.Volumes {
+				split = split || !slices.Contains(afterOf[n], m) && m != n
+			}
+		}
+		if !split {
+			continue
+		}
+		add(touches(g), fmt.Sprintf("volumes %s are no longer backed up together: no declared call joins all their workloads now, so they are backed up as %s, each part at its own instant", and(g.Volumes), parts(g.Volumes, afterOf)))
+	}
+	for _, g := range afterG {
+		// Joined: two of its volumes were not in one set before.
+		joined := false
+		for _, n := range g.Volumes {
+			for _, m := range g.Volumes {
+				joined = joined || !slices.Contains(beforeOf[n], m) && m != n
+			}
+		}
+		if !joined {
+			continue
+		}
+		add(touches(g), fmt.Sprintf("volumes %s are now backed up together, as one set: declared calls join their workloads, and one run on their node backs them up at one instant", and(g.Volumes)))
+	}
+	return nil
+}
+
 // checkBackups finds what plan says about backups for a changeset in tenant t: lines under each
 // volume and under the target, keyed "volume/NAME" and "backup_target/NAME", and warnings. It
 // refuses a delete of the target while a volume of any tenant is backed up to it (R0904).
 func (a *Admitter) checkBackups(v store.View, t store.Tenant, root store.Tenant, objs []*pending, add func(kinds.Rejection)) (map[string][]string, []string, error) {
-	var vols []*pending
+	var vols, wls []*pending
 	var tgt *pending
 	for _, pd := range objs {
 		if pd.newKR != nil || pd.kr.Tenant != root.ID {
@@ -233,14 +447,20 @@ func (a *Admitter) checkBackups(v store.View, t store.Tenant, root store.Tenant,
 		switch pd.kr.Name {
 		case "volume":
 			vols = append(vols, pd)
+		case "workload":
+			wls = append(wls, pd)
 		case "backup_target":
 			if pd.row.Tenant == root.ID && pd.row.Name == "default" {
 				tgt = pd
 			}
 		}
 	}
-	if len(vols) == 0 && tgt == nil {
+	if len(vols) == 0 && len(wls) == 0 && tgt == nil {
 		return nil, nil, nil
+	}
+	if len(vols) == 0 && tgt == nil { // a change of workloads alone: what it does to backup sets
+		lines := map[string][]string{}
+		return lines, nil, setLines(v, t, root, vols, wls, lines)
 	}
 	before, had, err := FindBackupTarget(v)
 	if err != nil {
@@ -327,6 +547,11 @@ func (a *Admitter) checkBackups(v store.View, t store.Tenant, root store.Tenant,
 	// A volume made from a backup, and the target's continues (frombackup.go, L6).
 	if err := checkFromBackup(v, t, root, objs, vols, tgt, after, has, lines, add); err != nil {
 		return nil, nil, err
+	}
+	if has {
+		if err := setLines(v, t, root, vols, wls, lines); err != nil {
+			return nil, nil, err
+		}
 	}
 	if tgt == nil {
 		return lines, warns, nil

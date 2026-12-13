@@ -475,3 +475,8 @@ func (r *Registry) EnforcesSignIn(node string) (known, enforces bool) {
 	}
 	return true, n.hello.capability >= nodeproto.CapabilitySignIn
 }
+
+// Protocol is a node's protocol from its last session's Hello, read with no read of the store
+// (path.go, protocolOf). known is false for a node with no session since the control plane
+// started: controller:backups then orders no set on it (release 13, T1).
+func (r *Registry) Protocol(node string) (version int, known bool) { return r.protocolOf(node) }

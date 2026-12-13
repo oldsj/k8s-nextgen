@@ -751,7 +751,7 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 		if pd.kr.Name == "volume" {
 			od.Derives = append(od.Derives, replaceLines[pd.row.Name]...)
 		}
-		if pd.kr.Name == "volume" || pd.kr.Name == "backup_target" { // what becomes of its backups (backups.go)
+		if pd.kr.Name == "volume" || pd.kr.Name == "backup_target" || pd.kr.Name == "workload" { // what becomes of its backups (backups.go)
 			od.Derives = append(od.Derives, backupLines[pd.kr.Name+"/"+pd.row.Name]...)
 		}
 		od.Derives = append(od.Derives, secretLines[pd.kr.Name+"/"+pd.row.Name]...)

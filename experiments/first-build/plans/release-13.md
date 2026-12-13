@@ -1066,3 +1066,160 @@ Release 13 diagnoses a removed call from the store alone. A workload that fails 
 - The plan's note holds: "what changed since this last worked" should be one read of the store, and readiness by generation should be in it. This build walks two histories and keeps a stand-in for the generation an outcome converged, because the controller that knows convergence may not be read.
 - A revision restart writes no end, so the store forgets whether the generation it replaced was ever ready. Record every generation's end, whatever ends it.
 - A diagnosis that stands in for another should keep the other's code as a fact, as `failing` does, so `problems` still says what the node saw.
+
+## Build log: T1
+
+A backup set, the control plane's half, built on `9ca9946` (documents only; its parent `73b65ac` is S0). On this computer with fake nodes; no machine. The seed and protocol 17 are S0's and did not move.
+
+### What was built
+
+- **The set** (`internal/view/backupset.go`, new). `SetsOf` and `SetGroups` join each workload to the volumes it mounts and to the workloads it calls, in either direction, through any number of workloads, within one tenant (decision 1). One function, used by admission's plan, the controller, the session's orders and `view volume`. `FindBackupSet` gives a volume's set: its members, each with the workloads that mount it and whether each is held, and every workload the set joins. `FindSetPart` gives the set's part on one node: the members that may be backed up now, the lead, the lead's run in flight, and what that run backs up. A member may be backed up now when it is fixed on the node, the node reports it made, a workload that mounts it is not held, it is not being made from a backup, and R0308 does not hold its runs. The lead is the ready member with the smallest identity whose record names a run, or with none, the ready member with the smallest identity. A run's members are the lead and each ready member with no run of its own.
+- **The orders** (`internal/view/backups.go`). `BackupOrderRef` gains `Set` and `Member`. After the orders are found, `setOrders` gives the lead's order the set identifier, which is the lead's run, and adds an order for every other member of the run with the same run and set (decision 6).
+- **The session** (`internal/session/backups.go`, two guards; `internal/session/session.go`, one accessor). A member's order is not made below protocol 17, and `set` is sent only at 17 and above (decision 8). `Registry.Protocol(node)` reads a node's negotiated protocol under the registry's lock, with no store read.
+- **`controller:backups`** (`internal/controllers/backups.go`). On a node at 17 or above (read through `node.session`, which S0 declared), a volume whose set has more than one member:
+  - runs at the shortest period among the members (decision 5);
+  - as the lead, orders one run for the part, on condition that no workload the set joins changed since the read; its reason is `orders set run R on node N, of volumes A, B`;
+  - as the lead, keeps its run until it has its own result and every member the node reported has taken its own, or one period passes;
+  - as a member, orders nothing and takes its own result from the lead's run, once, with the lead's order time;
+  - writes `newest_set` from the node's report, and a failed run of a set as `set run R: LINE`, which also marks it taken.
+
+  A volume that may not be backed up now, one with a run of its own in flight, and every volume on a node below 17 is decided alone, by release 12's code. The place where slice N's ask would make a run owed is marked in step 2's comment.
+- **Reports by run and volume** (`internal/evidence/backups.go`; `internal/fakenode/restore.go`, one line). A set's members share one run, so a node's report is kept by the run and the volume.
+- **The fake node** (`internal/fakenode/backups.go`). Orders in one Assign with the same run and a set are one run at one instant, and each member's report carries the set and that time. A run alone is answered at its own instant, so two runs alone in one Assign have two times. The first Assign that names a run fixes the volumes it backs up. `DIR/backup-script` takes a line `volume NAME ANSWER` for one volume. Each set run is written once to `DIR/sets`.
+- **The plan's lines** (`internal/admission/backups.go`; `internal/admission/evaluate.go`, one condition so a changeset of workloads alone reaches them). Under each volume: `backed up together with B, as one set: ...` and, for a member with a longer period, `runs at the set's period, every P, which is N's: its own, every Q, is longer, so it is backed up more often than it says`. Under each workload written: `volumes A and B are no longer backed up together: ... so they are backed up as A alone and B alone, each part at its own instant`, or `volumes A and B are now backed up together, as one set: ...`. The record reader gains `newest_set`.
+- **`view volume`** (`internal/api/backups.go`, `internal/cli/backups.go`, one block). A volume in a set prints `set       backed up together with the volumes of its set: A, B`. When the set spans nodes, it adds `the set spans nodes X and Y: each node's part is backed up at its own instant, not one` (decision 4).
+- **Scripts.** `scripts/release-13.sh` is the driver, in the form of `one-application.sh`, with a commented line where Tn, L, N and D add their rows. Group T is `scripts/release-13.d/set.sh`.
+
+### Lines outside the holds
+
+Each was made with the supervisor's leave, in a file no other open slice holds, with as few lines as possible:
+
+- `internal/session/session.go`: `Registry.Protocol(node)`, five lines with its comment, after `EnforcesSignIn`.
+- `internal/session/backups.go`: in `backupOrder`, a member's order is not made below 17 (three lines at the top), and `set` is sent from 17 (three lines after the order is made).
+- `internal/admission/evaluate.go`: one condition, so a changeset of workloads alone reaches the plan's backup lines.
+- `internal/cli/backups.go`: the one block in `PrintVolume` (the `set` line and the spans-nodes sentence), and two imports.
+- `internal/fakenode/restore.go`: one line, a restore's run kept by run and volume.
+- `scripts/one-application.d/fake.sh`, R.4: the check that no backup is ordered between the hold and the lift also matches `orders set run`. The first backup after the lift may be a set's run that names the volume, and then the volume made again must take that run's result. A backup of the copy set aside may be neither kind of order. The check is as strict as before.
+
+`internal/fakenode/shapes10.go`'s `noteOrders` notes each run once in `DIR/orders`, so a set's second member gets no line there. It was left unchanged, and group T reads `DIR/sets`.
+
+### Differences from the plan, and why
+
+- **The lead is the smallest identity among the ready members whose record names a run,** and only with none, the smallest ready member. Decision 6 says the smallest identity that may be backed up now. If a member with a smaller identity became ready while a run was in flight, the lead would change mid-run, and the old lead's run would be taken by nobody.
+- **The order's condition covers every workload the set joins,** not only those that mount a member. A call dropped by a workload that mounts nothing would also split the set, so it refuses the order too.
+- **The orders are found in `internal/view/backups.go`,** where `BackupOrders` already is, not in `read.go`.
+- **The fake node writes no tag at a fake target.** "The tag for every member" is the `set` in each member's report. `restore.go`'s fake target records no tag. `backup list` reads tags, and that is slice L.
+- **T.6 checks the records and `DIR/sets`, not the frames.** No step compares a session at 16 byte for byte with release 12's. S0's step 5 compares one scenario's frames.
+
+### Shortcuts
+
+- **A set is derived again in four places** from one function: the plan, the controller, the session's orders and `view volume`. Nothing stores a set.
+- **The node's protocol is read from the session registry, in memory,** and observed, not read from the store.
+- **The plan's lines do not know the node's protocol.** A plan says two volumes are backed up together on a node held to 16, which backs them up alone.
+
+### Pins
+
+No seed or protocol change. At the end, `nextgen debug seed --check` and `nextgen debug protocol --check` print ok. The pins are S0's:
+
+- release 13's seed `sha256:2eee7aca4033e3c55d7308133313da23cfa6a92add8ed669fe2cafdd65329ec0`;
+- protocol 17 `sha256:4c1663d1493556954652ad55d9dddde365725dcf2f7b8300affaf7262ef0c833`.
+
+### Results
+
+Each run was on this computer, under the lock `laptop-timed`, with `NEXTGEN` unset.
+
+`scripts/release-13.sh T`, the last run, ending `PASS release 13: groups T`. The steps run in this order: M, T.1, T.2, T.4, T.5, T.8, T.6, T.7, T.3. T.3 is last because it needs the server without the test period.
+
+```text
+PASS T.1 two volumes whose workloads are joined by a call: one decision orders one run; the node is sent both orders with one set identifier; both records name that set and one time; the plan of the declaration said they are backed up together (set 92bac0e1, taken 2026-12-13T18:04:32.841381Z; one decision orders it, two take it; the plan under each volume: "backed up together with ..., as one set")
+PASS T.2 a volume whose workload no call joins is ordered alone at its own period, and its record names no set (logs: newest_set empty, ordered by "orders run", in no line of fake-a's sets)
+PASS T.4 a member whose every mounting workload is held is left out and the rest are still one set; with every member held nothing is ordered; a hold committed after the read refuses the order (cache held: files and db in one set without it; all three held: no order in 7 s; 3 of the set's orders refused at commit for cache's hold, in 10 aimed holds)
+PASS T.5 the call removed: its plan says the two volumes are no longer backed up together, and the next runs are two; declared again, they are one (the plan under web: "volumes cache, db and files are no longer backed up together ... as cache and files together and db alone"; then db alone and cache with files; declared again, set 0f00aebe of all three)
+PASS T.8 one member's run fails: the others' records name the set, and the failed one counts a failure (files and cache in set 7efdc6fd; db's failures 0 to 1, its line "set run 7efdc6fd: the disk is full")
+PASS T.6 a fake node held to 16 is sent each order alone, and no record names a set (files, db and cache each with a new backup alone and newest_set empty; fake-a began no set run at 16)
+PASS T.7 members on two fake nodes: each node's part is one set, and view volume says the set spans nodes (fake-a: set aa139913 of pa1 and pa2; fake-b: set a80f6992 of pb1 and pb2; view volume pa1: "the set spans nodes fake-a and fake-b")
+PASS T.3 the set runs at the shortest period of its members, and the plan of the member with the longer period says so (the plan under slow: "runs at the set's period, every 1m, which is fast's: its own, every 2m, is longer"; both records due one minute after the set's time)
+PASS status reads undeclared_reads 0
+```
+
+The first run failed on two faults of the script, both fixed. A count read a fake node's log before the log existed. And T.4 took the index of the last decision line it read, not the greatest, so it counted an order made before the hold. The second run passed, with 1 refusal in 20 aimed holds. T.4 now aims at least ten holds and stops at the first refusal, with forty at most. Then T.3 was moved to the end, after a second restart, so that T.1 is the first step with a set.
+
+**The break:** in `setOrders` (`internal/view/backups.go`), the set identifier was replaced by none, so the lead's order and each member's went with no set. `scripts/release-13.sh T` then failed at T.1, the first step with a set:
+
+```text
+FAIL in step "T.1 two volumes whose workloads are joined by a call: one set run": the records of files db in t1 do not name one new set with one time within 60 s: files: set  at 2026-12-13T18:07:05.403768Z failures 0
+db: set  at 2026-12-13T18:07:05.40376Z failures 0
+```
+
+The node reported two times, 8 µs apart, and no record named a set. The fake node's `sets` file was never written. The break's first run, before T.3 moved, failed at T.3 the same way: two times 11 µs apart and no set. Restored from a copy, with the file's sha256 `28f1e815...05439` the same before the break and after.
+
+The other scripts, each once on this tree:
+
+- `scripts/backup-restore.sh`: `PASS all steps` (L6.6 NOT RUN by the script, as before: it needs a real node and target).
+- `scripts/backup-plan.sh`: `PASS all steps`.
+- `scripts/one-application.sh X B R`: `PASS one application: groups X B R`, 17 PASS lines and the 7 SKIP lines for machine steps. Its first run failed at R.4, "no backup of db ordered after the lift": the application's two volumes are now one set, and the lead's decision says `orders set run`. R.4 now takes a set's order as well, and checks that the volume made again took that run's result (see "Lines outside the holds").
+- `scripts/stage2.sh`: `PASS`.
+- `scripts/controllers.sh`: `PASS`.
+- `scripts/release-13-shapes.sh`: `PASS all steps`, its seven PASS lines. Step 5 still finds the frames sent to a fake node at 16 the same, byte for byte, as release 12's.
+- `go test` of the changed packages: `ok internal/controllers`. The others have no tests.
+- `nextgen debug seed --check`: `ok sha256:2eee7aca...29ec0`. `nextgen debug protocol --check`: `ok sha256:4c1663d1...0c833`.
+- `gofmt -l cmd internal` prints nothing.
+- `scripts/precheck.sh scripts/release-13.sh`: build, vet, the import rule, `stage1.sh` twice and the driver each passed, and it ended `PRECHECK PASS (logs removed)`.
+
+### The measurement
+
+Measured once with `scripts/release-13.d/set.sh`'s step M, on the server without the test period. The setup was ten volumes in three tenants (four, three and three), each set mounted by one workload, and every first backup taken. The figure is `status`'s `invoked_backups`, read once it held still for 3 s.
+
+- **One workload's `env` changed** (no field `controller:backups` reads): **0 invocations.**
+- **The same workload's `calls` changed** (a field it reads by the path `all`): **11 invocations,** one for each of the ten volumes and one for the target.
+
+So each change to a field read by `all` costs one invocation for each volume of every tenant, and one for the target. That is linear in the volumes, not a loop, so it was not optimised. By S0's reading, each of its own writes to a `volume_backup`, which `all` also reads, invokes it for every volume too. That was not counted here. Not measured at hundreds of volumes.
+
+### Limits
+
+- **A member the node never answers counts a failure only when it is invoked after one period while the lead still holds the run.** If the lead's run ends first, since the lead had its own result and the member was never reported, the member counts nothing and is ordered in the next run.
+- **A member that becomes ready while a run is in flight is sent an order of that run,** and the fake node never answers it, since the run's volumes were fixed when it began. It waits for the next run, which is ordered at once. The real agent (T2) needs the same rule. T2's agent groups a set's orders by run. This sender gives every member's order the lead's run and the same `set`, and takes reports by run and volume, so the two agree. Whether T2's agent leaves a later order of a run it has already begun unanswered was not checked against its code.
+- **The session can end or renegotiate between the decision and the send.** Not verified. By reading: a set run decided at 17 and sent at 16 goes out as the lead's order alone, with no set. The lead then takes it alone, and the members are decided alone at 16. A run decided alone at 16 and sent at 17 is given the set by `setOrders`, which reads the store and not the protocol. Then each member takes its result from it at 17.
+- **The set's period applies only on a node at 17 or above.** On a node at 16, each member keeps its own.
+- **The path `all`, measured once,** with the figure above. Not measured at hundreds of volumes.
+- Group T passed twice and was broken once on this computer. The aimed holds of T.4 depend on timing, and a run that misses every aim fails and says so. Only the main claim was broken, at T.1. T.2 to T.8 were not each broken.
+
+### Decisions, each new: for the owner to overturn
+
+1. **A controller's choice rests on a session fact held in memory and observed,** not on a declared read of the store (design). Whether a node is at 17 decides whether a volume leads, follows or is decided alone, and the set's period. The supervisor's choice for this slice. The alternative is a node record that the session writes and the controller declares.
+2. **The lead keeps its run until each reported member has taken its result** or one period passes (code).
+3. **The lead is the smallest ready identity whose record names a run,** else the smallest ready identity (code).
+4. **The order's condition is every workload the set joins** (code).
+5. **A failed member's `last_error` begins `set run R: `,** and that prefix marks its result taken (code).
+6. **A member's order is not made below protocol 17,** and the lead's goes alone there (code).
+7. **The first Assign that names a run fixes its volumes** on the fake node (code). T2's agent must do the same, or a late member is backed up at a second instant under the same set.
+8. **Reports are kept by run and volume** (code).
+9. **The plan's lines describe sets as declared,** whatever the node's protocol (design).
+10. **`view volume` names every member and the nodes they are fixed on,** by name (code).
+11. **Runs alone in one Assign on the fake node have strictly increasing times** (code), so the break shows two times.
+
+### Sentences for the ADRs and CONTEXT.md
+
+- ADR 0006: "The volumes of one tenant whose workloads are joined by declared calls, in either direction, through any number of workloads, are one backup set. On a node at protocol 17 or above, the set's part on that node is backed up by one run at one instant, at the shortest period among its members. One member, the lead, orders it; each other member takes its own result from the lead's run. A member whose every mounting workload is held is left out. A set on two nodes is backed up in parts, one instant each."
+- ADR 0028: "From protocol 17 a backup set's members are sent in one assignment set, each order with the lead's run as `set`. A node below 17 is sent each order alone."
+- CONTEXT.md, **Backup set**: "The volumes of one tenant whose workloads are joined by declared calls. Backed up at one instant on each node. Avoid: consistency group, snapshot group."
+
+### Invariants
+
+- Every record taken from one set run names the same set and the same time.
+- A node below protocol 17 is sent no member's order and no set.
+- No set order commits after a hold is set on a member's workload (D0101, shown by T.4). By the same condition, no order commits after any other change to a workload the set joins, such as a call dropped. That was not run.
+
+### The feature-table sentence
+
+Release 13 backs up the volumes of an application whose workloads are joined by declared calls as one set: one run on their node at one instant, at the shortest period among them, with every record naming the set and one time. A plan says which volumes are backed up together and when a removed call splits them, and `view volume` says when a set spans nodes. Shown on fake nodes.
+
+### For the rewrite
+
+- A set should be an object with one step record, one order and one report. Here it is derived in four places from one function. A lead stands in for it, because a decision writes only its target's records.
+- A fact a controller decides by belongs in the store, read and declared. The node's protocol is read from memory here, so the decision and the send can disagree when a session renegotiates in between.
+- A node must fix a run's members when it begins. Otherwise an order added later is backed up at a second instant under the same set.
+
+### Lists as not built
+
+A real node. A set across nodes at one instant.

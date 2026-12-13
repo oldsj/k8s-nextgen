@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
@@ -38,6 +40,10 @@ type VolumeView struct {
 	Runs       bool                          `json:"runs"` // controller:backups is declared
 	Record     *admission.VolumeBackupRecord `json:"record,omitempty"`
 	NowMs      int64                         `json:"now_ms"` // the server's wall clock, for the due time
+	// Set is the volume's backup set when it has more than one member (release 13, T1): each
+	// member and the node it is fixed on, "" for none yet. A set on two nodes is backed up in
+	// parts, one instant each.
+	Set []SetMemberView `json:"set,omitempty"`
 }
 
 // viewVolume answers GET /v1/view/volume?tenant=&name=.
@@ -88,7 +94,27 @@ func (s *Server) viewVolume(w http.ResponseWriter, r *http.Request, _ authz.Prin
 	if ok {
 		out.Record = &rec
 	}
+	set, err := view.FindBackupSet(v, k, o)
+	if err != nil {
+		return err
+	}
+	if set.Joined() {
+		_, at, err := set.Nodes(v, k)
+		if err != nil {
+			return err
+		}
+		for _, m := range set.Members {
+			out.Set = append(out.Set, SetMemberView{Name: m.Volume.Name, Node: at[m.Volume.ID]})
+		}
+		slices.SortFunc(out.Set, func(a, b SetMemberView) int { return strings.Compare(a.Name, b.Name) })
+	}
 	return writeJSON(w, out)
+}
+
+// SetMemberView is one member of a volume's backup set, and the node it is fixed on.
+type SetMemberView struct {
+	Name string `json:"name"`
+	Node string `json:"node,omitempty"`
 }
 
 // backupFigures are status's figures about backups: the live volumes of every tenant backed up

@@ -135,7 +135,7 @@ func (n *Node) restoreVolume(v nodeproto.Volume, now time.Time) string {
 	o := v.Restore
 	bs := &n.backups
 	r := nodeproto.BackupRun{Volume: v.ID, Run: o.Run, Order: "restore", State: "failed"}
-	defer func() { bs.runs[o.Run] = r }()
+	defer func() { bs.runs[runKey{o.Run, v.ID}] = r }()
 	target := n.target()
 	if target == "" {
 		r.Error = fmt.Sprintf("the fake node has no backup target (%s), so it cannot make %s from a backup", FileBackupTarget, v.Name)

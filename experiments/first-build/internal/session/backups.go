@@ -56,6 +56,9 @@ func (r *Registry) backupOrders(n *node, refs []view.BackupOrderRef, vols []node
 // say whether the cluster's key changed or another cluster wrote the backup; one to a session
 // below 15 is release 10's, byte for byte.
 func (r *Registry) backupOrder(ref view.BackupOrderRef, vol *nodeproto.Volume, protocol int) string {
+	if ref.Member && protocol < nodeproto.SetSince { // a set member's order, under the lead's run, from 17 only
+		return ""
+	}
 	cred := ref.Target.Credential
 	if r.o.Keys == nil {
 		return "this control plane holds no secrets, so it cannot read the backup target's credential"
@@ -99,5 +102,8 @@ func (r *Registry) backupOrder(ref view.BackupOrderRef, vol *nodeproto.Volume, p
 		return ""
 	}
 	vol.Backup = &nodeproto.BackupOrder{Run: ref.Run, Store: r.k.Root.String(), Continues: ref.Target.Continues, Repository: repo, KeyID: keyID}
+	if protocol >= nodeproto.SetSince { // a backup set (release 13, T1): below 17, release 12's order
+		vol.Backup.Set = ref.Set
+	}
 	return ""
 }

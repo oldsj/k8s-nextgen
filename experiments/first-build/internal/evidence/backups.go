@@ -2,6 +2,7 @@ package evidence
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -67,10 +68,13 @@ type StoreBackup struct {
 // SetBackups keeps a node's last reported backup and restore runs. A run that is new, or whose
 // state or backup differs from the last report's, is a change. A run the node no longer reports
 // is not: its order is gone, and the decision that ended the order already read how it ended.
+//
+// Runs are kept by run and volume (release 13, T1): the orders of a backup set share the lead's
+// run, so one run has a report for each member.
 func (s *Store) SetBackups(node string, sess nodeproto.SessionNo, seq uint64, runs []nodeproto.BackupRun) {
 	m := map[ident.ID]nodeproto.BackupRun{}
 	for _, r := range runs {
-		m[r.Run] = r
+		m[runVolume(r.Run, r.Volume)] = r
 	}
 	var changed []Change
 	s.mu.Lock()
@@ -88,12 +92,19 @@ func (s *Store) SetBackups(node string, sess nodeproto.SessionNo, seq uint64, ru
 	s.changed(changed)
 }
 
-// BackupRun is the run as its node last reported it, if it did.
-func (s *Store) BackupRun(node string, run ident.ID) (nodeproto.BackupRun, bool) {
+// BackupRun is the run of the volume vol as its node last reported it, if it did.
+func (s *Store) BackupRun(node string, run, vol ident.ID) (nodeproto.BackupRun, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r, ok := s.runs[node][run]
+	r, ok := s.runs[node][runVolume(run, vol)]
 	return r, ok
+}
+
+// runVolume is the key of one volume's report of one run: the first 16 bytes of a hash of the
+// two identities.
+func runVolume(run, vol ident.ID) ident.ID {
+	h := sha256.Sum256(append(run[:], vol[:]...))
+	return ident.ID(h[:16])
 }
 
 // StoreBackup is what was last read of backup.last.

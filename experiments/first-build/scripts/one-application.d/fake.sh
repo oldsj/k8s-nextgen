@@ -781,7 +781,7 @@ NODE
 	VDB=$(r_vid db) VF=$(r_vid files)
 	[ "$VDB" != "$VDB0" ] && [ "$VF" != "$VF0" ] || fail "db or files kept its identity: $VDB $VF"
 	nx 0 decisions --from "$HOLD" --tenant home
-	BAD=$(say "$OUT" | awk -v lift="${LIFT#*.}" '{ split($1, x, ".") } x[2] + 0 <= lift + 0 && /controller:backups/ && /orders run/')
+	BAD=$(say "$OUT" | awk -v lift="${LIFT#*.}" '{ split($1, x, ".") } x[2] + 0 <= lift + 0 && /controller:backups/ && /orders (set )?run/')
 	[ -z "$BAD" ] || fail "a backup was ordered between the hold ($HOLD) and the lift ($LIFT): $BAD"
 	say "no backup ordered from the hold at $HOLD to the lift at $LIFT"
 	for v in "db $VDB $VDB0 $WANT_DB" "files $VF $VF0 $WANT_FILES"; do
@@ -789,15 +789,26 @@ NODE
 		end=$((SECONDS + 10 * R_PERIOD + 30))
 		while :; do
 			nx 0 decisions --from "$LIFT" --tenant home
-			FIRST=$(say "$OUT" | grep "controller:backups volume $1: volume home/$1: orders run" | head -1)
+			# Its own run, or a set's run of volumes that names it (release 13), ordered by the lead.
+			FIRST=$(say "$OUT" | awk -v v="$1" '/controller:backups/ && index($0, "volume home/" v ": orders run") { print; exit }
+				/controller:backups/ && match($0, /orders set run [^ ]* on node [^ ]*, of volumes [^;[]*/) { s = substr($0, RSTART, RLENGTH)
+					sub(/.*of volumes /, "", s); sub(/ +$/, "", s); if (index(", " s ",", ", " v ",")) { print; exit } }')
 			[ -n "$FIRST" ] && break
 			[ "$SECONDS" -ge "$end" ] && fail "no backup of $1 ordered after the lift"
 			sleep 0.2
 		done
-		nx 0 decisions --from "$LIFT" --target "$2"
-		has "${FIRST#* }" || fail "the first backup of $1 after the lift is not of the volume made again ($2): $FIRST"
+		R=$(say "$FIRST" | sed -n 's/.* orders set run \([^ ]*\) on node .*/\1/p')
+		if [ -n "$R" ]; then # the volume made again takes its result from the set's run
+			until nx 0 decisions --from "$LIFT" --target "$2" && has "run $R made backup"; do
+				[ "$SECONDS" -ge "$end" ] && fail "the first backup of $1 after the lift, set run $R, is not taken by the volume made again ($2): $OUT"
+				sleep 0.2
+			done
+		else
+			nx 0 decisions --from "$LIFT" --target "$2"
+			has "${FIRST#* }" || fail "the first backup of $1 after the lift is not of the volume made again ($2): $FIRST"
+		fi
 		nx 0 decisions --from "$HOLD" --target "$3"
-		has "orders run" && fail "a backup of the copy set aside ($3) was ordered after the hold: $OUT"
+		{ has "orders run" || has "orders set run"; } && fail "a backup of the copy set aside ($3) was ordered after the hold: $OUT"
 		[ "$(cat "$RA/volumes/$2")" = "$4" ] || fail "the fake node's $1 ($2) holds $(cat "$RA/volumes/$2"), not backup $4"
 		say "the first backup of $1 after the lift is of $2, which the fake node made from backup $4: $FIRST"
 	done

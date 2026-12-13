@@ -509,7 +509,7 @@ install)
 	elif [ "$backup" = 1 ]; then
 		die "--backup: restic ${rver:-is not there or does not run}${rver:+ is older than $rmin, the lowest this build runs}; nothing was changed"
 	else
-		say "restic ${rver:-is not installed}${rver:+ is older than $rmin}: no volume can be backed up from this node (install --backup installs it)"
+		say "restic ${rver:-is not installed}${rver:+ is older than $rmin}: no volume can be backed up from this node (the bundle's install --data installs it, as install.sh install --backup does)"
 	fi
 	install -d -m 700 /etc/nextgen /var/lib/nextgen /var/lib/nextgen/server /var/lib/nextgen/agent
 	install -d -m 755 /var/lib/nextgen/images
@@ -521,7 +521,9 @@ install)
 		(umask 077 && printf 'NEXTGEN_TOKEN=%s\nNEXTGEN_NODE=%s\n' "$tok" "$node" >/etc/nextgen/agent.env)
 		say "made /etc/nextgen/tokens; the owner's token is in /etc/nextgen/owner.token"
 	fi
-	# The volume group is set at every install; empty means the node takes no volumes.
+	# The volume group is set at every install; empty means the node takes no volumes. The
+	# bundle's install gives the group it recorded for --data, else the one the agent has, so a
+	# later bundle install keeps it (plans/one-application.md, slice I).
 	sed -i '/^NEXTGEN_VOLUME_GROUP=/d' /etc/nextgen/agent.env
 	printf 'NEXTGEN_VOLUME_GROUP=%s\n' "$vg" >>/etc/nextgen/agent.env
 	# The leave to adopt is set at every install too: empty unless --adopt-volume was given.

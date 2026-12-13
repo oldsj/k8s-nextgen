@@ -3,6 +3,7 @@
 # (plans/first-fifteen-minutes.md, decisions 7, 8, 9 and 11, slice 4). As root:
 #
 #   sudo ./nextgen/install [--name NAME] [--address ADDRESS] [--node NODE] [--unsupported]
+#                          [--data DISK | --data file:SIZE] [--adopt-volume NAME]...
 #   sudo ./nextgen/install node NAME [--address ADDRESS]       on the first machine
 #   sudo ./nextgen/install --join NAME.cred [--unsupported]    on a second machine
 #   sudo ./nextgen/install remove [--purge]
@@ -85,15 +86,158 @@
 # the packages the record says install added. A package that something installed since depends
 # on is kept, and named. lib/install.sh refuses on a machine marked live and on the standing
 # install, and logical volumes are never removed.
+#
+# --data, a node that holds data (plans/one-application.md, decision 4, slice I). With no --data
+# the node takes no volumes, as before, and a declared volume leaves its workload not started
+# with words that name this flag. --data DISK gives the node an empty disk; --data file:SIZE a
+# file of SIZE (whole GiB, such as file:8G) at /var/lib/nextgen-data/volumes.img on the system
+# disk, for a machine with one disk: it shares that disk's space and its fate, and
+# nextgen-data.service attaches it at each boot. In order:
+#   - In step 2, before anything changes, the disk is checked, and every reason it is refused is
+#     a missing line: it is not a block device; it is mounted, or something on it is; it is swap;
+#     it has partitions or devices on it, or is held by one; it is part of a volume group of
+#     another name; it holds a partition table, a filesystem or any other signature blkid knows,
+#     at its start or its end; the kernel holds it open; its first or last mebibyte holds a byte
+#     that is not zero; a volume group named nextgen is on another disk here; it is smaller than
+#     1 GiB. A link is followed first, and both names are given. A disk that holds this node's
+#     own group, nextgen, is taken as it is, and nothing is written to it.
+#   - In step 3, lvm2 and restic from the distribution, recorded apart (datapackage=NAME).
+#   - Then, for a file, the file is made (fallocate) when it is not there, attached to a loop
+#     device, and nextgen-data.service written and enabled. The disk is checked again, the same
+#     way, and only when it is still empty does install write to it: pvcreate and vgcreate of
+#     the group nextgen, never with --yes. It records data=, vg= and, for a file, datafile=.
+#   - The agent is started with the group. On a cluster that runs, with the bundle's binary and
+#     units in place, only the agent restarts, and its instances run on.
+# A later install with no --data keeps the group: the record's, else the agent's own setting, so
+# a group set by hand is kept too. A second --data must name the disk or the file that holds the
+# group. --adopt-volume NAME, given again at each install it is wanted for, is passed to
+# lib/install.sh: leave for the agent to take the labelled volume NAME ("home/db") of an earlier
+# store, as after remove --purge; install lists the labelled volumes it finds in the group when
+# the store is new. remove and remove --purge keep the group, every logical volume in it, the
+# file, and lvm2 and restic, and say so; --purge removes nextgen-data.service. --data is for the
+# cluster's own machine: --join refuses it.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 RECORD=/etc/nextgen/bundle.record
 UNITS="nextgen-server.service nextgen-agent.service nextgen-gateway.service nextgen-drain.service"
 PACKAGES="skopeo umoci nftables"
+DATAPACKAGES="lvm2 restic"
+DATAVG=nextgen
+DATAFILE=/var/lib/nextgen-data/volumes.img
+DATAUNIT=nextgen-data.service
 say() { printf '%s\n' "$*"; }
 die() { say "install: $*" >&2; exit 1; }
 now() { date +%s.%N | cut -c1-14; }
 secs() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.1f", b - a }'; }
+
+# ---- the data's checks (slice I). data_probe reads, data_verdict decides --------------------
+# data_size SIZE: SIZE, a whole number of GiB from 1 to 1024 ("8G" or "8GiB"), in bytes; status 1
+# for anything else.
+data_size() {
+	local n
+	case $1 in *GiB) n=${1%GiB} ;; *G) n=${1%G} ;; *) return 1 ;; esac
+	case $n in "" | *[!0-9]* | 0*) return 1 ;; esac
+	[ "$n" -le 1024 ] || return 1
+	printf '%s' $((n * 1073741824))
+}
+# data_probe PATH [file]: the facts about PATH, a block device (or, with file, a regular file),
+# one "key value" a line, as data_verdict reads them. It writes nothing: lsblk, findmnt, /proc/swaps, blkid -p, pvs, and python3 opening the device
+# read-only (once with O_EXCL, which the kernel refuses while it is mounted, swap or held) and
+# reading its first and its last mebibyte.
+data_probe() {
+	local given=$1 dev c
+	dev=$(readlink -f -- "$given" 2>/dev/null || true)
+	printf 'given %s\ndev %s\n' "$given" "${dev:-$given}"
+	if [ -z "$dev" ] || { [ ! -b "$dev" ] && ! { [ "${2:-}" = file ] && [ -f "$dev" ]; }; }; then
+		printf 'block no\n'
+		return 0
+	fi
+	printf 'block yes\n'
+	lsblk -nrpo NAME "$dev" 2>/dev/null | tail -n +2 | sed 's/^/child /'
+	for c in /sys/class/block/"${dev##*/}"/holders/*; do [ -e "$c" ] && printf 'holder %s\n' "${c##*/}"; done
+	for c in $(lsblk -nrpo NAME "$dev" 2>/dev/null); do findmnt -rn -o TARGET -S "$c" 2>/dev/null | sed 's/^/mount /'; done
+	awk -v d="$dev" 'NR > 1 && $1 == d { print "swap yes" }' /proc/swaps 2>/dev/null
+	blkid -p -o export "$dev" 2>/dev/null | sed -n 's/^PTTYPE=/pttype /p; s/^TYPE=/fstype /p'
+	if command -v pvs >/dev/null 2>&1; then
+		pvs --noheadings -o vg_name "$dev" 2>/dev/null | awk '{ print "pv " ($1 == "" ? "-" : $1) }'
+		pvs --noheadings -o pv_name -S vg_name="$DATAVG" 2>/dev/null | awk -v d="$dev" 'NF && $1 != d { print "ourvg-on " $1 }'
+	else
+		printf 'nolvm yes\n'
+	fi
+	python3 -I - "$dev" <<'PY'
+import os, sys
+d = sys.argv[1]
+try:
+    os.close(os.open(d, os.O_RDONLY | os.O_EXCL))
+except OSError as e:
+    print("busy %s" % e.strerror)
+try:
+    with open(d, "rb", buffering=0) as f:
+        size = f.seek(0, 2)
+        print("size %d" % size)
+        want = min(1048576, size)
+        for where, off in (("first", 0), ("last", max(size - 1048576, 0))):
+            f.seek(off)
+            b = b""
+            while len(b) < want:
+                c = f.read(want - len(b))
+                if not c:
+                    break
+                b += c
+            if len(b) < want:
+                print("unreadable %s" % where)
+            elif b.count(0) != len(b):
+                print("nonzero %s" % where)
+except OSError as e:
+    print("unreadable %s" % e.strerror)
+PY
+}
+# data_verdict: data_probe's facts on standard input. Prints "empty", "ours" (the disk holds this
+# node's own group), or "refuse: " and every reason found. It reads nothing else, so that
+# scripts/one-application.sh, step I.0, gives it facts on a machine with no disk to probe.
+data_verdict() {
+	awk -v vg="$DATAVG" '
+	{ k = $1; v = substr($0, length($1) + 2) }
+	function add(s) { why = why (why == "" ? "" : "; ") s }
+	k == "block" { block = v }
+	k == "size" { size = v + 0; sized = 1 }
+	k == "child" { child = child (child == "" ? "" : ", ") v }
+	k == "holder" { holder = holder (holder == "" ? "" : ", ") v }
+	k == "mount" { mnt = mnt (mnt == "" ? "" : ", ") v }
+	k == "swap" { swap = 1 }
+	k == "pttype" { pt = v }
+	k == "fstype" { fs = v }
+	k == "pv" { pv = v }
+	k == "nolvm" { nolvm = 1 }
+	k == "ourvg-on" { ourvg = ourvg (ourvg == "" ? "" : ", ") v }
+	k == "busy" { busy = v }
+	k == "nonzero" { nz = nz (nz == "" ? "" : " and ") v; nzn++ }
+	k == "unreadable" { unr = v }
+	END {
+		if (block != "yes") { print "refuse: it is not a block device"; exit }
+		if (pv == vg) { print "ours"; exit }
+		if (mnt != "") add("it is mounted, or something on it is (" mnt ")")
+		if (swap) add("it is in use as swap")
+		if (child != "") add("it has partitions or devices on it (" child ")")
+		if (holder != "") add("it is held by " holder)
+		if (pv == "-") add("it is an LVM physical volume of no group")
+		else if (pv != "") add("it is part of the volume group " pv)
+		if (pt != "") add("it holds a partition table (" pt ")")
+		if (fs == "LVM2_member" && pv == "" && nolvm) add("it is an LVM physical volume, and lvm2 is not installed to say whose")
+		else if (fs != "" && !(fs == "LVM2_member" && pv != "")) add("it holds a filesystem or another signature (" fs ")") # I.3 break: the filesystem check
+		if (busy != "") add("the kernel holds it open (" busy ")")
+		if (unr != "") add("it could not be read whole (" unr ")")
+		if (nz != "") add("its " nz " mebibyte" (nzn > 1 ? "s hold" : " holds") " bytes that are not zero: data no tool here names")
+		if (ourvg != "") add("a volume group named " vg " is on this machine already, on " ourvg)
+		if (!sized) add("its size could not be read")
+		else if (size < 1073741824) add("it is smaller than 1 GiB")
+		print (why == "" ? "empty" : "refuse: " why)
+	}'
+}
+# Sourced, as scripts/one-application.sh does on the laptop, this file defines the functions
+# above and stops here.
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0
+
 rel=$(sed -n 's/^release //p' "$here/RELEASE")
 arch=$(sed -n 's/^arch //p' "$here/RELEASE")
 gv=$(sed -n 's/^gvisor //p' "$here/RELEASE")
@@ -267,9 +411,20 @@ if [ "${1:-}" = remove ]; then
 	joined=$(rec joined)
 	# A second node holds no store and no root key: remove takes everything install added.
 	[ -z "$joined" ] || purge=1
+	# The data (slice I): read before the record goes. No remove takes the group or a volume.
+	dvg=$(rec vg) ddata=$(rec data) dfile=$(rec datafile)
+	dpkgs=$(sed -n 's/^datapackage=//p' "$RECORD" 2>/dev/null | tr '\n' ' ' | sed 's/ $//' || true)
+	dkept=""
+	if [ -n "$dvg" ]; then
+		nlv=$( { lvs --noheadings -o lv_name "$dvg" 2>/dev/null || true; } | grep -c . || true)
+		dkept="the volume group $dvg on ${dfile:-$ddata} and its $nlv logical volumes"
+		[ -z "$dfile" ] || dkept="$dkept (the file stays)"
+		[ -z "$dpkgs" ] || dkept="$dkept, and $dpkgs, which install added for it"
+	fi
 	if [ "$purge" = 0 ]; then
 		bash "$here/lib/install.sh" remove
 		say "kept: the store (/var/lib/nextgen), the settings, the tokens and the secrets root key (/etc/nextgen), runsc and the packages install added. sudo $0 serves what was declared again; sudo $0 remove --purge takes all of it"
+		[ -z "$dkept" ] || say "kept: $dkept: no remove takes them, --purge neither"
 		exit 0
 	fi
 	name=$(rec name)
@@ -281,6 +436,7 @@ if [ "${1:-}" = remove ]; then
 		word=${name:-purge}
 		say "remove --purge deletes the store, the tokens and the secrets root key: every backup of this store becomes unreadable, and nothing brings it back."
 		say "then it removes${runsc_added:+ runsc and} the packages install added: ${pkgs:-none recorded}"
+		[ -z "$dkept" ] || say "it keeps $dkept"
 		printf 'type the cluster'"'"'s name (%s) to go on: ' "$word" >&2
 		read -r answer || answer=""
 		[ "$answer" = "$word" ] || die "the name typed is not $word: nothing was changed"
@@ -315,13 +471,25 @@ if [ "${1:-}" = remove ]; then
 			fi
 		fi
 	fi
+	if [ -n "$dfile" ] && [ -e "/etc/systemd/system/$DATAUNIT" ]; then
+		systemctl disable "$DATAUNIT" >/dev/null 2>&1 || true
+		rm -f "/etc/systemd/system/$DATAUNIT"
+		systemctl daemon-reload
+		say "removed $DATAUNIT: the file stays attached until the machine stops; after that, sudo $0 --data file:SIZE attaches it again"
+	fi
 	say "removed what install added. Logical volumes are never removed."
+	if [ -n "$dkept" ]; then
+		dagain=$ddata
+		[ -z "$dfile" ] || dagain=file:SIZE
+		say "kept:  $dkept. sudo $0 --data $dagain finds the group and takes it as it is; give it"
+		say "       --adopt-volume NAME for each volume a new store is to serve again (the volumes keep their names as labels)"
+	fi
 	[ -z "$joined" ] || say "next:  on the cluster's machine, end the node: sudo nextgen token remove --file /etc/nextgen/tokens --node $joined, then sudo nextgen node remove $joined"
 	exit 0
 fi
 
 # ---- install -------------------------------------------------------------------------------
-name="" address="" node="" unsupported=0 join=""
+name="" address="" node="" unsupported=0 join="" data="" adopt=()
 while [ $# -gt 0 ]; do
 	case $1 in
 	--name) name=$2; shift 2 ;;
@@ -329,16 +497,39 @@ while [ $# -gt 0 ]; do
 	--node) node=$2; shift 2 ;;
 	--unsupported) unsupported=1; shift ;;
 	--join) join=${2:-}; [ -n "$join" ] || die "usage: install --join NAME.cred [--unsupported]"; shift 2 ;;
-	*) die "unknown flag $1. usage: install [--name NAME] [--address ADDRESS] [--node NODE] [--unsupported] | install node NAME [--address ADDRESS] | install --join NAME.cred [--unsupported] | install remove [--purge]" ;;
+	--data) data=${2:-}; [ -n "$data" ] || die "usage: install --data DISK (an empty disk, such as /dev/sdb) or --data file:SIZE (such as file:8G)"; shift 2 ;;
+	--adopt-volume)
+		case ${2:-} in "" | *[!a-z0-9/-]*) die "--adopt-volume ${2:-}: a volume's name with its tenant, such as home/db" ;; esac
+		adopt+=(--adopt-volume "$2")
+		shift 2
+		;;
+	*) die "unknown flag $1. usage: install [--name NAME] [--address ADDRESS] [--node NODE] [--unsupported] [--data DISK | --data file:SIZE] [--adopt-volume NAME]... | install node NAME [--address ADDRESS] | install --join NAME.cred [--unsupported] | install remove [--purge]" ;;
 	esac
 done
 # A second machine is a node of the path between the machines (plans/release-12.md, slice N).
 [ -z "$join" ] || PACKAGES="$PACKAGES wireguard-tools"
 if [ -n "$join" ]; then
-	[ -z "$name$address$node" ] || die "--join takes only --unsupported: the node's name, the server and the pin come from the file"
+	[ -z "$name$address$node$data${adopt[*]+x}" ] || die "--join takes only --unsupported: the node's name, the server and the pin come from the file; --data and --adopt-volume are for the cluster's own machine"
 elif [ -n "$(rec joined)" ]; then
 	die "this machine joined another cluster as node $(rec joined): it holds no control plane. To make a cluster here, first sudo $0 remove"
 fi
+# The data (slice I): its form is read here, and the disk is checked in step 2, before anything
+# changes. The volume group the agent has now is kept when no --data is given.
+dform="" dsize="" ddev="" dname="" dverdict=""
+case $data in
+"") ;;
+file:*)
+	dform="file"
+	dsize=$(data_size "${data#file:}") || die "--data $data: SIZE is a whole number of GiB from 1 to 1024, such as file:8G; nothing was changed"
+	dname=$DATAFILE
+	;;
+/*) dform=disk dname=$data ;;
+*) die "--data $data: give a disk by its path, such as /dev/sdb, or file:SIZE, such as file:8G; nothing was changed" ;;
+esac
+vg=$(rec vg)
+[ -n "$vg" ] || vg=$( { sed -n 's/^NEXTGEN_VOLUME_GROUP=//p' /etc/nextgen/agent.env 2>/dev/null || true; } | tail -1)
+freshstore=1
+[ ! -e /var/lib/nextgen/server ] || freshstore=0
 # A second install keeps the first one's name and node unless told otherwise.
 name=${name:-$(rec name)} name=${name:-home}
 node=${node:-$( { sed -n 's/^NEXTGEN_NODE=//p' /etc/nextgen/agent.env 2>/dev/null || true; } | tail -1)} node=${node:-node-1}
@@ -494,11 +685,61 @@ else
 	else miss "443 and 80 free at $address; in use:$busy" "stop what listens there (sudo ss -tlnp names it), or give another address of this machine with --address"
 	fi
 fi
+# The data (slice I): every reason the disk is refused is a missing line, and nothing is written.
+if [ -n "$dform" ] && [ -n "$vg" ] && [ "$vg" != "$DATAVG" ]; then
+	miss "data: this node's agent has the volume group $vg already, set by hand" "give no --data: install keeps $vg as it is. --data is for a node with no group, or with its own, $DATAVG"
+elif [ "$dform" = disk ]; then
+	rdata=$(rec data)
+	facts=$(data_probe "$data")
+	dverdict=$(printf '%s\n' "$facts" | data_verdict)
+	ddev=$(printf '%s\n' "$facts" | sed -n 's/^dev //p')
+	[ "$ddev" = "$data" ] || dname="$data, which is $ddev,"
+	gib=$(printf '%s\n' "$facts" | awk '$1 == "size" { printf "%.1f", $2 / 1073741824 }')
+	[ "$dverdict" != empty ] || [ "$vg" != "$DATAVG" ] || dverdict="refuse: this node's volume group $DATAVG is elsewhere (${rdata:-not on this disk}): a second disk is not in this release"
+	case $dverdict in
+	ours) met "data: $dname holds this node's volume group $DATAVG: taken as it is, and nothing is written to it" ;;
+	empty) met "data: $dname is empty ($gib GiB): no partition table, no signature, not mounted, in no group, its first and last mebibyte zero" ;;
+	*) miss "data: $dname holds something, and install writes only to a disk that holds nothing: ${dverdict#refuse: }" "name an empty disk (lsblk lists them), or give --data file:SIZE for a file on the system disk; $data is left as it is" ;;
+	esac
+elif [ "$dform" = file ]; then
+	if [ -e "$DATAFILE" ]; then
+		# Made by an earlier install --data file:SIZE: attached, it is checked as a disk is.
+		l=$(losetup -nO NAME -j "$DATAFILE" 2>/dev/null | head -1)
+		if [ -n "$l" ]; then
+			dverdict=$(data_probe "$l" | data_verdict)
+		elif [ "$(blkid -p -o value -s TYPE "$DATAFILE" 2>/dev/null)" = LVM2_member ]; then
+			dverdict=attach
+		else
+			dverdict=$(data_probe "$DATAFILE" file | data_verdict)
+		fi
+		have=$(stat -c %s "$DATAFILE")
+		case $dverdict in
+		ours) met "data: $DATAFILE ($l) holds this node's volume group $DATAVG: taken as it is, at its size, $((have / 1073741824)) GiB" ;;
+		attach) met "data: $DATAFILE is there, an LVM physical volume: it is attached and checked again before it is used, at its size, $((have / 1073741824)) GiB" ;;
+		empty) met "data: $DATAFILE is there and empty: it is used at its size, $((have / 1073741824)) GiB" ;;
+		*) miss "data: $DATAFILE is there and holds something: ${dverdict#refuse: }" "it is not install's to use: move it aside, or look at what it holds" ;;
+		esac
+	else
+		availk=$(df -Pk "${DATAFILE%/*/*}" | awk 'NR == 2 { print $4 }')
+		if [ $(( ${availk:-0} - dsize / 1024 )) -ge 2000000 ]; then
+			met "data: room for a file of $((dsize / 1073741824)) GiB at $DATAFILE, with 2 GB left under /var/lib"
+		else
+			miss "data: room for a file of $((dsize / 1073741824)) GiB at $DATAFILE and 2 GB beside it (there are $(( ${availk:-0} / 1000000 )) GB free under /var/lib)" "give a smaller SIZE, free space on the system disk, or give an empty disk with --data DISK"
+		fi
+		pvs --noheadings -o pv_name -S vg_name="$DATAVG" 2>/dev/null | grep -q . &&
+			miss "data: a volume group named $DATAVG is on this machine already, on $(pvs --noheadings -o pv_name -S vg_name="$DATAVG" 2>/dev/null | tr -s ' \n' ' ')" "give --data with the disk that holds it"
+	fi
+fi
 need=""
 for p in $PACKAGES; do dpkg -s "$p" >/dev/null 2>&1 || need="$need $p"; done
 need=${need# }
-if [ -n "$need" ] && ! command -v apt-get >/dev/null; then
-	miss "apt, to install $need" "install $need with this system's package manager, then run install again"
+dneed=""
+if [ -n "$dform" ]; then
+	for p in $DATAPACKAGES; do dpkg -s "$p" >/dev/null 2>&1 || dneed="$dneed $p"; done
+	dneed=${dneed# }
+fi
+if [ -n "$need$dneed" ] && ! command -v apt-get >/dev/null; then
+	miss "apt, to install $need${need:+${dneed:+ }}$dneed" "install $need${need:+${dneed:+ }}$dneed with this system's package manager, then run install again"
 fi
 if [ "$missing" -gt 0 ]; then
 	die "$missing of the machine's needs are missing (above, each with its fix): nothing was changed"
@@ -507,28 +748,34 @@ say "install: the machine has what it needs"
 t1=$(now)
 
 # 3. The packages, recorded. apt's output goes to a file, shown only when apt fails.
-if [ -n "$need" ]; then
-	say "install: from Ubuntu's archive: $need ..."
+# aptadd KEY FOR PACKAGES: installs them, and records as KEY=NAME each package that was not
+# installed before, their dependencies included. FOR, when not empty, says what they are for.
+aptadd() {
+	local key=$1 for=$2 want=$3 before log added extra p
+	say "install: from Ubuntu's archive: $want${for:+, $for} ..."
 	before=$(dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' 2>/dev/null | awk '$1 == "ii" { print $2 }' | sort)
 	log=$(mktemp /var/tmp/nextgen-apt.XXXXXX)
 	export DEBIAN_FRONTEND=noninteractive
 	apt=(apt-get -yq -o Acquire::Languages=none install --no-install-recommends)
 	# The archive's lists first only when they are not there yet or do not know a package.
 	# shellcheck disable=SC2086
-	if ! "${apt[@]}" $need >>"$log" 2>&1; then
+	if ! "${apt[@]}" $want >>"$log" 2>&1; then
 		# shellcheck disable=SC2086
-		{ apt-get -q -o Acquire::Languages=none update && "${apt[@]}" $need; } >>"$log" 2>&1 || {
+		{ apt-get -q -o Acquire::Languages=none update && "${apt[@]}" $want; } >>"$log" 2>&1 || {
 			tail -5 "$log" | sed 's/^/  /'
-			die "apt-get could not install $need; its whole output is in $log. Nothing of the cluster was installed; the packages it did add are recorded in $RECORD"
+			die "apt-get could not install $want; its whole output is in $log. Nothing of the cluster was installed; the packages it did add are recorded in $RECORD"
 		}
 	fi
 	rm -f "$log"
 	added=$(comm -13 <(printf '%s\n' "$before") <(dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' | awk '$1 == "ii" { print $2 }' | sort))
-	for p in $added; do addrec "package=$p"; done
+	for p in $added; do addrec "$key=$p"; done
 	# shellcheck disable=SC2086 # lists of package names, one word each
-	extra=$(printf '%s\n' $added | grep -vxF -f <(printf '%s\n' $need) | tr '\n' ' ' | sed 's/ $//' || true)
-	say "install: added $need${extra:+, and what they need: $extra}; recorded in $RECORD"
-fi
+	extra=$(printf '%s\n' $added | grep -vxF -f <(printf '%s\n' $want) | tr '\n' ' ' | sed 's/ $//' || true)
+	say "install: added $want${extra:+, and what they need: $extra}; recorded in $RECORD"
+}
+[ -z "$need" ] || aptadd package "" "$need"
+# lvm2 and restic for the data (slice I), recorded apart: remove --purge keeps them with the group.
+[ -z "$dneed" ] || aptadd datapackage "for the data: LVM for its volumes, restic for their backups" "$dneed"
 t2=$(now)
 
 # 4. runsc from the bundle.
@@ -579,7 +826,52 @@ if [ -n "$join" ]; then
 	exit 0
 fi
 
-# 5. The units. Nothing is restarted when what is installed is the bundle's and runs.
+# The data (slice I). For a file: made when it is not there, attached, and attached again at
+# each boot by nextgen-data.service. Then the disk is checked again, as in step 2, just before
+# the one write: pvcreate and vgcreate, only on a disk that is still empty, never with --yes.
+dmade=""
+if [ -n "$dform" ]; then
+	if [ "$dform" = file ]; then
+		if [ ! -e "$DATAFILE" ]; then
+			install -d -m 700 "${DATAFILE%/*}"
+			fallocate -l "$dsize" "$DATAFILE.new" || { rm -f "$DATAFILE.new"; die "fallocate could not make $DATAFILE of $((dsize / 1073741824)) GiB"; }
+			chmod 600 "$DATAFILE.new" && mv "$DATAFILE.new" "$DATAFILE"
+			dmade="made $DATAFILE, $((dsize / 1073741824)) GiB; "
+		fi
+		addrec "datafile=$DATAFILE"
+		ddev=$(losetup -nO NAME -j "$DATAFILE" 2>/dev/null | head -1)
+		[ -n "$ddev" ] || ddev=$(losetup --find --show "$DATAFILE") || die "losetup could not attach $DATAFILE"
+		dname="$DATAFILE ($ddev)"
+		printf '%s\n' "# install --data file:SIZE (scripts/first/install): attaches the file that holds the node's" \
+			"# volume group to a loop device at each boot, before the agent, and activates the group." \
+			"[Unit]" "Description=nextgen: attach $DATAFILE, the node's volume group $DATAVG" \
+			"Before=nextgen-agent.service" "ConditionPathExists=$DATAFILE" \
+			"[Service]" "Type=oneshot" "RemainAfterExit=yes" \
+			"ExecStart=/bin/sh -c 'losetup -j $DATAFILE | grep -q . || losetup --find $DATAFILE; vgchange -ay $DATAVG'" \
+			"[Install]" "WantedBy=multi-user.target" >"/etc/systemd/system/$DATAUNIT.new"
+		mv -f "/etc/systemd/system/$DATAUNIT.new" "/etc/systemd/system/$DATAUNIT"
+		systemctl daemon-reload
+		systemctl enable "$DATAUNIT" >/dev/null 2>&1 || die "systemctl enable $DATAUNIT failed"
+	fi
+	dverdict=$(data_probe "$ddev" | data_verdict)
+	case $dverdict in
+	ours) say "install: data: $dname holds the volume group $DATAVG; taken as it is, nothing written" ;;
+	empty)
+		pvcreate -qq "$ddev" || die "pvcreate $ddev failed; LVM's words are above"
+		vgcreate -qq "$DATAVG" "$ddev" || die "vgcreate $DATAVG $ddev failed; LVM's words are above"
+		dmade="${dmade}made the volume group $DATAVG on $ddev; "
+		say "install: data: ${dmade%; }"
+		;;
+	*) die "data: $dname: ${dverdict#refuse: }. Nothing was written to it" ;;
+	esac
+	addrec "data=$data"
+	addrec "vg=$DATAVG"
+	vg=$DATAVG
+fi
+
+# 5. The units. Nothing is restarted when what is installed is the bundle's and runs. A change
+#    of the volume group alone restarts the agent only (slice I); a leave to adopt goes through
+#    lib/install.sh, which writes it.
 same=1
 cmp -s "$here/bin/nextgen" /usr/local/bin/nextgen || same=0
 for f in nextgen-server.service nextgen-agent.service nextgen-gateway.service nextgen-drain.service nextgen-backup.service nextgen-backup.timer; do
@@ -587,12 +879,32 @@ for f in nextgen-server.service nextgen-agent.service nextgen-gateway.service ne
 done
 cmp -s "$here/lib/backup.sh" /usr/local/lib/nextgen/backup.sh || same=0
 for u in $UNITS; do systemctl is-active --quiet "$u" || same=0; done
+[ -z "${adopt[*]+x}" ] || same=0
+backup=()
+[ -z "$(rec data)" ] || backup=(--backup)
 if [ "$same" = 1 ]; then
-	say "install: the binary and the units are the bundle's and running: nothing restarted"
+	have=$( { sed -n 's/^NEXTGEN_VOLUME_GROUP=//p' /etc/nextgen/agent.env 2>/dev/null || true; } | tail -1)
+	if [ "$have" != "$vg" ]; then
+		since=$(date '+%Y-%m-%d %H:%M:%S')
+		sed -i '/^NEXTGEN_VOLUME_GROUP=/d' /etc/nextgen/agent.env
+		printf 'NEXTGEN_VOLUME_GROUP=%s\n' "$vg" >>/etc/nextgen/agent.env
+		sync
+		systemctl restart nextgen-agent.service
+		up=0
+		for _ in $(seq 120); do
+			journalctl -u nextgen-agent.service --since "$since" -o cat 2>/dev/null | grep -q '^welcomed ' && up=1 && break
+			sleep 0.5
+		done
+		[ "$up" = 1 ] || die "the agent, restarted with the volume group $vg, was not welcomed within 60 s: journalctl -u nextgen-agent says why"
+		say "install: the binary and the units are the bundle's and running; the agent alone restarted, with the volume group $vg, and its instances ran on"
+	else
+		say "install: the binary and the units are the bundle's and running: nothing restarted"
+	fi
 else
 	say "install: the server, the agent and the gateway"
 	lt=$(rec listen_tls)
-	bash "$here/lib/install.sh" install --bin "$here/bin/nextgen" --node "$node" ${lt:+--listen-tls "$lt"} 2>&1 | sed 's/^/  /' ||
+	bash "$here/lib/install.sh" install --bin "$here/bin/nextgen" --node "$node" ${lt:+--listen-tls "$lt"} ${vg:+--volume-group "$vg"} \
+		${backup[@]+"${backup[@]}"} ${adopt[@]+"${adopt[@]}"} 2>&1 | sed 's/^/  /' ||
 		die "lib/install.sh install failed (above)"
 fi
 t4=$(now)
@@ -654,5 +966,32 @@ say "       with sign-in host sign-in.$name.internal; the cluster's own domain, 
 say "       the cluster issues itself (sudo nextgen authority root prints the root that vouches for them);"
 say "       tenant $name, whose routes go through gateway $name, and where sudo nextgen acts when no --tenant is given"
 say "token: the owner's token is in /etc/nextgen/owner.token, readable by root only; sudo nextgen finds it by itself"
+# The data (slice I): said only when the node has a group, so the first page's lines stay as they are.
+if [ -n "$vg" ]; then
+	vsize=$( { vgs --noheadings --units g --nosuffix -o vg_size "$vg" 2>/dev/null || true; } | tr -d ' ')
+	rv=$( { restic version 2>/dev/null || true; } | awk '$1 == "restic" { print $2 }')
+	if [ -n "$(rec datafile)" ]; then
+		say "data:  the volume group $vg, ${vsize:-?} GiB, on the file $(rec datafile) on the system disk: a declared volume is made"
+		say "       there. The file shares the system disk's space and its fate; $DATAUNIT attaches it at each boot"
+	elif [ -n "$(rec data)" ]; then
+		say "data:  the volume group $vg, ${vsize:-?} GiB, on $(rec data): a declared volume is made there"
+	else
+		say "data:  the volume group $vg, which this node's agent had before install: kept as it is"
+	fi
+	say "       restic ${rv:-is not installed}${rv:+ backs each volume up once a backup target is declared}"
+	# A new store and a group that holds volumes of an earlier one: each is named, with the leave.
+	if [ "$freshstore" = 1 ]; then
+		/usr/local/bin/nextgen agent volumes --volume-group "$vg" --json 2>/dev/null | python3 -I -c 'import json, sys
+leave = set(sys.argv[1].split())
+for l in json.load(sys.stdin) or []:
+    if l.get("aside") or not l.get("name"):
+        continue
+    gib = l.get("size_bytes", 0) / 1073741824
+    if l["name"] in leave:
+        print("adopt: %s (%s, %.1f GiB), of an earlier store: taken by this store when a volume of that name is declared" % (l["name"], l["lv"], gib))
+    else:
+        print("note:  %s (%s, %.1f GiB) is a volume of an earlier store. It is never made again empty: install again with --adopt-volume %s to let this store take it when it is declared" % (l["name"], l["lv"], gib, l["name"]))' "${adopt[*]+${adopt[*]}}" || true
+	fi
+fi
 say "next:  sudo nextgen list workload"
-say "undo:  sudo $0 remove (keeps the store), or remove --purge (takes everything install added)"
+say "undo:  sudo $0 remove (keeps the store), or remove --purge (takes everything install added)${vg:+; both keep the volume group $vg and its volumes}"

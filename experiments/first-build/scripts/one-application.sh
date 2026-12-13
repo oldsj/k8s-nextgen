@@ -5,7 +5,7 @@
 # set; the steps on this computer always run. It exits 1 when a group fails, else 0.
 #
 #   scripts/one-application.sh            # every group
-#   scripts/one-application.sh X W0       # only the groups named
+#   scripts/one-application.sh X W0 I     # only the groups named
 #   NEXTGEN=/path/to/nextgen scripts/one-application.sh   # a prebuilt binary; no vet, no build
 #
 # The groups live in scripts/one-application.d/, one file for each kind of frame, and each file's
@@ -15,6 +15,8 @@
 #             X    one command says what is wrong: `nextgen problems` (decision 8)
 #   walk.sh   W0   the walk as it stands today: W0.self on this computer; W0.0 to W0.6 on the
 #             machines N and D (ONEAPP_N_SSH, ONEAPP_D_SSH) and the walk's folder (ONEAPP_WORK)
+#   install.sh  I  a node that holds data, install --data: I.0 on this computer; I.1 to I.5 on one
+#             machine with a second empty disk (ONEAPP_I_SSH, ONEAPP_SSH_CONFIG, ONEAPP_I_DISK)
 #   M         the cost, measured: `scripts/measure-app.sh check`, which prints M.1 to M.5, on the
 #             measurement named by MEASURE_SETTINGS (a settings file); skipped when it is not set
 #
@@ -23,7 +25,7 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 # GROUPS-OF-A-FILE:FILE, in the order they run.
-TABLE="X:fake.sh W0:walk.sh M:-"
+TABLE="X:fake.sh W0:walk.sh I:install.sh M:-"
 ALL=""
 for row in $TABLE; do ALL="$ALL ${row%%:*}"; done
 ALL=$(echo "$ALL" | tr ',' ' ')

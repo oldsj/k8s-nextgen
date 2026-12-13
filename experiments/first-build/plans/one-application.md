@@ -848,3 +848,127 @@ W0.2, W0.4 and W0.5 were also run once on a made-up walk of eighteen lines, and 
 - Where the application's front end keeps its sign-in token. `b.py signed-in` reads `localStorage` under `token`.
 - `get --at` on a `volume_backup`, which hint 9.2 offers.
 - Whether the headless Chromium uses the user's NSS store, and whether the code page's reload works in it.
+
+## Build log: I
+
+Slice I, a node that holds data, built on the laptop with no machine. Its steps I.1 to I.5 are written and were not run. No seed, protocol or release change: the seed check prints `sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b` and the protocol check `sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92`, as before.
+
+### What was built
+
+- **`scripts/first/install`.** `--data DISK` and `--data file:SIZE` (whole GiB, 1 to 1024, `file:8G` or `file:8GiB`), and `--adopt-volume NAME`, repeatable, passed to `lib/install.sh`. The disk is decided in two parts. `data_probe` reads the facts and writes nothing: the path a link leads to, whether it is a block device, devices on it and holders of it, mounts of it or of anything on it, swap, `blkid -p` (which reads both ends of the disk), the group `pvs` names, another physical volume of the group `nextgen`, an `O_EXCL` open that the kernel refuses while it is held, and the first and last mebibyte read. `data_verdict` is pure awk over those facts. It prints `empty`, `ours` (the disk holds the group `nextgen`), or `refuse:` and every reason it found, joined. In step 2, before anything changes, a refusal is a `missing` line that names what was found and the disk's name, and the name it leads to when it is a link. Install then ends with "nothing was changed", as for every missing need. lvm2 and restic come in step 3 and are recorded as `datapackage=`, apart from `package=`. For a file, the file is made by `fallocate` at `/var/lib/nextgen-data/volumes.img`, mode 600 in a folder of mode 700, and attached to a loop device. `nextgen-data.service` (oneshot, before the agent) attaches it at each boot and activates the group. The disk is then probed again, and only an `empty` verdict leads to the one write, `pvcreate -qq` and `vgcreate -qq nextgen`, never `--yes`. Install records `data=`, `vg=` and `datafile=`. When the binary and units are the bundle's and running, a change of group rewrites `NEXTGEN_VOLUME_GROUP` in `agent.env`, restarts only the agent, and waits up to 60 s for its `welcomed` line. Otherwise `lib/install.sh install` gets `--volume-group nextgen --backup`, plus any `--adopt-volume`. A later install with no `--data` keeps the group: the record's, else the agent's own setting. On a new store, install lists the labelled logical volumes it finds in the group and names `--adopt-volume` for each. `remove` and `remove --purge` say they keep the group, its logical volumes (counted), the file, and lvm2 and restic. `--purge` disables and removes `nextgen-data.service`. `--join` refuses `--data` and `--adopt-volume`. Sourced, the file defines its functions and returns before anything else, so the laptop can test the verdict. Its step 3 became a function, `aptadd KEY FOR PACKAGES`, called once for each list, with the same words as before for the cluster's own packages.
+- **`internal/agent/volume/volume.go`.** The error for a node with no volume group now names the install command where it named the agent's flag: "this node has no place for volumes: on its machine, sudo ./nextgen/install --data DISK (an empty disk) or --data file:SIZE (a file on the system disk) gives it one". The error for a group that is named but not there is unchanged. No test or script reads either.
+- **`scripts/home-trial/install.sh`.** Words only. The line printed when restic is missing names the bundle's `install --data`, and a comment says the bundle's install now passes the group.
+- **`scripts/one-application.sh`, new.** One group for each slice; slice I's group is marked. I.0 runs on the laptop. I.1 to I.5 run on one machine, in the order I.1, I.3, I.2, I.5, a teardown, I.4, from `ONEAPP_I_SSH`, `ONEAPP_I_DISK` and `ONEAPP_SSH_CONFIG` (the environment or `experiments/local.env`). With none set, each prints SKIP by name and the script exits 0. Before it changes anything on the machine, the script refuses a machine marked live or with an installation, a machine that is not Ubuntu 24.04 on amd64, and a data disk that holds anything. I.3 fingerprints the first and last mebibyte of each disk itself, before and after each install (SHA-256 of `dd` reads), along with the install record and the agent's group setting.
+- `scripts/first/bundle.sh` is unchanged: the data functions live in `install`, which the bundle already carries.
+
+### Differences from the plan, and why
+
+- **I.0, a laptop step the plan does not list.** Its PASS line is the builder's: "install's decision on a disk, from its facts alone, takes an empty disk and the node's own group and refuses each other kind by name". It runs on every run with no machine, and it is where the break was shown.
+- **The safe side is wider than decision 4's four conditions.** A disk is also refused when it is swap, held by another device, held open by the kernel, smaller than 1 GiB, unreadable, when the group `nextgen` is on another disk, and when its first or last mebibyte holds any byte that is not zero. The last catches data no tool names, and refuses a disk that was wiped with `wipefs` alone, whose bytes remain; the words say so. A disk that holds the group `nextgen` is taken as it is, for I.5.
+- **I.4 runs on the machine I.1 to I.5 used,** after the script removes the group from the data disk (`vgremove`, `pvremove`, `wipefs`). The step is the test's own, not install's, and it leaves the machine with one disk in use. This saves a second machine.
+- **The break is shown at two levels.** On the laptop, I.0 is given a copy of install with the marked line taken out, and it fails on the ext4 facts. On the machine (`ONEAPP_BREAK=fscheck`, not run), I.3 is expected to fail on the ext4 disk because the words do not name the filesystem, and its bytes are expected to stay unchanged. Two more layers stand there: the first mebibyte of an ext4 disk is not zero, and `pvcreate -qq` answers no to wiping a signature. The plan's wording, "fails ... before anything is written, because the step compares the disk's bytes itself", holds for the bytes. What makes the step fail is the words.
+
+### Results, with the commands
+
+On the laptop (macOS), with `NEXTGEN` unset:
+
+- `scripts/one-application.sh I`: `PASS I.0 ...`, 15 sets of facts decided as expected, `data_size` takes 8G, 8GiB and 1024G and refuses 0G 08G 8 8T abc G 1025G -1G; then SKIP I.1, I.3, I.2, I.5 and I.4, and exit 0.
+- `ONEAPP_BREAK=fscheck scripts/one-application.sh I`: `FAIL in step "I.0 ...": facts [... fstype ext4; nonzero first; ]: data_verdict printed "refuse: its first mebibyte holds bytes that are not zero: data no tool here names", which lacks "a filesystem or another signature (ext4)"`. Even with the filesystem clause gone, the disk is refused, by the zero check. Restored: the break edits a copy, and the marked line stands in `scripts/first/install`.
+- `gofmt -l cmd internal` prints nothing. `GOOS=linux go vet ./...` passes. `bash -n` passes on both install scripts. `shellcheck -S warning` passes on `scripts/first/install` and `scripts/one-application.sh`. `scripts/home-trial/install.sh` shows the warnings it had before.
+- `scripts/precheck.sh scripts/one-application.sh`: build, vet, imports, stage1, stage1-symlink and one-application passed; `PRECHECK PASS`.
+
+### How a machine for I.1 to I.5 is made
+
+A fresh Ubuntu 24.04 amd64 with 2 CPUs, 2 GiB of memory, a 20 GiB system disk and an empty second disk of 8 GiB. It needs passwordless sudo, and the network for Ubuntu's archive, the gVisor release, busybox and `postgres:17.12-alpine3.25`. Then `ONEAPP_I_SSH=<host> ONEAPP_I_DISK=<the second disk, such as /dev/sdb> ONEAPP_SSH_CONFIG=<file> scripts/one-application.sh I`. The script reboots the machine once and leaves it installed with `--data file:4G`: delete the machine afterwards. The break: the same command with `ONEAPP_BREAK=fscheck`, on another fresh machine.
+
+### Shortcuts
+
+- The group's name is fixed, `nextgen`, as the plan's "not in this slice" asks. A node whose agent has another group set by hand keeps it, and `--data` is refused there.
+- One group on one disk or one file. A second `--data` that names another disk is refused.
+- The loop device for a file is attached with no direct I/O. Writes go through the page cache twice, once for the file and once for the loop device. Not measured.
+
+### New: for the owner to overturn
+
+- **Design.** The first and last mebibyte must be zero. A disk wiped by `wipefs` alone is refused, with words that say so.
+- **Design.** The file lives at `/var/lib/nextgen-data/volumes.img`, outside `/var/lib/nextgen`, so `remove --purge` never reaches it. `--purge` removes its unit and keeps the file. A later `--data file:SIZE` attaches it again, at its own size, whatever SIZE says.
+- **Design.** `remove --purge` keeps lvm2 and restic, recorded apart as `datapackage=`, with the group they serve.
+- **Design.** A later install with no `--data` keeps the agent's group, the record's or one set by hand. Before, the bundle's install emptied it at each reinstall.
+- **Design.** `--data` and `--adopt-volume` are for the cluster's own machine: `--join` refuses both. A second machine holds no data in this release.
+- **Code.** `--adopt-volume` is passed by the bundle's install to `lib/install.sh`, and lasts until the next install, as there.
+- **Code.** A change of group alone restarts only the agent, waiting up to 60 s for its `welcomed` line, and does not run `lib/install.sh`.
+- **Code.** I.0 is a laptop step, I.4 runs on I.1's machine after a teardown, and the break is shown at the logic level on the laptop.
+
+### For the documents
+
+- **ADR 0006 (volume classes).** "A node holds Pinned volumes when its install is told where: an empty disk, or a file on the system disk. Install writes to a disk only when it holds nothing it can see: no partition table, no signature, no mount, no group, and zeros at both ends."
+- **`docs/design.md`, the install path.** "`install --data` adds the place for volumes on a cluster that runs, and restarts only the agent; no remove takes the group or a volume."
+- **`CONTEXT.md`.** No new term. "Pinned volume" may say where it lives on a node installed by the bundle.
+- **The feature table.** "A node holds data: `install --data DISK` or `--data file:SIZE`, refused on a disk that holds anything; built, the laptop's step run, the machine's steps written and not run."
+
+### Invariants
+
+- Install writes to a data disk only after two checks that print `empty`, the second just before the write, and only with `pvcreate -qq` and `vgcreate -qq`, never `--yes`.
+- No `remove` removes the volume group, a logical volume, or the file.
+- A `--data` refused in step 2 changes nothing: no package, no record line, no unit, no setting. A refusal at the second check, only if the disk changed between the two, comes after the packages (and, for a file, the file and its unit) and writes nothing to the disk.
+
+### Not verified
+
+- **I.1 to I.5, and the break on a machine.** None was run.
+- **That apply --wait prints the node's line.** The agent does not report a volume missing for a missing group. It retries every 2 s, and the execution fails with the volume's error. That this reaches `apply --wait`, or only `explain`, is read, not seen. I.1 falls back to `explain`.
+- **That pg is started again once the agent has its group,** with no new apply, on the same instance.
+- **That `blkid -p`, `lsblk`, `findmnt` and the `O_EXCL` open behave on a loop device as on a disk.** Inference.
+- **The words of the four refusals I.3 does not make**: swap, a holder, too small and unreadable. Only I.0's facts show them.
+- **Whether the scripts that install through the bundle change.** `second-join.sh`, `second-path.sh`, `first-join.sh`, `first/measure.sh`, `first/one-command.sh` and `first/score.py` pass no `--data`. For them, install's output changes only in its usage line, and its step 5 passes `--volume-group` only when the agent already had one. None was run.
+
+## Build log: I on a machine
+
+Slice I's steps I.1 to I.5 run on a test machine made for the run, as "How a machine for I.1 to I.5 is made" says: Ubuntu 24.04 amd64, 2 CPUs, 2 GiB, a 20 GiB system disk and an empty second disk of 8 GiB. All six steps pass on a fresh machine, and the break fails I.3 on a second fresh machine with the disk's bytes unchanged. Install and its data checks did not change; the run found three defects, all in the script's own steps, and they are fixed there. No seed, protocol or release change: the seed check prints `sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b` and the protocol check `sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92`.
+
+### Results, with the commands
+
+From `experiments/first-build`, with `NEXTGEN` unset: `ONEAPP_I_SSH=<host> ONEAPP_I_DISK=/dev/sdb ONEAPP_SSH_CONFIG=<file> scripts/one-application.sh I`, on the third fresh machine of the run, 237 s in all:
+
+- `PASS I.0 on the laptop: ...`, as before.
+- `PASS I.1 on a machine installed with no --data, a declared volume leaves its workload not started with one line that names the install command which adds data`. Install with no `--data` took 15.6 s, 13.0 s of it packages. `apply --wait` itself ends with the line, exit 5: "the node said: no volume group: this node has no place for volumes: on its machine, sudo ./nextgen/install --data DISK (an empty disk) or --data file:SIZE (a file on the system disk) gives it one". The fallback to `explain` was not needed.
+- `PASS I.3 a disk with a partition table, a filesystem, a mount or a volume group of another name is refused, named, and not written to: its first and last mebibyte are unchanged`. Six loop devices of 1 GiB: GPT, ext4, ext4 mounted read-only, the group `ngother`, a link to the ext4 device, and random bytes in the last 4 KiB. Each refused in step 2 with its reason named, "nothing was changed", and its first and last mebibyte the same before and after. The mounted one also gave "the kernel holds it open (Device or resource busy)". The install record, the agent's group setting and the data disk's two ends stayed the same.
+- `PASS I.2 install --data DISK on that running cluster: the page is still served, the volume is made, and Postgres starts on it`. Install added restic alone, since the image has lvm2 already, made the group on `/dev/sdb` and restarted only the agent. The page was fetched every half second while install ran: 11 fetches, none failed. The page's instance stayed the same. Postgres became ready on its volume with no further apply, on the same instance, generation 2 to 3.
+- `PASS I.5 remove --purge leaves the volume group and its volumes, and says so; a second install with the same --data serves the same data`. "kept: the volume group nextgen on /dev/sdb and its 1 logical volumes, and restic, which install added for it". The second install took the group as it was and named `adopt: home/pg-data`. Postgres printed "Skipping initialization", the marker was there, and the volume had its earlier identity.
+- `PASS I.4 --data file:SIZE: the same as I.2 on a machine with one disk, and after a reboot Postgres is back on its data with no command`. The file is 4 GiB on `/dev/loop0`. After the reboot: Postgres ready, the marker there, `nextgen-data.service` active, the file attached.
+- The break: `ONEAPP_BREAK=fscheck`, the same command, on a fresh machine. I.0 printed its two failures, on the two sets of ext4 facts, and the machine's steps ran on. I.1 passed. I.3 failed on the ext4 disk: `FAIL in step "I.3 ...": filesystem: install's words do not name "a filesystem or another signature (ext4)": missing data: /dev/loop1 holds something ...: its first mebibyte holds bytes that are not zero: data no tool here names; install exited 1; first and last mebibyte of /dev/loop1 4fab335c994034ad 30e14955ebf13522, then 4fab335c994034ad 30e14955ebf13522`. The disk was still refused, by the zero check, and its bytes did not change. Restored: the break edits copies only, and the marked line stands in `scripts/first/install`.
+- `scripts/precheck.sh scripts/one-application.sh I`: `PRECHECK PASS`. `gofmt -l cmd internal` prints nothing. `shellcheck -S warning scripts/one-application.sh` passes.
+
+### What the run changed, and why (only `scripts/one-application.sh`, slice I's block)
+
+- **The root is fetched again after each install that follows `remove --purge` (I.5 and I.4).** The first run failed at I.4 with "the page does not answer". A new store has a new root, and the script still held the first one, so curl refused the page's certificate. I.5 now also fetches the page once, with the new root.
+- **In I.4, the root is fetched after the page has converged, not just after install.** The second run failed at I.4 with "authority root". `nextgen authority root`, run at once after a fresh install, failed, and a few seconds later it worked. I.1 already fetched the root after the page converged.
+- **I.3's loop devices are 1 GiB, sparse, not 64 MiB.** At 64 MiB, every disk in the first run was also refused as "smaller than 1 GiB". That reason would have hidden the loss of any other check. At 1 GiB, the least install takes, each disk is refused only for what it holds.
+- **The break runs on to the machine.** Before, `ONEAPP_BREAK=fscheck` stopped at I.0 on the laptop, so the break on the machine could not run. I.0's failures are now printed and the machine's steps go on. A break run with no machine still ends in a FAIL. When I.3's words fail, the line now also gives the disk's two ends before and after.
+- **I.2 notes Postgres' instance and generation before install `--data` and once ready.** This answers a point the first log listed as not verified.
+
+### Found and not fixed (outside the slice's files, or not a defect)
+
+- `nextgen authority root`, run at once after a fresh install, failed once and worked a few seconds later. Install's own last lines tell a person to run it. Its words were not kept.
+- `data_probe` stops early when its caller has `set -e`, because `blkid` and `pvs` fail in a pipeline and `pipefail` is set. Install calls it inside `$( )`, where bash does not carry `-e`, so install is not affected. A probe cut short prints no size, and the verdict then refuses. It fails safe, but a script that sources install and calls `data_probe` directly sees a refusal for every disk.
+- After the script's teardown (`vgremove`, `pvremove`, `wipefs`), the real data disk is refused by the zero check: its first mebibyte keeps LVM's old metadata. This is decision 4's "zeros at both ends", seen on a real disk.
+- The Ubuntu cloud image ships lvm2, so install added restic alone. Install's path that adds lvm2 from the archive was not run on a machine.
+- `remove --purge` prints "removed 8" after the typed name, with no subject. Not traced.
+
+### Seen on the machine, for what the first log listed as not verified
+
+- **I.1, the node's line.** It reaches `apply --wait`, both as "the node said:" and as the instance's last line, and `apply --wait` exits 5.
+- **I.2, Postgres starts by itself once the agent has its group.** Yes: same instance, its generation one higher, no new apply.
+- **The probe on the machine's disks.** `lsblk` lists the system disk's partitions as children, `findmnt` gives its mounts, `blkid -p` names the GPT and ext4, the `O_EXCL` open gives "Device or resource busy" on a mounted partition, the whole system disk and a mounted loop device, and the reads give the size. On the fresh 8 GiB disk install said "empty (8.0 GiB)" (I.2). After the teardown, the disk's `/dev/disk/by-id` link was followed to `/dev/sdb` and gave the same facts as `/dev/sdb`, both refused by the zero check. On loop devices it behaves the same: I.3 and I.4.
+
+### New: for the owner to overturn
+
+- **Code.** I.3's disks are 1 GiB, the least install takes, so that size alone never refuses one.
+- **Code.** Under `ONEAPP_BREAK=fscheck`, I.0's failure is printed and the machine's steps still run. The run ends in a FAIL either way.
+
+### Not verified
+
+- One run of each step, on one machine size, one hypervisor and one kind of disk (a virtual SCSI disk). No NVMe, no USB disk, no disk with a real partition table from another system.
+- The four refusals I.3 does not make, on a machine: swap, a holder, too small, unreadable. Only I.0's facts show them.
+- A second `--data` naming another disk, `--data` on a node whose group was set by hand, and every order of flags past the two I.3 uses. These are left to the separate check.
+- Install's path that adds lvm2 from the archive.
+- The cost of the double page cache under a loop device.
+- The separate check on I.3's claim has not been made.

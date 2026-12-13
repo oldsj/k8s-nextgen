@@ -528,3 +528,98 @@ Nothing was run but the build of the binary and its usage text. What reading cou
 - **What `nextgen waits` prints.** It is in the usage text and was not read.
 - **Every figure of cost.** The sampler has never met a real install (`plans/home-cluster.md`, "Build log: measuring an install", Limits).
 - **Where the ADRs speak of a restore in place or of rotation.** Their titles were read (0006, volume classes; 0029, secrets); their text was not.
+
+## Build log: X
+
+Slice X, one command says what is wrong, built at commit `6edcb4e` on the laptop with fake nodes. No seed, kind, diagnosis or node protocol changed, no code was allocated, `release.Version` is unchanged, and no machine was used. W0 had not run: nothing of it was needed.
+
+### What was built
+
+- **`internal/cli/problems.go` (new).** `nextgen problems [--tenant T]`. It reads the tenant's diagnoses with one `list` request and keeps those whose `state` field is `open`. At the first open one it reads the kinds the tenant sees, once. For each open one it reads its target (for the kind and name), its history (for its first revision) and itself as of that revision's index (for that index's commit time). It renders the first line and the help from the target kind's declaration of the code, with `internal/diag`, as `view` and `apply --wait` do. It prints one line for each, oldest first: `CODE KIND NAME, open since TIME: FIRST LINE; help: HELP`. It exits 5. With none open it prints `no problems in T: no diagnosis is open` and exits 0. With no `--tenant` it takes the credential's tenant, as other commands do. A refused read ends it through the same `fail` as every command, so it exits and prints what `list` would.
+- **`cmd/nextgen/problems.go` (new).** It registers the mode from its own file. `main.go` is unchanged.
+- **`scripts/one-application.sh` (new).** The piece's script, with one group so far, X, in a marked block. The script runs one server and one fake node. The frame is written so that other slices' groups can be added beside X: `scripts/one-application.sh [X]...`, and a step that needs a machine prints SKIP by name. X needs none.
+
+### Differences from the plan, and why
+
+- **The three breaks are R0102, R0105 and R0107.** R0101 is not among them. The fake node fails a pull by the workload's name, so a declaration cannot mend it, and X.2 needs the three mended. The three used are each mended by a change to a declaration: an environment value added (`needenv:DB_HOST`), the declared port moved to the one the process listens on (`listen:9090`), and nothing for the caller of the first (`waitfor:x-env`), whose R0107 ends once its callee is ready.
+- **X.2 runs last, after X.1 and X.3.** Its break needs diagnoses that ended and are still stored. So X.2 runs on the same tenant once the three are mended. Before it, the step checks that the store keeps at least three ended diagnoses there. The run kept three.
+- **Its cost is not one request for each diagnosis.** Decision 8 says it is. It is one `list`, which already carries every diagnosis's fields, then one read of the kinds, then three reads for each open diagnosis. The scripts' `get --id` for each diagnosis (`scripts/backup-restore.sh:169-179`) is not needed: `list` returns the fields.
+- **"Since when" is the commit time of the diagnosis's first revision**, in UTC, as RFC 3339 with milliseconds. A diagnosis's present index is not always when it opened: some controllers update an open diagnosis (`internal/controllers/certificates.go:502`, `signin.go:251`, `secrets.go:83`).
+
+### Shortcuts
+
+- If one of the three reads for a diagnosis fails, the line still prints, with what is known. "the object ID" stands in for a target it could not read, and "index I" for a commit time. A refused `list` or kinds read ends the command.
+- The scoped credential in X.3 is a reader's (`token add --role reader --tenant x-app`), the narrowest one that reads.
+
+### Pins
+
+Unchanged. `nextgen debug seed --check` prints `ok sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b`, and `nextgen debug protocol --check` prints `ok sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92`.
+
+### Results
+
+On the laptop (Darwin arm64), with one fake node at time scale 10. `scripts/one-application.sh`, a single run, printed (dates as printed, in UTC):
+
+```text
+== X.1 three broken: three lines, exit 5
+R0102 workload x-env, open since 2026-12-13T04:45:37.784Z: x-env exits on start: code 1 after 0.1 s, before it was ever ready; help: the process ends before it is ready; its last output says why
+R0105 workload x-port, open since 2026-12-13T04:45:39.204Z: x-port has run 1.4 s (ready_within 1 s); port 8080 does not accept connections; help: declare port 9090, or make the process listen on 8080
+R0107 workload x-calls, open since 2026-12-13T04:45:39.405Z: x-calls has run 1.4 s and is not ready; it calls x-env, which is not ready; help: fix x-env first; x-calls is not restarted for this, so it becomes ready by itself once x-env is
+PASS X.1 with three workloads broken three ways, problems lists three lines, each with its code, its object, since when and its help, and exits 5
+
+== X.3 a reader scoped to x-app: its own tenant's, and another's refused as list is
+the reader in x-other: problems and list both exit 1 with: error[H0101] not found: there is no such object at this read point, or this token may not read it
+PASS X.3 a credential scoped to one tenant lists that tenant's and is refused another's, as every read is
+
+== X.2 the three mended: one line, exit 0, with their diagnoses ended and kept
+no problems in root/x-app: no diagnosis is open
+x-app keeps 3 ended diagnoses; problems prints none of them
+PASS X.2 with nothing broken it prints one line and exits 0
+```
+
+In X.3 the reader's output for its own tenant is the owner's, byte for byte. In the other tenant, `problems` and `list diagnosis` print the same refusal with the same exit code. The owner's `problems` there lists that tenant's one open diagnosis.
+
+**The break.** The check of the `state` field was turned off, so the command listed every stored diagnosis. Built into a binary of its own and run with `NEXTGEN` set to it, X.1 and X.3 passed and X.2 failed:
+
+```text
+FAIL in step "X.2 the three mended: one line, exit 0, with their diagnoses ended and kept": nextgen problems --tenant x-app exited 5, want 0: R0102 workload x-env, open since …
+```
+
+It listed the three ended diagnoses. The code was put back, and the script passed again under the pre-check.
+
+**The pre-check.** With `NEXTGEN` unset, `scripts/precheck.sh scripts/one-application.sh` passed build, vet, imports, `stage1`, `stage1-symlink` and `one-application`, and printed `PRECHECK PASS (logs removed)`. `gofmt -l cmd internal` printed nothing, and `GOOS=linux go vet ./...` was clean. `scripts/stage2.sh` and `scripts/two-tenants.sh`, the scripts this change could disturb, were each run once with `NEXTGEN` unset. `stage2.sh` ended `PASS`. `two-tenants.sh` exited 0 and ended `two tenants: 24 shown, 5 gaps, 11 listed, of 40 rows`. The gaps are the table's own and this slice does not touch them.
+
+### Limits
+
+- Fake nodes only, one run of each step, workloads only. No diagnosis of a volume, route, secret, domain or backup target was listed, although the code renders each from its own kind's declaration.
+- A diagnosis is found in the tenant of the object it is about. The backup target's diagnoses and those of other root-tenant objects show only with `--tenant root`. No mode lists every tenant at once.
+- A failed outcome with no open diagnosis is not listed. After X.2, the first outcome of `x-calls`'s first revision stays failed while the workload is ready, and `problems` is silent about it.
+- A diagnosis that the view marks "not known", opened before a restart or a restore, is printed like any other. Not run.
+
+### Decisions, each new: for the owner to overturn
+
+- **Code.** One line for each problem, with no heading and no further lines: the diagnosis's later lines, the live facts that `view` shows and the command to explain more are left out.
+- **Code.** "Since" is a commit time in UTC, not a span ("for 3 min").
+- **Code.** Only open diagnoses are problems. A failed outcome whose diagnosis ended, and a workload held for a restore, are not listed unless a diagnosis is open (R0113 is one).
+- **Code.** One tenant per run, the credential's by default; no `--all`.
+- **Code.** The exit code is 5, the same constant as `apply --wait`'s "a diagnosis is open".
+
+### For the ADRs and `CONTEXT.md`
+
+- [ADR 0017](../../../docs/adr/0017-diagnoses-are-declared.md), consequences: "`nextgen problems` lists a tenant's open diagnoses, each rendered from its kind's declaration with its code, its object, since when and its help, and exits 5 when any is open. It is made of reads the caller may already make, one tenant at a time."
+- `CONTEXT.md`: no new term. "Diagnosis" may say that a diagnosis is open or ended, and that only open ones are listed as problems.
+
+### Invariants the steps prove
+
+- `problems` lists exactly the diagnoses in the tenant whose `state` is `open` (X.1, X.2).
+- It reads nothing that the same token's `list`, `get`, `history` and `kinds` could not read, and it is refused where they are refused, with their words (X.3).
+
+### The feature table's sentence
+
+"One command says what is wrong: `nextgen problems` lists each open diagnosis in a tenant, one line each, with its code, its object, since when and its help, exits 5 when any is open and 0 when none is, and is refused another tenant as every read is; shown with fake nodes."
+
+### Not verified
+
+- A real node. Diagnoses raised by the agent and not the fake node.
+- Kinds other than the workload, as Limits says.
+- A tenant with many open diagnoses: the cost is three reads for each, and no figure was taken.
+- A diagnosis carried over a restart or a restore ("not known").

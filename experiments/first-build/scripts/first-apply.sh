@@ -182,9 +182,9 @@ need "converged: workload tty rev 1.1" "apply on a terminal"
 say "on a pseudo-terminal, with no flag: it waited and converged"
 # Every script that was there before apply could wait calls it as before: none passes --wait
 # or sets the variable. Scripts written since use --wait on purpose, as a person would, and are
-# listed here: the second node's, one application's, the two that follow them, and the scripts
-# of the check of install --data.
-since='^(scripts/(first-apply\.sh|second-[a-z]+\.sh|measure-app\.sh|oneapp/|one-application\.d/|two-tenants\.d/75-othernode\.sh)|verify/attack/icheck/)'
+# listed here: the second node's, one application's, the two that follow them, release 13's
+# run on machines, and the scripts of the check of install --data.
+since='^(scripts/(first-apply\.sh|second-[a-z]+\.sh|measure-app\.sh|oneapp/|one-application\.d/|release-13\.d/machines\.sh|two-tenants\.d/75-othernode\.sh)|verify/attack/icheck/)'
 used=$(cd "$ROOT" && grep -rlE -- 'apply[^|;]*--wait\b|NEXTGEN_APPLY_WAIT' scripts verify | grep -vE "$since")
 [ -z "$used" ] || fail "scripts older than the wait that pass --wait or set NEXTGEN_APPLY_WAIT: $used"
 say "no script older than the wait passes --wait or sets NEXTGEN_APPLY_WAIT"

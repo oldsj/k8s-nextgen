@@ -45,8 +45,9 @@ func TestCloseWithAReadOpenLeavesTheMarker(t *testing.T) {
 	}
 }
 
-// The stamp of a log snapshot's copy is judged by the copy's own cluster version.
-func TestSnapshotStamp(t *testing.T) {
+// A database's stamp is judged by the database's own cluster version: state.db at a start and a
+// log snapshot's copy alike (stampProblem).
+func TestStampByOwnClusterVersion(t *testing.T) {
 	m := &Member{opts: Options{Stamp: 12}}
 	for _, c := range []struct {
 		name    string
@@ -85,7 +86,7 @@ func TestSnapshotStamp(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			why, _, _ := m.snapshotStamp(db, 361)
+			why, _, _ := m.stampProblem(db, 361)
 			if (why == "") != c.trusted {
 				t.Fatalf("trusted %v, want %v (%s)", why == "", c.trusted, why)
 			}

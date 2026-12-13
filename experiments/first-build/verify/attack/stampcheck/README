@@ -1,0 +1,41 @@
+The independent check of the fix in plans/release-12.md, "Build log: the standing install's raise,
+and the start that refused", and the scripts kept from it (plans/release-12.md, "Build log: the
+check of the start that refused, and its fix"). Both run on the laptop, on loopback, in a fresh
+folder under TMPDIR, and remove it when they end. Run them from experiments/first-build with
+NEXTGEN unset, so each builds this tree's binary, or with NEXTGEN set to a binary to test.
+
+second-start.sh   The stamp rule and a refused start. A store of this release whose newest log
+                  snapshot is edited to read cluster version one below this release and a stamp
+                  two below, which the rule refuses; three folders made from it (state.db lost,
+                  kept as a kill left it, and replaced by the refused copy); each started three
+                  times under each database check (rebuild, full, quick, off). Every start must
+                  give the answer its case wants, and after each refusal every file in the
+                  folder but state.db-shm must be as it was before the first start. Needs
+                  sqlite3 and python3. Exit 0 when every case passes. With below5 the copy is
+                  edited instead to cluster version 4 with no stamp table, and only the lost
+                  and kept folders are started.
+
+                      bash verify/attack/stampcheck/second-start.sh
+                      bash verify/attack/stampcheck/second-start.sh below5
+
+replay.sh         What a rebuild from an earlier release's log snapshot rests on: the earlier
+                  release's database, and the same folder rebuilt by this release from the
+                  earlier release's snapshot, the entries after it replayed by this release's
+                  applier, are equal in every table and row but store_meta and store_stamp. The
+                  earlier release's tree is given as the argument or as STAMPCHECK_OLD_TREE: its
+                  binary is built from it and its examples are applied. For release 12 the
+                  earlier tree is release 11's experiments/first-build, for instance a checkout
+                  of 57a2675 (release 11's last code commit). Needs python3. Exit 0 when equal,
+                  1 when a row differs, 2 when it could not make the store.
+
+                      bash verify/attack/stampcheck/replay.sh OLD_TREE
+                      STAMPCHECK_OLD_TREE=OLD_TREE bash verify/attack/stampcheck/replay.sh
+
+dump.py           replay.sh's dump: a database's schema and every table's rows, sorted, one a
+                  line, opened read-only.
+
+The checker's own form of replay.sh ran against a store it had made by hand under release 11
+(entries 22 to 93 applied by release 11 after its snapshot at 21): 76 tables, 29 changesets, 60
+decisions, 30 kind revisions; only store_meta and store_stamp differed. replay.sh makes the same
+kind of store itself, so it runs alone. It does not cover entry kinds the history lacks: a failed
+entry, routes, gateways, certificates, approvals, migrations, secret rolls, backups, a real node.

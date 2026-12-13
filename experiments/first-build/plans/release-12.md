@@ -2101,3 +2101,178 @@ The tree with `member.go`, `stamp.go` and `read.go` as they were at `d03c467`, s
 - ADR 0020, first build: "A rebuild from a log snapshot taken before a release's finalize trusts the earlier release's stamp, from the snapshot's cluster version up to this release, and applies the log after it, the finalize included. That is the same base a raise starts from."
 - The "Open" item in ADR 0020 and `docs/design.md` on a start after a store is brought forward and a kill can say this case is settled.
 - `CONTEXT.md`: no new term.
+
+## Build log: the check of the start that refused, and its fix
+
+One independent check of the fix in the section above (`c9af06e`), on the laptop, against release 11's and release 12's binaries on loopback. Then one builder, the fix round, on `a8bf889`, whose store packages are `c9af06e`'s, in its own worktree, on the laptop alone; nothing committed. No seed, protocol, schema or code-number change: both pins print `ok`, unmoved.
+
+### The check
+
+| Attack | Verdict |
+|---|---|
+| 1. Divergence by replay: the entries release 11 applied after its log snapshot, replayed by release 12 from that snapshot | **held**: the same database in all 76 tables; only `store_meta` and `store_stamp` differ. Three comparisons, two histories |
+| 2. Stamps the rule must refuse | **narrowed**: each was refused on a first start. Under `--db-check full`, `quick` or `off`, the next start accepted a copy stamped below its own cluster version. The install runs the default, `rebuild`, where three starts gave one answer |
+| 3. Kills around the finalize, during the rebuild, with the newer of two snapshots damaged | **held**: one finalize entry before and after; no fall back to an older snapshot; the same refusal twice, files unchanged |
+| 4. `Close` with a read held past 5 s | **held**: it waits 5 s, says why it wrote no marker, and the next start rebuilds to the same rows |
+
+What attack 1 rests on. The applier has no gate on cluster version or release: it writes the rows an entry carries, and admission is not run again on a replay. From release 11 to 12 the replay is sound because the applier's code is the same in both releases, not because anything checks it. Nothing pinned it: the rehearsal's kill step checks that the server serves, not that the rebuilt state is the applied one.
+
+The findings, each low:
+
+1. After a refused rebuild, the refused copy stayed as `state.db`. Under `full`, `quick` or `off` the next start read that file directly. It judged its stamp by the rule for `state.db`, whose release test had no floor, and served from it. So one folder got two answers: refused, then served.
+2. A copy below cluster version 5 got two different refusals from one folder. The second start wrote before it refused, with P0521.
+3. `rebuild` removed the stopped store's `state.db`, `-wal` and `-shm` before it read the copy's stamp. So a refusal had already replaced the stopped store with the refused copy. This is older than `c9af06e`, and it is what let finding 1 happen.
+4. An older binary writes into a newer release's folder before it refuses. Release 11, with the database lost, rebuilt from release 12's copy, applied three entries, left a clean-stop marker, then refused with P0506. Older than `c9af06e`.
+
+Also: the lines for a damaged newest snapshot named the file, but did not say the start was refused or what to do. A stop can take 10 s: 5 s of the HTTP server's shutdown, then 5 s of `Close`.
+
+### The fix
+
+- **One place judges a database's stamp, by that database's own cluster version** (finding 1). `internal/store/member/stamp.go`, `stampProblem`. `state.db` at a start and a snapshot's copy before a rebuild now go through the same function. It reads the cluster version from the database it judges. A database at this release's cluster version, or at none it can read, must carry this release's stamp. One at an earlier cluster version may carry a stamp from that version up to this release. The index test is unchanged. Before, the direct path's release test took `SameRelease`, which the store set from the `state.db` it read before the member opened, and no floor; only the snapshot path passed a floor. `snapshotStamp` and `stampCheck` are gone. The member no longer reads `Options.SameRelease`.
+- **A copy is judged before anything of the stopped store is removed** (finding 3). `member.go`, `rebuild` calls `judgeSnapshot` first. It opens the snapshot's data file where it lies, read-only and immutable (`sqlite.OpenCopy`), and judges its stamp and, under a page check, its pages. Only then are `state.db`, `-wal`, `-shm` and `-journal` removed and the copy put in place. A refused start leaves the folder as it was.
+- **The member's looks before it opens write nothing.** `checkMetaFormat` and `peekDBApplied` opened `state.db` with `mode=ro`. On a database in WAL mode that makes `-wal` and `-shm` when they are missing, and writes `-shm` when they are not. Both now go through `peekOpen`: immutable when there is no `-wal`, or an empty one; read-only through the `-wal` when it has data, where SQLite still writes `-shm`, which holds no data. Found by the script's new hash: on the fixed rule, a refusal of the kept folder changed `state.db-shm`, and of the copied folder `state.db-shm` and `state.db-wal`.
+- **Finding 2 falls out of the other two.** The refused copy below 5 is never put in place. Each start rebuilds and refuses the snapshot again, and writes nothing.
+- **The lines for a damaged newest snapshot** begin `refusing to start:` and end with what to do. There are three: the snapshot's metadata cannot be read, its data file does not match its size and SHA-256, and, under a page check of a damaged `state.db`, the copy's pages are damaged too. Each ends:
+
+  ```
+  restore the store from its backup (nextgen restore --from), and remove nothing in DIR by hand: this build rebuilds only from the newest log snapshot and the log after it, never from an older snapshot
+  ```
+
+  After an unclean stop, `nextgen debug release-plan --dir` on a copy of a store whose newest snapshot was damaged three ways, on `a8bf889` and on this tree (the folder as DIR, the hashes shortened):
+
+  ```
+  a8bf889:   the store does not open: DIR/snap/0000000000000004.snap: snapshot is damaged
+  this tree: the store does not open: member: refusing to start: the newest log snapshot cannot be read: DIR/snap/0000000000000004.snap: snapshot is damaged; restore the store from its backup (nextgen restore --from), and remove nothing in DIR by hand: ...
+  a8bf889:   the store does not open: DIR/snap/0000000000000004.data: size 500000 sha256 31998826..., but the snapshot says size 1052672 sha256 4736fc45...
+  this tree: the store does not open: member: refusing to start: the newest log snapshot, at 4, is damaged: DIR/snap/0000000000000004.data: size 500000 sha256 31998826..., but the snapshot says size 1052672 sha256 4736fc45...; restore the store from its backup (nextgen restore --from), and remove nothing in DIR by hand: ...
+  ```
+
+  The metadata truncated gives the first pair; the data file truncated, or one byte of it changed, the second.
+- **Tests:** `stop_test.go`, `TestSnapshotStamp` becomes `TestStampByOwnClusterVersion`: its eight cases, now through `stampProblem`.
+
+### The scripts kept
+
+Both are in `verify/attack/stampcheck/` with a README. They run from `experiments/first-build` with `NEXTGEN` unset, which builds this tree's binary, or set to a binary to test.
+
+- **`second-start.sh`**, the checker's, extended. It makes a store of this release and edits its newest log snapshot's copy to read cluster version one below this release and a stamp two below, which the rule refuses. It writes the copy's new SHA-256 into the snapshot's metadata. Three folders are made from it. `lost` has no `state.db`. `kept` is as the kill left it. `copied` has the refused copy as `state.db`, in WAL mode, as a refused start of `c9af06e` left it. Each is started three times under each of the four checks. Every start must give the answer its case wants. After each refusal every file in the folder but `state.db-shm` must hash as before the first start. With `below5` the copy reads cluster version 4 with no stamp table instead, and only `lost` and `kept` are started (finding 2). The checker's form had the `lost` folder alone and no hash.
+- **`replay.sh`** with `dump.py`, the checker's `a1c.sh` cleaned. It builds the earlier release's binary from the earlier release's tree, given as its argument or as `STAMPCHECK_OLD_TREE`, never written into the script. It makes the earlier release's store: a history before a log snapshot, the snapshot, a history after it, and a clean stop. It copies the folder, removes the clean-stop marker, and has this release open the copy as a start does (`nextgen debug release-plan --dir`), so it rebuilds from the earlier release's snapshot and replays the entries after it with this release's applier. Then every table's schema and rows are compared, sorted. Only `store_meta` and `store_stamp` may differ. The checker's form compared a store it had made by hand under release 11.
+
+### The runs
+
+On the laptop, from `experiments/first-build`, with `NEXTGEN` unset, under the laptop's lock for timed runs.
+
+- `gofmt -l internal/store` lists nothing. `go test ./internal/store/...` passes.
+- `bash verify/attack/stampcheck/second-start.sh`: twelve lines, each PASS, exit 0 (below).
+- `bash verify/attack/stampcheck/second-start.sh below5`: eight lines, each PASS, exit 0 (below).
+- `bash scripts/precheck.sh verify/attack/stampcheck/second-start.sh`: build, vet, imports, stage1, stage1 through a symlinked TMPDIR, then the script; `PRECHECK PASS`.
+- `bash scripts/stage2.sh`: `PASS`.
+- `nextgen debug seed --check` prints `ok sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b` and `nextgen debug protocol --check` prints `ok sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92`, both unmoved.
+- `bash verify/attack/stampcheck/replay.sh OLD_TREE`, with release 11's `experiments/first-build` at `57a2675`, exit 0:
+
+  ```
+  the earlier release, at cluster version 11: its log snapshot at 21, then entries 22..93 applied by it after the snapshot, and a clean stop
+     member: the log snapshot at 21 is release 11's, at cluster version 11, from before this release's finalize: release 12 goes on from it and applies the log after it, as on a store it brings forward
+     applied by the earlier release: store_meta (1, 2, 93, 2, '08012800') store_stamp (1, 11, 93)
+     replayed by this release:       store_meta (1, 2, 94, 3, '08012800') store_stamp (1, 12, 94)
+     76 tables, 1047 rows; changesets 29, decisions 61, kind revisions 30, failed entries 0
+  PASS replay: this release's rebuild from the earlier release's log snapshot at 21, replaying entries 22..93, gives the earlier release's database in every table and every row but store_meta and store_stamp
+  ```
+
+  Index 94 is the entry a leader appends when it is elected, written by the start that rebuilt. The attempt before it stopped in `dump.py`, which opened the earlier release's database, in WAL mode with no `-wal` beside it, with `mode=ro`, and SQLite could not open it. `dump.py` now opens it immutable when no `-wal` holds data, as the member's looks do.
+- `scripts/raise-rehearsal.sh` is not touched by this change and was not run.
+
+Each finding, what changed, and the command that shows it:
+
+| Finding | What changed | The command that shows it |
+|---|---|---|
+| 1. The refused copy read directly, with no floor | `stampProblem`, one rule for `state.db` and the copy | `second-start.sh`: `lost` and `copied` under `full`, `quick` and `off` |
+| 2. Two refusals below cluster version 5 | Nothing of its own: the copy is never put in place | `second-start.sh below5`: `lost`, and `kept` under `rebuild` |
+| 3. The stopped store removed before the copy is judged | `judgeSnapshot` before the removal; `peekOpen` | `second-start.sh`: the hash after every refusal |
+| The lines for a damaged newest snapshot | Three lines, each a refusal that says what to do | `nextgen debug release-plan --dir` on a store with its newest snapshot damaged, after an unclean stop |
+| The replay pinned from outside | `replay.sh`, `dump.py` | `replay.sh OLD_TREE` |
+
+### Before and after
+
+`second-start.sh`, its lines on `a8bf889` and on the fixed tree, one line for each folder and check. On `a8bf889` the store packages are `c9af06e`'s.
+
+| Folder | Check | `a8bf889` | This tree |
+|---|---|---|---|
+| lost | rebuild | refused three times; the first refusal left the copy as `state.db` | refused three times, every file as it was |
+| lost | full, quick, off | refused, then served twice from the refused copy | refused three times, every file as it was |
+| kept | rebuild | refused three times; the first refusal had changed `state.db` and `state.db-wal` | refused three times, every file as it was |
+| kept | full, quick, off | served three times | served three times |
+| copied | rebuild | refused three times; the first refusal had changed `state.db` | refused three times, every file as it was |
+| copied | full, quick, off | served three times from the refused copy | refused three times, every file as it was |
+| lost, below5 | each check | refused the snapshot, then twice refused the store below cluster version 5 (P0521) | refused the snapshot three times, every file as it was |
+| kept, below5 | rebuild | the same as lost | refused the snapshot three times, every file as it was |
+| kept, below5 | full, quick, off | served three times | served three times |
+
+On `a8bf889`, word for word, three of the twelve lines and one of below5's eight:
+
+```
+FAIL lost --db-check rebuild: three starts, one answer: refused-the-snapshot, but a refusal changed files in the folder, after start 1: state.db
+FAIL lost --db-check full: three starts of the same folder: refused-the-snapshot|serves|serves| want refused-the-snapshot
+FAIL copied --db-check off: three starts of the same folder: serves|serves|serves| want refused-the-snapshot
+FAIL lost --db-check rebuild: three starts of the same folder: refused-the-snapshot|exited:nextgen server: this store is at cluster version 4, below 5: a build of release 4 from before usage was counted may have written it without charging, ...
+```
+
+Exit 1, both. On this tree, the first and last of the twelve, and the first of below5's eight:
+
+```
+PASS lost --db-check rebuild: three starts, one answer: refused-the-snapshot, and every file in the folder as it was
+PASS copied --db-check off: three starts, one answer: refused-the-snapshot, and every file in the folder as it was
+PASS lost --db-check rebuild: three starts, one answer: refused-the-snapshot, and every file in the folder as it was
+```
+
+The `kept` folder under `full`, `quick` and `off` serves on both: its own `state.db` passes, so no rebuild asks about the snapshot.
+
+### The break
+
+The tree with one change, in `openDatabase`: after `stampProblem` on the direct path, a stamp at the applied index that names a release no newer than this one, and this one when the store's `SameRelease` is set, is accepted. That is `c9af06e`'s rule for `state.db`, with no floor. Same script:
+
+```
+FAIL copied --db-check full: three starts of the same folder: serves|serves|serves| want refused-the-snapshot
+FAIL copied --db-check quick: three starts of the same folder: serves|serves|serves| want refused-the-snapshot
+FAIL copied --db-check off: three starts of the same folder: serves|serves|serves| want refused-the-snapshot
+```
+
+Exit 1; the other nine lines passed. The `lost` folder no longer reaches the direct path, since the refused copy is never put in place, so the break shows where the copy is already `state.db`, as a refused start of `c9af06e` left it. Restored, the script passes (above).
+
+### Listed, not fixed
+
+- **A refusal leaves the folder as it was only on the snapshot's path.** It holds for the stamp and damage refusals of the newest snapshot, the ones the script checks. A refusal that comes after the copy is in place, or after the member has opened `state.db` to write (an applied index past the log's last entry, a term the log does not hold there), can leave files changed. Not run.
+- **The clean-stop marker is taken when the store opens, before the member decides anything.** A start that refuses after a clean stop has already removed the marker, so the folder has changed and the next start takes the unclean path. None of the script's folders has a marker. Not run.
+- **A `state.db` itself below cluster version 5 is not stamp-checked.** The store keeps no stamp there, the member applies the log, and the server refuses with P0521 at every start, the same answer. Whether it writes first was not checked: `below5` does not start the copied folder.
+- **`SameRelease` is still set** in `internal/store/store.go` and named in a comment of `internal/store/stamp.go`, outside this piece. The member's field says it is not read.
+- **`store.refuseNewer` opens `state.db` read-only through a `-wal` with data**, which writes `state.db-shm`. The script leaves that file out of its hash.
+- **The line for unreadable snapshot metadata is matched by the path prefix of `raftlog`'s error text**, since `raftlog` returns no typed error.
+- Not this piece's: an older binary writes into a newer release's folder before it refuses (finding 4); a stop can take 10 s.
+
+### Limits
+
+- Laptop only, loopback, one store shape for `second-start.sh` (three tenants and a log snapshot) and one history for `replay.sh`. No machine, no systemd, no real node.
+- `replay.sh` covers the entry kinds its history has. It lacks a failed entry, routes, gateways, certificates, approvals, migrations, secret rolls, backups and a real node agent. It was run once, against release 11's tree at `57a2675`.
+- The third damaged-snapshot line, the copy's pages damaged too, was not made to happen: it needs a `state.db` and a snapshot both damaged, under a page check.
+- A copy two or more releases older than this release was not run.
+
+### Assumptions, each new: for the owner to overturn
+
+1. **`state.db-shm` is left out of the script's hash** (code). SQLite's shared-memory index of the write-ahead log holds no data, and every read through a `-wal` with data writes it, the store's own look included.
+2. **`Options.SameRelease` is kept, not read** (code). Removing it touches `internal/store`, which this piece does not hold.
+3. **The damaged-snapshot lines name `nextgen restore --from`** (words), the store's own restore from a backup.
+4. **The copy is judged in place, through an immutable read of the snapshot's data file** (code). The other way was to copy it to a side file, judge that, then rename: one more copy of the database on disk, and a file to clean up after a refusal.
+5. **The member's looks open `state.db` immutable when no `-wal` holds data** (code). With one that holds data they read through it, which writes `state.db-shm`.
+6. **Under `full`, `quick` and `off`, a folder whose own `state.db` passes serves from it even when its snapshot would be refused** (design; the behaviour before, unchanged). The snapshot is judged only when a rebuild needs it.
+7. **The break is the direct path's release test with no floor** (code), since with finding 3 mended the lost folder never reaches the direct path. The script gained the copied folder to show it.
+8. **Finding 2 is not mended on its own** (code): it falls out of the other two, and `second-start.sh below5` shows it. A `state.db` that is itself below cluster version 5 is listed above.
+
+### For the rewrite
+
+- A refusal leaves what it refuses untouched: judge a replacement before removing what it replaces, and open what is only judged read-only and immutable.
+- One place judges a database's stamp, reading every fact it judges from that database, never a flag set from another file.
+- A check from outside that a rebuilt state equals the applied one. The applier has no gate on release, so a replay across releases is sound only while the applier's code is unchanged; `replay.sh` is that check for one pair of releases.
+
+### For the ADRs and `CONTEXT.md`
+
+- ADR 0020, first build: "A start judges a database's stamp by that database's own cluster version, whether it is `state.db` or a log snapshot's copy, and judges a copy before it removes anything of the stopped store."
+- `CONTEXT.md`: no new term.

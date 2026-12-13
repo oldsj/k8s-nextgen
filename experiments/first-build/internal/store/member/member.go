@@ -85,9 +85,11 @@ type Options struct {
 	// Stamp is this release. Each apply transaction writes it with the applied index in
 	// store_stamp, and a database whose stamp fails stampProblem's tests is rebuilt at start,
 	// as a damaged one is: another release's applier may have written it
-	// (plans/write-budgets.md, slice 2). 0 writes and checks no stamp. SameRelease asks the
-	// stamp to name this release, for a store at this release's cluster version.
-	Stamp       int64
+	// (plans/write-budgets.md, slice 2). 0 writes and checks no stamp.
+	Stamp int64
+	// SameRelease is not read. The member judges every database's stamp by that database's
+	// own cluster version (stampProblem), never by a flag set from another file
+	// (plans/release-12.md, "Build log: the check of the start that refused, and its fix").
 	SameRelease bool
 }
 
@@ -262,6 +264,10 @@ func Open(dir string, a Applier, o Options) (*Member, error) {
 	// too: an entry is applied only after it is in the log.
 	ev := raftlog.Evidence{Clean: peekCleanIndex(dir), DBApplied: peekDBApplied(dir), AcceptLoss: o.AcceptLogLoss}
 	if m.log, err = raftlog.OpenSynced(dir, ev, o.Log); err != nil {
+		// raftlog's lines for a newest log snapshot it cannot read begin with the file's path.
+		if strings.HasPrefix(err.Error(), filepath.Join(dir, "snap")+string(filepath.Separator)) {
+			return nil, fmt.Errorf("member: refusing to start: the newest log snapshot cannot be read: %v; %s", err, m.damagedSnapshotTail())
+		}
 		return nil, err
 	}
 	if err := m.openDatabase(); err != nil {
@@ -380,7 +386,7 @@ func (m *Member) openDatabase() error {
 			m.dbDamage = err.Error()
 		}
 		if err == nil {
-			problem = m.stampProblem(db, applied)
+			problem, _, _ = m.stampProblem(db, applied)
 		}
 		db.Close()
 		if err != nil {
@@ -396,45 +402,6 @@ func (m *Member) openDatabase() error {
 		}
 		if err := m.rebuild(path, snapIndex, problem); err != nil {
 			return err
-		}
-		if snapIndex > 0 && m.opts.Stamp != 0 {
-			// The snapshot's copy must carry a stamp this release trusts, by the copy's own
-			// cluster version (snapshotStamp): not by SameRelease, which the store set from the
-			// database just replaced. Rebuilding from the log's start below a snapshot is not
-			// built: refuse, changing nothing more.
-			db, err := sqlite.Open(path, false)
-			if err != nil {
-				return err
-			}
-			applied, _, err := readApplied(db)
-			why, rel, cv := m.snapshotStamp(db, applied)
-			if m.newerStore(db) {
-				why = "" // the release plan refuses it
-			}
-			db.Close()
-			if err == nil && why != "" {
-				err = errors.New(why)
-			}
-			if err != nil {
-				return fmt.Errorf("member: refusing to start: the log snapshot at %d was not written by this release's applier (%v); this build does not rebuild from the log below a snapshot", snapIndex, err)
-			}
-			if rel != 0 && rel < m.opts.Stamp && cv < m.opts.Stamp {
-				fmt.Fprintf(os.Stderr, "member: the log snapshot at %d is release %d's, at cluster version %d, from before this release's finalize: release %d goes on from it and applies the log after it, as on a store it brings forward\n",
-					snapIndex, rel, cv, m.opts.Stamp)
-			}
-		}
-		if m.dbDamage != "" && snapIndex > 0 && m.opts.DBCheck != "rebuild" {
-			// The snapshot's copy must not be damaged too. (With rebuild, its SHA-256 was
-			// checked before the copy, which covers every byte.)
-			db, err := sqlite.Open(path, false)
-			if err != nil {
-				return err
-			}
-			err = checkPages(db, m.opts.DBCheck)
-			db.Close()
-			if err != nil {
-				return fmt.Errorf("member: refusing to start: the log snapshot's copy at %d is damaged too: %v", snapIndex, err)
-			}
 		}
 	}
 
@@ -477,8 +444,11 @@ func (m *Member) openDatabase() error {
 
 // rebuild replaces the database with the newest log snapshot's copy, or
 // with nothing when there is no snapshot, in which case the log still
-// begins at index 1. The old database goes first, so a crash part way
-// leaves it missing, never mixed with another's write-ahead log.
+// begins at index 1. The copy is judged where it lies, before anything of
+// the stopped store is removed (judgeSnapshot), so a refused start leaves
+// state.db and its files as they were. Then the old database goes first,
+// so a crash part way leaves it missing, never mixed with another's
+// write-ahead log.
 func (m *Member) rebuild(path string, snapIndex uint64, why string) error {
 	if snapIndex > 0 || !m.log.Fresh() {
 		fmt.Fprintf(os.Stderr, "member: rebuilding %s: %s\n", path, why)
@@ -487,6 +457,9 @@ func (m *Member) rebuild(path string, snapIndex uint64, why string) error {
 	if snapIndex > 0 {
 		var err error
 		if src, err = m.log.SnapshotData(); err != nil {
+			return fmt.Errorf("member: refusing to start: the newest log snapshot, at %d, is damaged: %v; %s", snapIndex, err, m.damagedSnapshotTail())
+		}
+		if err := m.judgeSnapshot(src, snapIndex); err != nil {
 			return err
 		}
 	}
@@ -510,6 +483,50 @@ func (m *Member) rebuild(path string, snapIndex uint64, why string) error {
 	}
 	m.rebuiltFrom = snapIndex
 	return syncDir(m.dir)
+}
+
+// judgeSnapshot judges the newest log snapshot's copy at src before a rebuild puts it in place,
+// reading it where it lies through a connection that changes nothing (sqlite.OpenCopy): its
+// stamp, by the copy's own cluster version (stampProblem), and its pages when a page check
+// found state.db damaged. A refusal leaves the directory as it was. Rebuilding from the log's
+// start below a snapshot is not built.
+func (m *Member) judgeSnapshot(src string, snapIndex uint64) error {
+	db, err := sqlite.OpenCopy(src)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if m.opts.Stamp != 0 {
+		applied, _, err := readApplied(db)
+		why, rel, cv := m.stampProblem(db, applied)
+		if m.newerStore(db) {
+			why = "" // the release plan refuses it
+		}
+		if err == nil && why != "" {
+			err = errors.New(why)
+		}
+		if err != nil {
+			return fmt.Errorf("member: refusing to start: the log snapshot at %d was not written by this release's applier (%v); this build does not rebuild from the log below a snapshot", snapIndex, err)
+		}
+		if rel != 0 && rel < m.opts.Stamp && cv < m.opts.Stamp {
+			fmt.Fprintf(os.Stderr, "member: the log snapshot at %d is release %d's, at cluster version %d, from before this release's finalize: release %d goes on from it and applies the log after it, as on a store it brings forward\n",
+				snapIndex, rel, cv, m.opts.Stamp)
+		}
+	}
+	if m.dbDamage != "" && m.opts.DBCheck != "rebuild" {
+		// The snapshot's copy must not be damaged too. (With rebuild, its SHA-256 was
+		// checked against the snapshot's own just before, which covers every byte.)
+		if err := checkPages(db, m.opts.DBCheck); err != nil {
+			return fmt.Errorf("member: refusing to start: the log snapshot's copy at %d is damaged too: %v; %s", snapIndex, err, m.damagedSnapshotTail())
+		}
+	}
+	return nil
+}
+
+// damagedSnapshotTail ends each refusal for a newest log snapshot that is damaged with what to
+// do about it.
+func (m *Member) damagedSnapshotTail() string {
+	return fmt.Sprintf("restore the store from its backup (nextgen restore --from), and remove nothing in %s by hand: this build rebuilds only from the newest log snapshot and the log after it, never from an older snapshot", m.dir)
 }
 
 // createStoreTables creates the store's own two tables. Every other table
@@ -609,14 +626,14 @@ func readApplied(db *sql.DB) (index, term uint64, err error) {
 const Format = 2
 
 // checkMetaFormat refuses a state.db whose store_meta holds another format. It opens the file
-// read-only and changes nothing, so a refused store is left as it was. A missing file, or one
-// without store_meta, is a new store.
+// read-only and changes nothing (peekOpen), so a refused store is left as it was. A missing
+// file, or one without store_meta, is a new store.
 func checkMetaFormat(dir string) error {
 	path := filepath.Join(dir, "state.db")
 	if _, err := os.Stat(path); err != nil {
 		return nil
 	}
-	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	db, err := peekOpen(path)
 	if err != nil {
 		return err
 	}
@@ -637,6 +654,18 @@ func checkMetaFormat(dir string) error {
 	return nil
 }
 
+// peekOpen opens state.db at path read-only, for a look before the member opens it. With no
+// write-ahead log left, or an empty one, as after a clean stop, the file is read as immutable,
+// so no -wal or -shm file is made beside it. With one, it is read through it, and SQLite writes
+// its shared-memory index, state.db-shm, which holds no data. store.refuseNewer opens it alike.
+func peekOpen(path string) (*sql.DB, error) {
+	mode := "mode=ro&immutable=1"
+	if fi, err := os.Stat(path + "-wal"); err == nil && fi.Size() > 0 {
+		mode = "mode=ro"
+	}
+	return sql.Open("sqlite", "file:"+path+"?"+mode)
+}
+
 // peekDBApplied is state.db's applied index, read through a read-only connection; 0 when
 // the file is missing or cannot be read, which is no evidence either way.
 func peekDBApplied(dir string) uint64 {
@@ -644,7 +673,7 @@ func peekDBApplied(dir string) uint64 {
 	if _, err := os.Stat(path); err != nil {
 		return 0
 	}
-	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	db, err := peekOpen(path)
 	if err != nil {
 		return 0
 	}

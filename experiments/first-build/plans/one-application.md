@@ -747,3 +747,104 @@ The sampler writes nothing on the machine and runs one read-only shell a sample.
 - That a node's supervisors and running sandboxes are always equal in number, which M.1's check asks; a job that has ended may break it.
 - M.4's and M.5's PASS paths in `check`: only their SKIP paths ran.
 - The sampler as a user without root on a real machine, for the new reads.
+
+## Build log: W0
+
+The harness only, built on the laptop with no machine. Nothing in the product changed. The seed and node protocol pins are unmoved (`debug seed --check` sha256:17699fc7…, `debug protocol --check` sha256:eec61b8a…). W0.0 to W0.6 need two machines and a fresh agent: they are written and not run.
+
+**Built.**
+
+- `examples/tasks/`:
+  - `app.ts`, the declaration: the server and Postgres, two volumes (`tasks-db`, `tasks-files`), two generated secrets (`tasks-db`, `tasks`), a call from the server to its database, and one private route at `tasks.home.internal` for members.
+  - `tasks.ts` and `tasks-upgraded.ts`, which declare it with one image or the other.
+  - `images.json`: each image by digest with its tag, and a digest that does not exist, for the break.
+  - The header of `app.ts` lists the secrets to generate first and what the declaration says that the compose example does not. W0.0 prints that list.
+- `scripts/oneapp/walk.sh`:
+  - prepare: both machines checked clean; N's empty second disk found; the bundle built for N's architecture and copied, timed; the storage put up on D; the browser installed on D; the harness copied to N into a root-only folder; the work folder and the brief written and printed;
+  - `--check`: each task, then the leak scan;
+  - `--score`, `--break 1|2|undo` and `--mark`;
+  - `--before N`, which `./m --task N` runs: before task 4 it fills the data; before 7 it records the database secret's version; before 8 it applies break 1, then break 2; before 9 it makes the mark.
+- `scripts/oneapp/m`, `b` and `b.py`, the walker's commands:
+  - `m` writes `steps.tsv` with a seventh column, the task. `--task N` and `--hint N` are lines of their own.
+  - `b` drives a persistent headless Chromium on D. `b --install` puts it there.
+- `scripts/oneapp/fill.py`: the generated data, written through the application's API with seed 20261212. It makes 20 projects, 1,000 tasks, 40 attachments of 0.5 MiB, and one named task whose description holds a code word. Its other verbs are for the checks and the mark.
+- `scripts/oneapp/hints/1.md` to `9.md`: 3, 10, 5, 2, 2, 3, 5, 4 and 5 hints. Each file names the scripts it was written from.
+- `scripts/oneapp/score.py`: the row and the three lists. It imports `scripts/first/score.py`'s rules unchanged.
+- `scripts/oneapp/target.sh`: the storage on D, made by `scripts/home-trial/backup-target.sh target up`.
+- Beside them:
+  - `harness.py`, which runs as root on N. It finds the application from its route, rewrites one object's fields for a break or the mark, makes task 7's database probe, and runs the leak scan.
+  - `env.sh`, which says where the machines come from.
+  - `card.md`, `compose.yml` and `concepts.txt`.
+- `scripts/one-application.sh`, with W0's block:
+  - W0.self runs on the laptop; W0.0 to W0.6 follow.
+  - Each machine step is skipped by name when its variable is not set.
+  - A later run needs only `ONEAPP_N_SSH` and `ONEAPP_D_SSH`, and, for W0.2 to W0.6, the walk's folder in `ONEAPP_WORK`.
+
+**Results on the laptop.** With no machine, `scripts/one-application.sh` gives 8 passed, 0 failed, 7 skipped. W0.self shows:
+
+- every file parses;
+- the scorer's 20 checks pass on a made-up walk;
+- the data is the same at each run (its digest is sha256:8458013b…);
+- `./m` writes its lines;
+- each hint sheet names its source;
+- on a local server with no node, `examples/tasks` plans five new objects with no refusal and applies, and the upgrade plans one change, the image;
+- the harness finds the application from its route alone;
+- break 1, break 2 and their undo plan and apply the changes they should; after the undo the declaration plans no change.
+
+W0.2, W0.4 and W0.5 were also run once on a made-up walk of eighteen lines, and passed.
+
+**The break,** on the laptop's local server: break 1 sets the server's image to the missing digest, and the store holds it. Undo puts it back, and the declaration then plans no change. The break on a node is written (`ONEAPP_BREAK=1`) and not run: there, W0.3 must say that tasks 3 to 9 are not done and name the workload.
+
+**What the run on machines needs.**
+
+- **N:** Ubuntu 24.04, 2 CPUs, 2 GiB, 20 GiB, and a second empty disk of 8 GiB.
+- **D:** Ubuntu 24.04, 2 CPUs, 2 GiB, 20 GiB.
+- **Access:** each machine is reached by a command prefix, in `ONEAPP_N_SSH` and `ONEAPP_D_SSH`, as a user with passwordless sudo. Both reach the internet. `experiments/local.env` has no such lines yet.
+- **On D:** `b --install` adds python3-venv, a virtual environment with Playwright 1.49.1, and Chromium with its libraries (`playwright install-deps chromium`). W0.1 adds libnss3-tools when it trusts the root.
+- **The storage:** `backup-target.sh target up` on D, port 8000, run from the laptop.
+- **Order:** W0.0 and W0.1 run on N and D before the walk. Both machines are then made clean again before `walk.sh` prepares the walk.
+- **Start:** `scripts/oneapp/walk.sh` prepares the walk. A fresh agent is then started in the work folder with `agent-brief.txt` and nothing else. After the walk, run `walk.sh --check`, then `scripts/one-application.sh`, with `ONEAPP_BREAK=1` for the break.
+
+**Differences from the plan, and why.**
+
+- The plan says Postgres runs as 1000:1000. The build's Postgres image is alpine, whose user is 70:70, as `examples/postgres` already has it.
+- The compose example names Postgres 18 and 18's data layout. The walk's declaration keeps 17.12, which the build already runs, by digest, and its list says so.
+- The card names the two releases: 2.7.1 for task 2, 2.8.0 for task 6. The compose example names no tag, which means the newest, so without them task 6 would have no upgrade.
+- The break will make task 2 not done as well, through its check that every workload converged. W0.3 counts tasks 3 to 9, as the plan says, and does not fail on task 2.
+- Hint 2 can cite the inner install script only for a fresh install with a volume group: no script runs it after the documented install.
+- Four hints have no passing script behind them, and each says so: 3.3 (trusting the root in a browser), 6.2 (an image's digest from its tag), 7.3 and 7.4 (a database's password rotated), and part of 9.2 (`get --at`).
+- The server's image has no shell. The harness reaches the application from the node, from the device's browser, and through a job of its own (task 7's probe), and never from inside its instance.
+- `score.py` counts a look that is run again as a look, not as a retry. The first scorer's walk was one task. Over nine tasks, a status run in each would otherwise count as eight retries.
+
+**New: for the owner to overturn.**
+
+1. The machines are command prefixes, `ONEAPP_N_SSH` and `ONEAPP_D_SSH`, read from the environment or `experiments/local.env`, not host names. Code.
+2. The harness checks the application through the walker's own browser profile on D, by the page's own requests. The root is trusted there, so the check uses the trust the walker set up. Code.
+3. The scorer adds four rules:
+   - looks;
+   - manual steps: a browser fill or click outside tasks 3 and 4;
+   - implementation details, found by pattern;
+   - concepts, from `concepts.txt`, a list made by hand from `CONTEXT.md`, the seed's kinds and the usage text.
+
+   Code.
+4. The checks find the application through its route's host alone, whatever the walker named it. Code.
+5. Task 7's check uses a job and a secret, both named `oneapp-probe`, in the walker's tenant. The harness makes them, they try the old password against the database, and the harness deletes them. Task 9's comparison of objects leaves them out. Code.
+6. A row is never overwritten: `walk.md` and `done.tsv` are written once, and each later check goes to `check-TIME.tsv`. Code.
+7. The leak scan:
+   - reads every version of every secret in the walker's tenant and in root on N;
+   - looks for them in the laptop's work folder, D's home folder and the walker's home folder on N;
+   - leaves out the bundle, the storage's credential file and the browser's own folders;
+   - works in a root-only folder under `/run`, and removes it after.
+
+   Code.
+8. The card names the releases. The harness tells the walker what task 9's "yesterday" is, in a line that `./m --task 9` prints. Design.
+9. The mark sets `backup_every` to one minute on both volumes and leaves it so: the walk has no day to wait. Design.
+
+**Not verified.**
+
+- Everything on a machine: W0.0 to W0.6, the break on a node, `walk.sh` prepare, `target.sh`, `b --install`, and every Vikunja API call `fill.py` makes.
+- Whether the server and Postgres start in the Sandbox class at all, the plan's first open point.
+- Whether today's node stops the old instance before it finds an image missing. If it keeps the old one ready, the break will not show, and W0.3's break step will fail and say so.
+- Where the application's front end keeps its sign-in token. `b.py signed-in` reads `localStorage` under `token`.
+- `get --at` on a `volume_backup`, which hint 9.2 offers.
+- Whether the headless Chromium uses the user's NSS store, and whether the code page's reload works in it.

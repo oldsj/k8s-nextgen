@@ -54,7 +54,30 @@ Three observations, all on the merged tree.
 
 *Inference:* a read in the core's turn grows with the number of objects, entries, tenants or actors, and it came in with one of the last two merges: the second round's passes over a changeset and its agents, or a read that walks a longer write-ahead log now that checkpoints follow the first build's rules. Neither was tested. It is a defect, not a property of the language or of the design.
 
-**A cause by reading, since confirmed by a run.** One apply makes about 25 calls to the store, each on an index; none scans. The second round adds nothing to this path. What grows is the write-ahead log: the core's admission turn keeps its read of the store open across the commit (`rewrite/crates/ng-admission/src/lib.rs`), SQLite cannot restart its log while a reader is open, and under load some turn's reader always is. Since the store's fix slice, the applier copies the log after every commit once it passes 16 MiB, and each copy syncs. That is one more sync an apply, about 6 ms on this disk, which fits 5.1 ms becoming 9.9 ms. The store's own load client holds no reader across a commit, so its log restarts and it does not slow. The trial was flat because the applier never copied then. So the slowing came from the store's fix meeting a habit the core has had since it first ran on disk, not from the second round. The change is to end the read before the commit; the store tests the read point when it applies, so nothing rests on holding it. The run that confirms it, on 13 December, on a second machine of the same size whose disk was faster: one fresh server, five steps of 8 s at 32, 8, 1, 32 and 1 clients against the same store, the log's size read each second. Without the change: 146, 83, 77, 77 and 78 applies a second, and the log grew every second, to 198 MiB after 40 s. With it: 268, 272, 259, 276 and 252, and the log stopped at 16.1 MiB. One run each. The change is on the branch, and every case in the default run passes on it on disk with a kill before every write, 88 of 88. `measure.sh` was not run again, so the table above still shows the Rust core before the change.
+**A cause by reading, since confirmed by a run.** One apply makes about 25 calls to the store, each on an index; none scans. The second round adds nothing to this path. What grows is the write-ahead log: the core's admission turn keeps its read of the store open across the commit (`rewrite/crates/ng-admission/src/lib.rs`), SQLite cannot restart its log while a reader is open, and under load some turn's reader always is. Since the store's fix slice, the applier copies the log after every commit once it passes 16 MiB, and each copy syncs. That is one more sync an apply, about 6 ms on this disk, which fits 5.1 ms becoming 9.9 ms. The store's own load client holds no reader across a commit, so its log restarts and it does not slow. The trial was flat because the applier never copied then. So the slowing came from the store's fix meeting a habit the core has had since it first ran on disk, not from the second round. The change is to end the read before the commit; the store tests the read point when it applies, so nothing rests on holding it. The run that confirms it, on 13 December, on a second machine of the same size whose disk was faster: one fresh server, five steps of 8 s at 32, 8, 1, 32 and 1 clients against the same store, the log's size read each second. Without the change: 146, 83, 77, 77 and 78 applies a second, and the log grew every second, to 198 MiB after 40 s. With it: 268, 272, 259, 276 and 252, and the log stopped at 16.1 MiB. One run each. The change is on the branch, and every case in the default run passes on it on disk with a kill before every write, 88 of 88. The table above shows the Rust core before the change.
+
+**A third run of `measure.sh`, after the change,** on that second machine, warm, with three store members' code merged. Its disk by then took 6.5 ms for a synced write (300 in 1.94 s), twice what the probe an hour earlier implies, so the host was busier and the figures below are not to be held against the probe's. Go, then Rust:
+
+| Figure | Run 3 |
+|---|---|
+| Conformance cases passing, of 89 | 88, 88 |
+| One small apply, 200 in sequence, median | 8.3 ms, 12.9 ms |
+| Applies a second, 1 client, 10 s | 75, 104 |
+| Applies a second, 8 clients, 10 s | 84, 106 |
+| Applies a second, 32 clients, 10 s | 79, 91 |
+| 5,000 applies at 8 clients, on the store the steps above left | 69 a second, 111 a second |
+| One object read by name, 1,000 reads, median | 0.70 ms, 0.50 ms |
+| A list of 1,000 objects, 20 lists, median | 46.6 ms, 31.6 ms |
+| First good answer on an empty store | 507 ms, 110 ms |
+| First good answer after `kill -9`, about 5,000 entries | 3,126 ms, 314 ms |
+| Resident 1 s after start | 39.6 MiB, 12.1 MiB |
+| Resident after the write load | 79.4 MiB, 24.0 MiB |
+| Resident after the lists | 104.5 MiB, 109.6 MiB |
+| Binary, as built and stripped | 49.5 and 35.8 MiB, 11.8 and 8.9 MiB |
+
+What it adds: the Rust core no longer falls as its store grows (104, 106 and 91 a second across the three steps, then 111 a second over the next 5,000 applies, where run 1 fell from 156 to 77). The process figures repeat. The sequential apply went the other way from runs 1 and 2, Go ahead this time, which is the machine's noise again: throughput still gives no winner.
+
+**Found by this run, not fixed:** `measure.sh` failed twice at a server's start with "address already in use" on a port nothing listened on. The scripts pick their ports from 47700 to 47999, inside the range Linux gives to outgoing connections, and a probe of a port with no listener can be handed that port as its own. That reading is not proved. The third start ran with those ports reserved on the machine (`net.ipv4.ip_local_reserved_ports`). The scripts should pick ports below that range.
 
 **Both builds are flat in clients for the same reason.** Each holds one admission turn across the commit, so one sync carries one apply and more clients wait in line. At about 6 ms a sync that is a ceiling near 165 applies a second on this disk, which the Rust build meets on a small store. The store underneath could carry thirteen times that at 64 clients. Admission against proposals not yet applied is what would use it, and it is not built in either.
 

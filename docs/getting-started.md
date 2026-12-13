@@ -14,7 +14,7 @@ One machine, one cluster, one private page served by it at a name over HTTPS, a 
 
 - One machine running Ubuntu 24.04 on amd64, with 2 CPUs, 2 GiB of memory and 20 GiB of disk. Nothing of this project needs to be on it.
 - A user on it who can run `sudo`.
-- The bundle, `nextgen-12-linux-amd64.tar.gz`, in that user's home folder. Copy it there with `scp` or any other way. It holds the program, its install script, its systemd units and gVisor's `runsc`, the sandbox the page runs in, and the declaration of [the next page's](an-application.md) application, in `nextgen/examples/tasks`.
+- The bundle, `nextgen-13-linux-amd64.tar.gz`, in that user's home folder. Copy it there with `scp` or any other way. It holds the program, its install script, its systemd units and gVisor's `runsc`, the sandbox the page runs in, and the declaration of [the next page's](an-application.md) application, in `nextgen/examples/tasks`.
 - The network, during the install and the first start of the page: install fetches packages from Ubuntu's archive, and the page's image comes from Docker Hub.
 
 What you do not need: a domain, an account anywhere, a DNS credential, an identity provider, or a checkout of the source.
@@ -26,7 +26,7 @@ All the commands below run on the machine, in your home folder, except one wait 
 Unpack the bundle and run its install as root:
 
 ```sh
-tar -xzf nextgen-12-linux-amd64.tar.gz
+tar -xzf nextgen-13-linux-amd64.tar.gz
 sudo ./nextgen/install
 ```
 
@@ -229,7 +229,7 @@ It moves the control plane's TLS port from loopback to the machine's address, wi
 Copy `node-2.cred` and the bundle to the second machine, into one folder. There, unpack the bundle, naming the file you copied (here release 12's), and join:
 
 ```sh
-tar -xzf nextgen-12-linux-amd64.tar.gz
+tar -xzf nextgen-13-linux-amd64.tar.gz
 sudo ./nextgen/install --join node-2.cred
 ```
 

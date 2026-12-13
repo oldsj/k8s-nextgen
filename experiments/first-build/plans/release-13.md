@@ -1606,3 +1606,139 @@ Each step's own claim was then broken once, and the step failed:
 ### Lists as not built
 
 The path unit on a real machine. A real node. A store of three members.
+
+## Build log: the set's period in the plan, and the bundle outside a repository
+
+Two fixes for faults that "Build log: X, the two halves on machines" found, built on `6de154c` (slice N, then the machine script's line). On this computer with fake nodes; no machine. No seed or protocol change.
+
+### What was built
+
+- **The plan of a change that moves a set's period says so** (`internal/admission/backups.go`, `setLines`). Under each volume a changeset writes, one line names every other volume of its set whose runs change with it, and the period each runs at from now and before. A volume the changeset retires or turns off is included. A volume's period is the shortest among the members of its set, or its own when it is alone, as decision 5 and `controller:backups` have it. The set is taken before the changeset and after it, so a volume that leaves names the volumes it was backed up with. The line has two forms:
+  - the volume is in a set after the changeset: `the set runs at the shortest period among its volumes, so the runs of its other volumes change with this one: b9 is backed up every 1m from now, where it was every 1h`. The same words, with the periods the other way round, when the change lengthens the shortest period or takes it out, so the set slows;
+  - the volume leaves the set (backup off, retired, or no longer joined to them): `the set it leaves runs at the shortest period among its volumes, so the runs of the volumes it was backed up with change: b9 is backed up every 1h from now, where it was every 1m`.
+
+  Volumes that go from one period to the same other are named together (`b9 and c9 are backed up ...`). A volume the changeset also writes is not named: its own lines say its period. T1's two lines are not changed. The new line comes after them, from a second loop over the volumes written. `evaluate.go`, which attaches the lines, is not changed.
+- **T.9** (`scripts/release-13.d/set.sh`), after T.3, on the server without the test period. Tenant `t9` holds two volumes at the default period, `a9` and `b9`, whose workloads are joined by a call. The step plans the whole declaration with `backup_every: "1m"` on `a9`, as X.w did on `tasks-files`, so `b9` prints `(unchanged)` and no line of its own. It applies it, plans the same declaration again, plans it with `a9`'s period taken out, and plans it with `a9`'s backup off. Each line is checked under `~ volume a9` by a new helper, `under`, in the script's Python. `vol:NAME:EVERY:off` declares backup off.
+- **`scripts/first/bundle.sh` outside a repository.** Chosen: it builds there and marks the bundle, rather than refusing. When no git repository tracks the tree's `internal/release/release.go`, the bundle is built from the files as they are. Its `RELEASE` reads `commit none, built outside a git repository`, and the script says so in one line on stderr. A copy placed inside another repository counts as outside, since that repository does not track it. Inside a repository the commit reads as before, with `+changes` when `cmd`, `internal`, `go.mod` or `go.sum` differ from it. The test for changes is now `[ -z "$(git status ...)" ]`, with no pipe to `head`. That pipe was what failed under `pipefail`, and it could also have failed by SIGPIPE on a long list.
+
+### Why the bundle builds rather than refuses
+
+The refusal would have been one line, and building takes seven in place of three. But the script already meant to build there: its commit line fell back to `unknown` when `git rev-parse` failed, and only the next line's pipe stopped it. Slice X needed a bundle built from a scratch copy for its break, and built one by hand with the script's own `go build` line. Nothing compares the commit. By reading: `scripts/first/install` prints it in one line, which would read `install: release 13 (commit none, built outside a git repository), linux/amd64`; `scripts/first/measure.sh` copies it into its table's Commit cell; `scripts/release-13.d/machines.sh` prints its first 12 characters in a note. Install's sums check covers `RELEASE` as it covers every file.
+
+### Differences from the brief, and why
+
+- **The line is under the volume written, not under every member.** The brief's heading says "under every member". Its body says under the volume written, naming the others. A volume that a declaration puts unchanged is not a pending object in admission: `evaluate.go` prints it as `= volume b9 ... (unchanged)` with no derived lines, and that file is not held here. So the line under the volume written names `b9`, and `b9`'s own entry stays one line.
+- **T.9 also plans the volume's backup off,** a third case beside the two directions, since the new line has a second form for a volume that leaves its set.
+
+### Shortcuts
+
+- **A member the changeset also writes is not named** under another written volume. If it is written only for another field, its own lines may not say that its period changes. `runs at the set's period, every P, which is N's` is printed only when its own period is longer than the set's.
+- **The line follows the plan's existing rule for sets:** sets as declared, whatever the node's protocol (T1's decision 9). On a node held to 16 each volume keeps its own period, and the line says otherwise.
+
+### Pins
+
+No seed or protocol change. `nextgen debug seed --check`: `ok sha256:bf954081563a77c1fcd6487ee57117bc92a9666dca636816141fc1a57596ba2f`. `nextgen debug protocol --check`: `ok sha256:4c1663d1493556954652ad55d9dddde365725dcf2f7b8300affaf7262ef0c833`. These are release 13's seed as slice D pinned it and protocol 17's first pin. Release 12's seed pin and protocols 10 to 16 are untouched: no file under `internal/kinds`, `internal/release` or `internal/nodeproto` changed.
+
+### Results
+
+Each run was on this computer, under the lock `laptop-timed`, one take for each, with `NEXTGEN` unset.
+
+`bash scripts/release-13.sh T`, one run, last line `PASS release 13: groups T`. T.1 to T.8 and T.3 each passed, as in "Build log: T1"; T.4 found 1 refusal in 13 aimed holds. Then:
+
+```text
+PASS T.9 a change that moves a set's period says so in its plan, under the volume written: the set's other volumes whose runs change with it, and the period they now run at, when it shortens the set's period and when it lengthens it (under a9, given 1m: "b9 is backed up every 1m from now, where it was every 1h"; its 1m taken out: "b9 is backed up every 1h from now, where it was every 1m"; its backup off: "the set it leaves ... b9 is backed up every 1h"; b9 unchanged; the declaration planned again unchanged: no such line)
+PASS status reads undeclared_reads 0
+PASS group T
+PASS release 13: groups T
+```
+
+T.9's three plans, under `~ volume a9`, printed again afterwards by the fixed binary on the store the break's run kept, where the plan also prints `= volume b9 ... (unchanged)` and both workloads unchanged:
+
+```text
+~ volume a9 ...
+    backed up to https://backup.example.com/nextgen, in repository https://backup.example.com/nextgen/root.t9.a9, every 1m; 336 good backups wanted, and the cluster removes none
+    backed up together with b9, as one set: their workloads are joined by declared calls, and one run on their node backs them up at one instant (a set whose volumes are on two nodes is backed up in parts, one instant each)
+    the set runs at the shortest period among its volumes, so the runs of its other volumes change with this one: b9 is backed up every 1m from now, where it was every 1h
+    backup_every (field 5): 3600000 -> 60000
+
+~ volume a9 ...    (applied, then its 1m taken out)
+    backed up to ..., every 1h; 336 good backups wanted, and the cluster removes none
+    backed up together with b9, as one set: ...
+    the set runs at the shortest period among its volumes, so the runs of its other volumes change with this one: b9 is backed up every 1h from now, where it was every 1m
+    backup_every (field 5): 60000 -> 3600000    (default)
+
+~ volume a9 ...    (its backup off)
+    backup turned off: the target holds 0 backups of it in repository https://backup.example.com/nextgen/root.t9.a9 (as last listed); they stay there, and no new one is made
+    the set it leaves runs at the shortest period among its volumes, so the runs of the volumes it was backed up with change: b9 is backed up every 1h from now, where it was every 1m
+    backup (field 4): "on" -> "off"
+```
+
+The other runs:
+
+- `bash scripts/backup-plan.sh`: `PASS all steps`.
+- `bash scripts/one-application.sh X R`: `PASS one application: groups X R`, 13 PASS lines and 3 SKIP lines for machine steps (R.2, R.3, R.7).
+- `bash scripts/precheck.sh scripts/release-13.d/set.sh`: build, vet, imports, `stage1`, `stage1-symlink` and `set` each passed, then `PRECHECK PASS (logs removed)`.
+- `nextgen debug seed --check` and `nextgen debug protocol --check`: ok, with the pins above.
+- `gofmt -l cmd internal` printed nothing.
+
+**The bundle, outside a repository.** A copy of `experiments/first-build` with no `.git` in it or above it, made under a scratch folder, with the gVisor archive this release pins copied into its `bin/gvisor`. `nice -n 19 bash scripts/first/bundle.sh --out DIR` there exited 0:
+
+```text
+bundle.sh: no git repository tracks .../first-build: the bundle is built from its files as they are, and its RELEASE reads "commit none, built outside a git repository"
+building nextgen for linux/amd64 (release 13, commit none, built outside a git repository)
+runsc and gvisor-bin from gVisor release 20261130.0 (x86_64), sha512 checked
+bundle: 33 entries, 101758515 bytes (97 MiB); the binary 53508531 bytes
+```
+
+Its `RELEASE` read `release 13`, `commit none, built outside a git repository`, `arch amd64`, `gvisor 20261130.0`. Unpacked, its `SHA256SUMS` checked 25 files of 25. The script before the fix, run in the same copy, exited 128 and printed nothing. In this worktree, a repository, the fixed script printed `building nextgen for linux/amd64 (release 13, commit 6de154cccb1b+changes)` and its `RELEASE` read the same commit, as before the fix.
+
+**The break,** as the brief gives it. The new line was taken out where it is added to the plan (`if l := moved(pd.row.Name); false && l != ""`). `bash scripts/release-13.sh T` then passed T.1 to T.8 and T.3, and failed at T.9's first check:
+
+```text
+FAIL in step "T.9 a change that moves a set's period: the plan says so under the volume written": the plan of a9 at 1m does not say under a9: "the set runs at the shortest period among its volumes, so the runs of its other volumes change with this one: b9 is backed up every 1m from now, where it was every 1h": plan for root/t9, read at index 1.1682
+```
+
+The plan it printed under `~ volume a9` held the target's line, `backed up together with b9` and `backup_every (field 5): 3600000 -> 60000`, and nothing about `b9`'s runs: X's finding, on a fake node. The file was restored from a copy, and its SHA-256 was again `725298d5392b661e00c7ff15a4e9042f04120e5f52727d383633e00a9e6a4eaf`, as before the break.
+
+### Limits
+
+- **A changeset of workloads alone that joins or splits a set** says which volumes are now, or no longer, backed up together, under the workload. It does not say the period each then runs at. That plan writes no volume, and the brief asked for the line under the volume written. When a call joins a volume at 1m to one at 1h, the second's runs go to every minute, and nothing in the plan says so.
+- **T.9 reads plans only.** That a set runs at the shortest period of its members is T.3's claim, shown on a fake node. T.9 does not wait for runs at the new period.
+- **The bundle run outside a repository was on this computer, with the gVisor archive copied into the copy's `bin/gvisor`.** No install ran from that bundle. That install prints the mark is by reading.
+- One run of each script, and one break, of T.9's first check. T.9's checks of the slower line and of backup off were not each broken.
+
+### Not verified
+
+- An install from a bundle built outside a repository, and the line it prints.
+- The line under a volume the changeset retires. Admission may refuse the delete of a volume a workload still mounts; it was not tried.
+- Several other volumes named at once, and two groups with different periods in one line.
+- A member the changeset also writes, and a changeset of workloads alone that moves a period.
+- The plan on a node held to protocol 16, where the line says what that node does not do.
+
+### Decisions, each new: for the owner to overturn
+
+1. **The line goes under the volume written, naming the other members whose period changes** (design). The alternative, a line under each unchanged member, needs admission to give a derived line to an object it prints as unchanged, in `evaluate.go`.
+2. **A member that the changeset also writes is not named** (code). Its own lines say its period.
+3. **A volume's period in the plan is the shortest among its set as declared, or its own alone** (code), as T1's existing line takes it, and whatever the node's protocol.
+4. **The bundle builds outside a repository and marks it** (code): `commit none, built outside a git repository` in `RELEASE`, one line on stderr. The alternative was to refuse in words.
+5. **"Outside a repository" means that no repository tracks the tree's `internal/release/release.go`** (code), so a copy inside another repository is not given that repository's commit.
+
+### Sentences for the ADRs and CONTEXT.md
+
+- ADR 0006, first build: "A set runs at the shortest period among its members, and the plan of a change says so: under a volume whose period, backup or presence changes, it names each other volume of its set whose runs change with it, and the period it runs at from now, faster or slower."
+- CONTEXT.md: nothing.
+
+### Invariants
+
+- A change that moves a set's period, faster or slower, names in its plan every other member whose runs change, with the period each runs at from now and before, unless the changeset writes that member itself.
+- A plan that moves no period prints no such line: the declaration planned again unchanged prints none.
+- A bundle names the commit it was built from, or says it was built outside a repository.
+
+### The feature-table sentence
+
+The plan of a change that moves a backup set's period, by shortening one member's period, lengthening it or turning its backup off, says under that volume which other volumes now run at another period, and at which. Shown on fake nodes.
+
+### For the rewrite
+
+- A plan should show every object a change moves, not only the objects it writes. Here a volume whose runs go from every hour to every minute prints `(unchanged)`, and the line that says so is written under another object. The same holds for anything derived across objects: a set, a quota, a route's backend.
+- A build script should say where its version came from, and build from whatever tree it is given. A failure in a line that only records the version stopped the whole build, with no message.

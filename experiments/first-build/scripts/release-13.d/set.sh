@@ -10,9 +10,9 @@
 # (`nextgen fake run`). No machine is used, so no step skips. The count of invocations (M) runs
 # first, on the server without the test period, where a volume's own backup_every holds; the
 # server is then started again on the same store with NEXTGEN_BACKUP_PERIOD at P seconds for
-# T.1, T.2 and T.4 to T.8, and once more without it for T.3. T.6 leaves fake-a stopped, so that
-# T.7's first volumes are fixed on fake-b. M's volumes stay, and are backed up every P seconds
-# too: the checks of group T read tenant t1's lines and t7's.
+# T.1, T.2 and T.4 to T.8, and once more without it for T.3 and T.9. T.6 leaves fake-a stopped,
+# so that T.7's first volumes are fixed on fake-b. M's volumes stay, and are backed up every P
+# seconds too: the checks of group T read tenant t1's lines and t7's. T.9 reads plans only.
 #
 # It needs bash 3.2 and python3, works in a fresh temporary directory kept on failure and removed
 # on a pass, runs the server with the test hooks (an undeclared read by a controller fails it),
@@ -180,12 +180,14 @@ cmd, args = sys.argv[1], sys.argv[2:]
 IMAGE = "docker.io/library/busybox:1.37"
 
 def change(spec):
-    # vol:NAME[:EVERY] | wl:NAME:PORT:MOUNTS:CALLS[:HOLD] | tenant:NAME | target:ADDR | del:KIND:NAME
+    # vol:NAME[:EVERY[:off]] | wl:NAME:PORT:MOUNTS:CALLS[:HOLD] | tenant:NAME | target:ADDR | del:KIND:NAME
     f = spec.split(":")
     if f[0] == "vol":
         fields = {"class": "pinned", "size": "1Gi"}
         if len(f) > 2 and f[2]:
             fields["backup_every"] = f[2]
+        if len(f) > 3 and f[3] == "off":
+            fields["backup"] = "off"
         return {"op": "put", "kind": "volume", "name": f[1], "fields": fields}
     if f[0] == "wl":
         fields = {"image": IMAGE, "ports": [{"port": int(f[2])}]}
@@ -267,6 +269,14 @@ elif cmd == "underhold":  # underhold HISTORY VOLUME: set orders on stdin that b
     print(holds, orders, len(bad))
     for b in bad:
         print(b)
+elif cmd == "under":  # under HEADER TEXT: TEXT is in a line printed under the plan's object whose line begins HEADER
+    cur, found = "", False
+    for line in sys.stdin:
+        if not line.startswith(" "):
+            cur = line
+        elif cur.startswith(args[0]) and args[1] in line:
+            found = True
+    sys.exit(0 if found else 1)
 elif cmd == "until":  # until T OFF-MS PERIOD-S: sleeps until OFF-MS before T plus the period
     import time
     d = ts(args[0]) + float(args[2]) - float(args[1]) / 1000 - time.time()
@@ -517,6 +527,32 @@ for v in fast slow; do
 done
 say "fast (1m) and slow (2m) backed up in set ${SET: -8} at $SETAT; both due at newest_at + 60 s"
 say "PASS T.3 the set runs at the shortest period of its members, and the plan of the member with the longer period says so (the plan under slow: \"runs at the set's period, every 1m, which is fast's: its own, every 2m, is longer\"; both records due one minute after the set's time)"
+
+# ======================================================================================
+step "T.9 a change that moves a set's period: the plan says so under the volume written"
+# Two volumes at the default period, joined by a call; a9 is then given 1m, as X.w gave
+# tasks-files, and the declaration put whole, so b9 is unchanged and prints no line of its own.
+apply t9tenant root tenant:t9
+SET9="wl:w9a:8080:a9:w9b wl:w9b:8081:b9:"
+apply t9 t9 vol:a9 vol:b9 $SET9
+ALONG="the set runs at the shortest period among its volumes, so the runs of its other volumes change with this one: "
+LEFT="the set it leaves runs at the shortest period among its volumes, so the runs of the volumes it was backed up with change: "
+FAST="${ALONG}b9 is backed up every 1m from now, where it was every 1h"
+SLOW="${ALONG}b9 is backed up every 1h from now, where it was every 1m"
+OFF="${LEFT}b9 is backed up every 1h from now, where it was every 1m"
+plan t9fast t9 vol:a9:1m vol:b9 $SET9
+say "$OUT" >"$WORK/t9-fast.txt"
+need "= volume b9 " "the plan of a9 at 1m"
+say "$OUT" | py under "~ volume a9 " "$FAST" || fail "the plan of a9 at 1m does not say under a9: \"$FAST\": $OUT"
+apply t9fast t9 vol:a9:1m vol:b9 $SET9
+plan t9same t9 vol:a9:1m vol:b9 $SET9
+lacks "from now, where" "the plan of the unchanged declaration"
+plan t9slow t9 vol:a9 vol:b9 $SET9
+say "$OUT" >"$WORK/t9-slow.txt"
+say "$OUT" | py under "~ volume a9 " "$SLOW" || fail "the plan of a9's 1m taken out does not say under a9: \"$SLOW\": $OUT"
+plan t9off t9 vol:a9:1m:off vol:b9 $SET9
+say "$OUT" | py under "~ volume a9 " "$OFF" || fail "the plan of a9's backup off does not say under a9: \"$OFF\": $OUT"
+say "PASS T.9 a change that moves a set's period says so in its plan, under the volume written: the set's other volumes whose runs change with it, and the period they now run at, when it shortens the set's period and when it lengthens it (under a9, given 1m: \"b9 is backed up every 1m from now, where it was every 1h\"; its 1m taken out: \"b9 is backed up every 1h from now, where it was every 1m\"; its backup off: \"the set it leaves ... b9 is backed up every 1h\"; b9 unchanged; the declaration planned again unchanged: no such line)"
 
 # ======================================================================================
 step "T status"

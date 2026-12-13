@@ -226,10 +226,11 @@ func CountBackups(v store.View) (BackupCounts, BackupTarget, bool, error) {
 
 // setLines adds what plan says about backup sets (release 13, T1; plans/release-13.md,
 // decisions 1 and 5): under each volume the changeset puts, the volumes it is backed up together
-// with and, when another member's period is shorter, the set's period; under each workload the
-// changeset writes, the volumes that are no longer, or are now, backed up together because of
-// it. A set is the volumes of tenant t, with backup on, whose workloads are joined by declared
-// calls (view.SetGroups), before the changeset and after it.
+// with and, when another member's period is shorter, the set's period; under each volume it
+// writes, the set's other volumes whose period changes with it, faster or slower; under each
+// workload the changeset writes, the volumes that are no longer, or are now, backed up together
+// because of it. A set is the volumes of tenant t, with backup on, whose workloads are joined by
+// declared calls (view.SetGroups), before the changeset and after it.
 func setLines(v store.View, t, root store.Tenant, vols, wls []*pending, lines map[string][]string) error {
 	type wl struct {
 		kr kinds.KindRev
@@ -350,6 +351,60 @@ func setLines(v store.View, t, root store.Tenant, vols, wls []*pending, lines ma
 		}
 		return out
 	}
+	// A volume's period: in a set of two or more, the shortest among its members (decision 5).
+	period := func(n string, vs map[string]vol, of map[string][]string) int64 {
+		p := vs[n].every
+		for _, m := range of[n] {
+			if e := vs[m].every; e > 0 && e < p {
+				p = e
+			}
+		}
+		return p
+	}
+	written := map[string]bool{}
+	for _, pd := range vols {
+		written[pd.row.Name] = true
+	}
+	// moved is the line under volume self that names the other volumes of its set, before the
+	// changeset or after it, whose period changes with it: the set runs faster when self's period
+	// becomes the shortest, slower when it was and is no longer, or when self leaves the set. A
+	// volume the changeset also writes is left out: its own lines say its period.
+	moved := func(self string) string {
+		type move struct{ from, to int64 }
+		var order []move
+		names := map[move][]string{}
+		seen := map[string]bool{self: true}
+		for _, n := range append(slices.Clone(beforeOf[self]), afterOf[self]...) {
+			b, a := beforeV[n], afterV[n]
+			if seen[n] || written[n] || !b.on || !a.on {
+				continue
+			}
+			seen[n] = true
+			m := move{period(n, beforeV, beforeOf), period(n, afterV, afterOf)}
+			if m.from == m.to {
+				continue
+			}
+			if _, ok := names[m]; !ok {
+				order = append(order, m)
+			}
+			names[m] = append(names[m], n)
+		}
+		if len(order) == 0 {
+			return ""
+		}
+		var says []string
+		for _, m := range order {
+			is, was := "is", "it was"
+			if len(names[m]) > 1 {
+				is, was = "are", "they were"
+			}
+			says = append(says, fmt.Sprintf("%s %s backed up every %s from now, where %s every %s", and(names[m]), is, Every(m.to), was, Every(m.from)))
+		}
+		if len(afterOf[self]) < 2 {
+			return "the set it leaves runs at the shortest period among its volumes, so the runs of the volumes it was backed up with change: " + strings.Join(says, "; ")
+		}
+		return "the set runs at the shortest period among its volumes, so the runs of its other volumes change with this one: " + strings.Join(says, "; ")
+	}
 	// Under each volume put: the set after the changeset, and its period.
 	for _, pd := range vols {
 		set := afterOf[pd.row.Name]
@@ -366,6 +421,12 @@ func setLines(v store.View, t, root store.Tenant, vols, wls []*pending, lines ma
 		}
 		if by != "" {
 			lines[key] = append(lines[key], fmt.Sprintf("runs at the set's period, every %s, which is %s's: its own, every %s, is longer, so it is backed up more often than it says", Every(short), by, Every(own)))
+		}
+	}
+	// Under each volume written, retired too: the set's other volumes whose runs change with it.
+	for _, pd := range vols {
+		if l := moved(pd.row.Name); l != "" {
+			lines["volume/"+pd.row.Name] = append(lines["volume/"+pd.row.Name], l)
 		}
 	}
 	// Under each workload written: the sets it splits and the sets it joins.

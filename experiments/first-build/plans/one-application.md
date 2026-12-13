@@ -3109,3 +3109,48 @@ The p99s overlap: apply 26.9, 26.0 and 29.0 ms before, 39.2, 24.0, 29.4 and 27.3
 ### For the rewrite
 
 Nothing in the control plane polls. Each loop names what wakes it: a commit, a change in the feed, a message from a node, a due time it computed, or a stop; a timer is either a due time the loop set from its own state or a named fallback measured in seconds, and a loop that wakes with nothing to do is a defect to find with `strace -c` at rest. The checkpointer showed the cost: a read every millisecond that almost never found work took 5% of a core on a 2-CPU machine, more than every other process of the install together. The same test fits the node: the agent's session loop and gateway push compare state that changes only on events the agent already sees, and its rules rebuild runs a program twice a second to learn addresses that change rarely.
+
+## Build log: the third walk, by a fresh agent
+
+Walked on `6de154c`, release 13, once, on two clean test machines made for it, of the second walk's shapes. The walker was a fresh agent with no terminal, given the work folder that `scripts/oneapp/walk.sh` prepares and nothing else, with the second walk's brief word for word. The supervisor prepared the machines, started the walker, ran the check and the score, and deleted the machines.
+
+**The check: 9 of 9 tasks done.** No hint asked. No `stuck.txt`. The leak scan found no secret's value.
+
+| Task | Done | Commands | Files | Copied | Retries | Guesses | Looks | Hints | Concepts | Details | Manual | Minutes | Thinking |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | done | 3 | 1 | 0 | 0 | 3 | 0 | 0 | 5 | 0 | 0 | 0.4 | 0.1 |
+| 2 | done | 7 | 1 | 0 | 0 | 7 | 0 | 0 | 7 | 1 | 0 | 1.7 | 0.3 |
+| 3 | done | 6 | 1 | 1 | 0 | 3 | 1 | 0 | 4 | 0 | 3 | 0.6 | 1.2 |
+| 4 | done | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1.4 | 0.4 |
+| 5 | done | 2 | 1 | 0 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0.3 | 0.1 |
+| 6 | done | 3 | 0 | 0 | 0 | 2 | 1 | 0 | 2 | 0 | 0 | 0.4 | 0.1 |
+| 7 | done | 3 | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0.1 | 0.7 |
+| 8 | done | 6 | 0 | 0 | 1 | 4 | 0 | 0 | 1 | 0 | 0 | 0.4 | 0.3 |
+| 9 | done | 6 | 0 | 2 | 0 | 6 | 0 | 0 | 1 | 1 | 0 | 2.4 | 1.0 |
+| total | 9 of 9 | 36 | 4 | 3 | 2 | 28 | 2 | 0 | 20 | 2 | 3 | 7.7 | 4.1 |
+
+The walker's whole run took about 13 minutes, as the second walk's did.
+
+**Beside the second walk (the total row; third, then second):** commands 36 and 36; files 4 and 4; copied 3 and 4; retries 2 and 0; guesses 28 and 30; looks 2 and 5; hints 0 and 0; concepts 20 and 22; implementation details 2 and 2; manual 3 and 4; minutes 7.7 and 6.8; thinking 4.1 and 4.6. The counts are close. One walk each, by one kind of walker: a difference of two or three in a count is within what a second walker would move.
+
+**What moved, and why.**
+
+- **Task 5, a change seen before it is made:** 2 commands where the second walk took 5, and no look at the usage text. `apply --plan` printed `env: VIKUNJA_SERVICE_ENABLEREGISTRATION: "true" -> "false"` and that the server starts again. The concepts `plan`, `env` and `explain` were not needed.
+- **The backup period:** the walker declared none. The second walk's reader added `backup_every: "10m"` by its own choice; with the default of an hour and 336 kept, this one left it. The concept `backup_every` was not needed.
+- **Task 9, the restore:** both volumes came back from one backup set, and the plan said one instant. The walker wrote what did not come back from the restore's own list: the writes after the backup's time, the declarations, the secrets' versions, the copies set aside, the store's own backup.
+
+**What did not move.**
+
+- **The same two implementation details:** `systemctl start nextgen-backup.service` for the store's backup in task 2, which `backup target set` itself prints, and `vgs` once in task 9. `nextgen backup now --store` was on the page and not yet shown on a machine.
+- **Task 8, the removed call, was not diagnosed.** The harness breaks two things: the server's image is put to a digest that does not exist, and its call to the database is removed. R0101 opened for the image and stayed open; R0119 replaces only a start or an exit failure, so nothing named the removed call. The walker found it as the second walk's did, with `changesets` and `diff`, and repaired both by applying its own declaration. A removed call is diagnosed when it is the only fault; with an image that cannot be pulled it is not.
+
+**What cost the walker most, in its words.**
+
+- **Words not explained:** backup set, used by `backup list` and `volume restore` before the page explains it; W0302; held (recovering), hold and lift, and R0113 beyond "do not lift by hand"; set aside and the `ngv-aside-` names; "an index" in `view workload` for an image's index, a second sense beside the store's index that the page defines; "session 1.2.2" and "report N" in `view workload`.
+- **The pages named the bundle of release 12;** the bundle given was release 13's. The name changed, everything worked.
+- **`apply --plan` ends with no line saying nothing was written,** where `secret generate --plan` and `volume restore --plan` have one.
+- **The application's own account** needs a password typed into the browser; the pages give no other way.
+
+**Done at this merge, by the supervisor:** the first page names the bundle of release 13; the application page explains a backup set where section 4 first meets one.
+
+**Listed, not done:** `backup target set`'s own last lines still name `systemctl`; R0119 behind R0101; the words above other than backup set; a closing line for `apply --plan`.

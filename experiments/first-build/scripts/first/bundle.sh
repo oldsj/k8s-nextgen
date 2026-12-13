@@ -46,9 +46,15 @@ die() { echo "bundle.sh: $*" >&2; exit 1; }
 
 rel=$(sed -n 's/^const Version = \([0-9][0-9]*\)$/\1/p' "$ROOT/internal/release/release.go")
 [ -n "$rel" ] || die "no release number in internal/release/release.go"
-commit=$(git -C "$ROOT" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
-dirty=$(git -C "$ROOT" status --porcelain -- cmd internal go.mod go.sum 2>/dev/null | head -1)
-[ -z "$dirty" ] || commit="$commit+changes"
+# The commit, with "+changes" when the files the binary is built from differ from it. A tree that
+# no git repository tracks, such as a copy, is built as it is, and RELEASE says so.
+if git -C "$ROOT" ls-files --error-unmatch internal/release/release.go >/dev/null 2>&1; then
+	commit=$(git -C "$ROOT" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
+	[ -z "$(git -C "$ROOT" status --porcelain -- cmd internal go.mod go.sum)" ] || commit="$commit+changes"
+else
+	commit="none, built outside a git repository"
+	echo "bundle.sh: no git repository tracks $ROOT: the bundle is built from its files as they are, and its RELEASE reads \"commit $commit\"" >&2
+fi
 s4=$ROOT/scripts/stage4-vm.sh
 gv=$(sed -n 's/^GVISOR_REL=\([0-9.]*\)$/\1/p' "$s4")
 [ -n "$gv" ] || die "no GVISOR_REL in scripts/stage4-vm.sh"

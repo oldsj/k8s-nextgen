@@ -24,6 +24,10 @@
 # and the line printed here says only that they were made. The harness's folder is not the work
 # folder and the walker does not read it. Only its lines that begin "walker: " are printed here,
 # without that word: what the card says the harness tells the walker (task 9's "yesterday").
+# The change runs with the machines m.env names, never the walker's environment. When it cannot
+# run (m.env names no harness for a task that has a change) or fails, ./m --task N prints one
+# line, that the harness could not prepare the task and the walk stops here, keeps the reason in
+# the harness's before-N.log, and exits non-zero, which steps.tsv records. It never skips quietly.
 #
 # The machines are reached with ONEAPP_N_SSH and ONEAPP_D_SSH from m.env beside it, each a command
 # prefix such as "ssh -F CONFIG HOST". m.env also names the hint sheets (ONEAPP_HINTS) and the
@@ -99,19 +103,29 @@ task)
 	task=$1
 	printf '%s\n' "$task" >"$here/.task"
 	rc=0
-	if [ -n "$ONEAPP_WALK" ] && [ -n "$ONEAPP_HARNESS" ]; then
+	stop="the harness could not prepare task $task, so the walk stops here: write that to stuck.txt and do nothing more"
+	if [ -n "$ONEAPP_WALK" ] && [ -n "$ONEAPP_HARNESS" ] && [ -d "$ONEAPP_HARNESS" ]; then
+		# The harness's change runs with this walk's own machines, from m.env, and with nothing of
+		# the walker's environment: walk.sh --before reads m.env from the work folder too.
 		log=$ONEAPP_HARNESS/before-$task.log
-		if bash "$ONEAPP_WALK" --before "$task" --work "$here" >"$log" 2>&1; then
+		if env ONEAPP_N_SSH="$ONEAPP_N_SSH" ONEAPP_D_SSH="$ONEAPP_D_SSH" ONEAPP_WORK="$here" \
+			bash "$ONEAPP_WALK" --before "$task" --work "$here" >"$log" 2>&1; then
 			{
 				echo "task $task begins; the harness made its changes for it, if it has any"
 				sed -n 's/^walker: //p' "$log"
 			} | tee "$out"
 		else
 			rc=$?
-			echo "task $task begins; the harness's changes for it failed (exit $rc): tell the supervisor, and go on" | tee "$out"
+			echo "$stop (exit $rc)" | tee "$out"
 		fi
 	else
-		echo "task $task begins" | tee "$out"
+		case $task in
+		4 | 7 | 8 | 9) # the tasks the harness changes something before (walk.sh --before)
+			rc=3
+			echo "$stop (m.env names no harness)" | tee "$out"
+			;;
+		*) echo "task $task begins" | tee "$out" ;;
+		esac
 	fi
 	cmd="task $task"
 	;;

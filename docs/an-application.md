@@ -6,11 +6,19 @@ After [the first page](getting-started.md), one household application with data:
 
 Each section needs only the sections before it, and you can stop after any of them.
 
+Five words the tool prints on every page and that this page uses as it does. The glossary, `CONTEXT.md` in the public repository, defines them and every other term:
+
+- **changeset**: a set of changes to objects, written as one unit; `apply` and `secret generate` each write one.
+- **outcome**: what became of a changeset for each object it changed: converged, failed, superseded by a later one, or still progressing. `apply --wait` ends 0 only when every outcome converged.
+- **placement**: the control plane's choice of a node for a workload's instance.
+- **generation**: a number on an instance that goes up with each new placement, a restart included.
+- **index**: a position in the store's log, such as `1.48`, where a changeset was committed or a read was made: the store's recovery generation, then the position.
+
 ## What you need
 
 - The cluster from [the first page](getting-started.md), steps 1 to 3 at least. All the commands below run on that machine, in the folder that holds the unpacked bundle, unless a section says otherwise.
 - A place for data on that machine: a second disk that holds nothing, or room on the system disk for a file.
-- The application's declaration: the four files of `experiments/first-build/examples/tasks` in the public repository, `app.ts`, `images.json`, `tasks.ts` and `tasks-upgraded.ts`. The bundle does not carry them. Copy them to the machine, into a folder `tasks` beside the bundle.
+- The application's declaration: four files, `app.ts`, `images.json`, `tasks.ts` and `tasks-upgraded.ts`. The bundle carries them in `nextgen/examples/tasks`, from `experiments/first-build/examples/tasks` in the public repository. Copy them into a folder `tasks` beside the bundle, where the commands below look for them: `cp -r nextgen/examples/tasks tasks`.
 - For backups: a second machine to hold them, and a checkout of the repository on a computer that reaches it with `ssh`.
 - For another device: a machine with a browser, `curl` and `openssl` that reaches the cluster's machine.
 
@@ -76,7 +84,7 @@ The file is `/var/lib/nextgen-data/volumes.img`. It shares the system disk's spa
 - the workload `tasks`: the Vikunja server by digest, as `1000:1000`, port 3456, 256 MiB, its files on the volume `tasks-files`, a call to `tasks-db` declared, so it reaches the database by that name and reaches nothing else, and both of its secrets read from files;
 - the route `tasks`, at `tasks.home.internal`, with `certificate: "cluster"`, private and for the cluster's members, like the first page.
 
-The comment at the top of `app.ts` lists what it says that the application's own compose example does not.
+The comment at the top of `app.ts` lists what it says that the application's own compose example does not. Every field a kind takes, with its type, is in the file that `sudo nextgen types --tenant root/home --out types` writes, `types/kinds.d.ts`.
 
 The two secrets must be there before the workloads are applied, or plan refuses them. The cluster generates the values, and no one types or sees them:
 

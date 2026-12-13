@@ -18,6 +18,9 @@
 #   nextgen/runsc/             runsc and its sidecars (gvisor-bin/) at the gVisor release pinned in
 #                              scripts/stage4-vm.sh, from the release's gvisor.tar.bz2, checked
 #                              against its sha512 here, when the bundle is made
+#   nextgen/examples/tasks/    the application page's example, examples/tasks as it is: app.ts,
+#                              images.json, tasks.ts and tasks-upgraded.ts
+#                              (docs/an-application.md, "What you need")
 #   nextgen/RELEASE            the release, the commit, the architecture and the gVisor pin
 #   nextgen/SHA256SUMS         the SHA-256 of every other file, which install checks first
 #
@@ -75,6 +78,14 @@ done
 cp "$HERE/install" "$B/install" && chmod 755 "$B/install"
 cp "$HERE/first-run.json" "$B/lib/first-run.json" && chmod 644 "$B/lib/first-run.json"
 
+# The application page's example (docs/an-application.md, "What you need"): its four files, which
+# import only each other.
+mkdir -p "$B/examples/tasks"
+for f in app.ts images.json tasks.ts tasks-upgraded.ts; do
+	[ -f "$ROOT/examples/tasks/$f" ] || die "missing $ROOT/examples/tasks/$f"
+	cp "$ROOT/examples/tasks/$f" "$B/examples/tasks/$f" && chmod 644 "$B/examples/tasks/$f"
+done
+
 # runsc and its sidecars, from the pinned gVisor release, checked against its sha512.
 case $arch in amd64) garch=x86_64 ;; arm64) garch=aarch64 ;; esac
 G=$ROOT/bin/gvisor/$gv/$garch
@@ -112,4 +123,5 @@ fi
 mv -f "$out/$name.new" "$out/$name"
 size=$(wc -c <"$out/$name" | tr -d ' ')
 echo "bundle: $(printf '%s\n' "$list" | grep -c .) entries, $size bytes ($((size / 1024 / 1024)) MiB); the binary $(wc -c <"$B/bin/nextgen" | tr -d ' ') bytes"
+echo "bundle: it carries the application page's example as nextgen/examples/tasks: $(printf '%s\n' "$list" | sed -n 's|^nextgen/examples/tasks/||p' | tr '\n' ' ')"
 echo "$out/$name"

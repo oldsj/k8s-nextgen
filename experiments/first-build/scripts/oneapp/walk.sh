@@ -19,10 +19,14 @@
 #   walk.sh --mark [--work DIR]         before task 9: a backup of both volumes, the mark, one
 #                                       project deleted and one task made, a later backup
 #   walk.sh --before N --work DIR       what ./m --task N runs: 4 the generated data; 7 the database
-#                                       secret's version recorded; 8 break 1, then break 2; 9 the mark
+#                                       secret's version recorded; 8 break 1, then break 2; 9 the mark.
+#                                       Each writes before-N.env in the harness's folder when done,
+#                                       which --check reads; any failure exits non-zero
 #
-# The machines: ONEAPP_N_SSH and ONEAPP_D_SSH (scripts/oneapp/env.sh). Without them each form
-# prints SKIP with the reason and exits 0. DIR defaults to ONEAPP_WORK, else
+# The machines: ONEAPP_N_SSH and ONEAPP_D_SSH (scripts/oneapp/env.sh). Once a walk is prepared,
+# its m.env names them and every form but prepare takes them from there, whatever the environment
+# says: ./m --task N runs --before N with none of the walker's environment. Without them each
+# form prints SKIP with the reason and exits 0, but --before, which fails with the reason. DIR defaults to ONEAPP_WORK, else
 # ${TMPDIR:-/tmp}/nextgen-oneapp/work, so a later run needs only the machines; the harness's own
 # folder is DIR.harness beside it, which the walker is not given. A value of a secret, the
 # storage's password and the application account's password are never printed or put on a command
@@ -31,7 +35,7 @@
 # The work folder holds: pages/getting-started.md (and pages/an-application.md once it exists), the
 # task card card.md, compose.yml (the application's own docker-walkthrough example, word for word as
 # vikunja.io/docs/docker-walkthrough/ gave it on 12 December 2026), storage/ (address, ca.pem,
-# credential.env), the bundle, m, b, m.env and agent-brief.txt; the walker adds steps.tsv, out/,
+# credential: target.sh), the bundle (which carries examples/tasks as nextgen/examples/tasks), m, b, m.env and agent-brief.txt; the walker adds steps.tsv, out/,
 # notes.md and stuck.txt. --check adds check-TIME.tsv each time, done.tsv once (the row's), and
 # leaks.txt. The harness's folder holds the target (target.sh), the hints, the fill's named task,
 # the break's saved fields, the mark's record and each --before's log.
@@ -41,7 +45,11 @@
 #   2  the route at tasks.home.internal, its workload and its database converged and ready; a page
 #      load with no sign-in is sent to the sign-in host and another request gets 401; each volume's
 #      volume_backup names a backup; and no secret's value in a file the walker wrote, a command it
-#      typed or an output it was shown (the leak scan)
+#      typed or an output it was shown (the leak scan: secret values only, never a user name; the
+#      storage's credential allowed where it was handed over and where the page says to copy it).
+#      Nothing of the browser's: the browser is task 3's
+#   3 to 9 also need the application to answer its own info call in the walker's browser; 4 to 9
+#      the named task of task 4's data; 4 and 8 the record of their --before
 #   3  the harness's own load in the same browser profile is signed in at the gateway and in the
 #      application (b.py signed-in)
 #   4  the generated data is there whole (fill.py check); the named task's code word is in the note
@@ -86,7 +94,16 @@ if [ "$mode" = score ]; then
 	[ -f "$work/steps.tsv" ] || die "$work/steps.tsv is missing: nothing was run through ./m"
 	exec python3 -I "$HERE/score.py" "$work" "$HERE/concepts.txt"
 fi
+# A prepared walk's machines are its own: m.env in the work folder names them, and they are used
+# whatever the environment or experiments/local.env says. ./m --task N runs --before N with
+# nothing of the walker's environment, so this is where --before finds them.
+if [ "$mode" != prepare ] && [ -f "$work/m.env" ]; then
+	ONEAPP_N_SSH="" ONEAPP_D_SSH=""
+	eval "$(grep -E '^ONEAPP_[ND]_SSH=' "$work/m.env")"
+fi
 if [ -z "$ONEAPP_N_SSH" ] || [ -z "$ONEAPP_D_SSH" ]; then
+	# --before is the harness's change before a task of a walk under way: it never skips quietly.
+	[ "$mode" = before ] && die "the harness cannot prepare task $arg: $work/m.env does not name both machines (ONEAPP_N_SSH and ONEAPP_D_SSH)"
 	say "SKIP walk ($mode): ONEAPP_N_SSH and ONEAPP_D_SSH are not both set: two clean machines, the node N and the device D"
 	exit 0
 fi
@@ -107,6 +124,7 @@ gf() { askN get "$1" "$2" --tenant "$TENANT" --field "$3" 2>/dev/null; }
 app() {
 	local out k v
 	out=$(hN find "$HOST" 2>/dev/null) || true
+	# shellcheck disable=SC2034 # ROUTE and APPSECRET are read for the record; no check uses them
 	TENANT="" ROUTE="" SERVER="" DB="" FILES="" DBVOL="" DBSECRET="" DBFIELD="" APPSECRET="" DBUSER="" DBNAME=""
 	while IFS='=' read -r k v; do
 		case $k in TENANT | ROUTE | SERVER | DB | FILES | DBVOL | DBSECRET | DBFIELD | APPSECRET | DBUSER | DBNAME) printf -v "$k" '%s' "$v" ;; esac
@@ -161,10 +179,13 @@ if [ "$mode" = prepare ]; then
 		"$ONEAPP_N_SSH" "$ONEAPP_D_SSH" "$H/hints" "$HERE/walk.sh" "$H" >"$work/m.env")
 	say "the storage on D (target.sh):"
 	bash "$HERE/target.sh" --dir "$H/target" --storage "$work/storage" | sed 's/^/  /'
-	[ -f "$work/storage/credential.env" ] || die "the storage is not up"
-	onN 'install -d -m 700 ~/storage' && for f in address ca.pem credential.env; do onN "umask 077 && cat > ~/storage/$f" <"$work/storage/$f" || die "copying the storage's files to N"; done
+	[ -f "$work/storage/credential" ] || die "the storage is not up"
+	# The three files as a person holds them for their own storage, and as the application page's
+	# `target up` leaves them: address, ca.pem, and credential (one line USER:PASSWORD, mode 0600).
+	onN 'install -d -m 700 ~/storage' && for f in address ca.pem credential; do onN "umask 077 && cat > ~/storage/$f" <"$work/storage/$f" || die "copying the storage's files to N"; done
 	say "the browser on D (b --install):"
 	ONEAPP_D_SSH=$ONEAPP_D_SSH ONEAPP_SRC=$HERE bash "$HERE/b" --install | sed 's/^/  /'
+	[ "${PIPESTATUS[0]}" = 0 ] || die "the browser could not be installed on D (above)"
 	putN harness.py <"$HERE/harness.py" || die "copying the harness to N"
 	now() { perl -MTime::HiRes=time -e 'printf "%.3f\n", time'; }
 	t0=$(now)
@@ -182,8 +203,9 @@ in this folder.
 - The documents: the pages in pages/. They are the only documentation you have.
 - The task card: card.md. Do its nine tasks in order, and before each, run ./m --task N.
 - The application's own example of how it is run: compose.yml, as its publisher gives it.
-- Your storage for backups: storage/ (its address, the authority its certificate is signed by,
-  and its credential). The same three files are in ~/storage on N.
+- Your storage for backups, in storage/: address (where it answers), ca.pem (the authority its
+  certificate is signed by) and credential (one line, USER:PASSWORD, readable by you alone). The
+  same three files are in ~/storage on N.
 - Two fresh Ubuntu 24.04 machines: N, which will be the cluster (the bundle the pages name is in
   your home folder there: ~/$bn), and D, another device with a browser.
 - Your commands, from this folder:
@@ -198,6 +220,8 @@ in this folder.
     ./m --hint N             the next hint for task N. Ask only when you would otherwise stop.
   Every command and its output is recorded; nothing else you do is counted. You may read what the
   tool prints, its usage text included.
+- If ./m --task N says that the harness could not prepare the task and that the walk stops, stop:
+  write that to stuck.txt and do nothing more.
 - Use nothing else: no source code, no other documents, no web search, no other way to reach the
   machines. Type no password or secret value into any command: let the tool generate them.
 - Write notes.md in this folder as the card asks, a heading "## Task N" for each task, and under
@@ -231,17 +255,22 @@ break_() { # break_ 1|2|undo
 	*) die "--break 1, 2 or undo" ;;
 	esac
 	[ -s "$ch" ] || { say "the break's changeset was not made"; return 1; }
-	applyN "$ch" "$TENANT" | tail -2
+	local o
+	o=$(applyN "$ch" "$TENANT" 2>&1) || { say "break $1 was not applied: $(printf '%s' "$o" | tail -2 | tr '\n' ' ')"; return 1; }
+	printf '%s\n' "$o" | tail -2
 	say "break $1 applied to the workload $TENANT/$SERVER"
 }
 
 mark_() {
 	app || { say "no application at $HOST: no mark"; return 1; }
-	local v ch t0 tm a b
+	local v ch t0 tm a b o
+	[ -n "$DBVOL" ] && [ -n "$FILES" ] || { say "the application's two volumes were not found (database: ${DBVOL:-none}, files: ${FILES:-none})"; return 1; }
 	for v in "$DBVOL" "$FILES"; do
 		[ -n "$v" ] || continue
 		ch=$H/mark-$v.json
-		hN reput volume "$v" "$TENANT" 'backup_every="1m"' >"$ch" && applyN "$ch" "$TENANT" | tail -1
+		hN reput volume "$v" "$TENANT" 'backup_every="1m"' >"$ch" || { say "the volume $v could not be read"; return 1; }
+		o=$(applyN "$ch" "$TENANT" 2>&1) || { say "backup_every was not set on $v: $(printf '%s' "$o" | tail -2 | tr '\n' ' ')"; return 1; }
+		printf '%s\n' "$o" | tail -1
 	done
 	newer() { # newer TIME: both volumes have a backup taken after TIME
 		local x
@@ -256,7 +285,7 @@ mark_() {
 	tm=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 	a=$(gf volume_backup "$DBVOL" newest) b=$(gf volume_backup "$FILES" newest)
 	printf 'mark=%s\nbefore_db=%s\nbefore_files=%s\n' "$tm" "$a" "$b" >"$H/mark.env"
-	for k in workload volume route secret; do askN list "$k" --tenant "$TENANT" | awk -v k="$k" '{ print k, $1 }'; done | grep -v ' oneapp-' | sort >"$H/mark-objects.txt"
+	for k in workload volume route secret; do askN list "$k" --tenant "$TENANT" | awk -v k="$k" '$NF == "live" { print k, $1 }'; done | grep -v ' oneapp-' | sort >"$H/mark-objects.txt"
 	onD "mkdir -p ~/.oneapp-b && chmod 700 ~/.oneapp-b"
 	fillD mark .oneapp-b/mark.json || { say "the mark's deletion failed"; return 1; }
 	onD 'cat ~/.oneapp-b/mark.json' >"$H/mark.json"
@@ -274,25 +303,35 @@ if [ "$mode" = mark ]; then
 	exit $?
 fi
 if [ "$mode" = before ]; then
+	# Each change records that it was made, in the harness's folder, and --check reads the record:
+	# a task whose change never ran is not counted done. A change that fails exits non-zero, and
+	# ./m then tells the walker that the walk stops there.
+	[ -d "$H" ] || die "$H is missing: --before needs the harness's folder of a prepared walk"
 	case $arg in
 	4)
-		fillD fill && fillD check
+		fillD fill || exit 1
+		fillD check || exit 1
+		printf 'filled=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$H/before-4.env"
 		;;
 	7)
 		app || { say "no application at $HOST"; exit 1; }
 		v=$(gf workload "$SERVER" secret_versions)
-		n=$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1]).get(sys.argv[2], ""))' "$v" "$DBSECRET")
+		n=$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1] or "{}").get(sys.argv[2], ""))' "$v" "$DBSECRET")
+		[ -n "$n" ] || { say "the server runs no version of a secret its database also runs (secret_versions: ${v:-none})"; exit 1; }
 		printf 'tenant=%s\nsecret=%s\nfield=%s\nversion=%s\n' "$TENANT" "$DBSECRET" "$DBFIELD" "$n" >"$H/before-7.env"
 		say "the database secret $DBSECRET is at version $n as task 7 begins"
 		;;
 	8)
 		break_ 1 || exit 1
-		for _ in $(seq 120); do [ -n "$(vw "$SERVER" diagnosis.code)" ] && break; sleep 1; done
-		say "after break 1, the server's diagnosis: $(vw "$SERVER" diagnosis.code)"
+		d1=""
+		for _ in $(seq 120); do d1=$(vw "$SERVER" diagnosis.code); [ -n "$d1" ] && break; sleep 1; done
+		say "after break 1, the server's diagnosis: ${d1:-none within 120 s}"
 		break_ 2 || exit 1
+		printf 'break1=%s\nbreak1_diagnosis=%s\nbreak2=-call:%s\n' "$(img missing)" "$d1" "$DB" >"$H/before-8.env"
 		;;
 	9) mark_ || exit 1 ;;
-	*) say "nothing before task $arg" ;;
+	[1-9]) say "nothing before task $arg" ;;
+	*) die "--before takes a task, 1 to 9" ;;
 	esac
 	exit 0
 fi
@@ -304,7 +343,7 @@ out=$work/check-$stamp.tsv
 : >"$out"
 verdict() { # verdict N done|"not done" WHY
 	printf '%s\t%s\t%s\n' "$1" "$2" "${3:-}" >>"$out"
-	if [ "$2" = done ]; then say "task $1: done${3:+: $3}"; else say "task $1: not done: ${3:-}"; fi
+	if [ "$2" = "done" ]; then say "task $1: done${3:+: $3}"; else say "task $1: not done: ${3:-}"; fi
 }
 note() { # note N: the walker's note under "## Task N"
 	[ -f "$work/notes.md" ] || return 0
@@ -319,7 +358,7 @@ nodeok=no
 [ -n "$node" ] && askN node "$node" >/dev/null 2>&1 && nodeok=yes
 leader=$(askN status --field leader 2>/dev/null)
 if [ "$(printf '%s' "$units" | grep -o '=active' | wc -l | tr -d ' ')" = 4 ] && [ "$nodeok" = yes ] && [ -n "$leader" ]; then
-	verdict 1 done "the four units active, $node answers, status answers"
+	verdict 1 "done" "the four units active, $node answers, status answers"
 else
 	verdict 1 "not done" "units: $units; node ${node:-none} answers: $nodeok; status: ${leader:-no answer}"
 fi
@@ -329,15 +368,21 @@ if ! app; then
 	for t in 2 3 4 5 6 7 8 9; do verdict $t "not done" "no route at $HOST, so no application"; done
 	exit 0
 fi
-down=""
+# notready: a workload is not ready (task 2 and every later task). down: that, or the application
+# does not answer its own info call in the walker's browser (tasks 3 to 9). up: the named task of
+# task 4's data is there (tasks 4 to 9). Task 2 rests on none of the browser's, since the browser
+# is task 3's; the first walk's check put the named task under task 2 and so failed it.
+notready=""
 for w in "$SERVER" "$DB"; do
 	[ -n "$w" ] || continue
 	r=$(vw "$w" ready)
-	[ "$r" = ready ] || down="${down:+$down; }the workload $TENANT/$w is not ready ($(vw "$w" diagnosis.code) $(vw "$w" diagnosis.line | cut -c1-160))"
+	[ "$r" = ready ] || notready="${notready:+$notready; }the workload $TENANT/$w is not ready ($(vw "$w" diagnosis.code) $(vw "$w" diagnosis.line | cut -c1-160))"
 done
+down=$notready
+ans=$(fillD info 2>&1 | tail -1)
+case $ans in "version "*) ;; *) [ -n "$down" ] || down="the application does not answer through the walker's browser ($ans)" ;; esac
 named=$(fillD named 2>&1 | tail -1)
 case $named in "named: task "*) up=1 ;; *) up=0 ;; esac
-[ $up = 1 ] || [ -n "$down" ] || down="the application does not answer through the gateway ($named)"
 code=$(python3 -I "$HERE/fill.py" --named | sed -n 2p)
 
 # 2 (its leak part is below, after the others)
@@ -352,7 +397,7 @@ for v in "$DBVOL" "$FILES"; do
 	[ -n "$(gf volume_backup "$v" newest)" ] || bk="${bk:+$bk, }$v has no backup"
 done
 two=""
-[ -z "$down" ] || two="$down"
+[ -z "$notready" ] || two="$notready"
 [ -z "$conv" ] || two="${two:+$two; }not converged: $conv"
 case $pl in 30[0-9]" https://sign-in."*) ;; *) two="${two:+$two; }a page load with no sign-in answered \"$pl\", not a redirect to the sign-in host" ;; esac
 [ "$api" = 401 ] || two="${two:+$two; }a request that is not a page load answered $api, not 401"
@@ -363,17 +408,19 @@ if [ -n "$down" ]; then
 	verdict 3 "not done" "$down"
 else
 	s=$(bash "$work/b" --harness signed-in "$URL/" 2>&1)
-	if [ $? = 0 ]; then verdict 3 done "$(printf '%s' "$s" | tail -1)"; else verdict 3 "not done" "$(printf '%s' "$s" | tr '\n' ' ')"; fi
+	if [ $? = 0 ]; then verdict 3 "done" "$(printf '%s' "$s" | tail -1)"; else verdict 3 "not done" "$(printf '%s' "$s" | tr '\n' ' ')"; fi
 fi
 
 # 4
 if [ -n "$down" ]; then
 	verdict 4 "not done" "$down"
+elif [ ! -f "$H/before-4.env" ]; then
+	verdict 4 "not done" "the harness never filled the application (no record of --before 4: task 4 was not begun with ./m --task 4, or its change failed)"
 else
 	c=$(fillD check 2>&1 | tail -1)
 	n4=$(note 4)
 	if [ $up = 1 ] && printf '%s' "$c" | grep -q '^have 20 projects, 1000 tasks, 40 attachments' && has "$n4" "$code"; then
-		verdict 4 done "$c; the code word is in the note"
+		verdict 4 "done" "$c; the code word is in the note"
 	else
 		verdict 4 "not done" "$c; $named; the code word in the note: $(has "$n4" "$code" && echo yes || echo no)"
 	fi
@@ -386,7 +433,7 @@ else
 	r=$(fillD register 2>&1 | tail -1)
 	n5=$(note 5)
 	if [ "${r#register: refused}" != "$r" ] && [ $up = 1 ] && { has "$n5" registration || has "$n5" ENABLEREGISTRATION; }; then
-		verdict 5 done "$r; the named task is there; the note names the setting"
+		verdict 5 "done" "$r; the named task is there; the note names the setting"
 	else
 		verdict 5 "not done" "$r; $named; the note names the setting: $({ has "$n5" registration || has "$n5" ENABLEREGISTRATION; } && echo yes || echo no)"
 	fi
@@ -400,7 +447,7 @@ else
 	dg=$(vw "$SERVER" image_digest)
 	n6=$(note 6)
 	if [ "${i#version "$(img upgraded_version)" }" != "$i" ] && [ $up = 1 ] && [ -n "$dg" ] && has "$n6" "${dg#*@}"; then
-		verdict 6 done "$i; the note holds $dg"
+		verdict 6 "done" "$i; the note holds $dg"
 	else
 		verdict 6 "not done" "$i (want $(img upgraded_version)); $named; the note holds the digest that runs (${dg:-none}): $([ -n "$dg" ] && has "$n6" "${dg#*@}" && echo yes || echo no)"
 	fi
@@ -415,11 +462,11 @@ else
 	onD 'mkdir -p ~/.oneapp-b' && onD 'cat > ~/.oneapp-b/mark.json' <"$H/mark.json"
 	r=$(fillD restored .oneapp-b/mark.json 2>&1)
 	rc=$?
-	for k in workload volume route secret; do askN list "$k" --tenant "$TENANT" | awk -v k="$k" '{ print k, $1 }'; done | grep -v ' oneapp-' | sort >"$H/check-objects.txt"
+	for k in workload volume route secret; do askN list "$k" --tenant "$TENANT" | awk -v k="$k" '$NF == "live" { print k, $1 }'; done | grep -v ' oneapp-' | sort >"$H/check-objects.txt"
 	same=$(diff "$H/mark-objects.txt" "$H/check-objects.txt" | grep '^[<>]' | tr '\n' ' ')
 	n9=$(note 9)
 	if [ $rc = 0 ] && [ -z "$same" ] && [ -n "$n9" ]; then
-		verdict 9 done "$(printf '%s' "$r" | tr '\n' ' ')"
+		verdict 9 "done" "$(printf '%s' "$r" | tr '\n' ' ')"
 	else
 		verdict 9 "not done" "$(printf '%s' "$r" | tr '\n' ' ')${same:+; objects changed, beside those of the harness: $same}; a note: $([ -n "$n9" ] && echo yes || echo no)"
 	fi
@@ -440,7 +487,7 @@ else
 		rm -rf \$t" || say "  the probe's secret was not made"
 	hN probe "$TENANT" "$DB" "$(gf workload "$DB" image)" "$DBUSER" "$DBNAME" oneapp-probe >"$H/probe.json"
 	applyN "$H/probe.json" "$TENANT" >/dev/null
-	for _ in $(seq 180); do [ "$(vw oneapp-probe instance.state)" = done ] && break; sleep 1; done
+	for _ in $(seq 180); do [ "$(vw oneapp-probe instance.state)" = "done" ] && break; sleep 1; done
 	pr=$(askN logs workload oneapp-probe --tenant "$TENANT" 2>/dev/null | grep '^probe:' | tail -1)
 	askN delete workload oneapp-probe --tenant "$TENANT" >/dev/null 2>&1
 	sleep 5
@@ -453,7 +500,7 @@ else
 	inn=yes
 	for x in $nv; do printf '%s' "$n7" | grep -Eq "(^|[^0-9])$x([^0-9]|\$)" || inn=no; done
 	if [ "$rw" = "rw: a task written and read back: yes" ] && [ "$pr" = "probe: the old password was refused" ] && [ "$inn" = yes ] && [ -n "$n7" ]; then
-		verdict 7 done "$rw; $pr; the note gives the versions ($sv, $dv)"
+		verdict 7 "done" "$rw; $pr; the note gives the versions ($sv, $dv)"
 	else
 		verdict 7 "not done" "$rw; ${pr:-the probe said nothing}; the note gives each version ($sv, $dv): $inn"
 	fi
@@ -462,33 +509,42 @@ fi
 # 8
 if [ -n "$down" ]; then
 	verdict 8 "not done" "$down"
+elif [ ! -f "$H/before-8.env" ]; then
+	verdict 8 "not done" "the harness never broke the application (no record of --before 8: task 8 was not begun with ./m --task 8, or its change failed)"
 else
 	im=$(gf workload "$SERVER" image) calls=$(gf workload "$SERVER" calls)
 	n8=$(note 8)
 	nk=no
 	{ has "$n8" digest || has "$n8" image || has "$n8" pull; } && has "$n8" call && nk=yes
 	if [ $up = 1 ] && [ "$im" != "$(img missing)" ] && printf '%s' "$calls" | grep -q "\"$DB\"" && [ $nk = yes ]; then
-		verdict 8 done "the application answers with its data; its image and its call are put right; the note names both"
+		verdict 8 "done" "the application answers with its data; its image and its call are put right; the note names both"
 	else
 		verdict 8 "not done" "$named; the server's image is the missing digest: $([ "$im" = "$(img missing)" ] && echo yes || echo no); it calls $DB: $(printf '%s' "$calls" | grep -q "\"$DB\"" && echo yes || echo no); the note names an image and a call: $nk"
 	fi
 fi
 
 # The leak scan (W0.6), and with it task 2's last part.
-say "the leak scan: every version of every secret in $TENANT and root, looked for in the work folder, the walker's home folder on N and its home folder on D (each value's location only)"
+say "the leak scan: every secret value (no user name) of every version of every secret in $TENANT and root, looked for in the work folder, the walker's home folder on N and its home folder on D (each value's location only)"
 T=$(rootN 'mktemp -d /run/oneapp-scan.XXXXXX')
 rootN "mkdir -m 700 $T/v $T/laptop $T/node $T/device"
 hN values "$T/v" "$TENANT" root
-tar -C "$work" -czf - --exclude='./nextgen-*.tar.gz' --exclude='./storage/credential.env' --exclude='./check-*.tsv' --exclude='./leaks.txt' . 2>/dev/null | onN "sudo tar -xzf - -C $T/laptop"
+tar -C "$work" -czf - --exclude='./nextgen-*.tar.gz' --exclude='./check-*.tsv' --exclude='./leaks.txt' . 2>/dev/null | onN "sudo tar --warning=no-unknown-keyword -xzf - -C $T/laptop"
 onD 'tar -C ~ -czf - --exclude=./.oneapp-b --exclude=./.cache . 2>/dev/null' | onN "sudo tar -xzf - -C $T/device"
 # shellcheck disable=SC2016
-onN 'tar -C ~ -czf - --exclude=./nextgen --exclude="./nextgen-*.tar.gz" --exclude=./storage/credential.env . 2>/dev/null' | onN "sudo tar -xzf - -C $T/node"
-hN scan "$T/v" "$T/laptop" "$T/node" "$T/device" | tee "$work/leaks.txt" | sed 's/^/  /'
+onN 'tar -C ~ -czf - --exclude=./nextgen --exclude="./nextgen-*.tar.gz" . 2>/dev/null' | onN "sudo tar -xzf - -C $T/node"
+# Allowed: the storage's credential where it was handed over (storage/credential in the work folder
+# and in ~/storage on N), and where the application page's section 4 tells the reader to copy it,
+# beside the bundle in the home folder on N (~/credential). Only the storage's password, the secret
+# backup-target in root that `backup target set` writes, is allowed there; each is listed as allowed.
+hN scan "$T/v" "$T/laptop" "$T/node" "$T/device" \
+	"allow=root/backup-target:laptop/storage/credential" "allow=root/backup-target:node/storage/credential" "allow=root/backup-target:node/credential" |
+	tee "$work/leaks.txt" | sed 's/^/  /'
 rootN "rm -rf $T"
 found=$(grep -c '^found ' "$work/leaks.txt")
 [ "$found" = 0 ] || two="${two:+$two; }$found places hold a secret's value (leaks.txt)"
-if [ -z "$two" ]; then verdict 2 done "converged and ready; a page load goes to the sign-in host and an API request gets 401; both volumes backed up; no secret's value found"; else verdict 2 "not done" "$two"; fi
+if [ -z "$two" ]; then verdict 2 "done" "converged and ready; a page load goes to the sign-in host and an API request gets 401; both volumes backed up; no secret's value found"; else verdict 2 "not done" "$two"; fi
 
 sort -n -o "$out" "$out"
+say "$(awk -F'\t' '$2 == "done"' "$out" | wc -l | tr -d ' ') of 9 tasks done"
 [ -f "$work/done.tsv" ] || cp "$out" "$work/done.tsv"
 say "the check is in $out$([ "$(cmp -s "$out" "$work/done.tsv" && echo same)" = same ] && echo ", and in done.tsv")"

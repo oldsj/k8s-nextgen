@@ -1,6 +1,6 @@
 // The walk's application (plans/one-application.md, "The application" and slice W0): a public
 // to-do list, its server and its Postgres, two volumes, two generated secrets, one private
-// route. The harness's own declaration: the walker never sees it. tasks.ts and
+// route. The application page's example: the bundle carries it and a reader copies it. tasks.ts and
 // tasks-upgraded.ts declare it with one image or the other; scripts/oneapp uses it for W0.0,
 // the hints and the checks.
 //

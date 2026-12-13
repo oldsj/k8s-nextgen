@@ -125,6 +125,23 @@ if [ "$got" = "$want" ] && [ "$outs" = "$(grep -vc '^#' "$st")" ] && [ "$(head -
 else
 	fail "W0.self ./m's lines: got [$got] want [$want], outputs $outs"
 fi
+# ./m --task N when the harness cannot make its change: with no harness named, and with a harness
+# named whose machines m.env leaves empty. Each prints the stop line and exits non-zero; the
+# harness's own log says why. The walk's m.env wins over the environment.
+mkdir -p "$T/m2" "$T/m2.harness" "$T/m3" && cp "$OA/m" "$T/m2/m" && cp "$OA/m" "$T/m3/m"
+printf 'ONEAPP_N_SSH=\nONEAPP_D_SSH=\nONEAPP_HINTS=%q\nONEAPP_WALK=%q\nONEAPP_HARNESS=%q\n' "$OA/hints" "$OA/walk.sh" "$T/m2.harness" >"$T/m2/m.env"
+printf 'ONEAPP_HINTS=%q\n' "$OA/hints" >"$T/m3/m.env"
+o2=$(cd "$T/m2" && ONEAPP_N_SSH="false" ONEAPP_D_SSH="false" bash ./m --task 4 2>&1) && r2=0 || r2=$?
+o3=$(cd "$T/m3" && bash ./m --task 9 2>&1) && r3=0 || r3=$?
+l2=$(cat "$T/m2.harness/before-4.log" 2>/dev/null)
+x2=$(awk -F'\t' '!/^#/ { print $5 }' "$T/m2/steps.tsv" 2>/dev/null) x3=$(awk -F'\t' '!/^#/ { print $5 }' "$T/m3/steps.tsv" 2>/dev/null)
+if [ "$r2" != 0 ] && [ "$r3" != 0 ] && [ "$x2" = "$r2" ] && [ "$x3" = "$r3" ] &&
+	printf '%s' "$o2" | grep -q 'could not prepare task 4, so the walk stops here' && printf '%s' "$o3" | grep -q 'could not prepare task 9, so the walk stops here' &&
+	printf '%s' "$l2" | grep -q 'does not name both machines'; then
+	pass "W0.self ./m --task N says the walk stops and exits non-zero when the harness cannot make its change (exit $r2 with a harness whose m.env names no machines, though the environment does; exit $r3 with none named); steps.tsv keeps the exit"
+else
+	fail "W0.self ./m --task N when the harness cannot prepare: exits $r2 and $r3 (steps.tsv: $x2, $x3); outputs [$o2] [$o3]; the harness's log [$l2]"
+fi
 nohint=""
 for k in 1 2 3 4 5 6 7 8 9; do
 	f=$OA/hints/$k.md

@@ -2435,3 +2435,92 @@ The time given to restic was taken out, and restic's own time recorded again: `c
 - The retry for room when lvcreate itself refuses, rather than the check before it.
 - The second restore's sentence on a machine, and the old words run; the case where both restores pass admission is above.
 - The independent check's other attacks, not run again on the fixed build.
+
+## Build log: the first walk, and the harness mended
+
+### The first walk
+
+The first walk was a fresh agent's, on two real test machines, through the harness of slice W0. By its own account it did tasks 1, 2, 3, 5, 6 and 7, in 49 commands with 5 hints; tasks 4, 8 and 9 stopped it. The harness's check said 1 of 9. The harness was at fault more than the product:
+
+- `./m --task N` did nothing for tasks 4, 8 and 9 and told nobody. The machines had been given to the runner in its environment; `m` does not pass the walker's environment to `walk.sh --before`, which then printed SKIP to its log and exited 0. The walk's `--before` steps and its check had never run on machines.
+- The check's leak scan counted the storage's user name as a secret's value, and counted the credential file where the application page tells the reader to copy it.
+- The check put the named task of task 4's data under task 2, so task 2 could not be done before task 4.
+- The application page's four example files were not in the bundle. The walker wrote its own declaration from `nextgen types`, which no page names; most of its 31 guesses were there.
+- The storage was handed over as `credential.env`, a shape the page's `backup target set --credential` does not take.
+
+The walker's other friction, real and for the pages: words defined on no page (generation, changeset, outcome, index, and the codes W0302 and E0103); `--plan` on some commands against `plan -f` for a declaration; the store's own backup started with `systemctl`.
+
+### What changed
+
+- **The bundle** (`scripts/first/bundle.sh`) carries the application page's example as `nextgen/examples/tasks/`: app.ts, images.json, tasks.ts and tasks-upgraded.ts. Its header and its listing say so. The application page says to copy it from the bundle with `cp -r nextgen/examples/tasks tasks`; the first page's list of what the bundle holds names it.
+- **`./m --task N`** runs `walk.sh --before N` with the work folder's own machines, from `m.env`, and none of the walker's environment. Every mode of `walk.sh` but prepare reads the machines from a prepared walk's `m.env`, whatever the environment says. `--before` with no machines, or a change that fails, exits non-zero, and `m` prints one line: the harness could not prepare the task, so the walk stops here; write that to stuck.txt and do nothing more. The step is recorded with its exit. A task with no change prints "nothing before task N"; anything that is not a task from 1 to 9 is refused.
+- **Each change records itself.** `--before 4` writes `before-4.env` after the fill and the fill's own check; `--before 7` refuses when the server runs no version of the database secret; `--before 8` checks each break's apply and records both breaks and the first break's diagnosis; the mark checks every apply and needs both volumes. The check reads `before-4.env` and `before-8.env`: a task whose change never ran is not done.
+- **The storage** is handed over as `target up` leaves it on the application page: `address`, `ca.pem` and `credential`, one line USER:PASSWORD, mode 0600, in `storage/` and in `~/storage` on N. The walker's brief describes the three files.
+- **The check's scan** (`harness.py scan`) looks only for secret values: a field named like a user name is not looked for, nor a value shorter than 12 characters. It takes `allow=SECRET:PLACE`, and the check allows the storage's password in `storage/credential` on the laptop and on N and in `~/credential` on N, where the page says to copy it; each is printed as allowed, and the summary counts them.
+- **The done-conditions**, read again against "The walk" above. Task 2 rests on the workloads being ready and on nothing of the browser's, which is task 3's. Tasks 3 to 9 need the application to answer its own info call in the walker's browser, and 4 to 9 the named task of task 4's data. Found in my walk: after a restore, the volumes set aside are listed as retired beside the new ones, and the check counted them as objects the walker changed, so task 9 could never be done after a real restore. The objects at the mark and at the check are now the live ones. The check ends with a line "N of 9 tasks done".
+- **The hints.** 2.3 copies the example from the bundle; 2.7 gives `backup target set` with the three files. 4.1 said `./b fill Search` finds a task, and `./b` does not reach the application's search box. 4.1 now opens the projects from the home page, and a new 4.2 says how the fill dealt the tasks to the projects.
+- **A step of W0** (`scripts/one-application.d/walk.sh`, W0.self) runs `./m --task 4` with a harness whose `m.env` names no machines, and `./m --task 9` with no harness: both exit non-zero, print the stop line and keep the exit in steps.tsv. Its break: the `--before` refusal taken out, and the step fails with the first walk's symptom, exit 0 and the log's SKIP.
+- **Smaller.** The check's copy of the work folder to N no longer prints GNU tar's warning for each of the laptop's extended attributes. The changed scripts are clean under shellcheck at warning severity.
+- **The pages.** The application page names `sudo nextgen types --tenant root/home --out types`, which writes `types/kinds.d.ts`, in one sentence where it describes the declaration, and gives five words in a short list (changeset, outcome, placement, generation, index) with a pointer to the glossary.
+
+### My walk
+
+I walked the nine tasks myself, by the same harness on two real test machines (`N` with an 8 GiB second disk, and `D`), with the pages' commands only, from a prepared work folder and through `./m` and `./b`. I knew the harness and the pages, so the counts are not a newcomer's and are not to be set beside the first walk's. The check: **9 of 9 tasks done.** The table, from `walk.sh --score`, without its two columns of minutes:
+
+| Task | Done | Commands | Files | Copied | Retries | Guesses | Looks | Hints | Concepts | Details | Manual |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | done | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 0 |
+| 2 | done | 10 | 1 | 0 | 1 | 5 | 0 | 0 | 7 | 0 | 0 |
+| 3 | done | 6 | 1 | 2 | 0 | 3 | 0 | 0 | 6 | 0 | 3 |
+| 4 | done | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 5 | done | 3 | 1 | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 0 |
+| 6 | done | 5 | 0 | 0 | 0 | 1 | 0 | 0 | 3 | 0 | 0 |
+| 7 | done | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 8 | done | 6 | 0 | 0 | 2 | 2 | 0 | 0 | 2 | 0 | 0 |
+| 9 | done | 7 | 0 | 2 | 2 | 2 | 1 | 0 | 1 | 0 | 1 |
+| total | 9 of 9 | 42 | 3 | 4 | 5 | 16 | 1 | 0 | 19 | 0 | 4 |
+
+No hint taken and no implementation detail typed. The browser's own steps (`./b`) are not counted as commands, which is why task 4 shows none.
+
+The check was run once before the fix to task 9's objects and said 8 of 9. Its `done.tsv` and `walk.md`, which the check writes only once, were removed and the check run again.
+
+### The faults found in each `--before`
+
+- **4**: none. The fill made 20 projects, 1,000 tasks and 40 attachments, and its own check agreed. The hint for finding the named task was wrong (above).
+- **7**: none. It recorded version 1.
+- **8**: none. Both breaks applied, and the first's diagnosis, R0101, was recorded.
+- **9**: none in the mark. The fault was in the check after it: the retired volumes were counted (above).
+
+### The break
+
+`--before 4` made to do nothing (its case renamed, so a task 4 falls to "nothing before task 4") and its record taken away: `./m --task 4` exits 0 with "nothing before task 4", and the check says "task 4: not done: the harness never filled the application" and 8 of 9. Restored, with the record the real `--before 4` had written, and the check says 9 of 9.
+
+### The product, as the walk met it
+
+- After a restore, the server exited once on its first start, R0102, while its database started, and was then ready; `problems` showed the code until then. The restore lifts both holds at once and orders no start.
+- After a restore, `plan -f` of the unchanged declaration shows each volume's `from_backup` going from the backup's identifier to empty: a change the reader did not make. What applying it does was not tried.
+- The second break of task 8, the server's call removed, opens no diagnosis: `problems` names only the image. It is found by planning the declaration again with `plan -f`, which shows `calls` coming back.
+- `explain workload` after task 8 prints about ninety lines, nine of them "missing: no counted report about generation N", one for each generation before the last.
+- Listed, not changed: friction (d), `--plan` on `secret generate` and `volume restore` but `plan -f` for a declaration, where `apply --plan` is a usage error; friction (e), the store's own backup started with `systemctl start nextgen-backup.service`.
+
+### What is left
+
+- The second walk, by a fresh agent on the mended harness.
+- `examples/tasks/app.ts`'s header still says the walker never sees it; it is in the bundle now.
+- `./b fill` by the label "Email address" found no field on the application's register page; by the field's name, `email`, it did. Not looked into.
+- The mark sets both volumes to a backup every minute and nothing sets them back; a walk that applies the declaration after task 9 sees `backup_every` go back to its default.
+
+### New: for the owner to overturn
+
+- **Code.** A prepared walk's `m.env` wins over the environment in every mode but prepare.
+- **Code.** The scan leaves out a field named like a user name and any value under 12 characters; generated values are 32.
+- **Code.** The storage's password is allowed in three places: `storage/credential` on the laptop and on N, and `~/credential` on N. Anywhere else it is a leak.
+- **Code.** Task 9's check compares live objects only, so a volume set aside by a restore is not counted as the walker's change.
+- **Design.** Hint 4.2 gives how the fill dealt the tasks, a fact of the harness, since the application's search is out of `./b`'s reach.
+
+### Not verified
+
+- One walk, by the builder, on one machine size; not a fresh reader.
+- The stop line read by a fresh walker after a real failure of a `--before` on machines; only W0.self shows it, on the laptop.
+- Hints 4.1 and 4.2 as a walker would take them; they are what I did.
+- `--warning=no-unknown-keyword` needs GNU tar on N; the check needs a Linux node anyway.

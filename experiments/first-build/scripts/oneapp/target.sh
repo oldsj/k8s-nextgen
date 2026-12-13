@@ -11,8 +11,9 @@
 #                    server's certificate, the credential); the harness's, never the walker's
 #   WORK/storage     address  the repository's address, https://ADDRESS:8000/cluster
 #                    ca.pem   the authority that signed the server's certificate
-#                    credential.env  two lines, username=... and password=..., the form
-#                             `nextgen secret import NAME --env-file FILE` reads
+#                    credential  one line, USER:PASSWORD, mode 0600: the file the application
+#                             page's `target up` leaves for a person and `nextgen backup target
+#                             set --credential` reads
 #
 # The machine is ONEAPP_D_SSH (scripts/oneapp/env.sh), a prefix of the form "ssh [-F CONFIG] HOST",
 # since backup-target.sh takes a host alias and a configuration file. The device's address, as
@@ -52,6 +53,7 @@ port=$(sed -n 's/^PORT=//p' "$DIR/target.env")
 	user=$(cut -d: -f1 "$DIR/credential")
 	printf 'https://%s:%s/%s\n' "$addr" "${port:-8000}" "$user" >"$STORAGE/address"
 	cp "$DIR/ca.pem" "$STORAGE/ca.pem"
-	{ printf 'username='; cut -d: -f1 "$DIR/credential" | tr -d '\n'; printf '\npassword='; cut -d: -f2- "$DIR/credential" | tr -d '\n'; printf '\n'; } >"$STORAGE/credential.env"
+	cp "$DIR/credential" "$STORAGE/credential"
+	chmod 600 "$STORAGE/credential"
 ) || die "writing $STORAGE"
-echo "target.sh: the storage is up on the device; the walker's three files are in $STORAGE (address, ca.pem, credential.env)"
+echo "target.sh: the storage is up on the device; the walker's three files are in $STORAGE (address, ca.pem, credential)"

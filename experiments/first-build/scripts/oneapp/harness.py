@@ -11,8 +11,14 @@ scripts/oneapp/walk.sh copies it to the node and runs it there as root; none of 
                                                  every version of every field of every secret in
                                                  those tenants, one file each in OUTDIR; prints
                                                  only how many
-    python3 -I harness.py scan VALUESDIR DIR...  every file under each DIR that holds one of the
-                                                 values: prints where, never what
+    python3 -I harness.py scan VALUESDIR DIR... [allow=TENANT/SECRET:PLACE]...
+                                                 every file under each DIR that holds one of the
+                                                 values: prints where, never what; a value of
+                                                 SECRET in the file PLACE (DIR's own name, then
+                                                 the path in it) is printed as allowed, not found
+
+values leaves out a field that names an account (user, username, login, ...): a user name is not
+a secret. scan leaves out a value shorter than 12 bytes, which would match by chance.
 
 The tool is called as NX (default nextgen) with the words in NX_AT after each command, such as
 "--dir /var/lib/nextgen/server"; the token is NEXTGEN_TOKEN's. Nothing a secret holds is printed.
@@ -38,6 +44,12 @@ import sys
 NX = os.environ.get("NX", "nextgen")
 AT = os.environ.get("NX_AT", "").split()
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
+# A field that names an account, not a secret: never looked for (the storage's user, "cluster",
+# matched by chance in the declaration's files and the storage's address in the first walk).
+USERNAME = re.compile(r"^(?:user|username|user_name|login|account)$", re.I)
+# A value shorter than this is not looked for: it would match by chance. Every value the walk's
+# cluster generates is 32 characters, and the storage's password is 32 less any / + = removed.
+MIN_SECRET = 12
 
 
 def nx(*args, check=True):
@@ -193,6 +205,8 @@ def values(outdir, tenants_):
                 continue
             for v in show.get("versions") or []:
                 for fld in v.get("fields") or []:
+                    if USERNAME.match(fld):
+                        continue  # a user name is not a secret, and a short one matches by chance
                     p = subprocess.run([NX, "secret", "reveal", s["name"], fld, "--tenant", t, "--version", str(v["n"]), *AT], capture_output=True)
                     if p.returncode != 0 or not p.stdout:
                         continue
@@ -208,15 +222,23 @@ def values(outdir, tenants_):
     return 0
 
 
-def scan(valdir, dirs):
+def scan(valdir, args):
+    dirs = [a for a in args if not a.startswith("allow=")]
+    # allow=SECRET:PLACE: the values of the secret SECRET (TENANT/NAME) are allowed in the file
+    # PLACE, written as the scan prints a place (the folder's own name, then the path in it).
+    allow = []
+    for a in args:
+        if a.startswith("allow="):
+            sec, _, place = a[6:].partition(":")
+            allow.append((sec + " ", place))
     vals = []
     for fn in sorted(os.listdir(valdir)):
         if fn.endswith(".label"):
             continue
         v = open(os.path.join(valdir, fn), "rb").read()
-        if len(v) >= 6:
+        if len(v) >= MIN_SECRET:
             vals.append((open(os.path.join(valdir, fn + ".label")).read().strip(), v))
-    found = 0
+    found = allowed = 0
     for d in dirs:
         for root, _, files in os.walk(d):
             for name in files:
@@ -227,12 +249,19 @@ def scan(valdir, dirs):
                     data = open(p, "rb").read()
                 except OSError:
                     continue
+                place = os.path.join(os.path.basename(d.rstrip("/")), os.path.relpath(p, d))
                 for label, v in vals:
                     i = data.find(v)
-                    if i >= 0:
+                    if i < 0:
+                        continue
+                    line = data.count(b"\n", 0, i) + 1
+                    if any(label.startswith(sec) and place == pl for sec, pl in allow):
+                        allowed += 1
+                        print("allowed %s in %s, line %d: the storage's credential, where it was handed over or where the page says to copy it" % (label, place, line))
+                    else:
                         found += 1
-                        print("found %s in %s, line %d" % (label, os.path.join(os.path.basename(d.rstrip("/")), os.path.relpath(p, d)), data.count(b"\n", 0, i) + 1))
-    print("scan: %d values looked for in %d places; %d found" % (len(vals), len(dirs), found))
+                        print("found %s in %s, line %d" % (label, place, line))
+    print("scan: %d values looked for in %d places; %d found; %d allowed" % (len(vals), len(dirs), found, allowed))
     return 0
 
 

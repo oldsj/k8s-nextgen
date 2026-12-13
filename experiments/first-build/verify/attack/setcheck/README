@@ -1,0 +1,161 @@
+An independent check of release 13's backup and restore claims for one application, on two
+real machines: the backup set (slices T1, T2 and X), a backup now (slice N), a set listed and
+restored as one (slice L), and one restore of a volume at a time (plans/one-application.md,
+"Build log: one restore at a time, and what a restore does not bring back"). The check's
+scripts, kept so the rewrite has them, and the overlay source of the one test client it built.
+
+The claims (data safety):
+
+  A  an application's volumes are backed up at one instant
+  B  a freeze is always undone
+  C  no backup is taken under a hold or a restore
+  D  `backup now` takes a backup now, and its time is after the ask
+  E  a restore of the set takes one instant, or says it does not
+  F  only one restore of a volume runs at a time
+
+How the data was judged. writer.py appends a counter and its time to a file in the database's
+volume and then to one in the files volume, each write synced. datacheck.py compares two
+counter files, fetched from backups or as a restore left them, with what the writer wrote:
+every row stamped at or before the stated time must be present, and the last counters equal or
+the first one ahead. Restores were also compared byte for byte with the backups the plan named.
+
+writer.py A B LOG    the writer; logs any write that took over 0.3 s as a stall
+datacheck.py A B STATED LIVEA LIVEB
+                     the judgement above; exit 0 when the data is of one instant and complete
+watchkill.py PID WORD [NTH] [SIGNAL] [SECOND]
+                     scans /proc until the NTH process whose command line holds WORD (and
+                     "snapshot" for lvcreate, "backup" for restic, or SECOND) appears, then
+                     sends SIGNAL (9) to PID
+lib.sh               the helpers, sourced from /var/tmp/sc: the records (rec), a volume's
+                     identity (vid), a workload's view (vf), the agent's journal (jl), the
+                     offline backup commands against the target with the install's own
+                     credential (off), the writer as a transient unit sc-writer (wstart,
+                     wstop), a wait for both workloads (waitready), a probe of every mounted
+                     volume for a write that does not end in 5 s (frozen), and a fetch of two
+                     backups judged by datacheck.py (fetchcheck)
+t2-kill.sh WORD NTH [SIGNAL]
+                     claim B. With the writer running, a backup is asked for and the agent is
+                     sent SIGNAL (9) when the NTH lvcreate (under the freeze) or restic (after
+                     the thaw) appears. Then: any volume frozen, any snapshot left, the records,
+                     the asking command, and the next run
+t8-node.sh MODE      the node's edges. reconnect: the agent stopped, `backup now` asked, the
+                     agent started 3 s later. cprestart: the control plane restarted and
+                     `backup now` asked as soon as it answers. reboot: the node rebooted once
+                     restic runs; afterboot: after it, nothing frozen, no snapshot left, the
+                     records, the next run. full: the volume group filled so that one snapshot
+                     fits and two do not
+t10-cpdown.sh SECS   claim A at a control plane restart: with the set's period at 1m, the server
+                     stopped for SECS (75), past a period, then started. Is the first run after
+                     it one set, or each volume alone
+t11-stop.sh SECS     claim B with no thaw: the agent sent SIGSTOP (it hangs, it does not die) at
+                     the first snapshot of a set's run, under the freeze, and continued SECS
+                     (15) later. Are the volumes frozen for the whole of it
+t12-unrec.sh         a backup at the target that the store did not record, made for real: the
+                     agent killed when the listing after the first restic appears (restic
+                     snapshots; WORD2 names another), so the orphaned restic finishes. What
+                     `backup list` says of it, and whether `volume restore` can choose it by
+                     its identifier or by a time. Its header's DELAY is read and not used
+t5-two.sh N TIME1 TIME2 [STAGGER_MS_MAX]
+                     claim F. N rounds of two runs of `volume restore` of both volumes to two
+                     different sets, the second after a random stagger of 0 to STAGGER_MS_MAX
+                     ms (30). After each: the exits, which run deleted and declared, what each
+                     volume was made from, and whether each volume's counter file is that of
+                     its backup, byte for byte, and both of one set
+t6-stall.sh STALL_MS TIME_S TIME_R
+                     claim F, the window between a run's second read and its delete. Run S, a
+                     client with a stall before its delete, restores both volumes to TIME_S;
+                     once S says it stalls, run R, the release's own client, restores both to
+                     TIME_R. The exits, what each volume was made from, the data, what is set
+                     aside
+t14-only.sh N TIME_SET TIME_ONLY
+                     claims E and F together. N rounds, at once: run X restores both volumes to
+                     TIME_SET, run Y restores tasks-files alone (--only) to TIME_ONLY. Can X end
+                     0 with the volumes from two instants; what is left when one is refused part
+                     way; does X run again finish it
+
+What they need. Two fresh test machines installed by scripts/release-13.d/machines.sh, group X
+of scripts/release-13.sh, named by X_NODE_SSH (the node, with an empty data disk) and
+X_TARGET_SSH (the backup target), as that script's header says: the application of
+docs/an-application.md in tenant home (workloads tasks and tasks-db, volumes tasks-db and
+tasks-files) and its backup target set. The scripts are copied to /var/tmp/sc on the node and
+run there as root: lib.sh fixes that folder, the installed binary at /usr/local/bin/nextgen,
+the agent's folder and the install's credential files. python3, the LVM tools, journalctl and
+systemd-run on the node, as the install leaves it. t10-cpdown.sh wants the set's period at 1m,
+as step X.w of the machine script leaves it. t5-two.sh, t6-stall.sh and t14-only.sh take times
+that name two different sets, read from `nextgen backup list`.
+
+t6-stall.sh also needs /var/tmp/sc/nextgen-stall, a client built from this tree with
+_overlay/volumerestore.go in place of internal/cli/volumerestore.go: it is that file at the
+check's base with one change, a sleep of SC_STALL_BEFORE_DELETE_MS milliseconds, announced on
+its output, between the run's second read and its delete. _overlay/overlay.json names two
+placeholders, TREE (the absolute path of experiments/first-build) and OV (the absolute path of
+_overlay); replace both, then from experiments/first-build:
+`GOOS=linux GOARCH=amd64 go build -overlay /path/overlay.json -o nextgen-stall ./cmd/nextgen`.
+On a later tree, put the same five lines before the delete in that tree's file rather than use
+this copy. The folder's name begins with an underscore so that the go tool does not read the
+file as a package of the module.
+
+  bash /var/tmp/sc/t2-kill.sh lvcreate 1          (as root on the node)
+  bash /var/tmp/sc/t5-two.sh 6 TIME1 TIME2 300
+  bash /var/tmp/sc/t6-stall.sh 4000 TIME_S TIME_R
+  bash /var/tmp/sc/t8-node.sh cprestart
+  bash /var/tmp/sc/t10-cpdown.sh 75
+  bash /var/tmp/sc/t11-stop.sh 15
+  bash /var/tmp/sc/t12-unrec.sh
+
+How it was run. 13 December 2026, one pass of about 50 minutes, on release 13 at commit
+6de154c, on two test machines of the machine script's size (2 CPUs, 2 GiB, an 8 GiB data disk
+on the node). t2-kill.sh at lvcreate 1 and 2 and restic 1 and 2; t5-two.sh 2 rounds with a
+stagger up to 30 ms and 6 up to 300 ms; t6-stall.sh once at 4000 ms; t8-node.sh in each mode;
+t10-cpdown.sh, t11-stop.sh and t14-only.sh once; t12-unrec.sh twice, the second time in the
+form kept here (the first killed the agent at a fixed delay after restic appeared). Each case
+printed its own lines; there is no PASS line. Both machines were deleted after.
+
+No run lost data, recorded a backup whose data was not of its stated time, or made a volume
+from a backup no run named. The verdicts:
+
+  A  NARROWED   every run ordered as a set was of one instant, also after the agent was
+                stopped at the ask and after a reboot mid-run. But a run decided just after a
+                control plane restart, before the node's session is back, backs each volume up
+                alone (t8-node.sh cprestart: 4.3 s apart, the writer's counters 153 apart;
+                t10-cpdown.sh: 20 s apart). A set is formed only when the node's protocol is
+                known, and that is held in memory, empty after a start. Labelled honestly: the
+                records name no set, `backup now` prints "not one instant", the list prints
+                "alone", and a restore takes the older whole set and names the newer backups
+                it does not take. The next run was a set again
+  B  NARROWED   every kill held (SIGKILL at each snapshot and each restic, a reboot mid-run, a
+                volume group with room for one snapshot): thawed, snapshots removed, the next
+                run good. But an agent stopped with SIGSTOP under the freeze leaves the volumes
+                frozen for as long as it is stopped, 153 s in the run, not a bound
+                (t11-stop.sh): the watchdog is inside the agent, and the unit's thaw runs only
+                at a stop. Restarting the agent's unit thaws
+  C  HELD       a run in flight at a restore's hold was withdrawn and made no backup; asks
+                during the restore were refused with P0526; the first order came after the lift
+  D  HELD       the time printed was after the ask in every run. With one member failed,
+                `backup now` printed that member's failure and then "one time" for every volume
+  E  HELD       the plan took the older whole set and named the newer backup as not taken; a
+                real unrecorded backup was marked in the list and refused by the restore
+                (t12-unrec.sh); X and Y at once never claimed one instant for volumes from two
+                (t14-only.sh). The "NOT one instant" plan was not reached on these machines
+  F  NARROWED   in 5 of 8 rounds of t5-two.sh, the run that held and deleted lost: the other
+                printed "another run of this restore, to the same backups, is under way", which
+                was false, and declared from its own backups. Every round: one declare
+                admitted, one run exit 0 and the other 2, both volumes from one set, each byte
+                for byte its backup. With a 4 s stall before a delete (t6-stall.sh), both
+                declares were admitted and the later write chose; no data lost, four copies set
+                aside, half the volume group. The fix the check named: a delete that names the
+                identity it expects
+
+Cosmetic, also found: the list by set repeats each member once for every identity its name has
+had; `get volume_backup NAME` after a restore returns the first identity's record; the list
+marks a run's backup "not recorded" for a moment between restic's end and the record.
+
+Not run: the "NOT one instant" plan on a machine; a set of three volumes; a set on two nodes; a
+node at protocol 16; a node whose clock is behind; `backup now --store` and its path unit; a
+session that drops between the decision and the send without the agent stopping; the
+database's own rows after a restore; more than one run of each case.
+
+Moved, not run since the move. Only syntax has been checked: bash -n on each script and
+python3 -I -m py_compile on each Python file. The scripts are the check's, unchanged. The
+overlay file had absolute paths in it, now the placeholders TREE and OV, and the folder overlay
+is now _overlay.

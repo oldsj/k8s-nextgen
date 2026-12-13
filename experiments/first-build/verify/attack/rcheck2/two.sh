@@ -26,19 +26,19 @@ stamps() { # every row's stamp, in UTC to the microsecond, sorted as text
 		psql_ | grep -E '^[0-9]{4}-' | sort
 }
 stated() { # stated BACKUP: the time the restore's plan states for it
-	nextgen volume restore "$V" --tenant "$T" --from "$1" --plan >"$D/plan" 2>&1 || { echo "two: the plan to $1 exited $?:" >&2; cat "$D/plan" >&2; return 1; }
+	nextgen volume restore "$V" --only --tenant "$T" --from "$1" --plan >"$D/plan" 2>&1 || { echo "two: the plan to $1 exited $?:" >&2; cat "$D/plan" >&2; return 1; }
 	sed -n "s/^  volume $V: backup [0-9a-f]*, taken \([^;]*\);.*/\1/p" "$D/plan"
 }
 AT1=$(stated "$B1") && [ -n "$AT1" ] || exit 2
 AT2=$(stated "$B2") && [ -n "$AT2" ] || exit 2
 stamps >"$D/before" && [ -s "$D/before" ] || { echo "two: no rows read before the restore"; exit 2; }
-NEXTGEN_TEST_HOOKS=1 NEXTGEN_TEST_RESTORE_EXIT=deleted nextgen volume restore "$V" --tenant "$T" --from "$B1" >"$D/kill" 2>&1
+NEXTGEN_TEST_HOOKS=1 NEXTGEN_TEST_RESTORE_EXIT=deleted nextgen volume restore "$V" --only --tenant "$T" --from "$B1" >"$D/kill" 2>&1
 k=$?
 grep -q 'test hook: the command ends here, after deleted' "$D/kill" || { echo "two: the first run exited $k and did not end at the delete:"; cat "$D/kill"; exit 2; }
 echo "two: a restore of $V to $B1 ended just after its delete (exit $k)"
-nextgen volume restore "$V" --tenant "$T" --from "$B1" --timeout "$TO" >"$D/run1" 2>&1 &
+nextgen volume restore "$V" --only --tenant "$T" --from "$B1" --timeout "$TO" >"$D/run1" 2>&1 &
 p1=$!
-nextgen volume restore "$V" --tenant "$T" --from "$B2" --timeout "$TO" >"$D/run2" 2>&1 &
+nextgen volume restore "$V" --only --tenant "$T" --from "$B2" --timeout "$TO" >"$D/run2" 2>&1 &
 p2=$!
 wait "$p1"
 e1=$?

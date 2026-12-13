@@ -21,7 +21,7 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 # GROUPS-OF-A-FILE:FILE, in the order they run.
-TABLE="T:set.sh Tn:node.sh D:removed.sh"
+TABLE="T:set.sh Tn:node.sh L:listed.sh D:removed.sh"
 # Slices L and N add their rows here, as TABLE="T:set.sh Tn:node.sh L:... N:... D:removed.sh".
 ALL=""
 for row in $TABLE; do ALL="$ALL ${row%%:*}"; done

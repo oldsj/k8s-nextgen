@@ -738,7 +738,7 @@ sleep 3
 pkill -P $WP 2>/dev/null; kill $WP 2>/dev/null; wait $WP 2>/dev/null # the loop and psql, then their shell
 sleep 1
 stamps >"$D/before"
-nextgen volume restore "$DBV" --tenant "$T" --from "$ID" >"$D/restore.out" 2>&1 || { echo "FAIL the restore exited $?"; cat "$D/restore.out"; exit 1; }
+nextgen volume restore "$DBV" --only --tenant "$T" --from "$ID" >"$D/restore.out" 2>&1 || { echo "FAIL the restore exited $?"; cat "$D/restore.out"; exit 1; }
 grep -q "volume $DBV: backup $ID, taken $AT;" "$D/restore.out" || { echo "FAIL the plan does not name backup $ID taken $AT, the time the store recorded"; cat "$D/restore.out"; exit 1; }
 end=$(($(date +%s) + 600))
 until [ "$(nextgen view workload "$PG" --tenant "$T" --field outcome.state)" = converged ]; do
@@ -973,7 +973,7 @@ NODE
 	need "    secrets stay at the version each workload runs now: db-pass version 2 (run by pg; version 1 at the backup's time); a copy of a secret kept inside a restored volume, as a database keeps its own password, comes back as it was at the backup"
 	need "    what the workloads keep outside these volumes"
 	has "volumes not named" && fail "the plan of both volumes has a line for volumes not named: $OUT"
-	nx 0 volume restore files --tenant home --from "$T11" --plan
+	nx 0 volume restore files --only --tenant home --from "$T11" --plan
 	say "$OUT"
 	need "    volumes not named: db, each as it is now"
 	has "secrets stay" && fail "the plan of files, which no workload that runs a secret mounts, has the secrets line: $OUT"

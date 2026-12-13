@@ -244,6 +244,7 @@ On two fresh test machines: a node with a data disk, and a second machine that h
 - **Each backup now freezes the set's volumes** for the snapshots' length. The figure comes from Tn.1.
 - **No instance gains a path it did not have.** R0119 opens there only on a workload that is already failing and whose declared call a changeset removed since it last converged. Nothing opens from a lookup, and a workload that works is not touched.
 - **One new unit,** the path unit for the store's backup on ask.
+- **A stale-backup problem for seconds, once.** The stale time is counted from the newest backup with the period read now. When a carried volume's declaration is next applied, its period becomes one hour, and a volume whose newest backup is over two hours old gets R0307 in the decision that orders its run. No run failed, and it ends when that backup is done. Found by the independent check of the carry, by the mechanism at a shorter period; not fixed.
 
 ## The default period, and what it costs
 
@@ -641,7 +642,7 @@ The entry was applied, and the store read 14. The case was put back, and `apply.
 
 ### Found, not fixed
 
-- **A bootstrap entry above the release is not halted.** `bootstrap` sets the cluster version the entry gives. Suppose a store made by a newer release loses its database while its log still begins at the bootstrap. This release rebuilds it and serves it at the newer version, until its next start refuses it (P0506). The same test in `finalize`'s bootstrap branch would close the gap. It is not in the plan, so it was left.
+- **A bootstrap entry above the release is not halted.** `bootstrap` sets the cluster version the entry gives. Suppose a store made by a newer release loses its database while its log still begins at the bootstrap. This release rebuilds it and serves it at the newer version, until its next start refuses it (P0506). (Corrected after the independent check ran it: the database is rebuilt by this release's applier, and the same start then refuses with P0506 before it listens, on every start, so nothing is served; the newer release then finds the stamp wrong, rebuilds, and its tables are its own.) The same test in `finalize`'s bootstrap branch would close the gap. It is not in the plan, so it was left.
 - **The halt line says "halt" twice:** "member: halt: entry 4: halt: a finalize entry ...". `member.fatal`'s format prefixes "halt: entry N: ", and `ErrHalt`'s own text is "halt". The member's other halts read the same. The fix is in `internal/store/member`, which F does not hold.
 
 ### Decisions, each new: for the owner to overturn
@@ -1223,3 +1224,106 @@ Release 13 backs up the volumes of an application whose workloads are joined by 
 ### Lists as not built
 
 A real node. A set across nodes at one instant.
+
+## Build log: L
+
+Backups listed and restored as a set, built on `abd0b55` (T1). On this computer with fake nodes, the fake target and a stand-in restic; no machine. No seed or protocol change.
+
+### What was built
+
+- **The fake target records the tags** (`internal/fakenode/restore.go`). Each backup at the fake target now carries the tags the real agent gives restic (`RunSet` and `Run` in `internal/agent/agent/backup.go`): `store=STORE` (`none` when empty), `key=KEYID`, `volume=NAME`, and `set=SET` for a set's run. A set's members already shared one time (`internal/fakenode/backups.go`, T1), so a set's backups carry one `taken_at`. The field is added after `key_id`, so a script that reads `id` and `taken_at` by position reads them as before.
+- **`backup list` by set** (`internal/cli/backuptarget.go`). Without `--volume`, after the one line for the store's own repository and one for each volume, it prints the tenant's backups by backup set, newest first: `  set SET, taken TIME: db ID, files ID` for each set tag, and `  alone, taken TIME: logs ID` for each backup with no set tag. Members of one tag whose times differ are printed `taken T1 to T2, NOT one instant`. It shows the newest 24 lines; `--all` shows every one. With `--volume`, each backup's line gains `  in set SET` when it has a tag.
+- **The mark.** A backup the target holds and the store did not record, that is one no `volume_backup` record of a volume of that name names over its history, is marked `(not recorded by this store: volume restore cannot choose it)`. A backup the store recorded in another set than its tag says, or alone, is marked `(this store records it in set S)` or `(this store records it as taken alone)`.
+- **`volume restore` takes a whole set or says it does not** (`internal/cli/volumerestore.go`, decision 9).
+  - **For a time and more than one volume,** it takes the newest set that the store recorded (`newest_set`) holding a backup of every volume named at or before the time. The plan says `one instant: every volume comes back from backup set S, taken T (gap between the volumes' backups: 0s)`. A volume whose newest backup at or before the time is newer than the set's is named: `a newer backup of V, ID, taken T, is not of one instant with the other volumes' backups, and is not taken`.
+  - **With no such set,** each volume takes its own newest, as before, and the plan says `NOT one instant: no backup set this store recorded holds a backup of each of A, B at or before the time, so each comes back from its own newest backup: A taken T1, B taken T2; gap between the volumes' backups: D, from T1 to T2`.
+  - **`--from ID` with more than one volume** takes the set that backup is in. A backup taken alone, or a set that holds no recorded backup of a volume named, is refused in words.
+  - **Naming part of a backup set,** as it is declared now (`view volume`'s set), is refused before anything is written, with the others' names: `volume db is backed up in one backup set with files, so restored alone it would come back from another instant than files, which stays as it is now: name every volume of the set (...), or give --only to restore db alone`. With `--only`, the plan says `--only: db restored alone; files, of the same backup set, stays as it is now, so the two will be from different instants`. When the set's members are fixed on more than one node, the plan says each node's part was backed up at its own instant. The check is made only on a first run: a run that resumes an earlier one does not ask again.
+- **Group L** (`scripts/release-13.d/listed.sh`, new; one row `L:listed.sh` in `scripts/release-13.sh`'s table). One server with a backup every 3 s, one fake node at protocol 17, the fake target, and an install's folder of its own for `backup list` with a stand-in restic that lists the fake target's backups of the repository it is handed. Tenant `l` has volumes db, files and logs, and workloads pg (db), app (files) and lone (logs). The steps:
+  - app calls nothing at first, so db and files are backed up alone, and T0 is a time then;
+  - app then calls pg, and db and files are backed up as one set;
+  - pg is held, so files is backed up alone after that set, at TA, and db's record stops at the last set S1;
+  - during the hold, a backup of db that no record names is written to the fake target, as a run that ended after a hold, or a backup by hand, leaves one;
+  - pg is lifted, and the sets go on.
+
+### Lines outside the holds
+
+- `scripts/one-application.d/fake.sh`, line 976 (R.11): `volume restore files --tenant home --from "$T11" --plan` gains `--only`. The application's two volumes are one backup set since T1, so naming files alone is now refused by design. R.11 checks the plan's lines for a volume named alone, and they are unchanged. L.5 needs `one-application.sh R` to pass, so the line was made without asking.
+
+Named and not edited, since each names one volume of the application's set and is refused the same way without `--only`: `scripts/one-application.d/fake.sh` line 741 (R.7, which runs on a machine and restores `$DBV` alone with `--from ID`), and `verify/attack/rcheck2/count.sh` line 25 and line 29, and `verify/attack/rcheck2/two.sh` line 29 (verify files are not mine to edit). Each needs `--only` where its volume is in a set.
+
+R.4 and R.6 needed no change: every backup of the application's two volumes is a set's run, so the set at or before a time is each volume's newest, as before.
+
+### Differences from the plan, and why
+
+- **The set a restore checks is the set as declared now** (`view volume`), not the set the backups were taken in. A restore puts the present volumes back. Naming one of two volumes whose workloads call each other now is the case that splits an application. Two volumes that were one set when backed up and are not now are not refused; their set is still taken for a time when both are named.
+- **`backup list` keeps its lines of before** and adds the lines by set after them, with marks inline in `--volume` mode. B.3f of `one-application.sh` reads the first line and the first two words of each later line, and these are unchanged.
+- **`--all`** was added so a tenant with many backups does not print hundreds of lines by set. The plan does not name it.
+
+### Shortcuts
+
+- **The stand-in restic reads the fake target's file** for the repository it is handed. No real restic or REST server was read, so the tags the real agent writes are taken from `internal/agent/agent/backup.go` by reading.
+- **The list reads the store's records over every revision** of each `volume_backup` (`History`), once per volume name. A tenant with a long history pays one read of each record's history per `backup list`.
+
+### Pins
+
+No seed or protocol change. At the end, `nextgen debug seed --check` printed `ok sha256:bf954081563a77c1fcd6487ee57117bc92a9666dca636816141fc1a57596ba2f` and `nextgen debug protocol --check` printed `ok sha256:4c1663d1493556954652ad55d9dddde365725dcf2f7b8300affaf7262ef0c833`. Release 12's seed pin did not move.
+
+### Results
+
+Each run was on this computer, under the lock `laptop-timed` held as r13l-build, with `NEXTGEN` unset. Group L passed alone, in the run of L and T, and inside the precheck. The PASS lines, from the run of `scripts/release-13.sh L T`:
+
+- `PASS L.1 backup list prints one line for each set, with its time and each volume's identifier, and marks a backup this store did not record`. There were 2 lines by set. Set ac531231 held db a7ebd766 and files a5d5b26e, taken 2026-12-13T19:33:06.839071Z. Files' backup alone, 2db517f1, had a line of its own. Db's eeeeeeee was written to the target and never recorded. It was marked, and `volume restore --from` it was refused: "this store recorded no backup".
+- `PASS L.2 volume restore --plan for both volumes and a time names one set and one time, and says one instant`. The restore was to 2026-12-13T19:33:09.855767Z, which is after files' newer backup alone. It took set ac531231, at 2026-12-13T19:33:06.839071Z, and named files' 2db517f1 without taking it. With `--from` db's a7ebd766, it took the same set and files a5d5b26e.
+- `PASS L.3 naming one of the two is refused with the other's name and nothing is written; with --only the plan says the two will be from different instants`. It exited 2, wrote no changeset and held nothing, and both volumes stayed as they were.
+- `PASS L.4 with no backup of both at one instant at or before the time, the plan says NOT one instant, with each time and the gap`. The restore was to 2026-12-13T19:33:04.873104Z, before app called pg. It took db at 2026-12-13T19:33:03.823367Z and files at 2026-12-13T19:33:03.848613Z, a gap of 25ms.
+- `PASS L.5 the restore: both volumes are made from the set chosen, and R.4 and R.6 of one-application.sh pass as before`. On the fake node, db was made from a7ebd766 and files from a5d5b26e, both of set ac531231. `scripts/one-application.sh R` printed PASS R.4 and PASS R.6.
+
+The other runs, each with its last line:
+
+- `scripts/release-13.sh L T`: `PASS release 13: groups L T`. T.1 to T.8 and group T passed as before.
+- `scripts/one-application.sh X B R`: `PASS one application: groups X B R`. B.1 to B.4, R.2, R.3 and R.7 skip, since they need machines.
+- `scripts/backup-restore.sh`: `PASS all steps`.
+- `scripts/backup-plan.sh`: `PASS all steps`.
+- `scripts/stage2.sh`: `PASS`.
+- `scripts/precheck.sh scripts/release-13.sh`: `PRECHECK PASS (logs removed)`. Stage 1 took 57 s, stage 1 through a symbolic link 58 s, and every group of release 13 189 s, with Tn skipped since it needs a machine.
+- `go vet ./cmd/... ./internal/...` is clean, and `gofmt -l cmd internal` prints nothing. `go test ./internal/cli/ ./internal/fakenode/` runs, but neither package has test files.
+
+**The break.** The call to `oneInstant` was taken out of `choose`, so sets are ignored when backups are chosen. L.1 passed and L.2 failed: `output lacks "  volume files: backup d097cd1d..., taken 2026-12-13T19:31:09.784297Z;"`. The plan took files' newer backup alone, taken 3.015 s after the set. It said `NOT one instant` where one set held both volumes. The code was restored from a copy, and its checksum matched the one taken before the break: `557ad8a9a68b0faec0b32f60d11e75cb4838fafd3898c33be520d9d38a535a7e`. Only the main claim was broken. The refusal of part of a set, the mark and `--from ID` were not broken.
+
+### Limits
+
+- Fake nodes, the fake target and a stand-in restic only. No real target was read, and the real agent's tags are not checked against what `backup list` groups.
+- One set of two volumes on one node. A set across nodes, which `volume restore` would say spans nodes, was not run.
+- A backup the target holds and the store did not record was made by writing it into the fake target's file, not by a run that ended after a hold.
+- `backup list` was read with the store reachable. With the store down, it fails, since it reads the volumes from the cluster, as before.
+
+### Decisions, each new: for the owner to overturn
+
+1. **The store's record is what a restore chooses by; the target's tags group the list** (design). When they disagree, `volume restore` trusts `newest_set` and the backups the records name, and `backup list` groups by the target's tag and marks the backup. A backup the target holds and the store did not record cannot be chosen, by time or by identifier. The other way: a restore that reads the target's tags would bring back a backup the store never saw, from a run the store may have refused to count, such as one that ended after a hold.
+2. **The set a restore insists on is the set as declared now** (design), read from `view volume`. Naming part of it is refused unless `--only`.
+3. **The check of a whole set is made only on a first run** (code). A run that resumes an earlier restore has taken the volumes out of their mounts, and asking again would refuse the run that finishes it.
+4. **For a time, the newest set holding every volume named wins over each volume's newest** (design), and the newer backup alone is named in the plan and not taken.
+5. **`--from ID` names one backup and, with more than one volume, the set it is in** (design). A backup taken alone with more than one volume named is refused, not widened to each volume's newest.
+6. **`backup list` shows the newest 24 lines by set** unless `--all` (code).
+7. **A backup recorded in another set than its tag says is marked,** with the store's set (code). This was not seen in a run.
+
+### Sentences for the ADRs and CONTEXT.md
+
+- ADR 0006: "A restore of the volumes of a backup set, to a time, takes the newest set at or before it that holds a backup of each, so they come back from one instant. When no set holds them all, each volume comes back from its own newest backup, and the plan says they are not one instant, with each time and the gap. Naming part of a set, as declared now, is refused with the others' names unless `--only` is given. A restore chooses only among the backups the store recorded; a backup the target holds and the store did not record is listed and marked, and cannot be chosen."
+
+### Invariants
+
+- A restore of every volume of a set to a time, when a set at or before the time holds a backup of each, makes every volume from that one set's backups (L.5).
+- A restore never chooses a backup no record names (L.1, by identifier; by time, by construction: candidates come only from the records).
+- A refused restore writes nothing (L.1, L.3).
+
+### The feature-table sentence
+
+Release 13 lists a tenant's backups by backup set, marks a backup the store did not record, and restores the volumes of a set from one instant: for a time, the newest set at or before it; with `--from`, the set that backup is in. Naming part of a set is refused unless `--only`, and a plan with no set of all the volumes says NOT one instant, with each time and the gap. Shown on fake nodes and a fake target.
+
+### For the rewrite
+
+- The store and the target each hold a list of backups. Here the store is the record and the target is read to list and to mark. A rewrite should keep one record and check the other against it on a schedule, not only when a person lists.
+- A set should be a record a restore can read whole. Here the restore finds it again from each volume's `newest_set` over the records' histories, and the set as declared now from `view volume`: two answers that can differ.
+- A restore that names part of something should be refused by the server, at admission, not only by the command. Here a changeset written by hand can still restore one volume of a set.

@@ -20,7 +20,7 @@ import (
 )
 
 // VolumeRestoreUsage is `volume restore`'s usage.
-const VolumeRestoreUsage = "volume restore NAME... --from TIME|ID [--tenant T] [--plan] [--timeout D]   (TIME: RFC 3339, YYYY-MM-DD HH:MM in local time, or a span such as 24h for that long ago; ID: a backup's identifier, or 8 or more of its first characters. Exits 0 when restored, 2 when refused, 6 when a wait ended first: the same command run again finishes it)"
+const VolumeRestoreUsage = "volume restore NAME... --from TIME|ID [--only] [--tenant T] [--plan] [--timeout D]   (TIME: RFC 3339, YYYY-MM-DD HH:MM in local time, or a span such as 24h for that long ago; ID: a backup's identifier, or 8 or more of its first characters, and with more than one NAME the backup set it is in. NAME... is every volume of a backup set, or --only restores those named alone. Exits 0 when restored, 2 when refused, 6 when a wait ended first: the same command run again finishes it)"
 
 // `nextgen volume restore NAME... --from TIME|ID` (plans/one-application.md, decision 7 and
 // slice R): yesterday's data back by one command. For each named volume it takes the newest
@@ -49,11 +49,23 @@ const VolumeRestoreUsage = "volume restore NAME... --from TIME|ID [--tenant T] [
 // It needs controller:instances to fix a pinned volume declared again while its workloads are
 // held on the node the instance is on (volumeContents); without that, step 4 waits until
 // --timeout.
+//
+// A backup set (plans/release-13.md, decision 9 and slice L): the volumes named come back from
+// one instant when they can. For a time, it takes the newest backup set, by the store's records
+// (newest_set), that holds a backup of every volume named at or before the time, and the plan
+// says "one instant"; when no set holds them all, each volume's newest backup is taken and the
+// plan says "NOT one instant", with each time and the gap. A newer backup of one volume that is
+// not of that instant is named. --from ID with more than one volume takes the set that backup is
+// in. Naming part of a backup set as it is declared now (the volumes of workloads joined by
+// calls) is refused, with the names of the rest, unless --only is given; the plan then says the
+// volumes will be from different instants. The store's record is what a restore chooses from:
+// a backup the target holds and the store did not record is never chosen.
 func VolumeRestore(args []string) int {
 	fs := flag.NewFlagSet("volume restore", flag.ContinueOnError)
 	tenant := fs.String("tenant", "", "the tenant's path, root/... (a bare name is under root); default: the credential's tenant")
 	from := fs.String("from", "", "the time to go back to, or a backup's identifier")
 	planOnly := fs.Bool("plan", false, "show the plan and write nothing")
+	only := fs.Bool("only", false, "restore the volumes named alone, though their backup set has others: they come back from another instant than the rest")
 	timeout := fs.Duration("timeout", 30*time.Minute, "how long each wait lasts: the stop, the set-aside, the volumes made")
 	cf := connFlags(fs)
 	pos, err := Parse(fs, args)
@@ -74,7 +86,7 @@ func VolumeRestore(args []string) int {
 	}
 	cx, cancel := ctx()
 	defer cancel()
-	r := &volRestore{c: c, t: TenantPath(*tenant), timeout: *timeout}
+	r := &volRestore{c: c, t: TenantPath(*tenant), timeout: *timeout, only: *only}
 	r.cx = cx
 	if err := r.read(pos, *from); err != nil {
 		var no refusal
@@ -122,6 +134,7 @@ const (
 // rbackup is one backup of a volume that this store recorded.
 type rbackup struct {
 	id, at, store string
+	set           string // the backup set it was taken in (newest_set), "" alone or not known
 	t             time.Time
 	own           bool // taken of this identity, not one it was made from
 }
@@ -150,6 +163,14 @@ type rvolume struct {
 	pick          rbackup
 	state         string
 	listed, newer int64
+	// For a time: every backup of the identity that held the data then (cands), and those at or
+	// before the time (before). alone is a newer backup at or before the time than pick, not of
+	// the one instant chosen.
+	cands, before []rbackup
+	alone         rbackup
+	// live and last: the live volume of this name, and the newest that is not live.
+	live, last       api.Object
+	hasLive, hasLast bool
 }
 
 type volRestore struct {
@@ -164,6 +185,12 @@ type volRestore struct {
 	vols    []*rvolume
 	ws      []*rworkload
 	others  []string // the tenant's live volumes not named, for the plan's "not brought back"
+	only    bool     // --only: part of a backup set may be named
+	// instant is the backup set every volume comes back from, and instantAt its time; "" when
+	// the volumes do not come back from one instant (or one volume is named).
+	instant, instantAt string
+	rest               []string // with --only: the volumes of the named volumes' sets not named
+	spans              []string // the nodes the named volumes' sets are fixed on, when more than one
 }
 
 // read finds each volume, its backup, its state and the workloads that mount it. It writes
@@ -228,26 +255,28 @@ func (r *volRestore) read(names []string, from string) error {
 	}
 	for _, name := range names {
 		v := &rvolume{name: name}
-		var live, last api.Object
-		var hasLive, hasLast bool
 		for _, o := range vols {
 			if o.Name != name {
 				continue
 			}
 			if o.State == "live" {
-				live, hasLive = o, true
-			} else if !hasLast || o.Index.Compare(last.Index) > 0 {
-				last, hasLast = o, true
+				v.live, v.hasLive = o, true
+			} else if !v.hasLast || o.Index.Compare(v.last.Index) > 0 {
+				v.last, v.hasLast = o, true
 			}
 		}
-		if !hasLive && !hasLast {
+		if !v.hasLive && !v.hasLast {
 			return refuse("tenant %s has no volume %s", r.t, name)
 		}
-		// The backup: the one named, or the newest at or before the time of the volume that
-		// held the data then.
-		if err := r.choose(v, name, recs, recordOf); err != nil {
-			return err
-		}
+		r.vols = append(r.vols, v)
+	}
+	// The backups: the one named and, for more than one volume, its set; or for a time, the
+	// newest backup set that holds every volume named, else each volume's newest.
+	if err := r.choose(recs, recordOf); err != nil {
+		return err
+	}
+	for _, v := range r.vols {
+		name, live, last, hasLive, hasLast := v.name, v.live, v.last, v.hasLive, v.hasLast
 		switch {
 		case hasLive:
 			if c := ostr(live, "class"); c != "pinned" {
@@ -302,7 +331,11 @@ func (r *volRestore) read(names []string, from string) error {
 			v.old, v.state = last, restoreDeleted
 		}
 		v.node = nodeOf(v.old.ID)
-		r.vols = append(r.vols, v)
+	}
+	// Part of a backup set as it is declared now: refused unless --only. Checked only when no
+	// earlier run of this restore has begun, since a run takes the volumes out of the mounts.
+	if err := r.wholeSets(); err != nil {
+		return err
 	}
 	// The tenant's other live volumes: a restore does not bring them back.
 	for _, o := range vols {
@@ -359,70 +392,241 @@ func (r *volRestore) read(names []string, from string) error {
 	return nil
 }
 
-// choose sets v.pick: the backup --from names, or the newest at or before its time of the
-// volume named name that held the data at that time, among the backups this store recorded.
-func (r *volRestore) choose(v *rvolume, name string, recs []api.Object, recordOf func(ident.ID) (api.Object, bool)) error {
+// choose sets each named volume's pick, among the backups this store recorded. For --from ID:
+// that backup and, for more than one volume, each other volume's backup in the same set. For a
+// time: each volume's newest at or before it, of the volume that held the data then; for more
+// than one volume, the newest backup set that holds every one of them at or before the time,
+// when there is one (oneInstant).
+func (r *volRestore) choose(recs []api.Object, recordOf func(ident.ID) (api.Object, bool)) error {
 	cx := r.cx
-	var cands []rbackup
-	var rec api.Object
-	if r.byID != "" {
-		// Every record of a volume of this name, of every identity it had.
-		for _, o := range recs {
-			if o.Name == name {
-				bs, err := r.backupsOf(o)
-				if err != nil {
-					return err
-				}
-				cands = append(cands, bs...)
-			}
-		}
-		var match []rbackup
-		for _, b := range cands {
-			if strings.HasPrefix(b.id, r.byID) && !slices.ContainsFunc(match, func(m rbackup) bool { return m.id == b.id }) {
-				match = append(match, b)
-			}
-		}
-		switch len(match) {
-		case 0:
-			return refuse("this store recorded no backup %s of volume %s", r.byID, name)
-		case 1:
-			v.pick = match[0]
-		default:
-			return refuse("%s names %d backups of volume %s: give more of its characters", r.byID, len(match), name)
-		}
-		return nil
-	}
-	at := r.at.UTC().Format(time.RFC3339Nano)
-	then, err := r.c.ObjectAt(cx, r.t, "volume", name, at)
-	var se *api.StatusError
-	if errors.As(err, &se) && (se.Code == 404 || se.Code == 400) {
-		return refuse("volume %s did not exist at %s, so no backup of it was taken at or before then%s", name, at, r.oldest(name, recs))
-	}
-	if err != nil {
-		return err
-	}
-	rec, ok := recordOf(then.ID)
-	if ok {
-		if cands, err = r.backupsOf(rec); err != nil {
+	// Every backup recorded of a volume of each name, of every identity it had, with its set.
+	known := map[string][]rbackup{}
+	for _, v := range r.vols {
+		bs, err := r.recorded(v.name, recs)
+		if err != nil {
 			return err
 		}
+		known[v.name] = bs
 	}
-	for _, b := range cands {
-		if !b.t.After(r.at) && (v.pick.id == "" || b.t.After(v.pick.t)) {
-			v.pick = b
+	if r.byID != "" {
+		return r.chooseByID(known)
+	}
+	at := r.at.UTC().Format(time.RFC3339Nano)
+	for _, v := range r.vols {
+		name := v.name
+		then, err := r.c.ObjectAt(cx, r.t, "volume", name, at)
+		var se *api.StatusError
+		if errors.As(err, &se) && (se.Code == 404 || se.Code == 400) {
+			return refuse("volume %s did not exist at %s, so no backup of it was taken at or before then%s", name, at, r.oldest(name, recs))
+		}
+		if err != nil {
+			return err
+		}
+		rec, ok := recordOf(then.ID)
+		if ok {
+			if v.cands, err = r.backupsOf(rec); err != nil {
+				return err
+			}
+		}
+		for i, b := range v.cands {
+			// The backup a volume was made from carries no set in its record: the record of the
+			// identity it was taken of does.
+			if b.set == "" {
+				if k, ok := findBackup(known[name], b.id); ok {
+					v.cands[i].set = k.set
+				}
+			}
+		}
+		for _, b := range v.cands {
+			if !b.t.After(r.at) {
+				v.before = append(v.before, b)
+				if v.pick.id == "" || b.t.After(v.pick.t) {
+					v.pick = b
+				}
+			}
+		}
+		if v.pick.id == "" {
+			return refuse("no backup of volume %s was taken at or before %s%s", name, at, r.oldest(name, recs))
+		}
+		// The target lists only the newest backups (backup_keep): one older than the number it
+		// listed at its last run may be gone from it.
+		v.listed = oint(rec, "listed")
+	}
+	if len(r.vols) > 1 {
+		r.oneInstant()
+	}
+	for _, v := range r.vols {
+		for _, b := range v.cands {
+			if b.own && b.t.After(v.pick.t) {
+				v.newer++
+			}
 		}
 	}
-	if v.pick.id == "" {
-		return refuse("no backup of volume %s was taken at or before %s%s", name, at, r.oldest(name, recs))
-	}
-	// The target lists only the newest backups (backup_keep): one older than the number it
-	// listed at its last run may be gone from it.
-	v.listed = oint(rec, "listed")
-	for _, b := range cands {
-		if b.own && b.t.After(v.pick.t) {
-			v.newer++
+	return nil
+}
+
+// oneInstant takes, for a time and more than one volume, the newest backup set that holds a
+// backup of every volume named at or before the time, by the store's records (newest_set). With
+// none, each volume keeps its newest, and the plan says NOT one instant. A volume whose newest
+// backup at or before the time is newer than the set's keeps it as alone, for the plan.
+func (r *volRestore) oneInstant() {
+	var best rbackup
+	for _, c := range r.vols[0].before {
+		if c.set == "" || (best.id != "" && !c.t.After(best.t)) {
+			continue
+		}
+		all := true
+		for _, v := range r.vols[1:] {
+			if !slices.ContainsFunc(v.before, func(b rbackup) bool { return b.set == c.set }) {
+				all = false
+				break
+			}
+		}
+		if all {
+			best = c
 		}
 	}
+	if best.id == "" {
+		return
+	}
+	r.instant, r.instantAt = best.set, best.at
+	for _, v := range r.vols {
+		newest := v.pick
+		for _, b := range v.before {
+			if b.set == best.set {
+				v.pick = b
+			}
+		}
+		if newest.t.After(v.pick.t) {
+			v.alone = newest
+		}
+	}
+}
+
+// chooseByID takes the backup --from names and, for more than one volume, the backup of each
+// other volume in the same set. A backup taken alone names no backup of another volume, and a
+// set that holds no backup of a volume named cannot be restored as one: both are refused.
+func (r *volRestore) chooseByID(known map[string][]rbackup) error {
+	type hit struct {
+		v *rvolume
+		b rbackup
+	}
+	var hits []hit
+	var names []string
+	for _, v := range r.vols {
+		names = append(names, v.name)
+		for _, b := range known[v.name] {
+			if strings.HasPrefix(b.id, r.byID) && !slices.ContainsFunc(hits, func(h hit) bool { return h.b.id == b.id }) {
+				hits = append(hits, hit{v, b})
+			}
+		}
+	}
+	switch {
+	case len(hits) == 0:
+		return refuse("this store recorded no backup %s of volume %s", r.byID, strings.Join(names, " or "))
+	case len(hits) > 1:
+		return refuse("%s names %d backups of volume %s: give more of its characters", r.byID, len(hits), strings.Join(names, " or "))
+	}
+	h := hits[0]
+	h.v.pick = h.b
+	if len(r.vols) == 1 {
+		return nil
+	}
+	if h.b.set == "" {
+		return refuse("backup %s of volume %s was taken alone, in no backup set, so it names no backup of the other volumes named: give a time, or name %s alone (with --only if its backup set has others)", h.b.id, h.v.name, h.v.name)
+	}
+	r.instant, r.instantAt = h.b.set, h.b.at
+	for _, v := range r.vols {
+		if v == h.v {
+			continue
+		}
+		var pick rbackup
+		for _, b := range known[v.name] {
+			if b.set == h.b.set {
+				pick = b
+			}
+		}
+		if pick.id == "" {
+			return refuse("backup %s of volume %s was taken in backup set %s, which holds no backup of volume %s that this store recorded (it was left out of that run): give a time, or name the volumes that set holds", h.b.id, h.v.name, h.b.set, v.name)
+		}
+		v.pick = pick
+	}
+	return nil
+}
+
+// recorded is every backup the records of a volume of this name name over their histories, of
+// every identity it had (backupsOf), each once, with the set it was taken in.
+func (r *volRestore) recorded(name string, recs []api.Object) ([]rbackup, error) {
+	var out []rbackup
+	for _, o := range recs {
+		if o.Name != name {
+			continue
+		}
+		bs, err := r.backupsOf(o)
+		if err != nil {
+			return nil, err
+		}
+		for _, b := range bs {
+			if i := slices.IndexFunc(out, func(k rbackup) bool { return k.id == b.id }); i >= 0 {
+				if out[i].set == "" {
+					out[i].set = b.set
+				}
+				continue
+			}
+			out = append(out, b)
+		}
+	}
+	return out, nil
+}
+
+func findBackup(bs []rbackup, id string) (rbackup, bool) {
+	for _, b := range bs {
+		if b.id == id {
+			return b, true
+		}
+	}
+	return rbackup{}, false
+}
+
+// wholeSets refuses a restore that names part of a backup set, as the set is declared now (the
+// volumes of one tenant whose workloads are joined by calls; view volume), unless --only is
+// given; with it, the plan names the rest. It also notes when the sets are fixed on more than
+// one node. It reads nothing once an earlier run of this restore has begun.
+func (r *volRestore) wholeSets() error {
+	for _, v := range r.vols {
+		if v.state != restoreFresh {
+			return nil
+		}
+	}
+	for _, v := range r.vols {
+		vv, err := r.c.ViewVolume(r.cx, r.t, v.name)
+		if err != nil {
+			return err
+		}
+		var rest []string
+		for _, m := range vv.Set {
+			if !slices.ContainsFunc(r.vols, func(n *rvolume) bool { return n.name == m.Name }) {
+				rest = append(rest, m.Name)
+				if !slices.Contains(r.rest, m.Name) {
+					r.rest = append(r.rest, m.Name)
+				}
+			}
+			if m.Node != "" && !slices.Contains(r.spans, m.Node) {
+				r.spans = append(r.spans, m.Node)
+			}
+		}
+		if len(rest) > 0 && !r.only {
+			all := append([]string{}, r.named...)
+			all = append(all, rest...)
+			return refuse("volume %s is backed up in one backup set with %s, so restored alone it would come back from another instant than %s, which stays as it is now: name every volume of the set (nextgen volume restore %s --from %s), or give --only to restore %s alone",
+				v.name, strings.Join(rest, ", "), strings.Join(rest, ", "), strings.Join(all, " "), r.from, strings.Join(r.named, ", "))
+		}
+	}
+	sort.Strings(r.rest)
+	if len(r.spans) < 2 {
+		r.spans = nil
+	}
+	sort.Strings(r.spans)
 	return nil
 }
 
@@ -450,26 +654,32 @@ func (r *volRestore) oldest(name string, recs []api.Object) string {
 }
 
 // backupsOf lists the backups one volume_backup record names over its history: each newest
-// good backup, and the backup the volume was made from.
+// good backup with the set it was taken in (newest_set), and the backup the volume was made from.
 func (r *volRestore) backupsOf(rec api.Object) ([]rbackup, error) {
 	hist, err := r.c.History(r.cx, rec.ID.String())
 	if err != nil {
 		return nil, err
 	}
 	var out []rbackup
-	add := func(id, at, store string, own bool) {
-		if id == "" || slices.ContainsFunc(out, func(b rbackup) bool { return b.id == id }) {
+	add := func(id, at, store, set string, own bool) {
+		if id == "" {
+			return
+		}
+		if i := slices.IndexFunc(out, func(b rbackup) bool { return b.id == id }); i >= 0 {
+			if out[i].set == "" {
+				out[i].set = set
+			}
 			return
 		}
 		t, err := time.Parse(time.RFC3339Nano, at)
 		if err != nil {
 			return
 		}
-		out = append(out, rbackup{id: id, at: at, store: store, t: t, own: own})
+		out = append(out, rbackup{id: id, at: at, store: store, set: set, t: t, own: own})
 	}
 	for _, o := range hist {
-		add(ostr(o, "newest"), ostr(o, "newest_at"), "", true)
-		add(ostr(o, "made_from"), ostr(o, "made_from_at"), ostr(o, "made_from_store"), false)
+		add(ostr(o, "newest"), ostr(o, "newest_at"), "", ostr(o, "newest_set"), true)
+		add(ostr(o, "made_from"), ostr(o, "made_from_at"), ostr(o, "made_from_store"), "", false)
 	}
 	return out, nil
 }
@@ -569,6 +779,9 @@ func (r *volRestore) printPlan() {
 		if !v.pick.own {
 			fmt.Fprintf(Out, "    it is the backup the volume was made from when it was last declared%s\n", map[bool]string{true: ", by store " + v.pick.store}[v.pick.store != ""])
 		}
+		if v.alone.id != "" {
+			fmt.Fprintf(Out, "    a newer backup of %s, %s, taken %s, is not of one instant with the other volumes' backups, and is not taken\n", v.name, v.alone.id, v.alone.at)
+		}
 		if v.listed > 0 && v.newer >= v.listed {
 			fmt.Fprintf(Out, "    the target listed %d backups of %s at its last run, and %d are newer than this one: it may have been pruned (backup_keep), and then the node cannot make %s from it\n", v.listed, v.name, v.newer, v.name)
 		}
@@ -587,9 +800,22 @@ func (r *volRestore) printPlan() {
 			last = v.pick
 		}
 	}
-	if len(r.vols) > 1 {
-		fmt.Fprintf(Out, "  gap between the volumes' backups: %s, from %s to %s: the volumes come back from moments that far apart\n",
-			last.t.Sub(first.t).Round(time.Millisecond), first.at, last.at)
+	switch {
+	case len(r.vols) > 1 && r.instant != "":
+		fmt.Fprintf(Out, "  one instant: every volume comes back from backup set %s, taken %s (gap between the volumes' backups: 0s)\n", r.instant, r.instantAt)
+	case len(r.vols) > 1:
+		var each []string
+		for _, v := range r.vols {
+			each = append(each, v.name+" taken "+v.pick.at)
+		}
+		fmt.Fprintf(Out, "  NOT one instant: no backup set this store recorded holds a backup of each of %s at or before the time, so each comes back from its own newest backup: %s; gap between the volumes' backups: %s, from %s to %s: the volumes come back from moments that far apart\n",
+			r.volNamesAll(), strings.Join(each, ", "), last.t.Sub(first.t).Round(time.Millisecond), first.at, last.at)
+	}
+	if len(r.rest) > 0 {
+		fmt.Fprintf(Out, "  --only: %s restored alone; %s, of the same backup set, stays as it is now, so the two will be from different instants\n", r.volNamesAll(), strings.Join(r.rest, ", "))
+	}
+	if len(r.spans) > 0 {
+		fmt.Fprintf(Out, "  the backup set spans nodes %s: each node's part is backed up at its own instant, so the parts do not come back from one\n", strings.Join(r.spans, " and "))
 	}
 	if len(r.ws) == 0 {
 		fmt.Fprintln(Out, "  stops: no workload; none mounts these volumes")
@@ -968,7 +1194,7 @@ func (r *volRestore) moved(fresh map[string]bool) (string, error) {
 // or ends when the other run has finished it. Otherwise it stops as any refused step does.
 func (r *volRestore) follow(depth int, wrote bool, why string) int {
 	fmt.Fprintf(Out, "the store changed after this run read it: %s\n", why)
-	r2 := &volRestore{c: r.c, cx: r.cx, t: r.t, timeout: r.timeout}
+	r2 := &volRestore{c: r.c, cx: r.cx, t: r.t, timeout: r.timeout, only: r.only}
 	err := r2.read(r.named, r.from)
 	var no refusal
 	if errors.As(err, &no) {
@@ -1134,6 +1360,14 @@ func (r *volRestore) names() string {
 	var n []string
 	for _, w := range r.ws {
 		n = append(n, w.name)
+	}
+	return strings.Join(n, ", ")
+}
+
+func (r *volRestore) volNamesAll() string {
+	var n []string
+	for _, v := range r.vols {
+		n = append(n, v.name)
 	}
 	return strings.Join(n, ", ")
 }

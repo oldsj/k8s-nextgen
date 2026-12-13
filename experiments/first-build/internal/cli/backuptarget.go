@@ -38,7 +38,7 @@ import (
 // backup.cred: never to an argument, an output or a log.
 const (
 	BackupTargetUsage = "backup target set --address URL --credential FILE [--ca FILE] [--no-check]   (as root on the node; FILE is one line, USER:PASSWORD, mode 0600)"
-	BackupListUsage   = "backup list [--volume NAME] [--tenant T]   (as root on the node: the target, its credential and the keys are the install's own)"
+	BackupListUsage   = "backup list [--volume NAME] [--tenant T] [--all]   (as root on the node: the target, its credential and the keys are the install's own)"
 )
 
 const (
@@ -422,16 +422,31 @@ func readSettings(path string) (map[string]string, error) {
 type listRepo struct {
 	label, addr string
 	key         []byte
+	volume      string // the volume's name in the tenant, "" for the store's own
 }
+
+// listedBackup is one volume's backup at the target, for the lines by set.
+type listedBackup struct {
+	volume string
+	snap   restic.Snapshot
+}
+
+// listGroupsShown is how many lines by set `backup list` prints without --all.
+const listGroupsShown = 24
 
 // BackupList runs `backup list` with no repository named: the install's own target, credential
 // and keys. With --volume it prints each backup of that volume, newest first, its identifier in
 // full and when it was taken; without, one line for the store's own repository and one for each
-// volume of the tenant.
+// volume of the tenant, then the tenant's backups by backup set (release 13, slice L): one line
+// for each set, by its tag set=SET at the target, with its time and each volume's identifier,
+// and one for each backup taken alone, newest first. A backup the target holds and this store
+// did not record (its volume_backup records name it nowhere) is marked: `volume restore`
+// chooses only among the backups the store recorded, so it cannot choose it.
 func BackupList(args []string) int {
 	fs := flag.NewFlagSet("backup list", flag.ContinueOnError)
 	volume := fs.String("volume", "", "the volume, by name in its tenant")
 	tenant := fs.String("tenant", "", "the tenant's path (default: the credential's tenant)")
+	all := fs.Bool("all", false, fmt.Sprintf("print every line by set, not the newest %d", listGroupsShown))
 	etc := fs.String("etc", installDir, "the install's settings folder")
 	timeout := fs.Duration("timeout", 2*time.Minute, "stop each run of restic after this long")
 	cf := connFlags(fs)
@@ -517,7 +532,7 @@ func BackupList(args []string) int {
 			if err != nil {
 				return stop("%v", err)
 			}
-			repos = append(repos, listRepo{"the store's own", sr, k})
+			repos = append(repos, listRepo{"the store's own", sr, k, ""})
 		} else {
 			fmt.Fprintln(Out, "the store's own: not backed up off this machine (no NEXTGEN_BACKUP_REPO in backup.env)")
 		}
@@ -535,8 +550,22 @@ func BackupList(args []string) int {
 		if vv.Backup == "off" {
 			label += " (says backup: off)"
 		}
-		repos = append(repos, listRepo{label, vv.Repository, k})
+		repos = append(repos, listRepo{label, vv.Repository, k, vv.Name})
 	}
+	// What this store recorded of each volume's backups, of every identity of that name, with
+	// the set each was taken in (newest_set).
+	recs, err := c.Objects(cx, t, "volume_backup")
+	if err != nil {
+		return fail(err)
+	}
+	known := map[string][]rbackup{}
+	vr := &volRestore{c: c, cx: cx, t: t}
+	for _, vv := range views {
+		if known[vv.Name], err = vr.recorded(vv.Name, recs); err != nil {
+			return fail(err)
+		}
+	}
+	var got []listedBackup
 	if *volume == "" && len(views) == 0 {
 		fmt.Fprintf(Out, "%s has no volumes\n", t)
 	}
@@ -565,19 +594,120 @@ func BackupList(args []string) int {
 			fmt.Fprintf(Out, "%s: no backups yet\n", r.label)
 			continue
 		}
+		if r.volume != "" {
+			for _, s := range ss {
+				got = append(got, listedBackup{r.volume, s})
+			}
+		}
 		if *volume == "" {
 			fmt.Fprintf(Out, "%s: %s, the newest %s taken %s, %s\n", r.label, plural(len(ss), "backup"), ss[0].ID, ss[0].Time.UTC().Format(time.RFC3339), ageOf(now.Sub(ss[0].Time)))
 			continue
 		}
 		fmt.Fprintf(Out, "%s: %s at the target, newest first\n", r.label, plural(len(ss), "backup"))
 		for _, s := range ss {
-			fmt.Fprintf(Out, "  %s  %s  %s\n", s.ID, s.Time.UTC().Format(time.RFC3339), ageOf(now.Sub(s.Time)))
+			in := ""
+			if set := snapTag(s.Tags, "set"); set != "" {
+				in = "  in set " + set
+			}
+			fmt.Fprintf(Out, "  %s  %s  %s%s%s\n", s.ID, s.Time.UTC().Format(time.RFC3339), ageOf(now.Sub(s.Time)), in, recordMark(known[r.volume], s))
 		}
+	}
+	if *volume == "" && len(got) > 0 {
+		printBySet(t, got, known, *all)
 	}
 	if failed > 0 {
 		return ExitError
 	}
 	return ExitOK
+}
+
+// printBySet prints a tenant's backups by backup set, newest first: one line for each set, by
+// its tag at the target, with its time and each volume's identifier; one line for each backup
+// taken alone. Members of one set whose times differ are said not to be one instant.
+func printBySet(t string, got []listedBackup, known map[string][]rbackup, all bool) {
+	type group struct {
+		set     string
+		members []listedBackup
+	}
+	var groups []*group
+	byset := map[string]*group{}
+	for _, b := range got {
+		set := snapTag(b.snap.Tags, "set")
+		if g := byset[set]; set != "" && g != nil {
+			g.members = append(g.members, b)
+			continue
+		}
+		g := &group{set: set, members: []listedBackup{b}}
+		groups = append(groups, g)
+		if set != "" {
+			byset[set] = g
+		}
+	}
+	newest := func(g *group) time.Time {
+		var n time.Time
+		for _, m := range g.members {
+			if m.snap.Time.After(n) {
+				n = m.snap.Time
+			}
+		}
+		return n
+	}
+	sort.SliceStable(groups, func(i, j int) bool { return newest(groups[i]).After(newest(groups[j])) })
+	fmt.Fprintf(Out, "backups of %s by backup set, newest first (the backups of one set were taken at one instant on one node; a mark says this store did not record a backup, and volume restore cannot choose it):\n", t)
+	for i, g := range groups {
+		if !all && i == listGroupsShown {
+			fmt.Fprintf(Out, "  and %d older lines: --all prints every one, and --volume NAME every backup of one volume\n", len(groups)-i)
+			break
+		}
+		sort.SliceStable(g.members, func(a, b int) bool { return g.members[a].volume < g.members[b].volume })
+		var each []string
+		first, last := g.members[0].snap.Time, g.members[0].snap.Time
+		for _, m := range g.members {
+			each = append(each, m.volume+" "+m.snap.ID+recordMark(known[m.volume], m.snap))
+			if m.snap.Time.Before(first) {
+				first = m.snap.Time
+			}
+			if m.snap.Time.After(last) {
+				last = m.snap.Time
+			}
+		}
+		when := "taken " + first.UTC().Format(time.RFC3339Nano)
+		if !first.Equal(last) {
+			when = fmt.Sprintf("taken %s to %s, NOT one instant", first.UTC().Format(time.RFC3339Nano), last.UTC().Format(time.RFC3339Nano))
+		}
+		if g.set == "" {
+			fmt.Fprintf(Out, "  alone, %s: %s\n", when, strings.Join(each, ", "))
+		} else {
+			fmt.Fprintf(Out, "  set %s, %s: %s\n", g.set, when, strings.Join(each, ", "))
+		}
+	}
+}
+
+// recordMark is "" for a backup this store recorded in the set its tag names, else a mark: not
+// recorded, so volume restore cannot choose it; or recorded in another set, or alone. The
+// store's record is what a restore chooses by.
+func recordMark(known []rbackup, s restic.Snapshot) string {
+	k, ok := findBackup(known, s.ID)
+	if !ok {
+		return " (not recorded by this store: volume restore cannot choose it)"
+	}
+	if set := snapTag(s.Tags, "set"); k.set != set && k.own {
+		if k.set == "" {
+			return " (this store records it as taken alone)"
+		}
+		return " (this store records it in set " + k.set + ")"
+	}
+	return ""
+}
+
+// snapTag is the value of a tag NAME=VALUE among a backup's tags, or "".
+func snapTag(tags []string, name string) string {
+	for _, t := range tags {
+		if v, ok := strings.CutPrefix(t, name+"="); ok {
+			return v
+		}
+	}
+	return ""
 }
 
 func ageOf(d time.Duration) string {

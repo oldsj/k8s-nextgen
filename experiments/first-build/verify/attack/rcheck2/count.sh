@@ -22,11 +22,11 @@ stamps() { # every row's stamp, in UTC to the microsecond, sorted as text
 	printf '%s\n' "SELECT to_char(t AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') FROM restore_tick ORDER BY t;" |
 		psql_ | grep -E '^[0-9]{4}-' | sort
 }
-nextgen volume restore "$V" --tenant "$T" --from "$B" --plan >"$D/plan" 2>&1 || { echo "count: the plan exited $?:"; cat "$D/plan"; exit 2; }
+nextgen volume restore "$V" --only --tenant "$T" --from "$B" --plan >"$D/plan" 2>&1 || { echo "count: the plan exited $?:"; cat "$D/plan"; exit 2; }
 AT=$(sed -n "s/^  volume $V: backup [0-9a-f]*, taken \([^;]*\);.*/\1/p" "$D/plan")
 [ -n "$AT" ] || { echo "count: the plan states no time for $V:"; cat "$D/plan"; exit 2; }
 stamps >"$D/before" && [ -s "$D/before" ] || { echo "count: no rows read before the restore"; exit 2; }
-nextgen volume restore "$V" --tenant "$T" --from "$B" >"$D/restore" 2>&1 || { echo "count: the restore exited $?:"; cat "$D/restore"; exit 2; }
+nextgen volume restore "$V" --only --tenant "$T" --from "$B" >"$D/restore" 2>&1 || { echo "count: the restore exited $?:"; cat "$D/restore"; exit 2; }
 end=$(($(date +%s) + 600))
 until [ "$(nextgen view workload "$W" --tenant "$T" --field outcome.state)" = converged ]; do
 	[ "$(date +%s)" -ge "$end" ] && { echo "count: $W did not converge in 600 s after the lift"; exit 2; }

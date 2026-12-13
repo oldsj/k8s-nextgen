@@ -15,8 +15,10 @@ import (
 // The fake node's backup target (plans/lose-the-machine.md, L6). With a file DIR/backup-target
 // whose first line is a directory, the fake node keeps each repository's backups there, one
 // JSON file for each repository, named by the repository's last path segment
-// (root.home.pg-data.json): each backup's identifier, when it was taken, and the store and root
-// key's identifier it was tagged with. Two fake nodes given the same directory share the
+// (root.home.pg-data.json): each backup's identifier, when it was taken, the store and root
+// key's identifier it was tagged with, and its tags as the real node gives them to restic
+// (store=, key=, volume= and, for a member of a backup set, set=; release 13, slice L). The
+// members of one set run share one time, as the real node's do. Two fake nodes given the same directory share the
 // target, as two clusters given the same address do. Each backup written is also one line of
 // TARGET/writes: "REPOSITORY store STORE backup ID".
 //
@@ -41,6 +43,10 @@ type targetBackup struct {
 	TakenAt string `json:"taken_at"`
 	Store   string `json:"store"`
 	KeyID   string `json:"key_id"`
+	// Tags are the backup's tags as the real node writes them (internal/agent/agent/backup.go,
+	// RunBackup and RunSet), for `backup list` to read through restic: store=STORE (none when
+	// the order names no store), key=KEYID, volume=NAME, and set=SET for a set's member.
+	Tags []string `json:"tags,omitempty"`
 }
 
 // target is the fake target's directory, or "".
@@ -121,12 +127,25 @@ func (n *Node) targetRun(target string, v nodeproto.Volume, r *nodeproto.BackupR
 		r.Error = fmt.Sprintf("the newest backup of %s at the target was written by store %s at %s, and this store does not carry on from it; nothing was sent", v.Name, newest.Store, newest.TakenAt)
 		return
 	}
-	b := targetBackup{ID: backupID(), TakenAt: now.UTC().Format(time.RFC3339Nano), Store: o.Store, KeyID: o.KeyID}
+	b := targetBackup{ID: backupID(), TakenAt: now.UTC().Format(time.RFC3339Nano), Store: o.Store, KeyID: o.KeyID, Tags: targetTags(v, o)}
 	if err := writeBackup(target, o.Repository.Address, b); err != nil {
 		r.State, r.Error = "failed", "the fake target: "+err.Error()
 		return
 	}
 	r.State, r.Backup, r.TakenAt, r.SizeBytes, r.Listed, r.Store = "done", b.ID, b.TakenAt, 4096, int64(len(bs)+1), o.Store
+}
+
+// targetTags are a backup's tags, as the real node gives them to restic.
+func targetTags(v nodeproto.Volume, o *nodeproto.BackupOrder) []string {
+	store := o.Store
+	if store == "" {
+		store = "none"
+	}
+	tags := []string{"store=" + store, "key=" + o.KeyID, "volume=" + v.Name}
+	if o.Set != nil && *o.Set != "" {
+		tags = append(tags, "set="+*o.Set)
+	}
+	return tags
 }
 
 // restoreVolume makes the volume v from the backup its restore order names, at the target,

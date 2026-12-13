@@ -282,6 +282,8 @@ Its last lines name each workload restarted and the version it now runs, and the
 
 What makes this the whole rotation: Postgres keeps its own copy of the password in its data, and the image reads the password file only when it first makes that data. So the database's start command in `examples/tasks/app.ts` sets the role's password from the secret's file at every start, before it serves, and a start that cannot set it exits 1 and serves nothing. A database declared the compose example's way would keep the old password after the command, and the server, given the new one, would be refused.
 
+A password you choose by hand with `secret set` that has the shape of a Postgres password hash, `md5` and 32 hex digits or a whole SCRAM verifier, is stored by Postgres as that hash and not as a password, so the application is locked out until the next rotation; `secret generate` cannot make one.
+
 ## 9. When it is broken
 
 > **Ran on a real machine:** `view workload` and `nextgen problems` for this application, one run each.

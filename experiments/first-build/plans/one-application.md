@@ -2284,3 +2284,53 @@ From `experiments/first-build`, with `NEXTGEN` set to a build of this tree for t
 - The independent checks of C's and R's claims, still to come.
 - The time the password step adds to a start; a second architecture; a device other than headless Chromium on Ubuntu.
 - One run of each step and one run of each break.
+
+## Build log: C and D, the check
+
+An independent check of slices C and D found no break and four low things. Two are a few lines each and are fixed here; two are left for the owner. No seed, protocol, kind, diagnosis code or `release.Version` changed.
+
+### The check's verdicts
+
+- **No break** in either slice.
+- **D-1, port 80's list of answers, narrowed.** "Build log: D" says the plain listener's one handler has three answers and malformed requests get Go's own 400. Go's own server also answers 431, 501 and 505, and an empty 200 to `OPTIONS *`, before the gateway's handler runs. The 308's body repeats the target, escaped. And the handler built its redirect from the request's target as received: a request line whose target does not begin with `/` left the routed host. `GET x:.evil.example/` with `Host: tasks.home.internal` was answered 308 with `Location: https://tasks.home.internal.evil.example/`. No browser sends such a line. It is fixed below.
+- **D-3, narrowed.** A plan's references lines resolve root-tenant names for a tenant token. This is not from slice D, and is left for the owner.
+- **C, the image's environment: the build log refuted, in the build's favour.** The sentence that the image's entrypoint leaves the password in the server's environment after the first start is wrong: the entrypoint unsets every `POSTGRES_` variable before it starts the server.
+- **C, a hand-chosen password.** A value chosen by hand that has the shape of a Postgres password hash (`md5` and 32 hex digits, or a whole SCRAM verifier) is stored by Postgres as that hash, so the application is locked out until the next rotation. `secret generate` cannot make one. `docs/an-application.md` section 8 now says so in one sentence.
+- **The two notes on the code page** are left for the owner.
+
+### The fix
+
+- **`internal/agent/gateway/proxy.go`, `plain()`.** After the exact match of the root's path, the handler reads the target the redirect would use, `r.URL.RequestURI()`. One that does not begin with `/` gets 400 `bad request: the target must begin with /`, whatever the host, before any redirect. An absolute address is read for its path, which begins with `/`, so it keeps its 308 or 404 as before. Nothing else on port 80 changed.
+- **`internal/agent/gateway/plain_test.go`, new.** `TestPlainTarget` sends seven request lines through `http.ReadRequest` to the handler: `x:.evil.example/` and `*` at a routed host and at one with none are 400 with no `Location`; a routed host's path and an absolute address at it are 308 to the same host; a host with no route and an absolute address naming one are 404.
+- **`scripts/one-application.d/device.sh`, D.1.** After the routed host's 308, curl sends `--request-target 'x:.evil.example/'` at the routed host. D.1 requires 400 with no `Location`.
+
+### Results
+
+On the laptop (Darwin arm64), each once, with `NEXTGEN` unset:
+
+- `go test ./internal/agent/gateway/`: `ok`.
+- `bash scripts/one-application.sh D`: `PASS D.1p`; `PASS D.1`, its line ending "a routed host's other path 308 to HTTPS; a target not beginning with / 400 with no Location"; D.1 on N and D and D.2 to D.5 SKIP, with no machines; `one-application.sh: 2 passed, 0 failed, 1 skipped`.
+- `bash scripts/sign-in-cp.sh`: `sign-in-cp: every step passed`.
+- `bash scripts/stage5.sh`: `PASS`; 4L printed SKIP, as before.
+- `nextgen debug seed --check`: `ok sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b`. `nextgen debug protocol --check`: `ok sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92`.
+- `gofmt -l cmd internal` printed nothing; `shellcheck -S warning` passed on `device.sh`.
+
+### The break
+
+The refusal taken out of `plain()`. D.1 fails with the `Location` at another host:
+
+```text
+FAIL D.1 a target not beginning with / at a routed host: HTTP 308 to "https://tasks.home.internal.evil.example/"
+```
+
+The unit test fails on three of its seven lines, `x:.evil.example/` among them, answered 308 to `https://tasks.home.internal.evil.example/`. The file was put back and its SHA-256 was the same as before.
+
+### New: for the owner to overturn
+
+1. **Code.** The refusal reads the target the redirect would use, not the raw request line, so an absolute address keeps its old answer. It applies to every host, a host with no route included, where such a target was 404 before.
+
+### Not verified
+
+- The fix on a machine: D.1 on N and D was not run, and the `nc` request of the check was not sent to a real agent's gateway.
+- Other request lines that Go's server passes to the handler with a target that does not begin with `/`, beyond the two the test sends.
+- The header comment at the top of `proxy.go` still lists port 80's answers without the 400; this round held `plain()` only.

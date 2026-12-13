@@ -6,8 +6,9 @@ package gateway
 //   wildcard one label up. A name no certificate covers, or no name, fails the handshake.
 //   HTTP/1.1 and HTTP/2. The Host header must equal the server name, or 421.
 // - 80: GET or HEAD of /.nextgen/root.pem, whatever the host, is the cluster's root (root.go);
-//   any other method there is 405. Every other request is a 308 to the same URL over HTTPS for a
-//   routed host, and 404 for anything else.
+//   any other method there is 405. A target that does not begin with / is 400, whatever the host.
+//   Every other request is a 308 to the same URL over HTTPS for a routed host, and 404 for
+//   anything else.
 // - A host with no route on this address gets 404 "not found". The answer is the same for
 //   every unknown host and names no other route.
 // - A route with no ready instance gets 503 at once.
@@ -767,12 +768,20 @@ func (g *gw) plain(addr string) http.Handler {
 			serveRoot(w, r, t.root)
 			return
 		}
+		// The redirect appends the target to the host, so a target that does not begin with "/"
+		// (such as "x:.evil.example/", or "*") would name another host. An absolute address is
+		// read for its path, which begins with "/".
+		uri := r.URL.RequestURI()
+		if !strings.HasPrefix(uri, "/") {
+			refuse(w, http.StatusBadRequest, "bad request: the target must begin with /")
+			return
+		}
 		host := hostOnly(r.Host)
 		if t.byAddr[addr][host] == nil {
 			refuse(w, http.StatusNotFound, "not found")
 			return
 		}
-		http.Redirect(w, r, "https://"+host+r.URL.RequestURI(), http.StatusPermanentRedirect)
+		http.Redirect(w, r, "https://"+host+uri, http.StatusPermanentRedirect)
 	})
 }
 

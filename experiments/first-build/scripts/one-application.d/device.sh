@@ -24,9 +24,9 @@
 #         80 is the root, byte for byte what `authority root` prints, so with its fingerprint, at
 #         any host; HEAD the same; any other method 405; every other path, a query, a near
 #         spelling, an absolute address and a host with no route 404; a routed host's other paths
-#         the 308 to HTTPS. ONEAPP_BREAK=root, the slice's break: the gateway is handed another
-#         cluster's certificate for the route, so the root it serves is that cluster's, and D.1
-#         fails on the fingerprint.
+#         the 308 to HTTPS, and a target that does not begin with / 400. ONEAPP_BREAK=root, the
+#         slice's break: the gateway is handed another cluster's certificate for the route, so the
+#         root it serves is that cluster's, and D.1 fails on the fingerprint.
 #   D.1   again on N and D when both are set: D fetches the root from N's gateway with curl and
 #         compares its fingerprint with the one `authority root` prints on N; other paths 404.
 #   D.2   N and D: W0.1's trusted root and hosts line taken off D, and the browser's profile made
@@ -439,7 +439,11 @@ d1() {
 	[ "$c" = 308 ] && [ "$(hdr location)" = "https://$HOST/anything?q=1" ] || { echo "a routed host's other path: HTTP $c to \"$(hdr location)\""; return 1; }
 	get c "http://$HOST/.nextgen/root.pem"
 	[ "$c" = 200 ] || { echo "the root at a routed host: HTTP $c"; return 1; }
-	echo "ok GET of the plan's $OURL is $AFP, byte for byte what authority root prints, type application/x-x509-ca-cert, at hosts 127.0.0.1, nothing.example, $HOST and $SIH; HEAD 200; POST, PUT, DELETE and OPTIONS 405 with Allow: GET, HEAD; $n other requests at a host with no route 404 \"not found\" (other paths, a query, a trailing slash, near spellings, an encoded letter, dot segments, the sign-in path, an absolute address); a routed host's other path 308 to HTTPS"
+	# A request line whose target does not begin with "/": the redirect would append it to the
+	# routed host and name another one. It must be 400 with no Location.
+	get c --request-target 'x:.evil.example/' "http://$HOST/"
+	[ "$c" = 400 ] && [ -z "$(hdr location)" ] || { echo "a target not beginning with / at a routed host: HTTP $c to \"$(hdr location)\""; return 1; }
+	echo "ok GET of the plan's $OURL is $AFP, byte for byte what authority root prints, type application/x-x509-ca-cert, at hosts 127.0.0.1, nothing.example, $HOST and $SIH; HEAD 200; POST, PUT, DELETE and OPTIONS 405 with Allow: GET, HEAD; $n other requests at a host with no route 404 \"not found\" (other paths, a query, a trailing slash, near spellings, an encoded letter, dot segments, the sign-in path, an absolute address); a routed host's other path 308 to HTTPS; a target not beginning with / 400 with no Location"
 }
 r=$(d1)
 if [ "${r#ok }" != "$r" ]; then

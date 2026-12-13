@@ -550,6 +550,7 @@ func (s *store) status(p *readers) Status {
 // Checkpoints is the member's checkpoint policy, so callers set it without importing member.
 type Checkpoints = member.Checkpoints
 
-// DefaultCheckpoints is the member's default policy: 1 ms polls, a step per 1 MiB or second,
-// the database synced after each, a restart past 16 MiB and the backstop past 64 MiB.
+// DefaultCheckpoints is the member's default policy: a background step per 1 MiB or second,
+// woken by each commit with a 1 s fallback, the database synced after each, a restart past
+// 16 MiB and the backstop past 64 MiB.
 func DefaultCheckpoints() Checkpoints { return member.DefaultCheckpoints() }

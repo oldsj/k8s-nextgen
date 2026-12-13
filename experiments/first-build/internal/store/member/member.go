@@ -185,6 +185,10 @@ type Member struct {
 	lastStop     string
 	pragmas      string
 
+	// Each of the apply loop's commits wakes the checkpointer (checkpoint.go).
+	ckWake  chan struct{}
+	ckWakes atomic.Int64 // the checkpointer's wake-ups, read by its test
+
 	mu      sync.Mutex
 	closed  bool
 	leader  bool
@@ -243,6 +247,7 @@ func Open(dir string, a Applier, o Options) (*Member, error) {
 		applyDone: make(chan struct{}),
 		bgStop:    make(chan struct{}),
 		snapWake:  make(chan struct{}, 1),
+		ckWake:    make(chan struct{}, 1),
 		waiters:   map[[16]byte]chan answer{},
 	}
 	if _, err := rand.Read(m.idPrefix[:]); err != nil {

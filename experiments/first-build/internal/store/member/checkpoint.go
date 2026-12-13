@@ -19,6 +19,11 @@ import (
 // passes 16 MiB and little is left to copy, the apply loop copies the rest
 // between transactions, so its next transaction restarts the log. Past
 // 64 MiB the apply loop waits for the background step and copies itself.
+//
+// Only the apply loop's commits add frames to the log, so each commit wakes
+// the goroutine. Otherwise it wakes when the Every floor falls due while
+// frames are uncopied, and once a Poll as a fallback. At rest that is one
+// wake-up a second; it was a read of the WAL index every millisecond.
 
 // CheckpointPolicy says where write-ahead log checkpoints run.
 type CheckpointPolicy interface {
@@ -30,7 +35,7 @@ type CheckpointPolicy interface {
 
 // Background is the background goroutine's settings.
 type Background struct {
-	Poll   time.Duration // how often the goroutine reads the WAL index header; 0 turns it off
+	Poll   time.Duration // how often the goroutine reads the WAL index header when no commit and no floor wakes it; 0 turns it off
 	Step   int64         // uncopied frames that start a PASSIVE step; 0 leaves only Every
 	Every  time.Duration // a step runs at least this often while any frame is uncopied; 0 turns the floor off
 	SyncDB bool          // sync the database file after each step
@@ -57,10 +62,12 @@ type Checkpoints struct {
 	pageSize int64 // set by the member at open; 4096 until then
 }
 
-// DefaultCheckpoints is the sizing study's best combination.
+// DefaultCheckpoints is the sizing study's best combination. The study read
+// the WAL index every millisecond; here a commit wakes the goroutine, and Poll
+// is only the fallback.
 func DefaultCheckpoints() Checkpoints {
 	return Checkpoints{
-		Poll: time.Millisecond, Every: time.Second, SyncDB: true,
+		Poll: time.Second, Every: time.Second, SyncDB: true,
 		StepBytes: 1 << 20, RestartBytes: 16 << 20, CapBytes: 64 << 20,
 	}
 }
@@ -136,8 +143,10 @@ func (m *Member) walIndex() (mx, bf int64) {
 	return int64(binary.NativeEndian.Uint32(b[16:])), int64(binary.NativeEndian.Uint32(b[96:]))
 }
 
-// checkpointAfterCommit runs on the apply loop between transactions.
+// checkpointAfterCommit runs on the apply loop between transactions. It
+// wakes the background goroutine last, after its own copy if it made one.
 func (m *Member) checkpointAfterCommit() {
+	defer m.wakeCheckpointer()
 	mx, bf := m.walIndex()
 	if mx < m.lastMx {
 		m.walRestarts.Add(1)
@@ -178,51 +187,73 @@ func (m *Member) noteFrames(frames int64) {
 	}
 }
 
-// checkpointer copies the log in steps on the background connection.
+// wakeCheckpointer tells the background goroutine that a commit added
+// frames. It never blocks: a wake-up already waiting covers this one too.
+func (m *Member) wakeCheckpointer() {
+	select {
+	case m.ckWake <- struct{}{}:
+	default:
+	}
+}
+
+// checkpointer copies the log in steps on the background connection. It
+// reads the WAL index when a commit wakes it, when the Every floor falls due
+// while frames are uncopied, and once a Poll when neither has.
 func (m *Member) checkpointer() {
 	defer m.bgDone.Done()
 	b := m.opts.Checkpoints.Background()
 	if b.Poll <= 0 {
 		return
 	}
-	t := time.NewTicker(b.Poll)
+	t := time.NewTimer(b.Poll)
 	defer t.Stop()
 	last := time.Now()
 	for {
 		select {
 		case <-m.bgStop:
 			return
+		case <-m.ckWake:
 		case <-t.C:
 		}
-		mx, bf := m.walIndex()
-		if mx <= bf {
-			continue
-		}
-		due := (b.Step > 0 && mx-bf >= b.Step) || (b.Every > 0 && time.Since(last) >= b.Every)
-		if !due {
-			continue
-		}
-		var busy, frames, done int64
-		m.ckMu.Lock()
-		end := crashpoint.During("checkpoint-mid")
-		err := m.bg.QueryRow(`PRAGMA wal_checkpoint(PASSIVE)`).Scan(&busy, &frames, &done)
-		end()
-		m.ckMu.Unlock()
-		last = time.Now()
-		if err != nil {
-			checkpointError(err)
-			continue
-		}
-		m.ckptBg.Add(1)
-		if b.SyncDB {
-			// F_FULLFSYNC on darwin, fsync on Linux. A failed sync may have
-			// dropped pages SQLite thinks are written: stop, and let the
-			// restart replay from the log.
-			if err := m.dbFile.Sync(); err != nil {
-				fatal("syncing the database file: %v", err)
+		m.ckWakes.Add(1)
+		next := b.Poll
+		if mx, bf := m.walIndex(); mx > bf {
+			if (b.Step > 0 && mx-bf >= b.Step) || (b.Every > 0 && time.Since(last) >= b.Every) {
+				m.checkpointStep(b.SyncDB)
+				last = time.Now()
 			}
-			m.dbSyncs.Add(1)
+			// Frames may be left: written since, or held by a reader. The floor
+			// falls due Every after the last step, unless a commit comes first.
+			if b.Every > 0 {
+				next = min(next, max(time.Until(last.Add(b.Every)), time.Millisecond))
+			}
 		}
+		t.Reset(next) // since Go 1.23 a reset timer holds no stale tick
+	}
+}
+
+// checkpointStep runs one PASSIVE step on the background connection and,
+// with syncDB, syncs the database file after it.
+func (m *Member) checkpointStep(syncDB bool) {
+	var busy, frames, done int64
+	m.ckMu.Lock()
+	end := crashpoint.During("checkpoint-mid")
+	err := m.bg.QueryRow(`PRAGMA wal_checkpoint(PASSIVE)`).Scan(&busy, &frames, &done)
+	end()
+	m.ckMu.Unlock()
+	if err != nil {
+		checkpointError(err)
+		return
+	}
+	m.ckptBg.Add(1)
+	if syncDB {
+		// F_FULLFSYNC on darwin, fsync on Linux. A failed sync may have
+		// dropped pages SQLite thinks are written: stop, and let the
+		// restart replay from the log.
+		if err := m.dbFile.Sync(); err != nil {
+			fatal("syncing the database file: %v", err)
+		}
+		m.dbSyncs.Add(1)
 	}
 }
 

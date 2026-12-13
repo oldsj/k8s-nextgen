@@ -2992,3 +2992,120 @@ In all: 590 requests, 59 edits, 9 reloads, 0 errors. The load is made up: one se
 **Feature table:**
 
 > "The whole install's cost, measured on a real node of the documented size: memory, CPU and disk for each component in eleven states, the backup, and the seconds not answered for each restart, a reboot, a setting and an upgrade (ten-minute states, one run)."
+
+## Build log: the control plane's CPU at rest
+
+The server took about 5% of one core at rest, in every state of the install's measurement. The cause was the store's checkpointer, which read the write-ahead log's index every millisecond (`Poll: time.Millisecond` in `internal/store/member/checkpoint.go`) to see whether a step of 1 MiB had built up. Now each of the apply loop's commits wakes it, and a timer of one second is its fallback. At rest the server takes 0.42% of one core on a test machine, down from 5.47%, and about a quarter of a percent on the laptop, down from about 6.5%. What a checkpoint guarantees is unchanged: the write-ahead log stays bounded under steady writes, a clean stop leaves its marker, and a log snapshot is untouched. The store's write rate did not fall in the scripts that time it, and every timed bound passes; a server under light load now answers about half a millisecond later at the median, because nothing keeps it awake between requests (below). No seed, protocol, field or code number changed, and both pins are unmoved.
+
+### What polled, and what it does now
+
+- **Before.** A goroutine read the index header (two 32-bit words of the `-shm` file, `mxFrame` and `nBackfill`) every millisecond. It ran a background step, a passive checkpoint and then an fsync of the database, when a step's worth of frames was uncopied, or when `Every` (1 s) had passed since the last step with any frame uncopied. Almost every wake-up found nothing to do. With nothing written, it still cost a pread, a timer and a scheduler wake-up a millisecond, and the Go runtime's timer machinery around them: on the machine, about 2,000 nanosleep, 2,000 epoll waits, 1,900 futex calls and 860 preads a second.
+- **Now.** Only the apply loop's commits add frames to the log. Each commit, after the apply loop's own restart or backstop if it made one, sends on a channel of one slot without waiting, and the goroutine wakes. It then decides as before: a step when a step's worth is uncopied, or when the floor (`Every`) has passed with frames uncopied. While frames stay uncopied below a step, its timer is set for the floor's due time, so a last small commit is still copied within about a second with no commit after it. Otherwise the timer is the fallback, `Poll`, now one second: at rest, one wake-up a second, one pread.
+- **Unchanged.** The apply loop's restart (past 16 MiB) and backstop (past 64 MiB) run on the commit as before, under the same lock as a background step. The clean stop closes the same stop channel and waits for the goroutine, then writes its marker, as before. A log snapshot does not wait on the checkpointer, before or after; its code is unchanged. The `--checkpoint-*` flags and their defaults are unchanged; `Poll` has no flag.
+- **Why this and not a slower poll.** A poll of, say, 100 ms would cost a tenth as much at rest, but under steady writes a step would start up to 100 ms after the commit that filled it, and the log would grow past the step by what is written in that time. The wake starts a step on the commit that fills it, sooner than the old poll did, and costs nothing at rest but the fallback.
+
+### Figures, before and after
+
+On the laptop, a server started as `scripts/stage1.sh` starts one (a fresh folder, a loopback port, one token), at rest, its CPU time from `ps -o cputime` over two windows of 60 s after 10 s of settling:
+
+| build | window 1 | window 2 |
+|---|---|---|
+| before (base commit) | 3.67 s (6.1% of one core) | 4.08 s (6.8%) |
+| after | 0.16 s (0.27%) | 0.12 s (0.20%) |
+
+On one test machine made for the run (Ubuntu 24.04, 2 CPUs, 2 GiB), with the first page's install from a bundle of the base commit and its example page workload running, then the same install raised in place with a bundle of this tree (`install` run again; the page was taken back running). At rest, after 30 s of settling, CPU from `/proc/PID/stat` over 120 s, then `strace -c -f -p PID` for 10 s. The base was measured twice:
+
+| process | before | after |
+|---|---|---|
+| server | 6.57 s and 6.59 s in 120 s: 5.47% and 5.49% of one core | 0.51 s: 0.42% |
+| server, system calls in 10 s | 72,951 and 72,699 | 2,384 |
+| agent | 0.96 s and 0.95 s: 0.79% | 0.94 s: 0.78% |
+| agent's children (the `ip` it runs) | 0.58 s: 0.48% | 0.57 s: 0.47% |
+| agent, system calls in 10 s | 21,628 and 21,700 | 20,125 |
+| gateway | 0 and 0.01 s: 0% | 0 s: 0% |
+
+The server's calls in 10 s, before: futex 18,986, nanosleep 19,865, epoll_pwait 20,610, pread64 8,614, read and write 1,975 each. After: futex 739, nanosleep 264, epoll_pwait 1,139, write and read 39 each; pread64 is not among the ten most. After the measurement the server was restarted once and its status read `last_stop clean`.
+
+### The other timers
+
+In the server process, firing more often than once a second at rest, both left as they are:
+
+- **The store's Raft tick, every 100 ms** (`internal/store/member/apply.go`, `raftLoop`). It is Raft's clock: a heartbeat each tick and an election after ten. A single voter makes no `Ready` on a tick, so a tick costs a wake-up and a channel send to Raft's goroutine. A tick only while there are other voters would change how a member of three keeps time; it is a design question, not a cheap fix.
+- **The run clock, every 100 ms** (`internal/runclock`). It reads the monotonic clock to count the time the process was paused, against a threshold of a second, so that a wait on it does not count time a machine slept. A slower tick would make each pause counted up to a tick late.
+
+Once a second or slower: the token watch, 1 s (`internal/api/nodes.go`); the read of the store backup's record, 1 s (`internal/evidence/backups.go`, from `cmd/nextgen/server.go`); records and certificates, 2 s each; each node's session ping, 5 s; the secrets controller's sweep, 10 s by its comment, schedule not traced; the secret provider asked about each secret, every 10 minutes; the audit, every hour.
+
+Only during an operation, not at rest: the logs follow, 500 ms while a follow is open; the change feed's retry, 1 s after an error; a log snapshot's wait for the durable commit, 10 ms; admission's wait for the member to apply, 10 ms; the controllers' wait to come to rest, 10 and 20 ms; the clean stop's wait for readers, 5 ms; the wait to be leader at open, 100 ms; the authoring watchdog, 1 ms, which runs in the child process that evaluates a `.ts` declaration, and only while it runs.
+
+In the agent, at rest, all listed and none changed. They are not the same kind as the checkpointer: each compares or reads something no event announces today.
+
+- **The session loop, every 50 ms** (`internal/agent/agent/agent.go`): it marshals the inventory, the volumes, the gateway's reports and the backups' to compare them with what it last reported.
+- **The gateway push, every 500 ms** (`internal/agent/agent/gateway.go`): it builds the gateway's snapshot and asks for the rules to be rebuilt each time. The rebuild calls `netns.OwnIPv4`, which runs `ip -4 -o addr show`, from two places (the outbound rules and what instances may reach outside); on the machine the agent started 40 programs in 10 s, and a trace of 3 s showed each was `ip`. The agent's children took 0.47% of one core, more than half as much as the agent itself.
+- **Each instance's watch, every 200 ms** (`internal/agent/agent/exe.go`): it reads the cgroup's `memory.events` and `memory.stat`; within it, a probe dial each second, the supervisor's liveness each second, a save each 5 s, and a read of the listening ports each 5 s until ready.
+- The path's handshakes, 5 s; the token resolve, 30 s. The gateway process: a retry sweep each 5 s; 0 CPU at rest.
+
+### Fix round
+
+- **The finding:** the store's checkpointer polled every 1 ms, about 5% of one core at rest.
+- **What changed:** `internal/store/member/checkpoint.go`: `wakeCheckpointer`, called last by `checkpointAfterCommit`; the loop waits on the wake, its timer or the stop; the step's body moved, unchanged, into `checkpointStep`; `DefaultCheckpoints.Poll` is one second. `internal/store/member/member.go`: the channel and a counter of wake-ups, outside the rebuild and Close paths. `internal/store/store.go`: the default policy's comment only.
+- **The check:** `nice -n 19 go test -p 2 -count=1 -run Checkpointer -v ./internal/store/member/`. `TestCheckpointerKeepsUpWithCommits` commits two entries of 640 KiB, eight times, and asks that after each pair the uncopied frames fall below a step within 300 ms, a third of the fallback and of the floor, and that the log never passes four steps. It logged `background steps 8, database syncs 8, log peak 331 frames (step 256), restarts 7, wake-ups 18` (restarts: the log rewound to its start). `TestCheckpointerRests` commits one small entry, asks that it be copied within the floor and a second with no commit after it, and then that the checkpointer wake at most 6 times in 2 s at rest: 1 to 2 in the runs.
+
+### The break
+
+The wake on commit taken out (the `defer m.wakeCheckpointer()` line commented out), the fallback of one second left: `TestCheckpointerKeepsUpWithCommits` failed, `round 1: 331 frames uncopied 300ms after the commits, against a step of 256; background steps so far 0`. Restored, it passes.
+
+### Results, with the commands
+
+On the laptop, from `experiments/first-build`, `NEXTGEN` unset:
+
+- `gofmt -l cmd internal`: nothing.
+- `nice -n 19 go test -p 2 -count=1 ./internal/store/...`: `ok` for the member, 4.4 s, its clean-stop tests (`stop_test.go`) among them; the other packages have no test files.
+- `nextgen debug seed --check`: `ok sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b`. `nextgen debug protocol --check`: `ok sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92`. The same for the base build.
+
+The timed scripts, one run each under the laptop's timing lock, the base commit's three store files first, then this tree's:
+
+| script | base | this change |
+|---|---|---|
+| `scripts/stage1.sh` | `PASS`, 54 s; step 10's runaway writers committed 617, 621, 465 and 463 in their four loads of 6 s; the second tenant's apply took 14.7, 21.3, 19.2 and 20.2 ms | `PASS`, 54 s; 613, 619, 468 and 463; 16.3, 15.9, 29.3 and 19.0 ms, each under its bound |
+| `scripts/stage2.sh` | `PASS`, 205 s | `PASS`, 205 s; its timed lines the same, a takeover 3.1 s after the first agent died and a placement after 500 ms |
+| `scripts/write-budgets.sh` | `PASS`, 271 s | `PASS`, 271 s |
+| `scripts/controllers.sh` | not run | `PASS`, 236 s |
+| `scripts/precheck.sh scripts/stage1a.sh` | not run | `PRECHECK PASS (logs removed)`, 143 s: stage1 53 s, stage1-symlink 52 s, stage1a 35 s |
+
+The probe of `write-budgets.sh` step 2 (an update every 500 ms, a get and a list every 200 ms, for 90 s, in a quiet tenant beside a churning one) was slower at the median with this change. To tell it from noise, step 2 alone (`STEPS=2`) was run again, the two builds in turn, and once with this change's fallback set to 1 ms. Medians of apply, get and list, in ms:
+
+| build | runs | apply | get | list |
+|---|---|---|---|---|
+| base | 3 | 14.6, 16.7, 15.8 | 1.6, 1.8, 1.6 | 2.1, 2.6, 2.3 |
+| this change | 4 | 16.8, 17.3, 17.0, 15.8 | 1.9, 2.3, 2.3, 2.1 | 2.7, 2.9, 2.9, 2.7 |
+| this change, fallback 1 ms | 1 | 14.6 | 1.3 | 2.0 |
+
+The p99s overlap: apply 26.9, 26.0 and 29.0 ms before, 39.2, 24.0, 29.4 and 27.3 after. Gets and lists never wake the checkpointer, and with the fallback at 1 ms the medians come back, so the cost is not the wake on commit: it is that the process is no longer woken every millisecond, and a request that arrives while every thread is parked waits for one to wake. That reading of the Go runtime and the laptop's idle states is inference; it was not traced. It is about half a millisecond on a get or a list and a millisecond on an apply, under light load, and was not measured on a machine.
+
+### Differences from the brief, and why
+
+- **The base bundle was built from this worktree with the three changed files set back to the base commit**, not from the release 12 checkout the brief named. `scripts/first/bundle.sh` in that checkout would have written the sandbox runtime's archive into it, and that checkout is not to be changed. The store's code there is the same as the base commit's: `checkpoint.go` and `member.go` are byte for byte the same. The bundle said `commit 6ec9455850c3`, with no local change.
+- **`internal/store/store.go`** was edited outside the files held, for its comment on the default policy only.
+- **"Nothing a script times gets slower" holds for every bound and wall time, not for the probe's medians**, which are printed, not checked: about half a millisecond slower on a get or a list and a millisecond on an apply (above). The change is kept, for the owner to overturn.
+
+### New: for the owner to overturn
+
+- **Code.** `Poll` keeps its name and now means the fallback, at one second; it has no flag, as before.
+- **Code.** The wake is sent last in `checkpointAfterCommit`, after the apply loop's own restart or backstop, so a background step does not race the apply loop's for the lock on the same commit.
+- **Code.** After a step that leaves a step's worth uncopied (a reader holding the log), the next try waits for the next commit, the floor or the fallback. Before, the poll tried again a millisecond later, each try a checkpoint and an fsync.
+- **Design.** A server under light load answers about half a millisecond later at the median than when the poll kept it awake. A timer kept at a millisecond is what cost the 5% of a core, so the change keeps the cost and does not add a warm-up timer.
+- **Design.** The Raft tick and the run clock stay at 100 ms.
+- **Design.** The agent's polls of 50, 200 and 500 ms, and the two runs of `ip` each 500 ms, are listed, not changed.
+
+### Not verified
+
+- One run of each on one machine size and the laptop; the figures at rest are of one page workload, not of the application with Postgres.
+- Steady writes on the machine; the write rate and the probe's latency there were not timed, only on the laptop.
+- The cause of the probe's slower medians, read as the process sleeping between requests; one run with a 1 ms fallback supports it, and nothing traced it.
+- A write that is not the apply loop's (a snapshot installed from a leader, the rebuild): it is copied by the floor or the fallback, within about a second, as the old poll's floor did, by reading; not driven.
+- A member of three: the wake is per member and the code is the same, but no member of three was run.
+- Whether the remaining server calls (about 110 epoll waits a second) are only the two 100 ms timers and the Go runtime's own: not traced call by call.
+
+### For the rewrite
+
+Nothing in the control plane polls. Each loop names what wakes it: a commit, a change in the feed, a message from a node, a due time it computed, or a stop; a timer is either a due time the loop set from its own state or a named fallback measured in seconds, and a loop that wakes with nothing to do is a defect to find with `strace -c` at rest. The checkpointer showed the cost: a read every millisecond that almost never found work took 5% of a core on a 2-CPU machine, more than every other process of the install together. The same test fits the node: the agent's session loop and gateway push compare state that changes only on events the agent already sees, and its rules rebuild runs a program twice a second to learn addresses that change rarely.

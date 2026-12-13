@@ -28,7 +28,8 @@
 # What it relies on from nextgen:
 #   - `backup now`'s lines: "asked for a backup now of NAMES, by PERSON at TIME (ask ID; ...)",
 #     "its backup set: NAMES, on node N, backed up together", "NAME: backup ID taken TIME in set
-#     S", "one time: TIME, for every volume", "the control plane no longer holds ask ID ...:
+#     S", "one time: TIME, for every volume", "NAME: the run failed: LINE", "one time: TIME, for
+#     NAMES only; NAMES has no backup of that time", "the control plane no longer holds ask ID ...:
 #     asking again", "the store's backup ID is at the target, taken TIME (backup.last)" and
 #     "the store's backup failed at TIME: LINE (backup.last)"; its exits 0, 1, 2 and 6;
 #   - P0526's words, "error[P0526] a backup of T/NAME cannot be taken now: REASON";
@@ -37,7 +38,8 @@
 #   - `decisions --from INDEX --tenant T`, `status --field generation|applied|undeclared_reads`,
 #     `get volume_backup NAME --tenant T --field F`, `view volume NAME --tenant T`;
 #   - `volume restore NAMES --tenant T --from TIME` and its test hook NEXTGEN_TEST_RESTORE_EXIT;
-#   - the fake node's DIR/backup-target, and backup.last's fields time, id, ok and error.
+#   - the fake node's DIR/backup-target and DIR/backup-script ("volume NAME failed:LINE" for one
+#     member), and backup.last's fields time, id, ok and error.
 set -u
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -518,6 +520,23 @@ grep -qF "the control plane no longer holds ask " "$WORK/n7.out" || fail "the co
 [ "$(grep -c "^asked for a backup now of t1/db" "$WORK/n7.out")" = 2 ] || fail "the command did not ask twice"
 T7=$(field "$WORK/n7.out" '^t1\/db: backup [^ ]* taken \([^ ]*\).*')
 say "PASS N.7 the control plane restarted after the ask: the command asks again and ends 0 (asked, the server stopped and started on the same store, \"no longer holds ask ...: asking again\", db backed up $T7, exit 0)"
+
+# ======================================================================================
+step "N.8 one member's run fails: the one time is not said for every volume"
+# The independent check's finding D1: with one member's run failed, the command printed that
+# member's failure and then "one time: ..., for every volume".
+settled 60 t1 db files
+printf 'done\nvolume t1/db failed:the disk is full\n' >"$A/backup-script"
+nx 1 backup now db --tenant t1 --timeout 60s
+rm -f "$A/backup-script"
+say "$OUT"
+need "t1/db: the run failed: set run "
+need ": the disk is full"
+FB8=$(field - '^t1\/files: backup [^ ]* taken \([^ ]*\) in set .*')
+[ -n "$FB8" ] || fail "files's backup and time are not printed: $OUT"
+has "for every volume" && fail "the one time is said for every volume, with db's run failed: $OUT"
+need "one time: $FB8, for t1/files only; t1/db has no backup of that time"
+say "PASS N.8 one member's run fails: the command prints its line, and the one time only for the volumes that have a backup of it (\"one time: $FB8, for t1/files only; t1/db has no backup of that time\", exit 1)"
 
 # ======================================================================================
 step "N status"

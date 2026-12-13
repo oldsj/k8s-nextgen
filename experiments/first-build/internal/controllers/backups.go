@@ -317,10 +317,18 @@ func (c *Controllers) backupVolume(in *invocation) error {
 	// takes its own result from the lead's run. A volume that may not be backed up now, one with
 	// a run of its own in flight, and every volume on a node below 17, is decided alone, as
 	// release 12 decided it.
+	//
+	// A node with no session since this control plane started (unheard) has no protocol known
+	// yet, and the protocol decides between one run for the set and one for each member. So a
+	// volume whose set has more than one member orders no run, alone or as a set, until the
+	// node's session opens; the session's opening invokes the controller again (nodeProtocol's
+	// observation), and it then decides as above. Meanwhile it is taken at the set's period, as
+	// before the restart, and everything else goes on: a run in flight is taken or fails, a hold
+	// withdraws it, and R0307 opens by its rule. A volume in no set is not changed.
 	var set view.BackupSet
 	var part view.SetPart
-	lead, member := false, false
-	if proto, known := in.nodeProtocol(node); known && proto >= nodeproto.SetSince {
+	lead, member, unheard := false, false, false
+	if proto, known := in.nodeProtocol(node); !known || proto >= nodeproto.SetSince {
 		if set, err = view.FindBackupSet(v, k, o); err != nil {
 			return err
 		}
@@ -328,6 +336,9 @@ func (c *Controllers) backupVolume(in *invocation) error {
 			for _, m := range set.Members {
 				p = min(p, c.backupPeriod(m.Kind, m.Volume))
 			}
+			unheard = !known
+		}
+		if set.Joined() && known {
 			if part, err = view.FindSetPart(v, k, rk, set, node, k.Root.String(), target); err != nil {
 				return err
 			}
@@ -377,7 +388,7 @@ func (c *Controllers) backupVolume(in *invocation) error {
 
 	fields := map[string]json.RawMessage{}
 	var said []string
-	good := false
+	good, owedUnheard := false, false
 	var waits []time.Time
 	d := admission.Decision{Tenant: o.Tenant, RequestID: ident.New(), Target: o.ID}
 
@@ -594,7 +605,8 @@ func (c *Controllers) backupVolume(in *invocation) error {
 	// period after a failed run of any of them. An ask of a backup now newer than the last
 	// order makes the run owed at once (slice N). Nothing is ordered while held: while the
 	// volume is being made from a backup or is not yet made, while every workload that mounts
-	// it is held, while R0308 holds its runs, or while no workload mounts it.
+	// it is held, while R0308 holds its runs, or while no workload mounts it. A member of a set
+	// on a node unheard since the start orders nothing while owed, and says so.
 	if runID == "" && !held && !member {
 		next := due
 		var retry time.Time
@@ -629,9 +641,15 @@ func (c *Controllers) backupVolume(in *invocation) error {
 		if len(askers) > 0 {
 			next = now
 		}
-		if now.Before(next) {
+		switch {
+		case now.Before(next):
 			waits = append(waits, next)
-		} else {
+		case unheard:
+			// Owed, and the node's protocol is not known: nothing is ordered until its session
+			// opens, which invokes the controller again.
+			owedUnheard = true
+			said = append(said, fmt.Sprintf("a run is owed, and none is ordered, alone or as a set, until node %s opens a session: its protocol decides whether the set %s is backed up as one run", node, strings.Join(set.Names(), ", ")))
+		default:
 			run := ident.New()
 			fields["run"], fields["run_at"] = raw(run.String()), raw(stamp(now))
 			waits = append(waits, now.Add(p))
@@ -724,6 +742,13 @@ func (c *Controllers) backupVolume(in *invocation) error {
 		case unmounted != "":
 			in.waitWall(at, "volume_backup", "due_ms", "field", fmt.Sprintf("volume %s: %s, so no run is ordered and R0307 does not open; the run in flight is counted failed at %s if it has not ended",
 				name, unmounted, stamp(at.Truncate(time.Second))))
+		case owedUnheard:
+			in.waitObs("node.session", "volume %s: a run is owed, and node %s has had no session since this control plane started: no run is ordered, alone or as a set, until it opens one, since its protocol decides whether the set %s is backed up as one run",
+				name, node, strings.Join(set.Names(), ", "))
+			if !at.IsZero() {
+				in.waitWall(at, "volume_backup", "due_ms", "field", fmt.Sprintf("volume %s: backed up every %s, and no run is ordered until node %s opens a session; R0307 opens if no good backup comes within a period of %s",
+					name, span(p), node, stamp(due.Truncate(time.Second))))
+			}
 		case !at.IsZero():
 			owed := "is owed"
 			if !now.Before(due) {

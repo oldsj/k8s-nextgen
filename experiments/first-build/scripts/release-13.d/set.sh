@@ -10,9 +10,11 @@
 # (`nextgen fake run`). No machine is used, so no step skips. The count of invocations (M) runs
 # first, on the server without the test period, where a volume's own backup_every holds; the
 # server is then started again on the same store with NEXTGEN_BACKUP_PERIOD at P seconds for
-# T.1, T.2 and T.4 to T.8, and once more without it for T.3 and T.9. T.6 leaves fake-a stopped,
-# so that T.7's first volumes are fixed on fake-b. M's volumes stay, and are backed up every P
-# seconds too: the checks of group T read tenant t1's lines and t7's. T.9 reads plans only.
+# T.1, T.2 and T.4 to T.8, and once more without it for T.3, T.9 and T.10. T.6 leaves fake-a
+# stopped, so that T.7's first volumes are fixed on fake-b. M's volumes stay, and are backed up
+# every P seconds too: the checks of group T read tenant t1's lines and t7's. T.9 reads plans
+# only. T.10 stops fake-a, then the server, starts the server again, asks for a backup now at
+# once, and starts fake-a only once a run of t3's set has fallen due.
 #
 # It needs bash 3.2 and python3, works in a fresh temporary directory kept on failure and removed
 # on a pass, runs the server with the test hooks (an undeclared read by a controller fails it),
@@ -29,7 +31,9 @@
 #     refused, read again later: ... the object ID is at rev";
 #   - the fake node's DIR/backup-script (a first line, and "volume NAME ANSWER" for one volume),
 #     DIR/orders and DIR/sets ("set S run R taken T volumes A B"), and --protocol 10-16;
-#   - the first node by name is placed first, and a pinned volume stays on its node.
+#   - the first node by name is placed first, and a pinned volume stays on its node;
+#   - `backup now`'s lines "asked for a backup now of T/NAME, by PERSON at TIME ..." and "one
+#     time: TIME, for every volume", and `explain volume` printing controller:backups's wait.
 set -u
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -50,7 +54,7 @@ TMPROOT=${TMPROOT%/}
 WORK=$(mktemp -d "$TMPROOT/release-13-set.XXXXXX")
 BIN=${NEXTGEN:-$WORK/nextgen}
 D=$WORK/main A=$WORK/fake-a B=$WORK/fake-b TOK=$WORK/tokens
-STEP="" PID="" APID="" BPID="" PASSED=0 OUT="" CODE=0 TOKEN_owner=""
+STEP="" PID="" APID="" BPID="" QPID="" PASSED=0 OUT="" CODE=0 TOKEN_owner=""
 step() { STEP=$1; say ""; say "== $1"; }
 fail() {
 	say "FAIL in step \"$STEP\": $*" >&2
@@ -63,9 +67,9 @@ trap 'exit 1' TERM
 export NEXTGEN_READ_CHECK=$WORK/nested-reads
 cleanup() {
 	local p
-	for p in $BPID $APID $PID; do kill -TERM "$p" 2>/dev/null; done
+	for p in $QPID $BPID $APID $PID; do kill -TERM "$p" 2>/dev/null; done
 	sleep 0.3
-	for p in $BPID $APID $PID; do kill -9 "$p" 2>/dev/null; done
+	for p in $QPID $BPID $APID $PID; do kill -9 "$p" 2>/dev/null; done
 	wait 2>/dev/null
 	[ "$PASSED" = 1 ] && rm -rf "$WORK"
 }
@@ -282,6 +286,9 @@ elif cmd == "until":  # until T OFF-MS PERIOD-S: sleeps until OFF-MS before T pl
     d = ts(args[0]) + float(args[2]) - float(args[1]) / 1000 - time.time()
     if d > 0:
         time.sleep(d)
+elif cmd == "left":  # left T PERIOD-S: whole seconds from now until T plus the period, at least 0
+    import time
+    print(max(0, int(ts(args[0]) + float(args[1]) - time.time())))
 else:
     sys.exit("set.py: unknown command " + cmd)
 PY
@@ -553,6 +560,82 @@ say "$OUT" | py under "~ volume a9 " "$SLOW" || fail "the plan of a9's 1m taken 
 plan t9off t9 vol:a9:1m:off vol:b9 $SET9
 say "$OUT" | py under "~ volume a9 " "$OFF" || fail "the plan of a9's backup off does not say under a9: \"$OFF\": $OUT"
 say "PASS T.9 a change that moves a set's period says so in its plan, under the volume written: the set's other volumes whose runs change with it, and the period they now run at, when it shortens the set's period and when it lengthens it (under a9, given 1m: \"b9 is backed up every 1m from now, where it was every 1h\"; its 1m taken out: \"b9 is backed up every 1h from now, where it was every 1m\"; its backup off: \"the set it leaves ... b9 is backed up every 1h\"; b9 unchanged; the declaration planned again unchanged: no such line)"
+
+# ======================================================================================
+step "T.10 the control plane started again with fake-a away: no member is ordered alone"
+# The independent check's finding: a run decided after the server's start and before the
+# node's session came back was ordered for each member alone, since the node's protocol was
+# not known. On the server without the test period, t3's set (fast 1m, slow 2m) falls due while
+# fake-a is away, and t1's set (files, db and cache, at the default hour) is asked for with a
+# backup now as soon as the restarted server answers. fake-a is stopped before the server and
+# started again after the due time, so the server knows no session of it until then.
+T3FID=$(vid volume fast t3) T3SID=$(vid volume slow t3)
+idle() { # until no run is in flight on t1's set and t3's
+	local end=$((SECONDS + 60)) v
+	while :; do
+		v=""
+		for t_v in t1/files t1/db t1/cache t3/fast t3/slow; do
+			[ -n "$(rec "${t_v#*/}" "${t_v%/*}" run)" ] && v="$v $t_v"
+		done
+		[ -z "$v" ] && return 0
+		[ "$SECONDS" -ge "$end" ] && fail "a run is still in flight for$v after 60 s"
+		sleep 0.3
+	done
+}
+idle
+AT3=$(rec fast t3 newest_at)
+if [ "$(py left "$AT3" 60)" -lt 15 ]; then
+	OLDSET=$(rec fast t3 newest_set) waitset 75 t3 fast slow
+	idle
+	AT3=$(rec fast t3 newest_at)
+fi
+OLD1=$(rec db t1 newest_set) OLD3=$(rec fast t3 newest_set)
+fake_down a
+IX=$( { decs "$FID"; decs "$DBID"; decs "$CID"; decs "$T3FID"; decs "$T3SID"; } | py last)
+stop
+start
+R0=$SECONDS
+NEXTGEN_TOKEN=$TOKEN_owner "$BIN" backup now db --tenant t1 --timeout 180s --dir "$D" >"$WORK/t10.out" 2>&1 </dev/null &
+QPID=$!
+inlog 15 "$WORK/t10.out" "asked for a backup now of t1/db"
+ASKED=$(sed -n 's/^asked for a backup now of t1\/db, by owner at \([^ ]*\) .*/\1/p' "$WORK/t10.out" | head -1)
+py until "$AT3" -3000 60
+nx any explain volume fast --tenant t3
+say "$OUT" >"$WORK/t10-explain.txt"
+WAITS=$(say "$OUT" | grep -F "has had no session since this control plane started" | head -1)
+for id in $FID $DBID $CID $T3FID $T3SID; do
+	d=$(decs "$id" | py after "$IX" | grep -E " orders (set )?run ")
+	[ -z "$d" ] || fail "a run was ordered while fake-a was away: $(say "$d" | head -2 | cut -c1-240)"
+done
+kill -0 "$QPID" 2>/dev/null || fail "backup now ended while fake-a was away: $(cat "$WORK/t10.out")"
+grep -qF "error[" "$WORK/t10.out" && fail "backup now was refused while fake-a was away: $(cat "$WORK/t10.out")"
+[ -n "$WAITS" ] || fail "explain volume fast does not say it waits for fake-a's session: $(head -40 "$WORK/t10-explain.txt")"
+AWAY=$((SECONDS - R0))
+say "fake-a away $AWAY s from the restart: t3's set due 60 s after $AT3, the ask taken at $ASKED, no run ordered; explain: $(say "$WAITS" | sed 's/^ *//' | cut -c1-200)"
+W0=$SECONDS L0=$(wc -l <"$D.out")
+fake_up a
+wait "$QPID"
+QCODE=$? QPID=""
+W1=$SECONDS
+cat "$WORK/t10.out"
+# Why the wait took as long as it did: T.1 to T.9 made many decisions about t1's volumes, so
+# a decision budget may hold the lead's next one (C0103) and the set's end waits for it.
+HELD=$(tail -n +$((L0 + 1)) "$D.out" | grep -F "warning[C0103] controller:backups" | sed -n 's/.* a decision about \([^ ]*\) .* is held by its decision budget until [0-9]* ms on the running clock, in \([0-9]*\) ms.*/\1 held \2 ms/p' | head -1)
+[ "$QCODE" = 0 ] || fail "backup now exited $QCODE once fake-a was back: $(cat "$WORK/t10.out")"
+grep -qF "not one instant" "$WORK/t10.out" && fail "backup now printed not one instant: $(cat "$WORK/t10.out")"
+ONE=$(sed -n 's/^one time: \([^,]*\), for every volume$/\1/p' "$WORK/t10.out" | head -1)
+[ -n "$ONE" ] || fail "backup now printed no one time for every volume: $(cat "$WORK/t10.out")"
+OLDSET=$OLD1 waitset 30 t1 files db cache
+S1=$SET
+OLDSET=$OLD3 waitset 30 t3 fast slow
+S3=$SET
+for t_ids in "t1:$FID $DBID $CID" "t3:$T3FID $T3SID"; do
+	ds=$(for id in ${t_ids#*:}; do decs "$id"; done | py after "$IX")
+	n=$(say "$ds" | grep -cF " orders set run ")
+	a=$(say "$ds" | grep -cF " orders run ")
+	[ "$n" = 1 ] && [ "$a" = 0 ] || fail "${t_ids%%:*}: $n set runs and $a runs alone ordered since the restart, want 1 and 0: $(say "$ds" | grep -F " orders " | cut -c1-200)"
+done
+say "PASS T.10 the control plane started again with fake-a away, a set's run due and a backup now asked at once: no member is ordered alone before fake-a's session is back; then exactly one set run for each set, and both records name one set (no order in the $AWAY s from the restart to fake-a's return, which passed t3's due time by 3 s; the ask held and not refused, explain: \"... has had no session since this control plane started: no run is ordered, alone or as a set, until it opens one\"; fake-a back: t1 in set ${S1: -8}, t3 in set ${S3: -8}, each ordered by one decision and none alone; backup now ended 0 $((W1 - W0)) s after fake-a was started, one time $ONE; $([ -n "$HELD" ] && echo "controller:backups's decision about $HELD by its decision budget (C0103)" || echo "no decision held by a budget"))"
 
 # ======================================================================================
 step "T status"

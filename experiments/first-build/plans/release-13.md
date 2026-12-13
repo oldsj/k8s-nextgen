@@ -2095,3 +2095,156 @@ On the documented machine (2 CPUs, 2 GiB), with the application's two volumes ba
 4. **4.1 changes `MAXIDLECONNECTIONS` from 4 to 3** (script) so that the server starts again with the call removed.
 5. **`rec` reads the record whose `volume` is the volume now named** (script), where the CLI gives the first.
 6. **On a rerun of 3 on the same node, the oldest set-aside copies may be removed by hand** (operator action, run 3), as the page allows.
+
+## Build log: a set after a restart
+
+A fix from the independent check of a backup set on two machines, built on `adb9e3a` (the set's period in the plan, the bundle outside a repository, the third walk). On this computer with fake nodes; no machine. No seed or protocol change.
+
+### The defect
+
+`controller:backups` formed a set only when the node's protocol was known and at 17 or above. It reads the protocol from the node's session in memory (`Registry.Protocol`, slice T1), and the registry is empty when the server starts. So a run decided between the server's start and the node's session coming back was ordered for each member alone. On real machines the check saw this twice. A `backup now` asked as soon as the restarted server answered gave two backups 4.3 s apart, a writer's counters 153 apart, and the command printed "not one instant". A run that fell due while the server was down gave two backups 20 s apart. The next run was a set again. A raise restarts the server, so each raise could break the one-instant claim for one run.
+
+A second finding, D1, in words: when one member's run failed, `nextgen backup now` printed that member's failure and then `one time: ..., for every volume`.
+
+### What was built
+
+- **No run while the node is unheard** (`internal/controllers/backups.go`, `backupVolume`). A node is unheard when it has had no session since this control plane started, so its protocol is not known. The set is now found when the protocol is not known, as well as when it is 17 or above. When the set has more than one member and the node is unheard:
+  - the volume is taken at the set's period, the shortest among its members, as before the restart;
+  - the lead and member roles (`FindSetPart`) are not worked out, since they depend on the protocol;
+  - a run that falls owed, by its period or by an ask, is not ordered, alone or as a set. Explain says why: `waiting volume t3/fast: a run is owed, and node fake-a has had no session since this control plane started: no run is ordered, alone or as a set, until it opens one, since its protocol decides whether the set fast, slow is backed up as one run`. The wait ends with a change to `node.session`. Its due time stays as a second wait, for R0307.
+
+  Everything else goes on as before while the node is unheard: a run in flight is taken or fails, a hold withdraws it, and R0307 opens by its rule. Once the session opens, the controller decides as it did before the fix: one set run at 17 and above, each member alone at 16 and below. A volume in no set, or alone in its set, is not changed.
+- **The controller is invoked again when the session opens, by what already exists.** `nodeProtocol` declares the observation `node.session` (`sessions`) on each call. A session that opens calls `placeableChanged` in `internal/session`, and that calls `SessionsChanged`, which invokes every pair that observed `sessions`. Observations are cleared at the start of each invocation and declared again while it runs, so a wakeup is not missed. No line was added for this, and no due time.
+- **D1** (`internal/cli/backupnow.go`, `printAskResult`). `one time: T, for every volume` is printed only when every volume named has a backup of that time. When one or more runs failed and the rest share one time, the line is `one time: T, for t1/files only; t1/db has no backup of that time` (`have` for more than one). `not one instant` is not changed.
+- **T.10** (`scripts/release-13.d/set.sh`), after T.9 and before `T status`, on the server without the test period. Two sets on fake-a are used: t3's `fast` and `slow` (1m and 2m, from T.3) and t1's `files`, `db` and `cache` (default hour). The step:
+  1. waits until no run is in flight on either set, and for t3's next set when fewer than 15 s are left before its due time;
+  2. stops fake-a, then the server, and starts the server again on the same store;
+  3. asks `backup now db --tenant t1 --timeout 180s` as soon as the server answers;
+  4. waits until 3 s past t3's due time, so a run of t3's set is owed by its period and one of t1's by the ask;
+  5. checks that no `orders run` and no `orders set run` was decided for any of the five volumes since the restart, that the ask is still waiting and was not refused, and that explain of `fast` gives the wait above;
+  6. starts fake-a again and waits for the ask. It must end 0 with `one time: ..., for every volume` and no `not one instant`;
+  7. checks that each set has exactly one `orders set run` and no `orders run` since the restart, and that both records of t3 and all three of t1 name one set.
+
+  The PASS line also says whether a decision of `controller:backups` was held by its decision budget (C0103) in the wait, which explains how long the ask took (see "The ask's 30 s" below). A new Python helper in the script, `left T PERIOD-S`, gives the seconds left before T plus the period.
+- **N.8** (`scripts/release-13.d/now.sh`), after N.7. The fake node's `DIR/backup-script` fails db (`volume t1/db failed:the disk is full`), and `backup now db --tenant t1` must exit 1. It must print db's failed line and `one time: T, for t1/files only; t1/db has no backup of that time` with files's time, and must not print `for every volume`.
+
+### Differences from the brief, and why
+
+- **No delay was added to the fake node.** The fake node's process is stopped before the server and started again after the due time (`fake_down`, `fake_up` in the script), so the server knows no session of it until then. `internal/fakenode` is not changed.
+- **No due time while unheard.** The brief allowed a short one if nothing invoked the controller when the session opens. The session's opening already invokes it, through the observation that `nodeProtocol` declares. The cost at rest is nothing: an unheard node adds no wakeups.
+- **T.10 shows both causes in one step,** a run owed by its period (t3) and a run asked (t1), where the brief named either.
+
+### Shortcuts
+
+- **While the node is unheard, the volume takes the set's period** even if the node will turn out to be at 16, where each volume takes its own. No run is ordered meanwhile, so this changes only the due time that R0307 and explain read. On an unheard node held to 16, R0307 can open a period early for the member with the longer period.
+- **A node that never comes back** keeps every member of a set unordered. R0307 opens by its rule, and R0117 is open on the node's workloads. Before the fix, each member was ordered alone to a node that could not take the order.
+
+### Pins
+
+No seed or protocol change. `nextgen debug seed --check`: `ok sha256:bf954081563a77c1fcd6487ee57117bc92a9666dca636816141fc1a57596ba2f`. `nextgen debug protocol --check`: `ok sha256:4c1663d1493556954652ad55d9dddde365725dcf2f7b8300affaf7262ef0c833`. These are the pins given in "Build log: the set's period in the plan, and the bundle outside a repository". No file under `internal/kinds`, `internal/release` or `internal/nodeproto` changed.
+
+### Results
+
+Each run was on this computer, under the lock `laptop-timed`, one take for each, with `NEXTGEN` unset.
+
+`bash scripts/release-13.sh T N`, three runs: one after the fix, the break's (below), and one after the budget note was added to T.10. The first and the last ended `PASS release 13: groups T N`, exit 0. T.1 to T.9 and N.1 to N.7 passed in both, with the same lines as in their build logs; T.4 found 3 refusals in 10 aimed holds, then 1 in 10. The last run's new lines:
+
+```text
+PASS T.10 the control plane started again with fake-a away, a set's run due and a backup now asked at once: no member is ordered alone before fake-a's session is back; then exactly one set run for each set, and both records name one set (no order in the 62 s from the restart to fake-a's return, which passed t3's due time by 3 s; the ask held and not refused, explain: "... has had no session since this control plane started: no run is ordered, alone or as a set, until it opens one"; fake-a back: t1 in set 993b8367, t3 in set 270089d7, each ordered by one decision and none alone; backup now ended 0 30 s after fake-a was started, one time 2026-12-13T22:49:06.283705Z; a decision of controller:backups about db for 29965 ms held by its decision budget, C0103)
+PASS N.8 one member's run fails: the command prints its line, and the one time only for the volumes that have a backup of it ("one time: 2026-12-13T22:50:04.756271Z, for t1/files only; t1/db has no backup of that time", exit 1)
+PASS status reads undeclared_reads 0
+PASS group N
+PASS release 13: groups T N
+```
+
+In the first run T.10 printed `no order in the 61 s from the restart ...` and `backup now ended 0 31 s after fake-a was started`, with no note on the budget, and N.8 printed the same words with its own time. After the last run, only the words of the note changed, to `controller:backups's decision about db held 29965 ms by its decision budget (C0103)`. The precheck's run of `set.sh` ran the changed script (below).
+
+The other runs:
+
+- `bash scripts/backup-restore.sh`: `PASS all steps`, 11 PASS lines.
+- `bash scripts/one-application.sh X R`: `PASS one application: groups X R`, 13 PASS lines and 3 SKIP lines for machine steps (R.2, R.3, R.7).
+- `bash scripts/controllers.sh`: 47 PASS lines, last line `PASS`.
+- `go test ./internal/controllers/`: `ok`.
+- `bash scripts/precheck.sh scripts/release-13.d/set.sh`: build, vet, imports, `stage1`, `stage1-symlink` and `set` each passed, then `PRECHECK PASS (logs removed)`. Its run of `set.sh`, of the script as handed back, printed T.10 with the note's last words:
+
+  ```text
+  PASS T.10 ... (no order in the 62 s from the restart to fake-a's return, which passed t3's due time by 3 s; ...; fake-a back: t1 in set e09575d9, t3 in set 8b6e3b82, each ordered by one decision and none alone; backup now ended 0 30 s after fake-a was started, one time 2026-12-13T23:01:43.389272Z; controller:backups's decision about files held 29947 ms by its decision budget (C0103))
+  ```
+- `nextgen debug seed --check` and `nextgen debug protocol --check`: ok, with the pins above. `gofmt -l cmd internal` printed nothing; `go vet` of the two packages changed passed.
+- `shellcheck`: `set.sh` gave 11 findings before the change and 11 after, `now.sh` none before or after.
+
+### The ask's 30 s
+
+In the first run of T.10, the ask ended 31 s after fake-a was started, though the set run was ordered at fake-a's welcome and its backups were taken 30 ms later. A scratch reproduction with one set on a fresh server ended 0.4 s after fake-a's welcome, with fake-a away 5 s and again with it away 62 s. A second run of group T, with T.10 copying the server's log, gave the cause. At fake-a's welcome:
+
+```text
+controller:backups: volume t1/files: orders set run 4ecc08da on node fake-a, of volumes files, db, cache; for a backup now asked by owner
+warning[C0103] controller:backups: a decision about files (...) is held by its decision budget until 166989 ms on the running clock, in 29958 ms: its 20 newest decisions about the object were made from 54824 ms
+controller:backups: volume t1/cache: run 4ecc08da made backup ... in set 4ecc08da, which the target lists
+controller:backups: volume t1/db: run 4ecc08da made backup ... in set 4ecc08da, which the target lists
+... 30 s ...
+controller:backups: volume t1/files: run 4ecc08da made backup ... in set 4ecc08da, which the target lists; set run 4ecc08da ends
+```
+
+T.1 to T.9 make many decisions about t1's volumes at test periods of seconds, so the write budget held the next decision about one of them: in this run the lead's, which takes its result and ends the set run, and in the last run of T and N db's, which takes db's result. The ask waits for every member's record. This is the budget working as built, from the test's own history, and not the fix: the fix orders at the welcome. T.10's PASS line now names the hold when there is one. The script was restored by copy after that run.
+
+### Fix round
+
+- **A1, a set's members ordered alone after a restart (medium).** Changed: `internal/controllers/backups.go`, as above. Shown by `bash scripts/release-13.sh T N`, T.10. Before the fix, as the break gives it (the wait taken out): `FAIL ... a run was ordered while fake-a was away: ... volume t1/files: orders run adb3bf56 on node fake-a; for a backup now asked by owner`. After: `PASS T.10 ...`, above.
+- **D1, "for every volume" with a member failed (words).** Changed: `internal/cli/backupnow.go`, as above. Shown by the same command, N.8. Before the fix, with the original file: `FAIL in step "N.8 ...": the one time is said for every volume, with db's run failed`. After: `PASS N.8 ...`, above.
+
+### The break
+
+The brief's break, and D1's in the same run. In `backups.go` the wait was taken out with `unheard = false && !known`. In `backupnow.go` the file before the fix was copied back. The SHA-256 of the fixed files was recorded first. `bash scripts/release-13.sh T N` then passed T.1 to T.9 and N.1 to N.7, and failed at T.10 and N.8:
+
+```text
+FAIL in step "T.10 the control plane started again with fake-a away: no member is ordered alone": a run was ordered while fake-a was away: 1.816 controller:backups volume files: volume t1/files: orders run adb3bf56 on node fake-a; for a backup now asked by owner [update volume_backup files]
+FAIL in step "N.8 one member's run fails: the one time is not said for every volume": the one time is said for every volume, with db's run failed: asked for a backup now of t1/db, ...
+FAIL release 13: a group failed, above
+```
+
+Without the wait, `files` was ordered alone for the ask while fake-a was away, as the check saw on machines. Both files were restored from copies. Their SHA-256 matched again: `backups.go` `19bb6f5fbfc023109db45d5d1e5796d0b06e72e43747dcd4b7f0d04bd3b37730`, `backupnow.go` `820d69ba92f18a268cf3cb5f478a8bedd126ca4909dde81f96fd60955ff5dee8`.
+
+### Limits
+
+- **Fake nodes only.** No real node and no real restic: the check's run on two machines is not repeated.
+- **A node at 16 after a restart** is not shown. By reading, it orders nothing until its session opens, then decides each member alone, as before the fix.
+- **A set run in flight across a restart** is taken by the lead once the session opens, or counted failed after a period, as before the fix. By reading; not shown.
+- One run of each script, and one break of T.10 (with N.8 broken in the same run).
+- **The driver's table** in `scripts/release-13.sh` still says `T.1 to T.8` and `N.1 to N.7`. That file is outside this fix's files; its two lines should say `T.1 to T.10` and `N.1 to N.8`.
+
+### Not verified
+
+- A raise of the standing install, the case that matters. The fix is for that raise, and it has run only on this computer.
+- A node whose session never comes back after a restart: R0307 opening on a set's members while no run is ordered.
+- An ask that lapses while the node is unheard. It should end at its timeout with exit 6, as an ask to any node that does not answer does.
+- A set on two nodes with only one of them back: by reading, the part on the node that is back is ordered, and the other part waits.
+- D1's line with two members failed (`have`) and with every member failed. With every member failed, no one-time line is printed.
+
+### Decisions, each new: for the owner to overturn
+
+1. **While a node is unheard, a volume in a set of two or more orders no run, alone or as a set** (design). Only the order waits: its due time, R0307, a run in flight and a hold go on. The alternative was to treat an unheard node as 17. That is wrong for a node held to 16, which would be sent a set order its protocol does not have.
+2. **No due time while unheard: the session's opening invokes the controller through its observation of `node.session`** (code). Nothing wakes at rest.
+3. **While unheard, the volume takes the set's period** (code), as before the restart, though a node at 16 would take each member's own.
+4. **Explain gives the wait in words, with `node.session` as the observation it ends on** (code). No decision is written for the wait.
+5. **D1's words** (code): `one time: T, for A only; B has no backup of that time`, and no one-time line when no volume has a backup.
+
+### Sentences for the ADRs and CONTEXT.md
+
+- ADR 0006, first build: "A run of a backup set is ordered only once the node's protocol is known: after a control plane starts, the members of a set wait for their node's session to open, then are backed up as one run, and none is backed up alone in the meantime."
+- CONTEXT.md: nothing.
+
+### Invariants
+
+- After a control plane starts, no member of a set of two or more is ordered a run, alone or as a set, before its node's session opens.
+- Once the session opens at 17 or above, a run owed by the period or by an ask is one set run, ordered by one decision.
+- `backup now` prints `for every volume` only when every volume named has a backup of that one time.
+
+### The feature-table sentence
+
+After the control plane restarts, a backup set's volumes wait for their node's session and are then backed up as one set, not one at a time; a backup asked in that window waits and gets one set. Shown on fake nodes.
+
+### For the rewrite
+
+- A decision that depends on what a node can do must wait until the node has said what it can do. Here the protocol lived only in memory, and "not known" was read as "below 17" after every restart. A rewrite should keep "not known" as its own state wherever a capability is read, and decide nothing that depends on it.
+- A write budget can hold one member of a set and so delay the whole set's end. The set run here waited 30 s on one member's budget. The budget and the set were each built alone: a rewrite should count a set run's decisions once, or exempt the decision that takes a run's result.

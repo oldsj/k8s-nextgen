@@ -183,14 +183,17 @@ func orNoNode(nodes []string) string {
 }
 
 // printAskResult prints each volume's backup and time, or its run's line, and then whether the
-// set was taken at one instant.
+// set was taken at one instant: for every volume only when each has a backup of that time, and
+// otherwise naming those that have it and those that do not.
 func printAskResult(rep api.BackupNowReply) {
-	var times []string
+	var times, done, without []string
 	for _, v := range rep.Volumes {
 		if v.State != "done" {
 			fmt.Fprintf(Out, "%s: the run failed: %s\n", v.Name, v.Error)
+			without = append(without, v.Name)
 			continue
 		}
+		done = append(done, v.Name)
 		in := ""
 		if v.Set != "" {
 			in = " in set " + v.Set
@@ -201,8 +204,14 @@ func printAskResult(rep api.BackupNowReply) {
 		}
 	}
 	switch {
-	case len(times) == 1 && len(rep.Volumes) > 1:
+	case len(times) == 1 && len(without) == 0 && len(rep.Volumes) > 1:
 		fmt.Fprintf(Out, "one time: %s, for every volume\n", times[0])
+	case len(times) == 1 && len(without) > 0:
+		has := "has"
+		if len(without) > 1 {
+			has = "have"
+		}
+		fmt.Fprintf(Out, "one time: %s, for %s only; %s %s no backup of that time\n", times[0], strings.Join(done, ", "), strings.Join(without, ", "), has)
 	case len(times) > 1:
 		slices.Sort(times)
 		fmt.Fprintf(Out, "not one instant: %s\n", strings.Join(times, ", "))

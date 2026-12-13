@@ -11,13 +11,13 @@
 # The groups live in scripts/release-13.d/, one file each, and each file's header says what
 # its group needs and relies on:
 #
-#   set.sh    T    a backup set, the control plane's half (slice T1): T.1 to T.8 on fake nodes
+#   set.sh    T    a backup set, the control plane's half (slice T1): T.1 to T.10 on fake nodes
 #   node.sh   Tn   a backup set, the node's half (slice T2): Tn.1 to Tn.5 on one machine (T2_SSH);
 #                  with no machine each step prints SKIP naming the variable
 #   listed.sh  L  a backup set listed and restored as one (slice L): L.1 to L.5 on a fake node and a fake target
-#   now.sh     N  a backup now, of a set and of the store (slice N): N.1 to N.7 on a fake node
+#   now.sh     N  a backup now, of a set and of the store (slice N): N.1 to N.8 on a fake node
 #   removed.sh  D  a removed call is diagnosed, R0119 (slice D): D.1 to D.5 on a fake node
-#   machines.sh X  a set's two halves together (early X): 1.1 to X.h on X_NODE_SSH and X_TARGET_SSH, else SKIP
+#   machines.sh X  a set on machines, the demonstration (X): 1.1 to X.h on X_NODE_SSH and X_TARGET_SSH, else SKIP
 #
 # The shapes of slice S0 are scripts/release-13-shapes.sh, run on its own. A slice adds its
 # file under scripts/release-13.d/ and its row in the table below.

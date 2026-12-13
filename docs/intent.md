@@ -99,6 +99,24 @@ After a second reading by another model of the plan for a second node: a path be
 
 > plan sounds good update docs if needed
 
+**13 December 2026**, the goal the author set that morning:
+
+> Finish the release 12 raise on the standing install: run the raise to its end, have the store-start fix checked independently, and update the install to the fixed build. Then close release 12 in the documents.
+>
+> Make recovery trustworthy for one application: only one restore of a volume set can be under way, an application's volumes are backed up at one instant, a backup can be taken now, and a restore says what it does not bring back. Check the data-safety claims independently.
+>
+> Make operating that application easier than the second walk found it: a change can be seen before it is made from the page's own commands, a removed dependency is diagnosed, and volumes get a sensible backup period by default. Walk it once more with a fresh agent and compare the counts.
+>
+> Measure the whole one-application install's resource cost under realistic use and fix the largest avoidable cost.
+>
+> Capture what the rewrite should retain and change, including what a node keeps back for itself when memory runs short. Use independent work in parallel where useful. No production changes, no real data or credentials, no deferred subsystems.
+>
+> Finish when those outcomes are demonstrated and my remaining decisions are listed.
+
+The same day:
+
+> when can i use my cluster
+
 ## What changed
 
 - **10 December.** The first build gained a finish line: running the author's home services. Before that the order of work followed the origin's ideas alone.
@@ -108,6 +126,7 @@ After a second reading by another model of the plan for a second node: a path be
 - **12 December, later still.** The rewrite went from a thought ("we'll see", 11 December) to a statement: the first build will be rewritten. Testing it is kept to what the rewrite learns from and what protects real data.
 - **12 December, on how workloads run.** Low resource use was named as a goal, and the MicroVM class was questioned against it, with WASM and lighter sandboxes asked about. Sandboxing and snapshots stay wanted. No decision changed.
 - **12 December, on a second node.** The first build takes one part of the mesh it had left to the rewrite: a plain WireGuard path between two machines, below the crypto baseline, as release 12. A workload on a silent node is placed again only when it declares it may be. The rest of the mesh stays with the rewrite.
+- **13 December.** The finish line is in sight, and the author now asks when, not whether: a first real service on the standing install is the next step the author weighs.
 
 ## What this page is not
 

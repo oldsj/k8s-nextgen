@@ -72,6 +72,16 @@ type Hello struct {
 	// /proc/sys/kernel/random/boot_id. A boot other than the one recorded for the incarnation
 	// says the node restarted, so the executions it lacks are gone, not failed. Zero: not known.
 	Boot ident.ID `json:"boot"`
+	// MeshKey and MeshEndpoint are what the node publishes for the path between nodes
+	// (version 16; plans/release-12.md, decisions 5 to 7): its WireGuard public key in base64,
+	// and its endpoint, ":PORT" or "ADDR:PORT". A key is the agent's promise to enforce the
+	// path; an agent at 16 that sends none is a node with no path. With no address in the
+	// endpoint the control plane takes the source address of the agent's connection. They are
+	// sent at the Hello only, and a change takes effect at the next session. ProofMessage does
+	// not cover them: they travel on a connection only the node key's holder opened. An agent
+	// below 16 sends neither, so its Hello is what it was (PathSince).
+	MeshKey      *string `json:"mesh_key,omitempty"`
+	MeshEndpoint *string `json:"mesh_endpoint,omitempty"`
 }
 
 // Welcome opens the session.
@@ -112,6 +122,25 @@ type Assign struct {
 	// whose check has passed. Its secret values are held in memory only, never logged or
 	// reported. A gateway with a signed-in route and no entry here answers 503 on that route.
 	SignIns []SignIn `json:"sign_ins"`
+	// Peers are the nodes this node has a path to (version 16; plans/release-12.md, "Node
+	// protocol 16"): one per node that a placement gives a reason to reach, when both nodes
+	// speak 16 and both have published a key and an endpoint. A session below 16 is sent none,
+	// so its frames are what release 11 sent (PathSince).
+	Peers []Peer `json:"peers,omitempty"`
+}
+
+// Peer is one node this node has a path to (version 16): its name, the WireGuard public key and
+// endpoint it published, its node address, and the addresses of its instances this node has a
+// reason to reach or be reached by: those this node's instances call, those that call this
+// node's instances, and those this node's gateway sends requests to. The peer's node address is
+// always allowed. The agent tells that a call, a caller or a backend crosses by its address
+// being one a peer allows.
+type Peer struct {
+	Name        string   `json:"name"`
+	PublicKey   string   `json:"public_key"`
+	Endpoint    string   `json:"endpoint"` // "ADDR:PORT"
+	NodeAddress string   `json:"node_address"`
+	Instances   []string `json:"instances"`
 }
 
 // SignIn is one gateway's sign-in (version 9; plans/c4-sign-in.md): the provider as the
@@ -301,6 +330,20 @@ type Assignment struct {
 	// be sent to any session. The control plane fills it for a session at version 14 and above
 	// (internal/session, tenant.go) and sends a session below 14 none (TenantSince).
 	Tenant []string `json:"tenant,omitempty"`
+	// Callers are the callers on other nodes that may reach this instance through the path
+	// between nodes (version 16; plans/release-12.md, decision 9): an instance that calls this
+	// workload through workload.calls, with this workload's declared ports, or a gateway's node
+	// address, with the route's port. Each is on a node that is this node's peer. A session
+	// below 16 is sent none (PathSince).
+	Callers []Caller `json:"callers,omitempty"`
+}
+
+// Caller is one caller of an instance from another node (version 16): its address, its node's
+// name, and the ports it may reach.
+type Caller struct {
+	Address string `json:"address"`
+	Node    string `json:"node"`
+	Ports   []Port `json:"ports"`
 }
 
 // File is one declared file of an instance (version 12). The node writes Content into a
@@ -448,10 +491,15 @@ type Route struct {
 	Members []ident.ID `json:"members,omitempty"`
 }
 
-// Backend is one instance a route reaches.
+// Backend is one instance a route reaches. Ready (version 16; plans/release-12.md, decision 10)
+// is set only for a backend on another node, a peer of this one: the health the control plane
+// last heard from that node. A backend on this node is judged by the node's own inventory, as
+// before; one on another node sent without Ready gets no request. A session below 16 is sent
+// none (PathSince).
 type Backend struct {
 	Instance ident.ID `json:"instance"`
 	Address  string   `json:"address"`
+	Ready    *bool    `json:"ready,omitempty"`
 }
 
 // Report is the agent's full inventory: one entry per execution it holds.

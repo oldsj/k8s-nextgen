@@ -120,6 +120,10 @@ var seedKinds = []struct{ name, def string }{
 			{"name":"revealed_by","type":{"base":"string","max_len":64},"default":""}]}},"required":true,"effect":"live"},
 		{"name":"provider","type":{"base":"enum","values":["file"]},"default":"file","effect":"live"}],
 		"diagnoses":` + secretDiagnoses + `}`},
+	// cut_off (release 12, plans/release-12.md, decision 2) says what happens while the
+	// workload's node is silent: stay, the default, waits for the node; replace-now places a
+	// workload that mounts no volume on another node. It is live and no placement copies it
+	// (decision 16): a change to it moves nothing that runs.
 	{"workload", `{"class":"declared","converges":"controller","fields":[
 		{"name":"image","type":{"base":"string","max_len":512},"required":true,"effect":"replace"},
 		{"name":"command","type":{"base":"list","elem":{"base":"string"}},"effect":"replace"},
@@ -136,7 +140,8 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"outside","type":{"base":"list","elem":{"base":"record","fields":[{"name":"destination","type":{"base":"string","max_len":253},"required":true},{"name":"port","type":{"base":"int","min":1,"max":65535},"required":true},{"name":"protocol","type":{"base":"enum","values":["tcp"]},"default":"tcp"}]}},"default":[],"effect":"live"},
 		{"name":"user","type":{"base":"string","max_len":21},"effect":"restart"},
 		{"name":"hold","type":{"base":"enum","values":["none","recovering"]},"default":"none","effect":"live"},
-		{"name":"files","type":` + fileRecord + `,"default":[],"effect":"restart"}],
+		{"name":"files","type":` + fileRecord + `,"default":[],"effect":"restart"},
+		{"name":"cut_off","type":{"base":"enum","values":["stay","replace-now"]},"default":"stay","effect":"live"}],
 		"diagnoses":` + workloadDiagnoses + `}`},
 	// A volume (plans/home-trial.md, C1). Pinned is the one class built: a thick LV on one node,
 	// which its volume_node decision fixes at the first placement of a workload that attaches it.
@@ -245,6 +250,10 @@ var seedKinds = []struct{ name, def string }{
 	// (ADR 0003), and refers to the declared object it is about by identity, as text: a name
 	// can be reused while a retiring object still holds it. The belongs-to reference is in
 	// store_refs, written by admission. A copied field has the same name and type as its source.
+	// A node_session's mesh_key and mesh_endpoint (release 12, plans/release-12.md, decision 8)
+	// are what the node published for the path between nodes at its Hello: its WireGuard public
+	// key in base64 and its endpoint, ADDR:PORT. Empty is a node with no path. Slice C writes
+	// them.
 	{"node_session", `{"class":"decision","converges":"commit","fields":[
 		{"name":"node","type":{"base":"string","max_len":253},"required":true,"indexed":true,"effect":"live"},
 		{"name":"incarnation","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
@@ -253,7 +262,9 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"replaced","type":{"base":"list","elem":{"base":"string"}},"default":[],"effect":"live"},
 		{"name":"key","type":{"base":"string","max_len":128},"effect":"live"},
 		{"name":"state","type":{"base":"enum","values":["joined","removed"]},"default":"joined","effect":"live"},
-		{"name":"boot","type":{"base":"string","max_len":36},"default":"","effect":"live"}]}`},
+		{"name":"boot","type":{"base":"string","max_len":36},"default":"","effect":"live"},
+		{"name":"mesh_key","type":{"base":"string","max_len":44},"default":"","effect":"live"},
+		{"name":"mesh_endpoint","type":{"base":"string","max_len":64},"default":"","effect":"live"}]}`},
 	{"placement", `{"class":"decision","converges":"commit",
 		"copies":["workload.image","workload.command","workload.ports","workload.isolation","workload.lifecycle","workload.memory","workload.env","workload.mounts","workload.secrets","workload.secret_versions","workload.user","workload.files"],"fields":[
 		{"name":"instance","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
@@ -499,12 +510,16 @@ const workloadSecretFields = `{"name":"secrets","type":` + secretRefRecord + `,"
 const placementSecretFields = `{"name":"secrets","type":` + secretRefRecord + `,"effect":"live"},
 		{"name":"secret_versions","type":{"base":"map","elem":{"base":"int","min":1}},"effect":"live"}`
 
-// workloadDiagnoses are the sixteen declarations on the workload kind (plans/stage2.md, "The
+// workloadDiagnoses are the seventeen declarations on the workload kind (plans/stage2.md, "The
 // seven declarations"). Durations are milliseconds and memory is bytes, rendered when read.
 // R0117 is release 11's (plans/release-11.md, "What the second node asks", 3a): the workload's
-// node is silent, opened by controller:diagnoses once plans/second-node.md slice P builds it;
-// then is that slice's words for what follows. Nothing is placed again while a node is only
-// silent (the owner's decision of 12 December: Replace now is declared, and comes in release 12).
+// node is silent, opened by controller:diagnoses (plans/second-node.md, slice P); then is that
+// controller's words for what follows. Nothing is placed again while a node is only silent,
+// unless the workload declares cut_off: replace-now, which release 12 declares and slice R
+// builds (plans/release-12.md, decision 2); release 12 rewords R0117's help, and its facts do
+// not change (P0514). R0118 is release 12's (plans/release-12.md, decision 12): an instance
+// needs a node the session cannot give it as a peer; controller:diagnoses opens it once slice
+// C builds it.
 const workloadDiagnoses = `[
 	{"code":"R0101","title":"the image cannot be pulled",
 	 "facts":[{"name":"workload","type":{"base":"string"},"required":true},{"name":"image","type":{"base":"string"},"required":true},
@@ -589,7 +604,12 @@ const workloadDiagnoses = `[
 	 "facts":[{"name":"workload","type":{"base":"string"},"required":true},{"name":"node","type":{"base":"string"},"required":true},
 	          {"name":"since","type":{"base":"string"},"required":true},{"name":"then","type":{"base":"string"},"required":true}],
 	 "message":"{workload}'s node {node} has been silent since {since}\n{then}",
-	 "help":"bring node {node} back. While a node is only silent nothing is placed again: the workload waits for it. After node remove, a workload with no volume is placed on another node, and one that mounts a volume is held until its volume is replaced (volume replace --empty)"}]`
+	 "help":"bring node {node} back. While a node is only silent, a workload that declares cut_off: replace-now and mounts no volume is placed on another node, and any other waits for its node. After node remove, a workload with no volume is placed on another node, and one that mounts a volume is held until its volume is replaced (volume replace --empty)"},
+	{"code":"R0118","title":"the workload's instance has no path to a node it needs",
+	 "facts":[{"name":"workload","type":{"base":"string"},"required":true},{"name":"node","type":{"base":"string"},"required":true},
+	          {"name":"other","type":{"base":"string"},"required":true},{"name":"why","type":{"base":"string"},"required":true}],
+	 "message":"{workload}'s instance on node {node} has no path to node {other}: {why}\na call, a caller or a route from the gateway that would cross between the two nodes is dropped at both ends",
+	 "help":"both nodes need an agent that speaks node protocol 16 and has published a WireGuard key and an endpoint: install this release on node {other}, with its wireguard-tools package (install --join and install node install it), and let each machine reach the other on the path's UDP port, 51820 by default; nextgen node {other} shows what it published"}]`
 
 // volumeDiagnoses are the volume's declarations. Plan raises each one and refuses the change.
 // secretDiagnoses are the secret kind's. The secrets controller opens R0501 at start for each

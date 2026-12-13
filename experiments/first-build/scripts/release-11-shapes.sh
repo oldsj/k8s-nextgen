@@ -45,6 +45,13 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TOP=$(cd "$ROOT/../.." && pwd)
 RA=$(sed -n 's/^const Version = \([0-9][0-9]*\)$/\1/p' "$ROOT/internal/release/release.go") # this tree's release
+# This script tests release 11's own raise and shapes, so on a later release it says so and
+# stops; scripts/release-12-shapes.sh tests release 12's. Run it at release 11's last commit to
+# see it again.
+if [ "$RA" != 11 ]; then
+	printf 'SKIP release-11-shapes.sh: this tree is release %s, and the script tests release 11 itself; run it at release 11'"'"'s last commit\n' "$RA"
+	exit 0
+fi
 TMPROOT=${TMPDIR:-/tmp}
 TMPROOT=${TMPROOT%/}
 WORK=$(mktemp -d "$TMPROOT/release-11-shapes.XXXXXX")

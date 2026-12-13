@@ -558,6 +558,16 @@ var SeedPins = map[int]string{
 	// store is carried forward in one finalize entry. This is S0's first pin: release 11 stays
 	// open, amended in place, until an install that keeps its store takes it.
 	11: "sha256:04761b6dd2ef084b9797543418953cf0d5d3c3da5fcb53c145fe886491434226",
+	// Release 12 (plans/release-12.md, slice S0), its whole seed first: workload.cut_off (stay,
+	// replace-now), live and not copied by the placement; node_session's mesh_key and
+	// mesh_endpoint; R0118 on workload; R0117's help reworded, its facts unchanged;
+	// controller:instances and controller:diagnoses read workload.cut_off, and
+	// controller:diagnoses lists R0118. Plan refuses what is declared and not built
+	// (admission/shapes12.go). A release 11 store is carried forward in one finalize entry. It
+	// was built while release 11 was open: a change to release 11's seed before release 11
+	// closes moves release 11's pin above and this one, both taken again from
+	// `debug seed --check` (plans/release-12.md, "Build log: S0").
+	12: "sha256:132f59ca6a6e5cfa5d85b70ef372c02d04ba4affde3619caebe99aef6c985546",
 }
 
 // SeedHash is "sha256:" and the hex SHA-256 of the seed's canonical form.

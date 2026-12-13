@@ -285,3 +285,195 @@ It has one node, so release 12 must change nothing it runs.
 - **Whether `controller:diagnoses` and `controller:instances` declare new reads (decision 6, item 5):** both do. Both declarations change.
 - **In the code:** R0117's end, for an instance placed on another node, would say its node "has a connection open again". R words it (decision 14).
 - **In the code, on release 11 today:** since slice P, a workload with no volume can be placed on a second real node. There, a route on the first machine's gateway never reaches it, because readiness is local only, and a caller across is dropped. Nothing diagnoses it. Until release 12 a second machine is fit only for workloads with no route and no caller across. R0118 is what names it.
+
+## Build log: S0
+
+Release 12's whole seed and node protocol 16's schema, built ahead of the release and held unmerged until release 11 closes. Nothing new is served. Plan refuses `cut_off: replace-now`, and nothing fills or reads the new fields. "Release 11's last commit", for the carry-forward, is the release 11 of this slice's base, `d4ab7a9`.
+
+### What was built
+
+- **Release 12 and its pin** (`internal/release/release.go`, `internal/kinds/release.go`). `SeedPins[11]` is not touched.
+- **The seed** (`internal/kinds/seed.go`), exactly as "The seed" above gives it:
+  - `workload.cut_off`, last, after `files`;
+  - `node_session.mesh_key` and `mesh_endpoint`, last, after `boot`;
+  - R0117's help reworded, with its facts unchanged;
+  - R0118, new, last of the workload's diagnoses.
+- **Declarations** (`internal/kinds/controllers.go`). `controller:instances` reads `cut_off` on `workload` by self. `controller:diagnoses` does too, and lists R0118. `internal/kinds/reads.go` gains `WorkloadCutOff`.
+- **Node protocol 16** (`internal/nodeproto`):
+  - `Hello.mesh_key` and `Hello.mesh_endpoint`, each a pointer to a string;
+  - `Assign.peers`, a list of `Peer` (`name`, `public_key`, `endpoint`, `node_address`, `instances`);
+  - `Assignment.callers`, a list of `Caller` (`address`, `node`, `ports`);
+  - `Backend.ready`, a pointer to a bool;
+  - `ProtocolMax` 16, `Pinned[16]` and `PathSince`.
+
+  Each new field is left out when absent. Nothing fills any of them.
+- **Plan's refusals** (`internal/admission/shapes12.go`, new; one call beside `checkShapes11` in `internal/admission/controllers.go`). On a workload with any mount, `replace-now` is refused with P0108 [replace-pinned] at `cut_off`, in the plan's words, for good. On any other workload it is refused with P0525, not built, until slice R. The mount check comes first, so a workload with a mount always gets P0108.
+- **A test hook to read the frames.** `nodeproto.Conn` gains `Tap`, which is given each received payload before it is decoded. The fake node gains a hidden `--test-frames FILE`, refused without `NEXTGEN_TEST_HOOKS=1`, which appends each frame to FILE as it came. The fake node decodes protocol 16 with the schema's own types, so nothing else in it changed.
+- **Scripts:**
+  - `scripts/release-12-shapes.sh`, new;
+  - `scripts/release-11-shapes.sh` prints `SKIP` and exits 0 on a tree that is not release 11, as `release-10-shapes.sh` does;
+  - `scripts/stage3.sh`, step 7, expects field 41 for a person's new workload field, where it expected 40. On a fresh store `cut_off` takes 18 and the sub-fields move up one, so the kind's next free identity is 41.
+
+### Differences from the plan, and why
+
+- **The plan's identity line is false for `cut_off`, and the script does not print it.** The plan says "PASS the three new fields have the same identities on the carried store and on a fresh one", and its rule says a new field "takes the next free identity". That holds on a carried store only. A fresh compile numbers every top-level field of a kind before any sub-field (`compile`, `internal/kinds/kindkind.go`). `workload` has lists of records, so on a fresh store `cut_off` is 18 and every sub-field after it moves up one. On the carried store `cut_off` is 40, release 11's next free identity. `node_session` has no record, so `mesh_key` 9 and `mesh_endpoint` 10 are the same on both. The script prints what holds instead:
+  - on the carried store, each new field is its kind's next free identity, and every other field and sub-field keeps the identity release 11 gave it;
+  - on a fresh store, `node_session`'s two are the same, and no top-level field of `workload` moves but `cut_off`.
+
+  This is not new. Plans/stage3.md, decision 4, says compiled identities no longer equal stored ones and reads go by name. The standing install's store already differs from a fresh one: it was raised from release 6 to 7, and release 7 added `workload.hold`. Release 11's S0 could claim equal identities only because its new fields were sub-fields, which are numbered last on both. Making them equal would mean the seed stating every identity, which is stage 3's option (b), or numbering a fresh compile's fields in another order. Either would change every fresh store's identities.
+- **R0117's words of `then` are not changed.** The plan lists them under the seed, but they are `controller:diagnoses`' text in `internal/controllers/diagnoses.go`, which slice R holds. The stay form would also tell a person to write `cut_off: replace-now`, which plan refuses until R. The reworded help, which is seed, is in.
+- **The fake node does less than decision 17 says.** It does not send a key made for each run, and has no `--endpoint`, no `--no-path` and no printing of peers and callers. The brief gives those to slice C. At release 12 the fake node offers 16 and sends no key, so it is a node with no path. `--protocol 10-15` was already there.
+- **A test hook,** `Conn.Tap` and the fake node's `--test-frames`, added because the step 5 comparison needs the frames as they came. Decoded and encoded again, they would hide a field that is sent and not decoded.
+- **The PASS lines carry the plan's words with a parenthetical of what was counted,** but for the identity line above.
+
+### Shortcuts
+
+- **The hook is outside this slice's own files,** as in release 11: one line in `internal/admission/controllers.go`.
+- **The frames file holds secret values and file contents.** It is written in the script's work folder, which a pass removes and a failure keeps, like the rest of it.
+- **`carry-forward.sh` prints no ADDED line for `node_session`.** Its object comparison names only the workload's new field. `release-12-shapes.sh` reads each `node_session` itself, after the raise and after the fake node reconnects.
+
+### Pins
+
+- Release 12's seed: `sha256:132f59ca6a6e5cfa5d85b70ef372c02d04ba4affde3619caebe99aef6c985546`.
+- Node protocol 16's schema: `sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92`.
+
+Both are first pins. Unmoved, as checked by step 1 against the list in `release-12-shapes.sh`:
+
+| Pin | Value |
+|---|---|
+| release 11 | `sha256:04761b6dd2ef084b9797543418953cf0d5d3c3da5fcb53c145fe886491434226` |
+| protocol 10 | `sha256:7fa0c5f344bac1ff2b8ddd29f4af9a09ddcd8c6cc9857400e3fd22438779ae28` |
+| protocol 11 | `sha256:a9a7ea71bb130327123449407ffb1ba8ff99a2ba046e40fcd031a2fe58150679` |
+| protocol 12 | `sha256:c565300c4a5806681360e905831c2f1e74be9c995d6782920291773ff79ff26b` |
+| protocol 13 | `sha256:3094d3c3c78f65763ae3e1dd11fce168725a9627744c93ae94750d35ef6fa7e6` |
+| protocol 14 | `sha256:86e44a6b934af2d57b17b0c5d15e5e30dd493bf2efb7ca669bc310a0ed71a85a` |
+| protocol 15 | `sha256:9d95bb373a5fc0877a71155c45610d7b56e34f99cbe53d6257641b92d37d881d` |
+
+**Held unmerged: what a change to release 11 costs.** Release 11's pins appear three times: `SeedPins[11]` in `internal/kinds/release.go`, `Pinned[10]` to `Pinned[15]` in `internal/nodeproto/check.go`, and the list `OLD_PINS` in step 1 of `release-12-shapes.sh`. If release 11's seed or protocol 15 moves before it closes, a rebase does four things:
+1. It takes main's `SeedPins[11]` and `Pinned[15]`.
+2. It writes the same values into `OLD_PINS`.
+3. It sets `SeedPins[12]` and `Pinned[16]` to what `nextgen debug seed --check` and `nextgen debug protocol --check` print. Release 12's seed pin moves with any change to release 11's seed, since the seed is one text. Protocol 16's pin moves only if protocol 15's schema does.
+4. It runs `scripts/release-12-shapes.sh`.
+
+Step 3 of the script reads release 11's identities and next free identity from the release 11 store, so it needs no edit. `stage3.sh`'s field 41 moves if release 11 gives `workload` another field or sub-field.
+
+### Results
+
+`scripts/release-12-shapes.sh`, on a laptop, with fake nodes. With `NEXTGEN` unset it builds the binary, and builds release 11 from this repository's history: the parent of the commit that raises the release, or HEAD while that commit is not made.
+
+```text
+PASS pins: release 12's seed and protocol 16's schema are their pins; release 11's seed and protocol versions 10 to 15 are what they were
+PASS a release 12 server starts on a fresh store (cluster version 12, seed sha256:132f59ca6a6e5cfa5d85b70ef372c02d04ba4affde3619caebe99aef6c985546, no failed entry)
+PASS a release 11 store is carried forward in one finalize entry: every workload reads cut_off stay, every node_session reads mesh_key and mesh_endpoint empty, and no instance is started again (workloads web api done filed held; node_session fake-a before and after the fake node at 15 reconnected; the instance list and the fake node's instances, each with its identity, generation, start time and assignment, the same byte for byte; the 20 entries before it unchanged, cluster version 12, no failed entry; scripts/carry-forward.sh --expect carried with the same binaries: 30 checks passed, among them 5 that no instance is started again)
+PASS the three new fields' identities: each is its kind's next free identity on the carried store, every other field and sub-field keeping the one release 11 gave it (workload cut_off=40; node_session mesh_key=9 mesh_endpoint=10); a fresh store gives node_session's two the same, and workload's cut_off 18, since it numbers top-level fields before sub-fields: the plan's "the same identities on the carried store and on a fresh one" holds for node_session's two, not for cut_off (plans/release-12.md, "Build log: S0")
+PASS nextgen debug release-plan on a copy of the release 11 store prints the plan the server then prints, and writes no entry (14 lines, line for line; the copy's 20 entries unchanged, no finalize entry; the store's own directory untouched)
+PASS cut_off replace-now is refused at plan as not built (P0525), and on a workload with a mount as [replace-pinned]; nothing is written ([replace-pinned] is P0108; by plan and by apply, the index staying 8; cut_off stay, and cut_off left out, plan with a mount and without)
+PASS a fake node held to version 15 is sent, byte for byte, the frames a release 11 control plane sends it (every frame release 12 sent it is the same bytes as one release 11 sent, its session number, a set's version, an ack's sequence number, a ping's tick and the welcome's cluster version, 11 then 12, aside; release 12's sets are release 11's last set; no peers, callers, ready, mesh_key or mesh_endpoint)
+PASS status reads undeclared_reads 0 (the carried store, once the fake node at 15 had taken its set from release 12; the fresh store, after step 4)
+PASS all steps
+```
+
+The raise's plan, as the server printed it and as `debug release-plan` printed it first:
+
+```text
+release 12 brings this store forward from cluster version 11, in one finalize entry that adds 0 schema objects. The plan:
+  ~ kind workload revision 1 -> 2
+    + cut_off (field 40): enum, default "stay"
+    ~ diagnosis R0117: reworded
+    + diagnosis R0118
+  ~ kind node_session revision 1 -> 2
+    + mesh_key (field 9): string, default ""
+    + mesh_endpoint (field 10): string, default ""
+  ~ controller instances: its declaration changes in reads
+      reads: + workload [cut_off] by self
+  ~ controller diagnoses: its declaration changes in diagnoses, reads
+      diagnoses: + R0118
+      reads: + workload [cut_off] by self
+  cluster version 11 -> 12
+```
+
+The two refusals, as plan printed them:
+
+```text
+error[P0525] w1.cut_off: cut_off replace-now is not built in release 12: a workload whose node is silent waits for it (plans/release-12.md, slice R); leave cut_off out, or set it to stay
+error[P0108] w2.cut_off: workload w2 mounts volume data, which is fixed on its node, so it cannot be placed elsewhere while that node is silent: remove cut_off, or keep it at stay
+```
+
+Step 5 compared release 11's session of 21 frames (welcome, assign, ack, ping, file_content) with release 12's of 11 (welcome, assign, ack, ping). Both sessions were at protocol 15.
+
+Also run on this tree, each with `NEXTGEN` unset:
+
+- `scripts/precheck.sh scripts/release-12-shapes.sh`: build, vet, imports, `stage1`, `stage1-symlink` and `release-12-shapes` passed; `PRECHECK PASS (logs removed)`.
+- `scripts/carry-forward.sh --from d4ab7a9 --expect carried`: `PASS carry-forward: CARRIED, release 12 on a store of release 11, in 22 s`. Its five F.5 checks say no instance was started again.
+- `scripts/stage2.sh`: `PASS`.
+- `scripts/stage3.sh`: `PASS`. Step 7 reads field 41.
+- `scripts/files.sh` (the fake node steps): `PASS the fake node steps`.
+- `scripts/second-place.sh`: `second-place.sh: 7 of 7 passed`. Its fake nodes offer up to 16, by the schema's constants, and send no key. The version each session took was not read.
+- `scripts/release-11-shapes.sh` prints its `SKIP` line and exits 0.
+- `go test ./internal/nodeproto/ ./internal/controllers/` passed. `go vet` on the changed packages was clean, and `gofmt -l cmd internal` printed nothing.
+
+**The break,** as the plan gives it. `workload.cut_off` was added to the placement's copies, with a `cut_off` field of the same type on `placement`, and the binary was built. `scripts/carry-forward.sh --expect carried`, release 11 against that binary, then failed:
+
+```text
+REFUSED: release 12 on a store of release 11
+FAIL the outcome is REFUSED, --expect carried
+      error[P0512] copies change from [workload.image workload.command workload.ports workload.isolation workload.lifecycle workload.memory workload.env workload.mounts workload.secrets workload.secret_versions workload.user workload.files] to [... workload.files workload.cut_off]
+PASS refused by name: error[P0512]
+PASS the store's entries are unchanged, byte for byte (34 entries)
+PASS no finalize entry
+FAIL carry-forward: REFUSED with 1 failed checks, in 7 s
+```
+
+The seed was restored, and `debug seed --check` read release 12's pin again.
+
+**One break of each new step.** Each was undone at once. A break that changes the seed also set release 12's pin to the broken seed for its run, since step 1 would fail first otherwise.
+
+| Break | Where it failed |
+|---|---|
+| protocol 13's pin changed by one character in the source | step 1: "the protocol pin of 13 moved" |
+| `mesh_key`'s default set to `none` | step 3: "node_session fake-a reads mesh_key "none" after the raise, want empty" |
+| `cut_off` placed before `files` in the seed | step 3: "a fresh store moves workload's top-level fields" |
+| the call to `checkShapes12` taken out | step 4: plan of a workload with `replace-now` exited 0 |
+| `Assign.peers` without `omitempty` | step 5: release 12's assign frames hold `"peers"`, and its sets are not release 11's last set |
+
+**Not run here:** a real node, or the agent at 16 (it offers 16 at release 12, through the schema's constants, and sends no key). An agent at 16 meeting a release 11 control plane was not run. Nor were `scripts/raise-rehearsal.sh`, `two-tenants.sh` (another builder holds it), the standing install's store, or any script not named here.
+
+### Limits
+
+- Nothing new is served. No session's key or endpoint is written, no set carries a peer, a caller or a backend's readiness, and nothing opens R0118. `cut_off` is accepted only at `stay` or left out.
+- Step 5 compares one scenario's frames: a set with secrets, declared files, a mount, a call, a job, a held workload and a gateway's route. Release 12's session sent no `file_content`, since the fake node already held the files. No backup or restore order was in either session.
+- A carried store's `cut_off` identity differs from a fresh store's, as described above. The code reads it by name.
+- **`scripts/two-tenants.d/80-cpu.sh` fails at release 12 on a real node, and was not changed.** Its step at line 378 accepts an agent's session at protocol 14 or 15 only, and at release 12 the agent speaks 16. The fix is one more case, `*", protocol 16"`. The file sits under `two-tenants.sh`, which another builder holds, and it needs a real node.
+
+### Assumptions, each new: for the owner to overturn
+
+1. **Not settled, 1, taken as (a): a node's report does not carry each peer's last handshake.** The agent logs a peer with no handshake. Protocol 16 has no field for it, and R0118 has no reason "no handshake" (design; the supervisor's default).
+2. **Not settled, 3, taken as neither: there is no `workload.nodes` and no `tenant.nodes`.** Placement knows no trust, as in release 11 (design; the supervisor's default).
+3. [replace-pinned] is P0108, refused at plan and at apply on a workload with any mount, not only a pinned volume. The message names the first mount's volume (code).
+4. A workload with a mount and `replace-now` gets P0108, not P0525 (code).
+5. R0117's words of `then` wait for slice R, though the plan lists them with the seed (code).
+6. The fake node's frames hook is behind `NEXTGEN_TEST_HOOKS=1`. `nodeproto.Conn.Tap` is a field any caller could set, and only the fake node does (code).
+7. The frame comparison sets aside the session number, a set's version, an ack's sequence number, a ping's tick and the welcome's cluster version. A frame of any other layout fails it (code).
+8. `release-11-shapes.sh` skips on a later release (code).
+9. The script states the identities that hold in place of the plan's line (code).
+
+### Sentences for the ADRs and CONTEXT.md
+
+For the supervisor's pass after slice D:
+
+- ADR 0028: "Protocol version 16 adds the node's WireGuard key and endpoint to its Hello, the peers of a node's assignment set, an instance's callers on other nodes and a backend's readiness on another node. Each is a pointer or a list left out when absent, so a session below 16 is sent what release 11 sends it."
+- ADR 0019 and design.md, "When the control plane is unreachable": "A workload declares `cut_off: stay | replace-now`, default `stay`. Release 12 declares it. Plan refuses `replace-now` on a workload with any mount for good (P0108), and on any workload until it is built (P0525)."
+- ADR 0017: "R0118 names an instance with no path to a node it needs."
+- CONTEXT.md, "Cut-off behavior": the field is `cut_off`, and a workload with any mount stays.
+- For the rewrite: a new top-level field of a kind that has lists of records has one identity on a store carried forward and another on a fresh store. Reads go by name. A seed that states every identity would make them equal.
+
+### Invariants
+
+- A release 11 store is carried forward in one finalize entry. Every workload reads `cut_off` `stay`, every `node_session` reads `mesh_key` and `mesh_endpoint` empty, and no instance is started again.
+- A session at protocol 15 is sent what release 11 sends it, byte for byte, but for the session number, the set's version, the ack's sequence number, the ping's tick and the welcome's cluster version.
+- `cut_off: replace-now` is never applied in release 12 until slice R, and never on a workload with a mount.
+- Release 11's seed pin and the pins of protocol 10 to 15 do not move.
+
+### The feature-table sentence
+
+Release 12 (node protocol 16) declares a workload's cut-off behaviour and what a node publishes for the path between nodes, and refuses `replace-now` at plan. It carries a release 11 store forward in one finalize entry, and sends a node held to protocol 15 what release 11 sends it.

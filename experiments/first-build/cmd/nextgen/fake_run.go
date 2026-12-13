@@ -64,6 +64,12 @@ func fakeRun(args []string) int {
 	// with such a file, whether or not its set carries that digest; it prints the answer
 	// (plans/release-11.md, F2: a node is given only content its own instances use).
 	testAsk := fs.String("test-ask", "", "")
+	// Hidden, and refused without NEXTGEN_TEST_HOOKS=1: a file that receives every frame the
+	// control plane sends, as it came, one JSON payload per line, so a test can compare what two
+	// releases sent a node held to one version, byte for byte (plans/release-12.md, S0). Secret
+	// values and file contents are in it: the test keeps it outside what it searches, and
+	// removes it.
+	framesOut := fs.String("test-frames", "", "")
 	var pmin, pmax int
 	if fs.Parse(args) != nil || fs.NArg() > 0 || *server == "" || *name == "" || *token == "" || *dir == "" {
 		fmt.Fprintln(os.Stderr, "usage: nextgen "+fakeUsage)
@@ -123,6 +129,19 @@ func fakeRun(args []string) int {
 		}
 		a.testAsk = *testAsk
 	}
+	if *framesOut != "" {
+		if os.Getenv("NEXTGEN_TEST_HOOKS") != "1" {
+			fmt.Fprintln(os.Stderr, "nextgen fake run: --test-frames is a test hook; it needs NEXTGEN_TEST_HOOKS=1")
+			return exitError
+		}
+		f, err := os.OpenFile(*framesOut, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "nextgen fake run:", err)
+			return exitError
+		}
+		defer f.Close()
+		a.frames = func(p []byte) { f.Write(append(append([]byte(nil), p...), '\n')) }
+	}
 	for {
 		wait, code, done := a.connect(*server, *token)
 		if done {
@@ -156,6 +175,8 @@ type agent struct {
 	// testAsk is a test hook's digest, and testAsked whether it was asked; see fakeRun.
 	testAsk   string
 	testAsked bool
+	// frames is a test hook's writer of each received frame; see fakeRun.
+	frames func([]byte)
 }
 
 // jitter is the next reconnect wait: full jitter over base doubling to cap.
@@ -181,6 +202,7 @@ func (a *agent) connect(server, token string) (time.Duration, int, bool) {
 		return a.jitter(), 0, false
 	}
 	defer c.Close()
+	c.Tap = a.frames
 	now := time.Now()
 	// Offering only versions below this binary's newest, the fake plays an agent of that
 	// version: it names that version's pinned schema, and is sent nothing newer.

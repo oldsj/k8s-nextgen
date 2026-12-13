@@ -375,7 +375,7 @@ outside() {
 step "Protocol 14 or above: the agent at its newest version"
 agent_up ""
 say "the agent: $SESSION"
-case $SESSION in *", protocol 14" | *", protocol 15") ;; *) fail "the agent's session does not speak protocol 14 or above: $SESSION" ;; esac
+case $SESSION in *", protocol 14" | *", protocol 15" | *", protocol 16") ;; *) fail "the agent's session does not speak protocol 14 or above: $SESSION" ;; esac
 
 step "N2.2 With b idle, a's instance uses every CPU"
 apply_b idle

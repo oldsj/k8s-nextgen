@@ -77,6 +77,13 @@ const (
 	// for a session below it (schema.go).
 	FileDigestSince = 15
 
+	// PathSince is the first protocol version that carries the path between nodes
+	// (plans/release-12.md, "Node protocol 16"): the node's mesh key and endpoint in the Hello,
+	// its peers, an instance's callers on other nodes and a backend's readiness there. A session
+	// below it is sent none of them, and no node is sent it as a peer: its calls and backends
+	// across fail closed. Release 12's slice C fills them.
+	PathSince = 16
+
 	// BindingLabel and BindingSize are RFC 9266's tls-exporter channel binding: the TLS
 	// connection's exporter value under this label, with an empty context, 32 bytes. The
 	// hello's proof signs it (protocol 10), so a proof made on one TLS connection fails on any
@@ -94,6 +101,11 @@ type Conn struct {
 	werr    error // the first Send that failed; guarded by wmu
 	nonce   []byte
 	binding []byte
+	// Tap, when set, is given each received frame's JSON payload as it came, before it is
+	// decoded; it must not keep or change the slice. Only the fake node's hidden test hook sets
+	// it, to show that a session below a version is sent byte for byte what the release before
+	// sent it (plans/release-12.md, slice S0). It runs on Recv's goroutine.
+	Tap func(payload []byte)
 }
 
 // Nonce is the connection's nonce from the upgrade, which the hello's proof signs.
@@ -163,6 +175,9 @@ func (c *Conn) Recv() (Msg, error) {
 	p := make([]byte, n)
 	if _, err := io.ReadFull(c.br, p); err != nil {
 		return Msg{}, err
+	}
+	if c.Tap != nil {
+		c.Tap(p)
 	}
 	var m Msg
 	if err := json.Unmarshal(p, &m); err != nil {

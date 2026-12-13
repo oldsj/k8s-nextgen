@@ -218,11 +218,19 @@ func isScalar(t reflect.Type) bool {
 // key identifier (RestoreOrder.key_id), a pointer too. Release 11 declares them and fills none
 // until its slices F2, F3 and B; the control plane still serves versions 10 to 14, and sends a
 // session below 15 neither a digest nor a key identifier (FileDigestSince), so its frames are
-// release 10's byte for byte. Nothing for a path between nodes is in it.
+// release 10's byte for byte. Nothing for a path between nodes is in it. Version 16 is release
+// 12's (plans/release-12.md, slice S0): the path between nodes. The node's WireGuard key and
+// endpoint in the Hello (Hello.mesh_key, Hello.mesh_endpoint), the node's peers (Assign.peers,
+// Peer), an instance's callers on other nodes (Assignment.callers, Caller) and a backend's
+// readiness on another node (Backend.ready). Each is a pointer or a list left out when empty.
+// Release 12 declares them and fills none until its slices C and N; the control plane still
+// serves versions 10 to 15, and sends a session below 16 none of them (PathSince), so its frames
+// are release 11's byte for byte. There is no capability 3: a key in the Hello is the agent's
+// promise to enforce the path.
 // Earlier versions stay pinned so their hashes are on record.
 const (
 	ProtocolMin = 10
-	ProtocolMax = 15
+	ProtocolMax = 16
 )
 
 // Pinned maps each protocol version to its schema hash.
@@ -262,6 +270,11 @@ var Pinned = map[int]string{
 	// (FileContent) and RestoreOrder.key_id. This is S0's first pin; release 11 is open, and the
 	// supervisor pins it again at each amendment and at its close (plans/release-11.md, Part 3).
 	15: "sha256:9d95bb373a5fc0877a71155c45610d7b56e34f99cbe53d6257641b92d37d881d",
+	// 16 adds Hello.mesh_key and Hello.mesh_endpoint, Assign.peers (Peer), Assignment.callers
+	// (Caller) and Backend.ready. This is release 12's S0 pin, built while release 11 is open
+	// and held until it closes: if release 11's protocol 15 changes before then, 15's pin above
+	// and this one are both taken again (plans/release-12.md, "Build log: S0").
+	16: "sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92",
 }
 
 // Newest is the newest pinned version. Stage 2's step 8 asks for a version above it.

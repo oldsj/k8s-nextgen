@@ -562,8 +562,10 @@ func SeedDeclarations() []Declaration {
 		{Name: "instances", Runs: RunsRuntime, ActsOn: []string{"workload", "volume"},
 			Reads: cat(
 				// hold: a held workload's instance is stopped and none is placed (release 7); its
-				// wait names the stop grace the node stops it with.
-				rd("workload", "self", false, append([]string{FieldState, "hold", "stop_grace"}, copied...)...),
+				// wait names the stop grace the node stops it with. cut_off (release 12): whether
+				// the workload is placed on another node while its node is silent
+				// (plans/release-12.md, decision 2); slice R builds what reads it.
+				rd("workload", "self", false, append([]string{FieldState, "hold", "stop_grace", "cut_off"}, copied...)...),
 				// A retired workload no longer refers to its volumes: a deleted one may then be set aside.
 				rd("workload", "targets", false, FieldState),
 				rd("volume", "self", false, FieldState, "class", "replacements"),
@@ -609,8 +611,9 @@ func SeedDeclarations() []Declaration {
 				// It also reads the facts a placement copies, to tell whether the instance's
 				// placement runs the current revision: a report judges only a revision that runs.
 				// hold: R0113 is open while the workload is held, and the workload's history says
-				// since when and by whom.
-				rd("workload", "self", false, append([]string{FieldAny, FieldState, "ready_within", "calls", "hold"}, copied...)...),
+				// since when and by whom. cut_off (release 12): R0117's words, and whether it opens
+				// on a workload that declares replace-now (plans/release-12.md, decision 14).
+				rd("workload", "self", false, append([]string{FieldAny, FieldState, "ready_within", "calls", "hold", "cut_off"}, copied...)...),
 				// A workload that is made or goes is read by the workloads that call it.
 				rd("workload", "referrers:workload.calls", false, FieldState),
 				rd("instance", "field:workload", false, FieldState, "generation", "state", "placement", "node"),
@@ -628,7 +631,9 @@ func SeedDeclarations() []Declaration {
 				{Kind: "diagnosis", Field: FieldState, Form: "entry", Clock: "running", Duration: "refill"}},
 			// R0117 (release 11): the workload's node is silent (plans/second-node.md, slice P). It
 			// needs no new read: whether a node is heard is the node.session observation above.
-			Diagnoses: []string{"R0101", "R0102", "R0103", "R0104", "R0105", "R0106", "R0107", "R0108", "R0109", "R0110", "R0111", "R0112", "R0113", "R0114", "R0115", "R0117"}},
+			// R0118 (release 12): an instance has no path to a node it needs, from the session's
+			// record read as the node.session observation (plans/release-12.md, decision 12).
+			Diagnoses: []string{"R0101", "R0102", "R0103", "R0104", "R0105", "R0106", "R0107", "R0108", "R0109", "R0110", "R0111", "R0112", "R0113", "R0114", "R0115", "R0117", "R0118"}},
 		{Name: "retirement", Runs: RunsRuntime, ActsOn: []string{AnyKind},
 			Reads: cat(
 				rd(AnyKind, "self", false, FieldState),

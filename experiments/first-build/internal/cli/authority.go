@@ -1,15 +1,14 @@
 package cli
 
 import (
-	"crypto/sha256"
-	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
-	"slices"
 	"time"
+
+	"github.com/oldsj/k8s-nextgen/internal/derive"
 )
 
 // AuthorityRoot is `nextgen authority root` (plans/first-fifteen-minutes.md, slice 5): it prints
@@ -18,8 +17,9 @@ import (
 // API, from the certificate decision of the domain whose certificates are "cluster": the
 // decision's chain holds the leaf and then the root. Before it prints, it checks that the root
 // is a self-signed authority whose name constraint permits that domain alone, and that it
-// signed the leaf: so what it prints is the root that vouches for the certificate the gateway
-// serves, and for nothing outside the domain. The route authority's key stays in the server.
+// signed the leaf (derive.ClusterRoot, which the route's plan uses too): so what it prints is
+// the root that vouches for the certificate the gateway serves, and for nothing outside the
+// domain. The route authority's key stays in the server.
 //
 // The server and token are found as every client command finds them (credential.go): on the
 // machine, `sudo nextgen authority root > root.pem` names neither.
@@ -70,48 +70,14 @@ func AuthorityRoot(args []string) int {
 			}
 		}
 	}
-	root, err := checkedRoot(chain, domain)
+	root, err := derive.ClusterRoot(chain, domain)
 	if err != nil {
 		return fail(fmt.Errorf("nextgen authority root: the certificate of domain %s (%s): %w", object, domain, err))
 	}
-	sum := sha256.Sum256(root.Raw)
-	fmt.Fprintf(Err, "the cluster's route authority root, for names under %s only, sha256:%x, valid until %s\n", domain, sum, root.NotAfter.UTC().Format(time.DateOnly))
+	// The fingerprint is derive.RootFingerprint, as the plan of a route under the domain prints
+	// it beside the address every gateway serves the root at on port 80 (plans/one-application.md,
+	// slice D).
+	fmt.Fprintf(Err, "the cluster's route authority root, for names under %s only, %s, valid until %s\n", domain, derive.RootFingerprint(root), root.NotAfter.UTC().Format(time.DateOnly))
 	fmt.Fprint(Out, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw})))
 	return ExitOK
-}
-
-// checkedRoot is the last certificate of chain, once it is shown to be a self-signed authority
-// whose critical name constraint permits domain alone, and to have signed the first.
-func checkedRoot(chain, domain string) (*x509.Certificate, error) {
-	var certs []*x509.Certificate
-	rest := []byte(chain)
-	for {
-		var b *pem.Block
-		if b, rest = pem.Decode(rest); b == nil {
-			break
-		}
-		if b.Type != "CERTIFICATE" {
-			continue
-		}
-		x, err := x509.ParseCertificate(b.Bytes)
-		if err != nil {
-			return nil, err
-		}
-		certs = append(certs, x)
-	}
-	if len(certs) < 2 {
-		return nil, fmt.Errorf("its chain holds %d certificates, not the leaf and the root", len(certs))
-	}
-	leaf, root := certs[0], certs[len(certs)-1]
-	switch {
-	case !root.IsCA || !root.BasicConstraintsValid:
-		return nil, errors.New("the chain's last certificate is not an authority")
-	case root.CheckSignatureFrom(root) != nil:
-		return nil, errors.New("the chain's last certificate is not self-signed")
-	case !root.PermittedDNSDomainsCritical || !slices.Equal(root.PermittedDNSDomains, []string{domain}):
-		return nil, fmt.Errorf("the root's name constraint is %v, not %s alone", root.PermittedDNSDomains, domain)
-	case leaf.CheckSignatureFrom(root) != nil:
-		return nil, errors.New("the root did not sign the leaf")
-	}
-	return root, nil
 }

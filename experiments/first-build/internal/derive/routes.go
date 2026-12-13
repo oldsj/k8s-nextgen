@@ -1,6 +1,11 @@
 package derive
 
 import (
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -139,14 +144,67 @@ func CertificateUnbuilt(choice string) string {
 // that a root a person installs never vouches for a name someone holds in public DNS.
 const ClusterDomainSuffix = ".internal"
 
+// ClusterRootPath is where every gateway serves the cluster's root on port 80
+// (plans/one-application.md, decision 10). internal/agent/gateway holds the same path as
+// RootPath; the agent's import rule keeps that package from importing this one.
+const ClusterRootPath = "/.nextgen/root.pem"
+
+// ClusterRoot is the route authority's root at the end of the cluster's own domain's certificate
+// chain, once it is shown to be a self-signed authority whose critical name constraint permits
+// domain alone, and to have signed the chain's first certificate. `nextgen authority root` and
+// the route's plan both read the root through it, so they print the same root.
+func ClusterRoot(chain, domain string) (*x509.Certificate, error) {
+	var certs []*x509.Certificate
+	rest := []byte(chain)
+	for {
+		var b *pem.Block
+		if b, rest = pem.Decode(rest); b == nil {
+			break
+		}
+		if b.Type != "CERTIFICATE" {
+			continue
+		}
+		x, err := x509.ParseCertificate(b.Bytes)
+		if err != nil {
+			return nil, err
+		}
+		certs = append(certs, x)
+	}
+	if len(certs) < 2 {
+		return nil, fmt.Errorf("its chain holds %d certificates, not the leaf and the root", len(certs))
+	}
+	leaf, root := certs[0], certs[len(certs)-1]
+	switch {
+	case !root.IsCA || !root.BasicConstraintsValid:
+		return nil, errors.New("the chain's last certificate is not an authority")
+	case root.CheckSignatureFrom(root) != nil:
+		return nil, errors.New("the chain's last certificate is not self-signed")
+	case !root.PermittedDNSDomainsCritical || !slices.Equal(root.PermittedDNSDomains, []string{domain}):
+		return nil, fmt.Errorf("the root's name constraint is %v, not %s alone", root.PermittedDNSDomains, domain)
+	case leaf.CheckSignatureFrom(root) != nil:
+		return nil, errors.New("the root did not sign the leaf")
+	}
+	return root, nil
+}
+
+// RootFingerprint is a root's fingerprint as plan and `nextgen authority root` print it:
+// "sha256:" and the hex SHA-256 of the certificate's DER bytes, which is what
+// `openssl x509 -in root.pem -outform der | sha256sum` prints on a device.
+func RootFingerprint(root *x509.Certificate) string {
+	s := sha256.Sum256(root.Raw)
+	return "sha256:" + hex.EncodeToString(s[:])
+}
+
 // ClusterRouteLines are what plan prints under a route whose certificate is the cluster's own
 // domain's: the gateway, where it is served, the certificate and its limits, that no DNS holds
-// the name, the curl line with the address filled in, and the hosts line. signInHost is the
-// gateway's sign-in host when the route signs people in (who members or signed-in), else "".
-// A browser is sent there too, so the curl line resolves it, the hosts line names it, and one
-// more line says what happens there. provider is the identity provider declared, or "" for the
-// built-in sign-in, which shows a code.
-func ClusterRouteLines(host, gateway string, tenantDefault bool, address, where, domain, object, signInHost, provider string) []string {
+// the name, the curl line with the address filled in, the hosts line, and where a device fetches
+// the root with the fingerprint to compare. signInHost is the gateway's sign-in host when the
+// route signs people in (who members or signed-in), else "". A browser is sent there too, so the
+// curl line resolves it, the hosts line names it, and one more line says what happens there.
+// provider is the identity provider declared, or "" for the built-in sign-in, which shows a code.
+// root is the root's fingerprint (RootFingerprint), or "" while the domain's certificate is not
+// issued.
+func ClusterRouteLines(host, gateway string, tenantDefault bool, address, where, domain, object, signInHost, provider, root string) []string {
 	gw := "gateway: " + gateway
 	if tenantDefault {
 		gw += ", the tenant's default"
@@ -175,9 +233,16 @@ func ClusterRouteLines(host, gateway string, tenantDefault bool, address, where,
 	case signInHost != "":
 		lines = append(lines, fmt.Sprintf("  a page load is sent to identity provider %s, and comes back through the sign-in host %s", provider, signInHost))
 	}
+	fp := root
+	if fp == "" {
+		fp = "not known until controller:certificates issues the domain's certificate, within seconds of the domain's commit; `nextgen authority root` prints it then"
+	}
 	return append(lines,
 		"  in a browser on another device, the device trusts the root, and its hosts file holds this line:",
-		fmt.Sprintf("    %s %s", address, names))
+		fmt.Sprintf("    %s %s", address, names),
+		fmt.Sprintf("  the device fetches the root from the gateway, over plain HTTP on port 80: http://%s%s", resolve, ClusterRootPath),
+		"    its fingerprint, which `nextgen authority root` prints on the node: "+fp,
+		"    trust the file only if the device shows this fingerprint for it: plain HTTP can be changed on the way, and any other root is someone else's, which may vouch for any name at all")
 }
 
 // ClusterDomainLines are what plan prints under the cluster's own domain: where its
@@ -185,7 +250,7 @@ func ClusterRouteLines(host, gateway string, tenantDefault bool, address, where,
 func ClusterDomainLines(domain string) []string {
 	return []string{
 		fmt.Sprintf("certificates: cluster: controller:certificates issues one certificate for *.%s and %s from the cluster's route authority at once, with no outside call, and renews it at two thirds of its 30 days", domain, domain),
-		fmt.Sprintf("  its limits: trusted only where the cluster's root is installed (`nextgen authority root` prints it), and a browser elsewhere warns; the root vouches only for names under %s, by a name constraint, so a device that trusts it trusts the cluster for no other name", domain),
+		fmt.Sprintf("  its limits: trusted only where the cluster's root is installed (`nextgen authority root` prints it, and each gateway serves it on port 80 at %s), and a browser elsewhere warns; the root vouches only for names under %s, by a name constraint, so a device that trusts it trusts the cluster for no other name", ClusterRootPath, domain),
 		fmt.Sprintf("  no DNS holds a name under %s: the cluster writes no record and answers no query for it", domain),
 		"  the route authority's key is derived from the secrets root key and never stored: the same root key gives the same root after a restart or a restore; another root key, or another domain name, gives another root, which every device must trust again",
 	}

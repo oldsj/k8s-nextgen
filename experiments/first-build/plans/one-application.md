@@ -1874,3 +1874,109 @@ The new branch taken out: the diagnosis's test without `&& !t.rideOut(w, d)`, as
 - An R0102 whose start and end both fall between two reads of the wait (every 0.25 s): the first generation is then guessed from the instance's state, and the count of starts may be one off. Not forced.
 - Two workloads in one apply, one waiting out an R0102 while the other converges: by reading each is decided on its own, as before.
 - The `an index` line on a real node, where the declared digest is an index: the fake node only stands in.
+
+## Build log: D
+
+Slice D, another device, built on the laptop on commit `a412f28` with one server, one fake node and the gateway in its test mode. No machine was used. The browser steps are written and print SKIP by name; none ran. No seed, kind, diagnosis or node protocol changed, no code was allocated, and `release.Version` is unchanged.
+
+### What was built
+
+- **`internal/agent/gateway/root.go`**, new. Port 80 serves the cluster's root at one fixed path, `/.nextgen/root.pem`. GET and HEAD get the root as PEM, `application/x-x509-ca-cert`, `Content-Disposition: attachment; filename="root.pem"`, `Cache-Control: no-store`, `nosniff`. Any other method there gets 405 with `Allow: GET, HEAD`. With no root to serve, the path gets 404 and a message naming `nextgen authority root`. The root is taken from the chains the gateway already serves on 443, once at each snapshot, and only when exactly one chain ends in a root of the route authority's shape: self-signed, an authority, a critical name constraint that permits one DNS domain ending in `.internal`, it signed the chain's leaf, and every name of the leaf is under that domain. Two such roots, and none is served and the log says why. The bytes are the PEM `nextgen authority root` prints, byte for byte. The gateway's `loaded:` line gains `root: sha256:… for DOMAIN at /.nextgen/root.pem on port 80`, or why there is none.
+- **`internal/agent/gateway/root_test.go`**, new. One test: the cluster's chain is chosen among four that are not of its shape (a root with no constraint, a leaf outside its root's domain, a domain not under `.internal`), and none is served when a second chain of the same shape is there.
+- **`internal/agent/gateway/proxy.go`.** The port 80 handler matches the request target, as received, against `RootPath` before it looks at the host. A query, a trailing slash, an encoded letter, dot segments or an absolute address do not match, and fall to the old answers. The table carries the root, set before the table is stored. The header's port 80 line says what it answers.
+- **`internal/derive/routes.go`.** `ClusterRoot(chain, domain)`, the checks `authority root` made before, moved here so the plan and the command read the root through one function; `RootFingerprint`; `ClusterRootPath`. `ClusterRouteLines` takes the fingerprint and prints three lines after the hosts line: the root's address on port 80, its fingerprint as `authority root` prints it, and to trust the file only if the device shows that fingerprint. Before the domain's certificate is issued the fingerprint line says it is not known yet. The domain's limits line names the path too.
+- **`internal/admission/routes.go`.** For a route with `certificate: cluster`, admission reads the domain's live certificate decision in the root tenant, through the certificate kind's index on its domain, as `issuedFor` does, and passes the root's fingerprint. A domain new in the changeset has none.
+- **`internal/cli/authority.go`.** `authority root` calls `derive.ClusterRoot` and `derive.RootFingerprint`. Its line keeps its form, which `docs/getting-started.md` quotes.
+- **`scripts/one-application.d/device.sh`**, new, group D, with a row `D:device.sh` and a line in the header of `scripts/one-application.sh`. D.1p and D.1 run on this computer. D.1 again, and D.2 to D.5, run on N and D (`ONEAPP_N_SSH`, `ONEAPP_D_SSH`) through `scripts/oneapp/b` and two scripts it sends beside `b.py`: `d3.py` (a second Chromium profile) and `d4.py` (the application through the first profile, using `fill.FETCH`). Both are parsed on this computer at each run.
+- **`scripts/oneapp/hints/3.md`.** Hint 3.2 is now the fetch from port 80 and the fingerprint's comparison; the sources are named. Still five hints.
+
+### What holds by construction, and how
+
+- **Port 80 serves nothing but the root and the redirect.** The plain listener's one handler has three answers: the exact request target `/.nextgen/root.pem` (the root, 405 or 404), a host routed on that address (308 to HTTPS), and anything else (404 `not found`). The comparison is on the bytes of the request line, not on a path that has been cleaned, so no spelling reaches the root but the one. Nothing on port 80 reads a file or reaches a backend. Malformed requests get Go's own 400.
+- **The fetched root is the cluster's.** The bytes come only from the chains in the gateway's snapshot. The agent builds the snapshot from what the control plane sends over the node session: the certificates of root-tenant domain decisions. Nothing in a request chooses them. Admission keeps one domain with `certificates: cluster`; an ACME chain ends in an intermediate, not a self-signed root; a supplied certificate is not built. A second candidate makes the gateway serve none rather than choose.
+- **The code page gives nothing to a browser that was not shown the code.** Unchanged by this slice, and so by reading (`builtin.go`). A code is an HMAC, under the gateway's key, of a random value sealed in the browser's own host-only cookie. The page reads only its `state` parameter and that cookie. Another browser with the same address holds another value and is shown another code. The admit matches by code, so only the browser holding the cookie the code came from is admitted. D.3 tries it with the first profile's code in the address.
+
+### What a person trusts when they compare the fingerprint
+
+The comparison shows that the file on the device has the same SHA-256 as the root `nextgen authority root` reads from the control plane's store. That holds only if the person reads the fingerprint on the node over a channel they already trust (its console, or SSH to a host key they know), reads all 64 characters, and installs the file they compared. It does not show that the plain HTTP fetch was private. Anyone on the path can see that the device fetched a root, and can swap it; the comparison is the only defence against a swap. It shows nothing about the device itself. Someone who skips the comparison trusts whatever the network gave them. If that was the cluster's root, the name constraint limits it to names under the cluster's domain, which W0.1n showed one browser enforcing. A swapped root carries whatever constraint its maker chose, which may be none.
+
+### Which objects admission reads, and who is shown the lines
+
+For a route with `certificate: cluster` under the cluster's own domain: the domain object (read before, for the route), then the certificate decisions indexed by that domain's identity, in the root tenant, of which it uses a live one whose chain passes `ClusterRoot`. The read is admission's, in the store, not the token's. A token whose line is the route's tenant may not read the domain (`get domain home --tenant root` answers H0101). It is shown the same three lines in its plan, as D.1p checks. The fingerprint is public by nature: the gateway sends the root after the leaf in every handshake of a route under the domain, and serves it on port 80.
+
+### Results
+
+On the laptop (Darwin arm64), each once, with `NEXTGEN` unset:
+
+- `bash scripts/one-application.sh D`:
+
+```text
+PASS D.1p the plan of a route names where the gateway serves the root and the fingerprint authority root prints, and a token on the route's tenant alone is shown the same
+PASS D.1 the device fetches the root from the gateway on port 80, and its fingerprint is the one authority root prints; any other path on port 80 with no route gets 404
+SKIP D.1 on N and D, D.2, D.3, D.4, D.5: ONEAPP_N_SSH and ONEAPP_D_SSH are not both set (N after W0.0, and a device D)
+one-application.sh: 2 passed, 0 failed, 1 skipped
+PASS one application: groups D
+```
+
+  The route's plan, as D.1p printed it:
+
+```text
+in a browser on another device, the device trusts the root, and its hosts file holds this line:
+  127.0.0.1 tasks.home.internal sign-in.home.internal
+the device fetches the root from the gateway, over plain HTTP on port 80: http://127.0.0.1/.nextgen/root.pem
+  its fingerprint, which `nextgen authority root` prints on the node: sha256:0d404241…dc35b70e
+  trust the file only if the device shows this fingerprint for it: plain HTTP can be changed on the way, and any other root is someone else's, which may vouch for any name at all
+```
+
+  D.1 found GET of the plan's address byte for byte what `authority root` prints, at hosts `127.0.0.1`, `nothing.example`, the route's and the sign-in host's. HEAD gave 200 with no body. POST, PUT, DELETE and OPTIONS gave 405. Seventeen other requests at a host with no route gave 404 `not found`: other paths, a query, a trailing slash, near spellings, an encoded letter, dot segments, the sign-in path and an absolute address. A routed host's other path gave 308 to HTTPS.
+- `bash scripts/precheck.sh scripts/one-application.sh D`: build, vet, imports, `stage1`, `stage1-symlink` and `one-application` passed; `PRECHECK PASS (logs removed)`.
+- `scripts/stage5.sh`: `PASS`; 1.8, 2.8, the type check of `tickets.ts` and 4L printed SKIP, as before.
+- `scripts/sign-in-cp.sh`: `sign-in-cp: every step passed`. It reads `bin/nextgen` when `NEXTGEN` is unset and does not build it. The first run stopped at its protocol check because a fresh worktree has no `bin/nextgen`. It passed once `bin/nextgen` was built from this tree; the binary was then removed.
+- `scripts/first-apply.sh`: 8.1 to 8.4 passed. 8.5 failed on the base commit's files, not on this slice: `scripts older than the wait that pass --wait or set NEXTGEN_APPLY_WAIT: verify/attack/icheck/k2.sh verify/attack/icheck/k3.sh`. The step greps the tree. Those two scripts came with the check of slice I and use `apply --wait` on purpose. The step's list of newer scripts needs `verify/attack/icheck/`, in a file this slice does not hold. 8.6 was not reached.
+- `go test ./internal/agent/gateway/` passed; `go vet ./internal/... ./cmd/...` was clean; `gofmt -l cmd internal` printed nothing.
+
+### The breaks
+
+- **The plan's break: the root the gateway serves is another cluster's.** `ONEAPP_BREAK=root` starts a second server on another root key, only to make its sealed key, and signs the route's name with that cluster's authority (`authority test-sign`). The gateway is handed that certificate in place of this cluster's. D.1 fails on the fingerprint:
+
+```text
+FAIL D.1 the root the gateway serves is sha256:04472466…21c83a; authority root prints sha256:dc6c7bfa…f261a3
+```
+
+- **D.1p's:** admission passing no fingerprint, built into a binary of its own and run with `NEXTGEN` set to it. D.1p fails with `the owner's plan names the fingerprint ""`; D.1 passes.
+- **Port 80's strictness:** the handler matching any path that begins with `RootPath` once cleaned, in place of the exact request target. D.1 fails with `not 404 "not found": /.nextgen/root.pem?x=1:200 /.nextgen/root.pem/:200 /.nextgen/%72oot.pem:200 absolute-form:200`.
+
+After each break the file was put back and its SHA-256 was the same as before.
+
+### Pins
+
+Unchanged. From a build of this tree:
+
+```text
+$ nextgen debug seed --check
+ok sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b
+$ nextgen debug protocol --check
+ok sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92
+```
+
+### D.2 to D.5 on machines: what they need
+
+`ONEAPP_N_SSH` and `ONEAPP_D_SSH`, as for W0. N must be installed from this tree, since the gateway that serves the root is the agent's, with W0.0 done: the application of `examples/tasks` ready behind gateway `home` with its sign-in host. D needs `b --install`; the script runs it when `/opt/oneapp-b/venv` is missing. D.2 takes W0.1's trusted root and hosts line off D and starts both profiles afresh. D.5 reboots N and waits up to ten minutes for the application. Then `scripts/one-application.sh D`. Nothing on the machines was run.
+
+### New: for the owner to overturn
+
+1. **Design.** The root served on port 80 is chosen from the chains the gateway serves, by shape: a self-signed authority whose critical constraint permits one domain under `.internal` and which signed the leaf. Two such roots, and none is served. The control plane sends no root of its own, so the node protocol does not change.
+2. **Code.** Port 80 compares the request target, as received, with `/.nextgen/root.pem`; any other spelling falls to the 308 or the 404. Every host gets the root at that path, a routed host's included.
+3. **Design: the words.** The plan of a route prints the root's address, its fingerprint and the line to trust the file only if the fingerprint matches, after the hosts line. Before the certificate is issued it says the fingerprint is not known yet. The domain's limits line names the path.
+4. **Design.** A token below the root is shown the root's fingerprint in its plan, though it may not read the domain or its certificate: admission reads them.
+5. **Code.** The answer is PEM with type `application/x-x509-ca-cert`, attachment `root.pem`, `no-store`.
+6. **Code.** `derive.ClusterRoot` is the one check of the root for `authority root` and the plan, moved from `internal/cli`.
+
+### Not verified
+
+- Every step on machines: D.1 on N and D, D.2 to D.5, `d3.py` and `d4.py`. Neither script has run. `d4.py`'s login selectors (`#username`, `#password`, a button with Login) come from reading, not from the application's page. `d3.py` starts a second Chromium headless through Playwright with the executable `b.py` uses.
+- That the PEM with this type is offered for install on a phone, on macOS or on Windows. Decision 10 says the page gives each system's trust steps; `docs/getting-started.md` is not changed here.
+- Whether the plan of an unchanged route prints its lines, which a person on N would read again.
+- A real agent's gateway serving the root. Only the gateway's test mode served it here, from a snapshot built in the script out of what the fake node was sent.
+- A domain renamed while the old certificate is still sent, where the gateway should serve none until one is left.
+- `scripts/first-apply.sh` 8.6, after the base's 8.5 failure.

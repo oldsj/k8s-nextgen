@@ -23,7 +23,10 @@
 #             machine with a second empty disk (ONEAPP_I_SSH, ONEAPP_SSH_CONFIG, ONEAPP_I_DISK)
 #   upgrade.sh  U  an upgrade that says what it is, and pulls first: U.1, U.2, U.5 on a fake node;
 #             U.3, U.4 on one machine (ONEAPP_B_SSH, ONEAPP_SSH_CONFIG)
-#   M         the cost, measured: `scripts/measure-app.sh check`, which prints M.1 to M.5, on the
+#   device.sh  D  another device: D.1p and D.1 on this computer (a server, a fake node, the gateway
+#             in its test mode, curl); D.1 again and D.2 to D.5 in the browser on the machines N
+#             and D (ONEAPP_N_SSH, ONEAPP_D_SSH), N after W0.0
+#   M        the cost, measured: `scripts/measure-app.sh check`, which prints M.1 to M.5, on the
 #             measurement named by MEASURE_SETTINGS (a settings file); skipped when it is not set
 #
 # A slice adds its steps to the file whose frame it uses, or brings a file of its own and a line
@@ -31,7 +34,7 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 # GROUPS-OF-A-FILE:FILE, in the order they run.
-TABLE="X,B,R:fake.sh W0:walk.sh I:install.sh U:upgrade.sh M:-"
+TABLE="X,B,R:fake.sh W0:walk.sh I:install.sh U:upgrade.sh D:device.sh M:-"
 ALL=""
 for row in $TABLE; do ALL="$ALL ${row%%:*}"; done
 ALL=$(echo "$ALL" | tr ',' ' ')

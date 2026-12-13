@@ -319,7 +319,7 @@ func (e *edge) checkRoute(pd *pending) error {
 				}
 			}
 			lines = derive.ClusterRouteLines(host, gwName, tenantDefault, view.FStr(e.gw, gw, kinds.GatewayAddress),
-				view.FStr(rk, o, kinds.RouteWhere), domain, dom.Name, signInHost, provider)
+				view.FStr(rk, o, kinds.RouteWhere), domain, dom.Name, signInHost, provider, e.clusterRoot(dom, domain))
 		}
 		if l := e.recordLine(host, dom, view.FStr(e.gw, gw, kinds.GatewayAddress)); l != "" {
 			lines = append(lines, l)
@@ -327,6 +327,31 @@ func (e *edge) checkRoute(pd *pending) error {
 		e.lines[name] = append(lines, signInLines...)
 	}
 	return nil
+}
+
+// clusterRoot is the fingerprint of the route authority's root that signed the live certificate
+// of dom, the cluster's own domain d (plans/one-application.md, slice D), or "" while none is
+// issued or the domain is new in this changeset. It reads the domain's certificate decision in
+// the root tenant, by the decision kind's index on its domain. A reader below the root is shown
+// the fingerprint too: the chain is public, since the gateway sends the root after the leaf in
+// every handshake of a route under d and serves it on port 80 at derive.ClusterRootPath.
+func (e *edge) clusterRoot(dom store.Object, d string) string {
+	if dom.ID.IsZero() {
+		return ""
+	}
+	recs, err := e.v.ByIndex(e.k.Certificate.Kind, kinds.StrValue(dom.ID.String()))
+	if err != nil {
+		return ""
+	}
+	for _, c := range recs {
+		if c.State != store.Live {
+			continue
+		}
+		if root, err := derive.ClusterRoot(view.Str(e.k.Certificate, c, "chain"), d); err == nil {
+			return derive.RootFingerprint(root)
+		}
+	}
+	return ""
 }
 
 func (e *edge) checkPort(route, workload string, port int64, ports []view.Port) {

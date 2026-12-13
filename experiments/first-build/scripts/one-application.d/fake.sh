@@ -11,6 +11,9 @@
 # set. Groups so far:
 #
 #   X   one command says what is wrong: `nextgen problems` (decision 8). Fake node only.
+#   B   backups pointed with one command: `nextgen backup target set` and `backup list`
+#       (decision 5). B.4 and B.1f to B.3f on the fake node; B.1 to B.4 on two machines only
+#       when OA_NODE_SSH and OA_TARGET_SSH are set (the block's own header says how).
 #
 # It needs bash 3.2 and no jq or curl, works in a fresh temporary directory kept on failure and
 # removed on a pass, never touches a machine, and runs the server with the test hooks. No token
@@ -29,7 +32,7 @@
 set -u
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-ALL="X"
+ALL="X B"
 WANT=${*:-$ALL}
 for g in $WANT; do
 	case " $ALL " in *" $g "*) ;; *)
@@ -190,6 +193,325 @@ if wants X; then
 	say "PASS X.2 with nothing broken it prints one line and exits 0"
 fi
 # ==== slice X: one command says what is wrong (end) ====
+
+# ==== slice B: backups pointed with one command (begin) ====
+# On this machine, with the fake node:
+#   B.4  a target on this machine (loopback, localhost, this host's name, its address on the
+#        default route) is refused in words that say why, and nothing is changed;
+#   B.1f `backup target set` with a fake target folder (the fake node writes each backup there
+#        by repository), the install's folder a temporary one (--etc), and a stand-in restic;
+#        the address is in 192.0.2.0/24, an address of no machine, with --no-check, so nothing
+#        is dialled;
+#   B.2f the store's own settings the command wrote, read by the first line the store's backup
+#        unit runs (nextgen-backup.service's ExecCondition); then the command run again changes
+#        nothing;
+#   B.3f `backup list` against the stand-in restic, which checks the repository and key it is
+#        handed and lists three backups. The target is declared again by the harness at a
+#        loopback address it listens on (restic's wrapper opens one connection first), since
+#        `backup target set` refuses one (B.4).
+# The credential and the authority are made here and die with the temporary folder.
+#
+# On two machines, B.1 to B.4 as the plan words them, only when both are set:
+#   OA_NODE_SSH    a node installed from the bundle with data (slice I's install --data, or a
+#                  volume group and restic as scripts/lose-the-machine.sh prepares them) and no
+#                  backup target declared; root through sudo -n
+#   OA_TARGET_SSH  an empty Ubuntu 24.04 amd64 machine for the target; root through sudo -n
+#   OA_SSH_CONFIG  optional: the ssh configuration both aliases are read from
+#   OA_TARGET_NAME optional: how the node reaches the target (default: its alias's HostName)
+# The target is made by scripts/home-trial/backup-target.sh target up. The machines are left as
+# the steps leave them: they are made for the run.
+#
+# What it relies on from nextgen, for B: `backup target set --address URL --credential FILE
+# [--ca FILE] [--no-check] [--etc DIR]` and `backup list [--volume NAME] [--tenant T] [--etc DIR]`
+# (internal/cli/backuptarget.go), with their words as the steps match them; `secret show`; the
+# fake node's DIR/backup-target, a folder it writes each backup to as REPOSITORY.json.
+if wants B; then
+	step "B setup: a tenant with two volumes and a workload on the fake node, a fake target, an install's folder"
+	ETC=$WORK/b-etc BT=$WORK/b-target BBIN=$WORK/b-bin CRED=$WORK/b-credential CA=$WORK/b-ca.pem PWF=$WORK/b-pw
+	mkdir -p "$ETC" "$BT" "$BBIN"
+	chmod 700 "$ETC"
+	printf '%s\n' "$BT" >"$A/backup-target"
+	printf 'NEXTGEN_SECRET_KEY=%s\n' "$D.secrets.key" >"$ETC/server.env"
+	printf 'NEXTGEN_BACKUP_TARGET=\nNEXTGEN_RESTIC=%s\n' "$BBIN/restic" >"$ETC/backup.env"
+	chmod 600 "$ETC/server.env" "$ETC/backup.env"
+	cp -p "$ETC/backup.env" "$WORK/b-backup.env.before"
+	# The stand-in restic: `version`, and `snapshots --json`, which records what it was handed
+	# (the repository's location by its SHA-256 only, the key by its length, its arguments and
+	# its environment) and prints snapshots.json.
+	cat >"$BBIN/restic" <<'EOF'
+#!/usr/bin/env bash
+# A stand-in restic for scripts/one-application.sh, group B. It never stores a value it is handed.
+here=${0%/*}
+case ${1:-} in
+version) echo "restic 0.17.3 compiled with go1.23 on a stand-in" ;;
+snapshots)
+	loc=$(cat /dev/fd/3) key=$(cat /dev/fd/4)
+	h=$(printf '%s' "$loc" | { shasum -a 256 2>/dev/null || sha256sum; } | cut -c1-64)
+	printf 'run argv=%s key=%s location=%s\n' "$*" "${#key}" "$h" >>"$here/log"
+	env | sed 's/^/env /' >>"$here/log"
+	cat "$here/snapshots.json"
+	;;
+*) echo "Fatal: the stand-in restic does only version and snapshots" >&2; exit 1 ;;
+esac
+EOF
+	chmod 755 "$BBIN/restic"
+	(umask 077 && printf 'cluster:%s\n' "$(head -c 24 /dev/urandom | base64 | tr -d '/+=\n')" >"$CRED" && cut -d: -f2- "$CRED" | tr -d '\n' >"$PWF")
+	PW=$(cat "$PWF")
+	[ ${#PW} -ge 16 ] || fail "the test credential was not made"
+	openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj "/CN=one-application test authority" \
+		-keyout "$WORK/b-ca.key" -out "$CA" 2>/dev/null || fail "openssl could not make a test authority"
+	nx 0 apply -f "$(put_json b-tenant '{"changes":[{"op":"put","kind":"tenant","name":"b-app","fields":{"description":"made by scripts/one-application.sh"}}]}')" --tenant root
+	nx 0 apply -f "$(put_json b-app '{"changes":[{"op":"put","kind":"volume","name":"b-db","fields":{"class":"pinned","size":"1Gi"}},{"op":"put","kind":"volume","name":"b-files","fields":{"class":"pinned","size":"1Gi"}},{"op":"put","kind":"workload","name":"b-w","fields":{"image":"docker.io/library/busybox:1.37","command":["sleep","3600"],"ports":[{"port":8080}],"mounts":[{"volume":"b-db","path":"/db"},{"volume":"b-files","path":"/files"}]}}]}')" --tenant b-app
+	waitv 60 b-app b-w outcome.state converged
+	say "b-w converged with volumes b-db and b-files in b-app; no backup target is declared"
+	# nopw WHAT FILE...: no file holds the credential's password.
+	nopw() {
+		local what=$1 hits
+		shift
+		hits=$(grep -rlF -f "$PWF" "$@" 2>/dev/null)
+		[ -z "$hits" ] || fail "the credential's password is in $what: $hits"
+	}
+
+	step "B.4 a target on this machine: refused, and nothing changed"
+	OWN=$(python3 -I -c 'import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+try:
+    s.connect(("192.0.2.1", 9))
+    print(s.getsockname()[0])
+except OSError:
+    pass' 2>/dev/null)
+	n=0
+	for a in "https://127.0.0.1:8000/cluster" "https://localhost:8000/cluster" "https://[::1]:8000/cluster" "https://$(hostname):8000/cluster" ${OWN:+"https://$OWN:8000/cluster"}; do
+		nx 1 backup target set --address "$a" --credential "$CRED" --ca "$CA" --etc "$ETC"
+		need "is on this machine" "the refusal of a target on this machine"
+		need "is lost with the machine" "the refusal of a target on this machine"
+		need "nothing was changed" "the refusal of a target on this machine"
+		[ "$n" = 0 ] && say "$OUT"
+		n=$((n + 1))
+	done
+	nx 1 get backup_target default --tenant root
+	as "$TOKEN_owner" any secret show backup-target --tenant root
+	[ "$CODE" != 0 ] || fail "the secret backup-target was written: $OUT"
+	[ ! -e "$ETC/backup.cred" ] && [ ! -e "$ETC/backup-ca.pem" ] && cmp -s "$ETC/backup.env" "$WORK/b-backup.env.before" || fail "a file in the install's folder was written: $(ls "$ETC")"
+	say "$n addresses refused (loopback v4 and v6, localhost, this host's name${OWN:+, its address on the default route}); no backup_target, no secret backup-target, the install's folder as it was"
+	say "PASS B.4 a target on the cluster's own machine is refused in words that say why"
+
+	step "B.1f backup target set on the fake node: its plan, a backup of every volume at the fake target, no value of the credential"
+	ADDR=https://192.0.2.10:8000/cluster
+	BARGS="backup target set --address $ADDR --credential $CRED --ca $CA --no-check --etc $ETC"
+	case "$BARGS" in *"$PW"*) fail "the command line holds the password" ;; esac
+	# shellcheck disable=SC2086 # BARGS is words with no spaces in them
+	nx 0 $BARGS
+	say "$OUT" | cut -c1-160
+	B1=$OUT
+	for w in "the secret backup-target in root: version 1" "plan for root" "+ backup_target default (new)" "committed at index" \
+		"backups go to $ADDR" "keep three things off this machine" "the root key, $D.secrets.key"; do
+		need "$w" "backup target set's output"
+	done
+	case "$OUT" in *"$PW"*) fail "backup target set printed the password" ;; esac
+	end=$((SECONDS + 60))
+	until [ -s "$BT/root.b-app.b-db.json" ] && [ -s "$BT/root.b-app.b-files.json" ]; do
+		[ "$SECONDS" -ge "$end" ] && fail "the fake target has no backup of each volume after 60 s: $(ls "$BT")"
+		sleep 0.2
+	done
+	say "the fake target holds: $(grep -c . "$BT/writes" | tr -d ' ') backups written, of $(cut -d' ' -f1 "$BT/writes" | sort -u | tr '\n' ' ')"
+	nopw "the store's folder, the server's output or the fake node's" "$D" "$D.out" "$D.err" "$A" "$A.out"
+	h=$(grep -rlF -f "$PWF" "$ETC" | grep -vxF "$ETC/backup.cred")
+	[ -z "$h" ] || fail "the password is in another file of the install's folder than backup.cred: $h"
+	nx 0 secret show backup-target --tenant root
+	say "$OUT"
+	say "PASS B.1f on a fake node and a fake target: backup target set printed its plan, the fake node wrote a backup of each volume to the target, and no value of the credential is in the command, its output, the store's folder or a log"
+
+	step "B.2f the store's own settings, read by the store's backup unit's first line"
+	# The unit's ExecCondition first: when the command left the store's settings alone, this
+	# prints the line the journal would hold.
+	COND=$(sed -n 's/^ExecCondition=//p' "$ROOT/scripts/home-trial/nextgen-backup.service" | sed 's/\$\$/$/g')
+	[ -n "$COND" ] || fail "nextgen-backup.service has no ExecCondition"
+	CO=$(
+		unset NEXTGEN_BACKUP_TARGET NEXTGEN_BACKUP_REPO
+		set -a
+		. "$ETC/backup.env"
+		eval "$COND" 2>&1
+	)
+	CC=$?
+	[ "$CC" = 0 ] || fail "the store's backup unit would skip its run (exit $CC): $CO"
+	for w in "wrote $ETC/backup.cred (mode 0600)" "wrote $ETC/backup-ca.pem (mode 0644)" "wrote $ETC/backup.env (mode 0600)"; do
+		case "$B1" in *"$w"*) ;; *) fail "backup target set's output lacks \"$w\": $B1" ;; esac
+	done
+	for l in "NEXTGEN_BACKUP_REPO=$ADDR/store" "NEXTGEN_BACKUP_CREDENTIAL=$ETC/backup.cred" "NEXTGEN_BACKUP_CA=$ETC/backup-ca.pem" "NEXTGEN_RESTIC=$BBIN/restic" "NEXTGEN_BACKUP_TARGET="; do
+		grep -qxF "$l" "$ETC/backup.env" || fail "backup.env lacks the line $l: $(cat "$ETC/backup.env")"
+	done
+	cmp -s "$CA" "$ETC/backup-ca.pem" || fail "backup-ca.pem is not the authority given"
+	cmp -s "$CRED" "$ETC/backup.cred" || fail "backup.cred is not the credential given"
+	[ "$(ls -l "$ETC/backup.cred" | cut -c1-10)" = "-rw-------" ] || fail "backup.cred is not mode 0600: $(ls -l "$ETC/backup.cred")"
+	say "backup.env: the store's repository $ADDR/store, the credential and the authority, its other lines kept; the unit's ExecCondition exits 0 on it"
+	# shellcheck disable=SC2086 # as above
+	nx 0 $BARGS
+	need "the secret backup-target in root: as it is" "the second run"
+	need "= backup_target default" "the second run's plan"
+	need "unchanged: nothing to propose" "the second run"
+	has "wrote " && fail "the second run wrote a file: $OUT"
+	say "run again: the secret as it is, the plan unchanged, nothing committed, no file written"
+	say "PASS B.2f on a fake node: the store's own backup settings name the same target, and the store's backup unit would run on them, with no file edited by hand; run again, the command changed nothing"
+
+	step "B.3f backup list from the install's own settings, against the stand-in restic"
+	python3 -I -c 'import os, socket, sys
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+s.listen(16)
+s.settimeout(120)
+with open(sys.argv[1] + ".tmp", "w") as f:
+    f.write(str(s.getsockname()[1]))
+os.rename(sys.argv[1] + ".tmp", sys.argv[1])
+while True:
+    try:
+        c, _ = s.accept()
+        c.close()
+    except socket.timeout:
+        break' "$WORK/b-port" &
+	LPID=$!
+	i=0
+	until [ -s "$WORK/b-port" ]; do i=$((i + 1)); [ $i -gt 100 ] && fail "the loopback listener did not start"; sleep 0.1; done
+	LADDR=https://127.0.0.1:$(cat "$WORK/b-port")/cluster
+	nx 0 apply -f "$(put_json b-target-lo "{\"changes\":[{\"op\":\"put\",\"kind\":\"backup_target\",\"name\":\"default\",\"fields\":{\"address\":\"$LADDR\",\"credential\":\"backup-target\"}}]}")" --tenant root
+	sed "s|^NEXTGEN_BACKUP_REPO=.*|NEXTGEN_BACKUP_REPO=$LADDR/store|" "$ETC/backup.env" >"$ETC/backup.env.lo" && mv "$ETC/backup.env.lo" "$ETC/backup.env"
+	I1=$(printf '1%.0s' $(seq 64)) I2=$(printf '2%.0s' $(seq 64)) I3=$(printf '3%.0s' $(seq 64))
+	printf '[{"id":"%s","time":"2026-12-12T01:00:00Z","hostname":"nextgen","tags":["a"]},{"id":"%s","time":"2026-12-12T03:00:00Z","hostname":"nextgen","tags":["a"]},{"id":"%s","time":"2026-12-12T02:00:00Z","hostname":"nextgen","tags":["a"]}]\n' "$I1" "$I3" "$I2" >"$BBIN/snapshots.json"
+	WANT_LOC=$(printf '%s' "rest:https://cluster:$PW@127.0.0.1:$(cat "$WORK/b-port")/cluster/root.b-app.b-db" | { shasum -a 256 2>/dev/null || sha256sum; } | cut -c1-64)
+	: >"$BBIN/log"
+	nx 0 backup list --volume b-db --tenant b-app --etc "$ETC"
+	say "$OUT"
+	[ "$(say "$OUT" | sed -n 1p)" = "volume root/b-app/b-db: 3 backups at the target, newest first" ] || fail "backup list's first line: $OUT"
+	[ "$(say "$OUT" | sed -n '2,$p' | awk '{ print $1 " " $2 }' | tr '\n' ' ')" = "$I3 2026-12-12T03:00:00Z $I2 2026-12-12T02:00:00Z $I1 2026-12-12T01:00:00Z " ] ||
+		fail "backup list does not give each identifier in full with its time, newest first: $OUT"
+	grep -q "^run argv=snapshots --json key=64 location=$WANT_LOC\$" "$BBIN/log" || fail "restic was not handed the volume's repository with the credential, and a key of 64 hex digits: $(grep '^run' "$BBIN/log")"
+	grep -qxF "env RESTIC_CACERT=$ETC/backup-ca.pem" "$BBIN/log" || fail "restic was not given the authority from backup.env"
+	nopw "restic's arguments or environment" "$BBIN/log"
+	case "$OUT" in *"$PW"*) fail "backup list printed the password" ;; esac
+	nx 0 backup list --tenant b-app --etc "$ETC"
+	say "$OUT"
+	for w in "the store's own: 3 backups, the newest $I3 taken 2026-12-12T03:00:00Z" "volume root/b-app/b-db: 3 backups, the newest $I3" "volume root/b-app/b-files: 3 backups, the newest $I3"; do
+		need "$w" "backup list with no volume"
+	done
+	kill "$LPID" 2>/dev/null
+	wait "$LPID" 2>/dev/null
+	say "PASS B.3f on a fake node and a stand-in restic: backup list --volume NAME prints each backup's identifier and time, newest first, reading the target from the cluster and the credential, authority and root key from the install's folder; restic is handed none of them in an argument or its environment"
+
+	if [ -z "${OA_NODE_SSH:-}" ] || [ -z "${OA_TARGET_SSH:-}" ]; then
+		for s in "B.1 backup target set on a node, with a real target" "B.2 the store's own backup at the target at its next run" "B.3 backup list --volume on a node" "B.4 on a node"; do
+			say "SKIP $s: OA_NODE_SSH and OA_TARGET_SSH are not set (a node with data, and an empty machine for the target)"
+		done
+	else
+		BSSH=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=8 -o LogLevel=ERROR)
+		[ -n "${OA_SSH_CONFIG:-}" ] && BSSH=(-F "$OA_SSH_CONFIG" "${BSSH[@]}")
+		onN() { ssh "${BSSH[@]}" "$OA_NODE_SSH" 'sudo -n bash -s'; } # a script on stdin, as root on the node
+		putN() { ssh "${BSSH[@]}" "$OA_NODE_SSH" "sudo -n install -D -m $2 /dev/stdin $1"; } # putN PATH MODE <FILE
+		RD=/root/one-application-b
+
+		step "B on machines: the target made, the node checked, an application with two volumes"
+		TNAME=${OA_TARGET_NAME:-$(ssh "${BSSH[@]}" -G "$OA_TARGET_SSH" 2>/dev/null | awk '$1 == "hostname" { print $2; exit }')}
+		[ -n "$TNAME" ] || fail "no name for the target: set OA_TARGET_NAME"
+		BTD=$WORK/b-target-dir
+		BAK_TARGET_SSH=$OA_TARGET_SSH BAK_SSH_CONFIG=${OA_SSH_CONFIG:-} bash "$ROOT/scripts/home-trial/backup-target.sh" target up --dir "$BTD" --name "$TNAME" --yes >"$WORK/b-target-up.out" 2>&1 ||
+			fail "backup-target.sh target up: $(tail -3 "$WORK/b-target-up.out")"
+		grep '^PASS target up' "$WORK/b-target-up.out" | cut -c1-160
+		TPORT=$(sed -n 's/^PORT=//p' "$BTD/target.env")
+		RADDR=https://$TNAME:$TPORT/cluster
+		putN $RD/credential 600 <"$BTD/credential" && putN $RD/ca.pem 644 <"$BTD/ca.pem" || fail "copying the credential and the authority to the node"
+		OUT=$(onN 2>&1 <<'EOF'
+nextgen status >/dev/null 2>&1 && echo status-ok
+command -v restic >/dev/null && echo restic-ok
+grep -q '^NEXTGEN_VOLUME_GROUP=.' /etc/nextgen/agent.env 2>/dev/null && echo vg-ok
+nextgen get backup_target default --tenant root >/dev/null 2>&1 && echo target-there
+EOF
+		)
+		need status-ok "the node: nextgen status as root"
+		need restic-ok "the node: restic (install --data, slice I, installs it)"
+		need vg-ok "the node: a volume group (install --data, slice I)"
+		has target-there && fail "a backup target is declared on the node already: B needs one with none"
+		BWL='{"op":"put","kind":"workload","name":"b-w","fields":{"image":"docker.io/library/postgres:17.12-alpine3.25","user":"70:70","memory":"64Mi","command":["sh","-c","date >/db/stamp && date >/files/stamp && exec sleep 1000000"],"mounts":[{"volume":"b-db","path":"/db"},{"volume":"b-files","path":"/files"}]}}'
+		printf '%s\n' '{"changes":[{"op":"put","kind":"tenant","name":"b-app","fields":{"description":"made by scripts/one-application.sh"}}]}' | putN $RD/tenant.json 600 &&
+			printf '{"changes":[{"op":"put","kind":"volume","name":"b-db","fields":{"class":"pinned","size":"64Mi"}},{"op":"put","kind":"volume","name":"b-files","fields":{"class":"pinned","size":"64Mi"}},%s]}\n' "$BWL" | putN $RD/app.json 600 ||
+			fail "copying the declarations to the node"
+		OUT=$(printf 'set -e\nnextgen apply -f %s/tenant.json --tenant root --no-wait\nnextgen apply -f %s/app.json --tenant b-app --no-wait\n' $RD $RD | onN 2>&1) || fail "applying the application: $OUT"
+		end=$((SECONDS + 300))
+		until [ "$(printf 'nextgen view workload b-w --tenant b-app --field ready\n' | onN 2>/dev/null)" = ready ]; do
+			[ "$SECONDS" -ge "$end" ] && fail "b-w is not ready after 300 s: $(printf 'nextgen view workload b-w --tenant b-app\n' | onN 2>&1 | tail -6)"
+			sleep 3
+		done
+		say "the target answers at https on port $TPORT; the node has restic and a volume group; b-w is ready with b-db and b-files"
+
+		step "B.1 backup target set on the node: its plan, then a backup of every volume at the target"
+		T0=$(printf 'date +%%s\n' | onN)
+		BCMDN="nextgen backup target set --address $RADDR --credential $RD/credential --ca $RD/ca.pem"
+		case "$BCMDN" in *"$PW"*) fail "the command line holds the password" ;; esac
+		OUT=$(printf '%s\n' "$BCMDN" | onN 2>&1)
+		CODE=$?
+		say "$OUT" | cut -c1-160
+		[ "$CODE" = 0 ] || fail "backup target set exited $CODE"
+		for w in "the target answers from this machine over HTTPS under the authority given" "plan for root" "+ backup_target default (new)" "committed at index" "backups go to $RADDR"; do
+			need "$w" "backup target set's output"
+		done
+		RPW=$(cut -d: -f2- "$BTD/credential" | tr -d '\n')
+		case "$OUT" in *"$RPW"*) fail "backup target set printed the password" ;; esac
+		end=$((SECONDS + 300))
+		while :; do
+			VOUT=$(printf 'nextgen view volume b-db --tenant b-app\nnextgen view volume b-files --tenant b-app\n' | onN 2>&1)
+			[ "$(say "$VOUT" | grep '^  newest ' | grep -vc 'none:')" = 2 ] && break
+			[ "$SECONDS" -ge "$end" ] && fail "not every volume has a backup at the target after 300 s: $VOUT"
+			sleep 5
+		done
+		say "$VOUT" | grep '^  newest ' | cut -c1-160
+		LEAK=$({
+			printf 'PW=%q\nT0=%q\n' "$RPW" "$T0"
+			cat <<'EOF'
+f=$(mktemp) && printf '%s' "$PW" >"$f"
+a=$(grep -rlF -f "$f" /var/lib/nextgen /etc/nextgen 2>/dev/null | grep -vx /etc/nextgen/backup.cred | tr '\n' ' ')
+b=$(journalctl --since "@$T0" -o cat --no-pager 2>/dev/null | grep -cF -f "$f")
+rm -f "$f"
+echo "files=${a:-none} journal=$b"
+EOF
+		} | onN 2>&1)
+		[ "$LEAK" = "files=none journal=0" ] || fail "the credential's password is on the node outside backup.cred: $LEAK"
+		say "the password: in no file under /var/lib/nextgen or /etc/nextgen but backup.cred, and in no journal line since the command"
+		say "PASS B.1 backup target set, given an address, a credential file and an authority file, prints its plan and then every volume has a backup at the target; no value of the credential is in the command, its output or the store's log"
+
+		step "B.2 the store's own backup at its next run"
+		OUT=$(onN 2>&1 <<'EOF'
+systemctl start nextgen-backup.service; echo "unit exit $?"
+python3 -I -c 'import json; d = json.load(open("/var/lib/nextgen/server/backup.last")); print("last ok" if d.get("ok") else "last not ok: " + (d.get("error") or "")[:300])' 2>/dev/null || echo "last none"
+nextgen backup list --tenant root 2>&1 | grep "^the store's own"
+echo "journal: $(journalctl -u nextgen-backup.service -n 30 --no-pager -o cat | grep -v '^$' | tail -1)"
+EOF
+		)
+		say "$OUT" | cut -c1-200
+		has "last ok" && say "$OUT" | grep -q "^the store's own: [0-9]* backups*, the newest " ||
+			fail "the store's own backup is not at the target: $(say "$OUT" | grep '^journal:')"
+		say "PASS B.2 the store's own backup goes to the same target at its next run, with no file edited by hand"
+
+		step "B.3 backup list --volume on the node"
+		OUT=$(printf 'nextgen backup list --volume b-db --tenant b-app\n' | onN 2>&1) || fail "backup list exited non-zero: $OUT"
+		say "$OUT"
+		say "$OUT" | sed -n 1p | grep -q '^volume root/b-app/b-db: [0-9]* backups* at the target, newest first$' || fail "backup list's first line: $OUT"
+		times=$(say "$OUT" | sed -n '2,$p' | awk '{ print $2 }')
+		[ -n "$times" ] && [ "$times" = "$(say "$times" | sort -r)" ] || fail "the backups are not newest first: $OUT"
+		NEWEST=$(say "$OUT" | sed -n 2p | awk '{ print $1 }')
+		REC=$(printf 'nextgen view volume b-db --tenant b-app\n' | onN 2>&1 | sed -n 's/^  newest    \([0-9a-f]*\),.*/\1/p')
+		case $NEWEST in "$REC"*) ;; *) fail "backup list's newest $NEWEST is not the cluster's record of the newest, $REC" ;; esac
+		say "PASS B.3 backup list --volume NAME prints each backup's identifier and time, newest first, with no address, repository name or key file given"
+
+		step "B.4 on the node: a target on the node's own machine"
+		NIP=$(printf "hostname -I | awk '{ print \$1 }'\n" | onN)
+		for a in "https://127.0.0.1:$TPORT/cluster" "https://$NIP:$TPORT/cluster"; do
+			OUT=$(printf 'nextgen backup target set --address %s --credential %s/credential --ca %s/ca.pem\n' "$a" $RD $RD | onN 2>&1)
+			CODE=$?
+			[ "$CODE" = 1 ] && has "is on this machine" && has "nothing was changed" || fail "a target at the node's own address was not refused as on this machine (exit $CODE): $OUT"
+		done
+		[ "$(printf 'nextgen get backup_target default --tenant root --field address\n' | onN 2>&1)" = "$RADDR" ] || fail "the declared target changed"
+		say "PASS B.4 a target on the cluster's own machine is refused in words that say why"
+	fi
+fi
+# ==== slice B: backups pointed with one command (end) ====
 
 PASSED=1
 say ""

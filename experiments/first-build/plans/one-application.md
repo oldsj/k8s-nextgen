@@ -972,3 +972,136 @@ From `experiments/first-build`, with `NEXTGEN` unset: `ONEAPP_I_SSH=<host> ONEAP
 - Install's path that adds lvm2 from the archive.
 - The cost of the double page cache under a loop device.
 - The separate check on I.3's claim has not been made.
+
+## Build log: B
+
+Slice B, backups pointed with one command, built at commit `9c80889` on the laptop with one fake node. No seed, kind, diagnosis or node protocol changed, no code was allocated, `release.Version` is unchanged, and no machine was used. The plan's B.1 to B.4 are written to run on two machines and were not run. On the laptop B.4 runs as the plan words it, and B.1f, B.2f and B.3f show what a fake node and a stand-in restic can.
+
+### What was built
+
+- **`internal/cli/backuptarget.go` (new).** Two commands, each run as root on the node, since the files they read and write are the install's own.
+  - `nextgen backup target set --address URL --credential FILE [--ca FILE] [--no-check]`. In order:
+    - The address must be `https` with a host and no user, query or fragment.
+    - A host that is this machine is refused, exit 1, with nothing changed (B.4): `localhost` and names under it, this host's name, a loopback or unspecified address, or any address of a local interface, a name being resolved first.
+    - The credential file must be a regular file, mode no wider than 0600, one line `USER:PASSWORD`. The authority file must hold PEM certificates.
+    - `/etc/nextgen/server.env` must exist, or nothing is changed, and restic must be found as `backup push` finds it.
+    - A `backup_target default` already declared at another address is refused.
+    - Unless `--no-check`, the target is tried from this machine: one HTTPS `GET ADDRESS/store/config` under the authority with the credential. 200 or 404 is an answer; 401 and 403 are refused in words.
+    - The secret `backup-target` in root is set from the file, its values never printed.
+    - The changeset putting `backup_target default` is planned and its plan printed.
+    - The store's own settings are written, then the changeset is applied.
+    - It ends by saying where backups go, when the store's own runs, and the three things to keep off the machine.
+  - The store's own settings are `/etc/nextgen/backup.cred` (0600, the credential's line), `/etc/nextgen/backup-ca.pem` (0644, when an authority is given), and in `/etc/nextgen/backup.env` the lines `NEXTGEN_BACKUP_REPO=ADDRESS/store`, `NEXTGEN_BACKUP_CREDENTIAL` and `NEXTGEN_BACKUP_CA`, every other line kept. Each file is written beside and renamed. The old `backup.env` is kept as `backup.env.before-backup-target` when it changes. These are the names `scripts/home-trial/backup-target.sh enable` writes, so an install that script set up and this command agree.
+  - `nextgen backup list [--volume NAME] [--tenant T]`. It reads the target and each volume's repository from the cluster (`view volume`). It reads the credential, the authority, restic and the root key from the install's files: `NEXTGEN_BACKUP_CREDENTIAL`, `NEXTGEN_BACKUP_CA` and `NEXTGEN_RESTIC` in `backup.env`, and `NEXTGEN_SECRET_KEY` in `server.env`, each with the install's default. A volume's key is derived from the root key by tenant and name, as the agent derives it.
+    - With `--volume` it prints `volume TENANT/NAME: N backups at the target, newest first`, then one line for each backup, `  ID  TIME  AGE old`: the full 64-digit identifier, the time in UTC as RFC 3339 to the second, and the age.
+    - With no `--volume` it prints one line for the store's own repository and one for each volume of the tenant: `LABEL: N backups, the newest ID taken TIME, AGE old`.
+    - A repository the target does not hold reads `no backups yet`. One that cannot be listed reads `could not be listed: ERROR`, and the command exits 1.
+- **`cmd/nextgen/backuptarget.go` (new).** It wraps the `backup` mode from its own file. `backup target …`, and `backup list` with no `--repo` or `--repos`, go to the new commands. `backup list --repo …`, the command for when the cluster is gone, is unchanged. `main.go` is unchanged.
+- **`scripts/one-application.sh`.** Group B in its own marked block; `ALL="X B"` and the header's list of groups.
+
+### Differences from the plan, and why
+
+- **The command does not run the store's backup.** B.2's words are "at its next run". The command writes the settings and says that `systemctl start nextgen-backup.service` runs it now. On a cluster that has run past two timer periods with no target, R0901 may open until that run, and it says so truly.
+- **On the laptop B.1 to B.3 are B.1f to B.3f, with their own PASS words.** A fake node writes a backup of each volume to a folder, so "every volume has a backup at the target" is shown at a fake target. The store's own backup is shown by its unit's first line (`ExecCondition`) passing on the written `backup.env`, not by a run. `backup list` is shown against a stand-in restic that lists three backups out of order and records what it was handed. The plan's words print only from the machine steps.
+- **B.3f declares the target again, at a loopback address, from the harness.** restic's wrapper opens one connection to the address before it runs restic, and the command refuses a loopback target (B.4). So the harness applies the declaration itself, to an address where it listens.
+
+### Shortcuts
+
+- B.4 knows this machine only. Another node of the same cluster as the target is not refused.
+- The target is tried at `ADDRESS/store/config`, a path of restic's REST protocol. A server that answers there with a code other than 200, 404, 401 or 403 is refused as not answering.
+- `backup list` lists every snapshot in a repository, whichever store wrote it.
+
+### Pins
+
+Unchanged. `nextgen debug seed --check` prints `ok sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b`, and `nextgen debug protocol --check` prints `ok sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92`.
+
+### Results
+
+On the laptop (Darwin arm64), with one fake node at time scale 10 and `NEXTGEN` set to the built binary, `scripts/one-application.sh B`, a single run, printed:
+
+```text
+PASS B.4 a target on the cluster's own machine is refused in words that say why
+PASS B.1f on a fake node and a fake target: backup target set printed its plan, the fake node wrote a backup of each volume to the target, and no value of the credential is in the command, its output, the store's folder or a log
+PASS B.2f on a fake node: the store's own backup settings name the same target, and the store's backup unit would run on them, with no file edited by hand; run again, the command changed nothing
+PASS B.3f on a fake node and a stand-in restic: backup list --volume NAME prints each backup's identifier and time, newest first, reading the target from the cluster and the credential, authority and root key from the install's folder; restic is handed none of them in an argument or its environment
+SKIP B.1 backup target set on a node, with a real target: OA_NODE_SSH and OA_TARGET_SSH are not set (a node with data, and an empty machine for the target)
+SKIP B.2 the store's own backup at the target at its next run: OA_NODE_SSH and OA_TARGET_SSH are not set (a node with data, and an empty machine for the target)
+SKIP B.3 backup list --volume on a node: OA_NODE_SSH and OA_TARGET_SSH are not set (a node with data, and an empty machine for the target)
+SKIP B.4 on a node: OA_NODE_SSH and OA_TARGET_SSH are not set (a node with data, and an empty machine for the target)
+PASS one application: groups B
+```
+
+- **B.4** refused five addresses: loopback in IPv4 and IPv6, `localhost`, this host's name, and its address on the default route. After them there was no `backup_target`, no secret `backup-target`, and the install's folder was byte for byte as before.
+- **B.1f.** The plan said the target backs up 2 volumes, and the fake target held one backup of each within the minute. The password, made at random for the run, was found by `grep` in no file of the store's folder, the server's output or the fake node's, and in no file of the install's folder but `backup.cred`.
+- **B.3f.** `backup list --volume` printed:
+
+```text
+volume root/b-app/b-db: 3 backups at the target, newest first
+  3333333333333333333333333333333333333333333333333333333333333333  2026-12-12T03:00:00Z  26h43m23s old
+  2222222222222222222222222222222222222222222222222222222222222222  2026-12-12T02:00:00Z  27h43m23s old
+  1111111111111111111111111111111111111111111111111111111111111111  2026-12-12T01:00:00Z  28h43m23s old
+```
+
+The stand-in recorded the repository's location by its SHA-256, which matched `rest:https://USER:PASSWORD@…/root.b-app.b-db`. It recorded a key of 64 hex digits, `RESTIC_CACERT` naming the install's authority file, and no password in its arguments or environment.
+
+**The break.** In a copy of the tree, the call that writes the store's own settings was replaced by nothing. The copy was built to its own binary and the script run with `NEXTGEN` set to it. B.4 and B.1f passed. B.2f failed with the line the store's backup unit writes to the journal when it skips:
+
+```text
+FAIL in step "B.2f the store's own settings, read by the store's backup unit's first line": the store's backup unit would skip its run (exit 1): no backup made: no backup target is set in /etc/nextgen/backup.env (NEXTGEN_BACKUP_TARGET, a directory; NEXTGEN_BACKUP_REPO, a target off the machine). The store is on this machine only.
+```
+
+The tree itself was never changed. Rebuilt from it, the script passed again.
+
+**The pre-check.** With `NEXTGEN` unset, `scripts/precheck.sh scripts/one-application.sh` passed build, vet, imports, `stage1`, `stage1-symlink` and `one-application` (X and B), and printed `PRECHECK PASS (logs removed)`. `gofmt -l cmd internal` printed nothing, and `GOOS=linux go vet ./...` was clean.
+
+### The steps written and not run
+
+B.1 to B.4 on two machines run with `OA_NODE_SSH=… OA_TARGET_SSH=… scripts/one-application.sh B`, adding `OA_SSH_CONFIG` and `OA_TARGET_NAME` when needed.
+
+- **The machines.** The node is installed from the bundle with data (slice I's `install --data`, or a volume group and restic as `scripts/lose-the-machine.sh` prepares them) and has no target declared. The target is an empty Ubuntu 24.04 amd64 machine, made by `scripts/home-trial/backup-target.sh target up`. Both give root through `sudo -n`.
+- **Setup.** The steps copy the credential and the authority to a root-only folder on the node over ssh's input. They apply a tenant with two 64 MiB volumes and a workload that writes to both.
+- **B.1** runs the command and waits up to 300 s for each volume's newest backup in `view volume`. It then looks for the password in every file under `/var/lib/nextgen` and `/etc/nextgen` but `backup.cred`, and in the journal since the command.
+- **B.2** starts `nextgen-backup.service`, and needs `backup.last` good and the store's own line in `backup list`.
+- **B.3** needs `backup list --volume` newest first, its newest the cluster's record of the newest.
+- **B.4** tries `127.0.0.1` and the node's own address; the declared target must be unchanged.
+
+### Limits
+
+- Fake nodes, a fake target folder and a stand-in restic only; one run of each step.
+- One target, named `default`. A second, or a move of the target to another address, is refused, not built.
+- The command must run as root on the machine that holds `/etc/nextgen`. It cannot point a cluster's backups from another machine.
+- The authority is printed whole in the plan, since it is a field of the declaration. It is public.
+
+### New: for the owner to overturn
+
+1. **Design.** The command writes the store's settings and leaves the store's backup to its next run, within the hour, naming the command that runs it now.
+2. **Design.** A target already declared at another address is refused, as `backup-target.sh` refuses it. A move is not built.
+3. **Code.** The target is tried from the node before anything changes; `--no-check` skips the try.
+4. **Code.** There is no `--plan`. The plan is printed after the secret is set and before the files and the declaration change.
+5. **Code.** The credential file must be mode 0600, as `backup push` requires.
+6. **Code.** The secret's name and the files under `/etc/nextgen` are those of `backup-target.sh`, so the two stay compatible. The secret is written only when the target is new or `backup.cred` differs.
+7. **Code.** `backup list` prints full identifiers, newest first, and with no `--volume` the store's own repository beside each volume of the tenant.
+8. **Code.** A hidden `--etc DIR` names the install's folder, for the laptop's test.
+
+### For the ADRs and `CONTEXT.md`
+
+- [ADR 0006](../../../docs/adr/0006-volume-classes.md), consequences: "`nextgen backup target set` points a cluster's backups at storage with one command. It tries the target, sets the credential as a secret, declares the target and writes the store's own backup settings beside it. A target on the cluster's own machine is refused."
+- `CONTEXT.md`: no new term.
+
+### Invariants the steps prove
+
+- The credential's value is in no command line, no output, no file of the store and no file of the install but `backup.cred` (B.1f; on a node B.1, with the journal).
+- One command leaves the cluster's target and the store's own target at the same address (B.1f, B.2f).
+- A target on this machine changes nothing (B.4).
+
+### For the feature table
+
+"Backups pointed with one command: `nextgen backup target set` tries the target, keeps the credential out of every command line and output, declares the target, writes the store's own backup settings, and refuses a target on the cluster's own machine; `nextgen backup list --volume` lists a volume's backups newest first; shown with a fake node."
+
+### Not verified
+
+- A real node and a real target: B.1 to B.4 are written and not run.
+- The try against a real REST server (`GET …/store/config`), and its refusals of 401 and 403.
+- A run of the store's own backup from settings this command wrote.
+- `backup list` against real restic, and a repository written by another store.
+- A host name that DNS resolves to an address of this machine, beyond this host's own name.

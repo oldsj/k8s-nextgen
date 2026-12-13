@@ -7,6 +7,12 @@
 #   scripts/first/measure.sh [--bundle FILE] [--work DIR]      prepare a run; print the brief
 #   scripts/first/measure.sh --check --work DIR [--by WHO]     score the run, check the machine
 #   scripts/first/measure.sh --selftest                        the scoring, on this computer only
+#   scripts/first/measure.sh --check --work DIR --section HEADING   score a walk of one section only
+#
+# --section HEADING scores WORK/steps.tsv against the section of the page under "## HEADING", to its
+# "<!-- end of the section" marker (score.py's header), prints the steps, guesses and the commands'
+# own time, and checks nothing on a machine. The section on a second machine is walked by
+# scripts/second-node.sh, 7.1, which scores it so.
 #
 # FIRST_SSH, from the environment or experiments/local.env, is a command prefix that reaches the
 # machine as a user with passwordless sudo, such as "ssh -F CONFIG HOST": the script runs
@@ -67,7 +73,7 @@ set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 PAGE=$ROOT/../../docs/getting-started.md
-mode=prepare work="" bundle="" by=builder
+mode=prepare work="" bundle="" by=builder sect=""
 while [ $# -gt 0 ]; do
 	case $1 in
 	--check) mode=check; shift ;;
@@ -75,7 +81,8 @@ while [ $# -gt 0 ]; do
 	--work) work=$2; shift 2 ;;
 	--bundle) bundle=$2; shift 2 ;;
 	--by) by=$2; shift 2 ;;
-	*) echo "usage: measure.sh [--bundle FILE] [--work DIR] | --check --work DIR [--by agent|builder] | --selftest" >&2; exit 1 ;;
+	--section) sect=$2; shift 2 ;;
+	*) echo "usage: measure.sh [--bundle FILE] [--work DIR] | --check --work DIR [--by agent|builder] [--section HEADING] | --selftest" >&2; exit 1 ;;
 	esac
 done
 case $by in agent | builder) ;; *) echo "measure.sh: --by is agent or builder" >&2; exit 1 ;; esac
@@ -169,8 +176,27 @@ CAP
 	printf '%s\n' "1.5 lo    In  IP (proto UDP (17), length 99)" "    127.0.0.53.53 > 127.0.0.1.4005: 9 1/0/1 api.snapcraft.io. A 203.0.113.9 (60)" \
 		"1.6 eth0  Out IP (proto TCP (6), length 60)" "    10.0.0.5.4006 > 203.0.113.9.443: Flags [S], length 0" >>"$T/eg.txt"
 	case $(eg) in *"the operating system reached 1 service of its own (api.snapcraft.io)"*) say "PASS selftest 1.7 one of the distribution's own services passes, printed apart" ;; *) say "FAIL selftest 1.7 gave '$(eg)' for api.snapcraft.io"; ok=0 ;; esac
+	# The section's marker: the same steps scored against one section of the page, "## Next: a
+	# second machine" to its end marker; only its one command is the page's, and a command after
+	# the marker is not.
+	printf '%s\n' '## Next: a second machine' '```sh' 'ls -d .' '```' '<!-- end of the section: a second machine -->' '```sh' 'exit 4' '```' '## After' >>"$T/page.md"
+	rm -f "$T/stuck.txt"
+	got=$(python3 -I "$HERE/score.py" "$T/page.md" "$T" "Next: a second machine")
+	chk page_commands 1 "the section holds one command, above its end marker"
+	chk retries 1 "ls run a second time, against the section"
+	chk guesses 6 "every step but the section's ls and its retry is a guess against the section"
 	[ $ok = 1 ] && { say "PASS selftest: the scoring rules hold on the made-up run"; exit 0; }
 	exit 1
+fi
+
+# ---- --check --section: one section's walk, scored; no machine ------------------------------
+if [ "$mode" = check ] && [ -n "$sect" ]; then
+	[ -n "$work" ] && [ -f "$work/steps.tsv" ] || die "--check --section needs --work DIR holding a steps.tsv"
+	sc=$(python3 -I "$HERE/score.py" "$PAGE" "$work" "$sect") || die "score.py failed"
+	printf '%s\n' "$sc" | grep -E '^(step |stuck.txt)' | sed 's/^/  /'
+	sv() { printf '%s\n' "$sc" | sed -n "s/^$1 //p"; }
+	say "the section \"$sect\": steps $(sv steps), guesses $(sv guesses), retries $(sv retries), copied $(sv copied), files $(sv files); the commands' own time $(sv busy_s) s"
+	exit 0
 fi
 
 # ---- the machine -----------------------------------------------------------------------------

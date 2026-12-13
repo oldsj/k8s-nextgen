@@ -91,15 +91,15 @@ names.given|Names|a host under names given to the other|G3|not built: any tenant
 names.root|Names|a domain, a gateway, the identity provider: P0209|S1|built: root only
 names.object|Names|an object'"'"'s name: the same name in two tenants is two objects|S1|built
 net.call|Network|a call to the other tenant'"'"'s workload cannot be written|S1|built
-net.packet|Network|a packet between two tenants'"'"' instances on one node, no call declared|N1|built by workload, never shown across tenants; needs a real node
-net.outside|Network|outside naming the other'"'"'s instance address|N1|never allowed, never shown across tenants; needs a real node
-net.othernode|Network|outside naming another node'"'"'s address|LISTED|not read: one node only in this plan
+net.packet|Network|a packet between two tenants'"'"' instances on one node and across nodes, no call declared|N1|built by workload, never shown across tenants; needs a real node; across nodes, 75-othernode.sh'"'"'s N3.2 on two
+net.outside|Network|outside naming the other'"'"'s instance address, on one node and across nodes|N1|never allowed, never shown across tenants; needs a real node; across nodes, 75-othernode.sh'"'"'s N3.3 on two
+net.othernode|Network|outside naming another node'"'"'s address|N3|needs two real nodes: scripts/second-node.sh runs 75-othernode.sh on its machines
 net.gateway|Network|through the gateway|LISTED|a public route is public, and a signed-in route admits everyone the one provider knows; groups on a route are home-cluster.md 1.3
 res.memory|Resources|memory: a quota for a tenant|G4|a limit for each instance; no quota
 res.cpu|Resources|CPU shared between tenants on a node|N2|no limit; needs a real node
 res.other|Resources|processes, disk I/O, network rate|LISTED|no limit, and this plan sets none
 res.bytes|Resources|volume bytes, the image cache'"'"'s size|LISTED|no quota; nothing removes images
-res.room|Resources|room on a node|LISTED|placement does not look: scheduler.md
+res.room|Resources|room on a node|LISTED|placement reads declared memory placed, not a node'"'"'s capacity
 node.files|The node|files and secrets of an execution: nothing of a is visible inside b|N1|a folder for each, root only; secrets in memory; needs a real node
 node.volumes|The node|volumes on the node|N1|named by identity, mounted where only root reads; needs a real node
 node.users|The node|host users|LISTED|no range for a tenant and no user namespace: two tenants may run as one host user; the sandbox is the boundary

@@ -1343,3 +1343,101 @@ ok sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92
 ```
 
 **Left, and not run.** The race against the three other placements was not attacked; their line is shown only by the scripts above passing. A workload already placed on one node that is given a mount of a pinned volume fixed on another node is restarted where it is, with no refusal and no diagnosis; and given a mount of a pinned volume fixed nowhere, it is restarted where it is and the volume is never fixed. The check found the first; both are older than this slice (the tree before it does the same, on fake nodes), and neither is fixed here. By the code, a real agent does not start such an instance: the volume is not among its node's volumes, so it reports it missing (R0112) and the instance fails in backoff where it is. A placement onto a node whose connection closes between the read and the commit is not refused (above).
+
+## Build log: D
+
+The demonstration on two real machines, on release 12's branch with R applied. Run three times on two test machines of 2 GiB and two CPUs each, both on one network: once with the plan's break, on an earlier copy of the script; once more on the same two machines, cleaned by the first run's 7.2; and once on two fresh machines made for it, the run below.
+
+### What was built
+
+- **`scripts/second-node.sh`, new.** The plan's `PASS` lines 1.1 to 7.2 word for word, each the plan's words alone, with its figures in notes above it. The machines come from `SECOND_NODE_A_SSH`, `SECOND_NODE_B_SSH`, `SECOND_NODE_SSH_CONFIG`, `SECOND_NODE_START_A` and `SECOND_NODE_START_B`, from the environment or `experiments/local.env`; with any of the four needed ones unset it prints `SKIP` and exits 0. It refuses a machine that holds an install or is marked live. It builds the bundle, takes the first machine through `docs/getting-started.md` steps 1 to 3 to its page, then walks the section on a second machine through `scripts/first/m`, recording each command as the measurement does. Every workload is placed by its declared memory, chosen so that the rule (least declared memory placed, ties by name) puts it where the step needs it, and the script dies if it lands elsewhere. A cut is a table of its own on the second machine (`inet nextgen-second-cut`), dropping the first machine's address both ways, made and removed by the script; the trap removes it if the script stops. A failed step prints `FAIL` and the script goes on, so a break shows every step it breaks. Names, addresses, keys and the home folder are written as `A-HOST`, `A-ADDRESS`, `KEY-A` and `~` in everything it prints.
+  - `SECOND_NODE_BREAK=1` sets the path's device down on the second machine before 3.1, and after it sets it up and restarts that machine's agent.
+  - `SECOND_NODE_BOUND_52` and `SECOND_NODE_BOUND_55` set the bounds of 5.2 and 5.5, 90 s and 45 s by default.
+- **`scripts/two-tenants.d/75-othernode.sh`, new.** N3.1 to N3.3 on a cluster of two real nodes that is already up. It needs `TWO_TENANTS_A_SSH` and `TWO_TENANTS_B_SSH`, and exits 2, not run here, without them. `second-node.sh` runs it at 4.3. It claims `net.othernode` for N3.1. N3.2 (a packet between two tenants across nodes) and N3.3 (outside naming the other tenant's instance address across nodes) print `PASS` and claim no row, since `net.packet` and `net.outside` are 70-node.sh's and a row has one file. It makes tenants n3a and n3b, places n3a-web, then n3b-big at 4Gi declared and n3b-small, so that one of the two n3b workloads is on the other node from n3a-web; that one is the probe. Its workloads are deleted at the end. The two tenants stay, empty: a tenant is not deleted in this stage (P0504).
+- **`scripts/two-tenants.sh`, four rows.** `net.othernode` is now closed by N3, with "needs two real nodes"; `net.packet` and `net.outside` read "on one node and across nodes" and name N3.2 and N3.3; `res.room`'s words are decision 7's, "placement reads declared memory placed, not a node's capacity". Run on a laptop, 75 does not run, so the table reads 24 shown, 6 gaps, 10 listed, where it read 24, 5 and 11: `net.othernode` moved from listed to a gap that two nodes close.
+- **The section's marker.** `scripts/first/score.py` takes a third argument, the text of a heading: the page's commands are then the `sh` blocks from `## HEADING` to `<!-- end of the section`, or to the next `## ` heading when there is no marker. Without it nothing changes. `scripts/first/measure.sh --check --work DIR --section HEADING` scores a walk of one section and checks nothing on a machine; `--selftest` gains three checks of a section with its marker (1 command, 1 retry, 6 guesses), and passes.
+
+### Differences from the plan, and why
+
+- **2.2: the plan's words for a workload that says nothing are the field's line.** The plan prints `cut_off (field 18) = "stay"    (default)` and no words on what stay means while a node is silent. 2.2 passes on that line and says so in a note: what-if (5.1) and R0117 (5.2) say what it means. See Found wrong.
+- **4.3 holds the claim only for N3.1,** the row the plan names. N3.2 and N3.3 run and pass in the same file, with no row.
+- **5.5's capture starts once the cut is in place.** In the break run it started just before, and caught one fetch r3 on node-2 makes of srv across, as it declares, before the cut took hold: 6 packets, and 5.5 failed. The claim is about the cut and after.
+- **6.1: "nothing was placed again" is read as every workload on the node it was on.** The reboot ends every execution on node-1, so each starts again there as its next generation (page 1 to 2, rn 2 to 3, srv 1 to 2, bsrv 1 to 2, r3 2 to 3). The break run compared generations and failed on that. Node-2's workloads keep theirs.
+- **7.1 scores the section by its heading.** Today's page has "Optional: a second machine", four commands, and no command to unpack the bundle on the second machine or to remove the install there. The script types both, so the walk counts two guesses, and the target is printed `not met`. When the page gains "Next: a second machine", the script scores that heading instead. 7.1 passes when every command of the walk exits 0; the figures against eight, twelve and none are printed, not checked. The copy of the bundle and the file is the script's own, timed, and counted in the minutes. A fresh agent's walk was not run.
+- **7's removal runs before 7.1's scoring,** so that the section's own removal commands are in the walk.
+
+### Shortcuts
+
+- The break run was made on an earlier copy of the script, before the changes to 4.3, 5.5 and 6.1 above and before its restore restarted the agent. Its 3.1 is the plan's break. Its other failures were the script's.
+- 4.2's "the agents started again load their rules again" is read from the drop rules in `nft list table inet nextgen-path` before and after, and the agent's log line.
+- 5.2's pull, apart, is A's agent log for the new execution. The image was already on node-1, so there was no pull to time.
+- 5.4's "runs no copy" is read from `runsc list` on the second machine.
+
+### Pins
+
+Unchanged. On this tree, from a build of `cmd/nextgen`:
+
+```text
+$ nextgen debug seed --check
+ok sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b
+$ nextgen debug protocol --check
+ok sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92
+```
+
+### Results
+
+`scripts/second-node.sh`, with the five variables set to two fresh test machines and `TMPDIR` set, on fresh machines: `second-node: 1.1 to 7.2 passed`, exit 0. Its figures:
+
+- 1.1: one new file in the user's folder, `node-2.cred`, mode 600; `wg` on the first machine. 1.2: the copy of the bundle and the file took 6 s; `nextgen node node-2` printed `path ready; key KEY-B; endpoint B-ADDRESS:51820`.
+- 2.1: `converged: workload rn rev 1.1: ready for 10.8 s at generation 1 on node-2`.
+- 3.1: rn answered at once through the gateway on the first machine, its certificate checked against the cluster's root. 3.2: twenty fetches, twenty answers; 235 packets between the machines, 6 TCP on the node link's port, 229 UDP between the two path ports, none other; the marker in none.
+- 4.1: by name across, cli to srv and bcli to bsrv answer; by address with no call, st and other to srv, bcli to srv, st, other and cli to bsrv reach nothing; node-2's `drop_out` counted 18. 4.2: each check alone dropped st to srv or other to srv: node-1's `drop_in` +3, node-2's `drop_out` +2, node-1's WireGuard (`rx_frame_errors` +3) with 0 packets at srv's interface. Started again, each agent logged `table inet nextgen-path loaded again: the table is not as the last apply left it`.
+- 4.3: with no outside, the probe on node-2 opened no TCP connection to node-1's machine on 22; declared, the plan printed `outside (field 14): [] -> [{"destination":"A-ADDRESS","port":22,"protocol":"tcp"}]    live: applies without a restart`, and it opened one. n3a-web's IPv6 address in outside was refused at plan, P0104, "IPv6 destinations are not built"; its IPv4 address was admitted and reached nothing.
+- 5.1: `restarts  rn/0 of root/home/rn: generation 1 to 2 on node node-1, reason lost`, every other workload on node-2 `stays`, R0117 opening on each.
+- 5.2: rn answered from node-1 33 s after the poweroff command; st did not answer (`no instance is ready`), and R0117 read `it stays on node node-2: nothing is placed again while a node is only silent, unless the workload says it may be, with the line cut_off: replace-now`. 5.3: every workload's node and generation as 5.1 said.
+- 5.4: node-2 on a new boot, no execution of rn on it, st answering from node-2.
+- 5.5: r3 placed again on node-1 44 s into the cut of 60 s, while node-2's copy ran; node-2's copy stopped 6 s after the cut ended; one execution left, on node-1; 0 packets from r3's address on node-1's path device during the cut and after.
+- 6.1: every page answered 14 s after the reboot command, every workload on the node it was on. 6.2: from the second machine, rn at the first machine's gateway: curl exit 28.
+- 7.1: six steps, two guesses (the unpack and `install remove` on the second machine), no retry, no copied text, no file; 0:34 of the commands' own time and the copy. 7.2: nothing left on either machine, the packages included.
+
+The run before it, on the same two machines cleaned by the break run's 7.2, also passed every line. Its figures differ by a few seconds: rn again 33 s, r3 moved at 43 s and node-2's copy stopped 1 s after the cut.
+
+**The break,** as the plan gives it: the path's device on the second machine set down by hand before 3.1. 3.1 failed, `rn did not answer through the gateway in 30 s: 'bad gateway'`. 3.2 failed after it, none of twenty fetches answering, the capture still holding only the node link and the path. Setting the device up again did not bring rn back within 30 s: see Found wrong. The script now restarts the second machine's agent after the device is set up; that restore has not run.
+
+Also, with `NEXTGEN` unset: `scripts/precheck.sh scripts/second-node.sh` printed `PRECHECK PASS (logs removed)` (build, vet, imports, `stage1`, `stage1-symlink`, and `second-node`, which skips with no machines). `scripts/two-tenants.sh` exited 0, `two tenants: 24 shown, 6 gaps, 10 listed, of 40 rows`, 75 not run there. `scripts/first/measure.sh --selftest` passed. `gofmt -l cmd internal` printed nothing. No Go file was changed by this slice.
+
+### Found wrong, not fixed here
+
+- **A path device set down and up by hand stays without its routes** (the node's half). Setting a link down removes the routes through it, and the agent applies its path again only when its set changes or it starts. Smallest reproduction: on a node with a peer, `ip link set nextgen-wg down; ip link set nextgen-wg up`; `ip -6 route show dev nextgen-wg` prints nothing and a page across answers `bad gateway` until the node's set next changes or its agent restarts. In the break run the routes came back when the next workload was placed.
+- **The plan does not say what `stay` means while a node is silent** (the control plane's words). For a workload that says nothing it prints only the field's line and `(default)`. The plan of slice D asks that it say the workload stays if its node is silent, and name the line.
+- **The section "Optional: a second machine" gives no command to unpack the bundle on the second machine or to remove the install there.** The documents pass after this slice owns the page.
+
+### Limits
+
+- One run of each, on one machine size and one network; two machines, one peer each. The break was run once, on an earlier copy of the script.
+- 6.2 shows only that nothing answers with the first machine off. That is lose-the-machine's.
+- 7.1 is the script's own walk, not a fresh agent's. The section it scored is today's, not the eight-step path the target is set for.
+- 4.3's tenants n3a and n3b stay in the cluster, empty, until 7's purge.
+- The probe of 4.3 declares 4Gi on a machine of 2 GiB: placement reads declared memory, not capacity, and an idle `sleep` does not use it.
+
+### Assumptions, each new: for the owner to overturn
+
+1. **The bounds stay at 90 s and 45 s.** The runs measured 33 s for 5.2 twice, and a stop 1 s and 6 s after the cut for 5.5. The bounds hold a reconnect after a long cut (up to 30 s, with jitter) and a stop grace of 10 s, which these runs did not reach (design: bounds).
+2. **6.1's "nothing was placed again" means every workload on the node it was on;** a new generation on the same node after the reboot is not a placement elsewhere (script).
+3. **5.5 counts packets from the cut on,** not from before it (script).
+4. **7.1 passes when the walk completes,** and prints met or not met against eight, twelve and none, without failing on them (script).
+5. **2.2 takes the plan's `cut_off` line, with `(default)`, as the plan saying the workload stays** (design: the words).
+6. **75 claims one row, `net.othernode`;** N3.2 and N3.3 print `PASS` with no row (script).
+7. **The section is found by its heading's text,** "Next: a second machine" if the page has it, else "Optional: a second machine", and ends at `<!-- end of the section` or the next `## ` heading (script).
+8. **The break's restore restarts the second machine's agent** after setting the device up (script).
+
+## Build log: M
+
+Figures only, from the same run of `scripts/second-node.sh` on two fresh test machines of 2 GiB and two CPUs each, on one network, and the run before it on the same machines. Nothing was tuned between them.
+
+- **Latency of a call, local against across.** 50 fetches of a 25-byte page, each a new `wget`, from cli on node-2, timed inside its sandbox by `/proc/uptime`: to st on node-2, 0.76 s (15.2 ms a call); to srv on node-1 across the path, 0.80 s (16.0 ms a call). The run before: 15.6 ms and 16.0 ms. Each call starts a process and opens a connection, so the figure is mostly that cost, and the path adds under a millisecond.
+- **A 32 MiB stream to cli, one each way.** From st on the same node, 0.17 s, about 1580 Mbit/s; from srv across the path, 0.28 s, about 960 Mbit/s. The run before: 1790 and 866 Mbit/s. CPU busy on both machines over each window, from `/proc/stat` read over ssh, so a little wider than the stream: local, 19% on the first and 24% on the second; across, 24% and 27%.
+- **The agent's memory (VmRSS).** node-1: 26008 kB after the install, before `install node` and any path; 28256 kB at M, with its path, its peer and five instances more. node-2: 25836 kB just after its join, before any peer; 27884 kB at M, with its path and its peer.
+- **Time to place again and to stop,** from 5.2 and 5.5 above: 33 s from the poweroff command to the replace-now page answering from node-1, against a session expiry of 30 s; 43 and 44 s into a cut for the move; 1 and 6 s after the cut for node-2's copy to stop.
+
+**Limits.** One run each, two machines on one network and one host, one stream each way and one size of page. The latency includes a process start per call. The CPU figure is the whole machine's, with the sandbox, the gateway and the agent in it, and the window is wider than the stream. No figure was taken with more than one peer, on a network with loss, or for the time a node takes to join.

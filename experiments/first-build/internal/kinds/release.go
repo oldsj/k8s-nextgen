@@ -566,8 +566,12 @@ var SeedPins = map[int]string{
 	// (admission/shapes12.go). A release 11 store is carried forward in one finalize entry. It
 	// was built while release 11 was open: a change to release 11's seed before release 11
 	// closes moves release 11's pin above and this one, both taken again from
-	// `debug seed --check` (plans/release-12.md, "Build log: S0").
-	12: "sha256:132f59ca6a6e5cfa5d85b70ef372c02d04ba4affde3619caebe99aef6c985546",
+	// `debug seed --check` (plans/release-12.md, "Build log: S0"). Amended in place while
+	// release 12 is held (plans/release-12.md, "Build log: tidy"): R0118 gains the fact
+	// lacking, the node its why names, and its help names that node, where it named the other
+	// node whichever lacked the path. S0's first pin was
+	// sha256:132f59ca6a6e5cfa5d85b70ef372c02d04ba4affde3619caebe99aef6c985546; no install took it.
+	12: "sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b",
 }
 
 // SeedHash is "sha256:" and the hex SHA-256 of the seed's canonical form.

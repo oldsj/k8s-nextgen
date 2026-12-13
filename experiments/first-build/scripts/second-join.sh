@@ -36,8 +36,8 @@
 #   J.6  on the fresh B, a copy of the file naming arm64, and a file whose enrol-by time has
 #        passed, each stop install --join with nothing changed (B compared before and after)
 #   J.3  sudo ./nextgen/install --join node-2.cred on B: node-2 enrolled; on B the binary, the
-#        agent and the drain unit, and no server, gateway, store, token file, owner's token,
-#        gateway user or WireGuard
+#        agent and the drain unit, wireguard-tools for the path between nodes (release 12), and
+#        no server, gateway, store, token file, owner's token or gateway user
 #   J.4  a fake node on B with another key and node-2's file: S0101, then S0111 naming
 #        sudo ./nextgen/install node node-2; the key A records does not change; the real agent
 #        is welcomed again after
@@ -428,7 +428,9 @@ EOF
 [ "$(sv "$OUT" varlib)" = "agent images " ] || fail "on B /var/lib/nextgen holds: $(sv "$OUT" varlib)"
 [ "$(sv "$OUT" cred)" = "600 root" ] || fail "on B /etc/nextgen/node.cred is $(sv "$OUT" cred)"
 [ -z "$(sv "$OUT" gwuser)" ] || fail "on B there is a gateway user"
-[ "$(sv "$OUT" wg)" = "" ] || fail "on B WireGuard is installed: $(sv "$OUT" wg)"
+# install --join installs wireguard-tools on purpose since release 12 (plans/release-12.md, slice
+# N): the agent publishes its key for the path between nodes only once it finds wg.
+case $(sv "$OUT" wg) in /*" install ok installed") ;; *) fail "on B wireguard-tools is not installed, which install --join installs for the path between nodes: \"$(sv "$OUT" wg)\"" ;; esac
 # The agent's resolver for its instances listens at the address its log names (port 53), as
 # on any node; nothing else of nextgen listens on TCP.
 [ -n "$(sv "$OUT" resolver)" ] || fail "B's agent logged no resolver address"
@@ -438,9 +440,9 @@ done
 say "  $JOINSAID"
 say "  A records node-2 with key $KB and an open session"
 say "  B: active: nextgen-agent, nextgen-drain; unit files: $(sv "$OUT" units); /etc/nextgen: $(sv "$OUT" etc); /var/lib/nextgen: $(sv "$OUT" varlib)"
-say "  B: no server, gateway, store, token file or owner's token; no user nextgen-gw; no wg; nextgen listens on TCP only at its instances' resolver ($(sv "$OUT" listen | tr -d ' ')); processes: $(sv "$OUT" procs)"
+say "  B: no server, gateway, store, token file or owner's token; no user nextgen-gw; wg $(sv "$OUT" wg | cut -d' ' -f1), from wireguard-tools, for the path between nodes; nextgen listens on TCP only at its instances' resolver ($(sv "$OUT" listen | tr -d ' ')); processes: $(sv "$OUT" procs)"
 say "  B's record: $(sv "$OUT" record)"
-say "PASS J.3 sudo ./nextgen/install --join node-2.cred installs only the agent and the drain unit, and node-2 enrols with the server and the pin from the file"
+say "PASS J.3 sudo ./nextgen/install --join node-2.cred installs only the agent and the drain unit, with wireguard-tools for the path between nodes, and node-2 enrols with the server and the pin from the file"
 
 step "J.4 the same file with another key: S0101, then S0111 with the command that makes a new file"
 W0=$(sshB "sudo -n journalctl -u nextgen-agent.service -o cat | grep -c '^welcomed '")

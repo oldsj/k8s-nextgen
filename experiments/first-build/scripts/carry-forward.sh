@@ -29,9 +29,14 @@
 #             field to a root kind under the name of a field the new release adds to it, is
 #             refused by name; nothing is written, and the old binary still opens it. Before,
 #             release-plan on a copy exits 2 with the lines the server then refuses it with.
+#             F.8 with --also-from COMMIT, once every check above holds: a store made at COMMIT,
+#             of a release older than the old one, is carried straight to the new release, by
+#             this script run again on COMMIT's binary and this run's new one, every check of
+#             its own CARRIED holding (a release skipped: both releases' changes in one finalize
+#             entry).
 #   REFUSED   by which code and words; the store's entries unchanged, byte for byte.
 #
-#   scripts/carry-forward.sh [--from COMMIT] [--expect carried|refused]
+#   scripts/carry-forward.sh [--from COMMIT] [--expect carried|refused] [--also-from COMMIT]
 #   OLD_BIN=PATH OLD_RELEASE=N NEW_BIN=PATH NEW_RELEASE=N scripts/carry-forward.sh   # prebuilt
 #
 # --from COMMIT: the earlier commit. Default: the newest commit on CARRY_BASE (default main)
@@ -49,12 +54,13 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TMPROOT=${TMPDIR:-/tmp}
 TMPROOT=${TMPROOT%/}
-FROM="" EXPECT="" BASE=${CARRY_BASE:-main}
+FROM="" EXPECT="" ALSO="" BASE=${CARRY_BASE:-main}
 while [ $# -gt 0 ]; do
 	case $1 in
 	--from) FROM=${2:?--from needs a commit}; shift 2 ;;
 	--expect) EXPECT=${2:?--expect needs carried or refused}; shift 2 ;;
-	*) echo "usage: scripts/carry-forward.sh [--from COMMIT] [--expect carried|refused]" >&2; exit 1 ;;
+	--also-from) ALSO=${2:?--also-from needs a commit}; shift 2 ;;
+	*) echo "usage: scripts/carry-forward.sh [--from COMMIT] [--expect carried|refused] [--also-from COMMIT]" >&2; exit 1 ;;
 	esac
 done
 case $EXPECT in "" | carried | refused) ;; *) echo "--expect is carried or refused" >&2; exit 1 ;; esac
@@ -596,6 +602,29 @@ else
 		say "    F.7 not run: release $RF lets a person add none of the fields release $RT adds"
 	fi
 	D=$D_CARRIED
+fi
+
+# F.8 (--also-from COMMIT) A store of a release older still, carried straight to this one: the
+# whole run again, on COMMIT's binary and this run's new one, in a work folder of its own.
+if [ -n "$ALSO" ]; then
+	if [ "$OUTCOME" != CARRIED ] || [ "$FAILS" != 0 ]; then
+		bad "F.8 not run: the store of release $RF was not carried with every check holding"
+	else
+		TOP=$(git -C "$ROOT" rev-parse --show-toplevel) || die "--also-from: not in a git repository"
+		ALSO=$(git -C "$TOP" rev-parse --verify "$ALSO^{commit}") || die "--also-from: no commit $ALSO"
+		RA=$(git -C "$TOP" show "$ALSO:experiments/first-build/internal/release/release.go" 2>/dev/null | release_in)
+		[ -n "$RA" ] && [ "$RA" -lt "$RF" ] || die "--also-from: commit ${ALSO:0:12} is release ${RA:-unknown}, not below release $RF"
+		mkdir -p "$WORK/alsosrc"
+		git -C "$TOP" archive "$ALSO" experiments/first-build | tar -x -C "$WORK/alsosrc" || die "git archive $ALSO"
+		(cd "$WORK/alsosrc/experiments/first-build" && nice -n 19 go build -p 2 -o "$WORK/nextgen-also" ./cmd/nextgen) || die "building release $RA's binary"
+		rm -rf "$WORK/alsosrc"
+		say "== F.8 a store of release $RA (commit ${ALSO:0:12}), carried straight to release $RT"
+		OLD_BIN=$WORK/nextgen-also OLD_RELEASE=$RA NEW_BIN=$NEW NEW_RELEASE=$RT bash "$ROOT/scripts/carry-forward.sh" --expect carried >"$WORK/also.log" 2>&1
+		ACODE=$?
+		grep -E '^(CARRIED|REFUSED|PASS F|FAIL)' "$WORK/also.log" | sed 's/^/    /' | cut -c1-200
+		grep -F 'work directory kept' "$WORK/also.log" | sed 's/^/    /'
+		check "F.8 a store of release $RA is carried straight to release $RT, in one finalize entry, every check of its run holding ($(grep -c '^PASS F' "$WORK/also.log") passed: $(tail -1 "$WORK/also.log" | cut -c1-100))" [ "$ACODE" = 0 ]
+	fi
 fi
 
 say ""

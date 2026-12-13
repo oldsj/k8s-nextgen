@@ -115,13 +115,15 @@ func (m mesh) fields(ns view.NodeSession) map[string]string {
 }
 
 // Pathless is an instance that needs a node its node's last assignment set could not give it
-// as a peer: its node, its generation, the other node, and why, in R0118's words. The
-// diagnoses controller opens R0118 on its workload while it is so (decision 12).
+// as a peer: its node, its generation, the other node, why, in R0118's words, and the node the
+// why names, which R0118's help says to install. The diagnoses controller opens R0118 on its
+// workload while it is so (decision 12).
 type Pathless struct {
 	Node       string
 	Generation int64
 	Other      string
 	Why        string
+	Lacking    string // Other when the other node lacks the path, else Node
 }
 
 // pathSet is what one node's set carries for the path, and what it lacks.
@@ -297,11 +299,11 @@ func (r *Registry) pathFor(v store.View, node string, protocol int) (pathSet, er
 			if path(m) {
 				continue
 			}
-			w := why[m]
+			w, lacking := why[m], m
 			if w == "" {
-				w = why[node]
+				w, lacking = why[node], node
 			}
-			ps.lacks[inst] = Pathless{Node: node, Generation: facts.Instances[inst].Generation, Other: m, Why: w}
+			ps.lacks[inst] = Pathless{Node: node, Generation: facts.Instances[inst].Generation, Other: m, Why: w, Lacking: lacking}
 			break
 		}
 	}

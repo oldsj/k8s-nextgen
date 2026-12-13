@@ -14,7 +14,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/timing"
 )
 
-const fakeUsage = "fake run --server URL [--authority PIN] --node NAME [--token T] --dir DIR [--script S] [--time-scale N] [--reboot] | fake report --server URL [--authority PIN] --node NAME [--token T] --instance ID [--generation G] [--ready] | fake sim --script S --for D [--dir DIR] [--time-scale N] [--json] | fake exit --dir DIR --workload NAME [--code N]   (run and report are test tools: they keep --token, and take NEXTGEN_TOKEN when it is not given)"
+const fakeUsage = "fake run --server URL [--authority PIN] --node NAME [--token T] --dir DIR [--script S] [--time-scale N] [--reboot] [--endpoint ADDR:PORT|:PORT] [--no-path] | fake report --server URL [--authority PIN] --node NAME [--token T] --instance ID [--generation G] [--ready] | fake sim --script S --for D [--dir DIR] [--time-scale N] [--json] | fake exit --dir DIR --workload NAME [--code N]   (run and report are test tools: they keep --token, and take NEXTGEN_TOKEN when it is not given)"
 
 // runFake is the fake node: run and report talk to a control plane; sim runs alone.
 func runFake(args []string) int {

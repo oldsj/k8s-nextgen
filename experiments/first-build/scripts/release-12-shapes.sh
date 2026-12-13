@@ -23,9 +23,11 @@
 # is sent: release-plan on a copy, then the raise at the same address; what each workload and
 # node_session reads, the instances and the fake node's through the raise; scripts/carry-forward.sh
 # with the same two binaries; then the new fields' identities against the fresh store's. Step 4:
-# cut_off replace-now refused at plan, with the index unmoved. Step 5: the frames the fake node
-# held to 15 was sent by release 11 and then by release 12, compared byte for byte. Step 6: no
-# undeclared read.
+# cut_off replace-now refused at plan, with the index unmoved. Step 5: the frames release 12 sent
+# the fake node held to 15 after the raise, against those release 11 sends a fake node at 15 on a
+# copy of the node's directory when it reopens a copy of the same stopped store, compared byte for
+# byte: a restart alone can change a set (a grant enrolled at the next start), so release 11
+# before its stop is not the control. Step 6: no undeclared read.
 #
 # It needs bash 3.2, python3 and git, prints each step's result, and on any failure prints the
 # step and exits 1. Every server runs with the test hooks, and an undeclared read by a
@@ -122,12 +124,12 @@ inlog() {
 		sleep 0.2
 	done
 }
-# pinged WHO: until the fake node's latest session in frames.log has had a ping, so that the
-# frames compared in step 5 include a keepalive (one every 5 s).
+# pinged WHO [FILE]: until the fake node's latest session in FILE (frames.log) has had a ping, so
+# that the frames compared in step 5 include a keepalive (one every 5 s).
 pinged() {
-	local end=$((SECONDS + 15))
-	until [ "$(awk '/^\{"welcome"/{ p = 0 } /^\{"ping"/{ p++ } END { print p + 0 }' "$WORK/frames.log" 2>/dev/null)" -ge 1 ]; do
-		[ "$SECONDS" -ge "$end" ] && fail "the fake node had no ping from $1 in 15 s: $(tail -c 300 "$WORK/frames.log")"
+	local end=$((SECONDS + 15)) f=${2:-$WORK/frames.log}
+	until [ "$(awk '/^\{"welcome"/{ p = 0 } /^\{"ping"/{ p++ } END { print p + 0 }' "$f" 2>/dev/null)" -ge 1 ]; do
+		[ "$SECONDS" -ge "$end" ] && fail "the fake node had no ping from $1 in 15 s: $(tail -c 300 "$f")"
 		sleep 0.2
 	done
 }
@@ -202,17 +204,22 @@ elif cmd == "ids":  # ids: each field's and sub-field's name=id, one a line, fro
         print("%s=%d" % (f["name"], f["id"]))
         for s in ((f["type"].get("elem") or {}).get("fields") or []):
             print("%s.%s=%d" % (f["name"], s["name"], s["id"]))
-elif cmd == "frames":  # frames FILE: release 11's last session against release 12's first, byte for byte
-    sessions, before = [], 0
-    for raw in open(args[0], "rb"):
-        raw = raw.rstrip(b"\n")
-        k = next(iter(json.loads(raw)))
-        if k == "welcome":
-            sessions.append({"cv": json.loads(raw)["welcome"]["cluster_version"], "frames": []})
-        if not sessions:
-            before += 1
-            continue
-        sessions[-1]["frames"].append((k, raw.decode()))
+elif cmd == "frames":  # frames CONTROL FILE: release 11 reopened on a copy of its stopped store
+    # (CONTROL's first session) against release 12's first session in FILE, byte for byte.
+    def sessions_of(path):
+        sessions, before = [], 0
+        for raw in open(path, "rb"):
+            raw = raw.rstrip(b"\n")
+            k = next(iter(json.loads(raw)))
+            if k == "welcome":
+                sessions.append({"cv": json.loads(raw)["welcome"]["cluster_version"], "frames": []})
+            if not sessions:
+                before += 1
+                continue
+            sessions[-1]["frames"].append((k, raw.decode()))
+        return sessions, before
+    ctl, _ = sessions_of(args[0])
+    sessions, before = sessions_of(args[1])
     # What differs between two sessions by design, at the head of a frame: the session number,
     # a set's version within its session, a report's sequence number in its ack, a ping's tick,
     # and the welcome's cluster version. Each is masked where the layout puts it; a frame whose
@@ -235,11 +242,14 @@ elif cmd == "frames":  # frames FILE: release 11's last session against release 
                 sys.exit("frames: a welcome without one cluster_version: %s" % s[:200])
             s = m
         return s
-    r11 = [s for s in sessions if s["cv"] == 11]
+    r11 = [s for s in ctl if s["cv"] == 11]
     r12 = [s for s in sessions if s["cv"] == 12]
     if not r11 or not r12:
-        sys.exit("frames: want a session with release 11 and one with release 12, have cluster versions %s" % [s["cv"] for s in sessions])
-    a, b = r11[-1]["frames"], r12[0]["frames"]
+        sys.exit("frames: want a session with release 11 reopened and one with release 12, have cluster versions %s and %s" % (
+            [s["cv"] for s in ctl], [s["cv"] for s in sessions]))
+    a, b = r11[0]["frames"], r12[0]["frames"]
+    # Release 11 before its stop, for the record only: a restart alone can change its set.
+    pre = [mask(k, s) for k, s in ([x for x in sessions if x["cv"] == 11] or [{"frames": []}])[-1]["frames"] if k == "assign"]
     ma = [(k, mask(k, s)) for k, s in a]
     mb = [(k, mask(k, s)) for k, s in b]
     seen = set(s for _, s in ma)
@@ -263,8 +273,9 @@ elif cmd == "frames":  # frames FILE: release 11's last session against release 
     if '"protocol":15,' not in a[0][1] or '"protocol":15,' not in b[0][1]:
         bad.append("a session is not at protocol 15: %s / %s" % (a[0][1][:200], b[0][1][:200]))
     count = lambda fs: ", ".join("%d %s" % (sum(1 for k, _ in fs if k == x), x) for x in sorted(set(k for k, _ in fs)))
-    print("release 11's session: %d frames (%s); release 12's: %d frames (%s); the last set %d bytes; %d frames before the first welcome" % (
-        len(a), count(a), len(b), count(b), len(sa[-1]) if sa else 0, before))
+    print("release 11 reopened on a copy: %d frames (%s); release 12 after the raise: %d frames (%s); the last set %d bytes; %d frames before the first welcome; release 11's last set before its stop is %s" % (
+        len(a), count(a), len(b), count(b), len(sa[-1]) if sa else 0, before,
+        "the same bytes" if pre and sb and pre[-1] == sb[0] else "not the same bytes (a restart alone can change it)"))
     for x in bad:
         print("DIFFERS " + x[:600])
     sys.exit(1 if bad else 0)
@@ -398,6 +409,10 @@ py assigned "$A/instances.json" >"$WORK/assigned.r11"
 WELCOMED=$(grep -c 'welcomed ' "$WORK/fake.log")
 OADDR=$(cat "$O/nextgen.addr") # the raise listens here again, so the fake node finds it
 stop
+# Step 5's control: the stopped store, its secret key and the node's directory, copied as they are
+# now, for release 11 to reopen after the raise.
+cp -Rp "$O" "$WORK/r11ctl" && cp -p "$O.secrets.key" "$WORK/r11ctl.secrets.key" && cp -Rp "$A" "$WORK/agent.ctl" ||
+	fail "the copies of the stopped store and the node's directory for step 5"
 E0=$(entries_of "$O")
 say "under release 11: $(say "$E0" | grep -c .) store entries; the fake node at 15 runs $(cut -d' ' -f1 "$WORK/assigned.r11" | tr '\n' ' ')"
 
@@ -546,9 +561,33 @@ stop
 
 # ======================================================================================
 step "5 What a fake node held to version 15 is sent, before and after the raise"
-python3 -I "$WORK/shapes.py" frames "$WORK/frames.log" >"$WORK/frames.out" 2>&1 || fail "the frames differ: $(head -6 "$WORK/frames.out")"
+# The control: release 11 reopens the copy of its stopped store, made in step 3, and a fake node at
+# 15 on the copy of the node's directory, as it was at the stop, takes its sets. A restart alone
+# can change a set (a grant enrolled at the next start adds a member to a route), so what release
+# 12 sent after the raise is held against this, not against release 11 before its stop.
+D=$WORK/r11ctl CLI=$OLD
+start "$WORK/r11ctl" "$OLD"
+[ "$(fig cluster_version)" = 11 ] || fail "release 11 reopened its copy at cluster version $(fig cluster_version)"
+NEXTGEN_TEST_HOOKS=1 NEXTGEN_TOKEN="$(cat "$WORK/token.node")" "$BIN" fake run --server "http://$(cat "$WORK/r11ctl/nextgen.addr")" --node "$NODE" --dir "$WORK/agent.ctl" \
+	--script "web=listen:8080,api=listen:8080,filed=listen:8080,held=listen:8080,done=exit:0" --protocol 10-15 \
+	--test-frames "$WORK/frames.ctl" >>"$WORK/fake.ctl.log" 2>&1 &
+NPID=$!
+inlog 30 "$WORK/fake.ctl.log" "welcomed "
+end=$((SECONDS + 30))
+until grep -q '^{"assign"' "$WORK/frames.ctl" 2>/dev/null; do
+	[ "$SECONDS" -ge "$end" ] && fail "the fake node at 15 had no set from release 11 reopened in 30 s: $(tail -3 "$WORK/fake.ctl.log")"
+	sleep 0.2
+done
+sleep 4 # as long as release 11's own session ran before its stop, once its instances ran
+pinged "release 11 reopened" "$WORK/frames.ctl"
+kill -TERM "$NPID" 2>/dev/null
+wait "$NPID" 2>/dev/null
+NPID=""
+stop
+D=$DMAIN CLI=$BIN
+python3 -I "$WORK/shapes.py" frames "$WORK/frames.ctl" "$WORK/frames.log" >"$WORK/frames.out" 2>&1 || fail "the frames differ: $(head -6 "$WORK/frames.out")"
 say "  $(head -1 "$WORK/frames.out")"
-say "PASS a fake node held to version 15 is sent, byte for byte, the frames a release 11 control plane sends it (every frame release 12 sent it is the same bytes as one release 11 sent, its session number, a set's version, an ack's sequence number, a ping's tick and the welcome's cluster version, 11 then 12, aside; release 12's sets are release 11's last set; no peers, callers, ready, mesh_key or mesh_endpoint)"
+say "PASS a fake node held to version 15 is sent, byte for byte, the frames a release 11 control plane sends it (release 11 reopened on a copy of the same stopped store, with a fake node at 15 on a copy of the node's directory at the stop, against release 12 after the raise: every frame release 12 sent it is the same bytes as one release 11 sent, its session number, a set's version, an ack's sequence number, a ping's tick and the welcome's cluster version, 11 then 12, aside; release 12's sets are release 11's last set; no peers, callers, ready, mesh_key or mesh_endpoint)"
 
 # ======================================================================================
 step "6 Undeclared reads"

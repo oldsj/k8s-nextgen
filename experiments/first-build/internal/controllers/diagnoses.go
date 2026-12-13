@@ -329,7 +329,7 @@ func (c *Controllers) candidate(in *invocation, w, inst store.Object, now runclo
 		// plans/release-12.md, decision 12): said while it runs, since what crosses is dropped
 		// at both ends whatever its reports say.
 		if p, ok := in.pathless(inst.ID, gen); ok {
-			facts["node"], facts["other"], facts["why"] = p.Node, p.Other, p.Why
+			facts["node"], facts["other"], facts["why"], facts["lacking"] = p.Node, p.Other, p.Why, p.Lacking
 			return candidate{code: "R0118", facts: facts}
 		}
 	}

@@ -48,6 +48,7 @@
 #   - `node N --field address|path|peers|protocol`, and `node N` printing "  path         ...";
 #   - `view workload W --field address|ready|instance.node|instance.state|diagnosis.code|
 #     diagnosis.line`, `decisions --from I --kind K [--count]`, `token remove`, `node remove`;
+#   - `view workload W` printing its diagnosis's help as "    help: ...";
 #   - controller:diagnoses' decision "W: its instance's node has a path to every node it needs,
 #     or needs none now; R0118 ends".
 set -u
@@ -572,6 +573,14 @@ case $L5 in *"old's instance on node node-5 has no path to node node-1: node nod
 case $L6 in *"nokey's instance on node node-6 has no path to node node-1: node node-6 published no key: its agent found no WireGuard (the wireguard-tools package or the kernel's module)"*) ;; *) fail "nokey's R0118 reads: $L6" ;; esac
 say "    $L5"
 say "    $L6"
+# The help names the node the reason names, here the instance's own, not the node it needs
+# (plans/release-12.md, "Build log: tidy").
+for wn in nokey:node-6 old:node-5; do
+	nx 0 view workload "${wn%%:*}" --tenant a
+	H=$(say "$OUT" | sed -n 's/^    help: //p')
+	case $H in *"install this release on node ${wn#*:}, "*"; nextgen node ${wn#*:} shows what it published") ;; *) fail "${wn%%:*}'s R0118 help does not name node ${wn#*:}, the node its reason names: $H" ;; esac
+done
+say "    old's help: $H"
 nx 0 node node-5
 say "$OUT" | grep '^  path' | sed 's/^ */    node-5: /'
 need "  path         none: node node-5's agent speaks node protocol 15, below 16" "node node-5"

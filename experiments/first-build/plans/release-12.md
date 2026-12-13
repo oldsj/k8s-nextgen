@@ -286,6 +286,8 @@ It has one node, so release 12 must change nothing it runs.
 - **In the code:** R0117's end, for an instance placed on another node, would say its node "has a connection open again". R words it (decision 14).
 - **In the code, on release 11 today:** since slice P, a workload with no volume can be placed on a second real node. There, a route on the first machine's gateway never reaches it, because readiness is local only, and a caller across is dropped. Nothing diagnoses it. Until release 12 a second machine is fit only for workloads with no route and no caller across. R0118 is what names it.
 
+**Found wrong in this plan, after S0 and its check.** "The rule for field identities" holds on a carried store only: there a new field takes its kind's next free identity. A fresh compile numbers every top-level field of a kind before any sub-field, so on a fresh store `workload.cut_off` is 18 and every sub-field after it moves up one, where a store carried from release 11 gives it 40, and the check read 38 on a store carried straight from release 10. Reads go by name, so nothing rests on the number ("Build log: S0"). And "A release 11 store carried forward" is not the only path: release 12 also carries a release 10 store straight forward, release 11's changes and its own in one finalize entry. The check of S0 ran that once. `scripts/carry-forward.sh --expect carried --also-from ba6b56f` now covers it, as F.8 ("Build log: tidy").
+
 ## Build log: S0
 
 Release 12's whole seed and node protocol 16's schema, built ahead of the release and held unmerged until release 11 closes. Nothing new is served. Plan refuses `cut_off: replace-now`, and nothing fills or reads the new fields. "Release 11's last commit", for the carry-forward, is the release 11 of this slice's base, `d4ab7a9`.
@@ -924,3 +926,96 @@ What "Build log: N" listed as proved of the description, now shown on a kernel b
 ### The feature-table sentence
 
 Release 12's path between two nodes runs on two real nodes: a page on one answers through the other's gateway, a declared call crosses by name, nothing else crosses, and each of the three checks holds alone (N.0 to N.10).
+
+## Build log: tidy
+
+Five small points left by S0, C, N and the check of S0, built on the ahead branch at `6bb21a6` and held unmerged with it. One change to the seed, so release 12's seed pin moves once. No agent code and no node protocol changed, no diagnosis code was allocated, and `release.Version` is unchanged. No machine was used.
+
+### What was built
+
+1. **R0118's help names the node its reason names** (`internal/kinds/seed.go`, `internal/session/path.go`, R0118's line in `internal/controllers/diagnoses.go`). R0118 gains a fifth fact, `lacking`, a required string: the node its `why` names, which is the node to install. `pathFor` already took `why` from the other node's reason first and the instance's own node's second. It now records which node that was, in `Pathless.Lacking`, and `controller:diagnoses` passes it with the other facts. The help says "install this release on node {lacking}, … nextgen node {lacking} shows what it published", where it said `{other}`. The message is unchanged. `scripts/second-peers.sh`, C.6: after R0118's lines, `view workload` for `nokey` (its instance on node-6, at 16 with no key) and for `old` (its instance on node-5, held to 15), and each help must name that node in both places.
+2. **Step 5 of `scripts/release-12-shapes.sh` holds release 12 against the check's control.** In step 3, once release 11 has stopped, the script copies the stopped store, its secret key and the fake node's directory. Step 5 starts release 11 on the copy, at an address of its own, and a fake node at 15 on the copied directory. It takes that node's frames until a set and a keepalive, stops both, and holds release 12's first session after the raise against that session, byte for byte, with the same masks as before. Release 11's last set before its stop is printed for the record only. A restart alone can change a set, since a grant enrolled at the next start adds a member to a route, so release 11 before its stop is not what release 12 must match. The check of S0 ran its control this way.
+3. **J.3 of `scripts/second-join.sh` expects `wireguard-tools`.** Since slice N, `install --join` installs it on purpose: the agent publishes its key only once it finds `wg`. J.3 failed if B had `wg`. It now fails unless `wg` is on the path and the package reads `install ok installed`, and its summary and PASS line say so.
+4. **Usage.** `agent`'s usage lists `[--path-port PORT]` (`cmd/nextgen/agent_usage.go`), and `fake run`'s lists `[--endpoint ADDR:PORT|:PORT] [--no-path]` (`cmd/nextgen/fake.go`).
+5. **The plan, and a store of release 10.** A paragraph under "Found wrong, in second-node.md and the code" corrects "The rule for field identities" and names the release 10 path. `scripts/carry-forward.sh --also-from COMMIT` adds F.8. Once every check of the run holds, the script runs again in a folder of its own, with COMMIT's binary as the old one and this run's new binary, and F.8 passes when that run is CARRIED with every check holding. It was cheap because the script already takes prebuilt binaries: F.8 builds one more binary and runs the same checks once more. COMMIT must be of a release below the old one. Without the flag a run is unchanged.
+
+### Differences from the plan, and why
+
+- **"The shapes, exactly" still gives R0118 four facts and `{other}` in its help.** The seed has five facts and `{lacking}`. This log is the record, as S0's differences are.
+- **Step 5's "the frames a release 11 control plane sends it"** now means release 11 reopened on a copy of its stopped store, not release 11 before its stop.
+
+### Shortcuts
+
+- **F.8 runs only with `--also-from`.** The pre-check's `scripts/carry-forward.sh --expect carried` does not run it.
+- **Step 5's control is one session,** held for a set and one keepalive, as release 12's session is.
+
+### Pins
+
+Release 12's seed pin moved once, by this change, to `sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b`. S0's first pin was `sha256:132f59ca6a6e5cfa5d85b70ef372c02d04ba4affde3619caebe99aef6c985546`, and no install took it. `nextgen debug seed --check` prints `ok sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b`, and `nextgen debug protocol --check` prints `ok sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92`, unmoved. Release 11's seed pin and protocols 10 to 15 did not move: step 1 of `release-12-shapes.sh` passed, and `internal/nodeproto` is unchanged.
+
+### Results
+
+On a laptop, with fake nodes and `NEXTGEN` unset, so each script vets and builds the binary. `scripts/second-peers.sh`: `second-peers.sh: 8 of 8 passed`. C.6 printed:
+
+```text
+    error[R0118] old's instance on node node-5 has no path to node node-1: node node-5's agent speaks node protocol 15, below 16
+    error[R0118] nokey's instance on node node-6 has no path to node node-1: node node-6 published no key: its agent found no WireGuard (the wireguard-tools package or the kernel's module)
+    old's help: both nodes need an agent that speaks node protocol 16 and has published a WireGuard key and an endpoint: install this release on node node-5, with its wireguard-tools package (install --join and install node install it), and let each machine reach the other on the path's UDP port, 51820 by default; nextgen node node-5 shows what it published
+PASS C.6 a node held to 15, and one at 16 with no key: neither is anyone's peer; a backend there is sent without ready; R0118 names both nodes and why, and ends once the node speaks 16 with a key
+```
+
+`scripts/release-12-shapes.sh`: `PASS all steps`, release 11 built from commit `6638be9`. Step 5 printed:
+
+```text
+  release 11 reopened on a copy: 8 frames (3 ack, 1 assign, 2 file_content, 1 ping, 1 welcome); release 12 after the raise: 11 frames (5 ack, 1 assign, 4 ping, 1 welcome); the last set 3029 bytes; 0 frames before the first welcome; release 11's last set before its stop is the same bytes
+```
+
+The fake node started on the copy asked for its two files' contents again. The one that stayed up through the raise did not. Each frame release 12 sent is one release 11 sent, so the two `file_content` frames change nothing.
+
+`scripts/carry-forward.sh --expect carried --also-from ba6b56f`, release 11 from commit `703a68f`: every check of F.0 to F.7 passed, then F.8 ran the same 30 checks on a store of release 10, all passing, and printed (the run's time cut):
+
+```text
+PASS F.8 a store of release 10 is carried straight to release 12, in one finalize entry, every check of its run holding (30 passed: PASS carry-forward: CARRIED, release 12 on a store of release 10, …)
+PASS carry-forward: CARRIED, release 12 on a store of release 11, …
+```
+
+Release 10's raise printed a plan of 30 lines where release 11's printed 14, and F.2 compared 226 objects, none differing but for added fields.
+
+`scripts/precheck.sh scripts/release-12-shapes.sh`: build, vet, imports, `stage1`, `stage1-symlink` and `release-12-shapes` passed; `PRECHECK PASS (logs removed)`. `gofmt -l cmd internal` printed nothing, and `GOOS=linux go vet ./...` was clean.
+
+**The break.** R0118's help was put back to `{other}`, with the fact `lacking` kept, and built into a binary of its own; the tree was not changed. With `NEXTGEN` set to that binary, `scripts/second-peers.sh` passed C.1 to C.5 and failed C.6:
+
+```text
+FAIL in step "C.6 node-5 held to 15, and node-6 at 16 with no key": nokey's R0118 help does not name node node-6, the node its reason names: both nodes need an agent that speaks node protocol 16 and has published a WireGuard key and an endpoint: install this release on node node-1, with its wireguard-tools package (install --join and install node install it), and let each machine reach the other on the path's UDP port, 51820 by default; nextgen node node-1 shows what it published
+```
+
+**Not run here:** J.3 and every other real step of `second-join.sh`, which need two machines; a store made by a build at S0's seed opened by this build, which P0522 should refuse; `second-place.sh`, `files.sh`, `two-tenants.sh`, `raise-rehearsal.sh`, and any script not named above.
+
+### Limits
+
+- **No script makes R0118 with `lacking` the other node.** In C.6 each R0118 is on a route's backend whose own node lacks the path. A caller on a node with a path, calling an instance on a node without one, would show it.
+- **An open R0118 whose `why` moves to the other node** while it stays open was not read: whether its facts and help follow.
+- **J.3 is written, not run.** J.7 compares the packages before J.6 and after `install remove`. `scripts/first/install` records `wireguard-tools` among the packages `--join` added, and `remove` on a joined machine purges what it recorded, so J.7 should hold unchanged. Not run.
+
+### Assumptions, each new: for the owner to overturn
+
+1. R0118 gains a fact, `lacking`, rather than a help that names both nodes (design: a seed shape).
+2. `lacking` follows the order `why` already had: the other node first, then the instance's own (code; C's assumption 10).
+3. Step 5's control is a new fake node at 15 on a copy of the node's directory, against release 11 on a copy of its stopped store at an address of its own (code).
+4. F.8 is a flag, `--also-from`, that runs the whole script again on the older binary, not a step of every run (code).
+5. J.3 asks for `wg` on the path and the package's status `install ok installed` (code).
+6. "The shapes, exactly" is left as written, and this log records the fifth fact (plan).
+
+### Sentences for the ADRs and CONTEXT.md
+
+- ADR 0017: "R0118's help names the node that lacks the path, which may be the instance's own node or the other."
+- None for CONTEXT.md.
+
+### Invariants
+
+- R0118's help names the node its reason names.
+- A store of release 10 is carried straight to release 12 in one finalize entry, and no instance is started again.
+
+### The feature-table sentence
+
+Unchanged. R0118 now names which of the two nodes to install.

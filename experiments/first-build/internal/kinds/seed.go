@@ -519,7 +519,9 @@ const placementSecretFields = `{"name":"secrets","type":` + secretRefRecord + `,
 // builds (plans/release-12.md, decision 2); release 12 rewords R0117's help, and its facts do
 // not change (P0514). R0118 is release 12's (plans/release-12.md, decision 12): an instance
 // needs a node the session cannot give it as a peer; controller:diagnoses opens it once slice
-// C builds it.
+// C builds it. Its fact lacking is the node its why names, the one to install: other when the
+// other node lacks the path, else node, the instance's own (plans/release-12.md, "Build log:
+// tidy").
 const workloadDiagnoses = `[
 	{"code":"R0101","title":"the image cannot be pulled",
 	 "facts":[{"name":"workload","type":{"base":"string"},"required":true},{"name":"image","type":{"base":"string"},"required":true},
@@ -607,9 +609,10 @@ const workloadDiagnoses = `[
 	 "help":"bring node {node} back. While a node is only silent, a workload that declares cut_off: replace-now and mounts no volume is placed on another node, and any other waits for its node. After node remove, a workload with no volume is placed on another node, and one that mounts a volume is held until its volume is replaced (volume replace --empty)"},
 	{"code":"R0118","title":"the workload's instance has no path to a node it needs",
 	 "facts":[{"name":"workload","type":{"base":"string"},"required":true},{"name":"node","type":{"base":"string"},"required":true},
-	          {"name":"other","type":{"base":"string"},"required":true},{"name":"why","type":{"base":"string"},"required":true}],
+	          {"name":"other","type":{"base":"string"},"required":true},{"name":"why","type":{"base":"string"},"required":true},
+	          {"name":"lacking","type":{"base":"string"},"required":true}],
 	 "message":"{workload}'s instance on node {node} has no path to node {other}: {why}\na call, a caller or a route from the gateway that would cross between the two nodes is dropped at both ends",
-	 "help":"both nodes need an agent that speaks node protocol 16 and has published a WireGuard key and an endpoint: install this release on node {other}, with its wireguard-tools package (install --join and install node install it), and let each machine reach the other on the path's UDP port, 51820 by default; nextgen node {other} shows what it published"}]`
+	 "help":"both nodes need an agent that speaks node protocol 16 and has published a WireGuard key and an endpoint: install this release on node {lacking}, with its wireguard-tools package (install --join and install node install it), and let each machine reach the other on the path's UDP port, 51820 by default; nextgen node {lacking} shows what it published"}]`
 
 // volumeDiagnoses are the volume's declarations. Plan raises each one and refuses the change.
 // secretDiagnoses are the secret kind's. The secrets controller opens R0501 at start for each

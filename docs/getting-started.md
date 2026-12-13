@@ -214,7 +214,7 @@ It prints `hello`.
 
 This is not part of the path above, and the measurement does not count it. Read its limits first: a second machine is room for workloads, and today it is fit for few.
 
-- Both machines need the same bundle, of release 11 or later. Release 10's bundle, the one the path names, has no `install node`. Release 11 is open. Declare no files in a workload on it yet: the node's half of files sent by digest has not run on a real node.
+- Both machines need the same bundle, of release 11 or later. Release 10's bundle, the one the path names, has no `install node`. Release 11 is open. Its build sends a workload's declared files to a node at protocol 15 by digest, and the node checks each before it writes it; that has run on one real node, with one tenant.
 - The second machine runs Ubuntu 24.04 on the cluster's architecture, and must reach the first machine directly, on TCP port 7643.
 - It is not a copy of the cluster. The control plane, the store and the gateway stay on the first machine: when it stops, nothing answers, with one node or with two.
 

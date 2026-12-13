@@ -312,9 +312,16 @@ impl Db {
     }
 
     /// The applier's own checkpoints, run after its commit and its answers: past 16 MiB of
-    /// write-ahead log not yet copied one passive checkpoint, past 64 MiB until it is below.
+    /// write-ahead log with at most 1 MiB not copied, one passive checkpoint that copies the rest
+    /// so that the next write restarts the log; past 64 MiB, one after the checkpointer's step.
     pub fn after_commit(&self) -> Result<(), String> {
         start::after_commit(&self.wal, &self.conn)
+    }
+
+    /// A replay's checkpoint after each group it applies: past 16 MiB of write-ahead log, one
+    /// passive checkpoint after the checkpointer's step, so that the next group restarts the log.
+    pub fn after_group(&self) -> Result<(), String> {
+        start::after_group(&self.wal, &self.conn)
     }
 
     /// Bytes of write-ahead log not yet copied to the database file, at most.
@@ -951,6 +958,46 @@ mod tests {
         assert_eq!(h.index, 7);
         assert!(h.why.contains(&format!("release {}", RELEASE + 1)), "{}", h.why);
         assert_eq!(db.meta().applied, Some((6, 1)));
+
+        // An entry at or below the applied index halts the applier: nothing is applied twice,
+        // and the transaction is rolled back whole (finding F7 of the store's check).
+        let again = payload::encode(RELEASE, 300, 11, &insert(16, "f", None)).unwrap();
+        let next = payload::encode(RELEASE, 301, 12, &insert(17, "g", None)).unwrap();
+        let h = db
+            .apply_group(&[ApplyEntry { index: 6, term: 1, item: Item::Normal(&again) }, ApplyEntry { index: 7, term: 1, item: Item::Normal(&next) }], [0; 32])
+            .unwrap_err();
+        assert_eq!(h.index, 6);
+        assert!(h.why.contains("already applied through 6"), "{}", h.why);
+        assert_eq!((db.meta().applied, db.meta().change), (Some((6, 1)), 3));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Finding F2 of the store's check: the checkpointer copies the write-ahead log into the
+    /// database. About 3 MiB of frames are written with the applier's own checkpoints left out
+    /// (16 MiB is their line); the database file must grow. It does not with the break of slice
+    /// S3b, which leaves out the checkpointer's first read.
+    #[test]
+    fn the_checkpointer_copies_frames() {
+        let dir = std::env::temp_dir().join(format!("ng-sqlstate-cp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.db");
+        let mut db = Db::open(&path, [6; 16]).unwrap();
+        let cp = db.start_checkpointer().unwrap();
+        let size0 = std::fs::metadata(&path).unwrap().len();
+        for n in 0..48u8 {
+            let mut p = insert(20 + n, &format!("big-{n}"), None);
+            p.rows[0].set = Fields::from([(FieldId(1), Raw(vec![n; 64 << 10]))]);
+            let pay = payload::encode(RELEASE, 100 + i64::from(n), i64::from(n), &p).unwrap();
+            db.apply_group(&[ApplyEntry { index: u64::from(n) + 1, term: 1, item: Item::Normal(&pay) }], [0; 32]).unwrap();
+        }
+        let grown = (0..50).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > size0 + (1 << 20)
+        });
+        let size1 = std::fs::metadata(&path).unwrap().len();
+        cp.stop();
+        assert!(grown, "the database file is {size1} bytes, {size0} before about 3 MiB of frames: the checkpointer copied nothing");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

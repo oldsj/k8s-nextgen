@@ -215,6 +215,17 @@ A failed entry is rolled back to its savepoint and recorded. **Any other error h
 | An entry that fails for any other reason is recorded | Replaced | The member halts (above). |
 | A member that lost entries does not vote until caught up | Not built | A design note in ADR 0009 that waits on a model. Listed in "Left out". |
 
+### The store's rules after its independent check
+
+An independent check of the store with one member found that the rules above, as first built, let damage through. What changed, and now holds:
+
+- **Checkpoints.** The checkpointer's connection reads the database once at start: SQLite answers a checkpoint on a connection that never read with nothing to do, and the first build of this store took that answer for done, so no frame was ever copied. An answer of -1 is an error, never done. The applier's rules are the first build's: past 16 MiB of log since its last restart, with at most 1 MiB left to copy, the applier copies the rest on its own connection so that its next write restarts the log; past 64 MiB it waits for the checkpointer's step and copies. The checkpointer runs a step at each MiB not copied and at least once a second while any frame is not copied. A replay copies past 16 MiB of log after each group. The fault script samples the log and the main file under load and fails when the log passes its bound beside an empty main file.
+- **The head.** A file `log/head` names the first and the last segment the log folder must hold, with the store's identity and a CRC-32C. It is written to another name, synced, renamed, and its folder synced: at create, at each roll after the new segment is made and before it takes a write, and at each cut after the floor record is synced and before any segment moves. A segment the head names and the folder lacks refuses the start. This is what catches a lost last segment after a kill, and a first live segment removed after a cut. It costs two syncs at each roll and each cut.
+- **The marks a log must reach are five:** the four above and the head. The newest snapshot's index counts only from a snapshot that passed its test, not from a file's name; a snapshot that fails is set aside before the snapshots are counted, so a stray file no longer decides which are kept or how far the log is cut. A trusted database below the log's first entry or below the newest good snapshot is rebuilt from that snapshot, not refused.
+- **A start has two phases.** Everything that can refuse runs before the first write: the log's read pass and its head, the evidence, the database's test, each snapshot's test, and the release of the log's last normal entry. A refused start has written nothing and exits 3. What fails after the store is accepted is not a refusal: it says what the start had changed, and exits 1 when the applier halted and 4 otherwise. Committed entries are applied before `openraft` starts, so an entry the applier cannot take halts the start before anything new is written.
+- **The marker finds damage, not forgery.** It has no key, so a marker rewritten to match a damaged database is believed. The same holds for a whole log folder, head included, put back from an older copy.
+- **Left open:** the digest covers objects, references and requests, not the entries table; a store-only figure beside it is proposed and not built.
+
 ## openraft
 
 - **Pinned** to `=0.10.2` in the workspace, with `rusqlite` at `=0.44.0` (`bundled`). An upgrade is a slice of its own that reads the upgrade notes and reruns both fault scripts.

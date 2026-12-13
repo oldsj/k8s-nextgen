@@ -17,6 +17,7 @@ break-no-sync = ["ng-seglog/break-no-sync"]
 # The break S3 can run without a power cut: a snapshot's sum is not tested, so a damaged newest
 # snapshot is served.
 break-snapshot-sum = ["ng-sqlstate/break-snapshot-sum"]
+break-checkpointer-read = ["ng-sqlstate/break-checkpointer-read"]
 
 # checks/deps.sh holds the edges between workspace crates and the bans on external ones.
 [dependencies]

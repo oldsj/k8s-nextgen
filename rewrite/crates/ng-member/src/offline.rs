@@ -91,7 +91,7 @@ pub(crate) fn replay(db: &mut Db, l: &ng_seglog::Loaded, from: u64, end: u64) ->
             .collect();
         let chain = l.slots[(stop - 1 - l.first) as usize].chain;
         db.apply_group(&items, chain).map_err(|h| format!("halted: {h}"))?;
-        db.after_commit()?;
+        db.after_group()?;
         n += items.len() as u64;
         index = stop;
     }
@@ -119,7 +119,7 @@ pub fn verify(dir: &Path) -> Result<String, String> {
     match ng_seglog::verify(&log_dir(dir)) {
         Ok(None) => Err(format!("{} holds no log", dir.display())),
         Ok(Some(s)) => Ok(format!(
-            "store={} segments={} history={} bytes={} groups={} records={} first={} last={} commit={} vote={} floor={} torn={}",
+            "store={} segments={} history={} bytes={} groups={} records={} first={} last={} commit={} vote={} floor={} torn={} head={}",
             ng_sqlstate::hex(&s.store),
             s.segments,
             s.history,
@@ -132,6 +132,7 @@ pub fn verify(dir: &Path) -> Result<String, String> {
             s.vote.map(|v| format!("{}/{}/{}", v.term, v.node, v.committed)).unwrap_or_else(|| "-".into()),
             s.floor.map(|l| format!("{}/{}", l.index, l.term)).unwrap_or_else(|| "-".into()),
             s.torn.map(|t| format!("{}@{}", t.bytes, t.offset)).unwrap_or_else(|| "-".into()),
+            s.head.map(|(a, b)| format!("{a}-{b}")).unwrap_or_else(|| "-".into()),
         )),
         Err(e) => Err(e.to_string()),
     }

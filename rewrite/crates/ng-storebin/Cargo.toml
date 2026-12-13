@@ -20,6 +20,7 @@ break-trust-db = ["ng-member/break-trust-db"]
 break-no-sync = ["ng-member/break-no-sync"]
 # A snapshot's sum not tested, passed through to the snapshot files.
 break-snapshot-sum = ["ng-member/break-snapshot-sum"]
+break-checkpointer-read = ["ng-member/break-checkpointer-read"]
 
 # checks/deps.sh holds the edges between workspace crates and the bans on external ones.
 [dependencies]

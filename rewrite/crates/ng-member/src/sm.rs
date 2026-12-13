@@ -19,7 +19,7 @@ use openraft::alias::{SnapshotMetaOf, SnapshotOf};
 use openraft::storage::{ApplyResponder, EntryResponder, RaftSnapshotBuilder, RaftStateMachine};
 use openraft::{EntryPayload, OptionalSend};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -79,17 +79,6 @@ impl Snaps {
 pub(crate) fn snap_meta(m: &Meta) -> Result<SnapMetaT, String> {
     let (last_log_id, last_membership) = stored_of(m)?;
     Ok(SnapMetaT { last_log_id, last_membership })
-}
-
-/// The newest whole snapshot in `dir` and its meta, read without hashing: `None` when there is
-/// none.
-pub(crate) fn newest_in(dir: &Path) -> Result<Option<(SnapMetaT, PathBuf)>, String> {
-    let all = ng_sqlstate::snap::list(dir).map_err(|e| e.to_string())?;
-    let Some(s) = all.into_iter().find(|s| s.sum.is_some()) else {
-        return Ok(None);
-    };
-    let m = ng_sqlstate::snap::meta_of(&s.db)?;
-    Ok(Some((snap_meta(&m)?, s.db)))
 }
 
 /// The applier's answer to one group: each entry's answer, and `meta` after the commit.
@@ -319,7 +308,10 @@ impl RaftSnapshotBuilder<TC> for Builder {
                 eprintln!("ng-member: a snapshot was not made: {e}");
                 io::Error::other(e)
             })?;
-        // The cut keeps the log reaching back to the older kept snapshot.
+        for (s, why) in &made.aside {
+            eprintln!("ng-member: snapshot {} set aside: {why}", s.name());
+        }
+        // The cut keeps the log reaching back to the older kept snapshot, which passed its test.
         self.log.set_cut_limit(made.kept.get(1).map(|s| s.index));
         let meta = snap_meta(&made.meta).map_err(io::Error::other)?;
         if let Ok(mut g) = snaps.current.lock() {

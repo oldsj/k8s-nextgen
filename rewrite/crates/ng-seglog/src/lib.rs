@@ -10,6 +10,16 @@
 //! floor are damage. Segments that left go to `history/` inside the log folder, which only
 //! `read_with_history` (for `verify` and the rebuild) reads, never a start.
 //!
+//! The head (slice S3b) is a small file, `head`, beside the segments: the store, the SEQ of the
+//! first segment the log folder holds and of the last. It is written to `head.tmp`, synced,
+//! renamed and the folder synced: after the first segment is made, after each roll's new segment
+//! is made and before it takes a group, and after a cut's floor is synced and before any segment
+//! moves. So the log folder must hold every segment from the head's first, or from below it (a
+//! cut that stopped before its moves ended; those segments are below a synced floor), to the
+//! head's last, or the one after it holding only its base (a roll that stopped before the head). A segment the head names that is absent is a loss, and
+//! the read pass refuses it, the first or the last. A log folder with segments and no head is
+//! damage, except a first segment that holds only its base: a create that stopped before it.
+//!
 //! All integers are little-endian.
 //!
 //! - Segment header, 48 bytes: `"NGLOG\0\0\0"`, format `u32` = 1, store id (16), SEQ `u64`,
@@ -73,6 +83,10 @@ pub const HISTORY: &str = "history";
 pub const HISTORY_CAP: u64 = 1 << 30;
 /// Whether this build syncs what the log writes: not with the break of PLAN.md's slice S3.
 pub const SYNCS: bool = !cfg!(feature = "break-no-sync");
+/// The file in the log folder that names its first and last segments.
+pub const HEAD: &str = "head";
+/// The first word of the head, naming its format.
+const HEAD_FORMAT: &str = "nextgen-head-1";
 
 /// The kind of an entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,6 +317,80 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
     File::open(dir)?.sync_all()
 }
 
+/// What the head says: the log folder holds the segments `first` to `last` of store `store`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Head {
+    pub store: StoreId,
+    pub first: u64,
+    pub last: u64,
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn unhex16(s: &str) -> Option<StoreId> {
+    if s.len() != 32 {
+        return None;
+    }
+    let mut out = [0u8; 16];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok()?;
+    }
+    Some(out)
+}
+
+/// Writes the head: to `head.tmp`, synced, renamed, and the folder synced.
+pub fn write_head(dir: &Path, h: &Head) -> io::Result<()> {
+    let body = format!("{HEAD_FORMAT} store={} first={} last={}", hex(&h.store), h.first, h.last);
+    let line = format!("{body} crc={:08x}\n", crc32c::crc32c(body.as_bytes()));
+    let tmp = dir.join(format!("{HEAD}.tmp"));
+    let mut f = File::create(&tmp)?;
+    f.write_all(line.as_bytes())?;
+    if SYNCS {
+        f.sync_all()?;
+    }
+    drop(f);
+    fs::rename(&tmp, dir.join(HEAD))?;
+    sync_dir(dir)
+}
+
+/// Reads the head; `None` when there is none. A head that does not parse or fails its checksum
+/// is damage.
+pub fn read_head(dir: &Path) -> Result<Option<Head>, OpenError> {
+    let path = dir.join(HEAD);
+    let text = match fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => return Err(damage(&path, 0, "the head is not text").into()),
+        Err(e) => return Err(e.into()),
+    };
+    let bad = |why: &str| -> OpenError { damage(&path, 0, format!("the head {why}")).into() };
+    let line = text.strip_suffix('\n').ok_or_else(|| bad("does not end its line"))?;
+    let (body, crc) = line.rsplit_once(" crc=").ok_or_else(|| bad("has no checksum"))?;
+    if u32::from_str_radix(crc, 16).ok() != Some(crc32c::crc32c(body.as_bytes())) || crc.len() != 8 {
+        return Err(bad("fails its checksum"));
+    }
+    let mut w = body.split(' ');
+    if w.next() != Some(HEAD_FORMAT) {
+        return Err(bad("is not of this format"));
+    }
+    let mut field = |name: &str| w.next().and_then(|kv| kv.strip_prefix(name)?.strip_prefix('=').map(str::to_string));
+    let store = field("store").and_then(|v| unhex16(&v)).ok_or_else(|| bad("has no store"))?;
+    let first = field("first").and_then(|v| v.parse::<u64>().ok()).ok_or_else(|| bad("has no first segment"))?;
+    let last = field("last").and_then(|v| v.parse::<u64>().ok()).ok_or_else(|| bad("has no last segment"))?;
+    if w.next().is_some() {
+        return Err(bad("has words after its last"));
+    }
+    if first == 0 || first > last {
+        return Err(bad(&format!("names segments {first} to {last}")));
+    }
+    Ok(Some(Head { store, first, last }))
+}
+
+/// The bytes of a segment that holds only its header and its base group.
+const BASE_ONLY: u64 = (HEADER_LEN + GROUP_HEADER_LEN + RECORD_HEADER_LEN + BASE_LEN) as u64;
+
 /// Why a log cannot be started from as it is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Damage {
@@ -376,6 +464,8 @@ pub struct Loaded {
     pub floor: Option<(LogId, Hash)>,
     /// How many of `segments`, from the front, were read from `history/`.
     pub history: u64,
+    /// The head as read; `None` only for a create that stopped before it.
+    pub head: Option<Head>,
     pub groups: u64,
     pub records: u64,
     /// Bytes read, the torn tail's included.
@@ -572,12 +662,41 @@ pub fn read_with_history(dir: &Path) -> Result<Option<Loaded>, OpenError> {
 }
 
 fn read_segments(dir: &Path, segs: Vec<(u64, PathBuf)>, history: u64) -> Result<Option<Loaded>, OpenError> {
-    if segs.is_empty() {
-        return Ok(None);
+    let head = read_head(dir)?;
+    let live = &segs[history as usize..];
+    if live.is_empty() {
+        if let Some(h) = head {
+            return Err(damage(&dir.join(HEAD), 0, format!("the head names segments {} to {} and the log folder holds none", h.first, h.last)).into());
+        }
+        if segs.is_empty() {
+            return Ok(None);
+        }
     }
     for w in segs.windows(2) {
         if w[1].0 != w[0].0 + 1 {
             return Err(damage(&w[1].1, 0, format!("segment {} is missing before it", segment_name(w[0].0 + 1))).into());
+        }
+    }
+    // The segments the head names must be there: from its first, or from below it, to its last.
+    if let (Some(h), Some((lo, lo_path)), Some((hi, _))) = (head, live.first(), live.last()) {
+        if *lo > h.first {
+            return Err(damage(
+                lo_path,
+                0,
+                format!("the head names segment {} as the log's first and the log folder starts at segment {lo}: segments at its start are missing", h.first),
+            )
+            .into());
+        }
+        if *hi < h.last {
+            return Err(damage(
+                &dir.join(segment_name(h.last)),
+                0,
+                format!("segment {} is named by the head as the log's last and is absent: the log folder ends at segment {hi}", h.last),
+            )
+            .into());
+        }
+        if *hi > h.last + 1 {
+            return Err(damage(&dir.join(HEAD), 0, format!("the head names segment {} as the last and the log folder holds segment {hi}", h.last)).into());
         }
     }
     let mut l = Loaded {
@@ -593,6 +712,7 @@ fn read_segments(dir: &Path, segs: Vec<(u64, PathBuf)>, history: u64) -> Result<
         commit: None,
         floor: None,
         history,
+        head,
         groups: 0,
         records: 0,
         bytes: 0,
@@ -601,6 +721,27 @@ fn read_segments(dir: &Path, segs: Vec<(u64, PathBuf)>, history: u64) -> Result<
     let n = segs.len();
     for (i, (seq, path)) in segs.iter().enumerate() {
         read_segment(&mut l, *seq, path, i == 0, i + 1 == n, &mut buf)?;
+    }
+    match head {
+        Some(h) => {
+            if h.store != l.store {
+                return Err(damage(&dir.join(HEAD), 0, format!("the head names store {}, the log is store {}", hex(&h.store), hex(&l.store))).into());
+            }
+            // A last segment after the head's is a roll that stopped before the head: it holds
+            // only its base.
+            if let Some(t) = l.segments.last()
+                && t.seq > h.last
+                && (t.end != BASE_ONLY || l.torn.is_some())
+            {
+                return Err(damage(&t.path, BASE_ONLY, format!("segment {} is after the head's last, {}, and holds more than its base", t.seq, h.last)).into());
+            }
+        }
+        None => {
+            let fresh = history == 0 && segs.len() == 1 && segs[0].0 == 1 && l.records == 1 && l.torn.is_none();
+            if !fresh {
+                return Err(damage(&dir.join(HEAD), 0, "the log folder has segments and no head: which segments it should hold is not known").into());
+            }
+        }
     }
     // Segments leave the log only below a floor synced before they left.
     if let Some(b) = l.before
@@ -847,13 +988,34 @@ pub fn create_segment(dir: &Path, store: &StoreId, seq: u64, base: &Base) -> io:
     Ok(Segment { seq, path, first, end: bytes.len() as u64 })
 }
 
-/// Makes a new log folder with its first segment.
+fn parent_of(d: &Path) -> PathBuf {
+    match d.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    }
+}
+
+/// Makes a new log folder with its first segment and its head. Every folder it makes has its
+/// entry in its parent synced, the member folder's included.
 pub fn create(dir: &Path, store: &StoreId) -> io::Result<Loaded> {
+    let mut made = Vec::new();
+    let mut at = Some(dir);
+    while let Some(d) = at {
+        if d.as_os_str().is_empty() || d.exists() {
+            break;
+        }
+        made.push(d.to_path_buf());
+        at = d.parent();
+    }
     fs::create_dir_all(dir)?;
     let base = Base { prev: None, chain: chain_genesis(store), vote: None, commit: None, floor: None };
     let seg = create_segment(dir, store, 1, &base)?;
-    if let Some(parent) = dir.parent() {
-        sync_dir(parent)?;
+    let head = Head { store: *store, first: 1, last: 1 };
+    write_head(dir, &head)?;
+    sync_dir(&parent_of(dir))?;
+    // From the deepest up: each folder made is synced into its parent.
+    for d in &made {
+        sync_dir(&parent_of(d))?;
     }
     let bytes = seg.end;
     Ok(Loaded {
@@ -869,6 +1031,7 @@ pub fn create(dir: &Path, store: &StoreId) -> io::Result<Loaded> {
         commit: None,
         floor: None,
         history: 0,
+        head: Some(head),
         groups: 1,
         records: 1,
         bytes,
@@ -923,13 +1086,14 @@ pub fn cut_torn(t: &Torn) -> io::Result<()> {
     if SYNCS { f.sync_all() } else { Ok(()) }
 }
 
-/// Removes what a roll that did not finish left: `.seg.tmp` files. Run only after the read pass
-/// has accepted the log.
+/// Removes what a roll or a head write that did not finish left: `.seg.tmp` files and
+/// `head.tmp`. Run only after the read pass has accepted the log.
 pub fn remove_leftovers(dir: &Path) -> io::Result<u64> {
     let mut n = 0;
     for e in fs::read_dir(dir)? {
         let e = e?;
-        if e.file_name().to_string_lossy().ends_with(".seg.tmp") {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".seg.tmp") || name == format!("{HEAD}.tmp") {
             fs::remove_file(e.path())?;
             n += 1;
         }
@@ -1005,6 +1169,8 @@ pub struct Summary {
     pub floor: Option<LogId>,
     /// Segments read from `history/`.
     pub history: u64,
+    /// The head's first and last segments.
+    pub head: Option<(u64, u64)>,
 }
 
 /// Verifies a log folder with its history: the read pass over both, reporting what it found.
@@ -1023,6 +1189,7 @@ pub fn verify(dir: &Path) -> Result<Option<Summary>, OpenError> {
         torn: l.torn.clone(),
         floor: l.floor.map(|(f, _)| f),
         history: l.history,
+        head: l.head.map(|h| (h.first, h.last)),
     }))
 }
 
@@ -1045,13 +1212,17 @@ mod tests {
         prev: Hash,
         next: u64,
         offs: Vec<(u64, u64)>,
+        /// The first segment the head names.
+        first_seg: u64,
+        /// The newest floor written, for the next base.
+        floor: Option<(LogId, Hash)>,
     }
 
     impl T {
         fn new(dir: &Path, store: StoreId) -> T {
             let l = create(dir, &store).unwrap();
             let w = Writer::open(&l.segments[0]).unwrap();
-            T { dir: dir.to_path_buf(), store, w, prev: chain_genesis(&store), next: 0, offs: Vec::new() }
+            T { dir: dir.to_path_buf(), store, w, prev: chain_genesis(&store), next: 0, offs: Vec::new(), first_seg: 1, floor: None }
         }
 
         /// Writes `n` entries, one group each.
@@ -1078,10 +1249,17 @@ mod tests {
                 chain: self.prev,
                 vote: None,
                 commit: self.next.checked_sub(1).map(|i| LogId { index: i, term: 1 }),
-                floor: None,
+                floor: self.floor,
             };
             let seg = create_segment(&self.dir, &self.store, self.w.seq + 1, &base).unwrap();
+            self.head(self.first_seg, seg.seq);
             self.w = Writer::open(&seg).unwrap();
+        }
+
+        /// Writes the head, as a roll or a cut does.
+        fn head(&mut self, first: u64, last: u64) {
+            self.first_seg = first;
+            write_head(&self.dir, &Head { store: self.store, first, last }).unwrap();
         }
 
         fn path(&self, seq: u64) -> PathBuf {
@@ -1239,10 +1417,85 @@ mod tests {
         assert_eq!(read(&d).unwrap().unwrap().segments.len(), 3);
         assert_eq!(remove_leftovers(&d).unwrap(), 1);
 
-        // A deleted last segment leaves a log that reads: the start's evidence must refuse it.
-        fs::remove_file(t.path(3)).unwrap();
-        assert_eq!(read(&d).unwrap().unwrap().last(), Some(LogId { index: 4, term: 1 }));
+        // A deleted last segment is named by the head: damage, naming it.
+        fs::rename(t.path(3), d.join("aside")).unwrap();
+        let dmg = expect_damage(&d);
+        assert!(dmg.why.contains("absent") && dmg.segment == segment_name(3), "{dmg}");
+        fs::rename(d.join("aside"), t.path(3)).unwrap();
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// PLAN.md, S3b: the head says which segments the log folder holds.
+    #[test]
+    fn the_head_names_the_first_and_last_segments() {
+        let store = [8u8; 16];
+        // A create that stopped before its head: segment 1 holding only its base is read.
+        let d = tmpdir("head-create");
+        let base = Base { prev: None, chain: chain_genesis(&store), vote: None, commit: None, floor: None };
+        create_segment(&d, &store, 1, &base).unwrap();
+        let l = read(&d).unwrap().unwrap();
+        assert!(l.head.is_none());
+        // With an entry in it and no head, it is damage.
+        let mut w = Writer::open(&l.segments[0]).unwrap();
+        let ph = sha256(b"x");
+        let mut g = new_group();
+        put_entry(&mut g, 0, 1, EntryKind::Normal, &ph, &chain_next(&chain_genesis(&store), 0, 1, EntryKind::Normal, &ph), b"x");
+        seal_group(&mut g);
+        w.write_group(&g).unwrap();
+        assert!(expect_damage(&d).why.contains("no head"));
+        // A head with no segment is damage, not an empty folder.
+        let d = tmpdir("head-alone");
+        write_head(&d, &Head { store, first: 1, last: 1 }).unwrap();
+        assert!(expect_damage(&d).why.contains("holds none"));
+
+        // A roll that stopped before its head: the new segment holds only its base, and is read.
+        let d = tmpdir("head-roll");
+        let mut t = T::new(&d, store);
+        t.entries(2);
+        let base = Base { prev: Some(LogId { index: 1, term: 1 }), chain: t.prev, vote: None, commit: Some(LogId { index: 1, term: 1 }), floor: None };
+        let seg2 = create_segment(&d, &store, 2, &base).unwrap();
+        assert_eq!(read(&d).unwrap().unwrap().segments.len(), 2);
+        // Once it holds a group with the head still naming segment 1, it is damage.
+        t.w = Writer::open(&seg2).unwrap();
+        t.entries(1);
+        assert!(expect_damage(&d).why.contains("more than its base"));
+        t.head(1, 2);
+        assert_eq!(read(&d).unwrap().unwrap().last(), Some(LogId { index: 2, term: 1 }));
+
+        // After a cut, the first live segment removed is damage, named; with it back, the log
+        // reads. A cut that stopped after its head and before its move is read too.
+        t.roll();
+        t.entries(2);
+        let chain = read(&d).unwrap().unwrap().slots[2].chain;
+        let mut g = new_group();
+        put_floor(&mut g, LogId { index: 2, term: 1 }, &chain);
+        seal_group(&mut g);
+        t.w.write_group(&g).unwrap();
+        t.floor = Some((LogId { index: 2, term: 1 }, chain));
+        t.head(3, 3);
+        assert_eq!(read(&d).unwrap().unwrap().segments.len(), 3, "a cut that stopped before its moves");
+        move_to_history(&d, &t.path(1)).unwrap();
+        move_to_history(&d, &t.path(2)).unwrap();
+        let l = read(&d).unwrap().unwrap();
+        assert_eq!((l.first, l.segments.len()), (3, 1));
+        // Two live segments, then the first of them removed.
+        t.roll();
+        t.entries(1);
+        fs::rename(t.path(3), d.join("aside")).unwrap();
+        let dmg = expect_damage(&d);
+        assert!(dmg.why.contains("segments at its start are missing"), "{dmg}");
+        fs::rename(d.join("aside"), t.path(3)).unwrap();
+        // A head of another store is damage.
+        write_head(&d, &Head { store: [1u8; 16], first: 3, last: 4 }).unwrap();
+        assert!(expect_damage(&d).why.contains("names store"));
+        // A head that fails its checksum is damage.
+        write_head(&d, &Head { store, first: 3, last: 4 }).unwrap();
+        let text = fs::read_to_string(d.join(HEAD)).unwrap();
+        fs::write(d.join(HEAD), text.replace("last=4", "last=3")).unwrap();
+        assert!(expect_damage(&d).why.contains("checksum"));
+        for n in ["head-create", "head-alone", "head-roll"] {
+            let _ = fs::remove_dir_all(tmpdir(n));
+        }
     }
 
     /// PLAN.md, S3: a segment leaves the log only behind a synced floor, and a log whose first
@@ -1254,8 +1507,10 @@ mod tests {
         t.entries(3);
         t.roll();
         t.entries(2);
-        // Segment 1 moved with no floor: damage. With history read too, the log is whole.
+        // Segment 1 moved with no floor (the head written as a cut writes it): damage. With
+        // history read too, the log is whole.
         let seg1 = t.path(1);
+        t.head(2, 2);
         let moved = move_to_history(&d, &seg1).unwrap();
         assert!(expect_damage(&d).why.contains("segments before it are missing"));
         let l = read_with_history(&d).unwrap().unwrap();

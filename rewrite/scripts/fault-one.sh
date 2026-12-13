@@ -5,7 +5,12 @@
 #
 # kill: each round starts the load client for a few seconds of new writes, kills the member with
 # kill -9 at a random moment, starts it again, and waits for the client, which retries every
-# write under its request ID until the write has a definite answer.
+# write under its request ID until the write has a definite answer. Beside the rounds, every
+# quarter second, the sizes of the database and its write-ahead log and the log's index
+# (mxFrame and nBackfill in state.db-shm) are sampled; the mode fails when the checkpointer said
+# it failed, when the write-ahead log passed 16 MiB with the database still at two pages or less
+# (the checkpointer copied nothing), or when it passed 64 MiB (PLAN.md: the checkpointer at each
+# MiB, the applier past 16 MiB, a wait past 64 MiB).
 #
 # damage: kill rounds until the log has at least three segments, then four steps, with kill
 # rounds between them:
@@ -14,18 +19,19 @@
 #      the byte is put back and the member starts;
 #   2. the first half of a group appended after the last whole group of the last segment, as a
 #      write torn by the kill leaves it: the start cuts it and the member starts;
-#   3. after a clean stop, the last segment moved away: the start is refused, the folder is as
-#      it was, and once the segment is back the member starts and trusts the database;
+#   3. after a clean stop, the last segment moved away: the start is refused, naming the segment
+#      the log's head names and is absent, the folder is as it was, and once the segment is back
+#      the member starts and trusts the database; then the same after kill -9;
 #   4. the database's pages put back to a copy taken at an earlier clean stop, all but the page
 #      that holds its applied index, under a later clean stop's marker: the member starts, and
 #      its digest equals a rebuild from the log through the same index.
 #
 # snapshot: kill rounds until two snapshots are kept and a segment has moved to history, then:
-#   1. at each of five pause points the member is started with NG_PAUSE naming it, asked for
+#   1. at each of six pause points the member is started with NG_PAUSE naming it, asked for
 #      snapshots under load until it stops there, and killed: after the copy (snapshot-copied),
 #      after the rename (snapshot-renamed), after the sum (snapshot-summed), after the floor
-#      record's sync (cut-floor-synced) and after a segment's move (cut-moved); each start after
-#      it must serve;
+#      record's sync (cut-floor-synced), after the head's write (cut-head-synced) and after a
+#      segment's move (cut-moved); each start after it must serve;
 #   2. the newest snapshot damaged: the older snapshot's pages under the newest's meta page, so
 #      that only its sum tells them apart, and the member killed: the start must fall back to the
 #      older snapshot and set the newest aside, and the live digest must equal a rebuild from the
@@ -201,6 +207,7 @@ free_port() {
 hex16() { od -An -tx1 -N16 /dev/urandom | tr -d ' \n'; }
 PID=""
 LPID=""
+SPID=""
 KILLS=0
 ROUND=0
 MEMBER=$DATA/member
@@ -225,6 +232,7 @@ fi
 URL=http://127.0.0.1:$PORT
 
 cleanup() {
+    [ -n "$SPID" ] && kill "$SPID" 2>/dev/null
     [ -n "$LPID" ] && kill "$LPID" 2>/dev/null
     [ -n "$PID" ] && kill -9 "$PID" 2>/dev/null
     wait 2>/dev/null
@@ -395,6 +403,41 @@ start_times() {
     start_member
 }
 
+# The write-ahead log's sampler: every quarter second, the database's size, the write-ahead
+# log's size, and mxFrame and nBackfill from the log's index, appended to wal.samples.
+wal_sampler() {
+    local mx bf
+    while :; do
+        if [ -f "$MEMBER/state.db-shm" ]; then
+            mx=$(od -An -tu4 -j16 -N4 "$MEMBER/state.db-shm" 2>/dev/null | tr -d ' ')
+            bf=$(od -An -tu4 -j96 -N4 "$MEMBER/state.db-shm" 2>/dev/null | tr -d ' ')
+            echo "$(stat -c %s "$MEMBER/state.db" 2>/dev/null || echo 0) $(stat -c %s "$MEMBER/state.db-wal" 2>/dev/null || echo 0) ${mx:-0} ${bf:-0}"
+        fi
+        sleep 0.25
+    done >>"$DATA/wal.samples"
+}
+
+# The sampler stopped and its samples judged.
+wal_check() {
+    local said verdict
+    kill "$SPID" 2>/dev/null
+    wait "$SPID" 2>/dev/null
+    SPID=""
+    said=$(grep -c 'ng-sqlstate: the checkpointer:' "$DATA/ngstore.log")
+    verdict=$(awk -v mib=1048576 '
+        { n++; db = $1; wal = $2; back = ($3 - $4) * 4120
+          if (wal > maxwal) maxwal = wal; if (db > maxdb) maxdb = db; if (back > maxback) maxback = back
+          if (wal > 16 * mib && db <= 8192) stuck++
+          sum += back }
+        END { printf "%d samples; write-ahead log at most %.1f MiB; database at most %.1f MiB; frames not copied at most %.1f MiB, %.2f MiB on average; %d samples with the log past 16 MiB and the database at two pages or less\n", n, maxwal / mib, maxdb / mib, maxback / mib, (n ? sum / n : 0) / mib, stuck
+              if (n == 0) exit 2; if (stuck > 0 || maxwal > 64 * mib) exit 1 }' "$DATA/wal.samples")
+    st=$?
+    echo "fault-one: the write-ahead log: $verdict; the checkpointer said it failed $said times"
+    [ "$said" -eq 0 ] || fail "the checkpointer failed: $(grep -m1 'ng-sqlstate: the checkpointer:' "$DATA/ngstore.log")"
+    [ "$st" -ne 2 ] || fail "the write-ahead log was never sampled"
+    [ "$st" -eq 0 ] || fail "the checkpointer did not keep the write-ahead log within PLAN.md's bounds: $verdict"
+}
+
 # A kill at a pause point: the member started with NG_PAUSE=$1; once it is ready the load, and
 # snapshots asked for every half second, until the member says it stopped there (which may be in
 # the start itself, when it purges); a moment more of load, the kill, and a start.
@@ -444,9 +487,12 @@ kill)
     echo "fault-one: kill, $ROUNDS rounds, $CLIENTS clients, ${EACH}s of new writes a round, port $PORT"
     start_member
     grep -m1 'features:' "$DATA/ngstore.log" | sed 's/^/fault-one: /'
+    wal_sampler &
+    SPID=$!
     for _ in $(seq 1 "$ROUNDS"); do
         kill_round
     done
+    wal_check
     ;;
 damage)
     echo "fault-one: damage, $ROUNDS kill rounds between steps, $CLIENTS clients, ${EACH}s of new writes a round, port $PORT"
@@ -495,12 +541,24 @@ damage)
     last=$(segments | tail -n 1)
     mv "$last" "$DATA/last.seg"
     refused_start "step 3, a deleted last segment"
-    printf '%s\n' "$REFUSAL" | grep -q "below the clean-stop marker's applied index" \
-        || fail "step 3: the refusal does not name the marker's applied index: $REFUSAL"
+    printf '%s\n' "$REFUSAL" | grep -q "$(basename "$last") at offset 0: segment [0-9]* is named by the head as the log's last and is absent" \
+        || fail "step 3: the refusal does not name $(basename "$last") as named by the head and absent: $REFUSAL"
     echo "fault-one: step 3: $(basename "$last") moved away: $REFUSAL"
     mv "$DATA/last.seg" "$last"
     start_member
     start_line | grep -q '^the database was trusted' || fail "step 3: the start after the segment came back did not trust the database: $(start_line)"
+    echo "fault-one: step 3: the segment put back, the member starts: $(start_line)"
+    for _ in $(seq 1 "$ROUNDS"); do kill_round; done
+    # The same after kill -9, with no marker (finding F1 of the store's check).
+    kill_member
+    last=$(segments | tail -n 1)
+    mv "$last" "$DATA/last.seg"
+    refused_start "step 3, a deleted last segment after kill -9"
+    printf '%s\n' "$REFUSAL" | grep -q "$(basename "$last") at offset 0: segment [0-9]* is named by the head as the log's last and is absent" \
+        || fail "step 3: after kill -9, the refusal does not name $(basename "$last") as named by the head and absent: $REFUSAL"
+    echo "fault-one: step 3: after kill -9, $(basename "$last") moved away: $REFUSAL"
+    mv "$DATA/last.seg" "$last"
+    start_member
     echo "fault-one: step 3: the segment put back, the member starts: $(start_line)"
     for _ in $(seq 1 "$ROUNDS"); do kill_round; done
 
@@ -537,7 +595,7 @@ snapshot)
     echo "fault-one: snapshots $(snapshots | tr '\n' ' ')and $(history_count) segments in history after $ROUND rounds; floor $(status_field floor)"
 
     # 1. A kill at each pause point, under load.
-    for point in snapshot-copied snapshot-renamed snapshot-summed cut-floor-synced cut-moved; do
+    for point in snapshot-copied snapshot-renamed snapshot-summed cut-floor-synced cut-head-synced cut-moved; do
         pause_step "$point"
         for _ in $(seq 1 "$ROUNDS"); do kill_round; done
     done

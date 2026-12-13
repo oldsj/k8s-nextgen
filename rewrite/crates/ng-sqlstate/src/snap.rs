@@ -3,13 +3,15 @@
 //! A snapshot is `snap/INDEX-TERM.db`, made by `VACUUM INTO` on a connection of its own, off the
 //! applier, its index and term read from the copy itself. The copy is synced and renamed into
 //! place, then `INDEX-TERM.sum` (its size and SHA-256) is written, synced and renamed, and the
-//! folder synced. A snapshot is whole only when its sum is there and matches. The two newest
-//! whole snapshots are kept; every other file is removed once a new one is whole. Its index,
-//! term, membership, chain and stamp are its `meta` row.
+//! folder synced. A snapshot is whole only when its sum is there and matches. Its index, term,
+//! membership, chain and stamp are its `meta` row.
 //!
-//! The start tests a snapshot before it uses one (`check`): the sum, then the `meta` row read
-//! immutably (the store, the index and term its name gives, the stamp, a chain). A snapshot that
-//! fails is set aside in `snap/damaged/`, never repaired.
+//! A snapshot is tested before it is used or counted (`check`): the sum, then the `meta` row
+//! read immutably (the store, the index and term its name gives, the stamp, a chain);
+//! `check_meta` is the second half alone. Once a new snapshot is whole, the others are tested
+//! newest first, each at most once in a process while its size and time are unchanged, and the
+//! two newest that pass are kept; one that fails is set aside in `snap/damaged/`, never
+//! repaired, and every other file is removed.
 
 use crate::start::{file_sum, open_immutable};
 use crate::{FORMAT, Meta, RELEASE, hex, read_meta};
@@ -17,7 +19,8 @@ use rusqlite::{Connection, OpenFlags};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
 
 /// The first word of a sum, naming its format.
 const SUM_FORMAT: &str = "nextgen-snap-1";
@@ -157,8 +160,8 @@ fn read_sum(path: &Path) -> Result<(u64, [u8; 32]), String> {
     Ok((size, sha))
 }
 
-/// The start's test of a snapshot: `Ok` with its `meta` when it may be used, `Err` with why
-/// not. Hashes the file; writes nothing.
+/// The test of a snapshot: `Ok` with its `meta` when it may be used, `Err` with why not.
+/// Hashes the file; writes nothing.
 pub fn check(s: &SnapName, store: [u8; 16]) -> Result<Meta, String> {
     let sum = s.sum.as_ref().ok_or("it has no sum")?;
     let (size, sha) = read_sum(sum)?;
@@ -168,6 +171,12 @@ pub fn check(s: &SnapName, store: [u8; 16]) -> Result<Meta, String> {
             return Err(format!("it is {n} bytes with SHA-256 {}, its sum says {size} bytes with {}", hex(&h), hex(&sha)));
         }
     }
+    check_meta(s, store)
+}
+
+/// The second half of `check`, without the sum: the `meta` row read immutably names the store,
+/// the index and term the file's name gives, this release's stamp at that index, and a chain.
+pub fn check_meta(s: &SnapName, store: [u8; 16]) -> Result<Meta, String> {
     let c = open_immutable(&s.db).map_err(|e| format!("it does not open: {e}"))?;
     let (m, format) = read_meta(&c).map_err(|e| format!("its meta does not read: {e}"))?.ok_or("it has no meta row")?;
     if format != FORMAT {
@@ -212,10 +221,41 @@ pub fn restore(s: &SnapName, db: &Path) -> io::Result<()> {
 pub struct Made {
     pub snap: SnapName,
     pub meta: Meta,
-    /// The whole snapshots kept, newest first: this one and at most one older.
+    /// The snapshots kept, newest first, each tested: at most two.
     pub kept: Vec<SnapName>,
+    /// Snapshots that failed their test, set aside, each with why.
+    pub aside: Vec<(SnapName, String)>,
     /// Files removed.
     pub removed: usize,
+}
+
+/// Snapshot files this process has tested and found whole: the path, its size and its time.
+static TESTED: Mutex<Vec<(PathBuf, u64, SystemTime)>> = Mutex::new(Vec::new());
+
+fn stat(p: &Path) -> Option<(u64, SystemTime)> {
+    let m = fs::metadata(p).ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
+
+/// Notes that a snapshot file is whole, so this process need not hash it again.
+fn note_tested(p: &Path) {
+    if let (Some((size, at)), Ok(mut g)) = (stat(p), TESTED.lock()) {
+        g.retain(|(q, _, _)| q != p);
+        g.push((p.to_path_buf(), size, at));
+    }
+}
+
+/// `check`, once a process while the file's size and time are unchanged.
+fn check_once(s: &SnapName, store: [u8; 16]) -> Result<(), String> {
+    let now = stat(&s.db);
+    if let Ok(g) = TESTED.lock()
+        && g.iter().any(|(q, size, at)| q == &s.db && now == Some((*size, *at)))
+    {
+        return Ok(());
+    }
+    check(s, store)?;
+    note_tested(&s.db);
+    Ok(())
 }
 
 /// Makes a snapshot of the database at `db` in `snap`: `VACUUM INTO` on a connection of its
@@ -257,6 +297,8 @@ pub fn make(db: &Path, snap: &Path, pause: &dyn Fn(&str)) -> Result<Made, String
         remove(snap, &[tmp]).map_err(e("remove the copy"))?;
     } else {
         fs::rename(&tmp, &dbp).map_err(e("rename the copy"))?;
+        // The copy was hashed as the file now named `dbp`.
+        note_tested(&dbp);
         sync_dir(snap).map_err(e("sync the snapshot folder"))?;
         pause("snapshot-renamed");
         let stmp = snap.join(format!("{name}.sum.tmp"));
@@ -268,17 +310,38 @@ pub fn make(db: &Path, snap: &Path, pause: &dyn Fn(&str)) -> Result<Made, String
         sync_dir(snap).map_err(e("sync the snapshot folder"))?;
         pause("snapshot-summed");
     }
-    // Keep the two newest whole snapshots; remove every other copy and sum, the sum first.
+    // Keep this one and the newest older one that passes its test; set aside each that fails,
+    // and each above this one, which the database has not reached; remove every other copy and
+    // sum, the sum first.
+    let made = SnapName { index, term, db: dbp.clone(), sum: Some(sump.clone()) };
+    if let Err(why) = check_once(&made, meta.store) {
+        return Err(format!("the snapshot just made, {name}, does not pass its test: {why}"));
+    }
     let all = list(snap).map_err(e("list the snapshots"))?;
-    let kept: Vec<SnapName> = all.iter().filter(|s| s.sum.is_some()).take(KEEP).cloned().collect();
-    let mut gone = Vec::new();
-    for s in all.iter().filter(|s| !kept.contains(s)) {
+    let (mut kept, mut aside, mut gone) = (vec![made.clone()], Vec::new(), Vec::new());
+    for s in &all {
+        if s.db == dbp {
+            continue;
+        }
+        if s.sum.is_some() && (s.index, s.term) > (index, term) {
+            aside.push((s.clone(), format!("it is above the snapshot just made, {name}, which the database has not reached")));
+            continue;
+        }
+        if s.sum.is_some() && kept.len() < KEEP {
+            match check_once(s, meta.store) {
+                Ok(()) => kept.push(s.clone()),
+                Err(why) => aside.push((s.clone(), why)),
+            }
+            continue;
+        }
         if let Some(sum) = &s.sum {
             gone.push(sum.clone());
         }
         gone.push(s.db.clone());
     }
+    for (s, _) in &aside {
+        set_aside(snap, s).map_err(e("set a snapshot aside"))?;
+    }
     remove(snap, &gone).map_err(e("remove old snapshots"))?;
-    let snap = SnapName { index, term, db: dbp, sum: Some(sump) };
-    Ok(Made { snap, meta, kept, removed: gone.len() })
+    Ok(Made { snap: made, meta, kept, aside, removed: gone.len() })
 }

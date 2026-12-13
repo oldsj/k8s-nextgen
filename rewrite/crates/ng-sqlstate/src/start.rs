@@ -6,16 +6,27 @@
 //!   the database is trusted only if the marker is there, no write-ahead log is left, and the
 //!   size, the hash, the applied index and the term all match, and the stamp names this release
 //!   and the applied index. The member removes the marker, synced, before it opens the database
-//!   for writing.
+//!   for writing. The marker finds damage, not forgery: it has no key, so a marker rewritten to
+//!   match a damaged database is believed.
 //! - **The probe.** Everything the start reads of the database before it accepts the store is
 //!   read here without writing: the marker, the write-ahead log's size, and the `meta` row read
 //!   through an immutable read-only connection, which takes no lock, makes no shared-memory file,
 //!   and sees the main file only. After an unclean stop that `meta` row is the one of the last
 //!   checkpoint: evidence of how far the log reached, never a state that is served.
 //! - **Checkpoints off the commit.** SQLite's automatic checkpoint is off. A thread on its own
-//!   connection runs a passive checkpoint each time the write-ahead log has grown 1 MiB, then
-//!   syncs the database file itself; past 16 MiB the applier checkpoints after its commit, and
-//!   past 64 MiB it waits until it is below. The figures are the Go build's.
+//!   connection runs a passive checkpoint each time 1 MiB of frames is not yet copied, and at
+//!   least once a second while any frame is, then syncs the database file itself. The log restarts from its first frame only at a write that
+//!   finds every frame copied, which a checkpoint beside a stream of writes never leaves, so the
+//!   applier steps in between its transactions: once the log since its last restart passes
+//!   16 MiB with at most 1 MiB left to copy, it copies the rest on its own connection, and its
+//!   next write restarts the log; once the log or what is left to copy passes 64 MiB, it waits
+//!   for the checkpointer's step and copies on its own connection. The policy and its figures
+//!   are the Go build's (`checkpoint.go`): the lines are on the log's length, not only on what
+//!   is left to copy. A reader that holds an old read point, such as a snapshot's copy, keeps
+//!   the log from restarting while it reads. The checkpointer's
+//!   connection reads the database once when it opens: SQLite answers a checkpoint on a
+//!   connection that has never read with nothing to do (a log and a count of -1), and copies
+//!   nothing. An answer of -1 is an error, never "nothing left".
 
 use crate::{Meta, hex, read_meta};
 use rusqlite::wal::CheckpointMode;
@@ -29,12 +40,16 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// The checkpointer runs a passive checkpoint each time the write-ahead log grew this much.
+/// The checkpointer runs a passive checkpoint each time this much is not yet copied.
 pub const CHECKPOINT_EVERY: u64 = 1 << 20;
-/// Past this, the applier checkpoints after its commit.
+/// Once the log since its last restart passes this with at most `CHECKPOINT_EVERY` left to
+/// copy, the applier copies the rest after its commit, so that its next write restarts the log.
 pub const APPLIER_CHECKPOINTS: u64 = 16 << 20;
-/// Past this, the applier waits for the write-ahead log to go below it.
+/// Once the log or what is left to copy passes this, the applier waits for the checkpointer's
+/// step and copies on its own connection.
 pub const APPLIER_WAITS: u64 = 64 << 20;
+/// The checkpointer runs a step at least this often while any frame is not copied.
+const STEP_AT_LEAST: Duration = Duration::from_secs(1);
 /// How long the applier waits before it goes on and says so.
 const WAIT_LIMIT: Duration = Duration::from_secs(10);
 
@@ -92,19 +107,29 @@ impl Wal {
         self.counts.lock().map(|c| c.pending() * self.page).unwrap_or(0)
     }
 
-    /// Runs a passive checkpoint on `conn`. A checkpoint already running on another connection
-    /// is not an error: this one is skipped.
-    pub(crate) fn checkpoint(&self, conn: &Connection) -> Result<(), String> {
+    /// The log's length since its last restart and the bytes not yet copied, at most.
+    fn sizes(&self) -> (u64, u64) {
+        self.counts.lock().map(|c| (c.last * self.page, c.pending() * self.page)).unwrap_or((0, 0))
+    }
+
+    /// Runs a passive checkpoint on `conn`; `false` when it was skipped because a checkpoint was
+    /// running on another connection, which is not an error.
+    pub(crate) fn checkpoint(&self, conn: &Connection) -> Result<bool, String> {
         let before = self.counts.lock().map(|c| c.written).map_err(|_| "poisoned".to_string())?;
         match conn.wal_checkpoint_v2(Some(MAIN_DB), CheckpointMode::PASSIVE) {
+            // -1 is SQLite's answer on a connection that does not see the write-ahead log: it
+            // copied nothing, and how much is left is not known.
+            Ok((log, done)) if log < 0 || done < 0 => {
+                Err(format!("checkpoint: SQLite answered log={log} done={done}: this connection does not see the write-ahead log"))
+            }
             Ok((log, done)) => {
                 if let Ok(mut c) = self.counts.lock() {
                     c.at_checkpoint = before;
                     c.left = u64::try_from(log - done).unwrap_or(0);
                 }
-                Ok(())
+                Ok(true)
             }
-            Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::DatabaseBusy => Ok(()),
+            Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::DatabaseBusy => Ok(false),
             Err(e) => Err(format!("checkpoint: {e}")),
         }
     }
@@ -125,21 +150,46 @@ fn sync_file(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_data()
 }
 
-/// The applier's own checkpoints, after its commit: past 16 MiB one passive checkpoint, past
-/// 64 MiB passive checkpoints until the log is below it or 10 s have passed.
+/// The applier's own checkpoints, after its commit, on its own connection: past 64 MiB of log
+/// or of frames not copied, a passive checkpoint once the checkpointer's step is done (waiting
+/// at most 10 s); past 16 MiB of log with at most 1 MiB not copied, a passive checkpoint that
+/// copies the rest, so that the next write restarts the log.
 pub(crate) fn after_commit(wal: &Wal, conn: &Connection) -> Result<(), String> {
-    if wal.pending_bytes() < APPLIER_CHECKPOINTS {
+    let (log, pending) = wal.sizes();
+    if log >= APPLIER_WAITS || pending >= APPLIER_WAITS {
+        let started = Instant::now();
+        while !wal.checkpoint(conn)? {
+            if started.elapsed() > WAIT_LIMIT {
+                eprintln!("ng-sqlstate: the write-ahead log is {log} bytes with {pending} not copied, and no checkpoint ran in 10 s; going on");
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
         return Ok(());
     }
-    wal.checkpoint(conn)?;
+    if log >= APPLIER_CHECKPOINTS && pending <= CHECKPOINT_EVERY {
+        wal.checkpoint(conn)?;
+    }
+    Ok(())
+}
+
+/// The replay's checkpoint after each group it applies. A group is many entries in one
+/// transaction, so what is left to copy after its commit is seldom under 1 MiB, and the rule of
+/// `after_commit` would let the log reach 64 MiB. Past 16 MiB of log the replay copies on its own
+/// connection, after the checkpointer's step if one runs (waiting at most 10 s), and its next
+/// group restarts the log.
+pub(crate) fn after_group(wal: &Wal, conn: &Connection) -> Result<(), String> {
+    let (log, pending) = wal.sizes();
+    if log < APPLIER_CHECKPOINTS && pending < APPLIER_CHECKPOINTS {
+        return Ok(());
+    }
     let started = Instant::now();
-    while wal.pending_bytes() >= APPLIER_WAITS {
+    while !wal.checkpoint(conn)? {
         if started.elapsed() > WAIT_LIMIT {
-            eprintln!("ng-sqlstate: the write-ahead log holds {} bytes not copied after 10 s of waiting; going on", wal.pending_bytes());
+            eprintln!("ng-sqlstate: the write-ahead log is {log} bytes with {pending} not copied, and no checkpoint ran in 10 s; going on");
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(5));
-        wal.checkpoint(conn)?;
     }
     Ok(())
 }
@@ -156,6 +206,12 @@ impl Checkpointer {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)
             .and_then(|c| c.execute_batch("PRAGMA busy_timeout=1000;").map(|_| c))
             .map_err(|e| format!("the checkpointer's connection: {e}"))?;
+        // One read, so that the connection opens the write-ahead log and its index: until it
+        // has read, a checkpoint on it does nothing (the break of PLAN.md's slice S3b skips it).
+        if !cfg!(feature = "break-checkpointer-read") {
+            conn.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get::<_, i64>(0))
+                .map_err(|e| format!("the checkpointer's first read: {e}"))?;
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let (st, w, p) = (stop.clone(), wal.clone(), path.to_path_buf());
         let thread = std::thread::Builder::new()
@@ -186,6 +242,10 @@ impl Drop for Checkpointer {
 }
 
 fn checkpointer_loop(conn: Connection, wal: &Wal, stop: &AtomicBool, path: &Path) {
+    // An error is said once every 10 s at most, with how many times it came.
+    let mut said: Option<(Instant, u64)> = None;
+    // A step runs at least once a second while any frame is not copied, as in the Go build.
+    let mut stepped = Instant::now();
     loop {
         {
             let Ok(c) = wal.counts.lock() else { return };
@@ -200,11 +260,20 @@ fn checkpointer_loop(conn: Connection, wal: &Wal, stop: &AtomicBool, path: &Path
         if stop.load(Ordering::Acquire) {
             return;
         }
-        if wal.pending_bytes() < CHECKPOINT_EVERY {
+        let pending = wal.pending_bytes();
+        if pending == 0 || (pending < CHECKPOINT_EVERY && stepped.elapsed() < STEP_AT_LEAST) {
             continue;
         }
+        stepped = Instant::now();
         if let Err(e) = wal.checkpoint(&conn) {
-            eprintln!("ng-sqlstate: the checkpointer: {e}");
+            match &mut said {
+                Some((at, n)) if at.elapsed() < Duration::from_secs(10) => *n += 1,
+                _ => {
+                    let n = said.map(|(_, n)| n).unwrap_or(0);
+                    eprintln!("ng-sqlstate: the checkpointer: {e} ({n} more since it was last said)");
+                    said = Some((Instant::now(), 0));
+                }
+            }
             std::thread::sleep(Duration::from_millis(100));
             continue;
         }

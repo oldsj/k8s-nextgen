@@ -20,3 +20,4 @@ serde_json.workspace = true
 # The break S3 runs without a power cut: a snapshot's size and SHA-256 are not tested against
 # its sum, so a damaged newest snapshot is served. Off in every default build.
 break-snapshot-sum = []
+break-checkpointer-read = []

@@ -19,7 +19,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use ng_member::{Member, MemberConfig, offline};
+use ng_member::{Member, MemberConfig, StartRefusal, offline};
 use ng_model::{Id, Proposal};
 use ng_storeapi::{Reader, Store, StoreError};
 use std::collections::BTreeMap;
@@ -124,11 +124,21 @@ fn run(words: &[String]) -> Result<ExitCode, String> {
 async fn serve(dir: PathBuf, listen: String, cfg: MemberConfig) -> Result<ExitCode, String> {
     let f = ng_member::features();
     eprintln!("ngstore: features: {}", if f.is_empty() { "none".to_string() } else { f.join(",") });
+    // Exit 3: refused, nothing written. Exit 1: halted on an entry. Exit 4: failed after the
+    // start had begun to write; the message says what it changed.
     let member = match Member::open(&dir, cfg).await {
         Ok(m) => m,
-        Err(refusal) => {
-            eprintln!("ngstore: the start is refused: {refusal}");
+        Err(r) if r.is_refusal() => {
+            eprintln!("ngstore: the start is refused: {r}");
             return Ok(ExitCode::from(3));
+        }
+        Err(r @ StartRefusal::Halted { .. }) => {
+            eprintln!("ngstore: halted: {r}");
+            return Ok(ExitCode::from(1));
+        }
+        Err(r) => {
+            eprintln!("ngstore: {r}");
+            return Ok(ExitCode::from(4));
         }
     };
     let st = member.status();

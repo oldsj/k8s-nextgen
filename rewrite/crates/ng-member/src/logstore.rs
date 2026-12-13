@@ -132,6 +132,11 @@ fn poisoned<T>(_: T) -> io::Error {
 
 impl LogStore {
     /// Starts the log store on a log the read pass accepted (its torn tail already cut).
+    /// Why the log stopped taking writes, if a write or sync failed.
+    pub(crate) fn failed(&self) -> Option<String> {
+        self.shared.lock().ok().and_then(|g| g.failed.clone())
+    }
+
     pub(crate) fn start(l: &Loaded, cut_limit: Option<u64>) -> io::Result<LogStore> {
         let tail_seg = l.tail().ok_or_else(|| io::Error::other("a log with no segment"))?;
         let writer = ng_seglog::Writer::open(tail_seg)?;
@@ -439,7 +444,8 @@ fn finish(b: Batch, r: &io::Result<()>) {
     }
 }
 
-/// Makes the next segment, whose base names where the synced log ends, and writes to it.
+/// Makes the next segment, whose base names where the synced log ends, writes the head naming
+/// it, and writes to it.
 fn roll(ws: &mut WState, shared: &Mutex<Shared>, stats: &LogStats) -> io::Result<()> {
     let base = ng_seglog::Base {
         prev: ws.written.last,
@@ -449,6 +455,10 @@ fn roll(ws: &mut WState, shared: &Mutex<Shared>, stats: &LogStats) -> io::Result
         floor: ws.written.floor,
     };
     let seg = ng_seglog::create_segment(&ws.dir, &ws.store, ws.w.seq + 1, &base)?;
+    // The head names the new segment before it takes a group: once it holds one, its loss is
+    // seen.
+    let first = ws.segs.first().map(|s| s.0).unwrap_or(seg.seq);
+    ng_seglog::write_head(&ws.dir, &ng_seglog::Head { store: ws.store, first, last: seg.seq })?;
     let file = Arc::new(File::open(&seg.path)?);
     let w = ng_seglog::Writer::open(&seg)?;
     shared.lock().map_err(poisoned)?.files.insert(seg.seq, file);
@@ -505,18 +515,30 @@ fn flush(ws: &mut WState, mut b: Batch, shared: &Mutex<Shared>, stats: &LogStats
     finish(b, &r);
 }
 
-/// The cut, run on the writer thread once a floor record is synced: moves to history, from the
-/// first, each segment that another follows and whose every entry is at or below `upto`, and
-/// drops its entries from memory. A move that fails stops the cut and is said; the segment
-/// stays, which is always safe.
+/// The cut, run on the writer thread once a floor record is synced: writes the head naming the
+/// first segment that stays, then moves to history, from the first, each segment that another
+/// follows and whose every entry is at or below `upto`, and drops its entries from memory. A
+/// head or a move that fails stops the cut and is said; the segment stays, which is always
+/// safe.
 fn cut(ws: &mut WState, shared: &Mutex<Shared>, stats: &LogStats, upto: u64) {
     crate::pause("cut-floor-synced");
-    while ws.segs.len() >= 2 {
-        let next_first = ws.segs[1].1;
-        let Some(last) = next_first.checked_sub(1) else { break };
-        if last > upto {
-            break;
+    let mut n = 0;
+    while n + 1 < ws.segs.len() {
+        match ws.segs[n + 1].1.checked_sub(1) {
+            Some(last) if last <= upto => n += 1,
+            _ => break,
         }
+    }
+    if n > 0 {
+        let h = ng_seglog::Head { store: ws.store, first: ws.segs[n].0, last: ws.w.seq };
+        if let Err(e) = ng_seglog::write_head(&ws.dir, &h) {
+            eprintln!("ng-member: the head was not written, so no segment moves: {e}");
+            return;
+        }
+        crate::pause("cut-head-synced");
+    }
+    for _ in 0..n {
+        let next_first = ws.segs[1].1;
         let (seq, _, path) = ws.segs[0].clone();
         if let Err(e) = ng_seglog::move_to_history(&ws.dir, &path) {
             eprintln!("ng-member: segment {seq} did not move to history: {e}");

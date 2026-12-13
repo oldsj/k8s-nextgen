@@ -1980,3 +1980,158 @@ ok sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92
 - A real agent's gateway serving the root. Only the gateway's test mode served it here, from a snapshot built in the script out of what the fake node was sent.
 - A domain renamed while the old certificate is still sent, where the gateway should serve none until one is left.
 - `scripts/first-apply.sh` 8.6, after the base's 8.5 failure.
+
+## Build log: C
+
+Slice C on the laptop, on commit `a412f28`, with one server and one fake node; no machine was used. Decision 6 is built in the example's declaration, the secret commands end by naming what moved, and group C of `scripts/one-application.sh` holds the five steps: what a fake node and a shell can show runs, and the three steps that need a real Postgres are written and skip by name. No seed, kind, diagnosis code or node protocol changed, and `release.Version` is unchanged.
+
+### What was built
+
+- **`examples/tasks/app.ts`, the password step.** The database's start command now begins with a shell step that runs when `$PGDATA/PG_VERSION` is there, that is, on data that is already there. It starts Postgres with `pg_ctl` on a socket in a folder of the instance's own (`mktemp -d`), with `listen_addresses=''`, `log_statement=none`, `log_min_error_statement=panic` and `log_min_duration_statement=-1`. `psql -X -q -w` connects over that socket and reads its script on standard input from a quoted here-document: `\set VERBOSITY terse`, `\set SHOW_CONTEXT never`, the same three log settings and `password_encryption = 'scram-sha-256'` as session settings, then ``\set pw `cat /run/secrets/db-password` `` and `ALTER ROLE :"role" PASSWORD :'pw'`. Postgres is stopped (`pg_ctl -m fast`), `POSTGRES_PASSWORD_FILE` is unset, and the image's entrypoint starts the server as before. A secret file that is missing or empty, a Postgres that does not start on its socket, or a `psql` that fails each exit 1 with one line that ends "not serving" and holds no value. The step prints one line when it set the password: "password step: the role's password is the secret's present version, set over a socket of this instance's own before serving". On the first start, with no `PG_VERSION`, the step does nothing and the entrypoint makes the data from the same file, as before. The secret's path is one constant, `dbPassword`, used by both workloads. The header's list of what the declaration says that the compose example does not gains the step.
+- **`internal/cli/secret.go`, the commands' last lines.** A new function, `printSecretEnd`, called after the changeset is printed by every secret command that writes a version or moves workloads (`generate`, `set`, `roll`; not `destroy`, and not `--json`). For each workload the plan moves: "restarted: workload W, which now runs version N of secret S". For each other object: "moved: KIND NAME, which now runs ...". For each earlier version the moves left: "kept: version N of secret S, with its value; nothing runs it now. nextgen secret destroy S --version N --tenant T destroys its value", or "... with its value: KIND NAME still runs it" when a held workload stays on it. When nothing moved and earlier versions exist, one line says they are kept and how to list and destroy them. With `--plan` the same lines are conditional ("would restart", "would run", "would be kept", "nothing would run it then", "would destroy") and a last line says "nothing was written: this is the plan; the same command without --plan does it". The lines name objects and versions only; nothing in the function can reach a value, since `secrets.Reply` carries none.
+- **`scripts/one-application.d/credential.sh`, new: group C.** In `upgrade.sh`'s frame: one server, one fake node at time scale 10, the tenant `home` made as the documented install leaves it, the two secrets generated, `examples/tasks` evaluated by the server (`nextgen evaluate --json`) and applied. On the laptop it prints `PASS C.1s`, `PASS C.2`, `PASS C.1f`, `PASS C.4` and `PASS C.3f`; with `ONEAPP_C_SSH` set it goes on to the plan's own `C.1`, `C.3` and `C.5` on a real node, and with none it prints `SKIP C.1`, `SKIP C.3` and `SKIP C.5` by name. Its header says what each step shows and needs.
+- **`scripts/one-application.sh`.** The table gains `C:credential.sh`, and the header a line for group C.
+- **`scripts/oneapp/hints/7.md`, rewritten.** Five hints, as before, each from a script that passes or says it is not yet run: 7.1 the one command, with `--plan` first; 7.2 why a Postgres declared as the compose example declares it keeps the old password; 7.3 the password step, where it is in the repository and what it does; 7.4 the old version kept and the line that destroys it; 7.5 `secret_versions`, as before. The two hints that described a hand-made job that no script had run are gone.
+
+### How the password reaches Postgres, and where it cannot go
+
+The value is made by the control plane (`secret generate` takes no value and prints none), kept encrypted in the store, sent to the node, and written by the agent into its ramfs at `/run/nextgen/secrets`, mode 0400, from where it is bound into the instance at `/run/secrets/db-password`. From there, on data that is already there:
+
+1. `cat /run/secrets/db-password`, run by `psql` for its backquoted `\set`, writes the value to a pipe that `psql` reads into a variable in its own memory. `cat` and the shell are given the file's name, never its content.
+2. `psql` sends `ALTER ROLE ... PASSWORD '<value>'` over the unix socket in the instance's own folder (`mktemp -d`, mode 0700) to the Postgres it started, which has no TCP listener. Postgres stores a SCRAM verifier in its catalogue, in the volume. The value itself is written to no file.
+
+Why the value cannot appear where C.3 says it must not, each by construction:
+
+- **No argument.** Every argument of every process the step runs is a fixed word, a path, a socket folder or the role's name. The value is read by `psql` from a pipe, and the statement that carries it travels on the socket.
+- **No environment.** The value is never put in a variable of the shell. On data that is there, `POSTGRES_PASSWORD_FILE` is unset before the entrypoint, so the entrypoint's `file_env` never reads the file and never exports `POSTGRES_PASSWORD`. The server workload reads its copy through `VIKUNJA_DATABASE_PASSWORD_FILE`, a path, as before.
+- **No line of output, which the API serves.** The step's own lines are fixed words. `pg_ctl -s` prints only errors. The Postgres it starts logs no statement, not even a failing one (`log_statement=none`, `log_min_error_statement=panic`, `log_min_duration_statement=-1` on its command line), and the session sets the same three again before the `ALTER ROLE`, so a setting stored on the role or the database cannot bring the statement back into the log. `psql -q` echoes nothing, `-X` reads no `psqlrc`, and its errors are terse with no context, so an error does not quote the statement. A `psql` that is not interactive keeps no history.
+- **No file outside an instance.** The step writes nothing but the socket folder, which it removes. The secret's file is the agent's, in memory, as for every secret.
+
+What the construction leaves, said here and in the comment above the step: on the very first start, the image's entrypoint reads the file and exports `POSTGRES_PASSWORD` into its own environment and the server's, inside the instance's sandbox, until its next start; a process that can read that environment can already read the file. The value is in the memory of `psql` and of the Postgres it started while the step runs, and on the socket between them. The verifier, not the value, is in the volume and its backups.
+
+### Differences from the plan, and why
+
+- **The script is group C of `scripts/one-application.sh`, not `scripts/rotate.sh`.** The brief chose it: the plan's other slices since the split live in `scripts/one-application.d/`, one file for each frame, and C uses a fake node's frame and a machine's, as U does.
+- **Three steps on the laptop stand beside the plan's five.** C.1 and C.3 need a real Postgres; what the laptop can show of them is printed as `C.1s` (the start command, run by `sh` with stand-ins for `pg_ctl`, `psql` and the entrypoint), `C.1f` (the rotation on the fake node) and `C.3f` (the scan on the laptop). The plan's own `PASS C.1` and `PASS C.3` lines are printed only by the machine steps, word for word.
+- **C.5 puts the volume back by copying its data folder's files with the database held, not with `volume restore`.** It shows decision 6 alone: a database on data from before the rotation takes the present password. Slice R's real-node steps are not run either, and a restore from a backup would add restic and a target to the step's needs. The restore's own plan saying that a secret changed since the backup ("What could go wrong", 2) is not built here.
+- **The ending applies to `roll` too.** The plan names `generate` and `set`; `roll` moves workloads in the same way and ends with the same lines.
+- **No change to `secret generate`'s earlier lines.** It already named each move ("workload tasks: version 1 -> 2; restarts instance tasks/0 at a new placement generation"); the new lines come after the changeset, where a person reads last, and `scripts/stage2.sh`'s checks of the earlier lines hold unchanged.
+
+### Shortcuts and pins
+
+- The stand-ins in C.1s are three links to one small script that records its name, its arguments, its environment and, for `psql`, its input, and that runs the backquoted command of a `\set` as `psql` would, keeping only the SHA-256 of what it read. The command is the one the server evaluated, with one text changed, the secret's path, to a file in the run's folder; the declaration's environment is given to it the same way.
+- C.3f reveals both versions as the owner into files of the run's folder (mode 0600), and looks for them raw and in base64 at each of the three alignments, as the node protocol carries a value. Each scan is shown to find what is there: the same scan over the secret's own file finds 1, and over the revealed values finds 2.
+- Pins unchanged: `nextgen debug seed --check` prints `ok sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b`, and `nextgen debug protocol --check` prints `ok sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92`.
+
+### Results, with the commands
+
+On the laptop (Darwin arm64), one fake node at time scale 10, each command once, with `NEXTGEN` unset unless said.
+
+`scripts/one-application.sh C` printed:
+
+```text
+PASS C.1s the database's start command, run with stand-ins for Postgres's tools: on data that is already there it sets the role's password from the secret's file, over a socket of its own with no TCP listener, before the server starts; on the first start the image's entrypoint makes the data from the same file; a start that cannot set it serves nothing
+PASS C.2 the plan of that command, shown first with --plan, names the workloads that restart and writes nothing
+PASS C.1f one command, secret generate, on the fake node: one changeset moves both workloads to the new version, each is restarted at a new generation, and the command ends by naming both and the version each now runs
+PASS C.4 the old version is kept, and the output gives the command that destroys it
+PASS C.3f no value of either version is in the commands typed, their output, the instances' output as the API serves it, the server's folder and logs, or the fake node's folder and log; the start command's part is C.1s
+SKIP C.1 one command, secret generate, on a running application with real Postgres: ONEAPP_C_SSH is not set: no node with the application
+SKIP C.3 no value of either version in the command, its output, either instance's output or a file outside an instance, on a real node: ONEAPP_C_SSH is not set
+SKIP C.5 the database's volume put back as it was before the rotation, on a real node: ONEAPP_C_SSH is not set
+PASS one application: groups C
+```
+
+C.1s, on data that is there: `pg_ctl psql pg_ctl docker-entrypoint.sh`, in that order; on the first start the entrypoint alone, given `POSTGRES_PASSWORD_FILE`; a failed `psql` exits 1 with Postgres stopped and no entrypoint; an empty secret file exits 1 with no call; "scan: 1 values looked for in 11 places; 0 found". C.2's revisions stayed 1.1, 1.1 and 1.1, the latest version 1, no generation moved. The command, as C.1f printed it:
+
+```text
+secret root/home/tasks-db: version 2
+  field password: generated, 32 characters from A-Z, a-z and 0-9; shown to nobody; revealed: never
+  workload tasks: version 1 -> 2; restarts instance tasks/0 at a new placement generation
+  workload tasks-db: version 1 -> 2; restarts instance tasks-db/0 at a new placement generation
+committed at index 1.18
+changeset 01a26e58-…, 3 outcomes
+  update secret tasks-db … rev 1.2
+  update workload tasks … rev 1.2
+  update workload tasks-db … rev 1.2
+restarted: workload tasks, which now runs version 2 of secret tasks-db
+restarted: workload tasks-db, which now runs version 2 of secret tasks-db
+kept: version 1 of secret tasks-db, with its value; nothing runs it now. nextgen secret destroy tasks-db --version 1 --tenant root/home destroys its value
+```
+
+With `--plan` the last lines read "would restart: workload tasks, which would run version 2 of secret tasks-db", the same for `tasks-db`, "would be kept: version 1 of secret tasks-db, with its value; nothing would run it then. nextgen secret destroy tasks-db --version 1 --tenant root/home would destroy its value" and "nothing was written: this is the plan; the same command without --plan does it". In C.4, the printed command run with `--plan` said "secret root/home/tasks-db: the value of version 1 would be destroyed; its record stays". C.3f: "scan: 2 values looked for in 10 places; 0 found".
+
+**The pre-check.** `scripts/precheck.sh scripts/one-application.sh C`, with `NEXTGEN` unset: build, vet, imports, stage1, stage1-symlink and one-application passed, and it printed `PRECHECK PASS (logs removed)`. `gofmt -l cmd internal` printed nothing; `bash -n` and `shellcheck` pass on `credential.sh` and on its node half, taken out of it.
+
+**The script that covers secrets today** is `scripts/stage2.sh`, its secrets section (about lines 1360 to 1480: S0401, P0501 to P0506, S0403, generate, set, roll and destroy with held workloads). `scripts/stage2.sh` was run once and printed `PASS`. It checks the lines a secret command printed before this slice, and they are unchanged; it does not check the new last lines.
+
+### The breaks
+
+- **The plan's break, on the laptop: the password step taken out.** `ONEAPP_BREAK=pwstep scripts/one-application.sh C` removes `${passwordStep}` before the entrypoint in the run's copy of `examples/tasks/app.ts`. C.1s failed:
+
+  ```text
+  BREAK: the password step is out of the database's start command, in the run's copy of examples/tasks
+  FAIL in step "C.1s the database's start command, with stand-ins for Postgres's tools": on data that is there, the calls were [docker-entrypoint.sh ], want [pg_ctl psql pg_ctl docker-entrypoint.sh ]: the server must start only after the password step: stand-in entrypoint: the server would start here
+  ```
+
+  The fake node does not run a command, so C.1f to C.4 cannot fail on it. On a real node C.1 would fail as the plan says: the database starts on its data with the old password and the server, given the new one, is refused.
+- **The commands' last lines cut out.** A binary built with `printSecretEnd` returning at once, given as `NEXTGEN`. C.1s passed, then C.2 failed: `output lacks "would restart: workload tasks, which would run version 2 of secret tasks-db"`. C.1f and C.4 check the same lines and were not reached; the script stops at its first failure. Restored, and the run above is on the restored tree.
+- **The scans** are each shown to find what is there in every run (above), in place of a break.
+
+### Written and not run: C.1, C.3 and C.5 on a real node
+
+They run when `ONEAPP_C_SSH` is set (and `ONEAPP_SSH_CONFIG`, if the machine needs it), each read from the environment or `experiments/local.env` and never printed, as `install.sh` and `upgrade.sh` read theirs. The run: `ONEAPP_C_SSH=<host> ONEAPP_SSH_CONFIG=<file> scripts/one-application.sh C`, with `NEXTGEN` unset or set; the laptop's steps run first either way. The machine needs:
+
+- an install from a bundle of this tree, with `install --data` (a volume group named `nextgen`), as W0.0 leaves its node N; `nextgen` on root's PATH and the owner's credential at `/etc/nextgen/owner.token`; passwordless `sudo`; `python3`, `curl`, `tar` and `mountpoint`; not marked live (`/etc/nextgen/live`);
+- the tenant `root/home` with its gateway, as W0.0 leaves it. The application may be there or not: the script applies this tree's `examples/tasks/tasks.ts` (which changes the database's command, so the database restarts once), generating the two secrets if they are missing. It refuses a node whose server runs another image than this tree declares, since the walk's task 6 upgrades it and the script would not take it back;
+- outbound access to the registry for the two images, as W0.0 had.
+
+The node's half is written to `/var/tmp/oneapp-c` (mode 0700) with `scripts/oneapp/harness.py`, and run there as root. In order: the application applied and ready; C.5's copy (the database held with `hold: recovering`, the files of its volume's data folder tarred with their owners, the hold lifted); C.1 (an account registered, signed in, a project written and read back through the API from the node; `secret generate tasks-db password`; both workloads at a new generation and ready, the database's output saying the password step set it; the read and write again; the old version, put file to file into a secret of the harness's own, tried by a job and refused by Postgres, `harness.py probe`); C.3 (every version of every secret in `root/home` and `root`, revealed into a folder under `/run`, looked for raw and in base64 in the command, its output, both workloads' output of every generation since the application was ready as the API serves it, the journal since the run began, `/proc/*/cmdline` and `/proc/*/environ` of every process on the host, and every file under `/var/lib/nextgen`, `/etc/nextgen`, `/var/log`, `/root`, `/home`, `/tmp` and `/var/tmp`, files over 1 GiB named and not read); C.5 (held again, the data folder emptied and the copy put back, the hold lifted; the database's output says "Skipping initialization", never "initdb", and the password step's line; a new account registers, signs in, writes and reads). The folder is removed after a pass and kept after a failure. The application stays applied, at the rotated version.
+
+What the machine would show under the break: C.1 fails. The database starts on its data with the old password, the server, given the new one, is refused ("password authentication failed"), and the read and write after the rotation fails with "the application did not register and sign in".
+
+### Limits
+
+- The step costs one more start and stop of Postgres at every start on data that is there: on the stand-ins nothing, on a real Postgres a few seconds, not measured.
+- The server and the database restart together. The server may be refused once while the database runs its step, exit, and be started again by the node; `apply --wait` may then say "not converged" for a failure that mends itself (W0.0's finding, not fixed here).
+- The step needs the image's local rule to admit the role over the socket with no password, which the image's `initdb` writes (`local all all trust`). A database whose `pg_hba.conf` was changed to ask for a password on the socket would not start, and would say "the role's password was not set from the secret: not serving".
+- Postgres only. Each kind of database needs its own step, and a person who declares a database from its compose example will not write it unprompted: the page must give it where a database is first declared (decision 6, Cost).
+- The old version is kept until a person destroys it. A held workload that still runs it is named on the "kept" line.
+- One fake node, and stand-ins in place of Postgres's tools; one run of each step.
+
+### Decisions, each new: for the owner to overturn
+
+1. **Code.** The password step's form: Postgres on a private socket with statement logging off, `psql` reading the file itself with a backquoted `\set`, the statement's log settings set again in the session, terse errors.
+2. **Code.** On data that is there, `POSTGRES_PASSWORD_FILE` is unset before the entrypoint, so the entrypoint never exports the value.
+3. **Code.** A start that cannot set the password exits 1 and serves nothing, rather than serving on the old password.
+4. **Code.** The secret commands' last lines: "restarted:", "moved:", "kept:" and, with `--plan`, the conditional and "nothing was written". They come after the changeset, and earlier lines are unchanged.
+5. **Code.** C.5 puts the volume back by copying its data folder's files with the database held, not with `volume restore`.
+6. **Code.** The machine steps assume a node as W0.0 leaves it, refuse one whose server runs another image than this tree declares, and leave the application applied and rotated.
+7. **Code.** The laptop's parts are printed as `C.1s`, `C.1f` and `C.3f`, beside the plan's lines, which only a real node prints.
+
+No diagnosis code was needed.
+
+### For the ADRs and `CONTEXT.md`
+
+- [ADR 0029](../../../docs/adr/0029-secrets.md), consequences: "A database that also holds a password, such as Postgres, is declared so that its start command sets its own password from the secret's file at every start, over its own socket, before it serves. A rotation is then the one command `nextgen secret generate`, which restarts the database and every workload that runs the secret together, and a database started on data from before a rotation takes the present password. The platform does not know the step is there. The secret commands end by naming each workload that restarted and the version it now runs, and the earlier version kept with the command that destroys it."
+- `CONTEXT.md`: no new term.
+
+### Invariants the steps prove
+
+- C.1s: on data that is there, the server starts only after the step set the password; the value is in no argument, no environment and no output of any process the command runs, nor in `psql`'s input; a step that fails starts no server.
+- C.2: the plan writes nothing: the secret's and both workloads' revisions, the latest version and the instances' generations are unchanged.
+- C.1f: one changeset moves every workload that runs the secret to the new version and restarts each.
+- C.4: a rotation destroys no version.
+- C.3f: no value of either version is in the commands, their output, the instances' output as the API serves it, or the server's and the fake node's folders and logs.
+
+### The feature table's sentence
+
+> A database's password is rotated by one command, `nextgen secret generate`, when the database's start command sets its password from the secret at every start, as `examples/tasks` does: both workloads restart, the old version is kept with the line that destroys it, and the value reaches no argument, environment or output. Shown on a fake node and with stand-ins for Postgres's tools; not yet run on a real Postgres.
+
+### Not verified
+
+- C.1, C.3 and C.5 on a real node: a real Postgres taking the password at start, the old one refused, the scan of a real node, a data folder put back.
+- That the image's local rule is `trust` (read from the image's documentation and `initdb`'s default, not from the image).
+- That the image's entrypoint keeps `POSTGRES_PASSWORD` in the server's environment after the first start (inferred from the entrypoint's source as remembered, not read here).
+- That no setting stored on the role or the database can still log the statement: `log_statement`, `log_min_error_statement` and `log_min_duration_statement` are set again in the session; `auto_explain`, `pgaudit` and other modules are not loaded by the image and were not considered further.
+- The time the step adds to a start, and to a restart under the agent's stop grace.
+- A server that keeps its old connections across the database's restart.

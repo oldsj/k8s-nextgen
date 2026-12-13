@@ -127,7 +127,9 @@ waitfor() { # waitfor SECONDS COMMAND...: until COMMAND succeeds
 if [ "$mode" = prepare ]; then
 	# shellcheck disable=SC2016 # expanded on the machine
 	dirtyN=$(onN 'for p in /usr/local/bin/nextgen /etc/nextgen /var/lib/nextgen /usr/local/bin/runsc ~/.m ~/storage /var/tmp/oneapp-harness; do [ -e "$p" ] && echo "$p"; done
-		for c in skopeo umoci restic lvm; do command -v "$c" >/dev/null && echo "$c"; done
+		# lvm is not looked for: the Ubuntu cloud image ships lvm2, so a clean machine has it.
+		for c in skopeo umoci restic; do command -v "$c" >/dev/null && echo "$c"; done
+		sudo vgs --noheadings -o vg_name 2>/dev/null | grep -q . && echo "a volume group"
 		ls -d ~/nextgen* 2>/dev/null; true') || die "N does not answer over ONEAPP_N_SSH"
 	[ -z "$dirtyN" ] || die "N is not clean; it holds: $(printf '%s' "$dirtyN" | tr '\n' ' ')"
 	# The second disk: a whole disk of at least 8 GiB with no partition, no signature and no holder.

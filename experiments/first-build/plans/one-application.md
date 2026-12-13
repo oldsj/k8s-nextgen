@@ -1283,3 +1283,114 @@ These were seen once each, with a scratch script built from U.3's own functions 
 - A report of `pulling` for longer than the progress deadline while the old instance answers.
 - The fix's hold case (the set leaves the instance out while a generation that took over waits): by reading only.
 - The separate check of the slice's one-writer claim has not been made.
+
+## Build log: W0.0 and W0.1 on machines
+
+W0.0 and W0.1 run on two test machines made for the run, as "What the run on machines needs" in "Build log: W0" says: N, Ubuntu 24.04 amd64, 2 CPUs, 2 GiB, a 20 GiB system disk and an empty second disk of 8 GiB; D, the same with no second disk. Both pass, and so does a new step, W0.1n, which shows the browser enforcing the root's name constraint. The application starts in the Sandbox class with the harness's declaration as it stood: nothing in `examples/tasks` changed. The run found five defects, all in the harness's own files, and they are fixed there. Nothing in the product changed. The seed check prints `sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b` and the protocol check `sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92`.
+
+### Results, with the commands
+
+From `experiments/first-build`, with `NEXTGEN` unset: `ONEAPP_N_SSH="ssh -F <config> <N>" ONEAPP_D_SSH="ssh -F <config> <D>" scripts/one-application.sh W0`. The passing run took 115 s on N made clean and D reset to before W0.1. Its lines:
+
+- `PASS W0.0 the application starts in the Sandbox class from the harness's own declaration: ...`, word for word. What it printed:
+  - both workloads in the seed's one isolation class, `sandbox`, and two `runsc-sandbox` processes on N;
+  - Postgres as 70:70 and the server as 1000:1000, as declared;
+  - a task written through the API from the node, read back after a restart of both: Postgres' generation 1 to 2, the server's 3 to 5;
+  - times: the bundle built in 27.6 s and copied in 3.9 s; install 9.6 s; `install --data` 1.4 s; from the apply, Postgres ready in 19.4 s and the server in 28.4 s, each with its image's first pull;
+  - `apply --wait` exited 5; three exits with a code that was not 0;
+  - `free -m` on N with the application up: 1,902 MiB in all, 519 used, 120 free, 1,382 available, no swap.
+- `PASS W0.1 a headless browser on the device loads the private page by its name over HTTPS with no certificate warning, ...`, word for word. The code page loaded itself again and went on to `https://tasks.home.internal/login`, titled "Login | Vikunja", 4 s after the admit. The trace and the list of what the browser did that curl did not are printed.
+- `PASS W0.1n the device's browser refuses a certificate the cluster's root signed for a name outside its domain, and loads one it signed for a name inside it`. `outside.example.com` was refused with `ERR_CERT_INVALID`. `inside.home.internal`, signed by the same root through the same test hook and served by the same kind of listener, loaded with 200. On N, `openssl verify` gives the outside certificate "permitted subtree violation".
+- The break of W0.1n, `ONEAPP_BREAK=nc`, the same command on N made clean again: the outside listener's certificate is signed for `nc-break.home.internal`, and `FAIL W0.1n outside.example.com was refused for another reason than the constraint: ERR_CERT_COMMON_NAME_INVALID`. W0.0 and W0.1 still passed. The break changes only what the harness signs, and an unset variable restores it.
+- The root's trust came from the NSS store. With the root deleted from `~/.pki/nssdb` and the browser started again, the sign-in host gave `ERR_CERT_AUTHORITY_INVALID`. The application's page gave `ERR_FAILED`, not a certificate error (see "Seen on the machines").
+- `scripts/precheck.sh scripts/one-application.sh W0`: `PRECHECK PASS`. `gofmt -l cmd internal` prints nothing. `shellcheck -S warning scripts/one-application.d/walk.sh` passes.
+
+### What the run changed, and why
+
+- **`scripts/one-application.d/walk.sh`, W0.0.**
+  - The node gets its data with `install --data /dev/DISK` on the running cluster. Before, W0.0 ran apt, pvcreate and the inner install script.
+  - **The restart is judged by the generation, not the instance's identifier.** The first run failed "not both restarted": a change whose effect is restart keeps the instance and raises its generation. The wait also waits for the generation to move on, not only for ready, which an old generation could still report.
+  - **It now prints** each part's time, `apply --wait`'s exit, the count of exits with a code that is not 0 in the agent's journal since the install, `free -m` on N, the isolation field of both workloads, and how many `runsc-sandbox` processes run. The count of sandboxes first came out at 3: `pgrep -f` counted the remote shell whose command line held the pattern.
+- **`scripts/one-application.d/walk.sh`, W0.1 and the new W0.1n.**
+  - W0.1 times the browser's install.
+  - W0.1n is new, as above. Two faults were found in its own first runs and fixed. `authority test-sign` needs the server's `--secret-key`, which W0.1n reads from `/etc/nextgen/server.env`. The gateway's address was read in another function, and `set -u` ended W0.1n with an empty line.
+  - The openssl listeners are stopped by their recorded process numbers. A `pkill -f` would match the shell that runs it, whose command line holds the same words.
+  - `ONEAPP_KEEP=DIR` keeps the run's own files: the install's output, the traces, the facts.
+- **`scripts/oneapp/b.py`, `wait-at`.** The second run failed W0.1 with "the page did not go on by itself". The gateway's journal showed that the page had in fact moved on, 4 s after the admit. Playwright's sync API takes in a page's events only inside its own calls, and `wait-at` polled `page.url` in a `time.sleep` loop, so it read a stale address. It now waits inside `page.wait_for_url`. Fixed, the page moved on in 4 s and 5 s in two runs.
+- **`scripts/oneapp/walk.sh`, prepare.** It refused a machine that has `lvm` as not clean. The Ubuntu cloud image ships lvm2, so it would have refused every clean N. It now looks for a volume group instead. With that change, prepare passed on two clean machines (below).
+- **`scripts/oneapp/hints/2.md`.** The old 2.1 to 2.4 (apt, pvcreate, the inner install) are now 2.1 and 2.2: the disk, then `sudo ./nextgen/install --data /dev/DISK` on the running cluster. They are written from slice I's steps and W0.0. The rest are renumbered, 2.5 to 2.10 now 2.3 to 2.8. Task 2 now has 8 hints, not 10.
+
+### The answers W0.0 and W0.1 were for
+
+1. **The application in the Sandbox class.** It starts in the Sandbox class with the declaration as W0's builder wrote it. The plan's unknowns came out as follows:
+   - The server runs as 1000:1000 and Postgres as 70:70.
+   - The server listens on `::`. It started with a writable root and its files volume.
+   - `ready_within: "60s"` was enough. Postgres was ready in about 19 s and the server in about 28 s, each with its first pull.
+   - **What nobody had planned:** the server starts before its database answers. It exits 1 ("Could not connect to db"), the node starts it again after its backoff, and it is ready about 10 s after Postgres. Nothing in a declaration orders two workloads' starts, so the declaration cannot say what the compose example's `depends_on` says. The cost: `apply --wait` ends at the server's first R0102 with "not converged" and exit 5, while the application becomes ready by itself seconds later.
+   - A task written through the API survived a restart of both workloads, which took them together. The server exited once more while its database was restarting.
+2. **The browser on D.**
+   - Chromium (Playwright 1.49.1's build, headless) trusts a root added to the user's NSS store with certutil, from libnss3-tools. Removed from the store, the same root gives `ERR_CERT_AUTHORITY_INVALID`.
+   - The page loads by its name with no certificate error.
+   - **The browser enforces the root's name constraint** (W0.1n): a certificate for `outside.example.com` signed by the same root is refused with `ERR_CERT_INVALID`, and one for `inside.home.internal` loads. Chromium's code says invalid; it does not say the name constraint. openssl names the constraint. That the outside certificate differs from the inside one only by its name is from the test hook's code, which signs both the same way.
+   - The sign-in goes on by itself. The code page's refresh reloaded it 4 s after the admit, the gateway logged "admitted at the sign-in host" and "signed in", and the browser was sent on to the application's login page.
+   - **What the browser did that curl did not:**
+     - it took the root from its own store and the name from `/etc/hosts`;
+     - it followed the redirect to the sign-in host and kept each host's `__Host-` cookie;
+     - it reloaded the code page by itself and went on with no command;
+     - it sent `Sec-Fetch-Mode: navigate`;
+     - it ran the application's own page, which loads about 60 files and calls `/api/v2/info`;
+     - once the root was taken away, the application's page failed with `ERR_FAILED`, not a certificate warning. *Inference*: the page ships a web app manifest, and a service worker it registered may answer navigations itself. Not checked.
+3. **The times, one run each.**
+   - The bundle builds in 25 to 28 s on the laptop and is copied in about 4 s.
+   - The documented install takes about 10 s (15.6 s in slice I's run), and `install --data` 1.4 s.
+   - Each image's first pull and start: Postgres ready 18 to 19 s after the apply, the server 28 to 29 s after.
+   - The browser's install on a clean D: about 50 s from the files' times on D (apt, pip, the libraries and Chromium), leaving 863 MiB of browsers and a 147 MiB environment. When the environment was already there it took 5 s.
+   - Memory on N with the application up: 519 MiB used, 1,382 MiB available. The server's peak was 58 MiB and Postgres' 54 MiB. The control plane's resident sets: server 44 MiB, agent 28 MiB, gateway 27 MiB. The two `runsc-sandbox` processes: 64 MiB and 47 MiB.
+4. **Where the nine tasks would break today**, seen from here without walking them:
+   - **Task 1.** On a fresh machine, unattended-upgrades holds dpkg's lock for several minutes after the first boot (about 10 minutes on N, seen once). `install remove --purge` failed on it: "apt-get purge failed ... Could not get lock /var/lib/dpkg/lock-frontend". *Inference*: install's own apt step would fail the same way on a machine that has just booted. W0.0 did not meet it.
+   - **Task 2.**
+     - The page says nothing of `--data` or of a backup target. The walker reaches both only through hints 2.1, 2.2 and 2.7, or through the node's line that names `install --data`.
+     - `apply --wait` reports failure (exit 5, R0102) for an application that comes up by itself 10 s later. A walker may well start repairing something that is not broken.
+     - The compose example names Postgres 18, whose data folder differs; the walk's declaration runs 17 (hint 2.6).
+   - **Task 3.** Nothing on the page says how to trust a root in a browser (hint 3.3 gives certutil). W0.1 shows that hint's commands work. Vikunja's register link reads "Create account", which `./b click` must be given word for word.
+   - **Task 5.** `fill.py info` reads `auth.local.registration_enabled` from `/api/v1/info`: true on v2.7.1, as expected.
+   - **Task 6.**
+     - The digest the tool shows is not the digest declared. `view workload --field image_digest` gives the linux/amd64 manifest's digest (`sha256:3a848c…` for 2.7.1). The declaration names the index (`sha256:f7dc84…`). The card asks for the digest "as the tool shows it", and the check wants the one `view` gives. A walker who notes the digest it declared fails the check.
+     - Hint 6.2's skopeo command was run on N and gives the index digest of 2.8.0 that `images.json` holds.
+   - **Task 7.** Nothing rotates a password Postgres holds, as hints 7.2 and 7.3 say. `secret generate tasks-db password` gives both workloads a new version and restarts them. The server is then refused by Postgres, which keeps the old password in its data. The application stops answering until the hand-made job of hints 7.3 and 7.4, which no script has run. This is the most likely place for the walk to stall.
+   - **Task 8.** `nextgen problems` exists. The break's missing digest was not run on a node: whether the old instance keeps serving is still open.
+   - **Task 9.** No command restores a running volume in place (hint 9.1). The way the hints give deletes the workloads and the volumes and declares them again with `from_backup`. It was not run on this application.
+   - **fill.py's endpoints**, tried with curl from N against v2.7.1: `PUT /projects`, `PUT /projects/N/tasks`, `GET /tasks?per_page=50` (200; `/tasks/all` gives 400) and `GET /projects` answer as fill.py expects. Each new account also gets an "Inbox" project, which fill.py's count already leaves out by title. The 1,000-task fill through the browser was not run.
+
+### The walk's prepare on clean machines
+
+Both machines were deleted and made again, clean, as for the walk. Then, from `experiments/first-build`, with the same two variables: `scripts/oneapp/walk.sh --work <scratch>/walk1/work`. It exited 0 in 87 s and printed, in order:
+
+- the storage on D: `backup-target.sh target up` installed rest-server 0.15.0 under its own authority and printed its PASS line (401 with no credential, 403 for a delete, 401 for another user's path);
+- the browser on D: `playwright ok; chromium at ...`;
+- `prepared <work> (the harness's folder is <work>.harness)`, the bundle in N's home folder, the copy 3.9 s, N's empty disk `/dev/sdb`;
+- the brief, and the two commands to run after the walk.
+
+The work folder holds `agent-brief.txt`, `card.md` (2.7.1, 2.8.0 and the named task filled in, no `@` left), `compose.yml`, `pages/getting-started.md`, the bundle, `m`, `b`, `m.env`, `run.env`, and `storage/` with `address`, `ca.pem` and `credential.env`. The harness's folder beside it holds the hints and the target's authority, key and credential. N holds the bundle, `~/storage` (mode 0700) and the harness in `/var/tmp/oneapp-harness`. Its first run refused N for `lvm`, as "What the run changed" says. The tasks were not walked, and no `./m` was run, so the folder holds no walk.
+
+### Found and not fixed (outside the harness's files)
+
+- **`apply --wait` ends at a workload's first R0102 when the workload will come up after its backoff.** Smallest reproduction: two workloads, A calling B, where A exits 1 when B does not answer yet and B takes about 15 s to be ready (here the server and Postgres of `examples/tasks`). `apply --wait` prints "not converged: workload A ... has a diagnosis open" and exits 5. `view workload A` says ready about 10 s later, with nothing done. The usage text says exit 5 "when an outcome failed or a diagnosis is open", so this may be as designed. For a person it reads as a failure.
+- **`install remove --purge` does not wait for dpkg's lock.** On N, minutes after the first boot, unattended-upgrades held `/var/lib/dpkg/lock-frontend`. Remove printed "apt-get purge failed; its output is in /var/tmp/nextgen-apt.XXXX" and left skopeo, umoci and three of their dependencies installed. Everything else was removed. *Inference*: install's own `apt-get install` has the same exposure on a machine that has just booted. A `-o DPkg::Lock::Timeout=` would let either wait. That is a line in `scripts/first/install`, which slice I holds: not changed here.
+- **`authority test-sign` does not find the installed server's key by default.** It looks for `/etc/nextgen/secrets-<hash>.key`. Install starts the server with `--secret-key /etc/nextgen/secrets.key`, so `--secret-key` must be given. It is a test hook, and its own error says what is missing.
+- **The agent logs "wg is not on the agent's PATH: install the wireguard-tools package"** on a one-node install, where no path is needed. Harmless.
+
+### New: for the owner to overturn
+
+- **Code.** W0.1n is a step of the harness's. It answers decision 10's question before slice D's independent check, with the test hook, two openssl listeners on N on ports 8443 and 8444, and one hosts line on D. It is not that check: it is one browser, one run, and it was made by the builder.
+- **Code.** W0.0 takes a restart as a raised generation, since a restart keeps the instance.
+- **Code.** W0.0 gives the node its data with `install --data` after the documented install, as the walker will, and not with a fresh install that has `--data`.
+- **Code.** prepare takes a machine with lvm2 as clean, and refuses one that has a volume group.
+
+### Not verified
+
+- One run of each step, on one hypervisor and one machine size, with Chromium only; no phone, Firefox or Safari.
+- Whether Chromium's `ERR_CERT_INVALID` comes from the name constraint and nothing else. The only difference between the two certificates is their name, by the test hook's code. No net log was read.
+- Whether the application registers a service worker, and what it does when the gateway's sign-in ends (12 hours).
+- The first-boot dpkg lock against install itself.
+- Anything after W0.1: the walk, fill.py's 1,000 tasks and 40 attachments through the browser, task 7's job, task 9's restore, the break on a node.

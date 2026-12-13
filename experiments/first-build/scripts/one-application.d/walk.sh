@@ -16,14 +16,19 @@
 #            the generated data the same at each run; ./m's hint and task lines; the declaration
 #            planned and applied on a local server with no node, the upgrade's plan, where the
 #            harness finds the application, and break 1 put and undone through the store
-#   W0.0     N (ONEAPP_N_SSH): the documented install, then a volume group as hints/2.md gives it,
-#            then examples/tasks applied; both workloads ready; a task written through the
+#   W0.0     N (ONEAPP_N_SSH): the documented install, then install --data with the empty disk as
+#            hints/2.md gives it, then examples/tasks applied; each part timed; both workloads ready
+#            in the one isolation class; a task written through the
 #            application's API from the node, both workloads restarted, the task read back; the list
 #            of what the declaration says that the compose example does not
 #   W0.1     N and D, after W0.0 on the same N: the browser installed on D; the hosts line and the
 #            root trusted as hints/3.md gives them; the private page loaded by its name with no
 #            certificate warning; a code shown, admitted, and the page going on by itself to the
-#            application; what the browser did that curl did not
+#            application; what the browser did that curl did not; the browser's install timed
+#   W0.1n    N and D, after W0.1: the root's name constraint in that browser: a certificate the
+#            root signs (the test hook authority test-sign) for a name outside the cluster's domain
+#            is refused for its certificate, and one for a name inside it loads. ONEAPP_BREAK=nc
+#            signs the outside listener's certificate for an inside name, and the step fails
 #   W0.2     the walk (ONEAPP_WORK, default ${TMPDIR:-/tmp}/nextgen-oneapp/work, made by
 #            scripts/oneapp/walk.sh and walked by a fresh agent): a task line for each task and an
 #            output for each line
@@ -52,7 +57,8 @@ fail() { nfail=$((nfail + 1)); say "FAIL $*"; }
 skip() { nskip=$((nskip + 1)); say "SKIP $*"; }
 T=$(mktemp -d "${TMPDIR:-/tmp}/nextgen-oneapp.XXXXXX")
 SRVPID=""
-cleanup() { [ -n "$SRVPID" ] && kill "$SRVPID" 2>/dev/null; wait 2>/dev/null; rm -rf "$T"; }
+# ONEAPP_KEEP=DIR keeps the run's own files there (the install's output, the traces, the facts).
+cleanup() { [ -n "$SRVPID" ] && kill "$SRVPID" 2>/dev/null; wait 2>/dev/null; [ -n "${ONEAPP_KEEP:-}" ] && mkdir -p "$ONEAPP_KEEP" && cp -R "$T/." "$ONEAPP_KEEP/" 2>/dev/null; rm -rf "$T"; }
 trap cleanup EXIT
 
 # ================================ W0 ================================
@@ -67,6 +73,8 @@ b64() { printf '%s' "$1" | base64 | tr -d '\n'; }
 rootN() { onN "sudo bash -c \"\$(printf %s $(b64 "$1") | base64 -d)\""; }
 qw() { local s="" a; for a in "$@"; do s="$s $(printf '%q' "$a")"; done; printf '%s' "$s"; }
 askN() { rootN "NEXTGEN_TOKEN=\$(cat /etc/nextgen/owner.token) exec nextgen$(qw "$@") --dir /var/lib/nextgen/server"; }
+now() { perl -MTime::HiRes=time -e 'printf "%.1f\n", time'; }
+dt() { [ -n "$1" ] && [ -n "$2" ] && awk -v a="$1" -v b="$2" 'BEGIN { printf "%.1f", b - a }' || printf 'never'; } # dt FROM TO: seconds
 
 # ---- W0.self ----------------------------------------------------------------------------------
 say ""
@@ -195,24 +203,38 @@ else
 		disk=$(onN "lsblk -dnbo NAME,SIZE,TYPE | awk '\$3 == \"disk\" && \$2 >= 8000000000 { print \$1 }' | while read -r d; do [ \"\$(lsblk -no NAME /dev/\$d | wc -l)\" = 1 ] && [ -z \"\$(lsblk -no FSTYPE /dev/\$d | tr -d ' \n')\" ] && echo \$d; done | head -1")
 		[ -n "$disk" ] || { echo "N has no empty second disk"; return 1; }
 		case $(onN 'uname -m') in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) echo "N's architecture"; return 1 ;; esac
+		ta=$(now)
 		bundle=$(bash "$ROOT/scripts/first/bundle.sh" --arch "$arch" | tail -1)
 		bn=$(basename "$bundle")
+		tb=$(now)
 		onN "cat > $bn" <"$bundle" || return 1
-		# The documented install (docs/getting-started.md, step 1), then hints/2.md's 2.2 to 2.4.
+		tc=$(now)
+		# The documented install (docs/getting-started.md, step 1), then hints/2.md's 2.2: install
+		# again with --data and the empty disk, on the running cluster (slice I).
+		nst=$(onN 'date +%s')
 		onN "tar -xzf $bn && sudo ./nextgen/install" >"$T/install.out" 2>&1 || { echo "install: $(tail -3 "$T/install.out")"; return 1; }
-		onN "sudo DEBIAN_FRONTEND=noninteractive apt-get install -yq lvm2 restic" >"$T/apt.out" 2>&1 || { echo "apt: $(tail -2 "$T/apt.out")"; return 1; }
-		onN "sudo pvcreate -qq /dev/$disk && sudo vgcreate -qq nextgen /dev/$disk" || { echo "the volume group"; return 1; }
-		onN "sudo bash nextgen/lib/install.sh install --bin nextgen/bin/nextgen --node node-1 --volume-group nextgen --backup" >"$T/inner.out" 2>&1 || { echo "the inner install: $(tail -3 "$T/inner.out")"; return 1; }
+		td=$(now)
+		onN "sudo ./nextgen/install --data /dev/$disk" >"$T/data.out" 2>&1 || { echo "install --data /dev/$disk: $(tail -3 "$T/data.out")"; return 1; }
+		te=$(now)
 		for _ in $(seq 60); do [ -n "$(askN status --field leader 2>/dev/null)" ] && break; sleep 1; done
 		onN 'mkdir -p ~/w00' && for f in app.ts images.json tasks.ts; do onN "cat > ~/w00/$f" <"$ROOT/examples/tasks/$f"; done
 		onN 'sudo install -d -m 700 /var/tmp/oneapp-harness && sudo tee /var/tmp/oneapp-harness/harness.py >/dev/null' <"$OA/harness.py"
 		askN secret generate tasks-db password --tenant root/home >/dev/null && askN secret generate tasks secret --tenant root/home >/dev/null || { echo "the secrets"; return 1; }
-		ap=$(rootN "cd ~$(onN 'id -un') && NEXTGEN_TOKEN=\$(cat /etc/nextgen/owner.token) timeout 600 nextgen apply -f w00/tasks.ts --tenant root/home --wait --dir /var/lib/nextgen/server" 2>&1)
-		apc=$?
-		printf '%s\n' "$ap" >"$T/w00-apply.out"
-		for w in tasks-db tasks; do
-			for _ in $(seq 300); do [ "$(askN view workload $w --tenant root/home --field ready 2>/dev/null)" = ready ] && break; sleep 1; done
+		# The apply runs while each workload's first ready is timed: its image's first pull and its
+		# first start (Postgres makes its database; the server waits for it and migrates).
+		tf=$(now)
+		rootN "cd ~$(onN 'id -un') && NEXTGEN_TOKEN=\$(cat /etc/nextgen/owner.token) timeout 600 nextgen apply -f w00/tasks.ts --tenant root/home --wait --dir /var/lib/nextgen/server" >"$T/w00-apply.out" 2>&1 &
+		apid=$!
+		rdb="" rsv=""
+		for _ in $(seq 600); do
+			[ -z "$rdb" ] && [ "$(askN view workload tasks-db --tenant root/home --field ready 2>/dev/null)" = ready ] && rdb=$(now)
+			[ -z "$rsv" ] && [ "$(askN view workload tasks --tenant root/home --field ready 2>/dev/null)" = ready ] && rsv=$(now)
+			[ -n "$rdb" ] && [ -n "$rsv" ] && break
+			sleep 1
 		done
+		wait "$apid"
+		apc=$?
+		ap=$(cat "$T/w00-apply.out")
 		r1=$(askN view workload tasks-db --tenant root/home --field ready) r2=$(askN view workload tasks --tenant root/home --field ready)
 		[ "$r1" = ready ] && [ "$r2" = ready ] || { echo "not ready: tasks-db $r1, tasks $r2 (apply exited $apc; $(printf '%s\n' "$ap" | grep -E 'R0[0-9]{3}' | head -1)); logs: $(askN logs workload tasks --tenant root/home --tail 5 2>&1 | tr '\n' ' ')"; return 1; }
 		addr=$(askN view workload tasks --tenant root/home --field address)
@@ -229,28 +251,44 @@ else
 			tid=\$(curl -fsS -m 20 -H @auth.h -H 'Content-Type: application/json' -X PUT -d '{\"title\":\"written from the node before a restart\"}' \$u/projects/\$pid/tasks | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[\"id\"])')
 			echo \$tid > tid; echo \"project \$pid task \$tid\"" 2>&1) || { echo "the write through the API: $wr"; return 1; }
 		# Both workloads restarted: one environment value added, whose effect is restart.
-		g1=$(askN view workload tasks-db --tenant root/home --field instance.id) g2=$(askN view workload tasks --tenant root/home --field instance.id)
+		# A restart keeps the instance and raises its generation, so the generation is compared.
+		g1=$(askN view workload tasks-db --tenant root/home --field instance.generation) g2=$(askN view workload tasks --tenant root/home --field instance.generation)
 		for w in tasks-db tasks; do
 			rootN "export NEXTGEN_TOKEN=\$(cat /etc/nextgen/owner.token) NX=/usr/local/bin/nextgen NX_AT='--dir /var/lib/nextgen/server'
 				e=\$(nextgen get workload $w --tenant root/home --field env --dir /var/lib/nextgen/server | python3 -I -c 'import json,sys; d=json.load(sys.stdin); d[\"ONEAPP_RESTART\"]=\"1\"; print(json.dumps(d))')
 				python3 -I /var/tmp/oneapp-harness/harness.py reput workload $w root/home \"env=\$e\" > /var/tmp/oneapp-harness/restart-$w.json
 				nextgen apply -f /var/tmp/oneapp-harness/restart-$w.json --tenant root/home --no-wait --dir /var/lib/nextgen/server >/dev/null"
 		done
+		# Each until its generation has moved on and it is ready again.
 		for w in tasks-db tasks; do
-			sleep 3
-			for _ in $(seq 300); do [ "$(askN view workload $w --tenant root/home --field ready 2>/dev/null)" = ready ] && break; sleep 1; done
+			was=$g1
+			[ $w = tasks ] && was=$g2
+			for _ in $(seq 300); do
+				[ "$(askN view workload $w --tenant root/home --field instance.generation 2>/dev/null)" != "$was" ] && [ "$(askN view workload $w --tenant root/home --field ready 2>/dev/null)" = ready ] && break
+				sleep 1
+			done
 		done
-		h1=$(askN view workload tasks-db --tenant root/home --field instance.id) h2=$(askN view workload tasks --tenant root/home --field instance.id)
+		h1=$(askN view workload tasks-db --tenant root/home --field instance.generation) h2=$(askN view workload tasks --tenant root/home --field instance.generation)
 		addr=$(askN view workload tasks --tenant root/home --field address)
 		back=$(rootN "cd /run/oneapp-w00 && curl -fsS -m 20 -H @auth.h 'http://[$addr]:3456/api/v1/tasks/'\$(cat tid) | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[\"title\"])'; rm -rf /run/oneapp-w00" 2>&1)
 		facts="tasks-db as $(askN get workload tasks-db --tenant root/home --field user), $(askN view workload tasks-db --tenant root/home --field image_digest | cut -c1-40)...; tasks as $(askN get workload tasks --tenant root/home --field user), peak memory $(askN view workload tasks --tenant root/home --field memory_peak) bytes"
-		[ "$g1" != "$h1" ] && [ "$g2" != "$h2" ] || { echo "not both restarted: tasks-db $g1 -> $h1, tasks $g2 -> $h2"; return 1; }
+		# The class: the seed's one isolation class, and the sandboxes runsc runs on the node.
+		cls="isolation $(askN get workload tasks-db --tenant root/home --field isolation) and $(askN get workload tasks --tenant root/home --field isolation); runsc sandboxes on N: $(onN "ps -eo args= | grep -c ^runsc-sandbox")"
+		[ "$g1" != "$h1" ] && [ "$g2" != "$h2" ] || { echo "not both restarted: the generation of tasks-db $g1 -> $h1, of tasks $g2 -> $h2"; return 1; }
 		[ "$back" = "written from the node before a restart" ] || { echo "the task read back after the restarts: $back ($wr)"; return 1; }
-		echo "ok $wr; both restarted (new instances); $facts"
+		{
+			printf 'times: bundle built %s s, copied %s s, install %s s, install --data %s s; from apply, tasks-db ready %s s, tasks ready %s s (each with its first pull); apply --wait exited %s\n' \
+				"$(dt "$ta" "$tb")" "$(dt "$tb" "$tc")" "$(dt "$tc" "$td")" "$(dt "$td" "$te")" "$(dt "$tf" "$rdb")" "$(dt "$tf" "$rsv")" "$apc"
+			printf 'exits with a code that is not 0 in the agent'"'"'s journal, the first start and the restarts together (the server starts before its database answers and is started again): %s\n' "$(onN "sudo journalctl -u nextgen-agent --no-pager -o cat --since @$nst | grep -c '^exited .*: code [1-9]'")"
+			printf 'free -m on N with the application up:\n'
+			onN 'free -m'
+		} >"$T/w00-facts.txt"
+		echo "ok $wr; both restarted (generation of tasks-db $g1 -> $h1, of tasks $g2 -> $h2); $cls; $facts"
 	}
 	r=$(w00)
 	if [ "${r#ok }" != "$r" ]; then
 		say "   ${r#ok }"
+		sed 's/^/   /' "$T/w00-facts.txt"
 		say "   what the declaration had to say that the compose example does not (examples/tasks/app.ts):"
 		sed -n '/What this says that/,/^import/p' "$ROOT/examples/tasks/app.ts" | grep '^//   ' | sed 's|^//   |     |'
 		pass "W0.0 the application starts in the Sandbox class from the harness's own declaration: both workloads ready, a task written through its API from the node is read back after both workloads were restarted, and what the declaration had to say that the compose example does not is listed"
@@ -268,7 +306,9 @@ else
 	w01() {
 		[ "$(askN view workload tasks --tenant root/home --field ready 2>/dev/null)" = ready ] || { echo "the application from W0.0 is not ready on N"; return 1; }
 		mkdir -p "$T/w01" && cp "$OA/b" "$T/w01/b" && printf 'ONEAPP_D_SSH=%q\n' "$ONEAPP_D_SSH" >"$T/w01/m.env"
+		t0=$(now)
 		ONEAPP_SRC=$OA bash "$T/w01/b" --install >"$T/w01/install.out" 2>&1 || { echo "the browser's install on D: $(tail -2 "$T/w01/install.out")"; return 1; }
+		echo "the browser's install on D (b --install): $(dt "$t0" "$(now)") s" >"$T/w01/facts.txt"
 		gw=$(askN get gateway home --tenant root --field address)
 		askN authority root >"$T/w01/root.pem" 2>/dev/null
 		# hints/3.md, 3.1 to 3.3: the names, the root as a file, the root trusted.
@@ -299,7 +339,54 @@ else
 		say "     the redirect to the sign-in host was followed, and the cookies were kept per host by the browser itself; curl needs -L and a cookie file"
 		say "     the sign-in page loaded itself again (its meta refresh) and went on to the application with no command; curl fetches again only when told"
 		say "     the browser sent Sec-Fetch-Mode: navigate, which is what makes the gateway treat a request as a page load; curl sends Accept: text/html for it"
+		sed 's/^/   /' "$T/w01/facts.txt"
 		pass "W0.1 a headless browser on the device loads the private page by its name over HTTPS with no certificate warning, is shown a code, and reaches the application once the code is admitted; each thing a browser did that curl did not is listed"
+		# W0.1n, the root's name constraint in this browser (decision 10 rests on it; slice D's check).
+		# Two certificates signed by the same root through the test hook `nextgen authority test-sign`
+		# (scripts/first-cert.sh, 5.4), one for a name outside the cluster's domain and one inside it,
+		# each served by openssl on N on a port of its own; the device's browser, which trusts the
+		# root, loads each by its name. The outside name must be refused for the certificate and not
+		# for its name or its authority; the inside name, from the same kind of listener, must load.
+		# ONEAPP_BREAK=nc, the step's break: the outside listener's certificate is signed for an
+		# inside name, so the browser refuses it for its name, and the step must fail.
+		w01n() {
+			local outname=outside.example.com inname=inside.home.internal signout ro ri gw
+			gw=$(askN get gateway home --tenant root --field address)
+			[ -n "$gw" ] || { echo "no gateway address on N"; return 1; }
+			signout=$outname
+			[ "${ONEAPP_BREAK:-}" = nc ] && signout=nc-break.home.internal
+			rootN "set -e; t=/run/oneapp-nc; cat \$t/*.pid 2>/dev/null | xargs -r kill 2>/dev/null || true; rm -rf \$t; install -d -m 700 \$t \$t/out \$t/in
+				k=\$(sed -n 's/^NEXTGEN_SECRET_KEY=//p' /etc/nextgen/server.env) # the key the server is started with
+				NEXTGEN_TEST_HOOKS=1 nextgen authority test-sign --dir /var/lib/nextgen/server --secret-key \$k --domain home.internal --name $signout --out \$t/out
+				NEXTGEN_TEST_HOOKS=1 nextgen authority test-sign --dir /var/lib/nextgen/server --secret-key \$k --domain home.internal --name $inname --out \$t/in
+				(cd \$t/out && exec openssl s_server -quiet -accept 8443 -cert chain.pem -key key.pem -www </dev/null >/dev/null 2>&1) &
+				echo \$! > \$t/out.pid
+				(cd \$t/in && exec openssl s_server -quiet -accept 8444 -cert chain.pem -key key.pem -www </dev/null >/dev/null 2>&1) &
+				echo \$! > \$t/in.pid
+				sleep 1" >"$T/w01/nc-sign.txt" 2>&1 || { echo "the test hook or openssl on N: $(tail -2 "$T/w01/nc-sign.txt" | tr '\n' ' ')"; return 1; }
+			onD "grep -q ' $outname ' /etc/hosts || echo '$gw $outname $inname ' | sudo tee -a /etc/hosts >/dev/null" || return 1
+			ro=$(bash "$T/w01/b" --harness trace "https://$outname:8443/" 2>&1)
+			ri=$(bash "$T/w01/b" --harness trace "https://$inname:8444/" 2>&1)
+			rootN "cat /run/oneapp-nc/*.pid 2>/dev/null | xargs -r kill 2>/dev/null; rm -rf /run/oneapp-nc" >/dev/null 2>&1
+			printf '%s\n' "$ro" >"$T/w01/nc-out.txt"
+			printf '%s\n' "$ri" >"$T/w01/nc-in.txt"
+			eo=$(printf '%s\n' "$ro" | sed -n 's/^the browser did not load the page: \(ERR_[A-Z_]*\).*/\1/p' | head -1)
+			ei=$(printf '%s\n' "$ri" | sed -n 's/^the browser did not load the page: //p' | head -1)
+			[ -z "$ei" ] && printf '%s\n' "$ri" | grep -q '^response 200 GET' || { echo "the inside name, $inname, did not load: ${ei:-no 200}"; return 1; }
+			case $eo in
+			"") echo "THE BROWSER LOADED $outname, a name outside the root's constraint: $(printf '%s\n' "$ro" | grep '^response' | head -1)"; return 1 ;;
+			ERR_CERT_COMMON_NAME_INVALID | ERR_CERT_AUTHORITY_INVALID) echo "$outname was refused for another reason than the constraint: $eo"; return 1 ;;
+			ERR_CERT_*) echo "ok $outname refused: $eo; $inname, signed by the same root and served the same way, loaded (200)" ;;
+			*) echo "$outname was not loaded, but not for its certificate: $eo"; return 1 ;;
+			esac
+		}
+		r=$(w01n)
+		if [ "${r#ok }" != "$r" ]; then
+			say "   ${r#ok }"
+			pass "W0.1n the device's browser refuses a certificate the cluster's root signed for a name outside its domain, and loads one it signed for a name inside it"
+		else
+			fail "W0.1n $r"
+		fi
 	else
 		fail "W0.1 $r"
 	fi

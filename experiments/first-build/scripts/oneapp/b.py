@@ -283,15 +283,17 @@ def verb_wait_at(page, url, seconds):
     (the sign-in page's) is what moves it. Print how long it took and where the page is."""
     t0 = time.time()
     want = origin(url)
-    while time.time() - t0 < seconds:
-        if page.url.startswith(want):
-            settle(page)
-            print("the page went on by itself to %s after %.0f s" % (page.url, time.time() - t0))
-            show(page)
-            return 0
-        time.sleep(0.5)
-    print("the page is still at %s after %d s" % (page.url, seconds))
-    return 1
+    # Playwright's sync API takes in the page's events only inside its own calls, so a
+    # time.sleep loop would read a stale page.url forever: wait_for_url waits inside one.
+    try:
+        page.wait_for_url(lambda u: u.startswith(want), timeout=seconds * 1000, wait_until="commit")
+    except Exception:
+        print("the page is still at %s after %d s" % (page.url, seconds))
+        return 1
+    settle(page)
+    print("the page went on by itself to %s after %.0f s" % (page.url, time.time() - t0))
+    show(page)
+    return 0
 
 
 def verb_stop():

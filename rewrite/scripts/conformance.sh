@@ -7,7 +7,7 @@
 # `ngd`. TAGS is the runner's -tags list, passed through: the default is C1's target,
 # core,kinds,history,plan,requests. CASES_DIR defaults to experiments/conformance/cases beside
 # this tree, or $CASES. It makes the root token with `ngd token add`, starts ngd on a free
-# loopback port from 47900 to 47999, runs the cases through the HTTP API only, and stops the
+# loopback port from 27900 to 27999, runs the cases through the HTTP API only, and stops the
 # ngd it started, by its process id. A case's own tokens go through `ngd token` too, by the
 # runner's -token-cmd. The last line is CONFORMANCE PASS n/n or CONFORMANCE FAIL p/n.
 #
@@ -70,10 +70,10 @@ exec "$NGD" token "\$op" "$TOKENS" "\$@"
 TOK
 chmod +x "$WORK/tokens.sh"
 
-# Free loopback ports from 47900 to 47999: the first for the runner, the second for ngd behind
+# Free loopback ports from 27900 to 27999: the first for the runner, the second for ngd behind
 # the kill proxy.
 free_port() {
-	for p in $(seq 47900 47999); do
+	for p in $(seq 27900 27999); do
 		[ "$p" = "${1:-}" ] && continue
 		if ! (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then
 			echo "$p"
@@ -82,14 +82,14 @@ free_port() {
 	done
 }
 PORT=$(free_port)
-[ -n "$PORT" ] || die "no free port from 47900 to 47999"
+[ -n "$PORT" ] || die "no free port from 27900 to 27999"
 STORE=memory
 [ "$MODE" = memory ] || STORE=$WORK/store
 started=$SECONDS
 
 if [ "$MODE" = kill ]; then
 	INNER=$(free_port "$PORT")
-	[ -n "$INNER" ] || die "no second free port from 47900 to 47999"
+	[ -n "$INNER" ] || die "no second free port from 27900 to 27999"
 	"$HARNESS" kill-proxy -listen "127.0.0.1:$PORT" -upstream "127.0.0.1:$INNER" -token-file "$WORK/token" \
 		-out "$WORK/ngd.out" -err "$WORK/ngd.err" -- \
 		"$NGD" --store "$STORE" --listen "127.0.0.1:$INNER" --tokens "$TOKENS" >"$WORK/proxy.out" 2>"$WORK/kills.log" &

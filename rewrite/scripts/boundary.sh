@@ -3,7 +3,7 @@
 #
 # Usage: NGD=path/to/ngd [STORE=memory|disk] scripts/boundary.sh
 #
-# Starts ngd on a free port from 47900 to 47999, on the memory store or, with STORE=disk, on
+# Starts ngd on a free port from 27900 to 27999, on the memory store or, with STORE=disk, on
 # `--store DIR` in a new folder; makes a root token and
 # tokens below the root, writes two sibling tenants with objects in each, then tries:
 #
@@ -45,13 +45,13 @@ chmod 600 "$TOKENS"
 ROOT_TOKEN=$("$NGD" token add "$TOKENS" probe-root admin root never | tail -1) || die "ngd token add"
 
 PORT=""
-for p in $(seq 47900 47999); do
+for p in $(seq 27900 27999); do
 	if ! (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then
 		PORT=$p
 		break
 	fi
 done
-[ -n "$PORT" ] || die "no free port from 47900 to 47999"
+[ -n "$PORT" ] || die "no free port from 27900 to 27999"
 case "${STORE:-memory}" in
 memory) STORE_ARG=memory ;;
 disk) STORE_ARG=$WORK/store ;;

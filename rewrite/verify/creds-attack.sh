@@ -3,7 +3,7 @@
 #
 # Usage: NGD=path/to/ngd verify/creds-attack.sh
 #
-# Starts ngd on the memory store on a free port from 47700 to 47799 and tries, each printed
+# Starts ngd on the memory store on a free port from 27700 to 27799 and tries, each printed
 # as "ok", "FAIL" (the claim broke) or "note" (printed for the report, not judged):
 #
 #   M. the index a tenant is shown, as a count of every tenant's writes; a token's own actor
@@ -33,7 +33,7 @@ TOKENS=$WORK/tokens
 chmod 600 "$TOKENS"
 ROOT_TOKEN=$("$NGD" token add "$TOKENS" probe-root admin root never | tail -1) || die "ngd token add"
 PORT=""
-for p in $(seq 47700 47799); do
+for p in $(seq 27700 27799); do
 	if ! (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then
 		PORT=$p
 		break

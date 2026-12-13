@@ -64,7 +64,7 @@
 #            [--port P] [--seconds 3] [--fill N] [--ngstore PATH] [--loadgen PATH]
 #            [--host SSH_TARGET --power-off CMD [--after S] [--host-wait 600]]
 # NGSTORE and LOADGEN in the environment stand for --ngstore and --loadgen. DIR is removed first.
-# The port is the first free one from 47800 to 47899 unless --port names one. --rounds is the
+# The port is the first free one from 27800 to 27899 unless --port names one. --rounds is the
 # number of kill rounds (kill, default 20) or of kill rounds between two steps (damage and
 # snapshot, default 2).
 set -uo pipefail
@@ -195,7 +195,7 @@ done
 
 free_port() {
     local p
-    for p in $(seq 47800 47899); do
+    for p in $(seq 27800 27899); do
         if ! (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then
             echo "$p"
             return 0
@@ -223,7 +223,7 @@ else
     rm -rf "$DATA"
     mkdir -p "$DATA/acks" || { echo "fault-one: cannot make $DATA"; echo "FAIL"; exit 2; }
     if [ -z "$PORT" ]; then
-        PORT=$(free_port) || fail "no free port from 47800 to 47899"
+        PORT=$(free_port) || fail "no free port from 27800 to 27899"
     fi
     ACTOR=$(hex16)
     TENANT=$(hex16)

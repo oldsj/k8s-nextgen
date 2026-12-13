@@ -11,7 +11,7 @@
 #     --out FILE         append each figure to FILE as it is taken, so a cut loses nothing
 #   GO names the go command (default: go on the PATH).
 #
-# Linux only (it reads /proc). Both servers listen on 127.0.0.1, ports 47900 to 47999, on a
+# Linux only (it reads /proc). Both servers listen on 127.0.0.1, ports 27900 to 27999, on a
 # store on disk in a fresh folder, and are stopped by their process id. One client for both:
 # the conformance runner (experiments/conformance) and scripts/harness, which speak only the
 # HTTP API. Each figure is one run. For each build it takes:
@@ -111,7 +111,7 @@ rss() {
         "/proc/$1/status" 2>/dev/null
 }
 free_port() {
-    for p in $(seq 47900 47999); do
+    for p in $(seq 27900 27999); do
         [ "$p" = "${1:-}" ] && continue
         (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null || { echo "$p"; return; }
     done
@@ -219,7 +219,7 @@ serve() {
     local kind=$1 dir=$2 clients=${3:-0}
     mkdir -p "$dir/cp"
     PORT=$(free_port)
-    [ -n "$PORT" ] || fail "no free port from 47900 to 47999"
+    [ -n "$PORT" ] || fail "no free port from 27900 to 27999"
     TOKENS32=$dir/tokens32
     : >"$TOKENS32"
     if [ "$kind" = go ]; then

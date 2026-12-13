@@ -148,8 +148,14 @@ func Plan(args []string) int {
 	wf := newWriteFlags(fs)
 	wf.evalTime, wf.evalMemory = evalFlags(fs)
 	if _, err := wf.parse(fs, args); err != nil || *wf.file == "" || *wf.tenant == "" {
-		return wf.usage("plan", err, "usage: plan -f FILE --tenant T")
+		return wf.usage("plan", err, "usage: plan -f FILE --tenant T (apply -f FILE --tenant T --plan prints the same)")
 	}
+	return planOnly(wf)
+}
+
+// planOnly is plan once its flags are read: what plan -f and apply --plan print, and their exit
+// status. It writes nothing.
+func planOnly(wf writeFlags) int {
 	if isSource(*wf.file) {
 		return planSource(wf)
 	}
@@ -283,11 +289,27 @@ func Apply(args []string) int {
 	wf.evalTime, wf.evalMemory = evalFlags(fs)
 	waitF := fs.Bool("wait", false, "wait for each outcome, as when standard output is a terminal")
 	noWait := fs.Bool("no-wait", false, "return at the commit, as when standard output is not a terminal")
+	planF := fs.Bool("plan", false, "print what nextgen plan -f FILE prints with the same arguments, exit as it does, and write nothing")
 	recov := fs.Bool("recover", false, "a saved file applied to a fresh store: each backed-up volume is made from its newest backup, and each workload --run does not name is held (recover.go)")
 	var run runNames
 	fs.Var(&run, "run", "with --recover, a workload that starts; once for each")
-	const use = "usage:apply -f FILE --tenant T [--request-id ID] [--wait|--no-wait] [--recover [--run NAME]...] | apply --approval A --tenant T [--request-id ID] [--wait|--no-wait]; " + ApplyExits
-	if _, err := wf.parse(fs, args); err != nil || *wf.tenant == "" || (*wf.file == "") == (*wf.approval == "") ||
+	const use = "usage:apply -f FILE --tenant T [--request-id ID] [--wait|--no-wait] [--recover [--run NAME]...] | apply -f FILE --tenant T --plan | apply --approval A --tenant T [--request-id ID] [--wait|--no-wait]; " + ApplyExits
+	_, err := wf.parse(fs, args)
+	if err == nil && *planF {
+		// The plan alone, by plan -f's own code: the same output and the same exit.
+		switch {
+		case *waitF || *noWait:
+			return usageErr("apply", "--plan writes nothing, so there is nothing to wait for: leave out --wait and --no-wait")
+		case *recov || len(run) > 0:
+			return usageErr("apply", "--plan does not take --recover or --run: apply --recover prints its plan before it writes")
+		case *wf.approval != "":
+			return usageErr("apply", "--plan takes -f FILE, not --approval: plan -f the file the approval was made from")
+		case *wf.file == "" || *wf.tenant == "":
+			return usageErr("apply", "usage: apply -f FILE --tenant T --plan")
+		}
+		return planOnly(wf)
+	}
+	if err != nil || *wf.tenant == "" || (*wf.file == "") == (*wf.approval == "") ||
 		(*recov && (*wf.file == "" || isSource(*wf.file))) || (len(run) > 0 && !*recov) {
 		return wf.usage("apply", err, use+"; --recover reads a changeset as JSON (nextgen evaluate prints a source file's)")
 	}

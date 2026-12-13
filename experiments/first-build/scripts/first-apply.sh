@@ -13,7 +13,7 @@
 # on start (exit:1), a server on IPv4 only (listen4:8080) and one that is slow to be ready
 # (late:60s). 8.7's mends is not ready for 3 s after each start (late:3s), and `fake exit`
 # ends its first start before that. No machine, no VM. It needs bash 3.2 and python3 (for one
-# pseudo-terminal); it prints a PASS line for each of 8.1 to 8.7 and on any failure prints the
+# pseudo-terminal); it prints a PASS line for each of 8.1 to 8.8 and on any failure prints the
 # step and exits 1.
 #
 # What it relies on from nextgen:
@@ -28,6 +28,9 @@
 #     took N starts" or "  workload NAME still exits on start after its ready_within (D)";
 #   - `fake exit --dir DIR --workload NAME --code 1`: the fake node's process for NAME exits now;
 #   - `apply` with no arguments: the usage, naming the exit codes;
+#   - `apply -f FILE --plan` (8.8): the output and exit of `plan -f FILE`, and no write;
+#     beside --wait or --no-wait "--plan writes nothing, so there is nothing to wait for";
+#     `status --field last`, `get workload NAME --field env`;
 #   - `view workload NAME --field outcome.state`, `get workload NAME --field changeset`.
 set -u
 
@@ -260,6 +263,38 @@ need "help: the process ends before it is ready"
 say "every start exited: apply --wait ended 5 with R0102 after $el s, past the ready_within of 4 s"
 say "PASS 8.7 a start that exits on start is waited past inside ready_within: the next start ready ends converged with exit 0; every start exiting ends 5 with R0102 once ready_within has passed"
 
+step "8.8 apply --plan writes nothing"
+# A change seen before it is made: apply --plan prints what plan -f prints with the same
+# arguments, exits as it does, and leaves the store's index where it was. One change that plans
+# clean and one that is rejected; then --wait and --no-wait beside --plan are refused.
+nx 0 get workload quiet --tenant "$T" --field env
+ENV0=$OUT
+workload quiet ',"env":{"A":"3"}' >/dev/null
+for want in 0 2; do
+	[ "$want" = 2 ] && workload quiet ',"no_such_field":1' >/dev/null
+	nx 0 status --field last
+	I0=$OUT
+	nx "$want" plan -f "$WORK/quiet.json" --tenant "$T"
+	PLANNED=$OUT
+	nx any apply -f "$WORK/quiet.json" --tenant "$T" --plan
+	APPLIED=$OUT APPLIEDCODE=$CODE
+	nx 0 status --field last
+	[ "$OUT" = "$I0" ] || fail "apply --plan moved the store's index from $I0 to $OUT; it printed: $APPLIED"
+	OUT=$APPLIED
+	[ "$APPLIEDCODE" = "$want" ] || fail "apply --plan exited $APPLIEDCODE where plan -f exited $want: $OUT"
+	[ "$OUT" = "$PLANNED" ] || fail "apply --plan printed what plan -f did not: plan -f printed: $PLANNED; apply --plan printed: $OUT"
+	say "exit $want: apply --plan printed what plan -f printed, and the index stayed at $I0:"
+	say "$OUT" | sed 's/^/  | /'
+done
+nx 0 get workload quiet --tenant "$T" --field env
+[ "$OUT" = "$ENV0" ] || fail "workload quiet's env is $OUT after apply --plan, want $ENV0"
+for f in --wait --no-wait; do
+	nx 1 apply -f "$WORK/quiet.json" --tenant "$T" --plan $f
+	need "--plan writes nothing, so there is nothing to wait for" "apply --plan $f"
+done
+say "with --wait or with --no-wait: refused, and the refusal says why"
+say "PASS 8.8 apply --plan prints what plan -f prints and exits as it does, writes nothing, and refuses --wait and --no-wait"
+
 PASSED=1
 say ""
-say "first-apply.sh: 8.1 to 8.7 passed"
+say "first-apply.sh: 8.1 to 8.8 passed"

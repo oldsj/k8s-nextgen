@@ -99,6 +99,8 @@ Apply it, and wait:
 sudo nextgen apply -f tasks/tasks.ts --tenant root/home --wait
 ```
 
+With `--plan` in place of `--wait`, apply prints the plan, the same as `nextgen plan -f` with the same arguments, and writes nothing; it has run against a stand-in node only.
+
 The plan names the five objects. Until a backup target is declared (section 4), it warns for each volume, `warning[W0302]`, that its data will be on one disk only. On the test machine, from the apply, Postgres was ready in 19.4 s and the server in 28.4 s, each with its image's first pull, one run.
 
 The server starts before Postgres answers, prints `Could not connect to db` and exits 1. That is R0102, a process that exits before it was ever ready. The node starts it again after its backoff; on the test machine it was ready about ten seconds after Postgres, with nothing done. On that run, before apply could ride it out, `apply --wait` ended at that first exit with `not converged` and exit 5, a failure that was not one.
@@ -227,21 +229,27 @@ The cluster's sign-in only lets a member's browser reach the application. Vikunj
 ## 6. Change a setting
 
 > **Ran on a real machine:** nothing of this section, for this application.
-> **Only against a stand-in node:** a plan that names each changed environment value, and `apply --wait` counting readiness from the generation the change placed.
+> **Only against a stand-in node:** a plan that names each changed environment value, `apply --plan`, and `apply --wait` counting readiness from the generation the change placed.
 > **Not yet one command:** nothing.
 
-Once your account is made, close registration. In `tasks/app.ts`, change the line `VIKUNJA_SERVICE_ENABLEREGISTRATION: "true",` to `"false"`, with any editor, and apply the file again:
+Once your account is made, close registration. In `tasks/app.ts`, change the line `VIKUNJA_SERVICE_ENABLEREGISTRATION: "true",` to `"false"`, with any editor. See what would change, with nothing written:
+
+```sh
+sudo nextgen apply -f tasks/tasks.ts --tenant root/home --plan
+```
+
+The plan prints, under `workload tasks`, the value that changed, its old and its new value, and its effect: `restart`, which stops the instance and starts it again, as its next generation, on the same node and the same volume. Then apply it:
 
 ```sh
 sudo nextgen apply -f tasks/tasks.ts --tenant root/home --wait
 ```
 
-The plan prints, under `workload tasks`, the value that changed, its old and its new value, and its effect: `restart`, which stops the instance and starts it again, as its next generation, on the same node and the same volume. Apply then waits for that generation: `generation N, placed by this change, started`, then ready.
+It prints the same plan, commits, and waits for that generation: `generation N, placed by this change, started`, then ready.
 
 ## 7. Upgrade
 
 > **Ran on a real machine:** pulling a new image before the running instance is stopped, with a small page and a volume, not this application, one run: through an image change the page did not answer for 1.7 s, and for 4.9 s before this release. An image that cannot be pulled, one run, as below. `skopeo inspect` of Vikunja 2.8.0.
-> **Only against a stand-in node:** the plan's two digests.
+> **Only against a stand-in node:** the plan's two digests, and `apply --plan`.
 > **Not yet one command:** nothing. Not run: this application upgraded from 2.7.1 to 2.8.0, with the database migration its server makes at its first start.
 
 The new release's digest, from the registry, on the cluster's machine (install added `skopeo`):
@@ -250,13 +258,14 @@ The new release's digest, from the registry, on the cluster's machine (install a
 skopeo inspect --no-tags docker://docker.io/vikunja/vikunja:2.8.0 --format '{{.Digest}}'
 ```
 
-`tasks/images.json` holds that digest as `upgraded`, and `tasks/tasks-upgraded.ts` declares the application with it. Apply it:
+`tasks/images.json` holds that digest as `upgraded`, and `tasks/tasks-upgraded.ts` declares the application with it. See the change first, then apply it:
 
 ```sh
+sudo nextgen apply -f tasks/tasks-upgraded.ts --tenant root/home --plan
 sudo nextgen apply -f tasks/tasks-upgraded.ts --tenant root/home --wait
 ```
 
-The plan prints the old digest and the new one, and says what a tag does not record. The node then prepares the new instance beside the running one: it checks the secrets and files, pulls and unpacks the image, and checks the user. Only then is the running one asked to stop, and the new one starts on the volume once the old one has ended, so one instance at a time writes to it. The application does not answer during that hand-over, not during the pull. An independent check of the hand-over found that a generation replaced or held just as it took over could still start on the volume for a moment, with never two writers; that is fixed in this release.
+The plan prints the old digest and the new one, and says what a tag does not record. On the apply, the node then prepares the new instance beside the running one: it checks the secrets and files, pulls and unpacks the image, and checks the user. Only then is the running one asked to stop, and the new one starts on the volume once the old one has ended, so one instance at a time writes to it. The application does not answer during that hand-over, not during the pull. An independent check of the hand-over found that a generation replaced or held just as it took over could still start on the volume for a moment, with never two writers; that is fixed in this release.
 
 When the image cannot be pulled, R0101 opens and `apply --wait` ends with exit 5. The old instance answers while the pull fails, and is stopped after it, as before this release, so the application is down until you apply a digest that pulls, such as `tasks/tasks.ts` again.
 
@@ -295,8 +304,8 @@ A password you choose by hand with `secret set` that has the shape of a Postgres
 ## 9. When it is broken
 
 > **Ran on a real machine:** `view workload` and `nextgen problems` for this application, one run each.
-> **Only against a stand-in node:** nothing here.
-> **Not yet one command:** nothing. `explain` and `logs` have run in the build's other scripts, not on this application.
+> **Only against a stand-in node:** `changesets`, `diff` and `plan -f` finding a removed call, below, one run.
+> **Not yet one command:** a diagnosis for a declared call that a changeset removed. `explain` and `logs` have run in the build's other scripts, not on this application.
 
 What is wrong now, in the tenant:
 
@@ -323,6 +332,33 @@ Every field of where it stands, the instance, its generation, its node, ready or
 ```sh
 sudo nextgen view workload tasks --tenant root/home
 ```
+
+**What changed, and who changed it.** Every changeset written to the tenant, oldest first, one line each: its identifier, the index it was committed at, how many changes it made, and by whom:
+
+```sh
+sudo nextgen changesets --tenant root/home
+```
+
+What changed between two of those indexes, object by object and field by field, old value and new, in the plan's form:
+
+```sh
+sudo nextgen diff --from INDEX --to INDEX --tenant root/home
+```
+
+To see a change someone else made since you last applied, plan your own declaration against what runs: whatever the plan would change back is a change you did not make. Against a stand-in node, after a changeset removed the server's call to the database, `diff` across that changeset printed, in part:
+
+```text
+~ workload tasks 01a26fa3-956c-7188-a1f4-0c90269c62b0
+    calls (field 4): ["tasks-db"] -> []
+```
+
+and `plan -f` of the declaration that declares the call:
+
+```text
+    calls (field 4): [] -> ["tasks-db"]    live: applies without a restart
+```
+
+A call removed by a changeset opens no diagnosis today: the server can no longer reach the database, and `nextgen problems` does not name the call. Applying your declaration again puts the call back.
 
 ## 10. Bring back yesterday
 

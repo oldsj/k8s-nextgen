@@ -2563,3 +2563,64 @@ Minutes are the commands' own time and Thinking the time between them, by the sc
 **Not verified.** One walk, one agent, one machine size. The walker's notes were read by the supervisor and not checked line by line against the recorded steps. A person has not walked it.
 
 **For the next fixes, in the order the walk suggests:** a way to take a backup now and a sensible default period for an application's volumes; `plan`, `changesets` and `diff` on the page, or `apply --plan`; a diagnosis for a declared call that is gone; a restore that says which objects it does not bring back.
+
+## Build log: apply --plan, and the page's commands for what changed
+
+The second walk's first friction: both walkers looked for a way to see a change before making it, and `apply --plan` was a usage error, while `secret generate` and `volume restore` take `--plan` and a declaration needed `nextgen plan -f`. And the page's troubleshooting named `problems`, `explain`, `logs` and `view`, not `changesets`, `diff` or `plan`, which alone found task 8's removed call. Built on `1aea6b3`, release 12, on the laptop only. No seed, protocol, kind, field, diagnosis code or `release.Version` changed.
+
+### What was built
+
+- **`nextgen apply -f FILE --tenant T --plan`** (`internal/cli/write.go`). Plan's body after its flags are read is now `planOnly`, and both `plan -f` and `apply --plan` call it with the same parsed flags, so the output and the exit status are the same by construction: 0, 2 when anything is rejected, 1 on an error. Nothing is written, and `NEXTGEN_APPLY_WAIT` is not read. Beside `--wait` or `--no-wait` it is a usage error, exit 1: `--plan writes nothing, so there is nothing to wait for: leave out --wait and --no-wait`. Beside `--recover` or `--run`, and beside `--approval`, also a usage error that says why.
+- **The usage text** (`cmd/nextgen/main.go`, and apply's and plan's own usage lines). Plan's line ends `(the same as apply -f FILE --tenant T --plan)`; apply's names `apply -f FILE --tenant T --plan (prints what plan -f prints, writes nothing)`.
+- **8.8 in `scripts/first-apply.sh`.** Against the fake node, after 8.7: a change that plans clean (exit 0) and one that is rejected (an unknown field, P0103, exit 2). For each, `status --field last`, then `plan -f`, then `apply --plan` with the same arguments, then `status --field last` again: the index must not have moved, the exit must be plan's, and the output must equal plan's byte for byte. Then the workload's `env` must be as it was, and `--plan --wait` and `--plan --no-wait` must each exit 1 with the reason.
+- **`docs/an-application.md`.** Section 2: one sentence, under the first apply, that `--plan` in place of `--wait` prints the same plan as `plan -f` and writes nothing. Sections 6 and 7: the plan shown with `--plan` before the apply, and each box names `apply --plan` as run against a stand-in only. Section 9 gains "What changed, and who changed it": `nextgen changesets` (each changeset, oldest first: identifier, index, number of changes, by whom), `nextgen diff --from INDEX --to INDEX` (what changed, field by field, in the plan's form), and `plan -f` of your own declaration as the way to see a change someone else made, with a removed call as the example, in three lines of output from one run against a fake node. It says that a call removed by a changeset opens no diagnosis today; section 9's box names that as not yet built. Section 10 is not touched.
+
+### Differences from the brief
+
+- `cmd/nextgen/main.go` is outside `internal/cli`. Its two lines changed are apply's and plan's usage text, which the brief asks for; nothing else in it changed.
+- The brief asked for a refusal beside `--wait` and `--no-wait`. `--recover`, `--run` and `--approval` beside `--plan` are refused too, since `plan -f` takes none of them and falling through to the apply would write.
+
+### Results, with the commands
+
+On the laptop (Darwin arm64), each once unless said, with `NEXTGEN` unset; the scripts under the `laptop-timed` lock:
+
+- `bash scripts/first-apply.sh`, twice, before the break and after it was restored: `PASS 8.1` to `PASS 8.8`, `first-apply.sh: 8.1 to 8.8 passed`. 8.8's lines: `exit 0: apply --plan printed what plan -f printed, and the index stayed at 77`, the same for `exit 2`, and `with --wait or with --no-wait: refused, and the refusal says why`.
+- `bash scripts/one-application.sh X`: `PASS X.1`, `PASS X.3`, `PASS X.2`, `PASS one application: groups X`.
+- `scripts/precheck.sh scripts/first-apply.sh`: `vet passed`, `imports passed`, `stage1 passed`, `stage1-symlink passed`, `first-apply passed`, `PRECHECK PASS (logs removed)`.
+- `go test ./internal/cli/ ./cmd/nextgen/`: no test files in either.
+- `nextgen debug seed --check`: `ok sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b`. `nextgen debug protocol --check`: `ok sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92`.
+- `gofmt -l cmd internal` printed nothing; `shellcheck -S warning scripts/first-apply.sh` passed.
+- The page's example, a scratch script not kept: a server and a fake node on the laptop, two workloads shaped like the application's, the server's call removed by a second changeset. `changesets` listed both, at 1.9 and 1.14; `diff --from 1.9 --to 1.14` printed `calls (field 4): ["tasks-db"] -> []`; `plan -f` of the first file printed `calls (field 4): [] -> ["tasks-db"]    live: applies without a restart`; `problems` printed `no problems in root/home: no diagnosis is open`.
+
+### The break
+
+`return planOnly(wf)` taken out of apply's `--plan` branch, so `--plan` falls through to the apply. 8.8 fails on the index:
+
+```text
+FAIL in step "8.8 apply --plan writes nothing": apply --plan moved the store's index from 77 to 79; it printed: committed at index 1.78
+```
+
+Restored, and `first-apply.sh` passed 8.1 to 8.8 again.
+
+### New: for the owner to overturn
+
+1. **Code.** `apply --plan` is `plan -f` by the same function, so it takes plan's flags only: `--recover`, `--run` and `--approval` beside it are refused, where a plan of a recovery could have been offered.
+2. **Code.** `apply --plan` does not read `NEXTGEN_APPLY_WAIT`, so a script that sets it can still plan.
+3. **Design.** Sections 6 and 7 show the plan as a command of its own before the apply, though `apply --wait` prints the same plan before it commits.
+
+### Not verified
+
+- `apply --plan` of a TypeScript source file: it takes the same `planSource` path as `plan -f`, and 8.8 runs a JSON changeset only.
+- Any of it on a real machine, or by a walker.
+- The index check rests on the fake node and the controllers writing nothing during the step; it held in three runs.
+- The page's example output is from a JSON declaration, not from `tasks/tasks.ts`.
+
+### For the documents
+
+- The glossary and the ADRs need nothing: `apply --plan` is a second name for planning, not a new term.
+- The feature-table sentence: a change can be seen before it is made with `apply --plan`, which prints what `plan -f` prints and writes nothing, and the application page names `changesets`, `diff` and `plan -f` for what changed and who changed it; on a laptop only.
+
+### Invariants the step proves
+
+- `apply --plan` leaves the store's index where it was, for a clean plan and for a rejected one.
+- Its output and exit status equal `plan -f`'s with the same arguments.

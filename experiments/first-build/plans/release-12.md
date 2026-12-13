@@ -1793,3 +1793,165 @@ finalize written at index 1.43: cluster version 12
 ### The feature-table sentence
 
 "One script rehearses the standing install's raise from release 11 to release 12 on a test machine. The store is brought forward in one finalize entry, Postgres's data are kept, no instance is started again, and the node makes no device, table or socket for the path between nodes. After a reboot and an agent restart, every instance is back with no manual step."
+
+## Build log: the last run on two machines
+
+Release 12's last demonstration of two nodes, on two real test machines, from the tree as "One application, a fix: install --data reads what it claims before it writes" left it. Nothing was built and nothing in the tree changed but this log: both scripts passed whole as they stand. Three things had not met a machine. `scripts/second-node.sh` had not run since its work folder, its cut table and its marker were renamed `nextgen-second` at its merge. X.2 of `scripts/second-disagree.sh` had been changed, on a laptop only, to need each agent's line that the tunnel is cut and its line that the handshake is back, and that line had never run on a kernel. And slice U moved the agent's order at an image change since "Build log: D". After this run the two-node work stops.
+
+### What was run
+
+- **The machines.** Two fresh test machines made for the run: Ubuntu 24.04.5, amd64, 2 GiB, 2 CPUs, a 20 GiB disk, one network on which they reach each other directly, passwordless sudo, nothing of nextgen on them. `tcpdump` and `nft` came with the image; nothing else was installed. They were set up as "Build log: D" says its machines were.
+- **Three runs on the same two machines,** each once: `second-node.sh` whole; then `second-disagree.sh` whole, on the machines as 7.2 left them; then the break, `second-disagree.sh` whole again, on the machines cleaned by the install's own removal (`install remove` on the second, `install remove --purge` on the first, the work folder removed). The machines were deleted after the break.
+- **No file changed** but `plans/release-12.md`, by this log. No script needed a fix: the rename's names ran as they are, and 7.2 found nothing left on either machine, so the trap, the cut and the clean-up use the new names throughout.
+
+### Differences from the brief, and why
+
+- **The break ran as the whole script,** with the bundle built from the broken tree, so that `install` put the broken binary on both machines, as the brief's "rebuilt and installed on both" asks, rather than a binary swapped onto a running pair.
+- **The machines were not made again between runs.** They were cleaned by 7.2 and by `install remove`, and each script's own check found them fresh. Each agent's journal from the earlier runs stayed on the machine; X.2 reads only the lines from its own cut on, so an earlier run's line does not count.
+
+### Pins
+
+Unmoved. On this tree, from a build of `cmd/nextgen`:
+
+```text
+$ nextgen debug seed --check
+ok sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b
+$ nextgen debug protocol --check
+ok sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92
+```
+
+### Results
+
+From `experiments/first-build`, with `NEXTGEN` unset:
+
+```sh
+SECOND_NODE_A_SSH=<first machine> SECOND_NODE_B_SSH=<second machine> SECOND_NODE_SSH_CONFIG=<file> \
+  SECOND_NODE_START_A=<command> SECOND_NODE_START_B=<command> TMPDIR=<folder> bash scripts/second-node.sh
+NODEPATH_A_SSH=<first machine> NODEPATH_B_SSH=<second machine> NODEPATH_SSH_CONFIG=<file> TMPDIR=<folder> bash scripts/second-disagree.sh
+```
+
+`scripts/second-node.sh`, exit 0, in about 14 minutes:
+
+```text
+PASS 1.1 install node node-2 writes one file, installs wireguard-tools, and says what a second machine does not give and that the path is below the crypto baseline
+PASS 1.2 install --join on the second machine: node-2 is enrolled, and nextgen node node-2 shows the key and endpoint it published
+PASS 2.1 a page that declares cut_off replace-now runs on node-2, and apply --wait says so
+PASS 2.2 a page that says nothing runs on node-2; its plan says it stays if its node is silent, and names the line
+PASS 3.1 the replace-now page answers at its name through the gateway on the first machine
+PASS 3.2 a capture between the machines holds only the node link and the path; the page's marker is in none of it
+PASS 4.1 two tenants, one instance of each on each machine: a call declared inside a tenant crosses by name; the same tenant's instance with no call, and the other tenant's, reach nothing across
+PASS 4.2 the three checks, with both agents stopped: each, with the other two opened by hand, drops an undeclared call alone, named by its counter; the agents started again load their rules again
+PASS 4.3 outside naming the other machine's address: nothing reaches it with nothing declared; it is reached, and listed in the plan, when declared
+PASS 5.1 what-if node node-2 silent names the replace-now page as placed again on node-1, and the other page as staying
+PASS 5.2 the second machine is switched off: the replace-now page answers again within 90 s, from node-1, with the seconds printed and the pull apart; the other page does not answer, and R0117 names node-2 and the line
+PASS 5.3 what was decided is what 5.1 predicted
+PASS 5.4 the second machine is switched on: node-2 rejoins on a new boot and runs no copy of the replace-now page; the other page answers again from node-2
+PASS 5.5 a third page, replace-now, on node-2; the machines cut off from each other for 60 s, both up: it is placed again on node-1 while node-2's copy runs on; when the cut ends, node-2 is sent no copy and stops it within 45 s, and one execution is left; no packet from node-2's copy reached an instance on node-1
+PASS 6.1 the first machine reboots: every page answers with no command, and nothing was placed again; where each runs is printed
+PASS 6.2 with the first machine off, nothing answers, and the script says so: that is lose-the-machine's
+PASS 7.1 the section of getting-started.md walked by the measurement: steps, guesses and minutes against eight, twelve and none
+PASS 7.2 nothing is left on either machine that the script made
+
+second-node: 1.1 to 7.2 passed
+```
+
+Its figures, beside "Build log: D"'s where they differ:
+
+- 1.2: the copy of the bundle and the file took 5 s. 2.1: `converged: workload rn rev 1.1: ready for 11.0 s at generation 1 on node-2`.
+- 3.2: twenty fetches, twenty answers; 200 packets between the machines, 6 TCP on 7643, 194 UDP between the two 51820s, none other; the marker in none.
+- 4.1: node-2's `drop_out` +17. 4.2: node-1's `drop_in` +2, node-2's `drop_out` +3, node-1's WireGuard `rx_frame_errors` +3 with 0 packets at srv's interface; started again, each agent logged `table inet nextgen-path loaded again: the table is not as the last apply left it`.
+- 5.2: rn answered from node-1 34 s after the poweroff command (33 s twice in D). Its image was already on node-1, so A's agent logged only `started` for the new execution, with no pull.
+- 5.5: r3 placed again on node-1 41 s into the cut; node-2's copy stopped 1 s after the cut ended (1 s and 6 s in D's two runs); one execution left, on node-1; 0 packets from r3's address on node-1's path device.
+- 6.1: every page answered 14 s after the reboot command; on node-1 each started again as its next generation, on the same node.
+- 7.1: six steps, no guess, no retry, 0:32: met. D counted two guesses, because the section then gave no command to unpack the bundle on the second machine or to remove the install there. It gives both now.
+- M, from the same run: a call 17.0 ms local and 15.2 ms across, each a new `wget`; a 32 MiB stream at 1491 Mbit/s local and 994 Mbit/s across; the agents' VmRSS 26328 kB to 28432 kB on node-1 and 26228 kB to 28068 kB on node-2. Close to D's figures; the local call, 17.0 ms, is above D's 15.2 and 15.6 ms.
+
+`scripts/second-disagree.sh`, on the same machines after 7.2, exit 0, in about 340 s with the bundle's build (315 s in "Build log: X", whose cut was held 66.1 s):
+
+```text
+PASS X.1 the node's connection to the control plane cut with the tunnel up: calls across the path go on; the node's session expires and the control plane decides what decision 4 says; the seconds from the cut's end to the node's next session are printed
+PASS X.2 the tunnel cut with the control connection up: the node stays in session and reports; calls across fail; what says so, and after how long, is printed
+PASS X.3 a declared call removed: the seconds until the caller's node and the callee's node each refuse a new connection, and whether a connection open before stays open and for how long, are printed
+PASS X.4 an instance placed again on the other node: the seconds during which each node's peer accepts its address are printed; on neither node is the address on a local interface and in a peer at once; no packet reaches the wrong copy
+PASS X.5 a node removed: the seconds until its peer leaves the other node's device and its addresses are refused are printed
+
+second-disagree: X.1 to X.5 passed
+```
+
+- **X.1.** Every call from cli to srv answered while the node link was cut (21 of 21). Node-2's session expired 26.3 s after the cut began; R0117 opened on page and cli at 41.0 s, its `then` "it stays on node node-2". Nothing moved. The page through node-1's gateway first failed at 15.6 s and answered 7 of 19, as in "Build log: X", "Found" 2. The cut's end to node-2's next session: 11.1 s (5.2 to 9.6 s before; the bound is 45 s).
+- **X.3.** Each node held neither the call nor its address 0.1 s after the apply. A new connection failed. The stream open before stopped: its last line was 0.3 s before the apply's start.
+- **X.4 and X.5.** `token remove` and `node remove` took 0.7 s. page and cli moved to node-1 as generation 2 with their addresses. Node-1's peer last allowed both at 0.4 s; cli's address was on a node-1 interface from 1.0 s and page's from 1.5 s; none of 80 samples on node-1 and 85 on node-2 had an address in a peer and on an interface at once. 49 packets reached node-2's copy in the 2 s before the first command and none after `node remove` returned. Node-2's peer left node-1's device at 0.5 s; a device with node-2's old key got no handshake and no connection to srv.
+- **The clocks** differed by 1 ms.
+
+### The cut tunnel's lines, on a real kernel
+
+X.2 cut UDP 51820 both ways on the second machine and held the cut 88.6 s, until both agents had said so. Node-2 stayed in session with time left at 9 of 9 reads, page read ready at every read, and every call from cli to srv failed (9 of 9). Each line below is the agent's journal entry, its time on its own machine's clock, word for word:
+
+```text
+node-2's agent, 08:03:28.207 UTC, 81.8 s after the cut began:
+path: peer node-1 has had no handshake since 2026-12-13T08:00:28Z (180 s, past the bound of 180 s): every call across between this node and node node-1 fails
+node-1's agent, 08:03:32.600 UTC, 86.2 s after the cut began:
+path: peer node-2 has had no handshake since 2026-12-13T08:00:28Z (184 s, past the bound of 180 s): every call across between this node and node node-2 fails
+node-1's agent, 08:03:37.600 UTC, 1.0 s after the cut's end:
+path: peer node-2 has a handshake again at 2026-12-13T08:03:36Z, after none since 2026-12-13T08:00:28Z: calls across between this node and node node-2 pass again
+node-2's agent, 08:03:38.207 UTC, 1.6 s after the cut's end:
+path: peer node-1 has a handshake again at 2026-12-13T08:03:36Z, after none since 2026-12-13T08:00:28Z: calls across between this node and node node-1 pass again
+```
+
+- **The bounds held.** "Build log: the cut tunnel's log line" said a cut is said 35 s to 185 s after it begins: 81.8 s and 86.2 s. The handshake was 98 s old when the cut began, so each line came at the agent's first look past 180 s, the two 4.4 s apart, within the 5 s between looks. The ages printed, 180 s and 184 s, are within the 180 s to 190 s that log expected. The lines that the handshake is back came 1.0 s and 1.6 s after the cut's end, under its "about 6 s" and under X.2's bound of 45 s.
+- **One line a change, not one a look:** each agent logged one line that the tunnel is cut while it lasted, and one that the handshake is back.
+- `wg show nextgen-wg latest-handshakes` read on a real device as `pathParseHandshakes` expects, and the journal's `short-unix` lines (`SECONDS.MICROS HOST nextgen[PID]: MESSAGE`) read as `x2lines` expects. Nothing in `path.go` or `pathnode.go` needed a change.
+- Still true, and printed: `nextgen node node-2` read the path `ready`, and no diagnosis opened on cli or srv. Each device's last handshake was 187 s old when the cut ended. A call answered again 0.8 s after the cut's end.
+- **Seen again, in second-node.sh's run.** At 5.2, with the second machine switched off, node-1's agent logged at 07:54:10.996 UTC `path: peer node-2 has had no handshake since 2026-12-13T07:51:10Z (180 s, past the bound of 180 s): every call across between this node and node node-2 fails`, and, once node-2 was back at 5.4, at 07:54:15.996 UTC `path: peer node-2 has a handshake again at 2026-12-13T07:54:12Z, after none since 2026-12-13T07:51:10Z: calls across between this node and node node-2 pass again`. 5.5's cut of 60 s, under the bound, logged nothing, as it should.
+
+### The break
+
+The agent's look at its path taken out: the ticker's call to `pathLook` removed from `rulesLoop` in `internal/agent/agent/rules.go`, the bundle built from that tree, and `second-disagree.sh` run whole on the cleaned machines. X.2 alone failed:
+
+```text
+  the cut, on B for UDP 51820 to and from A, held 199.9 s (the session's expiry is 30 s): node-2 in session 1.4.3 with time left at 20 of 20 reads; page ready at 20 of 20; cli's calls to srv failed 20 of 20; the page through node-1's gateway answered 0 of 20
+  what said so: nothing in 199.9 s: no diagnosis on cli or srv, no line in either agent's log but "no change", and nextgen node node-2 reads path 'ready'
+  node-1's agent logged no line that the tunnel is cut in 199.9 s (the bound is 200 s)
+  node-2's agent logged no line that the tunnel is cut in 199.9 s (the bound is 200 s)
+  lines that the tunnel is cut while it lasted: node-1's agent 0, node-2's 0 (one a change, not one a look); nextgen node node-2 reads path 'ready', since the node's report carries none of it
+  node-1's agent logged no line that the handshake is back within 45 s of the cut's end
+  node-2's agent logged no line that the handshake is back within 45 s of the cut's end
+FAIL X.2 (above)
+```
+
+X.1, X.3, X.4 and X.5 passed, with figures close to the run above: in X.1 the session expired at 28.0 s and the next session came 10.0 s after the cut; X.3's 0.2 s each; X.4's removal 0.7 s and X.5's 0.5 s. `rules.go` was put back from its copy and compared byte for byte; `git status` no longer lists it. The pins above, `go test -count=1 ./internal/agent/agent/` and the pre-checks below are of the restored tree.
+
+Also, with `NEXTGEN` unset: `scripts/precheck.sh scripts/second-node.sh` and `scripts/precheck.sh scripts/second-disagree.sh` each printed `PRECHECK PASS (logs removed)` (build, vet, imports, `stage1`, `stage1-symlink`, and the script's own `SKIP` with no machines). `gofmt -l cmd internal` printed nothing. `go test -count=1 ./internal/agent/agent/` passed.
+
+### Found, not fixed here
+
+1. **The line can read "180 s, past the bound of 180 s"** (node-2's above). The age is truncated to whole seconds, and `wg` gives the handshake in whole seconds, so the first look past the bound prints 180 when the age is under 181 s. The line is right, since the age is past the bound, but it reads as if it were not. The brief allows a change to `path.go` only for a line that is missing or wrong because of the device's output or the journal, and this is neither. Smallest fix: round the age up, or print "more than 180 s", in `pathCutLines`.
+2. **After the break's longer cut, a call answered 5.0 s after the cut's end,** where the runs with the line took 0.8 s. The devices' last handshake was 298 s old then, against 187 s. Not looked into; it may be WireGuard's own pacing of handshake attempts, one each 5 s (REKEY_TIMEOUT), by inference only.
+3. **The documents still say the line has not run on two machines:** `docs/getting-started.md`, the section on a second machine, and the summary in `AGENTS.md`. That section's sentence on the walk names two guesses for commands the section did not then give; it now gives both, and this walk counted none. For the documents pass.
+
+### Limits
+
+- **One run of each,** and one break, on one machine size, one network and one pair of machines, one peer each.
+- **Slice U's new order is met only as a first start.** No step of either script changes a running instance's image, so a new execution prepared beside a running one, then handed over, was not run here. Both scripts pass on the tree that has it.
+- **X.2 cut both directions of one UDP port,** with the handshake 98 s old when the cut began. A cut that begins just after a handshake, which the bound puts near 185 s, was not run, nor a path that loses some packets or one direction only.
+- **The journal persisted across the runs.** X.2 reads from its own cut on; nothing an earlier run logged was counted.
+- **The machines were reused, not made again,** for the second script and the break; each passed the script's own check that it was fresh.
+
+### Assumptions, each new: for the owner to overturn
+
+1. **The break runs the whole script with the broken binary in the bundle,** installed by `install` on both cleaned machines (code).
+2. **Machines cleaned by 7.2 or by `install remove` count as fresh** for the next script, as each script's own check decides (code).
+
+### Sentences for the ADRs and CONTEXT.md
+
+- ADR 0023 or the path's ADR: "A path cut while the node link is up is said by each node's agent in its log, once, 35 s to 185 s after the cut begins, and once when the handshake returns. The control plane does not see it: the node stays in session, its path reads ready, and no diagnosis opens." This replaces the second sentence "Build log: X" gave.
+- None for CONTEXT.md.
+
+### Invariants
+
+- On a real kernel, each agent logs one line when a peer in use has had no handshake past 180 s, and one when its handshake returns; with the look taken out, neither is logged (X.2; the break).
+- Every invariant of "Build log: D" and "Build log: X" held again on the tree as it stands.
+
+### The feature-table sentence
+
+Release 12's two nodes pass their whole demonstration on two real machines on the tree as it stands, `second-node.sh`'s eighteen lines and `second-disagree.sh`'s five. A tunnel cut while the node link is up is said in each node's agent log, 82 s and 86 s after the cut began, and its return 1 to 2 s after the cut ended. The control plane, `nextgen node` and the page still read ready.

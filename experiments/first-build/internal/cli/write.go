@@ -7,7 +7,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -201,12 +203,24 @@ func PrintPlan(w io.Writer, tenant string, pl admission.Plan) {
 			case len(f.DefaultIn) > 0:
 				effect += "    (default " + strings.Join(f.DefaultIn, ", ") + ")"
 			}
-			if f.Old != nil {
-				fmt.Fprintf(w, "    %s (field %d): %s -> %s%s\n", f.Name, f.ID, Plain(f.Old), Plain(f.New), effect)
-			} else {
+			var under []string // what the change is, under the field's line (imageLines, envLines)
+			switch {
+			case f.Old == nil:
 				fmt.Fprintf(w, "    %s (field %d) = %s%s\n", f.Name, f.ID, Plain(f.New), effect)
+			case o.Kind == "workload" && f.Name == "env":
+				if sum, lines, ok := envLines(f.Old, f.New); ok {
+					fmt.Fprintf(w, "    %s (field %d): %s%s\n", f.Name, f.ID, sum, effect)
+					under = lines
+					break
+				}
+				fmt.Fprintf(w, "    %s (field %d): %s -> %s%s\n", f.Name, f.ID, Plain(f.Old), Plain(f.New), effect)
+			default:
+				fmt.Fprintf(w, "    %s (field %d): %s -> %s%s\n", f.Name, f.ID, Plain(f.Old), Plain(f.New), effect)
+				if o.Kind == "workload" && f.Name == "image" {
+					under = imageLines(f.Old, f.New)
+				}
 			}
-			for _, e := range f.Elements {
+			for _, e := range append(under, f.Elements...) {
 				fmt.Fprintf(w, "      %s\n", e)
 			}
 		}
@@ -329,7 +343,7 @@ func sendAndWait(wf writeFlags, cs *admission.Changeset, call func(context.Conte
 	if err != nil {
 		return fail(err)
 	}
-	var routes []routeLine
+	var pl planned
 	if cs != nil {
 		plain := *cs
 		plain.Changes = append([]admission.Change(nil), cs.Changes...)
@@ -337,7 +351,7 @@ func sendAndWait(wf writeFlags, cs *admission.Changeset, call func(context.Conte
 			plain.Changes[i].Source = nil
 		}
 		var stopped bool
-		if routes, stopped = planFirst(c, *wf.tenant, plain); stopped {
+		if pl, stopped = planFirst(c, *wf.tenant, plain); stopped {
 			return 130
 		}
 	}
@@ -345,7 +359,7 @@ func sendAndWait(wf writeFlags, cs *admission.Changeset, call func(context.Conte
 	if !ok {
 		return code
 	}
-	return waitOutcomes(c, *wf.tenant, res, routes)
+	return waitOutcomes(c, *wf.tenant, res, pl)
 }
 
 // Delete retires one object: a changeset with one delete.
@@ -463,6 +477,73 @@ func timing(on bool, start time.Time) {
 }
 
 // Plain prints JSON without the HTML escapes encoding/json adds (\u0026 for &, and so on).
+// imageLines say what a change of a workload's image is (plans/one-application.md, slice U,
+// decision 9): the old and the new digest on lines of their own, and for a reference by tag,
+// which names no digest, what that costs. Nothing records which image a tag gave: the node
+// pulls what the tag names when an instance starts, and only its report says what that was.
+func imageLines(old, new json.RawMessage) []string {
+	var o, n string
+	if json.Unmarshal(old, &o) != nil || json.Unmarshal(new, &n) != nil {
+		return nil
+	}
+	tagged := false
+	side := func(which, ref string) string {
+		if _, d, ok := strings.Cut(ref, "@"); ok {
+			return which + " digest " + d
+		}
+		tagged = true
+		return which + " digest none: by tag " + imageTag(ref)
+	}
+	out := []string{side("old", o), side("new", n)}
+	if tagged {
+		out = append(out, "by tag: nothing records which image ran; the node pulls what the tag names when an instance starts. Name the image NAME@sha256:... to fix it")
+	}
+	return out
+}
+
+// imageTag is a reference's tag: "latest" when it names none.
+func imageTag(ref string) string {
+	last := ref[strings.LastIndex(ref, "/")+1:]
+	if _, t, ok := strings.Cut(last, ":"); ok {
+		return t
+	}
+	return "latest"
+}
+
+// envLines say what a change of a workload's environment is: a count, and one line for each
+// value added, removed or changed, so one changed value is not the whole map printed twice. ok
+// is false when each side holds one value at most, which the field's own line shows whole.
+func envLines(old, new json.RawMessage) (sum string, lines []string, ok bool) {
+	var o, n map[string]string
+	if json.Unmarshal(old, &o) != nil || json.Unmarshal(new, &n) != nil || len(o) <= 1 && len(n) <= 1 {
+		return "", nil, false
+	}
+	q := func(s string) string {
+		b, _ := json.Marshal(s)
+		return Plain(b)
+	}
+	keys := map[string]bool{}
+	for k := range o {
+		keys[k] = true
+	}
+	for k := range n {
+		keys[k] = true
+	}
+	for _, k := range slices.Sorted(maps.Keys(keys)) {
+		ov, inOld := o[k]
+		nv, inNew := n[k]
+		switch {
+		case !inOld:
+			lines = append(lines, fmt.Sprintf("%s added: %s", k, q(nv)))
+		case !inNew:
+			lines = append(lines, fmt.Sprintf("%s removed: was %s", k, q(ov)))
+		case ov != nv:
+			lines = append(lines, fmt.Sprintf("%s: %s -> %s", k, q(ov), q(nv)))
+		}
+	}
+	return fmt.Sprintf("%s -> %s, %d changed", plural(len(o), "value"), plural(len(n), "value"), len(lines)), lines, true
+}
+
 func Plain(raw json.RawMessage) string {
 	if !bytes.Contains(raw, []byte(`\u00`)) {
 		return string(raw)

@@ -19,6 +19,7 @@ import (
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
 	"github.com/oldsj/k8s-nextgen/internal/api"
+	"github.com/oldsj/k8s-nextgen/internal/rev"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
 
@@ -76,44 +77,65 @@ type routeLine struct {
 	lines []string
 }
 
+// planned is what the wait takes from the plan printed before the commit: the routes' lines
+// for its end, and the workloads whose change starts a new generation, whose wait follows that
+// generation and not the one running at the commit.
+type planned struct {
+	routes []routeLine
+	newGen map[string]bool
+}
+
 // planFirst plans the changeset before it is applied and prints the plan, when it has no
 // rejection. A plan with rejections is not printed: the apply that follows refuses with its
-// own words, as without the wait. It returns the routes' lines for the wait's end.
-// stopped is true when Ctrl-C or SIGTERM came during the plan: nothing was sent, and the
-// caller exits with 130.
-func planFirst(c *api.Client, tenant string, cs admission.Changeset) (routes []routeLine, stopped bool) {
+// own words, as without the wait. stopped is true when Ctrl-C or SIGTERM came during the plan:
+// nothing was sent, and the caller exits with 130.
+func planFirst(c *api.Client, tenant string, cs admission.Changeset) (p planned, stopped bool) {
 	cx, cancel := ctx()
 	defer cancel()
 	pl, err := c.Plan(cx, admission.PlanRequest{Tenant: TenantPath(tenant), Changeset: cs})
 	if cx.Err() != nil {
 		fmt.Fprintln(Err, "stopped while planning; nothing was sent")
-		return nil, true
+		return p, true
 	}
 	if err != nil || len(pl.Rejections) > 0 {
-		return nil, false
+		return p, false
 	}
 	PrintPlan(Out, TenantPath(tenant), pl)
+	p.newGen = map[string]bool{}
 	for _, o := range pl.Objects {
 		if o.Kind == "route" && o.Op != "retire" {
-			routes = append(routes, routeLine{name: o.Name, lines: o.Derives})
+			p.routes = append(p.routes, routeLine{name: o.Name, lines: o.Derives})
+		}
+		if o.Kind == "workload" && o.Op == "update" {
+			for _, f := range o.Fields {
+				if f.Old != nil && (strings.HasPrefix(f.Effect, "replace") || strings.HasPrefix(f.Effect, "restart")) {
+					p.newGen[o.Name] = true
+				}
+			}
 		}
 	}
-	return routes, false
+	return p, false
 }
 
 // target is one object the apply wrote whose outcome the wait reads.
 type target struct {
 	op, kind, name, id, rev string
 	readyWithin             time.Duration
-	started                 time.Time // when a report first showed its process started
-	last                    string    // the last progress line printed
-	done                    bool
-	result                  string // "converged", "failed", "progressing"
+	// newGen is set for a change that starts a new generation: a start counts only once the
+	// instance was placed after the commit, at index after, so the wait follows the new
+	// revision and not the generation that ran when it was written.
+	newGen  bool
+	after   rev.Index
+	started time.Time // when a report first showed its process started
+	last    string    // the last progress line printed
+	done    bool
+	result  string // "converged", "failed", "progressing"
 }
 
 // waitOutcomes reads each outcome of the changeset res committed until it is decided, and
 // prints how it ended. It returns the exit code.
-func waitOutcomes(c *api.Client, tenant string, res admission.Result, routes []routeLine) int {
+func waitOutcomes(c *api.Client, tenant string, res admission.Result, p planned) int {
+	routes := p.routes
 	tenant = TenantPath(tenant)
 	if res.Unchanged {
 		fmt.Fprintln(Out, "nothing was written, so there is nothing to wait for")
@@ -126,7 +148,8 @@ func waitOutcomes(c *api.Client, tenant string, res admission.Result, routes []r
 	var ts []*target
 	atCommit := 0
 	for _, o := range res.Objects {
-		t := &target{op: o.Op, kind: o.Kind, name: o.Name, id: o.ID.String(), rev: o.Rev.String()}
+		t := &target{op: o.Op, kind: o.Kind, name: o.Name, id: o.ID.String(), rev: o.Rev.String(),
+			newGen: o.Kind == "workload" && p.newGen[o.Name], after: res.Index}
 		switch {
 		case o.Op == "retire":
 			ts = append(ts, t) // a delete that did not retire its object in its own entry
@@ -268,8 +291,12 @@ func checkWorkload(cx context.Context, c *api.Client, tenant, cs string, t *targ
 		fmt.Fprintf(Out, "  workload %s: %s\n", t.name, p)
 		t.last = p
 	}
-	if t.started.IsZero() && processStarted(w) {
+	if t.started.IsZero() && processStarted(w) && (!t.newGen || placedAfter(w, t.after)) {
 		t.started = time.Now()
+		if t.newGen {
+			fmt.Fprintf(Out, "  workload %s: generation %d, placed by this change, started; up to ready_within (%s) and the settle time (%s) from now\n",
+				t.name, w.Instance.Generation, t.readyWithin, settle)
+		}
 	}
 	limit := begin.Add(pullWait)
 	if !t.started.IsZero() {
@@ -371,6 +398,16 @@ func processStarted(w view.Workload) bool {
 	}
 	h := w.Health
 	return h != nil && (h.State == "running" || h.State == "exited")
+}
+
+// placedAfter says whether the workload's instance was placed after the commit at index i: a
+// generation the change started, not the one that ran when it was written.
+func placedAfter(w view.Workload, i rev.Index) bool {
+	if w.Instance == nil {
+		return false
+	}
+	at, err := rev.ParseIndex(w.Instance.PlacedAt)
+	return err == nil && at.Compare(i) > 0
 }
 
 // outcomeEvidence is the converged outcome's evidence in words, as view prints it.
@@ -475,7 +512,7 @@ func applySourceAndWait(wf writeFlags, req admission.ApplyRequest) int {
 	if !ok {
 		return code
 	}
-	routes, stopped := planFirst(c, *wf.tenant, ev.changeset(false))
+	pl, stopped := planFirst(c, *wf.tenant, ev.changeset(false))
 	if stopped {
 		return 130
 	}
@@ -488,5 +525,5 @@ func applySourceAndWait(wf writeFlags, req admission.ApplyRequest) int {
 	if !ok {
 		return code
 	}
-	return waitOutcomes(c, *wf.tenant, res, routes)
+	return waitOutcomes(c, *wf.tenant, res, pl)
 }

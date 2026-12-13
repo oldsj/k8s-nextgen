@@ -1105,3 +1105,181 @@ B.1 to B.4 on two machines run with `OA_NODE_SSH=… OA_TARGET_SSH=… scripts/o
 - A run of the store's own backup from settings this command wrote.
 - `backup list` against real restic, and a repository written by another store.
 - A host name that DNS resolves to an address of this machine, beyond this host's own name.
+
+## Build log: U
+
+Built on `6edcb4e`, release 12, node protocol 16. One builder, in its own worktree; nothing committed. No machine was used: U.1, U.2 and U.5 ran on the fake node; U.3 and U.4 are written and not run. No seed change, no protocol change, no diagnosis, no pin moved.
+
+### What was built
+
+- **The plan of an image change** (`internal/cli/write.go`, `imageLines`). Under a workload's `image` line, when it changes, two lines: `old digest sha256:...` and `new digest sha256:...`. A side named by tag reads `new digest none: by tag 1.37` (`latest` when the reference names no tag), and one more line follows: `by tag: nothing records which image ran; the node pulls what the tag names when an instance starts. Name the image NAME@sha256:... to fix it`.
+- **The plan of a change of environment** (`envLines`). When either side holds more than one value, the field's line gives a count, `env (field 9): 3 values -> 3 values, 1 changed`, and each value added, removed or changed has its own line under it: `LOG_LEVEL: "info" -> "warn"`, `X added: "1"`, `Y removed: was "2"`. With one value at most on each side the line is as before, which is that value's line already; `scripts/stage5.sh:579` and `:628` read it.
+- **`view workload`** (`internal/cli/nodes.go`): an `image` line after `ready`, the digest the node reported for the instance's generation, with the generation and the execution's state: `image     sha256:... (generation 1, running)`, or `none reported yet`. Only when an instance exists.
+- **`apply --wait` on a change** (`internal/cli/applywait.go`). The plan printed before the commit also gives the workloads whose change has an effect of replace or restart. For those the wait counts a start only from a report of an instance placed after the commit, by its placement's index, so the clock of ready_within runs for the generation the change placed and not for the one that ran when it was written. A line says when that is: `workload up: generation 2, placed by this change, started; up to ready_within (1m0s) and the settle time (1s) from now`. The outcome the wait ends on was already the change's own, by changeset and revision: what changed is the deadline and the line. U.5's one run shows the case: the wait's first read after the commit saw generation 1 running and ready, which the earlier rule would have counted as the start.
+- **The node's order** (`internal/agent/agent/exe.go`, `agent.go`, and a new file, `handover.go`). When a new generation of an instance arrives while its execution runs and has not been asked to stop, the agent makes the new execution beside it as the instance's next (`Agent.next`, `exe.pending`) and leaves the running one alone. The next one prepares: its secrets and files are checked, its files' contents fetched, its image pulled and unpacked, and its user checked not to be root. None of that needs anything the running one holds. Then it takes over: it becomes the current execution, asks the running one to stop, and waits for it to end. Only then does it make the volumes, the namespace, the cgroup and the sandbox, and start. From the stop on, the order is as before: one instance at a time, the old one stopped cleanly first, so a Pinned volume still has one writer. A preparation that fails takes over too: the running one is stopped, and the failure is reported once it has ended (U.4, below). The agent's log says which: `prepared ID, its image pulled and unpacked, while OLD ran: stopping OLD`, or `not prepared ID while OLD ran: stopping OLD; the reason is reported once it has ended`. A new instance, a restart after an end, and a new generation that arrives while the current one is already stopping start as before.
+  - **What each side sees.** The report carries one execution for each instance, so while the next one prepares the report shows it, at the new generation, `pulling`, as when the old one was stopped first. The gateway's readiness, the node's rules, the path and the volumes go on with the running execution until the hand-over, so a route keeps answering through the pull and the unpack.
+  - **Other cases.** The set leaves the instance out while its next prepares (a hold, a retirement): both are stopped, and the instance is reported stopped only once the running one has ended. A newer generation arrives while one prepares: the preparing one is stopped and a new next is made. The live fields of the generation preparing (ready_within, calls, outside, callers) go to both. The agent stopping stops the next one too.
+  - **Fixed on the way.** An execution told to stop while it waited for the generation before it reported itself stopped at once, while that generation could still be running. It now waits for every earlier generation, then ends stopped.
+- **`internal/agent/agent/handover_test.go`**: one unit test of the order, with a fake puller and a fake old instance, in three cases: pulled, the pull fails, told to stop. Each checks the order of the steps.
+- **`scripts/one-application.sh`**, new: the harness (a server and a fake node) and slice U's steps in one marked block. Machine b is the variable `ONEAPP_B_SSH`, from the environment or `experiments/local.env`.
+
+`internal/agent/image` is in the table and did not change: the cache's pull and its unpack were already two calls.
+
+### Results
+
+From `experiments/first-build`, on the laptop, NEXTGEN unset, the temporary folder a scratch folder, one run of each:
+
+- `bash scripts/one-application.sh`: exit 0. The lines, word for word:
+  - `PASS U.1 the plan of an image change prints the old and the new digest, and for a tag says nothing records which image ran`
+  - `PASS U.2 view workload prints the digest that runs`
+  - `PASS U.5 apply --wait on a change waits for the new revision and ends converged`
+  - `SKIP U.3 on a real node, the old instance answers until the new image is unpacked: ONEAPP_B_SSH is not set: no machine b`
+  - `SKIP U.4 an image that cannot be pulled, on a real node: ONEAPP_B_SSH is not set: no machine b`
+  - and above U.1's line: `the plan of one changed environment value prints that value's line, and not the map`.
+- `go test -count=1 -run TestPrepareThenReplace ./internal/agent/agent/`: ok.
+- `gofmt -l cmd internal`: nothing. `GOOS=linux go vet ./...`: clean.
+- `bash scripts/precheck.sh scripts/one-application.sh`: `PRECHECK PASS (logs removed)`, the slice's script in 47 s.
+- `nextgen debug seed --check`: `ok sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b`. `nextgen debug protocol --check`: `ok sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92`.
+- `scripts/stage2.sh`: PASS. `scripts/files.sh` with no machine: exit 0, 24 PASS lines, the real steps skipped. `scripts/hold.sh`: "8 of 8 passed".
+- `scripts/first-apply.sh`: 8.1 to 8.4 pass; 8.5 fails on its check that no other script passes `--wait`, which names `scripts/second-join.sh`, `scripts/second-path.sh` and `scripts/one-application.sh`. The first two fail it at `6edcb4e` already ("Found wrong in the plan"). A copy with those three lines of 8.5 left out, run from a scratch folder against this tree, passed 8.1 to 8.6.
+
+### The break
+
+One, on the laptop: the order inside `prepareThenReplace` swapped, the hand-over before the preparation, which is the node's order before this slice. `TestPrepareThenReplace` failed in all three cases, for example `got ["stop old" "pull after the old one was asked to stop" "old ended" "unpack after the old one was asked to stop" "returned"]`. Restored, it passes. On a node the same break fails U.3 first: with the start held after the pull, the page does not answer, since the old instance was stopped before the pull ("while the new image was held between its pull and its unpack, the page did not answer with the old image every time"); and U.4: "during the failed pull the page did not answer with the running image every time". Not run.
+
+### Written, not run: U.3 and U.4
+
+`ONEAPP_B_SSH=HOST [ONEAPP_SSH_CONFIG=FILE] [ONEAPP_U_BEFORE=COMMIT] scripts/one-application.sh`. The machine needs root or passwordless sudo, runsc, lvm2, skopeo, curl, openssl and setpriv, outbound HTTPS to Docker Hub or mirror.gcr.io, no nextgen server, agent or gateway running, and no `/etc/nextgen/live`. The script builds this tree's Linux binary and the one of the commit before the slice (`6edcb4e` by default) from `git archive`, copies both and itself to `/var/tmp/nextgen-oneapp-u`, and runs there as root with its own server, agent and gateway, a volume group on a loop device, and the gateway as nobody on loopback with a test certificate, as `scripts/hold.sh` and `scripts/files.sh` do. A workload with a Pinned volume serves the first line `busybox` prints, which names its version, through a route; a probe fetches it every 0.2 s. Its image changes from busybox 1.36, in the run's cache by tag, to busybox 1.37 by its index's digest, which the agent pulls from mirror.gcr.io.
+
+- **U.3**, this tree's binary, with the start held 3 s between the new image's pull and its unpack by the test hook: the agent's log says it prepared the new generation before the old one ended; the page never failed before that line; it answered with the old image at least five times in the 3 s held; no answer of the old image came after one of the new. Then the same change on a store of its own with the commit's binary, without the hold, and the time the page did not answer is printed for each.
+- **U.4**, after U.3 on this tree's binary: the image changed to a digest the registry does not have, with `--wait`. It must end 5 with R0101 for that image, R0101 open, the agent's log line that the generation was not prepared, and the page answering with the running image on every fetch until that line. It is built otherwise than the plan's line (below), and says so under its PASS line.
+
+### Differences from the plan, and why
+
+1. **U.4 is not what its line says. Stop and ask.** The plan: an image that cannot be pulled leaves the old instance answering, with R0101 open. As built, the old instance answers through the whole failed pull and is then stopped, and R0101 opens after. Keeping it running with R0101 open needs the control plane, not the node. R0101 opens only on an end that carries the pull's error. After an end the instance goes to backoff, and backoff drops it from the node's set (`view.Assignments` keeps only instances `placed`), which stops anything still running there; a hold counts an instance in backoff as nothing running and holds it at once; and the report carries one execution for each instance, so a node cannot say both that the old one runs and that the new one failed. It needs either two executions of one instance in a report, which is a protocol change, or a capability by which a node says it pulls first, with the controllers keeping an instance whose pull failed in the node's set, and holds and retirement counting it as running. Neither is in this slice's files, and decision 11 keeps the seed and the protocol. A failed preparation is reported only once the old one has ended, because the control plane counts the end of the newest generation as nothing running: a hold or a retirement acting on that end while the old one still ran would break the one writer of a Pinned volume.
+2. **`internal/agent/agent/agent.go`** is held beyond the table: the agent decides a replacement in its `assign`. `handover.go` and its test are new files in the package the table names.
+3. **Every replacement of a running instance prepares first,** not only a change of image: a change of environment, a restart the control plane decides, a changed file. The order is the same for each; an image already in the cache is a cache hit.
+4. **The wait's new line is printed only for a change's new generation,** not for a new workload, whose output stays as it was.
+5. **One value on each side keeps the old environment line,** which already shows the value and which stage 5 reads.
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (design). A new generation of a running instance prepares beside it, and the old one is stopped only once the new one's image is pulled and unpacked,** for every replacement, as decision 9 says for an image. Cost: two unpacked images on the node's disk during a change, three if a newer generation arrives while one prepares.
+2. **New: for the owner to overturn (design). A preparation that fails still stops the old instance, and the failure is reported after it has ended** (difference 1).
+3. **New: for the owner to overturn (code). While the next generation prepares, the report shows it, `pulling`, in place of the running one;** `view workload` then shows the new generation's state, and its `image` line `none reported yet`, while the route still answers from the old one.
+4. **New: for the owner to overturn (code). An execution told to stop while an earlier generation of its instance runs waits for that generation before it ends** (fixed on the way, above).
+5. **New: for the owner to overturn (code). The plan's environment lines:** a count, then one line for each value added, removed or changed, only when a side holds more than one value.
+6. **New: for the owner to overturn (code). The plan's image lines** say `none: by tag T` for a side with no digest, and the cost line names the fix.
+7. **New: for the owner to overturn (code). `view workload` prints the image line only when an instance exists,** with the generation and the state of the execution the digest came from.
+8. **New: for the owner to overturn (code). The wait follows the new generation for a change whose effect is replace or restart,** read from the plan it prints first; a change committed without that plan (`apply --no-wait`, or a plan that failed) waits as before.
+9. **New: for the owner to overturn (code). U.3's figures are taken through the gateway on loopback, a fetch every 0.2 s,** and the run of this tree holds the start 3 s after the pull to stand for a slow pull; the figure before the slice comes from a run without the hold.
+10. **New: for the owner to overturn (code). Machine b is `ONEAPP_B_SSH`,** and the commit before the slice is `ONEAPP_U_BEFORE`, `6edcb4e` by default.
+
+### For the documents
+
+- **`docs/design.md`**, where an instance's new generation is started: "On a new generation of an instance that runs, the node pulls and unpacks the new image first and stops the old instance only then; from the stop on, one instance runs at a time, so a Pinned volume keeps one writer. A pull that fails stops the old instance once it has failed, and R0101 opens when it has ended. Cost: disk for two unpacked images during a change."
+- **ADR 0006** (volume classes), consequences: "A change of a workload with a Pinned volume is down from the old instance's stop to the new one's start: the pull and the unpack happen before the stop."
+- **`CONTEXT.md`**, Placement generation: "A new generation of a running instance pulls and unpacks its image before the previous one is asked to stop." No new term.
+
+### Invariants the steps show
+
+- U.1 and U.2: the plan's digests are the references' own, and the digest view prints is the one the node reported for the instance's current generation (on the fake node, the SHA-256 of the reference it ran).
+- U.5: the start the wait counts is of a generation placed after the commit, and the wait ends converged on the change's own changeset at that generation.
+- The unit test: the whole preparation comes before the old instance is asked to stop, and the step returns only once every earlier generation has ended, in each of the three cases.
+- U.3, when it runs: between the new image's pull and the old instance's stop the old instance answers; every answer of the old image precedes every answer of the new (one writer at a time).
+- U.4, when it runs: during a pull that fails the old instance answers; apply --wait ends 5 with R0101 open.
+
+### The feature-table sentence
+
+"An upgrade says what it is: the plan prints the old and new digests (and what a tag costs), view the digest that runs, apply --wait follows the generation the change placed; the node pulls and unpacks the new image before it stops the old instance, shown on the fake node and by a unit test of the order, with the real node's steps written and not run."
+
+### Found wrong in the plan
+
+- **The break's sentence names U.4;** on a node U.3 fails first, and U.4 also.
+- **U.4's line needs the control plane** (difference 1).
+- **`scripts/first-apply.sh` 8.5 already fails at `6edcb4e`:** its check that no other script passes `--wait` finds `scripts/second-join.sh:295` and `scripts/second-path.sh:622`. U.4 and U.5's own PASS lines contain the words "apply --wait", and the steps pass the flag, so `scripts/one-application.sh` is a third. The check is not this slice's file; it needs the supervisor's word: a list of the scripts allowed to wait, or the check dropped.
+- Row 6 of "What each task takes today" infers that the application is down for the pull and stays down if the pull fails. Reading `exe.go` at `6edcb4e` confirms it: the old execution was asked to stop as soon as the new generation arrived, before any pull.
+
+### Not verified
+
+- **Anything on a real node.** U.3 and U.4 have never run; whether the route keeps answering through the pull (by reading, the gateway's readiness and the rules come from the running execution until the hand-over); whether the agent pulls an image while a sandbox of the same instance runs with no other effect; the disk two unpacked images take.
+- **The agent's `assign`** is not covered by a test: the unit test covers only the order inside `prepareThenReplace`, not the lock, the reports, a newer generation arriving during a preparation, the instance left out of the set while one prepares, or a real pull. The laptop's test does not cover the claim on its own; U.3 does.
+- **An agent restarted during a preparation.** By reading, the preparing execution's record is found at adoption still preparing and is cleaned, its directory removed; the running one is adopted; the next set makes the next generation again.
+- **The control plane's reading of a report at the new generation, `pulling`, while the old instance still runs on the node.** By reading it is what it was sent before the slice, at the same moment.
+- **U.5's case against the earlier rule** shows only when the wait's first read sees the old generation, which this run did; it is not forced.
+
+## Build log: U on a machine
+
+Slice U's machine steps, U.3 and U.4, run on one test machine made for the run: Ubuntu 24.04 amd64, 2 CPUs, 2 GiB, a 20 GiB disk. It was given runsc at the gVisor release pinned in `scripts/stage4-vm.sh` (20261130.0, from the release's archive, checked against its SHA-512) and skopeo, umoci and bzip2 from the distribution, as `scripts/stage4-vm.sh setup` installs them. lvm2, nftables, curl, openssl and setpriv were in the image already. Both steps pass. The run found one defect in the slice's own files, in `exe.go`, and it is fixed. U.3 gains one check: from the agent's log, the old instance has ended before the new one starts on the volume. The break the plan names, the old order put back, fails U.3 on the machine. No seed, protocol or release change: the seed check prints `sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b` and the protocol check `sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92`.
+
+### Results, with the commands
+
+From `experiments/first-build`, with `NEXTGEN` unset and the temporary folder a scratch folder: `ONEAPP_B_SSH=<host> ONEAPP_SSH_CONFIG=<file> ONEAPP_U_BEFORE=<the commit this tree's change applies to> bash scripts/one-application.sh U`, exit 0. The lines, word for word:
+
+- `PASS U.1 ...`, `PASS U.2 ...` and `PASS U.5 ...` on the fake node, as before.
+- U.3, this tree's binary: "the agent pulled the new image (sha256:66a6306d...) 2664 ms after the apply; its start was held 3 s before the unpack"; "the page answered with the old image 14 times in the 3 s the start was held after the pull, and failed only after the agent's line that it had prepared"; "the agent's log: prepared ID-0000000002 (line 9), stopped ID-0000000001 (line 10), started ID-0000000002 (line 11): one writer of the volume at a time".
+- U.3, the seconds the page did not answer, fetched every 0.2 s through the gateway:
+  - `this tree:                 it did not answer for 1.7 s (7 of 52 fetches failed)`
+  - `commit 218bb2207c7d, before the slice: it did not answer for 4.9 s (22 of 38 fetches failed)`
+  - `PASS U.3 on a real node, during an image change of a workload with a volume, the old instance answers until the new image is unpacked; the seconds it did not answer are printed, beside the same change before this slice`
+- U.4: `apply --wait` ended 5 with `error[R0101] app: image mirror.gcr.io/library/busybox@sha256:7e02... cannot be pulled`, the node's words "manifest unknown", R0101 open. "the running instance answered 3 times during the failed pull, and was stopped after it: it did not answer from its first failure to the end (2 of 10 fetches failed)". Then `PASS U.4 an image that cannot be pulled leaves the old instance answering, with R0101 open and apply --wait ending 5`, and under it `(built otherwise than the plan's line: the old instance answers until the pull has failed and is stopped then, with R0101 open)`. The pull failed fast (skopeo read no manifest), so the old instance answered only about a second of it.
+- A first run of the machine's half alone, before the fix below and before the new check, gave the same two figures: 1.7 s and 4.9 s.
+- The figure before the slice is 4.9 s with no hold: the new image's pull from the registry, about 2.7 s here, plus the stop and the start. This tree's 1.7 s is the stop and the start alone. A larger image or a slower registry widens the gap before the slice and not this tree's.
+- The break the plan names, on the machine: the order inside `prepareThenReplace` put back (the hand-over, the wait, then the preparation), built and run as U.3's binary. U.3 failed: `FAIL in step "U.3 the change, with the binary of after": while the new image was held between its pull and its unpack, the page did not answer with the old image every time (-1)`, the page down 7.9 s (36 of 52 fetches). Restored.
+- The new check broken once, on the machine: the wait for the earlier generations left out of `prepareThenReplace`. U.3 failed: `the agent's log does not say ID-0000000001 ended before ID-0000000002 started`, the log reading prepared 2, started 2, stopped 1: two instances on the volume at once. Every other check of U.3 passed in that run, the page down 1.7 s: without the new check U.3 does not see a second writer. Restored.
+- On the laptop, once each after the change: `go test -count=1 ./internal/agent/agent/`: ok. `scripts/stage2.sh`: PASS. `scripts/hold.sh`: "8 of 8 passed". `scripts/files.sh` with no machine: exit 0, 24 PASS lines, the real steps skipped. `scripts/precheck.sh scripts/one-application.sh U`, with no machine: `PRECHECK PASS (logs removed)`, the slice's script in 46 s. `gofmt -l cmd internal`: nothing. `GOOS=linux go vet` of the agent and the client: clean. `shellcheck -S warning` of the two scripts: clean.
+
+### What the run changed, and why
+
+- **`internal/agent/agent/exe.go`: a generation told to stop while it waits for the one it replaces now starts nothing.** Seen on the machine: generation 7 had prepared and taken over from 6, which ignored SIGTERM for its 3 s stop_grace; generation 8 was applied meanwhile. The agent's log read `stopped ...06`, `started ...07`, `stopped ...07`, `started ...08`. Generation 7 started on the volume after the control plane had replaced it, and wrote a line to it. The check that it had been told to stop was made only at the hand-over, not after the wait. Before the slice, an execution told to stop while it waited ended stopped and started nothing (`run`). Now, after `prepareThenReplace` returns, an execution found told to stop ends stopped with nothing made, and logs `stopped ID after the generation it replaces ended, before it started`. The same script after the fix: `stopped ...07 after the generation it replaces ended, before it started`, then `started ...08`, and one start fewer on the volume. By reading, the same fault was there when the set leaves the instance out (a hold, a retirement) while a generation that took over waits. Then it would have started on the volume of a held workload after the old one ended. Not run.
+- **`scripts/one-application.d/upgrade.sh`, U.3: the agent's log must show the old instance's `stopped` line before the new one's `started` line.** This is decision 9's one writer of a Pinned volume, read from the agent: `stopped` is logged after the container is deleted, and `started` after the sandbox's supervisor starts. The second break above is why: without it, U.3 passed with two instances on the volume. The script's header names the two log lines it now reads.
+
+### Seen on the machine, for what the first log listed as not verified
+
+These were seen once each, with a scratch script built from U.3's own functions on the same machine: one server, agent and gateway, the same Pinned volume and route, this tree's binary. The script is not in the tree.
+
+- **The route answers through the pull and the unpack.** Yes, in U.3: the gateway's readiness and the node's rules stayed with the running execution until the hand-over.
+- **A pull and an unpack beside a running sandbox of the same instance.** Nothing else was seen in the agent's log. The running instance's page did not change until the hand-over.
+- **The disk during a change.** Sampled every 0.1 s: at most two unpacked bundles at once, 8.6 MiB for busybox (about 4.3 MiB each), in 4 of 102 samples. That is from the new unpack to the old one's clean-up, under half a second here. The image cache grew from 2.1 to 4.2 MiB by the new image, as before the slice. The cost is one more unpacked image while the old one stops; for busybox it is nothing.
+- **The agent killed while a generation prepares.** The new generation's record read `preparing`, held after its pull, when the agent got SIGKILL. With no agent, the page still answered from the running instance. After the restart: `took back 1 running, 0 exited, 0 dropped, 0 orphans removed`. The preparing record was cleaned, the same generation prepared again and took over, and the page failed no fetch before the hand-over (then 1.6 s). No skopeo or umoci was left running; the kill came during the hook's hold, not during a pull.
+- **A newer generation while one prepares (held after its pull).** The preparing one was stopped, `stopped ...04 before it took over from the generation it replaces`, and the newer one prepared, took over and started. But the newer one waits for every earlier generation, so the instance was down from its hand-over until the held one ended: 7.7 s, with the hold released 6 s after the newer apply. Found, not fixed (below).
+- **A newer generation after the next one took over.** The defect fixed above.
+- **One writer of a Pinned volume across the hand-over.** In every change: `prepared NEW ... stopping OLD`, then `stopped OLD`, then `started NEW`. The volume's file of start times has one line per started generation. U.3 now checks it.
+- **The control plane's reading of a report at the new generation, `pulling`, while the old instance runs.** `apply --wait` printed `generation 3, placed: pulling` and then the diagnosis. Nothing else was looked at.
+
+### Found and not fixed
+
+- **A newer generation waits for the pull of the one it replaced.** While generation N prepares, N+1 arrives. N+1 prepares and takes over, stopping the running one, and then waits for N's pull and unpack to end, which a stop does not interrupt. The instance is down meanwhile. This is not worse than before the slice: then the instance went down when N arrived. Smallest reproduction: U.3's set-up, the hold on N's image, apply N, then apply N+1 with an image already in the cache and no hold, and release the hold some seconds later. The page is down from N+1's hand-over until the hold ends. A fix would leave out of the wait a generation that was stopped before it took over: it made nothing that the instance holds. It changes the wait the slice chose for every earlier generation, so it is left to the owner.
+- **U.4's gap line says "it did not answer from its first failure to the end".** That is the built behavior, since the old instance is stopped after the failed pull. The line is correct, but it reads like a failure.
+- **The script's default commit before the slice is `6edcb4e`.** This run named the commit this tree's change applies to. Between the two, the agent changed in one line of `internal/agent/volume/volume.go`.
+
+### New: for the owner to overturn
+
+- **Code.** A generation told to stop while it waits for the generation it replaces ends stopped and starts nothing, with the log line `stopped ID after the generation it replaces ended, before it started`.
+- **Code.** U.3 fails unless the agent's log has the old instance's `stopped` line before the new one's `started` line.
+- **Code.** This run compared against the commit this tree's change applies to, named by `ONEAPP_U_BEFORE`, not the script's default.
+
+### For the documents
+
+- **`docs/design.md`**, beside the build log U's sentence: "A generation told to stop while it waits for the one it replaces starts nothing."
+- No new term.
+
+### Invariants the steps show on a real node
+
+- U.3: between the new image's pull and the old instance's stop, the old instance answers; the old instance has ended before the new one starts on the volume; every answer of the old image precedes every answer of the new.
+- U.4: during a pull that fails the old instance answers; apply --wait ends 5 with R0101 open.
+- Fixed: a generation replaced before it started never starts.
+
+### The feature-table sentence
+
+"An upgrade says what it is: the plan prints the old and new digests (and what a tag costs), view the digest that runs, apply --wait follows the generation the change placed; on a real node the new image is pulled and unpacked while the old instance answers, and a Pinned volume keeps one writer: 1.7 s not answering for a change of busybox, against 4.9 s before."
+
+### Not verified
+
+- One run of each step and each extra look, on one machine size and one network, with busybox (about 4 MiB). A large image's disk cost and a slow real pull were not run: the 3 s hold stands for the slow pull.
+- The agent killed during a running skopeo or umoci. The kill came during the hook's hold.
+- The extra looks come from a scratch script, not the tracked one. Only the one writer is in U.3.
+- One writer is read from the agent's log order and the volume's start lines, not from the kernel: no check of what had the volume open at the moment of the start.
+- A report of `pulling` for longer than the progress deadline while the old instance answers.
+- The fix's hold case (the set leaves the instance out while a generation that took over waits): by reading only.
+- The separate check of the slice's one-writer claim has not been made.

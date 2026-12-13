@@ -79,10 +79,14 @@ type Agent struct {
 	t     timing.Settings
 	logw  *os.File
 
-	mu       sync.Mutex
-	execs    map[ident.ID]*exe // each instance's current execution
-	old      []*exe            // earlier generations still stopping; not in the inventory
-	finished map[string]bool   // execution IDs that never start again
+	mu    sync.Mutex
+	execs map[ident.ID]*exe // each instance's current execution
+	// next is an instance's next generation while it prepares beside the current one, which
+	// still runs (exe.pending; plans/one-application.md, decision 9). The reports show it in
+	// place of the current one; the gateway, the rules and the volumes go on with the current one.
+	next     map[ident.ID]*exe
+	old      []*exe          // earlier generations still stopping; not in the inventory
+	finished map[string]bool // execution IDs that never start again
 	prefix   netip.Prefix
 	node     netip.Addr
 	welcomed bool
@@ -134,7 +138,7 @@ func Run(o Options) int {
 	defer d.Close()
 	ag := &Agent{o: o, d: d, rs: sandbox.Runsc{Path: o.Runsc, Root: sandbox.Root},
 		cache: image.Cache{Dir: o.ImageCache}, run: ident.New(), t: timing.Real(),
-		execs: map[ident.ID]*exe{}, finished: map[string]bool{}, changed: make(chan struct{}, 1), rulesc: make(chan struct{}, 1),
+		execs: map[ident.ID]*exe{}, next: map[ident.ID]*exe{}, finished: map[string]bool{}, changed: make(chan struct{}, 1), rulesc: make(chan struct{}, 1),
 		prefix: o.Prefix, out: newOutside()}
 	ag.files = newFetcher(ag)
 	if ag.cache.Dir == "" {
@@ -266,7 +270,7 @@ func (ag *Agent) connect() (time.Duration, int, bool) {
 		pmax, schema = p, s
 	}
 	hello := nodeproto.Hello{Node: ag.o.Node, Incarnation: ag.inc, Agent: ag.o.Version, Capability: nodeproto.CapabilitySignIn,
-		Schema: schema, Inventory: ag.inventory(),
+		Schema: schema, Inventory: ag.reportInventory(),
 		ProtocolMin: nodeproto.ProtocolMin, ProtocolMax: pmax, Release: ag.o.Release,
 		Run: ag.run, Classes: []string{"sandbox"}, Runtime: ag.runtime}
 	// The boot (version 5): a new one tells the server the node restarted, so it counts the
@@ -428,7 +432,7 @@ func (ag *Agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (int, bool
 	lastVols, lastGws, lastBk := "", "", ""
 	report := func() bool {
 		defer timed("report", time.Now())
-		inv := ag.inventory()
+		inv := ag.reportInventory()
 		seq++
 		vr := ag.volReports()
 		gr := ag.gatewayReports()
@@ -498,7 +502,7 @@ func (ag *Agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (int, bool
 		case <-ag.changed:
 		case <-tick.C:
 			// A change is a change of state, readiness, exit, ports or kills; times are not.
-			if (!sameSigs(last, signatures(ag.inventory())) || volSig(ag.volReports()) != lastVols || fmt.Sprint(ag.gatewayReports()) != lastGws ||
+			if (!sameSigs(last, signatures(ag.reportInventory())) || volSig(ag.volReports()) != lastVols || fmt.Sprint(ag.gatewayReports()) != lastGws ||
 				backupSig(ag.backupReports()) != lastBk) && !report() {
 				return 0, false
 			}
@@ -557,12 +561,23 @@ func (ag *Agent) poke() {
 	}
 }
 
-// inventory is every execution the agent holds, in instance-name order.
-func (ag *Agent) inventory() []nodeproto.Execution {
+// inventory is every execution the agent holds, in instance-name order: what runs, for the
+// gateway's readiness.
+func (ag *Agent) inventory() []nodeproto.Execution { return ag.executions(false) }
+
+// reportInventory is the inventory the control plane is sent: an instance whose next generation
+// prepares beside the current one is shown at that generation, as it was when the current one
+// stopped first (decision 9). One execution for each instance, as the protocol has it.
+func (ag *Agent) reportInventory() []nodeproto.Execution { return ag.executions(true) }
+
+func (ag *Agent) executions(next bool) []nodeproto.Execution {
 	ag.mu.Lock()
 	defer ag.mu.Unlock()
 	xs := make([]*exe, 0, len(ag.execs))
-	for _, x := range ag.execs {
+	for inst, x := range ag.execs {
+		if n := ag.next[inst]; next && n != nil {
+			x = n
+		}
 		xs = append(xs, x)
 	}
 	sort.Slice(xs, func(i, j int) bool { return xs[i].a.Name < xs[j].a.Name })
@@ -581,7 +596,10 @@ func (ag *Agent) sent(inv []nodeproto.Execution) {
 	defer ag.mu.Unlock()
 	for _, e := range inv {
 		x := ag.execs[e.Instance]
-		if x == nil {
+		if n := ag.next[e.Instance]; n != nil && n.a.Generation == e.Generation {
+			x = n
+		}
+		if x == nil || x.a.Generation != e.Generation {
 			continue
 		}
 		if x.ended {
@@ -596,6 +614,8 @@ func (ag *Agent) sent(inv []nodeproto.Execution) {
 
 // assign applies the whole assignment set. An instance new to the node, or at a new
 // generation, starts a new execution; the new generation starts once the old one is gone. A
+// new generation of an instance whose execution runs prepares first, beside it: its image is
+// pulled and unpacked before the running one is asked to stop (exe.pending, handover.go). A
 // held instance missing from the set is stopped; once a report has shown it stopped, the next
 // set drops it.
 func (ag *Agent) assign(set []nodeproto.Assignment) {
@@ -607,12 +627,45 @@ func (ag *Agent) assign(set []nodeproto.Assignment) {
 	}
 	for inst, x := range ag.execs {
 		a, ok := want[inst]
+		n := ag.next[inst]
 		switch {
 		case !ok && x.ended && x.endSent:
 			delete(ag.execs, inst)
+		case !ok && n != nil:
+			// Left out while its next generation prepares: both stop, and the next becomes the
+			// current one, so the report that shows the instance stopped comes only once the
+			// running one has ended too.
+			x.requestStop()
+			n.requestStop()
+			ag.old = append(ag.old, x)
+			ag.execs[inst] = n
+			delete(ag.next, inst)
 		case !ok:
 			x.requestStop()
+		case n != nil && a.Generation == n.a.Generation:
+			// Still preparing: the live fields go to both, since the running one carries the
+			// instance's address until the next one takes over.
+			changed := !reflect.DeepEqual(x.a.Calls, a.Calls)
+			n.a.ReadyWithinMs, n.a.Calls, n.a.Outside, n.a.Callers = a.ReadyWithinMs, a.Calls, a.Outside, a.Callers
+			x.a.Calls, x.a.Outside, x.a.Callers = a.Calls, a.Outside, a.Callers
+			if changed {
+				x.rewriteHosts()
+			}
+			delete(want, inst)
 		case a.Generation != x.a.Generation:
+			if n != nil { // a generation newer than the one preparing: that one stops
+				n.requestStop()
+				ag.old = append(ag.old, n)
+				delete(ag.next, inst)
+			}
+			if x.running() && !x.stopOn && !ag.finished[ExecID(inst, a.Generation)] {
+				p := ag.newExe(a, nil)
+				p.pending = true
+				ag.next[inst] = p
+				go p.run()
+				delete(want, inst)
+				continue
+			}
 			x.requestStop()
 			ag.old = append(ag.old, x)
 			delete(ag.execs, inst)
@@ -638,10 +691,10 @@ func (ag *Agent) assign(set []nodeproto.Assignment) {
 		if ag.finished[id] {
 			continue // an execution starts at most once
 		}
-		var after *exe
+		var after []<-chan struct{}
 		for _, o := range ag.old {
-			if o.a.Instance == a.Instance {
-				after = o
+			if o.a.Instance == a.Instance && !o.gone() {
+				after = append(after, o.done)
 			}
 		}
 		x := ag.newExe(a, after)
@@ -669,6 +722,12 @@ func (ag *Agent) stopAll() int {
 		if x.running() {
 			n++
 		}
+		if ag.welcomed {
+			x.requestStop()
+		}
+		all = append(all, x)
+	}
+	for _, x := range ag.next {
 		if ag.welcomed {
 			x.requestStop()
 		}

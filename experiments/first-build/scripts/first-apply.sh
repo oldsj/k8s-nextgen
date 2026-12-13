@@ -171,10 +171,13 @@ OUT=$(tr -d '\r' <"$WORK/tty.out")
 need "waiting for workload tty" "apply on a terminal"
 need "converged: workload tty rev 1.1" "apply on a terminal"
 say "on a pseudo-terminal, with no flag: it waited and converged"
-# Every script of the build calls apply as before: none passes --wait or sets the variable.
-used=$(cd "$ROOT" && grep -rlE -- 'apply[^|;]*--wait\b|NEXTGEN_APPLY_WAIT' scripts verify | grep -v '^scripts/first-apply.sh$')
-[ -z "$used" ] || fail "scripts that pass --wait or set NEXTGEN_APPLY_WAIT: $used"
-say "no script but this one passes --wait or sets NEXTGEN_APPLY_WAIT"
+# Every script that was there before apply could wait calls it as before: none passes --wait
+# or sets the variable. Scripts written since use --wait on purpose, as a person would, and are
+# listed here: the second node's, one application's, and the two that follow them.
+since='^scripts/(first-apply\.sh|second-[a-z]+\.sh|measure-app\.sh|oneapp/|one-application\.d/|two-tenants\.d/75-othernode\.sh)'
+used=$(cd "$ROOT" && grep -rlE -- 'apply[^|;]*--wait\b|NEXTGEN_APPLY_WAIT' scripts verify | grep -vE "$since")
+[ -z "$used" ] || fail "scripts older than the wait that pass --wait or set NEXTGEN_APPLY_WAIT: $used"
+say "no script older than the wait passes --wait or sets NEXTGEN_APPLY_WAIT"
 say "PASS 8.5 --no-wait returns at the commit; every script of the build passes as before"
 
 step "8.6 apply interrupted during the wait"

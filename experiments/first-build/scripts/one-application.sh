@@ -19,6 +19,8 @@
 #             machines N and D (ONEAPP_N_SSH, ONEAPP_D_SSH) and the walk's folder (ONEAPP_WORK)
 #   install.sh  I  a node that holds data, install --data: I.0 on this computer; I.1 to I.5 on one
 #             machine with a second empty disk (ONEAPP_I_SSH, ONEAPP_SSH_CONFIG, ONEAPP_I_DISK)
+#   upgrade.sh  U  an upgrade that says what it is, and pulls first: U.1, U.2, U.5 on a fake node;
+#             U.3, U.4 on one machine (ONEAPP_B_SSH, ONEAPP_SSH_CONFIG)
 #   M         the cost, measured: `scripts/measure-app.sh check`, which prints M.1 to M.5, on the
 #             measurement named by MEASURE_SETTINGS (a settings file); skipped when it is not set
 #
@@ -27,7 +29,7 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 # GROUPS-OF-A-FILE:FILE, in the order they run.
-TABLE="X,B:fake.sh W0:walk.sh I:install.sh M:-"
+TABLE="X,B:fake.sh W0:walk.sh I:install.sh U:upgrade.sh M:-"
 ALL=""
 for row in $TABLE; do ALL="$ALL ${row%%:*}"; done
 ALL=$(echo "$ALL" | tr ',' ' ')

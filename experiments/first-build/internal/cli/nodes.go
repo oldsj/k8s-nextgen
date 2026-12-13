@@ -151,6 +151,16 @@ func View(args []string) int {
 			h.Seq, h.Node, h.Session, float64(h.AgeMs)/1000, h.State, float64(h.ReadyForMs)/1000)
 	}
 	fmt.Fprintf(Out, "  ready     %s\n", ready)
+	// The digest the node reported for the instance's generation: what runs, without being
+	// asked for (plans/one-application.md, decision 9). A reference by tag is recorded nowhere
+	// else.
+	if h := w.Health; h != nil && w.Instance != nil {
+		img := h.Image
+		if img == "" {
+			img = "none reported yet"
+		}
+		fmt.Fprintf(Out, "  image     %s (generation %d, %s)\n", img, w.Instance.Generation, h.State)
+	}
 	if h := w.Hold; h != nil {
 		fmt.Fprintf(Out, "  hold      %s\n", h.Line())
 	}

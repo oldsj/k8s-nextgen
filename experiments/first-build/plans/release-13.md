@@ -1327,3 +1327,128 @@ Release 13 lists a tenant's backups by backup set, marks a backup the store did 
 - The store and the target each hold a list of backups. Here the store is the record and the target is read to list and to mark. A rewrite should keep one record and check the other against it on a schedule, not only when a person lists.
 - A set should be a record a restore can read whole. Here the restore finds it again from each volume's `newest_set` over the records' histories, and the set as declared now from `view volume`: two answers that can differ.
 - A restore that names part of something should be refused by the server, at admission, not only by the command. Here a changeset written by hand can still restore one volume of a set.
+
+## Build log: X, the two halves on machines
+
+The early part of slice X: the control plane's half of a backup set (T1) and the node's half (T2) run together for the first time, on real machines. Built on `abd0b55` (slice T1's commit). Scripts only: no code under `internal/` or `cmd/` changed. The machines were two fresh test VMs of the documented kind, made for the run and deleted after it: a node (Ubuntu 24.04, 2 CPUs, 2 GiB, a 20 GiB system disk, an empty 8 GiB data disk, kernel 6.8, LVM, restic 0.16.4 from the archive) and a second machine for the backup target. The two halves agree: on the first run the real control plane ordered one set run and the real agent froze both volumes, with one time and one tag at the target.
+
+### What was built
+
+- **Group X** (`scripts/release-13.d/machines.sh`, new). It runs alone, as `bash scripts/release-13.d/machines.sh [1.1|1.2|t|w|5.1|h]...`, or as group X of the driver. Its machines come from `X_NODE_SSH` and `X_TARGET_SSH`, with `X_SSH_CONFIG`, `X_DISK`, `X_TARGET_NAME` and `X_BUNDLE` optional, read from the environment or `experiments/local.env`. With either machine unset, it prints a `SKIP` line for each of its seven lines, naming both variables, and exits 0. On the laptop it copies the bundle and itself to the node, then runs itself there as root, one phase at a time. Between phases the laptop does what the node cannot: it makes the target and reboots the node. The steps:
+  - **setup**, by the pages: `install`, then `install --data /dev/sdb` (getting-started.md step 1, an-application.md section 1); the example copied as `tasks`; its two secrets generated. On a later run on the same machines it puts the bundle's binary and agent unit in place and restarts the server and the agent. That is not install's path, and the script says so.
+  - **1.1**: `apply --plan`, then `apply --wait`, of `tasks/tasks.ts` with no period declared. Both volumes' plans show `backup_every (field 5) = 3600000    (default)` and `backup_keep (field 6) = 336    (default)`, and `view volume` reads `every 1h, keep 336`.
+  - **1.2**: the target made on the second machine by `backup-target.sh target up`, then `nextgen backup target set` on the node. Both records name one set and one time (`newest_set`, `newest_at`). `view volume` names the set. At the target, read with the offline `nextgen backup list --repo ...` and the install's own credential, root key and authority, both newest backups carry one time and `set=SET`. `backup list` printing one line for the set waits for slice L. The script prints that as a `WAIT` line, followed by today's `backup list` output.
+  - **X.t**: for the newest set, the agent's journal line `backup run SET of set SET: 2 volumes frozen for M ms`; both backups at the target with one time and the tag; and exactly one decision of `controller:backups` reading `orders set run SHORT on node node-1, of volumes tasks-db, tasks-files`.
+  - **X.w**: `backup_every: "1m"` declared on `tasks-files` (`tasks-x1/app.ts`, made on the node by `sed`), so the set runs every minute. T2's writer, copied from Tn.2, writes a counter to `tasks-db`'s data folder and then to `tasks-files`'s, without pause. The step takes the first set stated after the writer's count was read, fetches both backups with the offline `nextgen backup fetch --repo ... --id ID`, and checks that the first counter equals the second or is one ahead, as Tn.2 does.
+  - **5.1**: the node rebooted from the laptop, which waits for a new boot id. Both workloads ready, a write to each mounted volume ending within 10 s, and the next backup one set, with the tag at the target.
+  - **X.h**: both workloads held by a changeset (`hold: "recovering"`, `tasks-x1-held`), as `volume restore` holds them. No decision after the hold's index orders a run of either volume, and over 150 s, more than two periods, the target's count and the records' `newest` do not change. The hold is lifted by a changeset that sets `hold: "none"` (`tasks-x1-lift`). Both are ready, and the next backup is one set. A hold left by a failed run is lifted at the step's start.
+  - **6.1** is printed as `SKIP`. The script does not take the install, the application or the target away. The machines were made for the run, and were deleted.
+  - The plan's 2.x (slice N), 3.x (slice L), 4.x (a later builder) and 5.2 (slice M) are named in a comment where they will go.
+- **The driver** (`scripts/release-13.sh`): the row `X:machines.sh` and one header line. The driver passes `X`, and `machines.sh` takes it as every step.
+
+### Differences from the brief and the plan, and why
+
+- **No `nextgen hold` command exists.** The hold is the workload field `hold`, set by a changeset, which is how `volume restore` sets it. X.h declares it in a copy of the example.
+- **A hold is lifted only by a put that sets `hold: "none"`.** The first X.h run applied `tasks-x1/tasks.ts`, which leaves `hold` out, and admission refused it as designed (P0523: "This put leaves "hold" out, and its default "none" would lift the hold, so it is refused and nothing is written"). The script now lifts with `tasks-x1-lift`.
+- **X.w waits for a set stated after the writer's count was read.** Tn.2's bound "the second counter is above the count when the run was ordered" assumes the script orders the run. At a declared period it does not. The first X.w run took a set whose run began the moment the wait began, so both counters equalled the count read (351 and 351, against a bound of more than 351), and the step failed. The script now passes over a set stated before that read.
+- **The plan's line that a member runs at the set's period is not checked in X.w** (see "Found" below). The step checks the line the plan does print, `backed up together with tasks-db, as one set`, and notes the other.
+- **The target's tags are read with the offline `nextgen backup list --repo`,** not with restic or `debug backup-set list`. The stand-in's keys are not the install's, and the offline command derives each repository's key from the install's root key, as a person with no cluster would. It prints times to the second. One time to the nanosecond comes from the store's two records.
+- **No release 12 bundle was built.** None of the lines given here needs one. The rehearsal is a later builder's.
+
+### Shortcuts
+
+- **The writer runs on the node,** outside every sandbox, as root. It writes `x1-counter` into each volume's `data` folder: Postgres's data folder for `tasks-db`, and Vikunja's files for `tasks-files`. Postgres served on throughout. The file stays in both volumes and in their backups.
+- **6.1 is not a check.** The VMs were deleted instead.
+- **Steps 1.1 and 1.2 need fresh machines.** A run of `w`, `5.1` or `h` alone needs them run before.
+
+### Pins
+
+No seed or protocol change. `nextgen debug seed --check`: `ok sha256:bf954081563a77c1fcd6487ee57117bc92a9666dca636816141fc1a57596ba2f`. `nextgen debug protocol --check`: `ok sha256:4c1663d1493556954652ad55d9dddde365725dcf2f7b8300affaf7262ef0c833`. These are release 13's seed as slice D pinned it and protocol 17's first pin. Release 12's seed pin and protocols 10 to 16 are untouched, since no code changed.
+
+### Results
+
+All on the final script, on two fresh VMs, by `bash scripts/release-13.sh X` (the driver), one run, 49 lines, exit 0, last line `PASS release 13: groups X`:
+
+```text
+PASS X 1.1 the application's two volumes read every 1h, keep 336, and the plan said both were defaults
+PASS X 1.2 backup target set: the first backup of both volumes is one set (records, view volume and the tags at the target)
+WAIT X 1.2 and backup list prints one line for it: waits for slice L; backup list today prints:
+PASS X X.t the real control plane ordered it and the real agent froze it: the agent's journal prints the milliseconds frozen for that run (272 ms), both backups at the target carry one time and one set= tag, and the control plane's decision reads "orders set run"
+PASS X X.w the writer of Tn.2 across the application's two volumes during a set's run, at backup_every 1m declared on tasks-files: in the two backups the first counter equals the second or is one ahead (7541 and 7540)
+PASS X 5.1 the node rebooted: every instance is back, no volume is frozen, and the next backup is one set
+PASS X X.h with the application's workloads held no run is ordered and nothing new is at the target; lifted, the next run is one set
+SKIP X 6.1 nothing is left on either machine that the script made: ...
+```
+
+- **Setup:** `install` took 15.0 s, and `install --data` found the 8 GiB disk empty, reading it whole in 2.7 s. `apply --wait` converged in 42 s.
+- **1.2:** both records named one set 13 s after `backup target set`. The time agreed to the nanosecond in the records and to the second at the target.
+- **X.t:** 272 ms frozen (freezes 47, snapshots 215, thaws 9). There was one decision, `orders set run 9b2febb3 on node node-1, of volumes tasks-files, tasks-db`. On the first pair of machines the lead was `tasks-db` (290 ms frozen). On the first run neither record names a run, so the lead is whichever the controller met first.
+- **X.w:** the set came 46 s after the wait began. The writer stalled 0.00 s, since 243 ms is under its 0.3 s threshold, and the counters were 7541 and 7540. On the first pair of machines, the counters across three runs were 4309 and 4309, then 5132 and 5132, at 245 to 247 ms.
+- **5.1:** both workloads were ready 25 s after the server answered. A write to each mounted volume ended at once. The agent printed no thaw line at its start, since nothing was frozen. The next set came 26 s after the check.
+- **X.h:** the hold was at index 1.56. In 150 s no decision ordered a run, and the target held 3 and 3 backups before and after. Once lifted, the next set came 16 s later.
+- **Before the final script,** on the first pair of machines, 1.1, 1.2 and X.t passed in one run, then 5.1 and X.w, then X.h, each after a fix to the script (see "Differences"). Those fixes changed no check's bound.
+
+**The break.** The freeze was taken out of the node's binary only, in a scratch copy of the tree. In `internal/agent/agent/backup.go`, `volume.Freeze(v.dir, v.dev)` was replaced by a nil error. The binary was built from that copy with bundle.sh's own `go build` line, and put in a copy of the good bundle with its `SHA256SUMS` remade. bundle.sh itself was not used on the copy: it reads the commit from git, and the copy is not a repository. `machines.sh w` on the first pair of machines then printed:
+
+```text
+   agent: 2 volumes frozen for 206 ms, and their snapshots taken at one instant (freezes 0 ms, snapshots 206 ms, thaws 0 ms); ...
+   the two backups, fetched: tasks-db holds 11103 (written first), tasks-files holds 11111 (written second)
+FAIL in step "X.w T2's writer across the application's two volumes, at a period shortened for the test": the second counter 11111 is ahead of the first 11103 by 8: the snapshots are not of one instant
+```
+
+With the good bundle, the same step passed at once (5132 and 5132, 237 ms). The tracked files' sha256 were the same before and after: `machines.sh`, `release-13.sh` and `backup.go`. The agent's line still says "frozen" with nothing frozen, because it reports the run's phases, not the filesystem. The counters are the evidence.
+
+### Found, not fixed
+
+- **The plan of a change that shortens a set's period says nothing under the other members.** With `backup_every: "1m"` added to `tasks-files`, the plan printed under `tasks-files` `backed up together with tasks-db, as one set: ...` and `backup_every (field 5): 3600000 -> 60000`. Under `tasks-db`, which is unchanged (`= volume tasks-db ... (unchanged)`), it printed nothing. Yet `tasks-db`'s runs went from every hour to every minute: the X.w run's sets came a minute apart. T1 prints "runs at the set's period, every P, which is N's" only under a volume the changeset writes, and T.3 checks it on the slow member's own plan. Decision 5 says "its plan says so". A person who shortens one member's period is not told that the set's other volumes are now backed up that often too, with the target's growth that follows. Command: `sudo nextgen apply -f tasks-x1/tasks.ts --tenant root/home --plan` on the node. The fix is in `internal/admission/backups.go` (T1's), and is not this slice's.
+- **`backup list` prints the store's own as "no backups yet".** In 1.2, with no store backup taken, it printed `the store's own: no backups yet: the target holds no repository for it`. That is as the page says (the store's backup runs at its next hourly run). It is noted only because 1.2 has the list half waiting for L.
+
+### Limits
+
+- Two VMs at a time, one machine size, one network. One whole run of the final script on fresh machines, and runs of single steps on an earlier pair. Each X.w figure comes from one set run.
+- The writer is outside the sandboxes, so it shows the node's freeze, not what Postgres itself would see. No database was checked after a set's restore: that is 3.1, with slice L.
+- The freeze was under the writer's 0.3 s stall threshold in every run (237 to 290 ms), so the writer logged no stall. The counters are the evidence, not the stalls.
+- The X.h wait is 150 s at a period of 1 m. A run withdrawn in flight at the hold was not seen in any run: none was in flight.
+- 5.1 checks for a freeze by writing to each mounted volume. It does not check a volume that is not mounted.
+- Node protocol 17 on both halves. A node held to 16 meeting this control plane was not run on a machine (T.6 ran it on a fake node).
+
+### Not verified
+
+- A kill of the agent, or a failed member, under the real control plane (Tn.3 to Tn.5 and T.8 each ran with only one half real).
+- A set on two nodes on machines.
+- The rehearsal and the standing install.
+- `backup list` one line per set (L), `backup now` (N), a restore of a set (L), R0119 on a machine.
+- The writer inside a sandbox; a set while Postgres is under load.
+- The second half of 1.2, waiting for L.
+- An independent check: it comes with N and L, on two machines.
+
+### Decisions, each new: for the owner to overturn
+
+1. **The target's tags are read by the offline `backup list --repo`, with the install's own credential, root key and authority** (code). The alternative is restic run by hand with the derived key, which the build has no command to print.
+2. **X.w takes the first set stated after the writer's count was read** (code), since the run comes at the period, not on the script's order.
+3. **The plan's missing line under an unchanged member is a finding, not a failed step** (code). X.w still passes when the plan says nothing under `tasks-db`.
+4. **6.1 is a SKIP line, and the machines are deleted by the person** (code). The script never removes the install or the target.
+5. **A later run on the same machines puts the bundle's binary and agent unit in place and restarts the server and the agent** (code), as node.sh does for the agent. That is how the break's bundle was tried on the same application.
+7. **The break's bundle is the good bundle with its binary replaced** (code), built from a scratch copy by bundle.sh's own build line. bundle.sh exits 128 with no word in a folder that is not a git repository, since its `git status` pipe fails under `pipefail`. That is noted here, not fixed: the script is not this slice's.
+6. **X.h holds by a changeset in a copy of the example and lifts with `hold: "none"`** (code), since there is no `nextgen hold`.
+
+### Sentences for the ADRs and CONTEXT.md
+
+- ADR 0006, first build: "On two real machines, with the application of the page installed by the pages, the control plane ordered the application's two volumes as one set, and the node froze both and took their snapshots at one instant: about a quarter of a second frozen, one time and one set tag on both backups at the target, and a writer's counters equal in the two backups. After a reboot no volume was frozen and the next backup was one set. With both workloads held no run was ordered."
+- CONTEXT.md: nothing new.
+
+### Invariants
+
+- A set's backups at the target carry the same time and the same `set=` tag, and the store's records name that set and that time to the nanosecond.
+- In a set's two backups, the counter written first equals the one written second or is one ahead.
+- No run of a volume is ordered after a hold on every workload that mounts it, and the target gains nothing while it lasts.
+
+### The feature-table sentence
+
+Release 13's backup set ran end to end on two real machines: the control plane ordered the application's two volumes as one set, at the shortest period among them, and the node froze both for about a quarter of a second. The two backups had one time, one tag and equal counters from a writer across both volumes. After a reboot no volume was frozen and the next backup was one set, and a hold stopped every run until it was lifted.
+
+### For the rewrite
+
+- A set should be shown to a person as one thing. Here the plan of a change to one member describes that member only, so a change that makes the set run sixty times as often says so under one volume and not under the others.
+- A test that waits for a run at a period must judge the run by its stated time, not by when it began to wait.
+- A hold that only a put naming `hold: "none"` lifts is safe. The example's own declaration then cannot lift it, so a person needs either a command or a page line that says how.

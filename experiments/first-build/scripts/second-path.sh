@@ -697,7 +697,8 @@ wired() {
 	note "after install node: node-1's mesh_key $(say "$k2" | mask), endpoint $(wnx get node_session node-1 --tenant root --field mesh_endpoint | mask); $(say "$s1" | tr '\n' ';' | sed 's/;/; /g')"
 	if [ "$(wsv "$s0" device) $(wsv "$s0" table) $(wsv "$s0" udp)" = "no no 0" ] && [ "$(wsv "$s1" device) $(wsv "$s1" table) $(wsv "$s1" udp)" = "no no 0" ] &&
 		[ "$(wsv "$s0" key)" = "600 root" ] && [ -n "$l" ] && { [ -z "$k1" ] || [ "$wgoff" = 1 ]; } && [ "$k2" = "$KEY_A" ]; then
-		pass "N.0 node-1 alone at 16: no device, no nextgen-path table, no socket on the path's port, with and without its key published; path.key is mode 600; with no wg on the PATH the hello says no key (node-1's mesh_key empty) and the log says why"
+		note "no device, no table, no socket, with and without its key published; with no wg node-1's mesh_key was empty"
+		pass "N.0 node-1 alone at 16: no device, no nextgen-path table, no socket on the path's port; path.key is mode 600; with wg taken off the PATH, the Hello says no key and the log says why"
 	else
 		bad "N.0 node-1 alone at 16 (above: the state with no wg and with wg, the key's mode, the log line, the recorded key)"
 	fi
@@ -752,7 +753,8 @@ wired() {
 		sleep 1
 	done
 	if [ "$body" = "$MARK" ]; then
-		pass "N.1 the page on node-2 answers at https://page.home.internal through the gateway on node-1, its certificate checked against the cluster's root ($((SECONDS - t0)) s after the path's first peer)"
+		note "the page answered at https://page.home.internal, its certificate checked against the cluster's root, $((SECONDS - t0)) s after both devices listed a peer"
+		pass "N.1 a page on node-2 answers at its name through the gateway on node-1"
 	else
 		bad "N.1 the page did not answer through the gateway in 60 s: '$(say "$body" | head -3 | mask)'"
 	fi
@@ -780,14 +782,15 @@ wired() {
 	note "A: $(wA allowed | mask | tr '\t' ' ')"
 	note "B: $(wB allowed | mask | tr '\t' ' ')"
 	if [ -z "$why" ]; then
-		pass "N.3 node-1's device lists node-2, allowed N2, the page (the gateway's backend) and cli (which calls srv); node-2's lists node-1, allowed N1 and srv; no other address"
+		note "node-1's device lists node-2, allowed N2, the page (the gateway's backend) and cli (which calls srv); node-2's lists node-1, allowed N1 and srv"
+		pass "N.3 each node's device lists one peer, with the allowed addresses C.2 names and no other"
 	else
 		bad "N.3 $(say "$why" | mask)"
 	fi
 
 	step "N.4 a call declared inside a tenant crosses, by name"
 	body=$(fetch B home cli "http://srv:8080/")
-	if [ "$body" = srv ]; then pass "N.4 cli on node-2 reaches srv on node-1 by name (http://srv:8080/), its call declared"
+	if [ "$body" = srv ]; then note "cli on node-2 reached srv on node-1 at http://srv:8080/"; pass "N.4 a call declared inside a tenant, from an instance on node-2 to one on node-1, reaches it by name"
 	else bad "N.4 cli on node-2 did not reach srv by name: '$(say "$body" | mask)'"; fi
 
 	step "N.5 the same tenant's instance with no call, and another tenant's, reach nothing across"
@@ -802,7 +805,7 @@ wired() {
 	d1=$(wB counter drop_out)
 	note "node-2's drop_out counted $((d1 - d0)) packets for the three by IPv6; srv's IPv4 SRV4 is from node-1's own pool, with no route across"
 	if [ -z "$reached" ] && [ "$((d1 - d0))" -gt 0 ]; then
-		pass "N.5 page and other (home, no call to srv) and b/bother on node-2 reach srv on node-1 neither by its IPv6 nor by its IPv4 address, on its port; node-2's drop_out counts them"
+		pass "N.5 an instance on node-2 in the same tenant with no call, and another tenant's, do not reach it on the same port, by IPv6 or IPv4 address"
 	else
 		bad "N.5 reached:${reached:- none}; drop_out +$((d1 - d0))"
 	fi
@@ -832,7 +835,7 @@ wired() {
 	wA capstop n6 2>/dev/null
 	note "3. both deleted, other (not in node-1's allowed addresses) -> srv:8080: $([ $p3 = 1 ] && echo "dropped by node-1's WireGuard (rx_frame_errors +$((x1 - x0))), 0 packets at srv's interface" || echo "NOT dropped by WireGuard alone (rx_frame_errors ${x0:-?} -> ${x1:-?}, ${seen:-?} packets at srv's interface)")"
 	if [ $p1 = 1 ] && [ $p2 = 1 ] && [ $p3 = 1 ]; then
-		pass "N.6 with both agents stopped, each check holds alone: node-1's drop_in, node-2's drop_out, and node-1's WireGuard, with nothing reaching the instance's interface"
+		pass "N.6 with both agents stopped, so neither loads its rules again, each check holds alone: with node-2's rule opened, node-1's drop_in drops N.5's packet; with node-1's opened and node-2's back, node-2's drop_out drops it; with both opened and the source outside node-1's allowed addresses, node-1's WireGuard drops it and nothing reaches the instance's interface"
 	else
 		bad "N.6 each check alone (above)"
 	fi
@@ -844,7 +847,8 @@ wired() {
 	fetch B home cli "http://[$SRV6]:9999/" >/dev/null || { c1=$(wA counter drop_in); [ "$c1" -gt "$c0" ] && p6a=1; }
 	wB reapply >/dev/null || die "putting node-2's rules back"
 	if [ $p6a = 1 ]; then
-		pass "N.6a cli (allowed by node-1's WireGuard, as it calls srv:8080) to srv:9999, with node-2's rule opened: node-1's drop_in drops it (+$((c1 - c0)))"
+		note "cli (allowed by node-1's WireGuard, as it calls srv:8080) to srv:9999, with node-2's rule opened: node-1's drop_in counted +$((c1 - c0))"
+		pass "N.6a a source WireGuard accepts, because it holds a declared call, sends to an instance and port that no call names: with node-2's rule opened, node-1's own rule drops it, and its counter shows the drop"
 	else
 		bad "N.6a cli -> srv:9999 was not counted by node-1's drop_in (${c0:-?} -> ${c1:-?})"
 	fi
@@ -860,7 +864,7 @@ wired() {
 	n0=$(wB counter drop_node_out)
 	tr=$(wB tcp "$SRV6" 8080)
 	n1x=$(wB counter drop_node_out)
-	if [ "$tr" = closed ] && [ "$((n1x - n0))" -gt 0 ]; then pass "N.7 a connection from node-2 itself to srv:8080 on node-1 is dropped by node-2's drop_node_out (+$((n1x - n0)))"
+	if [ "$tr" = closed ] && [ "$((n1x - n0))" -gt 0 ]; then note "node-2 itself to srv:8080 on node-1: node-2's drop_node_out counted +$((n1x - n0))"; pass "N.7 from node-2 itself, outside any instance, a connection to an instance on node-1 is dropped (drop_node_out)"
 	else bad "N.7 node-2 itself to srv:8080: $tr; drop_node_out +$((n1x - n0))"; fi
 
 	step "N.8 a 1 MiB body crosses whole in both directions"
@@ -871,7 +875,7 @@ wired() {
 	g2=$(wsshA "curl -s -m 20 --cacert $NWD/root.pem --resolve page.home.internal:443:$GWR https://page.home.internal/big | sha256sum" | cut -d' ' -f1)
 	note "node-1 -> node-2: srv's /tmp/big ${s_srv:0:16}, as cli received it ${g1:0:16}; node-2 -> node-1: page's ${s_page:0:16}, through the gateway ${g2:0:16}"
 	if [ -n "$s_srv" ] && [ "$s_srv" = "$g1" ] && [ -n "$s_page" ] && [ "$s_page" = "$g2" ]; then
-		pass "N.8 a 1 MiB body crosses whole in both directions: srv on node-1 to cli on node-2, and the page on node-2 to the gateway on node-1, by SHA-256"
+		pass "N.8 a 1 MiB body crosses whole in both directions"
 	else
 		bad "N.8 a 1 MiB body did not cross whole (above)"
 	fi
@@ -900,8 +904,8 @@ wired() {
 	else bad "N.9 (above)"; fi
 
 	step "N.10 node-2 rebooted: the page answers again with no command"
-	local b0x b1x t1 t2 ans=0
-	b0x=$(wB boot)
+	local b0x b1x t1 t2 ans=0 al0 al1
+	b0x=$(wB boot) al0=$(wB allowed)
 	t1=$SECONDS
 	wsshB "sudo -n systemctl reboot" >/dev/null 2>&1
 	sleep 10
@@ -918,9 +922,10 @@ wired() {
 	done
 	[ "$(pageget "")" = "$MARK" ] && ans=1
 	note "B answered ssh $((t2 - t1)) s after the reboot command; the page answered $((SECONDS - t1)) s after it"
-	r=$(allowed_is B "$KEY_A" "$N1" "$SRV6") || note "after the reboot: $(say "$r" | mask)"
-	if [ $ans = 1 ] && [ -z "$r" ]; then
-		pass "N.10 node-2 rebooted: the page answers again through node-1's gateway with no command once its agent is back, and node-2's device lists node-1 as before"
+	al1=$(wB allowed)
+	note "node-2's device after the reboot: $(say "$al1" | mask | tr '\t' ' ')$([ "$al1" = "$al0" ] && echo ", as before" || echo ", NOT as before: $(say "$al0" | mask | tr '\t' ' ')")"
+	if [ $ans = 1 ] && [ -n "$al1" ] && [ "$al1" = "$al0" ]; then
+		pass "N.10 node-2 rebooted: the page answers again with no command once its agent is back"
 	else
 		bad "N.10 after node-2's reboot (above)"
 	fi

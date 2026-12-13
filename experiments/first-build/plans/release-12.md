@@ -808,3 +808,119 @@ The laptop tests prove these of the description. N.0 to N.10 are to prove them o
 ### The feature-table sentence
 
 Release 12's node agent (node protocol 16) publishes its WireGuard key when it can enforce the path, applies the peers and callers of each set to its device and rules, lets the gateway reach a backend on another node, and keeps the path while it is stopped. It is built and not yet run on a real node.
+
+## Build log: N on two machines
+
+Slices C and N together on two real nodes for the first time: the real agents at node protocol 16, wired to the control plane, on the ahead branch with both slices. `scripts/second-path.sh wired` ran three times, each on two fresh machines made for that run (Ubuntu 24.04, amd64, 2 GiB, 2 CPUs, one network, nothing of nextgen on them). The first run, on the tree as C and N left it, passed N.0 to N.10 with no change to any code. Nothing failed on the machines, so no fix went to the agent, the control plane or the shapes. The one change is to the script's words, and one check in N.10, so that the lines print as this plan writes them and the plan's break fails only what it names.
+
+### What was built
+
+- **No code.** `internal/agent`, `internal/session` and `internal/view` are as slices C and N left them.
+- **`scripts/second-path.sh`**, mode `wired`:
+  - Each `PASS` line of N.0 to N.10 now reads word for word as "N. The node's half" above. Eight of them read differently before. N.2 and N.9 already matched. What the old lines added (which instances, the counters, the seconds) is now a note above the line.
+  - N.10's last check compares node-2's device after the reboot with the device before it. It compared the device with the addresses C.2 names, which is N.3's check, so under the plan's break N.10 would have failed too, for N.3's reason.
+
+### Differences from the plan, and why
+
+- **N.10 checks "as before", not "as C.2 names".** The plan's line for N.10 says only that the page answers again with no command. The script also checks that node-2's device is as it was before the reboot, which its note always said. N.3 checks the addresses.
+- **None other.** The commands of "Build log: N" ran as written, with `NODEPATH_SSH_CONFIG` for the machines' ssh configuration and `TMPDIR` set to a scratch folder.
+
+### Shortcuts
+
+None new. The N steps install `tcpdump` on the first machine when it is missing. These machines had it.
+
+### Pins
+
+Unmoved. `nextgen debug seed --check` prints `ok sha256:132f59ca6a6e5cfa5d85b70ef372c02d04ba4affde3619caebe99aef6c985546`, and `nextgen debug protocol --check` prints `ok sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92`.
+
+### Results
+
+From `experiments/first-build`, with `NEXTGEN` unset:
+
+```sh
+NODEPATH_A_SSH=<first machine> NODEPATH_B_SSH=<second machine> NODEPATH_SSH_CONFIG=<file> bash scripts/second-path.sh wired
+```
+
+The last run, on two fresh machines with the tree as handed back, in 246 s from the bundle's build to the last line:
+
+```text
+PASS N.0 node-1 alone at 16: no device, no nextgen-path table, no socket on the path's port; path.key is mode 600; with wg taken off the PATH, the Hello says no key and the log says why
+PASS N.1 a page on node-2 answers at its name through the gateway on node-1
+PASS N.2 a capture between the machines during twenty fetches holds the node link's TLS and the path's UDP port and nothing else; the page's marker is in none of it
+PASS N.3 each node's device lists one peer, with the allowed addresses C.2 names and no other
+PASS N.4 a call declared inside a tenant, from an instance on node-2 to one on node-1, reaches it by name
+PASS N.5 an instance on node-2 in the same tenant with no call, and another tenant's, do not reach it on the same port, by IPv6 or IPv4 address
+PASS N.6 with both agents stopped, so neither loads its rules again, each check holds alone: with node-2's rule opened, node-1's drop_in drops N.5's packet; with node-1's opened and node-2's back, node-2's drop_out drops it; with both opened and the source outside node-1's allowed addresses, node-1's WireGuard drops it and nothing reaches the instance's interface
+PASS N.6a a source WireGuard accepts, because it holds a declared call, sends to an instance and port that no call names: with node-2's rule opened, node-1's own rule drops it, and its counter shows the drop
+PASS N.7 from node-2 itself, outside any instance, a connection to an instance on node-1 is dropped (drop_node_out)
+PASS N.8 a 1 MiB body crosses whole in both directions
+PASS N.9 the agent stopped on either node: the page still answers, and the device, its peers and the rules stay; started again, its apply changes nothing
+PASS N.10 node-2 rebooted: the page answers again with no command once its agent is back
+
+second-path: N.0 to N.10 passed
+```
+
+The first run, on the tree as C and N left it, passed every step in 258 s, with the old wording.
+
+What the machines showed, from the notes of the last run and from the first run's machines:
+
+- **The hello.** With no `wg`, node-1's agent logged "path: the hello publishes no key, so this node has no path to another node: wg is not on the agent's PATH: …", and node-1's `mesh_key` read empty. Once `install node` had installed `wireguard-tools`, node-1 published its key with endpoint `A-ADDRESS:51820`, which the control plane took from the connection's source. node-2 published its own on its first session. Each was recorded in the decision that opened the session.
+- **The devices.** node-1 allowed N2, the page and cli from node-2. node-2 allowed N1 and srv from node-1. The agents' logs held no note of anything left out and no failed apply. `nextgen debug path show` read `as applied: yes`. `nextgen node node-2` read `path ready` and `peers node-1`. `status` read `undeclared_reads 0`.
+- **N.1.** The page answered through the gateway at the first fetch after both devices listed their peer.
+- **N.2.** Twenty fetches, 235 packets between the machines: 6 TCP on 7643 and 229 UDP between the two 51820s, nothing else. The marker was in none of them.
+- **N.5 and N.6.** node-2's `drop_out` counted 7 packets for the three instances with no call. With both agents stopped and each check opened by hand: node-1's `drop_in` dropped page to srv (+3); node-2's `drop_out` dropped it (+2); with both rules opened, node-1's WireGuard dropped other's packets (`rx_frame_errors` +3), and none reached srv's interface.
+- **N.10.** node-2 answered ssh 11 s after the reboot command, and the page answered through node-1's gateway 14 s after it.
+- **After the steps,** `install remove` on node-2 and `install remove --purge` on node-1 each left no device, no `nextgen-path` table, no `path.key` and no socket on 51820.
+
+**The break,** as the plan gives it: every peer allowed the whole prefix. `allowedArg` in `internal/agent/nodepath/desc.go` was made to return the cluster's /48, the bundle was built from that tree, and the steps ran on two fresh machines (254 s). Two steps failed, as the plan says:
+
+```text
+FAIL N.3 A allows <prefix>::/48 where C.2 and C.3 name N2/128 PAGE6/128 CLI6/128  B allows <prefix>::/48 where C.2 and C.3 name N1/128 SRV6/128
+  1. node-2's drop_out deleted by hand: page -> srv:8080 dropped at node-1's drop_in (+3)
+  2. node-1's drop_in deleted, node-2's back: page -> srv:8080 dropped at node-2's drop_out (+3)
+  3. both deleted, other (not in node-1's allowed addresses) -> srv:8080: NOT dropped by WireGuard alone (rx_frame_errors 0 -> 0, 3 packets at srv's interface)
+FAIL N.6 each check alone (above)
+```
+
+N.6's first two parts still passed, and every other step passed: N.10 too, with the device "as before" at the /48. The file was put back from its copy, and the last run above was built from the tree as handed back.
+
+Also run on this tree, each with `NEXTGEN` unset:
+
+- `scripts/precheck.sh scripts/second-path.sh`: build, vet, imports, `stage1`, `stage1-symlink` and `second-path` passed; `PRECHECK PASS (logs removed)`.
+- `scripts/second-peers.sh`: `second-peers.sh: 8 of 8 passed`.
+- `go test -count=1 ./internal/agent/agent/`: `ok`.
+- `GOOS=linux go vet ./...`: clean. `gofmt -l cmd internal` printed nothing. `bash -n` and `shellcheck` on `scripts/second-path.sh`: clean.
+
+### Limits
+
+- **One run of each,** on one machine size, on one network where the two machines reach each other directly.
+- **One peer on each node.** Three nodes, and a node with two peers, were not run on real nodes.
+- **A change of endpoint or key while running** was not run.
+- **R0118 on a real node** was not run: both nodes always had a path. C.6 shows it on fake nodes only.
+- **A closed UDP port** (Not settled, 1) was not run.
+- **Both instances in N.4 and N.8 run in runsc,** so a gVisor sandbox was the caller and the callee across the path, and 1 MiB crossed whole each way. Whether the device's clamp of the segment size or the sandbox's own handling did the work was not looked at. This touches Not settled, 5, and does not settle it.
+- **`scripts/second-join.sh`'s J.3** was not run. As "Build log: N" says, it wants the second machine without WireGuard, and `install --join` now installs it.
+
+### Assumptions, each new: for the owner to overturn
+
+1. **N.10 checks that node-2's device after the reboot is as before, not as C.2 names** (code). N.3 checks the addresses.
+2. **A step's `PASS` line carries the plan's words alone. Its figures and names go in a note above it** (code).
+
+### Sentences for the ADRs and CONTEXT.md
+
+The sentences of "Build log: C" and "Build log: N" stand as written, and N.0 to N.10 now show them on two real nodes. Nothing to add.
+
+### Invariants
+
+What "Build log: N" listed as proved of the description, now shown on a kernel by N.0 to N.10:
+
+- A peer is allowed only its node's address and the instances there that the set names, never the whole prefix (N.3; the break).
+- Each of the three checks holds alone: the caller's node, WireGuard at the callee's node, and the callee's node's rules (N.6, N.6a).
+- The node itself opens nothing across but its node calls (N.7).
+- A node alone at 16 makes nothing of the path (N.0).
+- Between the machines there is the node link's TLS and the path's UDP and nothing else, and no workload's bytes in the clear (N.2).
+- A stopped agent leaves the path, and a restarted one changes nothing (N.9). A rebooted node's path comes back with no command (N.10).
+
+### The feature-table sentence
+
+Release 12's path between two nodes runs on two real nodes: a page on one answers through the other's gateway, a declared call crosses by name, nothing else crosses, and each of the three checks holds alone (N.0 to N.10).

@@ -422,8 +422,10 @@ type invocation struct {
 	prev    *wait // the due time registered before this invocation
 	next    *wait // the earliest one this invocation registers
 	decided int
-	held    *hold // the decision this invocation did not propose (hold.go)
-	unheld  bool  // the decision being proposed is never held (hold.go, decideObserved)
+	// committed is the index of the decision this invocation last committed.
+	committed rev.Index
+	held      *hold // the decision this invocation did not propose (hold.go)
+	unheld    bool  // the decision being proposed is never held (hold.go, decideObserved)
 
 	// dry is set when the function is evaluated for explain and not applied (explain.go).
 	dry *evaluation
@@ -463,6 +465,11 @@ var (
 	errLater      = errors.New("a change after this read is waiting for the object")
 	errFeedBehind = errors.New("the change feed has not handed over every change this invocation read")
 )
+
+// errPlaceBusy ends an invocation of controller:instances that would choose a node while
+// another invocation is choosing one, or from a view older than the last placement chosen
+// (instances.go, placing). It decided nothing and registered nothing, and is run again shortly.
+var errPlaceBusy = errors.New("another invocation is choosing a node for a placement, or this view is older than the last one chosen")
 
 func (c *Controllers) invoke(ctx context.Context, ctl *controller, obj ident.ID, st *objState, t entry.Trigger) {
 	r := c.rt
@@ -571,7 +578,8 @@ func (c *Controllers) invoke(ctx context.Context, ctl *controller, obj ident.ID,
 		}
 		return
 	}
-	if behind := errors.Is(err, errFeedBehind); behind || errors.Is(err, errLater) {
+	busy := errors.Is(err, errPlaceBusy)
+	if behind := busy || errors.Is(err, errFeedBehind); behind || errors.Is(err, errLater) {
 		// The invocation decided nothing and registered nothing: its due time stands.
 		r.mu.Lock()
 		if w := in.prev; w != nil && r.waits[p] == nil {
@@ -583,7 +591,11 @@ func (c *Controllers) invoke(ctx context.Context, ctl *controller, obj ident.ID,
 		}
 		r.mu.Unlock()
 		if behind {
-			time.AfterFunc(100*time.Millisecond, func() {
+			again := 100 * time.Millisecond
+			if busy {
+				again = 10 * time.Millisecond // the lock is held for one decision only
+			}
+			time.AfterFunc(again, func() {
 				c.trigger(ctl.name, obj, t, true)
 				r.mu.Lock()
 				r.again--
@@ -802,6 +814,7 @@ func (in *invocation) decide(d admission.Decision) error {
 	}
 	lock.proposed(res.Index)
 	in.decided++
+	in.committed = res.Index
 	c.o.Logf("%s: %s at %s", in.ctl.p.Controller, d.Reason, res.Index)
 	if t.Kind == entry.TriggerAudit {
 		line := fmt.Sprintf("error[%s] %s decided for %s (%s) at %s under the audit scan, so a trigger was missed: %s",
@@ -984,6 +997,7 @@ func (c *Controllers) EvidenceChanged(ch evidence.Change) {
 // session opens or ends.
 func (c *Controllers) SessionsChanged() {
 	c.observed("sessions", entry.Trigger{Kind: entry.TriggerReport, Observation: "node.session"})
+	c.trackSessions() // which node went or came back, for R0117 (silence.go)
 }
 
 // FramedChanged invokes the controllers that read whether an instance's files were withheld

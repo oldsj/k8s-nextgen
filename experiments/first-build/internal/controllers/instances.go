@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
 	"github.com/oldsj/k8s-nextgen/internal/derive"
+	"github.com/oldsj/k8s-nextgen/internal/diag"
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
@@ -24,7 +26,9 @@ func raw(x any) json.RawMessage { b, _ := json.Marshal(x); return b }
 
 // reconcileInstance is controller:instances for one workload (plans/stage2.md, "Restarts,
 // backoff and failures in a row"):
-//   - a live workload with no instance gets one, on the placeable node with the smallest name;
+//   - a live workload with no instance gets one: a workload that mounts a volume on the
+//     placeable node with the smallest name, any other on the placeable node with the least
+//     declared memory placed on it, ties by name (placeOn);
 //   - a counted end of the current execution is one decision: a lost execution records its
 //     end and its restart together, with no backoff and no failure; any other end records the
 //     failures in a row and the backoff;
@@ -83,37 +87,50 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 			return in.waitObs("node.session", "for a node with a session that offers isolation class %s, to place %s for the first time: no node has one now",
 				isolation(k, w), w.Name)
 		}
-		node := nodes[0]
 		pins, err := c.pins(v, w)
 		if err != nil {
 			return err
 		}
-		if fixed := pinnedNode(pins); fixed != "" {
-			if !slices.Contains(nodes, fixed) {
-				// A pinned volume's node has no session: wait for it, never elsewhere.
-				return in.waitObs("node.session", "for node %s to have a session, to place %s for the first time: a pinned volume it mounts is fixed there, and it is placed nowhere else",
-					fixed, w.Name)
-			}
-			node = fixed
+		fixed := pinnedNode(pins)
+		if fixed != "" && !slices.Contains(nodes, fixed) {
+			// A pinned volume's node has no session: wait for it, never elsewhere.
+			return in.waitObs("node.session", "for node %s to have a session, to place %s for the first time: a pinned volume it mounts is fixed there, and it is placed nowhere else",
+				fixed, w.Name)
+		}
+		done, err := c.placing(in)
+		if err != nil {
+			return err
+		}
+		node, why, err := c.placeOn(in, w, nodes)
+		if err != nil {
+			done(false)
+			return err
+		}
+		if fixed != "" {
+			node, why = fixed, fixedWhy(pins, fixed)
 		}
 		for _, pn := range pins {
 			if pn.node == "" {
-				return c.fixVolume(in, w, pn, node)
+				done(false)
+				return c.fixVolume(in, w, pn, node, why)
 			}
 		}
 		instID, placeID, name := ident.New(), ident.New(), w.Name+"/0"
 		addr, err := c.address(v, instID)
 		if err != nil {
+			done(false)
 			return err
 		}
-		d.Reason = fmt.Sprintf("%s: first placement on %s, address %s", name, node, addr)
+		d.Reason = fmt.Sprintf("%s: first placement on %s, address %s%s", name, node, addr, why)
 		d.Rows = []admission.DecisionRow{
 			{Op: "insert", Kind: "instance", ID: instID, Name: name, Fields: map[string]json.RawMessage{
 				"generation": raw(1), "placement": raw(placeID.String()), "state": raw("placed"), "node": raw(node), "address": raw(addr)}},
 			{Op: "insert", Kind: "placement", ID: placeID, Name: name + ".1", Fields: map[string]json.RawMessage{
 				"instance": raw(instID.String()), "node": raw(node), "generation": raw(1), "reason": raw("first")}},
 		}
-		return in.decide(d)
+		err = in.decide(d)
+		done(err == nil)
+		return err
 	}
 
 	state := view.Str(k.Instance, inst, "state")
@@ -219,28 +236,40 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 			return in.waitObs("node.session", "for a node with a session that offers isolation class %s, to place %s again: its node was removed, and no node has a session now",
 				isolation(k, w), inst.Name)
 		}
-		node = nodes[0]
 		pins, err := c.pins(v, w)
 		if err != nil {
 			return err
 		}
-		if fixed := pinnedNode(pins); fixed != "" {
-			if !slices.Contains(nodes, fixed) {
-				// R0111: the diagnoses controller names the volume.
-				return in.waitObs("node.session", "for node %s to have a session, to place %s again: a pinned volume it mounts is fixed there, and it is placed nowhere else",
-					fixed, inst.Name)
-			}
-			node = fixed
+		fixed := pinnedNode(pins)
+		if fixed != "" && !slices.Contains(nodes, fixed) {
+			// R0111: the diagnoses controller names the volume.
+			return in.waitObs("node.session", "for node %s to have a session, to place %s again: a pinned volume it mounts is fixed there, and it is placed nowhere else",
+				fixed, inst.Name)
+		}
+		done, err := c.placing(in)
+		if err != nil {
+			return err
+		}
+		var why string
+		if node, why, err = c.placeOn(in, w, nodes); err != nil {
+			done(false)
+			return err
+		}
+		if fixed != "" {
+			node, why = fixed, fixedWhy(pins, fixed)
 		}
 		for _, pn := range pins {
 			if pn.node == "" {
-				return c.fixVolume(in, w, pn, node) // after volume replace --empty
+				done(false)
+				return c.fixVolume(in, w, pn, node, why) // after volume replace --empty
 			}
 		}
-		d.Reason = fmt.Sprintf("%s: placed again as generation %d on %s, after its node was removed", inst.Name, gen+1, node)
+		d.Reason = fmt.Sprintf("%s: placed again as generation %d on %s, after its node was removed%s", inst.Name, gen+1, node, why)
 		d.Rows = restart("lost", 0)
 		d.Rows[0].Fields["node"] = raw(node)
-		return in.decide(d)
+		err = in.decide(d)
+		done(err == nil)
+		return err
 	}
 
 	if state == "placed" || state == "backoff" || state == "done" {
@@ -386,6 +415,92 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 	return in.nothing("%s is %s", inst.Name, state)
 }
 
+// placing takes the lock that lets one live invocation at a time choose a node for a
+// placement, since the choice reads the memory placed on each node and a placement chosen
+// meanwhile would not be in its view. It does not wait for the lock while the invocation holds
+// its view, one of the store's readers: when another invocation holds it, or when this view is
+// older than the last placement chosen under it, it returns errPlaceBusy, and the runtime runs
+// the invocation again shortly, from a newer view (runtime.go). done releases the lock; placed
+// says a placement was committed, whose index the next choice must read. An evaluation for
+// explain or a what-if takes no lock and is never turned away.
+func (c *Controllers) placing(in *invocation) (done func(placed bool), err error) {
+	if in.dry != nil {
+		return func(bool) {}, nil
+	}
+	if !c.placeMu.TryLock() {
+		return nil, errPlaceBusy
+	}
+	if c.placedAt.Compare(in.at) > 0 {
+		c.placeMu.Unlock()
+		return nil, errPlaceBusy
+	}
+	return func(placed bool) {
+		if placed && in.committed.Compare(c.placedAt) > 0 {
+			c.placedAt = in.committed
+		}
+		c.placeMu.Unlock()
+	}, nil
+}
+
+// placeOn chooses the node for a placement of w among the placeable nodes (plans/second-node.md,
+// decision 4, slice P). A workload that mounts a volume goes to the smallest name, as before:
+// placement cannot tell which node has a volume group. Any other goes to the node with the
+// least declared memory placed on it, ties by name. A node's placed memory is the memory of
+// the current placement of each live instance placed on it or in backoff there, from the
+// store; a held or done instance, or one waiting for a node, runs nothing and counts nothing.
+// No node reports what it has free, so a node can still be filled past its memory, as before.
+// why gives the figures for the decision's reason, empty when one node is placeable.
+func (c *Controllers) placeOn(in *invocation, w store.Object, nodes []string) (node, why string, err error) {
+	node = nodes[0]
+	if len(nodes) == 1 {
+		return node, "", nil
+	}
+	if len(view.FMounts(c.k.Workload, w)) > 0 {
+		return node, fmt.Sprintf("; it mounts a volume, so it goes to the smallest name of the %d placeable nodes (%s), whatever memory is placed on each", len(nodes), strings.Join(nodes, ", ")), nil
+	}
+	placed, err := c.placedMemory(store.View(in.v), nodes)
+	if err != nil {
+		return "", "", err
+	}
+	figs := make([]string, 0, len(nodes))
+	for _, n := range nodes {
+		if placed[n] < placed[node] {
+			node = n
+		}
+		figs = append(figs, n+" "+diag.Bytes(placed[n]))
+	}
+	return node, fmt.Sprintf("; the declared memory placed on each placeable node before it: %s, so it goes to %s, the least (ties by name)", strings.Join(figs, ", "), node), nil
+}
+
+// placedMemory is the declared memory placed on each of nodes (placeOn).
+func (c *Controllers) placedMemory(v store.View, nodes []string) (map[string]int64, error) {
+	k := c.k
+	out := make(map[string]int64, len(nodes))
+	for _, n := range nodes {
+		insts, err := v.ByIndex(k.Instance.Kind, kinds.StrValue(n))
+		if err != nil {
+			return nil, err
+		}
+		for _, inst := range insts {
+			if inst.State != store.Live || view.Str(k.Instance, inst, "node") != n {
+				continue
+			}
+			if st := view.Str(k.Instance, inst, "state"); st != "placed" && st != "backoff" {
+				continue
+			}
+			p, err := v.ObjectByID(view.ID(k.Instance, inst, "placement"))
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			out[n] += view.Int(k.Placement, p, "memory")
+		}
+	}
+	return out, nil
+}
+
 // holdInstance is controller:instances for a held workload's instance. The instance left the
 // node's set when the hold was set (view.Assignments), so the node stops its execution with
 // the workload's stop grace. Once the node reports the stop, or at once when no execution
@@ -524,6 +639,16 @@ func (c *Controllers) pins(v store.View, w store.Object) ([]pin, error) {
 }
 
 // pinnedNode is the node a workload's pinned volumes keep it on: the first one fixed.
+// fixedWhy is what a placement's reason says of the pinned volume that fixes its node.
+func fixedWhy(pins []pin, node string) string {
+	for _, p := range pins {
+		if p.node == node {
+			return fmt.Sprintf("; pinned volume %s, which it mounts, is fixed there", p.vol.Name)
+		}
+	}
+	return ""
+}
+
 func pinnedNode(pins []pin) string {
 	for _, p := range pins {
 		if p.node != "" {
@@ -535,7 +660,7 @@ func pinnedNode(pins []pin) string {
 
 // fixVolume records a pinned volume's node, once, before the placement that needs it. The
 // entry that records it invokes this controller for the workload again, to be placed there.
-func (c *Controllers) fixVolume(in *invocation, w store.Object, pn pin, node string) error {
+func (c *Controllers) fixVolume(in *invocation, w store.Object, pn pin, node, why string) error {
 	vol := pn.vol
 	n := view.FInt(c.k.Volume, vol, kinds.VolumeReplacements)
 	d := admission.Decision{Tenant: vol.Tenant, RequestID: ident.New(), Target: vol.ID,
@@ -548,6 +673,7 @@ func (c *Controllers) fixVolume(in *invocation, w store.Object, pn pin, node str
 		d.Rows = []admission.DecisionRow{{Op: "update", Kind: "volume_node", ID: pn.stale.ID, Prev: pn.stale.Rev,
 			Fields: map[string]json.RawMessage{"node": raw(node), "replacement": raw(n), "contents": raw("new")}}}
 	}
+	d.Reason += why // how its node was chosen (placeOn)
 	return in.decide(d)
 }
 
@@ -626,7 +752,7 @@ func (c *Controllers) volumeContents(in *invocation, w, inst store.Object, has b
 		switch {
 		case pn.hasStale && has && view.Str(c.k.Instance, inst, "node") == view.Str(c.k.VolumeNode, pn.stale, "node") &&
 			slices.Contains(in.placeableFor(""), view.Str(c.k.VolumeNode, pn.stale, "node")):
-			return true, c.fixVolume(in, w, pn, view.Str(c.k.VolumeNode, pn.stale, "node"))
+			return true, c.fixVolume(in, w, pn, view.Str(c.k.VolumeNode, pn.stale, "node"), "")
 		case pn.node != "" && c.o.Evidence != nil:
 			rec, ok, err := view.VolumeNodeRecord(v, c.k, pn.vol.ID)
 			if err != nil || !ok {

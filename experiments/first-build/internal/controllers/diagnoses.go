@@ -136,7 +136,7 @@ func (c *Controllers) reconcileDiagnosis(in *invocation) error {
 		}
 	}
 	if !held {
-		cand = c.candidate(in, w, inst)
+		cand = c.candidate(in, w, inst, running)
 	}
 	switch {
 	case cand.ready:
@@ -163,6 +163,27 @@ func (c *Controllers) reconcileDiagnosis(in *invocation) error {
 		what := fmt.Sprintf("the reports about %s show neither ready nor a failure to diagnose now", inst.Name)
 		if cand.unknown != "" {
 			what = cand.unknown
+		}
+		// R0117 says the node is silent. Once the node has a connection open again that is no
+		// longer so, and it ends even while no report yet shows the instance ready or failing:
+		// end reason lifted, the silence lifted, since the seed has no other word for it. The
+		// node's return is evidence that can flap, so the end draws on the bucket as a ready end
+		// does.
+		if node := view.Str(k.Instance, inst, "node"); hasOpen && view.Str(k.Diagnosis, open, "code") == "R0117" && !in.silent(node).silent {
+			ok, wait := bk.CanEnd(wid, now)
+			if !ok {
+				bk.SetDamped(wid, wait, now)
+				in.waitUntil(time.Duration(running)+wait+10*time.Millisecond, "diagnosis", "", "entry",
+					fmt.Sprintf("%s: its diagnosis ends once the damping bucket holds two", w.Name))
+				return nil
+			}
+			d.Reason = fmt.Sprintf("%s: node %s has a connection open again; R0117 ends (%s)", w.Name, node, what)
+			d.Rows = []admission.DecisionRow{end("lifted")}
+			if err := in.decide(d); err != nil {
+				return err
+			}
+			bk.Spend(wid, 1, now)
+			return nil
 		}
 		if hasOpen {
 			return in.nothing("%s, so %s stays open", what, view.Str(k.Diagnosis, open, "code"))
@@ -250,12 +271,33 @@ func (c *Controllers) loadBucket(b *diag.Buckets, v store.View, w store.Object, 
 	return nil
 }
 
-// candidate reads the instance's current generation in the evidence.
-func (c *Controllers) candidate(in *invocation, w, inst store.Object) candidate {
+// candidate reads the instance's current generation in the evidence, at the running time now.
+func (c *Controllers) candidate(in *invocation, w, inst store.Object, now runclock.Running) candidate {
 	k, v := c.k, store.View(in.v)
 	gen := view.Int(k.Instance, inst, "generation")
 	ms := func(n int64) string { return strconv.FormatInt(n, 10) }
 	facts := map[string]string{"workload": w.Name}
+	// The instance's node is silent and its session has expired (R0117, plans/second-node.md,
+	// slice P): no report about the instance can come, and nothing is placed again while a node
+	// is only silent, so the instance stays where it is. Once the node has a connection open
+	// again, its reports judge the instance as before: a fresh report of ready ends R0117, and
+	// a failure replaces it. A held workload has R0113 instead, and a job that is done nothing.
+	if st := view.Str(k.Instance, inst, "state"); st == "placed" || st == "backoff" {
+		node := view.Str(k.Instance, inst, "node")
+		s := in.silent(node)
+		if s.expired(now) {
+			facts["node"], facts["since"] = node, s.since.UTC().Format(time.RFC3339)
+			facts["then"] = fmt.Sprintf("it stays on node %s: nothing is placed again while a node is only silent", node)
+			if !s.seen {
+				facts["then"] = fmt.Sprintf("nothing has been heard from node %s since this control plane started, and it stays there: nothing is placed again while a node is only silent", node)
+			}
+			return candidate{code: "R0117", facts: facts}
+		}
+		if s.silent {
+			in.waitObs("node.session", "for node %s's session to expire at %d ms on the running clock, when R0117 opens on %s: the node has had no connection open since %s. A connection from it ends the wait",
+				node, time.Duration(s.until).Milliseconds(), w.Name, s.since.UTC().Format(time.RFC3339))
+		}
+	}
 	// Files withheld from the node's assignment set for the frame (plans/home-cluster.md, 1.2,
 	// fix round): said at once, while the instance still runs, not only once a restart fails.
 	if view.Str(k.Instance, inst, "state") == "placed" {

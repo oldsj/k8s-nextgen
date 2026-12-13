@@ -611,3 +611,112 @@ The node's half of the path between nodes (decision 3, option A), built ahead of
 **Invariant shown:** a packet from an instance on one node reaches an instance on another only when the caller's node, WireGuard's allowed addresses and the callee's node all allow it, and each of the three alone drops what is not declared (P.3, P.4 and the break). Nothing of a call is readable on the link between the machines (P.6).
 
 **Feature-table sentence:** "A node's half of the encrypted path between nodes, driven by hand from a file: one kernel WireGuard device, a peer for each node with /128 allowed addresses, and rules at both ends that each hold alone; nothing feeds it until release 12 (N0, `scripts/second-path.sh`)."
+
+## Build log: P
+
+Slice P, built on `8150eb9` (release 11, open). No seed, protocol or pin changed: release 11's seed already declared R0117 with its facts (`workload`, `node`, `since`, `then`), listed it in `controller:diagnoses`, and gave `controller:instances` the read of every placement's node and memory. No code was allocated. Nothing is placed again while a node is only silent; nothing of the path between nodes is built.
+
+### What was built
+
+- **Placement by placed memory** (`internal/controllers/instances.go`, `placeOn`). A workload with no volume goes to the placeable node with the least declared memory placed on it, ties by name. A node's placed memory is the sum of `placement.memory` over the current placement of each live instance on it whose state is `placed` or `backoff`; a held instance, a job that is done and an instance waiting for a node count nothing. It is read from the store; a node reports nothing new. With more than one placeable node the decision's reason gives every figure: "W/0: first placement on b, address A; the declared memory placed on each placeable node before it: a 512 MiB, b 0 B, so it goes to b, the least (ties by name)". With one node the reason is as before.
+- **A workload that mounts a volume keeps the smallest name.** Any mount, pinned or not. With more than one placeable node the reason says so: "it mounts a volume, so it goes to the smallest name of the 2 placeable nodes (a, b), whatever memory is placed on each". That phrase is on the `volume_node` decision that fixes the volume, the first decision about such a workload; the placement that follows says "pinned volume db, which it mounts, is fixed there". A workload whose pinned volume is already fixed goes to that node, as before.
+- **The same rule after `node remove`.** The instance waiting for a node is placed with the same choice. A restart after a failure, and a new generation for a new revision, stay on the instance's node, as before.
+- **One choice at a time** (`placing` in `instances.go`; `errPlaceBusy` in `runtime.go`). Two placements chosen from the same view would both see the same figures. So one live invocation at a time holds a lock while it chooses and decides, and records the index of the placement it committed. An invocation that finds the lock taken, or whose view is older than the last placement committed under it, decides nothing and is run again 10 ms later from a newer view. It never waits for the lock while it holds its view: a first version did, and with four placements at once the four store readers were held by invocations waiting for the lock while the holder's decision waited for a reader (stage2.sh step 1 and controllers.sh step 2 stalled; both pass now). An evaluation for `explain` or a what-if takes no lock.
+- **What the controllers know of a silent node** (`internal/controllers/silence.go`, new). The session registry keeps a node's deadline to itself and says only which nodes have a connection open. At each `SessionsChanged` the controllers compare that list with the last one and record, for each node that went, when they saw it go, on the running clock and the wall clock. They take its session to expire at the later of that plus Expiry and the last start or resume plus the grace, the registry's rule with the close in place of the last hearing. A node not heard since this control plane started is taken as silent since the start, with the grace as its deadline. A timer invokes the readers of a node's silence once its session expires; a node coming back invokes them at once. Nothing is written: a restart starts it again.
+- **R0117** (`internal/controllers/diagnoses.go`). For an instance `placed` or in `backoff` whose node is silent with its session expired, `controller:diagnoses` opens R0117 with `node`, `since` (RFC 3339, UTC) and `then`: "it stays on node a: nothing is placed again while a node is only silent", or, for a node not heard since the start, "nothing has been heard from node a since this control plane started, and it stays there: ...". A held workload has R0113, which is taken first, as before; a job that is done has nothing. Once the node has a connection open again its reports judge the instance as before: a report of ready ends R0117 (`ready`), and a failure replaces it (`replaced`). When they show neither, R0117 ends anyway, with end reason `lifted` and the reason "W: node a has a connection open again; R0117 ends (...)", drawing on the damping bucket as a ready end does. While a node is silent and its session not yet expired, `explain` names the wait: "for node a's session to expire at T ms on the running clock, when R0117 opens on W ...".
+- **what-if node NAME silent answers the same** (`internal/controllers/whatif.go`). The silent form lays a silence over the named node with its session expired at the reading, so R0117 opens on the same workloads, from the same function. The node is taken as silent since the reading, or, if it is silent already, since the controllers saw it go. Its limits gain a line: "node a's session is taken as lost: no connection open and the session expired, as of the reading of the wall clock. So R0117 opens on each workload placed there that is not held or done, as it does once the session expires: 3 s after the node was last heard, and never within 6.5 s of a start or resume of the control plane. Nothing is placed again while a node is only silent; `node remove a` places a workload with no volume on another node" (the figures are Expiry and the grace at the server's time scale). The rebooted form and the volume form take the node as up, as before.
+- **`scripts/second-place.sh`** (new): two fake nodes, P.1 to P.6, and `status` reading `undeclared_reads 0` at the end. Its header says what each workload is for.
+
+Files: `internal/controllers/instances.go`, `diagnoses.go`, `whatif.go`; `internal/controllers/silence.go` (new), `controllers.go` and `runtime.go`; `scripts/second-place.sh` (new); `scripts/what-if.sh` and `scripts/stage2.sh` (expectations, below).
+
+### Differences from the plan, and why
+
+- **Three files outside the slice's list,** all in `internal/controllers`. `silence.go` holds the silence record, since the registry (`internal/session`, not this slice's) does not publish its deadline. `controllers.go` gains the record, the lock and the last placement's index. `runtime.go`: `SessionsChanged` also calls `trackSessions`; an invocation keeps the index of the decision it committed; and `errPlaceBusy` is run again as `errFeedBehind` is, sooner. `feed.go` was not touched.
+- **R0117 ends `lifted` when its node returns and no report judges the instance yet.** The seed's end reasons are `ready`, `replaced`, `retired` and `lifted`; there is none for a node that came back. Without this, a workload that is starting, or never ready, kept an R0117 that said its node was silent after the node had returned. `second-place.sh` shows it with `nr`.
+- **R0117 does not name the line that would make a workload Replace now.** Decision 4 has it name that line for a workload with no volume; release 11 has no `cut_off` field, so its `then` says only that the workload stays and that nothing is placed again while a node is only silent. The line comes with release 12.
+- **The order of the PASS lines.** P.4 is checked while node a is silent, so it prints inside P.3, before P.3's own line. P.5's question is asked before P.3, and its answer is compared after P.3 has run, so the break of R0117 fails P.3 first.
+- **P.3's "closes when the node returns":** w1 and pg read ready again and R0117 ends `ready`; nr never reads ready and it ends `lifted`.
+- **what-if node a silent now has a decider for each workload on a,** `controller:diagnoses` opening R0117, so `controller:outcomes` is not predicted for them ("not printed: ... not predicted, because controller:diagnoses would decide about it first"). `what-if.sh` 1.5 reads w4's due time from `waits` instead.
+
+### Shortcuts
+
+- **The controllers' deadline is not the registry's.** It is never earlier, and later by up to Silence (15 s at scale 1) when the registry closed the connection for silence, since the node was last heard that long before the close. A connection the agent closed, or that ended with an error, was heard at its close.
+- **A timer, not a declared due.** The expiry invokes the readers as a report of `node.session`, which `controller:diagnoses` already observes. So `waits` does not list it, and the seed needed no due entry.
+- **Retried, not queued.** A placement turned away is run again 10 ms later. Many placements at once each take a turn; a crowd of them retries until each has had one. Nothing bounds the number of retries.
+
+### Pins
+
+Unchanged. `nextgen debug seed --check` printed `ok sha256:04761b6dd2ef084b9797543418953cf0d5d3c3da5fcb53c145fe886491434226` and `nextgen debug protocol --check` printed `ok sha256:9d95bb373a5fc0877a71155c45610d7b56e34f99cbe53d6257641b92d37d881d`, the same as on `8150eb9`.
+
+### Results
+
+All with fake nodes on one laptop, from `experiments/first-build`.
+
+- `scripts/precheck.sh scripts/second-place.sh`, with NEXTGEN unset: build, vet, imports, stage1 twice and second-place passed, and it printed `PRECHECK PASS (logs removed)`.
+- `scripts/second-place.sh` printed:
+
+  ```text
+  PASS P.1 with two fake nodes, a second workload goes to the node with less memory placed; the decision's reason gives both figures
+  PASS P.2 a workload that mounts a volume goes to the smallest name, as before
+  PASS P.4 a held workload and a job that is done are left as they are
+  PASS P.3 a node stops answering: after its session expires, no workload on it is placed anywhere, with a volume or without; R0117 opens on each, names the node and since when and says it stays; it closes when the node returns
+  PASS P.5 what-if node NAME silent, asked before P.3, named the same: nothing placed, and R0117 on the same workloads
+  PASS P.6 after a restart of the control plane with both nodes away for less than the grace, R0117 does not open
+  undeclared_reads 0
+
+  second-place.sh: 6 of 6 passed
+  ```
+
+- **The break.** In `candidate` (`diagnoses.go`), `if s.expired(now) {` made `if false && s.expired(now) {`, so R0117 never opens. `scripts/second-place.sh` with NEXTGEN set to that build printed P.1 and P.2, then `FAIL in step "P.3 Node a stops answering: nothing on it is placed anywhere; R0117 opens on each, and closes when a returns": w1: diagnosis.code is "" after 30 s, want "R0117"`. Restored; the file compares equal to the copy kept before the break.
+- `scripts/stage2.sh`, with NEXTGEN set to a build of this tree: every step it runs by default (all but 9L) passed, and it printed `PASS`. Run once beside `controllers.sh`, step 7 failed: `explain` read the deleted web as retiring, held by its instance on fake-e, which had not reported it stopped, after the new web had converged. Step 7 alone, and then the whole script alone, passed. Not chased: it reads as a race in the script under load, and whether the placement lock's retries make it likelier is not known.
+- `scripts/controllers.sh`: 47 PASS lines and `PASS`.
+- `scripts/what-if.sh`: `what-if.sh: 23 of 23 passed`.
+- `scripts/two-tenants.sh`: `two tenants: 24 shown, 5 gaps, 11 listed, of 40 rows`, exit 0. It ran on the build before the last change, the `since` of a node already silent under `what-if node NAME silent`, which it does not ask; stage2.sh and controllers.sh likewise. The pre-check and what-if.sh were run again after it.
+- `gofmt -l cmd internal` printed nothing; `go vet ./internal/controllers/` passed.
+
+### Older scripts
+
+Each was read for whether it expects the smallest name among several placeable nodes, or no diagnosis while a node is silent. The expectation was changed, never the rule.
+
+- **`scripts/what-if.sh`, changed and run (23 of 23).** It placed five workloads with two fake nodes live and expected all five on a; it expected no diagnosis under `what-if node a silent` and none after a stopped for real. Now: b starts once the five are placed on a, and is stopped before j and late are applied, so all go to a as before (1.11 asks about b while it is stopped, rather than stopping it after the ask). 1.5 expects R0117 to open on the five, and the line that `controller:outcomes` is not predicted for w4; it reads w4's due time from `waits`. So 1.5 no longer checks a due time the what-if names: under the silent form R0117 comes first and the outcome is not predicted. 1.6 expects `controller:diagnoses` to open R0117 on the five 1.5 named, and still checks that w4's outcome fails at that due time.
+- **`scripts/stage2.sh` step 9L, the comment only.** Each node starts with nothing placed and is given four workloads, so it takes all four under either rule; the expectation, four instances on each node, holds. Not run: it pauses the server 40 minutes at scale 1.
+- **`scripts/node-link.sh` 5.2, read, not changed, not run** (it needs a Linux machine). `marked` is applied while the fake node nl-2 is the only node with a session; the real agent nl-1 joins after. So the choice does not come into it. This answers the plan's "Not settled" line about 5.2.
+- **Read and left:** `backup-schedule.sh` B.1 (`late` mounts a volume, so it still goes to fake-0, first by name); `backup-restore.sh` (one node in each store); `stage5.sh` 2.7 (one fake node at a time); `first-admit.sh` step 10 (the gateway names its node).
+
+### Limits and what was not verified
+
+- **Fake nodes only.** No real agent, no machine, no real hour: every run is at time scale 10.
+- **A silence close was not run.** P.3 stops node a with SIGKILL, so the connection ends at once and the node was heard at its close. A node that stops answering with its connection up (a SIGSTOP, a cut cable) is closed by the registry after Silence, and R0117 then opens up to Silence later than the registry's own deadline. Not shown.
+- **A restart with a node away past the grace** (R0117 opening at the grace, with the "nothing has been heard since this control plane started" words) was not run; P.6 shows only the side that must not open.
+- **`node remove` while R0117 is open** was not run with this slice's script. stage2.sh steps 12 and 18 (a volume fixed on a removed node holds its workload with R0111; `volume replace --empty` places it on the other node) pass; no step places a workload with no volume again after `node remove` with two other nodes, so the memory rule there was not seen.
+- **Many placements at once** were shown only by stage2.sh and controllers.sh passing (the first version of the lock stalled them). No figure for how often a placement is turned away.
+- **The end `lifted` under the damping bucket** (a node that flaps) was not run, nor `explain`'s wait line for a node silent and not yet expired.
+- **`what-if node NAME silent` of a node that is silent already** (its `since` from the controllers' record) was not run; P.5 asks before node a goes.
+- **A new workload that mounts a volume while the first machine is silent** goes to the smallest name among the placeable nodes, so to a node that may have no volume group. Read, not run; the plan's "Not settled" line on it stands.
+- **A revision change on a silent node** writes a new generation on the same node, as before; not looked at under R0117.
+- **The cross-tenant figures** (decision P-h) were not checked against two-tenants' scoped reads beyond `two-tenants.sh` passing.
+
+**Security note, for the plan's open question on secrets.** Placement knows no trust. With two nodes of equal placed memory, a workload that names a secret goes to the first node by name, since ties go by name; with unequal memory it goes to the node with less placed, whichever that is. Its secrets are sent to that node either way.
+
+### Decisions, each new: for the owner to overturn
+
+- **P-a (design).** R0117 ends with end reason `lifted` when its node has a connection open again and no report yet shows the instance ready or failing. The seed has no end reason for a node that came back; the alternative is a new value in release 11's seed, which this slice does not hold.
+- **P-b (code).** The controllers keep their own record of when a node went and take its session to expire at the later of that plus Expiry and the last start or resume plus the grace. It is never earlier than the registry's deadline and up to Silence later. The alternative is the registry publishing its deadline (`internal/session`).
+- **P-c (code).** The expiry invokes `controller:diagnoses` by a timer, as a report of `node.session`, not by a declared due; `waits` does not list it.
+- **P-d (design).** `what-if node NAME silent` takes the node's session as expired at the reading, so R0117 opens in the answer, and `controller:outcomes` is not predicted for the workloads on that node, since `controller:diagnoses` decides about them first.
+- **P-e (code).** One placement is chosen at a time, under a lock; an invocation that finds it taken, or a view older than the last placement, decides nothing and is run again 10 ms later.
+- **P-f (design).** The memory rule also chooses the node after `node remove`, for a workload with no volume.
+- **P-g (design).** Any mount keeps the smallest name, not only a pinned volume.
+- **P-h (design; security).** The decision's reason gives each node's total of declared memory, which includes other tenants' workloads. A tenant that reads its own decisions learns how much memory others have placed on each node. The alternative is to give the tenant only the node chosen and the rule.
+- **P-i (code).** A node's placed memory counts instances `placed` or in `backoff`, by their current placement's memory; held, done and waiting instances count nothing.
+- **P-j (code).** R0117's `then` for a node not heard since this control plane started says so, rather than "it stays on node N".
+
+### For the ADRs and CONTEXT.md
+
+- **build-plan.md**, "A scheduler that chooses between nodes": "Until then the first build puts each new instance on the placeable node with the smallest name, weighing nothing" becomes "Until then the first build puts a new instance with no volume on the placeable node with the least declared memory placed on it, ties by name, and one that mounts a volume on the placeable node with the smallest name. It weighs no capacity, so a node can be filled past its memory."
+- **design.md**, "When the control plane is unreachable", and ADR 0017: "release 11 declares the diagnosis that says so (R0117), which no controller raises yet" becomes "`controller:diagnoses` opens R0117 on each workload whose node's session has expired, naming the node and since when and saying it stays, and ends it when the node has a connection open again".
+- **CONTEXT.md**, What-if: "a node falling silent" is answered with the node's session taken as expired.
+
+**Invariants shown:** while a node is only silent, `controller:instances` decides nothing about the instances on it, with a volume or without (P.3: no decision from a's stop to its return, no generation moved, and the break); R0117 is open on a workload exactly while its instance's node is silent past its session's expiry, and never within the grace of a start (P.3, P.6); two placements are never chosen from views that miss each other (the lock and the index; shown only by P.1's figures and by the four-at-once stall that the first version had).
+
+**Feature-table sentence:** "A workload with no volume goes to the node with the least memory placed on it, and one with a volume to the first node by name; when a node goes silent nothing on it moves, and R0117 on each workload there names the node and since when until it returns (P, `scripts/second-place.sh`)."

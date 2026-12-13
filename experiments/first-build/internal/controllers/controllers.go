@@ -24,6 +24,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/restore"
+	"github.com/oldsj/k8s-nextgen/internal/rev"
 	"github.com/oldsj/k8s-nextgen/internal/runclock"
 	"github.com/oldsj/k8s-nextgen/internal/session"
 	"github.com/oldsj/k8s-nextgen/internal/store"
@@ -85,6 +86,13 @@ type Controllers struct {
 	issuerReads  atomic.Uint64
 	// whatIfRunning is set while a what-if runs: one at a time (whatif.go).
 	whatIfRunning atomic.Bool
+	// silent is what this run saw of the nodes that went (silence.go, R0117).
+	silent silences
+	// placeMu lets one first placement at a time choose its node, and placedAt is the index of
+	// the last placement chosen under it: a choice by placed memory is made from a view that
+	// holds every placement chosen before it (instances.go, placeOn).
+	placeMu  sync.Mutex
+	placedAt rev.Index
 	// signInKeyMu lets one invocation at a time write a version of the sign-in key: the key
 	// is one secret, and the sign-in controller is invoked for each identity provider.
 	signInKeyMu sync.Mutex

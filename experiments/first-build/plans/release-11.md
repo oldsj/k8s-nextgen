@@ -1144,3 +1144,159 @@ Not in this slice: stopping a run in flight on the node (`internal/agent`), as a
 ### The feature-table sentence
 
 `controller:backups` orders no run of a volume while every workload that mounts it is held, retiring ones included, nor while no workload mounts it, and an order read before a hold is refused if it would commit after it.
+
+## Build log: F3
+
+The node's half of node protocol 15. The real agent looks for each file sent by digest in its own copy. It asks the control plane for a content it lacks, and checks the bytes against the digest and the size before it writes anything. It keeps the content in a folder of its tenant that only root reaches, for as long as an instance of its set uses it. A file sent with its bytes is written as before. Nothing in the seed or the protocol changed.
+
+**THE REAL STEPS WERE NOT RUN.** The machine meant for them could not be had: the hypervisor refused to make it, for memory, and then stopped answering. No other machine was used. So none of the five F3 lines has been printed, and the one break has not been shown on a real node. What was run is under Results. The commands that run the rest are under "To run the real steps". Until they pass, this agent is as unproven on a real node as F2 left it.
+
+### What was built
+
+- **The node's copy and its fetches** (`internal/agent/agent/files.go`, new; the parts that touch no session in `filecontent.go`, new).
+  - **The copy** is `DIR/file-contents/TENANT/SHA256` under the agent's state directory. `TENANT` is the assignment's tenant path with `.` for `/` (`root`, `root.files`). Folders are 0700 and each content 0400, all root's, written by rename with fsync. The tenant's names and the digest are checked before they go into a path. A copy is read back with its SHA-256 and size checked; one that does not match is removed and fetched again.
+  - **Asking.** An execution that needs a content the node lacks waits for it. The session loop alone sends requests: after each set, and when a new wait begins. One `FileRequest` goes for each tenant and digest, however many executions wait. It names the first instance of the last set that is sent the digest, with its generation. Nothing is asked before the session's first set.
+  - **Answers** are matched to requests by digest, oldest first. With bytes, they are checked against the digest and the size the set gave. A mismatch writes nothing, and every execution waiting for the content fails before its process runs, naming the file (R0114, in the node's words). An error with no bytes fails nothing (below, "An answer with an error"). A content no instance of the set uses when it comes is not kept.
+  - **Cleaning.** Each set removes from the copy every content no instance of it uses, anything that is not a content (such as a write cut short), and an empty tenant folder. A node removed (S0110) loses its copy with its key.
+- **The execution** (`exe.go`).
+  - After the node's own check of the files, `resolve` gives each file sent by digest its bytes from the copy, waiting for a fetch when needed. The count and total are checked again with the bytes in hand.
+  - The execution is reported `pulling` while it waits, as while its image is pulled; the acknowledgement is not held.
+  - Told to stop while it waits, it ends stopped with nothing of its sandbox made, and its record is kept.
+  - The record's notes take a digest file's size and SHA-256 from its digest.
+- **The restore order's key** (`restore.go`). `RestoreOrder.key_id` at 15 goes into the restore job. The wrong-key line keeps its words up to the repository key's identifier, which `backup-node.sh` L5.3 looks for, and adds the root key's: `the backups of NAME do not open under this cluster's key (identifier REPO), derived from the root key ROOT, as nextgen backup key check names the cluster's key: another key wrote them; nothing was made, and nothing starts empty`. Below 15 the line is as before.
+- **Two test hooks.** Each works only with `NEXTGEN_TEST_HOOKS=1` and a file that names a digest. Neither changes what a server sends.
+  - `NEXTGEN_TEST_FILE_LIE=FILE` changes the first byte of that content as it comes, before any check, as a control plane would that sends other bytes of the same size.
+  - `NEXTGEN_TEST_FILE_ASK_AS=FILE` names another instance of the set in the request for that content, so the server refuses it.
+- **The session loop** (`agent.go`). The fetcher begins and ends with each session. After each set it records the set and asks. A `FileContent` goes to the fetcher, and a new wait wakes the loop to ask.
+- **A test of the parts that touch no session** (`filecontent_test.go`, new). It runs on any machine, since the rest of the package builds only for Linux. It covers four things:
+  - an answer's verdict: the content, a byte changed, a byte short, no bytes, each kind of refusal, and the empty content;
+  - two requests for one digest matched in order across two tenants;
+  - names refused before they reach a path;
+  - the copy's modes and what cleaning removes and keeps.
+- **`scripts/files.sh`, the real steps only.** The fake steps are unchanged. The real agent runs with the two hooks' files under the work folder, and setup checks that it is welcomed at protocol 15. The new steps are:
+  - before the reboot:
+    - a lie, with R0114 and nothing kept or started, then the true bytes once the hook is off;
+    - a refused request that fails nothing, printing `ok`, not a PASS line;
+    - a workload of two files that drops one and is then deleted;
+  - after the reboot:
+    - the instance placed again with nothing asked and nothing sent;
+    - R0112 against a local restic REST server, version 0.15.0, its tarball pinned by SHA-256, with a repository made under another password;
+    - a count over the whole run of what was fetched, sent and kept, with the copy's modes.
+
+  The clean-up also stops the REST server and removes the step's volume group and loop device. `FILES_SSH_CONFIG` names an ssh config for `FILES_SSH`.
+
+Files:
+- `internal/agent/agent/files.go`, `filecontent.go` and `filecontent_test.go` (new);
+- `agent.go`, `exe.go`, `restore.go`;
+- `scripts/files.sh` (its real steps, its header and `node_up`'s real branch).
+
+### Differences from the plan, and why
+
+- **"Restarted with the control plane stopped" is the instance placed again after a reboot during which the control plane was stopped.** The agent starts nothing without a set from the control plane. An execution starts at most once, and each restart is a new generation the control plane places, so no instance can start while the control plane is stopped. The step shows what the line asks where it can be shown:
+  - the control plane and the agent are stopped, the machine is rebooted, and both are started;
+  - the next generation is sent its files by digest;
+  - the agent asks for none, and the server sends none.
+- **An answer with an error fails nothing.** The plan, and message 4 of the F2 log, say an error or a mismatch leaves the instances that need the content unstarted, with R0114. The supervisor asked otherwise during the build, from the independent check of F2.
+  - **Why.** The control plane answers with an error when the set the request was made under is no longer its last: a content retired, or the instance moved, between a set and the request. A newer set follows.
+  - **How the agent tells the two apart.** By the answer's shape, not by its words. Bytes that do not match the digest or the size are a mismatch, and fail every waiting execution with R0114. An `error` with no bytes is a refusal, whatever else comes with it.
+  - **What follows a refusal.** The node asks again under the next set, if an instance of it still uses the content. If a newer set already came after the request, it asks again at once.
+  - **Meanwhile** the waiting execution is reported `pulling`, with no error, and nothing is failed for it.
+- **The fetch is reported as pulling; the acknowledgement is not held.** The F2 log offered either. The agent already reports a new execution `pulling` from the moment it is made until its process starts, and the control plane counts that execution as present, so an acknowledged set loses nothing. Holding the acknowledgement would hold every other instance's change in the same set behind one fetch.
+- **A request names the first instance of the last set that is sent the digest,** in set order, with that instance's generation. When an execution of an older generation waits, the request still names the instance as the last set gives it.
+- **R0112's line at 15 keeps release 10's words up to the repository key's identifier,** which `backup-node.sh` L5.3 looks for, and adds the root key's identifier after them.
+
+### Shortcuts
+
+- **Each set lists the node's copy** and removes what the set does not use: a read of one folder for each tenant, on the session loop.
+- **A content is read whole into memory** before it is checked and written: at most 512 KiB, the cap of one workload's files.
+- **A refusal waits for the next set,** with no timer. A control plane that refuses and sends no newer set leaves the execution pulling until one comes; the control plane's progress deadline is what notices it.
+- **Cleaning is at once.** A set that drops every user of a content removes it, and a set that brings one back fetches it again.
+
+### Pins
+
+Unmoved: release 11's seed `sha256:04761b6dd2ef084b9797543418953cf0d5d3c3da5fcb53c145fe886491434226` and node protocol 15 `sha256:9d95bb373a5fc0877a71155c45610d7b56e34f99cbe53d6257641b92d37d881d`, by `nextgen debug seed --check` and `nextgen debug protocol --check`.
+
+### Results
+
+On a laptop, with `NEXTGEN` unset:
+
+- `GOOS=linux go vet ./...` and `GOOS=linux go build ./...`: clean. `go build ./...` for the laptop: clean. `gofmt -l cmd internal` printed nothing.
+- `scripts/precheck.sh scripts/files.sh`, which runs the fake steps because `FILES_SSH` was not set. Build, vet, imports, `stage1` (54 s), `stage1-symlink` (53 s) and `files` (229 s) passed: `PRECHECK PASS (logs removed)`. The fake steps are unchanged, and the real ones printed SKIP.
+- `go test ./internal/agent/agent/`, which on the laptop compiles only the untagged file and its test: `ok`, four tests.
+- `bash -n scripts/files.sh`: clean.
+
+**The break, on the laptop only.** The digest check in `judge` was made never to fire (`case !ok:` made `case false && !ok:`). The test failed:
+
+```text
+--- FAIL: TestAnswerIsJudgedByItsBytes (0.00s)
+    filecontent_test.go:45: one byte changed: verdict 5, want 3
+    filecontent_test.go:45: one byte short: verdict 5, want 3
+    filecontent_test.go:45: no bytes and no error: verdict 5, want 3
+```
+
+The check was restored and the test passed. The break the slice asks for was not run: the same check removed, with the second F3 line failing on a real node. Read from the code, that run should go as follows:
+
+- **`judge`'s check removed.** The changed bytes are written. The read-back check refuses them when the waiting execution reads the copy, removes them and asks again, and gives up at the third try. R0114 opens, but worded "the node's copy of content sha256 ... was removed each time it came". The step fails on the words it needs: "the bytes the control plane sent for content sha256 ... do not match it".
+- **The read-back check removed as well.** The instance starts with the changed file, and the step fails with "lie started with /etc/lie.conf of sha256 ...".
+
+**Not run:**
+
+- every real step of `files.sh`, before the reboot and after it, and so all five F3 lines;
+- the one break on a real node;
+- `release-11-shapes.sh`, `carry-forward.sh`, `backup-node.sh` and every script not named above;
+- two tenants with one digest on one node over a session;
+- a request that crosses a newer set;
+- a session that ends with requests open;
+- an agent held to 14 against this agent's code.
+
+### To run the real steps
+
+They need one test machine: a Linux VM that may be rebooted once, with root or passwordless sudo, runsc, and the stage 4 install script's packages, and nothing of the project on it.
+
+1. Run `scripts/stage4-vm.sh` on it (`ssh HOST 'sudo -n bash -s install' < scripts/stage4-vm.sh`).
+2. Install lvm2, restic, openssl and python3 on it.
+3. From `experiments/first-build`, with `NEXTGEN` unset, run `FILES_SSH=HOST FILES_SSH_CONFIG=FILE scripts/files.sh`. The fake steps take about 4 minutes on a laptop. The real steps follow, with one reboot. The whole is expected to take 20 to 30 minutes. It prints the five F3 lines among the real steps and `ok` for the refused request.
+4. The break. Make `case !ok:` in `judge` never fire, and run `scripts/files.sh` with `FILES_SSH` set again; the lie step should fail on its words, as above. To see the instance start with the changed file, also remove the read-back check in `fetcher.read`. Then restore both. The script's clean-up runs pass or fail.
+
+On a first real run, look first at four things:
+
+- the agent's `file content sha256 ...: asked`, `fetched` and `removed` lines through 1.2.1 to 1.2.8, and whether a restart there fetches again after a set that dropped every user;
+- after the reboot, whether a set without `web` comes first and empties the copy, which would fail the third line;
+- the lie step against the instance controller's 5 s backoff;
+- whether R0112's words reach the view whole.
+
+### Limits
+
+- **Nothing of this slice has run on a real node.** F2's limit stands until the real steps pass: nothing built from this tree goes on a real node with declared files.
+- **`FileContent` names neither the instance nor the tenant,** so two requests for one digest in two tenants are matched by order. The session answers in the order it reads, so the order holds. A shape that named the instance would remove the question; it is protocol 15's and was not changed.
+- **A request can cross a newer set.** The session records a set just before it sends it. A request the node makes under its older set after that can be refused, and the node asks again when the newer set comes, if an instance of it still uses the content.
+- **A running instance whose set drops one of its files is not touched.** Read from the code, not run: the running generation keeps the copy written into its execution at start, bound read-only, until it ends. A set of the same generation changes only its live fields. The node's copy goes when no instance of a set uses it, and only a new execution of the old generation would then need to fetch it again. The third real F3 step would show the first part.
+
+### Assumptions, each new: for the owner to overturn
+
+1. A content is fetched only when an execution needs it, not when the set arrives (code). An instance already running is not delayed, and a content no execution waits for is never fetched.
+2. The fetch is reported as `pulling`; the acknowledgement is not held (code).
+3. An answer with an error and no bytes fails nothing, and the node asks again under a newer set (design, from the supervisor's message; R0114 stays for a mismatch).
+4. The node's copy is `DIR/file-contents/root.TENANT/SHA256`, with 0700 folders and 0400 contents, root's. A content that does not read back to its digest and size is removed and fetched again (code).
+5. Cleaning at every set, with no grace (code).
+6. An execution told to stop while it waits for a content ends `stopped`, its record kept, nothing of its sandbox made (code).
+7. A node removed (S0110) removes its copy with its key (code).
+8. R0112's wording at 15 (code).
+9. Two test hooks, `NEXTGEN_TEST_FILE_LIE` and `NEXTGEN_TEST_FILE_ASK_AS`, each needing `NEXTGEN_TEST_HOOKS=1` (code).
+10. The parts that touch no session are in an untagged file with a test that runs on any machine (code). It may be dropped under the rule against over-testing; the real steps are the slice's check.
+
+### Sentences for the ADRs and CONTEXT.md
+
+- ADR 0028, after F2's sentence: "The node keeps each content it was given in a folder of its tenant only root reaches, for as long as an instance of its set uses it. It checks a content's bytes against its digest and size before it writes them, and starts no instance whose content did not match. An answer that refuses a content fails nothing: the node asks again under the next set."
+- CONTEXT.md, under the node's copy of declared files, if the glossary takes the term: "**Node's copy**: the contents of declared files a node holds, one folder for each tenant, each named by its SHA-256. Avoid: cache (it is never shared across tenants and holds only what the set uses)."
+
+### Invariants
+
+- No byte of a content is written on the node before its SHA-256 and size match what the set says.
+- An instance whose content did not match does not start, and the diagnosis names the file (R0114).
+- A content is kept on the node only while an instance of the last set uses it, in its own tenant's folder, reachable by root alone.
+- A refusal from the control plane fails no instance.
+
+### The feature-table sentence
+
+Release 11's node fetches each stored file by digest once, checks it before writing it to a folder of its tenant that only root reaches, starts from that copy after a restart, removes what its set no longer uses, and names the cluster's root key when backups do not open. Built, and not yet run on a real node.

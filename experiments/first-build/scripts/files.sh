@@ -30,11 +30,21 @@
 # FILES_IMAGE_MIRROR=1, the same image is copied from mirror.gcr.io. After a pass it removes
 # that folder and leaves the link, the cgroup and /run/nextgen as it found them. Without
 # FILES_SSH it prints SKIP for the real steps. 1.2.10, the raise on the standing install, is
-# not here: the supervisor runs it.
+# not here: the supervisor runs it. FILES_SSH_CONFIG names an ssh config file for FILES_SSH.
 #
-# It needs bash 3.2, python3, and on the machine curl, openssl, setpriv and skopeo; it prints
-# each step's result and on any failure prints the step and exits 1. Every server runs with
-# the test hooks, and an undeclared read by a controller (C0101) fails the script.
+# Since release 11 the agent speaks protocol 15, and the real steps add five (plans/release-11.md,
+# F3): the bytes of one content changed as they come, by the agent's test hook
+# NEXTGEN_TEST_FILE_LIE (a file that names the digest; only with NEXTGEN_TEST_HOOKS=1), so it
+# writes nothing and the instance does not start; a deleted workload's copies removed from the
+# node's copy; the instance placed again after the reboot started with no content fetched; R0112
+# for backups that do not open, naming the root key the restore order gave, with a target on
+# loopback (rest-server, its tarball checked against a pinned SHA-256) and a volume group on a
+# loop device; and every content fetched once while the node holds it.
+#
+# It needs bash 3.2, python3, and on the machine curl, openssl, setpriv and skopeo, and for
+# the R0112 step restic, lvm2 and the network to fetch rest-server; it prints each step's
+# result and on any failure prints the step and exits 1. Every server runs with the test
+# hooks, and an undeclared read by a controller (C0101) fails the script.
 #
 # What it relies on from nextgen:
 #   - plan's lines under a workload: "files: N, B bytes in all of a cap of 524288 (512 KiB)...",
@@ -52,7 +62,12 @@
 #   - `view workload NAME --field` instance.generation, instance.state, instance.id,
 #     instance.address, outcome.state, diagnosis.code, diagnosis.line, ready;
 #   - `get workload NAME --at INDEX --field files`; `log read --dir D`, each entry's "bytes" and
-#     its rows' names ("NAME/0.G" for a placement); `status --field last`.
+#     its rows' names ("NAME/0.G" for a placement); `status --field last`;
+#   - the real agent's lines "welcomed S, protocol P", "file content sha256 H of tenant T:
+#     asked, ...", "...: fetched, B bytes, checked and kept", "...: removed from the node's
+#     copy: ...", "...: not kept: the bytes the control plane sent ..." and "test hook: content
+#     sha256 H came with its first byte changed"; its copy DIR/file-contents/root.TENANT/SHA256;
+#     `backup key check`'s "key K" and "repository key R ..." lines.
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -77,7 +92,7 @@ if [ "$MODE" = all ]; then
 		exit 0
 	fi
 	H=$FILES_SSH
-	SSHO="-o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=6"
+	SSHO="-o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=6${FILES_SSH_CONFIG:+ -F $FILES_SSH_CONFIG}"
 	SU="S=''; [ \"\$(id -u)\" = 0 ] || S='sudo -n';"
 	case $(ssh $SSHO "$H" uname -m) in
 	x86_64 | amd64) ARCH=amd64 ;;
@@ -137,6 +152,15 @@ if [ "$MODE" = node-clean ]; then
 	pkill -KILL -f "^$RD/bin/nextgen " 2>/dev/null
 	"$RD/bin/nextgen" agent clean 2>&1 | tail -1
 	umount /run/nextgen/secrets 2>/dev/null
+	# F3's R0112 step: its target and its volume group on a loop device.
+	pkill -TERM -f "^$WORK/rs/rest-server " 2>/dev/null
+	if [ -s "$WORK/vg" ]; then
+		vgremove -qq -f "$(cat "$WORK/vg")" 2>/dev/null
+		[ -s "$WORK/loop" ] && pvremove -qq "$(cat "$WORK/loop")" 2>/dev/null
+		[ -s "$WORK/loop" ] && losetup -d "$(cat "$WORK/loop")" 2>/dev/null
+		say "volume group $(cat "$WORK/vg"): $(vgs "$(cat "$WORK/vg")" >/dev/null 2>&1 && echo present || echo removed); loop device $(cat "$WORK/loop" 2>/dev/null): $(losetup "$(cat "$WORK/loop" 2>/dev/null)" >/dev/null 2>&1 && echo present || echo detached)"
+		rm -f "$WORK/vg" "$WORK/loop"
+	fi
 	. "$WORK/baseline" 2>/dev/null || { say "no baseline was written: nothing more to restore"; exit 0; }
 	[ "$LINK0" = absent ] && ip link del nextgen0 2>/dev/null
 	[ "$CG0" = absent ] && rmdir /sys/fs/cgroup/nextgen 2>/dev/null
@@ -431,7 +455,7 @@ start_server() {
 		PIN=$("$BIN" authority --dir "$D" --secret-key "$D.secrets.key") || fail "nextgen authority: $PIN"
 	fi
 }
-# node_up [FLAGS]: the fake node, or the agent and then the gateway as nobody.
+# node_up [FLAGS]: the fake node, or the agent and then the gateway as nobody; FLAGS go to either.
 node_up() {
 	if [ "$MODE" = fake ]; then
 		NEXTGEN_TOKEN="$(cat "$WORK/token.node")" "$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node "$NODE" --dir "$A" \
@@ -439,8 +463,10 @@ node_up() {
 		NPID=$!
 		return
 	fi
-	NEXTGEN_TEST_HOOKS=1 NEXTGEN_TOKEN="$(cat "$WORK/token.node")" "$BIN" agent --server "$URL" --authority "$PIN" --node "$NODE" --dir "$A" \
-		--image-cache "$CACHE" --gateway-user nobody --gateway-test-cert "$WORK/gw.pem" --gateway-test-key "$WORK/gw.key" >>"$A.out" 2>&1 &
+	# F3's test hooks: NEXTGEN_TEST_FILE_LIE, a content whose digest $WORK/lie names comes with a
+	# byte changed; NEXTGEN_TEST_FILE_ASK_AS, the one $WORK/askas names is asked for as another instance.
+	NEXTGEN_TEST_HOOKS=1 NEXTGEN_TEST_FILE_LIE="$WORK/lie" NEXTGEN_TEST_FILE_ASK_AS="$WORK/askas" NEXTGEN_TOKEN="$(cat "$WORK/token.node")" "$BIN" agent --server "$URL" --authority "$PIN" --node "$NODE" --dir "$A" \
+		--image-cache "$CACHE" --gateway-user nobody --gateway-test-cert "$WORK/gw.pem" --gateway-test-key "$WORK/gw.key" "$@" >>"$A.out" 2>&1 &
 	NPID=$!
 	local i=0
 	until [ -S /run/nextgen/gateway.sock ]; do
@@ -487,6 +513,7 @@ served() {
 	done
 }
 eid() { printf '%s-%010d' "$(vf web instance.id)" "$(vf web instance.generation)"; }
+eidof() { printf '%s-%010d' "$(vf "$1" instance.id)" "$(vf "$1" instance.generation)"; } # eidof NAME, in tenant files
 rx() { runsc --root /run/nextgen/runsc exec "$@"; }
 seed_image() {
 	local t m
@@ -1319,6 +1346,10 @@ if [ "$MODE" = node-before ]; then
 	start_server
 	node_up
 	sessions 1
+	# Release 11 (F3): the agent speaks protocol 15, so every stored file comes by digest.
+	inlog 30 "$A.out" "welcomed "
+	grep '^welcomed ' "$A.out" | tail -1 | grep -q ', protocol 15$' || fail "the agent's session is not at protocol 15: $(grep '^welcomed ' "$A.out" | tail -1)"
+	say "agent: $(grep '^welcomed ' "$A.out" | tail -1)"
 	printf '{"changes":[{"op":"put","kind":"tenant","name":"files","fields":{"description":"made by scripts/files.sh"}}]}' >"$WORK/tenant.json"
 	nx 0 apply -f "$WORK/tenant.json" --tenant root
 	printf '%s' "bm90LWEtcmVhbC10c2lnLWtleQ==" >"$WORK/tsig"
@@ -1448,6 +1479,133 @@ if [ "$MODE" = node-before ]; then
 	apply_ok "$WORK/trap-del.json"
 	say "PASS 1.2.7 a file whose path lies under a symlink in the image is not written through it; the instance does not start, and the diagnosis names the path (instance $ST; nothing at /run/nextgen-files-probe on the node)"
 
+	step "F3 A content whose bytes do not match its digest is not written, and the instance does not start"
+	# The agent's test hook (NEXTGEN_TEST_FILE_LIE, under NEXTGEN_TEST_HOOKS=1) changes the first
+	# byte of the content $WORK/lie names as it comes: a control plane that sends other bytes of
+	# the same size. The server sends the true bytes; the agent must check them and keep nothing.
+	LT="the bytes of lie.conf, run $$"
+	LH=$(printf '%s\n' "$LT" | sha256sum | cut -c1-64)
+	printf '%s\n' "$LH" >"$WORK/lie"
+	printf '{"changes":[{"op":"put","kind":"workload","name":"lie","fields":{"image":"%s","ports":[{"port":8080}],"memory":"128Mi","files":[{"path":"/etc/lie.conf","text":"%s\\n"}]}}]}' "$IMAGE" "$LT" >"$WORK/lie.json"
+	L0=$(wc -l <"$A.out")
+	apply_ok "$WORK/lie.json"
+	END=$((SECONDS + 120))
+	while :; do
+		DG=$(vf lie diagnosis.code)
+		[ "$DG" = R0114 ] && break
+		if [ "$(vf lie instance.state)" = running ]; then
+			GOT=$(rx "$(eidof lie)" sha256sum /etc/lie.conf 2>&1 | cut -c1-64)
+			fail "lie started with /etc/lie.conf of sha256 $GOT, where the set says $LH: the instance starts with the wrong file"
+		fi
+		[ "$SECONDS" -ge "$END" ] && fail "lie has no R0114 after 120 s: $(nx any view workload lie --tenant files; say "$OUT" | head -12)"
+		sleep 0.3
+	done
+	# Every check below runs with the hook still on, so no later generation can keep the bytes.
+	DL=$(vf lie diagnosis.line)
+	case $DL in *"could not deliver its file /etc/lie.conf"*) ;; *) fail "R0114 does not name /etc/lie.conf: $DL" ;; esac
+	nx 0 view workload lie --tenant files
+	need "the node said: the bytes the control plane sent for content sha256 $LH do not match it" "the view of lie"
+	LW=$(say "$OUT" | grep -o 'the node said: .*' | head -1)
+	tail -n +$((L0 + 1)) "$A.out" | grep -q "^test hook: content sha256 $LH came with its first byte changed" || fail "the agent's test hook did not change the content: $(tail -n +$((L0 + 1)) "$A.out" | grep -F "$LH" | head -3)"
+	SL=$(cat "$D.out" "$D.err" 2>/dev/null | grep -F "node $NODE: file content sha256 $LH sent, " | head -1)
+	[ -n "$SL" ] || fail "the server's log has no line of sending lie's content"
+	[ -e "$A/file-contents/root.files/$LH" ] && fail "the node keeps a copy of content $LH after the bytes did not match it"
+	F=$(grep -rlF "he bytes of lie.conf, run $$" "$A/file-contents" "$A/exec" 2>/dev/null | head -3)
+	[ -z "$F" ] || fail "lie's bytes, true or changed, are on the node: $F"
+	IL=$(vf lie instance.id)
+	P=$(pgrep -af "$IL" | grep -E 'nextgen supervise|runsc' | grep -v pgrep)
+	[ -z "$P" ] || fail "lie's instance has a supervisor or a sandbox on the node: $(say "$P" | head -2 | cut -c1-200)"
+	rm -f "$WORK/lie" # the next answer is the true one
+	say "   server: $(say "$SL" | sed 's/.*\(node '"$NODE"': \)/\1/' | cut -c1-160)"
+	say "   view: $(say "$LW" | cut -c1-240)"
+	say "   no copy of $LH on the node, no file under the agent's directory holds lie's bytes, and lie's instance has no supervisor or sandbox"
+	# With the hook off, the instance controller's next generation is sent the true bytes.
+	waitv 120 lie outcome.state converged
+	GOT=$(rx "$(eidof lie)" sha256sum /etc/lie.conf | cut -c1-64)
+	[ "$GOT" = "$LH" ] || fail "with the hook off, lie's /etc/lie.conf has sha256 $GOT, want $LH"
+	[ "$(stat -c '%a %u' "$A/file-contents/root.files/$LH")" = "400 0" ] || fail "the node's copy of $LH is not 0400 and root's: $(stat -c '%a %u' "$A/file-contents/root.files/$LH")"
+	say "   with the hook off: the next generation is sent the true bytes, keeps them (0400, root's) and starts with them (sha256 ${LH:0:16}... in the sandbox)"
+	printf '{"changes":[{"op":"delete","kind":"workload","name":"lie"}]}' >"$WORK/lie-del.json"
+	apply_ok "$WORK/lie-del.json"
+	say "PASS a content whose bytes do not match its digest is not written, and the instance does not start (R0114, the node's words)"
+
+	step "F3 A refused request fails nothing: the content is asked for again under the next set"
+	# The control plane refuses a request, with an error and no bytes, when the set it was made
+	# under is no longer its last (a content retired, an instance moved). The agent's test hook
+	# NEXTGEN_TEST_FILE_ASK_AS names another instance of the set in the request for the content
+	# $WORK/askas names, so the server refuses it as it would then. Nothing fails; the next set
+	# (here: another workload placed) asks again as the right instance, and the instance starts.
+	QT="a file asked for as the wrong instance, run $$"
+	QH=$(printf '%s\n' "$QT" | sha256sum | cut -c1-64)
+	printf '%s\n' "$QH" >"$WORK/askas"
+	printf '{"changes":[{"op":"put","kind":"workload","name":"later","fields":{"image":"%s","ports":[{"port":8080}],"memory":"128Mi","files":[{"path":"/etc/later.conf","text":"%s\\n"}]}}]}' "$IMAGE" "$QT" >"$WORK/later.json"
+	L0=$(wc -l <"$A.out")
+	apply_ok "$WORK/later.json"
+	inlog 60 "$A.out" "file content sha256 $QH of tenant root/files: refused ("
+	RL=$(tail -n +$((L0 + 1)) "$A.out" | grep "^file content sha256 $QH of tenant root/files: refused (" | head -1)
+	case $RL in *"a newer set is coming"*) ;; *) fail "the agent took the refusal otherwise: $RL" ;; esac
+	sleep 3
+	QD=$(vf later diagnosis.code) QS=$(vf later instance.state)
+	[ "$QD" = R0114 ] && fail "R0114 opened on later after a refused request"
+	[ "$QS" = running ] && fail "later is running without its file"
+	tail -n +$((L0 + 1)) "$A.out" | grep -q "^failed .*file /etc/later.conf" && fail "the agent failed later's execution: $(tail -n +$((L0 + 1)) "$A.out" | grep '^failed ' | head -1)"
+	say "   agent: $(say "$RL" | cut -c1-230)"
+	say "   3 s on: later is $QS, diagnosis ${QD:-none}; no execution failed"
+	rm -f "$WORK/askas"
+	printf '{"changes":[{"op":"put","kind":"workload","name":"nudge","fields":{"image":"%s","ports":[{"port":8080}],"memory":"128Mi"}}]}' "$IMAGE" >"$WORK/nudge.json"
+	apply_ok "$WORK/nudge.json"
+	waitv 120 later outcome.state converged
+	[ "$(rx "$(eidof later)" sha256sum /etc/later.conf | cut -c1-64)" = "$QH" ] || fail "later's /etc/later.conf in the sandbox does not have the declared digest"
+	[ "$(tail -n +$((L0 + 1)) "$A.out" | grep -c "^file content sha256 $QH of tenant root/files: fetched, ")" = 1 ] || fail "later's content was not fetched once after the refusal"
+	printf '{"changes":[{"op":"delete","kind":"workload","name":"later"},{"op":"delete","kind":"workload","name":"nudge"}]}' >"$WORK/later-del.json"
+	apply_ok "$WORK/later-del.json"
+	say "   after the next set: asked again as later's own instance, fetched once, and later started with it"
+	say "ok a refused request fails nothing: the content is asked for again under the next set"
+
+	step "F3 The node's copies of a deleted workload's files are removed"
+	G1="one file only gone declares, run $$" G2="another file only gone declares, run $$"
+	GH1=$(printf '%s\n' "$G1" | sha256sum | cut -c1-64)
+	GH2=$(printf '%s\n' "$G2" | sha256sum | cut -c1-64)
+	printf '{"changes":[{"op":"put","kind":"workload","name":"gone","fields":{"image":"%s","ports":[{"port":8080}],"memory":"128Mi","files":[{"path":"/etc/gone/one.conf","text":"%s\\n"},{"path":"/etc/gone/two.conf","text":"%s\\n"}]}}]}' "$IMAGE" "$G1" "$G2" >"$WORK/gone.json"
+	apply_ok "$WORK/gone.json"
+	waitv 120 gone outcome.state converged
+	EG=$(eidof gone)
+	[ "$(rx "$EG" sha256sum /etc/gone/one.conf | cut -c1-64) $(rx "$EG" sha256sum /etc/gone/two.conf | cut -c1-64)" = "$GH1 $GH2" ] || fail "gone's files in the sandbox do not have the declared digests"
+	for h in "$GH1" "$GH2"; do
+		[ "$(stat -c '%a %u' "$A/file-contents/root.files/$h" 2>&1)" = "400 0" ] || fail "the node's copy of $h is not there, 0400 and root's: $(stat -c '%a %u' "$A/file-contents/root.files/$h" 2>&1)"
+	done
+	# A set that drops one of the running instance's files: the change restarts gone at a new
+	# generation; the running one keeps its own copies until it ends, and nothing fails.
+	L0=$(wc -l <"$A.out")
+	GG=$(vf gone instance.generation)
+	printf '{"changes":[{"op":"put","kind":"workload","name":"gone","fields":{"image":"%s","ports":[{"port":8080}],"memory":"128Mi","files":[{"path":"/etc/gone/one.conf","text":"%s\\n"}]}}]}' "$IMAGE" "$G1" >"$WORK/gone1.json"
+	apply_ok "$WORK/gone1.json"
+	waitv 120 gone instance.generation $((GG + 1))
+	waitv 120 gone outcome.state converged
+	END=$((SECONDS + 30))
+	while [ -e "$A/file-contents/root.files/$GH2" ]; do
+		[ "$SECONDS" -ge "$END" ] && fail "the node still holds two.conf's copy 30 s after the set dropped it"
+		sleep 0.3
+	done
+	[ -e "$A/file-contents/root.files/$GH1" ] || fail "one.conf's copy left the node while gone still declares it"
+	tail -n +$((L0 + 1)) "$A.out" | grep -E "^failed $EG|^file content sha256 $GH1 .*: asked" && fail "the change failed the running generation, or asked again for one.conf"
+	[ -e "$A/exec/$EG/files" ] && fail "the ended generation $EG still has its files directory"
+	say "   two.conf dropped: generation $GG ran until $((GG + 1)) replaced it, and did not fail; two.conf's copy removed, one.conf's kept and not asked for again"
+	L0=$(wc -l <"$A.out")
+	printf '{"changes":[{"op":"delete","kind":"workload","name":"gone"}]}' >"$WORK/gone-del.json"
+	apply_ok "$WORK/gone-del.json"
+	END=$((SECONDS + 60))
+	while [ -e "$A/file-contents/root.files/$GH1" ]; do
+		[ "$SECONDS" -ge "$END" ] && fail "the node still holds a copy of gone's file 60 s after its delete"
+		sleep 0.3
+	done
+	tail -n +$((L0 + 1)) "$A.out" | grep -q "^file content sha256 $GH1 of tenant root/files: removed from the node's copy" || fail "the agent did not log the removal of $GH1"
+	while read -r p n h; do
+		[ -e "$A/file-contents/root.files/$h" ] || fail "web's $p ($h) left the node's copy when gone was deleted"
+	done <"$WORK/expect"
+	say "   gone's last content is removed after its delete; web's $(wc -l <"$WORK/expect" | tr -d ' ') stay"
+	say "PASS the node's copies of a deleted workload's files are removed"
+
 	step "1.2.6, first half: an agent restart"
 	E2=$(eid)
 	SP=$(pgrep -f "supervise.* $A/exec/$E2\$" | head -1)
@@ -1482,6 +1640,8 @@ if [ "$MODE" = node-after ]; then
 	step "$STEP"
 	cmp -s /proc/sys/kernel/random/boot_id "$WORK/boot_id" && fail "the machine was not rebooted"
 	cp "$WORK/expect.before-reboot" "$WORK/expect"
+	AL0=$(wc -l <"$A.out")
+	SL0=$(cat "$D.out" "$D.err" 2>/dev/null | wc -l)
 	start_server
 	node_up
 	sessions 1
@@ -1497,6 +1657,136 @@ if [ "$MODE" = node-after ]; then
 	[ -e "$A/exec/$E2/files" ] && fail "the execution the reboot ended still has its files directory after the agent's start"
 	say "   the execution the reboot ended keeps $(ls "$A/exec/$E2" | tr '\n' ' ')and no files directory"
 	say "PASS 1.2.6 after an agent restart the instance still runs with its files, and after a reboot the next generation has them (generation $G0 -> $((G0 + 1)), each file served with its digest; the generation the reboot ended has no files left)"
+
+	step "F3 An instance restarted with the control plane stopped starts from the node's copy"
+	# The control plane and the agent were stopped across the reboot; the instance placed again
+	# after it is sent its files by digest, and the agent asks for none: every byte comes from
+	# the node's copy, which the reboot kept.
+	A1=$(tail -n +$((AL0 + 1)) "$A.out" | grep -c '^file content sha256 .*: asked, ')
+	S1=$(cat "$D.out" "$D.err" 2>/dev/null | tail -n +$((SL0 + 1)) | grep -c "node $NODE: file content sha256 [0-9a-f]* sent, ")
+	[ "$A1" = 0 ] && [ "$S1" = 0 ] || fail "after the reboot the agent asked for $A1 contents and the server sent $S1, want none: $(tail -n +$((AL0 + 1)) "$A.out" | grep '^file content sha256 ' | head -3)"
+	while read -r p n h; do
+		C=$A/file-contents/root.files/$h
+		[ "$(sha256sum "$C" 2>/dev/null | cut -c1-64)" = "$h" ] || fail "the node's copy of $p ($h) is not there after the reboot, or does not match"
+	done <"$WORK/expect"
+	C=$(rx "$E3" cat /etc/nginx/conf.d/default.conf | sha256sum | cut -c1-64)
+	[ "$C" = "$(grep '/default.conf ' "$WORK/expect" | cut -d' ' -f3)" ] || fail "the config in the sandbox has sha256 $C, not the declared one"
+	say "   generation $((G0 + 1)) ($E3): $(wc -l <"$WORK/expect" | tr -d ' ') files by digest, none asked for, none sent; each served or read in the sandbox with its digest"
+	say "PASS an instance restarted with the control plane stopped starts from the node's copy"
+
+	step "F3 R0112 names the cluster's key by the identifier the order gave"
+	# A repository at the target, made with another password, where the control plane names
+	# root/files' volume wk: the restore order for wk carries the root key's identifier (protocol
+	# 15), and the agent's line names it beside the repository key's.
+	for t in restic lvcreate losetup openssl; do command -v $t >/dev/null 2>&1 || fail "this step needs $t on the machine (restic, lvm2, openssl)"; done
+	RS_VER=0.15.0
+	RS_SHA_amd64=822e3d7211077305ec358a8c6548ef46307ae53f71bc6a4a6da72ac53e35e007
+	RS_SHA_arm64=1ed250ee1cc6229ca0d22085616292233d9714d4820bf5e4c37e1b29fc4de8ea
+	case $(uname -m) in x86_64) RA=amd64 ;; aarch64) RA=arm64 ;; *) fail "no rest-server for $(uname -m)" ;; esac
+	eval "want=\$RS_SHA_$RA"
+	mkdir -p "$WORK/rs"
+	curl -fsSL -o "$WORK/rs.tgz" "https://github.com/restic/rest-server/releases/download/v$RS_VER/rest-server_${RS_VER}_linux_$RA.tar.gz" || fail "downloading rest-server $RS_VER"
+	[ "$(sha256sum "$WORK/rs.tgz" | cut -c1-64)" = "$want" ] || fail "rest-server $RS_VER's tarball does not have the pinned SHA-256"
+	tar -xzf "$WORK/rs.tgz" -C "$WORK/rs" && install -m 755 "$WORK/rs/rest-server_${RS_VER}_linux_$RA/rest-server" "$WORK/rs/rest-server" || fail "unpacking rest-server"
+	openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=files-target \
+		-addext subjectAltName=IP:127.0.0.1 -keyout "$WORK/rs.key" -out "$WORK/rs.crt" >"$WORK/openssl.out" 2>&1 || fail "the target's certificate: $(tail -2 "$WORK/openssl.out")"
+	RPORT=$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+	mkdir -p "$WORK/target"
+	"$WORK/rs/rest-server" --listen "127.0.0.1:$RPORT" --path "$WORK/target" --no-auth --tls --tls-cert "$WORK/rs.crt" --tls-key "$WORK/rs.key" >"$WORK/rest-server.log" 2>&1 &
+	RSPID=$!
+	RBASE=https://127.0.0.1:$RPORT/files
+	sleep 1
+	kill -0 "$RSPID" 2>/dev/null || fail "rest-server exited: $(tail -2 "$WORK/rest-server.log")"
+	RESTIC_PASSWORD="another key, run $$" restic --no-cache -r "rest:$RBASE/root.files.wk" --cacert "$WORK/rs.crt" init >"$WORK/restic-init.out" 2>&1 || fail "restic init: $(tail -2 "$WORK/restic-init.out")"
+	truncate -s 512M "$WORK/vg.img" && LOOP=$(losetup --show -f "$WORK/vg.img") || fail "making a loop device"
+	printf '%s\n' "$LOOP" >"$WORK/loop"
+	printf '%s\n' ngfilessh >"$WORK/vg"
+	pvcreate -qq "$LOOP" && vgcreate -qq ngfilessh "$LOOP" || fail "making the volume group on $LOOP"
+	node_down
+	node_up --volume-group ngfilessh
+	sessions 1
+	printf 'nextgen' >"$WORK/cred.user"
+	printf 'not-used-by-the-target' >"$WORK/cred.pass"
+	nx 0 secret set backup-target "username=@$WORK/cred.user" "password=@$WORK/cred.pass" --tenant root
+	rm -f "$WORK/cred.user" "$WORK/cred.pass"
+	python3 -I - "$RBASE" "$WORK/rs.crt" >"$WORK/target.json" <<'PY' || fail "writing the target's changeset"
+import json, sys
+print(json.dumps({"changes": [{"op": "put", "kind": "backup_target", "name": "default",
+    "fields": {"address": sys.argv[1], "credential": "backup-target", "ca": open(sys.argv[2]).read()}}]}))
+PY
+	nx 0 apply -f "$WORK/target.json" --tenant root
+	"$BIN" backup key check --secret-key "$D.secrets.key" --tenant root/files --volume wk >"$WORK/keycheck" 2>&1 || fail "backup key check: $(cat "$WORK/keycheck")"
+	ROOTKEY=$(sed -n 's/^key \([0-9a-f]*\)$/\1/p' "$WORK/keycheck")
+	WKID=$(sed -n 's/^repository key \([0-9a-f]*\) .*/\1/p' "$WORK/keycheck")
+	[ -n "$ROOTKEY" ] && [ -n "$WKID" ] || fail "backup key check named no key: $(cat "$WORK/keycheck")"
+	printf '{"changes":[{"op":"put","kind":"volume","name":"wk","fields":{"class":"pinned","size":"256Mi","from_backup":"newest"}},{"op":"put","kind":"workload","name":"wk","fields":{"image":"%s","memory":"64Mi","mounts":[{"volume":"wk","path":"/data"}]}}]}' "$IMAGE" >"$WORK/wk.json"
+	apply_ok "$WORK/wk.json"
+	nx 0 get volume wk --tenant files --field id
+	VK=$OUT
+	END=$((SECONDS + 120))
+	while :; do
+		nx 0 view workload wk --tenant files
+		has R0112 && has "do not open under this cluster's key (identifier $WKID), derived from the root key $ROOTKEY" && break
+		[ "$SECONDS" -ge "$END" ] && fail "no R0112 naming the root key $ROOTKEY on wk within 120 s: $OUT"
+		sleep 1
+	done
+	KL=$(say "$OUT" | grep -o 'the node said: .*' | head -1)
+	lvs "ngfilessh/ngv-$VK" >/dev/null 2>&1 && fail "a logical volume ngv-$VK was made under a key that does not open the backups"
+	IK=$(vf wk instance.id)
+	P=$(pgrep -af "$IK" | grep -E 'nextgen supervise|runsc' | grep -v pgrep)
+	[ -z "$P" ] || fail "wk's instance has a supervisor or a sandbox: $(say "$P" | head -1 | cut -c1-200)"
+	say "   $(say "$KL" | cut -c1-300)"
+	say "   backup key check: key $ROOTKEY; repository key $WKID for wk; no logical volume made, wk not started"
+	printf '{"changes":[{"op":"delete","kind":"workload","name":"wk"},{"op":"delete","kind":"volume","name":"wk"}]}' >"$WORK/wk-del.json"
+	apply_ok "$WORK/wk-del.json"
+	kill -TERM "$RSPID" 2>/dev/null
+	say "PASS R0112 names the cluster's key by the identifier the order gave"
+
+	step "F3 Each file fetched once, written where only root reaches"
+	# Over the whole run, both boots: every session at 15; no content fetched while the node
+	# held it (a second fetch only after a set dropped every user and it was removed); every
+	# content the server sent is one the agent kept, refused for its bytes, or dropped unused.
+	NB=$(grep '^welcomed ' "$A.out" | grep -vc ', protocol 15$')
+	[ "$NB" = 0 ] || fail "$NB of the agent's sessions were not at protocol 15: $(grep '^welcomed ' "$A.out" | grep -v ', protocol 15$' | head -2)"
+	NW=$(grep -c '^welcomed ' "$A.out")
+	python3 -I - "$A.out" >"$WORK/fetches" <<'PY' || fail "a content was fetched while the node held it: $(cat "$WORK/fetches")"
+import re, sys
+held, n, again, bad, keys = {}, 0, 0, [], set()
+pat = re.compile(r"^(?:file|the node's copy of) content sha256 ([0-9a-f]{64}) of tenant (\S+?):? (fetched, \d+ bytes, checked and kept|removed from the node's copy|did not match it)")
+for l in open(sys.argv[1]):
+    m = pat.match(l)
+    if not m:
+        continue
+    k = (m.group(2), m.group(1))
+    if m.group(3).startswith("fetched"):
+        n += 1
+        if held.get(k):
+            bad.append(k)
+        elif k in keys:
+            again += 1
+        held[k] = True
+        keys.add(k)
+    else:
+        held[k] = False
+if bad:
+    print("fetched while held:", bad[:3])
+    sys.exit(1)
+print(n, len(keys), again)
+PY
+	read -r NF NK NA <"$WORK/fetches"
+	NM=$(grep -c ': not kept: the bytes the control plane sent ' "$A.out")
+	NU=$(grep -c ': fetched, [0-9]* bytes, and not kept: ' "$A.out")
+	NS=$(cat "$D.out" "$D.err" 2>/dev/null | grep -c "node $NODE: file content sha256 [0-9a-f]* sent, ")
+	[ "$NS" = $((NF + NM + NU)) ] || fail "the server sent $NS contents; the agent kept $NF, refused $NM for their bytes and dropped $NU"
+	[ "$NF" -gt 0 ] || fail "the agent fetched no content"
+	[ "$(stat -c '%a %u' "$A/file-contents")" = "700 0" ] && [ "$(stat -c '%a %u' "$A/file-contents/root.files")" = "700 0" ] || fail "the node's copy is not in folders of 0700 of root's: $(stat -c '%n %a %u' "$A/file-contents" "$A/file-contents/root.files")"
+	for c in "$A"/file-contents/root.files/*; do
+		[ "$(stat -c '%a %u' "$c")" = "400 0" ] || fail "$(basename "$c") is not 0400 and root's"
+		[ "$(sha256sum "$c" | cut -c1-64)" = "$(basename "$c")" ] || fail "the node's copy $(basename "$c") does not match its name"
+	done
+	say "   $NW sessions, all at 15; $NF contents fetched and kept for $NK distinct, $NA of them again after a set dropped every user and the copy was removed; $NM refused for their bytes, $NU dropped unused; the server sent $NS"
+	say "   the node's copy: $(ls "$A/file-contents" | tr '\n' ' ')with $(ls "$A/file-contents/root.files" | wc -l | tr -d ' ') contents in root.files, folders 0700 and contents 0400, root's, each matching its name; the bind read-only is 1.2.5's"
+	say "PASS the real steps of files.sh pass on an agent at version 15: each file fetched once, written where only root reaches, bound read-only"
 	nx 0 status --field undeclared_reads
 	[ "$OUT" = 0 ] || fail "undeclared reads: $OUT"
 	PASSED=1

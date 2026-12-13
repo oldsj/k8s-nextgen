@@ -247,6 +247,26 @@ func (x *exe) start() bool {
 	if p, err := nodeproto.CheckFiles(a.Files, mountPaths(a.Volumes), secretPaths(a.Secrets)); err != nil {
 		return fileFail(p, "the node refuses this instance's files: "+err.Error())
 	}
+	// Files sent by digest (protocol 15, files.go): each content from the node's copy, or
+	// fetched and checked against its digest first. The execution is reported pulling meanwhile.
+	// Told to stop while it waits, it ends stopped with nothing of its sandbox made; its record
+	// stays, so it still starts at most once. The count and total are checked again with the
+	// bytes in hand.
+	files, stopped, ferr := ag.files.resolve(a, x.stopc)
+	switch {
+	case stopped:
+		x.cleanup(r)
+		clearSecretValues(a)
+		x.set(func() { x.state, x.ended = "stopped", true; x.a = withoutSecretValues(x.a) })
+		ag.logf("stopped %s while its declared files were fetched", x.id)
+		return false
+	case ferr != nil:
+		return fileFail(ferr.Path, ferr.Err.Error())
+	}
+	a.Files = files
+	if p, err := nodeproto.CheckFiles(a.Files, mountPaths(a.Volumes), secretPaths(a.Secrets)); err != nil {
+		return fileFail(p, "the node refuses this instance's files: "+err.Error())
+	}
 	dg, _, err := ag.cache.Pull(a.Image)
 	if err != nil {
 		msg := strings.TrimSpace(err.Error())
@@ -859,10 +879,15 @@ func withoutSecretValues(a nodeproto.Assignment) nodeproto.Assignment {
 	return a
 }
 
-// fileNotes is what the record keeps of each declared file: its path, size and SHA-256.
+// fileNotes is what the record keeps of each declared file: its path, size and SHA-256, as the
+// digest gives them for a file sent by digest.
 func fileNotes(fs []nodeproto.File) []state.FileNote {
 	var out []state.FileNote
 	for _, f := range fs {
+		if f.Digest != nil {
+			out = append(out, state.FileNote{Path: f.Path, Bytes: int(f.Digest.Size), SHA256: f.Digest.SHA256})
+			continue
+		}
 		s := sha256.Sum256(f.Content)
 		out = append(out, state.FileNote{Path: f.Path, Bytes: len(f.Content), SHA256: hex.EncodeToString(s[:])})
 	}

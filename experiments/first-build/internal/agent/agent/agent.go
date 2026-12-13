@@ -92,6 +92,7 @@ type Agent struct {
 	bk       *backups  // the node's backup runs (backup.go)
 	gw       *gwState  // the gateway's socket; nil with no gateway user
 	out      *outside  // the resolver and its answers (outside.go)
+	files    *fetcher  // the node's copy of declared files' contents, and their fetches (files.go)
 	// gwReports is each gateway of the last Assign, served or refused (Report.gateways).
 	gwReports []nodeproto.GatewayReport
 	newBoot   bool // the state was written in another boot: nothing is taken back
@@ -133,6 +134,7 @@ func Run(o Options) int {
 		cache: image.Cache{Dir: o.ImageCache}, run: ident.New(), t: timing.Real(),
 		execs: map[ident.ID]*exe{}, finished: map[string]bool{}, changed: make(chan struct{}, 1), rulesc: make(chan struct{}, 1),
 		prefix: o.Prefix, out: newOutside()}
+	ag.files = newFetcher(ag)
 	if ag.cache.Dir == "" {
 		ag.cache.Dir = filepath.Join(o.Dir, "images")
 	}
@@ -226,6 +228,7 @@ func (ag *Agent) stopEverything(code string) int {
 	if code == "S0110" {
 		os.Remove(filepath.Join(ag.o.Dir, "key"))
 		os.Remove(filepath.Join(ag.o.Dir, "incarnation"))
+		os.RemoveAll(filepath.Join(ag.o.Dir, contentsDir)) // the contents the removed node was given
 	}
 	ag.logf("stopped %d instances", n)
 	return ExitStopped
@@ -385,6 +388,9 @@ func (ag *Agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (int, bool
 	silence := ag.t.Silence
 	quit := make(chan struct{})
 	defer close(quit)
+	// Declared files by digest (files.go): requests go on this session only, after its first set.
+	ag.files.begin(c)
+	defer ag.files.end(c)
 	// lastFrame and the slowest step of this loop go into the "connection lost" line, to tell a
 	// silent control plane from an agent that stopped reading.
 	var lastFrame atomic.Int64
@@ -450,11 +456,12 @@ func (ag *Agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (int, bool
 				ag.vols.set(vols) // before the instances: their starts read it
 				ag.backupAssign(vols)
 				ag.assign(m.Assign.Instances)
+				ag.files.assign(c, m.Assign.Instances)
 				ag.gatewaySet(m.Assign)
 				ag.rulesLater()
 				timed("assign", t0)
 				version = m.Assign.Version
-				if !report() {
+				if !ag.files.ask(c) || !report() {
 					return 0, false
 				}
 			case m.Ping != nil:
@@ -475,6 +482,12 @@ func (ag *Agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (int, bool
 				}
 			case m.OutputRequest != nil:
 				ag.output(c, m.OutputRequest) // answered on its own goroutine
+			case m.FileContent != nil:
+				ag.files.answer(m.FileContent)
+			}
+		case <-ag.files.kick:
+			if !ag.files.ask(c) {
+				return 0, false
 			}
 		case <-ag.changed:
 		case <-tick.C:

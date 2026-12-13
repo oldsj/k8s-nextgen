@@ -69,8 +69,11 @@ type RestoreJob struct {
 	// of the volumes a running instance has.
 	Claimed, Attached map[string]bool
 	Restic            string // restic's path; "" for restic on PATH
-	Timeout           time.Duration
-	Logf              func(format string, args ...any)
+	// RootKeyID is the root key's identifier the restore order names (RestoreOrder.key_id,
+	// protocol 15), the one `nextgen backup key check` prints; "" when the order names none.
+	RootKeyID string
+	Timeout   time.Duration
+	Logf      func(format string, args ...any)
 }
 
 func (j *RestoreJob) logf(format string, args ...any) {
@@ -149,6 +152,11 @@ func RunRestore(j RestoreJob) nodeproto.BackupRun {
 	switch {
 	case errors.As(err, &re) && re.Kind == restic.KindNoRepo:
 		return fail("the target holds no backup of %s; nothing was made, and nothing starts empty", j.Name)
+	case errors.As(err, &re) && re.Kind == restic.KindWrongKey && j.RootKeyID != "":
+		// The order names the cluster's root key (protocol 15), so the line names it as
+		// `nextgen backup key check` does, and a person can hold a copy of a key against it.
+		return fail("the backups of %s do not open under this cluster's key (identifier %s), derived from the root key %s, as `nextgen backup key check` names the cluster's key: another key wrote them; nothing was made, and nothing starts empty",
+			j.Name, backupKeyID(j.Repo.Key), j.RootKeyID)
 	case errors.As(err, &re) && re.Kind == restic.KindWrongKey:
 		return fail("the backups of %s do not open under this cluster's key (identifier %s); nothing was made, and nothing starts empty",
 			j.Name, backupKeyID(j.Repo.Key))
@@ -317,6 +325,9 @@ func (v *vols) restoreReady(x nodeproto.Volume) (string, error) {
 		Backup: o.Backup, Mount: v.dir(x.ID), UID: -1, GID: -1, Claimed: v.claimed(), Attached: ag.attachedVolumes(), Logf: ag.logf}
 	if u, g, ok := nodeproto.ParseUser(x.Owner); ok {
 		j.UID, j.GID = u, g
+	}
+	if o.KeyID != nil {
+		j.RootKeyID = *o.KeyID
 	}
 	key, err := RepoKey(o.Repository.Key)
 	if err != nil {

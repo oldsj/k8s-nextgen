@@ -2,19 +2,19 @@
 
 One machine, one cluster, one private page served by it at a name over HTTPS, a stranger refused, you signed in, and the page back after a reboot. Read it top to bottom and run each command as it is written.
 
-> **This is release 10. What is not here yet:**
+> **This is release 12. What is not here yet:**
 >
-> - **No browser was used to write this page.** Every request below is made with `curl` on the machine itself, standing in for a browser. What a browser on another device needs is in "In a browser", and it was not run.
+> - **The path uses no browser.** Every request below is made with `curl` on the machine itself, standing in for a browser. A real browser on a second machine has signed in through the same kind of gateway and sign-in host once, for an application and not for this page: see "In a browser".
 > - **The name is in no DNS.** Each `curl` below is told where the name is by a file of its options, saved in step 3. A device with a browser needs a line in its hosts file.
 > - **No passkeys.** You sign a browser in by typing the code it shows into the command line.
 >
-> The commands of the path were walked by the builder through the measurement on a fresh machine (see "Measured runs" at the foot). `experiments/first-build/scripts/first-join.sh` runs the same path, the second person included, with its own commands. The first build is a prototype that tests a design; do not put anything on it that you need to keep.
+> The rows of "Measured runs" at the foot are of release 10's page, walked through the measurement on fresh machines. Release 12's path has not been walked through it. Its commands are release 10's but for the bundle's name, and with release 12 the install has run on real test machines, and steps 1 to 3 have been run by `experiments/first-build/scripts/second-node.sh`. `experiments/first-build/scripts/first-join.sh` runs the same path, the second person included, with its own commands. The first build is a prototype that tests a design; do not put anything on it that you need to keep.
 
 ## What you need
 
 - One machine running Ubuntu 24.04 on amd64, with 2 CPUs, 2 GiB of memory and 20 GiB of disk. Nothing of this project needs to be on it.
 - A user on it who can run `sudo`.
-- The bundle, `nextgen-10-linux-amd64.tar.gz`, in that user's home folder. Copy it there with `scp` or any other way. It holds the program, its install script, its systemd units and gVisor's `runsc`, the sandbox the page runs in.
+- The bundle, `nextgen-12-linux-amd64.tar.gz`, in that user's home folder. Copy it there with `scp` or any other way. It holds the program, its install script, its systemd units and gVisor's `runsc`, the sandbox the page runs in.
 - The network, during the install and the first start of the page: install fetches packages from Ubuntu's archive, and the page's image comes from Docker Hub.
 
 What you do not need: a domain, an account anywhere, a DNS credential, an identity provider, or a checkout of the source.
@@ -26,7 +26,7 @@ All the commands below run on the machine, in your home folder, except one wait 
 Unpack the bundle and run its install as root:
 
 ```sh
-tar -xzf nextgen-10-linux-amd64.tar.gz
+tar -xzf nextgen-12-linux-amd64.tar.gz
 sudo ./nextgen/install
 ```
 
@@ -77,11 +77,11 @@ It prints the plan first, for `root/home`: `+ workload page (new)` and `+ route 
 - `served: https://page.home.internal on ADDRESS port 443 (private)`, with the machine's address for `ADDRESS`, and the certificate's limits.
 - `no DNS holds page.home.internal`, then the line that saves the root, and the `curl` line, which tells curl that the page's name and the sign-in host's are at the machine's address. Step 3 saves the root and these options in two files, and steps 4 to 6 use them.
 - `a page load is sent to the sign-in host sign-in.home.internal, which shows a code, ...`: what step 5 does, and what step 5 adds to the `curl` line.
-- `in a browser on another device, ... its hosts file holds this line:`, then the line, with the machine's address and both names. See "In a browser".
+- `in a browser on another device, ... its hosts file holds this line:`, then the line, with the machine's address and both names, then where the device fetches the root from the gateway and the root's fingerprint. See "In a browser".
 - `who: members: ...; today 1: owner`: you are the one member. Its limits: everyone who can sign in today is a member of every route.
 - `sign-in: at https://sign-in.home.internal ...`: how a browser is signed in, and that a sign-in lasts 12 hours.
 
-Then `committed at index ...`, and apply waits for the page to come up, one line each time where it stands changes: `no instance placed yet`, `pulling`, `running, not ready`, `running, ready`. It ends with `converged: workload page rev 1.1: ready for ...`, the route's lines again, and `converged: every outcome of changeset ...`. On a fresh machine this takes about half a minute, most of it the image's pull. If the page does not come up, apply ends with a code instead, and says why (see "When it did not work").
+Then `committed at index ...`, and a line `waiting for ...` that says how long it waits: up to three minutes for the image and the start, then up to the workload's `ready_within` and a settle time. Then one line each time where the page stands changes: `no instance placed yet`, then the instance, its node and its generation with `pulling`, `running, not ready` and `running, ready`. It ends with `converged: workload page rev 1.1: ready for ...`, the route's lines again, and `converged: every outcome of changeset ...`. On a fresh machine this takes about half a minute, most of it the image's pull. If the page does not come up, apply ends with a code instead, and says why (see "When it did not work").
 
 ## 3. Save the cluster's root, and where its names are
 
@@ -214,7 +214,7 @@ It prints `hello`.
 
 This is not part of the path above, and the measurement does not count it. Read its limits first: a second machine is room for workloads, and today it is fit for few.
 
-- Both machines need the same bundle, of release 11 or later. Release 10's bundle, the one the path names, has no `install node`. With release 11's bundle nothing between the machines is wired. Release 12 is open, and its build wires a path between them, as below.
+- Both machines need the same bundle, of release 11 or later. Release 10's bundle has no `install node`. With release 11's bundle nothing between the machines is wired. Release 12 is open, and its build wires a path between them, as below.
 - The second machine runs Ubuntu 24.04 on the cluster's architecture, and must reach the first machine directly, on TCP port 7643. With release 12, each machine must also reach the other on UDP port 51820.
 - It is not a copy of the cluster. The control plane, the store and the gateway stay on the first machine: when it stops, nothing answers, with one node or with two.
 
@@ -261,7 +261,7 @@ sudo nextgen node remove node-2
 
 ## When it did not work
 
-`sudo nextgen apply -f page.ts --wait` waits for the page and, when it does not come up, ends with one line that begins with a code, the facts and a fix, the last lines the page printed, and the commands that show more. It exits 5 then, and 6 when it stopped waiting before the page was decided (a pull still running). The codes a first page meets:
+`sudo nextgen apply -f page.ts --wait` waits for the page and, when it does not come up, ends with one line that begins with a code, the facts and a fix, the last lines the page printed, and the commands that show more. It exits 5 then, and 6 when it stopped waiting before the page was decided (a pull still running). One diagnosis does not end the wait at once: R0102, a process that exits before it was ever ready. The node starts it again after a backoff, and apply prints one line for each exit and waits until the workload's `ready_within`, counted from its first start; when a later start is ready it ends `converged`, exit 0, with a line saying how many starts it took, and when R0102 is still open after that time it ends 5. Every other diagnosis ends the wait at once. This has been shown against a stand-in node only. `sudo nextgen view workload page --tenant root/home` says where it stands now. The codes a first page meets:
 
 | Code | What it means |
 |---|---|
@@ -276,19 +276,41 @@ Plan refuses a route it cannot serve before anything is written, with the fix, a
 What the page itself printed:
 
 ```sh
-sudo nextgen logs workload page
+sudo nextgen logs workload page --tenant root/home
 ```
+
+It needs `--tenant`: `logs` and `view` do not take the tenant `home` by themselves, as `apply` and `get` do.
 
 If install stopped at a `missing` line, do what its `fix:` line says and run `sudo ./nextgen/install` again.
 
 ## In a browser
 
-Not run for this page. From what the plan of the route prints, a browser on another device needs two things:
+A real browser has done this once, on one run, and not for this page: a headless Chromium on a second machine running Ubuntu, signed in to the application of [An application with data](an-application.md) at `tasks.home.internal`, through the same gateway and sign-in host as this page. On that run the root was copied to the device by hand. Since then the gateway serves the root to a device, as below; that fetch and its comparison have been shown on a laptop against a test gateway only, and not on a real machine or device. The device needs two things:
 
-- **The names.** The device's hosts file needs the line the plan of the route prints, with the machine's address and both names, the page's and the sign-in host's, since the browser is sent to the sign-in host too: `ADDRESS page.home.internal sign-in.home.internal`.
-- **The root.** Copy `root.pem` to the device and trust it. Until then the browser warns that the certificate is not trusted. The root vouches only for names under `home.internal`, so trusting it gives the cluster no power over any other name.
+- **The names.** The device's hosts file holds the line the plan of the route prints, with the machine's address and both names, the page's and the sign-in host's, since the browser is sent to the sign-in host too. For this page, with the address that `sudo nextgen get gateway home --tenant root --field address` prints on the machine in place of `ADDRESS`:
 
-The browser then shows the sign-in page with its code, and loads it again every five seconds. Admit the code from the machine with `sudo nextgen sign-in admit CODE`, and the browser goes on to the page by itself.
+  ```sh
+  echo 'ADDRESS page.home.internal sign-in.home.internal' | sudo tee -a /etc/hosts >/dev/null
+  ```
+
+- **The root, compared before it is trusted.** The gateway serves it on port 80 at `/.nextgen/root.pem`, and the plan of the route prints that address and the root's fingerprint. On the device, with the same address:
+
+  ```sh
+  curl -o root.pem http://ADDRESS/.nextgen/root.pem
+  openssl x509 -in root.pem -outform der | sha256sum
+  ```
+
+  The hex it prints must be the one after `sha256:` in the line that `sudo nextgen authority root` prints on the machine, all 64 characters, as in step 3. The fetch is plain HTTP, so anyone on the way can hand the device another file. The fingerprint read on the machine, over a connection you already trust, is the only defence against that: a reader who skips the comparison trusts whatever the network gave them.
+
+  Then trust it. Chromium on Linux trusts a root added to the user's own certificate store, `~/.pki/nssdb`, with `certutil` from the package `libnss3-tools`. On the test device, where no browser had run before, this did it:
+
+  ```sh
+  sudo apt-get install -y libnss3-tools && mkdir -p ~/.pki/nssdb && certutil -d sql:$HOME/.pki/nssdb -N --empty-password && certutil -d sql:$HOME/.pki/nssdb -A -t C,, -n home.internal -i root.pem
+  ```
+
+What it did: it asked for the application by its name over HTTPS, with no certificate warning, was sent to the sign-in host and shown a code, and loaded that page again every five seconds. The code was admitted on the machine with `sudo nextgen sign-in admit CODE --yes`, and 4 s later the browser went on to the application by itself, with no command on the device. With the root taken out of the store again, the browser refused the sign-in host's certificate with `ERR_CERT_AUTHORITY_INVALID`.
+
+Trusting the root lets the cluster vouch, in that browser, for any name under `home.internal`, so whoever controls the cluster can serve a page there that the browser shows with no warning. It hands over no other name: the same browser refused a certificate the root had signed for `outside.example.com`, with `ERR_CERT_INVALID`, and loaded one it signed for a name under `home.internal`. That is one browser on one run; no other browser, desktop system or phone has been tried.
 
 ## Taking it away
 
@@ -302,12 +324,13 @@ Without `--purge`, `sudo ./nextgen/install remove` stops the page and removes th
 
 ## Next
 
+- An application with data, a to-do list with its database, its backups and a way back to yesterday: [An application with data](an-application.md). It is a first draft, and says on each section what has run on a real machine.
 - A larger page: `experiments/first-build/examples/home4` is a real web server with its configuration declared as files.
 - A domain of your own, with its DNS method: the route's `host` moves under it and its `certificate` line goes. The plan of the first fifteen minutes says how: `experiments/first-build/plans/first-fifteen-minutes.md`.
 
 ## Measured runs
 
-Each row is one run of `experiments/first-build/scripts/first/measure.sh` on a fresh machine. Steps are the commands typed; files, those that made or changed a file; copied, values copied by hand from one command's output into another; retries, a command run again; guesses, a command the page did not give, or a stop. Times are minutes and seconds: the commands' own time plus the copy of the bundle, with install, the pull and the reboot as parts of it (the reboot includes the half minute step 6 asks for). Thinking is the time between commands, beside the total. The rows of release 8 and the first of release 10 are of the earlier page, which served the page with no route, no name and no sign-in. The fourth row is of the page with the route, the name and the sign-in, walked by its builder on the machine where `first-join.sh` had just run and removed everything: apt had kept the packages it fetched then, so its install is about eight seconds shorter than on a fresh machine (`first-join.sh` measured 18.8 s there). Through `./m` apply has no terminal, and in that row it returned at the commit, so the pull is from the commit to the start. From the sixth row on, apply is given `--wait` and ends after the instance has started, so the pull is below zero.
+Each row is one run of `experiments/first-build/scripts/first/measure.sh` on a fresh machine. Every row is of release 8 or release 10; release 12's page has not been measured. Steps are the commands typed; files, those that made or changed a file; copied, values copied by hand from one command's output into another; retries, a command run again; guesses, a command the page did not give, or a stop. Times are minutes and seconds: the commands' own time plus the copy of the bundle, with install, the pull and the reboot as parts of it (the reboot includes the half minute step 6 asks for). Thinking is the time between commands, beside the total. The rows of release 8 and the first of release 10 are of the earlier page, which served the page with no route, no name and no sign-in. The fourth row is of the page with the route, the name and the sign-in, walked by its builder on the machine where `first-join.sh` had just run and removed everything: apt had kept the packages it fetched then, so its install is about eight seconds shorter than on a fresh machine (`first-join.sh` measured 18.8 s there). Through `./m` apply has no terminal, and in that row it returned at the commit, so the pull is from the commit to the start. From the sixth row on, apply is given `--wait` and ends after the instance has started, so the pull is below zero.
 
 | Release | Commit | Walked by | Steps | Files | Copied | Retries | Guesses | Minutes | Install | Pull | Reboot | Thinking |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|

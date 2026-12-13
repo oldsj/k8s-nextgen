@@ -1,0 +1,341 @@
+# An application with data
+
+After [the first page](getting-started.md), one household application with data: a to-do list, Vikunja, with its own Postgres, on volumes of the node, backed up off the machine, opened from another device, changed, upgraded, diagnosed, and brought back to yesterday.
+
+> **This is a first draft, for release 12.** Nobody has walked it as written. Its commands are copied from the build's scripts, hints and usage text, and each section starts with a box that says what has run on a real machine, what has run only against a stand-in node on a laptop, and what is not yet one command. Where something ran once, it says one run. The first build is a prototype that tests a design; do not put anything on it that you need to keep.
+
+Each section needs only the sections before it, and you can stop after any of them.
+
+## What you need
+
+- The cluster from [the first page](getting-started.md), steps 1 to 3 at least. All the commands below run on that machine, in the folder that holds the unpacked bundle, unless a section says otherwise.
+- A place for data on that machine: a second disk that holds nothing, or room on the system disk for a file.
+- The application's declaration: the four files of `experiments/first-build/examples/tasks` in the public repository, `app.ts`, `images.json`, `tasks.ts` and `tasks-upgraded.ts`. The bundle does not carry them. Copy them to the machine, into a folder `tasks` beside the bundle.
+- For backups: a second machine to hold them, and a checkout of the repository on a computer that reaches it with `ssh`.
+- For another device: a machine with a browser, `curl` and `openssl` that reaches the cluster's machine.
+
+## 1. Data on a volume
+
+> **Ran on a real machine:** `install --data DISK` and `install --data file:SIZE`, on test machines made for the run, each refusal below on real disks with every byte of the disk the same before and after. An independent check of the claim that install never writes to a disk that holds anything found it wrong for one kind of disk; the fix is in this release and was run on a fresh machine.
+> **Only against a stand-in node:** nothing here.
+> **Not yet one command:** nothing. Two limits: on a real disk larger than 16 GiB the reading times are computed, not measured; and `blkdiscard -z` has not been run by the build.
+
+The install you ran gave the node no place for volumes. A workload that mounts a volume is then not started, and `apply --wait` ends with the node's line that names the command below.
+
+Find the disk. `lsblk` lists the machine's disks; the one you give install has no partitions:
+
+```sh
+lsblk
+```
+
+Run the install again with that disk, as root, on the running cluster, with the disk's name in place of `DISK`:
+
+```sh
+sudo ./nextgen/install --data /dev/DISK
+```
+
+On a cluster that runs, only the node's agent restarts, and what runs keeps running. Install makes a volume group named `nextgen` on the disk and adds the packages `lvm2` and `restic`. Its summary has a line `data:` with the group and its size.
+
+Before it writes anything, install looks at the disk and refuses one that holds anything it can see, and names what it found and where: a partition table, a filesystem or another signature, a mount, a volume group, a holder, or a byte that is not zero. It looks again just before its one write. What it reads:
+
+- A disk of 16 GiB or less: every byte. On a test machine an 8 GiB disk took 2.7 s, one run.
+- A larger disk: its first and last 64 MiB, a window at each place where ext4, xfs and btrfs keep copies of their metadata, and samples across the rest. Its `met` line says what it read and that the rest was not read.
+
+Install proves only what it reads. Data that lies wholly between two samples of a large disk, or that is made only of zero bytes, is not seen. So a disk that ever held data is wiped first. This zeroes every byte, and all it held is lost:
+
+```sh
+sudo blkdiscard -z /dev/DISK
+```
+
+When content is the only thing in the way, install's refusal names that same command. To have install read every byte of a larger disk, as long as that takes:
+
+```sh
+sudo ./nextgen/install --data /dev/DISK --read-whole
+```
+
+A machine with one disk can give a file on the system disk instead, here of 8 GiB:
+
+```sh
+sudo ./nextgen/install --data file:8G
+```
+
+The file is `/var/lib/nextgen-data/volumes.img`. It shares the system disk's space, and its fate: when that disk is lost, so is the file. A unit, `nextgen-data.service`, attaches it at each boot.
+
+`sudo ./nextgen/install remove`, and `remove --purge`, keep the volume group, every volume in it, the file, `lvm2` and `restic`, and say so.
+
+## 2. A database beside it
+
+> **Ran on a real machine:** the application as declared in `examples/tasks`, its server and Postgres, both in the Sandbox class, on a test machine with 2 GiB of memory, one run; a task written through its API was read back after both restarted.
+> **Only against a stand-in node:** `apply --wait` riding out a start that mends itself, as below. The application has not been applied with that change on a real machine.
+> **Not yet one command:** a declaration cannot say "start after the database". The server starts before Postgres answers, exits once, and is started again.
+
+`tasks/app.ts` declares two volumes, two workloads and a route:
+
+- the volumes `tasks-db` and `tasks-files`, each `class: "pinned"` and `1Gi`: made on the node's volume group, on this node only;
+- the workload `tasks-db`: Postgres 17 by digest, run as the user `70:70`, never root, with a memory limit of 384 MiB, its data on the volume `tasks-db`, and its password read from a file, `/run/secrets/db-password`, which its start command sets as the role's password at every start (section 8);
+- the workload `tasks`: the Vikunja server by digest, as `1000:1000`, port 3456, 256 MiB, its files on the volume `tasks-files`, a call to `tasks-db` declared, so it reaches the database by that name and reaches nothing else, and both of its secrets read from files;
+- the route `tasks`, at `tasks.home.internal`, with `certificate: "cluster"`, private and for the cluster's members, like the first page.
+
+The comment at the top of `app.ts` lists what it says that the application's own compose example does not.
+
+The two secrets must be there before the workloads are applied, or plan refuses them. The cluster generates the values, and no one types or sees them:
+
+```sh
+sudo nextgen secret generate tasks-db password --tenant root/home
+sudo nextgen secret generate tasks secret --tenant root/home
+```
+
+Apply it, and wait:
+
+```sh
+sudo nextgen apply -f tasks/tasks.ts --tenant root/home --wait
+```
+
+The plan names the five objects. Until a backup target is declared (section 4), it warns for each volume, `warning[W0302]`, that its data will be on one disk only. On the test machine, from the apply, Postgres was ready in 19.4 s and the server in 28.4 s, each with its image's first pull, one run.
+
+The server starts before Postgres answers, prints `Could not connect to db` and exits 1. That is R0102, a process that exits before it was ever ready. The node starts it again after its backoff; on the test machine it was ready about ten seconds after Postgres, with nothing done. On that run, before apply could ride it out, `apply --wait` ended at that first exit with `not converged` and exit 5, a failure that was not one.
+
+Now apply rides it out: it prints one line for each exit, with the backoff and how long it will still wait, and waits until the workload's `ready_within`, 60 s here, counted from its first start. When a later start is ready it ends `converged`, exit 0, with a line saying how many starts it took. When R0102 is still open after that time, it ends 5. Every other diagnosis still ends the wait at once. This has been shown against a stand-in node only. Ask where a workload stands now:
+
+```sh
+sudo nextgen view workload tasks --tenant root/home --field ready
+```
+
+`view` and `logs` need `--tenant root/home`; `apply`, `get` and `problems` take the tenant `home` when none is given.
+
+## 3. Secrets
+
+> **Ran on a real machine:** `secret generate` of the two secrets above, one run.
+> **Only against a stand-in node:** nothing here.
+> **Not yet one command:** nothing for reading them. `secret show` and `secret list` read the store only; they have run in the build's other scripts, not on this application.
+
+A secret is a set of named fields. `secret generate NAME FIELD` writes a version with a value made by the cluster: it says `field password: generated, ...; shown to nobody; revealed: never`. A workload is given a field as a file in its sandbox, at the path its declaration names, and the application reads it through a `_FILE` variable, so no password is in an environment variable, a declaration or your shell.
+
+What the cluster holds of a secret, with no value printed: its fields, each version, who wrote it, and which workloads run which version:
+
+```sh
+sudo nextgen secret show tasks-db --tenant root/home
+```
+
+And every secret of the tenant:
+
+```sh
+sudo nextgen secret list --tenant root/home
+```
+
+Only `secret reveal` prints a value, and `secret show` says whether anyone ever has. Every secret is encrypted in the store under the root key, which `/etc/nextgen` holds: section 4 says to keep a copy of it off the machine.
+
+## 4. Backups
+
+> **Ran on a real machine:** the storage, made by `backup-target.sh target up` on a clean second machine. Backups of volumes and of the store to such storage, and a lost machine recovered from them, have run on real machines in earlier releases, through the same script's `enable` form.
+> **Only against a stand-in node:** `nextgen backup target set` and `nextgen backup list`, with a fake node, a fake target and a stand-in for restic, one run.
+> **Not yet one command:** the storage is made by a script from a checkout, not by a command of the cluster. `backup target set` has not met a real machine.
+
+Until a backup target is declared, a volume's data is on one disk, on its node, and so is the store's own backup.
+
+**The storage.** A backup target is a restic REST server on another machine, never on the cluster's own. From a checkout of the repository, on a computer that reaches that machine with `ssh`, this makes one: rest-server 0.15.0, append-only, so the cluster may write and read its backups and may not delete them, over HTTPS under its own small authority. Give the ssh name of the storage machine in place of `STORAGE`, and in place of `NAME` the name or IPv4 address the cluster reaches it at:
+
+```sh
+BAK_TARGET_SSH=STORAGE experiments/first-build/scripts/home-trial/backup-target.sh target up --dir ~/nextgen-target --name NAME
+```
+
+It shows what it will change and asks you to type `yes`. The folder `~/nextgen-target` on your computer then holds `credential`, one line `USER:PASSWORD` that the cluster writes with, and `ca.pem`, the authority of the storage's certificate. Keep that folder: the credential's only other copy is on the cluster. The storage answers at `https://NAME:8000/cluster`.
+
+**The target.** Copy `credential` and `ca.pem` to the cluster's machine, beside the bundle, with `credential` readable by you alone (`chmod 600 credential`). Then, as root on the cluster's machine:
+
+```sh
+sudo nextgen backup target set --address https://NAME:8000/cluster --credential credential --ca ca.pem
+```
+
+It refuses an address that is this machine. It tries the storage from this machine with the credential, unless `--no-check`. It puts the credential in the secret `backup-target` in the root tenant without printing it, prints the plan of the target's declaration, writes the store's own backup settings, and applies. Its last lines: every volume that does not say `backup: off` is backed up there now, and then at its own period, every 24 hours by default; the store's own backup goes there at its next run, within the hour, and `sudo systemctl start nextgen-backup.service` runs it now; and three things to keep off this machine, for when it is lost: the root key, `/etc/nextgen/secrets.key`, without which no backup opens; your declarations, the files you applied; and the target's address, credential and authority.
+
+**What is there.** Each volume's backups, newest first, read from the storage with the install's own credential and keys:
+
+```sh
+sudo nextgen backup list --volume tasks-db --tenant root/home
+```
+
+With no `--volume`, one line for the store's own backups and one for each volume of the tenant, each with its newest backup and its age. A volume with none yet reads `no backups yet`.
+
+## 5. From another device
+
+> **Ran on a real machine:** a headless Chromium on a second machine running Ubuntu loaded this application by its name over HTTPS with no warning, was shown a code, and after the admit went on to the application by itself, one run. On that run the root was copied to the device by hand and added with `certutil`. The same browser refused a certificate the cluster's root signed for a name outside `home.internal`.
+> **Only on a laptop, against a test gateway:** the device fetching the root from the gateway and comparing its fingerprint, as below. No real machine or device has run it.
+> **Not yet one command:** the device finds the names by a line in its hosts file, and the root is added to the browser by hand. No other browser, desktop system or phone has been tried.
+
+On the cluster's machine, the address the device must reach:
+
+```sh
+sudo nextgen get gateway home --tenant root --field address
+```
+
+On the device, one line in its hosts file, with that address in place of `ADDRESS`. It names the application and the sign-in host, since the browser is sent there first:
+
+```sh
+echo 'ADDRESS tasks.home.internal sign-in.home.internal' | sudo tee -a /etc/hosts >/dev/null
+```
+
+The gateway serves the cluster's root on port 80 at `/.nextgen/root.pem`, and the plan of the route printed that address and the root's fingerprint. On the device, fetch it, and print its fingerprint:
+
+```sh
+curl -o root.pem http://ADDRESS/.nextgen/root.pem
+openssl x509 -in root.pem -outform der | sha256sum
+```
+
+On the cluster's machine, the root's fingerprint as the cluster holds it is in the line this prints, after `sha256:`, before the certificate itself:
+
+```sh
+sudo nextgen authority root
+```
+
+Compare all 64 characters. Trust the file only if they are the same. The fetch is plain HTTP, so anyone on the way can hand the device another file; the fingerprint read on the cluster's machine, over a connection you already trust, is the only defence against that, and a reader who skips the comparison trusts whatever the network gave them.
+
+Chromium on Linux trusts a root added to the user's own certificate store, `~/.pki/nssdb`, with `certutil` from the package `libnss3-tools`. On the test device, where no browser had run before, this did it:
+
+```sh
+sudo apt-get install -y libnss3-tools && mkdir -p ~/.pki/nssdb && certutil -d sql:$HOME/.pki/nssdb -N --empty-password && certutil -d sql:$HOME/.pki/nssdb -A -t C,, -n home.internal -i root.pem
+```
+
+Open `https://tasks.home.internal/`. The browser is sent to the sign-in host, which shows a code and loads itself again every five seconds. On the cluster's machine, admit it, with the code in place of `CODE`:
+
+```sh
+sudo nextgen sign-in admit CODE --yes
+```
+
+On the test device the browser went on to the application's login page by itself, 4 s after the admit. With the root taken out of the store, the browser refused the sign-in host's certificate with `ERR_CERT_AUTHORITY_INVALID`.
+
+What trusting the root hands over: in that browser the cluster can vouch for any name under `home.internal`, so whoever controls the cluster can serve a page there that shows no warning. It hands over no other name: the same browser refused a certificate the root had signed for `outside.example.com`, with `ERR_CERT_INVALID`. That is one browser on one run.
+
+The cluster's sign-in only lets a member's browser reach the application. Vikunja then asks for its own account. As declared, `VIKUNJA_SERVICE_ENABLEREGISTRATION` is `"true"`, so the login page offers to make one.
+
+## 6. Change a setting
+
+> **Ran on a real machine:** nothing of this section, for this application.
+> **Only against a stand-in node:** a plan that names each changed environment value, and `apply --wait` counting readiness from the generation the change placed.
+> **Not yet one command:** nothing.
+
+Once your account is made, close registration. In `tasks/app.ts`, change the line `VIKUNJA_SERVICE_ENABLEREGISTRATION: "true",` to `"false"`, with any editor, and apply the file again:
+
+```sh
+sudo nextgen apply -f tasks/tasks.ts --tenant root/home --wait
+```
+
+The plan prints, under `workload tasks`, the value that changed, its old and its new value, and its effect: `restart`, which stops the instance and starts it again, as its next generation, on the same node and the same volume. Apply then waits for that generation: `generation N, placed by this change, started`, then ready.
+
+## 7. Upgrade
+
+> **Ran on a real machine:** pulling a new image before the running instance is stopped, with a small page and a volume, not this application, one run: through an image change the page did not answer for 1.7 s, and for 4.9 s before this release. An image that cannot be pulled, one run, as below. `skopeo inspect` of Vikunja 2.8.0.
+> **Only against a stand-in node:** the plan's two digests.
+> **Not yet one command:** nothing. Not run: this application upgraded from 2.7.1 to 2.8.0, with the database migration its server makes at its first start.
+
+The new release's digest, from the registry, on the cluster's machine (install added `skopeo`):
+
+```sh
+skopeo inspect --no-tags docker://docker.io/vikunja/vikunja:2.8.0 --format '{{.Digest}}'
+```
+
+`tasks/images.json` holds that digest as `upgraded`, and `tasks/tasks-upgraded.ts` declares the application with it. Apply it:
+
+```sh
+sudo nextgen apply -f tasks/tasks-upgraded.ts --tenant root/home --wait
+```
+
+The plan prints the old digest and the new one, and says what a tag does not record. The node then prepares the new instance beside the running one: it checks the secrets and files, pulls and unpacks the image, and checks the user. Only then is the running one asked to stop, and the new one starts on the volume once the old one has ended, so one instance at a time writes to it. The application does not answer during that hand-over, not during the pull.
+
+When the image cannot be pulled, R0101 opens and `apply --wait` ends with exit 5. The old instance answers while the pull fails, and is stopped after it, as before this release, so the application is down until you apply a digest that pulls, such as `tasks/tasks.ts` again.
+
+What runs now, by digest:
+
+```sh
+sudo nextgen view workload tasks --tenant root/home --field image_digest
+```
+
+It shows the digest of the image for this machine's platform, not the multi-platform digest the declaration names: on the test machine `sha256:3a848c…` for 2.7.1, where `images.json` names `sha256:f7dc84…`. `sudo nextgen view workload tasks --tenant root/home`, with no `--field`, prints both: the digest that runs on its image line, and the reference declared on the line under it, with a word on why they differ when they do. That second line has been shown against a stand-in node only.
+
+## 8. Rotate a password
+
+> **Ran on a real machine:** nothing of this section.
+> **Only against a stand-in node:** the database's password rotated by the one command below, with stand-ins for Postgres's tools; the plan, the new version reaching both workloads, the old version kept, and no value of either version in a command, its output or a log. No real Postgres has taken a rotated password yet.
+> **Not yet one command:** nothing.
+
+`secret generate` writes a new version of a secret and restarts every workload that runs it, in one changeset. For the database's password, which both workloads run, plan first:
+
+```sh
+sudo nextgen secret generate tasks-db password --tenant root/home --plan
+```
+
+It names the workloads that would restart and the version each would run, says the old version would be kept, and ends by saying nothing was written. Without `--plan` it does it:
+
+```sh
+sudo nextgen secret generate tasks-db password --tenant root/home
+```
+
+Its last lines name each workload restarted and the version it now runs, and the version kept, with its value, and the command that destroys it once nothing runs it, `nextgen secret destroy NAME --version N --tenant root/home`. The server's own secret, `tasks secret`, is rotated the same way and restarts only the workload `tasks`.
+
+What makes this the whole rotation: Postgres keeps its own copy of the password in its data, and the image reads the password file only when it first makes that data. So the database's start command in `examples/tasks/app.ts` sets the role's password from the secret's file at every start, before it serves, and a start that cannot set it exits 1 and serves nothing. A database declared the compose example's way would keep the old password after the command, and the server, given the new one, would be refused.
+
+## 9. When it is broken
+
+> **Ran on a real machine:** `view workload` for this application, one run.
+> **Only against a stand-in node:** `nextgen problems`.
+> **Not yet one command:** nothing. `explain` and `logs` have run in the build's other scripts, not on this application.
+
+What is wrong now, in the tenant:
+
+```sh
+sudo nextgen problems
+```
+
+It prints one line for each open diagnosis, oldest first: its code, the object, since when, its first line, and its help. It exits 0 with `no problems in root/home: no diagnosis is open`, and 5 when any is open.
+
+Where one workload stands and why, with its diagnosis if one is open:
+
+```sh
+sudo nextgen explain workload tasks --tenant root/home
+```
+
+What its process printed last:
+
+```sh
+sudo nextgen logs workload tasks --tenant root/home
+```
+
+Every field of where it stands, the instance, its generation, its node, ready or not, and the digest that runs:
+
+```sh
+sudo nextgen view workload tasks --tenant root/home
+```
+
+## 10. Bring back yesterday
+
+> **Ran on a real machine:** nothing of this section. Real bytes back, Postgres starting on them, and the old copy set aside are written as steps and skipped until a machine runs them.
+> **Only against a stand-in node:** `nextgen volume restore`, its plan, its steps, its refusals, and a run killed part way and run again.
+> **Not yet one command:** nothing. It needs section 4: a backup target, and backups taken. An independent check of the claim that a restore loses nothing but the writes after its time is still to come.
+
+Both volumes back as they were a day ago, plan first:
+
+```sh
+sudo nextgen volume restore tasks-db tasks-files --tenant root/home --from 24h --plan
+```
+
+`--from` takes a span, as here; a time, in RFC 3339 or as `YYYY-MM-DD HH:MM` in local time; or a backup's identifier from `backup list`, or 8 or more of its first characters. It chooses, for each volume, the newest backup taken at or before then that the store recorded, and refuses a time before the oldest. The plan prints, for each volume, the backup and when it was taken, and that every write after then is lost; the gap between the two volumes' backups; each workload that stops, and that it is held while the restore runs; where the present copy is set aside, never deleted; and `nothing is written: this is the plan (--plan)`. A reader's credential may see the plan and may not run it.
+
+Without `--plan` it does it:
+
+```sh
+sudo nextgen volume restore tasks-db tasks-files --tenant root/home --from 24h
+```
+
+Five steps, each one changeset or one wait, each printed: the workloads that mount the volumes are held; the volumes are taken out of their mounts and deleted, and the node sets each present copy aside; each is declared again under its name, made from the backup chosen, with the mounts put back, still held; it waits until each is made from that backup; and the hold is lifted. No backup is ordered between the hold and the lift. A restored volume is a new volume with the same name, and its backups stay in the same repository.
+
+It exits 0 when restored, 2 when refused, and 6 when a wait ended first, after 30 minutes by default (`--timeout`). Stopped part way, the workloads stay held, and the same command run again finds where the restore stood and finishes it.
+
+Nothing removes a copy set aside. Its last lines say where each is, a logical volume named `ngv-aside-...` in the group `nextgen` on its node, and the command that lists them there. It is kept until you remove it.
+
+## Measured walks
+
+They come with the walk: a fresh reader given only this page, with what they type, copy and guess counted, as the first page's are.
+
+## What it costs
+
+It comes with the measurement of the whole install, on the machine and from outside it.

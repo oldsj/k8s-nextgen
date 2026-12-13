@@ -2624,3 +2624,124 @@ Restored, and `first-apply.sh` passed 8.1 to 8.8 again.
 
 - `apply --plan` leaves the store's index where it was, for a clean plan and for a rejected one.
 - Its output and exit status equal `plan -f`'s with the same arguments.
+
+## Build log: one restore at a time, and what a restore does not bring back
+
+Three faults of `nextgen volume restore`, each seen on real machines, and each fixed on release 12 with no field, seed, protocol or diagnosis code changed. Both pins are unmoved. (F1) After a restore killed at the delete, two runs at once to different times were both admitted, and the backup the volume came back from was the later write's; the other run waited out its timeout. (F2) After a finished restore, `plan -f` of the person's own declaration showed each restored volume's `from_backup` going to nothing. (F3) Nothing said what a restore does not bring back. Now a second restore that would choose another backup is refused, by the command and by admission, and writes nothing; the declaration plans as no change after a restore; and the plan lists what is not brought back. Shown on the laptop by four new steps of group R, each broken once, and on two test machines once, with a writer in the database: one run admitted, the other refused, and the rows those of the admitted run's backup. With admission's refusal taken out, both declares were admitted again.
+
+### What was built
+
+- **One restore at a time: admission.** A put that changes or clears `from_backup` of a volume fixed on no node yet, whose `from_backup` names a backup by its identifier that no node has made it from (no `made_from` recorded), is refused with R0309, in words of its own: `V is declared to be made from backup ID, and no node has made it yet; from_backup cannot be changed until it has been: the volume is made from one backup, and a change now would let the later of two writes choose it, as when two runs of nextgen volume restore of it overlap`; for a put that clears it, `cannot be cleared until it has been: the volume would be made empty, and the backup given up`. Its help: run the same command again with the same `--from`; once `view volume` says it is made, another restore may choose another backup; to make it empty, delete the volume and declare it again. The fact `node` is `none`. A volume fixed on a node and not made was already refused with R0309 (L6.7a); that path is unchanged. A changeset that also raises `replacements` (`volume replace --empty`) is not refused, as before.
+- **Why R0309.** Its rule is the same one: `from_backup` is read once, when a node first makes the volume, and is not changed while that is still to come. Release 12 already gives R0309 its own words for "fixed and not made", whose seed message says "already made"; this is the same use for "fixed on no node and not made". No other code says it, and the seed does not move.
+- **One restore at a time: the command.** Its read refuses, exit 2, before it writes anything, when a named volume is declared from another backup and not made from it, and also when it is made from another backup but the workloads that mount it are still held by the restore that declared it (their last write and the volume's are one changeset). The words, followed by `nothing was written by this run`: `volume restore: refused: a restore of volume V is under way: it was declared at index I to be made from backup ID, taken TIME, and no node has made it from that backup yet. One restore of a volume runs at a time: the command that began it, run again with the same --from, finishes it (for volume V alone, --from ID names that backup); this command's --from X chooses another backup, and is refused until that restore has ended or been finished`.
+- **When two runs read the store before either wrote.** Each step that admission refuses for a reason that is not access, the delete or the declare, makes the run read the store again. If the restore under way chose another backup, the run is refused with the words above and `nothing was written by this run`, exit 2. If it is the same restore, to the same backups, the run goes on from where the store stands, or ends 0 saying `another run of this restore, to the same backups, finished it`. Before its delete, a run reads each volume again and follows the same path if one is gone or has another identity, so that it does not delete a volume another run has just declared.
+- **A change that writes nothing** is no longer printed at index 0.0: `held already, by another run's change`, `declared again already, by another run of this restore, from the same backups: nothing to write`, `lifted already, by another run of this restore: nothing to write`.
+- **F2, what applying did before the fix.** On a fake node, with the base commit's build and a temporary copy of group R with one step added after R.4: the plan of the declaration as first applied showed, for each volume, `from_backup (field 7): "786f5ffd…" -> ""    (default)`. Applied, it exited 0, `committed at index 1.76`, one changeset of two outcomes, `update volume db … rev 1.2` and `update volume files … rev 1.2`. The volumes kept their identities; `from_backup` read empty after; pg and app stayed at generation 2; the fake node's volume still held the backup chosen; the decisions after it were the two workloads' outcomes, converged at generation 2, and the next backups, ordered and made as before. So it cleared the field and wrote a changeset, and nothing else: no second restore, no volume emptied, no restart. The controller reads `from_backup` only while a volume is not made.
+- **F2, the fix.** A put of a made volume that leaves `from_backup` out, and does not raise `replacements`, keeps the stored value (`keepSpentFromBackup`, in `evaluate.go`'s put of an existing object). The plan shows the volume unchanged and the apply writes nothing. A put that names `from_backup`, empty or not, is read as written, and the rules above judge it. `volume replace --empty` raises `replacements` and leaves the field out, so it is cleared as before. Made means fixed on a node and made there, or `made_from` recorded.
+- **F3, "not brought back".** The restore's plan ends with a block, with only the lines that apply:
+
+  ```text
+    not brought back:
+      writes to each volume after its backup's time, as above
+      the declarations: every volume, workload and secret stays as it is declared now; a change since the backups, such as a size, a backup period, an image or a command, stays
+      secrets stay at the version each workload runs now: db-pass version 2 (run by pg; version 1 at the backup's time); a copy of a secret kept inside a restored volume, as a database keeps its own password, comes back as it was at the backup: the workload's start must set it again from the secret, or a person must, after the restore
+      volumes not named: db, each as it is now
+      what the workloads keep outside these volumes, or sent elsewhere since the backups (to another service, by mail), stays as it is
+  ```
+
+  The secrets line comes only when a workload that stops runs a secret; the version at the backup's time is read as of the earliest backup chosen for a volume it mounts, and shown only when it differs. The volumes line comes only when the tenant has live volumes not named, and when a stopped workload mounts one of them it adds `; they stop with their workloads, and start again on them as they are: V (which W mounts)`.
+- **The page.** Section 10 of `docs/an-application.md` gains a sentence on one restore at a time and on the plan after a restore, and a paragraph on what a restore does not bring back: the writes, the declarations, the secret's copy inside Postgres's data and what the example's password step does about it (it sets the role's password from the secret's file at every start, section 8), what a database without such a step needs (its password set from the secret by hand after the restore), the volumes not named, and what the application keeps elsewhere.
+- **The checks.** Group R gains R.8 to R.11 on the fake node, and pg in its setup runs a secret, `db-pass`, for R.11. `verify/attack/rcheck2/two.sh` is new: on a node, a restore of one volume ended at its delete, then two runs at once to two backups, and the rows counted.
+
+### Files
+
+`internal/admission/frombackup.go` (the not-made rule, `refuseUnmade`, `keepSpentFromBackup`), `internal/admission/evaluate.go` (one call), `internal/cli/volumerestore.go`, `scripts/one-application.d/fake.sh` (group R), `verify/attack/rcheck2/two.sh` (new), `docs/an-application.md` (section 10 only), this log.
+
+### Differences from the brief, and why
+
+- **"newest" is not covered by admission's rule.** The rule refuses a change only when `from_backup` names a backup by its identifier. `scripts/backup-restore.sh` L6.5 has the owner plan a change of `from_backup` from `newest`, as `apply --recover` declares it, to a named backup, before the volume is made, and expects it accepted; the brief's rule as first written refused it with R0309. `newest` names no backup yet, so naming one in its place does not replace a choice. The command's own read still refuses a restore of a volume declared from `newest` and not made.
+- **R.9 also asks that no run prints an index for a change that wrote nothing**, the "index 0.0" finding of "Build log: R, the check and its fix", so that the step has a break of its own.
+
+### Shortcuts
+
+- The machine break was a build of this tree with the refusal disabled through a Go build overlay outside the tree, put in place of the node's binary with only the server restarted; the tree was not edited for it.
+- On the machines the backup period was set by the harness's `reput`, not by a declaration, so that a second backup came in two minutes; the reader's declaration was then given the same period.
+- R.8 and `two.sh` end the first restore with the build's test hook (`NEXTGEN_TEST_RESTORE_EXIT=deleted`), as the check of "Build log: R, the check and its fix" did, not with a signal.
+
+### Pins
+
+Both unmoved: no field, kind, seed, protocol or diagnosis code changed. The seed and protocol checks below print the pins release 12 had.
+
+### Results, with the commands
+
+On the laptop, from `experiments/first-build` with `NEXTGEN` unset:
+
+- `nice -n 19 go test -p 2 -count=1 ./internal/admission/ ./internal/cli/`: no test files in either. `GOOS=linux go vet ./...`: clean. `gofmt -l cmd internal`: nothing. `shellcheck -S warning` passes on `fake.sh` and `two.sh`.
+- `nextgen debug seed --check`: `ok sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b`. `nextgen debug protocol --check`: `ok sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92`.
+- `bash scripts/one-application.sh X B R`, 75 s: X.1 to X.3, B.4, B.1f to B.3f, R.1, R.4, R.10, R.5, R.6, R.8, R.9 and R.11 pass; B.1 to B.4, R.2, R.3 and R.7 SKIP by name; `PASS one application: groups X B R`. In R.8 the run to the later time was refused by admission at the declare, `error[R0309] db.from_backup: …`, then by its read, exit 2, `nothing was written by this run`; the other declared at 1.258 and lifted at 1.269. In R.9 one run declared and lifted, the other printed `declared again already, …` and `lifted already, …`, both exit 0. R.10's plan: four objects `(unchanged)`, and the apply `unchanged: nothing to propose`.
+- `bash scripts/stage3.sh`: `PASS`, 64 s.
+- `bash scripts/backup-restore.sh`: `PASS all steps`, 40 s, L6.7a among them. Its first run, before the narrowing above, failed L6.5.
+- `bash scripts/precheck.sh scripts/one-application.sh`: `PRECHECK PASS (logs removed)`, 243 s.
+
+On two test machines made for the run: N, Ubuntu 24.04 amd64, 2 CPUs, 2 GiB, a 20 GiB disk and an empty 8 GiB second disk; D, the same with no second disk, for the target. With `NEXTGEN` set to a build of this tree, once each, in this order:
+
+- **W0**, `scripts/one-application.sh W0` with N alone, 145 s: `PASS W0.0`, the application of `examples/tasks` up from a bundle of this tree.
+- The writer of `verify/attack/rcheck2/` started on N, a row every 50 ms. Then **B**, `scripts/one-application.sh B`, 46 s: `PASS target up`, B.1 to B.4. `backup target set` took the database volume's first backup with the writer running, stated 14:19:18.32.
+- Both volumes were given `backup_every "2m"` through the harness's `reput` and `apply`. A copy of the example with `backup_every: "2m"` on both volumes, and nothing else changed, was then applied as the reader's declaration; that apply also took out an environment value the harness had added, so both workloads restarted, and after it the plan showed all five objects unchanged. The second backup was stated 14:21:18.45. The writer was stopped 22 s later.
+- **(1)**, `two.sh tasks-db <first> <second>` on N, 31 s. The restore to the first was ended by the test hook just after its delete (exit 9). Then two runs at once. The run to the first backup exited 2: admission refused its declare, `error[R0309] tasks-db.from_backup: tasks-db is declared to be made from backup 11c6251f…, and no node has made it yet; …`, and its read then said `a restore of volume tasks-db is under way: it was declared at index 1.80 to be made from backup 11c6251f…, taken 2026-12-13T14:21:18.45244833Z, …`, and `nothing was written by this run`. The run to the second declared at 1.80, was made, lifted at 1.86 and exited 0. The counts: `backup 85bbe2c9…, stated 2026-12-13T14:19:18.323955983Z: rows at or before it 596, missing after the restore 0; rows after it 2718, back after the restore 2289` and `backup 11c6251f…, stated 2026-12-13T14:21:18.45244833Z: rows at or before it 2883, missing after the restore 0; rows after it 431, back after the restore 2`; `declares admitted 1`; the volume came back from the second backup, the admitted run's.
+- **(2)**, on N, after it: `from_backup` read `11c6251f…`, the volume at revision 1.1. `plan -f` of the applied declaration: all five objects `(unchanged)`. `apply --wait` of it: `unchanged: nothing to propose`, `nothing was written, so there is nothing to wait for`, exit 0. Changesets in root/home 12 before and after; `from_backup`, identity and revision unchanged; the database at generation 4 before and after; 2,885 rows.
+
+### The breaks
+
+Each new step was broken once, the code restored, and the step passed again in the run above.
+
+- **R.8, and the one break on the machines: admission's refusal taken out.** On the laptop, the not-made branch of `checkFromBackup` disabled: `FAIL in step "R.8 …": both runs' declares were admitted: declared again at index 1.258, … declared again at index 1.257, …`; the other run waited its 60 s and exited 6 with `nothing is lost: the workloads stay held, and the same command run again finishes this restore`, as the check had seen. On N, the same change built outside the tree with a Go build overlay, put in place of the node's binary, and only the server restarted: `two.sh` printed `declared again at index 1.103` and `declared again at index 1.104`, the run to the first backup waited 90 s and exited 6, the volume came from the second, and `one restore at a time did not hold: exits 6 and 0, declares admitted 2`, exit 1. The node's own binary was put back and the server restarted; the database converged and `problems` printed none. The tree's `frombackup.go` was not changed for the machine break.
+- **R.10: `keepSpentFromBackup` not called.** `FAIL in step "R.10 …": the plan of the declaration as first applied changes from_backup of a restored volume`.
+- **R.9: the wording for a change that writes nothing taken out.** `FAIL in step "R.9 …": a run printed index 0.0 for a change that wrote nothing`, after `declared again at index 0.0` and `lifted at index 0.0`.
+- **R.11: the secrets line not printed.** `FAIL in step "R.11 …": output lacks "    secrets stay at the version each workload runs now: db-pass version 2 (run by pg; version 1 at the backup's time); …"`.
+
+### What is left
+
+- **Two runs that both read the volume as it was, before either wrote.** The re-read before the delete narrows this and does not close it. A delete names a volume by name, not by identity, so a run that stalls between its re-read and its delete for as long as the other run takes from its delete to its declare (the wait for the copies to be set aside, seconds) would delete the volume the other run declared. Nothing is lost then: the copy set aside by the first delete is kept, the volume comes from the later run's backup, and the other run waits out its timeout. For release 13: a delete in a changeset may name the identity it expects, and is refused when the live object of that name is another.
+- **A second restore of a made volume whose restore has not lifted its hold** is refused by the command's read only; by the code, admission would accept its delete (not tried). The brief asked admission for the not-made case.
+- **R0309's seed message** still says the volume is already made. For release 13, a message that fits every use: `from_backup is read once, when a node first makes the volume, and cannot be changed while that is still to come or once it is made`, and R0113's help, which still says to lift the hold.
+- **`keepSpentFromBackup` is admission's**, not the kind's. For release 13: declare in the volume kind that `from_backup` is spent once the volume is made, so that every reader sees it the same way.
+
+### Found, not fixed
+
+- A run that names only some of the volumes of a restore under way, with the same backups, is let go on as the same restore; what it lifts while the other volumes are not made was not tried.
+- The refused run prints admission's whole refusal before its own, about six lines. The words of both are kept.
+
+### New: for the owner to overturn
+
+- **Design.** R0309 is used for a change of `from_backup` on a volume fixed on no node and not made, with its own words, and the fact node `none`.
+- **Design.** `newest` may still be changed before the volume is made; a named backup may not.
+- **Design.** A put that leaves `from_backup` out of a made volume keeps it, where before it cleared it. An empty `from_backup` named on purpose still clears it.
+- **Code.** A refused delete or declare that is not an access refusal makes the run read the store again, at most three times; the same restore is followed, another one refuses the run.
+- **Code.** The command's read also refuses when the volume is made from another backup and its workloads are still held by that restore, judged by their last write being the volume's.
+- **Code.** The secrets line reads each workload as of the earliest backup chosen for a volume it mounts.
+- **Code.** R.8 to R.11 are steps of group R; `two.sh` is a script beside the writer and the counter.
+
+### Not verified
+
+- One run of each step, of each machine step and of each break, on one machine size.
+- Two runs at once from a restore not begun, both reading the volume before either wrote; the re-read before the delete was not driven to its window.
+- A restore of two volumes on the machines; the machine runs restored the database's volume alone.
+- The secrets line on a machine after a rotation, and the page's paragraph against a real restore to before a rotation.
+- `apply --recover` followed by a change of `newest` to another named backup after one was named.
+- `scripts/release-10-shapes.sh`, `files.sh` and the machine scripts that declare `from_backup`, not run.
+
+### Sentences for the ADRs and `CONTEXT.md`
+
+- A volume's `from_backup` is how it is first filled: read once, when a node first makes it, and spent after. Admission refuses a change of the backup named while the volume is not made, and keeps it when a put leaves it out once made.
+- One restore of a volume runs at a time: a second that would choose another backup is refused before it writes anything; the same command finishes the first.
+
+### The invariants the steps show
+
+- While a volume is declared from a named backup and not made, no changeset changes that backup (R.8, and on N).
+- Two runs of the same restore at once make each volume once (R.9).
+- After a restore, the person's declaration writes nothing (R.10, and on N).
+
+### The feature table
+
+One restore at a time: a second restore that would choose another backup is refused, by the command and by admission, and writes nothing; after a restore the declaration plans as no change; the plan says what is not brought back. On a fake node and once on a real node with a writer, with one break each.

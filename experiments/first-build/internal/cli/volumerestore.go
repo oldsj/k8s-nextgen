@@ -133,10 +133,12 @@ type rmount struct {
 
 // rworkload is a workload that mounts one of the named volumes.
 type rworkload struct {
-	name   string
-	mounts []rmount // the mounts it runs with once restored: as they are, or as they were before an earlier run took them out
-	held   bool
-	node   string // its instance's node
+	name    string
+	mounts  []rmount // the mounts it runs with once restored: as they are, or as they were before an earlier run took them out
+	held    bool
+	node    string           // its instance's node
+	secrets map[string]int64 // the secrets it runs, each with the version it runs (0: none recorded)
+	then    map[string]int64 // the same at the time of the earliest backup chosen for a volume it mounts, nil when not read
 }
 
 // rvolume is one named volume.
@@ -155,15 +157,19 @@ type volRestore struct {
 	cx      context.Context
 	t       string
 	timeout time.Duration
+	named   []string  // the volumes named, as given
+	from    string    // --from, as given
 	at      time.Time // --from as a time; zero when it names a backup
 	byID    string
 	vols    []*rvolume
 	ws      []*rworkload
+	others  []string // the tenant's live volumes not named, for the plan's "not brought back"
 }
 
 // read finds each volume, its backup, its state and the workloads that mount it. It writes
 // nothing, and refuses (refusal) what the restore cannot do.
 func (r *volRestore) read(names []string, from string) error {
+	r.named, r.from = names, from
 	t, id, ok := parseRestoreFrom(from, time.Now())
 	if !ok {
 		return refuse("--from %q is neither a time (RFC 3339, YYYY-MM-DD HH:MM in local time, or a span such as 24h for that long ago) nor a backup's identifier (8 or more hexadecimal characters)", from)
@@ -211,7 +217,7 @@ func (r *volRestore) read(names []string, from string) error {
 		if byName[w.Name] != nil {
 			return
 		}
-		rw := &rworkload{name: w.Name, mounts: mounts, held: held}
+		rw := &rworkload{name: w.Name, mounts: mounts, held: held, secrets: osecrets(w)}
 		for _, in := range insts {
 			if ostr(in, "workload") == w.ID.String() {
 				rw.node = ostr(in, "node")
@@ -251,7 +257,8 @@ func (r *volRestore) read(names []string, from string) error {
 			rec, _ := recordOf(live.ID)
 			made := ostr(rec, "made_from")
 			v.old, v.state = live, restoreFresh
-			if fb != "" && fb == v.pick.id && hasLast {
+			switch {
+			case fb != "" && fb == v.pick.id && hasLast:
 				// Declared again from this backup by an earlier run (its first revision and the
 				// held workloads' were one changeset), or a person's own declaration.
 				if made != fb {
@@ -259,8 +266,14 @@ func (r *volRestore) read(names []string, from string) error {
 				} else if r.sameChangeset(ws, live) {
 					v.state, v.cur, v.old = restoreMade, live, last
 				}
-			} else if fb != "" && made != fb {
-				return refuse("volume %s is being made from backup %s, which an earlier restore or declaration asked for, and is not made yet: run the command again with --from %s to finish that one; it does not start another", name, fb, fb)
+			case fb != "" && made != fb:
+				// One restore at a time: another restore, or a declaration, asked for another
+				// backup, and the volume is not made from it yet.
+				return r.underWay(name, live, fb, false, recs)
+			case fb != "" && hasLast && r.sameChangeset(ws, live):
+				// Made from another backup, and the workloads that mount it are still held by the
+				// restore that declared it: that restore has not lifted its hold.
+				return r.underWay(name, live, fb, true, recs)
 			}
 		default:
 			// Deleted by an earlier run that stopped before it declared the volume again: the
@@ -291,6 +304,13 @@ func (r *volRestore) read(names []string, from string) error {
 		v.node = nodeOf(v.old.ID)
 		r.vols = append(r.vols, v)
 	}
+	// The tenant's other live volumes: a restore does not bring them back.
+	for _, o := range vols {
+		if o.State == "live" && !slices.Contains(names, o.Name) && !slices.Contains(r.others, o.Name) {
+			r.others = append(r.others, o.Name)
+		}
+	}
+	sort.Strings(r.others)
 	// The workloads that mount the volumes now.
 	for _, w := range ws {
 		if w.State != "live" {
@@ -315,6 +335,27 @@ func (r *volRestore) read(names []string, from string) error {
 		}
 	}
 	sort.Slice(r.ws, func(i, j int) bool { return r.ws[i].name < r.ws[j].name })
+	// The secrets' versions each workload ran at the time of the earliest backup chosen for a
+	// volume it mounts, for the plan's "not brought back". A workload not there then has none.
+	for _, w := range r.ws {
+		if len(w.secrets) == 0 {
+			continue
+		}
+		var first time.Time
+		for _, m := range w.mounts {
+			for _, v := range r.vols {
+				if v.name == m.Volume && (first.IsZero() || v.pick.t.Before(first)) {
+					first = v.pick.t
+				}
+			}
+		}
+		if first.IsZero() {
+			continue
+		}
+		if o, err := r.c.ObjectAt(cx, r.t, "workload", w.name, first.UTC().Format(time.RFC3339Nano)); err == nil {
+			w.then = osecrets(o)
+		}
+	}
 	return nil
 }
 
@@ -449,6 +490,41 @@ func (r *volRestore) sameChangeset(ws []api.Object, vol api.Object) bool {
 	return n > 0
 }
 
+// underWay refuses this run for volume name, whose restore under way chose another backup: one
+// restore at a time (plans/one-application.md, "Build log: one restore at a time"). live is the
+// volume that restore declared again, from backup fb; made says it is made from it and the
+// workloads that mount it are still held, that restore's hold not yet lifted. Nothing is written.
+func (r *volRestore) underWay(name string, live api.Object, fb string, made bool, recs []api.Object) error {
+	state := "and no node has made it from that backup yet"
+	if made {
+		state = "and it is made from that backup, but the workloads that mount it are still held by that restore, which has not lifted its hold"
+	}
+	return refuse("a restore of volume %s is under way: it was declared at index %s to be made from backup %s%s, %s. "+
+		"One restore of a volume runs at a time: the command that began it, run again with the same --from, finishes it (for volume %s alone, --from %s names that backup); "+
+		"this command's --from %s chooses another backup, and is refused until that restore has ended or been finished",
+		name, live.Index, fb, r.backupTime(name, fb, recs), state, name, fb, r.from)
+}
+
+// backupTime is ", taken TIME" for backup id of a volume named name, from the records this store
+// keeps, or "" when none names it.
+func (r *volRestore) backupTime(name, id string, recs []api.Object) string {
+	for _, o := range recs {
+		if o.Name != name {
+			continue
+		}
+		bs, err := r.backupsOf(o)
+		if err != nil {
+			return ""
+		}
+		for _, b := range bs {
+			if b.id == id {
+				return ", taken " + b.at
+			}
+		}
+	}
+	return ""
+}
+
 // retiredBy is the changeset that deleted a volume.
 func (r *volRestore) retiredBy(vol api.Object) (ident.ID, error) {
 	hist, err := r.c.History(r.cx, vol.ID.String())
@@ -540,6 +616,82 @@ func (r *volRestore) printPlan() {
 	}
 	r.printRoom()
 	fmt.Fprintln(Out, "  no backup is ordered between the hold and the lift")
+	r.printNotBack()
+}
+
+// printNotBack says what a restore does not bring back, with only the lines that apply to what is
+// named (plans/one-application.md, "Build log: one restore at a time").
+func (r *volRestore) printNotBack() {
+	fmt.Fprintln(Out, "  not brought back:")
+	fmt.Fprintln(Out, "    writes to each volume after its backup's time, as above")
+	fmt.Fprintln(Out, "    the declarations: every volume, workload and secret stays as it is declared now; a change since the backups, such as a size, a backup period, an image or a command, stays")
+	if l := r.secretLine(); l != "" {
+		fmt.Fprintln(Out, "    "+l)
+	}
+	if len(r.others) > 0 {
+		var stops []string
+		for _, w := range r.ws {
+			for _, m := range w.mounts {
+				if slices.Contains(r.others, m.Volume) {
+					stops = append(stops, fmt.Sprintf("%s (which %s mounts)", m.Volume, w.name))
+				}
+			}
+		}
+		also := ""
+		if len(stops) > 0 {
+			also = "; they stop with their workloads, and start again on them as they are: " + strings.Join(stops, ", ")
+		}
+		fmt.Fprintf(Out, "    volumes not named: %s, each as it is now%s\n", strings.Join(r.others, ", "), also)
+	}
+	if len(r.ws) > 0 {
+		fmt.Fprintln(Out, "    what the workloads keep outside these volumes, or sent elsewhere since the backups (to another service, by mail), stays as it is")
+	}
+}
+
+// secretLine is the plan's line for the secrets the stopped workloads run, or "" when they run
+// none. A secret stays at the version run now; a copy of it kept inside a restored volume, as a
+// database keeps its own password, comes back as it was at the backup.
+func (r *volRestore) secretLine() string {
+	type use struct {
+		by        []string
+		now, then int64
+		changed   bool
+	}
+	uses := map[string]*use{}
+	var names []string
+	for _, w := range r.ws {
+		for s, ver := range w.secrets {
+			u := uses[s]
+			if u == nil {
+				u = &use{now: ver}
+				uses[s] = u
+				names = append(names, s)
+			}
+			u.by = append(u.by, w.name)
+			if t, ok := w.then[s]; ok && t != ver {
+				u.then, u.changed = t, true
+			}
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	sort.Strings(names)
+	var parts []string
+	for _, s := range names {
+		u := uses[s]
+		p := s
+		if u.now > 0 {
+			p += fmt.Sprintf(" version %d", u.now)
+		}
+		p += " (run by " + strings.Join(u.by, ", ")
+		if u.changed && u.then > 0 {
+			p += fmt.Sprintf("; version %d at the backup's time", u.then)
+		}
+		parts = append(parts, p+")")
+	}
+	return "secrets stay at the version each workload runs now: " + strings.Join(parts, ", ") +
+		"; a copy of a secret kept inside a restored volume, as a database keeps its own password, comes back as it was at the backup: the workload's start must set it again from the secret, or a person must, after the restore"
 }
 
 // printRoom says how much free room each node's volume group needs for the volumes this run
@@ -574,8 +726,11 @@ func (r *volRestore) printRoom() {
 
 // run carries the restore out, from the state read to the lift. Each step is skipped when an
 // earlier run did it.
-func (r *volRestore) run() int {
-	wrote := false // a changeset of this run was committed
+func (r *volRestore) run() int { return r.runFrom(0, false) }
+
+// runFrom is run. depth counts the times this run read the store again because another run of
+// the same restore changed it first (follow); wrote says a changeset of this run was committed.
+func (r *volRestore) runFrom(depth int, wrote bool) int {
 	heldBefore := len(r.ws) > 0 && r.ws[0].held
 	stop := func(err error) int {
 		var we waitEnded
@@ -608,7 +763,15 @@ func (r *volRestore) run() int {
 	}
 	// From the first change on, a stop leaves the workloads held, and the same command finishes
 	// the restore from the store alone. A hold lifted by hand starts them with no volume.
-	fmt.Fprintln(Out, "if this command is interrupted, run the same command again: it finishes this restore; do not lift the hold by hand, which starts the workloads without their volumes")
+	if depth == 0 {
+		fmt.Fprintln(Out, "if this command is interrupted, run the same command again: it finishes this restore; do not lift the hold by hand, which starts the workloads without their volumes")
+	}
+	// One restore at a time: admission refused a step because the store changed after this run
+	// read it, as another run of volume restore of these volumes changes it.
+	under := func(err error) bool {
+		var no refusal
+		return depth < 3 && errors.As(err, &no) && len(no.codes) > 0 && !slices.ContainsFunc(no.codes, func(c string) bool { return strings.HasPrefix(c, "A") })
+	}
 	// 1. The hold.
 	var changes []admission.Change
 	for _, w := range r.ws {
@@ -626,8 +789,12 @@ func (r *volRestore) run() int {
 		if err != nil {
 			return stop(err)
 		}
-		wrote = true
-		fmt.Fprintf(Out, "held at index %s: %s\n", at, r.names())
+		if at.IsZero() {
+			fmt.Fprintf(Out, "held already, by another run's change: nothing to write: %s\n", r.names())
+		} else {
+			wrote = true
+			fmt.Fprintf(Out, "held at index %s: %s\n", at, r.names())
+		}
 	} else if len(r.ws) > 0 {
 		fmt.Fprintf(Out, "held already: %s\n", r.names())
 	}
@@ -644,6 +811,13 @@ func (r *volRestore) run() int {
 		}
 	}
 	if len(fresh) > 0 {
+		// The volumes are still the ones this run read: another run may have deleted one and
+		// declared it again since, and this delete would take that one.
+		if why, err := r.moved(fresh); err != nil {
+			return stop(err)
+		} else if why != "" && depth < 3 {
+			return r.follow(depth, wrote, why)
+		}
 		for _, w := range r.ws {
 			o, err := r.c.Object(r.cx, r.t, "workload", w.name)
 			if err != nil {
@@ -663,6 +837,9 @@ func (r *volRestore) run() int {
 			}
 		}
 		at, err := r.apply("the delete", changes)
+		if under(err) {
+			return r.follow(depth, wrote, err.Error())
+		}
 		if err != nil {
 			return stop(err)
 		}
@@ -698,11 +875,18 @@ func (r *volRestore) run() int {
 			changes = append(changes, workloadPut(o, &ms, restoreHold))
 		}
 		at, err := r.apply("the volumes declared again", changes)
+		if under(err) {
+			return r.follow(depth, wrote, err.Error())
+		}
 		if err != nil {
 			return stop(err)
 		}
-		wrote = true
-		fmt.Fprintf(Out, "declared again at index %s, each from its backup: %s\n", at, r.volNames(restoreDeleted))
+		if at.IsZero() {
+			fmt.Fprintf(Out, "declared again already, by another run of this restore, from the same backups: nothing to write: %s\n", r.volNames(restoreDeleted))
+		} else {
+			wrote = true
+			fmt.Fprintf(Out, "declared again at index %s, each from its backup: %s\n", at, r.volNames(restoreDeleted))
+		}
 		r.testExit("declared")
 	}
 	for _, v := range r.vols {
@@ -733,8 +917,11 @@ func (r *volRestore) run() int {
 		if err != nil {
 			return stop(err)
 		}
-		wrote = true
-		fmt.Fprintf(Out, "lifted at index %s: %s\n", at, r.names())
+		if at.IsZero() {
+			fmt.Fprintf(Out, "lifted already, by another run of this restore: nothing to write: %s\n", r.names())
+		} else {
+			fmt.Fprintf(Out, "lifted at index %s: %s\n", at, r.names())
+		}
 	}
 	fmt.Fprintf(Out, "restored in %s:\n", r.t)
 	for _, v := range r.vols {
@@ -750,6 +937,79 @@ func (r *volRestore) run() int {
 		fmt.Fprintf(Out, "  workload %s: the hold is lifted, and it starts again on node %s\n", w.name, w.node)
 	}
 	return ExitOK
+}
+
+// moved says how a volume this run is about to delete is no longer the one it read, or "" when
+// each still is: another run deleted it, or deleted it and declared it again.
+func (r *volRestore) moved(fresh map[string]bool) (string, error) {
+	for _, v := range r.vols {
+		if !fresh[v.name] {
+			continue
+		}
+		o, err := r.c.Object(r.cx, r.t, "volume", v.name)
+		var se *api.StatusError
+		if errors.As(err, &se) && se.Code == 404 {
+			return fmt.Sprintf("volume %s is no longer live: it was deleted after this run read it", v.name), nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if o.ID != v.old.ID {
+			return fmt.Sprintf("volume %s was declared again at index %s, after this run read it", v.name, o.Index), nil
+		}
+	}
+	return "", nil
+}
+
+// follow is a run whose step met a store changed after the run read it, as another run of
+// nextgen volume restore of these volumes changes it (one restore at a time). It reads the store
+// again. When the restore under way chose another backup, this run is refused and writes nothing
+// more. When it is this same restore, to the same backups, this run goes on from where it stands,
+// or ends when the other run has finished it. Otherwise it stops as any refused step does.
+func (r *volRestore) follow(depth int, wrote bool, why string) int {
+	fmt.Fprintf(Out, "the store changed after this run read it: %s\n", why)
+	r2 := &volRestore{c: r.c, cx: r.cx, t: r.t, timeout: r.timeout}
+	err := r2.read(r.named, r.from)
+	var no refusal
+	if errors.As(err, &no) {
+		fmt.Fprintf(Err, "volume restore: refused: %s\n", no.msg)
+		if wrote {
+			fmt.Fprintln(Err, "the workloads stay held; this run writes nothing more")
+		} else {
+			fmt.Fprintln(Err, "nothing was written by this run")
+		}
+		return ExitRejected
+	}
+	if err != nil {
+		return fail(fmt.Errorf("volume restore: %w", err))
+	}
+	under, done := 0, 0
+	for i, v := range r2.vols {
+		switch {
+		case v.state != restoreFresh:
+			under++
+		case v.old.ID != r.vols[i].old.ID && ostr(v.old, "from_backup") == v.pick.id:
+			done++ // a new identity made from this run's backup, its workloads no longer held
+		}
+	}
+	switch {
+	case done == len(r2.vols):
+		fmt.Fprintf(Out, "another run of this restore, to the same backups, finished it; this run has nothing more to write:\n")
+		for _, v := range r2.vols {
+			fmt.Fprintf(Out, "  %s: volume %s, made from backup %s, taken %s, declared at index %s\n", v.name, v.old.ID, v.pick.id, v.pick.at, v.old.Index)
+		}
+		return ExitOK
+	case under+done == len(r2.vols) && under > 0:
+		fmt.Fprintln(Out, "another run of this restore, to the same backups, is under way: this run goes on from where the store stands")
+		return r2.runFrom(depth+1, wrote)
+	}
+	fmt.Fprintf(Err, "volume restore: refused: %s\n", why)
+	if wrote {
+		fmt.Fprintln(Err, "nothing is lost: the workloads stay held, and the same command run again finishes this restore")
+	} else {
+		fmt.Fprintln(Err, "nothing was written by this run")
+	}
+	return ExitRejected
 }
 
 // stopped: every held workload's instance is held (its execution stopped) or done, or it has none.
@@ -954,6 +1214,38 @@ func oint(o api.Object, name string) int64 {
 		}
 	}
 	return 0
+}
+
+// osecrets reads the secrets a workload runs, each with the version it runs from secret_versions
+// (0 when none is recorded); a secret is a name, or {"name": ...}.
+func osecrets(o api.Object) map[string]int64 {
+	var refs []struct {
+		Secret json.RawMessage `json:"secret"`
+	}
+	vers := map[string]int64{}
+	for _, x := range o.Fields {
+		switch x.Name {
+		case "secrets":
+			json.Unmarshal(x.Value, &refs)
+		case "secret_versions":
+			json.Unmarshal(x.Value, &vers)
+		}
+	}
+	out := map[string]int64{}
+	for _, s := range refs {
+		var name string
+		if json.Unmarshal(s.Secret, &name) != nil {
+			var ref struct {
+				Name string `json:"name"`
+			}
+			json.Unmarshal(s.Secret, &ref)
+			name = ref.Name
+		}
+		if name != "" {
+			out[name] = vers[name]
+		}
+	}
+	return out
 }
 
 // omounts reads a workload's mounts; a mount's volume is a name, or {"name": ...}.

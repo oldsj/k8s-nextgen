@@ -339,6 +339,12 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 				}
 			}
 		}
+		if kr.Name == "volume" {
+			// A put that leaves from_backup out of a made volume keeps it (frombackup.go).
+			if err := keepSpentFromBackup(v, kr, cur, c.Fields, vals); err != nil {
+				return nil, err
+			}
+		}
 		set, old := map[kinds.FieldID]kinds.Value{}, map[kinds.FieldID]kinds.Value{}
 		for _, f := range kr.Fields {
 			if !kinds.Equal(cur.Fields[f.ID], vals[f.ID]) {

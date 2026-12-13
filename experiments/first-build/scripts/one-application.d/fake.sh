@@ -15,7 +15,8 @@
 #       (decision 5). B.4 and B.1f to B.3f on the fake node; B.1 to B.4 on two machines only
 #       when OA_NODE_SSH and OA_TARGET_SSH are set (the block's own header says how).
 #   R   yesterday's data by one command: `nextgen volume restore` (decision 7). Fake node for R.1,
-#       R.4, R.5, R.6; R.2, R.3 and R.7 on a real node from R_SSH (see the group), SKIP without it.
+#       R.4 to R.6 and R.8 to R.11; R.2, R.3 and R.7 on a real node from R_SSH (see the group),
+#       SKIP without it.
 #
 # It needs bash 3.2 and no jq or curl, works in a fresh temporary directory kept on failure and
 # removed on a pass, never touches a machine, and runs the server with the test hooks. No token
@@ -523,6 +524,11 @@ fi
 # holds volumes db and files and workloads pg (mounts db) and app (mounts files, calls pg).
 # R.1, R.4, R.5 and R.6 run here; R.6 ends the command where a kill would, by the test hook
 # NEXTGEN_TEST_RESTORE_EXIT, after the hold, after the delete, after the volumes are declared.
+# Also here (plans/one-application.md, "Build log: one restore at a time"): R.10, the person's
+# declaration after a restore plans and applies as no change; R.8 and R.9, two runs at once after
+# a kill at the delete, to different times (one admitted, the other refused) and to the same
+# time (both finish); R.11, the plan's lines for what a restore does not bring back. Workload pg
+# runs secret db-pass for R.11.
 # What the fake node cannot show: real bytes back, Postgres starting on them, a logical volume
 # set aside. R.2 and R.3 show those on a real node, and print SKIP unless R_SSH is set:
 #   R_SSH          the command that runs a shell as root on the node, given `bash -s`, where
@@ -601,7 +607,8 @@ if wants R; then
 	T_EARLY=$(date -u +%Y-%m-%dT%H:%M:%SZ) # before either volume existed
 	sleep 1.1
 	BB=docker.io/library/busybox:1.37
-	nx 0 apply -f "$(put_json r-home "{\"changes\":[{\"op\":\"put\",\"kind\":\"volume\",\"name\":\"db\",\"fields\":{\"class\":\"pinned\",\"size\":\"1Gi\"}},{\"op\":\"put\",\"kind\":\"volume\",\"name\":\"files\",\"fields\":{\"class\":\"pinned\",\"size\":\"1Gi\"}},{\"op\":\"put\",\"kind\":\"workload\",\"name\":\"pg\",\"fields\":{\"image\":\"$BB\",\"ports\":[{\"port\":5432}],\"mounts\":[{\"volume\":\"db\",\"path\":\"/var/lib/postgresql/data\"}]}},{\"op\":\"put\",\"kind\":\"workload\",\"name\":\"app\",\"fields\":{\"image\":\"$BB\",\"ports\":[{\"port\":8080}],\"calls\":[\"pg\"],\"mounts\":[{\"volume\":\"files\",\"path\":\"/files\"}]}}]}")" --tenant home
+	nx 0 secret generate db-pass password --tenant home # pg runs it, for R.11's secret line
+	nx 0 apply -f "$(put_json r-home "{\"changes\":[{\"op\":\"put\",\"kind\":\"volume\",\"name\":\"db\",\"fields\":{\"class\":\"pinned\",\"size\":\"1Gi\"}},{\"op\":\"put\",\"kind\":\"volume\",\"name\":\"files\",\"fields\":{\"class\":\"pinned\",\"size\":\"1Gi\"}},{\"op\":\"put\",\"kind\":\"workload\",\"name\":\"pg\",\"fields\":{\"image\":\"$BB\",\"ports\":[{\"port\":5432}],\"mounts\":[{\"volume\":\"db\",\"path\":\"/var/lib/postgresql/data\"}],\"secrets\":[{\"secret\":\"db-pass\",\"field\":\"password\",\"path\":\"/run/secrets/db-password\"}]}},{\"op\":\"put\",\"kind\":\"workload\",\"name\":\"app\",\"fields\":{\"image\":\"$BB\",\"ports\":[{\"port\":8080}],\"calls\":[\"pg\"],\"mounts\":[{\"volume\":\"files\",\"path\":\"/files\"}]}}]}")" --tenant home
 	waitv 60 home pg outcome.state converged
 	waitv 60 home app outcome.state converged
 	r_more
@@ -796,6 +803,27 @@ NODE
 	done
 	say "PASS R.4 no backup is ordered between the hold and the lift, and the first backup after the lift is of the restored data"
 
+	step "R.10 after a restore, the declaration as first applied plans and applies as no change"
+	# from_backup is how a volume was first filled and is spent once it is made: the person's
+	# declaration, which never named the backup the restore chose, is not a change of it.
+	FB_DB=$(nx 0 get volume db --tenant home --field from_backup && say "$OUT")
+	[ -n "$FB_DB" ] || fail "the restored db names no from_backup"
+	nx 0 plan -f "$WORK/r-home.json" --tenant home
+	say "$OUT"
+	has "from_backup" && fail "the plan of the declaration as first applied changes from_backup of a restored volume: $OUT"
+	CS0=$(r_changesets) I10=$(r_at) VDB=$(r_vid db) VF=$(r_vid files)
+	GPG=$(nx 0 view workload pg --tenant home --field instance.generation && say "$OUT")
+	nx 0 apply -f "$WORK/r-home.json" --tenant home
+	say "$OUT"
+	[ "$(r_changesets)" = "$CS0" ] || fail "applying the declaration as first applied wrote a changeset in home: $(nx 0 changesets --tenant home && say "$OUT" | tail -2)"
+	[ "$(r_vid db)" = "$VDB" ] && [ "$(r_vid files)" = "$VF" ] || fail "applying the declaration changed a volume's identity"
+	[ "$(nx 0 get volume db --tenant home --field from_backup && say "$OUT")" = "$FB_DB" ] || fail "applying the declaration changed db's from_backup"
+	sleep 2
+	[ "$(r_made "$I10" db)" = 0 ] && [ "$(r_made "$I10" files)" = 0 ] || fail "after the apply a volume was made again from a backup"
+	[ "$(cat "$RA/volumes/$VDB")" = "$WANT_DB" ] || fail "the fake node's db ($VDB) holds $(cat "$RA/volumes/$VDB"), not backup $WANT_DB"
+	[ "$(nx 0 view workload pg --tenant home --field instance.generation && say "$OUT")" = "$GPG" ] || fail "applying the declaration restarted pg"
+	say "PASS R.10 after a restore, the plan of the declaration as first applied shows no change to the restored volumes' from_backup, and applying it writes nothing: no volume made again, none emptied, nothing restarted"
+
 	step "R.5 a time before the oldest backup"
 	CS0=$(r_changesets)
 	nx 2 volume restore db files --tenant home --from "$T_EARLY"
@@ -838,6 +866,107 @@ NODE
 	done
 	unset NEXTGEN_TEST_HOOKS
 	say "PASS R.6 killed between the hold and the lift, the command run again finishes the same restore and does not start a second"
+
+	# r_two FROM1 FROM2: a restore of db and files killed just after its delete, then two runs at
+	# once, to FROM1 and FROM2. Outputs in $WORK/r2-1.out and r2-2.out, exits in R2_1 and R2_2;
+	# I2 is the index before, N0 the number of volumes named db then.
+	r_two() {
+		local p1 p2
+		r_more
+		I2=$(r_at) N0=$(r_named db)
+		NEXTGEN_TEST_HOOKS=1 NEXTGEN_TEST_RESTORE_EXIT=deleted
+		export NEXTGEN_TEST_HOOKS NEXTGEN_TEST_RESTORE_EXIT
+		nx 9 volume restore db files --tenant home --from "$1" --timeout 60s
+		unset NEXTGEN_TEST_HOOKS NEXTGEN_TEST_RESTORE_EXIT
+		need "test hook: the command ends here, after deleted, as if killed"
+		NEXTGEN_TOKEN=$TOKEN_owner "$BIN" volume restore db files --tenant home --from "$1" --timeout 60s --dir "$D" >"$WORK/r2-1.out" 2>&1 &
+		p1=$!
+		NEXTGEN_TOKEN=$TOKEN_owner "$BIN" volume restore db files --tenant home --from "$2" --timeout 60s --dir "$D" >"$WORK/r2-2.out" 2>&1 &
+		p2=$!
+		wait "$p1"
+		R2_1=$?
+		wait "$p2"
+		R2_2=$?
+		say "run 1 (--from $1) exited $R2_1:" && sed 's/^/  | /' "$WORK/r2-1.out"
+		say "run 2 (--from $2) exited $R2_2:" && sed 's/^/  | /' "$WORK/r2-2.out"
+	}
+	# r_once: one new volume of each name since r_two began, written once (its first revision),
+	# made once from a backup, and no workload held.
+	r_once() {
+		local v
+		[ "$(r_named db)" = $((N0 + 1)) ] || fail "tenant home holds $(r_named db) volumes named db, want $((N0 + 1)): one made again"
+		for v in db files; do
+			nx 0 get volume "$v" --tenant home --field rev
+			case $OUT in *.1) ;; *) fail "volume $v is at revision $OUT: its declaration was written more than once, so both runs' declares were admitted" ;; esac
+			[ "$(r_made "$I2" "$v")" = 1 ] || fail "$v was made $(r_made "$I2" "$v") times from a backup since $I2, want once"
+		done
+		[ "$(r_hold pg)" = none ] && [ "$(r_hold app)" = none ] || fail "pg or app is still held"
+	}
+
+	step "R.8 one restore at a time: after a kill at the delete, two runs at once to different times"
+	r_more
+	sleep 1.1
+	TA=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+	r_more
+	sleep 1.1
+	TB=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+	r_more
+	A_DB=$(r_before db "$TA") B_DB=$(r_before db "$TB")
+	[ -n "$A_DB" ] && [ -n "$B_DB" ] && [ "$A_DB" != "$B_DB" ] || fail "no two backups of db before $TA and $TB: $A_DB $B_DB"
+	r_two "$TA" "$TB"
+	grep -q '^declared again at index ' "$WORK/r2-1.out" && grep -q '^declared again at index ' "$WORK/r2-2.out" &&
+		fail "both runs' declares were admitted: $(grep -h '^declared again at index ' "$WORK/r2-1.out" "$WORK/r2-2.out" | tr '\n' ' ')"
+	case "$R2_1 $R2_2" in
+	"0 2") WIN=1 LOSE=2 WDB=$A_DB ;;
+	"2 0") WIN=2 LOSE=1 WDB=$B_DB ;;
+	*) fail "the two runs exited $R2_1 and $R2_2, want one 0 and one 2" ;;
+	esac
+	OUT=$(cat "$WORK/r2-$LOSE.out")
+	need "nothing was written" "run $LOSE, refused"
+	need "a restore of volume db is under way" "run $LOSE, refused"
+	need "backup $WDB" "run $LOSE, refused"
+	need "finishes it" "run $LOSE, refused"
+	need "is refused until that restore has ended or been finished" "run $LOSE, refused"
+	r_once
+	VDB=$(r_vid db)
+	[ "$(cat "$RA/volumes/$VDB")" = "$WDB" ] || fail "db ($VDB) was made from $(cat "$RA/volumes/$VDB"), not from backup $WDB of run $WIN, the one admitted"
+	say "run $WIN was admitted and db came back from its backup $WDB; run $LOSE was refused with exit 2 and wrote nothing"
+	say "PASS R.8 one restore at a time: after a kill at the delete, two runs at once to different times; one is admitted, the other is refused with exit 2 and nothing written, naming the restore under way, and each volume is declared once and made once, from the admitted run's backup"
+
+	step "R.9 after a kill at the delete, two runs at once to the same time"
+	r_more
+	sleep 1.1
+	TC=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+	r_more
+	C_DB=$(r_before db "$TC")
+	r_two "$TC" "$TC"
+	[ "$R2_1" = 0 ] && [ "$R2_2" = 0 ] || fail "the two runs to the same time exited $R2_1 and $R2_2, want 0 and 0"
+	grep -h ' at index 0\.0' "$WORK/r2-1.out" "$WORK/r2-2.out" && fail "a run printed index 0.0 for a change that wrote nothing"
+	r_once
+	VDB=$(r_vid db)
+	[ "$(cat "$RA/volumes/$VDB")" = "$C_DB" ] || fail "db ($VDB) was made from $(cat "$RA/volumes/$VDB"), not from backup $C_DB"
+	say "PASS R.9 after a kill at the delete, two runs at once to the same time both exit 0, neither prints an index for a change that wrote nothing, and each volume is declared once and made once"
+
+	step "R.11 the plan says what a restore does not bring back"
+	r_more
+	sleep 1.1
+	T11=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+	r_more
+	nx 0 secret generate db-pass password --tenant home
+	waitv 60 home pg outcome.state converged
+	nx 0 volume restore db files --tenant home --from "$T11" --plan
+	say "$OUT"
+	need "  not brought back:"
+	need "    writes to each volume after its backup's time, as above"
+	need "    the declarations: every volume, workload and secret stays as it is declared now"
+	need "    secrets stay at the version each workload runs now: db-pass version 2 (run by pg; version 1 at the backup's time); a copy of a secret kept inside a restored volume, as a database keeps its own password, comes back as it was at the backup"
+	need "    what the workloads keep outside these volumes"
+	has "volumes not named" && fail "the plan of both volumes has a line for volumes not named: $OUT"
+	nx 0 volume restore files --tenant home --from "$T11" --plan
+	say "$OUT"
+	need "    volumes not named: db, each as it is now"
+	has "secrets stay" && fail "the plan of files, which no workload that runs a secret mounts, has the secrets line: $OUT"
+	say "PASS R.11 the plan says what a restore does not bring back, with only the lines that apply: the declarations, the secrets the stopped workloads run and a copy kept in a volume, the volumes not named, and what is kept outside them"
 	D=$D0
 fi
 # ==== slice R: yesterday's data, by one command (end) ====

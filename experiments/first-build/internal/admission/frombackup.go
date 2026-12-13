@@ -1,6 +1,7 @@
 package admission
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -24,6 +25,12 @@ import (
 //     its restore has not finished: the node would hold a half-made volume that nothing
 //     finishes. A changeset that also raises replacements (volume replace --empty) is not
 //     refused: the node makes the volume again, from the backup or empty.
+//   - from_backup changed or cleared on a volume fixed on no node yet, that already names a
+//     backup by its identifier that no node has made it from, is refused too, R0309 in words of
+//     its own: one restore at a time (plans/one-application.md, "Build log: one restore at a
+//     time"). "newest" names no backup yet, and may still be changed.
+//   - A put that leaves from_backup out of a made volume keeps it: it is spent once the volume is
+//     made, and a person's declaration plans as no change after a restore (keepSpentFromBackup).
 //   - from_backup with no backup target after the changeset is refused: no node could restore
 //     it, and it would be made empty in its place. Release 10 gave this case no code; R0904,
 //     the target's code for the volumes that need it, is used with these words.
@@ -91,6 +98,22 @@ func checkFromBackup(v store.View, t, root store.Tenant, objs, vols []*pending, 
 					refuseMade(pd.kr, name, view.Str(k.VolumeNode, rec, "node"), from, was, made, add)
 				}
 				continue
+			}
+			// Fixed on no node yet, and already declared to be made from a backup that no node
+			// has made it from: refused too (one restore at a time). Two runs of volume restore
+			// that declare the volume again at once, from two backups, would otherwise both be
+			// admitted, and the backup it came back from would be the later write's. "newest",
+			// as apply --recover declares it, names no backup yet, and a person may still name
+			// one in its place before a node makes the volume (scripts/backup-restore.sh, L6.5).
+			if was != "" && was != "newest" {
+				b, ok, err := ReadVolumeBackup(v, pd.row.ID)
+				if err != nil {
+					return err
+				}
+				if !ok || b.MadeFrom == "" {
+					refuseUnmade(pd.kr, name, from, was, add)
+					continue
+				}
 			}
 		}
 		if from == "" {
@@ -231,6 +254,72 @@ func refuseMade(kr kinds.KindRev, name, node, from, was string, made bool, add f
 		help = fmt.Sprintf("remove from_backup, or run nextgen volume replace %s --empty, which acknowledges the data lost, in the same changeset", name)
 	}
 	add(kinds.Rejection{Code: "R0309", Object: name, Field: "from_backup", Message: msg, Help: help, Facts: facts})
+}
+
+// refuseUnmade refuses from_backup changed or cleared on a volume declared to be made from backup
+// was that no node holds yet, R0309, in words of its own: the declared ones say it is made, and
+// the seed does not move in this release (plans/one-application.md, "Build log: one restore at a
+// time"). The code is R0309's because its rule is the same, from_backup is read once, when a node
+// first makes the volume, and is not changed while that is still to come; no other code says so.
+func refuseUnmade(kr kinds.KindRev, name, from, was string, add func(kinds.Rejection)) {
+	which := "backup " + was
+	why := "the volume is made from one backup, and a change now would let the later of two writes choose it, as when two runs of nextgen volume restore of it overlap"
+	verb := "changed"
+	if from == "" {
+		verb, why = "cleared", "the volume would be made empty, and the backup given up"
+	}
+	add(kinds.Rejection{Code: "R0309", Object: name, Field: "from_backup",
+		Message: fmt.Sprintf("%s is declared to be made from %s, and no node has made it yet; from_backup cannot be %s until it has been: %s", name, which, verb, why),
+		Help:    fmt.Sprintf("if nextgen volume restore declared it, run that same command again, with the same --from: it finishes that restore; once view volume %s says it is made, another restore may choose another backup; to make it empty instead, delete the volume and declare it again", name),
+		Facts:   map[string]string{"volume": name, "node": "none"}})
+}
+
+// keepSpentFromBackup: from_backup is how a volume was first filled, and is spent once a node has
+// made it. A put of a made volume that leaves from_backup out, and does not raise replacements,
+// keeps the stored value, so a person's declaration, which never named the backup that `volume
+// restore` or `apply --recover` chose, plans as no change after the restore (plans/one-
+// application.md, "Build log: one restore at a time"). Clearing it would change no data either: a
+// node reads from_backup only when it first makes a volume. A put that names from_backup, empty or
+// not, is read as written, and checkFromBackup judges it. `volume replace --empty` raises
+// replacements and leaves from_backup out, so it is cleared, as before, and the volume starts
+// empty. vals are the put's values, defaults filled; cur is the stored volume.
+func keepSpentFromBackup(v store.View, kr kinds.KindRev, cur store.Object, fields map[string]json.RawMessage, vals map[kinds.FieldID]kinds.Value) error {
+	f, ok := kr.FieldByName(kinds.VolumeFromBackup.Name)
+	if !ok {
+		return nil
+	}
+	stored := cur.Fields[f.ID]
+	if stored.Str == nil || *stored.Str == "" {
+		return nil
+	}
+	if whole, _ := kinds.Defaulted(f, fields); !whole {
+		return nil
+	}
+	if rf, ok := kr.FieldByName(kinds.VolumeReplacements.Name); ok && !kinds.Equal(cur.Fields[rf.ID], vals[rf.ID]) {
+		return nil
+	}
+	k, err := view.LoadKinds(v)
+	if err != nil {
+		return err
+	}
+	made := false
+	if rec, fixed, err := view.VolumeNodeRecord(v, k, cur.ID); err != nil {
+		return err
+	} else if fixed {
+		if made, err = volumeMade(v, k, rec, cur.ID); err != nil {
+			return err
+		}
+	} else {
+		b, ok, err := ReadVolumeBackup(v, cur.ID)
+		if err != nil {
+			return err
+		}
+		made = ok && b.MadeFrom != ""
+	}
+	if made {
+		vals[f.ID] = stored
+	}
+	return nil
 }
 
 // mountersAfter is the workloads of tenant t that attach volume name after the changeset: those

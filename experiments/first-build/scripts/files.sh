@@ -1510,16 +1510,19 @@ if [ "$MODE" = node-before ]; then
 	LT="the bytes of lie.conf, run $$"
 	LH=$(printf '%s\n' "$LT" | sha256sum | cut -c1-64)
 	printf '%s\n' "$LH" >"$WORK/lie"
-	printf '{"changes":[{"op":"put","kind":"workload","name":"lie","fields":{"image":"%s","ports":[{"port":8080}],"memory":"128Mi","files":[{"path":"/etc/lie.conf","text":"%s\\n"}]}}]}' "$IMAGE" "$LT" >"$WORK/lie.json"
+	# The F3 steps' workloads declare no port: the image's own config listens on IPv4 only, so a
+	# declared port would never be ready (R0110) and the workload never converged.
+	printf '{"changes":[{"op":"put","kind":"workload","name":"lie","fields":{"image":"%s","memory":"128Mi","files":[{"path":"/etc/lie.conf","text":"%s\\n"}]}}]}' "$IMAGE" "$LT" >"$WORK/lie.json"
 	L0=$(wc -l <"$A.out")
 	apply_ok "$WORK/lie.json"
 	END=$((SECONDS + 120))
 	while :; do
 		DG=$(vf lie diagnosis.code)
 		[ "$DG" = R0114 ] && break
-		if [ "$(vf lie instance.state)" = running ]; then
-			GOT=$(rx "$(eidof lie)" sha256sum /etc/lie.conf 2>&1 | cut -c1-64)
-			fail "lie started with /etc/lie.conf of sha256 $GOT, where the set says $LH: the instance starts with the wrong file"
+		# A sandbox that answers exec is an instance that started (instance.state is the
+		# placement's, never "running").
+		if GOT=$(rx "$(eidof lie)" sha256sum /etc/lie.conf 2>/dev/null); then
+			fail "lie started with /etc/lie.conf of sha256 ${GOT:0:64}, where the set says $LH: the instance starts with the wrong file"
 		fi
 		[ "$SECONDS" -ge "$END" ] && fail "lie has no R0114 after 120 s: $(nx any view workload lie --tenant files; say "$OUT" | head -12)"
 		sleep 0.3
@@ -1562,7 +1565,7 @@ if [ "$MODE" = node-before ]; then
 	QT="a file asked for as the wrong instance, run $$"
 	QH=$(printf '%s\n' "$QT" | sha256sum | cut -c1-64)
 	printf '%s\n' "$QH" >"$WORK/askas"
-	printf '{"changes":[{"op":"put","kind":"workload","name":"later","fields":{"image":"%s","ports":[{"port":8080}],"memory":"128Mi","files":[{"path":"/etc/later.conf","text":"%s\\n"}]}}]}' "$IMAGE" "$QT" >"$WORK/later.json"
+	printf '{"changes":[{"op":"put","kind":"workload","name":"later","fields":{"image":"%s","memory":"128Mi","files":[{"path":"/etc/later.conf","text":"%s\\n"}]}}]}' "$IMAGE" "$QT" >"$WORK/later.json"
 	L0=$(wc -l <"$A.out")
 	apply_ok "$WORK/later.json"
 	inlog 60 "$A.out" "file content sha256 $QH of tenant root/files: refused ("
@@ -1571,12 +1574,12 @@ if [ "$MODE" = node-before ]; then
 	sleep 3
 	QD=$(vf later diagnosis.code) QS=$(vf later instance.state)
 	[ "$QD" = R0114 ] && fail "R0114 opened on later after a refused request"
-	[ "$QS" = running ] && fail "later is running without its file"
+	rx "$(eidof later)" true >/dev/null 2>&1 && fail "later is running without its file"
 	tail -n +$((L0 + 1)) "$A.out" | grep -q "^failed .*file /etc/later.conf" && fail "the agent failed later's execution: $(tail -n +$((L0 + 1)) "$A.out" | grep '^failed ' | head -1)"
 	say "   agent: $(say "$RL" | cut -c1-230)"
 	say "   3 s on: later is $QS, diagnosis ${QD:-none}; no execution failed"
 	rm -f "$WORK/askas"
-	printf '{"changes":[{"op":"put","kind":"workload","name":"nudge","fields":{"image":"%s","ports":[{"port":8080}],"memory":"128Mi"}}]}' "$IMAGE" >"$WORK/nudge.json"
+	printf '{"changes":[{"op":"put","kind":"workload","name":"nudge","fields":{"image":"%s","memory":"128Mi"}}]}' "$IMAGE" >"$WORK/nudge.json"
 	apply_ok "$WORK/nudge.json"
 	waitv 120 later outcome.state converged
 	[ "$(rx "$(eidof later)" sha256sum /etc/later.conf | cut -c1-64)" = "$QH" ] || fail "later's /etc/later.conf in the sandbox does not have the declared digest"
@@ -1590,7 +1593,7 @@ if [ "$MODE" = node-before ]; then
 	G1="one file only gone declares, run $$" G2="another file only gone declares, run $$"
 	GH1=$(printf '%s\n' "$G1" | sha256sum | cut -c1-64)
 	GH2=$(printf '%s\n' "$G2" | sha256sum | cut -c1-64)
-	printf '{"changes":[{"op":"put","kind":"workload","name":"gone","fields":{"image":"%s","ports":[{"port":8080}],"memory":"128Mi","files":[{"path":"/etc/gone/one.conf","text":"%s\\n"},{"path":"/etc/gone/two.conf","text":"%s\\n"}]}}]}' "$IMAGE" "$G1" "$G2" >"$WORK/gone.json"
+	printf '{"changes":[{"op":"put","kind":"workload","name":"gone","fields":{"image":"%s","memory":"128Mi","files":[{"path":"/etc/gone/one.conf","text":"%s\\n"},{"path":"/etc/gone/two.conf","text":"%s\\n"}]}}]}' "$IMAGE" "$G1" "$G2" >"$WORK/gone.json"
 	apply_ok "$WORK/gone.json"
 	waitv 120 gone outcome.state converged
 	EG=$(eidof gone)
@@ -1602,7 +1605,7 @@ if [ "$MODE" = node-before ]; then
 	# generation; the running one keeps its own copies until it ends, and nothing fails.
 	L0=$(wc -l <"$A.out")
 	GG=$(vf gone instance.generation)
-	printf '{"changes":[{"op":"put","kind":"workload","name":"gone","fields":{"image":"%s","ports":[{"port":8080}],"memory":"128Mi","files":[{"path":"/etc/gone/one.conf","text":"%s\\n"}]}}]}' "$IMAGE" "$G1" >"$WORK/gone1.json"
+	printf '{"changes":[{"op":"put","kind":"workload","name":"gone","fields":{"image":"%s","memory":"128Mi","files":[{"path":"/etc/gone/one.conf","text":"%s\\n"}]}}]}' "$IMAGE" "$G1" >"$WORK/gone1.json"
 	apply_ok "$WORK/gone1.json"
 	waitv 120 gone instance.generation $((GG + 1))
 	waitv 120 gone outcome.state converged

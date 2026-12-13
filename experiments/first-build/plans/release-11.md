@@ -1513,3 +1513,118 @@ This is the first time the node's half of protocol 15 ran on a real node: one co
 ### The feature-table sentence
 
 "One script rehearses the standing install's raise from release 10 to release 11 on a test machine. The store is brought forward in one finalize entry, Postgres's data are kept, and no instance is started again. After a reboot and an agent restart, every instance is back with no manual step. A file changed after the raise is fetched by digest once, and a reboot starts it from the node's copy."
+
+## Build log: F3 on a node
+
+Slice F3's real steps, run on a test machine for the first time, on `e573de2` (release 11, open). The agent passed every step as it was merged: nothing in `internal/agent` changed. Two defects were in the script's real steps, and both are fixed. No seed, protocol or pin changed.
+
+### What was run
+
+- **The machine.** One fresh Linux test VM of the default size (2 CPUs, 2 GiB), made for this run and deleted after it. It was set up with `scripts/stage4-vm.sh install` and the packages lvm2, restic, openssl and python3. The script rebooted it once.
+- **The real steps of `scripts/files.sh`** six times: once as written, with the fake steps (it failed); once after the first fix (it passed); three times with the break or half of it (below); then the whole script once more with the fake steps, for the result.
+- **An agent held to protocol 14**, once, with a scratch script that is not kept (below).
+
+### What failed, and which was wrong
+
+1. **`scripts/files.sh` is not executable.** Its mode has been 644 since release 8, so `scripts/files.sh` as F3's log wrote it is refused by the shell. `bash scripts/files.sh` runs it, as `precheck.sh` does. Not changed: a mode is not a step.
+2. **The script was wrong: the F3 workloads declared a port.** `lie`, `later`, `nudge` and `gone` declared `"ports":[{"port":8080}]` with the image's own server config, which listens on IPv4 only. Their instances ran but were never ready, R0110 opened, and the lie step failed at `waitv 120 lie outcome.state converged`, after its mismatch half had passed. The F3 steps read the files in the sandbox and never serve them, so the port is dropped from the five changesets. With no port declared, an instance is ready once it has been up.
+3. **The script was wrong: the check that `lie` started could never fire.** The break found it. With both digest checks removed, the step failed on "lie has no R0114 after 120 s" and not on "lie started with ... the wrong file". The loop asked `view workload --field instance.state` for `running`, but that field is the placement's state (`placed`, `backoff`), never the execution's. The loop now asks the sandbox itself: a `runsc exec` that answers means the instance started. The refused step's "later is running without its file" had the same flaw and gets the same fix.
+
+**The agent: nothing failed.** The four things F3's log said to look at first, as they ran:
+
+- **Asked, fetched and removed, through 1.2.1 to 1.2.8.** Each of web's seven contents was asked for once and fetched once, at generation 1. One was fetched again: the server config. In 1.2.8 the set without the listen line dropped its last user and removed it, and putting the line back fetched it again. That is "cleaning is at once", as F3's shortcuts say. The running generation was not touched.
+- **After the reboot,** the first set carried web, nothing was emptied, and the agent asked for nothing.
+- **The lie step against the 5 s backoff.** R0114 opened on generation 1. Generation 2 came after the hook was off, fetched the true bytes, kept them and started.
+- **R0112's words reach the view whole,** both identifiers included (below). The local REST server, started with no authentication, took the client's credentials and answered.
+
+Seen and not changed: 1.2.7's content is fetched and kept before the node refuses the path through the image's link, and it is removed at the next set. And R0114's help, which is the seed's, still speaks of symbolic links when the node's words are about a mismatch.
+
+Files: `scripts/files.sh` (the real steps only: the five changesets and the two checks).
+
+### Differences from the plan, and why
+
+None in the agent. In the script: the F3 workloads declare no port (2 above).
+
+### Shortcuts
+
+- The held-to-14 run is a scratch script, run once by hand. No script in the tree holds it.
+- The refused request is made by the agent's own hook, not by a real race between a set and a request.
+
+### Pins
+
+Unmoved: release 11's seed `sha256:04761b6dd2ef084b9797543418953cf0d5d3c3da5fcb53c145fe886491434226` and node protocol 15 `sha256:9d95bb373a5fc0877a71155c45610d7b56e34f99cbe53d6257641b92d37d881d`, both `ok` by `nextgen debug seed --check` and `nextgen debug protocol --check`.
+
+### Results
+
+From `experiments/first-build`, with `NEXTGEN` unset, on a laptop, the test VM named by `FILES_SSH`:
+
+```text
+FILES_SSH=HOST FILES_SSH_CONFIG=FILE bash scripts/files.sh
+```
+
+It took 406 s in all: the fake steps, the real steps before the reboot, the reboot (back with a new boot ID in 10 s), the real steps after it and the clean-up. Every fake step and every real step passed. The F3 lines, word for word, in the order they print:
+
+```text
+PASS a content whose bytes do not match its digest is not written, and the instance does not start (R0114, the node's words)
+ok a refused request fails nothing: the content is asked for again under the next set
+PASS the node's copies of a deleted workload's files are removed
+PASS an instance restarted with the control plane stopped starts from the node's copy
+PASS R0112 names the cluster's key by the identifier the order gave
+PASS the real steps of files.sh pass on an agent at version 15: each file fetched once, written where only root reaches, bound read-only
+PASS all steps; 1.2.10 is the supervisor's, on the standing install
+```
+
+Before them, on the agent at 15: 1.2.1, 1.2.3, 1.2.5, 1.2.8, 1.2.2, the kept folder, 1.2.7, and 1.2.6 after the reboot. Some of what the steps printed:
+
+- the lie: "the node said: the bytes the control plane sent for content sha256 2a2bf318... do not match it: 33 bytes, sha256 07ee5ba9...". No copy of the content was on the node, no file under the agent's directory held lie's bytes, and lie's instance had no supervisor or sandbox. With the hook off, the next generation kept the content, 0400 and root's, and started with it.
+- the refusal: "refused (no instance of this node's assignment set is sent content sha256 ... as instance ...): a newer set is coming". Three seconds on, later was `placed` with no diagnosis and no failed execution. After the next set it was asked for again as later's own instance, fetched once, and later started with it.
+- the deleted workload: when two.conf was dropped, generation 1 ran until generation 2 replaced it and did not fail. Two.conf's copy was removed; one.conf's was kept and not asked for again. After the delete, gone's last content was removed and web's seven stayed.
+- after the reboot: generation 5 had its 7 files by digest, none asked for and none sent.
+- R0112: "the node said: the backups of files/wk do not open under this cluster's key (identifier ce5d5190fa52c424), derived from the root key fb5c4ec2844d3879, as `nextgen backup key check` names the cluster's key: another key wrote them; nothing was made, and nothing starts empty". No logical volume was made, and wk did not start.
+- the count: 4 sessions, all at 15; 15 contents fetched and kept for 14 distinct, 1 of them again after a set dropped every user; 1 refused for its bytes; the server sent 16. The copy was `root.files` with 7 contents, folders 0700 and contents 0400, all root's, each matching its name.
+
+**The break, on the node.** It ran through the real steps only, from a scratch copy of the script's top half that skips the fake steps.
+
+- `case !ok:` in `judge` made never to fire, and the read-back check in `fetcher.read` too. The changed bytes were written under the digest's name, the instance converged with them, and the lie step failed:
+
+  ```text
+  FAIL in step "F3 A content whose bytes do not match its digest is not written, and the instance does not start": lie started with /etc/lie.conf of sha256 d506e423e0e45a959d46a6b8556cb4af6695578ea037a49d44b0dd1a2b2fac4e, where the set says a1334a2234b91f3ed81157bcef9f4e540ad7f4a6afcdae9f7806b52a870e9ca7: the instance starts with the wrong file
+  ```
+
+  The first run of this break, before fix 3, failed on "lie has no R0114 after 120 s", with lie converged on the changed bytes.
+- `judge`'s check removed alone, with the read-back check in place. Each changed copy was written, then refused when read back, removed and asked for again, three times. R0114 opened, worded "the node's copy of content sha256 ... was removed each time it came", and the step failed on the words it needs: `the view of lie lacks "the node said: the bytes the control plane sent for content sha256 ... do not match it"`. So on a node the read-back check alone keeps the instance from starting.
+- Both checks were restored (`git diff internal/agent` empty), and the result above was run after.
+
+**Held to protocol 14.** On the same VM, after the script's clean-up, a scratch script ran a server and this tree's agent with `NEXTGEN_TEST_HOOKS=1 NEXTGEN_TEST_PROTOCOL_MAX=14`. It applied one workload with one declared file (busybox, user 1000). The session was "welcomed 1.2.1, protocol 14". The workload converged, and the file in the sandbox had the declared SHA-256. The agent logged no line of a fetched content and the server none of a content sent, and the agent made no `file-contents` folder: the bytes came inline, as release 10 sends them.
+
+Also run, with `NEXTGEN` unset: `scripts/precheck.sh scripts/files.sh`, `GOOS=linux go vet ./...` and `gofmt -l cmd internal`. Their results are in the hand-back.
+
+### Limits
+
+- **One run of each,** on one VM with one tenant on the node.
+- **Not run:** two tenants with one digest over one session on a real node; a request that crosses a newer set by a real race; a session that ends with requests open; a set with no workload arriving first after a reboot (it did not happen here, so the case of an emptied copy was not seen).
+- **The refused step's new check was not broken.** Breaking it would need an agent that starts an instance without its file while a refusal stands.
+- **1.2.7's `instance.state` = `running` check** has the same flaw as fix 3 and can never fire. It is release 8's step, and its other checks (R0114, nothing written through the link) hold. Not changed.
+- F3's limit that "nothing built from this tree goes on a real node with declared files" is lifted for what these steps show. What is listed above was not shown.
+
+### Assumptions, each new: for the owner to overturn
+
+1. The F3 steps' workloads declare no port (code, script). Serving is 1.2.1's and 1.2.8's to show, with the example's own config.
+2. R0114's help is left as the seed has it, though its advice fits a path under a link and not a mismatch. Rewording it is a compatible change to the seed and was outside this run (code).
+
+### Sentences for the ADRs and CONTEXT.md
+
+None: F3's stand.
+
+### Invariants, now shown on a node
+
+- No byte of a content is written on the node before its SHA-256 and size match what the set says (the lie step; with the check removed, the changed bytes are written).
+- An instance whose content did not match does not start, and the diagnosis names the file (R0114).
+- A copy that does not read back to its digest is removed and never used (the second break).
+- A content is kept on the node only while an instance of the last set uses it, in its own tenant's folder, reachable by root alone.
+- A refusal from the control plane fails no instance.
+- An agent held to 14 is sent the bytes inline and fetches nothing.
+
+### The feature-table sentence
+
+Release 11's node fetches each stored file by digest once, checks it before writing it to a folder of its tenant that only root reaches, starts from that copy after a restart, removes what its set no longer uses, and names the cluster's root key when backups do not open. Run on a real node: the five lines pass, and an agent held to 14 still starts with its files inline.

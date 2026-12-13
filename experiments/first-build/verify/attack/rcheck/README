@@ -1,0 +1,30 @@
+The independent check's race on release 12, slice R (plans/release-12.md, "Build log: R",
+"The check, and its fix"): replace now when declared. Fake nodes on the laptop only.
+
+The claim: a workload that says stay, mounts a volume or is held is never placed again on
+another node because its node went silent, even when the changeset that says so lands between
+controller:instances' read and its commit.
+
+lib.sh       the helpers, from scripts/second-place.sh: a server at time scale 10 (Expiry 3 s,
+             grace 6.5 s) with the test hooks, fake nodes a and b, a tenant sp
+a2.sh        one run. 24 workloads that declare cut_off: replace-now are placed on node a, node
+             b joins, a is stopped. Eight changesets of three workloads each land from 2.95 s
+             after the stop, 30 ms apart, around the expiry. MODE stay sets them to stay; mount
+             sets them to stay with a mount of a pinned volume already fixed on a; hold holds
+             them. For each workload placed again it reads the workload one index before the
+             replacement.
+a2-loop.sh   a2.sh again until one run breaks, at most TRIES times
+
+  NEXTGEN=BINARY WORKDIR=FOLDER bash verify/attack/rcheck/a2-loop.sh stay|mount|hold TRIES
+
+WORKDIR is a folder outside the tree: each run's output is kept there as a2-MODE-try-N.out, and
+the last run's work as run-a2-MODE. TAG=X names the outputs a2-MODE-Xtry-N.out.
+
+A pass: every try prints "0 placed again after their change", and the loop ends "no break in
+TRIES tries". The race is met when the server's log has "decision refused" lines (D0101: a
+workload changed after the read), printed for each try. A try with none did not meet it.
+
+A break: a line "BROKEN: W was placed again by the decision at I; one index before, ... the
+workload read cut_off=..." with the decision, the workload's history and where it is now, and
+the loop ends "break shown in try N". On the tree before the fix, stay broke in the second of
+two tries, and the checker saw mount and hold break in their first.

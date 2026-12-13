@@ -97,7 +97,7 @@ var TenantFiles = reads("tenant", "files", "plan, which refuses it until F1 (P05
 
 // Release 12's field (plans/release-12.md, "The shapes, exactly"). controller:instances and
 // controller:diagnoses declare it; slice R builds what reads it there.
-var WorkloadCutOff = reads("workload", "cut_off", "plan, which refuses replace-now until R (P0525) and on a workload with a mount (P0108); controller:instances and controller:diagnoses (R)")
+var WorkloadCutOff = reads("workload", "cut_off", "plan, which refuses replace-now on a workload with a mount (P0108); controller:instances and controller:diagnoses (R)")
 
 // The secret's fields that this release reads.
 var (

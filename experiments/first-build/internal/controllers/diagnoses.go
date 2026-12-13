@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
@@ -138,6 +139,18 @@ func (c *Controllers) reconcileDiagnosis(in *invocation) error {
 	if !held {
 		cand = c.candidate(in, w, inst, running)
 	}
+	// An open R0117 whose instance was placed on another node since it opened (a replace-now
+	// workload, once another node could take it: plans/release-12.md, decision 14) ends lifted,
+	// whatever the reports say, and its words name that node. The node the instance was on is
+	// read from the instance as it was when the diagnosis opened.
+	moved := ""
+	if hasOpen && has && !held && view.Str(k.Diagnosis, open, "code") == "R0117" {
+		if was, err := v.AsOf(open.Index, inst.ID); err == nil {
+			if n := view.Str(k.Instance, inst, "node"); n != "" && view.Str(k.Instance, was, "node") != n {
+				moved = n
+			}
+		}
+	}
 	switch {
 	case hasOpen && view.Str(k.Diagnosis, open, "code") == "R0118" && (cand.ready || cand.code == ""):
 		// R0118 ends lifted once the node's set no longer records the instance as lacking a
@@ -153,6 +166,23 @@ func (c *Controllers) reconcileDiagnosis(in *invocation) error {
 		// The open diagnosis's facts are not among the reads controller:diagnoses declares, so
 		// the reason names no node.
 		d.Reason = fmt.Sprintf("%s: its instance's node has a path to every node it needs, or needs none now; R0118 ends", w.Name)
+		d.Rows = []admission.DecisionRow{end("lifted")}
+		if err := in.decide(d); err != nil {
+			return err
+		}
+		bk.Spend(wid, 1, now)
+		return nil
+	case moved != "":
+		// A placement is a decision, not a reading that flaps, but the end still draws on the
+		// bucket, as every end but a retirement's and a hold's does.
+		ok, wait := bk.CanEnd(wid, now)
+		if !ok {
+			bk.SetDamped(wid, wait, now)
+			in.waitUntil(time.Duration(running)+wait+10*time.Millisecond, "diagnosis", "", "entry",
+				fmt.Sprintf("%s: its diagnosis ends once the damping bucket holds two", w.Name))
+			return nil
+		}
+		d.Reason = fmt.Sprintf("%s: %s is placed again on node %s, as generation %d; R0117 ends", w.Name, inst.Name, moved, view.Int(k.Instance, inst, "generation"))
 		d.Rows = []admission.DecisionRow{end("lifted")}
 		if err := in.decide(d); err != nil {
 			return err
@@ -302,20 +332,39 @@ func (c *Controllers) candidate(in *invocation, w, inst store.Object, now runclo
 	// is only silent, so the instance stays where it is. Once the node has a connection open
 	// again, its reports judge the instance as before: a fresh report of ready ends R0117, and
 	// a failure replaces it. A held workload has R0113 instead, and a job that is done nothing.
+	// A workload that declares cut_off: replace-now and mounts no volume (plans/release-12.md,
+	// slice R) is placed again by controller:instances on another placeable node at the same
+	// expiry, so R0117 opens on it only when no other node can take it. R0117's then says which.
 	if st := view.Str(k.Instance, inst, "state"); st == "placed" || st == "backoff" {
 		node := view.Str(k.Instance, inst, "node")
 		s := in.silent(node)
 		if s.expired(now) {
 			facts["node"], facts["since"] = node, s.since.UTC().Format(time.RFC3339)
-			facts["then"] = fmt.Sprintf("it stays on node %s: nothing is placed again while a node is only silent", node)
-			if !s.seen {
+			mounts := view.FMounts(k.Workload, w)
+			switch {
+			case replaceNow(k, w):
+				class := isolation(k, w)
+				if nodes := in.placeableFor(class); len(nodes) > 0 {
+					return candidate{unknown: fmt.Sprintf("node %s's session has expired, and %s declares cut_off: replace-now and mounts no volume: controller:instances places %s again on a placeable node (%s), and R0117 does not open",
+						node, w.Name, inst.Name, strings.Join(nodes, ", "))}
+				}
+				facts["then"] = fmt.Sprintf("it declares cut_off: replace-now, and no other node can take it: no other node has a connection open that offers isolation class %s", class)
+			case len(mounts) > 0:
+				facts["then"] = fmt.Sprintf("it mounts volume %s, which is on node %s, so it stays there", mounts[0].Volume, node)
+			case !s.seen:
 				facts["then"] = fmt.Sprintf("nothing has been heard from node %s since this control plane started, and it stays there: nothing is placed again while a node is only silent", node)
+			default:
+				facts["then"] = fmt.Sprintf("it stays on node %s: nothing is placed again while a node is only silent, unless the workload says it may be, with the line cut_off: replace-now", node)
 			}
 			return candidate{code: "R0117", facts: facts}
 		}
 		if s.silent {
-			in.waitObs("node.session", "for node %s's session to expire at %d ms on the running clock, when R0117 opens on %s: the node has had no connection open since %s. A connection from it ends the wait",
-				node, time.Duration(s.until).Milliseconds(), w.Name, s.since.UTC().Format(time.RFC3339))
+			then := fmt.Sprintf("when R0117 opens on %s", w.Name)
+			if replaceNow(k, w) {
+				then = fmt.Sprintf("when controller:instances places %s again on another node, since %s declares cut_off: replace-now, or R0117 opens on it if no other node can take it", inst.Name, w.Name)
+			}
+			in.waitObs("node.session", "for node %s's session to expire at %d ms on the running clock, %s: the node has had no connection open since %s. A connection from it ends the wait",
+				node, time.Duration(s.until).Milliseconds(), then, s.since.UTC().Format(time.RFC3339))
 		}
 	}
 	// Files withheld from the node's assignment set for the frame (plans/home-cluster.md, 1.2,

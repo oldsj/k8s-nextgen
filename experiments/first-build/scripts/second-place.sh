@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # second-place.sh: placement by placed memory, and R0117 for a silent node (plans/second-node.md,
-# slice P, and "Build log: P"). Nothing is placed again while a node is only silent.
+# slice P, and "Build log: P"); then replace now when declared (plans/release-12.md, slice R).
+# Nothing is placed again while a node is only silent, unless the workload declares cut_off:
+# replace-now and mounts no volume.
 #
 #   scripts/second-place.sh       # two fake nodes on this machine, no machine
 #
@@ -23,6 +25,16 @@
 #        what sq reads of each placement's reason is the same words
 # P.1 and P.7 sum each node's placed memory from root's own reads of the instances and
 # placements at one index, and compare it with the node chosen.
+#
+# Then slice R, on the same cluster:
+#   rn   sp, no volume, cut_off replace-now: on a (a and b hold 2 GiB each, ties by name)
+#   h, j declare cut_off replace-now too, h still held and j still done
+# R.3 is asked first: replace-now with a mount is refused at plan. Then what-if node a silent
+# (R.5), and a is stopped: rn is placed again on b; w1, nr, pg, x and y stay with R0117 open
+# (R.1, R.2). a comes back on its state directory: it is sent no rn, and stops its copy, whose
+# reports are refused (R.4). The control plane is restarted with a back at once and b, which
+# holds rn now, after 4.5 s (R.6). h and j are as they were (R.7). Last, a then b are stopped,
+# so no node can take rn, and a comes back (R.8). The audit scan ends it.
 #
 # It needs bash 3.2 and no jq or curl, prints each step's result, and on any failure prints the
 # step and exits 1. Every nextgen command it runs is bounded. The server runs with the test
@@ -47,7 +59,24 @@
 #     printing a diagnosis's second line;
 #   - controller:diagnoses' decisions read "W: opens error[R0117] W's node N has been silent
 #     since T", "W: ready; R0117 ends", and for a workload not ready when its node returns,
-#     "W: node N has a connection open again; R0117 ends (".
+#     "W: node N has a connection open again; R0117 ends (";
+#   - R0117's then, in `view workload W`: "it stays on node N: nothing is placed again while a
+#     node is only silent, unless the workload says it may be, with the line cut_off:
+#     replace-now", "it mounts volume V, which is on node N, so it stays there", and "it
+#     declares cut_off: replace-now, and no other node can take it: no other node has a
+#     connection open that offers isolation class sandbox";
+#   - controller:instances' replacement reads "W/0: placed again as generation G on N: node M
+#     has not been heard since T and its session has expired", and its placement's reason is
+#     lost; controller:diagnoses' end of R0117 for an instance placed elsewhere reads "W: W/0 is
+#     placed again on node N, as generation G; R0117 ends", with end_reason lifted;
+#   - `get instance W/0 --tenant T --field placement`, `get --id ID --field reason`, and
+#     `get diagnosis W/0 --tenant T --field end_reason` for the last diagnosis of W/0;
+#   - fake run's `--test-frames FILE`, one received frame a line, an Assign's starting
+#     {"assign":, and its log line "report N: E0102 instance ID is not placed on node N"; the
+#     fake node's DIR/instances.json, each execution's "instance" before its "stopped_at";
+#   - plan's refusal "error[P0108] W.cut_off: workload W mounts volume V, which is fixed on its
+#     node, so it cannot be placed elsewhere while that node is silent", exit 2;
+#   - `audit` exits 0 with no C0102, and `status --field audit_decisions` and undeclared_reads.
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -160,10 +189,14 @@ server() {
 }
 server
 SCRIPT="j=exit:0,nr=listen:8080"
+# R0117's then for a workload with no volume that says nothing, on node a.
+STAYS="it stays on node a: nothing is placed again while a node is only silent, unless the workload says it may be, with the line cut_off: replace-now"
+# fakenode N [ARGS...]: fake node N on its state directory, with any further fake run arguments.
 fakenode() {
 	local n=$1 tok
+	shift
 	[ "$n" = a ] && tok=$TOKEN_a || tok=$TOKEN_b
-	NEXTGEN_TOKEN="$tok" "$BIN" fake run --server "$URL" --node "$n" --dir "$WORK/$n" --script "$SCRIPT" --time-scale "$SCALE" >>"$WORK/$n.log" 2>&1 &
+	NEXTGEN_TEST_HOOKS=1 NEXTGEN_TOKEN="$tok" "$BIN" fake run --server "$URL" --node "$n" --dir "$WORK/$n" --script "$SCRIPT" --time-scale "$SCALE" "$@" >>"$WORK/$n.log" 2>&1 &
 	if [ "$n" = a ]; then APID=$!; else BPID=$!; fi
 }
 stopnode() {
@@ -334,7 +367,11 @@ for w in w1 pg nr; do
 	l=$(vf "$w" diagnosis.line)
 	case $l in "error[R0117] $w's node a has been silent since 20"*) ;; *) fail "$w's diagnosis does not name node a and since when: $l" ;; esac
 	nx 0 view workload "$w" --tenant sp
-	need "it stays on node a: nothing is placed again while a node is only silent" "view workload $w"
+	if [ "$w" = pg ]; then
+		need "it mounts volume db, which is on node a, so it stays there" "view workload $w"
+	else
+		need "$STAYS" "view workload $w"
+	fi
 	say "    $l"
 done
 sleep 2 # anything controller:instances would decide after R0117 opened has been decided by now
@@ -492,11 +529,291 @@ $R7b"
 say "P.7 root's reads: a $(human ${F7a% *}), b $(human ${F7a#* }) with x at 256Mi; a $(human ${F7b% *}), b $(human ${F7b#* }) with x at 768Mi; y on $(least $F7a) both times; sq's decisions and explain read the same words, y's own address aside"
 say "PASS P.7 a tenant's reads of its own placement carry no figure of another tenant's workloads: the reason is the same words whatever the other tenant has placed"
 
+# ======================================================================================
+# Slice R: replace now when declared (plans/release-12.md).
+
+# quiet: wait until two reads of the store's index three seconds apart are equal, so that a step
+# that compares the index before and after is not upset by a decision for an earlier step.
+quiet() {
+	local end=$((SECONDS + 40)) i0 i1
+	i0=$(last)
+	while :; do
+		sleep 3
+		i1=$(last)
+		[ "$i0" = "$i1" ] && return 0
+		[ "$SECONDS" -ge "$end" ] && fail "the store's index did not stand still for three seconds within 40 s: $i0, then $i1"
+		i0=$i1
+	done
+}
+# copy ID: instance ID's execution in fake node a's state file: running, stopped, or gone.
+copy() {
+	[ -f "$WORK/a/instances.json" ] || { say gone; return; }
+	awk -v id="$1" '
+		!f && index($0, "\"instance\": \"" id "\"") { f = 1 }
+		f && /"stopped_at"/ { print (($0 ~ /null/) ? "running" : "stopped"); done = 1; exit }
+		END { if (!done) print "gone" }' "$WORK/a/instances.json"
+}
+# since W: the time W's R0117 line says its node has been silent since.
+since() {
+	nx 0 view workload "$1" --tenant sp --field diagnosis.line
+	say "$OUT" | sed -n 's/.* has been silent since \([0-9][0-9TZ:+-]*\).*/\1/p' | head -1
+}
+# r0117: the workloads with R0117 open, as T/W, sorted, on one line.
+r0117() {
+	local got="" tw
+	for tw in sp/w1 sp/w2 sp/pg sp/h sp/j sp/nr sp/x sp/rn sq/y; do
+		nx 0 view workload "${tw#*/}" --tenant "${tw%/*}" --field diagnosis.code
+		[ "$OUT" = R0117 ] && got="$got$tw "
+	done
+	say "$got" | tr ' ' '\n' | grep . | sort | tr '\n' ' '
+}
+# vy F: y's field F, read in tenant sq.
+vy() { nx 0 view workload y --tenant sq --field "$1"; say "$OUT"; }
+# ninst I: how many decisions controller:instances made from index I.
+ninst() { nx 0 decisions --from "$1" --controller controller:instances --count; say "$OUT"; }
+
+step "R setup: rn declares cut_off replace-now and mounts no volume; h and j declare it too"
+f=$(figs)
+put rn ',"cut_off":"replace-now"'
+chose sp rn $f
+[ "$(vf rn instance.node)" = a ] || fail "rn is on node $(vf rn instance.node), want a"
+printf '{"changes":[{"op":"put","kind":"workload","name":"h","fields":{"image":"%s","hold":"recovering","cut_off":"replace-now"}}]}' "$IMG" >"$WORK/h-cut.json"
+at "$WORK/h-cut.json"
+printf '{"changes":[{"op":"put","kind":"workload","name":"j","fields":{"image":"%s","lifecycle":"job","cut_off":"replace-now"}}]}' "$IMG" >"$WORK/j-cut.json"
+at "$WORK/j-cut.json"
+for w in h j rn; do
+	nx 0 get workload "$w" --tenant sp --field cut_off
+	[ "$OUT" = replace-now ] || fail "$w reads cut_off \"$OUT\", want replace-now"
+done
+for w in w1 w2 pg x rn; do waitv 60 "$w" ready ready; done
+[ "$(vf h instance.state)" = held ] || fail "h is $(vf h instance.state) after it declared replace-now, want held"
+[ "$(vf j instance.state)" = done ] || fail "j is $(vf j instance.state) after it declared replace-now, want done"
+quiet
+for w in w1 pg h j nr x rn; do eval "G_$w=$(vf "$w" instance.generation)"; done
+G_y=$(vy instance.generation)
+G1=$((G_rn + 1)) F_rn=$(vf rn instance.failures) RNID=$(vf rn instance.id)
+say "setup: rn on a at generation $G_rn, failures $F_rn; h held and j done, each declaring replace-now; w1, pg, nr, x and y on a, w2 on b"
+
+step "R.5 what-if node a silent, asked before R.1"
+nx 0 what-if node a silent
+say "$OUT" | sed -n '/^instances/,/^outcomes/p' | sed 's/^/    /' | cut -c1-220
+PREDR=$OUT
+I_R=$(last)
+say "R.5 asked at index $I_R; the answer is checked once R.1 has done it for real, below"
+
+step "R.1 Node a stops answering: rn, which declares cut_off replace-now, is placed again on b"
+stopnode a
+nosession 30 a
+waitv 30 rn instance.node b
+waitv 30 pg diagnosis.code R0117
+[ "$(vf rn instance.generation)" = "$G1" ] || fail "rn is at generation $(vf rn instance.generation) on b, want $G1, its next"
+[ "$(vf rn instance.failures)" = "$F_rn" ] || fail "rn's failures in a row are $(vf rn instance.failures), want $F_rn: a failure was counted"
+nx 0 get instance rn/0 --tenant sp --field placement
+PL=$OUT
+nx 0 get --id "$PL" --field reason
+[ "$OUT" = lost ] || fail "rn's placement $PL at generation $G1 has reason \"$OUT\", want lost"
+nx 0 get --id "$PL" --field node
+[ "$OUT" = b ] || fail "rn's placement $PL is on node \"$OUT\", want b"
+T=$(since pg)
+[ -n "$T" ] || fail "pg's R0117 names no time: $(vf pg diagnosis.line)"
+nx 0 decisions --from "$I_R" --controller controller:instances
+RL=$(say "$OUT" | grep -F " controller:instances workload rn: rn/0: placed again as generation $G1 on b: node a has not been heard since $T and its session has expired" | head -1)
+[ -n "$RL" ] || fail "controller:instances' decisions from $I_R hold no replacement of rn naming node a and $T, the time pg's R0117 gives: $OUT"
+say "    ${RL#* controller:instances workload rn: }" | cut -c1-300
+[ -z "$(vf rn diagnosis.code)" ] || fail "rn has $(vf rn diagnosis.code) open: $(vf rn diagnosis.line)"
+nx 0 decisions --from "$I_R" --controller controller:diagnoses
+lacks "workload rn:" "controller:diagnoses' decisions after a stopped"
+say "R.1 rn on b at generation $G1, from $G_rn on a; placement reason lost; failures $F_rn, unchanged; the reason names node a and $T, which pg's R0117 also gives; no diagnosis on rn"
+say "PASS R.1 a workload with cut_off replace-now: after its node's session expires it is placed again on the other node as its next generation, reason lost, naming the node and when it was last heard, with no failure counted; R0117 does not open"
+
+step "R.2 A workload with no volume that says nothing stays, and R0117 names the line that would move it"
+# a's session expired before R.1 ended (pg's R0117 is open): anything controller:instances
+# would decide at that expiry has been decided once this sleep ends.
+sleep 2
+for w in w1 pg h j nr x; do
+	[ "$(vf "$w" instance.node)" = a ] || fail "$w is on node $(vf "$w" instance.node), want a: it was placed again"
+	g=$(eval echo "\$G_$w")
+	[ "$(vf "$w" instance.generation)" = "$g" ] || fail "$w is at generation $(vf "$w" instance.generation), want $g: it was placed again"
+done
+[ "$(vy instance.node)" = a ] && [ "$(vy instance.generation)" = "$G_y" ] || fail "y in sq is on node $(vy instance.node) at generation $(vy instance.generation), want a at $G_y"
+for w in w1 nr x; do waitv 30 "$w" diagnosis.code R0117; done
+end=$((SECONDS + 30))
+until [ "$(vy diagnosis.code)" = R0117 ]; do
+	[ "$SECONDS" -ge "$end" ] && fail "y in sq has \"$(vy diagnosis.code)\" open 30 s after a stopped, want R0117"
+	sleep 0.1
+done
+for w in w1 nr x; do
+	nx 0 view workload "$w" --tenant sp
+	need "$STAYS" "view workload $w"
+done
+nx 0 view workload y --tenant sq
+need "$STAYS" "view workload y in sq"
+nx 0 view workload pg --tenant sp
+need "it mounts volume db, which is on node a, so it stays there" "view workload pg"
+nx 0 decisions --from "$I_R" --controller controller:instances
+say "$OUT" | sed 's/^/    /' | cut -c1-160
+n=$(say "$OUT" | grep -c ' controller:instances workload rn: ')
+[ "$(ninst "$I_R")" = 1 ] && [ "$n" = 1 ] || fail "controller:instances made $(ninst "$I_R") decisions from $I_R, want one, rn's: $OUT"
+GOT_R=$(r0117)
+[ "$GOT_R" = "sp/nr sp/pg sp/w1 sp/x sq/y " ] || fail "R0117 is open on \"$GOT_R\", want nr, pg, w1, x and sq's y"
+say "R.2 w1, nr, x and sq's y stay on a with R0117 naming the line; pg stays with R0117 naming its volume; one decision by controller:instances, rn's"
+say "PASS R.2 a workload with no volume that says nothing is placed nowhere; R0117's then says it stays and names cut_off: replace-now as the line that would move it"
+
+step "R.3 replace-now with a mount is refused at plan"
+quiet
+B3=$(last)
+printf '{"changes":[{"op":"put","kind":"volume","name":"rv","fields":{"class":"pinned","size":"64Mi"}},{"op":"put","kind":"workload","name":"rp","fields":{"image":"%s","cut_off":"replace-now","mounts":[{"volume":"rv","path":"/data"}]}}]}' "$IMG" >"$WORK/rp.json"
+nx 2 plan -f "$WORK/rp.json" --tenant sp
+need "error[P0108] rp.cut_off: workload rp mounts volume rv, which is fixed on its node, so it cannot be placed elsewhere while that node is silent: remove cut_off, or keep it at stay" "plan of rp"
+say "    $(line 'error[P0108]')" | cut -c1-220
+nx any apply -f "$WORK/rp.json" --tenant sp
+[ "$CODE" != 0 ] || fail "apply of rp exited 0: $OUT"
+need "error[P0108] rp.cut_off: " "apply of rp"
+[ "$(last)" = "$B3" ] || fail "the store's index moved from $B3 to $(last)"
+nx any get volume rv --tenant sp
+[ "$CODE" != 0 ] || fail "volume rv was written: $OUT"
+nx any get workload rp --tenant sp
+[ "$CODE" != 0 ] || fail "workload rp was written: $OUT"
+say "R.3 plan exits 2 and apply refuses with P0108; the index stays $B3; neither rv nor rp exists"
+say "PASS R.3 a workload that mounts a volume and declares replace-now is refused at plan [replace-pinned], and writes nothing"
+
+step "R.4 Node a returns: it is not sent rn, it stops its copy, and its reports about that copy are refused"
+[ "$(copy "$RNID")" = running ] || fail "fake node a's state holds rn's copy as $(copy "$RNID") before a returns, want running"
+fakenode a --test-frames "$WORK/a.frames"
+session 20 a
+t0=$SECONDS
+until [ "$(copy "$RNID")" != running ]; do
+	[ $((SECONDS - t0)) -ge 10 ] && fail "a's copy of rn still runs 10 s after a's session opened, its stop grace"
+	sleep 0.1
+done
+ST=$((SECONDS - t0)) CP=$(copy "$RNID")
+end=$((SECONDS + 20))
+until grep -qF "E0102 instance $RNID is not placed on node a" "$WORK/a.log"; do
+	[ "$SECONDS" -ge "$end" ] && fail "a's log holds no refusal E0102 of a report about rn: $(tail -5 "$WORK/a.log")"
+	sleep 0.1
+done
+NE=$(grep -cF "E0102 instance $RNID is not placed on node a" "$WORK/a.log")
+NA=$(grep -c '^{"assign":' "$WORK/a.frames")
+[ "$NA" -ge 1 ] || fail "fake node a received no assignment set"
+grep '^{"assign":' "$WORK/a.frames" | grep -qF "$RNID" && fail "an assignment set sent to a names rn ($RNID)"
+for w in w1 pg nr; do waitv 60 "$w" diagnosis.code ""; done
+sleep 2
+[ "$(vf rn instance.node)" = b ] && [ "$(vf rn instance.generation)" = "$G1" ] || fail "rn is on node $(vf rn instance.node) at generation $(vf rn instance.generation), want b at $G1"
+[ "$(ninst "$I_R")" = 1 ] || fail "controller:instances made $(ninst "$I_R") decisions from $I_R, want one, rn's replacement: $(nx 0 decisions --from "$I_R" --controller controller:instances && say "$OUT")"
+NA=$(grep -c '^{"assign":' "$WORK/a.frames")
+grep '^{"assign":' "$WORK/a.frames" | grep -qF "$RNID" && fail "an assignment set sent to a names rn ($RNID)"
+say "R.4 a's $NA assignment sets name no rn; its copy $CP within $ST s of its session (stop grace 10 s); $NE of its reports refused E0102 for rn; rn on b at $G1, and controller:instances decided nothing more"
+say "PASS R.4 the node returns: it is not sent the replaced instance, its copy stops within the stop grace, reports about that copy are refused E0102, and the instance stays where it was placed again"
+
+STEP="R.5 what-if node a silent, asked before R.1"
+OUT=$PREDR
+need "  restarts  rn/0 of root/sp/rn: generation $G_rn to $G1 on node b, reason lost, failures $F_rn (unchanged), last end " "what-if node a silent, rn"
+n=$(say "$OUT" | grep -c '^  restarts  ')
+[ "$n" = 1 ] || fail "what-if node a silent names $n restarts, want rn's alone: $OUT"
+for v in "  placed  " "  waits  " "  backoff  " "  decides  "; do lacks "$v" "what-if node a silent"; done
+for tw in sp/w1 sp/pg sp/h sp/j sp/nr sp/x sq/y; do
+	w=${tw#*/} g=$(eval echo "\$G_${tw#*/}")
+	l=$(line "  stays     $w/0 of root/$tw: ")
+	case $l in *" on node a, generation $g, "*) ;; *) fail "what-if node a silent does not say $w stays on a at generation $g: $l" ;; esac
+done
+lacks "w2/0 of root/sp/w2" "what-if node a silent"
+lacks "  opens  R0117 for root/sp/rn:" "what-if node a silent"
+WANT=$(say "$OUT" | sed -n 's/^  opens  R0117 for root\/\([a-z]*\/[a-z0-9]*\): .*/\1/p' | sort | tr '\n' ' ')
+need "node a's session is taken as lost" "what-if node a silent, its limits"
+[ "$WANT" = "$GOT_R" ] || fail "R.5 named R0117 on \"$WANT\", R.1 and R.2 opened it on \"$GOT_R\""
+say "R.5 named rn restarting on b, generation $G_rn to $G1, reason lost, and R0117 on $WANT; the rest stays on a at its generation. R.1 and R.2 did the same"
+say "PASS R.5 what-if node NAME silent, asked before R.1, named the instances, nodes and generations that were then decided"
+
+step "R.6 After a restart of the control plane with both nodes away for less than the grace, nothing is placed again"
+for w in w1 w2 pg rn; do waitv 60 "$w" ready ready; done
+stopnode a
+stopnode b
+kill -TERM "$PID"
+wait "$PID" || fail "the server did not stop cleanly"
+PID=""
+server
+I6R=$(last)
+fakenode a
+# b, which holds rn now, comes back after Expiry (3 s at this scale) but within the grace
+# (6.5 s): a deadline of the start plus Expiry would place rn again on a.
+sleep 4.5
+fakenode b
+session 20 a
+session 20 b
+sleep 3 # a deadline after b came back would show by now
+nx 0 decisions --from "$I6R" --controller controller:instances
+say "$OUT" | sed 's/^/    /' | cut -c1-220
+[ "$(ninst "$I6R")" = 0 ] || fail "controller:instances decided after the restart: $OUT"
+[ "$(vf rn instance.node)" = b ] && [ "$(vf rn instance.generation)" = "$G1" ] || fail "rn is on node $(vf rn instance.node) at generation $(vf rn instance.generation), want b at $G1"
+nx 0 decisions --from "$I6R" --controller controller:diagnoses
+lacks "R0117" "the diagnoses decisions after the restart"
+say "R.6 restarted with both away; a back at once, b, which holds rn, after 4.5 s; no decision by controller:instances, rn on b at $G1, no R0117"
+say "PASS R.6 after a restart of the control plane with both nodes away for less than the grace, nothing is placed again"
+
+step "R.7 A held workload and a job that is done are left as they are, whatever they declare"
+[ "$(vf h instance.state)" = held ] || fail "h is $(vf h instance.state), want held"
+[ "$(vf h diagnosis.code)" = R0113 ] || fail "h's diagnosis is $(vf h diagnosis.code), want R0113"
+[ "$(vf j instance.state)" = done ] || fail "j is $(vf j instance.state), want done"
+[ -z "$(vf j diagnosis.code)" ] || fail "j has a diagnosis open: $(vf j diagnosis.code)"
+for w in h j; do
+	g=$(eval echo "\$G_$w")
+	[ "$(vf "$w" instance.node)" = a ] && [ "$(vf "$w" instance.generation)" = "$g" ] || fail "$w is on node $(vf "$w" instance.node) at generation $(vf "$w" instance.generation), want a at $g"
+done
+for ctl in instances diagnoses; do
+	nx 0 decisions --from "$I_R" --controller "controller:$ctl"
+	lacks "workload h:" "controller:$ctl's decisions from $I_R"
+	lacks "workload j:" "controller:$ctl's decisions from $I_R"
+done
+say "R.7 h, declaring replace-now, stays held on a with R0113; j, declaring it, stays done on a with no diagnosis; neither controller decided about either from $I_R, across a's silence and a restart"
+say "PASS R.7 a held workload and a job that is done are left as they are, whatever they declare"
+
+step "R.8 replace-now with no other placeable node stays, and moves once a node is placeable"
+I8=$(last)
+stopnode a
+nosession 30 a
+stopnode b
+nosession 30 b
+waitv 30 rn diagnosis.code R0117
+nx 0 view workload rn --tenant sp
+need "it declares cut_off: replace-now, and no other node can take it: no other node has a connection open that offers isolation class sandbox" "view workload rn"
+say "    $(vf rn diagnosis.line)" | cut -c1-200
+[ "$(vf rn instance.node)" = b ] && [ "$(vf rn instance.generation)" = "$G1" ] || fail "rn is on node $(vf rn instance.node) at generation $(vf rn instance.generation) with no node placeable, want b at $G1"
+[ "$(ninst "$I8")" = 0 ] || fail "controller:instances decided with no node placeable: $(nx 0 decisions --from "$I8" --controller controller:instances && say "$OUT")"
+fakenode a
+session 20 a
+G2=$((G1 + 1))
+waitv 30 rn instance.node a
+[ "$(vf rn instance.generation)" = "$G2" ] || fail "rn is at generation $(vf rn instance.generation) on a, want $G2"
+nx 0 get instance rn/0 --tenant sp --field placement
+nx 0 get --id "$OUT" --field reason
+[ "$OUT" = lost ] || fail "rn's placement at generation $G2 has reason \"$OUT\", want lost"
+waitv 30 rn diagnosis.code ""
+nx 0 decisions --from "$I8" --controller controller:diagnoses
+EL=$(say "$OUT" | grep -F " controller:diagnoses workload rn: rn: rn/0 is placed again on node a, as generation $G2; R0117 ends" | head -1)
+[ -n "$EL" ] || fail "controller:diagnoses' decisions from $I8 hold no end of rn's R0117 naming node a: $OUT"
+say "    ${EL#* controller:diagnoses workload rn: }" | cut -c1-200
+nx 0 get diagnosis rn/0 --tenant sp --field end_reason
+[ "$OUT" = lifted ] || fail "rn's R0117 ended with reason \"$OUT\", want lifted"
+fakenode b
+session 20 b
+say "R.8 a then b stopped: rn stayed on b at $G1 with R0117 saying no other node can take it; a back: rn on a at $G2, reason lost, and R0117 ended lifted naming node a"
+say "PASS R.8 replace-now with no other placeable node stays, and R0117 says no other node can take it; once one is placeable the instance is placed there, and R0117 ends lifted, naming that node"
+
 STEP=end
+for w in w1 w2 pg rn; do waitv 60 "$w" ready ready; done
+quiet
+nx any audit
+[ "$CODE" = 0 ] || fail "the audit scan did not end clean: $OUT"
+lacks "C0102" "the audit scan"
+grep -F 'a trigger was missed' "$D.out" && fail "the server logged a decision of the audit scan"
+nx 0 status --field audit_decisions
+AD=$OUT
 nx 0 status --field undeclared_reads
-[ "$OUT" = 0 ] || fail "status undeclared_reads is $OUT"
-say "undeclared_reads $OUT"
+UR=$OUT
+[ "$AD" = 0 ] && [ "$UR" = 0 ] || fail "status: audit_decisions $AD, undeclared_reads $UR"
 [ -s "$NEXTGEN_READ_CHECK" ] && fail "the read check reports: $(cat "$NEXTGEN_READ_CHECK")"
+say "undeclared_reads $UR, audit_decisions $AD"
+say "PASS status reads undeclared_reads 0, and the audit scan decides nothing"
 PASSED=1
 say ""
-say "second-place.sh: 7 of 7 passed"
+say "second-place.sh: 16 of 16 passed"

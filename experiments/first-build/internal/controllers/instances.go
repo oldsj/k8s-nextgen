@@ -46,7 +46,11 @@ func raw(x any) json.RawMessage { b, _ := json.Marshal(x); return b }
 //     hold places a new generation on the same node, with reason lifted;
 //   - a job whose process exits 0 is done: nothing is started again until a revision needs a
 //     new generation, which runs it once more. A non-zero exit is a failure, as for a
-//     service.
+//     service;
+//   - an instance on a silent node stays there (R0117), unless its workload declares cut_off:
+//     replace-now and mounts no volume: then, once the node's session has expired, it is
+//     placed again on another placeable node, as its next generation with reason lost and no
+//     failure counted (plans/release-12.md, slice R).
 func (c *Controllers) reconcileInstance(in *invocation) error {
 	v, w, wid := store.View(in.v), in.o, in.obj
 	if w.State == store.Retired {
@@ -128,6 +132,9 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 			{Op: "insert", Kind: "placement", ID: placeID, Name: name + ".1", Fields: map[string]json.RawMessage{
 				"instance": raw(instID.String()), "node": raw(node), "generation": raw(1), "reason": raw("first")}},
 		}
+		// On condition that the workload is as it was read: a hold or a mount set after the
+		// read refuses the placement (D0101), and it is decided again from the new revision.
+		d.Unchanged = append(d.Unchanged, admission.Unchanged{ID: w.ID, Rev: w.Rev})
 		err = in.decide(d)
 		done(err == nil)
 		return err
@@ -267,9 +274,63 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 		d.Reason = fmt.Sprintf("%s: placed again as generation %d on %s, after its node was removed%s", inst.Name, gen+1, node, why)
 		d.Rows = restart("lost", 0)
 		d.Rows[0].Fields["node"] = raw(node)
+		d.Unchanged = append(d.Unchanged, admission.Unchanged{ID: w.ID, Rev: w.Rev}) // as the first placement
 		err = in.decide(d)
 		done(err == nil)
 		return err
+	}
+
+	// Replace now when declared (plans/release-12.md, slice R). A workload that declares
+	// cut_off: replace-now and mounts no volume is placed again on another placeable node once
+	// its node's session has expired: as its next generation, with reason lost and no failure
+	// counted, at once even from a backoff. While the session has not expired it waits, and
+	// with no other node placeable it stays, with R0117 open saying so. Any other workload
+	// stays on a silent node (R0117). A held workload went to holdInstance above, and a job
+	// that is done is neither placed nor in backoff, so both are left as they are. The old
+	// node's set no longer holds the instance, so when that node returns it stops its copy;
+	// until then two copies may run, which no decision here can prevent.
+	if (state == "placed" || state == "backoff") && replaceNow(k, w) {
+		if s := in.silent(node); s.silent {
+			if !s.expired(in.running()) {
+				return in.waitObs("node.session", "for node %s's session to expire at %d ms on the running clock, to place %s again on another node: %s declares cut_off: replace-now and mounts no volume, and %s. A connection from it ends the wait",
+					node, time.Duration(s.until).Milliseconds(), inst.Name, w.Name, lastHeard(node, s))
+			}
+			nodes := in.placeableFor(isolation(k, w))
+			if len(nodes) == 0 {
+				// R0117 says no other node can take it. Invoked again when a node opens a session.
+				return in.waitObs("node.session", "for another node with a session that offers isolation class %s, to place %s again: %s declares cut_off: replace-now, and %s and its session has expired; no other node has one now",
+					isolation(k, w), inst.Name, w.Name, lastHeard(node, s))
+			}
+			done, err := c.placing(in)
+			if err != nil {
+				return err
+			}
+			from := node
+			var why string
+			if node, why, err = c.placeOn(in, w, nodes); err != nil {
+				done(false)
+				return err
+			}
+			d.Reason = fmt.Sprintf("%s: placed again as generation %d on %s: %s and its session has expired; %s declares cut_off: replace-now and mounts no volume, so it is not left there, and no failure is counted%s",
+				inst.Name, gen+1, node, lastHeard(from, s), w.Name, why)
+			d.Rows = restart("lost", 0) // restart's placement row reads node, now the one chosen
+			d.Rows[0].Fields["node"] = raw(node)
+			// On condition that the workload is still at the revision read: a changeset that
+			// sets it to stay, gives it a mount or holds it after this read refuses the move
+			// (D0101), and the controller reads again. And that the chosen node's record is too,
+			// so a node removed after this read is not given the instance. Its connection
+			// closing writes nothing, and is not a condition (silence.go).
+			d.Unchanged = append(d.Unchanged, admission.Unchanged{ID: w.ID, Rev: w.Rev})
+			if ns, rec, err := view.ReadNodeSession(v, k, node); err != nil {
+				done(false)
+				return err
+			} else if rec {
+				d.Unchanged = append(d.Unchanged, admission.Unchanged{ID: ns.Object.ID, Rev: ns.Object.Rev})
+			}
+			err = in.decide(d)
+			done(err == nil)
+			return err
+		}
 	}
 
 	if state == "placed" || state == "backoff" || state == "done" {
@@ -287,6 +348,9 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 			d.Rows = restart("revision", 0)
 			d.Rows[0].Fields["failures"] = raw(0)
 			d.Rows[0].Fields["backoff_ms"] = raw(0)
+			// On condition that the workload is at the revision this restart names: a later one,
+			// a hold among them, refuses it (D0101), and the restart is decided from that one.
+			d.Unchanged = append(d.Unchanged, admission.Unchanged{ID: w.ID, Rev: w.Rev})
 			return in.decide(d)
 		}
 	}
@@ -784,6 +848,22 @@ func (c *Controllers) volumeContents(in *invocation, w, inst store.Object, has b
 		}
 	}
 	return false, nil
+}
+
+// replaceNow says whether w may be placed again on another node while its node is only
+// silent (plans/release-12.md, slice R): it declares cut_off: replace-now and mounts no volume.
+// A workload with a mount that declares it is refused at plan (P0108); one stored before that
+// refusal reads false here, and stays. Both controller:instances and controller:diagnoses ask it.
+func replaceNow(k view.Kinds, w store.Object) bool {
+	return view.FStr(k.Workload, w, kinds.WorkloadCutOff) == "replace-now" && len(view.FMounts(k.Workload, w)) == 0
+}
+
+// lastHeard says when node was last heard, from its silence, for a decision's words.
+func lastHeard(node string, s silence) string {
+	if !s.seen {
+		return fmt.Sprintf("node %s has not been heard since this control plane started at %s", node, s.since.UTC().Format(time.RFC3339))
+	}
+	return fmt.Sprintf("node %s has not been heard since %s", node, s.since.UTC().Format(time.RFC3339))
 }
 
 // isolation is the workload's isolation class; a node must list it in its hello.

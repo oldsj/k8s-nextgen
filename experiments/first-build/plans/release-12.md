@@ -1152,3 +1152,194 @@ Also run on this tree, each with `NEXTGEN` unset:
 ### The feature-table sentence
 
 Release 12's path between two nodes holds when the machines disagree: a node cut from the control plane keeps its calls across, a removed call or node is refused within a second, and an instance moved with its address is never in a peer and on an interface at once (X.1 to X.5). A cut path is not yet seen by anything.
+
+## Build log: R
+
+Replace now when declared, on fake nodes, on release 12's branch after the tidy. Built ahead of slice X and held as a patch: by the owner's decision 3 it lands after X.
+
+### What was built
+
+- **`internal/controllers/instances.go`.** `replaceNow(k, w)` is the one test of the declaration, asked by both controllers: `cut_off` reads `replace-now` and the workload mounts no volume. In `reconcileInstance`, after the waiting case and before the revision check, an instance placed or in backoff whose workload replaces now reads its node's silence (`in.silent`, the `node.session` observation the controller already declares):
+  - while the node is silent and its session has not expired, it waits, and explain names the expiry;
+  - once the session has expired, with another node placeable for its isolation class, it is placed again there as its next generation (`placeOn`, under the placement lock), with reason `lost`, its failures in a row unchanged and no backoff. The decision's reason reads `W/0: placed again as generation G on N: node M has not been heard since T and its session has expired; W declares cut_off: replace-now and mounts no volume, so it is not left there, and no failure is counted`, then the placement rule's words when more than one node is placeable. T is the time R0117 gives as `since`. A node not heard since the start reads `has not been heard since this control plane started at T`;
+  - with no other node placeable, it waits for a node's session, and R0117 says so.
+  A held workload goes to `holdInstance` before this, and a done job is neither placed nor in backoff, so both are left as they are. Nothing else moves an instance off a silent node.
+- **`internal/controllers/diagnoses.go`.** R0118's lines are unchanged.
+  - `candidate`: once the session has expired, a workload that replaces now gets no R0117 while another node is placeable (the candidate is unknown, and explain says controller:instances places it). R0117's `then` takes the plan's words: `it declares cut_off: replace-now, and no other node can take it: no other node has a connection open that offers isolation class C`; for a mount `it mounts volume V, which is on node N, so it stays there`; the "nothing has been heard since this control plane started" form, kept, for a workload with no volume on a node not heard since the start; otherwise `it stays on node N: nothing is placed again while a node is only silent, unless the workload says it may be, with the line cut_off: replace-now`. The wait before the expiry says what follows it for a workload that replaces now.
+  - `reconcileDiagnosis`: an open R0117 whose instance is on another node than when it opened ends `lifted`, whatever the reports say, drawing on the bucket. Its reason: `W: W/0 is placed again on node N, as generation G; R0117 ends`. The node it was on is read from the instance as of the diagnosis's index (`AsOf`), a read of the instance's `node`, which the controller declares. The end P built, `node N has a connection open again`, is kept for a workload whose node came back.
+- **`internal/controllers/whatif.go`.** No new logic: the what-if evaluates the same functions under its hypothesis, so a replace-now workload on the silent node reads `restarts` on the other node with reason `lost`. Its limits line for `silent` now says that a replace-now workload with no volume is placed again on another placeable node, R0117 opens on it only when no other node can take it, and every other workload stays; the line of forms not asked says that every move to another node but a replace-now workload's under silent is not built.
+- **`internal/admission/shapes12.go`.** The P0525 refusal of `replace-now` on a workload with no mount is removed. P0108 on a workload with a mount stays.
+- **`internal/controllers/silence.go`.** Unchanged.
+- **`scripts/second-place.sh`.** R.1 to R.8 and the status line, word for word, after P.7, on the same cluster, which holds by then w1, pg, h (held), j (done), nr, x and sq's y on a and w2 on b. `fakenode` takes further fake run arguments, and every fake node runs with `NEXTGEN_TEST_HOOKS=1` so that R.4 can pass `--test-frames`. P.3 checks R0117's new words: the stay form with the line for w1 and nr, the mount form for pg. It was the first half of the stay form for all three. It prints `16 of 16 passed`.
+
+### Differences from the plan, and why
+
+- **P.3's words.** P.3 checked `it stays on node a: nothing is placed again while a node is only silent` for pg too. With the plan's mount form pg reads `it mounts volume db, which is on node a, so it stays there`, so P.3 now checks each in full. Its `PASS` line is unchanged.
+- **R.1 names "when it was last heard" as the time the controllers saw the node's connection close,** the time R0117 gives as `since`. silence.go says that is later than the last hearing by up to the silence time when the connection was closed for silence. The words say "has not been heard since T", which is true either way.
+- **R.3 runs after R.2,** while a is away, behind a wait for the index to stand still for three seconds, as the tidy of release 11 does. It also checks that neither the volume nor the workload of the refused change exists.
+- **R.5 is asked before R.1 and checked after R.4,** as P.5 is. **R.7 is checked after R.6,** so h and j are seen across a's silence and a restart.
+- **R.2 reads where each workload is before it waits for R0117,** so that the break fails on the move it makes, not on a diagnosis that never opens.
+- **The brief's general rule asks for a break of each new sub-step; this slice has one break,** the plan's, as the brief says.
+
+### Shortcuts
+
+- The fake node stops a copy missing from its set at once. R.4 shows "within the stop grace" as: the copy reads stopped in the fake node's state file within the workload's stop grace (10 s) of the node's session opening. A real agent's stop with the grace is not run here.
+- R.4 reads the fake node's `instances.json` with awk, by the instance's identity before its `stopped_at`.
+- The break was shown on a copy of the script with P.3 to P.5 cut out, because P.3 fails first. The copy is not kept.
+
+### Pins
+
+Unchanged. On this tree, from a build of `cmd/nextgen`:
+
+```text
+$ nextgen debug seed --check
+ok sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b
+$ nextgen debug protocol --check
+ok sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92
+```
+
+### Results
+
+On a laptop, with fake nodes. Each was run once.
+
+- `scripts/second-place.sh`, with `NEXTGEN` set to a build of this tree, before R.2's order was changed (below): `second-place.sh: 16 of 16 passed`. R.1, R.5 and R.8 printed:
+
+```text
+    rn/0: placed again as generation 2 on b: node a has not been heard since 2026-12-13T04:00:51Z and its session has expired; rn declares cut_off: replace-now and mounts no volume, so it is not left there, and no failure is counted [update instance rn/0 placed generation 2 node b, …]
+      restarts  rn/0 of root/sp/rn: generation 1 to 2 on node b, reason lost, failures 0 (unchanged), last end none
+    error[R0117] rn's node b has been silent since 2026-12-13T04:01:12Z
+    rn: rn/0 is placed again on node a, as generation 3; R0117 ends [update diagnosis rn/0 R0117 ended lifted]
+```
+
+  R.4 printed: `a's 1 assignment sets name no rn; its copy stopped within 0 s of its session (stop grace 10 s); 2 of its reports refused E0102 for rn`.
+- `scripts/precheck.sh scripts/second-place.sh`, with `NEXTGEN` unset, after R.2's order was changed: build, vet, imports, `stage1`, `stage1-symlink` and `second-place` passed; `PRECHECK PASS (logs removed)`.
+- With `NEXTGEN` unset: `scripts/what-if.sh`: `what-if.sh: 23 of 23 passed`. `scripts/second-peers.sh`: `second-peers.sh: 8 of 8 passed`. `scripts/stage2.sh`: `PASS`, exit 0. `scripts/controllers.sh`: `PASS`, exit 0.
+- `gofmt -l cmd internal` printed nothing, and `GOOS=linux go vet ./...` was clean.
+
+**The break,** as the plan gives it. `replaceNow` was made to read `true && len(view.FMounts(k.Workload, w)) == 0`, built into a binary of its own. With `NEXTGEN` set to it, `scripts/second-place.sh` passed P.1 and P.2 and failed P.3, which runs first and holds the same claim for release 11's workloads:
+
+```text
+FAIL in step "P.3 Node a stops answering: nothing on it is placed anywhere; R0117 opens on each, and closes when a returns": w1: diagnosis.code is "" after 30 s, want "R0117"
+```
+
+A copy of the script with P.3 to P.5 cut out passed P.1, P.2, P.6, P.7 and R.1, and failed R.2. In its first run R.2 waited for R0117 before it read where w1 was, and failed on the wait. R.2 now reads each workload's node and generation first, and the copy failed as the plan says:
+
+```text
+FAIL in step "R.2 A workload with no volume that says nothing stays, and R0117 names the line that would move it": w1 is on node b, want a: it was placed again
+```
+
+`instances.go` was restored and compared byte for byte with its copy. The pre-check above ran on the restored tree.
+
+**Not run here:** `scripts/release-12-shapes.sh` (its step 4 fails on this tree, under Limits), `files.sh`, `two-tenants.sh`, `carry-forward.sh`, `second-node.sh` and every real node; a workload changed to `replace-now` while its node is already silent (decision 16); a replace-now workload in backoff; a revision changed while the node was silent.
+
+### Limits
+
+- **Two copies can run while a cut-off node is away.** The control plane's own decisions never place one instance on two nodes: the instance has one node, and the old node's set no longer holds it. A node that is cut off and still running keeps its copy until it reaches the control plane again and is sent its set. No fence stops it sooner.
+- **A workload in backoff on a silent node is placed again at once** on another node, its backoff not waited for, when it replaces now.
+- **R0117's `then` for a mount names the instance's node as the volume's.** For a pinned volume that is where it is fixed. A volume that could move is not distinguished (the plan lists its line as not built).
+- **The "nothing has been heard since this control plane started" form names no line,** as the plan keeps it. A workload with no volume on a node not heard since the start is not told the line.
+- **`scripts/release-12-shapes.sh`, step 4, fails on this tree.** It plans `cut_off: replace-now` on a workload with no mount and requires P0525, which this slice removes. Its check is not this slice's to change. It wants `w1 replace-now none` moved to the accepted list, and its `PASS` line made to say that replace-now is refused only with a mount.
+- **No damping of a link that flaps.** A node that comes and goes around its expiry can move a replace-now workload more than once.
+- **A replacement that is refused again and again leaves no diagnosis.** While another node is placeable, controller:diagnoses opens nothing for a replace-now workload at the expiry, and leaves the move to controller:instances.
+- **`internal/kinds/reads.go`** still describes `workload.cut_off`'s readers as "plan, which refuses replace-now until R (P0525)". It is a description, not this slice's file. It wants "plan, which refuses replace-now on a workload with a mount (P0108)".
+
+### Assumptions, each new: for the owner to overturn
+
+1. **A replace-now workload in backoff on a silent node is placed again at once,** once the session has expired, and its backoff is not waited for. The failures in a row are kept (code).
+2. **The replacement is decided before the revision check.** A workload whose revision also changed while its node was silent is placed again once: the new placement copies the revision as it is then, its reason is `lost`, not `revision`, and its failures in a row are kept where a revision's restart resets them. Read in code, not run (code).
+3. **"When it was last heard" is the time R0117 gives as `since`:** when the controllers saw the connection close, or the start of the control plane for a node not heard since. The words say "has not been heard since T" (design: the words).
+4. **The order of R0117's `then`:** replace-now with no other node, then a mount, then the "nothing has been heard since this control plane started" form, then the stay form with the line. A workload with a mount on a node not heard since the start gets the mount form (code).
+5. **The mount form names the first mount's volume and the instance's node** as where that volume is (code).
+6. **The "nothing has been heard since this control plane started" form is kept as it was,** with no line, as the plan says to keep it (plan, as read).
+7. **An open R0117 ends lifted when the instance's node differs from its node at the diagnosis's index,** read with `AsOf`. The end draws on the damping bucket, as every end but a retirement's and a hold's does (code).
+8. **With another node placeable, controller:diagnoses opens nothing at the expiry for a replace-now workload:** its candidate is unknown and its explain names controller:instances. If the replacement were refused, R0117 would not open (code).
+9. **R.4's "within the stop grace" is checked on the fake node's state file,** where the fake node stops a copy at once (script).
+
+### Sentences for the ADRs and CONTEXT.md
+
+For the documents pass when release 12 lands:
+
+- ADR on placement and silence: "While a node is only silent, an instance stays where it is. A workload that declares `cut_off: replace-now` and mounts no volume is the exception: once its node's session expires it is placed again on another placeable node, as its next generation with reason lost, and no failure is counted. With no other node placeable it stays, and R0117 says so."
+- Same ADR: "The old node's set no longer holds a replaced instance. When that node returns it stops its copy, and its reports about it are refused. Until then two copies may run: no decision places one instance on two nodes, and nothing fences a node that is cut off."
+- CONTEXT.md, Cut-off: "What a workload says happens while its node is only silent: `stay`, the default, or `replace-now`, for a workload with no volume."
+
+### Invariants
+
+`scripts/second-place.sh` shows these on fake nodes:
+
+- A workload that does not declare `replace-now`, or mounts a volume, is never placed on another node while its node is only silent.
+- A replace-now workload is placed again only once its node's session has expired, never within the grace of a start, and only on a node with a connection open.
+- One instance has one node: the replacement moves the instance, and the old node is not sent it.
+- A held workload and a job that is done are not moved, whatever they declare.
+- What-if for a silent node names what is then decided.
+
+### The feature-table sentence
+
+A workload with no volume that declares `cut_off: replace-now` is placed again on another node once its node's session has expired, and stays, with R0117 saying so, when no other node can take it. Any other workload stays on a silent node. Built and run on fake nodes; not yet on two machines (slice X and the demonstration).
+
+### The check, and its fix
+
+The independent check found one defect, in a race, and it is the fix round's only finding (data safety). The replacement was committed on condition that the instance was as read, and nothing about the workload: a changeset that landed between controller:instances' read and its commit was ignored. So a workload set to stay, given a mount of a pinned volume fixed on the silent node, or held in that moment was still placed again on the other node; in the mount form it then read ready there, converged, with no diagnosis, against a volume the store has on the silent node.
+
+**The fix, in `internal/controllers/instances.go`.** The replacement's decision names the workload at the revision read in `Unchanged` (`admission.Unchanged`, as a backup order does since release 11), so admission refuses it as stale (D0101) when the workload has changed since. It also names the chosen node's `node_session` row at the revision read, so a node removed after the read is not given the instance.
+
+**When the decision is refused.** `decide` logs `decision refused, read again later`, and the invocation ends with the refusal. The runtime counts it in `controller_retries`, keeps it as the pair's last failure for explain (`It is tried again by itself, at most 5 s apart`, cleared by the next invocation that ends without one), and invokes the pair again 50 ms later; the delay doubles only while refusals follow one another. The changeset that made the read stale has already queued a change for the pair, so the controller reads again at once from the newer revision. Nothing was committed: the instance's failures in a row and its backoff are as they were. In the runs below a refused workload then stayed on its node with R0117 (stay), was restarted there for its new revision (mount), or was held (hold).
+
+**What else the decision rests on, each read:**
+
+- The hold is the workload's own field, so the workload's revision covers it. A retire writes a revision too.
+- The instance's row was already a condition, by its previous revision.
+- The silent node's silence is what this control plane observes; nothing is written when a node's connection closes or opens again. Not a condition. A node that returns between the read and the commit loses the instance as if it had returned just after the commit: its next set lacks it, and it stops its copy.
+- The chosen node: its connection closing writes nothing either, so a placement onto a node that has just gone silent is not refused. The workload mounts no volume, and it is placed again after that node's own expiry. Its removal writes its record: conditioned, as above.
+- The memory placed on each node is read under the placement lock, which already orders the placements this controller makes.
+
+**The three other placements, read, and each given the same line on the workload's revision.** None relied on the race.
+
+- The first placement. Before, a hold set after the read gave a held workload a placement, and a mount set after it gave a workload with a pinned volume a node chosen by memory, since admission copies the workload's facts into the placement at commit. Now either refuses it, and it is decided from the new revision. The decision that fixes a pinned volume before a first placement is left: its target is the volume, and the placement that follows reads the workload again.
+- The placement after `node remove`: the same.
+- A revision's restart. Before, a restart decided from revision N committed with revision N+1's facts, copied at commit, and its reason named N. Now it is refused and decided from N+1. The result differs only when N+1 holds or retires the workload.
+
+**The reproduction,** the checker's, kept as `verify/attack/rcheck/` with a README: 24 replace-now workloads on node a, a stopped, and eight changesets landing around the expiry that set three workloads each to stay, to stay with a mount of a pinned volume fixed on a, or hold them.
+
+```text
+$ NEXTGEN=BINARY WORKDIR=FOLDER bash verify/attack/rcheck/a2-loop.sh MODE TRIES
+```
+
+Before the fix, mode stay, on the tree as the slice left it, from the checker's own copy:
+
+```text
+try 1: a2 stay base 2.95 step 0.03: 24 workloads, 7 placed again, 17 stayed, 0 placed again after their change
+try 2: a2 stay base 2.95 step 0.03: 24 workloads, 6 placed again, 18 stayed, 2 placed again after their change
+break shown in try 2
+BROKEN: r4 was placed again by the decision at 1.62; one index before, at 1.61, the workload read cut_off="stay" hold="none" mounts=""
+    cause: a report of node.session by node a; read at 1.60; declaration revision 1.1
+```
+
+After the fix, three tries of each mode: no break, and the race met in six of the nine tries.
+
+```text
+stay   0 placed again after their change in each try; decisions refused on the server's log: 0, 2, 2
+mount  0 placed again after their change in each try; decisions refused on the server's log: 2, 0, 3
+hold   0 placed again after their change in each try; decisions refused on the server's log: 2, 1, 0
+controller:instances: decision refused, read again later: error[D0101] r19: stale: the object … is at rev 1.2, decided from 1.1 (r19/0: placed again as generation 2 on b: …)
+controller:diagnoses: r19: opens error[R0117] r19's node a has been silent since …
+```
+
+**The break.** The replacement's line on the workload removed, in a binary of its own: mode mount broke in its first try. `instances.go` was restored and compared byte for byte with its copy.
+
+```text
+BROKEN: r6 was placed again by the decision at 1.190; one index before, at 1.189, the workload read cut_off="stay" hold="none" mounts="[{"path":"/data","volume":"v6"}]"
+  r6 now: b/g2/placed diag= cut_off=stay
+  volume    v6 at /data, pinned 64 MiB, on node a, made
+```
+
+**Results,** each once, with `NEXTGEN` unset: `scripts/second-place.sh`: `16 of 16 passed`. `scripts/what-if.sh`: `23 of 23 passed`. `scripts/release-12-shapes.sh`: `PASS all steps`. `scripts/controllers.sh`: `PASS`. `scripts/stage2.sh`: `PASS`. `scripts/hold.sh`: `hold.sh (fake): 8 of 8 passed`. `scripts/precheck.sh scripts/second-place.sh`: `PRECHECK PASS (logs removed)`. `gofmt -l cmd internal` printed nothing, and `GOOS=linux go vet ./...` was clean. The pins are unchanged:
+
+```text
+$ nextgen debug seed --check
+ok sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b
+$ nextgen debug protocol --check
+ok sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92
+```
+
+**Left, and not run.** The race against the three other placements was not attacked; their line is shown only by the scripts above passing. A workload already placed on one node that is given a mount of a pinned volume fixed on another node is restarted where it is, with no refusal and no diagnosis; and given a mount of a pinned volume fixed nowhere, it is restarted where it is and the volume is never fixed. The check found the first; both are older than this slice (the tree before it does the same, on fake nodes), and neither is fixed here. By the code, a real agent does not start such an instance: the volume is not among its node's volumes, so it reports it missing (R0112) and the instance fails in backoff where it is. A placement onto a node whose connection closes between the read and the commit is not refused (above).

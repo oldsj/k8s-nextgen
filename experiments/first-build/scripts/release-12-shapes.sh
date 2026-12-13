@@ -541,7 +541,6 @@ py volume >"$WORK/c.json"
 nx 0 apply -f "$WORK/c.json" --tenant a
 nx 0 status --field last
 B4=$OUT
-py cut w1 replace-now none >"$WORK/c.json" && refused "$WORK/c.json" a P0525 "w1.cut_off:" "replace-now on a workload with no mount"
 py cut w2 replace-now mount >"$WORK/c.json" && refused "$WORK/c.json" a P0108 "w2.cut_off:" "replace-now on a workload with a mount"
 case $PLANNED in
 *"error[P0108] w2.cut_off: workload w2 mounts volume data, which is fixed on its node, so it cannot be placed elsewhere while that node is silent: remove cut_off, or keep it at stay"*) ;;
@@ -549,13 +548,14 @@ case $PLANNED in
 esac
 nx 0 status --field last
 [ "$OUT" = "$B4" ] || fail "the store's index moved from $B4 to $OUT"
-# What is accepted: cut_off stay, or left out, with a mount or without.
-for c in "w3 stay none" "w4 stay mount" "w5 - none" "w6 - mount"; do
+# What is accepted: cut_off stay, or left out, with a mount or without; and, since slice R built it,
+# replace-now on a workload with no mount.
+for c in "w1 replace-now none" "w3 stay none" "w4 stay mount" "w5 - none" "w6 - mount"; do
 	# shellcheck disable=SC2086
 	py cut $c >"$WORK/c.json"
 	nx 0 plan -f "$WORK/c.json" --tenant a
 done
-say "PASS cut_off replace-now is refused at plan as not built (P0525), and on a workload with a mount as [replace-pinned]; nothing is written ([replace-pinned] is P0108; by plan and by apply, the index staying $B4; cut_off stay, and cut_off left out, plan with a mount and without)"
+say "PASS cut_off replace-now is refused at plan on a workload with a mount as [replace-pinned], and plans on one with none; nothing is written ([replace-pinned] is P0108; by plan and by apply, the index staying $B4; cut_off stay, and cut_off left out, plan with a mount and without)"
 UNDECLARED_FRESH=$(fig undeclared_reads)
 stop
 

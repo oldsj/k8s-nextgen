@@ -1686,3 +1686,110 @@ The five older path tests still passed. `path.go` was restored from its copy and
 ## Build log: the shapes' check, its scripts kept
 
 Four scripts of S0's independent check were kept in `verify/attack/s012check/`, with a README, so that the rewrite has them. `frames.py` reads a `--test-frames` file and walks every frame for protocol 16's keys. It also compares two sessions path by path and byte by byte. `a6.sh` sends a node held to 14 and then to 15 to the raised store. Its control is release 11 reopened on a copy of the stopped store, so a restart's own changes are kept apart from the raise's. `scn.sh` builds a release 11 store richer than the builder's, and its `dump` reads every object of every kind at an index. `a7.sh` sends `cut_off: replace-now` through every door. `lib.sh` keeps only the helpers these four use. Each script's paths now come from its own folder, its binaries from `NEXTGEN` and `NEXTGEN_R11`, and its work folder from `WORKDIR`. Nothing else in the scripts changed. The check's two setup scripts, which make the work folder that `a6.sh` and `a7.sh` run on, were not kept: the README lists what they did, step by step. `a7.sh` wants S0's codes, so since slice R its P0525 doors print a miss on release 12 as built, and the README says how to turn them round. Checked: `bash -n` on each script and `python3 -I -m py_compile` on `frames.py`. Not run since the move: the laptop-timed lock stayed busy for the ten minutes allowed. No code of the build changed, and no pin moved.
+
+## Build log: the rehearsal of release 12
+
+Run on `a412f28`, release 12, open: the standing install's raise from release 11 to release 12, rehearsed on one fresh test machine before the install takes it. One builder, in its own worktree; nothing committed. No Go change. `scripts/raise-rehearsal.sh` gains the five readings of "What the standing install needs", item 3, as checks after the raise and again after the reboot, and two reads it prints once. This is a run, not a slice, so no break was made.
+
+**No manual step was needed** at any point: not after the raise, not after the reboot, not after the agent's restart. Every line passed on the first run.
+
+### The machine and the command
+
+- A fresh `nextgen-` test VM made for this run and deleted after it: amd64, Ubuntu 24.04, 2 CPUs and 2 GiB, the default memory, with a second, empty 20 GiB disk.
+- Prerequisites from `scripts/stage4-vm.sh install`. lvm2, python3, openssl and nftables were already in the image; wireguard-tools was not, and was not installed. The volume group `nextgen` on the second disk (`pvcreate`, `vgcreate`).
+- The old tree: `git archive 57a2675 experiments/first-build`, release 11's last code commit, which the standing install runs.
+- From `experiments/first-build`, with `NEXTGEN` unset: `REHEARSAL_SSH="ssh -F CONFIG HOST" REHEARSAL_OLD_TREE=<57a2675's experiments/first-build> bash scripts/raise-rehearsal.sh`. The script is still committed without its executable bit, so `bash` goes in front, as in the last rehearsal.
+- The run exited 0 in 108 s from start to the machine clean again. The machine took 208 s to make.
+
+### Results
+
+- `PASS H.1 release 11's stand is up and its check passes: count 2, cluster version 11, 5 of 5 instances running`
+- `PASS H.1d release 11 runs the workload digest, declared by index digest, as execution ...-0000000001; release 11's image cache holds the index blob`
+- `PASS H.2 up from release 12 brought the store forward in 1 finalize entry, and check passes with the count gone on: 2 -> 4`
+- `PASS H.2 the cluster version is 12 (got 12); controllers lists 10; undeclared reads 0; every instance runs (5 kept, 0 started again)`
+- `PASS H.2 reading 1: ip link show nextgen-wg fails (exit 1): the machine has no device nextgen-wg`
+- `PASS H.2 reading 2: nft list table inet nextgen-path fails (exit 1): the machine has no table nextgen-path`
+- `PASS H.2 reading 3: no UDP socket on port 51820 (ss -uan lists 0)`
+- `PASS H.2 reading 4: every instance kept its execution and start through the raise: 5 of 5 kept`
+- `PASS H.2 reading 5: status reads undeclared_reads 0`
+- `PASS H.3 reading 1` to `reading 3`, word for word as at H.2, after the reboot
+- `PASS H.3 reading 4: no sandbox outlives a reboot: each instance was started again once, at the next generation, for the node's restart: 5 of 5`
+- `PASS H.3 reading 5: status reads undeclared_reads 0`
+- `PASS H.3d after the reboot the workload digest runs again as ...-0000000002 (it was ...-0000000001), from the cache release 11's agent filled; pulled again: 0`
+- `PASS H.3 after the reboot every instance runs with no command but reads, check passes and the count goes on: 4 -> 6; the page answered 11 s after the kernel's start; images pulled again: 0`
+- `PASS H.4 after the agent's restart every instance runs (5 kept their execution and start, 0 started again), check passes and the count goes on: 6 -> 8`
+- `PASS H.5 the recovery drill: backup.sh, then restore-drill.sh on it, rc 0`
+- `the machine is clean again`, `PASS raise-rehearsal: release 11 to 12 under data, a reboot, an agent restart and a drill, with no manual step, in 108 s`
+
+What up printed about the store, word for word: `the new build opens the stand's store: no raise`. The server's plan at its first start under release 12, from its journal, is the one this plan expects: `workload` gains `cut_off`, `node_session` gains two fields, R0118 new, R0117 reworded, two controllers' declarations changed, no new kind:
+
+```text
+release 12 brings this store forward from cluster version 11, in one finalize entry that adds 0 schema objects. The plan:
+  ~ kind workload revision 1 -> 2
+    + cut_off (field 40): enum, default "stay"
+    ~ diagnosis R0117: reworded
+    + diagnosis R0118
+  ~ kind node_session revision 1 -> 2
+    + mesh_key (field 9): string, default ""
+    + mesh_endpoint (field 10): string, default ""
+  ~ controller instances: its declaration changes in reads
+      reads: + workload [cut_off] by self
+  ~ controller diagnoses: its declaration changes in diagnoses, reads
+      diagnoses: + R0118
+      reads: + workload [cut_off] by self
+  cluster version 11 -> 12
+finalize written at index 1.43: cluster version 12
+```
+
+- **The instances through the raise.** All five (page, pg, pg-backup, app, digest) kept their execution (generation 1), sandbox pid and creation time. The release 11 agent kept its session to the new server at protocol 15 (`welcomed 1.5.1, protocol 15`, then `welcomed 1.6.1, protocol 15`). The install then restarted it as release 12's agent: `welcomed 1.8.1, protocol 16` and `took back 5 running, 0 exited, 0 dropped, 0 orphans removed`.
+- **Read once: the path on a machine with no wireguard-tools.** `wireguard-tools is not installed; wg is not on the PATH`. The release 12 agent's lines about the path at its first start, word for word (the key is the test machine's, now gone):
+  - `path: made the node's WireGuard key /var/lib/nextgen/agent/path.key, mode 0600; public key <the key>`
+  - `path: the hello publishes no key, so this node has no path to another node: wg is not on the agent's PATH: install the wireguard-tools package (install node and install --join do) and restart the agent`
+
+  After the reboot it logged the second line alone: the key was read, not made.
+- **After the reboot.** The agent logged `new boot: dropped 5 executions from the previous boot (node restarted)` and `welcomed 1.9.1, protocol 16`. The instances controller's last decision for each reads `execution 1 lost: node node-1 restarted (session 1.9.1); restart at once as generation 2`.
+- **The drill.** The backup did not leave the machine, because the stand sets no repository, and backup.sh says so.
+
+### What changed in the script
+
+- A helper `path` in the root script: the exit of `ip link show nextgen-wg`, of `nft list table inet nextgen-path` (or that there is no nft to ask, which fails the reading), and the count of UDP sockets on 51820 from `ss -Huan`.
+- A function `readings`, called after H.2's two lines and again after the reboot, printing five PASS or FAIL lines. The fourth at H.2 is compare's output made a check: every instance kept, or the ones started again named with the decision's reason. The fourth at H.3 is what a reboot allows: each instance started again once, at the next generation, with the last decision naming the node's restart. A failure counts in `FAILS` and does not stop the run, as H.2's own lines do.
+- At H.2, printed once and not checked: whether wireguard-tools is installed and where `wg` is, and the agent's `path:` lines since the raise. At H.3: the agent's `path:` lines since the boot, and compare from H.2 to H.3.
+- The header says all of this. The expectations held as they were: `controllers` lists ten under release 12, which adds no controller. No line was weakened or removed.
+
+### Differences from the brief
+
+- The brief's fourth reading, "every instance keeps its execution and start time", cannot hold through a reboot. At H.3 it is read as each instance started again once, for the node's restart, and for nothing else.
+- No break: the brief says this is a run.
+
+### Found
+
+- **A release 12 agent writes `path.key` on the standing install's machine** at its first start, mode 0600, with or without wireguard-tools. That is as built and as N.0 shows, but item 2 of "What the standing install needs" says "Nothing new on its machine": the one new thing is that file. It publishes nothing: with no `wg` the hello carries no key.
+- Nothing in the code needs a fix from this run.
+
+### Limits
+
+- One run. The machine had 2 GiB, not the standing install's 4 GiB. amd64 only. No household app beyond the stand's own and the digest workload.
+- Not read: `node_session`'s `mesh_key` and `mesh_endpoint` on the raised store (expected empty, since the hello carried no key). Not run: the same with wireguard-tools installed, where the key is published once and the endpoint stays empty.
+- The readings are taken after the raise and after the reboot, not after the agent's restart (H.4).
+
+### Assumptions, each new: for the owner to overturn
+
+1. **The fourth reading after the reboot is "started again once, at the next generation, for the node's restart"** (code, in the script).
+2. **A machine with no nft fails the second reading,** since nothing could be asked (code, in the script).
+
+### For the ADRs and `CONTEXT.md`
+
+- ADR 0020, first build: "Release 12 brought a release 11 stand forward on a real node with no wireguard-tools, in one finalize entry that adds no schema object. No instance was started again, and the node made no device, no table and no socket for the path between nodes, before and after a reboot."
+- `CONTEXT.md`: no new term.
+
+### Invariants the run shows
+
+1. **A raise keeps the data.** The count goes on through the raise, the reboot and the agent's restart.
+2. **On a real node, a raise starts no instance again** when no declaration changed.
+3. **A node with no peer makes nothing of the path,** on a raised store as on a fresh one, and after a reboot.
+4. **The raised store backs up and restores.**
+
+### The feature-table sentence
+
+"One script rehearses the standing install's raise from release 11 to release 12 on a test machine. The store is brought forward in one finalize entry, Postgres's data are kept, no instance is started again, and the node makes no device, table or socket for the path between nodes. After a reboot and an agent restart, every instance is back with no manual step."

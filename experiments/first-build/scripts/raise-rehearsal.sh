@@ -29,10 +29,17 @@
 #        server's plan (one finalize entry); check passes, and the count goes on; which instances
 #        kept their execution and start and which were started again, with the decision's
 #        reason; the cluster version is this release's; `controllers` lists ten; no undeclared
-#        read
+#        read. Read once, not checked: whether wireguard-tools is on the machine, and the agent's
+#        lines about the path since the raise, word for word. Then the five readings
+#        (plans/release-12.md, "What the standing install needs"), each a PASS or FAIL line of its
+#        own: `ip link show nextgen-wg` fails; `nft list table inet nextgen-path` fails; no UDP
+#        socket on 51820; every instance kept its execution and start through the raise, or the
+#        ones that did not are named with the decision's reason; `status` reads undeclared_reads 0
 #   H.3  the machine rebooted; once ssh answers, reads only: every instance runs, check --wait
 #        passes and the count goes on; the agent's log lines about images since the boot; the
-#        seconds from the kernel's start to the page's first 200
+#        seconds from the kernel's start to the page's first 200. The five readings again, the
+#        fourth as a reboot allows: no sandbox outlives the boot, so each instance was started
+#        again once, at the next generation, and the decision's reason names the node's restart
 #  H.3d  the agent's lines about the digest image after the boot, word for word: digest runs
 #        again from the old agent's cache; a refusal stops the script there
 #   H.4  the agent's unit restarted alone: the instances run, each with the execution and start
@@ -110,6 +117,20 @@ inst() {
 		printf "%s %s %s\n" "$w" "$e" "${s:-- - absent}"
 	done
 }
+# path: what the machine holds of the path between nodes: the exit of `ip link show` for the
+# device, of `nft list table` for the table (nonft with no nft to ask), and the UDP sockets on
+# the port.
+path() {
+	ip link show nextgen-wg >/dev/null 2>&1
+	echo "link $?"
+	if command -v nft >/dev/null; then
+		nft list table inet nextgen-path >/dev/null 2>&1
+		echo "table $?"
+	else
+		echo "table nonft"
+	fi
+	echo "udp $(ss -Huan "sport = :51820" | grep -c .)"
+}
 '
 root() { on 'sudo -n bash -s' <<<"$HELP$1"; }
 stand() { # stand TREE ARGS: home-stand.sh from TREE, with the machine and folder checked first
@@ -158,6 +179,45 @@ res() { # COND; res $? ID WHAT: a PASS or FAIL line from the condition's status,
 }
 count() { cat "$LD/last-count" 2>/dev/null; }
 cv() { root 'nx status --field cluster_version'; }
+gen() { local g=${1##*-}; [ -n "$g" ] && [ "$g" != "$1" ] && printf '%d' "$((10#$g))"; }
+# readings PART CMP BEFORE AFTER: the five readings of plans/release-12.md, "What the standing
+# install needs", each a line of its own. CMP is compare's output from BEFORE to AFTER. At H.2
+# the fourth asks that every instance kept its execution and start; at H.3, after a reboot that
+# no sandbox outlives, that each was started again once, at the next generation, for the node's
+# restart.
+readings() {
+	local p=$1 cmp=$2 before=$3 after=$4 r ln tb ud ur n k bad w e0 e1
+	r=$(root path)
+	ln=$(awk '$1 == "link" { print $2 }' <<<"$r") tb=$(awk '$1 == "table" { print $2 }' <<<"$r") ud=$(awk '$1 == "udp" { print $2 }' <<<"$r")
+	[ -n "$ln" ] && [ "$ln" != 0 ]
+	res $? "$p" "reading 1: ip link show nextgen-wg fails (exit ${ln:-?}): the machine has no device nextgen-wg"
+	[ -n "$tb" ] && [ "$tb" != 0 ] && [ "$tb" != nonft ]
+	res $? "$p" "reading 2: nft list table inet nextgen-path fails (exit ${tb:-?}): the machine has no table nextgen-path"
+	[ "$ud" = 0 ]
+	res $? "$p" "reading 3: no UDP socket on port 51820 (ss -uan lists ${ud:-?})"
+	n=$(grep -c . "$before")
+	if [ "$p" = H.2 ]; then
+		k=$(grep -c ': kept execution' "$cmp")
+		bad=$(grep 'started again' "$cmp" | sed 's/^ *//' | tr '\n' ';')
+		[ "$k" = "$n" ] && [ -z "$bad" ]
+		res $? "$p" "reading 4: every instance kept its execution and start through the raise: $k of $n kept${bad:+; started again: $bad}"
+	else
+		k=0 bad=""
+		while read -r w e0 _; do
+			e1=$(awk -v w="$w" '$1 == w { print $2 }' "$after")
+			if grep -q "^   $w: started again: .*node .* restarted" "$cmp" && [ -n "$(gen "$e0")" ] && [ "$(gen "$e1")" = "$(($(gen "$e0") + 1))" ]; then
+				k=$((k + 1))
+			else
+				bad="$bad $w"
+			fi
+		done <"$before"
+		[ "$k" = "$n" ]
+		res $? "$p" "reading 4: no sandbox outlives a reboot: each instance was started again once, at the next generation, for the node's restart: $k of $n${bad:+; not so:$bad}"
+	fi
+	ur=$(root 'nx status --field undeclared_reads')
+	[ "$ur" = 0 ]
+	res $? "$p" "reading 5: status reads undeclared_reads ${ur:-?}"
+}
 
 # ---- H.1 the stand at the old release ----------------------------------------------------
 say "== H.1 home-stand.sh up from release $RO"
@@ -234,6 +294,13 @@ ur=$(root 'nx status --field undeclared_reads')
 res $? H.2 "up from release $RN brought the store forward in $nfin finalize entry, and check passes with the count gone on: $C1 -> $C2"
 [ "$V2" = "$RN" ] && [ "$ctl" = 10 ] && [ "$ur" = 0 ]
 res $? H.2 "the cluster version is $RN (got $V2); controllers lists $ctl; undeclared reads $ur; every instance runs ($(grep -c 'kept' "$W/cmp2") kept, $(grep -c 'started again' "$W/cmp2") started again)"
+say "-- read once: wireguard-tools on the machine, and the agent's lines about the path since the raise, word for word:"
+root 'if dpkg -s wireguard-tools >/dev/null 2>&1; then echo "wireguard-tools is installed; wg is $(command -v wg || echo "not on the PATH")"; else echo "wireguard-tools is not installed; wg is $(command -v wg || echo "not on the PATH")"; fi' 2>&1 | sed 's/^/   /'
+root "journalctl -u nextgen-agent --since '$SINCE' --no-pager -o cat" >"$W/agent-h2.log" 2>&1
+grep -E '(^|[^a-z])path: ' "$W/agent-h2.log" | hide | sed 's/^/   agent: /'
+grep -qE '(^|[^a-z])path: ' "$W/agent-h2.log" || say "   agent: no line about the path since the raise"
+say "-- the five readings after the raise, before the reboot:"
+readings H.2 "$W/cmp2" "$W/inst1" "$W/inst2"
 
 # ---- H.3 a reboot ------------------------------------------------------------------------
 say "== H.3 the machine rebooted; after it, reads only"
@@ -270,6 +337,13 @@ say "-- H.3d the release $RN agent's lines about the image $DREF and the workloa
 DEID3=$(awk '$1 == "digest" { print $2 }' "$W/inst3")
 grep -E "busybox@|$DIGEST_HEX|$DEID3" "$W/agent-h3.log" | hide | sed 's/^/   /' | tee "$W/digest-h3"
 grep -qiE 'refus|could not' "$W/digest-h3" && stop "H.3d the release $RN agent refused the image declared by digest"
+say "-- the agent's lines about the path since the boot, word for word:"
+grep -E '(^|[^a-z])path: ' "$W/agent-h3.log" | hide | sed 's/^/   agent: /'
+grep -qE '(^|[^a-z])path: ' "$W/agent-h3.log" || say "   agent: no line about the path since the boot"
+say "-- the instances, before and after the reboot:"
+compare "$W/inst2" "$W/inst3" | tee "$W/cmp3"
+say "-- the five readings after the reboot:"
+readings H.3 "$W/cmp3" "$W/inst2" "$W/inst3"
 dpull=$(grep -c 'pulled it again' "$W/digest-h3")
 [ -n "$DEID3" ] && [ "$DEID3" != "$DEID" ] && grep -q '^digest .* running$' "$W/inst3"
 res $? H.3d "after the reboot the workload digest runs again as $DEID3 (it was $DEID), from the cache release $RO's agent filled; pulled again: $dpull"

@@ -214,7 +214,7 @@ It prints `hello`.
 
 This is not part of the path above, and the measurement does not count it. Read its limits first: a second machine is room for workloads, and today it is fit for few.
 
-- Both machines need the same bundle, of release 11 or later. Release 10's bundle has no `install node`. With release 11's bundle nothing between the machines is wired. Release 12 is open, and its build wires a path between them, as below.
+- Both machines need the same bundle, of release 11 or later. Release 10's bundle has no `install node`. With release 11's bundle nothing between the machines is wired. Release 12's build wires a path between them, as below.
 - The second machine runs Ubuntu 24.04 on the cluster's architecture, and must reach the first machine directly, on TCP port 7643. With release 12, each machine must also reach the other on UDP port 51820.
 - It is not a copy of the cluster. The control plane, the store and the gateway stay on the first machine: when it stops, nothing answers, with one node or with two.
 

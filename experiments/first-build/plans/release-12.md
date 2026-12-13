@@ -6,6 +6,8 @@ This plan was written on 12 December 2026 at commit `4932ecf`: release 11, open,
 
 Release 12 opens once the standing install has taken release 11 ([release-11.md](release-11.md), Part 3). Until then none of it lands.
 
+**Release 12 is closed.** The standing install took it on 13 December 2026 with its store kept, so its seed and node protocol 16 no longer change; what a later fix corrects in its code is a change, not a release. The raise and the start that refused during it are in the last build logs below. What follows it is [release-13.md](release-13.md).
+
 ## What is there today, checked against the code
 
 | What | Where | Fact |

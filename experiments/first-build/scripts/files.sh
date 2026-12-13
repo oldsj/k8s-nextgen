@@ -51,7 +51,8 @@
 #     "file PATH: B bytes, sha256 H, mode M, owner O", and for a changed file "file PATH:
 #     changed, B -> B2 bytes, sha256 H -> H2"; the field's own line shows no content;
 #   - each refusal "error[P0104] NAME.files[I].FIELD ..." or "error[P0104] NAME.files ...";
-#   - plan's "frame: ..." line under a workload and "warning[R0115]: ..."; the server's line
+#   - plan's "frame: ..." line under a workload, "frame: a node below protocol 15 is sent each
+#     stored file inline, as base64: ..." and "warning[R0115]: ..."; the server's line
 #     "the declared files of NAME/0 were not sent";
 #   - the fake node's line "file NAME/0 generation G: PATH B bytes sha256 H mode M user U" and
 #     "secret NAME/0 generation G: declared-files version 0: not sent: ..."; at protocol 15 its
@@ -242,6 +243,20 @@ inlog() {
 }
 sha256f() {
 	if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -c1-64; else shasum -a 256 "$1" | cut -c1-64; fi
+}
+# still_index: the store's last index in B4, once two reads 3 s apart are equal: a step that
+# shows a refusal wrote nothing by an unmoved index waits for the controllers' decisions on
+# earlier steps first (an outcome that converges, a certificate's diagnosis).
+still_index() {
+	B4=
+	for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+		nx 0 status --field last
+		[ "$OUT" = "$B4" ] && return 0
+		B4=$OUT
+		sleep 3
+	done
+	nx 0 status --field last
+	B4=$OUT
 }
 apply_ok() { # apply_ok FILE: apply in tenant files; the commit's index in IDX
 	nx 0 apply -f "$1" --tenant files
@@ -623,8 +638,7 @@ if [ "$MODE" = fake ]; then
 	say "PASS old agent: a session of version 11 is sent no file, and in their place a secret delivery whose error every agent since version 7 refuses to start with (R0109 on a real agent; the fake node does not refuse it)"
 
 	step "1.2.4 Each refusal at plan, with its field named; the store's index does not move"
-	nx 0 status --field last
-	B4=$OUT
+	still_index # the controllers may still be deciding for the steps before
 	for c in relative:files[0].path dotdot:files[0].path twice:files[1].path secret:files[0].path hosts:files[0].path \
 		mount:files[0].path beneath:files[0].path both:files[0].text neither:files[0].text badb64:files[0].base64 \
 		count:files bytes:files mode:files[0].mode user2g:files[0].user; do
@@ -677,8 +691,9 @@ if [ "$MODE" = fake ]; then
 	py cap cap6 >"$WORK/cap6.json"
 	nx 0 plan -f "$WORK/cap6.json" --tenant files
 	need "frame: its files add " "the plan of a sixth workload at the cap"
-	need "its node is chosen after plan, and on node $NODE they would not fit beside the files there" "the plan of a sixth workload at the cap"
-	need "warning[R0115]: workload cap6's declared files fit beside the declared files of no node now ($NODE)" "the plan of a sixth workload at the cap"
+	# Plan cannot tell that this node is held to 14: what it says of R0115 here is checked
+	# beside the twenty-five pages on a node at 15, after them ("F2 Plan's R0115 warning").
+	say "$OUT" >"$WORK/cap6.plan"
 	say "$OUT" | grep -E 'frame:|warning\[R0115\]' | cut -c1-250 | sed 's/^/   /'
 	L0=$(wc -l <"$A.out")
 	S0=$(wc -l <"$D.err")
@@ -704,7 +719,7 @@ if [ "$MODE" = fake ]; then
 		[ "$SECONDS" -ge "$END" ] && fail "cap6's R0115 did not end after cap1 went: $G"
 		sleep 0.3
 	done
-	say "PASS frame: five workloads at the cap (512 KiB each, about 699 KB as base64) run with their files on one node; plan of a sixth warns R0115 that its files fit beside no node's; applied, the sixth, new to the node, is sent no files and R0115 opens on it at once, while the five keep theirs and open nothing; when one of the five goes, the sixth is sent its files and R0115 ends"
+	say "PASS frame: five workloads at the cap (512 KiB each, about 699 KB as base64) run with their files on one node; plan of a sixth gives its frame line (what it says of R0115 is checked after the twenty-five pages); applied, the sixth, new to the node, is sent no files and R0115 opens on it at once, while the five keep theirs and open nothing; when one of the five goes, the sixth is sent its files and R0115 ends"
 
 	# What the node held to 14 was sent: every file inline, nothing by digest, nothing fetched.
 	tail -n +$((L14 + 1)) "$A.out" | grep -E '^(fetched file content|assignment set version|test ask)' && fail "the node held to 14 was sent a set by digest or fetched a content"
@@ -924,15 +939,7 @@ EOF
 	py page tb2 big size=70000 >"$WORK/tb2.json"
 	# The controllers may still be deciding for the workloads of earlier steps (an outcome that
 	# converges some seconds after its instance is ready): wait until the index stands still.
-	B4=
-	for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-		nx 0 status --field last
-		[ "$OUT" = "$B4" ] && break
-		B4=$OUT
-		sleep 3
-	done
-	nx 0 status --field last
-	B4=$OUT
+	still_index
 	as "$TOKEN_b" 2 plan -f "$WORK/tb2.json" --tenant b
 	need "error[Q0203] tb2.files" "plan past the quota"
 	need "tenant root/b would hold 90000 bytes of file content after this changeset, past its files quota of 65536 (64Ki): it holds 20000 now, and this changeset stores 70000 new and removes 0" "plan past the quota"
@@ -944,8 +951,7 @@ EOF
 	say "PASS a changeset that passes the tenant's files quota is refused, Q0203, and writes nothing (tenant b at 64Ki holding 20000 bytes, asked 70000 more; plan and apply refused; the index stays $B4)"
 
 	step "F1 A person's put or delete of a file_content is refused, P0409"
-	nx 0 status --field last
-	B4=$OUT
+	still_index
 	printf '{"changes":[{"op":"put","kind":"file_content","name":"c1","fields":{"sha256":"%s","size":13,"text":"shared by two"}}]}' "$SH" >"$WORK/c-put.json"
 	nx 2 plan -f "$WORK/c-put.json" --tenant files
 	need "error[P0409] c1:" "a put of a file_content"
@@ -1176,12 +1182,16 @@ EOF
 	printf '{"changes":[{"op":"put","kind":"tenant","name":"f","fields":{"description":"made by scripts/files.sh"}}]}' >"$WORK/f.json"
 	nx 0 apply -f "$WORK/f.json" --tenant root
 	: >"$WORK/f2.sums" # NAME CONTENT SHA256 BYTES, for each page
-	W115=0 # applies whose plan warned R0115: admission counts every node's files as inline
+	W115=0 L115=0 # applies whose plan warned R0115, and whose plan said a node below 15 may open it
 	for i in $(seq 1 25); do
 		py page "p$i" v1 >"$WORK/p$i.json"
+		# Plan prints the lines under a workload, and apply only the warnings.
+		nx 0 plan -f "$WORK/p$i.json" --tenant f
+		P=$OUT
+		has "frame: a node below protocol 15 is sent each stored file inline" && L115=$((L115 + 1))
 		nx 0 apply -f "$WORK/p$i.json" --tenant f
 		need committed "apply of p$i"
-		has "warning[R0115]" && W115=$((W115 + 1))
+		case $P$OUT in *"warning[R0115]"*) W115=$((W115 + 1)) ;; esac
 		say "p$i $(py cnames "$WORK/p$i.json")" >>"$WORK/f2.sums"
 	done
 	for i in $(seq 1 25); do conv_f "p$i" 1; done
@@ -1199,8 +1209,22 @@ EOF
 	NS=$(slog | grep -c "node $NODE: file content sha256 [0-9a-f]* sent, 204800 bytes, for instance ")
 	[ "$NF" = 25 ] && [ "$NS" = 25 ] || fail "the fake node fetched $NF contents and the server sent $NS, want 25 each"
 	say "   $SET"
-	say "   plan warned R0115 for $W115 of the 25 applies: admission's count of a node's set (frameLines) takes every file as inline, whatever the node speaks"
 	say "PASS twenty-five pages of 200 KiB run on one fake node at version 15: every file is delivered, no R0115, and the assignment set encodes to under 64 KiB (the set of 25 files by digest is $SB bytes as sent, for 5120000 bytes of content; each page's file printed by the fake node with the size and digest computed here; 25 contents fetched, 25 sent)"
+
+	step "F2 Plan's R0115 warning: none for the twenty-five pages at 15; a line, not a warning, for a node below 15"
+	# Plan counts a node's set as a node at 15 is sent it (admission's frameLines): a stored file
+	# by its digest. Which protocol a node speaks is its session's, not the store's, so plan
+	# cannot tell the node held to 14 of the frame step from this one at 15. Where only the set
+	# as a node below 15 is sent it would pass the frame, it says so in a line under the workload.
+	[ "$W115" = 0 ] || fail "plan warned R0115 for $W115 of the 25 applies of pages on a node at version 15, where the session opened none and sent every file by digest"
+	[ "$L115" -gt 0 ] || fail "no plan of the 25 pages said that a node below protocol 15 would be sent their files inline, past the frame"
+	OUT=$(cat "$WORK/cap6.plan")
+	has "warning[R0115]" && fail "the plan of the sixth workload at the cap, in the frame step, warns R0115: $OUT"
+	need "frame: a node below protocol 15 is sent each stored file inline, as base64: there its files add " "the plan of the sixth workload at the cap, in the frame step"
+	need "and on node $NODE they would not fit beside the files there, so R0115 may open on it; plan cannot tell which protocol a node speaks" "the plan of the sixth workload at the cap, in the frame step"
+	say "   the 25 pages: no R0115 warning; the line for a node below 15 in $L115 of the 25 plans"
+	say "   cap6: $(say "$OUT" | grep -F 'frame: a node below protocol 15' | sed 's/^ *//' | cut -c1-230)"
+	say "PASS plan warns of R0115 for no apply of the twenty-five pages on a node at version 15, and for the sixth workload at the cap on a node held to 14 says in a line, not a warning, that a node below 15 is sent its files inline and may open R0115: plan cannot tell a node's protocol, so the pages' plans say the same once those placed would pass the frame inline ($L115 of the 25 plans)"
 
 	step "F2 Each content is sent to the node once, however many sets carry its digest"
 	# p1 to p5 restarted twice by another field, and q1, which declares p1's file: each new set

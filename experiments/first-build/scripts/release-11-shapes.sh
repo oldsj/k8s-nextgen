@@ -120,11 +120,23 @@ py() { python3 -I "$WORK/shapes.py" "$@"; }
 filelines() { awk -v n="$1" '/welcomed /{ s++ } s == n && /^file filed\/0 /' "$WORK/fake.log"; }
 entries_of() { "$BIN" log read --dir "$1" --from 1 | grep '"entry":' | sed 's/"term":[0-9]*,//'; }
 tree_sum() { (cd "$1" && find . -type f | LC_ALL=C sort | xargs shasum -a 256) | shasum -a 256; }
+# still_index: the store's last index in OUT, once two reads 3 s apart are equal (at most 45 s,
+# then the last read): a controller's decision on an earlier step may land late.
+still_index() {
+	local a="" n
+	for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+		nx 0 status --field last
+		[ "$OUT" = "$a" ] && return 0
+		a=$OUT
+		sleep 3
+	done
+	nx 0 status --field last
+}
 # refused FILE TENANT CODE AT WHAT: plan and apply of FILE are refused with CODE at AT (NAME
 # or NAME.FIELD), and the store's index does not move.
 refused() {
 	local b4
-	nx 0 status --field last
+	still_index
 	b4=$OUT
 	nx 2 plan -f "$1" --tenant "$2"
 	need "error[$3] $4" "plan of $5"
@@ -387,7 +399,7 @@ step "4 Each shape that is declared and not built is refused at plan, by name"
 start "$D"
 py tenant a >"$WORK/tenant-a.json"
 nx 0 apply -f "$WORK/tenant-a.json" --tenant root
-nx 0 status --field last
+still_index
 B4=$OUT
 py content c1 >"$WORK/c.json" && refused "$WORK/c.json" a P0409 "c1:" "a person's put of a file_content"
 py filed w1 '{"content":"c1"}' >"$WORK/c.json" && refused "$WORK/c.json" a P0409 "w1.files[0].content:" "a declared file that sets content"

@@ -63,7 +63,7 @@ need committed "a's route to app.a.test.example"
 pass G3.1 "a is given a.test.example; a routes app.a.test.example"
 
 step "G3.2 b routes under a's name"
-I0=$(index)
+I0=$(index_still)
 g3route g3-steal app2.a.test.example
 as "$WRITER_b" 2 apply -f "$WORK/g3-steal.json" --tenant b
 need "error[R0217] g3-steal.host: app2.a.test.example is under a.test.example, which is given to tenant root/a" "b's route under a's name"
@@ -86,7 +86,7 @@ need committed "b's route to app.free.test.example"
 pass G3.4 "a tenant given nothing routes a free host, as before"
 
 step "G3.5 giving b a name a's live route sits under"
-I0=$(index)
+I0=$(index_still)
 nx 2 apply -f "$(g3names b '["test.example"]')" --tenant root
 need "error[R0220] b.hostnames[0]: route g3-app of tenant root/a is live under test.example" "the root giving b test.example"
 [ "$(index)" = "$I0" ] || fail "the refused names moved the index from $I0"
@@ -129,7 +129,7 @@ pass G3.6 "b is refused a domain, a gateway and the host a already routes (P0209
 g3tenant() { put_json "$1" '{"changes":[{"op":"put","kind":"tenant","name":"'"$2"'","fields":{"description":"made by scripts/two-tenants.d/30-names.sh","hostnames":'"$3"'}}]}'; }
 
 step "G3.7 b's child given a name that overlaps one given to a"
-I0=$(index)
+I0=$(index_still)
 as "$WRITER_b" 2 apply -f "$(g3tenant g3-bkid-under g3-bkid '["z.a.test.example"]')" --tenant b
 need "error[R0219] g3-bkid.hostnames[0]: z.a.test.example overlaps a name given to another tenant" "b's child given a name under a's"
 for x in root/a g3-kid g3-app kid.a.test.example; do lacks "$x" "b's child given a name under a's"; done
@@ -163,7 +163,7 @@ say "  the same tenant given low.a.test.example: committed"
 pass G3.8 "a tenant below a child given no names is held to a's names, the nearest named tenant above it"
 
 step "G3.9 narrowing or taking back a's names while tenants below a hold names under them"
-I0=$(index)
+I0=$(index_still)
 nx 2 apply -f "$(g3names a '["app.a.test.example"]')" --tenant root
 need "error[R0219] a.hostnames: tenant root/a/g3-kid holds kid.a.test.example, which would be under none of the names given to tenant root/a" "the root narrowing a's names"
 need "tenant root/a/g3-mid/g3-low holds low.a.test.example" "the root narrowing a's names"

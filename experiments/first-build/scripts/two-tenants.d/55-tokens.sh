@@ -300,7 +300,7 @@ say "rae gets c2-log, reads its history and its output"
 printf 'c2-value' >"$WORK/c2-value"
 NEXTGEN_TOKEN=$TOKEN_root "$BIN" secret set c2-key --tenant a --dir "$D" <"$WORK/c2-value" >"$WORK/c2-key.out" 2>&1 || fail "the owner's secret set c2-key in a: $(cat "$WORK/c2-key.out")"
 printf 'C2=1\n' >"$WORK/c2-env"
-I0=$(index)
+I0=$(index_still)
 N=0
 while IFS= read -r op; do
 	[ -n "$op" ] || continue

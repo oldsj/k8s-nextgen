@@ -48,6 +48,8 @@
 #   has TEXT; need TEXT [WHAT]; lacks TEXT [WHAT]   about OUT
 #   put_json NAME JSON      writes JSON to $WORK/NAME.json and prints that path
 #   index                   the store's last index (status --field last, as the owner)
+#   index_still             the same, once it has stood still for 3 s: read it so before a
+#                           refusal that must not move it
 #   bgpid PID               a background process the frame stops at the end
 #   BIN, D (the server's directory), WORK, TOK (the token file), ROOT, NODE, ADDR (host:port)
 # Its header says what it shows, in lines of this form, which may repeat:
@@ -194,6 +196,19 @@ index() {
 	local o
 	o=$(NEXTGEN_TOKEN=$TOKEN_root "$BIN" status --field last --dir "$D" 2>&1) || fail "status --field last: $o"
 	say "$o"
+}
+# index_still: the store's last index once two reads 3 s apart are equal (at most 45 s, then the
+# last read). A step that shows a refusal wrote nothing by an unmoved index reads it so: a
+# controller's decision on an earlier step, a certificate's diagnosis say, may land late.
+index_still() {
+	local a="" b n
+	for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+		b=$(index)
+		[ "$a" = "$b" ] && { say "$b"; return 0; }
+		a=$b
+		sleep 3
+	done
+	index
 }
 
 if [ -z "${NEXTGEN:-}" ]; then

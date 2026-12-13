@@ -137,7 +137,7 @@ Plan keeps today's lines under a workload: each file's path, size, SHA-256, mode
 
 Options not taken for the quota: none (the store's disk is then bounded only by the write budget's rate); a fixed figure in code (a second release to make it a field); the memory quota's tree, where the nearest tenant with a quota holds the sum of those below. The tree is the model two tenants built; it is more code than a prototype's file quota needs, and it is the choice to make if the owner wants one rule for both.
 
-Cost: a parent that makes many child tenants gives each 64 MiB.
+Cost: a tenant that makes a child sets the child's files quota, up to 1 GiB, whatever its own: a tenant at files 0 made a child at 1Gi with its own token and stored bytes there. A tenant cannot raise its own quota (A0101), and a child given none holds the default, 64 MiB. The files quota does not bound a tenant that makes a child; to bound it, the quota would be counted down the tree as the memory quota is: not built.
 
 #### 9. A node is sent digests and asks for what it lacks: node protocol 15. **Design.**
 
@@ -1300,3 +1300,104 @@ On a first real run, look first at four things:
 ### The feature-table sentence
 
 Release 11's node fetches each stored file by digest once, checks it before writing it to a folder of its tenant that only root reaches, starts from that copy after a restart, removes what its set no longer uses, and names the cluster's root key when backups do not open. Built, and not yet run on a real node.
+
+## Build log: tidy2
+
+Three small points from the checks of release 11. Plan's R0115 warning counts a node's set as a node at protocol 15 is sent it, and says in a line when only a node below 15 would pass the frame. Steps that show a refusal wrote nothing by an unmoved index wait until the index stands still. Decision 8's cost sentence says what a tenant that makes a child can do with the files quota.
+
+### What was built
+
+- **Plan's count of a node's frame** (`frameLines`, `internal/admission/files.go`). It counts a node's set twice. First as a node at 15 is sent it: a stored file by its digest and size, a file stored inline since release 10 as base64 (`filesSentAt15`). Then as a node below 15 is sent it: every file as base64 (`view.FilesSent`, as before). The changeset's own files are counted at 15 as the turn will store them (`asStored`), on a store that has the kind `file_content`, since plan runs before the turn stores them. A node's placed files are read by `nodeFiles`, the walk of `view.NodeFilesSent` keeping the files.
+  - The warning, `warning[R0115]`, is given on the count at 15, in the same words as before. No node is sent less than that, so it holds whatever the node speaks.
+  - When the count at 15 fits and the count below 15 does not, plan prints one more line under the workload, not a warning: `frame: a node below protocol 15 is sent each stored file inline, as base64: there its files add N bytes, and on node X they would not fit beside the files there, so R0115 may open on it; plan cannot tell which protocol a node speaks`. For a workload that runs now the line names the node's total and the workloads whose files would be withheld.
+  - The frame line under each workload now says its bytes are counted "as a node at protocol 15 is sent them". A workload at the cap adds 160 bytes there, where it added 699,111.
+- **What plan can know, and what was chosen.** A node's protocol is agreed in its session's hello and lives in the session registry. The store does not record it: `node_session` holds the agent's name, which the fake node sends the same at 14 and at 15. Plan reads only the store, so it cannot tell a node held to 14 from one at 15, and cannot say "this node is below 15". The line is printed for any node where the count below 15 passes the frame. It is a line and not a warning because a node below 15 is the exception at release 11: an agent of release 10 during a raise, or a fake node held to 14.
+- **`scripts/files.sh`**:
+  - the frame step keeps its check of the frame line and keeps the plan of the sixth workload at the cap, `cap6`, in a file. What plan says of R0115 is checked in the new step;
+  - the 25-pages step runs plan before each apply, since apply prints only the warnings, and counts the plans and applies that warn R0115 and the plans with the line for a node below 15;
+  - a new step right after it, "F2 Plan's R0115 warning", checks that no plan or apply of the 25 pages warned R0115, that at least one plan gave the line, and that `cap6`'s plan gives the line naming the node and no warning;
+  - the race fix, below.
+- **The race** (point 2). A step that shows a refusal wrote nothing compares the store's index before and after. A controller's decision on an earlier step, such as a certificate's diagnosis (R0401), could land between the two reads. Each such step now takes its first index once two reads 3 s apart are equal, giving up after fifteen tries and taking the last read, as `files.sh`'s quota step already did:
+  - `scripts/files.sh`: a helper `still_index`, used by 1.2.4, the files quota step (Q0203, its loop moved into the helper) and the P0409 step;
+  - `scripts/two-tenants.sh`: a helper `index_still` in the frame, listed in its header, used by S1.6 (`two-tenants.d/05-today.sh`), G1.2 (`10-grants.sh`), G2.1, whose first index G2.2 also compares (`20-secrets.sh`), G3.2, G3.5, G3.7 and G3.9 (`30-names.sh`), and G1.3 (`55-tokens.sh`). G1.6 and G1.7 (`10-grants.sh`) read their first index with their own `settle`, which waits for one second still; they now use `index_still`, and their second read is unchanged;
+  - `scripts/release-11-shapes.sh`: a helper `still_index`, used by `refused` and by step 4's own first read;
+  - `scripts/second-place.sh`: no step compares the index to show nothing was written. It reads the index only as a position (`--at`, `--from`), so nothing changed.
+- **Decision 8's cost sentence** (point 3). It said a parent that makes many child tenants gives each 64 MiB. An independent check showed a tenant at files 0 made a child at 1Gi with its own token and stored bytes there. The sentence now says so, and that the files quota does not bound a tenant that makes a child: to bound it, the quota would be counted down the tree as the memory quota is, which is not built. Nothing else in the decision changed.
+
+Files: `internal/admission/files.go`; `scripts/files.sh`, `scripts/two-tenants.sh`, `scripts/two-tenants.d/05-today.sh`, `10-grants.sh`, `20-secrets.sh`, `30-names.sh`, `55-tokens.sh`, `scripts/release-11-shapes.sh`; this plan.
+
+### Differences from the brief, and why
+
+- **The PASS line says what plan can do, not that it tells the two nodes apart.** The brief's line was "for the sixth workload at the cap on a node held to 14", or, if plan cannot tell the node's version, the wording built. It cannot, so the line says plan gives the sixth workload the line for a node below 15, not a warning, and gives the same line to 10 of the 25 pages' plans on the node at 15.
+- **The frame step's plan checks moved to the new step.** The frame step checked that plan of `cap6` warned R0115. That is no longer true by design. The check is now the new step's, in its new form, so that the old count back fails the new step, which names the count of false warnings. The frame step's PASS line says where the check went.
+- **The 25-pages step runs plan as well as apply.** Apply prints the warnings and not the lines under a workload, so the line for a node below 15 is seen only in plan.
+- **The race fix touched the step files under `scripts/two-tenants.d/`.** The brief named `scripts/two-tenants.sh`. Its steps, G3.7 among them, live in those files. Only the first index read of each step changed.
+- **Found while building:** the changeset's own files are still inline when plan counts the frame, since the turn stores them after plan's checks. The first build counted them inline at 15 and so said `cap6` added 699,111 bytes at 15. They are now counted as stored.
+
+### Shortcuts
+
+- `nodeFiles` repeats the walk of `view.NodeFilesSent`, which this slice could not change. `view.NodeFilesSent` now has no caller.
+- The count at 15 is `view.FilesSent` less each stored file's base64, plus its digest's JSON. It matches the session's set at 15 for a stored file whose name and size are valid.
+- A refusal's step proves nothing was written by an index that stood still for 3 s, not by reading what was written. A decision that lands later, inside the step, would still fail it. A step could instead read `log read --from` its first index and find no entry by the refused actor; no step was rewritten so.
+- Each changed read waits at least 3 s, so the three scripts take longer.
+
+### Pins
+
+Unmoved. `nextgen debug seed --check` printed `ok sha256:04761b6dd2ef084b9797543418953cf0d5d3c3da5fcb53c145fe886491434226` and `nextgen debug protocol --check` printed `ok sha256:9d95bb373a5fc0877a71155c45610d7b56e34f99cbe53d6257641b92d37d881d`.
+
+### Results
+
+`scripts/precheck.sh scripts/files.sh fake`, with `NEXTGEN` unset, on a laptop: build, vet, imports, `stage1`, `stage1-symlink` and `files` passed, `PRECHECK PASS (logs removed)`. The same script was run once more with `NEXTGEN` set to a binary of this tree, for its lines. The frame step and the new step:
+
+```text
+       frame: its files add 160 bytes to its node's assignment set as a node at protocol 15 is sent them, of the 4128768 bytes one set carries; its node is chosen after plan
+       frame: a node below protocol 15 is sent each stored file inline, as base64: there its files add 699111 bytes, and on node fake-a they would not fit beside the files there, so R0115 may open on it; plan cannot tell which protocol a node speaks
+   cap6: R0115: error[R0115] cap6's declared files are not sent to node fake-a: with them the node's assignment set would encode to 4214798 bytes, past the 4128768 bytes one 4 MiB frame of the node protocol carries
+...
+   the 25 pages: no R0115 warning; the line for a node below 15 in 10 of the 25 plans
+PASS plan warns of R0115 for no apply of the twenty-five pages on a node at version 15, and for the sixth workload at the cap on a node held to 14 says in a line, not a warning, that a node below 15 is sent its files inline and may open R0115: plan cannot tell a node's protocol, so the pages' plans say the same once those placed would pass the frame inline (10 of the 25 plans)
+```
+
+Every other step passed as before, `PASS the fake node steps`.
+
+**The break.** `filesSentAt15` made to return `view.FilesSent`, every file counted inline, in a scratch copy of the tree; `scripts/files.sh fake` with that binary. Every step passed through the 25 pages, the frame step among them, and the new step failed:
+
+```text
+FAIL in step "F2 Plan's R0115 warning: none for the twenty-five pages at 15; a line, not a warning, for a node below 15": plan warned R0115 for 10 of the 25 applies of pages on a node at version 15, where the session opened none and sent every file by digest
+```
+
+The scratch copy was removed. The tree has the count at 15.
+
+`scripts/two-tenants.sh`, with `NEXTGEN` unset, run twice on a laptop. The first two runs, before G1.6 and G1.7 were changed, failed both the same way: `FAIL in step "G1.6 a write held in the queue while its token's line is removed": the index moved from 276 to 279`. The entries were controller decisions: g1-kw's outcome, ready for 1.043 s, which `settle`'s one second missed, and two R0102 outcomes for `s1-crash` at its 60 s, which the new waits before G1.6 moved into the step's window. With G1.6 and G1.7 reading their first index by `index_still`, both runs passed: `two tenants: 24 shown, 5 gaps, 11 listed, of 40 rows`, exit 0, 69 PASS lines each, `PASS G3.7` among them. The five gaps are the rows that need a real node, as before.
+
+`scripts/release-11-shapes.sh`, with `NEXTGEN` set to a binary of this tree: `PASS all steps`; step 4's line, the index staying 7.
+
+`gofmt -l cmd internal` printed nothing.
+
+**Not run here:** a real node or agent; `files.sh`'s real steps; a store before release 11, where plan counts the changeset's files inline at both counts; a workload carried inline from release 10 on a node at 15 near the frame; plan's line for a workload that runs now, on a node that only a node below 15 would find past the frame (the same rule; no step makes it); `scripts/second-place.sh`, unchanged; every script not named here.
+
+### Limits
+
+- **Plan cannot tell which protocol a node speaks.** The line for a node below 15 is printed for every node where that count passes, whatever the node speaks. On a node held to 14 R0115 opens with only that line said, no warning.
+- **The warning still counts declared files alone**, not certificates or secret values, as before.
+- **An index that stood still for 3 s is not proof of nothing written**, as above. A decision on a timer, such as R0102 when a workload has not converged in 60 s, can land inside a step whenever the steps before it take longer; the G1.6 failure above was one.
+
+### Assumptions, each new: for the owner to overturn
+
+1. Plan's R0115 warning counts the set as a node at 15 is sent it, and the case of a node below 15 is a line under the workload, not a warning (design).
+2. The changeset's own files are counted at 15 as stored, on a store with the kind `file_content` (code).
+3. A step that compares the store's index first waits until it has stood still for 3 s, giving up after fifteen tries (code).
+
+### Sentences for the ADRs and CONTEXT.md
+
+- ADR 0028, beside protocol 15: "Plan warns of R0115 on the set as a node at protocol 15 is sent it. It cannot tell which protocol a node speaks, which only the session knows, so where only a node below 15 would pass the frame it says so in a line, not a warning."
+- None for `CONTEXT.md`.
+
+### Invariants
+
+- Plan warns of R0115 only when the set as a node at 15 is sent it would pass the frame, the least any node is sent.
+- When only a node below 15 would pass the frame, plan says so and names the node and the protocol.
+
+### The feature-table sentence
+
+Plan warns of R0115 on what a node at protocol 15 is sent, and says in a line where a node below 15 may still open it.

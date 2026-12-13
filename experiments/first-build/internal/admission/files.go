@@ -2,6 +2,7 @@ package admission
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -233,6 +234,14 @@ func checkFiles(objs []*pending, add func(kinds.Rejection)) (map[string][]string
 // carries them; the set's other content (certificates, secret values) is not counted, so a
 // node near the frame can withhold more than plan says. It reads the placements of the nodes
 // it names, and of every node for a workload that runs nowhere now.
+//
+// A node at protocol 15 is sent a stored file by its digest and size, and one stored inline
+// since release 10 as base64; a node below 15 is sent every file as base64 (internal/session,
+// files.go). Which protocol a node speaks is known to its session alone, not to the store, so
+// plan cannot tell. The warning counts the set as a node at 15 is sent it, which no node is
+// sent less of, so it holds whatever the node speaks. Where the set as a node below 15 is sent
+// it would pass the frame and the set at 15 would not, plan says so in one more line under the
+// workload, not as a warning: such a node may open R0115.
 func frameLines(v store.View, set []*pending) (map[string][]string, []string, error) {
 	if len(set) == 0 {
 		return nil, nil, nil
@@ -241,27 +250,43 @@ func frameLines(v store.View, set []*pending) (map[string][]string, []string, er
 	if err != nil {
 		return nil, nil, err
 	}
+	// sent is what each workload on the node adds to its set at 15 and below 15 (inline).
 	type onNode struct {
-		sent  map[ident.ID]int
-		names map[ident.ID]string
+		sent, inline map[ident.ID]int
+		names        map[ident.ID]string
 	}
 	nodes := map[string]*onNode{}
 	read := func(node string) (*onNode, error) {
 		if n, ok := nodes[node]; ok {
 			return n, nil
 		}
-		sent, names, err := view.NodeFilesSent(v, k, node)
+		files, names, err := nodeFiles(v, k, node)
 		if err != nil {
 			return nil, err
 		}
-		n := &onNode{sent, names}
+		n := &onNode{map[ident.ID]int{}, map[ident.ID]int{}, names}
+		for id, fs := range files {
+			n.sent[id], n.inline[id] = filesSentAt15(fs), view.FilesSent(fs)
+		}
 		nodes[node] = n
 		return n, nil
 	}
+	// The changeset's files are as declared here: the turn stores each one after plan's checks
+	// (storeFiles), on a store that has the kind file_content (release 11).
+	_, err = v.Kind(k.Root, "file_content")
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, nil, err
+	}
+	stores := err == nil
 	// Where each workload of the changeset runs now, and what its files add as sent.
-	mine, where := map[ident.ID]int{}, map[ident.ID]string{}
+	mine, mineInline, where := map[ident.ID]int{}, map[ident.ID]int{}, map[ident.ID]string{}
 	for _, pd := range set {
-		mine[pd.row.ID] = view.FilesSent(view.FFiles(pd.kr, pd.object()))
+		fs := view.FFiles(pd.kr, pd.object())
+		mineInline[pd.row.ID] = view.FilesSent(fs)
+		if stores {
+			fs = asStored(fs)
+		}
+		mine[pd.row.ID] = filesSentAt15(fs)
 		if pd.row.Op != entry.Update {
 			continue
 		}
@@ -273,19 +298,24 @@ func frameLines(v store.View, set []*pending) (map[string][]string, []string, er
 			where[pd.row.ID] = view.Str(k.Instance, inst, "node")
 		}
 	}
-	// with is the node's files as sent once the changeset's workloads on it, and add (unless
-	// zero) as a newcomer, carry their new files; and the names of those whose files would be
-	// withheld, as the session withholds them: the newcomers first, the most bytes first.
-	with := func(node string, add ident.ID) (int, []string, error) {
+	// with is the node's files as sent, at 15 or (inline) below it, once the changeset's
+	// workloads on it, and add (unless zero) as a newcomer, carry their new files; and the
+	// names of those whose files would be withheld, as the session withholds them: the
+	// newcomers first, the most bytes first.
+	with := func(node string, add ident.ID, inline bool) (int, []string, error) {
 		n, err := read(node)
 		if err != nil {
 			return 0, nil, err
 		}
-		sent, names := maps.Clone(n.sent), maps.Clone(n.names)
+		sent, own := n.sent, mine
+		if inline {
+			sent, own = n.inline, mineInline
+		}
+		sent, names := maps.Clone(sent), maps.Clone(n.names)
 		newcomer := map[ident.ID]bool{}
 		for _, pd := range set {
 			if where[pd.row.ID] == node || pd.row.ID == add {
-				sent[pd.row.ID], names[pd.row.ID], newcomer[pd.row.ID] = mine[pd.row.ID], pd.row.Name, true
+				sent[pd.row.ID], names[pd.row.ID], newcomer[pd.row.ID] = own[pd.row.ID], pd.row.Name, true
 			}
 		}
 		total := 0
@@ -311,22 +341,35 @@ func frameLines(v store.View, set []*pending) (map[string][]string, []string, er
 		}
 		return total, out, nil
 	}
+	const below15 = "frame: a node below protocol 15 is sent each stored file inline, as base64"
+	const cannotTell = "plan cannot tell which protocol a node speaks"
 	lines := map[string][]string{}
 	var warns []string
 	warned := map[string]bool{}
 	for _, pd := range set {
 		name, id := pd.row.Name, pd.row.ID
 		if node, ok := where[id]; ok {
-			total, out, err := with(node, ident.ID{})
+			total, out, err := with(node, ident.ID{}, false)
 			if err != nil {
 				return nil, nil, err
 			}
-			lines[name] = append(lines[name], fmt.Sprintf("frame: its files add %d bytes to node %s's assignment set, as base64; the declared files of every workload on the node would add %d of the %d bytes one set carries (files alone counted)",
+			lines[name] = append(lines[name], fmt.Sprintf("frame: its files add %d bytes to node %s's assignment set as a node at protocol 15 is sent them; the declared files of every workload on the node would add %d of the %d bytes one set carries (files alone counted)",
 				mine[id], node, total, nodeproto.AssignBudget))
-			if len(out) > 0 && !warned[node] {
-				warned[node] = true
-				warns = append(warns, fmt.Sprintf("warning[R0115]: node %s's assignment set would carry %d bytes of declared files with this changeset, past the %d one frame carries: the files of %s would not be sent, so an instance of theirs that runs keeps running and a new one, this changeset's among them, does not start; place a workload on another node, or put its files in its image or on a volume",
-					node, total, nodeproto.AssignBudget, strings.Join(out, ", ")))
+			if len(out) > 0 {
+				if !warned[node] {
+					warned[node] = true
+					warns = append(warns, fmt.Sprintf("warning[R0115]: node %s's assignment set would carry %d bytes of declared files with this changeset, past the %d one frame carries: the files of %s would not be sent, so an instance of theirs that runs keeps running and a new one, this changeset's among them, does not start; place a workload on another node, or put its files in its image or on a volume",
+						node, total, nodeproto.AssignBudget, strings.Join(out, ", ")))
+				}
+				continue
+			}
+			totalIn, outIn, err := with(node, ident.ID{}, true)
+			if err != nil {
+				return nil, nil, err
+			}
+			if len(outIn) > 0 {
+				lines[name] = append(lines[name], fmt.Sprintf("%s: there its files add %d bytes, node %s's set would carry %d bytes of declared files, past the %d one frame carries, and R0115 may open on %s; %s",
+					below15, mineInline[id], node, totalIn, nodeproto.AssignBudget, strings.Join(outIn, ", "), cannotTell))
 			}
 			continue
 		}
@@ -334,22 +377,28 @@ func frameLines(v store.View, set []*pending) (map[string][]string, []string, er
 		if err != nil {
 			return nil, nil, err
 		}
-		var over, fits []string
+		var over, fits, overInline []string
 		for _, s := range ns {
 			if s.Removed {
 				continue
 			}
-			_, out, err := with(s.Object.Name, id)
+			_, out, err := with(s.Object.Name, id, false)
 			if err != nil {
 				return nil, nil, err
 			}
 			if slices.Contains(out, name) {
 				over = append(over, s.Object.Name)
-			} else {
-				fits = append(fits, s.Object.Name)
+				continue
+			}
+			fits = append(fits, s.Object.Name)
+			if _, out, err = with(s.Object.Name, id, true); err != nil {
+				return nil, nil, err
+			}
+			if slices.Contains(out, name) {
+				overInline = append(overInline, s.Object.Name)
 			}
 		}
-		l := fmt.Sprintf("frame: its files add %d bytes to its node's assignment set, as base64, of the %d bytes one set carries; its node is chosen after plan", mine[id], nodeproto.AssignBudget)
+		l := fmt.Sprintf("frame: its files add %d bytes to its node's assignment set as a node at protocol 15 is sent them, of the %d bytes one set carries; its node is chosen after plan", mine[id], nodeproto.AssignBudget)
 		if len(over) > 0 {
 			l += fmt.Sprintf(", and on node %s they would not fit beside the files there (files alone counted)", strings.Join(over, ", "))
 		}
@@ -358,8 +407,77 @@ func frameLines(v store.View, set []*pending) (map[string][]string, []string, er
 			warns = append(warns, fmt.Sprintf("warning[R0115]: workload %s's declared files fit beside the declared files of no node now (%s): wherever it is placed they would not be sent, and its instance would not start; put the files in its image or on a volume, or move another workload's files",
 				name, strings.Join(over, ", ")))
 		}
+		if len(overInline) > 0 {
+			lines[name] = append(lines[name], fmt.Sprintf("%s: there its files add %d bytes, and on node %s they would not fit beside the files there, so R0115 may open on it; %s",
+				below15, mineInline[id], strings.Join(overInline, ", "), cannotTell))
+		}
 	}
 	return lines, warns, nil
+}
+
+// filesSentAt15 is what a list of files adds to a node's assignment set at protocol 15: a
+// stored file travels as its digest and size with no content, and a file stored inline since
+// release 10 as base64, as view.FilesSent counts every file.
+func filesSentAt15(fs []view.File) int {
+	n := view.FilesSent(fs)
+	for _, f := range fs {
+		if f.IsStored() {
+			d, _ := json.Marshal(nodeproto.FileDigest{SHA256: view.ContentSum(*f.Stored), Size: int64(f.Bytes())})
+			n += len(`,"digest":`) + len(d) - base64.StdEncoding.EncodedLen(f.Bytes())
+		}
+	}
+	return n
+}
+
+// asStored is fs as the turn stores them: each file that holds its bytes refers to its
+// content by name, with its size. A file whose content does not decode is left as it is
+// (checkFiles refuses it).
+func asStored(fs []view.File) []view.File {
+	out := slices.Clone(fs)
+	for i, f := range out {
+		if f.IsStored() {
+			continue
+		}
+		b, err := f.Content()
+		if err != nil {
+			continue
+		}
+		name, _ := view.ContentName(b)
+		size := int64(len(b))
+		out[i].Stored, out[i].Size = &name, &size
+	}
+	return out
+}
+
+// nodeFiles is, for each workload with an instance in the node's assignment set
+// (view.Assignments), its placement's files and the workload's name: view.NodeFilesSent's
+// walk, keeping the files so that frameLines counts them at 15 and below.
+func nodeFiles(v store.View, k view.Kinds, node string) (map[ident.ID][]view.File, map[ident.ID]string, error) {
+	insts, err := v.ByIndex(k.Instance.Kind, kinds.StrValue(node))
+	if err != nil {
+		return nil, nil, err
+	}
+	files, names := map[ident.ID][]view.File{}, map[ident.ID]string{}
+	for _, in := range insts {
+		if in.State != store.Live || view.Str(k.Instance, in, "state") != "placed" {
+			continue
+		}
+		w, err := v.ObjectByID(view.ID(k.Instance, in, "workload"))
+		if err != nil || w.State != store.Live {
+			continue
+		}
+		if h := view.FStr(k.Workload, w, kinds.WorkloadHold); h != "" && h != "none" {
+			continue
+		}
+		p, err := v.ObjectByID(view.ID(k.Instance, in, "placement"))
+		if err != nil {
+			continue
+		}
+		if fs := view.Files(k.Placement, p); len(fs) > 0 {
+			files[w.ID], names[w.ID] = fs, w.Name
+		}
+	}
+	return files, names, nil
 }
 
 // filesDisplay is what plan shows as the files field's value in place of its content: the

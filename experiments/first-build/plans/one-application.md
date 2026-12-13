@@ -1394,3 +1394,305 @@ The work folder holds `agent-brief.txt`, `card.md` (2.7.1, 2.8.0 and the named t
 - Whether the application registers a service worker, and what it does when the gateway's sign-in ends (12 hours).
 - The first-boot dpkg lock against install itself.
 - Anything after W0.1: the walk, fill.py's 1,000 tasks and 40 attachments through the browser, task 7's job, task 9's restore, the break on a node.
+
+## Build log: R
+
+Slice R, yesterday's data by one command, built at commit `9c80889` on the laptop with fake nodes. No seed, kind, diagnosis or node protocol changed, no code was allocated, `release.Version` is unchanged, and no machine was used. R.4 and R.6 need one line outside the slice's files, in `controller:instances`, which the merge makes (below). Without it the command holds, deletes and declares again, then waits until `--timeout` for a volume that no node is told to make; nothing is lost, and the workloads stay held.
+
+### What was built
+
+- **`internal/cli/volumerestore.go` (new).** `nextgen volume restore NAME... --from TIME|ID [--tenant T] [--plan] [--timeout D]`. TIME is RFC 3339, `YYYY-MM-DD HH:MM[:SS]` in the client's local time, or a span such as `24h` for that long ago; ID is a backup's identifier, or 8 or more of its first characters. It reads the volumes, their backup records, the workloads and their instances, chooses a backup for each volume, and prints the plan: for each volume the backup and when it was taken and that every write after it is lost; the gap between the volumes' backups; each workload that stops and what it mounts; the present copy of each volume, its node and the name it is set aside as. With `--plan` it stops there. Otherwise, in five steps, each a changeset or a wait:
+  1. It holds every live workload that mounts a named volume (`hold: recovering`), in one changeset, and waits until each held instance is held or done.
+  2. In one changeset it takes the named volumes out of those workloads' mounts and deletes each volume, then waits until each is retired: its node has set the copy aside, or the node was removed.
+  3. In one changeset it declares each volume again under its name, every stored field as it was and `from_backup` set to the backup chosen, and puts the workloads' mounts back, still held.
+  4. It waits until each new volume's backup record says it was made from that backup (`made_from`).
+  5. It lifts the hold, in one changeset.
+
+  It prints the index of each changeset. Its last lines name, for each volume, the backup it was made from, the copy set aside and its node, that nothing removes a copy set aside, and how to list one on the node; then each workload started again and its node. It exits 0 when restored; 2 when refused, before anything is written or at a changeset refused part way, with the workloads held; and 6 when a wait reached `--timeout` (30 minutes by default). Each wait prints what it waits for every 30 s. A stop after step 1 prints that the workloads stay held and that the same command run again finishes the restore.
+- **`cmd/nextgen/volumerestore.go` (new).** It wraps the `volume` mode from its own file: `volume restore` goes to the new command, and everything else to `volume replace` as before. `main.go` and `volume replace` are unchanged.
+- **`scripts/one-application.sh`.** Group R, in its own marked block after X's. Outside the block only the usage lines and the list of groups changed (`ALL="X R"`). The block runs its own server, which orders a backup of each volume every 3 s (`R_PERIOD`, through the test setting `NEXTGEN_BACKUP_PERIOD`), and its own fake node with a fake target. Tenant `home` holds volumes `db` and `files`, workload `pg` mounting `db` and workload `app` mounting `files` and calling `pg`.
+
+### Which of decision 7's two ways, and why
+
+**The first: the volume is deleted and declared again under its name with `from_backup`.** The restored volume has a new identity. Its repository goes by tenant and volume name (the fake target names it `root.home.db`), so its backups stay in one repository, before and after.
+
+The second way, `from_backup` with `replacements` raised on the same identity, was not taken. Plan and admission accept it, but no node would carry it out safely. The agent refuses to restore over a logical volume that is there and was not made from a backup, and asks a person to set it aside by hand (`internal/agent/agent/volumes.go:220-222`). The fake node keeps a volume file that is there. So the second way would need the agent and the fake node to set the copy aside themselves, outside this slice's files. The first way uses the set-aside the agent already does for a deleted volume.
+
+### Where a backup's time comes from, and what a credential reads
+
+From the store alone. A volume's backup record (`volume_backup`, one for each identity, with the field `volume`) holds its newest good backup and when it was taken (`newest`, `newest_at`), and, for a volume made from a backup, which one and when (`made_from`, `made_from_at`, `made_from_store`). The command reads the record's history (`history ID`). Each distinct `newest` in it is a backup with its time, and the backup it was made from is another. The backup target is not listed: that needs the node's credential, and it is slice B's.
+
+- For a time, the command reads which volume of that name existed then (the volume as of that time, `get --at`), and takes the newest of that identity's backups at or before the time. When the volume did not exist then, or none of its backups was taken by then, it is refused, with the oldest backup this store recorded of a volume of that name.
+- For an ID, it searches every record of a volume of that name, of each identity, and refuses an ID that this store did not record, or a prefix that names two.
+- When the target listed `backup_keep` or fewer backups newer than the one chosen, the plan says it may have been pruned. A backup older than the target keeps is still chosen; the node then fails to make the volume, and the workloads stay held.
+
+A reader's credential scoped to the tenant reads all of it: `volume restore ... --plan` with `token add --role reader --tenant home` printed the same plan as the owner's. The run is refused at its first write, the hold, with `error[A0101] reader may not apply in tenant root/home`, followed by `nothing was written`, and exits 2. A reader of another tenant is refused at the first read, `error[H0101] not found`, as every read is.
+
+### The record a second run finds the first by
+
+The store alone; the command keeps no file. For each named volume, `read` finds its state:
+
+- **fresh**: a live volume, as it is. This run deletes it and declares it again.
+- **deleted**: no live volume of the name, and the changeset that retired the last one (from the volume's history) also took the volume out of a held workload's mounts (from the workload's history). The mounts are taken from the workload's revision before that changeset.
+- **making**: the live volume names the backup chosen in `from_backup`, its record's `made_from` is not that backup yet, and an earlier volume of the name is retired.
+- **made**: as making, with `made_from` equal to the backup chosen, and every live workload that mounts the volume held and last written by the changeset that declared the volume.
+
+A second run with the same `--from` skips what the first one did, waits where it waited, and lifts the hold. A live volume whose `from_backup` is not yet made and names another backup is refused: the command says to run it again with `--from` that backup to finish it, and starts no other.
+
+### The line outside the slice, for the merge
+
+In `internal/controllers/instances.go`, `volumeContents`, between the case of a stale record and `case pn.node != "" && c.o.Evidence != nil:`:
+
+```go
+case !pn.hasStale && pn.node == "" && has && w.State == store.Live &&
+	slices.Contains(in.placeableFor(isolation(c.k, w)), view.Str(c.k.Instance, inst, "node")):
+	// A pinned volume declared after the workload's instance was placed, as `volume
+	// restore` declares a volume again while the workload is held, is fixed on the node
+	// the instance is on, held or not, so that node makes it (from its backup, when it
+	// names one) before the instance runs there again. On condition that the workload is
+	// at the revision read.
+	node := view.Str(c.k.Instance, inst, "node")
+	d := admission.Decision{Tenant: pn.vol.Tenant, RequestID: ident.New(), Target: pn.vol.ID,
+		Reason: fmt.Sprintf("volume %s: fixed on node %s, where %s of %s is placed: the volume was declared after it was placed", pn.vol.Name, node, inst.Name, w.Name),
+		Rows: []admission.DecisionRow{{Op: "insert", Kind: "volume_node", Name: pn.vol.Name,
+			Fields: map[string]json.RawMessage{"node": raw(node), "replacement": raw(view.FInt(c.k.Volume, pn.vol, kinds.VolumeReplacements))}}}}
+	d.Unchanged = append(d.Unchanged, admission.Unchanged{ID: w.ID, Rev: w.Rev})
+	return true, in.decide(d)
+```
+
+Without it, a pinned volume declared after its workload's instance was placed is never fixed on a node while the workload is held, nor at the lift: those paths do not fix an unfixed pinned volume. A fix in the same function for a revision's restart may overlap this case; the two are to be read together at the merge.
+
+### Differences from the plan, and why
+
+- **The break fails R.4 after each volume is made, not while one is being made.** Without the hold, the workloads lose their mount, then get it back and run on the new volume as soon as it is made. Release 11's rules order no backup while nothing mounts a volume and while it is being made, so the first order comes just after `made`, while the command is still in step 4.
+- **Two changesets, not one.** A delete and a put of one name in one changeset are refused (P0201). A mounted volume cannot be deleted (P0301), so the delete's changeset also takes the mounts out.
+- **R.6 is shown at three points by a test hook, not by a signal.** With `NEXTGEN_TEST_HOOKS=1` and `NEXTGEN_TEST_RESTORE_EXIT` set to `held`, `deleted` or `declared`, the command exits 9 just after that step and its wait, "as if killed". A kill inside a wait leaves the same store as a kill just before it, and was not shown on its own.
+- **The command waits for the set-aside before it declares the volume again.** So the copy is set aside before the new volume exists, and a node that cannot set it aside stops the restore there, with the workloads held and nothing new made.
+- **A volume that no workload mounts is refused.** Once declared again, no node would be told to make it.
+
+### Shortcuts and pins
+
+- The test hook is in the shipped command, behind `NEXTGEN_TEST_HOOKS=1`, as the server's hooks are.
+- The script gives each restore `--timeout 60s`, so a missing line fails in a minute.
+- Pins unchanged: `nextgen debug seed --check` prints `ok sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b`, and `nextgen debug protocol --check` prints `ok sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92`.
+
+### Results
+
+On the laptop (Darwin arm64), one fake node at time scale 10, with a binary built from this tree plus the line above. `NEXTGEN=<that binary> scripts/one-application.sh`, a single run of 34 s, printed:
+
+```text
+PASS X.1 with three workloads broken three ways, problems lists three lines, each with its code, its object, since when and its help, and exits 5
+PASS X.3 a credential scoped to one tenant lists that tenant's and is refused another's, as every read is
+PASS X.2 with nothing broken it prints one line and exits 0
+PASS R.1 volume restore --plan, for two volumes and a time, names the backup of each with its time and the gap between them, the workloads that stop, and what is lost; it changes nothing
+SKIP R.2 (R_SSH is not set: a real node with the application, its two volumes backed up)
+SKIP R.3 (R_SSH is not set: a real node with the application, its two volumes backed up)
+PASS R.4 no backup is ordered between the hold and the lift, and the first backup after the lift is of the restored data
+PASS R.5 a time before the oldest backup is refused, and nothing stops
+PASS R.6 killed between the hold and the lift, the command run again finishes the same restore and does not start a second
+PASS one application: groups X R
+```
+
+R was run once more alone after R.6 gained its third kill point, `held`, and the refusal of a volume no workload mounts was added, and passed. In R.4 the restore held at index 1.38, deleted at 1.45, declared again at 1.56 and lifted at 1.67. `controller:backups` ordered nothing between 1.38 and 1.67. The first orders after the lift were of the new identities, at 1.69 (`files`) and 1.72 (`db`), and the fake node's volume files held the backups chosen. R.5 printed:
+
+```text
+volume restore: refused, and nothing was written: volume db did not exist at 2026-12-13T05:59:50Z, so no backup of it was taken at or before then; the oldest backup of it this store recorded is e852b8b0…, taken 2026-12-13T05:59:52.012727Z
+```
+
+In R.6, at each kill point, the second run said what the first had left ("held already", "an earlier run deleted it and stopped before it declared it again", "an earlier run declared it again from this backup and stopped: this run waits until it is made, and does not start another restore"). Each volume was made once from the run's start, one new volume of each name was declared, and the holds ended `none`.
+
+By hand on a scratch server: `--from` with the first 12 characters of a backup's identifier planned and restored `db` from it; a made-up identifier was refused, `this store recorded no backup 0123456789ab of volume db`; and a volume whose only workload was deleted was refused, `volume spare is mounted by no workload, so once declared again no node would make it from its backup`.
+
+With the tree alone, without the line, R.4 fails: `nextgen volume restore ... exited 6, want 0`, after `declared again at index 1.56`, with `waited 1m0s for each volume to be made from its backup: volume db (…) is not made from backup … yet`.
+
+**The break.** The hold was left out (`restoreHold = "none"`), built with the line, and run. R.1 passed. R.4 failed:
+
+```text
+FAIL in step "R.4 the restore: held, made again, lifted, with no backup ordered between": a backup was ordered between the hold (1.37) and the lift (1.59): 1.56 controller:backups volume db: volume home/db: orders run 75c6fffd on node fake-a [update volume_backup db]
+1.57 controller:backups volume files: volume home/files: orders run a90699e9 on node fake-a [update volume_backup files]
+```
+
+The store's log shows, in order: each volume fixed on the node, both workloads restarted as generation 3, unheld, both volumes made, then the two orders. The hold was put back.
+
+**The pre-check.** With `NEXTGEN` unset, `scripts/precheck.sh scripts/one-application.sh` run from a copy of this tree with the line passed build, vet, imports, `stage1`, `stage1-symlink` and `one-application`, and printed `PRECHECK PASS (logs removed)`. Run from this tree alone it fails at `one-application`, R.4, as above, until the line is in. `gofmt -l cmd internal` printed nothing, and `GOOS=linux go vet ./...` was clean. `scripts/hold.sh` (8 of 8) and `scripts/backup-restore.sh` (`PASS all steps`), the scripts this change could disturb, were each run once with `NEXTGEN` unset.
+
+### Written and not run: R.2 and R.3
+
+They run on a real node when `R_SSH` is set, and print SKIP by name otherwise. `R_SSH` is a command that runs a root shell on the node given `bash -s` (for example `ssh -F CONFIG NODE sudo`). The node needs:
+
+- an install that holds data (slice I's `install --data`), with a volume group, restic, and a backup target pointed at a repository it can reach (slice B, or the script that gives a running install a backup target);
+- this tree, with the line above, as its control plane and agent;
+- the plan's application running, with its database's volume, a second volume and the database's workload, and each volume backed up at least once;
+- `nextgen` on the root shell's PATH with an owner's credential.
+
+The variables: `R_VG` (the volume group), `R_DB_VOLUME`, `R_FILES_VOLUME`, `R_DB_WORKLOAD`, `R_ROWS` (a command on the node that prints the application's rows, one a line), `R_ADD` and `R_DEL` (commands that add and delete the row whose text is `$ROW`), and optionally `R_TENANT` (`home`), `R_FILE` (`restore-check.txt`) and `R_BACKUP_WAIT` (900 s). The node's side adds a row and writes a file in the second volume, waits until both volumes have a backup taken after that, notes the time, deletes that row, adds another, rewrites the file, and runs the restore to the time. R.2 asks that the first row is back, the second gone, the file's bytes as before the time, the database converged, and its output says `Skipping initialization` and never `initdb`. R.3 asks that `ngv-aside-<old identity>` of each volume is in the volume group, and that the command's last lines say where it is and that it is kept until a person removes it. The run: `R_SSH=... R_VG=... R_DB_VOLUME=... R_FILES_VOLUME=... R_DB_WORKLOAD=... R_ROWS=... R_ADD=... R_DEL=... scripts/one-application.sh R`. The fake-node steps run first on the laptop either way.
+
+### What the fake node cannot show
+
+Real bytes back: the fake node makes a volume by writing the backup's identifier into a file. Postgres starting on the restored data. A logical volume set aside: on the fake node the old volume's file stays under its old identity, and nothing is renamed.
+
+### Limits
+
+- The application is down from the hold to the lift. A backup is crash-consistent: Postgres replays its log.
+- The restored volume has a new identity. The backup records of the earlier identity stay live under the same name, so `get volume_backup NAME` may name more than one after a restore; the command picks by the record's `volume` field.
+- `--from ID` names one backup of one volume. With two volumes, the second is refused.
+- A time is read with the client's clock and, for `YYYY-MM-DD HH:MM`, its zone.
+- Only pinned volumes, each fixed on the node of a workload that mounts it.
+- A workload that is already held is counted as held by an earlier run and its hold is lifted at the end; the plan says so on its line.
+- A run killed after the lift's changeset has finished. Run again with the same `--from`, it starts a new restore to the same backup, and the writes since the lift are lost. The plan says what is lost, but the run does not ask first.
+- A copy set aside is kept until a person removes it with `lvremove` on its node, and its room in the volume group is not counted anywhere.
+- One node, fake; one run of each step.
+
+### Decisions, each new: for the owner to overturn
+
+1. **Design.** Decision 7's first way: a restore deletes the volume and declares it again under its name, with a new identity and the same repository.
+2. **Design.** `controller:instances` fixes a pinned volume declared after its workload was placed on the node the instance is on, held or not (the line above).
+3. **Design.** A copy set aside is kept until a person removes it; the command says where and how to list it.
+4. **Code.** A backup is chosen only among those this store recorded. An identifier this store did not record is refused; the target is not listed.
+5. **Code.** For a time, the backups are those of the volume that existed at that time, and the backup the volume was made from counts as one of them.
+6. **Code.** A hold that was already set when the command began is lifted at the end.
+7. **Code.** Each wait lasts `--timeout`, 30 minutes by default. Reaching it exits 6, and the workloads stay held.
+8. **Code.** The command waits until each old volume is retired before it declares the new one.
+9. **Code.** A volume that no workload mounts is refused.
+10. **Code.** R.6's kill is a test hook, `NEXTGEN_TEST_RESTORE_EXIT`, behind `NEXTGEN_TEST_HOOKS=1`, in the shipped command.
+11. **Code.** A run after the lift is a new restore, not a finished one.
+12. **Code.** A span or a local time is read from the client's clock and zone.
+
+No diagnosis code was needed.
+
+### For the ADRs and `CONTEXT.md`
+
+- [ADR 0006](../../../docs/adr/0006-volume-classes.md), consequences: "`nextgen volume restore NAME... --from TIME|ID` brings named volumes back to the newest backup at or before a time that this store recorded. It holds the workloads that mount them; deletes each volume, whose node sets the copy aside and never removes it; declares each again under its name from that backup, which keeps its repository; waits until each is made; and lifts the hold. No backup is ordered between the hold and the lift. It keeps nothing outside the store, so a run that stopped is finished by the same command run again. The restored volume has a new identity."
+- `CONTEXT.md`: no new term. "Hold" may say that `volume restore` holds and lifts.
+
+### Invariants the steps prove
+
+- R.1: the plan writes no changeset, changes no volume's identity and holds no workload.
+- R.4: no backup is ordered between the hold's index and the lift's; the first backup after the lift of each volume is of its new identity, made from the backup chosen; no backup of the old identity is ordered after the hold.
+- R.5: a refused restore writes no changeset and holds nothing, and the workloads stay converged.
+- R.6: killed after the hold, the delete or the declaration, a second run makes each volume exactly once, leaves one new volume of each name, and ends with no workload held.
+
+### The feature table's sentence
+
+> Named volumes come back to the newest backup at or before a time by one command, `nextgen volume restore`, with the workloads that mount them held, the present copy set aside on its node, no backup ordered between the hold and the lift, and a run that stopped finished by running it again. Shown on fake nodes; not yet run on a real node.
+
+### Not verified
+
+- R.2 and R.3 on a real node: real bytes back, Postgres starting with no command, the logical volume set aside.
+- That every workload field survives the command's puts: the steps' workloads declare an image, ports, calls and mounts only, not files, environment from secrets or routes.
+- Volumes on two nodes, a workload that mounts two named volumes, a pruned backup.
+- A kill inside a wait, and a real signal.
+- How the line above reads beside the other fix in `volumeContents`.
+
+## Build log: R, joined with the controller's case
+
+Slice R, as its build log above gives it, put on the tree at commit `021046e` on the laptop with fake nodes, together with its one case in `controller:instances`. Main's fix "a revision's restart follows a pinned volume" (plans/release-12.md, "Build log: a mount of a volume fixed elsewhere") had reached the same file first. No seed, kind, diagnosis or node protocol changed, no code was allocated, `release.Version` is unchanged, and no machine was used.
+
+### What was joined
+
+- **`internal/cli/volumerestore.go` and `cmd/nextgen/volumerestore.go`**, new, as the slice gives them, with one comment changed: the restore command's note on what it needs from `controller:instances` now says the volume is declared again while its workloads are held, which is the case below.
+- **`scripts/one-application.d/fake.sh`.** Group R's marked block, whole, after group B's end marker; the header's list of groups gains R; `ALL="X B R"`. The slice wrote its block into `scripts/one-application.sh` before that script was split into group files. Nothing in the block changed.
+- **`scripts/one-application.sh`.** The table's row is `X,B,R:fake.sh`, and the header names R and its variable, `R_SSH`.
+- **`internal/controllers/instances.go`, `volumeContents`.** The slice's case, narrowed so that it and main's revision's restart never both fix one volume (below), with words of the same form as the restart's, and a small helper, `heldPlaced`.
+
+### Which path fixes a pinned volume fixed nowhere whose workload is already placed
+
+The slice's case, as written, fired for any live workload with an instance on a placeable node, held or not. `volumeContents` runs at the top of `reconcileInstance`, before the hold and before the revision's restart. So for a placed workload that is not held and is given a mount of a pinned volume fixed nowhere, the slice's case would have fixed the volume first, on the instance's node, and the restart's own fix would never have run. That undoes part of main's fix. When another pinned volume the workload mounts is fixed on another node, the restart goes to that node and fixes the new volume there. The slice's case would have fixed the new volume on the instance's node instead, leaving the workload's volumes on two nodes. And V.3's words would have changed to words that are wrong there ("the volume was declared after it was placed": it was the mount that was added).
+
+**The revision's restart owns it while the workload is not held** and its instance is placed, in backoff or done. A mount is a fact a placement copies, so this is the only path by which a placed workload's mounts change and a new generation follows. The restart chooses the node: another fixed volume's node, waiting for that node's session, or else the instance's own. Its words are V.3's, unchanged.
+
+**The slice's case owns it where no restart runs:** the workload is held, whatever its instance's state, or the hold is lifted and the instance is still held. `holdInstance` returns before the revision's restart, and the start after a hold goes to the instance's node with no pin read. Without this case nothing fixes the volume while the workload is held, and `volume restore` waits at its fourth step until `--timeout`. The case fixes the volume on the instance's node, where that start goes, only:
+
+- when that node has a session that offers the workload's isolation class, as the slice wrote;
+- when no other pinned volume the workload mounts is fixed on another node (new): then nothing fixes it here;
+- on condition that the workload is at the revision read, as the slice wrote.
+
+So exactly one decision fixes such a volume. The hold that picks the path is a field of the workload revision both paths read, and the case's decision is refused (D0101) if the workload changed since. Its words take the restart's form: `volume db: fixed on node fake-a, for the start of pg/0 after the hold on pg, at revision R, which mounts it`, beside the restart's `volume vn: fixed on node b, for the restart of v3/0 at revision R, which mounts it`. V.3's expectation in `scripts/second-place.sh` did not change.
+
+Nothing becomes possible that was refused before, by reading:
+
+- **A volume fixed on a node its workload is not on.** The case fixes only on the instance's node, which is where the lift's start goes, and never while another of the workload's pinned volumes is fixed elsewhere.
+- **A held workload's volume fixed on a node with no session.** The case asks the node to be placeable.
+- **A second `volume_node` for a volume already fixed.** The case runs only for a volume with no live record. A pinned volume is attached by one workload (R0302), invocations for one workload run one at a time, and the two paths split on the workload's hold within one invocation. Admission itself does not refuse a second insert.
+- **A replace-now workload.** It mounts nothing, so it has no pinned volume.
+
+### Results
+
+On the laptop (Darwin arm64), fake nodes, each run once with `NEXTGEN` unset unless named:
+
+- `scripts/one-application.sh X B R`: X.1 to X.3, B.4, B.1f to B.3f, R.1, R.4, R.5 and R.6 passed; B.1 to B.4, R.2 and R.3 printed SKIP by name; `PASS one application: groups X B R`. In R.4 the restore held at index 1.39, declared again at 1.57 and lifted at 1.68. The first backups ordered after the lift were of the new identities, at 1.70 (`db`) and 1.73 (`files`), and the fake node's volume files held the backups chosen.
+- `scripts/second-place.sh`: `second-place.sh: 19 of 19 passed`. V.3 printed `volume vn: fixed on node b, for the restart of v3/0 at revision 1.2, which mounts it [insert volume_node vn node b fixed]`, as before.
+- `scripts/controllers.sh`: `PASS`. `scripts/stage2.sh`: `PASS`. `scripts/hold.sh`: `hold.sh (fake): 8 of 8 passed`. `scripts/backup-restore.sh`: `PASS all steps`. `scripts/what-if.sh`: `what-if.sh: 23 of 23 passed`. `scripts/release-12-shapes.sh`: `PASS all steps`.
+- `NEXTGEN=BINARY WORKDIR=FOLDER bash verify/attack/rcheck/a2-loop.sh MODE 3`, with a build of this tree, three tries of each mode: no break, and the race met in eight of the nine tries.
+
+```text
+stay   0 placed again after their change in each try; decisions refused on the server's log: 2, 2, 4
+mount  0 placed again after their change in each try; decisions refused on the server's log: 2, 0, 1
+hold   0 placed again after their change in each try; decisions refused on the server's log: 3, 1, 2
+```
+
+- `scripts/precheck.sh scripts/one-application.sh`: build, vet, imports, `stage1`, `stage1-symlink` and `one-application` passed; `PRECHECK PASS (logs removed)`.
+- `gofmt -l cmd internal` printed nothing; `GOOS=linux go vet` of `internal/controllers`, `internal/cli` and `cmd/nextgen` was clean.
+- The case's words, from R's server log in one more run of group R with a build of this tree, which passed:
+
+```text
+controller:instances: volume db: fixed on node fake-a, for the start of pg/0 after the hold on pg, at revision 1.4, which mounts it at 1.57
+controller:instances: volume files: fixed on node fake-a, for the start of app/0 after the hold on app, at revision 1.4, which mounts it at 1.58
+```
+
+### The break
+
+The new case cut out of `volumeContents` and built into a binary of its own; `instances.go` was put back and compared byte for byte with its copy. With `NEXTGEN` set to that binary, `scripts/one-application.sh R` passed R.1, skipped R.2 and R.3, and failed R.4 as the slice's build log says:
+
+```text
+FAIL in step "R.4 the restore: held, made again, lifted, with no backup ordered between": nextgen volume restore db files --tenant home --from 2026-12-13T07:01:00Z --timeout 60s exited 6, want 0: …
+held at index 1.38: app, pg
+declared again at index 1.56, each from its backup: db, files
+volume restore: waited 1m0s for each volume to be made from its backup: volume db (…) is not made from backup … yet
+nothing is lost: the workloads stay held, and the same command run again finishes this restore
+```
+
+Its server log holds no decision that fixed `db` or `files` after their first placements. The runs above are of the tree with the case.
+
+### Pins
+
+Unchanged. From a build of this tree:
+
+```text
+$ nextgen debug seed --check
+ok sha256:17699fc7d2f26809aa8d2bc133a4fb8a1d4d1293550d5506916944d7d49d710b
+$ nextgen debug protocol --check
+ok sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92
+```
+
+### R.2 and R.3 on machines: what they need
+
+They are written in group R and print SKIP unless `R_SSH` is set. For the walk's application (`examples/tasks/app.ts`: tenant `root/home`, volumes `tasks-db` and `tasks-files`, the database's workload `tasks-db`), a run needs:
+
+- **`R_SSH`**: a prefix that runs a root shell on the node given `bash -s`, such as the walk's node prefix with `sudo` after it (`ONEAPP_N_SSH`, from `scripts/oneapp/env.sh`).
+- **`R_VG=nextgen`**, the group slice I's `install --data` makes; **`R_TENANT=home`**, **`R_DB_VOLUME=tasks-db`**, **`R_FILES_VOLUME=tasks-files`**, **`R_DB_WORKLOAD=tasks-db`**.
+- **`R_ROWS`, `R_ADD` and `R_DEL`**, commands the node's side runs as root, `R_ADD` and `R_DEL` with the row's text in `$ROW`. No `nextgen` command runs a command in an instance, so they would go through runsc, as the release 7 scripts reach Postgres (`scripts/restore-hold.sh`, `scripts/recoverable.sh`). The sandbox's name is the instance's identity and its generation in ten digits, from `nextgen view workload tasks-db --tenant home --field instance.id` and `--field instance.generation`. psql runs in it as `vikunja` on the database `vikunja`. A table of the harness's own in that database, such as `restore_check (t text primary key)`, keeps the rows apart from the application's schema: `R_ROWS` selects `t`, `R_ADD` creates the table if needed and inserts `$ROW`, `R_DEL` deletes it. A task of the application itself, through its API, would be closer to the plan's words, but the route is private and signed in, and the harness signs in only from the device, in a browser (`scripts/oneapp/b.py`, `fill.py`). A command on the node cannot reach it as R's block is written.
+- **A backup of each volume within `R_BACKUP_WAIT`** (900 s) of the node's writes. A volume's `backup_every` defaults to 24 h, and `tasks.ts` sets none. So the run's declaration needs `backup_every: "5m"` (the least is 1 minute) on both volumes, or `R_BACKUP_WAIT` past the period.
+- **A backup target**: `scripts/oneapp/target.sh` on the device, then `nextgen backup target set` on the node (slice B). `target.sh` writes the credential as two lines, `username=` and `password=`; `backup target set` reads one line, `USER:PASSWORD`, so the harness joins them.
+- The node installed from this tree with `--data`, the application applied and converged, each volume backed up at least once, and `nextgen` on root's `PATH` with an owner's credential.
+
+Then `R_SSH=… R_VG=nextgen R_DB_VOLUME=tasks-db R_FILES_VOLUME=tasks-files R_DB_WORKLOAD=tasks-db R_ROWS=… R_ADD=… R_DEL=… scripts/one-application.sh R`. None of this was run.
+
+### Decisions, each new: for the owner to overturn
+
+1. **Code.** A pinned volume fixed nowhere, mounted by a placed workload, is fixed by the revision's restart while the workload is not held, and by `volumeContents` while it is held or its instance is still held after the lift; never by both.
+2. **Code.** While the workload is held, the volume is not fixed when another pinned volume the workload mounts is fixed on another node. Nothing fixes it then, and nothing says so; the lift's start then goes to the instance's node, as it did before.
+3. **Design: the words.** `volume V: fixed on node N, for the start of W/0 after the hold on W, at revision R, which mounts it`, in the restart's form, in place of the slice's `… where W/0 of W is placed: the volume was declared after it was placed`.
+4. **Code.** The case covers an instance still held after its hold is lifted, so a lift does not start an instance whose pinned volume is fixed nowhere.
+
+### Fix round
+
+The brief listed no findings to fix; the integration above is the whole change.
+
+### Not verified
+
+- R.2 and R.3, and every real node.
+- Decisions 2 and 4: no step makes a held workload with another pinned volume fixed elsewhere, or lifts a hold before the volume is fixed. By reading only.
+- A hold that lands between the revision's restart's read and its fix of the volume. The restart's fix carries no condition on the workload, as before, so it commits; the case then finds the volume fixed. By reading only.
+- A held workload whose instance's node has no session when the volume is declared again. The case reads the nodes' sessions, so by reading a session opening invokes it again. Not run.
+- `files.sh`, `two-tenants.sh`, `carry-forward.sh`, `second-node.sh`, `second-peers.sh`, `lose-the-machine.sh`, and groups W0 and I of `scripts/one-application.sh`.

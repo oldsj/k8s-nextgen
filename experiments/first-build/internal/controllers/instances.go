@@ -855,7 +855,11 @@ func (c *Controllers) reconcileVolume(in *invocation, vol store.Object) error {
 //     it missing (R0112) and never makes it empty;
 //   - after volume replace --empty, while the instance stays on the volume's node (which
 //     reported it missing), the volume is fixed again there with contents new, so the node
-//     makes it empty at the instance's next start.
+//     makes it empty at the instance's next start;
+//   - a pinned volume fixed nowhere that a placed instance's workload mounts while it is held,
+//     or whose hold was lifted with the instance still held, is fixed on the instance's node,
+//     where the start after the hold goes (plans/one-application.md, slice R: `volume restore`
+//     declares a volume again while its workloads are held).
 //
 // done is true when it decided; the entry invokes this controller for the workload again.
 func (c *Controllers) volumeContents(in *invocation, w, inst store.Object, has bool) (done bool, err error) {
@@ -869,6 +873,24 @@ func (c *Controllers) volumeContents(in *invocation, w, inst store.Object, has b
 		case pn.hasStale && has && view.Str(c.k.Instance, inst, "node") == view.Str(c.k.VolumeNode, pn.stale, "node") &&
 			slices.Contains(in.placeableFor(""), view.Str(c.k.VolumeNode, pn.stale, "node")):
 			return true, c.fixVolume(in, w, pn, view.Str(c.k.VolumeNode, pn.stale, "node"), "", "")
+		case !pn.hasStale && pn.node == "" && has && w.State == store.Live && c.heldPlaced(w, inst) &&
+			slices.Contains(in.placeableFor(isolation(c.k, w)), view.Str(c.k.Instance, inst, "node")) &&
+			(pinnedNode(pins) == "" || pinnedNode(pins) == view.Str(c.k.Instance, inst, "node")):
+			// A pinned volume fixed nowhere, mounted by a placed workload. This case owns it while
+			// the workload is held, or its hold is lifted with the instance still held: no
+			// revision's restart runs then, and the start after the hold goes to the instance's
+			// node with no pin read. Otherwise the revision's restart in reconcileInstance owns it,
+			// since it can follow another pinned volume's node and wait for that node. It is fixed
+			// only on the instance's node while that node has a session that offers the workload's
+			// isolation class, and never while another pinned volume it mounts is fixed elsewhere:
+			// then nothing fixes it here. On condition that the workload is at the revision read.
+			node := view.Str(c.k.Instance, inst, "node")
+			d := admission.Decision{Tenant: pn.vol.Tenant, RequestID: ident.New(), Target: pn.vol.ID,
+				Reason: fmt.Sprintf("volume %s: fixed on node %s, for the start of %s after the hold on %s, at revision %s, which mounts it", pn.vol.Name, node, inst.Name, w.Name, w.Rev),
+				Rows: []admission.DecisionRow{{Op: "insert", Kind: "volume_node", Name: pn.vol.Name,
+					Fields: map[string]json.RawMessage{"node": raw(node), "replacement": raw(view.FInt(c.k.Volume, pn.vol, kinds.VolumeReplacements))}}}}
+			d.Unchanged = append(d.Unchanged, admission.Unchanged{ID: w.ID, Rev: w.Rev})
+			return true, in.decide(d)
 		case pn.node != "" && c.o.Evidence != nil:
 			rec, ok, err := view.VolumeNodeRecord(v, c.k, pn.vol.ID)
 			if err != nil || !ok {
@@ -889,6 +911,14 @@ func (c *Controllers) volumeContents(in *invocation, w, inst store.Object, has b
 		}
 	}
 	return false, nil
+}
+
+// heldPlaced says whether no revision's restart can decide inst's next node: its workload is
+// held, or the hold is lifted and inst is still held, so the next start is the lift's, on the
+// node inst is on.
+func (c *Controllers) heldPlaced(w, inst store.Object) bool {
+	hold := view.FStr(c.k.Workload, w, kinds.WorkloadHold)
+	return (hold != "" && hold != "none") || view.Str(c.k.Instance, inst, "state") == "held"
 }
 
 // replaceNow says whether w may be placed again on another node while its node is only

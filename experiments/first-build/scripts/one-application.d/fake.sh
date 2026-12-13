@@ -14,6 +14,8 @@
 #   B   backups pointed with one command: `nextgen backup target set` and `backup list`
 #       (decision 5). B.4 and B.1f to B.3f on the fake node; B.1 to B.4 on two machines only
 #       when OA_NODE_SSH and OA_TARGET_SSH are set (the block's own header says how).
+#   R   yesterday's data by one command: `nextgen volume restore` (decision 7). Fake node for R.1,
+#       R.4, R.5, R.6; R.2 and R.3 on a real node from R_SSH (see the group), SKIP without it.
 #
 # It needs bash 3.2 and no jq or curl, works in a fresh temporary directory kept on failure and
 # removed on a pass, never touches a machine, and runs the server with the test hooks. No token
@@ -32,7 +34,7 @@
 set -u
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-ALL="X B"
+ALL="X B R"
 WANT=${*:-$ALL}
 for g in $WANT; do
 	case " $ALL " in *" $g "*) ;; *)
@@ -512,6 +514,261 @@ EOF
 	fi
 fi
 # ==== slice B: backups pointed with one command (end) ====
+
+# ==== slice R: yesterday's data, by one command (begin) ====
+# `nextgen volume restore NAME... --from TIME|ID [--plan]` (decision 7). Here R runs its own
+# server, which orders a backup of each volume every R_PERIOD seconds (NEXTGEN_BACKUP_PERIOD,
+# default 3), and its own fake node, which writes each backup to a fake target folder and makes
+# a volume from one by writing the backup's identifier into the volume's file. Tenant home
+# holds volumes db and files and workloads pg (mounts db) and app (mounts files, calls pg).
+# R.1, R.4, R.5 and R.6 run here; R.6 ends the command where a kill would, by the test hook
+# NEXTGEN_TEST_RESTORE_EXIT, after the hold, after the delete, after the volumes are declared.
+# What the fake node cannot show: real bytes back, Postgres starting on them, a logical volume
+# set aside. R.2 and R.3 show those on a real node, and print SKIP unless R_SSH is set:
+#   R_SSH          the command that runs a shell as root on the node, given `bash -s`, where
+#                  `nextgen` is on the PATH with an owner's credential and the application runs
+#                  with its two volumes backed up (slices I and B)
+#   R_VG           the node's volume group;  R_TENANT (home)
+#   R_DB_VOLUME, R_FILES_VOLUME, R_DB_WORKLOAD   the database's volume, the second volume, and
+#                  the database's workload
+#   R_ROWS         a command run on the node that prints the application's rows, one a line
+#   R_ADD, R_DEL   commands run on the node that add, and delete, the row whose text is $ROW
+#   R_FILE         the file written in the second volume (restore-check.txt)
+#   R_BACKUP_WAIT  seconds to wait for a backup of each volume after a write (900)
+# R.4 and R.6 need controller:instances to fix a pinned volume declared again while its
+# workload is held, on the node its instance is on (plans/one-application.md, "Build log: R").
+if wants R; then
+	step "R setup: a server with backups every few seconds, a fake node with a fake target"
+	R_PERIOD=${R_PERIOD:-3}
+	RD=$WORK/r-main RA=$WORK/r-fake RT=$WORK/r-target D0=$D
+	mkdir -p "$RD" "$RA" "$RT"
+	printf '%s\n' "$RT" >"$RA/backup-target"
+	NEXTGEN_TEST_HOOKS=1 NEXTGEN_BACKUP_PERIOD=${R_PERIOD}s "$BIN" server --dir "$RD" --tokens "$TOK" --secret-key "$RD.secrets.key" --time-scale "$SCALE" >>"$RD.out" 2>>"$RD.err" &
+	RPID=$!
+	PID="$PID $RPID"
+	i=0
+	until [ -f "$RD/nextgen.addr" ]; do
+		kill -0 "$RPID" 2>/dev/null || fail "R's server exited while starting: $(tail -3 "$RD.err")"
+		i=$((i + 1))
+		[ $i -gt 300 ] && fail "R's server not ready: $(tail -3 "$RD.err")"
+		sleep 0.1
+	done
+	NEXTGEN_TOKEN="$TOKEN_node" "$BIN" fake run --server "http://$(cat "$RD/nextgen.addr")" --node "$NODE" --dir "$RA" \
+		--time-scale "$SCALE" >>"$RA.out" 2>&1 &
+	NPID="$NPID $!"
+	D=$RD
+	r_count() { local n=0; [ -f "$RT/writes" ] && n=$(grep -c "^root\.home\.$1 " "$RT/writes"); say "${n:-0}"; } # backups written of one volume
+	r_more() { # r_more: until each volume has one more backup at the target than now
+		local a b end=$((SECONDS + 10 * R_PERIOD + 30))
+		a=$(r_count db) b=$(r_count files)
+		until [ "$(r_count db)" -gt "$a" ] && [ "$(r_count files)" -gt "$b" ]; do
+			[ "$SECONDS" -ge "$end" ] && fail "no new backup of db and files in $((10 * R_PERIOD + 30)) s: $(tail -3 "$RA.out")"
+			sleep 0.1
+		done
+	}
+	r_before() { # r_before VOLUME TIME: the newest backup at the target taken before TIME's second
+		tr '{' '\n' <"$RT/root.home.$1.json" | sed -n 's/^"id":"\([0-9a-f]*\)","taken_at":"\([^"]*\)".*/\1 \2/p' |
+			awk -v t="$(say "$2" | cut -c1-19)" 'substr($2, 1, 19) < t { id = $1 } END { print id }'
+	}
+	r_at() { # the store's last applied index, as decisions --from takes it
+		local g
+		nx 0 status --field generation
+		g=$OUT
+		nx 0 status --field applied
+		say "$g.$OUT"
+	}
+	r_changesets() { nx 0 changesets --tenant home; say "$OUT" | wc -l | tr -d ' '; }
+	r_vid() { nx 0 get volume "$1" --tenant home --field id; say "$OUT"; }
+	r_named() { nx 0 list volume --tenant home; say "$OUT" | awk -v n="$1" '$1 == n' | wc -l | tr -d ' '; }
+	r_hold() { nx 0 view workload "$1" --tenant home --field hold; say "$OUT"; }
+	r_made() { # r_made FROM VOLUME: how many times VOLUME was made from a backup since index FROM
+		nx 0 decisions --from "$1" --tenant home
+		say "$OUT" | grep -c "controller:backups volume $2: volume home/$2: made from backup "
+	}
+	nx 0 apply -f "$(put_json r-root '{"changes":[{"op":"put","kind":"tenant","name":"home","fields":{"description":"made by scripts/one-application.sh"}},{"op":"put","kind":"backup_target","name":"default","fields":{"address":"https://backup.example.com/nextgen","credential":"backup-target"}}]}')" --tenant root
+	printf 'nextgen' >"$WORK/r-cred.user"
+	printf 'not-a-real-password' >"$WORK/r-cred.pass"
+	nx 0 secret set backup-target "username=@$WORK/r-cred.user" "password=@$WORK/r-cred.pass" --tenant root
+	rm -f "$WORK/r-cred.user" "$WORK/r-cred.pass"
+	sleep 1.1
+	T_EARLY=$(date -u +%Y-%m-%dT%H:%M:%SZ) # before either volume existed
+	sleep 1.1
+	BB=docker.io/library/busybox:1.37
+	nx 0 apply -f "$(put_json r-home "{\"changes\":[{\"op\":\"put\",\"kind\":\"volume\",\"name\":\"db\",\"fields\":{\"class\":\"pinned\",\"size\":\"1Gi\"}},{\"op\":\"put\",\"kind\":\"volume\",\"name\":\"files\",\"fields\":{\"class\":\"pinned\",\"size\":\"1Gi\"}},{\"op\":\"put\",\"kind\":\"workload\",\"name\":\"pg\",\"fields\":{\"image\":\"$BB\",\"ports\":[{\"port\":5432}],\"mounts\":[{\"volume\":\"db\",\"path\":\"/var/lib/postgresql/data\"}]}},{\"op\":\"put\",\"kind\":\"workload\",\"name\":\"app\",\"fields\":{\"image\":\"$BB\",\"ports\":[{\"port\":8080}],\"calls\":[\"pg\"],\"mounts\":[{\"volume\":\"files\",\"path\":\"/files\"}]}}]}")" --tenant home
+	waitv 60 home pg outcome.state converged
+	waitv 60 home app outcome.state converged
+	r_more
+	r_more
+	say "pg and app run; $(r_count db) backups of db and $(r_count files) of files at the fake target"
+
+	step "R.1 the plan, for two volumes and a time"
+	sleep 1.1
+	T=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+	r_more # a backup of each after the time, so the newest at or before it is not the newest
+	WANT_DB=$(r_before db "$T") WANT_FILES=$(r_before files "$T")
+	[ -n "$WANT_DB" ] && [ -n "$WANT_FILES" ] || fail "the fake target holds no backup of db or files before $T"
+	CS0=$(r_changesets) VDB0=$(r_vid db) VF0=$(r_vid files)
+	nx 0 volume restore db files --tenant home --from "$T" --plan
+	say "$OUT"
+	need "volume db: backup $WANT_DB, taken 20"
+	need "volume files: backup $WANT_FILES, taken 20"
+	need "every write to db after then is lost"
+	need "every write to files after then is lost"
+	need "gap between the volumes' backups: "
+	need "stops: workload app (mounts files at /files), held (recovering)"
+	need "stops: workload pg (mounts db at /var/lib/postgresql/data), held (recovering)"
+	need "set aside, never deleted: the present copy of db (volume $VDB0) on node $NODE"
+	need "nothing is written: this is the plan (--plan)"
+	[ "$(r_changesets)" = "$CS0" ] || fail "the plan wrote a changeset in home"
+	[ "$(r_vid db)" = "$VDB0" ] && [ "$(r_vid files)" = "$VF0" ] || fail "the plan changed a volume"
+	[ "$(r_hold pg)" = none ] && [ "$(r_hold app)" = none ] || fail "the plan held a workload"
+	say "PASS R.1 volume restore --plan, for two volumes and a time, names the backup of each with its time and the gap between them, the workloads that stop, and what is lost; it changes nothing"
+
+	step "R.2 and R.3 on a real node"
+	if [ -n "${R_SSH:-}" ]; then
+		for v in R_VG R_DB_VOLUME R_FILES_VOLUME R_DB_WORKLOAD R_ROWS R_ADD R_DEL; do
+			eval "[ -n \"\${$v:-}\" ]" || fail "R_SSH is set and $v is not"
+		done
+		# The node's side, as root. Row A and file bytes "before" are written, a backup of each
+		# volume taken after them, the time noted; then row A deleted, row B written, the file
+		# rewritten; then the restore to the time.
+		{
+			printf 'T=%q VG=%q DBV=%q FV=%q PG=%q FILE=%q WAIT=%q\n' "${R_TENANT:-home}" "$R_VG" "$R_DB_VOLUME" "$R_FILES_VOLUME" "$R_DB_WORKLOAD" "${R_FILE:-restore-check.txt}" "${R_BACKUP_WAIT:-900}"
+			printf 'r_rows() { %s\n}\nr_add() { %s\n}\nr_del() { %s\n}\n' "$R_ROWS" "$R_ADD" "$R_DEL"
+			cat <<'NODE'
+set -u
+mnt() { findmnt -n -o TARGET "/dev/$VG/ngv-$(nextgen get volume "$1" --tenant "$T" --field id)"; }
+taken() { nextgen view volume "$1" --tenant "$T" | sed -n 's/^  newest    [0-9a-f]*, taken \([^ ,]*\).*/\1/p'; }
+after() { local s; s=$(taken "$1"); [ -n "$s" ] && [ "$(date -u -d "$s" +%s)" -gt "$2" ]; }
+K=restore-kept-$$ G=restore-gone-$$
+ROW=$K r_add || { echo "FAIL adding row $K"; exit 1; }
+printf 'before %s\n' "$$" >"$(mnt "$FV")/$FILE" && sync
+W=$(date -u +%s) end=$(($(date +%s) + WAIT))
+until after "$DBV" "$W" && after "$FV" "$W"; do
+	[ "$(date +%s)" -ge "$end" ] && { echo "FAIL no backup of $DBV and $FV after the writes in $WAIT s"; exit 1; }
+	sleep 5
+done
+sleep 1
+AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+sleep 1
+ROW=$K r_del || { echo "FAIL deleting row $K"; exit 1; }
+ROW=$G r_add || { echo "FAIL adding row $G"; exit 1; }
+printf 'after %s\n' "$$" >"$(mnt "$FV")/$FILE" && sync
+OLD_DB=$(nextgen get volume "$DBV" --tenant "$T" --field id) OLD_F=$(nextgen get volume "$FV" --tenant "$T" --field id)
+nextgen volume restore "$DBV" "$FV" --tenant "$T" --from "$AT" >/tmp/r-restore.out 2>&1 || { echo "FAIL the restore exited $?"; cat /tmp/r-restore.out; exit 1; }
+cat /tmp/r-restore.out
+end=$(($(date +%s) + 600))
+until [ "$(nextgen view workload "$PG" --tenant "$T" --field outcome.state)" = converged ]; do
+	[ "$(date +%s)" -ge "$end" ] && { echo "FAIL $PG did not converge in 600 s after the lift"; exit 1; }
+	sleep 2
+done
+end=$(($(date +%s) + 120))
+until r_rows >/tmp/r-rows 2>/dev/null; do [ "$(date +%s)" -ge "$end" ] && break; sleep 2; done
+grep -qx "$K" /tmp/r-rows || { echo "FAIL row $K, deleted after the time, is not back"; exit 1; }
+grep -qx "$G" /tmp/r-rows && { echo "FAIL row $G, written after the time, is still there"; exit 1; }
+[ "$(cat "$(mnt "$FV")/$FILE")" = "before $$" ] || { echo "FAIL $FILE in $FV reads: $(cat "$(mnt "$FV")/$FILE")"; exit 1; }
+nextgen logs workload "$PG" --tenant "$T" --tail 200 >/tmp/r-pg.log
+grep -q 'Skipping initialization' /tmp/r-pg.log || { echo "FAIL $PG's output lacks Skipping initialization"; exit 1; }
+grep -q 'initdb' /tmp/r-pg.log && { echo "FAIL $PG ran initdb"; exit 1; }
+echo "R.2 ok: row $K back, row $G gone, $FILE reads its bytes before the time, $PG started with no command"
+lvs --noheadings -o lv_name "$VG" | tr -d ' ' >/tmp/r-lvs
+grep -qx "ngv-aside-$OLD_DB" /tmp/r-lvs && grep -qx "ngv-aside-$OLD_F" /tmp/r-lvs || { echo "FAIL no ngv-aside-$OLD_DB and ngv-aside-$OLD_F in $VG"; exit 1; }
+grep -q "is set aside on node .* as logical volume ngv-aside-$OLD_DB" /tmp/r-restore.out && grep -q 'kept until a person removes it' /tmp/r-restore.out || { echo "FAIL the command's last lines do not say where and how long"; exit 1; }
+echo "R.3 ok: ngv-aside-$OLD_DB and ngv-aside-$OLD_F are in $VG"
+NODE
+		} >"$WORK/r-node.sh"
+		ROUT=$($R_SSH bash -s <"$WORK/r-node.sh" 2>&1)
+		say "$ROUT"
+		say "$ROUT" | grep -q '^R\.2 ok' || fail "R.2 on the node: $(say "$ROUT" | grep '^FAIL' | head -1)"
+		say "PASS R.2 the restore: a row deleted after the time is back, a row written after the time is gone, a file in the second volume has the bytes it had then, and Postgres starts with no command"
+		say "$ROUT" | grep -q '^R\.3 ok' || fail "R.3 on the node: $(say "$ROUT" | grep '^FAIL' | head -1)"
+		say "PASS R.3 the copy that was there is set aside on the node, and the command's last lines say where and how long it is kept"
+	else
+		say "SKIP R.2 (R_SSH is not set: a real node with the application, its two volumes backed up)"
+		say "SKIP R.3 (R_SSH is not set: a real node with the application, its two volumes backed up)"
+	fi
+
+	step "R.4 the restore: held, made again, lifted, with no backup ordered between"
+	r_more # it begins just after a backup of each, so none is due as it begins
+	I0=$(r_at)
+	nx 0 volume restore db files --tenant home --from "$T" --timeout 60s
+	say "$OUT"
+	HOLD=$(say "$OUT" | sed -n 's/^held at index \([0-9.]*\):.*/\1/p')
+	LIFT=$(say "$OUT" | sed -n 's/^lifted at index \([0-9.]*\):.*/\1/p')
+	case $HOLD in "" | 0.0) HOLD=$I0 ;; esac
+	case $LIFT in "" | 0.0) LIFT=$(r_at) ;; esac
+	need "restored in root/home:"
+	need "kept until a person removes it on its node"
+	VDB=$(r_vid db) VF=$(r_vid files)
+	[ "$VDB" != "$VDB0" ] && [ "$VF" != "$VF0" ] || fail "db or files kept its identity: $VDB $VF"
+	nx 0 decisions --from "$HOLD" --tenant home
+	BAD=$(say "$OUT" | awk -v lift="${LIFT#*.}" '{ split($1, x, ".") } x[2] + 0 <= lift + 0 && /controller:backups/ && /orders run/')
+	[ -z "$BAD" ] || fail "a backup was ordered between the hold ($HOLD) and the lift ($LIFT): $BAD"
+	say "no backup ordered from the hold at $HOLD to the lift at $LIFT"
+	for v in "db $VDB $VDB0 $WANT_DB" "files $VF $VF0 $WANT_FILES"; do
+		set -- $v
+		end=$((SECONDS + 10 * R_PERIOD + 30))
+		while :; do
+			nx 0 decisions --from "$LIFT" --tenant home
+			FIRST=$(say "$OUT" | grep "controller:backups volume $1: volume home/$1: orders run" | head -1)
+			[ -n "$FIRST" ] && break
+			[ "$SECONDS" -ge "$end" ] && fail "no backup of $1 ordered after the lift"
+			sleep 0.2
+		done
+		nx 0 decisions --from "$LIFT" --target "$2"
+		has "${FIRST#* }" || fail "the first backup of $1 after the lift is not of the volume made again ($2): $FIRST"
+		nx 0 decisions --from "$HOLD" --target "$3"
+		has "orders run" && fail "a backup of the copy set aside ($3) was ordered after the hold: $OUT"
+		[ "$(cat "$RA/volumes/$2")" = "$4" ] || fail "the fake node's $1 ($2) holds $(cat "$RA/volumes/$2"), not backup $4"
+		say "the first backup of $1 after the lift is of $2, which the fake node made from backup $4: $FIRST"
+	done
+	say "PASS R.4 no backup is ordered between the hold and the lift, and the first backup after the lift is of the restored data"
+
+	step "R.5 a time before the oldest backup"
+	CS0=$(r_changesets)
+	nx 2 volume restore db files --tenant home --from "$T_EARLY"
+	say "$OUT"
+	need "refused, and nothing was written"
+	need "volume db did not exist at "
+	[ "$(r_changesets)" = "$CS0" ] || fail "a refused restore wrote a changeset in home"
+	[ "$(r_hold pg)" = none ] && [ "$(r_hold app)" = none ] || fail "a refused restore held a workload"
+	waitv 60 home pg outcome.state converged
+	waitv 60 home app outcome.state converged
+	say "PASS R.5 a time before the oldest backup is refused, and nothing stops"
+
+	step "R.6 killed between the hold and the lift, then run again"
+	export NEXTGEN_TEST_HOOKS=1
+	for at in held deleted declared; do
+		r_more
+		sleep 1.1
+		T2=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+		r_more
+		I2=$(r_at) N0=$(r_named db)
+		NEXTGEN_TEST_RESTORE_EXIT=$at
+		export NEXTGEN_TEST_RESTORE_EXIT
+		nx 9 volume restore db files --tenant home --from "$T2" --timeout 60s
+		unset NEXTGEN_TEST_RESTORE_EXIT
+		need "test hook: the command ends here, after $at, as if killed"
+		[ "$(r_hold pg)" = recovering ] && [ "$(r_hold app)" = recovering ] || fail "after the kill at $at, pg or app is not held"
+		nx 0 volume restore db files --tenant home --from "$T2" --timeout 60s
+		say "$OUT"
+		case $at in
+		held) need "held already: app, pg" ;;
+		deleted) need "an earlier run deleted it and stopped before it declared it again" ;;
+		declared) need "an earlier run declared it again from this backup" ;;
+		esac
+		need "lifted at index "
+		need "restored in root/home:"
+		[ "$(r_named db)" = $((N0 + 1)) ] || fail "after the kill at $at and the second run, tenant home holds $(r_named db) volumes named db, want $((N0 + 1)): one made again"
+		[ "$(r_made "$I2" db)" = 1 ] && [ "$(r_made "$I2" files)" = 1 ] || fail "after the kill at $at, db was made $(r_made "$I2" db) times and files $(r_made "$I2" files), want once each"
+		[ "$(r_hold pg)" = none ] && [ "$(r_hold app)" = none ] || fail "after the second run, pg or app is still held"
+		say "killed after $at: the second run finished the same restore; db and files were each made once"
+	done
+	unset NEXTGEN_TEST_HOOKS
+	say "PASS R.6 killed between the hold and the lift, the command run again finishes the same restore and does not start a second"
+	D=$D0
+fi
+# ==== slice R: yesterday's data, by one command (end) ====
 
 PASSED=1
 say ""

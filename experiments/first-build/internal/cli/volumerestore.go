@@ -1,0 +1,930 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/oldsj/k8s-nextgen/internal/admission"
+	"github.com/oldsj/k8s-nextgen/internal/api"
+	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/rev"
+)
+
+// VolumeRestoreUsage is `volume restore`'s usage.
+const VolumeRestoreUsage = "volume restore NAME... --from TIME|ID [--tenant T] [--plan] [--timeout D]   (TIME: RFC 3339, YYYY-MM-DD HH:MM in local time, or a span such as 24h for that long ago; ID: a backup's identifier, or 8 or more of its first characters. Exits 0 when restored, 2 when refused, 6 when a wait ended first: the same command run again finishes it)"
+
+// `nextgen volume restore NAME... --from TIME|ID` (plans/one-application.md, decision 7 and
+// slice R): yesterday's data back by one command. For each named volume it takes the newest
+// backup at or before the time (or the backup named), then:
+//
+//  1. holds every workload that mounts one of them (hold: recovering), and waits until each
+//     instance is held, its execution stopped;
+//  2. deletes each volume, in one changeset that also takes the volumes out of the held
+//     workloads' mounts (a live mount refuses the delete, P0301), and waits until each is
+//     retired: its node has set the copy aside (the agent renames the logical volume to
+//     ngv-aside-ID and never removes it) or the node was removed;
+//  3. declares each volume again under its name, every field as it was and from_backup set to
+//     the backup chosen, in one changeset that puts the mounts back, the workloads still held.
+//     Its repository goes by tenant and name, so it is the same repository, and the new volume
+//     is made on the held instance's node from that backup;
+//  4. waits until each new volume's record says it was made from that backup (made_from);
+//  5. lifts the hold.
+//
+// No backup is ordered between 1 and 5: controller:backups orders none while every workload
+// that mounts a volume is held, while a volume is made from a backup, or while nothing mounts
+// it (release 11). Every step is a changeset or a read: the command keeps nothing outside the
+// store. A run that stops between 1 and 5 is finished by running it again; it finds where the
+// last one stopped from the store alone (restoreState), and never deletes or declares again a
+// volume that the first run declared again.
+//
+// It needs controller:instances to fix a pinned volume declared again while its workloads are
+// held on the node the instance is on (volumeContents); without that, step 4 waits until
+// --timeout.
+func VolumeRestore(args []string) int {
+	fs := flag.NewFlagSet("volume restore", flag.ContinueOnError)
+	tenant := fs.String("tenant", "", "the tenant's path, root/... (a bare name is under root); default: the credential's tenant")
+	from := fs.String("from", "", "the time to go back to, or a backup's identifier")
+	planOnly := fs.Bool("plan", false, "show the plan and write nothing")
+	timeout := fs.Duration("timeout", 30*time.Minute, "how long each wait lasts: the stop, the set-aside, the volumes made")
+	cf := connFlags(fs)
+	pos, err := Parse(fs, args)
+	if err == nil {
+		err = cf.defaultTenant(tenant)
+	}
+	if err != nil || len(pos) == 0 || *from == "" || *tenant == "" || *timeout <= 0 {
+		return usageErr("volume restore", "usage: "+VolumeRestoreUsage)
+	}
+	for i, n := range pos {
+		if slices.Contains(pos[:i], n) {
+			return usageErr("volume restore", fmt.Sprintf("volume %s is named twice", n))
+		}
+	}
+	c, err := cf.client()
+	if err != nil {
+		return fail(err)
+	}
+	cx, cancel := ctx()
+	defer cancel()
+	r := &volRestore{c: c, t: TenantPath(*tenant), timeout: *timeout}
+	r.cx = cx
+	if err := r.read(pos, *from); err != nil {
+		var no refusal
+		if errors.As(err, &no) {
+			fmt.Fprintf(Err, "volume restore: refused, and nothing was written: %s\n", no.msg)
+			return ExitRejected
+		}
+		return fail(err)
+	}
+	r.printPlan()
+	if *planOnly {
+		fmt.Fprintln(Out, "  nothing is written: this is the plan (--plan)")
+		return ExitOK
+	}
+	return r.run()
+}
+
+// refusal is a restore that is not begun: nothing is written.
+type refusal struct{ msg string }
+
+func (r refusal) Error() string { return r.msg }
+
+func refuse(format string, a ...any) error { return refusal{fmt.Sprintf(format, a...)} }
+
+// waitEnded is a wait that reached --timeout. Nothing is lost: the workloads stay held.
+type waitEnded struct{ msg string }
+
+func (w waitEnded) Error() string { return w.msg }
+
+// The states a named volume is found in, from the store alone (restoreState).
+const (
+	restoreFresh    = "fresh"   // live, as it is: deleted and declared again
+	restoreDeleted  = "deleted" // an earlier run deleted it and did not declare it again
+	restoreMaking   = "making"  // declared again from its backup, not yet made
+	restoreMade     = "made"    // declared again and made; the hold is not yet lifted
+	restoreAsideFmt = "ngv-aside-%s"
+	// restoreHold is the hold the workloads are given from step 1 to step 5.
+	restoreHold = "recovering"
+)
+
+// rbackup is one backup of a volume that this store recorded.
+type rbackup struct {
+	id, at, store string
+	t             time.Time
+	own           bool // taken of this identity, not one it was made from
+}
+
+type rmount struct {
+	Volume string `json:"volume"`
+	Path   string `json:"path"`
+}
+
+// rworkload is a workload that mounts one of the named volumes.
+type rworkload struct {
+	name   string
+	mounts []rmount // the mounts it runs with once restored: as they are, or as they were before an earlier run took them out
+	held   bool
+	node   string // its instance's node
+}
+
+// rvolume is one named volume.
+type rvolume struct {
+	name          string
+	old           api.Object // the volume whose copy is set aside
+	cur           api.Object // the volume declared again, once it is
+	node          string     // the node old is fixed on
+	pick          rbackup
+	state         string
+	listed, newer int64
+}
+
+type volRestore struct {
+	c       *api.Client
+	cx      context.Context
+	t       string
+	timeout time.Duration
+	at      time.Time // --from as a time; zero when it names a backup
+	byID    string
+	vols    []*rvolume
+	ws      []*rworkload
+}
+
+// read finds each volume, its backup, its state and the workloads that mount it. It writes
+// nothing, and refuses (refusal) what the restore cannot do.
+func (r *volRestore) read(names []string, from string) error {
+	t, id, ok := parseRestoreFrom(from, time.Now())
+	if !ok {
+		return refuse("--from %q is neither a time (RFC 3339, YYYY-MM-DD HH:MM in local time, or a span such as 24h for that long ago) nor a backup's identifier (8 or more hexadecimal characters)", from)
+	}
+	r.at, r.byID = t, id
+	cx := r.cx
+	vols, err := r.c.Objects(cx, r.t, "volume")
+	if err != nil {
+		return err
+	}
+	recs, err := r.c.Objects(cx, r.t, "volume_backup")
+	if err != nil {
+		return err
+	}
+	nodes, err := r.c.Objects(cx, r.t, "volume_node")
+	if err != nil {
+		return err
+	}
+	ws, err := r.c.Objects(cx, r.t, "workload")
+	if err != nil {
+		return err
+	}
+	insts, err := r.c.Objects(cx, r.t, "instance")
+	if err != nil {
+		return err
+	}
+	recordOf := func(volID ident.ID) (api.Object, bool) {
+		for _, o := range recs {
+			if ostr(o, "volume") == volID.String() && o.State == "live" {
+				return o, true
+			}
+		}
+		return api.Object{}, false
+	}
+	nodeOf := func(volID ident.ID) string {
+		for _, o := range nodes {
+			if ostr(o, "volume") == volID.String() {
+				return ostr(o, "node")
+			}
+		}
+		return ""
+	}
+	byName := map[string]*rworkload{}
+	mounter := func(w api.Object, mounts []rmount, held bool) {
+		if byName[w.Name] != nil {
+			return
+		}
+		rw := &rworkload{name: w.Name, mounts: mounts, held: held}
+		for _, in := range insts {
+			if ostr(in, "workload") == w.ID.String() {
+				rw.node = ostr(in, "node")
+			}
+		}
+		byName[w.Name] = rw
+		r.ws = append(r.ws, rw)
+	}
+	for _, name := range names {
+		v := &rvolume{name: name}
+		var live, last api.Object
+		var hasLive, hasLast bool
+		for _, o := range vols {
+			if o.Name != name {
+				continue
+			}
+			if o.State == "live" {
+				live, hasLive = o, true
+			} else if !hasLast || o.Index.Compare(last.Index) > 0 {
+				last, hasLast = o, true
+			}
+		}
+		if !hasLive && !hasLast {
+			return refuse("tenant %s has no volume %s", r.t, name)
+		}
+		// The backup: the one named, or the newest at or before the time of the volume that
+		// held the data then.
+		if err := r.choose(v, name, recs, recordOf); err != nil {
+			return err
+		}
+		switch {
+		case hasLive:
+			if c := ostr(live, "class"); c != "pinned" {
+				return refuse("volume %s is %s: only a pinned volume is made again on its node", name, c)
+			}
+			fb := ostr(live, "from_backup")
+			rec, _ := recordOf(live.ID)
+			made := ostr(rec, "made_from")
+			v.old, v.state = live, restoreFresh
+			if fb != "" && fb == v.pick.id && hasLast {
+				// Declared again from this backup by an earlier run (its first revision and the
+				// held workloads' were one changeset), or a person's own declaration.
+				if made != fb {
+					v.state, v.cur, v.old = restoreMaking, live, last
+				} else if r.sameChangeset(ws, live) {
+					v.state, v.cur, v.old = restoreMade, live, last
+				}
+			} else if fb != "" && made != fb {
+				return refuse("volume %s is being made from backup %s, which an earlier restore or declaration asked for, and is not made yet: run the command again with --from %s to finish that one; it does not start another", name, fb, fb)
+			}
+		default:
+			// Deleted by an earlier run that stopped before it declared the volume again: the
+			// changeset that deleted it also took it out of a held workload's mounts.
+			cs, err := r.retiredBy(last)
+			if err != nil {
+				return err
+			}
+			found := false
+			for _, w := range ws {
+				if w.State != "live" || !isHeld(w) {
+					continue
+				}
+				before, ok, err := r.mountsBefore(w, cs, name)
+				if err != nil {
+					return err
+				}
+				if ok {
+					found = true
+					mounter(w, before, true)
+				}
+			}
+			if !found {
+				return refuse("volume %s is not live: it was deleted at index %s, and no unfinished restore took it out of a held workload's mounts; declare it again to make it", name, last.Index)
+			}
+			v.old, v.state = last, restoreDeleted
+		}
+		v.node = nodeOf(v.old.ID)
+		r.vols = append(r.vols, v)
+	}
+	// The workloads that mount the volumes now.
+	for _, w := range ws {
+		if w.State != "live" {
+			continue
+		}
+		ms := omounts(w)
+		for _, v := range r.vols {
+			if slices.ContainsFunc(ms, func(m rmount) bool { return m.Volume == v.name }) {
+				mounter(w, ms, isHeld(w))
+				break
+			}
+		}
+	}
+	// A volume no workload mounts is fixed on no node once declared again, so nothing would
+	// make it: step 4 would wait until --timeout with the volume deleted and not made.
+	for _, v := range r.vols {
+		mounted := slices.ContainsFunc(r.ws, func(w *rworkload) bool {
+			return slices.ContainsFunc(w.mounts, func(m rmount) bool { return m.Volume == v.name })
+		})
+		if v.state == restoreFresh && !mounted {
+			return refuse("volume %s is mounted by no workload, so once declared again no node would make it from its backup: declare a workload that mounts it first", v.name)
+		}
+	}
+	sort.Slice(r.ws, func(i, j int) bool { return r.ws[i].name < r.ws[j].name })
+	return nil
+}
+
+// choose sets v.pick: the backup --from names, or the newest at or before its time of the
+// volume named name that held the data at that time, among the backups this store recorded.
+func (r *volRestore) choose(v *rvolume, name string, recs []api.Object, recordOf func(ident.ID) (api.Object, bool)) error {
+	cx := r.cx
+	var cands []rbackup
+	var rec api.Object
+	if r.byID != "" {
+		// Every record of a volume of this name, of every identity it had.
+		for _, o := range recs {
+			if o.Name == name {
+				bs, err := r.backupsOf(o)
+				if err != nil {
+					return err
+				}
+				cands = append(cands, bs...)
+			}
+		}
+		var match []rbackup
+		for _, b := range cands {
+			if strings.HasPrefix(b.id, r.byID) && !slices.ContainsFunc(match, func(m rbackup) bool { return m.id == b.id }) {
+				match = append(match, b)
+			}
+		}
+		switch len(match) {
+		case 0:
+			return refuse("this store recorded no backup %s of volume %s", r.byID, name)
+		case 1:
+			v.pick = match[0]
+		default:
+			return refuse("%s names %d backups of volume %s: give more of its characters", r.byID, len(match), name)
+		}
+		return nil
+	}
+	at := r.at.UTC().Format(time.RFC3339Nano)
+	then, err := r.c.ObjectAt(cx, r.t, "volume", name, at)
+	var se *api.StatusError
+	if errors.As(err, &se) && (se.Code == 404 || se.Code == 400) {
+		return refuse("volume %s did not exist at %s, so no backup of it was taken at or before then%s", name, at, r.oldest(name, recs))
+	}
+	if err != nil {
+		return err
+	}
+	rec, ok := recordOf(then.ID)
+	if ok {
+		if cands, err = r.backupsOf(rec); err != nil {
+			return err
+		}
+	}
+	for _, b := range cands {
+		if !b.t.After(r.at) && (v.pick.id == "" || b.t.After(v.pick.t)) {
+			v.pick = b
+		}
+	}
+	if v.pick.id == "" {
+		return refuse("no backup of volume %s was taken at or before %s%s", name, at, r.oldest(name, recs))
+	}
+	// The target lists only the newest backups (backup_keep): one older than the number it
+	// listed at its last run may be gone from it.
+	v.listed = oint(rec, "listed")
+	for _, b := range cands {
+		if b.own && b.t.After(v.pick.t) {
+			v.newer++
+		}
+	}
+	return nil
+}
+
+// oldest says, for a refusal, the oldest backup of a volume of this name this store recorded.
+func (r *volRestore) oldest(name string, recs []api.Object) string {
+	var first rbackup
+	for _, o := range recs {
+		if o.Name != name {
+			continue
+		}
+		bs, err := r.backupsOf(o)
+		if err != nil {
+			return ""
+		}
+		for _, b := range bs {
+			if first.id == "" || b.t.Before(first.t) {
+				first = b
+			}
+		}
+	}
+	if first.id == "" {
+		return "; this store recorded no backup of it"
+	}
+	return fmt.Sprintf("; the oldest backup of it this store recorded is %s, taken %s", first.id, first.at)
+}
+
+// backupsOf lists the backups one volume_backup record names over its history: each newest
+// good backup, and the backup the volume was made from.
+func (r *volRestore) backupsOf(rec api.Object) ([]rbackup, error) {
+	hist, err := r.c.History(r.cx, rec.ID.String())
+	if err != nil {
+		return nil, err
+	}
+	var out []rbackup
+	add := func(id, at, store string, own bool) {
+		if id == "" || slices.ContainsFunc(out, func(b rbackup) bool { return b.id == id }) {
+			return
+		}
+		t, err := time.Parse(time.RFC3339Nano, at)
+		if err != nil {
+			return
+		}
+		out = append(out, rbackup{id: id, at: at, store: store, t: t, own: own})
+	}
+	for _, o := range hist {
+		add(ostr(o, "newest"), ostr(o, "newest_at"), "", true)
+		add(ostr(o, "made_from"), ostr(o, "made_from_at"), ostr(o, "made_from_store"), false)
+	}
+	return out, nil
+}
+
+// sameChangeset says whether the volume and every live workload that mounts it were last
+// written by one changeset, held: as step 3 leaves them.
+func (r *volRestore) sameChangeset(ws []api.Object, vol api.Object) bool {
+	n := 0
+	for _, w := range ws {
+		if w.State != "live" || !slices.ContainsFunc(omounts(w), func(m rmount) bool { return m.Volume == vol.Name }) {
+			continue
+		}
+		if w.Changeset != vol.Changeset || !isHeld(w) {
+			return false
+		}
+		n++
+	}
+	return n > 0
+}
+
+// retiredBy is the changeset that deleted a volume.
+func (r *volRestore) retiredBy(vol api.Object) (ident.ID, error) {
+	hist, err := r.c.History(r.cx, vol.ID.String())
+	if err != nil {
+		return ident.ID{}, err
+	}
+	for _, o := range hist {
+		if o.State == "retiring" && !o.Changeset.IsZero() {
+			return o.Changeset, nil
+		}
+	}
+	return ident.ID{}, refuse("volume %s is not live, and its history names no changeset that deleted it", vol.Name)
+}
+
+// mountsBefore finds the revision of w that changeset cs wrote, and returns the mounts of the
+// revision before it when that one mounted the volume name and cs's did not.
+func (r *volRestore) mountsBefore(w api.Object, cs ident.ID, name string) ([]rmount, bool, error) {
+	hist, err := r.c.History(r.cx, w.ID.String())
+	if err != nil {
+		return nil, false, err
+	}
+	has := func(o api.Object) bool {
+		return slices.ContainsFunc(omounts(o), func(m rmount) bool { return m.Volume == name })
+	}
+	for i := 1; i < len(hist); i++ {
+		if hist[i].Changeset == cs && has(hist[i-1]) && !has(hist[i]) {
+			return omounts(hist[i-1]), true, nil
+		}
+	}
+	return nil, false, nil
+}
+
+func (r *volRestore) printPlan() {
+	if r.byID != "" {
+		fmt.Fprintf(Out, "volume restore in %s, from backup %s\n", r.t, r.byID)
+	} else {
+		fmt.Fprintf(Out, "volume restore in %s, to the newest backup at or before %s\n", r.t, r.at.UTC().Format(time.RFC3339Nano))
+	}
+	first, last := r.vols[0].pick, r.vols[0].pick
+	for _, v := range r.vols {
+		fmt.Fprintf(Out, "  volume %s: backup %s, taken %s; every write to %s after then is lost\n", v.name, v.pick.id, v.pick.at, v.name)
+		if !v.pick.own {
+			fmt.Fprintf(Out, "    it is the backup the volume was made from when it was last declared%s\n", map[bool]string{true: ", by store " + v.pick.store}[v.pick.store != ""])
+		}
+		if v.listed > 0 && v.newer >= v.listed {
+			fmt.Fprintf(Out, "    the target listed %d backups of %s at its last run, and %d are newer than this one: it may have been pruned (backup_keep), and then the node cannot make %s from it\n", v.listed, v.name, v.newer, v.name)
+		}
+		switch v.state {
+		case restoreDeleted:
+			fmt.Fprintf(Out, "    an earlier run deleted it and stopped before it declared it again: this run declares it again\n")
+		case restoreMaking:
+			fmt.Fprintf(Out, "    an earlier run declared it again from this backup and stopped: this run waits until it is made, and does not start another restore\n")
+		case restoreMade:
+			fmt.Fprintf(Out, "    an earlier run declared it again from this backup, and it is made: this run lifts the hold\n")
+		}
+		if v.pick.t.Before(first.t) {
+			first = v.pick
+		}
+		if v.pick.t.After(last.t) {
+			last = v.pick
+		}
+	}
+	if len(r.vols) > 1 {
+		fmt.Fprintf(Out, "  gap between the volumes' backups: %s, from %s to %s: the volumes come back from moments that far apart\n",
+			last.t.Sub(first.t).Round(time.Millisecond), first.at, last.at)
+	}
+	if len(r.ws) == 0 {
+		fmt.Fprintln(Out, "  stops: no workload; none mounts these volumes")
+	}
+	for _, w := range r.ws {
+		var on []string
+		for _, m := range w.mounts {
+			if slices.ContainsFunc(r.vols, func(v *rvolume) bool { return v.name == m.Volume }) {
+				on = append(on, m.Volume+" at "+m.Path)
+			}
+		}
+		already := ""
+		if w.held {
+			already = "; it is held already, and its hold is lifted at the end"
+		}
+		fmt.Fprintf(Out, "  stops: workload %s (mounts %s), held (recovering) with its stop grace until every volume is made, then started again%s\n", w.name, strings.Join(on, ", "), already)
+	}
+	for _, v := range r.vols {
+		node := v.node
+		if node == "" {
+			node = "(no node: it was never made)"
+		}
+		fmt.Fprintf(Out, "  set aside, never deleted: the present copy of %s (volume %s) on node %s, as logical volume %s\n", v.name, v.old.ID, node, fmt.Sprintf(restoreAsideFmt, v.old.ID))
+	}
+	fmt.Fprintln(Out, "  no backup is ordered between the hold and the lift")
+}
+
+// run carries the restore out, from the state read to the lift. Each step is skipped when an
+// earlier run did it.
+func (r *volRestore) run() int {
+	wrote := false // a changeset of this run was committed
+	stop := func(err error) int {
+		var we waitEnded
+		var no refusal
+		code := ExitRejected
+		switch {
+		case errors.As(err, &we):
+			fmt.Fprintf(Err, "volume restore: %s\n", we.msg)
+			code = ExitStillProgressing
+		case errors.As(err, &no):
+			fmt.Fprintf(Err, "volume restore: refused: %s\n", no.msg)
+		default:
+			code = fail(fmt.Errorf("volume restore: %w", err))
+		}
+		if wrote || len(r.ws) > 0 && r.ws[0].held {
+			fmt.Fprintln(Err, "nothing is lost: the workloads stay held, and the same command run again finishes this restore")
+		} else {
+			fmt.Fprintln(Err, "nothing was written")
+		}
+		return code
+	}
+	// 1. The hold.
+	var changes []admission.Change
+	for _, w := range r.ws {
+		if w.held {
+			continue
+		}
+		o, err := r.c.Object(r.cx, r.t, "workload", w.name)
+		if err != nil {
+			return stop(err)
+		}
+		changes = append(changes, workloadPut(o, nil, restoreHold))
+	}
+	if len(changes) > 0 {
+		at, err := r.apply("the hold", changes)
+		if err != nil {
+			return stop(err)
+		}
+		wrote = true
+		fmt.Fprintf(Out, "held at index %s: %s\n", at, r.names())
+	} else if len(r.ws) > 0 {
+		fmt.Fprintf(Out, "held already: %s\n", r.names())
+	}
+	if err := r.wait("each held workload's instance to stop", r.stopped); err != nil {
+		return stop(err)
+	}
+	r.testExit("held")
+	// 2. Each fresh volume deleted, out of the mounts, and set aside by its node.
+	changes = nil
+	fresh := map[string]bool{}
+	for _, v := range r.vols {
+		if v.state == restoreFresh {
+			fresh[v.name] = true
+		}
+	}
+	if len(fresh) > 0 {
+		for _, w := range r.ws {
+			o, err := r.c.Object(r.cx, r.t, "workload", w.name)
+			if err != nil {
+				return stop(err)
+			}
+			var keep []rmount
+			for _, m := range omounts(o) {
+				if !fresh[m.Volume] {
+					keep = append(keep, m)
+				}
+			}
+			changes = append(changes, workloadPut(o, &keep, restoreHold))
+		}
+		for _, v := range r.vols {
+			if fresh[v.name] {
+				changes = append(changes, admission.Change{Op: "delete", Kind: "volume", Name: v.name})
+			}
+		}
+		at, err := r.apply("the delete", changes)
+		if err != nil {
+			return stop(err)
+		}
+		fmt.Fprintf(Out, "deleted at index %s, each to be set aside by its node: %s\n", at, r.volNames(restoreFresh))
+		for _, v := range r.vols {
+			if fresh[v.name] {
+				v.state = restoreDeleted
+			}
+		}
+		r.testExit("deleted")
+	}
+	if err := r.wait("each volume's present copy to be set aside", r.asideAll); err != nil {
+		return stop(err)
+	}
+	// 3. Each volume declared again from its backup, and the mounts put back.
+	changes = nil
+	for _, v := range r.vols {
+		if v.state != restoreDeleted {
+			continue
+		}
+		f := ofields(v.old)
+		f["from_backup"], _ = json.Marshal(v.pick.id)
+		changes = append(changes, admission.Change{Op: "put", Kind: "volume", Name: v.name, Fields: f})
+	}
+	if len(changes) > 0 {
+		for _, w := range r.ws {
+			o, err := r.c.Object(r.cx, r.t, "workload", w.name)
+			if err != nil {
+				return stop(err)
+			}
+			ms := w.mounts
+			changes = append(changes, workloadPut(o, &ms, restoreHold))
+		}
+		at, err := r.apply("the volumes declared again", changes)
+		if err != nil {
+			return stop(err)
+		}
+		fmt.Fprintf(Out, "declared again at index %s, each from its backup: %s\n", at, r.volNames(restoreDeleted))
+		r.testExit("declared")
+	}
+	for _, v := range r.vols {
+		o, err := r.c.Object(r.cx, r.t, "volume", v.name)
+		if err != nil {
+			return stop(err)
+		}
+		v.cur = o
+	}
+	// 4. Each made from its backup.
+	if err := r.wait("each volume to be made from its backup", r.madeAll); err != nil {
+		return stop(err)
+	}
+	for _, v := range r.vols {
+		fmt.Fprintf(Out, "made: volume %s (%s) from backup %s, taken %s\n", v.name, v.cur.ID, v.pick.id, v.pick.at)
+	}
+	// 5. The lift.
+	changes = nil
+	for _, w := range r.ws {
+		o, err := r.c.Object(r.cx, r.t, "workload", w.name)
+		if err != nil {
+			return stop(err)
+		}
+		changes = append(changes, workloadPut(o, nil, "none"))
+	}
+	if len(changes) > 0 {
+		at, err := r.apply("the lift", changes)
+		if err != nil {
+			return stop(err)
+		}
+		fmt.Fprintf(Out, "lifted at index %s: %s\n", at, r.names())
+	}
+	fmt.Fprintf(Out, "restored in %s:\n", r.t)
+	for _, v := range r.vols {
+		node := v.node
+		if node == "" {
+			node = "(none)"
+		}
+		fmt.Fprintf(Out, "  %s: made from backup %s, taken %s. The copy that was there (volume %s) is set aside on node %s as logical volume %s, in the node's volume group\n",
+			v.name, v.pick.id, v.pick.at, v.old.ID, node, fmt.Sprintf(restoreAsideFmt, v.old.ID))
+	}
+	fmt.Fprintln(Out, "  nothing removes a copy set aside: it is kept until a person removes it on its node (lvremove); `nextgen agent volumes --volume-group VG` on the node lists it")
+	for _, w := range r.ws {
+		fmt.Fprintf(Out, "  workload %s: the hold is lifted, and it starts again on node %s\n", w.name, w.node)
+	}
+	return ExitOK
+}
+
+// stopped: every held workload's instance is held (its execution stopped) or done, or it has none.
+func (r *volRestore) stopped() (bool, string, error) {
+	insts, err := r.c.Objects(r.cx, r.t, "instance")
+	if err != nil {
+		return false, "", err
+	}
+	ws, err := r.c.Objects(r.cx, r.t, "workload")
+	if err != nil {
+		return false, "", err
+	}
+	for _, w := range r.ws {
+		for _, o := range ws {
+			if o.Name != w.name || o.State != "live" || !isHeld(o) {
+				continue
+			}
+			for _, in := range insts {
+				if ostr(in, "workload") == o.ID.String() {
+					if s := ostr(in, "state"); s != "held" && s != "done" {
+						return false, fmt.Sprintf("instance %s is %s", in.Name, s), nil
+					}
+				}
+			}
+		}
+	}
+	return true, "", nil
+}
+
+// asideAll: every volume being replaced is retired: its node set it aside, or was removed.
+func (r *volRestore) asideAll() (bool, string, error) {
+	for _, v := range r.vols {
+		if v.state != restoreDeleted {
+			continue
+		}
+		o, err := r.c.ObjectByID(r.cx, v.old.ID.String(), "")
+		if err != nil {
+			return false, "", err
+		}
+		if o.State != "retired" {
+			return false, fmt.Sprintf("volume %s (%s) is %s: node %s has not reported it set aside", v.name, v.old.ID, o.State, v.node), nil
+		}
+	}
+	return true, "", nil
+}
+
+// madeAll: every volume declared again is made from the backup chosen, by its record.
+func (r *volRestore) madeAll() (bool, string, error) {
+	recs, err := r.c.Objects(r.cx, r.t, "volume_backup")
+	if err != nil {
+		return false, "", err
+	}
+	for _, v := range r.vols {
+		var rec api.Object
+		for _, o := range recs {
+			if ostr(o, "volume") == v.cur.ID.String() && o.State == "live" {
+				rec = o
+			}
+		}
+		if ostr(rec, "made_from") != v.pick.id {
+			why := fmt.Sprintf("volume %s (%s) is not made from backup %s yet", v.name, v.cur.ID, v.pick.id)
+			if e := ostr(rec, "last_error"); e != "" {
+				why += ": " + e
+			}
+			return false, why, nil
+		}
+	}
+	return true, "", nil
+}
+
+// wait polls done until it is true, printing what it waits for every 30 s, up to --timeout.
+func (r *volRestore) wait(what string, done func() (bool, string, error)) error {
+	end, said := time.Now().Add(r.timeout), time.Now()
+	for {
+		ok, now, err := done()
+		if err != nil || ok {
+			return err
+		}
+		if time.Now().After(end) {
+			return waitEnded{fmt.Sprintf("waited %s for %s: %s", r.timeout, what, now)}
+		}
+		if time.Since(said) >= 30*time.Second {
+			fmt.Fprintf(Out, "  waiting for %s: %s\n", what, now)
+			said = time.Now()
+		}
+		select {
+		case <-r.cx.Done():
+			return errors.New("interrupted")
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+func (r *volRestore) apply(what string, changes []admission.Change) (rev.Index, error) {
+	cs := admission.Changeset{Changes: changes}
+	res, err := r.c.Apply(r.cx, admission.ApplyRequest{Tenant: r.t, RequestID: ident.New(), Changeset: &cs})
+	if err != nil {
+		var se *api.StatusError
+		if errors.As(err, &se) && len(se.Rejections) > 0 {
+			var lines []string
+			for _, rj := range se.Rejections {
+				lines = append(lines, rj.String())
+			}
+			return rev.Index{}, refusal{fmt.Sprintf("%s: %s", what, strings.Join(lines, "; "))}
+		}
+		return rev.Index{}, fmt.Errorf("%s: %w", what, err)
+	}
+	return res.Index, nil
+}
+
+// testExit ends the command at once after the step named by NEXTGEN_TEST_RESTORE_EXIT, as a
+// kill there would, when the test hooks are on (scripts/one-application.sh, R.6).
+func (r *volRestore) testExit(step string) {
+	if os.Getenv("NEXTGEN_TEST_HOOKS") == "1" && os.Getenv("NEXTGEN_TEST_RESTORE_EXIT") == step {
+		fmt.Fprintf(Out, "test hook: the command ends here, after %s, as if killed\n", step)
+		os.Exit(9)
+	}
+}
+
+func (r *volRestore) names() string {
+	var n []string
+	for _, w := range r.ws {
+		n = append(n, w.name)
+	}
+	return strings.Join(n, ", ")
+}
+
+func (r *volRestore) volNames(state string) string {
+	var n []string
+	for _, v := range r.vols {
+		if v.state == state {
+			n = append(n, v.name)
+		}
+	}
+	return strings.Join(n, ", ")
+}
+
+// workloadPut is a put of the workload as stored, with its hold set and, when mounts is not
+// nil, its mounts replaced. A put is a whole declaration, so every field is given.
+func workloadPut(o api.Object, mounts *[]rmount, hold string) admission.Change {
+	f := ofields(o)
+	f["hold"], _ = json.Marshal(hold)
+	if mounts != nil {
+		ms := *mounts
+		if ms == nil {
+			ms = []rmount{}
+		}
+		f["mounts"], _ = json.Marshal(ms)
+	}
+	return admission.Change{Op: "put", Kind: "workload", Name: o.Name, Fields: f}
+}
+
+// parseRestoreFrom reads --from: a span before now, a time, or else a backup's identifier.
+func parseRestoreFrom(s string, now time.Time) (time.Time, string, bool) {
+	if d, err := time.ParseDuration(s); err == nil && d > 0 {
+		return now.Add(-d), "", true
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t, "", true
+	}
+	for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02 15:04", "2006-01-02T15:04:05", "2006-01-02T15:04"} {
+		if t, err := time.ParseInLocation(layout, s, time.Local); err == nil {
+			return t, "", true
+		}
+	}
+	if len(s) >= 8 && strings.Trim(strings.ToLower(s), "0123456789abcdef") == "" {
+		return time.Time{}, strings.ToLower(s), true
+	}
+	return time.Time{}, "", false
+}
+
+func isHeld(w api.Object) bool { h := ostr(w, "hold"); return h != "" && h != "none" }
+
+func ofields(o api.Object) map[string]json.RawMessage {
+	f := map[string]json.RawMessage{}
+	for _, x := range o.Fields {
+		f[x.Name] = x.Value
+	}
+	return f
+}
+
+func ostr(o api.Object, name string) string {
+	for _, x := range o.Fields {
+		if x.Name == name {
+			var s string
+			if json.Unmarshal(x.Value, &s) == nil {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+func oint(o api.Object, name string) int64 {
+	for _, x := range o.Fields {
+		if x.Name == name {
+			var n int64
+			if json.Unmarshal(x.Value, &n) == nil {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+// omounts reads a workload's mounts; a mount's volume is a name, or {"name": ...}.
+func omounts(o api.Object) []rmount {
+	var raw []struct {
+		Volume json.RawMessage `json:"volume"`
+		Path   string          `json:"path"`
+	}
+	for _, x := range o.Fields {
+		if x.Name == "mounts" {
+			json.Unmarshal(x.Value, &raw)
+		}
+	}
+	var out []rmount
+	for _, m := range raw {
+		var name string
+		if json.Unmarshal(m.Volume, &name) != nil {
+			var ref struct {
+				Name string `json:"name"`
+			}
+			json.Unmarshal(m.Volume, &ref)
+			name = ref.Name
+		}
+		out = append(out, rmount{Volume: name, Path: m.Path})
+	}
+	return out
+}

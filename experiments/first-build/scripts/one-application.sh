@@ -15,6 +15,8 @@
 #             X    one command says what is wrong: `nextgen problems` (decision 8)
 #             B    backups pointed with one command: `backup target set`, `backup list` (decision 5);
 #                  B.1 to B.4 on a node and a target machine (OA_NODE_SSH, OA_TARGET_SSH)
+#             R    yesterday's data by one command: `volume restore` (decision 7); R.2 and R.3
+#                  on a real node with the application and its two volumes backed up (R_SSH)
 #   walk.sh   W0   the walk as it stands today: W0.self on this computer; W0.0 to W0.6 on the
 #             machines N and D (ONEAPP_N_SSH, ONEAPP_D_SSH) and the walk's folder (ONEAPP_WORK)
 #   install.sh  I  a node that holds data, install --data: I.0 on this computer; I.1 to I.5 on one
@@ -29,7 +31,7 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 # GROUPS-OF-A-FILE:FILE, in the order they run.
-TABLE="X,B:fake.sh W0:walk.sh I:install.sh U:upgrade.sh M:-"
+TABLE="X,B,R:fake.sh W0:walk.sh I:install.sh U:upgrade.sh M:-"
 ALL=""
 for row in $TABLE; do ALL="$ALL ${row%%:*}"; done
 ALL=$(echo "$ALL" | tr ',' ' ')

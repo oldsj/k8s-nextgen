@@ -720,3 +720,90 @@ Each was read for whether it expects the smallest name among several placeable n
 **Invariants shown:** while a node is only silent, `controller:instances` decides nothing about the instances on it, with a volume or without (P.3: no decision from a's stop to its return, no generation moved, and the break); R0117 is open on a workload exactly while its instance's node is silent past its session's expiry, and never within the grace of a start (P.3, P.6); two placements are never chosen from views that miss each other (the lock and the index; shown only by P.1's figures and by the four-at-once stall that the first version had).
 
 **Feature-table sentence:** "A workload with no volume goes to the node with the least memory placed on it, and one with a volume to the first node by name; when a node goes silent nothing on it moves, and R0117 on each workload there names the node and since when until it returns (P, `scripts/second-place.sh`)."
+
+## Build log: P fix
+
+An isolation fix to slice P, built on `3dc3772` (release 11, open). It answers decision P-h. The decision's reason gave each placeable node's declared memory placed ("a 512 MiB, b 0 B, so it goes to b"), a sum over every tenant's workloads, and a tenant reads its own decisions through `decisions`, `explain`, `history`, `changesets` and `subscribe`. So a tenant learned a figure about other tenants' workloads, and could watch it move. No seed, protocol, kind or pin changed. No code was allocated.
+
+### What was built
+
+- **The rule.** Nothing a tenant reads about its own workload carries a figure, a count or a name that depends on another tenant's workloads.
+- **The stored reason names the node and the rule, with no figure** (`internal/controllers/instances.go`, `placeOn`). With more than one placeable node, a first placement reads "W/0: first placement on b, address A; it goes to the placeable node with the least declared memory placed on it, ties by name". A placement after `node remove` ends with the same words. The choice is unchanged.
+- **The figures go to the operator, on the server's log.** When a live invocation chooses a node by memory, the server prints one line: "controller:instances: the node for workload W (ID), read at I: the declared memory placed on each placeable node, over every tenant: a 512 MiB, b 0 B, so b, the least (ties by name); its decision follows". No tenant's token reads the server's log (`/v1/logs` serves a workload's output from its node, not the control plane's own). An evaluation for `explain` or a what-if prints nothing. Root's scope still reads every instance and placement the figures are summed from, so the current figures need no new read. `scripts/second-place.sh` sums them that way.
+- **`scripts/second-place.sh`.** P.1 now sums each node's placed memory itself, from root's own reads at one index (`list tenant`, then `list instance` in each tenant, then `get --id PLACEMENT --field memory` for each live instance placed or in backoff). It checks that the node chosen is the one the rule picks from those figures, that the reason names the rule, and that the server's log line gives the same figures. P.7 is new: a second tenant, sq, with a token of its own (`token add --tenant sq`). sp places x at 256Mi, and sq places y. Then y is deleted, x's memory is raised to 768Mi (a new generation on the same node), and y is applied again. Root's figures differ between the two rounds (a 1280 MiB against 1792 MiB, b 2 GiB both times), and the choice does not: y goes to a both times. What sq's own token reads of y's placement, through `decisions` and through `explain` ("its last decision: ..."), is compared byte for byte, apart from y's own address. P.7 also checks that sq's token cannot list sp's instances.
+
+Files: `internal/controllers/instances.go` (`placeOn`, its comment and its reason) and `scripts/second-place.sh`. `whatif.go` and `scripts/what-if.sh` were read and not changed: no what-if answer and no expectation quotes the figures.
+
+### Differences from the brief, and why
+
+- **The log line is printed when the node is chosen, before the decision is proposed.** Printing it at commit would mean changing the two callers or `runtime.go`'s decide, which are outside `placeOn`. The server already prints each committed decision after it, with its index. A decision that is refused, or held by a budget, prints the figures again when it is next chosen.
+- **"Byte for byte" leaves out the instance's own address.** An instance's address is drawn from its own identity (`netaddr.Instance`), so any two placements differ there, whatever another tenant does. P.7 reads y's address with sq's token (`view workload y --field instance.address`) and writes ADDRESS in its place. Everything else, the rows in brackets included, is compared as it is.
+- **P.1's PASS line changed with the rule.** It said the reason gives both figures. It now says the figures come from root's reads of the placements, that the reason names the rule, and that the server's log gives the figures.
+- **The break leaves the rule words in.** The break puts the figures back in front of the rule's words. P.1 checks only that the reason names the rule, so P.1 passes and P.7 fails, which is the check this fix adds.
+
+### Shortcuts
+
+- **The log line names the workload by name and identity, not by tenant path.** The identity is enough for the operator to find the workload, and the path would be one more read for a log line.
+
+### Pins
+
+Unchanged. `nextgen debug seed --check` printed `ok sha256:04761b6dd2ef084b9797543418953cf0d5d3c3da5fcb53c145fe886491434226` and `nextgen debug protocol --check` printed `ok sha256:9d95bb373a5fc0877a71155c45610d7b56e34f99cbe53d6257641b92d37d881d`, the same as on `3dc3772`.
+
+### Results
+
+All with fake nodes on one laptop, on battery, from `experiments/first-build`.
+
+- `scripts/precheck.sh scripts/second-place.sh`, with NEXTGEN unset: build, vet, imports, stage1 twice and second-place passed, and it printed `PRECHECK PASS (logs removed)`.
+- `NEXTGEN=<a build of this tree> scripts/second-place.sh` printed:
+
+  ```text
+  PASS P.1 with two fake nodes, a second workload goes to the node with less memory placed, by the figures summed from root's reads of the placements; the reason names the rule, and the server's log gives the figures
+  PASS P.2 a workload that mounts a volume goes to the smallest name, as before
+  PASS P.4 a held workload and a job that is done are left as they are
+  PASS P.3 a node stops answering: after its session expires, no workload on it is placed anywhere, with a volume or without; R0117 opens on each, names the node and since when and says it stays; it closes when the node returns
+  PASS P.5 what-if node NAME silent, asked before P.3, named the same: nothing placed, and R0117 on the same workloads
+  PASS P.6 after a restart of the control plane with both nodes away for less than the grace, R0117 does not open
+  P.7 root's reads: a 1280 MiB, b 2 GiB with x at 256Mi; a 1792 MiB, b 2 GiB with x at 768Mi; y on a both times; sq's decisions and explain read the same words, y's own address aside
+  PASS P.7 a tenant's reads of its own placement carry no figure of another tenant's workloads: the reason is the same words whatever the other tenant has placed
+  undeclared_reads 0
+
+  second-place.sh: 7 of 7 passed
+  ```
+
+  sq read, both times, through `decisions` and through `explain`: "y/0: first placement on a, address ADDRESS; it goes to the placeable node with the least declared memory placed on it, ties by name [insert instance y/0 placed generation 1 node a, insert placement y/0.1 first node a generation 1]".
+- **The break.** In `placeOn`, the reason became "; the declared memory placed on each placeable node before it: " followed by the figures, then the rule's words. With NEXTGEN set to that build, P.1 to P.6 passed, and the script printed `FAIL in step "P.7 A second tenant's reads of its own placement carry no figure of the first tenant's workloads": what sq reads of y's placement differs with sp's x at 256Mi and at 768Mi`, with "a 1280 MiB, b 2 GiB" in the first reason and "a 1792 MiB, b 2 GiB" in the second. Restored. The file compares equal to the copy kept before the break.
+- `scripts/what-if.sh`: `what-if.sh: 23 of 23 passed`.
+- `bash scripts/two-tenants.sh` (the file is not executable in git): the first run failed at G3.7, "the refused name moved the index from 313". The server's log shows `controller:certificates` opening R0401 for free.test.example at 1.314, between the step's two reads of the index. That script runs one node, and its log holds no line of this fix's choice. The second run printed `two tenants: 24 shown, 5 gaps, 11 listed, of 40 rows` and exited 0, as in "Build log: P". Not chased: it reads as a race in the step, which takes the index before and after a refusal while controllers still decide.
+- `gofmt -l cmd internal` printed nothing. `go vet ./internal/controllers/` passed.
+
+### Limits and what was not verified
+
+- **Fake nodes only.** No real agent and no machine.
+- **One pair of rounds, one choice.** P.7 shows the reason is the same at two memories that leave the choice alone. It does not show, and the fix does not claim, that the node chosen tells a tenant nothing (below).
+- **`history`, `changesets` and `subscribe` were not each read by sq in the script.** They show the same stored reason as `decisions` (`subscribe` names rows only). `history --id` of y's instance was read once by hand and shows its own rows: node, address, generation.
+- **A placement after `node remove` with two other nodes** was not run. It ends with the same words, from the same function.
+- **A child tenant's token** reads its own subtree's placements, so it can sum the figures over that subtree only. Not run.
+
+### Found, not changed: what a tenant can still read about other tenants
+
+- **The node chosen is a comparison across tenants.** The reason no longer gives a figure, but where a tenant's workload goes still says which node held less declared memory, every tenant's included. One comparison per placement. A tenant can learn more by placing workloads of sizes it picks, within its quota, and deleting them. Only a rule that reads nothing of other tenants removes this, which is a design change.
+- **The store's index.** Every tenant read carries the store-wide index: changesets, decisions, explain's read point, what-if's "read at index". It advances with every tenant's writes and every controller's decisions, so a tenant that watches it learns how busy the rest of the cluster is. This predates slice P and is wider than placement.
+- **Node names.** A tenant reads its own instance's node, which is its own fact. The volume reason names every placeable node and their count ("the smallest name of the 2 placeable nodes (a, b)"). `what-if node NAME silent` refuses an unknown name ("not known to this control plane") and answers for a known node on which the tenant has nothing, so a tenant can test whether a node name exists. These are the cluster's nodes, not other tenants' workloads, so they pass the rule. They still describe the cluster to every tenant.
+- **R0117's facts** (the node, since when, and that it stays) are the tenant's own instance's node. They say nothing of other tenants. I read them as the tenant's own facts.
+- **What-if is scoped.** Asked by sq's token, `what-if node a silent` named none of sp's workloads, and its facts line said "no volume fixed there and no gateway", while root's answer named "volume sp/db: pinned, ..., fixed on a". Its limits line says answers about other tenants are not shown. One what-if runs at a time for the whole cluster, so a refused what-if tells a tenant that another one is running. two-tenants.sh already lists this (`cp.whatif`).
+
+### Decisions, each new: for the owner to overturn
+
+- **PF-a (design; security).** The figures go on the server's log line at the choice, not into a read that only root's scope answers. The stored reason is one string that every reader of the decision gets. A version only root could read would need a second field (a kind change) or filtering on read. The log line costs one line, and it holds the figures as of the choice, which a later read of the placements cannot give. Root's reads of the instances and placements still give the current figures.
+- **PF-b (code).** The log line is printed when the node is chosen, before the decision is proposed (above).
+- **PF-c (design).** The volume reason keeps its list of placeable nodes and their count. That list depends on which nodes have sessions, not on any tenant's workloads.
+- **PF-d (code; test).** P.7 compares the two reasons with the instance's own address written as ADDRESS (above).
+
+### For the ADRs and CONTEXT.md
+
+- **build-plan.md**, "A scheduler that chooses between nodes", after the sentence "Build log: P" gives it: "A decision's reason names the node chosen and the rule. It gives no figure summed over other tenants' workloads; the server's log gives the operator those figures at each choice."
+- **CONTEXT.md**, Decision: "a decision's reason carries nothing that depends on another tenant's workloads."
+
+**Invariants shown:** what a tenant reads of its own placement does not change when another tenant's placed memory changes and the choice does not (P.7 through `decisions` and `explain`, and the break). The node chosen is the one the rule picks from the figures root's reads give (P.1, w1 and w2; P.7, y twice). The server's log line for each choice gives those figures (P.1, P.7).
+
+**Feature-table sentence:** none new. Slice P's sentence stands. Its row may add: "a tenant's decision names the node and the rule, never another tenant's figures (P fix, P.7)".

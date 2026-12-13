@@ -15,8 +15,14 @@
 #        on a, where a held or done instance counts nothing (768 MiB against 2 GiB)
 # Then node a goes silent: what-if node a silent first (P.5), then a stopped for real (P.3,
 # P.4); a comes back on its state directory, as after a network cut, so its executions are
-# adopted. Last, the control plane is restarted with both nodes away, b back at once and a
-# after Expiry but within the grace (P.6).
+# adopted. Then the control plane is restarted with both nodes away, b back at once and a
+# after Expiry but within the grace (P.6). Last, a second tenant sq, with a token of its own
+# (P.7, "Build log: P fix"):
+#   x    sp, no volume, 256Mi, then 768Mi: on a both times (a holds less than b's 2 GiB)
+#   y    sq, no volume: placed on a, deleted, and placed on a again after x's memory changed;
+#        what sq reads of each placement's reason is the same words
+# P.1 and P.7 sum each node's placed memory from root's own reads of the instances and
+# placements at one index, and compare it with the node chosen.
 #
 # It needs bash 3.2 and no jq or curl, prints each step's result, and on any failure prints the
 # step and exits 1. Every nextgen command it runs is bounded. The server runs with the test
@@ -25,12 +31,18 @@
 #
 # What it relies on from nextgen, beyond scripts/what-if.sh's list:
 #   - controller:instances' first placement reads "W/0: first placement on N, address A", then,
-#     with more than one placeable node, "; the declared memory placed on each placeable node
-#     before it: a X, b Y, so it goes to N, the least (ties by name)", or for a workload that
+#     with more than one placeable node, "; it goes to the placeable node with the least
+#     declared memory placed on it, ties by name", with no figure, or for a workload that
 #     mounts a volume, in the volume_node decision that fixes its pinned volume, "; it mounts a
 #     volume, so it goes to the smallest name of the 2 placeable nodes (a, b), whatever memory
 #     is placed on each", and in its placement "; pinned volume db, which it mounts, is fixed
 #     there";
+#   - the server's log line for each such choice, "the node for workload W (ID), read at I:
+#     the declared memory placed on each placeable node, over every tenant: a X, b Y, so N";
+#   - `get --id ID --at I --field memory`, and `list KIND --tenant T --at I` printing for each
+#     object a line with its name first and its state last, then its fields as "    f = v";
+#   - a token added with `token add --tenant sq` reads and writes in sq once the server has
+#     read the token file again, and `explain workload W` prints "its last decision: REASON";
 #   - `view workload W --field diagnosis.code` and `diagnosis.line`, and `view workload W`
 #     printing a diagnosis's second line;
 #   - controller:diagnoses' decisions read "W: opens error[R0117] W's node N has been silent
@@ -75,12 +87,18 @@ bounded() {
 	CODE=$?
 	OUT=$(cat "$WORK/cmd.out")
 }
+# nas TOKEN WANT ARGS...: nextgen ARGS with TOKEN; nx is nas with the owner's token.
+nas() {
+	local tok=$1 want=$2
+	shift 2
+	bounded "$BOUND" env NEXTGEN_TOKEN="$tok" "$BIN" "$@" --dir "$D"
+	[ "$CODE" = 124 ] && fail "nextgen $* did not return within $BOUND s"
+	[ "$want" = any ] || [ "$CODE" = "$want" ] || fail "nextgen $* exited $CODE, want $want: $OUT"
+}
 nx() {
 	local want=$1
 	shift
-	bounded "$BOUND" env NEXTGEN_TOKEN="$TOKEN_owner" "$BIN" "$@" --dir "$D"
-	[ "$CODE" = 124 ] && fail "nextgen $* did not return within $BOUND s"
-	[ "$want" = any ] || [ "$CODE" = "$want" ] || fail "nextgen $* exited $CODE, want $want: $OUT"
+	nas "$TOKEN_owner" "$want" "$@"
 }
 has() { case $OUT in *"$1"*) return 0 ;; esac; return 1; }
 need() { has "$1" || fail "${2:-output} lacks \"$1\": $OUT"; }
@@ -190,24 +208,82 @@ put() {
 		sleep 0.1
 	done
 }
-# reason W: the reason of controller:instances' first placement of W.
+# reason W: the reason of controller:instances' last first placement of W, read by root.
 reason() {
 	nx 0 decisions --from 1.0 --controller controller:instances
-	say "$OUT" | grep -F " controller:instances workload $1: $1/0: first placement on " | head -1
+	say "$OUT" | grep -F " controller:instances workload $1: $1/0: first placement on " | tail -1
+}
+
+# figs: the declared memory placed on nodes a and b, in bytes, "FA FB", summed here from root's
+# own reads at one index: every live instance of every tenant root reads that is placed or in
+# backoff, by its current placement's memory. Root's scope reads every tenant's placements; a
+# tenant's does not.
+figs() {
+	local at t fa=0 fb=0 ts rows node pl mem
+	at=$(last)
+	nx 0 list tenant --tenant root --at "$at"
+	ts=$(say "$OUT" | awk '/^[^ ]/ && $NF == "live" { print $1 }')
+	for t in $ts; do
+		nx 0 list instance --tenant "$t" --at "$at"
+		# One line for each live instance placed or in backoff: its node and placement.
+		rows=$(say "$OUT" | awk '
+			function out() { if (live && (st == "placed" || st == "backoff")) print node, pl }
+			/^[^ ]/ { out(); live = ($NF == "live"); st = node = pl = "" }
+			/^    state = / { st = $3; gsub(/"/, "", st) }
+			/^    node = / { node = $3; gsub(/"/, "", node) }
+			/^    placement = / { pl = $3; gsub(/"/, "", pl) }
+			END { out() }')
+		while read -r node pl; do
+			[ -n "$pl" ] || continue
+			nx 0 get --id "$pl" --at "$at" --field memory
+			mem=$OUT
+			case $mem in '' | *[!0-9]*) fail "placement $pl in $t has memory \"$mem\"" ;; esac
+			case $node in a) fa=$((fa + mem)) ;; b) fb=$((fb + mem)) ;; esac
+		done <<EOF
+$rows
+EOF
+	done
+	say "$fa $fb"
+}
+# least FA FB: the node the rule picks from those figures, ties by name.
+least() { if [ "$1" -le "$2" ]; then say a; else say b; fi; }
+# human N: N bytes as the server prints them (diag.Bytes).
+human() {
+	local n=$1
+	if [ "$n" -ge 1073741824 ] && [ $((n % 1073741824)) = 0 ]; then say "$((n / 1073741824)) GiB"
+	elif [ "$n" -ge 1048576 ] && [ $((n % 1048576)) = 0 ]; then say "$((n / 1048576)) MiB"
+	elif [ "$n" -ge 1024 ] && [ $((n % 1024)) = 0 ]; then say "$((n / 1024)) KiB"
+	else say "$n B"; fi
+}
+RULE="; it goes to the placeable node with the least declared memory placed on it, ties by name"
+# chose T W FA FB: W of tenant T went to the node the rule picks from FA FB; its reason, read
+# by root, names the rule; the server's log line for the choice gives the same figures.
+chose() {
+	local want r l got
+	want=$(least "$3" "$4")
+	nx 0 view workload "$2" --tenant "$1" --field instance.node
+	got=$OUT
+	[ "$got" = "$want" ] || fail "$2 is on node $got, want $want: root's reads give a $(human "$3"), b $(human "$4")"
+	r=$(reason "$2")
+	case $r in *"$RULE"*) ;; *) fail "$2's reason does not name the rule: $r" ;; esac
+	l=$(grep -F "controller:instances: the node for workload $2 (" "$D.out" | tail -1)
+	case $l in *"over every tenant: a $(human "$3"), b $(human "$4"), so $want, the least"*) ;; *) fail "the server's log line for $2 does not give a $(human "$3"), b $(human "$4"): $l" ;; esac
+	say "    ${r#* controller:instances workload $2: }" | cut -c1-260
+	say "    log: ${l#* the node for workload }" | cut -c1-260
 }
 
 step "P.1 With two fake nodes, a second workload goes to the node with less memory placed"
+f=$(figs)
 put w1 ',"memory":"512Mi"'
+chose sp w1 $f
 [ "$(vf w1 instance.node)" = a ] || fail "w1 is on node $(vf w1 instance.node), want a: no memory is placed on either and ties go by name"
-r1=$(reason w1)
-case $r1 in *"; the declared memory placed on each placeable node before it: a 0 B, b 0 B, so it goes to a, the least (ties by name)"*) ;; *) fail "w1's reason does not give both figures: $r1" ;; esac
+F1=$f
+f=$(figs)
 put w2 ',"memory":"2Gi"'
+chose sp w2 $f
 [ "$(vf w2 instance.node)" = b ] || fail "w2 is on node $(vf w2 instance.node), want b, which has less memory placed"
-r2=$(reason w2)
-say "    ${r2#* controller:instances workload w2: }" | cut -c1-260
-case $r2 in *"; the declared memory placed on each placeable node before it: a 512 MiB, b 0 B, so it goes to b, the least (ties by name)"*) ;; *) fail "w2's reason does not give both figures: $r2" ;; esac
-say "P.1 w1 on a (a 0 B, b 0 B, a tie), w2 on b (a 512 MiB, b 0 B); each reason gives both figures"
-say "PASS P.1 with two fake nodes, a second workload goes to the node with less memory placed; the decision's reason gives both figures"
+say "P.1 from root's reads: w1 on a (a $(human ${F1% *}), b $(human ${F1#* }), a tie), w2 on b (a $(human ${f% *}), b $(human ${f#* })); each reason names the rule, and the server's log gives the figures"
+say "PASS P.1 with two fake nodes, a second workload goes to the node with less memory placed, by the figures summed from root's reads of the placements; the reason names the rule, and the server's log gives the figures"
 
 step "P.2 A workload that mounts a volume goes to the smallest name, as before"
 printf '{"changes":[{"op":"put","kind":"volume","name":"db","fields":{"class":"pinned","size":"64Mi"}}]}' >"$WORK/db.json"
@@ -335,6 +411,87 @@ for w in w1 w2 pg nr; do [ "$(vf "$w" diagnosis.code)" != R0117 ] || fail "$w ha
 say "P.6 restarted with both away; b back at once, a after 4.5 s; no R0117 opened"
 say "PASS P.6 after a restart of the control plane with both nodes away for less than the grace, R0117 does not open"
 
+step "P.7 A second tenant's reads of its own placement carry no figure of the first tenant's workloads"
+printf '{"changes":[{"op":"put","kind":"tenant","name":"sq","fields":{"description":"made by scripts/second-place.sh"}}]}' >"$WORK/tenant-sq.json"
+nx 0 apply -f "$WORK/tenant-sq.json" --tenant root
+need committed "tenant sq"
+# Added once sq exists: the server reads the token file again within a second.
+TOKEN_sq=$("$BIN" token add --file "$TOK" --person quinn --role admin --tenant sq | tail -1)
+[ -n "$TOKEN_sq" ] || fail "token add --tenant sq printed no token"
+end=$((SECONDS + 20))
+until nas "$TOKEN_sq" any list tenant --tenant sq && [ "$CODE" = 0 ]; do
+	[ "$SECONDS" -ge "$end" ] && fail "sq's token reads nothing of sq after 20 s: $OUT"
+	sleep 0.2
+done
+nas "$TOKEN_sq" any list instance --tenant sp
+[ "$CODE" != 0 ] || fail "sq's token lists sp's instances: $OUT"
+# sqreason I: what sq's own token reads of y's first placement after index I, through
+# decisions and through explain, each with y's own address put as ADDRESS. Two lines.
+sqreason() {
+	local ad r e
+	nas "$TOKEN_sq" 0 view workload y --tenant sq --field instance.address
+	ad=$OUT
+	[ -n "$ad" ] || fail "sq reads no address for y"
+	nas "$TOKEN_sq" 0 decisions --from "$1" --tenant sq --controller controller:instances
+	r=$(say "$OUT" | grep -F " controller:instances workload y: y/0: first placement on " | head -1)
+	[ -n "$r" ] || fail "sq's decisions from $1 hold no first placement of y: $OUT"
+	nas "$TOKEN_sq" 0 explain workload y --tenant sq
+	e=$(say "$OUT" | grep -F "its last decision: y/0: first placement on " | head -1)
+	[ -n "$e" ] || fail "sq's explain of y names no first placement as controller:instances' last decision: $OUT"
+	r=${r#* controller:instances workload y: } e=${e#*its last decision: }
+	say "decisions: ${r//$ad/ADDRESS}"
+	say "explain:   ${e//$ad/ADDRESS}"
+}
+# sqput: sq applies y with its own token, and y is placed.
+sqput() {
+	local end=$((SECONDS + 30)) st
+	printf '{"changes":[{"op":"put","kind":"workload","name":"y","fields":{"image":"%s"}}]}' "$IMG" >"$WORK/y.json"
+	nas "$TOKEN_sq" 0 apply -f "$WORK/y.json" --tenant sq
+	need committed "y, applied with sq's token"
+	while :; do
+		nas "$TOKEN_sq" 0 view workload y --tenant sq --field instance.state
+		[ "$OUT" = placed ] && return 0
+		[ "$SECONDS" -ge "$end" ] && fail "y is \"$OUT\" 30 s after its apply, want placed"
+		sleep 0.1
+	done
+}
+# Round 1: x of sp at 256Mi, then y of sq.
+put x ',"memory":"256Mi"'
+F7a=$(figs)
+I7a=$(last)
+sqput
+chose sq y $F7a
+R7a=$(sqreason "$I7a")
+# Round 2: y deleted and gone, x's memory raised to 768Mi (a new generation on the same node),
+# then y applied again.
+nas "$TOKEN_sq" 0 delete workload y --tenant sq
+end=$((SECONDS + 30))
+until nas "$TOKEN_sq" any view workload y --tenant sq && [ "$CODE" != 0 ]; do
+	[ "$SECONDS" -ge "$end" ] && fail "y is still there 30 s after its delete: $OUT"
+	sleep 0.1
+done
+NX=$(vf x instance.node)
+printf '{"changes":[{"op":"put","kind":"workload","name":"x","fields":{"image":"%s","memory":"768Mi"}}]}' "$IMG" >"$WORK/x.json"
+at "$WORK/x.json"
+waitv 30 x instance.generation 2
+waitv 30 x instance.state placed
+[ "$(vf x instance.node)" = "$NX" ] || fail "x moved from $NX to $(vf x instance.node) at its new generation"
+F7b=$(figs)
+[ "$F7a" != "$F7b" ] || fail "root's figures are the same in both rounds ($F7a): x's memory did not change what is placed"
+[ "$(least $F7a)" = "$(least $F7b)" ] || fail "the choice changes between the rounds: $F7a against $F7b"
+I7b=$(last)
+sqput
+chose sq y $F7b
+R7b=$(sqreason "$I7b")
+say "$R7a" | sed 's/^/    round 1 /' | cut -c1-260
+say "$R7b" | sed 's/^/    round 2 /' | cut -c1-260
+case $R7a in *"$RULE"*) ;; *) fail "sq's reads of y's reason do not name the rule: $R7a" ;; esac
+[ "$R7a" = "$R7b" ] || fail "what sq reads of y's placement differs with sp's x at 256Mi and at 768Mi:
+$R7a
+$R7b"
+say "P.7 root's reads: a $(human ${F7a% *}), b $(human ${F7a#* }) with x at 256Mi; a $(human ${F7b% *}), b $(human ${F7b#* }) with x at 768Mi; y on $(least $F7a) both times; sq's decisions and explain read the same words, y's own address aside"
+say "PASS P.7 a tenant's reads of its own placement carry no figure of another tenant's workloads: the reason is the same words whatever the other tenant has placed"
+
 STEP=end
 nx 0 status --field undeclared_reads
 [ "$OUT" = 0 ] || fail "status undeclared_reads is $OUT"
@@ -342,4 +499,4 @@ say "undeclared_reads $OUT"
 [ -s "$NEXTGEN_READ_CHECK" ] && fail "the read check reports: $(cat "$NEXTGEN_READ_CHECK")"
 PASSED=1
 say ""
-say "second-place.sh: 6 of 6 passed"
+say "second-place.sh: 7 of 7 passed"

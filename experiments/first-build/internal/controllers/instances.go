@@ -449,7 +449,14 @@ func (c *Controllers) placing(in *invocation) (done func(placed bool), err error
 // the current placement of each live instance placed on it or in backoff there, from the
 // store; a held or done instance, or one waiting for a node, runs nothing and counts nothing.
 // No node reports what it has free, so a node can still be filled past its memory, as before.
-// why gives the figures for the decision's reason, empty when one node is placeable.
+// why is the rule in words for the decision's reason, empty when one node is placeable.
+//
+// A tenant reads its own decisions (decisions, explain, view, history, subscribe), and a
+// node's placed memory is summed over every tenant's workloads. So why carries no figure,
+// count or name that depends on another tenant's workloads: it names the rule, and the
+// reason names the node chosen. The figures are for the cluster's operator: a live choice
+// prints them on the server's log, which no tenant's token reads, and root's scope reads every
+// placement they are summed from. An evaluation for explain or a what-if prints nothing.
 func (c *Controllers) placeOn(in *invocation, w store.Object, nodes []string) (node, why string, err error) {
 	node = nodes[0]
 	if len(nodes) == 1 {
@@ -469,7 +476,11 @@ func (c *Controllers) placeOn(in *invocation, w store.Object, nodes []string) (n
 		}
 		figs = append(figs, n+" "+diag.Bytes(placed[n]))
 	}
-	return node, fmt.Sprintf("; the declared memory placed on each placeable node before it: %s, so it goes to %s, the least (ties by name)", strings.Join(figs, ", "), node), nil
+	if in.dry == nil {
+		c.o.Logf("controller:instances: the node for workload %s (%s), read at %s: the declared memory placed on each placeable node, over every tenant: %s, so %s, the least (ties by name); its decision follows",
+			w.Name, w.ID, in.at, strings.Join(figs, ", "), node)
+	}
+	return node, "; it goes to the placeable node with the least declared memory placed on it, ties by name", nil
 }
 
 // placedMemory is the declared memory placed on each of nodes (placeOn).

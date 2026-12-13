@@ -1,0 +1,359 @@
+# Release 13: a backup set at one instant, a backup now, a default period, and a removed call diagnosed
+
+Release 13 carries the parts of the owner's goal that change the seed, the node protocol or a code. The goal, in the owner's words: "Make recovery trustworthy for one application: only one restore of a volume set can be under way, an application's volumes are backed up at one instant, a backup can be taken now, and a restore says what it does not bring back. Check the data-safety claims independently." and "Make operating that application easier than the second walk found it: a change can be seen before it is made from the page's own commands, a removed dependency is diagnosed, and volumes get a sensible backup period by default." Release 12 is taken: an install with data took it with its store kept, so its seed and node protocol 16 no longer move. Release 13 does five things. Volumes whose workloads are joined by declared calls are backed up together, on one node at one instant. One command takes a backup now, of volumes or of the store. A volume's default period becomes one hour. A workload that fails after a changeset removed one of its declared calls gets a diagnosis that names the changeset. And the applier halts at a finalize entry above its release, as [ADR 0020](../../../docs/adr/0020-upgrades-expand-finalize-contract.md) says it does.
+
+This plan was written at commit `1aea6b3`: release 12, node protocol 16. No code was written for it. Every "today" below was read from the code at that commit, and the place is named. Two pieces of the goal need no seed change and are release 12's: `nextgen apply -f FILE --plan`, which has merged, and one restore at a time with the plan's "not brought back" block, which is being built. This plan does not cover them. Slice L below starts after the second one merges, since both hold `internal/cli/volumerestore.go`. That `finalize` does not halt was found in [release-12.md](release-12.md), "Build log: the standing install's raise, and the start that refused", and was checked here against `internal/store/apply.go`. The supervisor gave out the codes: R0119 for the diagnosis and P0526 for a refused `backup now`. R0116, which the seed skips, is not used. Release 13 and protocol 17 are the next numbers.
+
+## What release 13 is not
+
+- **No removal of backups by the cluster.** The target stays append-only for the cluster's credential. Nothing in the cluster bounds the count of backups (below, "The default period, and what it costs").
+- **No set across nodes at one instant.** Each node's part of a set is one instant. Two parts are two instants, and every listing says so.
+- **No backup that the application itself makes consistent.** A backup is still what a power cut would leave. Postgres replays its log.
+- **Nothing new is read on a node for a removed call.** No lookup and no packet. The new diagnosis reads the store alone, and no instance gains a path to the node's resolver.
+- **No change to release 12's applier,** no new kind, no trust in placement, no fence, no backup target that outlives both machines.
+
+## What is there today, checked against the code
+
+| What | Where | Fact |
+|---|---|---|
+| A volume's backup fields | `internal/kinds/seed.go`, `volume` | `backup` (on), `backup_every` (default `24h`, 1 minute to 30 days), `backup_keep` (default 14), `from_backup` |
+| A volume's step record | `seed.go`, `volume_backup`; `internal/controllers/backups.go` | One for each volume: `newest`, `newest_at`, `newest_bytes`, `listed`, `run`, `run_at`, `failures`, `last_error`, `due_ms`, `made_from...`. The next run is owed one period after the newest good backup. A volume with no record is ordered a run at once |
+| One writer of a record | `internal/admission/decide.go`, `targetField` | A decision writes only records that belong to its own target. A decision for one volume cannot write another volume's `volume_backup` |
+| No backup under a hold | `backups.go` | No run is ordered while every workload that mounts the volume is held. A run in flight is withdrawn. An order is made on condition that no workload that mounts the volume changed since the read (`admission.Unchanged`) |
+| The node's run | `internal/agent/agent/backup.go`, `RunBackup` | One run at a time on a node (`backup.lock`). It reads the time, takes one LVM snapshot (`lvm.Snapshot`), mounts it read-only, runs restic with that time (`BackupAt`) and the tags `store`, `key`, `volume`, asks the target for the backup, and removes the snapshot |
+| A snapshot's room | `internal/agent/volume/snapshot.go`, `SnapNeed` | A tenth of the volume, at least 64 MiB, in the group's free room, for the run's length. `Snapshot` also waits up to 5 s for the device to appear |
+| What bounds the count | `plans/lose-the-machine.md`, decision 2; `cmd/nextgen/backup_offline.go` | Nothing in the cluster. `backup_keep` is declared and reported. A person prunes with `nextgen backup prune --keep N`, a second credential, and the target's server run without `--append-only` |
+| `backup list` | `internal/cli/backuptarget.go`, `BackupList` | Reads the target with restic, with the install's own credential and keys |
+| `volume restore` | `internal/cli/volumerestore.go` | Chooses, for each named volume, the newest backup at or before the time among those in the record's history. It prints the gap between the volumes' backups. It never lists the target |
+| The store's own backup | `scripts/home-trial/nextgen-backup.service`, `.timer` | A systemd unit run hourly. It writes `backup.last` beside the store, which the server reads (`internal/evidence/backups.go`). Run now only by `systemctl start nextgen-backup.service` |
+| A changed default | `internal/kinds/release.go:298` | A release whose seed changes a field's default is refused: "its default changes; not brought forward in this build" (P0516). A default is filled when an object is written, so stored objects hold their own value |
+| A call's name | `internal/agent/agent/exe.go`, `hosts`, `rewriteHosts` | An instance's hosts file holds its own name and each callee's. When a call is removed the name leaves the file within the same second |
+| An undeclared packet | `internal/agent/netns/rules.go`, chain `forward` | Dropped by the last rule, `iifname "ngh*" drop`. That rule has no counter and logs nothing. The agent sees none of it |
+| The node's resolver | `internal/agent/agent/outside.go`; `netns/rules.go`, set `dns4` | Every instance's `resolv.conf` names it. Only an instance that declares an outside name may reach it. It answers an undeclared name with NXDOMAIN. Another instance's query is dropped at the node, so its lookup waits out its own timeout |
+| What a removed call opens | `internal/controllers/diagnoses.go` | Nothing. No diagnosis reads the hosts file, the resolver, the dropped packet or the workload's history of `calls` |
+| What the store keeps of readiness | `seed.go`, `instance`, `outcome`, `placement`; `diagnoses.go` | An `instance` has no ready state: readiness is the node's report, held in memory. An `outcome` says `converged` for a changeset and a workload. A `placement` holds each generation. One diagnosis is open on a workload at a time, and another code replaces it (`replaced_by`) |
+| A finalize entry | `internal/store/apply.go`, `finalize` | It checks that the entry goes up and that the store is at `From`. It does not compare `To` with `release.Version`. A store above the release is refused only at the next start (`internal/store/stamp.go`, `refuseNewer`, P0506) |
+| Read paths of a controller | `internal/kinds/controllers.go` | `self`, `field:NAME`, `referrers:KIND.FIELD`, `targets`, `fn:NAME`, `all`. None follows calls from workload to workload |
+
+## Decisions
+
+Each is **new: for the owner to overturn**. "For the owner", at the end, gives each in one line with its alternative.
+
+1. **A backup set is the volumes of one tenant whose workloads are joined by declared calls, in either direction, through any number of workloads. Design.** A reader declares nothing new. For the application of the page, `tasks` calls `tasks-db`, so `tasks-files` and `tasks-db` are one set. A volume that no workload mounts is alone, and is not backed up, as today. Cost: a call removed by mistake splits a set, and the plan of that change says so in one line.
+2. **One instant is made by a freeze. Design.** The node reads the time, freezes the filesystem of each member, takes each member's snapshot, and thaws them all. While all are frozen nothing is written to any of them, so the snapshots are the node's volumes as they were when the last freeze completed. The stated time is read before the first freeze, so it is never later than the data, as it is today. Cost: writes to every member wait for the length of the freeze, and a freeze that is never undone stops the application (decision 3).
+3. **A freeze is always undone. Code.** The room for every snapshot is checked before the first freeze. The wait for a snapshot's device comes after the thaw. A thaw runs on every path out of the run, after 10 s at most whatever the run is doing, and at every start of the agent for every volume it holds.
+4. **A set on two nodes is backed up in parts. Design.** Each node's part is one instant. The parts have different set identifiers. `view volume`, `backup list`, `backup now` and a restore's plan each say the set spans nodes and the parts are not one instant. Nothing is refused.
+5. **A set is backed up at the shortest period among its members. Design.** A member with a longer period is backed up more often than it says, and its plan says so.
+6. **One member, the lead, orders the set's run. Code.** The lead is the member on that node with the smallest identity that may be backed up now. Its decision orders one run, on condition that no workload that mounts any member changed since the read. The session sends every member's order in one assignment set with the lead's run as the set's identifier. A member that is not the lead orders nothing. It takes its own result from the lead's run, as its node reported it, into its own record. The lead's order stays until each member's record holds its result, or one period passes. This shape follows from the one-writer rule above.
+7. **A set is recorded twice. Design.** At the target each backup carries the tag `set=IDENTIFIER` and the same time. In the store each record gains `newest_set`. `backup list` reads the first and `volume restore` the second.
+8. **A node below protocol 17 gets no set. Code.** Each volume there is ordered alone, by release 12's rule and with release 12's frames. Its records name no set.
+9. **`volume restore` takes a whole set or says it does not. Design.** Naming part of a set is refused, with the names of the rest, unless `--only` is given. For a time, it takes the newest backup of the whole set at or before it. When there is none, it takes each volume's newest, and the plan says `NOT one instant`, with each time and the gap. When a newer backup of one member alone exists, the plan names it.
+10. **`backup now` is an ask, not a changeset. Design.** It changes no declared object. The control plane holds the ask in memory, and `controller:backups` reads it as an observation and orders the run. The decision's reason names who asked. This departs from the design's rule that a person changes the cluster by changesets. The alternative, a declared field that a changeset sets, would show as a change every time the declaration is applied again, which is the fault the first walk found with `from_backup`.
+11. **Under a hold, `backup now` is refused at once. Design.** It is not queued. The words name the held workloads [backup-now].
+12. **`backup now` of one member backs up its set.** The output lists every volume. **Design.**
+13. **The store's own backup is asked for by a file. Code.** The server writes `backup.request` beside the store. A systemd path unit starts the backup unit. The command waits for `backup.last` to change and prints its time and identifier. The server gains no power to start a unit.
+14. **A volume's default period is one hour, and `backup_keep` defaults to 336. Design.** One hour is the store's own period, so a restore of the store and of a volume lose about the same. 336 is two weeks of hourly backups, the reach in days that 14 gave at 24 hours.
+15. **A release may change the default of a field that is not required, and stored objects keep their values. Design.** The release's plan prints "its default changes from A to B; objects keep their values". This widens what ADR 0020's first build brings forward.
+16. **A volume made before release 13 keeps 24 hours and 14. Design.** It takes the new defaults when its declaration is applied again, and that plan shows both changes, marked as defaults.
+17. **R0119 is opened from the store alone. Design. The supervisor's decision.** Nothing on a node is read for it: no instance gains a path to the node's resolver, the node reports no lookup, and [ADR 0023](../../../docs/adr/0023-networking.md) is not widened. A new path out of every sandbox to a parser on the node is a change to isolation, and such a change is not taken on a default. The alternative is kept, not built, under slice D.
+18. **When R0119 opens and ends, and what it stands in place of. Code.** It opens on a workload when two things hold. The workload is not ready, or R0102, R0104 or R0105 is open on it. And a changeset removed a declared call from it to a workload that still exists in its tenant, after the start of the last generation that was ready. That generation is the one that ran when a changeset to the workload last converged, read from its outcomes and its placements. It ends `lifted` when the call is declared again or the other workload is gone, `ready` once a generation started since the removal has stayed ready for the settle time an outcome waits, and `retired` with the workload. It stands in place of R0102, R0104 and R0105, since one diagnosis is open on a workload at a time, and its fact `failing` keeps the code and first line of the one it replaced.
+19. **The applier of release 13 halts at a finalize entry above 13. Design.** Release 12's applier is not changed: it is taken.
+20. **Release 13 is shown carrying a release 12 store. Code.** No step carries a release 11 or release 10 store.
+21. **S0 lands the whole seed and protocol 17. Code.** As release 12's decision 17. A field that nothing reads yet is refused or inert until its slice lands.
+
+## The shapes, exactly
+
+### The seed
+
+- **`volume.backup_every`**: default `24h` becomes `1h`. **`volume.backup_keep`**: default 14 becomes 336. No other part of either field changes.
+- **`volume_backup.newest_set`**, the last field, after `made_from_store`:
+  `{"name":"newest_set","type":{"base":"string","max_len":36},"default":"","effect":"live"}`
+  It is the set identifier of the newest good backup, or `""` for a backup made alone.
+- **R0119**, new, on `workload`. Its title: "a declared call was removed, and the workload has failed since". Its facts are `workload`, `other`, `changeset`, `by`, `at` and `failing`, all required strings. Facts cannot change in a later release (P0514), so these six are the choice. Its message: "{workload} is failing ({failing}), and changeset {changeset}, written by {by} at {at}, removed its declared call to {other}; no generation of {workload} started since then has been ready\nwithout the call, {other}'s name is not given to {workload}'s instance and a connection to {other} is dropped". Its help: "if {workload} needs {other}, declare the call again: add {other} to its calls and apply; nextgen diff shows what changeset {changeset} changed. If it does not need it, the removal is not the cause: nextgen explain workload {workload} and nextgen logs show the failure itself". The words of `failing` are the code and first line of the diagnosis it stands in place of, or "not ready".
+- **R0113**, facts unchanged. The help is reworded: "a hold is set while the workload's data is restored. If nextgen volume restore set it and was interrupted, run the same nextgen volume restore command again: it finishes the restore and lifts the hold. Otherwise lift it with a changeset that sets hold to none: its plan shows what starts".
+- **`P0526` [backup-now]**, a refusal of the ask: "a backup of V cannot be taken now: WHY". The words of WHY: every workload that mounts it is held, with their names; its backup is off; there is no backup target; no node has made it yet; it is being made from a backup; R0308 is open on it.
+- **The declarations.** `controller:backups` reads, for every volume of the tenant, its backup fields, its `volume_node` and its `volume_backup`, and for every workload its `calls`, `mounts` and `hold`. It observes `volume.asked` and `node.session` (for the node's protocol version). `controller:diagnoses` lists R0119 and reads the workload's outcomes (`state`, `changeset`, `target_rev`); it observes nothing new. `internal/kinds/reads.go` gains the readers. These reads take the path `all`, which exists and is meant for a read that rarely changes. It reaches every object the controller acts on, in every tenant. The builder of S0 confirms that `all` serves a read of a decision kind. A path function from a changed workload to the volumes of its set would be exact; it is a change to the controller runtime, and is not planned.
+- **No new kind, placement reason, end reason or trigger kind.** An ask reaches the controller as a report trigger with the observation `volume.asked`, so the entry format does not change.
+
+### Node protocol 17, message by message
+
+- **BackupOrder.** One new field: `Set *string`, tagged `set,omitempty`: the set's identifier. Orders in one Assign with the same `Set` are one run at one instant. Each carries the lead's `Run`. It is nil for a volume alone.
+- **BackupRun.** One new field: `Set *string`, tagged `set,omitempty`: the set the backup was taken in. A node's records and reports are keyed by run and volume, since one run now has several volumes.
+- **Nothing else.** Hello, Welcome, Assign's other parts, RestoreOrder, the Report's other parts and the rest do not change. The removed call adds nothing to the protocol.
+- **A node held to 16** is sent what release 12 sends it, byte for byte, and its report is read as release 12 reads it.
+- **The constants.** `SetSince = 17`, `ProtocolMax = 17`, `Pinned[17]` new. `ProtocolMin` stays 10, and the pins of 10 to 16 do not move.
+
+### A release 12 store carried forward
+
+One finalize entry. It changes the two defaults on `volume`, adds `newest_set` (every record reads `""`), adds R0119, rewords R0113, and changes two controllers' declarations. It adds no kind and rewrites no object. Every volume reads the `backup_every` and `backup_keep` it read before. This is shown by `scripts/carry-forward.sh --expect carried`, run from release 12's last commit. A release 12 binary then refuses the carried store (P0506), as F.6 shows today.
+
+## The build
+
+| Slice | Its claim | Holds | Builder | A separate check? | Runs beside |
+|---|---|---|---|---|---|
+| **S0. The shapes** | A release 12 store is carried into release 13 with every object's values kept, and a node held to 16 is sent release 12's frames | `internal/kinds`, `internal/release`, `internal/nodeproto`; the fake node's decoding of 17; `scripts/release-13-shapes.sh` | xhigh | **Yes, with F:** data safety | nothing |
+| **F. The applier halts** | A release's applier applies no finalize entry above its release | `internal/store/apply.go`, one new test file | xhigh | **With S0** | T1, T2 |
+| **T1. A set, the control plane's half** | Volumes joined by declared calls on one node are ordered as one run, and never while a workload that mounts any of them is held | `internal/view` (a new file for the set, and the orders in `read.go`), `internal/controllers/backups.go`, `internal/evidence/backups.go`, `internal/admission/backups.go` (plan's lines), `internal/api/backups.go`, `internal/fakenode/backups.go`; group T of `scripts/release-13.sh` | xhigh | **With T2, L and N** | F, T2 |
+| **T2. A set, the node's half** | The snapshots of a set are of one instant, and a freeze is always undone | `internal/agent/agent/backup.go`, `internal/agent/volume`; group Tn | xhigh | **Yes, one pass with T1, L and N,** on two machines: data safety | F, T1 |
+| **L. Listed and restored as a set** | A restore takes a set from one instant, or says in its plan that it does not | `internal/cli/backuptarget.go` (the list), `internal/cli/volumerestore.go`; group L | high | **With T2** | N, D |
+| **N. A backup now** | One command takes a backup now and prints its time and identifier, and takes none under a hold | a new API file and a new CLI file, the ask in `internal/evidence`, the order in `controllers/backups.go`, `scripts/home-trial` (one path unit, install's line for it); group N | xhigh | **With T2** | L, D |
+| **D. A removed call** | A workload that fails after a changeset removed one of its declared calls gets R0119, which names the other workload, the changeset, who wrote it and when | `internal/controllers/diagnoses.go` and its lines in `explain.go`; group D of `scripts/release-13.sh` | xhigh | No: it reads the store and opens a diagnosis | L, N |
+| **M. The period's cost** | figures only | none; `scripts/measure-app.sh` run once | high | No | X |
+| **X. The demonstration** | the whole, on two machines, then the rehearsal | the machine steps of `scripts/release-13.sh`; `scripts/raise-rehearsal.sh` | high | No | M |
+
+**The order.** S0 runs alone. Then F, T1 and T2 side by side: they share no file. N follows T1, since both hold `controllers/backups.go`. L follows T1 and the merge of release 12's restore slice. D holds one controller's file and no node code, so it runs beside L and N. At most three slices change `internal` at once. Two separate checks: S0 with F; and T1, T2, L and N together on machines. M and X are last. Each slice merges on its own script; a check that finds a defect sends it back to its slice.
+
+### S0. The shapes
+
+- **What changes.** The seed and protocol above. `release.Version` 13. `internal/kinds/release.go`: a changed default on a field that is not required is compatible (decision 15). `defaultBackupEvery` in `controllers/backups.go` follows the seed. Plan refuses nothing new: `newest_set` is inert until T1.
+- `PASS pins: release 13's seed and protocol 17's schema are their pins; release 12's seed and protocol versions 10 to 16 are what they were`
+- `PASS a release 13 server starts on a fresh store; a volume declared with no period reads every 1h, keep 336, and its plan marks both as defaults`
+- `PASS a release 12 store is carried forward in one finalize entry: every volume reads the backup_every and backup_keep it read before, every volume_backup reads newest_set empty, and no instance is started again`
+- `PASS on the carried store, the unchanged declaration planned again shows backup_every 24h to 1h and backup_keep 14 to 336, each marked a default, and nothing else`
+- `PASS nextgen debug release-plan on a copy of the release 12 store prints the plan the server then prints, and writes no entry`
+- `PASS a fake node held to version 16 is sent, byte for byte, the frames a release 12 control plane sends it`
+- `PASS status reads undeclared_reads 0`
+- **The break:** the new compatible case taken out of `release.go`. `carry-forward.sh --expect carried` fails: the store is refused with P0516, and nothing is written.
+- **For the rewrite:** a default belongs to the write that used it. Keep "which fields were defaulted" with the object, so a later release can tell a declared 24 hours from a defaulted one. The first build cannot.
+
+### F. The applier halts
+
+- **What changes.** `finalize` gains one case: `To` above `release.Version` returns a halt (`member.ErrHalt`), with the words "a finalize entry to cluster version N, above this release, M: start release N or later". The member stops at the entry. The store stays at `From`, and a later start halts at the same index.
+- **Its one test,** in `internal/store`: on a bootstrapped store, a finalize entry from 13 to 14 halts the member; the store reads cluster version 13; the entry is in neither `store_log` nor the failed entries; a second open halts at the same index.
+- **The break:** the case taken out. The test fails: the entry is applied and the store reads 14.
+- **Where it matters on one node:** a store restored with an older binary than the one that wrote the backup's newest entries. Today that binary applies the newer release's finalize and serves until its next start.
+- **For the rewrite:** the applier knows its release, and every rule of ADR 0020's list has a test from its first day.
+
+### T1. A set, the control plane's half
+
+On fake nodes. The fake node answers a set's orders with one time and the tag for every member.
+
+- `PASS T.1 two volumes whose workloads are joined by a call: one decision orders one run; the node is sent both orders with one set identifier; both records name that set and one time; the plan of the declaration said they are backed up together`
+- `PASS T.2 a volume whose workload no call joins is ordered alone at its own period, and its record names no set`
+- `PASS T.3 the set runs at the shortest period of its members, and the plan of the member with the longer period says so`
+- `PASS T.4 a member whose every mounting workload is held is left out and the rest are still one set; with every member held nothing is ordered; a hold committed after the read refuses the order`
+- `PASS T.5 the call removed: its plan says the two volumes are no longer backed up together, and the next runs are two; declared again, they are one`
+- `PASS T.6 a fake node held to 16 is sent each order alone, and no record names a set`
+- `PASS T.7 members on two fake nodes: each node's part is one set, and view volume says the set spans nodes`
+- `PASS T.8 one member's run fails: the others' records name the set, and the failed one counts a failure`
+- `PASS status reads undeclared_reads 0`
+- **The break:** the lead's order sent with no set. T.1 fails: the node reports two times and no record names a set.
+- **Lists as not built:** a real node; a set across nodes at one instant.
+- **For the rewrite:** a set should be an object with one step record, one order and one report. Here it is derived in four places from one function, and a lead stands in for it because a decision writes only its target's records.
+
+### T2. A set, the node's half
+
+On one real node. **Its first step is an experiment,** before any code: on the documented machine, freeze two mounted volumes, take a snapshot of each with `lvcreate`, and thaw. If `lvcreate` refuses a frozen filesystem on that kernel, the slice stops and hands back, and decision 2's alternative stands.
+
+- `PASS Tn.1 a set of two volumes: both backups at the target carry one time and one set tag, and the agent's line prints the milliseconds the volumes were frozen`
+- `PASS Tn.2 a writer that writes a counter to the first volume and then to the second, without pause, during the run: in the two backups, fetched into a scratch folder, the first counter equals the second or is one ahead`
+- `PASS Tn.3 the agent killed between the freeze and the thaw: the writer goes on within the seconds printed, once the agent is started again; the run is reported failed; no snapshot is left; the next run is good`
+- `PASS Tn.4 a group with no room for one member's snapshot: nothing is frozen, that member fails with the room's words, and the others are backed up`
+- `PASS Tn.5 a set's run withdrawn by a hold: it stops as release 11's does, and every volume is thawed`
+- **The break:** the freeze taken out. Tn.2 fails: the second counter is ahead of the first by more than the writer's one step.
+- **Lists as not built:** more than one set at a time on a node; a volume class other than pinned.
+- **For the rewrite:** one instant across volumes needs a freeze the node can always undo, or a volume layer that snapshots a group in one step. The time is read before the freeze, never after.
+
+### L. Listed and restored as a set
+
+- **What changes.** `backup list` groups a tenant's backups by their set tag: one line for each set, with its time, its volumes and each identifier, and a mark on a backup the store did not record, which `volume restore` cannot choose. `volume restore` follows decision 9. `--from IDENTIFIER` takes the set that backup is in.
+- `PASS L.1 backup list prints one line for each set, with its time and each volume's identifier, and marks a backup this store did not record`
+- `PASS L.2 volume restore --plan for both volumes and a time names one set and one time, and says one instant`
+- `PASS L.3 naming one of the two is refused with the other's name and nothing is written; with --only the plan says the two will be from different instants`
+- `PASS L.4 with no backup of both at one instant at or before the time, the plan says NOT one instant, with each time and the gap`
+- `PASS L.5 the restore: both volumes are made from the set chosen, and R.4 and R.6 of one-application.sh pass as before`
+- **The break:** sets ignored when backups are chosen. L.2 fails: the plan takes one volume's newer backup and does not say the instants differ.
+- **For the rewrite:** the store and the target each hold a list of backups, and they can disagree. One of them should be the record, and the other checked against it.
+
+### N. A backup now
+
+- **What changes.** `nextgen backup now VOLUME... [--tenant T] [--timeout D]` and `nextgen backup now --store`. The API takes the ask from a credential that may apply in the tenant (`--store`: the admin role in the root), refuses by decision 11's rule, and holds it. `controller:backups` orders a run for an ask newer than its last order. A run already in flight was ordered before the ask, so a second follows it. The command prints the set, waits, and prints each volume's backup identifier and the one time. It exits 0 when done, 2 when refused, 6 at `--timeout` (10 minutes by default). It asks again when the control plane no longer knows the ask, as after a restart.
+- `PASS N.1 backup now of one member prints both volumes of its set, one time and each identifier; the decision that ordered the run names who asked`
+- `PASS N.2 asked while a run is in flight: a second run follows, and the time printed is after the ask`
+- `PASS N.3 under a hold, and during a volume restore: refused [backup-now] with the held workloads named, exit 2, and no run is ordered`
+- `PASS N.4 with no target, with backup off, and before a node has made the volume: refused in words, and nothing is ordered`
+- `PASS N.5 a reader's credential is refused, and nothing is held`
+- `PASS N.6 backup now --store writes the request, and prints the time and identifier that backup.last then holds; a run that fails prints its line and exits 1`
+- `PASS N.7 the control plane restarted after the ask: the command asks again and ends 0`
+- **The break:** the ask's test of the hold taken out. N.3 fails: a run is ordered while every workload that mounts the volume is held.
+- **For the rewrite:** decide once how a person orders an action that changes no declared state. This build has three shapes: a counter a command raises (`replacements`), a field a command sets (`from_backup`), and now an ask in memory.
+
+### D. A removed call
+
+On fake nodes, with no node half. The fake node's script fails a start or keeps an instance ready, as group X of `one-application.sh` uses it.
+
+- **What changes.** `controller:diagnoses`, for a workload that is failing, reads its history of `calls`, its outcomes and its placements, by decision 18's rule. The other workload is found by identity. Calls resolve inside the caller's tenant, so no other tenant's workload can be named. `problems` and `explain` print R0119 as they print any diagnosis.
+- `PASS D.1 a changeset removes app's call to db and app's next start fails: R0119 opens in place of R0102, naming db, the changeset, who wrote it and when, and what is failing; problems exits 5 and explain prints it`
+- `PASS D.2 the call removed and app left running and ready: nothing opens; app then started again and failing: R0119 opens, naming that changeset`
+- `PASS D.3 the call declared again: R0119 ends lifted, and what the node reports next opens, or does not, by the rules of before`
+- `PASS D.4 a later changeset to app converges with the call still removed: R0119 ends ready, and does not open for that removal when app fails again`
+- `PASS D.5 a workload that fails with no call removed since it last converged, and one whose removed callee was deleted: R0102 as before, and no R0119`
+- `PASS status reads undeclared_reads 0`
+- **The break:** the test of "since the last ready generation" taken out. D.4 fails: R0119 opens for a removal the workload has converged since.
+- **What it cannot see, said plainly:**
+  - an application that stays ready while its requests fail: its port still answers, so nothing opens until it is started again and fails (D.2);
+  - a call that was never declared: there is no changeset to name;
+  - a lookup or a packet: nothing on the node is read, so it does not know that the instance tried to reach the other workload;
+  - a callee deleted and declared again under its name: it is a new object, and the removed call named the old one;
+  - a call removed from another workload on the way.
+  It says what changed since the workload last converged. It does not say that this is why it fails, and it can name a removal that is not the cause.
+- **The alternative, not built: the node reports a name asked for.** Every instance would be let through to the node's resolver, which today only an instance that declares an outside name may reach. The resolver would answer as it does now, NXDOMAIN for a name the asker does not declare, and keep each such name for the report, a few for each instance. The control plane would open the diagnosis when the name is a workload of the asker's own tenant that it declares no call to. It would see what the store cannot: that the instance did ask, a call that was never declared, and an application that stays ready while its lookups fail. It would not see an attempt by address. Its cost is the reason it is not built: a new path out of every sandbox to a DNS parser in the agent, which widens ADR 0023 and would need an independent check of isolation, and a field in the report, so a later protocol version.
+- **For the rewrite:** "what changed since this last worked" is a question the store can answer for every object, and should be one read, not a controller's own walk of history. Readiness by generation should be in the store. And the node should report what it refuses, by a door that adds no path out of a sandbox.
+
+### M and X
+
+M runs the measurement's backup state once at the new default on X's machines: each run's seconds, the bytes it added at the target, restic's largest memory, the milliseconds frozen and the snapshot's room. The figures go on the application page. X is the demonstration below, then the rehearsal.
+
+## The demonstration: `scripts/release-13.sh`
+
+On two fresh test machines: a node with a data disk, and a second machine that holds the backup target and a browser, as `one-application.sh` uses them. The application is `examples/tasks`, installed by the page, with no period declared.
+
+- `PASS 1.1 the application's two volumes read every 1h, keep 336, and the plan said both were defaults`
+- `PASS 1.2 backup target set: the first backup of both volumes is one set, and backup list prints one line for it`
+- `PASS 2.1 backup now tasks-db prints both volumes, one time and each identifier, in the seconds printed`
+- `PASS 2.2 backup now --store prints the store's backup time and identifier, with no systemctl typed`
+- `PASS 2.3 with the workloads held, backup now is refused [backup-now], and no backup is at the target after it`
+- `PASS 3.1 the writer of Tn.2 across both volumes, a backup now, more writes, then volume restore of both to that backup: the counters are equal or one apart, and every pair at or before the stated time is back`
+- `PASS 3.2 volume restore of tasks-db alone is refused, naming tasks-files`
+- `PASS 4.1 a changeset removes the server's call to its database and changes one setting, so the server starts again; its plan says the two volumes are no longer backed up together: the server fails to start, and within the seconds printed problems lists R0119 naming the database, that changeset, who wrote it and when`
+- `PASS 4.2 the call declared again: R0119 ends lifted, the application answers, and the next backup is one set`
+- `PASS 4.3 the call removed with the server left running: it stays ready and nothing opens, and the script prints that this is what the diagnosis does not see`
+- `PASS 5.1 the node rebooted: every instance is back, no volume is frozen, and the next backup is one set`
+- `PASS 5.2 the cost of a backup at the new default, from slice M, printed for the page`
+- `PASS 6.1 nothing is left on either machine that the script made`
+
+**The break:** the freeze taken out of the node's binary in the bundle. 3.1 fails.
+
+**Then the standing install.** In this order:
+
+1. **The rehearsal,** `scripts/raise-rehearsal.sh` from release 12's last commit to this tree, on a fresh one-node test machine. It keeps the steps of the release 12 rehearsal and of the raise's fix (the store's backup just before, a stop straight after the first start, a kill). It adds:
+   - the plan the server prints: two defaults changed with "objects keep their values", `newest_set`, R0119, R0113 reworded, two declarations changed, no new kind;
+   - every volume reads the `backup_every` and `backup_keep` it read under release 12;
+   - while the agent is still release 12's, a backup is ordered alone as before; after the agent's restart at 17 the next due run of the stand's joined volumes is one set, with one time;
+   - no volume is frozen after the raise, after the reboot and after the agent's restart (a write to each succeeds);
+   - no diagnosis is open after the raise that was not open before it;
+   - every instance keeps its execution and start through the raise, and `status` reads `undeclared_reads` 0.
+2. **Before the install takes it,** a store backup taken and listed at the target, and every volume's newest backup good. Release 12 refuses the carried store, so the way back is that backup.
+3. **The install takes release 13,** the control plane first, then the agent. The same readings are taken on it. Its volumes stay at 24 hours until their declarations are applied again.
+
+## What the standing install should expect
+
+- **Nothing moves at the raise.** No volume's period changes, no instance is started again, and no field is rewritten.
+- **Each backup now freezes the set's volumes** for the snapshots' length. The figure comes from Tn.1.
+- **No instance gains a path it did not have.** R0119 opens there only on a workload that is already failing and whose declared call a changeset removed since it last converged. Nothing opens from a lookup, and a workload that works is not touched.
+- **One new unit,** the path unit for the store's backup on ask.
+
+## The default period, and what it costs
+
+**Recommended: one hour, with `backup_keep` 336.** The second walk's reader set ten minutes because 24 hours left nothing to go back to. `backup now` answers that need: a backup before a risky change. The default answers another: how much a restore loses when nobody thought ahead. One hour matches the store's own backup.
+
+**What the repository records about a run:**
+
+- a snapshot takes a tenth of the volume, at least 64 MiB, from the group's free room while the run stands (`SnapNeed`);
+- the volume's freeze came 0 to 125 ms after the stated time, in one run (one-application.md, "Build log: R, the check and its fix");
+- restic began its own work 2.2 to 3.6 s after the snapshot, in five runs (the same log): the steps before it, which every run pays;
+- a run took 10.5 s for 134 MiB added, and 16.4 s for 512 MiB added of 640 MiB read, on restic 0.16.4 (release-11.md, the withdrawn run's log);
+- the application's two volumes had their first backups at the target within 12 s of `backup target set` (`docs/an-application.md`, section 4);
+- one run at a time on a node.
+
+**What it does not record:** what a backup of an idle or a used application adds at the target, restic's memory on a real machine, and the node's load during a run. The application page's "What it costs" is empty, and the measurement's tooling ran only on a made-up machine. Slice M takes these once.
+
+**By inference, not measured:** at one hour a volume has 24 runs a day where it had one. Each pays the fixed steps, about 3 s, and its changed data. Ten volumes are then under a minute of runs an hour at rest. A set's later members keep their snapshots standing while the earlier ones are sent, so a busy volume late in a large set is likelier to fill its snapshot's room, which fails that member's run.
+
+**What bounds the count: nothing.** The cluster's credential cannot delete, by decision 2 of lose-the-machine.md. A volume gains 8,760 backups a year at one hour. `backup_keep` is a wish that `view volume` reports. A person prunes with `nextgen backup prune --keep N --from-cluster`, a second credential and the target's server restarted without `--append-only`. That prune keeps the newest N and nothing older, so at 336 it keeps two weeks. Each run lists the target twice, and how a listing slows with thousands of backups is not measured.
+
+## Costs and limits of each choice
+
+- **Sets by calls.** Nothing to declare. A shared database joins every application that calls it into one set, which is right for consistency and makes the freeze and the set's run wider. The path `all` is not scoped to a tenant: a change to any workload's `calls`, `mounts` or `hold` invokes `controller:backups` for every volume in the store. That is small on a home cluster and would not be on a large one.
+- **The freeze.** Writes to the set wait. The length is not known until Tn.1. A node that loses power while frozen is as after any power cut. An agent killed while frozen leaves the volumes frozen until its next start: systemd restarts it, and Tn.3 measures the wait.
+- **The lead.** A member's result reaches its record one invocation after the lead's. When the lead changes, the new lead may order one extra run.
+- **The ask in memory.** A restart of the control plane loses it, and the command asks again. Who asked is kept only in the decision's reason.
+- **The new defaults.** New volumes only. An install's volumes change at the next apply of their declarations, and that plan says so.
+- **The diagnosis from the store.** One more read of a workload's history, outcomes and placements, and only while it is failing. It knows what changed, not what the instance tried, so it misses an application that stays ready and can name a removal that is not the cause.
+- **The halt.** A binary older than a store's log stops and says which release to start. It can no longer serve by accident.
+
+## What could go wrong
+
+1. **`lvcreate` refuses a frozen filesystem** on the documented kernel. T2's first step finds out before any code is written.
+2. **A volume left frozen.** Guard: decision 3, Tn.3, and the readings of the rehearsal.
+3. **The lead rule stalls a member.** A member that never records its result keeps the lead's order open for one period, and the set misses a run. R0307 then opens by its usual rule.
+4. **A set grows past what a node can hold frozen and snapshotted at once.** The plan prints each set's members, so it is seen before it runs.
+5. **R0119 names a removal that is not the cause.** A workload that failed for another reason, after a call it did not need was removed, gets R0119 in place of its own diagnosis. The fact `failing` keeps that diagnosis's code and first line, and the help says where to look.
+6. **A raise with two agents' protocols.** While the agent is at 16, backups are alone. That ends at the agent's restart.
+
+## What would change the documents
+
+These are sentences for the supervisor's pass after slice X. This plan edits no other file.
+
+- **[ADR 0006](../../../docs/adr/0006-volume-classes.md), consequences:** "Volumes of one tenant whose workloads are joined by declared calls are a backup set. On one node a set is backed up together: the node freezes each member, takes each snapshot and thaws them, so the backups are of one instant, stated as the time read before the first freeze. A set on two nodes is backed up in parts, and each listing says the parts are not one instant. A restore takes a whole set from one instant, or its plan says it does not. `nextgen backup now` takes a backup of a set, or of the store, on a person's ask, and takes none while every workload that mounts a volume is held. A volume is backed up every hour unless it says another period. Nothing in the cluster removes a backup."
+- **[ADR 0017](../../../docs/adr/0017-diagnoses-are-declared.md):** "A workload that fails after a changeset removed one of its declared calls, with no generation ready since, gets R0119, which names the other workload and the changeset. It is opened from the store alone: it does not see an application that stays ready while its requests fail, a call that was never declared, or anything an instance tried on its node."
+- **ADR 0020, first build:** "A release's applier halts at a finalize entry above its release. A release may change the default of a field that is not required: stored objects keep their values, and its plan says so."
+- **ADR 0023:** no change. Who may reach the node's resolver stays as it is.
+- **[ADR 0028](../../../docs/adr/0028-evidence-outcomes-and-watches.md):** protocol 17, which adds a set's identifier to a backup's order and to its report.
+- **`CONTEXT.md`, a new term under Storage:** "**Backup set**: The volumes of one tenant whose workloads are joined by declared calls. On one node its members are backed up together, at one instant. _Avoid_: Consistency group, application backup, snapshot group."
+- **`docs/an-application.md`:** section 4 loses "No command takes a backup now" and gains `backup now` and the default; section 9 gains R0119; section 10 says a restore takes the set.
+
+## Faults found and not fixed: which ride with release 13
+
+**Belong, because they are cheap beside these:**
+
+- R0113's help says to lift the hold after an interrupted restore: reworded in S0, since the seed is open.
+- `backup_every` printed in milliseconds in a plan: slice S0, which holds `internal/kinds`, where a plan's values are rendered, and whose own steps print the period.
+- A backup the target lists and the store did not record: `backup list` marks it, in slice L.
+- The store's backup started with `systemctl`: slice N.
+- A refused start holds the server's unit starting for 60 s: one line of the unit, with the rehearsal in slice X, since the install's raise restarts the server.
+
+**Wait:**
+
+- After a restore the server exits once before its database answers: needs a start order between workloads.
+- After a restore, `plan -f` of the unchanged declaration shows `from_backup` going to nothing: an admission rule for fields a command sets; see slice N's note for the rewrite.
+- The store does not hold a volume group's free room, so a restore cannot refuse for lack of room: a report field and a place to keep it.
+- A copy set aside is counted nowhere and removed by nobody.
+- A change that changes nothing prints index 0.0.
+- A workload a person held for another reason is lifted at a restore's end, and the run asks no question after its plan: with release 12's restore slice.
+- `secret generate` under a hold prints "restarted" for held workloads.
+- `explain workload` prints about ninety lines after a break.
+- A tunnel cut with the node link up is not seen by the control plane: it needs a field in the report. If the owner wants it in protocol 17, it must be said before S0 lands.
+- Trust in placement, `workload.nodes` or `tenant.nodes`: a seed field, the same condition.
+- systemd's start limit can refuse a start during a raise with many restarts.
+- Nothing nags when a volume's backups pass `backup_keep`. At one hour they pass it in two weeks.
+- A prune that thins, keeping hourly, daily and weekly backups.
+- The agent's lines about copies set aside that a person already removed; the harness scripts that do not check `mktemp`.
+
+## Not settled
+
+1. **Whether `lvcreate` takes a snapshot of a frozen filesystem** on the documented machine. By inference from the kernel's history it does on Ubuntu 24.04. Not run. T2's first step.
+2. **How long the freeze lasts** for two volumes and for ten.
+3. **Whether the controller's path `all` reads a decision kind** as decision 6 needs, and what it costs when a store holds many workloads and volumes.
+4. **Whether an ask may be a report trigger** in the runtime as built, or needs a line there.
+5. **The bounds** of 2.1, 4.1 and Tn.3, each set from its first run.
+6. **Whether the store names a workload's last ready generation exactly.** Decision 18 reads it from the newest converged outcome and the placement that ran then. A workload that became ready after a restart no changeset caused has no outcome for it. The builder of D reads `controller:outcomes` first and says what the rule then misses.
+
+## For the owner
+
+Every decision above, in one line, with the default taken and the alternative.
+
+| # | Decision | Default | The alternative |
+|---|---|---|---|
+| 1 | What makes a set | Volumes of one tenant whose workloads are joined by declared calls | A name declared on each volume (`backup_set`), explicit and one more line to write; or every volume of the tenant |
+| 2 | How one instant is made | Freeze every member, snapshot each, thaw | Snapshots one after another, the span printed, never called one instant |
+| 3 | A freeze is always undone | Room first, a thaw on every path, after 10 s, and at the agent's start | No bound, and a person thaws by hand |
+| 4 | A set on two nodes | Backed up in parts, and said not to be one instant | Plan warns or refuses a call that joins volumes on two nodes |
+| 5 | A set's period | The shortest of its members' | Each keeps its own, and only runs that coincide are sets |
+| 6 | Who orders a set's run | One member, the lead; the others take their result from its run | A set kind with its own step record: one more kind in the seed |
+| 7 | Where a set is recorded | A tag at the target and `newest_set` in the store | The store alone: `backup list` could not show sets after the machine is lost |
+| 8 | A node below 17 | No set: each volume alone, as release 12 | Refuse to back up a set there until the agent is raised |
+| 9 | A restore and a set | Part of a set is refused unless `--only`; the newest whole set is taken, else the plan says NOT one instant | Naming one member restores the whole set |
+| 10 | What `backup now` is | An ask held in memory, not a changeset | A declared field set by a changeset: kept and planned, and shown as a change at each later apply |
+| 11 | `backup now` under a hold | Refused at once | Queued until the lift |
+| 12 | `backup now` of one member | Backs up its set | Backs up that volume alone, and names no set |
+| 13 | The store's backup on ask | A request file and a systemd path unit | The server starts the unit itself |
+| 14 | The default period | 1 hour, `backup_keep` 336 | 6 hours and 56; or 24 hours kept, with the page declaring a period |
+| 15 | A changed default in a release | Carried; stored objects keep their values | Not carried: release 13 leaves the seed's default at 24 hours |
+| 16 | Volumes made before release 13 | Keep 24 hours until their declaration is applied again | The finalize rewrites each volume that holds exactly the old defaults, declared or not |
+| 17 | Where R0119 is opened from (the supervisor's decision) | The store alone: nothing on a node is read, and no instance gains a path to the resolver | The node reports a name an instance asked its resolver for: it would also see a call never declared and an application that stays ready, and it widens ADR 0023 with a path out of every sandbox |
+| 18 | R0119's life and rank | Opens on a failing workload whose call was removed since its last ready generation; ends at the call declared again, a generation since ready for the settle time, or the workload's end; stands in place of R0102, R0104, R0105 | Stands beside them, which needs more than one open diagnosis on a workload; or opens on the removal alone, failing or not |
+| 19 | The applier's halt | Release 13's applier halts; release 12's is left | Also change release 12's applier, which is taken |
+| 20 | Which stores release 13 is shown to carry | Release 12's | Also release 11's and 10's, by `--also-from` |
+| 21 | How the shapes land | Once, in S0, before every other slice | Each slice lands its own, and the pins move four times |
+| 22 | In protocol 17 or the seed only if said before S0 | Neither: the cut tunnel's report field, and trust in placement | Either, added to S0 |

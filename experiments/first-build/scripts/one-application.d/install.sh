@@ -25,24 +25,35 @@
 # (busybox and Postgres). The script refuses a machine marked live or with an installation, and a
 # data disk that holds anything (its own read-only check, before it changes anything). It never
 # creates, starts, stops or deletes a machine; it reboots it once (I.4). Its work folder there is
-# /var/tmp/nextgen-oai; it leaves the cluster installed with --data file:4G at the end: give the
+# /var/tmp/nextgen-oai; it leaves the cluster removed (remove --purge) at the end: give the
 # machine back fresh (delete it).
 #
 #   I.1  install with no --data; a page with a public route; Postgres on a Pinned volume declared:
 #        apply --wait ends with the node's line that names install --data
 #   I.3  six loop devices of 1 GiB made by this script: a GPT, an ext4, an ext4 mounted read-only, a volume
 #        group ngother, a link to the ext4, stale bytes in the last mebibyte; install --data on each
-#        (once with its flags in another order) is refused in step 2, names what it found, and the
-#        first and last mebibyte of each are what they were; so are the data disk's, the install
-#        record and the agent's settings
+#        (once with its flags in another order) is refused in step 2, names what it found, and
+#        every byte of each is what it was; so are the data disk's, the install record and the
+#        agent's settings. Then the independent check's cases, where the content begins after the
+#        first mebibyte: its reproduction (a GPT and ext4 with a file, the table zapped), a first
+#        sector zeroed, ext4 from 100 MiB with the table zapped, 4 MiB of data at 512 MiB (each
+#        1 GiB, read whole); two of 17 GiB, sampled: ext4 with its first 64 MiB zeroed, and 4 MiB
+#        at 5107 MiB, which the sampled read calls empty (said, read-only) and --read-whole
+#        refuses; --data given twice; and a group named nextgen that install did not make
 #   I.2  install --data DISK on the running cluster: the page's instance is the same and answers,
 #        the volume is made, Postgres starts on it and says so; a marker is written on the volume
 #   I.5  remove --purge keeps the group and its logical volume and says so; install --data DISK
 #        --adopt-volume home/pg-data takes the group as it is; Postgres, declared again, starts on
 #        the old data ("Skipping initialization") and the marker is there
 #   I.4  (the group on the disk removed by the script) install with no --data, the page, then
-#        install --data file:4G on the running cluster: as I.2; a reboot; Postgres is back on its
-#        data with no command
+#        install --data file:4G on the running cluster, with a link at the file's temporary name
+#        that install must remove and not follow: as I.2; a reboot; Postgres is back on its data
+#        with no command. Then remove --purge and a second reboot: the file is there and not
+#        attached, and install --data on an empty disk is refused, naming the file
+#
+# ONEAPP_BREAK=sampling puts back, in the bundle on the machine, the read install made before the
+# independent check: its first and its last mebibyte only (the line marked "I.3 break: the
+# sampling"). I.3 fails on the check's reproduction, which install then takes and writes to.
 #
 # ONEAPP_BREAK=fscheck takes the filesystem clause out of install's data_verdict (the line marked
 # "I.3 break"), in a copy for I.0 and in the bundle on the machine (its SHA256SUMS line rewritten):
@@ -110,14 +121,31 @@ group_I_laptop() {
 	verdict "it has partitions or devices on it (/dev/sdb1)" "$d" "$e" "$b" "$s" "pttype gpt" "child /dev/sdb1" "nonzero first"
 	verdict "the volume group ngother" "$d" "$e" "$b" "$s" "fstype LVM2_member" "pv ngother" "nonzero first"
 	verdict "lvm2 is not installed to say whose" "$d" "$e" "$b" "$s" "fstype LVM2_member" "nolvm yes" "nonzero first"
-	verdict "ours" "$d" "$e" "$b" "$s" "fstype LVM2_member" "pv nextgen" "child /dev/mapper/nextgen-ngv--x" "holder dm-0" "nonzero first"
+	verdict "ours" "$d" "$e" "$b" "$s" "fstype LVM2_member" "pv nextgen" "vgtag nextgen.install" "child /dev/mapper/nextgen-ngv--x" "holder dm-0" "nonzero first"
 	verdict "a filesystem or another signature (ext4)" "given /dev/disk/by-id/x" "dev /dev/sdc" "$b" "$s" "fstype ext4" "nonzero first"
 	verdict "it is not a block device" "given /dev/nothing" "dev /dev/nothing" "block no"
-	verdict "its last mebibyte holds bytes that are not zero" "$d" "$e" "$b" "$s" "nonzero last"
+	verdict "bytes that are not zero in its last 64 MiB" "$d" "$e" "$b" "$s" "nonzero last"
 	verdict "a volume group named nextgen is on this machine already, on /dev/sdc" "$d" "$e" "$b" "$s" "ourvg-on /dev/sdc"
 	verdict "it is smaller than 1 GiB" "$d" "$e" "$b" "size 104857600"
 	verdict "it could not be read whole" "$d" "$e" "$b" "$s" "unreadable first"
 	verdict "it is in use as swap" "$d" "$e" "$b" "$s" "fstype swap" "swap yes" "nonzero first"
+	# The independent check's finding and the fix (Build log: I, the check and its fix): where a
+	# byte that is not zero was found; what was read of a disk taken; a group named nextgen that
+	# install did not make; that group beside another of its name; an unattached data file.
+	verdict "empty" "$d" "$e" "$b" "$s" "read whole" "readtime 2.4"
+	verdict "at 1.0 MiB (in its first 64 MiB): data no tool here names" "$d" "$e" "$b" "$s" "read whole" "nonzero first 1049600"
+	verdict "at 512.0 MiB (between its first and last 64 MiB)" "$d" "$e" "$b" "$s" "read whole" "nonzero middle 536870912"
+	verdict "at 4.99 GiB (between its first and last 64 MiB), at 8.00 GiB (in its last 64 MiB)" "$d" "$e" "$b" "$s" "nonzero middle 5355077632" "nonzero last 8589930000"
+	verdict "a volume group named nextgen that install did not make" "$d" "$e" "$b" "$s" "fstype LVM2_member" "pv nextgen" "nonzero first 512"
+	verdict "a volume group named nextgen is on this machine already, on /dev/loop0" "$d" "$e" "$b" "$s" "fstype LVM2_member" "pv nextgen" "vgtag nextgen.install" "ourvg-on /dev/loop0"
+	verdict "is there, not attached, and holds an LVM physical volume" "$d" "$e" "$b" "$s" "strayfile /var/lib/nextgen-data/volumes.img"
+	# read READ WANT: data_read, the met line's account of what was read, on READ's facts
+	read_words() {
+		got=$(printf '%s\n' "$1" "readtime 0.4" | (. "$inst" && data_read) 2>&1)
+		case $got in *"$2"*) n=$((n + 1)) ;; *) fail "data_read on [$1] printed \"$got\", which lacks \"$2\"" ;; esac
+	}
+	read_words "read whole" "read whole in 0.4 s, and every byte is zero"
+	read_words "read sampled 530 272367616" "its first and last 64 MiB and 530 samples across it, 259 MiB in all, read as zero in 0.4 s; the rest was not read"
 	# data_size: whole GiB from 1 to 1024
 	local good bad
 	good=$( (. "$inst" && data_size 8G && echo && data_size 8GiB && echo && data_size 1024G) 2>&1)
@@ -126,6 +154,7 @@ group_I_laptop() {
 		(. "$inst" && data_size "$bad") >/dev/null 2>&1 && fail "data_size took $bad"
 	done
 	[ "$BROKE0" = 0 ] || return 0
+	note "of them, the independent check's: where a byte that is not zero lies, what a disk taken had read of it, a group named nextgen that install did not make, that group beside another of its name, the file of an earlier --data file:SIZE not attached"
 	note "$n sets of facts decided as expected; data_size took 8G, 8GiB and 1024G and refused 0G 08G 8 8T abc G 1025G -1G"
 	pass "I.0 on the laptop: install's decision on a disk, from its facts alone, takes an empty disk and the node's own group and refuses each other kind by name (a partition table, a filesystem, a mount, partitions on it, another group, a physical volume lvm2 cannot name, a link to a filesystem, not a block device, stale bytes, the group on another disk, too small, unreadable, swap); SIZE is whole GiB; both install scripts parse"
 }
@@ -148,10 +177,8 @@ fresh) # fresh DISK: refuses a machine marked live or installed, and a data disk
 	findmnt -rn -S "$2" >/dev/null && { echo "the data disk is mounted"; exit 0; }
 	echo "fresh $(ip -o -4 route get 192.0.2.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
 	;;
-fp) # fp DEV: the SHA-256 of its first and of its last mebibyte
-	s=$(blockdev --getsize64 "$2")
-	printf '%s %s\n' "$(dd if="$2" bs=1M count=1 status=none | sha256sum | cut -c1-16)" \
-		"$(dd if="$2" bs=1M count=1 iflag=skip_bytes skip=$((s - 1048576)) status=none | sha256sum | cut -c1-16)"
+fp) # fp DEV: the SHA-256 of every byte of it
+	sha256sum "$2" | cut -c1-16
 	;;
 state) # what a refused install must not change
 	printf '%s %s\n' "$(sha256sum /etc/nextgen/bundle.record 2>/dev/null | cut -c1-16)" "$(grep '^NEXTGEN_VOLUME_GROUP=' /etc/nextgen/agent.env 2>/dev/null)"
@@ -176,7 +203,76 @@ cases) # six disks that hold something, each a loop device on a sparse file of 1
 		echo "disk $c $l"
 		[ "$c" = fs ] && ln -sfn "$l" "$I3/disk-link" && echo "disk link $I3/disk-link"
 	done
+	# The independent check's cases: content that begins after the first mebibyte and leaves
+	# nothing in the last. zap is its reproduction, word for word but for one udevadm settle and
+	# sgdisk's output kept off the screen.
+	if ! command -v sgdisk >/dev/null; then
+		DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends gdisk >"$I3/apt.out" 2>&1 || { echo "apt-get install gdisk failed"; exit 1; }
+		echo "note gdisk installed by this step, for sgdisk -Z"
+	fi
+	cd "$I3" || exit 1
+	truncate -s 1G d.img; l=$(losetup -P --find --show d.img)
+	printf 'label: gpt\n,,L\n' | sfdisk -q $l; udevadm settle
+	mkfs.ext4 -q ${l}p1; mount ${l}p1 /mnt; cp /etc/services /mnt/important.txt; umount /mnt
+	sgdisk -Z $l >/dev/null; losetup -d $l; l=$(losetup --find --show d.img)
+	echo "disk zap $l"
+	# sector0: a DOS table, its ext4 partition from 1 MiB, then the table's sector zeroed
+	truncate -s 1G sector0.img; l=$(losetup -P --find --show sector0.img)
+	printf 'label: dos\n,,L\n' | sfdisk -q $l; udevadm settle
+	mkfs.ext4 -q ${l}p1; mount ${l}p1 /mnt; cp /etc/services /mnt/important.txt; umount /mnt
+	dd if=/dev/zero of=$l bs=512 count=1 conv=notrunc status=none; losetup -d $l; l=$(losetup --find --show sector0.img)
+	echo "disk sector0 $l"
+	# deep: its first 64 MiB never written; a GPT partition from 100 MiB, ext4 and a file; the table zapped
+	truncate -s 1G deep.img; l=$(losetup -P --find --show deep.img)
+	printf 'label: gpt\n204800,,L\n' | sfdisk -q $l; udevadm settle
+	mkfs.ext4 -q ${l}p1; mount ${l}p1 /mnt; cp /etc/services /mnt/important.txt; umount /mnt
+	sgdisk -Z $l >/dev/null; losetup -d $l; l=$(losetup --find --show deep.img)
+	echo "disk deep $l"
+	# middle: 4 MiB of random bytes at 512 MiB of an otherwise zero disk
+	truncate -s 1G middle.img; l=$(losetup --find --show middle.img)
+	head -c 4194304 /dev/urandom | dd of=$l bs=1M seek=512 conv=notrunc status=none
+	echo "disk middle $l"
+	# big, 17 GiB, larger than install reads whole: ext4 on all of it and a file, its first 64 MiB zeroed
+	truncate -s 17G big.img; l=$(losetup --find --show big.img)
+	mkfs.ext4 -q $l; mount -o noinit_itable $l /mnt; cp /etc/services /mnt/important.txt; umount /mnt
+	dd if=/dev/zero of=$l bs=1M count=64 conv=notrunc status=none
+	echo "disk big $l"
+	# bigmiddle, 17 GiB: 4 MiB of random bytes at 5107 MiB, between two of the samples install takes
+	truncate -s 17G bigmiddle.img; l=$(losetup --find --show bigmiddle.img)
+	head -c 4194304 /dev/urandom | dd of=$l bs=1M seek=5107 conv=notrunc status=none
+	echo "disk bigmiddle $l"
 	udevadm settle 2>/dev/null || true
+	;;
+verdict) # verdict DEV: install's own probe and verdict, sourced, which only read
+	bash -c '. "$1"; f=$(data_probe "$2" disk auto); printf "%s\n" "$f" | data_verdict; printf "%s\n" "$f" | grep -E "^read "' _ "$RD/nextgen/install" "$2"
+	;;
+foreign) # a group named nextgen that install did not make, on a machine with none, a file in its volume
+	vgs nextgen >/dev/null 2>&1 && { echo "a group named nextgen is here already"; exit 1; }
+	mkdir -p "$I3"; truncate -s 1G "$I3/foreign.img"; l=$(losetup --find --show "$I3/foreign.img")
+	pvcreate -qq $l && vgcreate -qq nextgen $l && lvcreate -qq -y -L 512M -n userdata nextgen >/dev/null &&
+		mkfs.ext4 -q /dev/nextgen/userdata && mount /dev/nextgen/userdata /mnt && cp /etc/services /mnt/important.txt && umount /mnt || exit 1
+	echo "disk foreign $l"
+	;;
+unforeign)
+	vgchange -qq -an nextgen 2>/dev/null
+	for l in $(losetup -nO NAME -j "$I3/foreign.img"); do losetup -d "$l"; done
+	rm -f "$I3/foreign.img"
+	;;
+newlink) # newlink: the file form's temporary name, a link to someone's file, before install makes the file
+	install -d -m 700 /var/lib/nextgen-data
+	seq 1 2000000 >"$RD/someones.txt"; chmod 644 "$RD/someones.txt"
+	ln -sfn "$RD/someones.txt" /var/lib/nextgen-data/volumes.img.new
+	stat -c '%s %a' "$RD/someones.txt" | tr '\n' ' '; sha256sum "$RD/someones.txt" | cut -c1-16
+	;;
+someones) # the link's target now, and what volumes.img is
+	stat -c '%s %a' "$RD/someones.txt" | tr '\n' ' '; sha256sum "$RD/someones.txt" | cut -c1-16
+	stat -c '%F' /var/lib/nextgen-data/volumes.img; ls /var/lib/nextgen-data
+	;;
+unattached) # unattached: the data file is there and not attached (after remove --purge and a reboot); an empty disk of 1 GiB
+	[ -f /var/lib/nextgen-data/volumes.img ] || { echo "the data file is gone"; exit 1; }
+	losetup -j /var/lib/nextgen-data/volumes.img | grep -q . && { echo "the data file is still attached"; exit 1; }
+	vgs nextgen >/dev/null 2>&1 && { echo "a group named nextgen is seen"; exit 1; }
+	mkdir -p "$I3"; truncate -s 1G "$I3/empty.img"; losetup --find --show "$I3/empty.img"
 	;;
 uncases)
 	umount "$I3/mnt" 2>/dev/null
@@ -259,6 +355,11 @@ group_I_machine() {
 			fail "ONEAPP_BREAK=fscheck: the line was not taken out of the bundle's install"
 		note "BREAK: the filesystem clause is out of data_verdict in the bundle on the machine"
 	fi
+	if [ "${ONEAPP_BREAK:-}" = sampling ]; then
+		si "cd $RD/nextgen && grep -q '^# I.3 break: the sampling\$' install && sed -i 's/^# I.3 break: the sampling\$/END, SMALL = MiB, -1; places = lambda size: []/' install && sed -i '/  install\$/d' SHA256SUMS && sha256sum install >>SHA256SUMS" ||
+			fail "ONEAPP_BREAK=sampling: the line was not put into the bundle's install"
+		note "BREAK: data_probe in the bundle on the machine reads only its first and its last mebibyte again, as before the fix"
+	fi
 	python3 -I - "$ROOT/examples/postgres/postgres.json" <<'PY' | put pg.json || fail "pg.json"
 import json, sys
 cs = json.load(open(sys.argv[1]))
@@ -312,11 +413,12 @@ PY
 		ri ./nextgen/install "$@"
 		b=$(h fp "$(si "readlink -f $dev")")
 		say "$OUT" >"$WORK/i3.$label"
-		[ "$CODE" != 0 ] || fail "$label: install --data $dev exited 0: $(say "$OUT" | tail -4 | sed "$MASK")"
-		case $OUT in *"$want"*) ;; *) fail "$label: install's words do not name \"$want\": $(grep -m1 'data:' "$WORK/i3.$label" | sed 's/^ *//'); install exited $CODE; first and last mebibyte of $dev $a, then $b" ;; esac
+		[ "$CODE" != 0 ] || fail "$label: install --data $dev exited 0: $(grep -m1 'data:' "$WORK/i3.$label" | sed 's/^ *//'); every byte of $dev $a, then $b: $(say "$OUT" | tail -4 | sed "$MASK")"
+		case $OUT in *"$want"*) ;; *) fail "$label: install's words do not name \"$want\": $(grep -m1 'data:' "$WORK/i3.$label" | sed 's/^ *//'); install exited $CODE; every byte of $dev $a, then $b" ;; esac
 		case $OUT in *"nothing was changed"*) ;; *) fail "$label: install did not say nothing was changed: $(say "$OUT" | tail -2)" ;; esac
-		[ "$a" = "$b" ] || fail "$label: the first or last mebibyte of $dev changed: $a, then $b"
-		note "$label: refused, naming \"$want\"; first and last mebibyte $a, unchanged"
+		[ "$a" = "$b" ] || fail "$label: a byte of $dev changed: the whole device's sha256 $a, then $b"
+		note "$label: refused, naming \"$want\"; every byte of $dev the same (sha256 $a)"
+		note "   install: $(grep -m1 -E '^  missing  data:|^install: --data' "$WORK/i3.$label" | sed 's/^ *//; s/  */ /' | sed "$MASK")"
 	}
 	dev() { say "$r" | awk -v c="$1" '$1 == "disk" && $2 == c { print $3 }'; }
 	refused "partition table" "$(dev pt)" "a partition table (gpt)" --data "$(dev pt)" --name home
@@ -325,12 +427,32 @@ PY
 	refused "volume group" "$(dev vg)" "it is part of the volume group ngother" --data "$(dev vg)"
 	refused "link" "$(dev link)" "which is $(dev fs)," --data "$(dev link)"
 	grep -q "(ext4)" "$WORK/i3.link" || fail "link: the words do not name the filesystem"
-	refused "stale bytes" "$(dev stale)" "its last mebibyte holds bytes that are not zero" --data "$(dev stale)"
+	refused "stale bytes" "$(dev stale)" "bytes that are not zero at 1024.0 MiB (in its last 64 MiB)" --data "$(dev stale)"
+	# The independent check's cases (Build log: I, the check and its fix): content that begins
+	# after the first mebibyte and leaves nothing in the last, each disk hashed whole.
+	refused "zapped table, ext4 from 1 MiB, the check's reproduction" "$(dev zap)" "bytes that are not zero at 1.0 MiB (in its first 64 MiB)" --data "$(dev zap)"
+	refused "first sector zeroed, ext4 from 1 MiB" "$(dev sector0)" "bytes that are not zero at 1.0 MiB (in its first 64 MiB)" --data "$(dev sector0)"
+	refused "first 64 MiB never written, ext4 from 100 MiB, table zapped" "$(dev deep)" "bytes that are not zero at 100.0 MiB (between its first and last 64 MiB)" --data "$(dev deep)"
+	refused "4 MiB of data at 512 MiB" "$(dev middle)" "bytes that are not zero at 512.0 MiB (between its first and last 64 MiB)" --data "$(dev middle)"
+	r2=$(h verdict "$(dev big)")
+	case $r2 in *"read sampled"*) ;; *) fail "the 17 GiB disk was not sampled: $(say "$r2" | tr '\n' ' ')" ;; esac
+	refused "17 GiB, sampled, ext4 on all of it, its first 64 MiB zeroed" "$(dev big)" "bytes that are not zero at 128.0 MiB (between its first and last 64 MiB)" --data "$(dev big)"
+	r2=$(h verdict "$(dev bigmiddle)")
+	case $r2 in
+	"empty"*"read sampled"*) note "17 GiB, 4 MiB of data at 5107 MiB: the read install makes by default calls it empty (sourced, read-only): the data lies between its samples, which is what install cannot see without --read-whole" ;;
+	*) note "17 GiB, 4 MiB of data at 5107 MiB: the default read did not call it empty: $(say "$r2" | tr '\n' ' ')" ;;
+	esac
+	refused "17 GiB, 4 MiB of data at 5107 MiB, --read-whole" "$(dev bigmiddle)" "bytes that are not zero at 4.99 GiB (between its first and last 64 MiB)" --data "$(dev bigmiddle)" --read-whole
+	refused "--data given twice" "$(dev zap)" "--data is given twice" --data "$(dev middle)" --data "$(dev zap)"
 	st1=$(h state)
 	[ "$st0" = "$st1" ] || fail "the install record or the agent's volume group changed: $st0, then $st1"
-	[ "$(h fp "$DISK")" = "$dfp0" ] || fail "the data disk's first or last mebibyte changed"
+	[ "$(h fp "$DISK")" = "$dfp0" ] || fail "a byte of the data disk changed"
 	h uncases >/dev/null 2>&1
-	note "the install record and the agent's volume group are what they were; the data disk's first and last mebibyte too"
+	# Finding 2: a group named nextgen that install did not make, on a disk of its own
+	r2=$(h foreign 2>&1) || fail "making a group named nextgen: $r2"
+	refused "a group named nextgen that install did not make" "$(say "$r2" | awk '$1 == "disk" { print $3 }')" "it is part of a volume group named nextgen that install did not make" --data "$(say "$r2" | awk '$1 == "disk" { print $3 }')"
+	h unforeign >/dev/null 2>&1
+	note "the install record and the agent's volume group are what they were; every byte of the data disk too"
 	pass "I.3 a disk with a partition table, a filesystem, a mount or a volume group of another name is refused, named, and not written to: its first and last mebibyte are unchanged"
 
 	# ---- I.2 -----------------------------------------------------------------------------------
@@ -343,6 +465,7 @@ PY
 	[ "$CODE" = 0 ] || fail "install --data: $(say "$OUT" | tail -5 | sed "$MASK")"
 	grep -q "made the volume group nextgen on" "$WORK/i2.install" || fail "install did not say it made the group: $(grep 'data' "$WORK/i2.install")"
 	note "$(grep -E '^install: data:|^install: the binary|^data:' "$WORK/i2.install" | sed "$MASK" | tr '\n' ' ')"
+	note "install: $(grep -m1 -E '^  met +data:' "$WORK/i2.install" | sed 's/^ *//; s/  */ /' | sed "$MASK")"
 	note "the page fetched every half second during install: $r"
 	e1=$(eid page)
 	[ "$e0" = "$e1" ] || fail "the page's instance changed: $e0, then $e1"
@@ -397,10 +520,16 @@ PY
 	root # remove --purge took the store, and with it the root; fetched once the page has converged, as in I.1
 	[ "$(pageget)" = "$MARK" ] || fail "the page does not answer"
 	e0=$(eid page)
+	lk0=$(h newlink)
 	ri ./nextgen/install --data file:4G
 	say "$OUT" >"$WORK/i4.install"
 	[ "$CODE" = 0 ] || fail "install --data file:4G: $(say "$OUT" | tail -5 | sed "$MASK")"
 	grep -q "made /var/lib/nextgen-data/volumes.img, 4 GiB; made the volume group nextgen on /dev/loop" "$WORK/i4.install" || fail "install did not say it made the file and the group: $(grep data "$WORK/i4.install")"
+	r=$(h someones)
+	[ "$(say "$r" | head -1)" = "$lk0" ] || fail "finding 4: the link's target changed: $lk0, then $(say "$r" | head -1)"
+	say "$r" | grep -qx 'regular file' || fail "finding 4: volumes.img is not a regular file: $(say "$r" | tr '\n' ' ')"
+	say "$r" | grep -q 'volumes.img.new' && fail "finding 4: the link at volumes.img.new is still there"
+	note "finding 4: volumes.img.new was a link to someone's file; install removed it and did not follow it: the target is as it was ($lk0: bytes, mode, sha256), volumes.img is a regular file"
 	note "$(grep -E '^install: data:|^data:|^       there' "$WORK/i4.install" | tr '\n' ' ')"
 	[ "$(eid page)" = "$e0" ] || fail "the page's instance changed"
 	[ "$(pageget)" = "$MARK" ] || fail "the page does not answer after install --data file:4G"
@@ -409,22 +538,39 @@ PY
 	[ "$CODE" = 0 ] || fail "pg: $(say "$OUT" | tail -4)"
 	MARK4="nextgen-oai-file-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
 	[ "$(h mark home/pg-data "$MARK4")" = marked ] || fail "the marker was not written"
-	b0=$(h boot)
-	si "sudo -n systemctl reboot" >/dev/null 2>&1
-	sleep 20
-	n=0
-	until [ -n "$(h boot 2>/dev/null)" ] && [ "$(h boot 2>/dev/null)" != "$b0" ]; do
-		n=$((n + 1))
-		[ $n -lt 60 ] || fail "the machine did not come back within about 5 minutes of the reboot"
-		sleep 5
-	done
+	reboot() {
+		b0=$(h boot)
+		si "sudo -n systemctl reboot" >/dev/null 2>&1
+		sleep 20
+		n=0
+		until [ -n "$(h boot 2>/dev/null)" ] && [ "$(h boot 2>/dev/null)" != "$b0" ]; do
+			n=$((n + 1))
+			[ $n -lt 60 ] || fail "the machine did not come back within about 5 minutes of the reboot"
+			sleep 5
+		done
+	}
+	reboot
 	waitready pg 300 || fail "pg is not ready 300 s after the reboot"
 	[ "$(h readmark home/pg-data)" = "$MARK4" ] || fail "the marker is not on the volume after the reboot"
 	[ "$(si "systemctl is-active nextgen-data.service")" = active ] || fail "nextgen-data.service is not active after the reboot"
 	si "losetup -j /var/lib/nextgen-data/volumes.img" | grep -q . || fail "the file is not attached after the reboot"
 	note "after the reboot: pg ready with no command, the marker there, nextgen-data.service active, the file attached"
+	# Finding 3: once remove --purge has taken the unit, a reboot leaves the file not attached,
+	# its group unseen; a later --data DISK must not make a second group named nextgen.
+	OUT=$(si "cd $RD && printf 'home\n' | sudo -n ./nextgen/install remove --purge" 2>&1) || fail "remove --purge: $(say "$OUT" | tail -3)"
+	reboot
+	r=$(h unattached 2>&1)
+	case $r in /dev/loop*) ;; *) fail "finding 3: after remove --purge and a reboot: $r" ;; esac
+	st0=$(h fp "$r")
+	ri ./nextgen/install --data "$r"
+	say "$OUT" >"$WORK/i4.stray"
+	[ "$CODE" != 0 ] || fail "finding 3: install --data $r exited 0 with the data file not attached: $(grep 'data' "$WORK/i4.stray" | head -3)"
+	grep -q "is there, not attached, and holds an LVM physical volume" "$WORK/i4.stray" || fail "finding 3: the words do not name the file: $(grep -m1 'data:' "$WORK/i4.stray")"
+	[ "$(h fp "$r")" = "$st0" ] || fail "finding 3: a byte of $r changed"
+	note "finding 3: after remove --purge and a reboot the file is there and not attached: install --data on an empty disk is refused, naming the file, every byte of the disk the same (sha256 $st0)"
+	note "   install: $(grep -m1 -E '^  missing  data:' "$WORK/i4.stray" | sed 's/^ *//; s/  */ /')"
 	pass "I.4 --data file:SIZE: the same as I.2 on a machine with one disk, and after a reboot Postgres is back on its data with no command"
-	note "the machine is left with the cluster installed (--data file:4G) and its work folder $RD: delete the machine"
+	note "the machine is left with the cluster removed (remove --purge), the data file there and not attached, and its work folder $RD: delete the machine"
 }
 
 case $GROUPS_WANTED in all | I)

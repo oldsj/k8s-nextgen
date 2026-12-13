@@ -1,0 +1,54 @@
+The independent check of the one-application plan's slice I (plans/one-application.md, "Build
+log: I, the check and its fix"): install --data on a real test machine. Copied as the checker
+left them; the tree's own cases are group I of scripts/one-application.sh.
+
+The claim: install --data never writes to a disk that holds anything.
+
+What the check found, on the install before the fix:
+
+- Broken: a disk whose content begins after its first mebibyte and leaves nothing in its last
+  was called empty and written to. Its reproduction, run for real: a GPT and an ext4 partition
+  from 1 MiB with a file in it, the table zapped with sgdisk -Z; install made its volume group
+  there, and after one declared volume the file was gone. Five more forms, decided by install's
+  own functions: 4 MiB of data at 512 MiB of a zero disk, an MBR sector zeroed, btrfs with its
+  first mebibyte zeroed, an ext4 mounted through a loop device with an offset, and the file
+  form's volumes.img holding data in its middle.
+- Lesser: a group named nextgen that install did not make was taken as the node's own; after
+  remove --purge and a reboot, install --data made a second group of that name beside the data
+  file; a link at volumes.img.new was followed, and someone's file grew and changed mode.
+- Held: 49 refusals, each with every byte hashed the same before and after (the whole disk
+  wherever it could be read); the race the second look is there for; remove, remove --purge,
+  a re-install over volumes that hold data, a second disk, --adopt-volume for another group's
+  volume.
+
+After the fix, the broken forms are refused: install reads every byte of a disk of 16 GiB or
+less, and of a larger one its first and last 64 MiB and samples across it. The scripts still
+print the old words where they quote them, and their verdicts are now refusals.
+
+k1.sh  batch1   disks and files that hold something, each on a 1 GiB sparse loop device: other
+                signatures, the system disk and its parts under other names, flags twice and in
+                odd orders, the file form when its path holds something
+       race     a filesystem made between install's first look and its write
+       pvlast   what pvcreate -qq, the last layer, does by itself
+       newlink  volumes.img.new as a link to someone's file (finding 4)
+k2.sh  zapfull  the reproduction, through the whole install and one declared volume
+       after    on that cluster: a second --data, flags twice, a re-install, remove, remove
+                --purge, a second disk after the purge, --adopt-volume for another group's volume
+       filefull --data file:1G, a volume, remove, remove --purge: the file and its bytes
+k3.sh  pvro     pvcreate -qq on a disk mounted read-only
+       foreign  a disk with someone's group named nextgen (finding 2)
+       fixtry   a first try at the fix on a copy, with a wrong pattern: of no use now
+k4.sh  more     an ext4 mounted through a loop device 1 MiB into a disk with no table; disks that
+                cannot be read, whole and at their end; a group set by hand
+
+Each runs on a throwaway test machine (Ubuntu 24.04, amd64, 2 GiB, an empty second disk of
+8 GiB), as root, from /var/tmp/k1 beside the unpacked bundle of scripts/first/bundle.sh:
+
+  sudo bash k1.sh batch1
+
+For each case a script prints the command, install's own verdict (data_probe and data_verdict
+sourced, which only read), the SHA-256 of the whole disk before and after, install's words and
+its exit. k1.sh runs the real install only when the sourced verdict refuses, or with FORCE=1.
+zapfull, after, filefull, race and newlink write to disks and files the scripts make; each
+script expects a machine never installed, except after, which needs zapfull's cluster. Give the
+machine back after a run: delete it.

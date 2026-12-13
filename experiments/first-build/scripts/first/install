@@ -3,7 +3,7 @@
 # (plans/first-fifteen-minutes.md, decisions 7, 8, 9 and 11, slice 4). As root:
 #
 #   sudo ./nextgen/install [--name NAME] [--address ADDRESS] [--node NODE] [--unsupported]
-#                          [--data DISK | --data file:SIZE] [--adopt-volume NAME]...
+#                          [--data DISK [--read-whole] | --data file:SIZE] [--adopt-volume NAME]...
 #   sudo ./nextgen/install node NAME [--address ADDRESS]       on the first machine
 #   sudo ./nextgen/install --join NAME.cred [--unsupported]    on a second machine
 #   sudo ./nextgen/install remove [--purge]
@@ -96,16 +96,25 @@
 #   - In step 2, before anything changes, the disk is checked, and every reason it is refused is
 #     a missing line: it is not a block device; it is mounted, or something on it is; it is swap;
 #     it has partitions or devices on it, or is held by one; it is part of a volume group of
-#     another name; it holds a partition table, a filesystem or any other signature blkid knows,
-#     at its start or its end; the kernel holds it open; its first or last mebibyte holds a byte
-#     that is not zero; a volume group named nextgen is on another disk here; it is smaller than
-#     1 GiB. A link is followed first, and both names are given. A disk that holds this node's
-#     own group, nextgen, is taken as it is, and nothing is written to it.
+#     another name, or of one named nextgen that install did not make (install tags the group it
+#     makes nextgen.install); it holds a partition table, a filesystem or any other signature
+#     blkid knows, at its start or its end; the kernel holds it open; a byte it read is not zero,
+#     and where; a volume group named nextgen is on another disk here, or the file of an earlier
+#     --data file:SIZE is there, not attached, and holds a physical volume; it is smaller than
+#     1 GiB. What it reads: a disk of 16 GiB or less, whole; a larger one, its first and last
+#     64 MiB whole and samples across the rest (data_probe says where); with --read-whole, every
+#     byte of any disk, as long as reading the whole disk takes. Install proves only what it
+#     reads: a disk that ever held data is wiped first, with sudo blkdiscard -z DISK, which
+#     zeroes every byte. A link is followed first, and both names are given. A disk that holds
+#     this node's own group, nextgen with install's tag, and no other disk here holding one of
+#     that name, is taken as it is, and nothing is written to it.
 #   - In step 3, lvm2 and restic from the distribution, recorded apart (datapackage=NAME).
 #   - Then, for a file, the file is made (fallocate) when it is not there, attached to a loop
-#     device, and nextgen-data.service written and enabled. The disk is checked again, the same
-#     way, and only when it is still empty does install write to it: pvcreate and vgcreate of
-#     the group nextgen, never with --yes. It records data=, vg= and, for a file, datafile=.
+#     device, and nextgen-data.service written and enabled. The disk is checked again, sampled
+#     whatever its size, since a filesystem or table made since the first look is written at its
+#     start or its end, and only when it is still empty does install write to it: pvcreate and
+#     vgcreate of the group nextgen, tagged nextgen.install, never with --yes. It records data=,
+#     vg= and, for a file, datafile=.
 #   - The agent is started with the group. On a cluster that runs, with the bundle's binary and
 #     units in place, only the agent restarts, and its instances run on.
 # A later install with no --data keeps the group: the record's, else the agent's own setting, so
@@ -140,10 +149,15 @@ data_size() {
 	[ "$n" -le 1024 ] || return 1
 	printf '%s' $((n * 1073741824))
 }
-# data_probe PATH [file]: the facts about PATH, a block device (or, with file, a regular file),
-# one "key value" a line, as data_verdict reads them. It writes nothing: lsblk, findmnt, /proc/swaps, blkid -p, pvs, and python3 opening the device
+# data_probe PATH [file|disk] [auto|whole|sampled]: the facts about PATH, a block device (or,
+# with file, a regular file), one "key value" a line, as data_verdict reads them. It writes
+# nothing: lsblk, findmnt, /proc/swaps, blkid -p, pvs, losetup -j, and python3 opening the device
 # read-only (once with O_EXCL, which the kernel refuses while it is mounted, swap or held) and
-# reading its first and its last mebibyte.
+# reading its bytes for one that is not zero. auto, the default, reads a disk of 16 GiB or less
+# whole; whole reads any disk whole; sampled, and auto on a larger disk, reads its first and last
+# 64 MiB whole and samples across the rest (the python below says where). Each of three parts,
+# the first 64 MiB, the last and what lies between, is read until its first byte that is not
+# zero, whose offset is a fact; so a disk that holds data is refused without being read whole.
 data_probe() {
 	local given=$1 dev c
 	dev=$(readlink -f -- "$given" 2>/dev/null || true)
@@ -160,45 +174,104 @@ data_probe() {
 	blkid -p -o export "$dev" 2>/dev/null | sed -n 's/^PTTYPE=/pttype /p; s/^TYPE=/fstype /p'
 	if command -v pvs >/dev/null 2>&1; then
 		pvs --noheadings -o vg_name "$dev" 2>/dev/null | awk '{ print "pv " ($1 == "" ? "-" : $1) }'
+		pvs --noheadings -o vg_tags "$dev" 2>/dev/null | awk '{ n = split($1, t, ","); for (i = 1; i <= n; i++) print "vgtag " t[i] }'
 		pvs --noheadings -o pv_name -S vg_name="$DATAVG" 2>/dev/null | awk -v d="$dev" 'NF && $1 != d { print "ourvg-on " $1 }'
 	else
 		printf 'nolvm yes\n'
 	fi
-	python3 -I - "$dev" <<'PY'
-import os, sys
-d = sys.argv[1]
+	# The file of an earlier --data file:SIZE, not attached (after remove --purge and a reboot):
+	# its group is not seen, and a second group of the same name must not be made beside it.
+	if [ -f "$DATAFILE" ] && [ "$dev" != "$(readlink -f -- "$DATAFILE")" ] && [ -z "$(losetup -nO NAME -j "$DATAFILE" 2>/dev/null)" ] &&
+		[ "$(blkid -p -o value -s TYPE "$DATAFILE" 2>/dev/null)" = LVM2_member ]; then
+		printf 'strayfile %s\n' "$DATAFILE"
+	fi
+	python3 -I - "$dev" "${3:-auto}" <<'PY'
+import os, sys, time
+d, mode = sys.argv[1], sys.argv[2]
+MiB, GiB, TiB = 1 << 20, 1 << 30, 1 << 40
+END, SMALL, CHUNK = 64 * MiB, 16 * GiB, 4 * MiB
 try:
     os.close(os.open(d, os.O_RDONLY | os.O_EXCL))
 except OSError as e:
     print("busy %s" % e.strerror)
+
+def places(size):
+    # What a sampled read takes between the two ends: a window of 4 MiB at each place where
+    # ext4, xfs and btrfs keep metadata far from their start, for a filesystem that begins in
+    # the disk's first 4 MiB (the whole disk, or a first partition), and 64 KiB at 512 places
+    # evenly across it.
+    at = {64 * MiB, 256 * GiB}  # btrfs: the copies of its superblock
+    for b in (3, 5, 7):  # ext4, 4 KiB blocks: copies of the superblock and group descriptors
+        g = 1  # at the start of groups 1, 3, 5, 7, 9, 25, 27, 49 ..., 128 MiB each
+        while g * 128 * MiB < size:
+            at.add(g * 128 * MiB)
+            g *= b
+    at.update(m * 2 * GiB for m in range(1, 17))  # ext4: the block bitmaps of a flex group of 16
+    if size >= 4 * TiB:  # xfs: a copy of the superblock heads each allocation group, of 1 TiB
+        at.update(k * TiB for k in range(1, size // TiB + 1))
+    r = [(a, a + 4 * MiB) for a in at]
+    if size < 4 * TiB:  # or of a quarter of the filesystem, so near each quarter of the disk
+        r += [(k * size // 4 // MiB * MiB - 4 * MiB, k * size // 4 // MiB * MiB + 4 * MiB) for k in (1, 2, 3)]
+    step = size // 513
+    r += [(i * step, i * step + 64 * 1024) for i in range(1, 513)]
+    return r
+
+# I.3 break: the sampling
+
+def scan(fd, lo, hi):
+    # The offset of the first byte in [lo, hi) that is not zero, or None.
+    zero = bytes(CHUNK)
+    while lo < hi:
+        n = min(CHUNK, hi - lo)
+        b = os.pread(fd, n, lo)
+        if len(b) < n:
+            raise OSError(0, "a short read at byte %d" % (lo + len(b)))
+        if b != (zero if n == CHUNK else zero[:n]):
+            return lo + n - len(b.lstrip(b"\0"))
+        lo += n
+    return None
+
 try:
-    with open(d, "rb", buffering=0) as f:
-        size = f.seek(0, 2)
-        print("size %d" % size)
-        want = min(1048576, size)
-        for where, off in (("first", 0), ("last", max(size - 1048576, 0))):
-            f.seek(off)
-            b = b""
-            while len(b) < want:
-                c = f.read(want - len(b))
-                if not c:
-                    break
-                b += c
-            if len(b) < want:
-                print("unreadable %s" % where)
-            elif b.count(0) != len(b):
-                print("nonzero %s" % where)
+    fd = os.open(d, os.O_RDONLY)
+    size = os.lseek(fd, 0, 2)
+    print("size %d" % size)
+    head = (0, min(END, size))
+    tail = (max(size - END, head[1]), size)
+    whole = mode == "whole" or (mode == "auto" and size <= SMALL)
+    if whole:
+        mid = [(head[1], tail[0])]
+    else:
+        mid = []
+        for lo, hi in sorted((max(lo, head[1]), min(hi, tail[0])) for lo, hi in places(size)):
+            if lo >= hi:
+                continue
+            if mid and lo <= mid[-1][1]:
+                mid[-1] = (mid[-1][0], max(mid[-1][1], hi))
+            else:
+                mid.append((lo, hi))
+    t = time.monotonic()
+    for where, parts in (("first", [head]), ("last", [tail]), ("middle", mid)):
+        for lo, hi in parts:
+            o = scan(fd, lo, hi)
+            if o is not None:
+                print("nonzero %s %d" % (where, o))
+                break
+    n = sum(hi - lo for lo, hi in [head, tail] + mid)
+    print("read whole" if whole else "read sampled %d %d" % (len(mid), n))
+    print("readtime %.1f" % (time.monotonic() - t))
 except OSError as e:
     print("unreadable %s" % e.strerror)
 PY
 }
 # data_verdict: data_probe's facts on standard input. Prints "empty", "ours" (the disk holds this
-# node's own group), or "refuse: " and every reason found. It reads nothing else, so that
-# scripts/one-application.sh, step I.0, gives it facts on a machine with no disk to probe.
+# node's own group: named nextgen, tagged by install, and on no other disk here), or "refuse: "
+# and every reason found. It reads nothing else, so that scripts/one-application.sh, step I.0,
+# gives it facts on a machine with no disk to probe.
 data_verdict() {
 	awk -v vg="$DATAVG" '
 	{ k = $1; v = substr($0, length($1) + 2) }
 	function add(s) { why = why (why == "" ? "" : "; ") s }
+	function at(o, part) { return o < 0 ? part : (o < 1048576 ? "at byte " o : o < 1073741824 ? sprintf("at %.1f MiB", o / 1048576) : sprintf("at %.2f GiB", o / 1073741824)) " (" part ")" }
 	k == "block" { block = v }
 	k == "size" { size = v + 0; sized = 1 }
 	k == "child" { child = child (child == "" ? "" : ", ") v }
@@ -208,30 +281,50 @@ data_verdict() {
 	k == "pttype" { pt = v }
 	k == "fstype" { fs = v }
 	k == "pv" { pv = v }
+	k == "vgtag" { if (v == vg ".install") tagged = 1 }
 	k == "nolvm" { nolvm = 1 }
 	k == "ourvg-on" { ourvg = ourvg (ourvg == "" ? "" : ", ") v }
+	k == "strayfile" { stray = v }
 	k == "busy" { busy = v }
-	k == "nonzero" { nz = nz (nz == "" ? "" : " and ") v; nzn++ }
+	k == "nonzero" { split(v, p, " "); nz[p[1]] = (p[2] == "" ? -1 : p[2] + 0); nzn++ }
 	k == "unreadable" { unr = v }
 	END {
 		if (block != "yes") { print "refuse: it is not a block device"; exit }
-		if (pv == vg) { print "ours"; exit }
+		if (pv == vg && tagged && ourvg == "") { print "ours"; exit }
 		if (mnt != "") add("it is mounted, or something on it is (" mnt ")")
 		if (swap) add("it is in use as swap")
 		if (child != "") add("it has partitions or devices on it (" child ")")
 		if (holder != "") add("it is held by " holder)
 		if (pv == "-") add("it is an LVM physical volume of no group")
+		else if (pv == vg && !tagged) add("it is part of a volume group named " vg " that install did not make: the group lacks install'"'"'s tag, " vg ".install")
 		else if (pv != "") add("it is part of the volume group " pv)
 		if (pt != "") add("it holds a partition table (" pt ")")
 		if (fs == "LVM2_member" && pv == "" && nolvm) add("it is an LVM physical volume, and lvm2 is not installed to say whose")
 		else if (fs != "" && !(fs == "LVM2_member" && pv != "")) add("it holds a filesystem or another signature (" fs ")") # I.3 break: the filesystem check
 		if (busy != "") add("the kernel holds it open (" busy ")")
 		if (unr != "") add("it could not be read whole (" unr ")")
-		if (nz != "") add("its " nz " mebibyte" (nzn > 1 ? "s hold" : " holds") " bytes that are not zero: data no tool here names")
+		if (nzn) {
+			s = ""
+			if ("first" in nz) s = at(nz["first"], "in its first 64 MiB")
+			if ("middle" in nz) s = s (s == "" ? "" : ", ") at(nz["middle"], "between its first and last 64 MiB")
+			if ("last" in nz) s = s (s == "" ? "" : ", ") at(nz["last"], "in its last 64 MiB")
+			add("it holds bytes that are not zero " s (pt == "" && fs == "" && pv == "" ? ": data no tool here names" : ""))
+		}
 		if (ourvg != "") add("a volume group named " vg " is on this machine already, on " ourvg)
+		if (stray != "") add("the file " stray ", which an earlier install --data file:SIZE made, is there, not attached, and holds an LVM physical volume: a second volume group named " vg " is not made beside it")
 		if (!sized) add("its size could not be read")
 		else if (size < 1073741824) add("it is smaller than 1 GiB")
 		print (why == "" ? "empty" : "refuse: " why)
+	}'
+}
+# data_read: data_probe's facts on standard input, for a disk found empty. Prints what was read
+# of it, for its met line, so that no line calls a disk empty without saying how much was read.
+data_read() {
+	awk '$1 == "read" && $2 == "whole" { w = 1 } $1 == "read" && $2 == "sampled" { n = $3; b = $4 } $1 == "readtime" { t = $2 }
+	END {
+		if (w) printf "read whole in %s s, and every byte is zero\n", t
+		else if (n != "") printf "its first and last 64 MiB and %d samples across it, %d MiB in all, read as zero in %s s; the rest was not read\n", n, b / 1048576, t
+		else print "its bytes were not read"
 	}'
 }
 # Sourced, as scripts/one-application.sh does on the laptop, this file defines the functions
@@ -322,9 +415,9 @@ if [ "${1:-}" = node ]; then
 		say "install: from Ubuntu's archive: wireguard-tools, for the path between the machines ..."
 		before=$(dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' 2>/dev/null | awk '$1 == "ii" { print $2 }' | sort)
 		log=$(mktemp /var/tmp/nextgen-apt.XXXXXX)
-		apt=(env DEBIAN_FRONTEND=noninteractive apt-get -yq -o Acquire::Languages=none install --no-install-recommends wireguard-tools)
+		apt=(env DEBIAN_FRONTEND=noninteractive apt-get -yq -o Acquire::Languages=none -o DPkg::Lock::Timeout=600 install --no-install-recommends wireguard-tools)
 		if ! "${apt[@]}" >>"$log" 2>&1; then
-			{ apt-get -q -o Acquire::Languages=none update && "${apt[@]}"; } >>"$log" 2>&1 || {
+			{ apt-get -q -o Acquire::Languages=none -o DPkg::Lock::Timeout=600 update && "${apt[@]}"; } >>"$log" 2>&1 || {
 				tail -5 "$log" | sed 's/^/  /'
 				die "apt-get could not install wireguard-tools; its whole output is in $log. No file was made and the listener did not move"
 			}
@@ -462,7 +555,7 @@ if [ "${1:-}" = remove ]; then
 		else
 			log=$(mktemp /var/tmp/nextgen-apt.XXXXXX)
 			# shellcheck disable=SC2086
-			if DEBIAN_FRONTEND=noninteractive apt-get purge -yq $pkgs >"$log" 2>&1; then
+			if DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 purge -yq $pkgs >"$log" 2>&1; then
 				rm -f "$log"
 				say "removed the packages install added: $pkgs"
 			else
@@ -489,7 +582,7 @@ if [ "${1:-}" = remove ]; then
 fi
 
 # ---- install -------------------------------------------------------------------------------
-name="" address="" node="" unsupported=0 join="" data="" adopt=()
+name="" address="" node="" unsupported=0 join="" data="" dread="" adopt=()
 while [ $# -gt 0 ]; do
 	case $1 in
 	--name) name=$2; shift 2 ;;
@@ -497,19 +590,26 @@ while [ $# -gt 0 ]; do
 	--node) node=$2; shift 2 ;;
 	--unsupported) unsupported=1; shift ;;
 	--join) join=${2:-}; [ -n "$join" ] || die "usage: install --join NAME.cred [--unsupported]"; shift 2 ;;
-	--data) data=${2:-}; [ -n "$data" ] || die "usage: install --data DISK (an empty disk, such as /dev/sdb) or --data file:SIZE (such as file:8G)"; shift 2 ;;
+	--data)
+		[ -z "$data" ] || die "--data is given twice ($data, then ${2:-nothing}): give it once; nothing was changed"
+		data=${2:-}
+		[ -n "$data" ] || die "usage: install --data DISK [--read-whole] (a disk that holds nothing; install proves only what it reads, so one that ever held data is wiped first, sudo blkdiscard -z DISK) or --data file:SIZE (such as file:8G)"
+		shift 2
+		;;
+	--read-whole) dread=whole; shift ;;
 	--adopt-volume)
 		case ${2:-} in "" | *[!a-z0-9/-]*) die "--adopt-volume ${2:-}: a volume's name with its tenant, such as home/db" ;; esac
 		adopt+=(--adopt-volume "$2")
 		shift 2
 		;;
-	*) die "unknown flag $1. usage: install [--name NAME] [--address ADDRESS] [--node NODE] [--unsupported] [--data DISK | --data file:SIZE] [--adopt-volume NAME]... | install node NAME [--address ADDRESS] | install --join NAME.cred [--unsupported] | install remove [--purge]" ;;
+	*) die "unknown flag $1. usage: install [--name NAME] [--address ADDRESS] [--node NODE] [--unsupported] [--data DISK [--read-whole] | --data file:SIZE] [--adopt-volume NAME]... | install node NAME [--address ADDRESS] | install --join NAME.cred [--unsupported] | install remove [--purge]" ;;
 	esac
 done
+[ -z "$dread" ] || [ -n "$data" ] || die "--read-whole reads every byte of the disk given with --data DISK: give --data; nothing was changed"
 # A second machine is a node of the path between the machines (plans/release-12.md, slice N).
 [ -z "$join" ] || PACKAGES="$PACKAGES wireguard-tools"
 if [ -n "$join" ]; then
-	[ -z "$name$address$node$data${adopt[*]+x}" ] || die "--join takes only --unsupported: the node's name, the server and the pin come from the file; --data and --adopt-volume are for the cluster's own machine"
+	[ -z "$name$address$node$data$dread${adopt[*]+x}" ] || die "--join takes only --unsupported: the node's name, the server and the pin come from the file; --data and --adopt-volume are for the cluster's own machine"
 elif [ -n "$(rec joined)" ]; then
 	die "this machine joined another cluster as node $(rec joined): it holds no control plane. To make a cluster here, first sudo $0 remove"
 fi
@@ -690,7 +790,7 @@ if [ -n "$dform" ] && [ -n "$vg" ] && [ "$vg" != "$DATAVG" ]; then
 	miss "data: this node's agent has the volume group $vg already, set by hand" "give no --data: install keeps $vg as it is. --data is for a node with no group, or with its own, $DATAVG"
 elif [ "$dform" = disk ]; then
 	rdata=$(rec data)
-	facts=$(data_probe "$data")
+	facts=$(data_probe "$data" disk "${dread:-auto}")
 	dverdict=$(printf '%s\n' "$facts" | data_verdict)
 	ddev=$(printf '%s\n' "$facts" | sed -n 's/^dev //p')
 	[ "$ddev" = "$data" ] || dname="$data, which is $ddev,"
@@ -698,25 +798,49 @@ elif [ "$dform" = disk ]; then
 	[ "$dverdict" != empty ] || [ "$vg" != "$DATAVG" ] || dverdict="refuse: this node's volume group $DATAVG is elsewhere (${rdata:-not on this disk}): a second disk is not in this release"
 	case $dverdict in
 	ours) met "data: $dname holds this node's volume group $DATAVG: taken as it is, and nothing is written to it" ;;
-	empty) met "data: $dname is empty ($gib GiB): no partition table, no signature, not mounted, in no group, its first and last mebibyte zero" ;;
-	*) miss "data: $dname holds something, and install writes only to a disk that holds nothing: ${dverdict#refuse: }" "name an empty disk (lsblk lists them), or give --data file:SIZE for a file on the system disk; $data is left as it is" ;;
+	empty)
+		dread_said=$(printf '%s\n' "$facts" | data_read)
+		met "data: $dname ($gib GiB) holds nothing install found: no partition table, no signature, not mounted, in no group; $dread_said"
+		case $dread_said in *"not read"*) say "           note: install proves only what it reads; --read-whole reads every byte first, as long as reading the whole disk takes" ;; esac
+		;;
+	*)
+		# The command that wipes it, only where content is the whole of what stands in the way.
+		wipe=""
+		case $dverdict in
+		*mounted* | *swap* | *"held by"* | *"holds it open"* | *"devices on it"* | *"volume group"* | *"not a block device"* | *"could not be read"* | *"smaller than"*) ;;
+		*) wipe=". If nothing on it is wanted: sudo blkdiscard -z $ddev zeroes every byte, and all it holds is lost" ;;
+		esac
+		# An install before groups were tagged made one with no tag: it can be named install's.
+		case $dverdict in *"that install did not make"*) wipe=". If an earlier install made it, before install tagged the group it makes: sudo vgchange --addtag $DATAVG.install $DATAVG names it this node's" ;; esac
+		miss "data: $dname holds something, and install writes only to a disk where it finds nothing: ${dverdict#refuse: }" "name a disk that holds nothing (lsblk lists them), or give --data file:SIZE for a file on the system disk; $data is left as it is$wipe"
+		;;
 	esac
 elif [ "$dform" = file ]; then
+	ourvg_on=$(pvs --noheadings -o pv_name -S vg_name="$DATAVG" 2>/dev/null | awk 'NF { printf "%s%s", s, $1; s = ", " }')
 	if [ -e "$DATAFILE" ]; then
 		# Made by an earlier install --data file:SIZE: attached, it is checked as a disk is.
 		l=$(losetup -nO NAME -j "$DATAFILE" 2>/dev/null | head -1)
 		if [ -n "$l" ]; then
-			dverdict=$(data_probe "$l" | data_verdict)
+			facts=$(data_probe "$l" disk "${dread:-auto}")
 		elif [ "$(blkid -p -o value -s TYPE "$DATAFILE" 2>/dev/null)" = LVM2_member ]; then
-			dverdict=attach
+			facts=attach
 		else
-			dverdict=$(data_probe "$DATAFILE" file | data_verdict)
+			facts=$(data_probe "$DATAFILE" file "${dread:-auto}")
 		fi
+		dverdict=attach
+		[ "$facts" = attach ] || dverdict=$(printf '%s\n' "$facts" | data_verdict)
 		have=$(stat -c %s "$DATAFILE")
 		case $dverdict in
 		ours) met "data: $DATAFILE ($l) holds this node's volume group $DATAVG: taken as it is, at its size, $((have / 1073741824)) GiB" ;;
-		attach) met "data: $DATAFILE is there, an LVM physical volume: it is attached and checked again before it is used, at its size, $((have / 1073741824)) GiB" ;;
-		empty) met "data: $DATAFILE is there and empty: it is used at its size, $((have / 1073741824)) GiB" ;;
+		attach)
+			# Not attached, its group is not seen: one of that name elsewhere here would be a second.
+			if [ -n "$ourvg_on" ]; then
+				miss "data: $DATAFILE is there, an LVM physical volume not attached, and a volume group named $DATAVG is on this machine already, on $ourvg_on" "give --data with the disk that holds that group; $DATAFILE is left as it is"
+			else
+				met "data: $DATAFILE is there, an LVM physical volume: it is attached and checked again before it is used, at its size, $((have / 1073741824)) GiB"
+			fi
+			;;
+		empty) met "data: $DATAFILE is there and holds nothing install found, $(printf '%s\n' "$facts" | data_read): it is used at its size, $((have / 1073741824)) GiB" ;;
 		*) miss "data: $DATAFILE is there and holds something: ${dverdict#refuse: }" "it is not install's to use: move it aside, or look at what it holds" ;;
 		esac
 	else
@@ -726,8 +850,7 @@ elif [ "$dform" = file ]; then
 		else
 			miss "data: room for a file of $((dsize / 1073741824)) GiB at $DATAFILE and 2 GB beside it (there are $(( ${availk:-0} / 1000000 )) GB free under /var/lib)" "give a smaller SIZE, free space on the system disk, or give an empty disk with --data DISK"
 		fi
-		pvs --noheadings -o pv_name -S vg_name="$DATAVG" 2>/dev/null | grep -q . &&
-			miss "data: a volume group named $DATAVG is on this machine already, on $(pvs --noheadings -o pv_name -S vg_name="$DATAVG" 2>/dev/null | tr -s ' \n' ' ')" "give --data with the disk that holds it"
+		[ -z "$ourvg_on" ] || miss "data: a volume group named $DATAVG is on this machine already, on $ourvg_on" "give --data with the disk that holds it"
 	fi
 fi
 need=""
@@ -756,12 +879,14 @@ aptadd() {
 	before=$(dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' 2>/dev/null | awk '$1 == "ii" { print $2 }' | sort)
 	log=$(mktemp /var/tmp/nextgen-apt.XXXXXX)
 	export DEBIAN_FRONTEND=noninteractive
-	apt=(apt-get -yq -o Acquire::Languages=none install --no-install-recommends)
+	# Each apt-get here waits up to 10 minutes for the package lock, which unattended-upgrades
+	# can hold for minutes after a fresh boot.
+	apt=(apt-get -yq -o Acquire::Languages=none -o DPkg::Lock::Timeout=600 install --no-install-recommends)
 	# The archive's lists first only when they are not there yet or do not know a package.
 	# shellcheck disable=SC2086
 	if ! "${apt[@]}" $want >>"$log" 2>&1; then
 		# shellcheck disable=SC2086
-		{ apt-get -q -o Acquire::Languages=none update && "${apt[@]}" $want; } >>"$log" 2>&1 || {
+		{ apt-get -q -o Acquire::Languages=none -o DPkg::Lock::Timeout=600 update && "${apt[@]}" $want; } >>"$log" 2>&1 || {
 			tail -5 "$log" | sed 's/^/  /'
 			die "apt-get could not install $want; its whole output is in $log. Nothing of the cluster was installed; the packages it did add are recorded in $RECORD"
 		}
@@ -827,13 +952,16 @@ if [ -n "$join" ]; then
 fi
 
 # The data (slice I). For a file: made when it is not there, attached, and attached again at
-# each boot by nextgen-data.service. Then the disk is checked again, as in step 2, just before
-# the one write: pvcreate and vgcreate, only on a disk that is still empty, never with --yes.
+# each boot by nextgen-data.service. Then the disk is checked again just before the one write,
+# sampled whatever its size (a table or filesystem made since step 2 is written at its start or
+# its end): pvcreate and vgcreate, only on a disk that is still empty, never with --yes. The group
+# is tagged nextgen.install, which is how a later install knows it as this node's own.
 dmade=""
 if [ -n "$dform" ]; then
 	if [ "$dform" = file ]; then
 		if [ ! -e "$DATAFILE" ]; then
 			install -d -m 700 "${DATAFILE%/*}"
+			rm -f -- "$DATAFILE.new" # a leftover at that name, a link included, is removed and not followed
 			fallocate -l "$dsize" "$DATAFILE.new" || { rm -f "$DATAFILE.new"; die "fallocate could not make $DATAFILE of $((dsize / 1073741824)) GiB"; }
 			chmod 600 "$DATAFILE.new" && mv "$DATAFILE.new" "$DATAFILE"
 			dmade="made $DATAFILE, $((dsize / 1073741824)) GiB; "
@@ -853,12 +981,12 @@ if [ -n "$dform" ]; then
 		systemctl daemon-reload
 		systemctl enable "$DATAUNIT" >/dev/null 2>&1 || die "systemctl enable $DATAUNIT failed"
 	fi
-	dverdict=$(data_probe "$ddev" | data_verdict)
+	dverdict=$(data_probe "$ddev" disk sampled | data_verdict)
 	case $dverdict in
 	ours) say "install: data: $dname holds the volume group $DATAVG; taken as it is, nothing written" ;;
 	empty)
 		pvcreate -qq "$ddev" || die "pvcreate $ddev failed; LVM's words are above"
-		vgcreate -qq "$DATAVG" "$ddev" || die "vgcreate $DATAVG $ddev failed; LVM's words are above"
+		vgcreate -qq --addtag "$DATAVG.install" "$DATAVG" "$ddev" || die "vgcreate $DATAVG $ddev failed; LVM's words are above"
 		dmade="${dmade}made the volume group $DATAVG on $ddev; "
 		say "install: data: ${dmade%; }"
 		;;

@@ -260,7 +260,7 @@ The new release's digest, from the registry, on the cluster's machine (install a
 skopeo inspect --no-tags docker://docker.io/vikunja/vikunja:2.8.0 --format '{{.Digest}}'
 ```
 
-`tasks/images.json` holds that digest as `upgraded`, and `tasks/tasks-upgraded.ts` declares the application with it. See the change first, then apply it:
+That digest may be an OCI index's or a Docker manifest list's, as most images on Docker Hub are; the node runs either, though until a change after release 13 closed it refused a Docker manifest list with R0109. `tasks/images.json` holds that digest as `upgraded`, and `tasks/tasks-upgraded.ts` declares the application with it. See the change first, then apply it:
 
 ```sh
 sudo nextgen apply -f tasks/tasks-upgraded.ts --tenant root/home --plan
@@ -277,7 +277,7 @@ What runs now, by digest:
 sudo nextgen view workload tasks --tenant root/home --field image_digest
 ```
 
-It shows the digest of the image for this machine's platform, not the multi-platform digest the declaration names: on the test machine `sha256:3a848c…` for 2.7.1, where `images.json` names `sha256:f7dc84…`. `sudo nextgen view workload tasks --tenant root/home`, with no `--field`, prints both: the digest that runs on its image line, and the reference declared on the line under it, with a word on why they differ when they do. That second line has been shown against a stand-in node only.
+It shows the digest of the image for this machine's platform, not the multi-platform digest the declaration names: on the test machine `sha256:3a848c…` for 2.7.1, where `images.json` names `sha256:f7dc84…`. `sudo nextgen view workload tasks --tenant root/home`, with no `--field`, prints both: the digest that runs on its image line, and the reference declared on the line under it, with a word on why they differ when they do. Both digests have been printed on a real node, for an image named by a Docker manifest list's digest (`scripts/image-list.sh`, one run); the word on why has been shown against a stand-in node only.
 
 ## 8. Rotate a password
 

@@ -225,6 +225,30 @@ func TestUnpackBoundToDigest(t *testing.T) {
 	putIndex(t, cache, tag(refI), a)
 	_, _, err = c.Pull(refI)
 	both("a manifest the index does not list", err, a, i)
+
+	// A Docker manifest list naming a Docker image manifest, kept as served (--preserve-digests):
+	// taken from the cache, and umoci given an OCI manifest of the same config and layer blobs.
+	dcfg := put(t, cache, "application/vnd.docker.container.image.v1+json", []byte(`{"config":{"User":"1000"},"rootfs":{}}`))
+	dl := put(t, cache, "application/vnd.docker.image.rootfs.diff.tar.gzip", []byte("docker layer"))
+	dm := putManifest(t, cache, manifest{MediaType: dockerManifest, Config: dcfg, Layers: []descriptor{dl}})
+	list, _ := json.Marshal(map[string]any{"schemaVersion": 2, "mediaType": dockerList,
+		"manifests": []any{map[string]any{"mediaType": dockerManifest, "digest": dm, "platform": map[string]string{"os": "linux", "architecture": runtime.GOARCH}}}})
+	refL := "example.invalid/x@" + put(t, cache, "", list).Digest
+	putIndex(t, cache, tag(refL), dm)
+	seen := filepath.Join(t.TempDir(), "seen")
+	os.WriteFile(umoci, []byte("#!/bin/sh\nd=${3%:image}\nh=$(sed 's/.*sha256:\\([0-9a-f]*\\).*/\\1/' $d/index.json)\ncat $d/blobs/sha256/$h > "+seen+"\n"), 0o755)
+	if d, _, err := c.Pull(refL); err != nil || d != dm {
+		t.Fatalf("Pull of a Docker manifest list = %s %v, want %s, the manifest it lists", d, err, dm)
+	}
+	if err := c.UnpackDigest(refL, dm, bundle); err != nil {
+		t.Fatalf("UnpackDigest of a Docker image manifest: %v", err)
+	}
+	var o manifest
+	ob, _ := os.ReadFile(seen)
+	if json.Unmarshal(ob, &o) != nil || o.MediaType != ociManifest || o.Config.Digest != dcfg.Digest || len(o.Layers) != 1 ||
+		o.Layers[0].Digest != dl.Digest || o.Layers[0].MediaType != gzipLayer {
+		t.Fatalf("umoci was given %s, want an OCI manifest of config %s and layer %s", ob, dcfg.Digest, dl.Digest)
+	}
 }
 
 // TestUnvouchedIsAMiss: a cache an older agent filled holds, under a reference to an index by

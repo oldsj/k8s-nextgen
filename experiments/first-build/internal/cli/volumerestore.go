@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -17,6 +18,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/diag"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
+	"github.com/oldsj/k8s-nextgen/internal/view"
 )
 
 // VolumeRestoreUsage is `volume restore`'s usage.
@@ -192,6 +194,9 @@ type volRestore struct {
 	instant, instantAt string
 	rest               []string // with --only: the volumes of the named volumes' sets not named
 	spans              []string // the nodes the named volumes' sets are fixed on, when more than one
+	// contents is each file_content a held workload's files refer to, read once: its text and
+	// its base64 (declaredFiles).
+	contents map[string][2]string
 }
 
 // read finds each volume, its backup, its state and the workloads that mount it. It writes
@@ -1011,7 +1016,11 @@ func (r *volRestore) runFrom(depth int, wrote bool) int {
 		if err != nil {
 			return stop(err)
 		}
-		changes = append(changes, workloadPut(o, nil, restoreHold))
+		put, err := r.workloadPut(o, nil, restoreHold)
+		if err != nil {
+			return stop(err)
+		}
+		changes = append(changes, put)
 	}
 	if len(changes) > 0 {
 		at, err := r.apply("the hold", changes)
@@ -1058,7 +1067,11 @@ func (r *volRestore) runFrom(depth int, wrote bool) int {
 					keep = append(keep, m)
 				}
 			}
-			changes = append(changes, workloadPut(o, &keep, restoreHold))
+			put, err := r.workloadPut(o, &keep, restoreHold)
+			if err != nil {
+				return stop(err)
+			}
+			changes = append(changes, put)
 		}
 		for _, v := range r.vols {
 			if fresh[v.name] {
@@ -1101,7 +1114,11 @@ func (r *volRestore) runFrom(depth int, wrote bool) int {
 				return stop(err)
 			}
 			ms := w.mounts
-			changes = append(changes, workloadPut(o, &ms, restoreHold))
+			put, err := r.workloadPut(o, &ms, restoreHold)
+			if err != nil {
+				return stop(err)
+			}
+			changes = append(changes, put)
 		}
 		at, err := r.apply("the volumes declared again", changes)
 		if under(err) {
@@ -1139,7 +1156,11 @@ func (r *volRestore) runFrom(depth int, wrote bool) int {
 		if err != nil {
 			return stop(err)
 		}
-		changes = append(changes, workloadPut(o, nil, "none"))
+		put, err := r.workloadPut(o, nil, "none")
+		if err != nil {
+			return stop(err)
+		}
+		changes = append(changes, put)
 	}
 	if len(changes) > 0 {
 		at, err := r.apply("the lift", changes)
@@ -1417,9 +1438,20 @@ func (r *volRestore) volNames(state string) string {
 }
 
 // workloadPut is a put of the workload as stored, with its hold set and, when mounts is not
-// nil, its mounts replaced. A put is a whole declaration, so every field is given.
-func workloadPut(o api.Object, mounts *[]rmount, hold string) admission.Change {
+// nil, its mounts replaced. A put is a whole declaration, so every field is given, and given
+// as a person may give it: the declared files as declaredFiles gives them, since admission
+// refuses a file's content and size from anyone but the turn (P0409). Every other field of a
+// workload is a person's, or recorded by the store and accepted when it is what the store
+// recorded (secret_versions, P0505), as it is here.
+func (r *volRestore) workloadPut(o api.Object, mounts *[]rmount, hold string) (admission.Change, error) {
 	f := ofields(o)
+	if raw, ok := f["files"]; ok {
+		files, err := r.declaredFiles(o.Name, raw)
+		if err != nil {
+			return admission.Change{}, err
+		}
+		f["files"] = files
+	}
 	f["hold"], _ = json.Marshal(hold)
 	if mounts != nil {
 		ms := *mounts
@@ -1428,7 +1460,116 @@ func workloadPut(o api.Object, mounts *[]rmount, hold string) admission.Change {
 		}
 		f["mounts"], _ = json.Marshal(ms)
 	}
-	return admission.Change{Op: "put", Kind: "workload", Name: o.Name, Fields: f}
+	return admission.Change{Op: "put", Kind: "workload", Name: o.Name, Fields: f}, nil
+}
+
+// declaredFiles is a workload's files, as stored, in the form a person declares them. The turn
+// stores each file (release 11) as its path, mode and user, a reference to the tenant's
+// file_content named by the bytes' SHA-256, and the bytes' size; a person gives the bytes as
+// text or base64 and never the content or size. So each stored file is given its content's
+// bytes, as base64 when the content holds base64 and else as text, read from that file_content,
+// with its path, mode and user as they are, and its content and size left out. The turn stores
+// the same bytes under the same name again (admission/files.go, storeFiles), so the files are
+// what they were, by digest. The bytes are checked against the name and the size first, so a
+// put never declares bytes other than those the file referred to; a file that fails the check
+// stops the restore before the change is sent. A file stored inline since release 10 holds
+// its text or base64 and is given as it is.
+func (r *volRestore) declaredFiles(workload string, raw json.RawMessage) (json.RawMessage, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return raw, nil
+	}
+	var fs []map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fs); err != nil {
+		return nil, fmt.Errorf("workload %s: its files do not read as a list of records: %w", workload, err)
+	}
+	for i, x := range fs {
+		name := refName(x["content"])
+		if name == "" {
+			continue // inline since release 10: its text or base64, as it is
+		}
+		text, b64, err := r.storedContent(name)
+		if err != nil {
+			return nil, fmt.Errorf("workload %s: files[%d]: %w", workload, i, err)
+		}
+		var size int64
+		if s := x["size"]; len(s) > 0 && string(s) != "null" {
+			if json.Unmarshal(s, &size) != nil {
+				return nil, fmt.Errorf("workload %s: files[%d]: its size %s is not a number", workload, i, s)
+			}
+			if b, _ := contentBytes(text, b64); int64(len(b)) != size {
+				return nil, fmt.Errorf("workload %s: files[%d]: its size is %d, and its content %s holds %d bytes", workload, i, size, name, len(b))
+			}
+		}
+		delete(x, "content")
+		delete(x, "size")
+		delete(x, "text")
+		delete(x, "base64")
+		if b64 != "" {
+			x["base64"], _ = json.Marshal(b64)
+		} else {
+			x["text"], _ = json.Marshal(text)
+		}
+	}
+	b, err := json.Marshal(fs)
+	if err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// storedContent is the tenant's file_content named name: its text and its base64, one of them
+// set (both empty for a file of no bytes). Its bytes must hash to the name. Each is read once
+// per run.
+func (r *volRestore) storedContent(name string) (text, b64 string, err error) {
+	if c, ok := r.contents[name]; ok {
+		return c[0], c[1], nil
+	}
+	o, err := r.c.Object(r.cx, r.t, "file_content", name)
+	if err != nil {
+		return "", "", fmt.Errorf("its content %s: %w", name, err)
+	}
+	text, b64 = ostr(o, "text"), ostr(o, "base64")
+	b, err := contentBytes(text, b64)
+	if err != nil {
+		return "", "", fmt.Errorf("its content %s: %w", name, err)
+	}
+	if got, _ := view.ContentName(b); got != name {
+		return "", "", fmt.Errorf("its content %s holds bytes whose SHA-256 names %s: nothing is declared from it", name, got)
+	}
+	if r.contents == nil {
+		r.contents = map[string][2]string{}
+	}
+	r.contents[name] = [2]string{text, b64}
+	return text, b64, nil
+}
+
+// contentBytes is a file_content's bytes: its base64 decoded when it holds base64, else its
+// text, as view.ContentBytes reads them in the server.
+func contentBytes(text, b64 string) ([]byte, error) {
+	if b64 == "" {
+		return []byte(text), nil
+	}
+	b, err := base64.StdEncoding.Strict().DecodeString(b64)
+	if err != nil {
+		return nil, fmt.Errorf("base64 does not decode: %w", err)
+	}
+	return b, nil
+}
+
+// refName is a reference's name: a name, or {"name": ...}; "" when it is absent or null.
+func refName(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var name string
+	if json.Unmarshal(raw, &name) == nil {
+		return name
+	}
+	var ref struct {
+		Name string `json:"name"`
+	}
+	json.Unmarshal(raw, &ref)
+	return ref.Name
 }
 
 // parseRestoreFrom reads --from: a span before now, a time, or else a backup's identifier.

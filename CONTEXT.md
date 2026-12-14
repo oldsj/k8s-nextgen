@@ -437,6 +437,10 @@ _Avoid_: Takeover, owner
 A backup the target lists by its identifier after the run, not one that was restored. A volume's schedule counts from its newest good backup.
 _Avoid_: Successful backup, verified backup (nothing restored it)
 
+**Backup set**:
+The volumes of one tenant whose workloads are joined by declared calls, in either direction. On one node its members are backed up together at one instant, at the shortest period among them, and each backup carries one time and one set identifier. A person declares nothing to make a set: the calls do, and the control plane works it out each time it is needed. A set whose members are on two nodes is backed up in parts, one instant on each node. A restore takes a set from one instant, or its plan says it does not.
+_Avoid_: Consistency group, application backup, snapshot group
+
 **Shared volume**:
 A volume mounted by many instances at once. It exists on its own: the cluster attaches it and never creates or deletes it.
 _Avoid_: RWX, ReadWriteMany, NFS volume
@@ -518,7 +522,7 @@ A plan's prediction that a change will not work as things stand, which does not 
 _Avoid_: Lint, advisory
 
 **Finalize**:
-The changeset that records a new cluster version once every control-plane member runs the new release, carrying the release's own changes to its kinds and its controllers' declarations in one log entry, after which rolling back to the previous release is refused. A member halted on an older release blocks it.
+The changeset that records a new cluster version once every control-plane member runs the new release, carrying the release's own changes to its kinds and its controllers' declarations in one log entry, after which rolling back to the previous release is refused. A member halted on an older release blocks it, and a release's applier halts at a finalize entry above its release.
 _Avoid_: Commit, activate, complete upgrade
 
 **Release**:
@@ -540,6 +544,10 @@ _Avoid_: Import (that is from an env file), restore (that brings back a whole st
 **Switch**:
 The log entry that makes a large migration's new kind revision current, after its rows were written in chunks. Admission holds new writes to that kind for the moment of the switch.
 _Avoid_: Cutover, flip
+
+**Ask**:
+A person's request for an action that changes no declared state, such as `nextgen backup now`. The control plane holds it in memory until the command stops waiting, a controller reads it as it reads a node's report, and a restart loses it. It is not a changeset and is not in history. The store's own backup is asked for through a file beside the store instead.
+_Avoid_: Job, request object, one-shot changeset
 
 **Request ID**:
 An identifier an actor attaches to an apply, so that a retry gets the stored reply instead of applying twice. The operation is part of the request's content, so one ID cannot answer both an apply and an approve. Request IDs are ordered per actor, and a retry whose stored reply has expired is answered as expired.

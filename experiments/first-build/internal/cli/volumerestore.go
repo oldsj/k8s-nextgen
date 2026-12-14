@@ -31,7 +31,8 @@ const VolumeRestoreUsage = "volume restore NAME... --from TIME|ID [--only] [--te
 //  2. deletes each volume, in one changeset that also takes the volumes out of the held
 //     workloads' mounts (a live mount refuses the delete, P0301), and waits until each is
 //     retired: its node has set the copy aside (the agent renames the logical volume to
-//     ngv-aside-ID and never removes it) or the node was removed;
+//     ngv-aside-ID and never removes it; `nextgen volume aside` lists and removes it on the node
+//     when a person asks) or the node was removed;
 //  3. declares each volume again under its name, every field as it was and from_backup set to
 //     the backup chosen, in one changeset that puts the mounts back, the workloads still held.
 //     Its repository goes by tenant and name, so it is the same repository, and the new volume
@@ -922,8 +923,10 @@ func (r *volRestore) secretLine() string {
 
 // printRoom says how much free room each node's volume group needs for the volumes this run
 // makes again. A copy set aside keeps its room, so each new volume needs its whole size beside
-// it. The store does not hold a group's free room, so the plan cannot check it: a node with too
-// little makes nothing and tries again every 2 s (the agent's volRetry), with the workloads held.
+// it. The store does not hold a group's free room, and no report of a node carries it, so the
+// plan cannot check it: a node with too little makes nothing and tries again every 2 s (the
+// agent's volRetry), with the workloads held, and the wait says so in the node's words
+// (madeAll).
 func (r *volRestore) printRoom() {
 	need := map[string]int64{}
 	names := map[string][]string{}
@@ -945,7 +948,7 @@ func (r *volRestore) printRoom() {
 	}
 	for _, n := range nodes {
 		fmt.Fprintf(Out, "  room: node %s needs %s free in its volume group to make %s again, beside the present copies, which keep their room once set aside; "+
-			"with less, the node makes nothing, tries again every 2 s, and the workloads stay held until there is room (on the node, `sudo vgs` shows what is free)\n",
+			"with less, the node makes nothing, tries again every 2 s, and the workloads stay held until there is room (on the node, as root, `nextgen volume aside list` shows the room free and the copies set aside, and `nextgen volume aside remove NAME` frees one's room)\n",
 			n, diag.Bytes(need[n]), strings.Join(names[n], ", "))
 	}
 }
@@ -1158,7 +1161,7 @@ func (r *volRestore) runFrom(depth int, wrote bool) int {
 		fmt.Fprintf(Out, "  %s: made from backup %s, taken %s. The copy that was there (volume %s) is set aside on node %s as logical volume %s, in the node's volume group\n",
 			v.name, v.pick.id, v.pick.at, v.old.ID, node, fmt.Sprintf(restoreAsideFmt, v.old.ID))
 	}
-	fmt.Fprintln(Out, "  nothing removes a copy set aside: it is kept until a person removes it on its node (lvremove); `nextgen agent volumes --volume-group VG` on the node lists it")
+	fmt.Fprintln(Out, "  nothing removes a copy set aside by itself: it is kept until a person removes it on its node, and keeps its room in the node's volume group until then. On its node, as root, `nextgen volume aside list` lists the copies there with their room, and `nextgen volume aside remove NAME` removes one")
 	for _, w := range r.ws {
 		fmt.Fprintf(Out, "  workload %s: the hold is lifted, and it starts again on node %s\n", w.name, w.node)
 	}
@@ -1297,7 +1300,20 @@ func (r *volRestore) madeAll() (bool, string, error) {
 		}
 		if ostr(rec, "made_from") != v.pick.id {
 			why := fmt.Sprintf("volume %s (%s) is not made from backup %s yet", v.name, v.cur.ID, v.pick.id)
-			if e := ostr(rec, "last_error"); e != "" {
+			e := ostr(rec, "last_error")
+			switch {
+			case roomWords(e):
+				// The node's restore run failed for room (internal/agent/agent/volumes.go,
+				// noRoomError), and controller:backups took its words into the record.
+				node := v.node
+				if node == "" {
+					node = "(its node)"
+				}
+				why = fmt.Sprintf("node %s %s %s (%s) from backup %s. The node said: %s. "+
+					"To free room, on node %s as root: `nextgen volume aside list` lists the copies set aside there with the room each takes, and `nextgen volume aside remove NAME` removes one; "+
+					"this restore goes on by itself once there is room, the workloads held until then",
+					node, roomMark, v.name, v.cur.ID, v.pick.id, e, node)
+			case e != "":
 				why += ": " + e
 			}
 			return false, why, nil
@@ -1306,9 +1322,21 @@ func (r *volRestore) madeAll() (bool, string, error) {
 	return true, "", nil
 }
 
-// wait polls done until it is true, printing what it waits for every 30 s, up to --timeout.
+// roomMark is in the wait's line for a volume its node has no room to make (madeAll).
+const roomMark = "has no room to make volume"
+
+// roomWords says whether a node's words for a volume it did not make are a lack of room: the
+// agent's own check before it makes a volume, or lvcreate's refusal (internal/agent/agent/
+// volumes.go, noRoom).
+func roomWords(e string) bool {
+	return strings.Contains(e, "no room to make it") || strings.Contains(e, "insufficient free space")
+}
+
+// wait polls done until it is true, printing what it waits for every 30 s, up to --timeout. A
+// node with no room to make a volume is said at once, and again only when its words change.
 func (r *volRestore) wait(what string, done func() (bool, string, error)) error {
 	end, said := time.Now().Add(r.timeout), time.Now()
+	room := ""
 	for {
 		ok, now, err := done()
 		if err != nil || ok {
@@ -1317,7 +1345,13 @@ func (r *volRestore) wait(what string, done func() (bool, string, error)) error 
 		if time.Now().After(end) {
 			return waitEnded{fmt.Sprintf("waited %s for %s: %s", r.timeout, what, now)}
 		}
-		if time.Since(said) >= 30*time.Second {
+		switch {
+		case strings.Contains(now, roomMark):
+			if now != room {
+				fmt.Fprintf(Out, "  waiting for %s: %s\n", what, now)
+				room, said = now, time.Now()
+			}
+		case time.Since(said) >= 30*time.Second:
 			fmt.Fprintf(Out, "  waiting for %s: %s\n", what, now)
 			said = time.Now()
 		}

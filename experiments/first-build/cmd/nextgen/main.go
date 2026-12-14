@@ -78,6 +78,18 @@ func init() {
 	}
 }
 
+// `nextgen volume aside list|remove` (plans/home-in-shadow.d/room1.md): the copies set aside on
+// this node. volumerestore.go's init, which runs after this one, wraps this in turn.
+func init() {
+	prev := modes["volume"]
+	modes["volume"] = mode{prev.usage + " | " + cli.VolumeAsideUsage, func(args []string) int {
+		if len(args) > 0 && args[0] == "aside" {
+			return cli.VolumeAside(args[1:])
+		}
+		return prev.run(args)
+	}}
+}
+
 func main() {
 	if len(os.Args) < 2 {
 		usage()

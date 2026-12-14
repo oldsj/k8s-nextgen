@@ -74,6 +74,7 @@ The file is `/var/lib/nextgen-data/volumes.img`. It shares the system disk's spa
 ## 2. A database beside it
 
 > **Ran on a real machine:** the application as declared in `examples/tasks`, its server and Postgres, both in the Sandbox class, on a test machine with 2 GiB of memory, one run; a task written through its API was read back after both restarted. In a later run, also one, on the same size of machine with `install --data`, `apply --wait` rode out the server's first exits and ended with exit 0.
+> **Ran on a real machine, beside the example:** three other public images, each in a tenant of its own, through the build's harness `scripts/shadow.sh`, one run each on a test machine with 4 GiB: a notification server with no data; a media request application with the plain `postgres` 18 image, a generated password and two volumes; and an object store with its files on a volume. Each started with `apply --wait`, answered, and the two with data kept a marker through a restart and through `backup now` and `volume restore`. Each needed a named change against its image's defaults, such as a user by number, a writable path as a volume, or a password read from a file into the variable the application reads.
 > **Only against a stand-in node:** `apply --wait` ending 5 when R0102 is still open after `ready_within`.
 > **Not yet one command:** a declaration cannot say "start after the database". The server starts before Postgres answers, exits once, and is started again.
 
@@ -83,6 +84,8 @@ The file is `/var/lib/nextgen-data/volumes.img`. It shares the system disk's spa
 - the workload `tasks-db`: Postgres 17 by digest, run as the user `70:70`, never root, with a memory limit of 384 MiB, its data on the volume `tasks-db`, and its password read from a file, `/run/secrets/db-password`, which its start command sets as the role's password at every start (section 8);
 - the workload `tasks`: the Vikunja server by digest, as `1000:1000`, port 3456, 256 MiB, its files on the volume `tasks-files`, a call to `tasks-db` declared, so it reaches the database by that name and reaches nothing else, and both of its secrets read from files;
 - the route `tasks`, at `tasks.home.internal`, with `certificate: "cluster"`, private and for the cluster's members, like the first page.
+
+An image may be named by a tag or by a digest: of an OCI index, as `images.json` does, of a Docker manifest list, or of one platform's manifest. The node runs each. The three above ran before the node could run a Docker manifest list's digest, so the notification server is named by its tag.
 
 The comment at the top of `app.ts` lists what it says that the application's own compose example does not. Every field a kind takes, with its type, is in the file that `sudo nextgen types --tenant root/home --out types` writes, `types/kinds.d.ts`.
 

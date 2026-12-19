@@ -4,7 +4,7 @@ go 1.26.5
 
 require (
 	cuelang.org/go v0.18.0
-	github.com/agext/levenshtein v1.2.1
+	github.com/agext/levenshtein v1.2.3
 	github.com/hashicorp/hcl/v2 v2.25.0
 	github.com/zclconf/go-cty v1.20.0
 	go.starlark.net v0.0.0-20261204002516-d911e04ae551

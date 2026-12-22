@@ -117,6 +117,10 @@ The same day:
 
 > when can i use my cluster
 
+**22 December 2026**, on what comes after the Go build:
+
+> i'm not sure what to do next but i have a ton of claude usage left and i think i want to go the rust route it just makes more sense. give me a goal i can set that will basically build out a whole k8s replacement for me based on what we've built and learned on the go side and my docs.
+
 ## What changed
 
 - **10 December.** The first build gained a finish line: running the author's home services. Before that the order of work followed the origin's ideas alone.
@@ -127,6 +131,7 @@ The same day:
 - **12 December, on how workloads run.** Low resource use was named as a goal, and the MicroVM class was questioned against it, with WASM and lighter sandboxes asked about. Sandboxing and snapshots stay wanted. No decision changed.
 - **12 December, on a second node.** The first build takes one part of the mesh it had left to the rewrite: a plain WireGuard path between two machines, below the crypto baseline, as release 12. A workload on a silent node is placed again only when it declares it may be. The rest of the mesh stays with the rewrite.
 - **13 December.** The finish line is in sight, and the author now asks when, not whether: a first real service on the standing install is the next step the author weighs.
+- **22 December.** The Rust build is now the product: a whole replacement for Kubernetes, built from the design, the lessons and the author's documents. The Go build is frozen and kept as the reference for behavior.
 
 ## What this page is not
 

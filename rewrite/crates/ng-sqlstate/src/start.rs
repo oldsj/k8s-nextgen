@@ -19,7 +19,7 @@
 //!   finds every frame copied, which a checkpoint beside a stream of writes never leaves, so the
 //!   applier steps in between its transactions: once the log since its last restart passes
 //!   16 MiB with at most 1 MiB left to copy, it copies the rest on its own connection, and its
-//!   next write restarts the log; once the log or what is left to copy passes 64 MiB, it waits
+//!   next write restarts the log; once the log or what is left to copy passes 48 MiB, it waits
 //!   for the checkpointer's step and copies on its own connection. The policy and its figures
 //!   are the Go build's (`checkpoint.go`): the lines are on the log's length, not only on what
 //!   is left to copy. A reader that holds an old read point keeps the log from restarting while
@@ -49,7 +49,11 @@ pub const CHECKPOINT_EVERY: u64 = 1 << 20;
 pub const APPLIER_CHECKPOINTS: u64 = 16 << 20;
 /// Once the log or what is left to copy passes this, the applier waits for the checkpointer's
 /// step and copies on its own connection.
-pub const APPLIER_WAITS: u64 = 64 << 20;
+/// It is tested after a commit, so the log ends one group of entries above it: 48 MiB keeps the
+/// log within its bound, `LOG_BOUND`.
+pub const APPLIER_WAITS: u64 = 48 << 20;
+/// What the log stays within when no reader holds it. Past it the store says that one may.
+pub const LOG_BOUND: u64 = 64 << 20;
 /// Once the log passes this, a reader is holding it, and the applier ends every open reader so
 /// that the log can restart. It bounds the readers of `Readers`; a snapshot's copy, and a
 /// program that opens the database on its own, hold the log for as long as they read.
@@ -122,7 +126,7 @@ impl Wal {
         if c.pending() * self.page >= CHECKPOINT_EVERY {
             self.grew.notify_one();
         }
-        if !c.warned && c.last * self.page >= APPLIER_WAITS {
+        if !c.warned && c.last * self.page >= LOG_BOUND {
             c.warned = true;
             eprintln!(
                 "ng-sqlstate: the write-ahead log has passed 64 MiB ({} bytes) and has not restarted (restarts since open: {}): a reader may be holding it",

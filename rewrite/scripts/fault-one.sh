@@ -7,11 +7,13 @@
 # kill: each round starts the load client for a few seconds of new writes, kills the member with
 # kill -9 at a random moment, starts it again, and waits for the client, which retries every
 # write under its request ID until the write has a definite answer. Beside the rounds, every
-# quarter second, the sizes of the database and its write-ahead log and the log's index
-# (mxFrame and nBackfill in state.db-shm) are sampled; the mode fails when the checkpointer said
-# it failed, when the write-ahead log passed 16 MiB with the database still at two pages or less
-# (the checkpointer copied nothing), or when it passed 64 MiB (PLAN.md: the checkpointer at each
-# MiB, the applier past 16 MiB, a wait past 64 MiB).
+# tenth of a second, the sizes of the database and its write-ahead log and the log's index (its
+# length, what is copied of it and its salt, in state.db-shm) are sampled, and whether a
+# snapshot's copy has read the database since the log last restarted. The mode fails when the
+# checkpointer said it failed, when the write-ahead log passed 16 MiB with the database still at
+# two pages or less (the checkpointer copied nothing), when the log passed 64 MiB with no such
+# copy, or when it passed 256 MiB with one (the applier waits past 48 MiB, and past 240 MiB for
+# the copy too).
 #
 # damage: kill rounds until the log has at least three segments, then four steps, with kill
 # rounds between them:
@@ -42,13 +44,16 @@
 #
 # upgrade (ADR 0020): release 1 is --ngstore and release 2 is --next, ngstore built with
 # --features next-release.
-#   1. release 1 makes the store at cluster version 1, writes, takes a snapshot, writes and is
-#      killed; release 2 starts from release 1's snapshot and the log, and writes;
-#   2. before the finalize, release 1 starts again on what release 2 wrote, and serves the log's
-#      digest;
+#   1. release 1 makes the store at cluster version 1, writes until its log no longer starts at 0,
+#      takes a snapshot, writes and is killed; release 2 starts from release 1's snapshot and the
+#      log, and writes;
+#   2. before the finalize, release 2 makes at least three snapshots and writes until its two
+#      newest, and its floor, are past the whole segment release 1's snapshot needs; then release
+#      1 starts again on what release 2 wrote, from its own snapshot, which release 2's status
+#      named with the bytes kept for it, and serves the log's digest;
 #   3. release 1 is given the finalize entry to version 2 under load: it halts at that entry with
 #      P0506, and halts there again at its next start, nothing after it applied; release 2 goes
-#      on through it;
+#      on through it, and after its next snapshots keeps nothing for a rollback;
 #   4. release 1 is refused with P0506, the folder as it was: after release 2's clean stop, which
 #      names the state database; after its kill -9; with no database, which names a snapshot; and
 #      with no snapshot, which names the log's last entry. Release 2 then starts.
@@ -390,6 +395,8 @@ halted_after() {
 }
 
 segments() { find "$LOG" -maxdepth 1 -name '*.seg' | sort; }
+# The index of a segment's first entry, from its header.
+first_of() { od -An -tu8 -j36 -N8 "$1" | tr -d ' '; }
 history_count() { find "$LOG/history" -maxdepth 1 -name '*.seg' 2>/dev/null | wc -l; }
 # The whole snapshots, newest first, as INDEX-TERM.
 snapshots() {
@@ -403,12 +410,14 @@ snapshots() {
 status_field() { curl -s -m 5 "$URL/status" | grep -o "\"$1\":[^,}]*" | cut -d: -f2; }
 ms_now() { date +%s%N | cut -c1-13; }
 
-# Asks for a snapshot and waits until there is one at index $2 or later.
+# Asks for a snapshot and waits until there is one at index $2 or later. It asks again each
+# second: a request that comes while the member makes one of its own is dropped, and that one may
+# be of an earlier index.
 snapshot_from() {
     local waited=0 newest
-    curl -s -m 60 -X POST "$URL/snapshot" >/dev/null
     while newest=$(snapshots | head -n 1); [ "${newest%-*}" = "" ] || [ "${newest%-*}" -lt "$2" ]; do
         [ "$waited" -lt 300 ] || fail "$1: no snapshot at $2 or later in 30 s"
+        [ $((waited % 10)) -ne 0 ] || curl -s -m 60 -X POST "$URL/snapshot" >/dev/null
         sleep 0.1
         waited=$((waited + 1))
     done
@@ -457,17 +466,23 @@ start_times() {
     start_member
 }
 
-# The write-ahead log's sampler: every quarter second, the database's size, the write-ahead
-# log's size, and mxFrame and nBackfill from the log's index, appended to wal.samples.
+# The write-ahead log's sampler: every tenth of a second, the database's size, the write-ahead
+# log's size, mxFrame, nBackfill and the first salt from the log's index, and the snapshot last
+# made, with + while a copy is being made, appended to wal.samples. The salt changes at each
+# restart of the log. The snapshots are read after the index, so a copy that held the log when the
+# index was read is seen, being made or made.
 wal_sampler() {
-    local mx bf
+    local w db wal newest
     while :; do
         if [ -f "$MEMBER/state.db-shm" ]; then
-            mx=$(od -An -tu4 -j16 -N4 "$MEMBER/state.db-shm" 2>/dev/null | tr -d ' ')
-            bf=$(od -An -tu4 -j96 -N4 "$MEMBER/state.db-shm" 2>/dev/null | tr -d ' ')
-            echo "$(stat -c %s "$MEMBER/state.db" 2>/dev/null || echo 0) $(stat -c %s "$MEMBER/state.db-wal" 2>/dev/null || echo 0) ${mx:-0} ${bf:-0}"
+            read -r -a w < <(od -An -v -tu4 -w100 -N100 "$MEMBER/state.db-shm" 2>/dev/null)
+            newest=$(cd "$SNAP" 2>/dev/null && find . -maxdepth 1 -name '*.db' | sort -V | tail -n 1)
+            [ -e "$SNAP/making.tmp" ] && newest=$newest+
+            db=$(stat -c %s "$MEMBER/state.db" 2>/dev/null || echo 0)
+            wal=$(stat -c %s "$MEMBER/state.db-wal" 2>/dev/null || echo 0)
+            echo "$db $wal ${w[4]:-0} ${w[24]:-0} ${w[8]:-0} ${newest:-none}"
         fi
-        sleep 0.25
+        sleep 0.1
     done >>"$DATA/wal.samples"
 }
 
@@ -479,17 +494,21 @@ wal_check() {
     SPID=""
     said=$(grep -c 'ng-sqlstate: the checkpointer:' "$DATA/ngstore.log")
     verdict=$(awk -v mib=1048576 '
-        { n++; db = $1; wal = $2; back = ($3 - $4) * 4120
+        { n++; db = $1; wal = $2; log_now = $3 * 4120; back = ($3 - $4) * 4120
+          if ($5 != salt) held = 0
+          if ($6 ~ /\+$/ || (n > 1 && $6 != newest)) held = 1
+          salt = $5; newest = $6
+          if (held) { nheld++; if (log_now > maxheld) maxheld = log_now } else if (log_now > maxfree) maxfree = log_now
           if (wal > maxwal) maxwal = wal; if (db > maxdb) maxdb = db; if (back > maxback) maxback = back
           if (wal > 16 * mib && db <= 8192) stuck++
           sum += back }
-        END { printf "%d samples; write-ahead log at most %.1f MiB; database at most %.1f MiB; frames not copied at most %.1f MiB, %.2f MiB on average; %d samples with the log past 16 MiB and the database at two pages or less\n", n, maxwal / mib, maxdb / mib, maxback / mib, (n ? sum / n : 0) / mib, stuck
-              if (n == 0) exit 2; if (stuck > 0 || maxwal > 64 * mib) exit 1 }' "$DATA/wal.samples")
+        END { printf "%d samples; write-ahead log at most %.1f MiB, and %.1f MiB in the %d samples with a snapshot copied since its last restart; its file at most %.1f MiB; database at most %.1f MiB; frames not copied at most %.1f MiB, %.2f MiB on average; %d samples with the log past 16 MiB and the database at two pages or less\n", n, maxfree / mib, maxheld / mib, nheld, maxwal / mib, maxdb / mib, maxback / mib, (n ? sum / n : 0) / mib, stuck
+              if (n == 0) exit 2; if (stuck > 0 || maxfree > 64 * mib || maxheld > 256 * mib || maxwal > 256 * mib) exit 1 }' "$DATA/wal.samples")
     st=$?
     echo "fault-one: the write-ahead log: $verdict; the checkpointer said it failed $said times"
     [ "$said" -eq 0 ] || fail "the checkpointer failed: $(grep -m1 'ng-sqlstate: the checkpointer:' "$DATA/ngstore.log")"
     [ "$st" -ne 2 ] || fail "the write-ahead log was never sampled"
-    [ "$st" -eq 0 ] || fail "the checkpointer did not keep the write-ahead log within PLAN.md's bounds: $verdict"
+    [ "$st" -eq 0 ] || fail "the write-ahead log was not kept within its bounds: $verdict"
 }
 
 # A kill at a pause point: the member started with NG_PAUSE=$1; once it is ready the load, and
@@ -688,10 +707,14 @@ snapshot)
 upgrade)
     echo "fault-one: upgrade, $ROUNDS kill rounds a step, $CLIENTS clients, ${EACH}s of new writes a round, port $PORT"
     FIRST=$NGSTORE
-    # 1. Release 1's store, then release 2 from its snapshot and the log.
+    # 1. Release 1's store, its log cut, then release 2 from its snapshot and the log.
     start_member
     out=$(commit_body '{"Bootstrap":{"cluster_version":1}}')
     printf '%s' "$out" | grep -q '"verdict":"Applied"' || fail "step 1: the store was not made at cluster version 1: $out"
+    while [ "$(history_count)" -lt 1 ]; do
+        [ "$ROUND" -lt 60 ] || fail "step 1: after 60 rounds release 1 has cut nothing from its log"
+        kill_round
+    done
     load_round
     snapshot_from "step 1" "$(status_field applied)"
     for _ in $(seq 1 "$ROUNDS"); do kill_round; done
@@ -702,13 +725,30 @@ upgrade)
     grep 'features:' "$DATA/ngstore.log" | tail -n 1 | grep -q next-release || fail "--next is not a build with next-release"
     start_line | grep -q "rebuilt from snapshot $snap and the log" || fail "step 1: release 2 did not start from release 1's snapshot $snap: $(start_line)"
     echo "fault-one: step 1: release 2 on release 1's store: $(start_line)"
+    # The segment release 2 writes to now holds entries after release 1's snapshot.
+    seg=$(segments | tail -n 1)
     for _ in $(seq 1 "$ROUNDS"); do kill_round; done
-    kill_member
 
-    # 2. Release 1 again, before the finalize.
+    # 2. Release 1 again, before the finalize, once a cut that knew only release 2's own two
+    # newest snapshots would have moved that segment.
+    made=0
+    while next=$(segments | awk -v s="$seg" '$0 > s { print; exit }'); older=$(snapshots | sed -n 2p); floor=$(status_field floor)
+        [ "$made" -lt 3 ] || [ -z "$next" ] || [ "${older%-*}" -lt "$(first_of "$next")" ] || [ "${floor:-0}" -lt "$(first_of "$next")" ]; do
+        [ "$made" -lt 40 ] || fail "step 2: after 40 snapshots of release 2 the segment $(basename "$seg") is not due to be cut"
+        load_round
+        snapshot_from "step 2" "$(status_field applied)"
+        made=$((made + 1))
+    done
+    kept_from=$(status_field rollback_from)
+    kept_bytes=$(status_field rollback_bytes)
+    has="snapshots $(snapshots | tr '\n' ' ')and the log from $(first_of "$(segments | head -n 1)")"
+    kill_member
     NGSTORE=$FIRST
     start_member
-    echo "fault-one: step 2: release 1 on what release 2 wrote: $(start_line)"
+    start_line | grep -q "rebuilt from snapshot $snap and the log" || fail "step 2: release 1 did not start from its own snapshot $snap: $(start_line)"
+    [ "$kept_from" = "\"snapshot $snap\"" ] || fail "step 2: release 2's status named $kept_from for the rollback, not snapshot $snap"
+    [ "$kept_bytes" -gt "$(stat -c %s "$SNAP/$snap.db")" ] || fail "step 2: release 2's status counted $kept_bytes bytes for the rollback, not more than the snapshot's own"
+    echo "fault-one: step 2: after $made snapshots of release 2 it had $has, $kept_bytes bytes of it for the rollback; release 1 on it: $(start_line)"
     digest_against_rebuild "step 2"
     start_member
 
@@ -738,6 +778,9 @@ upgrade)
     for _ in $(seq 1 "$ROUNDS"); do kill_round; done
     snapshot_from "step 3" "$at"
     load_round
+    snapshot_from "step 3" "$(status_field applied)"
+    [ "$(status_field rollback_from)" = null ] && [ "$(status_field rollback_bytes)" = 0 ] && [ "$(snapshots | wc -l)" -le 2 ] \
+        || fail "step 3: after the finalize release 2 keeps $(status_field rollback_from), $(status_field rollback_bytes) bytes, and snapshots $(snapshots | tr '\n' ' ')"
 
     # 4. Release 1 refused.
     refused_by_first() {

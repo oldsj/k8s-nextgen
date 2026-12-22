@@ -964,6 +964,9 @@ mod tests {
     use super::*;
     use ng_model::{Gen, Request};
 
+    /// What the write-ahead log stays within beside a reader or a snapshot's copy.
+    const HELD_BOUND: u64 = 256 << 20;
+
     fn id(b: u8) -> Id {
         Id([b; 16])
     }
@@ -1119,8 +1122,9 @@ mod tests {
         assert!(grown, "the database file is {size1} bytes, {size0} before about 3 MiB of frames: the checkpointer copied nothing");
         let _ = std::fs::remove_dir_all(&dir);
     }
-    /// The write-ahead log beside a reader that never lets go stays within its bound and one
-    /// write: the applier ends the reader, in the middle of a call too, and it answers `Expired`.
+
+    /// The write-ahead log beside a reader that never lets go stays within its bound:
+    /// the applier ends the reader, in the middle of a call too, and it answers `Expired`.
     #[test]
     fn a_reader_that_never_lets_go_is_ended() {
         use ng_storeapi::{ReadError, Reader};
@@ -1154,7 +1158,7 @@ mod tests {
             db.after_commit().unwrap();
             most = most.max(db.wal_view().read().log);
         }
-        assert!(most < start::READERS_END + (8 << 20), "the write-ahead log reached {most} bytes");
+        assert!(most < HELD_BOUND, "the write-ahead log reached {most} bytes");
         assert!(db.wal_view().read().restarts > 0, "the write-ahead log has not restarted");
         assert_eq!(still.get(id(1)), Err(ReadError::Expired));
         assert_eq!(busy.join().unwrap(), ReadError::Expired);
@@ -1162,6 +1166,41 @@ mod tests {
         for _ in 0..3 {
             assert!(readers.reader(None, &budget).unwrap().get(id(1)).unwrap().is_some());
         }
+        cp.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The write-ahead log beside a snapshot's copy stays within its bound: past the line the
+    /// applier waits for the copy, and then the log restarts.
+    #[test]
+    fn writes_wait_for_a_long_copy() {
+        let dir = std::env::temp_dir().join(format!("ng-sqlstate-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.db");
+        let db = Db::open(&path, [9; 16]).unwrap();
+        let cp = db.start_checkpointer().unwrap();
+        // The copy: a read point held until half a second after the log has passed the line.
+        let (wal, copying) = (db.wal_view(), db.wal_view().copying());
+        let c = Connection::open(&path).unwrap();
+        c.execute_batch("BEGIN; SELECT * FROM meta;").unwrap();
+        let copy = std::thread::spawn(move || {
+            while wal.read().log < start::HOLDS_END {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            drop(c);
+            drop(copying);
+        });
+        let mut most = 0;
+        for _ in 0..80 {
+            db.conn.execute("UPDATE meta SET membership = randomblob(4194304)", []).unwrap();
+            db.after_commit().unwrap();
+            most = most.max(db.wal_view().read().log);
+        }
+        copy.join().unwrap();
+        assert!((start::HOLDS_END..HELD_BOUND).contains(&most), "the write-ahead log reached {most} bytes");
+        assert!(db.wal_view().read().restarts > 0, "the write-ahead log has not restarted");
         cp.stop();
         let _ = std::fs::remove_dir_all(&dir);
     }

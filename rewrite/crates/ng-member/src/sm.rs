@@ -19,6 +19,7 @@ use crate::logstore::LogStore;
 use crate::types::{Ent, LogIdT, StoredMem, TC, decode_membership, encode_membership, log_id};
 use futures_core::Stream;
 use ng_model::Committed;
+use ng_sqlstate::snap::{Made, Rollback, SnapName};
 use ng_sqlstate::{ApplyEntry, Checkpointer, Db, Halt, Item, Marker, Meta};
 use openraft::alias::{SnapshotMetaOf, SnapshotOf};
 use openraft::storage::{ApplyResponder, EntryResponder, RaftSnapshotBuilder, RaftStateMachine};
@@ -26,7 +27,7 @@ use openraft::{EntryPayload, OptionalSend};
 use std::io;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use tokio::sync::oneshot;
 
@@ -36,6 +37,8 @@ pub(crate) struct SmShared {
     /// The applied index plus one; 0 before anything is applied.
     pub(crate) applied_next: AtomicU64,
     pub(crate) change: AtomicU64,
+    /// The store's cluster version.
+    pub(crate) version: AtomicU32,
     pub(crate) halted: Mutex<Option<String>>,
     /// The write-ahead log's counts, for the status.
     pub(crate) wal: ng_sqlstate::WalView,
@@ -75,9 +78,35 @@ pub(crate) struct Snaps {
     pub(crate) lock: tokio::sync::Mutex<()>,
     /// Snapshots made since start.
     pub(crate) made: AtomicU64,
+    /// The write-ahead log a copy holds while it reads.
+    pub(crate) wal: ng_sqlstate::WalView,
+    /// What is kept for a rollback, and the bytes of its snapshot when it is not one of the two
+    /// newest.
+    pub(crate) rollback: Mutex<(Rollback, u64)>,
+}
+
+/// The bytes a rollback's snapshot takes beside the two newest, `kept`.
+pub(crate) fn rollback_bytes(r: &Rollback, kept: &[SnapName]) -> u64 {
+    match r {
+        Rollback::Snapshot(s) if !kept.contains(s) => std::fs::metadata(&s.db).map_or(0, |m| m.len()),
+        Rollback::Snapshot(_) | Rollback::Log | Rollback::None => 0,
+    }
 }
 
 impl Snaps {
+    /// Notes what a snapshot made or installed left in the folder, and lets the cut go up to it.
+    fn sorted(&self, made: &Made, log: &LogStore) {
+        for (s, why) in &made.aside {
+            eprintln!("ng-member: snapshot {} set aside: {why}", s.name());
+        }
+        // The cut keeps the log reaching back to the older kept snapshot, which passed its test,
+        // and to what a rollback needs.
+        log.set_cut_limit(made);
+        if let Ok(mut g) = self.rollback.lock() {
+            *g = (made.rollback.clone(), rollback_bytes(&made.rollback, &made.kept));
+        }
+    }
+
     pub(crate) fn newest(&self) -> Option<String> {
         self.current.lock().ok()?.as_ref().and_then(|(m, _)| m.last_log_id.map(|l| format!("{}-{}", l.index, l.leader_id.term)))
     }
@@ -134,6 +163,7 @@ impl Sm {
             applied: Mutex::new(stored_of(&m)?),
             applied_next: AtomicU64::new(m.applied.map(|(i, _)| i + 1).unwrap_or(0)),
             change: AtomicU64::new(m.change),
+            version: AtomicU32::new(m.cluster_version),
             halted: Mutex::new(None),
             wal: db.wal_view(),
             installed: AtomicU64::new(0),
@@ -170,6 +200,7 @@ impl Sm {
             *g = stored;
         }
         self.shared.change.store(meta.change, Ordering::Release);
+        self.shared.version.store(meta.cluster_version, Ordering::Release);
         self.shared.applied_next.store(last + 1, Ordering::Release);
         self.log.stats.raise_stamp(meta.time, meta.running);
         self.log.stats.raise_version(meta.cluster_version);
@@ -345,6 +376,7 @@ impl RaftStateMachine<TC> for Sm {
             *g = stored;
         }
         self.shared.change.store(after.change, Ordering::Release);
+        self.shared.version.store(after.cluster_version, Ordering::Release);
         self.shared.applied_next.store(last.index + 1, Ordering::Release);
         self.log.stats.raise_stamp(after.time, after.running);
         self.log.stats.raise_version(after.cluster_version);
@@ -355,15 +387,11 @@ impl RaftStateMachine<TC> for Sm {
         }
         crate::pause("install-replaced");
         // The two newest snapshots that pass are kept, as after a snapshot made here.
-        let name = ng_sqlstate::snap::SnapName { index: last.index, term: last.leader_id.term, db: path.clone(), sum: Some(path.with_extension("sum")) };
+        let name = SnapName { index: last.index, term: last.leader_id.term, db: path.clone(), sum: Some(path.with_extension("sum")) };
         let dir = snaps.dir.clone();
-        match tokio::task::spawn_blocking(move || ng_sqlstate::snap::keep(&dir, name, after)).await {
-            Ok(Ok(made)) => {
-                for (s, why) in &made.aside {
-                    eprintln!("ng-member: snapshot {} set aside: {why}", s.name());
-                }
-                self.log.set_cut_limit(made.kept.get(1).map(|s| s.index));
-            }
+        let log_first = self.log.first();
+        match tokio::task::spawn_blocking(move || ng_sqlstate::snap::keep(&dir, name, after, log_first)).await {
+            Ok(Ok(made)) => snaps.sorted(&made, &self.log),
             Ok(Err(e)) => eprintln!("ng-member: after an install, the older snapshots were not sorted: {e}"),
             Err(e) => eprintln!("ng-member: after an install, the older snapshots were not sorted: {e}"),
         }
@@ -394,19 +422,15 @@ impl RaftSnapshotBuilder<TC> for Builder {
         // The clean stop takes this lock after `openraft` is shut down, so no copy is being made
         // while the applier closes the database.
         let _g = snaps.lock.lock().await;
-        let (db, dir) = (snaps.db.clone(), snaps.dir.clone());
-        let made = tokio::task::spawn_blocking(move || ng_sqlstate::snap::make(&db, &dir, &crate::pause))
+        let (db, dir, wal, log_first) = (snaps.db.clone(), snaps.dir.clone(), snaps.wal.clone(), self.log.first());
+        let made = tokio::task::spawn_blocking(move || ng_sqlstate::snap::make(&db, &dir, &wal, log_first, &crate::pause))
             .await
             .map_err(io::Error::other)?
             .map_err(|e| {
                 eprintln!("ng-member: a snapshot was not made: {e}");
                 io::Error::other(e)
             })?;
-        for (s, why) in &made.aside {
-            eprintln!("ng-member: snapshot {} set aside: {why}", s.name());
-        }
-        // The cut keeps the log reaching back to the older kept snapshot, which passed its test.
-        self.log.set_cut_limit(made.kept.get(1).map(|s| s.index));
+        snaps.sorted(&made, &self.log);
         let meta = snap_meta(&made.meta).map_err(io::Error::other)?;
         if let Ok(mut g) = snaps.current.lock() {
             *g = Some((meta.clone(), made.snap.db.clone()));

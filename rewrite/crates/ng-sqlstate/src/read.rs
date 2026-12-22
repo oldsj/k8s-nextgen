@@ -2,7 +2,7 @@
 //! read transaction at one read point and answers every call as of that point's index, by
 //! range tests on `history` and `ref_history`. A reader ends, and every later call returns
 //! `Expired`, when its budget is found spent at a call; when the write-ahead log has passed its
-//! bound with readers open (`READERS_END`), so a reader that holds still cannot hold the log for
+//! bound with readers open (`HOLDS_END`), so a reader that holds still cannot hold the log for
 //! ever; and at the member's clean stop. A wait for a connection fails after 1.5 s.
 
 use crate::start::{Wal, WalView};

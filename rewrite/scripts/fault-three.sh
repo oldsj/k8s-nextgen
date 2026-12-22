@@ -402,10 +402,11 @@ same_digests() {
 push_floor() {
     local f=$1 tries=0
     FL=$(field "$f" last_log)
+    case $FL in '' | *[!0-9]*) fail "$2: member $f does not say where its log ends: '$FL'" ;; esac
     kill9 "$f"
     while :; do
         floor=$(field "$L" floor)
-        [ -n "$floor" ] && [ "$floor" != null ] && [ "$floor" -gt "${FL:-0}" ] && return 0
+        [ -n "$floor" ] && [ "$floor" != null ] && [ "$floor" -gt "$FL" ] && return 0
         [ "$tries" -ge 30 ] && fail "$2: the leader's floor has not passed $FL after 30 rounds (floor ${floor:-?})"
         start_load "$EACH"
         end_load

@@ -15,19 +15,22 @@
 //!   checkpoint: evidence of how far the log reached, never a state that is served.
 //! - **Checkpoints off the commit.** SQLite's automatic checkpoint is off. A thread on its own
 //!   connection runs a passive checkpoint each time 1 MiB of frames is not yet copied, and at
-//!   least once a second while any frame is, then syncs the database file itself. The log restarts from its first frame only at a write that
-//!   finds every frame copied, which a checkpoint beside a stream of writes never leaves, so the
-//!   applier steps in between its transactions: once the log since its last restart passes
-//!   16 MiB with at most 1 MiB left to copy, it copies the rest on its own connection, and its
-//!   next write restarts the log; once the log or what is left to copy passes 48 MiB, it waits
-//!   for the checkpointer's step and copies on its own connection. The policy and its figures
-//!   are the Go build's (`checkpoint.go`): the lines are on the log's length, not only on what
-//!   is left to copy. A reader that holds an old read point keeps the log from restarting while
-//!   it reads, so past 256 MiB of log the applier ends every open reader (`READERS_END`): a
-//!   reader's limit is the writes made beside it, not a time. The checkpointer's
-//!   connection reads the database once when it opens: SQLite answers a checkpoint on a
-//!   connection that has never read with nothing to do (a log and a count of -1), and copies
-//!   nothing. An answer of -1 is an error, never "nothing left".
+//!   least once a second while any frame is, then syncs the database file itself. The log
+//!   restarts from its first frame only at a write that finds every frame copied, which a
+//!   checkpoint beside a stream of writes never leaves, so the applier steps in between its
+//!   transactions: once the log since its last restart passes 16 MiB with at most 1 MiB left to
+//!   copy, it copies the rest on its own connection, and its next write restarts the log; once
+//!   the log or what is left to copy passes 48 MiB, it waits for the checkpointer's step and
+//!   copies on its own connection. The policy is the Go build's (`checkpoint.go`): the lines are
+//!   on the log's length, not only on what is left to copy.
+//! - **What holds the log.** An open read point keeps the log from restarting, so beside one it
+//!   grows by what is written: a reader's, or a snapshot's copy, which reads the whole database
+//!   from one point. Past 240 MiB the applier waits for a copy to end and then ends every open
+//!   reader (`HOLDS_END`): a reader's limit is the writes made beside it, not a time.
+//!
+//! The checkpointer's connection reads the database once when it opens: SQLite answers a
+//! checkpoint on a connection that has never read with nothing to do (a log and a count of -1),
+//! and copies nothing. An answer of -1 is an error, never "nothing left".
 
 use crate::read::OpenReaders;
 use crate::{Meta, STORE_NEWER, hex, read_meta};
@@ -37,7 +40,7 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -48,16 +51,16 @@ pub const CHECKPOINT_EVERY: u64 = 1 << 20;
 /// copy, the applier copies the rest after its commit, so that its next write restarts the log.
 pub const APPLIER_CHECKPOINTS: u64 = 16 << 20;
 /// Once the log or what is left to copy passes this, the applier waits for the checkpointer's
-/// step and copies on its own connection.
-/// It is tested after a commit, so the log ends one group of entries above it: 48 MiB keeps the
-/// log within its bound, `LOG_BOUND`.
+/// step and copies on its own connection. It is tested after a commit, so the log ends one group
+/// of entries above it, and the line stands below the bound, `LOG_BOUND`.
 pub const APPLIER_WAITS: u64 = 48 << 20;
-/// What the log stays within when no reader holds it. Past it the store says that one may.
+/// What the log stays within when nothing holds it. Past it the store says what may.
 pub const LOG_BOUND: u64 = 64 << 20;
-/// Once the log passes this, a reader is holding it, and the applier ends every open reader so
-/// that the log can restart. It bounds the readers of `Readers`; a snapshot's copy, and a
-/// program that opens the database on its own, hold the log for as long as they read.
-pub const READERS_END: u64 = 256 << 20;
+/// Once the log passes this, something holds it: the applier waits for a snapshot's copy to end,
+/// then ends every open reader, so that the log can restart; with the group that passed the line
+/// the log stays within 256 MiB. A copy cannot be ended instead: a store whose copies never
+/// finish never cuts its log. A program that opens the database on its own is not bounded.
+pub const HOLDS_END: u64 = 240 << 20;
 /// The checkpointer runs a step at least this often while any frame is not copied.
 const STEP_AT_LEAST: Duration = Duration::from_secs(1);
 /// How long the applier waits before it goes on and says so.
@@ -103,11 +106,13 @@ pub(crate) struct Wal {
     page: u64,
     /// The readers that may be holding the log.
     pub(crate) readers: OpenReaders,
+    /// Snapshot copies reading the database now.
+    copies: AtomicU64,
 }
 
 impl Wal {
     pub(crate) fn new(page: u64) -> Arc<Wal> {
-        Arc::new(Wal { counts: Mutex::new(Counts::default()), grew: Condvar::new(), page: page.max(512), readers: OpenReaders::default() })
+        Arc::new(Wal { counts: Mutex::new(Counts::default()), grew: Condvar::new(), page: page.max(512), readers: OpenReaders::default(), copies: AtomicU64::new(0) })
     }
 
     /// Called by the hook after each commit with the frames now in the log.
@@ -128,8 +133,9 @@ impl Wal {
         }
         if !c.warned && c.last * self.page >= LOG_BOUND {
             c.warned = true;
+            let held = if self.copies.load(Ordering::Acquire) > 0 { "a snapshot's copy is reading the database" } else { "a reader may be holding it" };
             eprintln!(
-                "ng-sqlstate: the write-ahead log has passed 64 MiB ({} bytes) and has not restarted (restarts since open: {}): a reader may be holding it",
+                "ng-sqlstate: the write-ahead log has passed 64 MiB ({} bytes) and has not restarted (restarts since open: {}): {held}",
                 c.last * self.page,
                 c.restarts
             );
@@ -186,13 +192,21 @@ fn sync_file(path: &Path) -> io::Result<()> {
 
 /// The applier's own checkpoints, after its commit, on its own connection: past 48 MiB of log
 /// or of frames not copied, a passive checkpoint once the checkpointer's step is done (waiting
-/// at most 10 s), and past 256 MiB of log every open reader ended before it; past 16 MiB of log
-/// with at most 1 MiB not copied, a passive checkpoint that copies the rest, so that the next
-/// write restarts the log.
+/// at most 10 s), and past 240 MiB of log what holds it let go first; past 16 MiB of log with at
+/// most 1 MiB not copied, a passive checkpoint that copies the rest, so that the next write
+/// restarts the log.
 pub(crate) fn after_commit(wal: &Wal, conn: &Connection) -> Result<(), String> {
     let (log, pending) = wal.sizes();
     if log >= APPLIER_WAITS || pending >= APPLIER_WAITS {
-        if log >= READERS_END {
+        if log >= HOLDS_END {
+            let started = Instant::now();
+            while wal.copies.load(Ordering::Acquire) > 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let waited = started.elapsed().as_millis();
+            if waited > 0 {
+                eprintln!("ng-sqlstate: the write-ahead log is {log} bytes: writes waited {waited} ms for a snapshot's copy to end");
+            }
             let ended = wal.readers.end();
             if ended > 0 {
                 eprintln!("ng-sqlstate: the write-ahead log is {log} bytes and readers hold it: ended {ended} of them, which answer Expired");
@@ -240,7 +254,20 @@ pub struct WalCounts {
     pub stood_down: bool,
 }
 
+/// A snapshot's copy reading the database, until it is dropped.
+pub(crate) struct Copying(Arc<Wal>);
+
+impl Drop for Copying {
+    fn drop(&mut self) {
+        self.0.copies.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 impl WalView {
+    pub(crate) fn copying(&self) -> Copying {
+        self.0.copies.fetch_add(1, Ordering::AcqRel);
+        Copying(self.0.clone())
+    }
     pub fn read(&self) -> WalCounts {
         let (log, pending) = self.0.sizes();
         let (restarts, stood_down) = self.0.counts.lock().map(|c| (c.restarts, c.stood_down)).unwrap_or((0, false));

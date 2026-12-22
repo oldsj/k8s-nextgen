@@ -28,7 +28,7 @@ pub mod offline;
 mod sm;
 mod types;
 
-use logstore::LogStore;
+use logstore::{Cut, LogStore};
 use ng_model::{Budget, Committed, Index, Proposal};
 use ng_seglog::EntryKind;
 use ng_sqlstate::{Db, DbError, OpenReadError, RELEASE, Readers, STORE_NEWER, SqlReader};
@@ -38,7 +38,7 @@ use openraft::error::{LinearizableReadError, RaftError};
 use openraft::raft::ReadPolicy;
 use openraft::{BasicNode, Config, ServerState, SnapshotPolicy};
 use serde::Serialize;
-use ng_sqlstate::snap::{self, SnapName};
+use ng_sqlstate::snap::{self, Rollback, SnapName};
 use sm::{Sm, SmShared, Snaps};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -252,6 +252,15 @@ pub struct MemberStatus {
     pub floor: Option<u64>,
     /// Segments moved to history since start.
     pub moved: u64,
+    /// The cluster version the store is at. Below this build's release, an upgrade is not
+    /// finalized and can be rolled back.
+    pub cluster_version: u32,
+    pub release: u32,
+    /// What the release before would start from, `snapshot INDEX-TERM` or `log`, and the bytes on
+    /// disk that stay only for it: a snapshot beside the two newest, and the log's segments that
+    /// the cut would have moved. They grow with every write until the finalize.
+    pub rollback_from: Option<String>,
+    pub rollback_bytes: u64,
     /// The voters and the learners of the membership this member holds.
     pub voters: Vec<u64>,
     pub learners: Vec<u64>,
@@ -612,8 +621,9 @@ struct Plan {
     aside: Vec<(SnapName, String)>,
     /// Received snapshots above the log's end: installs that stopped before their floor.
     unfinished: Vec<SnapName>,
-    /// The newest snapshot that stays.
-    current: Option<Seen>,
+    /// The snapshots that stay, newest first: the newest is the one a rebuild uses, or the
+    /// newest that passed its test.
+    good: Vec<Seen>,
     stamp: Stamp,
 }
 
@@ -753,7 +763,10 @@ async fn accept(dir: &Path, config: MemberConfig, read: Option<ng_seglog::Loaded
     };
     ph.mark(&format!("opened ({replayed} applied before raft)"));
 
-    let current = match plan.current {
+    let rollback = Rollback::of(plan.good.iter().map(|g| (&g.s, g.meta.clone())), meta.cluster_version, loaded.first);
+    let newest: Vec<SnapName> = plan.good.iter().take(snap::KEEP).map(|g| g.s.clone()).collect();
+    let seen = newest.get(1).map(|s| Cut { older: s.index, rollback: rollback.log_from() });
+    let current = match plan.good.into_iter().next() {
         Some(g) => Some((sm::snap_meta(&g.meta).map_err(|e| failed("the newest snapshot's meta", e))?, g.s.db)),
         None => None,
     };
@@ -763,11 +776,11 @@ async fn accept(dir: &Path, config: MemberConfig, read: Option<ng_seglog::Loaded
         current: std::sync::Mutex::new(current),
         lock: tokio::sync::Mutex::new(()),
         made: std::sync::atomic::AtomicU64::new(0),
+        wal: db.wal_view(),
+        rollback: std::sync::Mutex::new((rollback.clone(), sm::rollback_bytes(&rollback, &newest))),
     });
     let readers = Arc::new(Readers::open(&dbp, 4, &db.wal_view()).map_err(|e| failed("open the readers", e))?);
-    // No segment is cut until a snapshot made in this process has tested the one the cut keeps
-    // the log reaching back to.
-    let log = LogStore::start(&loaded, None).map_err(|e| failed("start the log", e))?;
+    let log = LogStore::start(&loaded, seen).map_err(|e| failed("start the log", e))?;
     log.stats.raise_version(st.version.max(meta.cluster_version));
     let sm = Sm::start(db, log.clone(), snaps.clone()).map_err(|e| failed("start the applier", e))?;
     let shared = sm.shared.clone();
@@ -867,10 +880,8 @@ impl Member {
                     }
                     Trust::Kept | Trust::New => None,
                 };
-                // The newest snapshot that stays: the one a rebuild uses, or the newest that
-                // passed its test.
-                let current = good.into_iter().find(|g| !aside.iter().any(|(s, _)| s.db == g.s.db));
-                Plan { trust, source, aside, unfinished, current, stamp }
+                let good = good.into_iter().filter(|g| !aside.iter().any(|(s, _)| s.db == g.s.db)).collect();
+                Plan { trust, source, aside, unfinished, good, stamp }
             }
             None if probe.anything() || !snaps.is_empty() => {
                 let found = [
@@ -886,7 +897,7 @@ impl Member {
                 .join(" and ");
                 return Err(StartRefusal::NoLog { found });
             }
-            None => Plan { trust: Trust::New, source: None, aside: Vec::new(), unfinished: Vec::new(), current: None, stamp: Stamp::default() },
+            None => Plan { trust: Trust::New, source: None, aside: Vec::new(), unfinished: Vec::new(), good: Vec::new(), stamp: Stamp::default() },
         };
         ph.mark("database tested");
 
@@ -1021,6 +1032,7 @@ impl Member {
         let last_log = i.log.last().map(|l| l.index);
         let applied = i.sm.applied_index();
         let wal = i.sm.wal.read();
+        let (rollback, bytes) = i.snaps.rollback.lock().map(|g| g.clone()).unwrap_or((Rollback::None, 0));
         MemberStatus {
             id: i.id,
             state,
@@ -1044,6 +1056,14 @@ impl Member {
             snapshots: i.snaps.made.load(Ordering::Relaxed),
             floor: i.log.floor(),
             moved: i.log.stats.moved.load(Ordering::Relaxed),
+            cluster_version: i.sm.version.load(Ordering::Acquire),
+            release: RELEASE,
+            rollback_from: match rollback {
+                Rollback::None => None,
+                Rollback::Snapshot(s) => Some(format!("snapshot {}", s.name())),
+                Rollback::Log => Some("log".into()),
+            },
+            rollback_bytes: bytes + i.log.stats.rollback_bytes.load(Ordering::Acquire),
             voters,
             learners,
             installed: i.sm.installed.load(Ordering::Relaxed),

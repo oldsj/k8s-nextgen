@@ -1,0 +1,20 @@
+{
+  "case": "tenant-ref-other-unresolved",
+  "invariant": "A reference names an object in its own tenant: a call to a name that only another tenant holds stays unresolved, as one to a name that exists nowhere, and the other tenant's object gains no referrer.",
+  "tags": ["tenants"],
+  "tenants": ["a", "b"],
+  "setup": [
+    {"token": {"name": "alice", "tenant": "{t:a}", "role": "admin"}},
+    {"method": "POST", "path": "/v1/apply", "save": "b", "body": {"tenant": "{t:b}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "test": {"as": "alice", "method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "calls": ["api"]}}]}}},
+  "after": [{"method": "GET", "path": "/v1/referrers", "save": "refs", "query": {"id": "$b.objects.0.id"}}],
+  "expect": {
+    "outcome": "accepted",
+    "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "web", "refs": [{"field": "calls", "pos": 0, "name": "api", "target": null}]}],
+    "figures": [
+      {"figure": "refs.total", "equals": 0},
+      {"figure": "refs.referrers", "equals": []}]
+  }
+}

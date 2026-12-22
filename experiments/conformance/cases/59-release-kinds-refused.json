@@ -1,0 +1,27 @@
+{
+  "case": "release-kinds-refused",
+  "invariant": "The kinds the release owns change only with a release: a changeset that changes the kind that describes kinds (P0503), a decision kind (P0502), or a field the release's own code reads (P0501, a rename of workload.image) is refused, and none of the three kind objects moves.",
+  "tags": ["kinds"],
+  "tenants": [],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [
+    {"op": "put", "kind": "kind", "name": "kind", "fields": {"class": "declared", "fields": [
+      {"name": "class", "type": {"base": "string"}, "required": true}]}},
+    {"op": "put", "kind": "kind", "name": "outcome", "fields": {"class": "decision", "fields": [
+      {"name": "changeset", "type": {"base": "string"}, "required": true, "indexed": true, "effect": "live"},
+      {"name": "note", "type": {"base": "string"}, "effect": "live"}]}},
+    {"op": "put", "kind": "kind", "name": "workload", "fields": {"class": "declared", "converges": "controller", "fields": [
+      {"id": 1, "name": "img", "type": {"base": "string", "max_len": 512}, "required": true, "effect": "replace"}],
+      "migration": [{"step": "rename", "field": "image", "to": "img"}]}}]}}},
+  "expect": {
+    "outcome": "refused",
+    "indexes": [
+      {"figure": "object.index", "tenant": "root", "kind": "kind", "name": "kind", "moves": false},
+      {"figure": "object.index", "tenant": "root", "kind": "kind", "name": "outcome", "moves": false},
+      {"figure": "object.index", "tenant": "root", "kind": "kind", "name": "workload", "moves": false},
+      {"figure": "tenant.changesets", "tenant": "root", "moves": false}],
+    "figures": [
+      {"figure": "test.rejections", "contains": {"code": "P0503", "object": "kind"}},
+      {"figure": "test.rejections", "contains": {"code": "P0502", "object": "outcome"}},
+      {"figure": "test.rejections", "contains": {"code": "P0501", "object": "workload", "field": "image (field 1)"}}]
+  }
+}

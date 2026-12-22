@@ -1,0 +1,29 @@
+# leader-kill.sh, single run of 5 rounds: three members, group sync, election timeout 300 to 600 ms, C=32.
+# Three lines of the shell's "Killed" job notices are left out.
+round 1: killed leader 1; member 2 leads after 1187 ms
+  member 1 restarted in 47 ms
+round 2: killed leader 2; member 3 leads after 1823 ms
+  member 2 restarted in 71 ms
+round 3: killed leader 3; member 1 leads after 1073 ms
+  member 3 restarted in 70 ms
+round 4: killed leader 1; member 2 leads after 1092 ms
+  member 1 restarted in 47 ms
+round 5: killed leader 2; member 3 leads after 1226 ms
+  member 2 restarted in 70 ms
+c=32 40.024s: acknowledged 30389, failed 9161, 759 commits/s, p50 30.934ms, p99 78.417ms, max 178.315ms
+  gap 1.154s with no acknowledgement, from 3.031s
+  gap 1.816s with no acknowledgement, from 8.313s
+  gap 1.044s with no acknowledgement, from 14.271s
+  gap 1.062s with no acknowledgement, from 19.489s
+  gap 1.191s with no acknowledgement, from 24.684s
+  longest gap 1.816s from 8.313s; redirects 5162, refused 503 840
+member 1: kv digest 7f0657f723bcb0b7eb40f2218d9e2dcf06d9d6b8ef9fcd960d0239b9d9280ff8 rows 30516
+member 2: kv digest 7f0657f723bcb0b7eb40f2218d9e2dcf06d9d6b8ef9fcd960d0239b9d9280ff8 rows 30516
+member 3: kv digest 7f0657f723bcb0b7eb40f2218d9e2dcf06d9d6b8ef9fcd960d0239b9d9280ff8 rows 30516
+member 1: acknowledged 30389: lost 0, wrong index or applied more than once 0; outcome unknown 9161 (of them applied 127); rows applied twice 0; rows 30516
+member 2: acknowledged 30389: lost 0, wrong index or applied more than once 0; outcome unknown 9161 (of them applied 127); rows applied twice 0; rows 30516
+member 3: acknowledged 30389: lost 0, wrong index or applied more than once 0; outcome unknown 9161 (of them applied 127); rows applied twice 0; rows 30516
+DIGESTS EQUAL
+# From the members' logs: two old leaders had an unacknowledged tail replaced on restart.
+raft log: truncating from index 16623
+raft log: truncating from index 2115

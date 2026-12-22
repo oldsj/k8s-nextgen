@@ -1,6 +1,7 @@
 {
   "case": "ref-resolves-and-history",
   "invariant": "A waiting reference resolves in the entry that makes its target, without a new revision of the referrer; read as of the index before, it shows unresolved.",
+  "tags": ["history"],
   "tenants": ["a"],
   "setup": [{"method": "POST", "path": "/v1/apply", "save": "w", "body": {"tenant": "{t:a}", "changeset": {"changes": [
     {"op": "put", "kind": "workload", "name": "worker", "fields": {"image": "docker.io/library/busybox:1.37", "calls": ["queue"]}}]}}}],

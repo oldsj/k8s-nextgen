@@ -1,0 +1,27 @@
+{
+  "case": "kind-ref-waits-and-resolves",
+  "invariant": "A reference field of a kind a tenant declared behaves as the release's own: a reference to a name not yet there is accepted and waits, it resolves in the entry that makes its target, the target then lists it as a referrer, and a delete of the target is refused (P0301).",
+  "tags": ["kinds"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [
+        {"name": "peer", "type": {"base": "ref", "ref": "note"}, "effect": "live"}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "w", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "note", "name": "n1", "fields": {"peer": "n2"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "note", "name": "n2", "fields": {}}]}}},
+  "after": [
+    {"method": "GET", "path": "/v1/referrers", "save": "refs", "query": {"id": "$test.objects.0.id"}},
+    {"method": "POST", "path": "/v1/apply", "outcome": "refused", "save": "del", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "delete", "kind": "note", "name": "n2"}]}}}],
+  "expect": {
+    "outcome": "accepted",
+    "objects": [
+      {"tenant": "{t:a}", "kind": "note", "name": "n1", "at": "$w.index", "refs": [{"field": "peer", "pos": 0, "name": "n2", "target": null}]},
+      {"tenant": "{t:a}", "kind": "note", "name": "n1", "refs": [{"field": "peer", "pos": 0, "name": "n2", "target": "$test.objects.0.id"}]}],
+    "indexes": [{"figure": "object.index", "tenant": "{t:a}", "kind": "note", "name": "n1", "moves": false}],
+    "figures": [{"figure": "refs.referrers", "contains": {"kind": "note", "name": "n1", "id": "$w.objects.0.id", "through": "peer[0]"}},
+      {"figure": "del.rejections", "contains": {"code": "P0301", "object": "n2"}}]
+  }
+}

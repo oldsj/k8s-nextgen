@@ -1,0 +1,21 @@
+{
+  "case": "agent-bounded-by-its-own-line",
+  "invariant": "An agent acting for a person holds only what its own token line grants, not all the person holds: an agent line with the role reader, for a person who is admin on the tenant, cannot write there (403, A0101, as a reader's own token), and it reads there.",
+  "tags": ["writers", "tenants"],
+  "tenants": ["a"],
+  "setup": [
+    {"token": {"name": "owner", "tenant": "{t:a}", "role": "admin"}},
+    {"token": {"name": "bot", "person": "owner", "agent": "bot", "tenant": "{t:a}", "role": "reader"}}],
+  "test": {"as": "bot", "method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+  "after": [
+    {"as": "bot", "method": "GET", "path": "/v1/objects", "outcome": "accepted", "query": {"tenant": "{t:a}", "kind": "workload"}}],
+  "expect": {
+    "outcome": "refused",
+    "codes": ["A0101"],
+    "objects": [
+      {"tenant": "{t:a}", "kind": "workload", "name": "api", "exists": false}],
+    "indexes": [
+      {"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}],
+    "status": 403
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "case": "agent-applies-its-persons-approval",
+  "invariant": "An approval made for a named proposer may be applied by that proposer's agent: the agent's apply commits, and the proposer, not the agent, is the writer. Another person's agent cannot apply it (P0704).",
+  "tags": ["writers"],
+  "tenants": ["a"],
+  "setup": [
+    {"token": {"name": "owner", "tenant": "{t:a}", "role": "admin"}},
+    {"token": {"name": "bot", "person": "owner", "agent": "bot", "tenant": "{t:a}", "role": "admin"}},
+    {"token": {"name": "other", "tenant": "{t:a}", "role": "admin"}},
+    {"token": {"name": "otherbot", "person": "other", "agent": "bot", "tenant": "{t:a}", "role": "admin"}},
+    {"as": "owner", "method": "GET", "path": "/v1/objects", "query": {"tenant": "{t:a}", "kind": "workload"}},
+    {"method": "POST", "path": "/v1/approve", "save": "ap", "body": {"tenant": "{t:a}", "for": "{run}-owner", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"as": "otherbot", "method": "POST", "path": "/v1/apply", "save": "wrong", "outcome": "refused", "codes": ["P0704"], "body": {"tenant": "{t:a}", "approval": "$ap.approval"}}],
+  "test": {"as": "bot", "method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "approval": "$ap.approval"}},
+  "after": [
+    {"method": "GET", "path": "/v1/object", "save": "o", "query": {"tenant": "{t:a}", "kind": "workload", "name": "api"}},
+    {"method": "GET", "path": "/v1/changesets", "save": "cs", "query": {"tenant": "{t:a}"}}],
+  "expect": {
+    "outcome": "accepted",
+    "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "api", "id": "$test.objects.0.id", "state": "live"}],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:a}", "moves": true, "by": 1}],
+    "figures": [
+      {"figure": "o.writer", "equals": "{run}-owner"},
+      {"figure": "cs.-1.agent", "equals": "bot"},
+      {"figure": "cs.-1.writer", "equals": "{run}-owner"}]
+  }
+}

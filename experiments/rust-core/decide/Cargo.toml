@@ -1,0 +1,17 @@
+[package]
+name = "decide"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+# No dependencies, on purpose: a controller's function can reach only what this crate and
+# `core` and `alloc` give it. A check in core/tests/decide_has_no_deps.rs fails if one is added.
+[dependencies]
+
+[features]
+# Each demo-* feature adds one mistake. The first three must not compile; the fourth compiles,
+# and shows what a determined author can still do. See README.md.
+demo-store-write = []
+demo-store-crate = []
+demo-clock = []
+demo-escape = []

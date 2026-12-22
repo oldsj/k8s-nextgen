@@ -1,0 +1,19 @@
+{
+  "case": "child-cannot-write-parent",
+  "invariant": "A role on a child tenant does not reach its parent: the child's token is refused a write in the parent (A0101), and the parent gains nothing.",
+  "tags": ["tenants"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "tenant", "name": "kid", "fields": {}}]}}},
+    {"token": {"name": "carl", "tenant": "{t:a}/kid", "role": "admin"}}],
+  "test": {"as": "carl", "method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "up", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+  "expect": {
+    "outcome": "refused",
+    "status": 403,
+    "codes": ["A0101"],
+    "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "up", "exists": false}],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}]
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "case": "token-expired-person-same-writer",
+  "invariant": "A token's expiry takes its grants and leaves its actor: a new token for the same person is the same writer, so it changes what the expired token wrote, and the writer's identity does not change.",
+  "tags": ["writers", "tenants"],
+  "tenants": ["a"],
+  "setup": [
+    {"token": {"name": "old", "person": "alice", "tenant": "{t:a}", "role": "admin", "expires": "4s"}},
+    {"as": "old", "method": "POST", "path": "/v1/apply", "save": "first", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"method": "GET", "path": "/v1/object", "save": "before", "query": {"tenant": "{t:a}", "kind": "workload", "name": "api"}},
+    {"wait_ms": 5000},
+    {"as": "old", "method": "GET", "path": "/v1/objects", "outcome": "refused", "codes": ["A0100"], "query": {"tenant": "{t:a}", "kind": "workload"}},
+    {"token": {"name": "new", "person": "alice", "tenant": "{t:a}", "role": "admin"}}],
+  "test": {"as": "new", "method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.36"}}]}}},
+  "after": [{"method": "GET", "path": "/v1/object", "save": "now", "query": {"tenant": "{t:a}", "kind": "workload", "name": "api"}}],
+  "expect": {
+    "outcome": "accepted",
+    "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "api", "id": "$first.objects.0.id", "fields": {"image": "docker.io/library/busybox:1.36"}}],
+    "figures": [
+      {"figure": "now.writer", "equals": "{run}-alice"},
+      {"figure": "now.writer_id", "equals": "$before.writer_id"}]
+  }
+}

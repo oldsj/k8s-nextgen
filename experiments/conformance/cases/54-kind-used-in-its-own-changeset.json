@@ -1,0 +1,17 @@
+{
+  "case": "kind-used-in-its-own-changeset",
+  "invariant": "A changeset is checked against the kinds current before it: one that declares a kind and writes an object of it is refused (P0202, the object's kind does not resolve), and the kind is not made either.",
+  "tags": ["kinds"],
+  "tenants": ["a"],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [
+      {"name": "text", "type": {"base": "string", "max_len": 8}, "required": true, "effect": "live"}]}},
+    {"op": "put", "kind": "note", "name": "n1", "fields": {"text": "hi"}}]}}},
+  "expect": {
+    "outcome": "refused",
+    "codes": ["P0202"],
+    "objects": [{"tenant": "{t:a}", "kind": "kind", "name": "note", "exists": false}],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}],
+    "figures": [{"figure": "test.rejections", "contains": {"code": "P0202", "object": "n1"}}]
+  }
+}

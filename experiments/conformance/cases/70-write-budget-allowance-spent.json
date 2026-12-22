@@ -1,0 +1,29 @@
+{
+  "case": "write-budget-allowance-spent",
+  "invariant": "A delete on a spent write budget draws on the budget's allowance, which holds ten minutes of the budget: once a delete spends it, the next delete is refused Q0104 (429), with nothing written.",
+  "tags": ["quota"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [
+      {"op": "put", "kind": "tenant", "name": "{run}-a", "fields": {"write_budget": 1}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "w1", "fields": {"image": "docker.io/library/busybox:1.37"}},
+      {"op": "put", "kind": "workload", "name": "w2", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "status": 429, "codes": ["Q0102"], "outcome": "refused", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "w3", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "del1", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "delete", "kind": "workload", "name": "w1"}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "delete", "kind": "workload", "name": "w2"}]}}},
+  "expect": {
+    "outcome": "refused",
+    "status": 429,
+    "codes": ["Q0104"],
+    "objects": [
+      {"tenant": "{t:a}", "kind": "workload", "name": "w1", "exists": false},
+      {"tenant": "{t:a}", "kind": "workload", "name": "w2", "state": "live"}],
+    "indexes": [
+      {"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}],
+    "figures": [{"figure": "del1.objects", "contains": {"op": "retired", "name": "w1"}}]
+  }
+}

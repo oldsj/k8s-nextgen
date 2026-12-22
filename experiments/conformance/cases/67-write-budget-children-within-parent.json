@@ -1,0 +1,22 @@
+{
+  "case": "write-budget-children-within-parent",
+  "invariant": "A write budget is shared with the budgets below it: a changeset that would make the budgets of a tenant's nearest budgeted children total more than its own is refused when planned (P0605), and no child is made.",
+  "tags": ["quota"],
+  "tenants": ["a"],
+  "setup": [{"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [
+    {"op": "put", "kind": "tenant", "name": "{run}-a", "fields": {"write_budget": 100000}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "tenant", "name": "k1", "fields": {"write_budget": 60000}},
+    {"op": "put", "kind": "tenant", "name": "k2", "fields": {"write_budget": 60000}}]}}},
+  "after": [{"method": "POST", "path": "/v1/plan", "outcome": "refused", "codes": ["P0605"], "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "tenant", "name": "k1", "fields": {"write_budget": 60000}},
+    {"op": "put", "kind": "tenant", "name": "k2", "fields": {"write_budget": 60000}}]}}}],
+  "expect": {
+    "outcome": "refused",
+    "codes": ["P0605"],
+    "objects": [
+      {"tenant": "{t:a}", "kind": "tenant", "name": "k1", "exists": false},
+      {"tenant": "{t:a}", "kind": "tenant", "name": "k2", "exists": false}],
+    "figures": [{"figure": "test.rejections", "contains": {"code": "P0605", "field": "write_budget"}}]
+  }
+}

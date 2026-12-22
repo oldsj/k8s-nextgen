@@ -1,0 +1,378 @@
+//! The store's invariants as checks generic over `Store`, run against `ng-memstore` here and
+//! against the real store by track S.
+//!
+//! Each check assumes nothing about the store but the trait: it makes its own identities
+//! (tenant, kind, actor and objects), reads every figure relative to the point it starts at,
+//! and so runs against a store that holds other data, in any order, and twice. Field values
+//! are opaque bytes: the store never decodes one. Reader calls block, so run the checks on a
+//! runtime that allows it (a test's multi-thread runtime).
+#![forbid(unsafe_code)]
+
+use ng_model::{
+    Body, Budget, Caller, Class, Committed, FieldId, Fields, Gen, Hash, Id, Index, Obligation, Op, Page, Proposal, Raw, Ref, RefSet,
+    Request, Resolve, RowOp, State, Verdict,
+};
+use ng_storeapi::{Reader, Store, StoreError};
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The checks, by name, in the order `run_all` runs them.
+pub const CHECKS: &[&str] = &[
+    "insert-then-read",
+    "update-needs-prev",
+    "identity-never-reused",
+    "name-taken-then-freed",
+    "stale-base-refused",
+    "request-replayed-or-refused",
+    "entry-whole-or-nothing",
+    "read-at-earlier-index",
+    "reference-waits-then-resolves",
+    "tombstone-of-depended-held",
+    "entries-counts-and-changes",
+    "digest-and-times",
+];
+
+/// Runs every check against the store and returns each one's result, in `CHECKS` order.
+pub async fn run_all<S: Store>(s: &S) -> Vec<(&'static str, Result<(), String>)> {
+    vec![
+        (CHECKS[0], insert_then_read(s).await),
+        (CHECKS[1], update_needs_prev(s).await),
+        (CHECKS[2], identity_never_reused(s).await),
+        (CHECKS[3], name_taken_then_freed(s).await),
+        (CHECKS[4], stale_base_refused(s).await),
+        (CHECKS[5], request_replayed_or_refused(s).await),
+        (CHECKS[6], entry_whole_or_nothing(s).await),
+        (CHECKS[7], read_at_earlier_index(s).await),
+        (CHECKS[8], reference_waits_then_resolves(s).await),
+        (CHECKS[9], tombstone_of_depended_held(s).await),
+        (CHECKS[10], entries_counts_and_changes(s).await),
+        (CHECKS[11], digest_and_times(s).await),
+    ]
+}
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// A fresh identity: random bits from the standard library's seeded hasher and a counter.
+fn fresh() -> Id {
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut b = [0u8; 16];
+    for (i, half) in b.chunks_mut(8).enumerate() {
+        let mut h = RandomState::new().build_hasher();
+        h.write_u64(n);
+        h.write_usize(i);
+        half.copy_from_slice(&h.finish().to_le_bytes());
+    }
+    Id(b)
+}
+
+fn ensure(ok: bool, what: impl FnOnce() -> String) -> Result<(), String> {
+    if ok { Ok(()) } else { Err(what()) }
+}
+
+const BUDGET: Budget = Budget { caller: Caller::System, millis: 5000 };
+const F1: FieldId = FieldId(1);
+
+/// One check's own tenant, kind and actor.
+struct Ctx {
+    tenant: Id,
+    kind: Id,
+    actor: Id,
+}
+
+impl Ctx {
+    fn new() -> Ctx {
+        Ctx { tenant: fresh(), kind: fresh(), actor: fresh() }
+    }
+
+    fn op(&self, op: Op, id: Id, name: &str, rev: u64, set: &[(u32, u8)]) -> RowOp {
+        let set: Fields = set.iter().map(|(f, v)| (FieldId(*f), Raw(vec![*v]))).collect();
+        RowOp {
+            op,
+            id,
+            tenant: self.tenant,
+            kind: self.kind,
+            kind_rev: 1,
+            class: Class::Declared,
+            name: name.to_owned(),
+            rev,
+            prev: rev.saturating_sub(1),
+            writer: self.actor,
+            target: None,
+            set,
+            old: Fields::new(),
+        }
+    }
+
+    fn insert(&self, id: Id, name: &str) -> RowOp {
+        self.op(Op::Insert, id, name, 1, &[(1, 1)])
+    }
+
+    fn proposal(&self, base: Index, rows: Vec<RowOp>) -> Proposal {
+        Proposal {
+            base: Some(base),
+            generation: Gen(1),
+            tenant: self.tenant,
+            actor: self.actor,
+            body: Body::Changeset { id: fresh(), agent: None, diff: Hash([0; 32]), changes: u32::try_from(rows.len()).unwrap_or(0) },
+            request: None,
+            rows,
+            refs: Vec::new(),
+            resolves: Vec::new(),
+        }
+    }
+
+    fn dependency(&self, name: &str, target: Option<Id>) -> Ref {
+        Ref { pos: 0, kind: self.kind, tenant: self.tenant, name: name.to_owned(), target, obligation: Obligation::Dependency }
+    }
+}
+
+fn store_err(e: StoreError) -> String {
+    format!("store error {e:?}")
+}
+
+async fn latest<S: Store>(s: &S) -> Result<S::Reader, String> {
+    s.read_latest(BUDGET).await.map_err(store_err)
+}
+
+async fn base<S: Store>(s: &S) -> Result<Index, String> {
+    Ok(latest(s).await?.point().change)
+}
+
+async fn commit<S: Store>(s: &S, p: Proposal) -> Result<Committed, String> {
+    s.commit(p).await.map_err(store_err)
+}
+
+/// Commits rows at the current base and wants the verdict given.
+async fn commit_rows<S: Store>(s: &S, c: &Ctx, rows: Vec<RowOp>, want: Verdict) -> Result<Committed, String> {
+    let b = base(s).await?;
+    let got = commit(s, c.proposal(b, rows)).await?;
+    ensure(got.verdict == want, || format!("verdict {:?} at index {}, want {want:?}", got.verdict, got.index.0))?;
+    Ok(got)
+}
+
+fn rd<T>(r: Result<T, ng_storeapi::ReadError>) -> Result<T, String> {
+    r.map_err(|e| format!("read error {e:?}"))
+}
+
+const ALL: Page = Page { after: None, limit: 0 };
+
+async fn insert_then_read<S: Store>(s: &S) -> Result<(), String> {
+    let c = Ctx::new();
+    let x = fresh();
+    let done = commit_rows(s, &c, vec![c.insert(x, "a")], Verdict::Applied).await?;
+    let r = latest(s).await?;
+    ensure(r.point().change == done.index, || "the point's change is not the entry applied".into())?;
+    let row = rd(r.get(x))?.ok_or("get finds nothing")?;
+    ensure(row.rev == 1 && row.state == State::Live && row.index == done.index, || format!("row {row:?}"))?;
+    ensure(rd(r.find(c.tenant, c.kind, "a"))?.map(|r| r.id) == Some(x), || "find does not find it by name".into())?;
+    ensure(rd(r.list(c.tenant, c.kind, ALL))?.items.iter().any(|r| r.id == x), || "list does not hold it".into())?;
+    ensure(rd(r.history(x, ALL))?.items.len() == 1, || "history is not one revision".into())
+}
+
+async fn update_needs_prev<S: Store>(s: &S) -> Result<(), String> {
+    let c = Ctx::new();
+    let x = fresh();
+    commit_rows(s, &c, vec![c.insert(x, "a")], Verdict::Applied).await?;
+    let mut wrong = c.op(Op::Update, x, "a", 2, &[(1, 2)]);
+    wrong.prev = 7;
+    wrong.rev = 8;
+    commit_rows(s, &c, vec![wrong], Verdict::FailedPrev).await?;
+    ensure(rd(latest(s).await?.get(x))?.is_some_and(|r| r.rev == 1), || "a failed update changed the row".into())?;
+    commit_rows(s, &c, vec![c.op(Op::Update, x, "a", 2, &[(1, 2)])], Verdict::Applied).await?;
+    let r = latest(s).await?;
+    let h = rd(r.history(x, ALL))?.items;
+    ensure(h.iter().map(|r| r.rev).collect::<Vec<_>>() == vec![2, 1], || "history is not newest first".into())?;
+    ensure(h[0].fields.get(&F1) == Some(&Raw(vec![2])), || "the update's value is not stored".into())
+}
+
+async fn identity_never_reused<S: Store>(s: &S) -> Result<(), String> {
+    let c = Ctx::new();
+    let x = fresh();
+    commit_rows(s, &c, vec![c.insert(x, "a")], Verdict::Applied).await?;
+    commit_rows(s, &c, vec![c.op(Op::Tombstone, x, "a", 2, &[])], Verdict::Applied).await?;
+    ensure(rd(latest(s).await?.get(x))?.is_some_and(|r| r.state == State::Retired), || "a tombstone does not read retired".into())?;
+    commit_rows(s, &c, vec![c.insert(x, "b")], Verdict::FailedIdentity).await?;
+    Ok(())
+}
+
+async fn name_taken_then_freed<S: Store>(s: &S) -> Result<(), String> {
+    let c = Ctx::new();
+    let (x, y) = (fresh(), fresh());
+    commit_rows(s, &c, vec![c.insert(x, "n")], Verdict::Applied).await?;
+    commit_rows(s, &c, vec![c.insert(y, "n")], Verdict::FailedName).await?;
+    commit_rows(s, &c, vec![c.op(Op::Retire, x, "n", 2, &[])], Verdict::Applied).await?;
+    let r = latest(s).await?;
+    ensure(rd(r.find(c.tenant, c.kind, "n"))?.is_none(), || "find still finds a retiring object".into())?;
+    ensure(rd(r.list(c.tenant, c.kind, ALL))?.items.iter().any(|r| r.id == x), || "list lost a retiring object".into())?;
+    drop(r);
+    commit_rows(s, &c, vec![c.insert(y, "n")], Verdict::Applied).await?;
+    Ok(())
+}
+
+async fn stale_base_refused<S: Store>(s: &S) -> Result<(), String> {
+    let c = Ctx::new();
+    let (x, y) = (fresh(), fresh());
+    let old = base(s).await?;
+    let first = commit(s, c.proposal(old, vec![c.insert(x, "a")])).await?;
+    ensure(first.verdict == Verdict::Applied, || format!("first verdict {:?}", first.verdict))?;
+    let stale = commit(s, c.proposal(old, vec![c.insert(y, "b")])).await?;
+    ensure(stale.verdict == Verdict::FailedStale, || format!("a stale base gave {:?}", stale.verdict))?;
+    ensure(stale.index > first.index, || "a failed entry took no index".into())?;
+    let r = latest(s).await?;
+    ensure(r.point().change == first.index, || "a failed entry moved the point's change".into())?;
+    ensure(rd(r.get(y))?.is_none(), || "a stale entry wrote its row".into())?;
+    let e = rd(r.entry(stale.index))?.ok_or("the failed entry is not recorded")?;
+    ensure(e.verdict == Verdict::FailedStale, || format!("the entry is recorded {:?}", e.verdict))
+}
+
+async fn request_replayed_or_refused<S: Store>(s: &S) -> Result<(), String> {
+    let c = Ctx::new();
+    let (x, y, rid) = (fresh(), fresh(), fresh());
+    let req = |content: u8| Request { actor: c.actor, id: rid, content: Hash([content; 32]), reply: b"first".to_vec() };
+    let b = base(s).await?;
+    let mut p = c.proposal(b, vec![c.insert(x, "a")]);
+    p.request = Some(req(1));
+    let first = commit(s, p).await?;
+    ensure(first.verdict == Verdict::Applied, || format!("first verdict {:?}", first.verdict))?;
+    let b = base(s).await?;
+    let mut p = c.proposal(b, vec![c.insert(y, "b")]);
+    p.request = Some(req(1));
+    let again = commit(s, p).await?;
+    ensure(again.verdict == Verdict::Replayed, || format!("the same request gave {:?}", again.verdict))?;
+    ensure(again.reply.as_deref() == Some(b"first".as_slice()), || "a replay does not return the stored reply".into())?;
+    let r = latest(s).await?;
+    ensure(rd(r.get(y))?.is_none(), || "a replay wrote its rows".into())?;
+    let stored = rd(r.request(c.actor, rid))?.ok_or("the request is not stored")?;
+    ensure(stored.index == first.index, || "the request is stored at another index".into())?;
+    let e = rd(r.entry(first.index))?.ok_or("the entry is not recorded")?;
+    ensure(e.request == Some(rid), || "the entry does not name its request ID".into())?;
+    drop(r);
+    let b = base(s).await?;
+    let mut p = c.proposal(b, vec![c.insert(y, "b")]);
+    p.request = Some(req(2));
+    let other = commit(s, p).await?;
+    ensure(other.verdict == Verdict::FailedRequest, || format!("other content under the ID gave {:?}", other.verdict))
+}
+
+async fn entry_whole_or_nothing<S: Store>(s: &S) -> Result<(), String> {
+    let c = Ctx::new();
+    let (x, y) = (fresh(), fresh());
+    commit_rows(s, &c, vec![c.insert(x, "a")], Verdict::Applied).await?;
+    let before = rd(latest(s).await?.count(c.tenant, false))?;
+    let mut bad = c.op(Op::Update, x, "a", 2, &[(1, 3)]);
+    bad.prev = 9;
+    bad.rev = 10;
+    let failed = commit_rows(s, &c, vec![c.insert(y, "b"), bad], Verdict::FailedPrev).await?;
+    let r = latest(s).await?;
+    ensure(rd(r.get(y))?.is_none(), || "a failed entry wrote its first row".into())?;
+    ensure(rd(r.find(c.tenant, c.kind, "b"))?.is_none(), || "a failed entry took a name".into())?;
+    ensure(rd(r.count(c.tenant, false))? == before, || "a failed entry counts as applied".into())?;
+    let e = rd(r.entry(failed.index))?.ok_or("the failed entry is not recorded")?;
+    ensure(e.verdict == Verdict::FailedPrev, || format!("recorded {:?}", e.verdict))
+}
+
+async fn read_at_earlier_index<S: Store>(s: &S) -> Result<(), String> {
+    let c = Ctx::new();
+    let x = fresh();
+    let one = commit_rows(s, &c, vec![c.insert(x, "a")], Verdict::Applied).await?;
+    let two = commit_rows(s, &c, vec![c.op(Op::Update, x, "a", 2, &[(1, 2)])], Verdict::Applied).await?;
+    let r1 = s.read_at(one.index, BUDGET).await.map_err(store_err)?;
+    ensure(r1.point().index == one.index, || "read_at names another point".into())?;
+    ensure(rd(r1.get(x))?.is_some_and(|r| r.rev == 1 && r.fields.get(&F1) == Some(&Raw(vec![1]))), || "as of then it is not revision 1".into())?;
+    drop(r1);
+    let r2 = s.read_at(two.index, BUDGET).await.map_err(store_err)?;
+    ensure(rd(r2.get(x))?.is_some_and(|r| r.rev == 2), || "as of now it is not revision 2".into())?;
+    drop(r2);
+    let ahead = Index(two.index.0 + 1_000_000);
+    match s.read_at(ahead, BUDGET).await {
+        Err(StoreError::NotYet) => Ok(()),
+        Ok(_) => Err("a read past the applied index opened".into()),
+        Err(e) => Err(format!("a read past the applied index gave {e:?}, want NotYet")),
+    }
+}
+
+async fn reference_waits_then_resolves<S: Store>(s: &S) -> Result<(), String> {
+    let c = Ctx::new();
+    let (x, y) = (fresh(), fresh());
+    let b = base(s).await?;
+    let mut p = c.proposal(b, vec![c.insert(x, "from")]);
+    p.refs = vec![RefSet { from: x, field: F1, refs: vec![c.dependency("target", None)] }];
+    let one = commit(s, p).await?;
+    ensure(one.verdict == Verdict::Applied, || format!("verdict {:?}", one.verdict))?;
+    let r = latest(s).await?;
+    ensure(rd(r.refs_waiting(c.tenant, c.kind, "target"))?.iter().any(|w| w.from == x), || "the reference does not wait".into())?;
+    drop(r);
+    let b = base(s).await?;
+    let mut p = c.proposal(b, vec![c.insert(y, "target")]);
+    p.resolves = vec![Resolve { from: x, field: F1, pos: 0, target: y }];
+    let two = commit(s, p).await?;
+    ensure(two.verdict == Verdict::Applied, || format!("verdict {:?}", two.verdict))?;
+    let r = latest(s).await?;
+    ensure(rd(r.refs_to(y, ALL))?.items.iter().any(|t| t.from == x), || "refs_to does not find the referrer".into())?;
+    ensure(rd(r.refs_waiting(c.tenant, c.kind, "target"))?.is_empty(), || "the resolved reference still waits".into())?;
+    ensure(rd(r.get(x))?.is_some_and(|r| r.rev == 1), || "a resolve made a revision of the referrer".into())?;
+    drop(r);
+    let then = s.read_at(one.index, BUDGET).await.map_err(store_err)?;
+    let refs = rd(then.refs_from(x))?;
+    ensure(refs.len() == 1 && refs[0].r.target.is_none(), || "as of before, the reference does not read waiting".into())
+}
+
+async fn tombstone_of_depended_held<S: Store>(s: &S) -> Result<(), String> {
+    let c = Ctx::new();
+    let (x, y) = (fresh(), fresh());
+    commit_rows(s, &c, vec![c.insert(y, "target")], Verdict::Applied).await?;
+    let b = base(s).await?;
+    let mut p = c.proposal(b, vec![c.insert(x, "from")]);
+    p.refs = vec![RefSet { from: x, field: F1, refs: vec![c.dependency("target", Some(y))] }];
+    let done = commit(s, p).await?;
+    ensure(done.verdict == Verdict::Applied, || format!("verdict {:?}", done.verdict))?;
+    commit_rows(s, &c, vec![c.op(Op::Tombstone, y, "target", 2, &[])], Verdict::FailedHeld).await?;
+    ensure(rd(latest(s).await?.get(y))?.is_some_and(|r| r.state == State::Live), || "a held tombstone changed the target".into())?;
+    let b = base(s).await?;
+    let mut p = c.proposal(b, vec![c.op(Op::Tombstone, y, "target", 2, &[])]);
+    p.refs = vec![RefSet { from: x, field: F1, refs: Vec::new() }];
+    let freed = commit(s, p).await?;
+    ensure(freed.verdict == Verdict::Applied, || format!("with the reference cleared, verdict {:?}", freed.verdict))
+}
+
+async fn entries_counts_and_changes<S: Store>(s: &S) -> Result<(), String> {
+    let c = Ctx::new();
+    let x = fresh();
+    let start = latest(s).await?.point().index;
+    ensure(rd(latest(s).await?.count(c.tenant, true))? == 0, || "a fresh tenant counts entries".into())?;
+    let done = commit_rows(s, &c, vec![c.insert(x, "a")], Verdict::Applied).await?;
+    let mut bad = c.op(Op::Update, x, "a", 2, &[]);
+    bad.prev = 5;
+    bad.rev = 6;
+    let failed = commit_rows(s, &c, vec![bad], Verdict::FailedPrev).await?;
+    let r = latest(s).await?;
+    ensure(rd(r.count(c.tenant, true))? == 1, || "count is not the one applied changeset".into())?;
+    let e = rd(r.entry(done.index))?.ok_or("the entry is not recorded")?;
+    ensure(e.tenant == c.tenant && e.actor == c.actor && e.verdict == Verdict::Applied, || format!("entry {e:?}"))?;
+    ensure(e.time == done.time, || "the entry's time is not the commit's".into())?;
+    let changes = rd(r.changed(start, 0))?;
+    ensure(changes.iter().any(|ch| ch.id == x && ch.op == Op::Insert && ch.index == done.index), || "the change feed lacks the insert".into())?;
+    ensure(!changes.iter().any(|ch| ch.index == failed.index), || "the change feed holds a failed entry".into())?;
+    ensure(changes.windows(2).all(|w| w[0].index <= w[1].index), || "the change feed is not in commit order".into())?;
+    let at = rd(r.index_at(done.time))?.ok_or("index_at finds nothing at the commit's time")?;
+    ensure(at >= done.index, || "index_at is before the entry".into())
+}
+
+async fn digest_and_times<S: Store>(s: &S) -> Result<(), String> {
+    let c = Ctx::new();
+    let x = fresh();
+    let first = commit_rows(s, &c, vec![c.insert(x, "a")], Verdict::Applied).await?;
+    let d0 = rd(latest(s).await?.digest())?;
+    let mut bad = c.op(Op::Update, x, "a", 2, &[]);
+    bad.prev = 3;
+    bad.rev = 4;
+    let failed = commit_rows(s, &c, vec![bad], Verdict::FailedPrev).await?;
+    let d1 = rd(latest(s).await?.digest())?;
+    ensure(d0 == d1, || "a failed entry changed the digest".into())?;
+    let last = commit_rows(s, &c, vec![c.op(Op::Update, x, "a", 2, &[(1, 9)])], Verdict::Applied).await?;
+    let d2 = rd(latest(s).await?.digest())?;
+    ensure(d2 != d1, || "an applied entry left the digest".into())?;
+    let times = [&first, &failed, &last];
+    ensure(times.windows(2).all(|w| w[0].time <= w[1].time && w[0].running <= w[1].running), || "a commit time went back".into())
+}

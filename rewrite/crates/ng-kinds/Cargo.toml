@@ -1,0 +1,19 @@
+[package]
+name = "ng-kinds"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# checks/deps.sh holds the edges between workspace crates and the bans on external ones.
+[dependencies]
+ng-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+# The mistakes the compile checks under checks/compile/ turn on. Never on in a build.
+[features]
+mistake-new-construct = []
+mistake-wildcard = []

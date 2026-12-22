@@ -1,0 +1,24 @@
+{
+  "case": "request-id-one-use-per-cluster",
+  "invariant": "A request ID names one request in the whole cluster: the same ID and content sent to another tenant is refused (P0701), and so is an apply under the ID of an earlier approve (P0701); neither writes.",
+  "tags": ["requests"],
+  "tenants": ["a", "b"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "request_id": "$new:r", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"method": "POST", "path": "/v1/approve", "body": {"tenant": "{t:a}", "request_id": "$new:ap", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:b}", "request_id": "$new:r", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+  "after": [{"method": "POST", "path": "/v1/apply", "outcome": "refused", "save": "ap", "body": {"tenant": "{t:a}", "request_id": "$new:ap", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "expect": {
+    "outcome": "refused",
+    "codes": ["P0701"],
+    "objects": [
+      {"tenant": "{t:b}", "kind": "workload", "name": "api", "exists": false},
+      {"tenant": "{t:a}", "kind": "workload", "name": "web", "exists": false}],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:b}", "moves": false}],
+    "figures": [{"figure": "ap.rejections", "contains": {"code": "P0701"}}]
+  }
+}

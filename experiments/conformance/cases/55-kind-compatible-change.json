@@ -1,0 +1,34 @@
+{
+  "case": "kind-compatible-change",
+  "invariant": "A compatible change to a kind (a new field with a default) makes the kind's next revision and rewrites nothing: an existing object keeps its revision and log index, reads the new field as its default, and read as of before the change shows the shape it was written in.",
+  "tags": ["kinds", "history"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [
+        {"name": "text", "type": {"base": "string", "max_len": 8}, "required": true, "effect": "live"}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "n", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "note", "name": "n1", "fields": {"text": "hi"}}]}}},
+    {"method": "GET", "path": "/v1/object", "save": "before", "query": {"tenant": "{t:a}", "kind": "note", "name": "n1"}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [
+      {"name": "text", "type": {"base": "string", "max_len": 8}, "required": true, "effect": "live"},
+      {"name": "extra", "type": {"base": "int"}, "default": 7, "effect": "live"}]}}]}}},
+  "after": [
+    {"method": "GET", "path": "/v1/object", "save": "now", "query": {"tenant": "{t:a}", "kind": "note", "name": "n1"}},
+    {"method": "GET", "path": "/v1/kinds", "save": "kinds", "query": {"tenant": "{t:a}"}}],
+  "expect": {
+    "outcome": "accepted",
+    "objects": [
+      {"tenant": "{t:a}", "kind": "note", "name": "n1", "id": "$n.objects.0.id", "fields": {"text": "hi", "extra": 7}},
+      {"tenant": "{t:a}", "kind": "note", "name": "n1", "at": "$n.index", "fields": {"text": "hi"}}],
+    "indexes": [{"figure": "object.index", "tenant": "{t:a}", "kind": "note", "name": "n1", "moves": false}],
+    "figures": [
+      {"figure": "test.rewritten", "absent": true},
+      {"figure": "now.rev", "equals": "$before.rev"},
+      {"figure": "now.index", "equals": "$before.index"},
+      {"figure": "kinds.kinds", "contains": {"name": "note", "n": 2}},
+      {"figure": "now.kind_rev", "equals": "$kinds.kinds.name=note.id"},
+      {"figure": "before.fields", "lacks": {"name": "extra"}}]
+  }
+}

@@ -1,0 +1,214 @@
+//! The binary `ngd`: opens a store, hands it to `ng-authz` and `ng-admission`, serves `ng-api`.
+//! Wiring only.
+//!
+//! ```text
+//! ngd --store memory|DIR --listen 127.0.0.1:PORT --tokens FILE
+//! ngd token add FILE PERSON ROLE TENANT EXPIRES [AGENT]   prints the token; AGENT acts for PERSON
+//! ngd token remove FILE TOKEN
+//! ```
+//!
+//! `--store DIR` opens one store member in DIR with this process as its only voter, through
+//! `ng-member`'s API alone: ngd opens neither the log nor the database. Nothing a request
+//! depends on is held only in this process, so a kill loses nothing that was answered. SIGTERM
+//! is a clean stop (`Member::stop`), after which the next start trusts the database; any other
+//! end of the process is a kill to the store, and the next start applies the log again.
+//!
+//! Every token, the root token and any other, is made by `ngd token add`; the server reads the
+//! file again when it changes.
+#![forbid(unsafe_code)]
+
+// The controller crate is linked here and called from C4 on; until then nothing names it.
+use ng_decide as _;
+use ng_storeapi::Store;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+use tokio::signal::unix::{SignalKind, signal};
+
+const USAGE: &str = "usage: ngd --store memory|DIR --listen 127.0.0.1:PORT --tokens FILE\n       ngd token add FILE PERSON ROLE TENANT EXPIRES [AGENT]\n       ngd token remove FILE TOKEN";
+
+/// How long a start waits for the member to lead and apply its whole log.
+const READY_WITHIN: Duration = Duration::from_secs(60);
+
+/// The features this binary was built with, printed at start: a build with a break says so.
+fn features() -> Vec<&'static str> {
+    let mut f = Vec::new();
+    if cfg!(feature = "break-refcheck") {
+        f.push("break-refcheck");
+    }
+    if cfg!(feature = "break-proof") {
+        f.push("break-proof");
+    }
+    if cfg!(feature = "break-requests") {
+        f.push("break-requests");
+    }
+    f.extend(ng_member::features());
+    f
+}
+
+fn token(args: &[String]) -> ExitCode {
+    let out = match args {
+        [op, file, person, role, tenant, expires] if op == "add" => {
+            ng_authz::add_token(&PathBuf::from(file), person, role, tenant, expires, None).map(|t| println!("{t}"))
+        }
+        [op, file, person, role, tenant, expires, agent] if op == "add" => {
+            ng_authz::add_token(&PathBuf::from(file), person, role, tenant, expires, Some(agent)).map(|t| println!("{t}"))
+        }
+        [op, file, token] if op == "remove" => ng_authz::remove_token(&PathBuf::from(file), token),
+        _ => Err(USAGE.to_owned()),
+    };
+    match out {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("ngd token: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+enum StoreArg {
+    Memory,
+    Dir(PathBuf),
+}
+
+struct Opts {
+    store: StoreArg,
+    listen: String,
+    tokens: PathBuf,
+}
+
+fn parse(args: &[String]) -> Result<Opts, String> {
+    let (mut store, mut listen, mut tokens) = (None, None, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut val = || it.next().cloned().ok_or(format!("{a} needs a value"));
+        match a.as_str() {
+            "--store" => store = Some(val()?),
+            "--listen" => listen = Some(val()?),
+            "--tokens" => tokens = Some(val()?),
+            other => return Err(format!("unknown argument {other:?}")),
+        }
+    }
+    let store = match store.as_deref() {
+        Some("memory") => StoreArg::Memory,
+        Some("") => return Err("--store needs memory or a folder".into()),
+        Some(dir) => StoreArg::Dir(PathBuf::from(dir)),
+        None => return Err("--store is required".into()),
+    };
+    Ok(Opts { store, listen: listen.ok_or("--listen is required")?, tokens: PathBuf::from(tokens.ok_or("--tokens is required")?) })
+}
+
+/// Opens the member in `dir`, makes it the store's only voter when the store is new, and waits
+/// until it leads with its whole log applied. A refused start is an error naming why.
+async fn open_member(dir: &std::path::Path, listen: &str) -> Result<(ng_member::Member, String), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let member = ng_member::Member::open(dir, ng_member::MemberConfig::new(1, listen))
+        .await
+        .map_err(|r| {
+            // A refusal wrote nothing; the others failed after the start had begun to write.
+            let what = if r.is_refusal() { "is refused" } else { "failed after it began to write" };
+            format!("the store's start {what}: {r}")
+        })?;
+    let made = member.init().await.map_err(|e| format!("the store's member: {e}"))?;
+    let since = Instant::now();
+    loop {
+        let st = member.status();
+        if let Some(why) = &st.halted {
+            return Err(format!("the store halted: {why}"));
+        }
+        if st.ready {
+            let torn = st.torn.as_ref().map(|t| format!("; cut a torn tail: {t}")).unwrap_or_default();
+            let made = if made { "; made a new store with this member as its only voter" } else { "" };
+            return Ok((member, format!("{}{torn}{made}; ready in {} ms", st.start, since.elapsed().as_millis())));
+        }
+        if since.elapsed() > READY_WITHIN {
+            return Err(format!("the store was not ready after {} s: {st:?}", READY_WITHIN.as_secs()));
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+async fn serve(o: Opts) -> Result<(), String> {
+    let auth = Arc::new(ng_authz::Auth::open(&o.tokens)?);
+    match &o.store {
+        StoreArg::Memory => serve_on(&o, auth, Arc::new(ng_memstore::MemStore::new()), "memory".into()).await,
+        StoreArg::Dir(dir) => {
+            let (member, start) = open_member(dir, &o.listen).await?;
+            let stopping = Arc::new(AtomicBool::new(false));
+            // A halted member answers every write Stopped; the process ends so that a
+            // supervisor sees it, as `ngstore` does. Not while a clean stop runs.
+            let (watch, quiet) = (member.clone(), Arc::clone(&stopping));
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    if quiet.load(Ordering::Acquire) {
+                        return;
+                    }
+                    if let Some(why) = watch.halted() {
+                        eprintln!("ngd: the store halted: {why}");
+                        std::process::exit(1);
+                    }
+                }
+            });
+            // SIGTERM is a clean stop: the member writes its clean-stop marker, so the next
+            // start trusts the database and does not apply the log again. Any other end of
+            // the process is a kill to the store.
+            let mut term = signal(SignalKind::terminate()).map_err(|e| format!("SIGTERM: {e}"))?;
+            let stopper = member.clone();
+            tokio::spawn(async move {
+                term.recv().await;
+                stopping.store(true, Ordering::Release);
+                match stopper.stop().await {
+                    Ok(how) => {
+                        eprintln!("ngd: stopped on SIGTERM: {how}");
+                        std::process::exit(0);
+                    }
+                    Err(e) => {
+                        eprintln!("ngd: the clean stop on SIGTERM failed, so the next start applies the log again: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            });
+            serve_on(&o, auth, Arc::new(member), format!("{} ({start})", dir.display())).await
+        }
+    }
+}
+
+async fn serve_on<S: Store>(o: &Opts, auth: Arc<ng_authz::Auth>, store: Arc<S>, what: String) -> Result<(), String> {
+    let admission = ng_admission::Admission::open(store, auth).await?;
+    let app = ng_api::router(ng_api::Api::new(admission));
+    let listener = tokio::net::TcpListener::bind(&o.listen).await.map_err(|e| format!("listen {}: {e}", o.listen))?;
+    let addr = listener.local_addr().map_err(|e| e.to_string())?;
+    println!("ngd: listening on {addr}, store {what}, features {:?}", features());
+    axum::serve(listener, app).await.map_err(|e| format!("serve: {e}"))
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("token") {
+        return token(&args[1..]);
+    }
+    let o = match parse(&args) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("ngd: {e}\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("ngd: runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match rt.block_on(serve(o)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("ngd: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

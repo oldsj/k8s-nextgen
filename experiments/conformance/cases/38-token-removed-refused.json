@@ -1,0 +1,13 @@
+{
+  "case": "token-removed-refused",
+  "invariant": "A token that has been removed is refused (A0100, 401), though it read its tenant before.",
+  "tags": ["tenants"],
+  "tenants": ["a"],
+  "setup": [
+    {"token": {"name": "rae", "tenant": "{t:a}", "role": "admin"}},
+    {"as": "rae", "method": "GET", "path": "/v1/objects", "query": {"tenant": "{t:a}", "kind": "workload"}},
+    {"remove_token": "rae"},
+    {"wait_ms": 2500}],
+  "test": {"as": "rae", "method": "GET", "path": "/v1/objects", "query": {"tenant": "{t:a}", "kind": "workload"}},
+  "expect": {"outcome": "refused", "status": 401, "codes": ["A0100"]}
+}

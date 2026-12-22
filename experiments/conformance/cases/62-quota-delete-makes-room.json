@@ -1,0 +1,23 @@
+{
+  "case": "quota-delete-makes-room",
+  "invariant": "A deleted workload stops counting against its tenant's memory quota in its delete's entry: at the limit a new workload is refused (Q0201), and after one is deleted the same workload is admitted.",
+  "tags": ["quota"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [
+      {"op": "put", "kind": "tenant", "name": "{run}-a", "fields": {"memory": "1Gi"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "w1", "fields": {"image": "docker.io/library/busybox:1.37", "memory": "512Mi"}},
+      {"op": "put", "kind": "workload", "name": "w2", "fields": {"image": "docker.io/library/busybox:1.37", "memory": "512Mi"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "outcome": "refused", "save": "full", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "w3", "fields": {"image": "docker.io/library/busybox:1.37", "memory": "32Mi"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "delete", "kind": "workload", "name": "w2"}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "w3", "fields": {"image": "docker.io/library/busybox:1.37", "memory": "32Mi"}}]}}},
+  "expect": {
+    "outcome": "accepted",
+    "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "w3", "id": "$test.objects.0.id", "fields": {"memory": 33554432}}],
+    "figures": [{"figure": "full.rejections", "contains": {"code": "Q0201", "object": "w3"}}]
+  }
+}

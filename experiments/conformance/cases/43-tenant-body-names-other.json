@@ -1,0 +1,20 @@
+{
+  "case": "tenant-body-names-other",
+  "invariant": "The line is checked against the tenant the body names, not only the one the request's address names: an apply addressed to a's tenant whose body names b is refused (A0101) and writes nothing in b.",
+  "tags": ["tenants"],
+  "tenants": ["a", "b"],
+  "setup": [{"token": {"name": "alice", "tenant": "{t:a}", "role": "admin"}}],
+  "test": {"as": "alice", "method": "POST", "path": "/v1/apply", "query": {"tenant": "{t:a}"}, "body": {"tenant": "{t:b}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "x", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+  "expect": {
+    "outcome": "refused",
+    "status": 403,
+    "codes": ["A0101"],
+    "objects": [
+      {"tenant": "{t:b}", "kind": "workload", "name": "x", "exists": false},
+      {"tenant": "{t:a}", "kind": "workload", "name": "x", "exists": false}],
+    "indexes": [
+      {"figure": "tenant.changesets", "tenant": "{t:b}", "moves": false},
+      {"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}]
+  }
+}

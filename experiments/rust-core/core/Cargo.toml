@@ -1,0 +1,27 @@
+[package]
+name = "rust-core"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "rust-core"
+path = "src/main.rs"
+
+[features]
+# Each demo-* feature adds one mistake that must not compile. See README.md.
+demo-walker = []
+demo-forge = []
+demo-forge-default = []
+demo-forge-outlive = []
+# The one break: the reference check on delete is taken out, in admission and in the store.
+break-refcheck = []
+
+[dependencies]
+decide = { path = "../decide" }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "query"] }
+tokio = { version = "1.54", features = ["rt", "net", "macros"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+uuid = { version = "1.29", features = ["v7", "serde"] }
+sha2 = "0.11"

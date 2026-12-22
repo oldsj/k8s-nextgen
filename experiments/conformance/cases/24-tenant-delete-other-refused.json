@@ -1,0 +1,24 @@
+{
+  "case": "tenant-delete-other-refused",
+  "invariant": "A token is refused a delete in another tenant (A0101), the object stays live, and the refusal is the same whether the object exists there or not.",
+  "tags": ["tenants"],
+  "tenants": ["a", "b"],
+  "setup": [
+    {"token": {"name": "alice", "tenant": "{t:a}", "role": "admin"}},
+    {"method": "POST", "path": "/v1/apply", "save": "b", "body": {"tenant": "{t:b}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "test": {"as": "alice", "method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:b}", "changeset": {"changes": [
+    {"op": "delete", "kind": "workload", "name": "api"}]}}},
+  "after": [{"as": "alice", "method": "POST", "path": "/v1/apply", "outcome": "refused", "save": "missing", "body": {"tenant": "{t:b}", "changeset": {"changes": [
+    {"op": "delete", "kind": "workload", "name": "nosuch"}]}}}],
+  "expect": {
+    "outcome": "refused",
+    "status": 403,
+    "codes": ["A0101"],
+    "objects": [{"tenant": "{t:b}", "kind": "workload", "name": "api", "id": "$b.objects.0.id", "state": "live"}],
+    "indexes": [
+      {"figure": "tenant.changesets", "tenant": "{t:b}", "moves": false},
+      {"figure": "object.index", "tenant": "{t:b}", "kind": "workload", "name": "api", "moves": false}],
+    "figures": [{"figure": "test", "equals": "$missing"}]
+  }
+}

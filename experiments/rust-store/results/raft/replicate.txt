@@ -1,0 +1,14 @@
+# replicate.sh, single run: three members, group sync, C=32, 20 s.
+leader: 2
+c=32 20.012s: acknowledged 18305, failed 32, 915 commits/s, p50 30.044ms, p99 96.394ms, max 156.183ms
+  longest gap 103ms from 13.09s; redirects 32, refused 503 0
+member 1 log syncs: 1151
+member 2 log syncs: 1151
+member 3 log syncs: 1150
+member 1: kv digest 5f9988ea06dcdbd554fe3ee4970afcc871d4b2f7b21c11fd3f94fcdd7ad1c228 rows 18305
+member 2: kv digest 5f9988ea06dcdbd554fe3ee4970afcc871d4b2f7b21c11fd3f94fcdd7ad1c228 rows 18305
+member 3: kv digest 5f9988ea06dcdbd554fe3ee4970afcc871d4b2f7b21c11fd3f94fcdd7ad1c228 rows 18305
+member 1: acknowledged 18305: lost 0, wrong index or applied more than once 0; outcome unknown 32 (of them applied 0); rows applied twice 0; rows 18305
+member 2: acknowledged 18305: lost 0, wrong index or applied more than once 0; outcome unknown 32 (of them applied 0); rows applied twice 0; rows 18305
+member 3: acknowledged 18305: lost 0, wrong index or applied more than once 0; outcome unknown 32 (of them applied 0); rows applied twice 0; rows 18305
+DIGESTS EQUAL

@@ -1,0 +1,18 @@
+{
+  "case": "tenant-ref-by-path-refused",
+  "invariant": "A reference cannot name another tenant's object by its tenant's path: the name is not a valid name for the kind (P0106), and nothing is written.",
+  "tags": ["tenants"],
+  "tenants": ["a", "b"],
+  "setup": [
+    {"token": {"name": "alice", "tenant": "{t:a}", "role": "admin"}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:b}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "test": {"as": "alice", "method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "calls": ["{t:b}/api"]}}]}}},
+  "expect": {
+    "outcome": "refused",
+    "codes": ["P0106"],
+    "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "web", "exists": false}],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}]
+  }
+}

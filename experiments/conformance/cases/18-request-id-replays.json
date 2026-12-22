@@ -1,6 +1,7 @@
 {
   "case": "request-id-replays",
   "invariant": "A repeated request with the same request ID changes nothing twice: it replays the first answer, the same changeset and the same identities.",
+  "tags": ["requests"],
   "tenants": ["a"],
   "setup": [{"method": "POST", "path": "/v1/apply", "save": "first", "body": {"tenant": "{t:a}", "request_id": "$new:r", "changeset": {"changes": [
     {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}},

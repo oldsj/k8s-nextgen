@@ -1,0 +1,24 @@
+{
+  "case": "write-budget-spent",
+  "invariant": "A tenant's write budget refuses a write once it is spent (Q0102, 429), before the write's turn and with nothing written, whoever writes; a delete is still admitted.",
+  "tags": ["quota"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [
+      {"op": "put", "kind": "tenant", "name": "{run}-a", "fields": {"write_budget": 1}}]}}},
+    {"method": "POST", "path": "/v1/apply", "outcome": "accepted", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "w1", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "w2", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+  "after": [{"method": "POST", "path": "/v1/apply", "outcome": "accepted", "save": "del", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "delete", "kind": "workload", "name": "w1"}]}}}],
+  "expect": {
+    "outcome": "refused",
+    "status": 429,
+    "codes": ["Q0102"],
+    "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "w2", "exists": false}],
+    "indexes": [
+      {"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}],
+    "figures": [{"figure": "del.objects", "contains": {"op": "retired", "name": "w1"}}]
+  }
+}

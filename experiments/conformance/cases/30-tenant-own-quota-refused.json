@@ -1,0 +1,19 @@
+{
+  "case": "tenant-own-quota-refused",
+  "invariant": "A tenant cannot raise its own quota: its tenant object lives in its parent, and its token's write there is refused (A0101); the quota stays as the parent set it.",
+  "tags": ["tenants", "quota"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [
+      {"op": "put", "kind": "tenant", "name": "{run}-a", "fields": {"memory": "1Gi"}}]}}},
+    {"token": {"name": "alice", "tenant": "{t:a}", "role": "admin"}}],
+  "test": {"as": "alice", "method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [
+    {"op": "put", "kind": "tenant", "name": "{run}-a", "fields": {"memory": "8Gi"}}]}}},
+  "expect": {
+    "outcome": "refused",
+    "status": 403,
+    "codes": ["A0101"],
+    "objects": [{"tenant": "root", "kind": "tenant", "name": "{run}-a", "fields": {"memory": 1073741824}}],
+    "indexes": [{"figure": "object.index", "tenant": "root", "kind": "tenant", "name": "{run}-a", "moves": false}]
+  }
+}

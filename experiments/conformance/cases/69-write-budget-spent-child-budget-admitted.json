@@ -1,0 +1,23 @@
+{
+  "case": "write-budget-spent-child-budget-admitted",
+  "invariant": "A spent write budget never refuses a parent's change to a child tenant's budget: once a tenant's refusable writes are refused (Q0102), its changeset that only lowers its child's budget is admitted, and its next refusable write is still refused.",
+  "tags": ["quota"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [
+      {"op": "put", "kind": "tenant", "name": "{run}-a", "fields": {"write_budget": 10}}]}}},
+    {"method": "POST", "path": "/v1/apply", "outcome": "any", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "tenant", "name": "kid", "fields": {"write_budget": 5}}]}}},
+    {"method": "POST", "path": "/v1/apply", "outcome": "any", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "w1", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "outcome": "refused", "status": 429, "codes": ["Q0102"], "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "w2", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "tenant", "name": "kid", "fields": {"write_budget": 3}}]}}},
+  "after": [{"method": "POST", "path": "/v1/apply", "outcome": "refused", "status": 429, "codes": ["Q0102"], "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "w3", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "expect": {
+    "outcome": "accepted",
+    "objects": [{"tenant": "{t:a}", "kind": "tenant", "name": "kid", "fields": {"write_budget": 3}}]
+  }
+}

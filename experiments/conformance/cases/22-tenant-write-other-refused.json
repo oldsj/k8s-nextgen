@@ -1,0 +1,26 @@
+{
+  "case": "tenant-write-other-refused",
+  "invariant": "A token whose line holds on one tenant is refused a write in another (A0101, 403), and the other tenant gains no changeset and no object; a write to a tenant that does not exist gets the same status and code.",
+  "tags": ["tenants"],
+  "tenants": ["a", "b"],
+  "setup": [
+    {"token": {"name": "alice", "tenant": "{t:a}", "role": "admin"}},
+    {"method": "POST", "path": "/v1/apply", "save": "b", "body": {"tenant": "{t:b}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "test": {"as": "alice", "method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:b}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.36"}},
+    {"op": "put", "kind": "workload", "name": "x", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+  "after": [{"as": "alice", "method": "POST", "path": "/v1/apply", "outcome": "refused", "status": 403, "codes": ["A0101"], "body": {"tenant": "{t:b}-nosuch", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "x", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "expect": {
+    "outcome": "refused",
+    "status": 403,
+    "codes": ["A0101"],
+    "objects": [
+      {"tenant": "{t:b}", "kind": "workload", "name": "x", "exists": false},
+      {"tenant": "{t:b}", "kind": "workload", "name": "api", "id": "$b.objects.0.id", "fields": {"image": "docker.io/library/busybox:1.37"}}],
+    "indexes": [
+      {"figure": "tenant.changesets", "tenant": "{t:b}", "moves": false},
+      {"figure": "object.index", "tenant": "{t:b}", "kind": "workload", "name": "api", "moves": false}]
+  }
+}

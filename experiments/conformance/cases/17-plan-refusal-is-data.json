@@ -1,6 +1,7 @@
 {
   "case": "plan-refusal-is-data",
   "invariant": "A plan of a changeset that would be refused lists the same diagnosis an apply would give, and writes nothing.",
+  "tags": ["plan"],
   "tenants": ["a"],
   "setup": [{"method": "POST", "path": "/v1/apply", "save": "s", "body": {"tenant": "{t:a}", "changeset": {"changes": [
     {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}},

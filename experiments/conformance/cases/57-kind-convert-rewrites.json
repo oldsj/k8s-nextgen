@@ -1,0 +1,38 @@
+{
+  "case": "kind-convert-rewrites",
+  "invariant": "An incompatible change with a convert step rewrites every object of the kind, in each tenant that sees it, in the change's own entry: each takes a new revision with the converted value and keeps its writer, and read as of before the change it shows its old value in its old type.",
+  "tags": ["kinds", "history", "tenants"],
+  "tenants": ["a"],
+  "setup": [
+    {"token": {"name": "alice", "tenant": "{t:a}", "role": "admin"}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "tenant", "name": "kid", "fields": {}},
+      {"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [
+        {"name": "level", "type": {"base": "int"}, "required": true, "effect": "live"}]}}]}}},
+    {"as": "alice", "method": "POST", "path": "/v1/apply", "save": "mine", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "note", "name": "n1", "fields": {"level": 7}}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "kid", "body": {"tenant": "{t:a}/kid", "changeset": {"changes": [
+      {"op": "put", "kind": "note", "name": "n2", "fields": {"level": 8}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [
+      {"name": "level", "type": {"base": "string", "max_len": 8}, "required": true, "effect": "live"}],
+      "migration": [{"step": "convert", "field": "level", "fallback": ""}]}}]}}},
+  "after": [
+    {"method": "GET", "path": "/v1/object", "save": "n1", "query": {"tenant": "{t:a}", "kind": "note", "name": "n1"}},
+    {"method": "GET", "path": "/v1/object", "save": "n2", "query": {"tenant": "{t:a}/kid", "kind": "note", "name": "n2"}}],
+  "expect": {
+    "outcome": "accepted",
+    "objects": [
+      {"tenant": "{t:a}", "kind": "note", "name": "n1", "id": "$mine.objects.0.id", "fields": {"level": "7"}},
+      {"tenant": "{t:a}/kid", "kind": "note", "name": "n2", "id": "$kid.objects.0.id", "fields": {"level": "8"}},
+      {"tenant": "{t:a}", "kind": "note", "name": "n1", "at": "$kid.index", "fields": {"level": 7}},
+      {"tenant": "{t:a}/kid", "kind": "note", "name": "n2", "at": "$kid.index", "fields": {"level": 8}}],
+    "figures": [
+      {"figure": "test.rewritten", "equals": 2},
+      {"figure": "n1.index", "equals": "$test.index"},
+      {"figure": "n2.index", "equals": "$test.index"},
+      {"figure": "n1.rev", "equals": "1.2"},
+      {"figure": "n1.writer", "equals": "{run}-alice"},
+      {"figure": "n2.writer", "equals": "conformance"}]
+  }
+}

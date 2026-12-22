@@ -1,0 +1,18 @@
+{
+  "case": "reader-cannot-write",
+  "invariant": "The role reader reads its tenant and writes nothing: its apply in its own tenant is refused (A0101) and nothing is written, while its read is answered.",
+  "tags": ["tenants"],
+  "tenants": ["a"],
+  "setup": [{"token": {"name": "rae", "tenant": "{t:a}", "role": "reader"}}],
+  "test": {"as": "rae", "method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+  "after": [{"as": "rae", "method": "GET", "path": "/v1/objects", "save": "list", "query": {"tenant": "{t:a}", "kind": "workload"}}],
+  "expect": {
+    "outcome": "refused",
+    "status": 403,
+    "codes": ["A0101"],
+    "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "api", "exists": false}],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}],
+    "figures": [{"figure": "list", "equals": []}]
+  }
+}

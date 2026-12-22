@@ -1,0 +1,53 @@
+# catchup.sh, single run (run 2): three members, group sync, a snapshot every 10,000 entries keeping 500, C=32 for 90 s, then (4) the voters restarted and 10 s more load.
+   5.1s (1) killed follower 2 at its last entry 5250; leader 1
+  11.6s leader 1 has purged through 9501 (snapshot at 10001, last entry 12114); starting member 2
+  12.7s member 2 has applied 12209 (the leader's last entry when it started) 1005 ms after its start; snapshots installed 1, last install 212 ms; leader 1: snapshots built 1, last build 87 ms, 532480 bytes
+  15.8s (2) killed follower 3 and removed its folder; leader 1 at 16433
+  19.4s member 3 has applied 18900 (the leader's last entry when it started) 1460 ms after its start; snapshots installed 1, last install 193 ms; leader 1: snapshots built 2, last build 84 ms, 1052672 bytes
+  22.7s (3) member 4 started empty; asking leader 1 to add it as a learner
+  22.7s learner 4 added and caught up at index 23360 in 474 ms
+  member 4: snapshots installed 1, applied 23811
+  23.2s replacing voter 3 with 4: voters now {1, 2, 4}, at index 23907, in 70 ms
+  24.4s stopped member 3; voters [1, 2, 4], learners []
+c=32 1m30.042s: acknowledged 78729, failed 0, 874 commits/s, p50 30.434ms, p99 109.908ms, max 231.028ms
+  longest gap 182ms from 50.37s; redirects 0, refused 503 0
+member 1: kv digest f8788546831c9250d9c7979f03ad4b64dcccc415b00add14fcf64877e4d99d1a rows 78729
+member 2: kv digest f8788546831c9250d9c7979f03ad4b64dcccc415b00add14fcf64877e4d99d1a rows 78729
+member 4: kv digest f8788546831c9250d9c7979f03ad4b64dcccc415b00add14fcf64877e4d99d1a rows 78729
+member 1: acknowledged 78729: lost 0, wrong index or applied more than once 0; outcome unknown 0 (of them applied 0); rows applied twice 0; rows 78729
+member 2: acknowledged 78729: lost 0, wrong index or applied more than once 0; outcome unknown 0 (of them applied 0); rows applied twice 0; rows 78729
+member 4: acknowledged 78729: lost 0, wrong index or applied more than once 0; outcome unknown 0 (of them applied 0); rows applied twice 0; rows 78729
+DIGESTS EQUAL
+(4) the voters started again:
+  member 1 up in 28 ms (log read in 21 ms: 9143 entries kept, purged through 69591, last 78734); applied 78734; sync Group; break None; snapshot every 10000
+  member 2 up in 49 ms (log read in 42 ms: 9143 entries kept, purged through 69591, last 78734); applied 78734; sync Group; break None; snapshot every 10000
+  member 4 up in 43 ms (log read in 39 ms: 9141 entries kept, purged through 69593, last 78734); applied 78734; sync Group; break None; snapshot every 10000
+c=32 10.019s: acknowledged 10178, failed 0, 1016 commits/s, p50 27.564ms, p99 65.671ms, max 86.427ms
+  longest gap 61ms from 1.513s; redirects 0, refused 503 0
+member 1: kv digest 0d6102e8330f9c66b0f64bc99539c8d460ac07818084f6c46430b5a24d44425c rows 88907
+member 2: kv digest 0d6102e8330f9c66b0f64bc99539c8d460ac07818084f6c46430b5a24d44425c rows 88907
+member 4: kv digest 0d6102e8330f9c66b0f64bc99539c8d460ac07818084f6c46430b5a24d44425c rows 88907
+member 1: acknowledged 88907: lost 0, wrong index or applied more than once 0; outcome unknown 0 (of them applied 0); rows applied twice 0; rows 88907
+member 2: acknowledged 88907: lost 0, wrong index or applied more than once 0; outcome unknown 0 (of them applied 0); rows applied twice 0; rows 88907
+member 4: acknowledged 88907: lost 0, wrong index or applied more than once 0; outcome unknown 0 (of them applied 0); rows applied twice 0; rows 88907
+DIGESTS EQUAL
+      1 log: snapshot installed: applied 20017, 1052672 bytes, 264 ms
+      1 log: snapshot installed: applied 20017, 1052672 bytes, 193 ms
+      1 log: snapshot installed: applied 10001, 532480 bytes, 212 ms
+      1 log: snapshot built: applied 80111, 4419584 bytes, 189 ms
+      1 log: snapshot built: applied 80111, 4419584 bytes, 188 ms
+      1 log: snapshot built: applied 80111, 4419584 bytes, 183 ms
+      1 log: snapshot built: applied 70093, 3858432 bytes, 190 ms
+      1 log: snapshot built: applied 70091, 3858432 bytes, 202 ms
+      1 log: snapshot built: applied 70091, 3858432 bytes, 168 ms
+      1 log: snapshot built: applied 60073, 3289088 bytes, 167 ms
+      1 log: snapshot built: applied 60073, 3289088 bytes, 149 ms
+      1 log: snapshot built: applied 60073, 3289088 bytes, 136 ms
+      1 log: snapshot built: applied 50062, 2707456 bytes, 445 ms
+      1 log: snapshot built: applied 50062, 2707456 bytes, 422 ms
+      1 log: snapshot built: applied 50062, 2707456 bytes, 420 ms
+      1 log: snapshot built: applied 40045, 2138112 bytes, 124 ms
+      1 log: snapshot built: applied 40045, 2138112 bytes, 119 ms
+      1 log: snapshot built: applied 40045, 2138112 bytes, 114 ms
+      1 log: snapshot built: applied 30019, 1581056 bytes, 89 ms
+      1 log: snapshot built: applied 30019, 1581056 bytes, 87 ms

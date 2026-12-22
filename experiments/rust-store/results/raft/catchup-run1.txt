@@ -1,0 +1,41 @@
+# catchup.sh, single run (run 1, before phase (4) was added): three members, group sync, a snapshot every 10,000 entries keeping 500, C=32 for 90 s. Phase (2)'s 'snapshots installed 0' was read a moment before the counter moved: member 3's log shows the install (snapshot installed: applied 20036, 261 ms).
+   5.1s (1) killed follower 1 at its last entry 4359; leader 2
+  12.5s leader 2 has purged through 9519 (snapshot at 10019, last entry 10819); starting member 1
+  13.6s member 1 has applied 10948 (the leader's last entry when it started) 1039 ms after its start; snapshots installed 1, last install 304 ms; leader 2: snapshots built 1, last build 100 ms, 536576 bytes
+  16.8s (2) killed follower 3 and removed its folder; leader 2 at 15237
+  22.0s member 3 has applied 17475 (the leader's last entry when it started) 3129 ms after its start; snapshots installed 0, last install 261 ms; leader 2: snapshots built 2, last build 143 ms, 1052672 bytes
+  25.3s (3) member 4 started empty; asking leader 2 to add it as a learner
+  25.3s learner 4 added and caught up at index 23817 in 437 ms
+  member 4: snapshots installed 1, applied 24293
+  25.8s replacing voter 3 with 4: voters now {1, 2, 4}, at index 24359, in 75 ms
+  26.9s stopped member 3; voters [1, 2, 4], learners []
+c=32 1m30.018s: acknowledged 84165, failed 27, 935 commits/s, p50 29.574ms, p99 81.885ms, max 337.086ms
+  gap 225ms with no acknowledgement, from 2.76s
+  longest gap 225ms from 2.76s; redirects 27, refused 503 0
+member 2: kv digest bc3fa254d0d20e2d12afc81eaea19eac83197f2bd28552f1fe53ff0afb57ce87 rows 84165
+member 1: kv digest bc3fa254d0d20e2d12afc81eaea19eac83197f2bd28552f1fe53ff0afb57ce87 rows 84165
+member 4: kv digest bc3fa254d0d20e2d12afc81eaea19eac83197f2bd28552f1fe53ff0afb57ce87 rows 84165
+member 2: acknowledged 84165: lost 0, wrong index or applied more than once 0; outcome unknown 27 (of them applied 0); rows applied twice 0; rows 84165
+member 1: acknowledged 84165: lost 0, wrong index or applied more than once 0; outcome unknown 27 (of them applied 0); rows applied twice 0; rows 84165
+member 4: acknowledged 84165: lost 0, wrong index or applied more than once 0; outcome unknown 27 (of them applied 0); rows applied twice 0; rows 84165
+DIGESTS EQUAL
+      1 log: snapshot installed: applied 20036, 1052672 bytes, 261 ms
+      1 log: snapshot installed: applied 20036, 1052672 bytes, 196 ms
+      1 log: snapshot installed: applied 10019, 536576 bytes, 304 ms
+      1 log: snapshot built: applied 80130, 4427776 bytes, 196 ms
+      1 log: snapshot built: applied 80130, 4427776 bytes, 194 ms
+      1 log: snapshot built: applied 80130, 4427776 bytes, 182 ms
+      1 log: snapshot built: applied 70106, 3862528 bytes, 131 ms
+      1 log: snapshot built: applied 70106, 3862528 bytes, 130 ms
+      1 log: snapshot built: applied 70106, 3862528 bytes, 125 ms
+      1 log: snapshot built: applied 60086, 3289088 bytes, 120 ms
+      1 log: snapshot built: applied 60086, 3289088 bytes, 118 ms
+      1 log: snapshot built: applied 60086, 3289088 bytes, 113 ms
+      1 log: snapshot built: applied 50069, 2707456 bytes, 173 ms
+      1 log: snapshot built: applied 50069, 2707456 bytes, 158 ms
+      1 log: snapshot built: applied 50069, 2707456 bytes, 147 ms
+      1 log: snapshot built: applied 40064, 2142208 bytes, 167 ms
+      1 log: snapshot built: applied 40064, 2142208 bytes, 164 ms
+      1 log: snapshot built: applied 40064, 2142208 bytes, 160 ms
+      1 log: snapshot built: applied 30051, 1581056 bytes, 201 ms
+      1 log: snapshot built: applied 30051, 1581056 bytes, 189 ms

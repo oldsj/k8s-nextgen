@@ -1,0 +1,19 @@
+{
+  "case": "approval-stands-after-unrelated-write",
+  "invariant": "An unrelated write that lands while an approved plan waits does not make it stale: the approval applies, once; applied again, its diff is no longer the one approved (P0702).",
+  "tags": ["core"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/approve", "save": "ap", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "other", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "approval": "$ap.approval"}},
+  "after": [{"method": "POST", "path": "/v1/apply", "outcome": "refused", "save": "again", "body": {"tenant": "{t:a}", "approval": "$ap.approval"}}],
+  "expect": {
+    "outcome": "accepted",
+    "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "api", "id": "$test.objects.0.id", "state": "live"}],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:a}", "moves": true, "by": 1}],
+    "figures": [{"figure": "again.rejections", "contains": {"code": "P0702"}}]
+  }
+}

@@ -1,6 +1,7 @@
 {
   "case": "as-of-earlier-field",
   "invariant": "An object's state as of an earlier index is read back: the old field value at the old index, the new one now, and no object at an index before it was made.",
+  "tags": ["history"],
   "tenants": ["a"],
   "setup": [{"method": "POST", "path": "/v1/apply", "save": "v1", "body": {"tenant": "{t:a}", "changeset": {"changes": [
     {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "memory": "128Mi"}}]}}}],

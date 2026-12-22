@@ -1,0 +1,25 @@
+{
+  "case": "approval-for-named-proposer",
+  "invariant": "An approval made for a named proposer is applied by that proposer only: the approver's own apply of it is refused (P0704) and writes nothing; the proposer's apply commits, and the proposer is the object's writer.",
+  "tags": ["writers"],
+  "tenants": ["a"],
+  "setup": [
+    {"token": {"name": "second", "tenant": "root", "role": "admin"}},
+    {"method": "POST", "path": "/v1/approve", "save": "ap", "body": {"tenant": "{t:a}", "for": "{run}-second", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "approval": "$ap.approval"}},
+  "after": [
+    {"method": "GET", "path": "/v1/object", "outcome": "refused", "query": {"tenant": "{t:a}", "kind": "workload", "name": "api"}},
+    {"as": "second", "method": "POST", "path": "/v1/apply", "outcome": "accepted", "save": "by", "body": {"tenant": "{t:a}", "approval": "$ap.approval"}},
+    {"method": "GET", "path": "/v1/object", "save": "now", "query": {"tenant": "{t:a}", "kind": "workload", "name": "api"}}],
+  "expect": {
+    "outcome": "refused",
+    "codes": ["P0704"],
+    "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "api", "exists": false}],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}],
+    "figures": [
+      {"figure": "now.id", "equals": "$by.objects.0.id"},
+      {"figure": "now.writer", "equals": "{run}-second"},
+      {"figure": "by.changeset", "equals": "$now.changeset"}]
+  }
+}

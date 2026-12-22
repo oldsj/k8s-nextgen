@@ -1,0 +1,38 @@
+# leader-kill.sh, single run of 6 rounds with MEMBER_FLAGS="--snapshot-every 5000 --keep 500": kills, restarts, compaction and truncation together.
+round 1: killed leader 2; member 3 leads after 1078 ms
+  member 2 restarted in 47 ms
+round 2: killed leader 3; member 2 leads after 1142 ms
+  member 3 restarted in 71 ms
+round 3: killed leader 2; member 1 leads after 1693 ms
+  member 2 restarted in 47 ms
+round 4: killed leader 1; member 2 leads after 1112 ms
+  member 1 restarted in 47 ms
+round 5: killed leader 2; member 1 leads after 1093 ms
+  member 2 restarted in 47 ms
+round 6: killed leader 1; member 3 leads after 1782 ms
+  member 1 restarted in 47 ms
+c=32 47.04s: acknowledged 32378, failed 11402, 688 commits/s, p50 34.957ms, p99 99.509ms, max 139.087ms
+  gap 1.044s with no acknowledgement, from 3.033s
+  gap 1.136s with no acknowledgement, from 8.215s
+  gap 1.703s with no acknowledgement, from 13.47s
+  gap 1.085s with no acknowledgement, from 19.269s
+  gap 1.08s with no acknowledgement, from 24.48s
+  gap 1.768s with no acknowledgement, from 29.676s
+  longest gap 1.768s from 29.676s; redirects 5877, refused 503 1449
+member 1: kv digest ba05b8e5c89b926761d4bfa69f7341bd7cb83224b9ba294ccb0fb90f8167d905 rows 32536
+member 2: kv digest ba05b8e5c89b926761d4bfa69f7341bd7cb83224b9ba294ccb0fb90f8167d905 rows 32536
+member 3: kv digest ba05b8e5c89b926761d4bfa69f7341bd7cb83224b9ba294ccb0fb90f8167d905 rows 32536
+member 1: acknowledged 32378: lost 0, wrong index or applied more than once 0; outcome unknown 11402 (of them applied 158); rows applied twice 0; rows 32536
+member 2: acknowledged 32378: lost 0, wrong index or applied more than once 0; outcome unknown 11402 (of them applied 158); rows applied twice 0; rows 32536
+member 3: acknowledged 32378: lost 0, wrong index or applied more than once 0; outcome unknown 11402 (of them applied 158); rows applied twice 0; rows 32536
+DIGESTS EQUAL
+      1 member 1 up in 20 ms (log read in 18 ms: 3766 entries kept, purged through 9527, last 13293); applied 13268; sync Group; break None; snapshot every 5000; listening on 10.77.0.1:7000
+      1 member 1 up in 29 ms (log read in 23 ms: 892 entries kept, purged through 19553, last 20445); applied 20444; sync Group; break None; snapshot every 5000; listening on 10.77.0.1:7000
+      1 member 1 up in 42 ms (log read in 12 ms: 0 entries kept, purged through 0, last 0); applied 0; sync Group; break None; snapshot every 5000; listening on 10.77.0.1:7000
+      1 member 2 up in 23 ms (log read in 16 ms: 2934 entries kept, purged through 14533, last 17467); applied 17466; sync Group; break None; snapshot every 5000; listening on 10.77.0.2:7000
+      1 member 2 up in 23 ms (log read in 18 ms: 3272 entries kept, purged through 0, last 3272); applied 3240; sync Group; break None; snapshot every 5000; listening on 10.77.0.2:7000
+      1 member 2 up in 27 ms (log read in 19 ms: 4131 entries kept, purged through 5027, last 9158); applied 9129; sync Group; break None; snapshot every 5000; listening on 10.77.0.2:7000
+      1 member 2 up in 72 ms (log read in 26 ms: 0 entries kept, purged through 0, last 0); applied 0; sync Group; break None; snapshot every 5000; listening on 10.77.0.2:7000
+      1 member 3 up in 35 ms (log read in 31 ms: 2549 entries kept, purged through 4527, last 7076); applied 7044; sync Group; break None; snapshot every 5000; listening on 10.77.0.3:7000
+      1 member 3 up in 51 ms (log read in 13 ms: 0 entries kept, purged through 0, last 0); applied 0; sync Group; break None; snapshot every 5000; listening on 10.77.0.3:7000
+      1 raft log: truncating from index 7049

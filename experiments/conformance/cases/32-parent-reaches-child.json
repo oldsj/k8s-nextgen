@@ -1,0 +1,21 @@
+{
+  "case": "parent-reaches-child",
+  "invariant": "A role on a tenant holds on the tenants below it: a's token makes a child tenant in a, writes into the child and reads what it wrote there.",
+  "tags": ["tenants"],
+  "tenants": ["a"],
+  "setup": [
+    {"token": {"name": "alice", "tenant": "{t:a}", "role": "admin"}},
+    {"as": "alice", "method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "tenant", "name": "kid", "fields": {}}]}}}],
+  "test": {"as": "alice", "method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}/kid", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+  "after": [{"as": "alice", "method": "GET", "path": "/v1/object", "save": "seen", "query": {"tenant": "{t:a}/kid", "kind": "workload", "name": "api"}}],
+  "expect": {
+    "outcome": "accepted",
+    "objects": [{"tenant": "{t:a}/kid", "kind": "workload", "name": "api", "id": "$test.objects.0.id", "state": "live"}],
+    "figures": [
+      {"figure": "seen.id", "equals": "$test.objects.0.id"},
+      {"figure": "seen.tenant", "equals": "{t:a}/kid"},
+      {"figure": "seen.writer", "equals": "{run}-alice"}]
+  }
+}

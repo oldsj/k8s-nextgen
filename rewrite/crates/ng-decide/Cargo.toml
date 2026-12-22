@@ -1,0 +1,19 @@
+[package]
+name = "ng-decide"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# None, on purpose: ng-decide may have no dependency, and checks/deps.sh fails on one.
+[dependencies]
+
+[features]
+# The mistakes of checks/compile: each must fail to compile (src/mistakes.rs).
+mistake-write-view = []
+mistake-store = []
+mistake-clock = []
+# The break of scripts/twin.sh: the progress deadline waits at the deadline itself.
+break-deadline = []

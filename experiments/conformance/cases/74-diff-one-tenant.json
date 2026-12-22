@@ -1,0 +1,26 @@
+{
+  "case": "diff-one-tenant",
+  "invariant": "A tenant's diff between two indexes names each of its objects that changed between them, with each changed field's old and new value, and nothing of another tenant's writes in that span.",
+  "tags": ["history"],
+  "tenants": ["a", "b"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "save": "from", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:b}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "theirs", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "to", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.36"}},
+      {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "test": {"method": "GET", "path": "/v1/diff", "query": {"tenant": "{t:a}", "from": "$from.index", "to": "$to.index"}},
+  "expect": {
+    "outcome": "accepted",
+    "figures": [
+      {"figure": "test.tenant", "equals": "{t:a}"},
+      {"figure": "test.from.index", "equals": "$from.index"},
+      {"figure": "test.to.index", "equals": "$to.index"},
+      {"figure": "test.objects", "contains": {"op": "update", "kind": "workload", "name": "api", "id": "$from.objects.0.id"}},
+      {"figure": "test.objects.name=api.fields", "equals": [{"id": 1, "name": "image", "old": "docker.io/library/busybox:1.37", "new": "docker.io/library/busybox:1.36"}]},
+      {"figure": "test.objects", "contains": {"op": "insert", "kind": "workload", "name": "web", "id": "$to.objects.name=web.id"}},
+      {"figure": "test.objects", "lacks": {"name": "theirs"}}]
+  }
+}

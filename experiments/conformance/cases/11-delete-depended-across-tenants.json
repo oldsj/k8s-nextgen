@@ -1,6 +1,7 @@
 {
   "case": "delete-depended-across-tenants",
   "invariant": "A changeset writes one tenant: a delete in the root of a gateway that a route in another tenant depends on is refused, since the referrer cannot be changed in the same changeset.",
+  "tags": ["core"],
   "tenants": ["a"],
   "setup": [
     {"method": "POST", "path": "/v1/apply", "save": "root", "body": {"tenant": "root", "changeset": {"changes": [

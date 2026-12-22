@@ -1,0 +1,30 @@
+[package]
+name = "rust-store"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "rstore"
+path = "src/main.rs"
+
+[dependencies]
+openraft = { version = "=0.10.2", features = ["serde", "type-alias"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "io-util"] }
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+bytes = "1"
+rusqlite = { version = "0.44", features = ["bundled"] }
+sha2 = "0.10"
+crc32c = "0.6"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision", "raw_value"] }
+base64 = "0.22"
+libc = "0.2"
+futures-util = "0.3"
+
+[profile.release]
+opt-level = 3
+strip = true

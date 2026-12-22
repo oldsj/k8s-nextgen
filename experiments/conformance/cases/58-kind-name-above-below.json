@@ -1,0 +1,35 @@
+{
+  "case": "kind-name-above-below",
+  "invariant": "A kind's name is not taken by a tenant above or below one that uses it (P0207), so a child's kind cannot hide its parent's; a sibling may use the same name, and an object in a child tenant resolves its kind up the tree.",
+  "tags": ["kinds"],
+  "tenants": ["a", "b"],
+  "setup": [{"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "tenant", "name": "kid", "fields": {}},
+    {"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [
+      {"name": "text", "type": {"base": "string", "max_len": 8}, "required": true, "effect": "live"}]}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}/kid", "changeset": {"changes": [
+    {"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [
+      {"name": "body", "type": {"base": "int"}, "required": true, "effect": "live"}]}}]}}},
+  "after": [
+    {"method": "POST", "path": "/v1/apply", "outcome": "refused", "save": "root", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "kind", "name": "workload", "fields": {"class": "declared", "fields": [
+        {"name": "text", "type": {"base": "string", "max_len": 8}, "required": true, "effect": "live"}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "outcome": "accepted", "save": "sibling", "body": {"tenant": "{t:b}", "changeset": {"changes": [
+      {"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [
+        {"name": "body", "type": {"base": "int"}, "required": true, "effect": "live"}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "outcome": "accepted", "save": "up", "body": {"tenant": "{t:a}/kid", "changeset": {"changes": [
+      {"op": "put", "kind": "note", "name": "n1", "fields": {"text": "hi"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "outcome": "refused", "save": "down", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "kind", "name": "tenant", "fields": {"class": "declared", "fields": [
+        {"name": "text", "type": {"base": "string", "max_len": 8}, "required": true, "effect": "live"}]}}]}}}],
+  "expect": {
+    "outcome": "refused",
+    "codes": ["P0207"],
+    "objects": [{"tenant": "{t:a}/kid", "kind": "kind", "name": "note", "exists": false}],
+    "figures": [
+      {"figure": "sibling.objects", "contains": {"op": "insert", "kind": "kind", "name": "note"}},
+      {"figure": "up.objects", "contains": {"op": "insert", "kind": "note", "name": "n1"}},
+      {"figure": "root.rejections", "contains": {"code": "P0207", "object": "workload"}},
+      {"figure": "down.rejections", "contains": {"code": "P0207", "object": "tenant"}}]
+  }
+}

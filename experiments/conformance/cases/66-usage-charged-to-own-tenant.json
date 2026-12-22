@@ -1,0 +1,21 @@
+{
+  "case": "usage-charged-to-own-tenant",
+  "invariant": "A committed changeset is charged once to the tenant it was written in, under the actor who wrote it; a quiet tenant's usage does not move.",
+  "tags": ["quota"],
+  "tenants": ["a", "b"],
+  "setup": [{"method": "GET", "path": "/v1/usage", "save": "before", "query": {"tenant": "{t:a}"}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+  "after": [
+    {"method": "GET", "path": "/v1/usage", "save": "a", "query": {"tenant": "{t:a}"}},
+    {"method": "GET", "path": "/v1/usage", "save": "b", "query": {"tenant": "{t:b}"}}],
+  "expect": {
+    "outcome": "accepted",
+    "figures": [
+      {"figure": "before.tenants.0.shares", "equals": []},
+      {"figure": "a.tenants.0.tenant", "equals": "{t:a}"},
+      {"figure": "a.tenants.0.shares", "contains": {"share": "changes", "entries": 1}},
+      {"figure": "a.tenants.0.shares.share=changes.heaviest", "contains": {"actor": "conformance", "entries": 1}},
+      {"figure": "b.tenants.0.shares", "equals": []}]
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "case": "referrers-by-name-and-id",
+  "invariant": "An object's referrers are the same asked by identity or by name, name each referrer and the field it refers through, and are empty once the referrer is deleted.",
+  "tags": ["core"],
+  "tenants": ["a"],
+  "setup": [{"method": "POST", "path": "/v1/apply", "save": "s", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}},
+    {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "calls": ["api"]}}]}}}],
+  "test": {"method": "GET", "path": "/v1/referrers", "query": {"id": "$s.objects.name=api.id"}},
+  "after": [
+    {"method": "GET", "path": "/v1/referrers", "save": "byname", "query": {"tenant": "{t:a}", "kind": "workload", "name": "api"}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "delete", "kind": "workload", "name": "web"}]}}},
+    {"method": "GET", "path": "/v1/referrers", "save": "gone", "query": {"id": "$s.objects.name=api.id"}}],
+  "expect": {
+    "outcome": "accepted",
+    "figures": [
+      {"figure": "test.object.id", "equals": "$s.objects.name=api.id"},
+      {"figure": "test.total", "equals": 1},
+      {"figure": "test.referrers", "contains": {"kind": "workload", "name": "web", "id": "$s.objects.name=web.id", "through": "calls[0]"}},
+      {"figure": "byname.referrers", "equals": "$test.referrers"},
+      {"figure": "byname.object", "equals": "$test.object"},
+      {"figure": "gone.total", "equals": 0},
+      {"figure": "gone.referrers", "equals": []}]
+  }
+}

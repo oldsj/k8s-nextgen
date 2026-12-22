@@ -1,0 +1,19 @@
+{
+  "case": "seed-kind-field-dropped-refused",
+  "invariant": "A person cannot drop a field of a kind the release seeds, even one no code reads: a put of the secret kind that keeps every field the release reads and drops provider by a drop step is refused P0519, and the field stays. Tied to the first build's seed, as the case before it.",
+  "tags": ["kinds"],
+  "tenants": [],
+  "setup": [
+    {"method": "GET", "path": "/v1/object", "save": "k", "query": {"tenant": "root", "kind": "kind", "name": "secret"}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [{"op": "put", "kind": "kind", "name": "secret", "fields": {"class": "declared", "converges": "commit", "fields": [{"name": "version", "type": {"base": "int", "min": 1}, "required": true, "effect": "live"}, {"name": "versions", "type": {"base": "list", "elem": {"base": "record", "fields": [{"name": "n", "type": {"base": "int", "min": 1}, "required": true}, {"name": "by", "type": {"base": "string", "max_len": 64}, "default": ""}, {"name": "agent", "type": {"base": "string", "max_len": 64}, "default": ""}, {"name": "at", "type": {"base": "string", "max_len": 40}, "default": ""}, {"name": "how", "type": {"base": "enum", "values": ["set", "generated", "imported"]}, "default": "set"}, {"name": "fields", "type": {"base": "string", "max_len": 8192}, "default": ""}, {"name": "destroyed_at", "type": {"base": "string", "max_len": 40}, "default": ""}, {"name": "destroyed_by", "type": {"base": "string", "max_len": 64}, "default": ""}, {"name": "revealed_at", "type": {"base": "string", "max_len": 40}, "default": ""}, {"name": "revealed_by", "type": {"base": "string", "max_len": 64}, "default": ""}]}}, "required": true, "effect": "live"}], "migration": [{"step": "drop", "field": "provider"}]}}]}}},
+  "after": [
+    {"method": "GET", "path": "/v1/object", "save": "k2", "query": {"tenant": "root", "kind": "kind", "name": "secret"}}],
+  "expect": {
+    "outcome": "refused",
+    "indexes": [
+      {"figure": "object.index", "tenant": "root", "kind": "kind", "name": "secret", "moves": false}],
+    "figures": [
+      {"figure": "test.rejections", "contains": {"code": "P0519", "object": "secret"}},
+      {"figure": "k2.fields", "equals": "$k.fields"}]
+  }
+}

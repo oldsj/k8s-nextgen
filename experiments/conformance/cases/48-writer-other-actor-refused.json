@@ -1,0 +1,29 @@
+{
+  "case": "writer-other-actor-refused",
+  "invariant": "Each object has one writer: another actor, even one with admin on the root, is refused a put (P0401) and a delete (P0401) of it, and the object keeps its value, revision and writer.",
+  "tags": ["writers"],
+  "tenants": ["a"],
+  "setup": [
+    {"token": {"name": "second", "tenant": "root", "role": "admin"}},
+    {"method": "POST", "path": "/v1/apply", "save": "first", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "test": {"as": "second", "method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.36"}}]}}},
+  "after": [
+    {"as": "second", "method": "POST", "path": "/v1/apply", "outcome": "refused", "save": "del", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "delete", "kind": "workload", "name": "api"}]}}},
+    {"method": "GET", "path": "/v1/object", "save": "now", "query": {"tenant": "{t:a}", "kind": "workload", "name": "api"}}],
+  "expect": {
+    "outcome": "refused",
+    "codes": ["P0401"],
+    "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "api", "id": "$first.objects.0.id", "state": "live", "fields": {"image": "docker.io/library/busybox:1.37"}}],
+    "indexes": [
+      {"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false},
+      {"figure": "object.index", "tenant": "{t:a}", "kind": "workload", "name": "api", "moves": false}],
+    "figures": [
+      {"figure": "test.rejections", "contains": {"code": "P0401", "object": "api"}},
+      {"figure": "del.rejections", "contains": {"code": "P0401", "object": "api"}},
+      {"figure": "now.state", "equals": "live"},
+      {"figure": "now.writer", "equals": "conformance"}]
+  }
+}

@@ -1,6 +1,7 @@
 {
   "case": "delete-with-referrer-changed",
   "invariant": "A delete is accepted when the same changeset changes the referrer so no reference is left dangling; the delete's own entry retires the target.",
+  "tags": ["core"],
   "tenants": ["a"],
   "setup": [{"method": "POST", "path": "/v1/apply", "save": "s", "body": {"tenant": "{t:a}", "changeset": {"changes": [
     {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}},

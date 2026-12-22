@@ -1,0 +1,14 @@
+{
+  "case": "root-tenant-is-the-release-s",
+  "invariant": "The root tenant's object is the release's, so no person sets the root's budget or quota: a put of it by the root's admin is refused (P0401) and it does not move.",
+  "tags": ["quota"],
+  "tenants": [],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [
+    {"op": "put", "kind": "tenant", "name": "root", "fields": {"write_budget": 100, "memory": "1Gi"}}]}}},
+  "expect": {
+    "outcome": "refused",
+    "codes": ["P0401"],
+    "indexes": [{"figure": "object.index", "tenant": "root", "kind": "tenant", "name": "root", "moves": false}],
+    "figures": [{"figure": "test.rejections", "contains": {"code": "P0401", "object": "root"}}]
+  }
+}

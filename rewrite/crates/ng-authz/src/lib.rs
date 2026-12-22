@@ -1,0 +1,100 @@
+//! Actors, tokens, grants, and every read a request may make of a tenant.
+//!
+//! A request reaches the store's reads only through this crate. `Reads` is made from a store and
+//! the server's credentials by its one generic constructor. A route gives it the request's
+//! bearer token and names the read; the token is checked against those credentials, never an
+//! actor the caller made, and each read takes a `ReadProof`, made here from the actor the token
+//! is after testing its reach at the read point. The proof is private to this crate, so no
+//! route holds one, keeps one or makes one. No public item returns a reader. A read the actor
+//! may not make gets the same reply as a read of something that does not exist, made in one
+//! place, `hidden`.
+//!
+//! The catalog (tenant paths, kinds up the tenant tree, an object as the API shows it) is here
+//! too, because both the reads and admission need it; admission calls it with its own reader,
+//! and asks `Sight` before it names another tenant's object in an answer.
+#![forbid(unsafe_code)]
+
+mod catalog;
+mod creds;
+mod erase;
+mod proof;
+mod reads;
+
+pub use catalog::{Catalog, ix, parse_index, rev_text};
+pub use creds::{Agent, Auth, Line, add_token, remove_token};
+pub use proof::{Actor, Sight, grant_name, no_write};
+pub use reads::{Read, Reads};
+
+use ng_model::Id;
+use serde_json::{Value as Json, json};
+
+/// A role a token gives on a tenant and every tenant below it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Admin,
+    Reader,
+}
+
+impl Role {
+    pub fn parse(s: &str) -> Option<Role> {
+        match s {
+            "admin" => Some(Role::Admin),
+            "reader" => Some(Role::Reader),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Role::Admin => "admin",
+            Role::Reader => "reader",
+        }
+    }
+}
+
+/// A reply: an HTTP status and a JSON body.
+pub type Reply = (u16, Json);
+
+/// The one reply for an object or tenant that does not exist at the read point, or that the
+/// caller may not read: the two cannot be told apart.
+pub fn hidden() -> Reply {
+    (404, json!({"error": "error[H0101] not found: there is no such object at this read point, or this token may not read it", "code": "H0101"}))
+}
+
+/// A refusal outside admission's rejections: a status, a code and a sentence.
+pub fn refusal(status: u16, code: &str, msg: &str) -> Reply {
+    (status, json!({"error": format!("error[{code}] {msg}"), "code": code}))
+}
+
+/// An identity as text: 8-4-4-4-12 lowercase hexadecimal.
+pub fn id_text(id: Id) -> String {
+    let h: String = id.0.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+}
+
+/// An identity from its text, with or without the hyphens.
+pub fn parse_id(s: &str) -> Option<Id> {
+    let hex: String = s.chars().filter(|c| *c != '-').collect();
+    if hex.len() != 32 || s.len() != 32 && s.len() != 36 {
+        return None;
+    }
+    let mut b = [0u8; 16];
+    for (i, out) in b.iter_mut().enumerate() {
+        *out = u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok()?;
+    }
+    Some(Id(b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_round_trip() {
+        let id = Id([0xab; 16]);
+        let t = id_text(id);
+        assert_eq!(t.len(), 36);
+        assert_eq!(parse_id(&t), Some(id));
+        assert_eq!(parse_id("nope"), None);
+    }
+}

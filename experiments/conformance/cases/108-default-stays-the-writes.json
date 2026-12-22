@@ -1,0 +1,26 @@
+{
+  "case": "default-stays-the-writes",
+  "invariant": "A field nobody set keeps the default it was given: after the kind's default changes, a put that leaves the field out changes nothing of it, the object marks it as a default and shows the default of today beside it, and a new object gets today's.",
+  "tags": ["kinds", "adr"],
+  "follows": "ADR 0002, decision 'A compatible change rewrites nothing': 'A write that leaves out a field whose stored value was a default keeps that value, whatever the release's default is now.'",
+  "known_failure": "the first build fills the default of the day at every put, so the object's value changes from 3 to 5, and it marks no field as a default",
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [{"id": 1, "name": "text", "type": {"base": "string", "max_len": 16}, "required": true, "effect": "live"}, {"id": 2, "name": "size", "type": {"base": "int"}, "default": 3, "effect": "live"}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "note", "name": "n1", "fields": {"text": "a"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [{"id": 1, "name": "text", "type": {"base": "string", "max_len": 16}, "required": true, "effect": "live"}, {"id": 2, "name": "size", "type": {"base": "int"}, "default": 5, "effect": "live"}]}}]}}}],
+  "test": {
+    "method": "POST",
+    "path": "/v1/apply",
+    "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "note", "name": "n1", "fields": {"text": "b"}}]}}
+  },
+  "after": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "note", "name": "n2", "fields": {"text": "a"}}]}}},
+    {"method": "GET", "path": "/v1/object", "save": "n1", "query": {"tenant": "{t:a}", "kind": "note", "name": "n1"}},
+    {"method": "GET", "path": "/v1/object", "save": "n2", "query": {"tenant": "{t:a}", "kind": "note", "name": "n2"}}],
+  "expect": {
+    "outcome": "accepted",
+    "objects": [{"tenant": "{t:a}", "kind": "note", "name": "n1", "fields": {"text": "b", "size": 3}}],
+    "figures": [{"figure": "n1.fields", "contains": {"name": "size", "value": 3, "default": true, "default_today": 5}}, {"figure": "n1.fields.name=text.default", "absent": true}, {"figure": "n2.fields", "contains": {"name": "size", "value": 5, "default": true}}, {"figure": "n2.fields.name=size.default_today", "absent": true}]
+  }
+}

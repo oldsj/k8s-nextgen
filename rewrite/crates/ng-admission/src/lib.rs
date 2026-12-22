@@ -1,6 +1,7 @@
 //! The admission turn: a changeset evaluated into a proposal at one read point and committed;
 //! a plan as the same with no commit; an approval as an evaluation kept for later; request IDs;
-//! the bootstrap entry; enrolment; `secret set` in its smallest form.
+//! the bootstrap and finalize entries; enrolment; controllers' decisions; `secret set` in its
+//! smallest form.
 //!
 //! A write takes the request's bearer token, never an actor: the token is checked against the
 //! server's credentials, the one `Auth` admission enrols and makes its reads with
@@ -17,21 +18,26 @@
 #![forbid(unsafe_code)]
 
 mod canon;
+mod decide;
 mod enrol;
 mod eval;
 mod files;
 mod ledger;
 mod quota;
+mod release;
+mod shapes;
 
+pub use decide::{Decision, DecisionRow, Refused};
 use eval::{Changeset, Evaluation, Ids, Who};
 use ledger::{Ledger, Seen, always_admitted, budget_field};
 use ng_authz::{Actor, Auth, Catalog, Reads, Reply, Sight, hidden, id_text, ix, parse_id, refusal};
-use ng_kinds::{Seed, Value, encode, kind_kind};
-use ng_model::{Body, Budget, Caller as ReadCaller, Class, Committed, Fields, Gen, Hash, Id, Index, Op, Proposal, Request, RowOp, State, Verdict};
+use ng_kinds::{Seed, Value, insert_fields};
+use ng_model::{Body, Budget, Caller as ReadCaller, Committed, Fields, Gen, Hash, Id, Index, Op, Proposal, Request, RowOp, State, Verdict};
 use ng_storeapi::{Reader, Store, StoreError};
 use serde::Deserialize;
 use serde_json::{Map, Value as Json, json};
 use sha2::{Digest, Sha256};
+#[cfg(feature = "break-requests")]
 use std::collections::HashMap;
 use std::future::Future;
 use std::io::Read;
@@ -213,6 +219,14 @@ fn refused(rejections: &[eval::Rejection]) -> Reply {
     (409, json!({"error": first, "rejections": list}))
 }
 
+/// Adds a turn's warnings to its answer, when it has any.
+fn warned(mut reply: Json, warnings: &[eval::Rejection]) -> Json {
+    if !warnings.is_empty() {
+        reply["warnings"] = Json::Array(warnings.iter().map(eval::Rejection::warning).collect());
+    }
+    reply
+}
+
 fn one_refusal(code: &'static str, object: &str, msg: String) -> Reply {
     refused(&[eval::Rejection { code, object: object.to_owned(), kind: String::new(), field: None, message: msg }])
 }
@@ -223,28 +237,18 @@ fn content(mode: Mode, input: &Input) -> Hash {
     Hash(Sha256::digest(doc.to_string().as_bytes()).into())
 }
 
-fn field_values(def: &ng_kinds::KindDef, pairs: &[(&str, Value)]) -> Fields {
-    let mut f = Fields::new();
-    for (name, v) in pairs {
-        if let Some(sf) = def.field(name) {
-            f.insert(sf.id, encode(v));
-        }
-    }
-    for sf in &def.fields {
-        if let (false, Some(d)) = (f.contains_key(&sf.id), &sf.default) {
-            f.insert(sf.id, encode(d));
-        }
-    }
-    f
-}
-
 impl Admission {
-    /// Opens admission on a store, writing the bootstrap entry when the store is empty (the
-    /// root tenant, the kind that describes kinds, the seed's kinds and the release's actor),
-    /// then enrols the credential file's lines. `auth` is the server's credentials, the one
-    /// `Auth` both admission and the reads (`Admission::reads`) check tokens against.
+    /// Opens admission on a store with this release's seed: writes the bootstrap entry of an empty
+    /// store, or brings an older one to this release in one finalize entry (ADR 0020), then
+    /// enrols the credential file's lines. A store this release may not serve is refused with a
+    /// code, and nothing is written. `auth` is the server's credentials, the one `Auth` both
+    /// admission and the reads (`Admission::reads`) check tokens against.
     pub async fn open<S: Store>(store: Arc<S>, auth: Arc<Auth>) -> Result<Admission, String> {
-        let seed = ng_kinds::seed()?;
+        Admission::open_with(store, auth, ng_kinds::seed()?).await
+    }
+
+    /// `open` with a seed given: another release's, for a test of what a release may bring.
+    pub async fn open_with<S: Store>(store: Arc<S>, auth: Arc<Auth>, seed: Seed) -> Result<Admission, String> {
         let reads = Reads::new(Arc::clone(&store), Arc::clone(&auth));
         let a = Admission {
             inner: Arc::new(Inner {
@@ -258,67 +262,72 @@ impl Admission {
                 requests: Requests::default(),
             }),
         };
-        // Empty: no entry carries a proposal. A store on disk writes entries of its own (its
-        // membership, and a blank entry each time a leader starts) at indexes that hold no entry
-        // a reader sees, so the store's index is not the test.
-        let r = a.inner.engine.latest().await.map_err(|e| format!("the store: {e:?}"))?;
-        let empty = tokio::task::block_in_place(|| r.index_at(i64::MAX)).map_err(|e| format!("the store: {e:?}"))?.is_none();
-        drop(r);
-        if empty {
-            a.bootstrap().await?;
-        }
+        a.carry_forward().await?;
         a.enrol_now().await.map_err(|(_, j)| format!("enrolment: {j}"))?;
         Ok(a)
     }
 
-    async fn bootstrap(&self) -> Result<(), String> {
-        let seed = &self.inner.seed;
-        let mut ids = Fresh { ms: self.inner.engine.now().0 };
-        let (root, kk, release) = (ids.fresh(), ids.fresh(), ids.fresh());
-        let insert = |id: Id, tenant: Id, kind: Id, name: &str, set: Fields| RowOp {
-            op: Op::Insert,
-            id,
-            tenant,
-            kind,
-            kind_rev: 1,
-            class: Class::Declared,
-            name: name.to_owned(),
-            rev: 1,
-            prev: 0,
-            writer: release,
-            target: None,
-            set,
-            old: Fields::new(),
-        };
-        let mut rows = vec![insert(kk, root, kk, ng_kinds::KIND_KIND, kind_kind().to_fields())];
-        let mut kind_ids = HashMap::new();
-        for k in &seed.kinds {
-            let id = ids.fresh();
-            kind_ids.insert(k.name.clone(), id);
-            rows.push(insert(id, root, kk, &k.name, k.def.to_fields()));
+    /// What this release would do to a store at a read point, one line for each thing it brings,
+    /// none for a store it serves as it is; or every reason it refuses the store. It writes
+    /// nothing, so a server asks it of a read-only copy before it opens the store itself.
+    pub fn judge(r: &dyn Reader, seed: &Seed) -> Result<Vec<String>, String> {
+        Ok(match release::judge(r, seed, 0)? {
+            release::Due::Nothing => Vec::new(),
+            release::Due::Bootstrap => vec!["the store is empty and takes the seed".into()],
+            release::Due::Finalize { plan, .. } => plan,
+        })
+    }
+
+    async fn carry_forward(&self) -> Result<(), String> {
+        for _ in 0..TRIES {
+            let r = self.inner.engine.latest().await.map_err(|e| format!("the store: {e:?}"))?;
+            let ms = self.inner.engine.now().0;
+            let due = tokio::task::block_in_place(|| release::judge(&*r, &self.inner.seed, ms))?;
+            drop(r);
+            let entry = match due {
+                release::Due::Nothing => return Ok(()),
+                release::Due::Bootstrap => release::bootstrap(&self.inner.seed, ms)?,
+                release::Due::Finalize { entry, .. } => *entry,
+            };
+            let c = self.inner.engine.commit(entry).await.map_err(|e| format!("the release's entry: {e:?}"))?;
+            match c.verdict {
+                Verdict::Applied => return Ok(()),
+                Verdict::FailedStale => continue,
+                Verdict::Replayed | Verdict::FailedRequest | Verdict::FailedPrev | Verdict::FailedIdentity | Verdict::FailedName | Verdict::FailedHeld => {
+                    return Err(format!("P0517: the release's entry was {:?} at index {}, and nothing of it was written", c.verdict, c.index.0));
+                }
+            }
         }
-        let tenant = seed.kind("tenant").ok_or("the seed has no tenant kind")?;
-        let actor = seed.kind("actor").ok_or("the seed has no actor kind")?;
-        rows.push(insert(root, root, kind_ids["tenant"], "root", field_values(&tenant.def, &[])));
-        let release_fields = field_values(&actor.def, &[("display", Value::Str("release".into())), ("type", Value::Str("release".into()))]);
-        rows.push(insert(release, root, kind_ids["actor"], "release", release_fields));
-        let p = Proposal {
-            base: None,
-            generation: Gen(1),
-            tenant: root,
-            actor: release,
-            body: Body::Bootstrap { cluster_version: seed.cluster_version },
-            request: None,
-            rows,
-            refs: Vec::new(),
-            resolves: Vec::new(),
-        };
-        let c = self.inner.engine.commit(p).await.map_err(|e| format!("the bootstrap entry: {e:?}"))?;
-        // The first entry with a proposal; on disk its index is past the store's own entries.
-        if c.verdict != Verdict::Applied {
-            return Err(format!("the bootstrap entry was {:?} at index {}", c.verdict, c.index.0));
+        Err("the store kept moving under the release's entry".into())
+    }
+
+    /// Writes a controller's decision, checked in the turn against its declaration, the objects it
+    /// was decided from and the memory of the nodes it places on, or refuses it with a code and
+    /// writes nothing. Gives the index it was applied at.
+    pub async fn decide(&self, d: &Decision) -> Result<Index, Refused> {
+        let fault = |e: String| Refused { code: "S0500", message: e };
+        let busy = |e: StoreError| Refused { code: "S0503", message: format!("the store: {e:?}") };
+        let _turn = self.inner.turn.lock().await;
+        for _ in 0..TRIES {
+            let r = self.inner.engine.latest().await.map_err(busy)?;
+            let ms = self.inner.engine.now().0;
+            let made = tokio::task::block_in_place(|| decide::evaluate(&Catalog::open(&*r)?, d, ms));
+            drop(r);
+            let entry = match made {
+                Ok(p) => p,
+                Err(decide::Refusal::Rule(r)) => return Err(r),
+                Err(decide::Refusal::Fault(e)) => return Err(fault(e)),
+            };
+            let c = self.inner.engine.commit(entry).await.map_err(busy)?;
+            match c.verdict {
+                Verdict::Applied => return Ok(c.index),
+                Verdict::FailedStale => continue,
+                Verdict::Replayed | Verdict::FailedRequest | Verdict::FailedPrev | Verdict::FailedIdentity | Verdict::FailedName | Verdict::FailedHeld => {
+                    return Err(fault(format!("the store failed the entry at index {}: {:?}", c.index.0, c.verdict)));
+                }
+            }
         }
-        Ok(())
+        Err(Refused { code: "S0503", message: "the store kept moving under the evaluation".into() })
     }
 
     /// The reads, on the same store and the same credentials as admission.
@@ -616,14 +625,17 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
         Err(e) => return Ok(Step::Answer(bad(&format!("the changeset: {e}")))),
     };
     let mut ids = Fresh { ms: t.ms };
-    let who = Who { actor: writer, sight: &sight, release, secret_set: t.secret.is_some() };
+    let who = Who { actor: writer, sight: &sight, release, secret_set: t.secret.is_some(), older: approved.is_none() && mode != Mode::Approve };
     let ev: Evaluation = eval::evaluate(&c, seed, tenant, &who, &ledger, &cs, &mut ids)?;
     let diff_hash = canon::hash_text(&ev.diff);
     if mode == Mode::Plan {
         let rejections: Vec<Json> = ev.rejections.iter().map(eval::Rejection::json).collect();
         return Ok(Step::Answer((
             200,
-            json!({"read_at": ix(point.index), "objects": ev.plan_objects, "references": ev.references, "rejections": rejections, "diff_hash": diff_hash}),
+            warned(
+                json!({"read_at": ix(point.index), "objects": ev.plan_objects, "references": ev.references, "rejections": rejections, "diff_hash": diff_hash}),
+                &ev.warnings,
+            ),
         )));
     }
     if !ev.rejections.is_empty() {
@@ -635,7 +647,8 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
         return Ok(Step::Answer(one_refusal("P0702", "", "the changeset no longer makes the diff that was approved".into())));
     }
     if mode == Mode::Apply && ev.unchanged() {
-        return Ok(Step::Answer((200, json!({"index": ix(point.index), "objects": [], "outcomes": 0, "unchanged": true}))));
+        let reply = json!({"index": ix(point.index), "objects": [], "outcomes": 0, "unchanged": true});
+        return Ok(Step::Answer((200, warned(reply, &ev.warnings))));
     }
 
     // The write budget, at the turn's running time: a refusable write is refused while the
@@ -673,7 +686,7 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
             let apk = c.kind_row(c.root, "approval")?.ok_or("there is no approval kind")?;
             let def = c.def(&apk)?;
             let id = ids.fresh();
-            let set = field_values(
+            let set = insert_fields(
                 &def,
                 &[
                     ("input", Value::Str(cs_json.to_string())),
@@ -682,7 +695,7 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
                     ("for", Value::Str(input.for_person.clone().unwrap_or_default())),
                 ],
             );
-            let reply = json!({"approval": id_text(id), "diff_hash": diff_hash});
+            let reply = warned(json!({"approval": id_text(id), "diff_hash": diff_hash}), &ev.warnings);
             let row = RowOp {
                 op: Op::Insert,
                 id,
@@ -703,7 +716,7 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
                 generation: Gen(1),
                 tenant,
                 actor: writer,
-                body: Body::Decision { id, target: None, reason: "approval".into(), read_at: point.index },
+                body: Body::Decision { id, target: None, reason: "approval".into(), read_at: point.index, reads: Vec::new(), declared: 0 },
                 request: with_request(&reply),
                 rows: vec![row],
                 refs: Vec::new(),
@@ -720,7 +733,7 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
             if ev.rewritten > 0 {
                 m.insert("rewritten".into(), json!(ev.rewritten));
             }
-            let reply = Json::Object(m);
+            let reply = warned(Json::Object(m), &ev.warnings);
             let proposal = Proposal {
                 base: Some(point.change),
                 generation: Gen(1),

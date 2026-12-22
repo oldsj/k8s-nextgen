@@ -1,0 +1,95 @@
+//! What the core tests and the maker of the golden store share: a store with an admin's token, and
+//! the seed of a release before this one.
+#![forbid(unsafe_code)]
+
+use ng_admission::Admission;
+use ng_authz::{Auth, Catalog, add_token};
+use ng_kinds::{Seed, parse_seed};
+use ng_model::{Budget, Caller, Hash, Row};
+use ng_storeapi::{Reader, Store};
+use serde_json::{Value as Json, json};
+use std::path::Path;
+use std::sync::Arc;
+
+const SEED: &str = include_str!("../../seed/kinds.json");
+
+/// This release's seed as its file has it.
+pub fn seed_file() -> Json {
+    serde_json::from_str(SEED).expect("the seed is JSON")
+}
+
+/// The one of a list that has this name.
+pub fn named<'a>(list: &'a mut Json, name: &str) -> &'a mut Json {
+    list.as_array_mut().expect("a list").iter_mut().find(|x| x["name"] == name).unwrap_or_else(|| panic!("there is no {name}"))
+}
+
+/// The seed of a release before this one: without the kind `node_facts`, the field
+/// `memory_overcommit` of a node and the controller `records`, with another default for a
+/// workload's memory and another budget for `instances`. No release shipped it: it stands for the
+/// first that will.
+pub fn seed_before() -> Json {
+    let mut j = seed_file();
+    j["cluster_version"] = json!(0);
+    j["kinds"].as_array_mut().expect("kinds").retain(|k| k["name"] != "node_facts");
+    named(&mut j["kinds"], "node")["fields"].as_array_mut().expect("fields").retain(|f| f["name"] != "memory_overcommit");
+    let workload = named(&mut j["kinds"], "workload");
+    named(&mut workload["fields"], "memory")["default"] = json!("64Mi");
+    j["controllers"].as_array_mut().expect("controllers").retain(|c| c["name"] != "records");
+    named(&mut j["controllers"], "sessions")["writes"] = json!(["node_session"]);
+    let instances = named(&mut j["controllers"], "instances");
+    instances["budget"] = json!(10);
+    for c in j["controllers"].as_array_mut().expect("controllers") {
+        if let Some(reads) = c.get_mut("reads").and_then(Json::as_array_mut) {
+            reads.retain(|r| r["kind"] != "node_facts" && !(r["kind"] == "node" && r["field"] == "memory_overcommit"));
+        }
+    }
+    j
+}
+
+pub fn seed_of(j: &Json) -> Seed {
+    parse_seed(&j.to_string()).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// A store with admission open on it, and the token of an admin of the root.
+pub struct Rig<S> {
+    pub store: Arc<S>,
+    pub auth: Arc<Auth>,
+    pub token: String,
+    pub admission: Admission,
+}
+
+pub async fn rig<S: Store>(store: Arc<S>, dir: &Path, seed: Seed) -> Rig<S> {
+    std::fs::create_dir_all(dir).expect("a folder for the tokens");
+    let file = dir.join("tokens");
+    let token = add_token(&file, "ann", "admin", "root", "never", None).expect("a token");
+    let auth = Arc::new(Auth::open(&file).expect("the token file"));
+    let admission = Admission::open_with(Arc::clone(&store), Arc::clone(&auth), seed).await.expect("admission");
+    Rig { store, auth, token, admission }
+}
+
+impl<S: Store> Rig<S> {
+    /// Applies changes as the admin, and gives the answer.
+    pub async fn apply(&self, tenant: &str, changes: Json) -> Json {
+        let body = json!({"tenant": tenant, "changeset": {"changes": changes}}).to_string();
+        let (status, answer) = self.admission.apply(&self.token, body.as_bytes()).await;
+        assert_eq!(status, 200, "{body}: {answer}");
+        answer
+    }
+
+    pub async fn reader(&self) -> S::Reader {
+        self.store.read_latest(Budget { caller: Caller::System, millis: 10_000 }).await.expect("a reader")
+    }
+
+    /// The live object of a kind and name in a tenant.
+    pub async fn row(&self, tenant: &str, kind: &str, name: &str) -> Row {
+        let r = self.reader().await;
+        let c = Catalog::open(&r).expect("the catalog");
+        let t = c.tenant_id(tenant).expect("a read").expect("the tenant");
+        let k = c.kind_row(t, kind).expect("a read").expect("the kind");
+        c.find(t, k.id, name).expect("a read").unwrap_or_else(|| panic!("there is no {kind} {name} in {tenant}"))
+    }
+
+    pub async fn digest(&self) -> Hash {
+        self.reader().await.digest().expect("a digest")
+    }
+}

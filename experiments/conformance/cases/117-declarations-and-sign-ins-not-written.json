@@ -1,0 +1,14 @@
+{
+  "case": "declarations-and-sign-ins-not-written",
+  "invariant": "What a controller reads and writes is the release's to say, and a sign-in is recorded when a person signs in: a person's put of a controller's declaration is refused P0803, and of a sign_in P0408, by the root's admin too.",
+  "tags": ["core"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/plan", "outcome": "refused", "codes": ["P0803"], "body": {"tenant": "root", "changeset": {"changes": [{"op": "put", "kind": "controller", "name": "mine-{run}", "fields": {"writes": ["outcome"]}}]}}}],
+  "test": {
+    "method": "POST",
+    "path": "/v1/apply",
+    "body": {"tenant": "root", "changeset": {"changes": [{"op": "put", "kind": "sign_in", "name": "mine-{run}", "fields": {}}]}}
+  },
+  "expect": {"outcome": "refused", "codes": ["P0408"]}
+}

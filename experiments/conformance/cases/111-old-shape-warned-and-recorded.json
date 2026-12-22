@@ -1,0 +1,29 @@
+{
+  "case": "old-shape-warned-and-recorded",
+  "invariant": "Input converted from an older shape is accepted with a warning that names the object, and the object records the kind revision it was written in. The same input again writes nothing; the same values in the current shape are one write, and the object is then recorded in the current revision. An approval is not made of input in an older shape.",
+  "tags": ["kinds", "adr"],
+  "follows": "ADR 0002, decision 'A source behind a migration is told, not overridden': 'Input in an accepted older shape is converted forward through the stored migrations, with a warning, and recorded with the kind revision it was written in.'",
+  "known_failure": "the first build refuses input in the old shape (P0101 and P0103)",
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [{"id": 1, "name": "text", "type": {"base": "string", "max_len": 16}, "required": true, "effect": "live"}]}}]}}},
+    {"method": "GET", "path": "/v1/kinds", "save": "k1", "query": {"tenant": "{t:a}"}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [{"id": 1, "name": "body", "type": {"base": "string", "max_len": 16}, "required": true, "effect": "live"}], "migration": [{"step": "rename", "field": "text", "to": "body"}]}}]}}},
+    {"method": "GET", "path": "/v1/kinds", "save": "k2", "query": {"tenant": "{t:a}"}}],
+  "test": {
+    "method": "POST",
+    "path": "/v1/apply",
+    "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "note", "name": "n1", "fields": {"text": "old"}}]}}
+  },
+  "after": [
+    {"method": "GET", "path": "/v1/object", "save": "old", "query": {"tenant": "{t:a}", "kind": "note", "name": "n1"}},
+    {"method": "POST", "path": "/v1/apply", "save": "again", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "note", "name": "n1", "fields": {"text": "old"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "now", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "note", "name": "n1", "fields": {"body": "old"}}]}}},
+    {"method": "GET", "path": "/v1/object", "save": "new", "query": {"tenant": "{t:a}", "kind": "note", "name": "n1"}},
+    {"method": "POST", "path": "/v1/approve", "outcome": "refused", "codes": ["P0101", "P0103"], "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "note", "name": "n2", "fields": {"text": "old"}}]}}}],
+  "expect": {
+    "outcome": "accepted",
+    "objects": [{"tenant": "{t:a}", "kind": "note", "name": "n1", "fields": {"body": "old"}}],
+    "figures": [{"figure": "test.warnings", "contains": {"code": "W0802", "kind": "note", "object": "n1"}}, {"figure": "old.written_in", "equals": "$k1.kinds.name=note.id"}, {"figure": "again.unchanged", "equals": true}, {"figure": "again.warnings", "contains": {"code": "W0802", "object": "n1"}}, {"figure": "now.objects", "contains": {"op": "update", "name": "n1"}}, {"figure": "now.warnings", "absent": true}, {"figure": "new.written_in", "equals": "$k2.kinds.name=note.id"}]
+  }
+}

@@ -3,18 +3,27 @@
 #![forbid(unsafe_code)]
 
 pub mod codes;
+mod controller;
 mod kind;
+mod migrate;
+mod release;
 mod seed;
 mod types;
 mod value;
+mod written;
 
-pub use kind::{Convert, Converges, KIND_KIND, KindBad, KindDef, Writer, check_kind, kind_kind, migration_steps};
-pub use seed::{MustResolve, Seed, SeedKind, seed};
+pub use controller::{ANY_KIND, CONTROLLER, Check, Clock, Declaration, Due, DueForm, FieldRead, Observation, PathStep, ReadField, Runs};
+pub use kind::{Converges, KIND_KIND, KindBad, KindDef, PERSON_FIELDS, Writer, check_kind, kind_kind};
+pub use migrate::{FieldBad, Step, convert_value, describe_steps, forward, stated};
+use ng_model::Class;
+pub use release::carry;
+pub use seed::{MustResolve, NotBuilt, Seed, SeedController, SeedKind, parse_seed, seed};
 pub use types::{
     Bad, Effect, RefUse, SubField, Type, Unit, convert, describe, display, field_json, parse_field, parse_type, ref_paths, refs,
     same_type, type_json, valid_field_name, valid_name,
 };
 pub use value::{DecodeError, Value, decode, encode};
+pub use written::{WRITTEN, Written, insert_fields};
 
 /// The mistake of `checks/compile/wildcard`: a wildcard arm on each of the four enums the plan
 /// names. Clippy must refuse each one; without the feature the code is clean.

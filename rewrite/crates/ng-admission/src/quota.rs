@@ -5,9 +5,10 @@
 //! or a quota set below what its tenant already holds (Q0201). The rule follows the Go build's
 //! `admission/quota.go`. The root has no quota.
 
+use crate::eval::listed;
 use ng_authz::Catalog;
 use ng_kinds::Value;
-use ng_model::{Id, Page, Row, State};
+use ng_model::{Id, Row};
 
 /// A workload the changeset puts or retires in its tenant, with the memory it would hold.
 pub(crate) struct Workload {
@@ -59,19 +60,6 @@ fn int_field(c: &Catalog<'_>, row: &Row, name: &str) -> Result<i64, String> {
         }))
 }
 
-fn all(c: &Catalog<'_>, tenant: Id, kind: Id) -> Result<Vec<Row>, String> {
-    let mut out = Vec::new();
-    let mut after = None;
-    loop {
-        let p = c.reader().list(tenant, kind, Page { after: after.take(), limit: 0 }).map_err(|e| format!("the store's read failed: {e:?}"))?;
-        out.extend(p.items);
-        match p.next {
-            Some(n) => after = Some(n),
-            None => return Ok(out),
-        }
-    }
-}
-
 impl Tree<'_, '_> {
     fn quota_of(&self, row: &Row, tenants: bool) -> Result<i64, String> {
         if tenants && let Some(q) = self.quotas.iter().find(|q| q.id == row.id) {
@@ -85,8 +73,8 @@ impl Tree<'_, '_> {
     /// changes over the store.
     fn held(&self, y: Id, workloads: bool, tenants: bool) -> Result<Held, String> {
         let mut h = Held::default();
-        for o in all(self.c, y, self.wk)? {
-            if o.state != State::Live || y == self.t && workloads && self.wls.iter().any(|w| w.id == o.id) {
+        for o in listed(self.c, y, self.wk)? {
+            if y == self.t && workloads && self.wls.iter().any(|w| w.id == o.id) {
                 continue;
             }
             h.workloads = h.workloads.saturating_add(int_field(self.c, &o, "memory")?);
@@ -97,8 +85,8 @@ impl Tree<'_, '_> {
             }
         }
         let mut kids: Vec<(Id, i64, bool)> = Vec::new();
-        for k in all(self.c, y, self.c.tenant_kind)? {
-            if k.id == y || k.id == self.c.root || k.state != State::Live {
+        for k in listed(self.c, y, self.c.tenant_kind)? {
+            if k.id == y || k.id == self.c.root {
                 continue;
             }
             kids.push((k.id, self.quota_of(&k, tenants)?, true));
@@ -121,6 +109,17 @@ impl Tree<'_, '_> {
     }
 }
 
+/// The nearest tenant at or above `t` with a memory quota, and the quota.
+pub(crate) fn nearest(c: &Catalog<'_>, t: Id) -> Result<Option<(Id, i64)>, String> {
+    for y in c.chain(t)?.into_iter().take_while(|y| *y != c.root) {
+        let q = int_field(c, &c.get(y)?.ok_or("a tenant above is missing")?, "memory")?;
+        if q > 0 {
+            return Ok(Some((y, q)));
+        }
+    }
+    Ok(None)
+}
+
 /// Checks a changeset's memory in tenant `t`. A refusal gives the figures of the tenant whose
 /// quota it passes only when the actor may read that tenant (`Sight::tell`).
 pub(crate) fn check(
@@ -136,18 +135,7 @@ pub(crate) fn check(
         return Ok(out);
     }
     let tree = Tree { c, t, wk, wls, quotas };
-    let mut top = None;
-    for y in c.chain(t)? {
-        if y == c.root {
-            break;
-        }
-        let row = c.get(y)?.ok_or("a tenant above is missing")?;
-        let q = int_field(c, &row, "memory")?;
-        if q > 0 {
-            top = Some((y, q));
-            break;
-        }
-    }
+    let top = nearest(c, t)?;
     let mut refused = false;
     for q in quotas.iter().filter(|q| q.quota > 0) {
         let h = if q.insert { Held::default() } else { tree.held(q.id, false, false)? };

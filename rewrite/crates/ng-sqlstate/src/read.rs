@@ -200,16 +200,16 @@ fn begin(conn: Connection, pool: Arc<Pool>, at: Option<u64>, budget: Duration) -
     let interrupt = Mutex::new(Some(conn.get_interrupt_handle()));
     let mut reader = SqlReader {
         held: Arc::new(Held { conn: Mutex::new(Some(conn)), interrupt, pool }),
-        point: Point { index: Index(0), change: Index(0), time: 0, running: 0 },
+        point: Point { index: Index(0), change: Index(0), time: 0, running: 0, cluster_version: 0 },
         at: 0,
         deadline: Instant::now() + budget,
     };
     // An error drops the reader, which gives its connection back.
-    let (applied, change, time, running) = reader
+    let (applied, change, time, running, cluster_version) = reader
         .with(|c| {
             c.execute_batch("BEGIN").map_err(engine)?;
-            c.query_row("SELECT applied_index, change, time, running FROM meta WHERE one = 1", [], |r| {
-                Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
+            c.query_row("SELECT applied_index, change, time, running, cluster_version FROM meta WHERE one = 1", [], |r| {
+                Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, u32>(4)?))
             })
             .map_err(engine)
         })
@@ -219,14 +219,15 @@ fn begin(conn: Connection, pool: Arc<Pool>, at: Option<u64>, budget: Duration) -
         (None, a) => {
             let a = a.unwrap_or(0);
             reader.at = a as i64;
-            reader.point = Point { index: Index(a), change: Index(change as u64), time, running };
+            reader.point = Point { index: Index(a), change: Index(change as u64), time, running, cluster_version };
         }
         (Some(at), Some(a)) if at <= a => {
             reader.at = at as i64;
             reader.point = if at == a {
-                Point { index: Index(a), change: Index(change as u64), time, running }
+                Point { index: Index(a), change: Index(change as u64), time, running, cluster_version }
             } else {
-                reader.point_at(at).map_err(|e| OpenReadError::Engine(format!("{e:?}")))?
+                let p = reader.point_at(at).map_err(|e| OpenReadError::Engine(format!("{e:?}")))?;
+                Point { cluster_version, ..p }
             };
         }
         (Some(_), a) => return Err(OpenReadError::NotYet { applied: a }),
@@ -376,7 +377,7 @@ impl SqlReader {
             Ok((change, tr))
         })?;
         let (time, running) = tr.unwrap_or((0, 0));
-        Ok(Point { index: Index(at), change: Index(change.unwrap_or(0) as u64), time, running })
+        Ok(Point { index: Index(at), change: Index(change.unwrap_or(0) as u64), time, running, cluster_version: 0 })
     }
 
     fn rows(&self, sql: &str, p: impl rusqlite::Params) -> Result<Vec<Row>, ReadError> {

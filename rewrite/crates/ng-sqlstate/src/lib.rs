@@ -35,6 +35,9 @@ pub const RELEASE: u32 = if cfg!(feature = "next-release") { 2 } else { 1 };
 /// at a cluster version above `RELEASE`, or its log holds an entry that brings it to one or was
 /// written at one. A start is refused with it, and the applier halts with it.
 pub const STORE_NEWER: &str = "P0506";
+/// The code of a store too old for this release: a release carries the store of the one before it,
+/// and of no earlier one (ADR 0020).
+pub const STORE_OLDER: &str = "P0527";
 /// The layout of the state database.
 pub const FORMAT: i64 = 1;
 /// `replaced_at` and `until` of a row that is still current.

@@ -7,11 +7,12 @@
 //! own kind object, written by the bootstrap entry, names itself as its kind.
 
 use crate::codes;
-use crate::types::{Bad, Effect, SubField, Type, assign, carry_ids, field_json, parse_field, same_type};
+use crate::migrate::{Step, parse_steps, steps_json};
+use crate::types::{Bad, Effect, SubField, Type, assign, carry_ids, display, field_json, parse_field, same_type};
 use crate::value::{Value, decode, encode};
-use ng_model::{Class, FieldId, Fields};
+use ng_model::{Class, FieldId, Fields, Raw};
 use serde_json::{Map, Value as Json, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The name of the kind that describes kinds.
 pub const KIND_KIND: &str = "kind";
@@ -34,7 +35,28 @@ pub struct KindDef {
     /// Objects of the kind live only in the root tenant, and a reference to one resolves
     /// there from any tenant: the first build's rule standing in for offers.
     pub root_only: bool,
+    /// For a decision kind, the facts it copies from its target: "workload.image".
+    pub copies: Vec<String>,
+    /// The diagnoses declared on the kind (ADR 0017), as authored: each a code, a title, typed
+    /// facts, a message and help. Only a release declares them.
+    pub diagnoses: Vec<Json>,
+    /// The steps that made this revision from the one before (ADR 0002). Empty for a compatible
+    /// change.
+    pub migration: Vec<Step>,
+    /// How many incompatible changes back an input's shape may be.
+    pub accepts: u32,
+    /// What a field reads in an object that holds no value of it, where that is not the field's
+    /// default today: the default moved after the object was written.
+    pub unset: BTreeMap<FieldId, Value>,
 }
+
+/// The first identity of a field a person adds to a seed kind. The seed states identities below
+/// it, so a field a later release adds never takes a person's.
+pub const PERSON_FIELDS: u32 = 10_001;
+/// Identities stop here (ADR 0002).
+const MAX_FIELD: u32 = 1_000_000;
+/// The most incompatible changes back a kind may accept.
+const MAX_ACCEPTS: i64 = 16;
 
 // The kind kind's field identities.
 const F_CLASS: FieldId = FieldId(1);
@@ -42,13 +64,18 @@ const F_CONVERGES: FieldId = FieldId(2);
 const F_FIELDS: FieldId = FieldId(3);
 const F_NEXT: FieldId = FieldId(4);
 const F_ROOT_ONLY: FieldId = FieldId(5);
+const F_COPIES: FieldId = FieldId(6);
+const F_DIAGNOSES: FieldId = FieldId(7);
+const F_MIGRATION: FieldId = FieldId(8);
+const F_ACCEPTS: FieldId = FieldId(9);
+const F_UNSET: FieldId = FieldId(10);
 
 fn top(id: u32, name: &str, ty: Type, required: bool, default: Option<Value>) -> SubField {
     SubField { id: FieldId(id), name: name.to_owned(), ty, required, default, effect: Effect::Live, indexed: false }
 }
 
-/// The kind that describes kinds, as compiled code. Its field `fields` holds the field list in
-/// its definition form, as JSON text: the list's own shape is this code's, not a type's.
+/// The kind that describes kinds, as compiled code. Its fields `fields`, `diagnoses`,
+/// `migration` and `unset` hold JSON text: their shapes are this code's, not a type's.
 pub fn kind_kind() -> KindDef {
     let class = Type::Enum { values: vec!["declared".into(), "decision".into()] };
     let converges = Type::Enum { values: vec!["commit".into(), "controller".into()] };
@@ -61,9 +88,19 @@ pub fn kind_kind() -> KindDef {
             top(3, "fields", Type::Str { max_len: None }, true, None),
             top(4, "next_field", Type::Int { min: Some(0), max: None }, false, Some(Value::Int(0))),
             top(5, "root_only", Type::Bool, false, Some(Value::Bool(false))),
+            top(6, "copies", Type::List { elem: Box::new(Type::Str { max_len: None }) }, false, Some(Value::List(Vec::new()))),
+            top(7, "diagnoses", Type::Str { max_len: None }, false, Some(Value::Str("[]".into()))),
+            top(8, "migration", Type::Str { max_len: None }, false, Some(Value::Str("[]".into()))),
+            top(9, "accepts", Type::Int { min: Some(0), max: Some(MAX_ACCEPTS) }, false, Some(Value::Int(1))),
+            top(10, "unset", Type::Str { max_len: None }, false, Some(Value::Str("{}".into()))),
         ],
-        next_field: 5,
+        next_field: 10,
         root_only: false,
+        copies: Vec::new(),
+        diagnoses: Vec::new(),
+        migration: Vec::new(),
+        accepts: 1,
+        unset: BTreeMap::new(),
     }
 }
 
@@ -90,6 +127,26 @@ impl KindDef {
         self.fields.iter().find(|f| f.id == id)
     }
 
+    /// A field's value in an object: the stored one, else what the field reads unset.
+    pub fn read(&self, f: &SubField, stored: Option<&Raw>) -> Value {
+        match stored {
+            Some(raw) => decode(raw).unwrap_or(Value::Absent),
+            None => self.unset.get(&f.id).or(f.default.as_ref()).cloned().unwrap_or(Value::Absent),
+        }
+    }
+
+    fn unset_json(&self) -> Json {
+        let shown = |(id, v): (&FieldId, &Value)| Some((id.0.to_string(), display(&self.by_id(*id)?.ty, v)));
+        Json::Object(self.unset.iter().filter_map(shown).collect())
+    }
+
+    /// `unset` as stored: each value's own encoding in hex, since it may lie outside what the
+    /// field's type takes today.
+    fn unset_stored(&self) -> Json {
+        let hex = |v: &Value| encode(v).0.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        Json::Object(self.unset.iter().map(|(id, v)| (id.0.to_string(), Json::String(hex(v)))).collect())
+    }
+
     /// The field list in its definition form, with identities.
     pub fn fields_json(&self) -> Json {
         Json::Array(self.fields.iter().map(field_json).collect())
@@ -103,6 +160,11 @@ impl KindDef {
         m.insert(F_FIELDS, Value::Str(self.fields_json().to_string()));
         m.insert(F_NEXT, Value::Int(i64::from(self.next_field)));
         m.insert(F_ROOT_ONLY, Value::Bool(self.root_only));
+        m.insert(F_COPIES, Value::List(self.copies.iter().map(|c| Value::Str(c.clone())).collect()));
+        m.insert(F_DIAGNOSES, Value::Str(Json::Array(self.diagnoses.clone()).to_string()));
+        m.insert(F_MIGRATION, Value::Str(steps_json(&self.migration).to_string()));
+        m.insert(F_ACCEPTS, Value::Int(i64::from(self.accepts)));
+        m.insert(F_UNSET, Value::Str(self.unset_stored().to_string()));
         m
     }
 
@@ -113,11 +175,17 @@ impl KindDef {
 
     /// Reads a definition back from a kind object's fields.
     pub fn from_fields(f: &Fields) -> Result<KindDef, String> {
+        let own = kind_kind();
+        // A kind object written before a field of the kind kind existed reads its default.
         let get = |id: FieldId| -> Result<Value, String> {
             match f.get(&id) {
-                None => Ok(Value::Absent),
+                None => Ok(own.by_id(id).and_then(|s| s.default.clone()).unwrap_or(Value::Absent)),
                 Some(r) => decode(r).map_err(|e| format!("field {}: {}", id.0, e.0)),
             }
+        };
+        let json_of = |id: FieldId, what: &str| -> Result<Json, String> {
+            let Value::Str(text) = get(id)? else { return Err(format!("{what} is not text")) };
+            serde_json::from_str(&text).map_err(|e| format!("{what}: {e}"))
         };
         let class = match get(F_CLASS)? {
             Value::Str(s) if s == "declared" => Class::Declared,
@@ -127,8 +195,7 @@ impl KindDef {
             }
         };
         let converges = if get(F_CONVERGES)? == Value::Str("controller".into()) { Converges::Controller } else { Converges::Commit };
-        let Value::Str(text) = get(F_FIELDS)? else { return Err("fields is not text".into()) };
-        let list: Json = serde_json::from_str(&text).map_err(|e| format!("fields: {e}"))?;
+        let list = json_of(F_FIELDS, "fields")?;
         let items = list.as_array().ok_or("fields is not a list")?;
         let mut fields = Vec::new();
         for j in items {
@@ -140,7 +207,24 @@ impl KindDef {
         }
         let next_field = if let Value::Int(n) = get(F_NEXT)? { u32::try_from(n).map_err(|_| format!("next_field {n}"))? } else { 0 };
         let root_only = get(F_ROOT_ONLY)? == Value::Bool(true);
-        Ok(KindDef { class, converges, fields, next_field, root_only })
+        let mut copies = Vec::new();
+        if let Value::List(xs) = get(F_COPIES)? {
+            for x in xs {
+                let Value::Str(s) = x else { return Err("copies holds a value that is not text".into()) };
+                copies.push(s);
+            }
+        }
+        let diagnoses = json_of(F_DIAGNOSES, "diagnoses")?.as_array().ok_or("diagnoses is not a list")?.clone();
+        let migration = parse_steps(&json_of(F_MIGRATION, "migration")?).map_err(|b| format!("migration: {}", b.msg))?;
+        let accepts = if let Value::Int(n) = get(F_ACCEPTS)? { u32::try_from(n).map_err(|_| format!("accepts {n}"))? } else { 1 };
+        let mut unset = BTreeMap::new();
+        for (k, v) in json_of(F_UNSET, "unset")?.as_object().ok_or("unset is not a map")? {
+            let id = FieldId(k.parse().map_err(|_| format!("unset names the field {k:?}"))?);
+            let bytes = v.as_str().and_then(|h| (0..h.len()).step_by(2).map(|i| u8::from_str_radix(h.get(i..i + 2)?, 16).ok()).collect());
+            let raw = Raw(bytes.ok_or_else(|| format!("unset field {k} is not hex"))?);
+            unset.insert(id, decode(&raw).map_err(|e| format!("unset field {k}: {}", e.0))?);
+        }
+        Ok(KindDef { class, converges, fields, next_field, root_only, copies, diagnoses, migration, accepts, unset })
     }
 
     /// The definition as `/v1/kinds` shows it.
@@ -150,8 +234,21 @@ impl KindDef {
         m.insert("converges".into(), json!(converges_name(self.converges)));
         m.insert("fields".into(), self.fields_json());
         m.insert("next_field".into(), json!(self.next_field));
+        m.insert("accepts".into(), json!(self.accepts));
         if self.root_only {
             m.insert("root_only".into(), json!(true));
+        }
+        if !self.copies.is_empty() {
+            m.insert("copies".into(), json!(self.copies));
+        }
+        if !self.diagnoses.is_empty() {
+            m.insert("diagnoses".into(), json!(self.diagnoses));
+        }
+        if !self.migration.is_empty() {
+            m.insert("migration".into(), steps_json(&self.migration));
+        }
+        if !self.unset.is_empty() {
+            m.insert("unset".into(), self.unset_json());
         }
         m
     }
@@ -165,7 +262,7 @@ pub struct KindBad {
     pub msg: String,
 }
 
-fn kb(code: &'static str, field: &str, msg: String) -> KindBad {
+pub(crate) fn kb(code: &'static str, field: &str, msg: String) -> KindBad {
     KindBad { code, field: Some(field.to_owned()), msg }
 }
 
@@ -198,37 +295,44 @@ impl Writer<'_> {
     }
 }
 
-/// One step of a kind's migration: convert a field's values to its new type, or to the
-/// fallback where a value does not convert.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Convert {
-    pub field: String,
-    pub fallback: Json,
-}
-
-/// The convert steps a kind object's `migration` names; any other step is not built.
-pub fn migration_steps(authored: &Map<String, Json>) -> Result<Vec<Convert>, KindBad> {
-    let Some(list) = authored.get("migration") else { return Ok(Vec::new()) };
-    let Some(list) = list.as_array() else { return Err(kb(codes::TYPE, "migration", "migration is a list of steps".into())) };
-    let mut out = Vec::new();
-    for step in list {
-        let field = step.get("field").and_then(Json::as_str);
-        match (step.get("step").and_then(Json::as_str), field) {
-            (Some("convert"), Some(field)) => {
-                out.push(Convert { field: field.to_owned(), fallback: step.get("fallback").cloned().unwrap_or(Json::Null) })
+/// Every identity a definition's fields and their records' sub-fields hold.
+fn identities(fields: &[SubField]) -> Vec<u32> {
+    fn walk(j: &Json, out: &mut Vec<u32>) {
+        if let Some(e) = j.get("elem") {
+            walk(e, out);
+        }
+        for f in j.get("fields").and_then(Json::as_array).into_iter().flatten() {
+            out.extend(f.get("id").and_then(Json::as_u64).and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0));
+            if let Some(t) = f.get("type") {
+                walk(t, out);
             }
-            (Some(other), _) => return Err(kb(codes::NOT_BUILT, "migration", format!("the migration step {other:?} is not built in this release"))),
-            (None, _) => return Err(kb(codes::REQUIRED, "migration", "a migration step needs step and field".into())),
         }
     }
-    Ok(out)
+    let mut out = Vec::new();
+    walk(&json!({"fields": fields.iter().map(field_json).collect::<Vec<_>>()}), &mut out);
+    out
+}
+
+/// What a field reads in an object that holds no value of it, after a change from `old`: what it
+/// read before the change, kept only where the new default differs. A converted field's values
+/// are stored by the rewrite, so an object with none had none.
+pub(crate) fn still_reads(def: &mut KindDef, old: &KindDef, converted: &BTreeSet<FieldId>) {
+    for f in &def.fields {
+        let Some(o) = old.by_id(f.id) else { continue };
+        let was = if converted.contains(&f.id) { Value::Absent } else { old.read(o, None) };
+        if was != f.default.clone().unwrap_or(Value::Absent) {
+            def.unset.insert(f.id, was);
+        }
+    }
 }
 
 /// Checks a kind object as the kind that describes kinds would, and gives its definition:
 /// field identities from the previous revision by identity or name, new ones from
 /// `next_field`; every default converted to its stored form. A change from `prev` is allowed
 /// when every field keeps its type and no field is removed or added as required; a type
-/// change needs a convert step in the same kind object's migration (P0508 without one).
+/// change needs a convert step in the same kind object's migration (P0508 without one). The
+/// steps are stored on the new definition, and a rename made by an identity alone is stored as
+/// the step it is.
 pub fn check_kind(name: &str, authored: &Map<String, Json>, prev: Option<&KindDef>, who: Writer<'_>) -> Result<KindDef, Vec<KindBad>> {
     let person = who.is_person();
     if person && name == KIND_KIND {
@@ -239,7 +343,7 @@ pub fn check_kind(name: &str, authored: &Map<String, Json>, prev: Option<&KindDe
         }]);
     }
     let mut out = Vec::new();
-    const KEYS: &[&str] = &["class", "converges", "fields", "migration", "copies", "diagnoses"];
+    const KEYS: &[&str] = &["class", "converges", "fields", "migration", "copies", "diagnoses", "accepts"];
     for k in authored.keys().filter(|k| !KEYS.contains(&k.as_str())) {
         out.push(kb(codes::UNKNOWN, k, format!("the kind that describes kinds has no field {k:?}")));
     }
@@ -257,20 +361,47 @@ pub fn check_kind(name: &str, authored: &Map<String, Json>, prev: Option<&KindDe
         Some("controller") => Converges::Controller,
         Some(c) => return Err(vec![kb(codes::ENUM, "converges", format!("converges is commit or controller, got {c:?}"))]),
     };
-    for k in ["copies", "diagnoses"] {
-        if authored.get(k).and_then(Json::as_array).is_some_and(|a| !a.is_empty()) {
-            out.push(kb(codes::NOT_BUILT, k, format!("{k} is not built in this release")));
+    let mut copies = Vec::new();
+    let mut diagnoses = Vec::new();
+    if person {
+        // A person's change to a seed kind leaves what the release declared there, stated or not.
+        if let Some(p) = prev {
+            copies.clone_from(&p.copies);
+            diagnoses.clone_from(&p.diagnoses);
         }
+        for (k, has) in [("copies", json!(copies)), ("diagnoses", json!(diagnoses))] {
+            if authored.get(k).is_some_and(|a| *a != has && *a != json!([])) {
+                out.push(kb(codes::NOT_BUILT, k, format!("{k} is not built in this release for a kind a person declares")));
+            }
+        }
+    } else {
+        let list = |k: &str| authored.get(k).and_then(Json::as_array).cloned().unwrap_or_default();
+        copies = list("copies").iter().filter_map(|c| c.as_str().map(str::to_owned)).collect();
+        diagnoses = list("diagnoses");
     }
-    // A migration's convert steps: each names a field whose type may change, its objects
-    // rewritten by admission. No other step is built.
-    let converts: Vec<String> = match migration_steps(authored) {
-        Ok(steps) => steps.into_iter().map(|s| s.field).collect(),
+    let accepts = match authored.get("accepts") {
+        None | Some(Json::Null) => 1,
+        Some(n) => match n.as_i64().filter(|n| (0..=MAX_ACCEPTS).contains(n)).and_then(|n| u32::try_from(n).ok()) {
+            Some(n) => n,
+            None => {
+                out.push(kb(codes::RANGE, "accepts", format!("accepts is how many incompatible changes back an input's shape may be, 0 to {MAX_ACCEPTS}, got {n}")));
+                1
+            }
+        },
+    };
+    // Steps equal to the stored ones are those that made `prev`, read with the kind and put
+    // back: they are not run again.
+    let mut steps = match parse_steps(authored.get("migration").unwrap_or(&Json::Null)) {
+        Ok(steps) if prev.is_some_and(|p| p.migration == steps) => Vec::new(),
+        Ok(steps) => steps,
         Err(b) => {
             out.push(b);
             Vec::new()
         }
     };
+    if prev.is_none() && !steps.is_empty() {
+        out.push(kb(codes::STEP, "migration", "a new kind has no objects to migrate: declare it without steps".into()));
+    }
     let Some(list) = authored.get("fields").and_then(Json::as_array) else {
         out.push(kb(codes::REQUIRED, "fields", "fields must be a list of fields".into()));
         return Err(out);
@@ -316,16 +447,24 @@ pub fn check_kind(name: &str, authored: &Map<String, Json>, prev: Option<&KindDe
             }
         }
     }
+    let renamed_from = |name: &str| {
+        steps.iter().find_map(|s| match s {
+            Step::Rename { field, to } if to == name => Some(field.as_str()),
+            Step::Rename { .. } | Step::Convert { .. } => None,
+        })
+    };
+    let converts: Vec<&str> = steps.iter().filter_map(|s| s.converts()).collect();
     let mut next = prev.map_or(0, |p| p.next_field);
     let mut matched: Vec<FieldId> = Vec::new();
     for (id, f) in fields.iter_mut() {
-        let old = prev.and_then(|p| match *id {
-            Some(i) => p.by_id(FieldId(i)),
-            None => p.field(&f.name),
+        let old = prev.and_then(|p| match (*id, renamed_from(&f.name)) {
+            (Some(i), _) => p.by_id(FieldId(i)),
+            (None, Some(from)) => p.field(from),
+            (None, None) => p.field(&f.name),
         });
         match old {
             Some(o) => {
-                if !same_type(&f.ty, &o.ty) && !converts.contains(&f.name) {
+                if !same_type(&f.ty, &o.ty) && !converts.contains(&f.name.as_str()) {
                     out.push(kb(codes::FIELD_TYPE, &f.name, "the field's type changed, and a type change needs a migration step".into()));
                 }
                 carry_ids(&mut f.ty, &o.ty);
@@ -335,7 +474,7 @@ pub fn check_kind(name: &str, authored: &Map<String, Json>, prev: Option<&KindDe
                     && f.default == o.default
                     && f.effect == o.effect
                     && f.indexed == o.indexed
-                    && !converts.contains(&o.name);
+                    && !converts.contains(&o.name.as_str());
                 if !same && seeded.contains(&o.name.as_str()) {
                     out.push(seed_field(name, &o.name, o.id.0, "changes its name, type, constraints, default, requiredness, effect or index, or gives it a step"));
                 }
@@ -356,8 +495,7 @@ pub fn check_kind(name: &str, authored: &Map<String, Json>, prev: Option<&KindDe
                     next = next.max(i);
                     f.id = FieldId(i);
                 } else {
-                    next += 1;
-                    f.id = FieldId(next);
+                    f.id = FieldId(0);
                 }
             }
         }
@@ -370,14 +508,63 @@ pub fn check_kind(name: &str, authored: &Map<String, Json>, prev: Option<&KindDe
             }
         }
     }
+    if let Some(p) = prev {
+        crate::migrate::check_steps(&steps, p, &fields.iter().map(|(_, f)| f.clone()).collect::<Vec<_>>(), &mut out);
+    }
     if !out.is_empty() {
         return Err(out);
     }
     let mut fields: Vec<SubField> = fields.into_iter().map(|(_, f)| f).collect();
+    // Identities a definition states are kept, each once; the rest are drawn above every one
+    // ever given. One stated that the kind gave before, to something else, is refused.
+    let stated = identities(&fields);
+    let held: BTreeSet<u32> = prev.map(|p| identities(&p.fields).into_iter().collect()).unwrap_or_default();
+    let mut once = BTreeSet::new();
+    for i in stated {
+        if !once.insert(i) || i > MAX_FIELD {
+            return Err(vec![kb(codes::TWICE, "fields", format!("the identity {i} is given twice, or is above {MAX_FIELD}"))]);
+        }
+        if let Some(p) = prev
+            && !held.contains(&i)
+            && i <= p.next_field
+        {
+            return Err(vec![kb(codes::UNKNOWN, "fields", format!("the kind has no field with identity {i}"))]);
+        }
+        next = next.max(i);
+    }
+    if let Writer::Person { seed: Some(_) } = &who {
+        next = next.max(PERSON_FIELDS - 1);
+    }
+    for f in fields.iter_mut().filter(|f| f.id.0 == 0) {
+        next += 1;
+        f.id = FieldId(next);
+    }
     for f in fields.iter_mut() {
         assign(&mut f.ty, &mut next);
     }
-    Ok(KindDef { class, converges, fields, next_field: next, root_only: prev.is_some_and(|p| p.root_only) })
+    if next > MAX_FIELD {
+        return Err(vec![kb(codes::RANGE, "fields", format!("the kind has used every field identity up to {MAX_FIELD}"))]);
+    }
+    let mut converted = BTreeSet::new();
+    if let Some(p) = prev {
+        converted.extend(steps.iter().filter_map(|s| s.converts()).filter_map(|n| fields.iter().find(|f| f.name == n)).map(|f| f.id));
+        for (o, f) in p.fields.iter().filter_map(|o| Some((o, fields.iter().find(|f| f.id == o.id)?))) {
+            let step = Step::Rename { field: o.name.clone(), to: f.name.clone() };
+            if o.name != f.name && !steps.contains(&step) {
+                steps.push(step);
+            }
+        }
+    }
+    let root_only = prev.is_some_and(|p| p.root_only);
+    let mut def = KindDef { class, converges, fields, next_field: next, root_only, copies, diagnoses, migration: steps, accepts, unset: BTreeMap::new() };
+    if let Some(p) = prev {
+        still_reads(&mut def, p, &converted);
+        // A put that changes nothing leaves the steps that made the revision it repeats.
+        if def.migration.is_empty() && (KindDef { migration: p.migration.clone(), ..def.clone() }) == *p {
+            def.migration.clone_from(&p.migration);
+        }
+    }
+    Ok(def)
 }
 
 #[cfg(test)]

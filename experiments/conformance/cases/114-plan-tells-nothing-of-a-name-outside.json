@@ -1,0 +1,27 @@
+{
+  "case": "plan-tells-nothing-of-a-name-outside",
+  "invariant": "A plan's answer about a reference that leaves the caller's tenants is the same whether the name is missing or exists: a tenant's plan of a route gives equal references and an equal diff hash before and after the root makes the gateway it names. The root's own plan tells the two apart.",
+  "tags": ["tenants", "plan", "adr"],
+  "follows": "ADR 0022, decision 'Whether an object exists in a tenant above': 'a plan answers every such reference it cannot confirm with one line, the same bytes in every case, that it resolves if the object exists and is offered.'",
+  "known_failure": "the first build refuses the tenant's plan at once when the gateway is missing (R0206), so a plan says whether the root has made it",
+  "tenants": ["a"],
+  "setup": [
+    {"token": {"name": "alice", "tenant": "{t:a}", "role": "admin"}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37", "ports": [{"port": 8080}]}}]}}},
+    {"method": "POST", "path": "/v1/plan", "save": "missing", "as": "alice", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "route", "name": "api", "fields": {"host": "api.{run}.example.com", "to": "api", "port": 8080, "who": "public", "gateway": "edge-{run}"}}]}}},
+    {"method": "POST", "path": "/v1/plan", "save": "root_missing", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "route", "name": "api", "fields": {"host": "api.{run}.example.com", "to": "api", "port": 8080, "who": "public", "gateway": "edge-{run}"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "gw", "body": {"tenant": "root", "changeset": {"changes": [{"op": "put", "kind": "gateway", "name": "edge-{run}", "fields": {"node": "fake-{run}", "address": "192.0.2.10"}}]}}}],
+  "test": {
+    "method": "POST",
+    "path": "/v1/plan",
+    "as": "alice",
+    "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "route", "name": "api", "fields": {"host": "api.{run}.example.com", "to": "api", "port": 8080, "who": "public", "gateway": "edge-{run}"}}]}}
+  },
+  "after": [
+    {"method": "POST", "path": "/v1/plan", "save": "root_there", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "route", "name": "api", "fields": {"host": "api.{run}.example.com", "to": "api", "port": 8080, "who": "public", "gateway": "edge-{run}"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [{"op": "delete", "kind": "gateway", "name": "edge-{run}"}]}}}],
+  "expect": {
+    "outcome": "accepted",
+    "figures": [{"figure": "test.references", "equals": "$missing.references"}, {"figure": "test.diff_hash", "equals": "$missing.diff_hash"}, {"figure": "test.objects", "equals": "$missing.objects"}, {"figure": "test.references", "contains": {"field": "gateway", "target": "edge-{run}", "withheld": true}}, {"figure": "test.references.field=gateway.id", "absent": true}, {"figure": "root_missing.references", "contains": {"field": "gateway", "state": "unresolved"}}, {"figure": "root_there.references", "contains": {"field": "gateway", "state": "resolved", "id": "$gw.objects.name=edge-{run}.id"}}]
+  }
+}

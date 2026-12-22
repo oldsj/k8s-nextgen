@@ -1,0 +1,25 @@
+{
+  "case": "old-shape-as-far-back-as-accepted",
+  "invariant": "A kind accepts input one incompatible change back and no further unless it says so: after two renames the newest older shape is accepted and the one before it is refused with the current shape's codes, and once the kind accepts two changes back that input is carried through both.",
+  "tags": ["kinds", "adr"],
+  "follows": "ADR 0002, decision 'A source behind a migration is told, not overridden': 'A kind accepts one incompatible change back unless its field accepts says otherwise, from 0 to 100.'",
+  "known_failure": "the first build refuses input in any older shape (P0101 and P0103), and a kind has no field accepts",
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [{"id": 1, "name": "text", "type": {"base": "string", "max_len": 16}, "required": true, "effect": "live"}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [{"id": 1, "name": "body", "type": {"base": "string", "max_len": 16}, "required": true, "effect": "live"}], "migration": [{"step": "rename", "field": "text", "to": "body"}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [{"id": 1, "name": "words", "type": {"base": "string", "max_len": 16}, "required": true, "effect": "live"}], "migration": [{"step": "rename", "field": "body", "to": "words"}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "note", "name": "n1", "fields": {"body": "one back"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "outcome": "refused", "codes": ["P0101", "P0103"], "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "note", "name": "n2", "fields": {"text": "two back"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [{"id": 1, "name": "words", "type": {"base": "string", "max_len": 16}, "required": true, "effect": "live"}], "accepts": 2}}]}}}],
+  "test": {
+    "method": "POST",
+    "path": "/v1/apply",
+    "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "note", "name": "n2", "fields": {"text": "two back"}}]}}
+  },
+  "expect": {
+    "outcome": "accepted",
+    "objects": [{"tenant": "{t:a}", "kind": "note", "name": "n1", "fields": {"words": "one back"}}, {"tenant": "{t:a}", "kind": "note", "name": "n2", "fields": {"words": "two back"}}],
+    "figures": [{"figure": "test.warnings", "contains": {"code": "W0802", "object": "n2"}}]
+  }
+}

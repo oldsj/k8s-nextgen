@@ -86,11 +86,12 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// Whether an entry is a person's write: a changeset or an approval.
+/// Whether an entry is a person's write: a changeset or an approval, which is a decision no
+/// controller's declaration stands behind.
 fn written(body: &Body) -> bool {
     match body {
         Body::Changeset { .. } => true,
-        Body::Decision { reason, .. } => reason == "approval",
+        Body::Decision { reason, declared, .. } => reason == "approval" && *declared == 0,
         Body::Bootstrap { .. } | Body::Finalize { .. } => false,
     }
 }
@@ -449,7 +450,7 @@ impl Reads {
                     }
                     let def = c.def(&k)?;
                     let mut m = def.to_json();
-                    m.insert("id".into(), json!(c.kind_rev_text(&k)));
+                    m.insert("id".into(), json!(Catalog::kind_rev_text(k.id, k.rev)));
                     m.insert("kind_id".into(), json!(id_text(k.id)));
                     m.insert("name".into(), json!(k.name));
                     m.insert("tenant".into(), json!(c.tenant_path(tenant)?));

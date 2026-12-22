@@ -13,7 +13,7 @@
 //! the turn, decision budgets, the levels in `/v1/usage`.
 
 use ng_authz::Catalog;
-use ng_kinds::{Value, decode};
+use ng_kinds::{Value, WRITTEN, decode};
 use ng_model::{Body, Change, FieldId, Id, Index, Op, Page, Verdict};
 use std::collections::{BTreeMap, HashMap};
 
@@ -86,16 +86,23 @@ pub(crate) fn always_admitted(tenant: Id, tenant_kind: Id, budget_field: Option<
     !rows.is_empty()
         && rows.iter().all(|r| match r.op {
             Op::Retire | Op::Tombstone => true,
-            Op::Update => r.kind == tenant_kind && r.id != tenant && !r.fields.is_empty() && r.fields.iter().all(|f| Some(*f) == budget_field),
+            // A budget set for the first time also leaves the object's list of defaulted fields.
+            Op::Update => {
+                r.kind == tenant_kind
+                    && r.id != tenant
+                    && r.fields.iter().any(|f| Some(*f) == budget_field)
+                    && r.fields.iter().all(|f| Some(*f) == budget_field || *f == WRITTEN)
+            }
             Op::Insert => false,
         })
 }
 
-/// Whether an entry is charged: a person's changeset or approval.
+/// Whether an entry is charged: a person's changeset or approval, which is a decision no
+/// controller's declaration stands behind.
 fn charged(body: &Body) -> bool {
     match body {
         Body::Changeset { .. } => true,
-        Body::Decision { reason, .. } => reason == "approval",
+        Body::Decision { reason, declared, .. } => reason == "approval" && *declared == 0,
         Body::Bootstrap { .. } | Body::Finalize { .. } => false,
     }
 }

@@ -274,6 +274,15 @@ pub struct Request {
     pub reply: Vec<u8>,
 }
 
+/// One object a decision was decided from, at the revision read; 0 for an object that was not
+/// there. Admission refuses the decision when it is at another by then (D0101).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Read {
+    pub id: Id,
+    pub rev: u64,
+}
+
 /// An entry's body: a changeset's identity and canonical diff hash, a decision's target and
 /// reason, the bootstrap, or a finalize.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -293,6 +302,10 @@ pub enum Body {
         target: Option<Id>,
         reason: String,
         read_at: Index,
+        /// What a controller decided it from. Empty for an approval and for enrolment.
+        reads: Vec<Read>,
+        /// The revision of the controller's declaration it ran under (ADR 0030); 0 for none.
+        declared: u64,
     },
     Finalize {
         from: u32,
@@ -408,6 +421,9 @@ pub struct Point {
     pub change: Index,
     pub time: i64,
     pub running: i64,
+    /// The cluster version the store was at when it was opened to read, at an earlier index too
+    /// (ADR 0020): what the bootstrap entry gave, or the last finalize. 0 in an empty store.
+    pub cluster_version: u32,
 }
 
 /// A page to read.

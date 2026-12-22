@@ -6,7 +6,7 @@ It rests on three spikes ([spike-rust-store.md](../docs/research/spike-rust-stor
 
 - **Every script runs on a Linux machine it is given.** Scripts are bash, refuse a flag they do not know, refuse to run without the binaries they are given by name, end a step that does not return with a failure, compare named figures and never a word in a page, and end in one line that says PASS or FAIL. Binaries refuse unknown flags too.
 - **A break is a Cargo feature,** off in every default build, and so is a pause point (the process waits at a named point so a script can kill it there). A binary prints the ones it was built with at start.
-- **The gate runs at every hand-back:** `rewrite/check-all.sh`, which runs `gate.sh` (build with `--locked`, Clippy with the denied lints, `checks/deps.sh`, `cargo deny`, `checks/compile.sh`, `cargo test`), then `scripts/tls.sh` against `ngd` as it ships, then the contract cases against a test build of it with a plain listener, in memory, on disk, and with a kill before every write.
+- **The gate runs at every hand-back:** `rewrite/check-all.sh`, which runs `gate.sh` (build with `--locked`, Clippy with the denied lints, `checks/deps.sh`, `cargo deny`, `checks/compile.sh`, `cargo test`, `tests/core/core.sh`), then `scripts/tls.sh` against `ngd` as it ships, then the contract cases against a test build of it with a plain listener, in memory, on disk, and with a kill before every write.
 
 ## The crates
 
@@ -75,9 +75,11 @@ pub struct Request { pub actor: Id, pub id: Id, pub content: Hash, pub reply: Ve
 pub enum Body {
     Bootstrap { cluster_version: u32 },
     Changeset { id: Id, agent: Option<Id>, diff: Hash, changes: u32 },
-    Decision { id: Id, target: Option<Id>, reason: String, read_at: Index },
+    // reads: what it was decided from; declared: the revision of its controller's declaration
+    Decision { id: Id, target: Option<Id>, reason: String, read_at: Index, reads: Vec<Read>, declared: u64 },
     Finalize { from: u32, to: u32 },
 }
+pub struct Read { pub id: Id, pub rev: u64 }   // rev 0: it was not there
 pub struct Proposal {
     pub base: Option<Index>,  // the read point's `change` it was evaluated at; None only for the bootstrap and the store's tools
     pub generation: Gen, pub tenant: Id, pub actor: Id,   // the tenant is the one charged
@@ -94,7 +96,7 @@ pub struct Row {
 pub struct RefRow { pub from: Id, pub field: FieldId, pub r: Ref, pub since: Index }
 pub struct RequestRow { pub content: Hash, pub index: Index, pub reply: Vec<u8> }
 pub struct EntryRow { pub index: Index, pub time: i64, pub running: i64, pub tenant: Id, pub actor: Id, pub body: Body, pub verdict: Verdict, pub bytes: u32, pub request: Option<Id> }
-pub struct Point { pub index: Index, pub change: Index, pub time: i64, pub running: i64 }  // change: the last entry Applied
+pub struct Point { pub index: Index, pub change: Index, pub time: i64, pub running: i64, pub cluster_version: u32 }  // change: the last entry Applied
 pub struct Page { pub after: Option<Vec<u8>>, pub limit: u32 }   // an opaque position on name and identity
 pub struct Paged<T> { pub items: Vec<T>, pub next: Option<Vec<u8>> }
 pub struct Change { pub index: Index, pub op: Op, pub id: Id, pub tenant: Id, pub kind: Id, pub fields: Vec<FieldId> }
@@ -233,7 +235,7 @@ Three members run under faults on one machine added these rules. Each came from 
 - **A voter that lost its log is not caught up under its old id.** `openraft` 0.10.2 keeps what the leader knew that member held and does not send older entries again unless `allow_log_reversion` is set, which adds no safety check: with three voters, a voter that lost its log and votes again can lose a committed entry. The setting stays off. The member applies nothing and says so in its status and log after 3 s; the way back is a replace under a new id (a learner added, the voters replaced). A build with debug assertions would panic the leader at this point; the binaries are release builds.
 - **Reads through the check.** `GET /latest` answers only after the member has confirmed it still leads; a member that does not lead answers 421, naming the leader and the address the members reach it at.
 - **Written, never run:** `fault-three.sh --hosts A,B,C`, the same steps on three machines over ssh, for PLAN.md's M3.
-- **Left open:** a start does not yet refuse a store more than one release behind (ADR 0020). A follower one release behind refuses a snapshot a later release stamped before the finalize, so it cannot catch up through one (by reading; M3). A member that installs a snapshot the later release made, before the finalize, has nothing the release before can start from: its log begins above any older snapshot. Its status then names no `rollback_from`, and going back means a new member (by reading; M3).
+- **Left open:** a start refuses a store more than one release behind (P0527, ADR 0020), read from its database, its snapshots and its log's last entry; with one release so far, only a unit test and admission's own check have met it. A follower one release behind refuses a snapshot a later release stamped before the finalize, so it cannot catch up through one (by reading; M3). A member that installs a snapshot the later release made, before the finalize, has nothing the release before can start from: its log begins above any older snapshot. Its status then names no `rollback_from`, and going back means a new member (by reading; M3).
 
 ## openraft
 

@@ -20,24 +20,12 @@
 //! Retirements are written in one entry and the rest in the next, so a person removed and
 //! added again under one name is never two live actors of one name in one entry.
 
-use crate::{Fresh, field_values};
+use crate::Fresh;
+use crate::eval::listed;
 use ng_authz::{Catalog, Line, grant_name, id_text, parse_id};
-use ng_kinds::{Value, decode, encode};
-use ng_model::{Body, Fields, Gen, Id, Op, Page, Proposal, Row, RowOp, State};
+use ng_kinds::{Value, decode, encode, insert_fields};
+use ng_model::{Body, Fields, Gen, Id, Op, Proposal, Row, RowOp, State};
 use std::collections::{BTreeMap, BTreeSet};
-
-fn all(c: &Catalog<'_>, tenant: Id, kind: Id) -> Result<Vec<Row>, String> {
-    let mut out = Vec::new();
-    let mut after = None;
-    loop {
-        let p = c.reader().list(tenant, kind, Page { after: after.take(), limit: 0 }).map_err(|e| format!("the store's read failed: {e:?}"))?;
-        out.extend(p.items.into_iter().filter(|r| r.state == State::Live));
-        match p.next {
-            Some(n) => after = Some(n),
-            None => return Ok(out),
-        }
-    }
-}
 
 fn text(def: &ng_kinds::KindDef, row: &Row, name: &str) -> Option<String> {
     let f = def.field(name)?;
@@ -107,7 +95,7 @@ pub(crate) fn next(c: &Catalog<'_>, lines: &[Line], ms: i64) -> Result<Next, Str
         }
     }
     let actors: Vec<Row> =
-        all(c, c.root, ak.id)?.into_iter().filter(|a| matches!(text(&adef, a, "type").as_deref(), Some("person" | "agent"))).collect();
+        listed(c, c.root, ak.id)?.into_iter().filter(|a| matches!(text(&adef, a, "type").as_deref(), Some("person" | "agent"))).collect();
     let held: BTreeMap<Id, BTreeMap<String, Value>> = actors.iter().map(|a| (a.id, bindings(&adef, a))).collect();
     let mut waiting = false;
     let mut notes = Vec::new();
@@ -137,7 +125,7 @@ pub(crate) fn next(c: &Catalog<'_>, lines: &[Line], ms: i64) -> Result<Next, Str
             (None, None) => waiting = true,
         }
     }
-    let grants = all(c, c.root, gk.id)?;
+    let grants = listed(c, c.root, gk.id)?;
 
     // Retirements first: grants no line calls for, then actors no line names.
     let mut rows = Vec::new();
@@ -157,7 +145,7 @@ pub(crate) fn next(c: &Catalog<'_>, lines: &[Line], ms: i64) -> Result<Next, Str
         generation: Gen(1),
         tenant: c.root,
         actor: release,
-        body: Body::Decision { id: crate::Ids::fresh(ids), target: None, reason: "enrol".into(), read_at: c.reader().point().index },
+        body: Body::Decision { id: crate::Ids::fresh(ids), target: None, reason: "enrol".into(), read_at: c.reader().point().index, reads: Vec::new(), declared: 0 },
         request: None,
         rows,
         refs: Vec::new(),
@@ -209,7 +197,7 @@ pub(crate) fn next(c: &Catalog<'_>, lines: &[Line], ms: i64) -> Result<Next, Str
         if let Some(p) = of {
             values.push(("for", Value::Str(id_text(*p))));
         }
-        let set = field_values(&adef, &values);
+        let set = insert_fields(&adef, &values);
         rows.push(RowOp {
             op: Op::Insert,
             id: *id,
@@ -231,7 +219,7 @@ pub(crate) fn next(c: &Catalog<'_>, lines: &[Line], ms: i64) -> Result<Next, Str
         if have.contains(name.as_str()) || c.get(*actor)?.is_some_and(|a| a.state != State::Live) {
             continue;
         }
-        let set = field_values(
+        let set = insert_fields(
             &gdef,
             &[("actor", Value::Str(id_text(*actor))), ("tenant", Value::Str(id_text(*tenant))), ("role", Value::Str((*role).into()))],
         );

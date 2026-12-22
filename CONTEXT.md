@@ -390,7 +390,7 @@ One message of the node protocol, at most 1 MiB. What is larger, a declared file
 _Avoid_: Packet, chunk, page (that is a list's)
 
 **Withheld**:
-Said of an item the control plane leaves out of a node's assignment set because it rests on a fact the node did not publish; the object that was left out says why. A list's answer also says withheld, of rows the asking token may not read.
+Said of an item the control plane leaves out of a node's assignment set because it rests on a fact the node did not publish; the object that was left out says why. A list's answer also says withheld, of rows the asking token may not read, and a plan says it of a reference to a name in a tenant that token may not read, whether or not the name exists.
 _Avoid_: Dropped, skipped, throttled
 
 **Placement generation**:

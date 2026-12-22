@@ -1,0 +1,43 @@
+# The core's rules that no request reaches, tested through admission's own functions on the memory
+# store: a controller's decision, and what a release brings to an older store. A package of its own
+# because `ng-admission` may name no store crate, its tests included (checks/deps.sh). core.sh runs
+# it with the workspace's lock file and target folder.
+[package]
+name = "core-tests"
+edition = "2024"
+version = "0.0.0"
+publish = false
+
+[workspace]
+
+[lints.clippy]
+wildcard_enum_match_arm = "deny"
+
+[lib]
+path = "lib.rs"
+
+[[test]]
+name = "core"
+path = "core.rs"
+
+[[bin]]
+name = "make-store"
+path = "make_store.rs"
+
+[dependencies]
+ng-model = { path = "../../crates/ng-model" }
+ng-storeapi = { path = "../../crates/ng-storeapi" }
+ng-kinds = { path = "../../crates/ng-kinds" }
+ng-authz = { path = "../../crates/ng-authz" }
+ng-admission = { path = "../../crates/ng-admission" }
+ng-member = { path = "../../crates/ng-member" }
+serde_json = "=1.0.157"
+tokio = { version = "=1.54.2", features = ["rt-multi-thread", "macros"] }
+
+[dev-dependencies]
+ng-memstore = { path = "../../crates/ng-memstore" }
+ng-sqlstate = { path = "../../crates/ng-sqlstate" }
+
+[features]
+# A4's one break: the objects a decision was decided from are not looked at again.
+break-readset = ["ng-admission/break-readset"]

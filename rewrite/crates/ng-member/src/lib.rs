@@ -29,9 +29,9 @@ mod sm;
 mod types;
 
 use logstore::{Cut, LogStore};
-use ng_model::{Budget, Committed, Index, Proposal};
+use ng_model::{Body, Budget, Committed, Index, Proposal};
 use ng_seglog::EntryKind;
-use ng_sqlstate::{Db, DbError, OpenReadError, RELEASE, Readers, STORE_NEWER, SqlReader};
+use ng_sqlstate::{Db, DbError, OpenReadError, RELEASE, Readers, STORE_NEWER, STORE_OLDER, SqlReader};
 use ng_storeapi::{Reader, Store, StoreError};
 use openraft::async_runtime::WatchReceiver;
 use openraft::error::{LinearizableReadError, RaftError};
@@ -148,6 +148,9 @@ pub enum StartRefusal {
     /// `what` is at a cluster version above this release (ADR 0020): the state database, a
     /// snapshot, or the log's last normal entry.
     StoreNewer { what: String, version: u32 },
+    /// The store is more than one cluster version below this release, which carries only the
+    /// store of the release before it (ADR 0020).
+    StoreOlder { version: u32 },
     /// The database must be rebuilt, the log starts above index 0, and no snapshot the log
     /// reaches back to passed its test.
     NoSnapshot { first: u64, why: String },
@@ -175,6 +178,7 @@ impl StartRefusal {
             | StartRefusal::LogEndsEarly { .. }
             | StartRefusal::ChainDiffers { .. }
             | StartRefusal::StoreNewer { .. }
+            | StartRefusal::StoreOlder { .. }
             | StartRefusal::NoSnapshot { .. }
             | StartRefusal::Io(_)
             | StartRefusal::Database(_)
@@ -205,6 +209,9 @@ impl fmt::Display for StartRefusal {
             }
             StartRefusal::StoreNewer { what, version } => {
                 write!(f, "{STORE_NEWER}: {what} is at cluster version {version}, above this release, {RELEASE}: start release {version} or later")
+            }
+            StartRefusal::StoreOlder { version } => {
+                write!(f, "{STORE_OLDER}: the store is at cluster version {version}, more than one below this release, {RELEASE}: start release {} first", version + 1)
             }
             StartRefusal::Io(e) => write!(f, "{e}"),
             StartRefusal::Database(e) => write!(f, "the state database: {e}"),
@@ -420,8 +427,22 @@ fn last_stamp(l: &ng_seglog::Loaded) -> Result<Stamp, StartRefusal> {
     if version > RELEASE {
         return Err(StartRefusal::StoreNewer { what: format!("the log's entry {}", l.first + n as u64), version });
     }
-    let (time, running) = ng_sqlstate::payload::stamp_of(&p).map_err(damage)?;
-    Ok(Stamp { time, running, version })
+    let st = ng_sqlstate::payload::decode(&p).map_err(damage)?;
+    // The entry may be the one that moves the version.
+    let at = match st.proposal.body {
+        Body::Bootstrap { cluster_version: to } | Body::Finalize { to, .. } => version.max(to),
+        Body::Changeset { .. } | Body::Decision { .. } => version,
+    };
+    if too_old(at, RELEASE) {
+        return Err(StartRefusal::StoreOlder { version: at });
+    }
+    Ok(Stamp { time: st.time, running: st.running, version })
+}
+
+/// Whether a store at a cluster version is one a release does not carry. A store at 0 holds no
+/// bootstrap entry that says otherwise; admission judges it before its first entry.
+fn too_old(version: u32, release: u32) -> bool {
+    version > 0 && version + 1 < release
 }
 
 /// The state database or a whole snapshot of this store at a cluster version above this
@@ -1228,6 +1249,11 @@ impl Store for Member {
 mod tests {
     use super::*;
     use std::any::TypeId;
+
+    #[test]
+    fn a_store_two_releases_behind_is_too_old() {
+        assert!(!too_old(0, 3) && too_old(1, 3) && !too_old(2, 3) && !too_old(3, 3));
+    }
 
     /// PLAN.md, "openraft": the settings that are set and not inherited.
     #[test]

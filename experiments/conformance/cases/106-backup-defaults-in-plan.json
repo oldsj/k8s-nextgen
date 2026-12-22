@@ -1,0 +1,33 @@
+{
+  "case": "backup-defaults-in-plan",
+  "invariant": "A volume is backed up every hour with 336 backups wanted unless it says otherwise: a plan shows both, marked as defaults, for a new volume and for one that stops saying otherwise; a declared value is not marked, and one out of range is refused P0104.",
+  "tags": ["plan"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/plan", "save": "new", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "64Mi"}}]}}},
+    {"method": "POST", "path": "/v1/plan", "save": "given", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "64Mi", "backup_every": "24h", "backup_keep": 14}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "64Mi", "backup_every": "24h", "backup_keep": 14}}]}}},
+    {"method": "GET", "path": "/v1/object", "save": "kept", "query": {"tenant": "{t:a}", "kind": "volume", "name": "data"}},
+    {"method": "POST", "path": "/v1/apply", "save": "range", "outcome": "refused", "codes": ["P0104"], "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "64Mi", "backup_every": "59s", "backup_keep": 0}}]}}}],
+  "test": {"method": "POST", "path": "/v1/plan", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "64Mi"}}]}}},
+  "expect": {
+    "outcome": "accepted",
+    "objects": [{"tenant": "{t:a}", "kind": "volume", "name": "data", "id": "$kept.id", "fields": {"backup_every": 86400000, "backup_keep": 14}}],
+    "figures": [
+      {"figure": "new.objects.0.fields", "contains": {"name": "backup", "new": "on", "default": true}},
+      {"figure": "new.objects.0.fields", "contains": {"name": "backup_every", "new": 3600000, "default": true}},
+      {"figure": "new.objects.0.fields", "contains": {"name": "backup_keep", "new": 336, "default": true}},
+      {"figure": "given.objects.0.fields.name=backup_every.new", "equals": 86400000},
+      {"figure": "given.objects.0.fields.name=backup_every.default", "absent": true},
+      {"figure": "given.objects.0.fields.name=backup_keep.default", "absent": true},
+      {"figure": "range.rejections", "contains": {"code": "P0104", "object": "data", "field": "backup_every"}},
+      {"figure": "range.rejections", "contains": {"code": "P0104", "object": "data", "field": "backup_keep"}},
+      {"figure": "test.objects.0.fields", "contains": {"name": "backup_every", "old": 86400000, "new": 3600000, "default": true}},
+      {"figure": "test.objects.0.fields", "contains": {"name": "backup_keep", "old": 14, "new": 336, "default": true}}]
+  }
+}

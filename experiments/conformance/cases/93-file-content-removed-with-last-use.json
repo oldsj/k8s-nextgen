@@ -1,0 +1,41 @@
+{
+  "case": "file-content-removed-with-last-use",
+  "invariant": "The changeset that drops a file_content's last use removes it in its own entry, by a changed file or by a deleted workload; it reads back as of before, and the same bytes declared again are a new object.",
+  "tags": ["core", "history"],
+  "tenants": ["a"],
+  "setup": [{"method": "POST", "path": "/v1/apply", "save": "s", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "files": [
+      {"path": "/etc/one.conf", "text": "hello\n"}, {"path": "/etc/two.conf", "text": "bye"}]}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "files": [
+      {"path": "/etc/one.conf", "text": "hello\n"}, {"path": "/etc/two.conf", "text": "other\n"}]}}]}}},
+  "after": [
+    {"method": "GET", "path": "/v1/object", "query": {"id": "$s.objects.name=wspuewt6d6op6ocwgknnuir7f6otndyvuagpjdprnsuvtbqtp7ua.id"}, "save": "old"},
+    {"method": "GET", "path": "/v1/files", "query": {"tenant": "{t:a}"}, "save": "files"},
+    {"method": "POST", "path": "/v1/apply", "save": "del", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "delete", "kind": "workload", "name": "web"}]}}},
+    {"method": "GET", "path": "/v1/files", "query": {"tenant": "{t:a}"}, "save": "none"},
+    {"method": "POST", "path": "/v1/apply", "save": "again", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/etc/one.conf", "text": "hello\n"}]}}]}}}],
+  "expect": {
+    "outcome": "accepted",
+    "objects": [
+      {"tenant": "{t:a}", "kind": "file_content", "name": "wspuewt6d6op6ocwgknnuir7f6otndyvuagpjdprnsuvtbqtp7ua", "exists": false},
+      {"tenant": "{t:a}", "kind": "file_content", "name": "wspuewt6d6op6ocwgknnuir7f6otndyvuagpjdprnsuvtbqtp7ua", "at": "$s.index", "fields": {"text": "bye", "size": 3}},
+      {"tenant": "{t:a}", "kind": "file_content", "name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq", "id": "$s.objects.name=lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq.id"},
+      {"tenant": "{t:a}", "kind": "file_content", "name": "pzh2f24mplais445lxx4ise7vvukcagzecbmunogwqfekjecd6dq", "fields": {"text": "other\n"}}],
+    "indexes": [
+      {"figure": "tenant.changesets", "tenant": "{t:a}", "moves": true, "by": 1},
+      {"figure": "object.index", "tenant": "{t:a}", "kind": "file_content", "name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq", "moves": false}],
+    "figures": [
+      {"figure": "test.objects", "contains": {"op": "retired", "kind": "file_content", "name": "wspuewt6d6op6ocwgknnuir7f6otndyvuagpjdprnsuvtbqtp7ua"}},
+      {"figure": "test.objects", "contains": {"op": "insert", "kind": "file_content", "name": "pzh2f24mplais445lxx4ise7vvukcagzecbmunogwqfekjecd6dq"}},
+      {"figure": "old.state", "equals": "retired"},
+      {"figure": "old.index", "equals": "$test.index"},
+      {"figure": "files.held", "equals": 12},
+      {"figure": "del.objects", "contains": {"op": "retired", "kind": "file_content", "name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq"}},
+      {"figure": "del.objects", "contains": {"op": "retired", "kind": "file_content", "name": "pzh2f24mplais445lxx4ise7vvukcagzecbmunogwqfekjecd6dq"}},
+      {"figure": "none.contents", "equals": []},
+      {"figure": "again.objects", "contains": {"op": "insert", "kind": "file_content", "name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq", "rev": "1.1"}}]
+  }
+}

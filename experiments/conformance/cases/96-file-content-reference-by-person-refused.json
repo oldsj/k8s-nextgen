@@ -1,0 +1,25 @@
+{
+  "case": "file-content-reference-by-person-refused",
+  "invariant": "A declared file is its bytes: one that names a stored content, or states a size, is refused P0409 naming the sub-field, the same whether the tenant holds that content or not.",
+  "tags": ["core"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/etc/app.conf", "text": "hello\n"}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "size", "outcome": "refused", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/etc/app.conf", "text": "hello\n", "size": 6}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "none", "outcome": "refused", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/etc/app.conf", "content": "wspuewt6d6op6ocwgknnuir7f6otndyvuagpjdprnsuvtbqtp7ua"}]}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/etc/app.conf", "content": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq"}]}}]}}},
+  "expect": {
+    "outcome": "refused",
+    "status": 409,
+    "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "api", "exists": false}],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}],
+    "figures": [
+      {"figure": "size.rejections", "contains": {"code": "P0409", "object": "api", "field": "files[0].size"}},
+      {"figure": "none.rejections", "contains": {"code": "P0409", "object": "api", "field": "files[0].content"}},
+      {"figure": "test.rejections", "contains": {"code": "P0409", "object": "api", "field": "files[0].content"}}]
+  }
+}

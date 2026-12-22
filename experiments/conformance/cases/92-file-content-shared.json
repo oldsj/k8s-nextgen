@@ -1,0 +1,37 @@
+{
+  "case": "file-content-shared",
+  "invariant": "Two workloads of one tenant that declare the same bytes share one file_content, stored by the first and not written by the second; it stays while either uses it, and goes when the last one stops.",
+  "tags": ["core"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "save": "first", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/etc/app.conf", "text": "hello\n"}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "second", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/srv/other.conf", "text": "hello\n"}]}}]}}},
+    {"method": "GET", "path": "/v1/files", "query": {"tenant": "{t:a}"}, "save": "both"}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+  "after": [
+    {"method": "GET", "path": "/v1/files", "query": {"tenant": "{t:a}"}, "save": "one"},
+    {"method": "POST", "path": "/v1/apply", "save": "last", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"method": "GET", "path": "/v1/files", "query": {"tenant": "{t:a}"}, "save": "none"}],
+  "expect": {
+    "outcome": "accepted",
+    "objects": [
+      {"tenant": "{t:a}", "kind": "file_content", "name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq", "id": "$first.objects.name=lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq.id", "state": "live"},
+      {"tenant": "{t:a}", "kind": "workload", "name": "web", "refs": [
+        {"field": "files.content", "pos": 0, "name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq", "target": "$first.objects.name=lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq.id"}]}],
+    "indexes": [{"figure": "object.index", "tenant": "{t:a}", "kind": "file_content", "name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq", "moves": false}],
+    "figures": [
+      {"figure": "second.objects", "lacks": {"kind": "file_content"}},
+      {"figure": "both.held", "equals": 6},
+      {"figure": "both.contents.0.workloads", "equals": ["api", "web"]},
+      {"figure": "both.contents.1", "absent": true},
+      {"figure": "test.objects", "lacks": {"kind": "file_content"}},
+      {"figure": "one.contents.0.workloads", "equals": ["web"]},
+      {"figure": "last.objects", "contains": {"op": "retired", "kind": "file_content", "name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq"}},
+      {"figure": "none.held", "equals": 0},
+      {"figure": "none.contents", "equals": []}]
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "case": "file-content-kept-beside-unchanged-workload",
+  "invariant": "A changeset that repeats a workload as it is, beside another workload it changes or deletes, keeps the content the two share, in either order: the repeated workload still counts as its user.",
+  "tags": ["core"],
+  "tenants": ["a"],
+  "setup": [{"method": "POST", "path": "/v1/apply", "save": "s", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "same", "fields": {"image": "docker.io/library/busybox:1.37", "files": [
+      {"path": "/etc/one.conf", "text": "hello\n"}, {"path": "/etc/two.conf", "text": "bye"}]}},
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/etc/one.conf", "text": "hello\n"}]}},
+    {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/etc/two.conf", "text": "bye"}]}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "same", "fields": {"image": "docker.io/library/busybox:1.37", "files": [
+      {"path": "/etc/one.conf", "text": "hello\n"}, {"path": "/etc/two.conf", "text": "bye"}]}},
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/etc/one.conf", "text": "other\n"}]}}]}}},
+  "after": [
+    {"method": "POST", "path": "/v1/apply", "save": "del", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "delete", "kind": "workload", "name": "web"},
+      {"op": "put", "kind": "workload", "name": "same", "fields": {"image": "docker.io/library/busybox:1.37", "files": [
+        {"path": "/etc/one.conf", "text": "hello\n"}, {"path": "/etc/two.conf", "text": "bye"}]}}]}}},
+    {"method": "GET", "path": "/v1/object", "query": {"tenant": "{t:a}", "kind": "file_content", "name": "wspuewt6d6op6ocwgknnuir7f6otndyvuagpjdprnsuvtbqtp7ua"}, "save": "bye"},
+    {"method": "GET", "path": "/v1/object", "query": {"tenant": "{t:a}", "kind": "workload", "name": "same"}, "save": "same"}],
+  "expect": {
+    "outcome": "accepted",
+    "objects": [{"tenant": "{t:a}", "kind": "file_content", "name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq", "id": "$s.objects.name=lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq.id", "state": "live"}],
+    "indexes": [
+      {"figure": "object.index", "tenant": "{t:a}", "kind": "workload", "name": "same", "moves": false},
+      {"figure": "object.index", "tenant": "{t:a}", "kind": "file_content", "name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq", "moves": false}],
+    "figures": [
+      {"figure": "test.objects", "lacks": {"name": "same"}},
+      {"figure": "test.objects", "lacks": {"name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq"}},
+      {"figure": "del.objects", "contains": {"op": "retired", "name": "web"}},
+      {"figure": "del.objects", "lacks": {"kind": "file_content"}},
+      {"figure": "bye.id", "equals": "$s.objects.name=wspuewt6d6op6ocwgknnuir7f6otndyvuagpjdprnsuvtbqtp7ua.id"},
+      {"figure": "bye.state", "equals": "live"},
+      {"figure": "same.rev", "equals": "1.1"}]
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "case": "cut-off-replace-now-with-mount-refused",
+  "invariant": "A workload that mounts a volume cannot declare cut_off replace-now: P0108 naming cut_off, whether the mount or the declaration comes last, and nothing is written; with stay the mount is admitted.",
+  "tags": ["core"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "64Mi"}},
+      {"op": "put", "kind": "volume", "name": "more", "fields": {"class": "pinned", "size": "64Mi"}},
+      {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "cut_off": "replace-now"}},
+      {"op": "put", "kind": "workload", "name": "db", "fields": {"image": "docker.io/library/busybox:1.37", "mounts": [{"volume": "more", "path": "/data"}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "declared", "outcome": "refused", "codes": ["P0108"], "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "db", "fields": {"image": "docker.io/library/busybox:1.37", "cut_off": "replace-now", "mounts": [{"volume": "more", "path": "/data"}]}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "cut_off": "replace-now", "mounts": [{"volume": "data", "path": "/data"}]}}]}}},
+  "expect": {
+    "outcome": "refused",
+    "status": 409,
+    "codes": ["P0108"],
+    "objects": [
+      {"tenant": "{t:a}", "kind": "workload", "name": "web", "fields": {"cut_off": "replace-now", "mounts": []}},
+      {"tenant": "{t:a}", "kind": "workload", "name": "db", "fields": {"cut_off": "stay"}}],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}],
+    "figures": [
+      {"figure": "declared.rejections", "contains": {"code": "P0108", "object": "db", "field": "cut_off"}},
+      {"figure": "test.rejections", "contains": {"code": "P0108", "object": "web", "field": "cut_off"}}]
+  }
+}

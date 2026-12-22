@@ -1,0 +1,28 @@
+{
+  "case": "file-content-person-write-refused",
+  "invariant": "A person writes no file_content: a put of one, even with the right digest and size, and a delete of one, in use, are refused P0409, and nothing is written.",
+  "tags": ["core"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "save": "s", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/etc/app.conf", "text": "hello\n"}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "put", "outcome": "refused", "status": 409, "codes": ["P0409"], "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "file_content", "name": "wspuewt6d6op6ocwgknnuir7f6otndyvuagpjdprnsuvtbqtp7ua", "fields": {"sha256": "b49f425a7e1f9cff3856329ada223f2f9d368f15a00cf48df16ca95986137fe8", "size": 3, "text": "bye"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "over", "outcome": "refused", "status": 409, "codes": ["P0409"], "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "file_content", "name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq", "fields": {"sha256": "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03", "size": 6, "text": "HELLO\n"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "delete", "kind": "file_content", "name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq"}]}}},
+  "expect": {
+    "outcome": "refused",
+    "status": 409,
+    "objects": [
+      {"tenant": "{t:a}", "kind": "file_content", "name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq", "id": "$s.objects.name=lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq.id", "state": "live", "fields": {"text": "hello\n"}},
+      {"tenant": "{t:a}", "kind": "file_content", "name": "wspuewt6d6op6ocwgknnuir7f6otndyvuagpjdprnsuvtbqtp7ua", "exists": false}],
+    "indexes": [
+      {"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false},
+      {"figure": "object.index", "tenant": "{t:a}", "kind": "file_content", "name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq", "moves": false}],
+    "figures": [
+      {"figure": "put.rejections", "contains": {"code": "P0409", "object": "wspuewt6d6op6ocwgknnuir7f6otndyvuagpjdprnsuvtbqtp7ua"}},
+      {"figure": "test.rejections", "contains": {"code": "P0409", "object": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq"}}]
+  }
+}

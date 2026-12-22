@@ -4,7 +4,7 @@
 //! proposed; every rejection is found, not only the first.
 
 use crate::ledger::Ledger;
-use crate::{canon, quota};
+use crate::{canon, files, quota};
 use ng_authz::{Catalog, Sight, id_text, rev_text};
 use ng_kinds::{KIND_KIND, KindDef, Seed, Type, Value, Writer, check_kind, codes, convert, decode, display, encode, migration_steps, refs as ref_uses, valid_name};
 use ng_model::{Class, FieldId, Fields, Hash, Id, Obligation, Op, Page, Ref, RefSet, Resolve, Row, RowOp, State};
@@ -59,7 +59,7 @@ impl Rejection {
 }
 
 /// A put's values: each field's value, and whether its default filled it.
-type Values = BTreeMap<FieldId, (Value, bool)>;
+pub(crate) type Values = BTreeMap<FieldId, (Value, bool)>;
 
 enum Action {
     Insert { values: Values },
@@ -243,6 +243,8 @@ pub(crate) fn evaluate(
             changing.insert(cur.id);
         }
     }
+    // The contents of the files the workloads put declare, each with its workload.
+    let mut declared: Vec<(String, files::Content)> = Vec::new();
     for ch in &cs.changes {
         let (kind, name) = (ch.kind.as_str(), ch.name.as_str());
         if !seen.insert((ch.kind.clone(), ch.name.clone())) {
@@ -270,6 +272,10 @@ pub(crate) fn evaluate(
         }
         if krow.tenant == c.root && kind == "secret" && !who.secret_set {
             cx.reject("P0403", kind, name, None, "secret objects are written by secret set only".into());
+            continue;
+        }
+        if krow.tenant == c.root && kind == files::KIND {
+            cx.reject(files::WRITER, kind, name, None, "a file_content is written from a workload's declared files and removed with its last use, never by a person".into());
             continue;
         }
         if def.class == Class::Decision {
@@ -307,7 +313,7 @@ pub(crate) fn evaluate(
                 let empty = Map::new();
                 let authored = ch.fields.as_ref().unwrap_or(&empty);
                 let mut convert_steps = None;
-                let values = if kind == KIND_KIND {
+                let mut values = if kind == KIND_KIND {
                     match kind_values(&mut cx, name, authored, cur.as_ref())? {
                         Some((v, new_def)) => {
                             let steps = migration_steps(authored).unwrap_or_default();
@@ -324,6 +330,17 @@ pub(crate) fn evaluate(
                         None => continue,
                     }
                 };
+                if krow.tenant == c.root && kind == "workload" {
+                    let mut bad = files::check(&def, &values);
+                    bad.extend(cut_off(&def, &values));
+                    if !bad.is_empty() {
+                        for (code, field, msg) in bad {
+                            cx.reject(code, kind, name, Some(&field), msg);
+                        }
+                        continue;
+                    }
+                    declared.extend(files::refer(&def, &mut values)?.into_iter().map(|content| (name.to_owned(), content)));
+                }
                 let (id, action) = match cur {
                     None => (ids.fresh(), Action::Insert { values }),
                     Some(cur) => {
@@ -341,6 +358,44 @@ pub(crate) fn evaluate(
             }
             other => cx.reject("P0203", kind, name, None, format!("op {other:?}: put or delete")),
         }
+    }
+
+    // Declared files stored once, and the contents the changeset leaves with no use removed.
+    let mut used = HashSet::new();
+    let mut moved = HashSet::new();
+    for it in &items {
+        let values = match &it.action {
+            Action::Insert { values } => values,
+            Action::Update { values, .. } => {
+                moved.insert(it.id);
+                values
+            }
+            Action::Delete { .. } => {
+                moved.insert(it.id);
+                continue;
+            }
+            Action::Unchanged => continue,
+        };
+        for f in &it.def.fields {
+            let mut uses = Vec::new();
+            if let Some((v, _)) = values.get(&f.id) {
+                ref_uses(&f.ty, v, 0, &mut uses);
+            }
+            used.extend(uses.into_iter().filter(|u| u.kind == files::KIND).map(|u| u.name));
+        }
+    }
+    let settled = files::settle(c, tenant, declared, &used, &moved)?;
+    // Counted only for a changeset with nothing else refused, as the memory quota is.
+    if let (Some((workload, msg)), true) = (settled.over, cx.rejections.is_empty()) {
+        cx.reject("Q0203", "workload", &workload, Some("files"), msg);
+    }
+    let content_def = c.def(&settled.kind)?;
+    let content_item = |name: String, id: Id, action: Action| Item { kind: files::KIND.into(), krow: settled.kind.clone(), def: content_def.clone(), name, id, action, convert: None };
+    for n in &settled.new {
+        items.push(content_item(n.name.clone(), ids.fresh(), Action::Insert { values: files::object(&content_def, n) }));
+    }
+    for cur in settled.remove {
+        items.push(content_item(cur.name.clone(), cur.id, Action::Delete { cur }));
     }
 
     // References: each put's, resolved at the read point or to an object this changeset makes.
@@ -511,7 +566,7 @@ pub(crate) fn evaluate(
                         let mut m = Map::new();
                         m.insert("id".into(), json!(id.0));
                         m.insert("name".into(), json!(f.name));
-                        m.insert("new".into(), display(&f.ty, v));
+                        m.insert("new".into(), planned(it, c.root, &f.name, display(&f.ty, v)));
                         if *dflt {
                             m.insert("default".into(), json!(true));
                         }
@@ -535,12 +590,16 @@ pub(crate) fn evaluate(
                 let mut olds = Fields::new();
                 let mut fields = Vec::new();
                 for id in changed {
-                    let (v, _) = &values[id];
+                    let (v, dflt) = &values[id];
                     let o = old.get(id).cloned().unwrap_or(Value::Absent);
                     set.insert(*id, encode(v));
                     olds.insert(*id, encode(&o));
                     if let Some(f) = field_json(id) {
-                        fields.push(json!({"id": id.0, "name": f.name, "old": display(&f.ty, &o), "new": display(&f.ty, v)}));
+                        let mut m = json!({"id": id.0, "name": f.name, "old": display(&f.ty, &o), "new": display(&f.ty, v)});
+                        if *dflt {
+                            m["default"] = json!(true);
+                        }
+                        fields.push(m);
                     }
                 }
                 canon_objs.push(canon::Obj {
@@ -557,7 +616,8 @@ pub(crate) fn evaluate(
             }
             Action::Delete { cur } => {
                 canon_objs.push(canon::Obj { op: "retire", kind: it.kind.clone(), name: it.name.clone(), id: it.id, prev: cur.rev, fields: Vec::new() });
-                rows.push(row_op(Op::Tombstone, it, tenant, actor, cur.rev + 1, cur.rev, Fields::new(), Fields::new()));
+                let set = if it.krow.id == settled.kind.id { files::emptied(&it.def) } else { Fields::new() };
+                rows.push(row_op(Op::Tombstone, it, tenant, actor, cur.rev + 1, cur.rev, set, Fields::new()));
                 plan_objects.push(json!({"op": "retire", "kind": it.kind, "name": it.name, "id": id_text(it.id), "fields": []}));
                 reply_objects.push(json!({"op": "retired", "kind": it.kind, "name": it.name, "id": id_text(it.id), "rev": rev_text(cur.rev + 1)}));
             }
@@ -633,6 +693,8 @@ pub(crate) fn evaluate(
     let canon_res: Vec<canon::Resolve> =
         resolves.iter().map(|r| canon::Resolve { from: r.from, field: r.field.0, pos: r.pos, target: r.target }).collect();
     let (_, diff) = canon::canonical(&canon_objs, &canon_refs, &canon_res, &new_names);
+    // The objects the changeset changes, the contents it stores and removes among them.
+    let changes = u32::try_from(rows.len() - rewritten).unwrap_or(u32::MAX);
     Ok(Evaluation {
         rows,
         refs: refsets,
@@ -642,9 +704,29 @@ pub(crate) fn evaluate(
         reply_objects,
         references,
         diff,
-        changes: u32::try_from(cs.changes.len()).unwrap_or(u32::MAX),
+        changes,
         rewritten,
     })
+}
+
+/// A new object's field as a plan shows it: a file content's bytes by their length alone.
+fn planned(it: &Item, root: Id, field: &str, shown: Json) -> Json {
+    if it.kind != files::KIND || it.krow.tenant != root || !matches!(field, "text" | "base64") {
+        return shown;
+    }
+    match shown.as_str() {
+        Some(s) if !s.is_empty() => json!(format!("{} characters, not shown", s.chars().count())),
+        Some(_) | None => shown,
+    }
+}
+
+/// `cut_off: replace-now` places a workload elsewhere while its node is silent, which one that
+/// mounts a volume cannot be: its volume stays on that node (ADR 0019).
+fn cut_off(def: &KindDef, values: &Values) -> Option<files::Refusal> {
+    let value = |name: &str| def.field(name).and_then(|f| values.get(&f.id)).map(|(v, _)| v);
+    let mounts = if let Some(Value::List(m)) = value("mounts") { !m.is_empty() } else { false };
+    let now = value("cut_off") == Some(&Value::Str("replace-now".into()));
+    (now && mounts).then(|| ("P0108", "cut_off".into(), "the workload mounts a volume, which stays on its node, so it cannot be placed on another while that node is silent: leave cut_off at stay".into()))
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -232,7 +232,7 @@ fn quantity(unit: Unit, s: &str) -> Result<i64, String> {
 // ---- Walker 2: a stored value in its authored form, as the API shows it. ----
 
 /// A stored value as the API shows it: a quantity as its integer in the base unit, a record
-/// by sub-field name. A value that does not fit its type is a store fault, shown in words.
+/// by sub-field name, one it does not hold left out. A value that does not fit its type is a store fault, shown in words.
 pub fn display(t: &Type, v: &Value) -> Json {
     if let Value::Absent = v {
         return Json::Null;
@@ -260,7 +260,7 @@ pub fn display(t: &Type, v: &Value) -> Json {
         }
         Type::Record { fields } => {
             if let Value::Record(m) = v {
-                Json::Object(fields.iter().filter_map(|s| m.get(&s.id).map(|x| (s.name.clone(), display(&s.ty, x)))).collect())
+                Json::Object(fields.iter().filter_map(|s| m.get(&s.id).filter(|x| **x != Value::Absent).map(|x| (s.name.clone(), display(&s.ty, x)))).collect())
             } else {
                 fault()
             }
@@ -582,7 +582,8 @@ pub fn parse_type(j: &Json) -> Result<Type, Bad> {
         }
         "ref" => {
             let target = m.get("ref").and_then(Json::as_str).ok_or_else(|| bad(codes::REQUIRED, "a ref needs the kind it refers to".into()))?;
-            if !valid_name(target) {
+            // The release's own kinds have underscores in their names, as fields do.
+            if !valid_name(target) && !valid_field_name(target) {
                 return Err(bad(codes::NAME, format!("{target:?} is not a kind name")));
             }
             Type::Ref { target: target.to_owned() }

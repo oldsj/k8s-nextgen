@@ -1,0 +1,31 @@
+{
+  "case": "cut-off-values",
+  "invariant": "A workload's cut_off is stay unless it says replace-now, and a plan marks stay as a default; any other value is refused P0105, and the workload keeps what it has.",
+  "tags": ["core"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/plan", "save": "dflt", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "cut_off": "replace-now"}},
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37", "cut_off": "stay"}},
+      {"op": "put", "kind": "workload", "name": "job", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"method": "POST", "path": "/v1/plan", "save": "back", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "cut_off": "replace-after-lease"}}]}}},
+  "expect": {
+    "outcome": "refused",
+    "status": 409,
+    "codes": ["P0105"],
+    "objects": [
+      {"tenant": "{t:a}", "kind": "workload", "name": "web", "fields": {"cut_off": "replace-now"}},
+      {"tenant": "{t:a}", "kind": "workload", "name": "api", "fields": {"cut_off": "stay"}},
+      {"tenant": "{t:a}", "kind": "workload", "name": "job", "fields": {"cut_off": "stay"}}],
+    "indexes": [{"figure": "object.index", "tenant": "{t:a}", "kind": "workload", "name": "web", "moves": false}],
+    "figures": [
+      {"figure": "dflt.objects.0.fields", "contains": {"name": "cut_off", "new": "stay", "default": true}},
+      {"figure": "back.objects.0.fields", "contains": {"name": "cut_off", "old": "replace-now", "new": "stay", "default": true}},
+      {"figure": "test.rejections", "contains": {"code": "P0105", "object": "web", "field": "cut_off"}}]
+  }
+}

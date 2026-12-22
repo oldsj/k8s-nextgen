@@ -2,6 +2,8 @@
 
 One machine, one cluster, one private page served by it at a name over HTTPS, a stranger refused, you signed in, and the page back after a reboot. Read it top to bottom and run each command as it is written.
 
+> **This page describes the Go build, which is frozen.** The platform in Rust has nothing to install yet; this page is rewritten when it does.
+
 > **This is release 12. What is not here yet:**
 >
 > - **The path uses no browser.** Every request below is made with `curl` on the machine itself, standing in for a browser. A real browser on a second machine has signed in through the same kind of gateway and sign-in host once, for an application and not for this page: see "In a browser".

@@ -1,6 +1,6 @@
 # rewrite
 
-The foundation of the rewrite in Rust: the store, the typed core on it, and the measurements beside the Go build. The plan is [PLAN.md](PLAN.md); it is the specification, and this folder follows it.
+The platform in Rust. [PLAN.md](PLAN.md) is the platform's plan: its programs, boundaries, protocol, budgets and slices. [FOUNDATION.md](FOUNDATION.md) holds the rules of what is built so far, the store and the typed core. Both are the specification, and this folder follows them. The decisions are in [docs/adr](../docs/adr).
 
 A Cargo workspace of fourteen crates under `crates/`, edition 2024, the toolchain pinned in `rust-toolchain.toml`, `Cargo.lock` committed. `checks/deps.sh` holds the boundaries: edges between workspace crates are an allow table; external crates are free if the root `Cargo.toml` declares them, except that only `ng-member` names `openraft`, only `ng-sqlstate` names `rusqlite`, `ng-seglog` names no `tokio`, and `ng-decide` has no dependency at all.
 

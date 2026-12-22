@@ -1,0 +1,41 @@
+---
+status: proposed
+---
+
+# Each privilege is its own program, installed as one
+
+The design said one binary with two roles, control plane and node. In the first build that binary is also the gateway, the supervisor of every instance and the command-line tool. So the process that runs as root on a node contains a web server, a database, a script engine and an image parser, and every supervisor of an instance maps all of it: 22 MiB resident each, for a job that needs almost nothing.
+
+The platform is several small programs, and what each may do is fixed by what it is:
+
+| Program | Runs as | May |
+|---|---|---|
+| Control plane | A user of its own, with no capability | Read and write its store; accept connections; call certificate authorities, DNS providers and identity providers |
+| Node agent | Root | Change its machine. It accepts no connection from any network |
+| Supervisor, one for each execution | Root, in a cgroup beside the instance's | Start `runsc`, keep the instance's output, write how it ended |
+| Fetcher, one for each pull | A user of its own, with no capability | In one mode, reach a registry and write blobs; in the other, with no network, turn blobs into one image file |
+| Edge: gateway and resolver | Two users of their own, with no capability | Serve on sockets the agent opened and handed over |
+| Command-line tool | The person who runs it; root for install, join and raise | What that person may. Source files are evaluated in a child of its own with an empty environment |
+
+They are one release. One file is copied to a machine and one command makes a cluster; the programs are raised together, and two of different releases are never run together on one machine for longer than the raise takes. Where the design or a page says "one binary, one command", it now means one bundle and one command.
+
+The programs that run as root contain no web server, no store, no script engine, no DNS library, no registry client and no archive reader. That is checked on the whole tree of what they link and not only on what they name, because in Rust as in Go a linked library's code can run before the program's first line. The list of outside crates in them is kept by hand, with versions, and a build that differs from the list fails.
+
+What crosses from an unprivileged program to the agent is a typed message on a local socket or a file the agent checks, never a path, a command or a user name. The edge asks for its routes and certificates and says what it serves; it cannot ask for a change to the node.
+
+## Considered Options
+
+- **One binary, each process confined by its unit and a system-call filter**, as the first build does in part. Rejected: a filter limits what a taken process may do and not what is in it, every supervisor pays for the whole binary, and nobody can say in one line what runs as root.
+- **One binary that is several by the name it is called by.** Rejected for the same reasons; it only saves disk.
+- **An agent with no root**, helped by a small root process that does each privileged act. Not taken now: nearly all of the agent's work is privileged, so the helper would have the agent's whole interface. What handles bytes from outside is what was moved out.
+- **The supervisor inside the agent.** Rejected: instances would end with the agent.
+
+## Consequences
+
+- A bug in a parser of headers, names or images is in a process that holds no privilege on the node. A bug in the agent's link to the control plane is still a bug in a process that is root; its input is one typed protocol from an authenticated server.
+- An execution's supervisor is about a megabyte (a budget, not measured), and stays up while the agent is replaced.
+- More on disk: about 60 MiB for a machine with every program and about 25 MiB for one that is only a node, against 35.8 MiB for the first build's one binary. These are estimates.
+- The gateway needs its low ports opened by the agent, so a change of a gateway's address goes through the agent. A gateway process that crashes is started again with the same sockets, and connections wait in them.
+- Whoever takes the gateway process still has the keys of the names it serves and sees their traffic. Whoever takes the control plane can place any sandboxed workload and read every secret. Neither gets a shell on a node by it.
+- On the managed node, where the agent is the only userland, the same programs are in the image and the agent starts them in place of systemd ([ADR 0014](0014-node-modes-trust-tiers-and-lifecycles.md)).
+- The proxy for a tenant's calls ([ADR 0023](0023-networking.md)) is the edge program in a third role, inside the tenant's sandbox.

@@ -1,0 +1,38 @@
+# What `cargo deny check` holds, in gate.sh: known faults in a crate, licenses, and where crates
+# come from. The boundaries between crates are checks/deps.sh's.
+
+[graph]
+# The systems the platform ships for: a crate for another system is not in it.
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+all-features = true
+
+[advisories]
+# A fault, a crate nobody keeps any more, or a version its author withdrew: each fails. An
+# exception goes in `ignore`, with its reason.
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
+ignore = []
+
+[licenses]
+# All allow use in a program of any license, with their notice kept.
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+# The platform's own crates are not published and name no license yet.
+private = { ignore = true }
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

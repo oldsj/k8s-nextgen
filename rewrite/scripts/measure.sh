@@ -141,11 +141,11 @@ if [ "$ONLY" != go ]; then
     o=$(beside)
     start=$(ms)
     if [ "$WARM" = 1 ]; then
-        (cd "$ROOT" && cargo build -q --release --locked -p ng-server) || fail "cargo build of ngd"
+        (cd "$ROOT" && cargo build -q --release --locked -p ng-server --features plain-listener) || fail "cargo build of ngd"
         cp "$TARGET/release/ngd" "$WORK/ngd"
         put rust.build "$(since "$start") s, warm ($TARGET)${o:+; beside $o}"
     else
-        (cd "$ROOT" && CARGO_TARGET_DIR=$WORK/clean-target cargo build -q --release --locked -p ng-server) ||
+        (cd "$ROOT" && CARGO_TARGET_DIR=$WORK/clean-target cargo build -q --release --locked -p ng-server --features plain-listener) ||
             fail "cargo build of ngd"
         cp "$WORK/clean-target/release/ngd" "$WORK/ngd"
         put rust.build "$(since "$start") s from clean (an empty target folder; crates downloaded before)${o:+; beside $o}"
@@ -247,7 +247,7 @@ exec "$WORK/ngd" token "\$op" "$TOKFILE" "\$@"
 TOK
         chmod +x "$dir/tokens.sh"
         TOKCMD=$dir/tokens.sh
-        SERVER=("$WORK/ngd" --store "$dir/store" --listen "127.0.0.1:$PORT" --tokens "$TOKFILE")
+        SERVER=("$WORK/ngd" --store "$dir/store" --listen "127.0.0.1:$PORT" --tokens "$TOKFILE" --plain)
     fi
     TOKEN_FILE=$dir/token
     [ -s "$TOKEN_FILE" ] || fail "$kind: no root token"
@@ -353,7 +353,7 @@ rows = [("1. Every case", "cases"), ("2. One apply, 200 in sequence", "apply"),
         ("6. Resident, after the reads", "rss.end"), ("6. Resident, after the start of 5", "rss.started"),
         ("6. Binary", "binary"), ("7. Build", "build"), ("7. Lines of code", "lines")]
 print()
-print("Each figure is one run on this machine. Go is the first build, Rust is ngd --store DIR.")
+print("Each figure is one run on this machine. Go is the first build, Rust is ngd --store DIR, a test build on its plain listener.")
 for title, key in rows:
     print(f"\n{title}")
     for side in ("go", "rust"):

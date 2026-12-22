@@ -1,0 +1,34 @@
+[package]
+name = "ng-crypto"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# The only crate that names these (checks/deps.sh). Without its features it is in the tree of
+# the agent, which runs as root, issues nothing and has no async runtime: a new line here is a
+# line in checks/root-crates.txt.
+[dependencies]
+rustls.workspace = true
+rustls-webpki.workspace = true
+aws-lc-rs.workspace = true
+rcgen = { workspace = true, optional = true }
+tokio-rustls = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The client is tested against an authority, whatever the features.
+rcgen.workspace = true
+
+[features]
+# The control plane's: the root key, the authority, and the end that accepts.
+server = ["dep:rcgen", "dep:tokio", "dep:tokio-rustls"]
+# The gateway's offer to the public: ADR 0018's exception for public clients, with TLS 1.2.
+public = ["dep:tokio", "dep:tokio-rustls", "rustls/tls12", "tokio-rustls/tls12"]
+# A3's one break: internal endpoints offer a second key exchange, so scripts/tls.sh fails.
+break-second-group = []
+
+[[example]]
+name = "tls-client"

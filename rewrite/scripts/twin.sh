@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# controller:outcomes, Go and Rust, on the same generated cases (PLAN.md, slice C4).
+# controller:outcomes, Go and Rust, on the same generated cases (FOUNDATION.md).
 #
 # The Go half lays scripts/twin/outcomes_twin_test.go into the first build's controllers
 # package with `go test -overlay`, so no file of the first build changes. It drives the first

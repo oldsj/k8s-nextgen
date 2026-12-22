@@ -1,0 +1,101 @@
+//! Messages between the programs of one node, in the same frames, on local sockets and pipes.
+//! They are of one release and never of two, so they have no version and no pin.
+//!
+//! What crosses from a program with no privilege to the agent is one of these and never a path,
+//! a command or a user name (ADR 0032).
+
+use crate::frame::{MAX_FRAME, frames};
+use crate::v1::{Arch, Certificate, Fault, Gateway, GatewayState, Image, ItemId, LiveSignIn, Route, SignIn, User, Variable};
+use crate::wire;
+use ng_model::{Hash, Id};
+
+frames!(MAX_FRAME; ToEdge, FromEdge, ToFetch, FromFetch);
+
+wire! {
+    /// What the gateway serves, in parts, so that no frame grows with the node. A connection
+    /// starts from nothing: the agent puts everything and says `Act`, and from then on sends what
+    /// changed. So a gateway that starts again is right after its first `Act`.
+    pub enum ToEdge {
+        Put(EdgeItem),
+        Drop(ItemId),
+        /// All that came since the last `Act` holds from here on, at once, and none of it before.
+        Act,
+        /// Every instance that answers now, at any time and with no `Act`: this changes far more
+        /// often than the rest. A request for a route with none of them waits or is refused.
+        Ready(Vec<Id>),
+    }
+}
+
+wire! {
+    /// The items of a node's set that a gateway has a use for. An instance, a volume or a
+    /// secret's value cannot be sent to it.
+    pub enum EdgeItem {
+        Gateway(Gateway),
+        Route(Route),
+        Certificate(Certificate),
+        SignIn(SignIn),
+        LiveSignIn(LiveSignIn),
+    }
+}
+
+wire! {
+    /// What the gateway says of itself, whole, when it changed.
+    pub struct FromEdge {
+        pub gateways: Vec<GatewayState>,
+    }
+}
+
+wire! {
+    /// The order to a fetcher, its only input.
+    pub struct ToFetch {
+        pub image: Image,
+        pub arch: Arch,
+        pub login: Option<Login>,
+        /// The most bytes the image file may have.
+        pub most: u64,
+    }
+}
+
+wire! {
+    /// What a registry asks for.
+    pub struct Login {
+        pub user: String,
+        pub password: crate::bounded::Secret<1, 65536>,
+    }
+}
+
+wire! {
+    /// Its answer, its only output beside the files in its own folder.
+    pub enum FromFetch {
+        /// `pull` is done: every blob of this manifest is in the folder, each checked.
+        Pulled { manifest: Hash },
+        /// `build` is done: the image is one file in the folder.
+        Built(Built),
+        Failed(Fault),
+    }
+}
+
+wire! {
+    pub struct Built {
+        pub manifest: Hash,
+        /// The image file's own hash and size.
+        pub sha256: Hash,
+        pub bytes: u64,
+        pub config: ImageConfig,
+    }
+}
+
+wire! {
+    /// What an image says about running it, with its user looked up in its own files.
+    pub struct ImageConfig {
+        /// Its entry point and its arguments, joined.
+        pub command: Vec<String>,
+        pub env: Vec<Variable>,
+        pub user: User,
+        /// The folder inside the image it starts in.
+        pub folder: String,
+        /// Whether the image's `/tmp` is empty or not there: the instance then gets one in
+        /// memory, with a size. Another is left as the image has it.
+        pub tmp_is_empty: bool,
+    }
+}

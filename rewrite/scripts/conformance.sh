@@ -3,8 +3,9 @@
 #
 #   RUNNER=/path/to/conformance NGD=/path/to/ngd scripts/conformance.sh [--disk | --kill] [TAGS] [CASES_DIR]
 #
-# RUNNER is the runner built from experiments/conformance (go build there); NGD is the binary
-# `ngd`. TAGS is the runner's -tags list, passed through: the default is C1's target,
+# RUNNER is the runner built from experiments/conformance (go build there); NGD is a test build
+# of `ngd` (`--features plain-listener`), since the runner speaks plain HTTP: scripts/tls.sh is
+# for the TLS every other build speaks. TAGS is the runner's -tags list, passed through: the default is C1's target,
 # core,kinds,history,plan,requests. CASES_DIR defaults to experiments/conformance/cases beside
 # this tree, or $CASES. It makes the root token with `ngd token add`, starts ngd on a free
 # loopback port from 27900 to 27999, runs the cases through the HTTP API only, and stops the
@@ -92,7 +93,7 @@ if [ "$MODE" = kill ]; then
 	[ -n "$INNER" ] || die "no second free port from 27900 to 27999"
 	"$HARNESS" kill-proxy -listen "127.0.0.1:$PORT" -upstream "127.0.0.1:$INNER" -token-file "$WORK/token" \
 		-out "$WORK/ngd.out" -err "$WORK/ngd.err" -- \
-		"$NGD" --store "$STORE" --listen "127.0.0.1:$INNER" --tokens "$TOKENS" >"$WORK/proxy.out" 2>"$WORK/kills.log" &
+		"$NGD" --store "$STORE" --listen "127.0.0.1:$INNER" --tokens "$TOKENS" --plain >"$WORK/proxy.out" 2>"$WORK/kills.log" &
 	PID=$!
 	for _ in $(seq 1 600); do
 		grep -q 'listening' "$WORK/proxy.out" 2>/dev/null && break
@@ -101,7 +102,7 @@ if [ "$MODE" = kill ]; then
 	done
 	grep -q 'listening' "$WORK/proxy.out" || die "the kill proxy did not start"
 else
-	"$NGD" --store "$STORE" --listen "127.0.0.1:$PORT" --tokens "$TOKENS" >"$WORK/ngd.out" 2>"$WORK/ngd.err" &
+	"$NGD" --store "$STORE" --listen "127.0.0.1:$PORT" --tokens "$TOKENS" --plain >"$WORK/ngd.out" 2>"$WORK/ngd.err" &
 	PID=$!
 	for _ in $(seq 1 600); do
 		grep -q 'listening' "$WORK/ngd.out" 2>/dev/null && break
@@ -122,7 +123,7 @@ PID=""
 trusted=0
 if [ "$MODE" = disk ]; then
 	say "the stop: $(grep 'on SIGTERM' "$WORK/ngd.err" | tail -1)"
-	"$NGD" --store "$STORE" --listen "127.0.0.1:$PORT" --tokens "$TOKENS" >"$WORK/again.out" 2>"$WORK/again.err" &
+	"$NGD" --store "$STORE" --listen "127.0.0.1:$PORT" --tokens "$TOKENS" --plain >"$WORK/again.out" 2>"$WORK/again.err" &
 	PID=$!
 	for _ in $(seq 1 600); do
 		grep -q 'listening' "$WORK/again.out" 2>/dev/null && break

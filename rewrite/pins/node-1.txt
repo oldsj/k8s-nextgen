@@ -1,0 +1,443 @@
+The node protocol, version 1. Written by the build: cargo run -p ng-nodeproto --example describe
+
+names: link ng-node/1, bulk ng-bulk/1
+frame: 4 bytes of length, most significant first, then as many bytes of JSON, at most 1048576, a Hello and a BulkOpen at most 16384
+JSON: no white space, every field in the order below, an enum as {"Name":value} or "Name"
+file: Join, which a person carries to the machine
+link: the node sends Hello, the control plane Opening; then ToControl, a Report first, and ToNode
+bulk: the node sends BulkOpen; then a BulkAsk at a time, each with its answer and its bytes, at most 1048576
+exporter: 32 bytes, label EXPORTER-Channel-Binding, no context
+proof: ECDSA P-384 with SHA-384, over "nextgen node 1", the exporter, the JSON of HelloBody
+bulk proof: HMAC-SHA-384 under Welcome.bulk_key, over the exporter
+set digest: SHA-256 of the JSON of [[ItemId, SHA-256 of the Item's JSON], ...], by ItemId's variants in the order below, then their values
+
+Answers one of
+  Nowhere
+  OnlyIpv4
+
+Arch one of
+  Amd64
+  Arm64
+
+At one of
+  Tag text
+  Digest 32 bytes in hex
+
+AuthorityPin = sha384: and 96 lowercase hex digits, of the authority's public key as DER
+
+Backend {
+  instance: 16 bytes in hex
+  address: IPv6 address
+}
+
+BulkAnswer one of
+  Content Content
+  NotYours
+
+BulkAsk one of
+  File
+    sha256: 32 bytes in hex
+  Output
+    ask: u64
+    from: u64
+    ended: bool
+    content: Content
+
+BulkOpen {
+  session: SessionNo
+  mac: 48 bytes in hex
+}
+
+Certificate {
+  id: 16 bytes in hex
+  chain: [1 to 65536 bytes in hex]
+  key: secret, 1 to 8192 bytes in hex
+}
+
+Content {
+  bytes: u32 to 1048576
+  sha256: 32 bytes in hex
+}
+
+Detail = text of at most 512 bytes, shown to a person and never read by code
+
+End {
+  id: ExecId
+  instance: 16 bytes in hex
+  generation: u64
+  exit: Exit
+  ended_at_ms: i64
+  ran_ms: u64
+  was_ready: bool
+  out_of_memory: bool
+  memory_peak: u64
+  last_output: 0 to 4096 bytes in hex
+  not_kept: u32
+}
+
+ExecId = 16 bytes in hex
+
+ExecState {
+  id: ExecId
+  instance: 16 bytes in hex
+  generation: u64
+  image: 32 bytes in hex or null
+  for_ms: u64
+  phase: Phase
+}
+
+Exit one of
+  Code u8
+  Signal u8
+  Lost
+
+Facts {
+  arch: Arch
+  kernel: text
+  runtime: text
+  classes: [Isolation]
+  cpus: u32 from 1
+  memory: Memory
+  group: Space or null
+  disk: Space
+}
+
+Fault {
+  reason: Reason
+  detail: Detail or null
+}
+
+Gateway {
+  id: 16 bytes in hex
+  address: IP address
+}
+
+GatewayPhase one of
+  Serving
+  Failed Fault
+
+GatewayState {
+  gateway: 16 bytes in hex
+  phase: GatewayPhase
+}
+
+Hello {
+  body: HelloBody
+  proof: 96 bytes in hex
+}
+
+HelloBody {
+  protocol: u16
+  release: u32
+  node: Name
+  incarnation: 16 bytes in hex
+  boot: 16 bytes in hex
+  run: 16 bytes in hex
+  key: 120 bytes in hex
+  enroll: secret, 32 bytes in hex or null
+  facts: Facts
+}
+
+Host = a DNS name of at most 253 bytes, its labels lowercase letters, digits and hyphens
+
+Image one of
+  Oci
+    repository: text
+    at: At
+
+ImageForm one of
+  Manifest
+  Config
+  Layer
+  Platform
+  Size
+
+Instance {
+  id: 16 bytes in hex
+  generation: u64
+  image: Image
+  command: [text]
+  env: [Variable]
+  user: User or null
+  ports: [u16 from 1]
+  memory: u64
+  address: IPv6 address
+  isolation: Isolation
+  lifecycle: Lifecycle
+  stop_grace_ms: u32
+}
+
+Isolation one of
+  Sandbox
+
+Item one of
+  Instance Instance
+  Volume Volume
+  SecretVersion SecretVersion
+  Gateway Gateway
+  Route Route
+  Certificate Certificate
+  SignIn SignIn
+  LiveSignIn LiveSignIn
+
+ItemId one of
+  Instance 16 bytes in hex
+  Volume 16 bytes in hex
+  SecretVersion
+    secret: 16 bytes in hex
+    version: u64
+  Gateway 16 bytes in hex
+  Route 16 bytes in hex
+  Certificate 16 bytes in hex
+  SignIn 16 bytes in hex
+  LiveSignIn 16 bytes in hex
+
+Join {
+  server: text
+  authority: [AuthorityPin]
+  node: Name
+  token: secret, 32 bytes in hex
+}
+
+Lifecycle one of
+  Service
+  Job
+
+LiveSignIn {
+  id: 16 bytes in hex
+  gateway: 16 bytes in hex
+  person: 16 bytes in hex
+  name: text
+  ends_ms: i64
+  code: secret, 8 bytes in hex
+}
+
+Memory {
+  offered: u64
+  kept: u64
+}
+
+MemoryUse {
+  used: u64
+  peak: u64
+  killed: u32
+}
+
+Name = 1 to 63 lowercase letters, digits and hyphens, with no hyphen first or last
+
+Opening one of
+  Welcome Welcome
+  Refused Refusal
+
+OutputFrom one of
+  End
+  Byte u64
+
+Phase one of
+  Fetching
+  Starting
+  Running
+    readiness: Readiness
+    memory: MemoryUse
+  Stopping
+  Ended
+  Failed Fault
+
+PortState {
+  port: u16 from 1
+  answers: Answers
+}
+
+Readiness one of
+  Ready
+    for_ms: u64
+  NotReady
+    ports: [PortState]
+
+Reason one of
+  ImageNotFound
+  ImageAuth
+  ImageUnreachable
+  ImageDigest
+    want: 32 bytes in hex
+    got: 32 bytes in hex
+  ImageForm
+    what: ImageForm
+  NoRoom
+    of: Room
+    need: u64
+    free: u64
+  UserRange
+    uid: u32
+  UserUnknown
+  VolumeMissing
+    volume: 16 bytes in hex
+  VolumeForeign
+    volume: 16 bytes in hex
+  SecretMissing
+    secret: 16 bytes in hex
+    version: u64
+  FileDigest
+    path: text
+  PathToPeer
+    node: 16 bytes in hex
+  Tool
+    tool: Tool
+    exit: i32
+  Internal
+
+Refusal one of
+  Protocol
+    spoken: [u16]
+  Release
+    oldest: u32
+  NotAdmitted
+  EnrollmentEnded
+  EnrollmentUsed
+  Held
+    for_ms: u32
+  NotReady
+    retry_ms: u32
+  Replaced
+  Removed
+
+Report {
+  session: SessionNo
+  seq: u64
+  applied: u64 or null
+  executions: [ExecState]
+  volumes: [VolumeState]
+  gateways: [GatewayState]
+  facts: Facts or null
+}
+
+Room one of
+  Memory
+  VolumeGroup
+  Disk
+
+Route {
+  id: 16 bytes in hex
+  gateway: 16 bytes in hex
+  host: Host
+  who: Who
+  certificate: 16 bytes in hex or null
+  port: u16 from 1
+  backends: [Backend]
+}
+
+SecretField {
+  name: text
+  value: secret, 0 to 65536 bytes in hex
+}
+
+SecretVersion {
+  secret: 16 bytes in hex
+  version: u64
+  fields: [SecretField]
+}
+
+SessionNo {
+  generation: u32
+  opened: u64
+}
+
+SignIn {
+  gateway: 16 bytes in hex
+  host: Host
+  certificate: 16 bytes in hex or null
+  keys: [SignInKey]
+  by: SignInBy
+}
+
+SignInBy one of
+  Code
+
+SignInKey {
+  version: u64
+  key: secret, 32 bytes in hex
+}
+
+Space {
+  used: u64
+  free: u64
+}
+
+ToControl one of
+  Report Report
+  Ends [End], at most 100
+  Pong u64
+
+ToNode one of
+  SetBegin
+    version: u64
+    from: u64 or null
+  Put Item
+  Drop ItemId
+  SetEnd
+    version: u64
+    digest: 32 bytes in hex
+  EndsStored [ExecId]
+  Ping u64
+  OutputWanted
+    ask: u64
+    exec: ExecId
+    from: OutputFrom
+    most: u32 to 1048576
+  Refused Refusal
+
+Tool one of
+  Runsc
+  Nft
+  Lvm
+  MkfsErofs
+  MkfsExt4
+  Mount
+
+User {
+  uid: u32 to 2147483647
+  gid: u32 to 2147483647
+}
+
+Variable {
+  name: text
+  value: text
+}
+
+Volume {
+  id: 16 bytes in hex
+  class: VolumeClass
+  bytes: u64
+  existing: bool
+}
+
+VolumeClass one of
+  Pinned
+
+VolumePhase one of
+  Made
+  Mounted
+  Aside
+  Failed Fault
+
+VolumeState {
+  volume: 16 bytes in hex
+  phase: VolumePhase
+}
+
+Welcome {
+  session: SessionNo
+  cluster_version: u32
+  address: IPv6 address
+  prefix: IPv6 prefix
+  ping_ms: u32 from 1
+  expires_ms: u32 from 1
+  bulk_key: secret, 32 bytes in hex
+}
+
+Who one of
+  Public
+  SignedIn
+  Groups [text]
+  Members [16 bytes in hex]
+

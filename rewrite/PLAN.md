@@ -44,7 +44,7 @@ New crates beside the fourteen in FOUNDATION.md. The allow table in `checks/deps
 | `ng-apitypes` | The API's requests and answers, used by `ng-api`, the command line and scripts' tools. No I/O. | `ng-model` |
 | `ng-crypto` | The only crate that names `rustls`, `tokio-rustls`, `aws-lc-rs`, `rcgen`. The TLS settings of ADR 0018, the authority, pins, key derivation, sealing, signatures. | none |
 | `ng-control` | The controller runtime: declared reads, triggers, due times, budgets, the shells around `ng-decide`'s functions, nodes' observations in memory. | `ng-model`, `ng-storeapi`, `ng-kinds`, `ng-admission`, `ng-decide`, `ng-nodeproto` |
-| `ng-session` | The control plane's end of the node link; builds a node's assignment set; turns reports into observations and ends into decisions. | `ng-model`, `ng-kinds`, `ng-control`, `ng-secrets`, `ng-nodeproto`, `ng-crypto` |
+| `ng-session` | The control plane's end of the node link; builds a node's assignment set; turns reports into observations and ends into decisions. | `ng-model`, `ng-kinds`, `ng-control`, `ng-secrets`, `ng-nodeproto`, `ng-crypto`, `ng-apitypes` |
 | `ng-secrets` | Sealed values, their versions, generate and rotate. Values leave it only inside a node's session. | `ng-model`, `ng-kinds`, `ng-control`, `ng-crypto`, `ng-apitypes` |
 | `ng-outside` | Steps with outside systems: ACME, DNS records, identity providers' metadata, sign-in. | `ng-model`, `ng-kinds`, `ng-control`, `ng-decide`, `ng-secrets`, `ng-crypto`, `ng-apitypes` |
 | `ng-view` | What a person reads: views, explain, problems, what-if. Words are made here and nowhere else. | `ng-model`, `ng-kinds`, `ng-authz`, `ng-control`, `ng-decide`, `ng-nodeproto`, `ng-apitypes` |
@@ -56,7 +56,7 @@ New crates beside the fourteen in FOUNDATION.md. The allow table in `checks/deps
 | `ng-fetch` | The program. | `ng-model`, `ng-nodeproto`, `ng-crypto` |
 | `ng-edge` | The program, both roles. | `ng-model`, `ng-nodeproto`, `ng-crypto` |
 | `ng-author` | TypeScript to a changeset, and the declarations an editor reads. | `ng-apitypes` |
-| `ng-install` | Install, join, raise, remove: check everything, then change. | `ng-apitypes`, `ng-crypto` |
+| `ng-install` | Install, join, raise, remove: check everything, then change. | `ng-apitypes`, `ng-crypto`, `ng-nodeproto` for the join file |
 | `ng-cli` | The program `nextgen`. | `ng-apitypes`, `ng-crypto`, `ng-author`, `ng-install` |
 | `ng-fakenode` | A node with no machine under it, for tests of the control plane. Never in the bundle. | `ng-model`, `ng-nodeproto`, `ng-crypto` |
 
@@ -68,7 +68,7 @@ New crates beside the fourteen in FOUNDATION.md. The allow table in `checks/deps
 
 ### Interfaces typed in before their bodies
 
-A short **seam slice** before each wave types in, from this page, the kinds, protocol items, API types, routes and function signatures the wave needs. A signature with no body answers "declared, not built" (P0525). One builder does it at medium, and the architect reads it before the wave starts. Builders then fill in crates that no other builder touches. `ng-nodeproto`, `ng-apitypes`, `ng-api`, `ng-server`, the seed, the root `Cargo.toml` and `checks/deps.sh` change only in a seam slice, or by a line a hand-back asks for and the supervisor adds at the merge.
+A short **seam slice** before each wave types in, from this page, the kinds, protocol items, API types, routes and function signatures the wave needs. A signature with no body answers "declared, not built" (P0525). One builder does it at medium, and the architect reads it before the wave starts. Builders then fill in crates that no other builder touches. `ng-nodeproto`, `ng-apitypes`, `ng-crypto`, `ng-api`, `ng-server`, the seed, the root `Cargo.toml` and `checks/deps.sh` change only in a seam slice, or by a line a hand-back asks for and the supervisor adds at the merge.
 
 ```rust
 // ng-nodeproto. A reason is a code with its figures. The control plane makes the words.
@@ -87,15 +87,17 @@ pub struct Fault { pub reason: Reason, pub detail: Option<Detail> }
 // ng-sandbox, ng-nodenet, ng-volume: plain blocking calls, each safe to repeat. The agent calls them
 // from one worker for each instance. After an agent restart `found` is what is on the machine.
 pub fn start(e: &Execution, d: &Dirs) -> Result<Started, Fault>;    // Execution: image file, argv, env, user, limits, mounts, netns
-pub fn stop(id: ExecId, grace: Duration) -> Result<(), Fault>;
-pub fn ended(id: ExecId) -> Result<Option<EndRecord>, Fault>;       // from the supervisor's file; kept until the control plane has it
-pub fn found() -> Result<Vec<Found>, Fault>;
+pub fn stop(id: ExecId, grace: Duration, d: &Dirs) -> Result<(), Fault>;
+pub fn ended(id: ExecId, d: &Dirs) -> Result<Option<EndRecord>, Fault>;   // from the supervisor's file
+pub fn forget(id: ExecId, d: &Dirs) -> Result<(), Fault>;           // the record, by rule 2 of section 3; not its output
+pub fn found(d: &Dirs) -> Result<Vec<Found>, Fault>;                // each with its user range, which no other may take
 pub fn apply(want: &NetPlan) -> Result<NetState, Fault>;            // the node's whole network, in one nftables transaction
 pub fn ensure(v: &VolumeItem) -> Result<Mounted, Fault>;
 
 // ng-control. A function in ng-decide answers; the shell reads for it, writes for it and keeps its due time.
+// The declaration is the store's object of the kind `controller` (ng-kinds), and no second one in code.
 pub trait Controller: Send + Sync {
-    fn declaration(&self) -> &Declaration;                          // acts on, reads, observes, writes, due times, budget
+    fn name(&self) -> &'static str;                                 // of its declaration: acts on, reads, observes, writes, due times, budget
     fn decide(&self, view: &View<'_>, now: Now) -> Answer;          // Nothing(why) | Wait(until, why) | Write(Decision)
 }
 ```
@@ -135,41 +137,28 @@ Decided: **designed again, with Go's meaning and none of its bytes** ([ADR 0033]
 
 **The proof.** The node signs, with its P-384 key, `"nextgen node 1" | exporter (32 bytes, RFC 9266) | hello without the proof`. The enrollment token goes only in the first hello, after the server's pin has been checked, and binds the key.
 
-```rust
-pub enum ToControl { Hello(Hello), Report(Report), Ends(Vec<End>), Pong(u64) }
-pub enum ToNode { Welcome(Welcome), Refused(Refused), SetBegin { version: u64, whole: bool }, Put(Item), Drop(ItemId),
-                  SetEnd { version: u64, digest: Hash }, EndsStored(Vec<ExecId>), Ping(u64), OutputWanted(OutputWanted) }
+**The types** are `ng-nodeproto`'s `v1`, written out in `pins/node-1.txt`; this page does not repeat them. What to know before reading them:
 
-pub struct Hello { node: String, incarnation: Id, boot: Id, run: Id, release: u32, protocols: (u16, u16),
-                   key: Vec<u8>, enroll: Option<Token>, facts: Facts, found: Vec<ExecState>, proof: Vec<u8> }
-pub struct Facts { arch: Arch, kernel: String, runtime: String, classes: Vec<Isolation>, cpus: u32,
-                   memory: u64, memory_kept: u64, group: Option<Space>, disk: Space }     // Space { total, free }
-pub struct Welcome { session: SessionNo, protocol: u16, cluster_version: u32, address: Ipv6Addr, prefix: Ipv6Net,
-                     ping_ms: u32, expires_ms: u32, bulk_key: [u8; 32] }
-
-pub enum Item { Instance(Instance), Volume(Volume), Secret(Secret), Gateway(Gateway), Certificate(Certificate),
-                SignIn(SignIn) }          // each with its id and revision. M2 adds BackupRun and RestoreRun, M3 adds Peer
-
-pub struct Report { session: SessionNo, seq: u64, applied: u64,       // the set version the node has finished applying
-                    executions: Vec<ExecState>, volumes: Vec<VolumeState>, gateways: Vec<GatewayState>,
-                    facts: Option<Facts> }                            // M2 adds runs, M3 adds each peer's last handshake
-pub struct ExecState { exec: ExecId, instance: Id, generation: u64, phase: Phase, since_ms: u64,
-                       ports: Vec<PortState>, memory: MemoryUse, image: Option<Hash>, fault: Option<Fault> }
-pub struct End { exec: ExecId, instance: Id, generation: u64, exit: Exit, ran_ms: u64, was_ready: bool,
-                 oom: bool, memory_peak: u64, last_output: Vec<u8> }   // at most 4 KiB
-```
+- `Hello { body, proof }`: the proof signs the very bytes of `body`. A hello is at most 16 KiB and says who the node is and its facts, not what it runs. The answer is `Opening`, a `Welcome` or a `Refusal`, a type of its own, so nothing else can come first.
+- The first frame after a `Welcome` is a whole `Report`. Nothing is decided for the node before it.
+- `SetBegin { version, from }`: `from` is the version changed, or none for a whole set. The first set of a session is whole. A node whose version is not `from` closes the connection and gets a whole one.
+- `Put(Item)` and `Drop(ItemId)`. A route and a signed-in browser are items of their own, so no item grows with the cluster. An `ItemId` says its kind.
+- An execution's `Phase` holds what is true in that phase and no other. `Ended` is one of them.
+- `Ends` holds at most 100, oldest first. More follow when those are stored.
 
 **The rules.**
 
-1. **A set is applied whole.** Items between `SetBegin` and `SetEnd` are kept aside; the node acts when the digest over item ids and revisions matches. A set has no size limit, so no file or instance is ever withheld for room.
-2. **An end is repeated until it is stored.** The supervisor's record stays on the node's disk and is sent in every `Ends` until `EndsStored` names it, which the control plane sends after the decision that holds it has committed. An exit is never lost to a restart of either side.
+1. **A set is applied whole.** Items between `SetBegin` and `SetEnd` are kept aside; the node acts when the digest over every item's name and the SHA-256 of its JSON matches. A set has no size limit. An item has one, a frame, so what would not fit is refused when it is written: a workload's `command` and `env` above 256 KiB together, counted as JSON (A4), a secret version above 256 KiB (B8). Nothing accepted is ever withheld for room.
+2. **An end is repeated until it is stored.** The supervisor's record is synced to the node's disk before the process starts, and its end is sent until `EndsStored` names it, which the control plane sends after the decision that holds it has committed, or at once when there is nothing left to hold it. An exit is never lost to a restart of either side. **The record goes when its end is stored and the node's set no longer asks for that instance at that generation.** Until then the execution is reported as `Ended`. So an instance the node does not list has not run there, and a job that ended is not started again by an agent that restarts between the two. A node keeps the newest 20 ends of an instance; each end says how many before it were not kept, so a loss is told once, beside the instance it is of.
 3. **More than one execution of an instance.** Each start is an `ExecId`. An upgrade can pull and start the next while the old one answers.
 4. **Reports are state.** Sent when something changed, at most five a second, and answered by nothing. A ping every 10 s; a session expires 30 s after the last word, on the running clock (ADR 0028).
 5. **What a node enforces, it publishes.** A mesh key, an isolation class, a volume group: each a fact with a value. No capability number.
 6. **What a controller decides by is stored.** `Facts` become a `node_facts` decision when they change in kind, or in size by more than 5%. A controller that needs a node's protocol or free room reads that object, as a declared read, and not the session.
 7. **No message names a path, a command or a user of the node.**
 
-**How it evolves.** Each version is a module that is frozen when a release ships it. A macro writes each version's description (every message, field and type, the proof's context, the refusal and reason codes) to `pins/node-1.txt`, and the gate compares it and its hash. A control plane speaks its own release's version and the one before; a node one release behind joins. A new field is a new version. Recorded frames of each shipped version stay in `golden/` and are decoded by every later gate.
+**The door** (B1). Whoever has proved nothing costs little and shuts no one out: 32 handshakes at once from one address, 64 unproven nodes at once with 10 s and 16 KiB for a hello, 10 s for the head of an API request, 75 s for an API connection that says nothing. `skeleton.sh` opens 2,000 silent connections of each sort, and the node and a person are still served.
+
+**How it evolves.** Each version is a module that is frozen when a release ships it. A macro writes each version's description (every message, field and type, the proof's context, the refusal and reason codes) to `pins/node-1.txt`, and the gate compares it and its hash. A control plane speaks its own release's version and the one before; a node one release behind joins. A hello names the one version it is written in. A control plane that does not speak it answers with those it speaks, in a form that is the same in every version, and the node tries again with the newest it shares. A new field is a new version. Recorded frames of each shipped version stay in `golden/` and are decoded by every later gate. The description, its hash and the frames can be written again in one commit, so from the first release on the gate also compares a shipped version's files with that release's tag (C6).
 
 **How the store evolves without a fresh one** ([ADR 0020](../docs/adr/0020-upgrades-expand-finalize-contract.md)). From the first release that is installed anywhere, every later one carries its store.
 

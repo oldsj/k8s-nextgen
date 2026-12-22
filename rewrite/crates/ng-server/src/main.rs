@@ -2,7 +2,7 @@
 //! Wiring only.
 //!
 //! ```text
-//! ngd --store memory|DIR --listen 127.0.0.1:PORT --tokens FILE
+//! ngd --store memory|DIR --listen ADDRESS:PORT --tokens FILE --root-key FILE
 //! ngd token add FILE PERSON ROLE TENANT EXPIRES [AGENT]   prints the token; AGENT acts for PERSON
 //! ngd token remove FILE TOKEN
 //! ```
@@ -13,10 +13,18 @@
 //! is a clean stop (`Member::stop`), after which the next start trusts the database; any other
 //! end of the process is a kill to the store, and the next start applies the log again.
 //!
+//! It speaks TLS and nothing else, on loopback too, with a certificate of the authority derived
+//! from the root key (64 hex digits in a file only its owner reads). The start's line prints the
+//! authority's pin, which every client checks. A test build (`--features plain-listener`) also
+//! takes `--plain` in place of `--root-key`, for the contract cases; the build that ships cannot.
+//!
 //! Every token, the root token and any other, is made by `ngd token add`; the server reads the
 //! file again when it changes.
 #![forbid(unsafe_code)]
 
+mod door;
+
+use door::Door;
 // The controller crate is linked here and called from C4 on; until then nothing names it.
 use ng_decide as _;
 use ng_storeapi::Store;
@@ -27,7 +35,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tokio::signal::unix::{SignalKind, signal};
 
-const USAGE: &str = "usage: ngd --store memory|DIR --listen 127.0.0.1:PORT --tokens FILE\n       ngd token add FILE PERSON ROLE TENANT EXPIRES [AGENT]\n       ngd token remove FILE TOKEN";
+const USAGE: &str = "usage: ngd --store memory|DIR --listen ADDRESS:PORT --tokens FILE --root-key FILE\n       ngd token add FILE PERSON ROLE TENANT EXPIRES [AGENT]\n       ngd token remove FILE TOKEN";
 
 /// How long a start waits for the member to lead and apply its whole log.
 const READY_WITHIN: Duration = Duration::from_secs(60);
@@ -44,7 +52,11 @@ fn features() -> Vec<&'static str> {
     if cfg!(feature = "break-requests") {
         f.push("break-requests");
     }
+    if cfg!(feature = "plain-listener") {
+        f.push("plain-listener");
+    }
     f.extend(ng_member::features());
+    f.extend(ng_crypto::features());
     f
 }
 
@@ -77,10 +89,11 @@ struct Opts {
     store: StoreArg,
     listen: String,
     tokens: PathBuf,
+    door: Door,
 }
 
 fn parse(args: &[String]) -> Result<Opts, String> {
-    let (mut store, mut listen, mut tokens) = (None, None, None);
+    let (mut store, mut listen, mut tokens, mut door) = (None, None, None, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = || it.next().cloned().ok_or(format!("{a} needs a value"));
@@ -88,6 +101,10 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--store" => store = Some(val()?),
             "--listen" => listen = Some(val()?),
             "--tokens" => tokens = Some(val()?),
+            // Read here, before the store is opened: a wrong key starts nothing.
+            "--root-key" => door = Some(Door::Tls(door::authority(&PathBuf::from(val()?))?)),
+            #[cfg(feature = "plain-listener")]
+            "--plain" => door = Some(Door::Plain),
             other => return Err(format!("unknown argument {other:?}")),
         }
     }
@@ -97,7 +114,12 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         Some(dir) => StoreArg::Dir(PathBuf::from(dir)),
         None => return Err("--store is required".into()),
     };
-    Ok(Opts { store, listen: listen.ok_or("--listen is required")?, tokens: PathBuf::from(tokens.ok_or("--tokens is required")?) })
+    Ok(Opts {
+        store,
+        listen: listen.ok_or("--listen is required")?,
+        tokens: PathBuf::from(tokens.ok_or("--tokens is required")?),
+        door: door.ok_or("--root-key is required")?,
+    })
 }
 
 /// Opens the member in `dir`, makes it the store's only voter when the store is new, and waits
@@ -131,11 +153,12 @@ async fn open_member(dir: &std::path::Path, listen: &str) -> Result<(ng_member::
 }
 
 async fn serve(o: Opts) -> Result<(), String> {
-    let auth = Arc::new(ng_authz::Auth::open(&o.tokens)?);
-    match &o.store {
-        StoreArg::Memory => serve_on(&o, auth, Arc::new(ng_memstore::MemStore::new()), "memory".into()).await,
+    let Opts { store, listen, tokens, door } = o;
+    let auth = Arc::new(ng_authz::Auth::open(&tokens)?);
+    match &store {
+        StoreArg::Memory => serve_on(&listen, door, auth, Arc::new(ng_memstore::MemStore::new()), "memory".into()).await,
         StoreArg::Dir(dir) => {
-            let (member, start) = open_member(dir, &o.listen).await?;
+            let (member, start) = open_member(dir, &listen).await?;
             let stopping = Arc::new(AtomicBool::new(false));
             // A halted member answers every write Stopped; the process ends so that a
             // supervisor sees it, as `ngstore` does. Not while a clean stop runs.
@@ -171,18 +194,29 @@ async fn serve(o: Opts) -> Result<(), String> {
                     }
                 }
             });
-            serve_on(&o, auth, Arc::new(member), format!("{} ({start})", dir.display())).await
+            serve_on(&listen, door, auth, Arc::new(member), format!("{} ({start})", dir.display())).await
         }
     }
 }
 
-async fn serve_on<S: Store>(o: &Opts, auth: Arc<ng_authz::Auth>, store: Arc<S>, what: String) -> Result<(), String> {
+async fn serve_on<S: Store>(listen: &str, door: Door, auth: Arc<ng_authz::Auth>, store: Arc<S>, what: String) -> Result<(), String> {
     let admission = ng_admission::Admission::open(store, auth).await?;
     let app = ng_api::router(ng_api::Api::new(admission));
-    let listener = tokio::net::TcpListener::bind(&o.listen).await.map_err(|e| format!("listen {}: {e}", o.listen))?;
+    let listener = tokio::net::TcpListener::bind(listen).await.map_err(|e| format!("listen {listen}: {e}"))?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
-    println!("ngd: listening on {addr}, store {what}, features {:?}", features());
-    axum::serve(listener, app).await.map_err(|e| format!("serve: {e}"))
+    let line = |how: &str| println!("ngd: listening on {addr}, {how}, store {what}, features {:?}", features());
+    match door {
+        Door::Tls(authority) => {
+            line(&format!("authority {}", authority.pin()));
+            axum::serve(door::open(listener, authority)?, app).await
+        }
+        #[cfg(feature = "plain-listener")]
+        Door::Plain => {
+            line("plain");
+            axum::serve(listener, app).await
+        }
+    }
+    .map_err(|e| format!("serve: {e}"))
 }
 
 fn main() -> ExitCode {

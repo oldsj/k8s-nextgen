@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The verifier's attacks on the credential file and on a token line's path. Kept as run.
 #
-# Usage: NGD=path/to/ngd verify/creds-attack.sh
+# Usage: NGD=path/to/ngd verify/creds-attack.sh   (a test build: --features plain-listener)
 #
 # Starts ngd on the memory store on a free port from 27700 to 27799 and tries, each printed
 # as "ok", "FAIL" (the claim broke) or "note" (printed for the report, not judged):
@@ -40,7 +40,7 @@ for p in $(seq 27700 27799); do
 	fi
 done
 [ -n "$PORT" ] || die "no free port"
-"$NGD" --store memory --listen "127.0.0.1:$PORT" --tokens "$TOKENS" >"$WORK/ngd.out" 2>"$WORK/ngd.err" &
+"$NGD" --store memory --listen "127.0.0.1:$PORT" --tokens "$TOKENS" --plain >"$WORK/ngd.out" 2>"$WORK/ngd.err" &
 PID=$!
 for _ in $(seq 1 100); do
 	grep -q 'listening' "$WORK/ngd.out" 2>/dev/null && break

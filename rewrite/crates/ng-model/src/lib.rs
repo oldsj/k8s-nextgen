@@ -1,7 +1,7 @@
 //! Plain data both sides share: identities, indexes, the proposal, row operations, references,
 //! verdicts. No I/O, no traits.
 //!
-//! Typed in by slice 0 from PLAN.md, "The contract between the store and the core". The store
+//! Typed in by slice 0 from FOUNDATION.md, "The contract between the store and the core". The store
 //! never decodes a field value and knows no kind: a kind is an object like any other (ADR 0001).
 //! Every type derives `Clone`, `Debug`, `PartialEq`, `Eq`, `Serialize` and `Deserialize`
 //! (`deny_unknown_fields`), but for the three byte types `Id`, `Hash` and `Raw`: they serialise

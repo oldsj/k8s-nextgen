@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Everything a change must pass before it is merged, on a Linux machine: the gate, then the
-# contract cases against a fresh `ngd` in memory, on disk, and killed before every write.
+# Everything a change must pass before it is merged, on a Linux machine: the gate, then ADR 0018
+# from outside against `ngd` as it ships (scripts/tls.sh), then the contract cases against a test
+# build of it with the plain listener, in memory, on disk, and killed before every write.
 #
 # Usage: CARGO_TARGET_DIR=/a/folder/outside/the/tree ./check-all.sh   (no arguments)
-# Needs cargo, go, python3, jq and curl. Ends CHECK PASS or CHECK FAIL.
+# Needs cargo, cargo-deny, go, python3, jq and curl. Ends CHECK PASS or CHECK FAIL.
 set -uo pipefail
 
 fail() {
@@ -20,11 +21,24 @@ BIN=$(mktemp -d) || fail "no temporary folder"
 trap 'rm -rf "$BIN"' EXIT
 
 bash "$HERE/gate.sh" || fail "the gate"
-(cd "$HERE" && cargo build --locked --release -p ng-server -p ng-storebin) || fail "the release build"
+(cd "$HERE" && cargo build --locked --release -p ng-storebin) || fail "the release build of ngstore"
+# ngd twice, each built alone: what ships speaks TLS only and cannot be asked for less.
+(cd "$HERE" && cargo build --locked --release -p ng-server --features plain-listener) || fail "the test build of ngd"
+cp "$CARGO_TARGET_DIR/release/ngd" "$BIN/ngd-plain" || fail "the test build of ngd"
+(cd "$HERE" && cargo build --locked --release -p ng-server) || fail "the release build of ngd"
+(cd "$HERE" && cargo build --locked --release -p ng-crypto --example tls-client) || fail "building our client"
 (cd "$REPO/experiments/conformance" && go build -o "$BIN/conformance" .) || fail "building the case runner"
 (cd "$HERE/scripts/harness" && go build -o "$BIN/harness" .) || fail "building the harness"
 
-export RUNNER=$BIN/conformance HARNESS=$BIN/harness NGD=$CARGO_TARGET_DIR/release/ngd
+echo "check-all: TLS"
+if ! NGD=$CARGO_TARGET_DIR/release/ngd CLIENT=$CARGO_TARGET_DIR/release/examples/tls-client \
+    bash "$HERE/scripts/tls.sh" >"$BIN/tls.out" 2>&1; then
+    cat "$BIN/tls.out"
+    fail "scripts/tls.sh"
+fi
+tail -1 "$BIN/tls.out"
+
+export RUNNER=$BIN/conformance HARNESS=$BIN/harness NGD=$BIN/ngd-plain
 export CASES=$REPO/experiments/conformance/cases
 TAGS=core,history,kinds,plan,quota,requests,secrets,tenants,writers
 for mode in "" --disk --kill; do

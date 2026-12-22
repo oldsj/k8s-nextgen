@@ -1,0 +1,328 @@
+//! One or more of every message of version 1, with every variant of every enum in it somewhere
+//! (the test `golden` checks that). The recorded frames in `golden/node-1` are these.
+#![allow(dead_code, reason = "each test file uses a part")]
+
+use ng_model::{Gen, Hash, Id, Index};
+use ng_nodeproto::bounded::{AtMost, Bytes, Detail, Prefix, Secret, UpTo};
+use ng_nodeproto::frame::{Frame, encode};
+use ng_nodeproto::v1::*;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::num::{NonZeroU16, NonZeroU32};
+
+fn id(n: u8) -> Id {
+    Id([n; 16])
+}
+
+fn exec(n: u8) -> ExecId {
+    ExecId(id(n))
+}
+
+fn bytes<const A: usize, const B: usize>(b: &[u8]) -> Bytes<A, B> {
+    Bytes::new(b.to_vec()).expect("in bounds")
+}
+
+fn secret<const A: usize, const B: usize>(b: &[u8]) -> Secret<A, B> {
+    Secret::new(b.to_vec()).expect("in bounds")
+}
+
+fn port(n: u16) -> NonZeroU16 {
+    NonZeroU16::new(n).expect("not 0")
+}
+
+fn some_u32(n: u32) -> NonZeroU32 {
+    NonZeroU32::new(n).expect("not 0")
+}
+
+fn address(n: u16) -> Ipv6Addr {
+    Ipv6Addr::new(0xfd00, 0x6e67, 1, 0, 0, 0, 0, n)
+}
+
+const SESSION: SessionNo = SessionNo { generation: Gen(1), opened: Index(42) };
+
+fn facts(group: Option<Space>, arch: Arch) -> Facts {
+    Facts {
+        arch,
+        kernel: "6.8.0-79-generic".into(),
+        runtime: "runsc release-20261221.0".into(),
+        classes: vec![Isolation::Sandbox],
+        cpus: some_u32(2),
+        memory: Memory { offered: 1 << 30, kept: 1 << 29 },
+        group,
+        disk: Space { used: 7 << 30, free: 33 << 30 },
+    }
+}
+
+fn state(n: u8, phase: Phase) -> ExecState {
+    ExecState { id: exec(n), instance: id(n + 1), generation: 3, image: Some(Hash([n; 32])), for_ms: 1500, phase }
+}
+
+/// Every reason, each in a fault.
+fn faults() -> Vec<Fault> {
+    let reasons = vec![
+        Reason::ImageNotFound,
+        Reason::ImageAuth,
+        Reason::ImageUnreachable,
+        Reason::ImageDigest { want: Hash([1; 32]), got: Hash([2; 32]) },
+        Reason::ImageForm { what: ImageForm::Manifest },
+        Reason::ImageForm { what: ImageForm::Config },
+        Reason::ImageForm { what: ImageForm::Layer },
+        Reason::ImageForm { what: ImageForm::Platform },
+        Reason::ImageForm { what: ImageForm::Size },
+        Reason::NoRoom { of: Room::Memory, need: 9, free: 8 },
+        Reason::NoRoom { of: Room::VolumeGroup, need: 9, free: 8 },
+        Reason::NoRoom { of: Room::Disk, need: 9, free: 8 },
+        Reason::UserRange { uid: 70000 },
+        Reason::UserUnknown,
+        Reason::VolumeMissing { volume: id(5) },
+        Reason::VolumeForeign { volume: id(5) },
+        Reason::SecretMissing { secret: id(6), version: 2 },
+        Reason::FileDigest { path: "/etc/app.conf".into() },
+        Reason::PathToPeer { node: id(7) },
+        Reason::Internal,
+    ];
+    let tools = [Tool::Runsc, Tool::Nft, Tool::Lvm, Tool::MkfsErofs, Tool::MkfsExt4, Tool::Mount];
+    let detail = || Some(Detail::new("said \"no\": exit status 1"));
+    let mut all: Vec<Fault> = reasons.into_iter().map(|reason| Fault { reason, detail: None }).collect();
+    all.extend(tools.map(|tool| Fault { reason: Reason::Tool { tool, exit: -1 }, detail: detail() }));
+    all
+}
+
+pub fn hello(enroll: bool) -> Hello {
+    let body = HelloBody {
+        protocol: PROTOCOL,
+        release: 1,
+        node: "node-1".parse().expect("a name"),
+        incarnation: id(1),
+        boot: id(2),
+        run: id(3),
+        key: bytes(&[4; 120]),
+        enroll: enroll.then(|| secret(&[5; 32])),
+        facts: if enroll { facts(None, Arch::Arm64) } else { facts(Some(Space { used: 0, free: 1 << 35 }), Arch::Amd64) },
+    };
+    Hello { body, proof: bytes(&[6; 96]) }
+}
+
+fn join() -> Join {
+    Join {
+        server: "192.0.2.1:7643".into(),
+        authority: vec![format!("sha384:{}", "0a".repeat(48)).parse().expect("a pin")],
+        node: "node-1".parse().expect("a name"),
+        token: secret(&[5; 32]),
+    }
+}
+
+fn openings() -> Vec<Opening> {
+    let welcome = Welcome {
+        session: SESSION,
+        cluster_version: 1,
+        address: address(2),
+        prefix: Prefix::new(Ipv6Addr::new(0xfd00, 0x6e67, 1, 0, 0, 0, 0, 0), 48).expect("a prefix"),
+        ping_ms: some_u32(10_000),
+        expires_ms: some_u32(30_000),
+        bulk_key: secret(&[7; 32]),
+    };
+    let refusals = [
+        Refusal::Protocol { spoken: vec![1] },
+        Refusal::Release { oldest: 1 },
+        Refusal::NotAdmitted,
+        Refusal::EnrollmentEnded,
+        Refusal::EnrollmentUsed,
+        Refusal::Held { for_ms: 12_000 },
+        Refusal::NotReady { retry_ms: 200 },
+        Refusal::Replaced,
+        Refusal::Removed,
+    ];
+    std::iter::once(Opening::Welcome(welcome)).chain(refusals.map(Opening::Refused)).collect()
+}
+
+pub fn end(exit: Exit, output: &[u8], not_kept: u32) -> End {
+    End {
+        id: exec(10),
+        instance: id(11),
+        generation: 3,
+        exit,
+        ended_at_ms: 1_800_000_000_000,
+        ran_ms: 98,
+        was_ready: true,
+        out_of_memory: false,
+        memory_peak: 3 << 20,
+        last_output: bytes(output),
+        not_kept,
+    }
+}
+
+fn to_control() -> Vec<ToControl> {
+    let running = |readiness| Phase::Running { readiness, memory: MemoryUse { used: 1 << 20, peak: 2 << 20, killed: 0 } };
+    let silent = |answers| Readiness::NotReady { ports: vec![PortState { port: port(8080), answers }] };
+    let mut executions = vec![
+        state(10, Phase::Fetching),
+        state(12, Phase::Starting),
+        state(14, running(Readiness::Ready { for_ms: 1200 })),
+        state(16, running(silent(Answers::OnlyIpv4))),
+        state(18, running(silent(Answers::Nowhere))),
+        state(20, Phase::Stopping),
+        state(22, Phase::Ended),
+    ];
+    executions.extend(faults().into_iter().map(|f| state(30, Phase::Failed(f))));
+    let volumes = [VolumePhase::Made, VolumePhase::Mounted, VolumePhase::Aside, VolumePhase::Failed(Fault::not_built())];
+    let gateways = [GatewayPhase::Serving, GatewayPhase::Failed(Fault::not_built())];
+    let ends = [Exit::Code(0), Exit::Signal(9), Exit::Lost].map(|exit| end(exit, b"bye\n", 0));
+    vec![
+        ToControl::Report(Report {
+            session: SESSION,
+            seq: 1,
+            applied: Some(7),
+            executions,
+            volumes: volumes.map(|phase| VolumeState { volume: id(5), phase }).into(),
+            gateways: gateways.map(|phase| GatewayState { gateway: id(8), phase }).into(),
+            facts: Some(facts(None, Arch::Arm64)),
+        }),
+        ToControl::Report(Report {
+            session: SESSION,
+            seq: 2,
+            applied: None,
+            executions: Vec::new(),
+            volumes: Vec::new(),
+            gateways: Vec::new(),
+            facts: None,
+        }),
+        ToControl::Ends(AtMost::new(ends.into()).expect("few")),
+        ToControl::Pong(17),
+    ]
+}
+
+pub fn items() -> Vec<Item> {
+    let instance = |n, image, user, lifecycle| {
+        Item::Instance(Instance {
+            id: id(n),
+            generation: 3,
+            image,
+            command: vec!["sh".into(), "-c".into(), "echo caf\u{e9} \u{1f600}".into()],
+            env: vec![Variable { name: "A".into(), value: "tab\there".into() }],
+            user,
+            ports: vec![port(8080)],
+            memory: 256 << 20,
+            address: address(11),
+            isolation: Isolation::Sandbox,
+            lifecycle,
+            stop_grace_ms: 10_000,
+        })
+    };
+    let user = |n| UpTo::new(n).expect("in bounds");
+    let route = |n, who, certificate| {
+        Item::Route(Route {
+            id: id(n),
+            gateway: id(8),
+            host: "page.example.com".parse().expect("a host"),
+            who,
+            certificate,
+            port: port(8080),
+            backends: vec![Backend { instance: id(11), address: address(11) }],
+        })
+    };
+    vec![
+        instance(
+            11,
+            Image::Oci { repository: "registry.example/page".into(), at: At::Tag("1".into()) },
+            None,
+            Lifecycle::Service,
+        ),
+        instance(
+            26,
+            Image::Oci { repository: "registry.example/page".into(), at: At::Digest(Hash([3; 32])) },
+            Some(User { uid: user(1000), gid: user(MAX_USER) }),
+            Lifecycle::Job,
+        ),
+        Item::Volume(Volume { id: id(5), class: VolumeClass::Pinned, bytes: 1 << 30, existing: true }),
+        Item::SecretVersion(SecretVersion {
+            secret: id(6),
+            version: 2,
+            fields: vec![SecretField { name: "password".into(), value: secret(b"hunter2") }],
+        }),
+        Item::Gateway(Gateway { id: id(8), address: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7)) }),
+        route(9, Who::Public, None),
+        route(23, Who::SignedIn, Some(id(13))),
+        route(24, Who::Groups(vec!["family".into()]), Some(id(13))),
+        route(25, Who::Members(vec![id(21)]), Some(id(13))),
+        Item::Certificate(Certificate { id: id(13), chain: vec![bytes(&[0x30, 0]), bytes(&[0x30, 0])], key: secret(&[0x30, 0]) }),
+        Item::SignIn(SignIn {
+            gateway: id(8),
+            host: "sign-in.example.com".parse().expect("a host"),
+            certificate: Some(id(13)),
+            keys: vec![SignInKey { version: 1, key: secret(&[8; 32]) }],
+            by: SignInBy::Code,
+        }),
+        Item::LiveSignIn(LiveSignIn {
+            id: id(22),
+            gateway: id(8),
+            person: id(21),
+            name: "someone".into(),
+            ends_ms: 1_800_000_000_000,
+            code: secret(b"ABCD2345"),
+        }),
+    ]
+}
+
+fn to_node() -> Vec<ToNode> {
+    let mut all = vec![ToNode::SetBegin { version: 7, from: None }, ToNode::SetBegin { version: 8, from: Some(7) }];
+    let ids: Vec<ItemId> = items().iter().map(Item::id).collect();
+    all.extend(items().into_iter().map(ToNode::Put));
+    all.extend(ids.into_iter().map(ToNode::Drop));
+    let most = UpTo::new(65536).expect("in bounds");
+    all.extend([
+        ToNode::SetEnd { version: 8, digest: Hash([9; 32]) },
+        ToNode::EndsStored(vec![exec(10)]),
+        ToNode::Ping(17),
+        ToNode::OutputWanted { ask: 1, exec: exec(10), from: OutputFrom::End, most },
+        ToNode::OutputWanted { ask: 2, exec: exec(10), from: OutputFrom::Byte(4096), most },
+        ToNode::Refused(Refusal::Removed),
+    ]);
+    all
+}
+
+fn lines<M: Frame>(all: &[M]) -> String {
+    let line = |m: &M| {
+        let frame = encode(m).expect("a frame");
+        String::from_utf8(frame[4..].to_vec()).expect("JSON is UTF-8") + "\n"
+    };
+    all.iter().map(line).collect()
+}
+
+/// Every message by its type's name, one to a line, as the recorded files have them.
+pub fn all() -> Vec<(&'static str, String)> {
+    let content = || Content { bytes: UpTo::new(3).expect("in bounds"), sha256: Hash([1; 32]) };
+    let output = BulkAsk::Output { ask: 1, from: 4096, ended: true, content: content() };
+    vec![
+        ("Join", serde_json::to_string(&join()).expect("JSON") + "\n"),
+        ("Hello", lines(&[hello(true), hello(false)])),
+        ("Opening", lines(&openings())),
+        ("ToControl", lines(&to_control())),
+        ("ToNode", lines(&to_node())),
+        ("BulkOpen", lines(&[BulkOpen { session: SESSION, mac: bytes(&[6; 48]) }])),
+        ("BulkAsk", lines(&[BulkAsk::File { sha256: Hash([1; 32]) }, output])),
+        ("BulkAnswer", lines(&[BulkAnswer::Content(content()), BulkAnswer::NotYours])),
+    ]
+}
+
+/// Reads a payload as the type named and writes it again.
+pub fn again(kind: &str, payload: &[u8]) -> Result<Vec<u8>, ng_nodeproto::frame::FrameError> {
+    fn one<M: Frame>(payload: &[u8]) -> Result<Vec<u8>, ng_nodeproto::frame::FrameError> {
+        encode(&ng_nodeproto::frame::decode::<M>(payload)?)
+    }
+    match kind {
+        // A file and no frame: read here as one only to hold its form.
+        "Join" => {
+            let read: Join = serde_json::from_slice(payload).map_err(|_| ng_nodeproto::frame::FrameError::Form { at: 0 })?;
+            let json = serde_json::to_vec(&read).expect("JSON");
+            Ok([&u32::try_from(json.len()).expect("short").to_be_bytes()[..], &json].concat())
+        }
+        "Hello" => one::<Hello>(payload),
+        "Opening" => one::<Opening>(payload),
+        "ToControl" => one::<ToControl>(payload),
+        "ToNode" => one::<ToNode>(payload),
+        "BulkOpen" => one::<BulkOpen>(payload),
+        "BulkAsk" => one::<BulkAsk>(payload),
+        "BulkAnswer" => one::<BulkAnswer>(payload),
+        other => panic!("no message {other}"),
+    }
+}

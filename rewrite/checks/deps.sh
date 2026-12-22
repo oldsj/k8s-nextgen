@@ -1,15 +1,22 @@
 #!/usr/bin/env bash
-# Holds the crate boundaries of PLAN.md, section "The crates", from `cargo metadata` and the
-# root Cargo.toml.
+# Holds the crate boundaries of FOUNDATION.md and of PLAN.md, section 1, "Crates".
 #
-# Edges between workspace crates are an allow table: an edge not in it fails. External crates
-# are free for any crate, if the root `[workspace.dependencies]` declares them and the crate
-# names them at that version, with these bans: only ng-member names openraft; only
-# ng-sqlstate names rusqlite; ng-decide has no dependency at all; ng-seglog names no tokio,
-# openraft or rusqlite. Also fails on a workspace crate the table does not list (or one it
-# lists that is missing), and, in ng-decide's source, on `extern crate` other than
-# `extern crate alloc;`, on `static`, on `unsafe` and on a missing `#![no_std]`.
-# Normal, build and dev dependencies all count.
+# From `cargo metadata` and the root Cargo.toml, for every direct edge, normal, build and test:
+#   - edges between workspace crates are an allow table: an edge not in it fails, and so does a
+#     crate the table does not list, or one it lists that is missing;
+#   - external crates are free for any crate, if the root `[workspace.dependencies]` declares
+#     them and the crate names them at that version, but for those that one crate alone may name
+#     and those a crate may never name (the tables below).
+#
+# From `cargo tree`, for the two programs that run as root, over their whole trees on amd64 and
+# arm64, each resolved alone as it is built to ship:
+#   - ng-agent's holds none of the crates in NOT_IN_AGENT;
+#   - checks/root-crates.txt lists every external crate in both, with its version. A list that
+#     differs from the trees fails: a new crate that runs as root is a line in a diff.
+#
+# From the source: `unsafe` is forbidden at the root of every crate but ng-seglog and
+# ng-sqlstate; and ng-decide has `#![no_std]`, no `extern crate` other than
+# `extern crate alloc;`, no `static` and no `unsafe`.
 #
 # Usage: checks/deps.sh   (no arguments; needs cargo and python3 3.11 or later)
 set -uo pipefail
@@ -28,8 +35,9 @@ for tool in cargo python3; do
 done
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-META=$(mktemp)
-trap 'rm -f "$META"' EXIT
+WORK=$(mktemp -d)
+META=$WORK/metadata
+trap 'rm -rf "$WORK"' EXIT
 
 if ! cargo metadata --format-version 1 --no-deps --locked --manifest-path "$ROOT/Cargo.toml" >"$META"; then
     echo "deps.sh: cargo metadata failed" >&2
@@ -37,8 +45,19 @@ if ! cargo metadata --format-version 1 --no-deps --locked --manifest-path "$ROOT
     exit 1
 fi
 
-python3 -I - "$META" "$ROOT/Cargo.toml" <<'PY'
-import json, os, re, sys, tomllib
+for program in ng-agent ng-super; do
+    for arch in x86_64 aarch64; do
+        if ! cargo tree --locked --manifest-path "$ROOT/Cargo.toml" -p "$program" -e normal \
+            --target "$arch-unknown-linux-gnu" --prefix none --no-dedupe -f '{p}' >"$WORK/$program.$arch"; then
+            echo "deps.sh: cargo tree failed for $program on $arch" >&2
+            echo "DEPS FAIL"
+            exit 1
+        fi
+    done
+done
+
+python3 -I - "$META" "$ROOT" "$WORK" <<'PY'
+import fnmatch, json, os, re, sys, tomllib
 
 # Track C's crates other than ng-server.
 TRACK_C = {"ng-memstore", "ng-storecheck", "ng-kinds", "ng-authz", "ng-admission", "ng-api",
@@ -56,24 +75,59 @@ ALLOWED = {
     "ng-kinds":      {"ng-model"},
     "ng-authz":      {"ng-model", "ng-storeapi", "ng-kinds"},
     "ng-admission":  {"ng-model", "ng-storeapi", "ng-kinds", "ng-authz"},
-    "ng-api":        {"ng-model", "ng-kinds", "ng-authz", "ng-admission"},
+    # ng-api calls the crate that owns an area, and hands on its ng-apitypes values.
+    "ng-api":        {"ng-model", "ng-kinds", "ng-authz", "ng-admission", "ng-apitypes",
+                      "ng-session", "ng-secrets", "ng-outside", "ng-view"},
     "ng-decide":     set(),
-    "ng-server":     TRACK_C | {"ng-model", "ng-storeapi", "ng-member"},
+    "ng-server":     TRACK_C | {"ng-model", "ng-storeapi", "ng-member", "ng-crypto", "ng-control",
+                      "ng-session", "ng-secrets", "ng-outside", "ng-view"},
+    "ng-nodeproto":  {"ng-model"},
+    "ng-apitypes":   {"ng-model"},
+    "ng-crypto":     set(),
+    "ng-control":    {"ng-model", "ng-storeapi", "ng-kinds", "ng-admission", "ng-decide", "ng-nodeproto"},
+    "ng-session":    {"ng-model", "ng-kinds", "ng-control", "ng-secrets", "ng-nodeproto", "ng-crypto", "ng-apitypes"},
+    "ng-secrets":    {"ng-model", "ng-kinds", "ng-control", "ng-crypto", "ng-apitypes"},
+    "ng-outside":    {"ng-model", "ng-kinds", "ng-control", "ng-decide", "ng-secrets", "ng-crypto", "ng-apitypes"},
+    "ng-view":       {"ng-model", "ng-kinds", "ng-authz", "ng-control", "ng-decide", "ng-nodeproto", "ng-apitypes"},
+    "ng-agent":      {"ng-model", "ng-nodeproto", "ng-crypto", "ng-sandbox", "ng-nodenet", "ng-volume"},
+    "ng-sandbox":    {"ng-model", "ng-nodeproto"},
+    "ng-nodenet":    {"ng-model", "ng-nodeproto"},
+    "ng-volume":     {"ng-model", "ng-nodeproto"},
+    "ng-super":      set(),
+    "ng-fetch":      {"ng-model", "ng-nodeproto", "ng-crypto"},
+    "ng-edge":       {"ng-model", "ng-nodeproto", "ng-crypto"},
+    "ng-author":     {"ng-apitypes"},
+    "ng-install":    {"ng-apitypes", "ng-crypto", "ng-nodeproto"},
+    "ng-cli":        {"ng-apitypes", "ng-crypto", "ng-author", "ng-install"},
+    "ng-fakenode":   {"ng-model", "ng-nodeproto", "ng-crypto"},
 }
-# Test dependencies beyond the table: PLAN.md, "Track S calls it [ng-storecheck] against the
-# real store from its own tests", and a check either store fails is fixed in that store.
+# Test dependencies beyond the table: each store runs the store's checks in its own tests, and
+# ngd's test holds the API's types to its answers.
 DEV_ALSO = {
     "ng-member":   {"ng-storecheck"},
     "ng-memstore": {"ng-storecheck"},
+    "ng-server":   {"ng-apitypes"},
 }
 # ng-api never names these directly, so a handler cannot name an unscoped read.
 API_NEVER = {"ng-storeapi", "ng-memstore", "ng-member", "ng-sqlstate", "ng-seglog",
              "ng-storecheck", "ng-storebin"}
-ONLY_NAMED_BY = {"openraft": "ng-member", "rusqlite": "ng-sqlstate"}
+ONLY_NAMED_BY = {
+    "openraft": "ng-member", "rusqlite": "ng-sqlstate",
+    "rustls": "ng-crypto", "tokio-rustls": "ng-crypto", "rustls-webpki": "ng-crypto",
+    "aws-lc-rs": "ng-crypto", "rcgen": "ng-crypto",
+    "oci-client": "ng-fetch", "tar": "ng-fetch", "instant-acme": "ng-outside",
+    "rquickjs": "ng-author", "swc_ts_fast_strip": "ng-author",
+}
 BANNED = {"ng-seglog": {"tokio", "openraft", "rusqlite"}}
+# What a program that runs as root never links: servers, databases, script engines, parsers of
+# what others wrote, and an async runtime (the agent is threads and `poll`).
+NOT_IN_AGENT = ["axum", "hyper", "openraft", "rusqlite", "oci-client", "hickory-*", "rquickjs",
+                "swc_*", "tar", "tokio"]
+MAY_BE_UNSAFE = {"ng-seglog", "ng-sqlstate"}
 
 meta = json.load(open(sys.argv[1]))
-root = tomllib.load(open(sys.argv[2], "rb"))
+ROOT, WORK = sys.argv[2], sys.argv[3]
+root = tomllib.load(open(os.path.join(ROOT, "Cargo.toml"), "rb"))
 members = set(meta["workspace_members"])
 pkgs = [p for p in meta["packages"] if p["id"] in members]
 names = {p["name"] for p in pkgs}
@@ -99,6 +153,8 @@ for p in sorted(pkgs, key=lambda p: p["name"]):
         edge = f"{src} -> {dep} ({kind})"
         if dep in ONLY_NAMED_BY and src != ONLY_NAMED_BY[dep]:
             fails.append(f"{edge}: only {ONLY_NAMED_BY[dep]} may name {dep}")
+        elif src == "ng-super" and dep != "rustix":
+            fails.append(f"{edge}: ng-super may name rustix and nothing else")
         elif src == "ng-decide":
             fails.append(f"{edge}: ng-decide may depend on nothing")
         elif dep in BANNED.get(src, set()):
@@ -116,6 +172,35 @@ for p in sorted(pkgs, key=lambda p: p["name"]):
             fails.append(f"{edge}: not declared in the root [workspace.dependencies]; adding one is a request in a hand-back")
         elif d["req"] != declared[dep]:
             fails.append(f"{edge}: named at {d['req']}, the root declares {declared[dep]}; name it with `workspace = true`")
+
+# The programs that run as root: every external crate in their trees, against the list.
+found = set()
+for program in ("ng-agent", "ng-super"):
+    for arch in ("x86_64", "aarch64"):
+        for line in open(os.path.join(WORK, f"{program}.{arch}")):
+            crate, version = line.split()[:2]
+            if crate not in names:
+                found.add(f"{program} {crate} {version.removeprefix('v')}")
+for line in sorted(found):
+    program, crate, _ = line.split()
+    if program == "ng-agent" and any(fnmatch.fnmatch(crate, ban) for ban in NOT_IN_AGENT):
+        fails.append(f"ng-agent's tree holds {crate}, which may not run as root there (`cargo tree -p ng-agent -e normal -i {crate}` says why)")
+listed = {line.strip() for line in open(os.path.join(ROOT, "checks", "root-crates.txt"))}
+listed = {line for line in listed if line and not line.startswith("#")}
+for line in sorted(found - listed):
+    fails.append(f"checks/root-crates.txt lacks a crate that runs as root: {line}")
+for line in sorted(listed - found):
+    fails.append(f"checks/root-crates.txt lists what no root program holds: {line}")
+
+# `unsafe` is forbidden at the root of every library and program, but for the two crates.
+for p in pkgs:
+    if p["name"] in MAY_BE_UNSAFE:
+        continue
+    for t in p["targets"]:
+        if {"lib", "bin", "proc-macro"} & set(t["kind"]):
+            lines = {l.strip() for l in open(t["src_path"], encoding="utf-8")}
+            if "#![forbid(unsafe_code)]" not in lines:
+                fails.append(f"{p['name']}: no `#![forbid(unsafe_code)]` in {os.path.relpath(t['src_path'], ROOT)}")
 
 # ng-decide's source: the holes the core spike named, and the attribute that keeps std out.
 decide = [p for p in pkgs if p["name"] == "ng-decide"]
@@ -150,7 +235,7 @@ if decide:
 for f in fails:
     print(f"deps: {f}")
 edges = sum(len(p["dependencies"]) for p in pkgs)
-print(f"deps: {len(pkgs)} crates, {edges} edges checked, {len(fails)} failures")
+print(f"deps: {len(pkgs)} crates, {edges} edges, {len(found)} crates that run as root, {len(fails)} failures")
 sys.exit(1 if fails else 0)
 PY
 rc=$?

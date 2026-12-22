@@ -16,7 +16,8 @@
 //! "openraft"). A frame's length is a u32, so a snapshot over 4 GiB is not sent: a limit.
 
 use crate::sm::{SnapFile, Snaps};
-use crate::types::{TC, VoteT};
+use crate::logstore::LogStore;
+use crate::types::{TC, VoteT, seg_vote};
 use openraft::alias::{SnapshotMetaOf, SnapshotOf};
 use openraft::errors::{NetworkError, RPCError, ReplicationClosed, StreamingError, Unreachable};
 use openraft::network::{RPCOption, RaftNetworkFactory, RaftNetworkV2};
@@ -25,8 +26,8 @@ use openraft::BasicNode;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::io;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -183,6 +184,45 @@ pub(crate) struct Serve {
     pub(crate) raft: openraft::Raft<TC, crate::sm::Sm>,
     pub(crate) store: [u8; 16],
     pub(crate) snaps: Arc<Snaps>,
+    pub(crate) log: LogStore,
+    pub(crate) refused: Arc<Refused>,
+}
+
+/// How long the leader's appends must fail in a row, each for entries this member lacks, before
+/// the member says so. A leader that is only finding where this log ends takes a few messages.
+const REFUSED_AFTER: Duration = Duration::from_secs(3);
+
+/// Whether the leader takes this member for one that holds entries it does not: a voter started
+/// on an emptied or an older folder. `openraft` sends such a member no entry, only heartbeats
+/// that name the lost one, and says nothing; left alone, the member reads as a follower that
+/// never moves.
+#[derive(Default)]
+pub(crate) struct Refused(Mutex<(Option<Instant>, Option<String>)>);
+
+impl Refused {
+    pub(crate) fn why(&self) -> Option<String> {
+        self.0.lock().ok().and_then(|g| g.1.clone())
+    }
+
+    /// Notes one append's answer: `lost` is the leader and the entry it named, when this member
+    /// refused the append because its log ends, at `last`, before that entry.
+    fn note(&self, lost: Option<(u64, u64)>, last: Option<u64>) {
+        let Ok(mut g) = self.0.lock() else { return };
+        let Some((leader, named)) = lost else {
+            *g = (None, None);
+            return;
+        };
+        let since = *g.0.get_or_insert_with(Instant::now);
+        if g.1.is_none() && since.elapsed() >= REFUSED_AFTER {
+            let end = last.map(|l| format!("ends at {l}")).unwrap_or_else(|| "is empty".into());
+            let why = format!(
+                "this member's log {end}, and leader {leader} has it holding entry {named}: it lost entries it had acknowledged, and is sent none. \
+                 To bring it back: start it on an empty folder under a new id, add that id as a learner, then replace the voters with the old id left out"
+            );
+            eprintln!("ng-member: refused by the leader: {why}");
+            g.1 = Some(why);
+        }
+    }
 }
 
 /// Serves raft messages from peers on `ln` until the process ends.
@@ -238,7 +278,16 @@ async fn answer(s: &Serve, buf: &[u8]) -> io::Result<Vec<u8>> {
     match kind {
         1 => {
             let req: AppendEntriesRequest<TC> = serde_json::from_slice(json).map_err(bad)?;
+            let (leader, named) = (seg_vote(&req.vote).node, req.prev_log_id.map(|l| l.index));
             let r: Result<StreamAppendResult<TC>, String> = s.raft.append_entries(req).await.map(|a| a.map_err(stream_err)).map_err(|e| e.to_string());
+            match &r {
+                Ok(Ok(_)) => s.refused.note(None, None),
+                Ok(Err(StreamAppendError::Conflict(_))) => {
+                    let last = s.log.last().map(|l| l.index).or(s.log.floor());
+                    s.refused.note(named.filter(|n| last.is_none_or(|l| l < *n)).map(|n| (leader, n)), last);
+                }
+                Ok(Err(StreamAppendError::HigherVote(_))) | Err(_) => {}
+            }
             serde_json::to_vec(&r).map_err(bad)
         }
         2 => {

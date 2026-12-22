@@ -13,7 +13,7 @@
 //! two newest that pass are kept; one that fails is set aside in `snap/damaged/`, never
 //! repaired, and every other file is removed.
 
-use crate::start::{file_sum, open_immutable};
+use crate::start::{file_sum, open_immutable, stamp_problem};
 use crate::{FORMAT, Meta, RELEASE, hex, read_meta};
 use rusqlite::{Connection, OpenFlags};
 use std::fs::{self, File};
@@ -175,7 +175,8 @@ pub fn check(s: &SnapName, store: [u8; 16]) -> Result<Meta, String> {
 }
 
 /// The second half of `check`, without the sum: the `meta` row read immutably names the store,
-/// the index and term the file's name gives, this release's stamp at that index, and a chain.
+/// the index and term the file's name gives, a stamp this release goes on from
+/// (`stamp_problem`), and a chain.
 pub fn check_meta(s: &SnapName, store: [u8; 16]) -> Result<Meta, String> {
     let c = open_immutable(&s.db).map_err(|e| format!("it does not open: {e}"))?;
     let (m, format) = read_meta(&c).map_err(|e| format!("its meta does not read: {e}"))?.ok_or("it has no meta row")?;
@@ -188,8 +189,8 @@ pub fn check_meta(s: &SnapName, store: [u8; 16]) -> Result<Meta, String> {
     if m.applied != Some((s.index, s.term)) {
         return Err(format!("its meta says it applied {:?}, its name says {}", m.applied, s.name()));
     }
-    if m.stamp_index != Some(s.index) || m.stamp_release != RELEASE {
-        return Err(format!("its stamp names release {} at {:?}, not this release {RELEASE} at {}", m.stamp_release, m.stamp_index, s.index));
+    if let Some(why) = stamp_problem(&m, RELEASE) {
+        return Err(why);
     }
     if m.chain.is_none() {
         return Err("its meta names no chain".into());
@@ -319,7 +320,8 @@ pub fn make(db: &Path, snap: &Path, pause: &dyn Fn(&str)) -> Result<Made, String
 
 /// After a snapshot is made or installed: keep it and the newest older one that passes its
 /// test; set aside each that fails, and each above it, which the database has not reached;
-/// remove every other copy and sum, the sum first.
+/// remove every other copy and sum, the sum first. A received snapshot above it is left as it
+/// is: its install comes next, and this one was made between the two.
 pub fn keep(snap: &Path, made: SnapName, meta: Meta) -> Result<Made, String> {
     let e = |what: &str| {
         let what = what.to_string();
@@ -333,6 +335,9 @@ pub fn keep(snap: &Path, made: SnapName, meta: Meta) -> Result<Made, String> {
             continue;
         }
         if s.sum.is_some() && (s.index, s.term) > (index, term) {
+            if is_received(s) {
+                continue;
+            }
             aside.push((s.clone(), format!("it is above the snapshot {name}, which the database has not reached")));
             continue;
         }

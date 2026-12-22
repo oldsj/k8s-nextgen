@@ -172,6 +172,7 @@ impl Sm {
         self.shared.change.store(meta.change, Ordering::Release);
         self.shared.applied_next.store(last + 1, Ordering::Release);
         self.log.stats.raise_stamp(meta.time, meta.running);
+        self.log.stats.raise_version(meta.cluster_version);
         // Every responder is answered: openraft takes one dropped without an answer for a
         // stopped core. A blank or membership entry has no answer of its own; its caller (a
         // membership change, slice S4) reads only the log id, so it gets one naming the index.
@@ -346,6 +347,7 @@ impl RaftStateMachine<TC> for Sm {
         self.shared.change.store(after.change, Ordering::Release);
         self.shared.applied_next.store(last.index + 1, Ordering::Release);
         self.log.stats.raise_stamp(after.time, after.running);
+        self.log.stats.raise_version(after.cluster_version);
         if !floor_first {
             crate::pause("install-replaced");
             self.log.install_floor(last, chain).await.map_err(|e| self.halt(format!("the install's floor: {e}")))?;

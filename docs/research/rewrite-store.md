@@ -1,6 +1,6 @@
 # The rewrite's store: one member, built, checked and fixed
 
-Date: 2026-12-12. A branch holds the start of the first build's rewrite, in Rust under `rewrite/`. This note covers its store: one member on `openraft` 0.10.2 and C SQLite bundled by `rusqlite` 0.44.0, with a segmented log of its own. It was built in slices S1 to S3, checked once independently, and fixed in slice S3b (`rewrite/PLAN.md`, "Track S"). Three members on one machine, slice S4, came a day later and have a section of their own, "Three members, on one machine". The note holds it against [ADR 0009](../adr/0009-sqlite-under-raft-in-process.md). It decides nothing.
+Date: 2026-12-12. A branch holds the start of the first build's rewrite, in Rust under `rewrite/`. This note covers its store: one member on `openraft` 0.10.2 and C SQLite bundled by `rusqlite` 0.44.0, with a segmented log of its own. It was built in slices S1 to S3, checked once independently, and fixed in slice S3b (`rewrite/PLAN.md`, "Track S"). Three members on one machine, slice S4, came a day later and have a section of their own, "Three members, on one machine". The release rules of [ADR 0020](../adr/0020-upgrades-expand-finalize-contract.md) and the store's open items came on 22 December: "Release rules, and the open items closed". The note holds it against [ADR 0009](../adr/0009-sqlite-under-raft-in-process.md). It decides nothing.
 
 Runs were on Linux virtual machines: 2 CPUs and 2 GiB for the merge's runs of S3 and S3b, 4 cores for the builder's S3 runs. The S1 and S2 commits name no machine. Each figure is one run, from a commit message on the branch, the plan or the code. Nothing was run for this note. The comparison with the first build is in [the measurements](rewrite-measured.md), and the typed core that runs on this store in [its own note](rewrite-core.md).
 
@@ -65,9 +65,42 @@ Slice S4, added on 13 December after the rest of this note. Three members of one
 - **A stamp that went back halted every member.** A member's clock began from its own log at its start. One that started while another led stamped behind it once it led, the members halted at that entry, and a halted member halts again at the same committed entry: a store that could not start without repair. A leader now raises its clock to the newest stamp its log has taken before it stamps. The script without the new step passed three runs of three with the defect in; the step that makes a lagging member lead fails without the fix.
 - **A membership change answered "raft stopped".** The applier dropped the answer of an entry that is not a write, and the library takes that for a stopped member. One member never showed it, since a store of one is made without such an entry.
 - **A follower killed between receiving a snapshot and writing its floor could never start again.** The start counted the received file as evidence of how far the log had reached, and refused. Found by reading before the step's first run, then shown with the fix off. A received snapshot now carries a mark until its install is whole, and a start removes a marked snapshot that lies above the log's reach.
-- **A voter that lost its log is not caught up under its old id.** `openraft` 0.10.2 refuses a log that went back unless a setting is turned on that, in its own words, "adds no safety check": with three voters, a voter that lost its log and votes again can lose a committed entry. The setting stays off. The plan's row had assumed the member would be sent a snapshot again. The member says nothing of why it is stuck; the way back is the replace under a new id, which the script shows.
+- **A voter that lost its log is not caught up under its old id.** `openraft` 0.10.2 refuses a log that went back unless a setting is turned on that, in its own words, "adds no safety check": with three voters, a voter that lost its log and votes again can lose a committed entry. The setting stays off. The plan's row had assumed the member would be sent a snapshot again. The way back is the replace under a new id, which the script shows. The member said nothing of why it was stuck; it does since 22 December.
 
-**Not shown with three members:** three machines (the script's address mode is written and has never run); a power cut; a kill inside the receive or inside the snapshot count, which are not pause points; a snapshot of the member's own made between a receive and its install, which by reading would halt the install; the offline rebuild and verify on a log that an install started again above index 0; a commit record pending when an install resets the log. Seen once and not explained: a follower's write-ahead log passed 64 MiB in one of the builder's runs.
+**Not shown with three members:** three machines (the script's address mode is written and has never run); a power cut; a kill inside the receive or inside the snapshot count, which are not pause points. Three more that stood here are closed below. Seen once and not explained: a follower's write-ahead log passed 64 MiB in one of the builder's runs.
+
+## Release rules, and the open items closed
+
+Added on 22 December 2026. Run by the builder only, on a virtual machine of 4 CPUs and 6 GiB, in short runs; no independent check has looked at it.
+
+The store already had a release stamp and the shape of a finalize entry. A finalize did nothing when applied, an entry was tagged with the release that wrote it, and nothing was judged by the store's cluster version. Now:
+
+- **A finalize entry moves the cluster version**, in the transaction that applies it. One that does not go up from the version the store is at is recorded as `FailedStale` and changes nothing.
+- **The applier halts at a finalize or a bootstrap entry above its release**, with the code P0506 and the release to start. Nothing of that entry's transaction is applied, and it halts there again at every start.
+- **An entry is tagged with the store's cluster version, not its writer's release.** Until the finalize, the release before can therefore read what the later one wrote, so an upgrade can be taken back.
+- **A start is refused with P0506** when the state database, a whole snapshot, or the log's last write is at a cluster version above the release. The folder stays byte for byte as it was, and a later release's snapshot is not set aside as damaged.
+- **One rule judges a stamp**, for the state database and for a snapshot, from what that file says of itself. At the release's own cluster version the stamp must be this release's; at an earlier version it may be any release from that version up to this one. The stamp's index must be the applied index in both cases.
+
+| Claim | Check | What it showed | The break |
+|---|---|---|---|
+| A store is raised to the next release in place, and can be taken back until the finalize | `rewrite/scripts/fault-one.sh upgrade`, the second binary built as release 2 | 7 rounds, 8 kills, 43,695 acknowledged, 0 lost, 0 twice, digests equal. Release 2 started from release 1's snapshot and the log. Release 1 started again before the finalize and served the log's digest. It then halted twice at the finalize, and was refused four ways after it | The writer's release in the tag: release 1 is refused before the finalize. A snapshot judged by this release alone: release 2 is refused at its first start. No look for a later version: the refusal names missing snapshots, not the release |
+| The clean stop beside a reader | Test in `ng-member` | A reader of the member's own is ended after 5 s and the stop is clean. A reader outside the member makes the stop fail: the error is returned, no marker is written, and the next start rebuilds to the same digest | Readers left open: the stop fails, "database is locked" |
+| The write-ahead log beside a reader that never lets go | Test in `ng-sqlstate` | The log stays under 264 MiB while 320 MiB are written. The reader answers `Expired`, in the middle of a call too, and its connection serves again | The rule off: 329 MiB, and it has not restarted |
+| A member's own snapshot between a receive and its install | `fault-three.sh` step 4c | The received snapshot is kept and installed, and the member reaches the leader's digest | Reproduced before the fix: the received snapshot was set aside and the member halted |
+| `ngstore rebuild` and `verify` on a log that an install started again | `fault-three.sh` step 4c | `verify` needed no change. `rebuild` begins from the newest snapshot that passes a start's test, says which, and gives the digest the member served | With no snapshot read, the same log gives another digest |
+| A refused voter says why | `fault-three.sh` step 5 | After 3 s of appends refused for entries the member lacks, its status and its log say what it lost and how to bring it back | The rule off: the script fails |
+| The name index is used | `EXPLAIN QUERY PLAN` in a test in `ng-sqlstate` | A search on `history_by_name_live` by tenant, kind, name and `replaced_at` | The index not made: the test fails |
+| A commit record waiting when an install resets the log | Test in `ng-member` | It is dropped: the new segment's base names a later one | Kept: the log says commit 3 after a floor of 50 |
+
+The run of `fault-three.sh` with these steps: 29 rounds, 22 kills, 96,959 acknowledged, 0 lost, 0 twice, every voter's digest equal.
+
+**A reader's limit is the writes made beside it.** Past 256 MiB of write-ahead log the applier ends every open reader, so its next write restarts the log. A time limit was the other choice for readers: it does not bound overlapping readers. Refusing writes was the other choice for the leader: one stuck read would stop every write. The cost: a long read under heavy writes is ended and must begin again at a newer point. Readers that hold nothing back are ended with the rest. While a snapshot's copy or another program holds the log, each write past the bound ends the readers open then.
+
+**What an upgrade does not do yet,** the last two by reading:
+
+- A start does not refuse a store more than one release behind, which ADR 0020 asks for.
+- With several members, a follower still on the earlier release refuses a snapshot stamped by the later one, so it cannot catch up through one before the finalize. That waits for three members.
+- Taking an upgrade back needs a snapshot of the earlier release, or a log from index 0. Once the later release has made two snapshots and the log is cut behind them, the earlier release is refused, with nothing written.
 
 ## What the independent check found
 
@@ -97,9 +130,10 @@ The lesson: recovery deleted the evidence. A fault script must also test the ste
 - Three machines. Three members on one machine, with a kill during a snapshot install, came later: see "Three members, on one machine".
 - A power cut. The power mode ran with a process kill only.
 - `--accept-log-loss`, and the rule for a member that lost entries.
-- Run by no script: the failures after acceptance (exits 1 and 4), a snapshot's chain and reach-back tests, the history prune, a reader past its budget.
+- Run by no script: the failures after acceptance that exit 4, a snapshot's chain and reach-back tests, the history prune, a reader past its budget.
+- A lock on the member folder. Two processes started on one folder are not kept apart; the first build holds a lock file.
 - `t7-halt.sh` with a higher release after a clean stop was run by the builder only. A payload of unknown format at the log's end is refused as damage.
-- The log sampler runs in mode kill only. A long reader can keep the write-ahead log from restarting. The floor can lag one snapshot behind after a kill.
+- The log sampler runs in mode kill only. The floor can lag one snapshot behind after a kill.
 - The gate does not run the verifier's scripts.
 
 ## Held against ADR 0009

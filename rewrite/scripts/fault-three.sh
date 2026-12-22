@@ -21,6 +21,10 @@
 #      come to the leader's digest. The line says what the folder held at the kill (the
 #      snapshots, the received mark, the log's head and segments, the database's applied index)
 #      and what the start did with it;
+#   4c. the same follower paused at install-file, asked for a snapshot of its own there, and let
+#      go on: it must keep the received one, install it and come to the leader's digest; then,
+#      killed, its log, which the install started again, is verified, and a rebuild from its
+#      snapshot and that log must give the digest it served;
 #   5. a follower killed, its folder removed, and started with nothing under its old id: it must
 #      apply nothing, since openraft refuses a log that went back (a voter that lost its log can
 #      lose a committed entry if it votes again), while the other two go on;
@@ -240,7 +244,8 @@ raft_of() { echo "$(addr_of "${WHERE[$1]}"):$((7000 + $1))"; }
 url_of() { echo "http://$(http_of "$1")"; }
 
 # launch ID [flags]: starts member ID in namespace WHERE[ID] on its folder. PAUSE_NOW=POINT
-# before the call starts it with NG_PAUSE=POINT this once (step 4b).
+# before the call starts it with NG_PAUSE=POINT this once (steps 4b and 4c); a paused member goes
+# on once the file DIR/go exists at its place.
 launch() {
     local id=$1 pause=${PAUSE_NOW:-}
     shift
@@ -249,7 +254,7 @@ launch() {
         # Started in the background on its machine, its output to its log there; sh prints the
         # process id, and nohup and env exec, so it is ngstore's.
         local cmd
-        cmd="cd / && nohup env ${pause:+NG_PAUSE=$pause} $(printf '%q ' "$NGSTORE" run --dir "$(dir_of "$id")" --id "$id" \
+        cmd="cd / && nohup env NG_PAUSE_GO=$DATA/go ${pause:+NG_PAUSE=$pause} $(printf '%q ' "$NGSTORE" run --dir "$(dir_of "$id")" --id "$id" \
             --listen "$(http_of "$id")" --raft "$(raft_of "$id")" --store "$STORE" "$@")>>$DATA/m$id.log 2>&1 </dev/null & echo \$!"
         PID[$id]=$(rsh "$id" "$cmd")
         [ -n "${PID[$id]}" ] || fail "member $id was not started on machine ${WHERE[$id]}"
@@ -257,7 +262,7 @@ launch() {
     fi
     # Not through on(): a function sent to the background runs in a subshell, and $! would be
     # that subshell. ip netns exec and env both exec, so here $! is ngstore's process.
-    ip netns exec "$PFX${WHERE[$id]}" env ${pause:+NG_PAUSE=$pause} "$NGSTORE" run --dir "$(dir_of "$id")" --id "$id" \
+    ip netns exec "$PFX${WHERE[$id]}" env NG_PAUSE_GO="$DATA/go" ${pause:+NG_PAUSE=$pause} "$NGSTORE" run --dir "$(dir_of "$id")" --id "$id" \
         --listen "$(http_of "$id")" --raft "$(raft_of "$id")" --store "$STORE" "$@" >>"$DATA/m$id.log" 2>&1 &
     PID[$id]=$!
 }
@@ -574,6 +579,17 @@ say "4 round $ROUND: follower $F down at $FL until the leader's floor passed it 
 # the head names alone), then replaces the database. Before each kill the line says what the
 # folder held, so it shows the kill landed at that point; after, what the start did with it. The
 # member must come to the leader's digest.
+# paused_at ID POINT LINES WHAT: waits up to 60 s until member ID says it paused at POINT, in its
+# log after its first LINES lines.
+paused_at() {
+    local n=0
+    until mlog "$1" | tail -n +"$(($3 + 1))" | grep -q "ng-member: paused at $2"; do
+        alive "$1" || fail "$4: member $1 ended before it paused: $(mlog "$1" | tail -n 3)"
+        [ "$n" -ge 300 ] && fail "$4: member $1 did not reach $2 in 60 s"
+        sleep 0.2
+        n=$((n + 1))
+    done
+}
 k=0
 for point in install-file install-floor install-replaced; do
     k=$((k + 1))
@@ -585,13 +601,7 @@ for point in install-file install-floor install-replaced; do
     n0=$(mlog "$F" | wc -l)
     start_load $((EACH * 3))
     PAUSE_NOW=$point launch "$F"
-    n=0
-    until mlog "$F" | tail -n +"$((n0 + 1))" | grep -q "ng-member: paused at $point"; do
-        alive "$F" || fail "4b $point: member $F ended before it paused: $(mlog "$F" | tail -n 3)"
-        [ "$n" -ge 300 ] && fail "4b $point: member $F did not reach $point in 60 s"
-        sleep 0.2
-        n=$((n + 1))
-    done
+    paused_at "$F" "$point" "$n0" "4b $point"
     kill9 "$F"
     h1=$(head_of "$F")
     s1=$(snaps_of "$F")
@@ -627,11 +637,56 @@ for point in install-file install-floor install-replaced; do
     say "4b $point round $ROUND: follower $F down at $FL past the leader's floor ($floor), started paused at $point and killed there; it held: $held; started again: $st; caught up to $WANT, $(field "$F" installed) snapshot(s) installed since; $(acks_of)"
 done
 
+# 4c. A snapshot of the member's own, made between the receipt of the leader's and its install.
+L=$(wait_leader $VOTERS) || fail "no leader among $VOTERS in 30 s"
+F=$(followers_of "$L" $VOTERS | head -n 1)
+push_floor "$F" 4c
+n0=$(mlog "$F" | wc -l)
+PAUSE_NOW=install-file launch "$F"
+paused_at "$F" install-file "$n0" 4c
+"${HUB[@]}" curl -s -m 60 -X POST "$(url_of "$F")/snapshot" >/dev/null
+n=0
+until [ "$(field "$F" snapshots)" = 1 ]; do
+    [ "$n" -ge 150 ] && fail "4c: member $F made no snapshot of its own in 30 s: $(mlog "$F" | tail -n 3)"
+    sleep 0.2
+    n=$((n + 1))
+done
+own=$(field "$F" snapshot)
+held=$(snaps_of "$F")
+rsh "$F" "touch $DATA/go"
+WANT=$(field "$L" last_log)
+n=0
+until [ "$(field "$F" installed)" = 1 ]; do
+    alive "$F" || fail "4c: member $F ended at the install: $(mlog "$F" | grep -v 'went on' | tail -n 3)"
+    [ "$n" -ge 300 ] && fail "4c: member $F installed nothing in 60 s: $(mlog "$F" | tail -n 3)"
+    sleep 0.2
+    n=$((n + 1))
+done
+rsh "$F" "rm -f $DATA/go"
+caught_up "$F" "$WANT"
+start_load "$EACH"
+end_load
+same_digests 4c
+say "4c round $ROUND: follower $F made its own snapshot $own with the leader's received and not installed (snapshots $held); it installed the leader's; $(acks_of)"
+live=$(timeout 30 "${HUB[@]}" "$LOADGEN" digest --url "$(url_of "$F")") || fail "4c: member $F's digest could not be read"
+kill9 "$F"
+out=$(rsh "$F" "$NGSTORE verify --dir $(dir_of "$F") 2>&1") || fail "4c: verify: $out"
+printf '%s' "$out" | grep -q ' first=0 ' && fail "4c: the log starts at 0, so the install did not start it again: $out"
+say "4c: $out"
+d="$DATA/rebuilt$F.db"
+out=$(rsh "$F" "rm -f $d; $NGSTORE rebuild --dir $(dir_of "$F") --out $d --through $(printf '%s' "$live" | sed 's/^index=\([0-9]*\).*/\1/') 2>&1") || fail "4c: $out"
+printf '%s' "$out" | grep -q ' from=snapshot-' || fail "4c: the rebuild does not say which snapshot it began from: $out"
+say "4c: $out"
+want=$(rsh "$F" "$NGSTORE digest --db $d 2>&1; rm -f $d")
+[ "$live" = "$want" ] || fail "4c: member $F served $live, and its rebuild is $want"
+launch "$F"
+ready "$F"
+
 # 5. A member with an empty folder under its old id. It is not caught up: openraft keeps the
 # leader's record of what the member held (Config::allow_log_reversion is off), since a voter
 # that lost its log and votes again can lose a committed entry (openraft's FAQ, "Can I wipe out
 # the data of ONE node"). The other two go on taking writes. The safe form is step 6, which
-# replaces this member under a new id.
+# replaces this member under a new id. The member must say so itself, in its status and its log.
 L=$(wait_leader $VOTERS) || fail "no leader among $VOTERS in 30 s"
 F=$(followers_of "$L" $VOTERS | tail -n 1)
 start_load $((EACH * 2))
@@ -643,6 +698,13 @@ ready "$F"
 end_load
 a=$(field "$F" applied)
 [ -z "$a" ] || [ "$a" = null ] || fail "5: member $F, started with an empty folder under its old id, applied $a: the leader took a log that went back"
+n=0
+until why=$(field "$F" refused); [ -n "$why" ] && [ "$why" != null ]; do
+    [ "$n" -ge 50 ] && fail "5: member $F, which the leader sends nothing, does not say why"
+    sleep 0.2
+    n=$((n + 1))
+done
+say "5: member $F says: $(mlog "$F" | grep -o 'refused by the leader: .*' | tail -n 1)"
 say "5 round $ROUND: follower $F started with an empty folder under its old id; applied ${a:-null} after the round, while the others took $(acks_of)"
 WIPED=$F
 
@@ -683,6 +745,10 @@ say "7 round $ROUND: every voter killed and started again; leader $L; $(acks_of)
 # ---- the end: digests equal on every voter, a clean stop of each, and the check ----
 same_digests "at the end"
 L=$(wait_leader $VOTERS) || fail "no leader among $VOTERS in 30 s"
+for id in $VOTERS; do
+    why=$(field "$id" refused)
+    [ "$why" = null ] || fail "member $id, which holds every entry, says it is refused: $why"
+done
 for id in $(followers_of "$L" $VOTERS) "$L"; do stop_clean "$id"; done
 for id in $VOTERS; do
     d=$(rsh "$id" "$NGSTORE digest --db $(dir_of "$id")/state.db 2>&1") || fail "member $id's digest after its stop: $d"

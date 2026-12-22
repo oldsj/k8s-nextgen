@@ -1,10 +1,10 @@
-//! The store's tools that need no running member: rebuild a state database from the log alone
-//! (its history included), take a database's digest, verify a log, and open a reader over a
+//! The store's tools that need no running member: rebuild a state database from the log (its
+//! history included), take a database's digest, verify a log, and open a reader over a
 //! database file. Also the replay a start runs for entries at or below the floor.
 
-use crate::{db_path, log_dir};
+use crate::{Source, choose, db_path, log_dir, look, snap_dir};
 use ng_seglog::EntryKind;
-use ng_sqlstate::{ApplyEntry, Db, Item};
+use ng_sqlstate::{ApplyEntry, Db, Item, snap};
 use ng_storeapi::Reader;
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -22,34 +22,48 @@ pub struct Rebuilt {
     /// The last entry Applied.
     pub change: u64,
     pub entries: u64,
+    /// The snapshot it began from; `None` when it applied the log from index 0.
+    pub snapshot: Option<String>,
     /// A torn tail the log has; a rebuild reads whole groups only and cuts nothing.
     pub torn: Option<String>,
 }
 
 /// Applies the log in `dir`, its history first, to a new state database at `out`, through
 /// `through` or the log's last entry, with the same applier a member runs. Reads the log;
-/// writes only `out`. The log and its history must reach back to index 0.
+/// writes only `out`. A log that reaches back to index 0 is applied from there and no snapshot
+/// is read, so its result is evidence independent of them. One that starts later, after an
+/// install or once history is pruned, needs a snapshot it reaches back to, and the newest that
+/// passes a start's test, at or below `through`, is what the rebuild begins from.
 pub fn rebuild(dir: &Path, out: &Path, through: Option<u64>) -> Result<Rebuilt, String> {
     if out.exists() {
         return Err(format!("{} exists; a rebuild writes a new database", out.display()));
     }
     let l = ng_seglog::read_with_history(&log_dir(dir)).map_err(|e| e.to_string())?.ok_or_else(|| format!("{} holds no log", dir.display()))?;
+    let mut snapshot = None;
     if l.first != 0 {
-        return Err(format!("the log and its history start at {}: a rebuild from the log alone needs it from 0", l.first));
+        let mut snaps = snap::list(&snap_dir(dir)).map_err(|e| e.to_string())?;
+        snaps.retain(|s| through.is_none_or(|t| s.index <= t));
+        let (good, _) = look(&l, &snaps);
+        if let (Source::Snapshot(s), _) = choose(&l, &good).map_err(|r| r.to_string())? {
+            snap::restore(&s, &std::path::absolute(out).map_err(|e| e.to_string())?).map_err(|e| format!("copy snapshot {}: {e}", s.name()))?;
+            snapshot = Some(s.name());
+        }
     }
     let mut db = Db::open(out, l.store).map_err(|e| e.to_string())?;
+    let from = db.meta().applied.map(|(i, _)| i + 1).unwrap_or(l.first);
     let end = match (l.last(), through) {
-        (None, _) => 0,
+        (None, _) => from,
         (Some(last), None) => last.index + 1,
         (Some(last), Some(t)) => last.index.min(t) + 1,
     };
-    let n = replay(&mut db, &l, l.first, end)?;
+    let n = replay(&mut db, &l, from, end.max(from))?;
     let m = db.meta();
     Ok(Rebuilt {
         store: ng_sqlstate::hex(&l.store),
         applied: m.applied.map(|(i, _)| i),
         change: m.change,
         entries: n,
+        snapshot,
         torn: l.torn.as_ref().map(|t| format!("{} bytes at offset {}", t.bytes, t.offset)),
     })
 }

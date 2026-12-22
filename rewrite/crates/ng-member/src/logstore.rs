@@ -27,7 +27,7 @@ use std::fs::File;
 use std::io;
 use std::ops::{Bound, RangeBounds};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
@@ -101,12 +101,21 @@ pub(crate) struct LogStats {
     /// on another clock.
     pub(crate) newest_time: AtomicI64,
     pub(crate) newest_running: AtomicI64,
+    /// The highest cluster version of the entries in the log and of the state applied: what this
+    /// member writes as leader, before its applier has reached the log's end too.
+    newest_version: AtomicU32,
 }
 
 impl LogStats {
     pub(crate) fn raise_stamp(&self, time: i64, running: i64) {
         self.newest_time.fetch_max(time, Ordering::AcqRel);
         self.newest_running.fetch_max(running, Ordering::AcqRel);
+    }
+    pub(crate) fn raise_version(&self, version: u32) {
+        self.newest_version.fetch_max(version, Ordering::AcqRel);
+    }
+    pub(crate) fn version(&self) -> u32 {
+        self.newest_version.load(Ordering::Acquire)
     }
     pub(crate) fn newest_stamp(&self) -> (i64, i64) {
         (self.newest_time.load(Ordering::Acquire), self.newest_running.load(Ordering::Acquire))
@@ -381,6 +390,7 @@ impl RaftLogStorage<TC> for LogStore {
                     && let Ok((t, r)) = ng_sqlstate::payload::stamp_fast(&payload)
                 {
                     self.stats.raise_stamp(t, r);
+                    self.stats.raise_version(ng_sqlstate::payload::release_of(&payload).unwrap_or(0));
                 }
                 let ph = ng_seglog::sha256(&payload);
                 let chain = ng_seglog::chain_next(&prev, index, term, kind, &ph);
@@ -726,6 +736,8 @@ fn writer_loop(mut ws: WState, rx: mpsc::Receiver<WOp>, shared: Arc<Mutex<Shared
                     let next = Batch::new(ws.cur.clone());
                     flush(&mut ws, std::mem::replace(&mut b, next), &shared, &stats);
                     let _ = done.send(reset(&mut ws, &shared, floor));
+                    // The new segment's base names the commit; one waiting from before it is older.
+                    pending_commit = None;
                     b = Batch::new(ws.cur.clone());
                 }
             }
@@ -744,5 +756,27 @@ fn writer_loop(mut ws: WState, rx: mpsc::Receiver<WOp>, shared: Arc<Mutex<Shared
         {
             cut(&mut ws, &shared, &stats, upto);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The log an install starts again keeps the commit at the floor: a commit record that
+    /// waited for a group from before it is not written after it.
+    #[tokio::test]
+    async fn a_reset_drops_the_commit_that_waited() {
+        let dir = std::env::temp_dir().join(format!("ng-member-reset-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let l = ng_seglog::create(&dir, &[5; 16]).unwrap();
+        let mut log = LogStore::start(&l, None).unwrap();
+        RaftLogStorage::<TC>::save_committed(&mut log, Some(log_id(3, 1))).await.unwrap();
+        log.install_floor(log_id(50, 1), [6; 32]).await.unwrap();
+        // The next group, which a waiting commit leaves with.
+        log.save_vote(&vote_of(&ng_seglog::Vote { term: 2, node: 1, committed: true })).await.unwrap();
+        let l = ng_seglog::read(&dir).unwrap().unwrap();
+        assert_eq!((l.first, l.commit.map(|c| c.index), l.vote.map(|v| v.term)), (51, Some(50), Some(2)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

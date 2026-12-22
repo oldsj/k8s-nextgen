@@ -2,7 +2,8 @@
 //! with `rebuild`, `verify`, `digest`, `check` and `meta-page` commands on files. Owned by track
 //! S. `POST /stop` makes a clean stop, answers, and ends the process. `POST /snapshot` asks for a
 //! snapshot now; `GET /status` shows the newest once it is whole. `NG_PAUSE` in the environment
-//! names pause points for the fault script (ng-member's `pause`).
+//! names pause points for the fault script, and `NG_PAUSE_GO` the file that ends a pause
+//! (ng-member's `pause`).
 //!
 //! With `--raft ADDR` (slice S4) the member is one of several: it serves raft messages at ADDR,
 //! takes the store identity `--store HEX` (the same on every member), and makes the store only
@@ -337,11 +338,12 @@ fn rebuild(words: &[String]) -> Result<ExitCode, String> {
     let a = Args::parse(words, &["dir", "out", "through"])?;
     let r = offline::rebuild(&PathBuf::from(a.need("dir")?), &PathBuf::from(a.need("out")?), a.num("through")?)?;
     println!(
-        "rebuild: store={} applied={} change={} entries={} torn={}",
+        "rebuild: store={} applied={} change={} entries={} from={} torn={}",
         r.store,
         r.applied.map(|i| i.to_string()).unwrap_or_else(|| "-".into()),
         r.change,
         r.entries,
+        r.snapshot.map(|s| format!("snapshot-{s}")).unwrap_or_else(|| "log".into()),
         r.torn.unwrap_or_else(|| "-".into())
     );
     Ok(ExitCode::SUCCESS)

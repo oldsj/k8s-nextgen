@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # PLAN.md, slices S1 to S3: one member under load, killed with kill -9 again and again; in the
 # damage mode its files damaged between the kills; in the snapshot mode killed while it makes a
-# snapshot and while it cuts the log; in the power mode its machine powered off under load.
+# snapshot and while it cuts the log; in the upgrade mode raised to the next release; in the power
+# mode its machine powered off under load.
 #
 # kill: each round starts the load client for a few seconds of new writes, kills the member with
 # kill -9 at a random moment, starts it again, and waits for the client, which retries every
@@ -39,6 +40,19 @@
 #   3. the start time after kill -9, with the snapshots and from the log alone (a copy of the
 #      member folder with its history put back and no snapshot).
 #
+# upgrade (ADR 0020): release 1 is --ngstore and release 2 is --next, ngstore built with
+# --features next-release.
+#   1. release 1 makes the store at cluster version 1, writes, takes a snapshot, writes and is
+#      killed; release 2 starts from release 1's snapshot and the log, and writes;
+#   2. before the finalize, release 1 starts again on what release 2 wrote, and serves the log's
+#      digest;
+#   3. release 1 is given the finalize entry to version 2 under load: it halts at that entry with
+#      P0506, and halts there again at its next start, nothing after it applied; release 2 goes
+#      on through it;
+#   4. release 1 is refused with P0506, the folder as it was: after release 2's clean stop, which
+#      names the state database; after its kill -9; with no database, which names a snapshot; and
+#      with no snapshot, which names the log's last entry. Release 2 then starts.
+#
 # starttime: load rounds with no kill until the store has applied --fill entries, then the start
 # times of the snapshot mode's step 3.
 #
@@ -53,24 +67,26 @@
 # and power-finish are the halves run on the host.)
 #
 # After the last round every mode takes the live digest, kills the member, rebuilds a state
-# database from the log and its history alone, and passes only when:
+# database from the log and its history alone (a rebuild that used a snapshot fails), and passes
+# only when:
 #   - the live digest equals the rebuild's, at the same index;
 #   - every acknowledged write is in the rebuilt state at the index it was acknowledged at;
 #   - no write landed twice, and the tenant's Applied entries are exactly the objects made (in
 #     the power mode, up to 50 a client more, counted).
 # The last line says PASS or FAIL.
 #
-# Usage: fault-one.sh kill|damage|snapshot|starttime|power --data DIR [--rounds N] [--clients 32]
-#            [--port P] [--seconds 3] [--fill N] [--ngstore PATH] [--loadgen PATH]
+# Usage: fault-one.sh kill|damage|snapshot|upgrade|starttime|power --data DIR [--rounds N]
+#            [--clients 32] [--port P] [--seconds 3] [--fill N] [--ngstore PATH] [--loadgen PATH]
+#            [--next PATH]
 #            [--host SSH_TARGET --power-off CMD [--after S] [--host-wait 600]]
 # NGSTORE and LOADGEN in the environment stand for --ngstore and --loadgen. DIR is removed first.
 # The port is the first free one from 27800 to 27899 unless --port names one. --rounds is the
-# number of kill rounds (kill, default 20) or of kill rounds between two steps (damage and
-# snapshot, default 2).
+# number of kill rounds (kill, default 20) or of kill rounds between two steps (damage, snapshot
+# and upgrade, default 2).
 set -uo pipefail
 
 usage() {
-    echo "usage: fault-one.sh kill|damage|snapshot|starttime|power --data DIR [--rounds N] [--clients N] [--port P] [--seconds S] [--fill N] [--ngstore PATH] [--loadgen PATH] [--host TARGET --power-off CMD [--after S] [--host-wait S]]" >&2
+    echo "usage: fault-one.sh kill|damage|snapshot|upgrade|starttime|power --data DIR [--rounds N] [--clients N] [--port P] [--seconds S] [--fill N] [--ngstore PATH] [--loadgen PATH] [--next PATH] [--host TARGET --power-off CMD [--after S] [--host-wait S]]" >&2
     echo "FAIL"
     exit 2
 }
@@ -78,7 +94,7 @@ usage() {
 MODE=${1:-}
 case "$MODE" in
     kill) ROUNDS=20 ;;
-    damage | snapshot | starttime | power | power-start | power-finish) ROUNDS=2 ;;
+    damage | snapshot | upgrade | starttime | power | power-start | power-finish) ROUNDS=2 ;;
     *) usage ;;
 esac
 shift
@@ -91,6 +107,7 @@ HOST=""
 POWER_OFF=""
 AFTER=""
 HOST_WAIT=600
+NEXT=""
 NGSTORE=${NGSTORE:-}
 LOADGEN=${LOADGEN:-}
 while [ "$#" -gt 0 ]; do
@@ -104,6 +121,7 @@ while [ "$#" -gt 0 ]; do
         --data) DATA=$2 ;;
         --ngstore) NGSTORE=$2 ;;
         --loadgen) LOADGEN=$2 ;;
+        --next) NEXT=$2 ;;
         --host) HOST=$2 ;;
         --power-off) POWER_OFF=$2 ;;
         --after) AFTER=$2 ;;
@@ -193,6 +211,8 @@ done
 [ -x "$NGSTORE" ] || { echo "fault-one: ngstore not found at '$NGSTORE' (--ngstore or NGSTORE)"; echo "FAIL"; exit 2; }
 [ -x "$LOADGEN" ] || { echo "fault-one: loadgen not found at '$LOADGEN' (--loadgen or LOADGEN)"; echo "FAIL"; exit 2; }
 
+[ "$MODE" != upgrade ] || [ -x "$NEXT" ] || { echo "fault-one: the next release's ngstore not found at '$NEXT' (--next)"; echo "FAIL"; exit 2; }
+
 free_port() {
     local p
     for p in $(seq 27800 27899); do
@@ -247,10 +267,14 @@ launch_member() {
     PID=$!
 }
 
-# Starts a member on folder $1 (the member's by default) and waits until it is ready.
+# Starts a member on folder $1 (the member's by default) and waits until it is ready or ends.
 start_member() {
+    local w
     launch_member "$@"
-    if ! timeout 900 "$LOADGEN" wait-ready --url "$URL" --timeout 840s >>"$DATA/ready.log" 2>&1; then
+    timeout 900 "$LOADGEN" wait-ready --url "$URL" --timeout 840s >>"$DATA/ready.log" 2>&1 &
+    w=$!
+    if ! wait -n "$w" "$PID"; then
+        kill "$w" 2>/dev/null
         tail -n 5 "$DATA/ngstore.log"
         fail "the member was not ready after a start; see $DATA/ngstore.log"
     fi
@@ -347,6 +371,24 @@ refused_start() {
     REFUSAL=${line#ngstore: }
 }
 
+# Commits an entry whose body is $1, and prints the answer.
+commit_body() {
+    local none=00000000000000000000000000000000
+    curl -s -m 20 -H 'content-type: application/json' "$URL/commit" -d "{\"base\":null,\"generation\":1,\"tenant\":\"$none\",\"actor\":\"$none\",\"body\":$1,\"request\":null,\"rows\":[],\"refs\":[],\"resolves\":[]}"
+}
+
+# The member must end with status 1, halted with P0506, and say so in its log after its first $1
+# lines. Sets HALT to the entry it halted at and why.
+halted_after() {
+    local line
+    wait_for "$PID" 60
+    st=$?
+    PID=""
+    line=$(tail -n +"$(($1 + 1))" "$DATA/ngstore.log" | grep -o 'entry [0-9]*: P0506: .* or later' | head -n 1)
+    [ "$st" -eq 1 ] && [ -n "$line" ] || fail "step 3: release 1 ended $st, not 1 with P0506: $(tail -n 2 "$DATA/ngstore.log")"
+    HALT=$line
+}
+
 segments() { find "$LOG" -maxdepth 1 -name '*.seg' | sort; }
 history_count() { find "$LOG/history" -maxdepth 1 -name '*.seg' 2>/dev/null | wc -l; }
 # The whole snapshots, newest first, as INDEX-TERM.
@@ -361,6 +403,17 @@ snapshots() {
 status_field() { curl -s -m 5 "$URL/status" | grep -o "\"$1\":[^,}]*" | cut -d: -f2; }
 ms_now() { date +%s%N | cut -c1-13; }
 
+# Asks for a snapshot and waits until there is one at index $2 or later.
+snapshot_from() {
+    local waited=0 newest
+    curl -s -m 60 -X POST "$URL/snapshot" >/dev/null
+    while newest=$(snapshots | head -n 1); [ "${newest%-*}" = "" ] || [ "${newest%-*}" -lt "$2" ]; do
+        [ "$waited" -lt 300 ] || fail "$1: no snapshot at $2 or later in 30 s"
+        sleep 0.1
+        waited=$((waited + 1))
+    done
+}
+
 # The digest the member serves, against a rebuild from the log through the same index. The
 # member is killed.
 digest_against_rebuild() {
@@ -370,6 +423,7 @@ digest_against_rebuild() {
     at=$(printf '%s\n' "$live" | sed 's/^index=\([0-9]*\).*/\1/')
     rm -f "$DATA/through.db"
     out=$("$NGSTORE" rebuild --dir "$MEMBER" --out "$DATA/through.db" --through "$at" 2>&1) || fail "$what: the rebuild failed: $out"
+    printf '%s\n' "$out" | grep -q ' from=log ' || fail "$what: the rebuild is not from the log alone: $out"
     want=$("$NGSTORE" digest --db "$DATA/through.db" 2>&1) || fail "$what: $want"
     echo "fault-one: $what: live    $live"
     echo "fault-one: $what: rebuilt $want"
@@ -631,6 +685,84 @@ snapshot)
     start_times
     [ "$(history_count)" -ge 1 ] || fail "no segment is in history at the end"
     ;;
+upgrade)
+    echo "fault-one: upgrade, $ROUNDS kill rounds a step, $CLIENTS clients, ${EACH}s of new writes a round, port $PORT"
+    FIRST=$NGSTORE
+    # 1. Release 1's store, then release 2 from its snapshot and the log.
+    start_member
+    out=$(commit_body '{"Bootstrap":{"cluster_version":1}}')
+    printf '%s' "$out" | grep -q '"verdict":"Applied"' || fail "step 1: the store was not made at cluster version 1: $out"
+    load_round
+    snapshot_from "step 1" "$(status_field applied)"
+    for _ in $(seq 1 "$ROUNDS"); do kill_round; done
+    kill_member
+    snap=$(snapshots | head -n 1)
+    NGSTORE=$NEXT
+    start_member
+    grep 'features:' "$DATA/ngstore.log" | tail -n 1 | grep -q next-release || fail "--next is not a build with next-release"
+    start_line | grep -q "rebuilt from snapshot $snap and the log" || fail "step 1: release 2 did not start from release 1's snapshot $snap: $(start_line)"
+    echo "fault-one: step 1: release 2 on release 1's store: $(start_line)"
+    for _ in $(seq 1 "$ROUNDS"); do kill_round; done
+    kill_member
+
+    # 2. Release 1 again, before the finalize.
+    NGSTORE=$FIRST
+    start_member
+    echo "fault-one: step 2: release 1 on what release 2 wrote: $(start_line)"
+    digest_against_rebuild "step 2"
+    start_member
+
+    # 3. The finalize entry, first met by release 1.
+    ROUND=$((ROUND + 1))
+    start_load "$((EACH * 2))"
+    sleep 1
+    lines=$(wc -l <"$DATA/ngstore.log")
+    commit_body '{"Finalize":{"from":1,"to":2}}' >/dev/null
+    halted_after "$lines"
+    first=$HALT
+    lines=$(wc -l <"$DATA/ngstore.log")
+    launch_member
+    halted_after "$lines"
+    [ "$first" = "$HALT" ] || fail "step 3: release 1 halted at another entry at its next start: $first; then $HALT"
+    at=$(printf '%s\n' "$HALT" | sed 's/^entry \([0-9]*\):.*/\1/')
+    rm -rf "$DATA/peek"
+    mkdir "$DATA/peek"
+    cp "$MEMBER"/state.db* "$DATA/peek/"
+    applied=$("$NGSTORE" digest --db "$DATA/peek/state.db" | sed 's/^index=\([0-9]*\).*/\1/')
+    [ "$applied" -lt "$at" ] || fail "step 3: release 1's database applied through $applied, and it halted at $at"
+    echo "fault-one: step 3: release 1 halted twice at $HALT; its database applied through $applied"
+    NGSTORE=$NEXT
+    start_member
+    end_load "$ROUND"
+    echo "fault-one: step 3: release 2 went on through it: $(acks_of "$ROUND"); $(start_line)"
+    for _ in $(seq 1 "$ROUNDS"); do kill_round; done
+    snapshot_from "step 3" "$at"
+    load_round
+
+    # 4. Release 1 refused.
+    refused_by_first() {
+        NGSTORE=$FIRST
+        refused_start "step 4, $1"
+        NGSTORE=$NEXT
+        printf '%s\n' "$REFUSAL" | grep -q "P0506: $2" || fail "step 4, $1: the refusal is not P0506 for $2: $REFUSAL"
+        echo "fault-one: step 4: $1: $REFUSAL"
+    }
+    stop_member
+    refused_by_first "after a clean stop" "the state database"
+    start_member
+    start_line | grep -q '^the database was trusted' || fail "step 4: release 2 did not trust its database after the refusal: $(start_line)"
+    for _ in $(seq 1 "$ROUNDS"); do kill_round; done
+    kill_member
+    refused_by_first "after kill -9" ""
+    mkdir "$DATA/away"
+    mv "$MEMBER"/state.db* "$DATA/away/"
+    refused_by_first "with no database" "snapshot"
+    mv "$SNAP" "$DATA/away/snap"
+    refused_by_first "with no snapshot" "the log's entry"
+    mv "$DATA/away/snap" "$SNAP"
+    mv "$DATA"/away/state.db* "$MEMBER/"
+    start_member
+    ;;
 starttime)
     echo "fault-one: starttime, filled to $FILL entries, $CLIENTS clients, port $PORT"
     [ "$EACH" = 3 ] && EACH=20
@@ -724,6 +856,7 @@ PID=""
 echo "fault-one: $("$NGSTORE" verify --dir "$MEMBER" 2>&1)"
 REBUILD=$("$NGSTORE" rebuild --dir "$MEMBER" --out "$DATA/rebuilt.db" 2>&1) || fail "the rebuild failed: $REBUILD"
 echo "fault-one: $REBUILD"
+printf '%s\n' "$REBUILD" | grep -q ' from=log ' || fail "the last rebuild is not from the log alone: $REBUILD"
 REBUILT=$("$NGSTORE" digest --db "$DATA/rebuilt.db" 2>&1) || fail "the rebuild's digest could not be read: $REBUILT"
 echo "fault-one: live    $LIVE"
 echo "fault-one: rebuilt $REBUILT"

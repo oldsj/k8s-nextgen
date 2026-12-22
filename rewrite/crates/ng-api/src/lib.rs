@@ -13,7 +13,7 @@
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Query, State};
+use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -43,6 +43,9 @@ impl Api {
         Api { reads: admission.reads(), admission }
     }
 }
+
+/// A request's body: as large as one entry may be, since a changeset carries its files' bytes.
+const MAX_BODY: usize = 8 << 20;
 
 type Q = Query<HashMap<String, String>>;
 
@@ -87,6 +90,7 @@ read_route!(changesets, Changesets);
 read_route!(decisions, Decisions);
 read_route!(diff, Diff);
 read_route!(usage, Usage);
+read_route!(files, Files);
 read_route!(secret_list, Secrets);
 
 macro_rules! write_route {
@@ -145,6 +149,7 @@ pub fn router(api: Api) -> Router {
         .route("/v1/decisions", get(decisions))
         .route("/v1/diff", get(diff))
         .route("/v1/usage", get(usage))
+        .route("/v1/files", get(files))
         .route("/v1/secret/list", get(secret_list))
         .route("/v1/secret/apply", post(secret_apply))
         .route("/v1/status", get(status))
@@ -154,5 +159,6 @@ pub fn router(api: Api) -> Router {
         .route("/v1/volume/replace", post(cluster_op))
         .route("/v1/secret/adopt/plan", post(cluster_op))
         .route("/v1/controllers", get(cluster_op))
+        .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(api)
 }

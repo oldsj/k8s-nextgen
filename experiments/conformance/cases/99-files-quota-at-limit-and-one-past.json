@@ -1,0 +1,43 @@
+{
+  "case": "files-quota-at-limit-and-one-past",
+  "invariant": "A tenant's files quota, 64Mi unless set, admits contents up to exactly its limit, each distinct content counted once; one byte past is refused Q0203, naming the workload and its files, at plan and at apply, and writes nothing. At the limit a content may still be replaced.",
+  "tags": ["quota"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/plan", "save": "dflt", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "tenant", "name": "child", "fields": {}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [
+      {"op": "put", "kind": "tenant", "name": "{run}-a", "fields": {"files": 10}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "w1", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/a", "text": "0123456789"}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "shared", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "w2", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/a", "text": "0123456789"}, {"path": "/b", "text": "0123456789"}]}}]}}},
+    {"method": "POST", "path": "/v1/plan", "save": "plan", "outcome": "refused", "codes": ["Q0203"], "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "w3", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/a", "text": "1"}]}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "w3", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/a", "text": "1"}]}}]}}},
+  "after": [
+    {"method": "GET", "path": "/v1/files", "save": "full", "query": {"tenant": "{t:a}"}},
+    {"method": "POST", "path": "/v1/apply", "save": "swap", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "w1", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/a", "text": "012345678"}, {"path": "/b", "text": "1"}]}},
+      {"op": "put", "kind": "workload", "name": "w2", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"method": "GET", "path": "/v1/files", "save": "swapped", "query": {"tenant": "{t:a}"}}],
+  "expect": {
+    "outcome": "refused",
+    "status": 409,
+    "codes": ["Q0203"],
+    "objects": [
+      {"tenant": "{t:a}", "kind": "workload", "name": "w3", "exists": false},
+      {"tenant": "{t:a}", "kind": "file_content", "name": "nodle477gt6odhllqbhp6wr7k5d23jhkuixr2soadzjn3n4hlnfq", "exists": false},
+      {"tenant": "{t:a}", "kind": "file_content", "name": "qtmjq57q2qcb563l7enbn4ber4x5k47gv4c4dh4wx3nz7cbppcba"}],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}],
+    "figures": [
+      {"figure": "dflt.objects.name=child.fields.name=files.new", "equals": 67108864},
+      {"figure": "dflt.objects.name=child.fields.name=files.default", "equals": true},
+      {"figure": "test.rejections", "contains": {"code": "Q0203", "object": "w3", "field": "files"}},
+      {"figure": "full.held", "equals": 10},
+      {"figure": "full.quota", "equals": 10},
+      {"figure": "swap.objects", "contains": {"op": "retired", "name": "qtmjq57q2qcb563l7enbn4ber4x5k47gv4c4dh4wx3nz7cbppcba"}},
+      {"figure": "swapped.held", "equals": 10}]
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "case": "files-quota-not-down-the-tree",
+  "invariant": "A files quota bounds its own tenant only: a tenant whose quota is 0 stores no content (Q0203), and its child, given a quota of its own, does; the parent holds nothing of it.",
+  "tags": ["quota"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [
+      {"op": "put", "kind": "tenant", "name": "{run}-a", "fields": {"files": 0}}]}}},
+    {"method": "POST", "path": "/v1/apply", "outcome": "refused", "codes": ["Q0203"], "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/a", "text": "hello\n"}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "tenant", "name": "child", "fields": {"files": "1Ki"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}/child", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/a", "text": "hello\n"}]}}]}}},
+  "after": [
+    {"method": "GET", "path": "/v1/files", "save": "parent", "query": {"tenant": "{t:a}"}},
+    {"method": "GET", "path": "/v1/files", "save": "child", "query": {"tenant": "{t:a}/child"}}],
+  "expect": {
+    "outcome": "accepted",
+    "objects": [{"tenant": "{t:a}/child", "kind": "file_content", "name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq"}],
+    "figures": [
+      {"figure": "parent.held", "equals": 0},
+      {"figure": "parent.quota", "equals": 0},
+      {"figure": "child.held", "equals": 6},
+      {"figure": "child.quota", "equals": 1024}]
+  }
+}

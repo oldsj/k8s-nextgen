@@ -1,0 +1,30 @@
+{
+  "case": "file-content-stored-once",
+  "invariant": "A workload's declared file is stored once per tenant as a file_content named by the SHA-256 of its decoded bytes in lower-case base32, whether it was given as text or as base64; the workload keeps each file's path, mode, owner, size and a reference to the content, and not the bytes.",
+  "tags": ["core"],
+  "tenants": ["a"],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "files": [
+      {"path": "/etc/one.conf", "text": "hello\n"},
+      {"path": "/etc/two.conf", "base64": "aGVsbG8K", "mode": "0555", "user": 10}]}}]}}},
+  "after": [{"method": "GET", "path": "/v1/files", "query": {"tenant": "{t:a}"}, "save": "files"}],
+  "expect": {
+    "outcome": "accepted",
+    "objects": [
+      {"tenant": "{t:a}", "kind": "file_content", "name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq",
+        "id": "$test.objects.name=lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq.id",
+        "fields": {"sha256": "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03", "size": 6, "text": "hello\n", "base64": ""}},
+      {"tenant": "{t:a}", "kind": "workload", "name": "web",
+        "fields": {"files": [
+          {"path": "/etc/one.conf", "mode": "0444", "content": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq", "size": 6},
+          {"path": "/etc/two.conf", "mode": "0555", "user": 10, "content": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq", "size": 6}]},
+        "refs": [
+          {"field": "files.content", "pos": 0, "name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq", "target": "$test.objects.name=lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq.id"},
+          {"field": "files.content", "pos": 1, "name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq", "target": "$test.objects.name=lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq.id"}]}],
+    "figures": [
+      {"figure": "test.objects", "contains": {"op": "insert", "kind": "file_content", "name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq"}},
+      {"figure": "files.held", "equals": 6},
+      {"figure": "files.contents", "equals": [
+        {"name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq", "sha256": "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03", "size": 6, "state": "live", "workloads": ["web"], "files": 2}]}]
+  }
+}

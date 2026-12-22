@@ -24,18 +24,18 @@ Every case carries `tags`. `-tags` runs only the cases whose every tag is in the
 
 | Tag | Cases | Needs or covers |
 |-----|-------|-----------------|
-| core | 19 | the API and the root token alone |
-| tenants | 31 | a token maker (`-token-cmd`); tokens scoped to a tenant |
+| core | 29 | the API and the root token alone; declared files and `cut_off` |
+| tenants | 32 | a token maker (`-token-cmd`); tokens scoped to a tenant |
 | writers | 8 | a token maker; a second actor, or an agent acting for a person |
 | kinds | 14 | kinds declared and changed at run time |
-| quota | 12 | memory quota, write budgets and usage |
-| history | 10 | as-of reads, history and diff |
-| plan | 6 | plan as an apply that writes nothing |
+| quota | 16 | memory quota, files quota, write budgets and usage |
+| history | 11 | as-of reads, history and diff |
+| plan | 9 | plan as an apply that writes nothing |
 | requests | 5 | request IDs |
 | secrets | 1 | a server that holds secrets (`run.sh` starts one with a key) |
 | adr | 1 | written to an ADR line the first build does not meet (`follows`, `known_failure`); left out of a run that lists the other tags |
 
-There are 89 cases; one with several tags counts under each. Every case that makes a token carries `tenants` or `writers`, so `-tags core,kinds,quota,history,plan,requests` runs the 52 cases that need no token maker.
+There are 107 cases; one with several tags counts under each. Every case that makes a token carries `tenants` or `writers`, so `-tags core,kinds,quota,history,plan,requests` runs the 69 cases that need no token maker.
 
 ## Tokens
 
@@ -220,6 +220,55 @@ Cases 82 and 83 send the secret kind whole, as the first build seeds it (version
 
 The task behind cases 01 to 20 asked for "a reference to a missing object is refused". The design does not refuse a person's reference to a missing workload: it waits, unresolved (case 06, as `scripts/stage1.sh` step 2 shows). A reference to a missing secret is refused at once (case 07).
 
+### Releases 11 to 13: cases 90 to 107 (ADR 0002, ADR 0006, ADR 0008, ADR 0022)
+
+What releases 11 to 13 added to the control plane and the API alone can show: declared files stored once, the files quota, `cut_off`, and the backup defaults.
+
+| Case | Invariant |
+|------|-----------|
+| 90 file-content-stored-once | A declared file is stored once per tenant as a `file_content` named by the SHA-256 of its bytes in base32, given as text or as base64; the workload keeps path, mode, owner, size and a reference. |
+| 91 file-content-redeclared-writes-nothing | The same files declared again, in either form, write nothing. |
+| 92 file-content-shared | Two workloads share one content; it stays while either uses it. |
+| 93 file-content-removed-with-last-use | The changeset that drops the last use removes the content in its own entry; it reads back as of before, and is a new object when declared again. |
+| 94 file-content-kept-beside-unchanged-workload | A workload repeated as it is, beside one changed or deleted, still counts as a user of the content they share, in either order. |
+| 95 file-content-person-write-refused | A person's put or delete of a `file_content` is refused P0409. |
+| 96 file-content-reference-by-person-refused | A declared file that names a content or a size is refused P0409, the same for a content held or not. |
+| 97 file-content-other-tenant-hidden | A tenant learns nothing of another's contents: plan says new, naming a digest and every read answer as for a missing one, and its apply stores its own copy. |
+| 98 file-content-charged-to-own-tenant | Bytes another tenant holds count against this tenant's own quota: Q0203. |
+| 99 files-quota-at-limit-and-one-past | The files quota admits its limit exactly, a shared content counted once; one byte past is Q0203; at the limit a content may be replaced. |
+| 100 files-quota-lowered-below-held | A quota lowered below what is held removes nothing, refuses a new content and admits a removal. |
+| 101 files-quota-not-down-the-tree | A files quota bounds its own tenant and not its children. |
+| 102 declared-file-forms-refused | A file the node could not write (path, form, mode, user, number) is refused P0104 naming its sub-field. |
+| 103 plan-names-file-contents-not-bytes | A plan names the contents the apply stores and removes, and lists none of their bytes among an object's fields. |
+| 104 cut-off-values | `cut_off` is `stay` by default, marked so in a plan; `replace-now` is accepted; another value is P0105. |
+| 105 cut-off-replace-now-with-mount-refused | `replace-now` with a mounted volume is refused P0108, whichever came last. |
+| 106 backup-defaults-in-plan | `backup_every` 1h and `backup_keep` 336 are shown as defaults, for a new volume and for one that stops declaring them. |
+| 107 approval-stale-when-content-collected | An approval that relied on a content removed since is refused P0702. |
+
+Every control-plane change of the three releases, and where it is checked. "Elsewhere" names the first build's script or test; a rewrite needs its own.
+
+| Release | Change | Where |
+|---------|--------|-------|
+| 11 | `file_content`, one for each tenant and digest | cases 90 to 92, 97 |
+| 11 | A content collected in the entry that drops its last use, and kept beside an unchanged user | cases 92 to 94, 107 |
+| 11 | P0409, a person's write of a content | cases 95, 96 |
+| 11 | `tenant.files` and Q0203 | cases 98 to 101 |
+| 11 | What plan prints of a file, `GET /v1/files` | cases 90, 92, 97, 103 |
+| 11 | The rules for a declared file (release 8's, now checked before the bytes are stored) | case 102; the 512 KiB total is not covered |
+| 11 | The compiler lets a list of records gain a sub-field | store rule, elsewhere: `scripts/release-11-shapes.sh` |
+| 11 | A file sent by digest, a content asked for once, R0115 reworded (protocol 15) | waits for the node half: only an agent's session shows it |
+| 11 | No backup ordered while every workload that mounts the volume is held; the reads of `controller:backups`; the sign-in's read of `made`; a restore order's key identifier | waits for the node half: the controllers act on a node's reports |
+| 11 | A workload placed on the node with the least declared memory placed on it | waits for the node half: needs two joined nodes |
+| 12 | `cut_off`, its values and default, P0108 with a mount | cases 104, 105 |
+| 12 | A replace-now workload placed again when its node's session expires; R0117's words | waits for the node half: needs a node that goes silent |
+| 12 | `node_session` keys and endpoints, peers, callers, R0118 (protocol 16) | waits for the node half: an agent's Hello writes them |
+| 13 | `backup_every` and `backup_keep` defaults | case 106 |
+| 13 | A stored volume keeps the values it had when a default changes; a store carried forward in one finalize entry | store rule, elsewhere: `scripts/carry-forward.sh` (needs two releases' binaries) |
+| 13 | The applier halts at a finalize entry above its release | store rule, elsewhere: `internal/store/finalize_halt_test.go` |
+| 13 | Backup sets, `newest_set`, a set's period, a set restored whole (protocol 17) | waits for the node half: a set is of volumes a node has made |
+| 13 | `backup now` and P0526 | waits for the node half: without a node every ask is refused, so a case would pass on a control plane that always refuses |
+| 13 | R0119, a removed call diagnosed | waits for the node half: the workload has to fail on a node |
+
 ### Against the ADRs
 
 One case is written against an ADR line the first build fails, and carries `follows`, `known_failure` and the tag `adr`, so a run that lists the other tags leaves it out:
@@ -232,13 +281,15 @@ Every other case passes against the first build. Where the design is silent, a c
 - **Cases 37 and 38.** An expired token gets 403 and a removed one 401, both A0100. ADR 0022 names the code, not the status, so case 37 does not check the status.
 - **Case 49.** The reply to an approve gives an identity for each object it would insert, and the apply of the approval makes a different one. ADR 0027 does not say what the identities in an approve's reply are; the case reads the identity from the apply's reply.
 - **Cases 87 to 89.** ADR 0022 leaves open how delegation is granted and how it limits the agent. The first build gives an agent a token line of its own, with its own role and tenant, and the cases record that: an agent holds what its line grants, not all its person holds.
+- **Case 95.** Deleting a content in use also gives P0301 on the first build; the case checks only that P0409 is among the refusals.
+- **Case 103.** The first build's plan also carries its canonical form, which holds the bytes; the case checks the listed fields. How a plan words what it leaves out is not checked.
 - **Codes.** Every code a case checks is the first build's numbering. A rewrite keeps the codes or maps them in the runner.
 
 ## What is not covered
 
 Each item is left out for the reason given. None is a case written and dropped.
 
-**Needs a node, a clock, or something out of scope:** a reference to a retiring object and a retiring referrer listed as retiring (a workload with no node retires in its delete's entry, so nothing holds it in retiring); a delete and recreate with a late report from the old instance's node (ADR 0008); outcomes and the facts decisions copy (ADR 0003: decisions need controllers acting on nodes); explain, what-if, the workload view and logs; routes, gateways being served, sign-in, certificates, DNS, backups and images (out of scope by the task); a route's host refused as "a route in another tenant" (R0203: a route object with a domain, close to the gateway's scope, not built).
+**Needs a node, a clock, or something out of scope:** a reference to a retiring object and a retiring referrer listed as retiring (a workload with no node retires in its delete's entry, so nothing holds it in retiring); a delete and recreate with a late report from the old instance's node (ADR 0008); outcomes and the facts decisions copy (ADR 0003: decisions need controllers acting on nodes); explain, what-if, the workload view and logs; routes, gateways being served, sign-in, certificates, DNS, images, and backups but for a volume's declared fields (case 106); a route's host refused as "a route in another tenant" (R0203: a route object with a domain, close to the gateway's scope, not built).
 
 **Needs a step the format lacks:** two writers racing for the last quota slot, a retry while the original is in flight, a reply lost after commit, a leader change between proposal and commit (ADR 0027): the runner sends one request at a time. A subscription checked change by change, and the fifth subscription of one actor refused: the runner reads no stream. A token removed while its write waits in the queue (`POST /v1/test/hold`, test hooks and two requests at once). The fair queue's bound and Q0101 (over its share): timing under load.
 

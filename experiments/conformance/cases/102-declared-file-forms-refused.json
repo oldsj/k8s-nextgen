@@ -1,0 +1,52 @@
+{
+  "case": "declared-file-forms-refused",
+  "invariant": "A declared file the node could not write is refused P0104 naming its sub-field: a path that is not plain and absolute, at or below a place the cluster fills, or that meets another file or a mount; both text and base64, neither, or base64 that does not decode; a write bit; a user the node does not take; more than 64 files. Nothing is written.",
+  "tags": ["core"],
+  "tenants": ["a"],
+  "setup": [{"method": "POST", "path": "/v1/apply", "save": "many", "outcome": "refused", "codes": ["P0104"], "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "many", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/f/0", "text": ""}, {"path": "/f/1", "text": ""}, {"path": "/f/2", "text": ""}, {"path": "/f/3", "text": ""}, {"path": "/f/4", "text": ""}, {"path": "/f/5", "text": ""}, {"path": "/f/6", "text": ""}, {"path": "/f/7", "text": ""}, {"path": "/f/8", "text": ""}, {"path": "/f/9", "text": ""}, {"path": "/f/10", "text": ""}, {"path": "/f/11", "text": ""}, {"path": "/f/12", "text": ""}, {"path": "/f/13", "text": ""}, {"path": "/f/14", "text": ""}, {"path": "/f/15", "text": ""}, {"path": "/f/16", "text": ""}, {"path": "/f/17", "text": ""}, {"path": "/f/18", "text": ""}, {"path": "/f/19", "text": ""}, {"path": "/f/20", "text": ""}, {"path": "/f/21", "text": ""}, {"path": "/f/22", "text": ""}, {"path": "/f/23", "text": ""}, {"path": "/f/24", "text": ""}, {"path": "/f/25", "text": ""}, {"path": "/f/26", "text": ""}, {"path": "/f/27", "text": ""}, {"path": "/f/28", "text": ""}, {"path": "/f/29", "text": ""}, {"path": "/f/30", "text": ""}, {"path": "/f/31", "text": ""}, {"path": "/f/32", "text": ""}, {"path": "/f/33", "text": ""}, {"path": "/f/34", "text": ""}, {"path": "/f/35", "text": ""}, {"path": "/f/36", "text": ""}, {"path": "/f/37", "text": ""}, {"path": "/f/38", "text": ""}, {"path": "/f/39", "text": ""}, {"path": "/f/40", "text": ""}, {"path": "/f/41", "text": ""}, {"path": "/f/42", "text": ""}, {"path": "/f/43", "text": ""}, {"path": "/f/44", "text": ""}, {"path": "/f/45", "text": ""}, {"path": "/f/46", "text": ""}, {"path": "/f/47", "text": ""}, {"path": "/f/48", "text": ""}, {"path": "/f/49", "text": ""}, {"path": "/f/50", "text": ""}, {"path": "/f/51", "text": ""}, {"path": "/f/52", "text": ""}, {"path": "/f/53", "text": ""}, {"path": "/f/54", "text": ""}, {"path": "/f/55", "text": ""}, {"path": "/f/56", "text": ""}, {"path": "/f/57", "text": ""}, {"path": "/f/58", "text": ""}, {"path": "/f/59", "text": ""}, {"path": "/f/60", "text": ""}, {"path": "/f/61", "text": ""}, {"path": "/f/62", "text": ""}, {"path": "/f/63", "text": ""}, {"path": "/f/64", "text": ""}]}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "64Mi"}},
+    {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "mounts": [{"volume": "data", "path": "/data"}], "files": [
+      {"path": "etc/app.conf", "text": "x"},
+      {"path": "/srv/../etc/app.conf", "text": "x"},
+      {"path": "/proc/x", "text": "x"},
+      {"path": "/etc/hosts", "text": "x"},
+      {"path": "/run/secrets/x", "text": "x"},
+      {"path": "/run", "text": "x"},
+      {"path": "/data/x", "text": "x"},
+      {"path": "/a", "text": "x"},
+      {"path": "/a", "text": "y"},
+      {"path": "/a/b", "text": "x"},
+      {"path": "/c", "text": "x", "base64": "eA=="},
+      {"path": "/d"},
+      {"path": "/e", "base64": "eA"},
+      {"path": "/f", "text": "x", "mode": "0644"},
+      {"path": "/g", "text": "x", "mode": "444"},
+      {"path": "/h", "text": "x", "user": 2147483648}]}}]}}},
+  "expect": {
+    "outcome": "refused",
+    "status": 409,
+    "codes": ["P0104"],
+    "objects": [{"tenant": "{t:a}", "kind": "volume", "name": "data", "exists": false}],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}],
+    "figures": [
+      {"figure": "many.rejections", "contains": {"code": "P0104", "object": "many", "field": "files"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "files[0].path"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "files[1].path"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "files[2].path"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "files[3].path"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "files[4].path"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "files[5].path"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "files[6].path"}},
+      {"figure": "test.rejections", "lacks": {"object": "web", "field": "files[7].path"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "files[8].path"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "files[9].path"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "files[10].text"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "files[11].text"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "files[12].base64"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "files[13].mode"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "files[14].mode"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "files[15].user"}}]
+  }
+}

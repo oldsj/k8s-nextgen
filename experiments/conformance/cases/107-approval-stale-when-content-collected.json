@@ -1,0 +1,28 @@
+{
+  "case": "approval-stale-when-content-collected",
+  "invariant": "An approval of declared files applies to the store it was planned on: when a content the workload would have shared was removed since, the apply would store it, which nobody approved, and is refused P0702; approved again, it is applied and stores the content.",
+  "tags": ["plan"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/a", "text": "hello\n"}]}}]}}},
+    {"method": "POST", "path": "/v1/approve", "save": "ap", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/a", "text": "hello\n"}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "delete", "kind": "workload", "name": "api"}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "approval": "$ap.approval"}},
+  "after": [
+    {"method": "GET", "path": "/v1/files", "save": "none", "query": {"tenant": "{t:a}"}},
+    {"method": "POST", "path": "/v1/approve", "save": "ap2", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/a", "text": "hello\n"}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "ok", "body": {"tenant": "{t:a}", "approval": "$ap2.approval"}}],
+  "expect": {
+    "outcome": "refused",
+    "status": 409,
+    "codes": ["P0702"],
+    "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "web", "exists": false}],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}],
+    "figures": [
+      {"figure": "none.contents", "equals": []},
+      {"figure": "ok.objects", "contains": {"op": "insert", "kind": "file_content", "name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq"}}]
+  }
+}

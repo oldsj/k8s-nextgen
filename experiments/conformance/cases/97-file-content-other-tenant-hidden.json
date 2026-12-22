@@ -1,0 +1,51 @@
+{
+  "case": "file-content-other-tenant-hidden",
+  "invariant": "A tenant learns nothing of another tenant's file contents: its plan of the same bytes says new, naming the digest is refused the same as naming one nobody holds, every read of the other's content gets the answer for a missing one, and its apply stores a copy of its own.",
+  "tags": ["tenants"],
+  "tenants": ["a", "b"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "save": "a", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/etc/app.conf", "text": "hello\n"}]}}]}}},
+    {"token": {"name": "tb", "tenant": "{t:b}", "role": "admin"}},
+    {"method": "POST", "path": "/v1/plan", "as": "tb", "save": "plan", "body": {"tenant": "{t:b}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/etc/app.conf", "text": "hello\n"}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "as": "tb", "save": "held", "outcome": "refused", "body": {"tenant": "{t:b}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/etc/app.conf", "content": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq"}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "as": "tb", "save": "unheld", "outcome": "refused", "body": {"tenant": "{t:b}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/etc/app.conf", "content": "wspuewt6d6op6ocwgknnuir7f6otndyvuagpjdprnsuvtbqtp7ua"}]}}]}}},
+    {"method": "GET", "path": "/v1/object", "as": "tb", "save": "missing", "outcome": "refused", "status": 404, "codes": ["H0101"],
+      "query": {"tenant": "{t:b}", "kind": "file_content", "name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq"}},
+    {"method": "GET", "path": "/v1/object", "as": "tb", "save": "byname", "outcome": "refused", "status": 404, "codes": ["H0101"],
+      "query": {"tenant": "{t:a}", "kind": "file_content", "name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq"}},
+    {"method": "GET", "path": "/v1/object", "as": "tb", "save": "byid", "outcome": "refused", "status": 404, "codes": ["H0101"],
+      "query": {"id": "$a.objects.name=lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq.id"}},
+    {"method": "GET", "path": "/v1/referrers", "as": "tb", "save": "referrers", "outcome": "refused", "status": 404, "codes": ["H0101"],
+      "query": {"id": "$a.objects.name=lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq.id"}},
+    {"method": "GET", "path": "/v1/files", "as": "tb", "save": "files", "outcome": "refused", "status": 404, "codes": ["H0101"], "query": {"tenant": "{t:a}"}},
+    {"method": "GET", "path": "/v1/files", "as": "tb", "save": "nofiles", "outcome": "refused", "status": 404, "codes": ["H0101"], "query": {"tenant": "root/{run}-none"}}],
+  "test": {"method": "POST", "path": "/v1/apply", "as": "tb", "body": {"tenant": "{t:b}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/etc/app.conf", "text": "hello\n"}]}}]}}},
+  "after": [
+    {"method": "GET", "path": "/v1/files", "as": "tb", "save": "own", "query": {"tenant": "{t:b}"}},
+    {"method": "GET", "path": "/v1/referrers", "save": "users", "query": {"tenant": "{t:a}", "kind": "file_content", "name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq"}}],
+  "expect": {
+    "outcome": "accepted",
+    "objects": [
+      {"tenant": "{t:a}", "kind": "file_content", "name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq", "id": "$a.objects.name=lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq.id"},
+      {"tenant": "{t:b}", "kind": "file_content", "name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq", "id": "$test.objects.name=lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq.id"}],
+    "indexes": [{"figure": "object.index", "tenant": "{t:a}", "kind": "file_content", "name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq", "moves": false}],
+    "figures": [
+      {"figure": "plan.objects", "contains": {"op": "insert", "kind": "file_content", "name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq"}},
+      {"figure": "held.rejections", "contains": {"code": "P0409", "object": "web", "field": "files[0].content"}},
+      {"figure": "held", "equals": "$unheld"},
+      {"figure": "byname", "equals": "$missing"},
+      {"figure": "byid", "equals": "$missing"},
+      {"figure": "referrers", "equals": "$missing"},
+      {"figure": "files", "equals": "$nofiles"},
+      {"figure": "test.objects", "contains": {"op": "insert", "kind": "file_content", "name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq"}},
+      {"figure": "own.held", "equals": 6},
+      {"figure": "own.contents.0.workloads", "equals": ["web"]},
+      {"figure": "own.contents.0.files", "equals": 1},
+      {"figure": "users.total", "equals": 1}]
+  }
+}

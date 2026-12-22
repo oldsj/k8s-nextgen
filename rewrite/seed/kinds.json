@@ -6,7 +6,8 @@
       {"name": "gateway", "type": {"base": "ref", "ref": "gateway"}},
       {"name": "write_budget", "type": {"base": "int", "min": 0, "max": 1099511627776}, "default": 0},
       {"name": "hostnames", "type": {"base": "list", "elem": {"base": "string", "max_len": 253}}, "default": []},
-      {"name": "memory", "type": {"base": "quantity", "unit": "bytes", "min": 0, "max": 17592186044416}, "default": 0}]},
+      {"name": "memory", "type": {"base": "quantity", "unit": "bytes", "min": 0, "max": 17592186044416}, "default": 0},
+      {"name": "files", "type": {"base": "quantity", "unit": "bytes", "min": 0, "max": 1073741824}, "default": "64Mi"}]},
     {"name": "actor", "class": "declared", "root_only": true, "fields": [
       {"name": "display", "type": {"base": "string", "max_len": 63}, "required": true},
       {"name": "type", "type": {"base": "enum", "values": ["person", "agent", "node", "controller", "release"]}, "required": true},
@@ -24,7 +25,15 @@
       {"name": "keys", "type": {"base": "list", "elem": {"base": "string", "max_len": 63}}, "default": []}]},
     {"name": "volume", "class": "declared", "root_only": false, "fields": [
       {"name": "class", "type": {"base": "enum", "values": ["portable", "pinned", "shared"]}, "required": true},
-      {"name": "size", "type": {"base": "quantity", "unit": "bytes", "min": 67108864, "max": 17592186044416}, "required": true}]},
+      {"name": "size", "type": {"base": "quantity", "unit": "bytes", "min": 67108864, "max": 17592186044416}, "required": true},
+      {"name": "backup", "type": {"base": "enum", "values": ["on", "off"]}, "default": "on"},
+      {"name": "backup_every", "type": {"base": "quantity", "unit": "duration", "min": 60000, "max": 2592000000}, "default": "1h"},
+      {"name": "backup_keep", "type": {"base": "int", "min": 1, "max": 10000}, "default": 336}]},
+    {"name": "file_content", "class": "declared", "root_only": false, "fields": [
+      {"name": "sha256", "type": {"base": "string", "max_len": 64}, "required": true},
+      {"name": "size", "type": {"base": "int", "min": 0, "max": 524288}, "required": true},
+      {"name": "text", "type": {"base": "string", "max_len": 524288}, "default": ""},
+      {"name": "base64", "type": {"base": "string", "max_len": 699052}, "default": ""}]},
     {"name": "workload", "class": "declared", "converges": "controller", "root_only": false, "fields": [
       {"name": "image", "type": {"base": "string", "max_len": 512}, "required": true, "effect": "replace"},
       {"name": "command", "type": {"base": "list", "elem": {"base": "string"}}},
@@ -55,7 +64,16 @@
         {"name": "port", "type": {"base": "int", "min": 1, "max": 65535}, "required": true},
         {"name": "protocol", "type": {"base": "enum", "values": ["tcp"]}, "default": "tcp"}]}}, "default": []},
       {"name": "user", "type": {"base": "string", "max_len": 21}},
-      {"name": "hold", "type": {"base": "enum", "values": ["none", "recovering"]}, "default": "none"}]},
+      {"name": "hold", "type": {"base": "enum", "values": ["none", "recovering"]}, "default": "none"},
+      {"name": "files", "type": {"base": "list", "elem": {"base": "record", "fields": [
+        {"name": "path", "type": {"base": "string", "max_len": 255}, "required": true},
+        {"name": "text", "type": {"base": "string", "max_len": 524288}},
+        {"name": "base64", "type": {"base": "string", "max_len": 699052}},
+        {"name": "mode", "type": {"base": "string", "max_len": 4}, "default": "0444"},
+        {"name": "user", "type": {"base": "int", "min": 0, "max": 4294967294}},
+        {"name": "content", "type": {"base": "ref", "ref": "file_content"}},
+        {"name": "size", "type": {"base": "int", "min": 0, "max": 524288}}]}}, "default": [], "effect": "restart"},
+      {"name": "cut_off", "type": {"base": "enum", "values": ["stay", "replace-now"]}, "default": "stay"}]},
     {"name": "gateway", "class": "declared", "root_only": true, "fields": [
       {"name": "class", "type": {"base": "enum", "values": ["built-in"]}, "default": "built-in"},
       {"name": "node", "type": {"base": "ref", "ref": "node"}, "required": true},

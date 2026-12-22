@@ -1,0 +1,33 @@
+{
+  "case": "plan-names-file-contents-not-bytes",
+  "invariant": "A plan names each file_content the apply then stores and removes, with its digest and size, and shows neither the content's bytes nor the declared files' among an object's fields; it writes nothing, and the apply has its diff hash.",
+  "tags": ["plan"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "save": "s", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/etc/app.conf", "text": "hello\n"}]}}]}}},
+    {"method": "POST", "path": "/v1/plan", "save": "p", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/etc/app.conf", "text": "bye"}]}}]}}},
+    {"method": "GET", "path": "/v1/files", "save": "planned", "query": {"tenant": "{t:a}"}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/etc/app.conf", "text": "bye"}]}}]}}},
+  "after": [{"method": "GET", "path": "/v1/changesets", "query": {"tenant": "{t:a}"}, "save": "cs"}],
+  "expect": {
+    "outcome": "accepted",
+    "figures": [
+      {"figure": "planned.contents.0.name", "equals": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq"},
+      {"figure": "planned.contents.1", "absent": true},
+      {"figure": "p.objects", "contains": {"op": "update", "kind": "workload", "name": "web"}},
+      {"figure": "p.objects", "contains": {"op": "insert", "kind": "file_content", "name": "wspuewt6d6op6ocwgknnuir7f6otndyvuagpjdprnsuvtbqtp7ua"}},
+      {"figure": "p.objects", "contains": {"op": "retire", "kind": "file_content", "name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq", "id": "$s.objects.name=lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq.id"}},
+      {"figure": "p.objects.name=wspuewt6d6op6ocwgknnuir7f6otndyvuagpjdprnsuvtbqtp7ua.fields", "contains": {"name": "sha256", "new": "b49f425a7e1f9cff3856329ada223f2f9d368f15a00cf48df16ca95986137fe8"}},
+      {"figure": "p.objects.name=wspuewt6d6op6ocwgknnuir7f6otndyvuagpjdprnsuvtbqtp7ua.fields", "contains": {"name": "size", "new": 3}},
+      {"figure": "p.objects.name=wspuewt6d6op6ocwgknnuir7f6otndyvuagpjdprnsuvtbqtp7ua.fields", "contains": {"name": "text"}},
+      {"figure": "p.objects.name=wspuewt6d6op6ocwgknnuir7f6otndyvuagpjdprnsuvtbqtp7ua.fields", "lacks": {"name": "text", "new": "bye"}},
+      {"figure": "p.objects.name=web.fields", "lacks": {"name": "files", "new": [{"path": "/etc/app.conf", "text": "bye", "mode": "0444"}]}},
+      {"figure": "p.rejections", "equals": []},
+      {"figure": "test.objects", "same_as": "p.objects", "keys": ["kind", "name"]},
+      {"figure": "cs.-1.diff_hash", "equals": "$p.diff_hash"},
+      {"figure": "cs.-1.changes", "equals": 3}]
+  }
+}

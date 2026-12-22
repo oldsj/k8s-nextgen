@@ -19,6 +19,7 @@
 mod canon;
 mod enrol;
 mod eval;
+mod files;
 mod ledger;
 mod quota;
 

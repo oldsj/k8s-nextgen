@@ -1,0 +1,29 @@
+{
+  "case": "file-content-charged-to-own-tenant",
+  "invariant": "Each tenant is charged for its own copy of a content: bytes another tenant already holds count against this tenant's files quota, and are refused Q0203 past it.",
+  "tags": ["quota"],
+  "tenants": ["a", "b"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [
+      {"op": "put", "kind": "tenant", "name": "{run}-b", "fields": {"files": 5}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/etc/app.conf", "text": "hello\n"}]}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:b}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/etc/app.conf", "text": "hello\n"}]}}]}}},
+  "after": [
+    {"method": "GET", "path": "/v1/files", "save": "a", "query": {"tenant": "{t:a}"}},
+    {"method": "GET", "path": "/v1/files", "save": "b", "query": {"tenant": "{t:b}"}}],
+  "expect": {
+    "outcome": "refused",
+    "codes": ["Q0203"],
+    "objects": [
+      {"tenant": "{t:b}", "kind": "workload", "name": "web", "exists": false},
+      {"tenant": "{t:b}", "kind": "file_content", "name": "lci3lnjc2xpqq3ip6cyrb66z2in3j7drmoxtjuecq2roqrxwxybq", "exists": false}],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:b}", "moves": false}],
+    "figures": [
+      {"figure": "a.held", "equals": 6},
+      {"figure": "a.quota", "equals": 67108864},
+      {"figure": "b.held", "equals": 0},
+      {"figure": "b.quota", "equals": 5}]
+  }
+}

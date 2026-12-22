@@ -1,0 +1,30 @@
+{
+  "case": "files-quota-lowered-below-held",
+  "invariant": "A files quota may be lowered below what the tenant holds: nothing is removed, a new content is refused Q0203, and a changeset that stores no new content is admitted.",
+  "tags": ["quota"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "w1", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/a", "text": "hello\n"}, {"path": "/b", "text": "bye"}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "lower", "body": {"tenant": "root", "changeset": {"changes": [
+      {"op": "put", "kind": "tenant", "name": "{run}-a", "fields": {"files": 2}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "w2", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/a", "text": "1"}]}}]}}},
+  "after": [
+    {"method": "GET", "path": "/v1/files", "save": "over", "query": {"tenant": "{t:a}"}},
+    {"method": "POST", "path": "/v1/apply", "save": "less", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "w1", "fields": {"image": "docker.io/library/busybox:1.37", "files": [{"path": "/a", "text": "hello\n"}]}}]}}},
+    {"method": "GET", "path": "/v1/files", "save": "after", "query": {"tenant": "{t:a}"}}],
+  "expect": {
+    "outcome": "refused",
+    "codes": ["Q0203"],
+    "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "w2", "exists": false}],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}],
+    "figures": [
+      {"figure": "lower.objects", "contains": {"op": "update", "kind": "tenant"}},
+      {"figure": "over.held", "equals": 9},
+      {"figure": "over.quota", "equals": 2},
+      {"figure": "less.objects", "contains": {"op": "retired", "name": "wspuewt6d6op6ocwgknnuir7f6otndyvuagpjdprnsuvtbqtp7ua"}},
+      {"figure": "after.held", "equals": 6}]
+  }
+}

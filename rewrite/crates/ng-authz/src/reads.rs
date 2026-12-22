@@ -15,7 +15,7 @@ use crate::erase::{Opener, boxed};
 use crate::creds::Auth;
 use crate::proof::{Actor, ReadProof, Reach, Sight, Target, covers, is_secret_kind, reach, text_field};
 use crate::{Reply, hidden, id_text, parse_id, refusal};
-use ng_kinds::{Value, decode, display};
+use ng_kinds::{KindDef, Value, decode, display};
 use ng_model::{Body, Id, Index, Page, Paged, Row, State, Verdict};
 use ng_storeapi::{ReadError, Reader, Store, StoreError};
 use serde_json::{Map, Value as Json, json};
@@ -114,6 +114,7 @@ pub enum Read {
     Decisions,
     Diff,
     Usage,
+    Files,
     Secrets,
 }
 
@@ -214,6 +215,7 @@ impl Reads {
             Read::Decisions => self.decisions(&p, q).await,
             Read::Diff => self.diff(&p, q).await,
             Read::Usage => self.usage(&p, q).await,
+            Read::Files => self.files(&p, q).await,
             Read::Secrets => self.secrets(&p, q).await,
         }
     }
@@ -641,6 +643,52 @@ impl Reads {
                 out.push(json!({"tenant": c.tenant_path(tid)?, "id": id_text(tid), "state": "live", "shares": shares}));
             }
             Ok(json!({"tenant": p.path(), "index": ix(c.r.point().index), "tenants": out}))
+        })
+    }
+
+    /// A tenant's file contents: each one's digest, size and the workloads whose files use it,
+    /// and the tenant's quota. Never a content's bytes.
+    async fn files(&self, p: &ReadProof<'_>, _q: &Query) -> Reply {
+        run(p, |c, _v| {
+            let t = tenant_of(p)?;
+            let fk = c.kind_row(c.root, "file_content")?.ok_or(Fail::Hidden)?;
+            let wk = c.kind_row(c.root, "workload")?.ok_or(Fail::Hidden)?;
+            let def = c.def(&fk)?;
+            let int = |def: &KindDef, row: &Row, name: &str| {
+                let raw = def.field(name).and_then(|f| row.fields.get(&f.id));
+                if let Some(Ok(Value::Int(n))) = raw.map(decode) { n } else { 0 }
+            };
+            let tenant = c.get(t)?.ok_or(Fail::Hidden)?;
+            let quota = int(&c.kind_of(&tenant)?.1, &tenant, "files");
+            let mut held = 0;
+            let mut contents = Vec::new();
+            let mut after = None;
+            loop {
+                // A content is up to 700 KB, so they are read a few at a time.
+                let page = rd(c.r.list(t, fk.id, Page { after: after.take(), limit: 32 }))?;
+                for row in page.items.iter().filter(|r| r.state == State::Live) {
+                    let mut workloads = Vec::new();
+                    let mut files = 0;
+                    for rr in all(|pg| c.r.refs_to(row.id, pg))? {
+                        if let Some(from) = c.get(rr.from)?.filter(|f| f.kind == wk.id) {
+                            files += 1;
+                            workloads.push(from.name);
+                        }
+                    }
+                    workloads.sort();
+                    workloads.dedup();
+                    let size = int(&def, row, "size");
+                    held += size;
+                    let digest = def.field("sha256").and_then(|f| row.fields.get(&f.id)).and_then(|raw| decode(raw).ok());
+                    let sha256 = if let Some(Value::Str(s)) = digest { s } else { String::new() };
+                    contents.push(json!({"name": row.name, "sha256": sha256, "size": size, "state": "live", "workloads": workloads, "files": files}));
+                }
+                match page.next {
+                    Some(n) => after = Some(n),
+                    None => break,
+                }
+            }
+            Ok(json!({"tenant": p.path(), "index": ix(c.r.point().index), "quota": quota, "held": held, "contents": contents}))
         })
     }
 

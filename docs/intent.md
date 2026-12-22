@@ -135,4 +135,4 @@ The same day:
 
 ## What this page is not
 
-It decides nothing. [design.md](design.md) and the ADRs are the decisions, and a statement here that the design does not yet meet is a gap to close in them. It is not a plan: [build-plan.md](build-plan.md) holds the order of work.
+It decides nothing. [design.md](design.md) and the ADRs are the decisions, and a statement here that the design does not yet meet is a gap to close in them. It is not a plan: [rewrite/PLAN.md](../rewrite/PLAN.md) holds the order of work.

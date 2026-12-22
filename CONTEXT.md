@@ -342,8 +342,28 @@ The cluster's own certificate authority. Its key is derived from the secrets roo
 _Avoid_: CA, cluster CA, root CA
 
 **Supervisor**:
-The process that runs an instance's sandbox for one placement generation. It outlives the node agent and records how the instance ended.
+The process that runs one execution of an instance. It outlives the node agent, keeps the execution's output and records how it ended.
 _Avoid_: Shim, conmon, container monitor
+
+**Execution**:
+One start of an instance on a node, with an identity the node makes. An instance has one or more: while a change starts the next, the one before it still answers. An execution belongs to one placement generation, and a cut-off node's restart is a new execution at the same one.
+_Avoid_: Attempt, container, run (that is a backup's)
+
+**User range**:
+The 65,536 user numbers on a node that belong to one instance. Uid 0 inside the instance is the first of them, and is nobody else's number on the node.
+_Avoid_: Subuid, user namespace (that is the kernel's mechanism)
+
+**Fetcher**:
+The program that turns a declared image into one read-only file on a node, with no privilege.
+_Avoid_: Puller, image service, runtime
+
+**Edge**:
+The program on a node that serves its gateways and its relay for IPv4-only ports, and in another process its name lookups, with no privilege. It is also the proxy for a tenant's calls.
+_Avoid_: Ingress, sidecar, load balancer
+
+**Node facts**:
+What a node has and can enforce, such as its memory, its room and its isolation classes: published by the node and stored as a decision about it, written when a value changes enough to matter. A controller reads the decision and not the session.
+_Avoid_: Node status, capacity on its own, capability number
 
 **Drain**:
 Emptying a node of running instances before it goes offline. In the design each instance moves where its isolation class and volumes allow and is stopped otherwise. The first build only stops: at a machine shutdown, each instance on the node gets TERM and is killed after its stop grace, and stays placed there.
@@ -358,19 +378,19 @@ A place in one execution's output: the count of bytes the execution wrote before
 _Avoid_: Offset, cursor (that is a watch's), line number
 
 **Protocol version**:
-A numbered shape of the node protocol, with a pinned schema. A node and the control plane speak the highest version both have. Within a version, a node also declares its capabilities, and is sent only rules it can enforce.
+A numbered shape of the node protocol, with a pinned schema. A node and the control plane speak the highest version both have. Within a version, a node also publishes what it can enforce, as facts, and is sent nothing that rests on a fact it did not publish.
 _Avoid_: Schema hash
 
 **Assignment set**:
-What one node is told to run: every instance placed on it, with what each needs from the control plane. A declared file is in it by its digest and size, and the node asks for a content it lacks. It is sent whole when a session opens and as changes after, and always fits in one frame. It is derived from the placements and is not a decision.
+What one node is told to run: every instance placed on it, with what each needs from the control plane. A declared file is in it by its digest and size, and the node asks for a content it lacks. It is sent in parts, whole or as the changes from the version the node has, and applied whole, and it has no size limit. It is derived from the placements and is not a decision.
 _Avoid_: Assignment on its own (the placement is the decision), pod spec, desired state
 
 **Frame**:
-One message of the node protocol, at most 4 MiB. A node's whole assignment set travels in one. A node below protocol version 15 is sent declared files' bytes inside the set, which bounds what it can carry to about 3 MiB as base64; at 15 a file travels by its digest, and each content in a message of its own.
+One message of the node protocol, at most 1 MiB. What is larger, a declared file's content or an instance's output, travels on a second connection.
 _Avoid_: Packet, chunk, page (that is a list's)
 
 **Withheld**:
-Said of an instance's declared files when the control plane leaves them out of a node's assignment set: because the agent speaks a protocol version below the one that carries them, or because the set would not fit in one frame. An instance whose files are withheld does not start, one already running keeps running, and its workload says why. A list's answer also says withheld, of rows the asking token may not read.
+Said of an item the control plane leaves out of a node's assignment set because it rests on a fact the node did not publish; the object that was left out says why. A list's answer also says withheld, of rows the asking token may not read.
 _Avoid_: Dropped, skipped, throttled
 
 **Placement generation**:
@@ -438,7 +458,7 @@ A backup the target lists by its identifier after the run, not one that was rest
 _Avoid_: Successful backup, verified backup (nothing restored it)
 
 **Backup set**:
-The volumes of one tenant whose workloads are joined by declared calls, in either direction. On one node its members are backed up together at one instant, at the shortest period among them, and each backup carries one time and one set identifier. A person declares nothing to make a set: the calls do, and the control plane works it out each time it is needed. A set whose members are on two nodes is backed up in parts, one instant on each node. A restore takes a set from one instant, or its plan says it does not.
+The volumes of one tenant whose workloads are joined by declared calls, in either direction. On one node its members are backed up together at one instant, at the shortest period among them, by one order, and the run is one record in the store that names each member, the instant and how it ended. A person declares nothing to make a set: the calls do. A set whose members are on two nodes is backed up in parts, one instant on each node. A restore takes a set from one instant, or its plan says it does not.
 _Avoid_: Consistency group, application backup, snapshot group
 
 **Shared volume**:
@@ -534,8 +554,8 @@ A kind, field or value that a release's seed holds and its code does not yet act
 _Avoid_: Stub, placeholder, feature flag
 
 **Raise**:
-Putting a release on a machine whose store it refuses: the old store is set aside, never deleted, and a fresh store on the same machine adopts what the old one left there. It writes a record of itself first, so a raise that is interrupted is finished by running it again, and one raise runs at a time. A store a release can bring forward is brought forward by finalize, not raised.
-_Avoid_: Upgrade, migration, reinstall, fresh install
+Putting a newer release on a cluster's machines, the control plane first and then each node, with the store kept: finalize brings it forward. It writes a record of itself first, so a raise that is interrupted is finished by running it again, and one raise runs at a time. In the first build a release could refuse the store before it; a raise then set the old store aside, never deleting it, and a fresh store adopted what it left.
+_Avoid_: Migration, reinstall, fresh install
 
 **Adopt**:
 For a fresh store to take up, on the same machine, what an earlier store left there, only where a check proves it was this cluster's: a volume by the node's volume label and the owner's leave; a person's secret from the kept sealed file under the kept root key, by tenant path and name; a controller's own secret by its mark; a DNS record by its ownership token. Nothing is copied, and nothing a check does not prove is taken.

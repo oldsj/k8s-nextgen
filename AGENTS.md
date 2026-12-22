@@ -27,6 +27,7 @@ experiments/conformance   The contract: cases that drive any build through its A
 experiments/x1-* to x4-*   Four experiments, each one question with its script and a README of the runs: hard links over NFS between sandboxes, a WireGuard exit, holding a first UDP datagram while a workload wakes, a second interface in a sandbox.
 experiments/x6-image-sweep  Which public images a home cluster runs start in the Sandbox class under the build's rules.
 experiments/x7-frozen-snapshot  Whether two volumes can be snapshotted at one instant under a filesystem freeze, and what it costs a writer.
+experiments/x8-sandbox-root  Whether published images that start as root run in gVisor with no process that is root on the node, and what bounds their writes. The model for the platform's sandbox.
 experiments/first-build/   The Go build, frozen at release 13: code, plans with their build logs, demonstration scripts, the verifier's attacks. A reference; not changed.
 ```
 

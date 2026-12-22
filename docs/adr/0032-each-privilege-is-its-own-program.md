@@ -12,7 +12,7 @@ The platform is several small programs, and what each may do is fixed by what it
 |---|---|---|
 | Control plane | A user of its own, with no capability | Read and write its store; accept connections; call certificate authorities, DNS providers and identity providers |
 | Node agent | Root | Change its machine. It accepts no connection from any network |
-| Supervisor, one for each execution | Root, in a cgroup beside the instance's | Start `runsc`, keep the instance's output, write how it ended |
+| Supervisor, one for each execution | Root with no additional group, in a cgroup beside the instance's | Start `runsc` and stay the parent of gVisor's processes, keep the instance's output, write how it ended |
 | Fetcher, one for each pull | A user of its own, with no capability | In one mode, reach a registry and write blobs; in the other, with no network, turn blobs into one image file |
 | Edge: gateway and resolver | Two users of their own, with no capability | Serve on sockets the agent opened and handed over |
 | Command-line tool | The person who runs it; root for install, join and raise | What that person may. Source files are evaluated in a child of its own with an empty environment |
@@ -34,7 +34,7 @@ What crosses from an unprivileged program to the agent is a typed message on a l
 
 - A bug in a parser of headers, names or images is in a process that holds no privilege on the node. A bug in the agent's link to the control plane is still a bug in a process that is root; its input is one typed protocol from an authenticated server.
 - An execution's supervisor is about a megabyte (a budget, not measured), and stays up while the agent is replaced.
-- More on disk: about 60 MiB for a machine with every program and about 25 MiB for one that is only a node, against 35.8 MiB for the first build's one binary. These are estimates.
+- More on disk: about 60 MiB for a machine with every program and about 25 MiB for one that is only a node, against 35.8 MiB for the first build's one binary. These are estimates. gVisor's `runsc` and the three sidecars it needs add 68 MiB on arm64, measured.
 - The gateway needs its low ports opened by the agent, so a change of a gateway's address goes through the agent. A gateway process that crashes is started again with the same sockets, and connections wait in them.
 - Whoever takes the gateway process still has the keys of the names it serves and sees their traffic. Whoever takes the control plane can place any sandboxed workload and read every secret. Neither gets a shell on a node by it.
 - On the managed node, where the agent is the only userland, the same programs are in the image and the agent starts them in place of systemd ([ADR 0014](0014-node-modes-trust-tiers-and-lifecycles.md)).

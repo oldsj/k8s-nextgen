@@ -10,7 +10,7 @@ The whole platform is written in Rust: the store, the control plane, the node ag
 
 - **The contract.** The conformance cases drive any build through its API and nothing else, and both builds are held to them.
 - **The scripts** that kill, cut power, attack and measure. They test from outside.
-- **Adopted programs**: gVisor's `runsc`, `restic`, the kernel's WireGuard, and the distribution's tools for nftables, volumes and filesystems.
+- **Adopted programs**: gVisor's `runsc` with three of its sidecars, `restic`, the kernel's WireGuard, and the distribution's tools for nftables, volumes and filesystems.
 - **What a person writes**, which is TypeScript ([ADR 0016](0016-typescript-as-the-authoring-language.md)).
 
 The first build stays in the repository, frozen, as the reference for behavior.

@@ -1,0 +1,66 @@
+//! The cryptography of the platform, by the baseline of ADR 0018, and the only crate that names
+//! the libraries that do it.
+//!
+//! - [`Pin`]: how a file names an authority. [`ClientTls`] and [`ClientStream`]: the end that
+//!   checks it, blocking, for programs with no async runtime.
+//! - [`NodeKey`]: the key a node proves itself with, and [`node_signed`], the check.
+//! - [`sha256`], [`Sha256`], [`hmac_sha384`], [`random`].
+//! - Feature `server`: `RootKey`, the cluster's one stored secret; `Authority`, which signs the
+//!   control plane's certificate with a key derived from it; `ServerTls`, the end that accepts.
+//! - Feature `public`: `PublicTls`, the gateway's offer to the public's clients.
+//!
+//! Between our own programs there is one offer: TLS 1.3, `SecP384r1MLKEM1024`,
+//! `TLS_AES_256_GCM_SHA384`, and a P-384 key that signs with SHA-384. `scripts/tls.sh` tries
+//! the others from outside.
+#![forbid(unsafe_code)]
+
+#[cfg(any(test, feature = "server"))]
+mod authority;
+mod client;
+mod keys;
+mod pin;
+#[cfg(feature = "public")]
+mod public;
+#[cfg(any(test, feature = "server"))]
+mod root;
+#[cfg(feature = "server")]
+mod server;
+mod tls;
+
+#[cfg(feature = "server")]
+pub use authority::Authority;
+pub use client::{ClientStream, ClientTls, ConnectError};
+pub use keys::{NodeKey, Sha256, hmac_sha384, hmac_sha384_holds, node_signed, random, sha256};
+pub use pin::{Pin, Pins};
+#[cfg(feature = "public")]
+pub use public::{PublicTls, RouteCertificate};
+#[cfg(feature = "server")]
+pub use root::RootKey;
+#[cfg(feature = "server")]
+pub use server::{Accepted, ServerTls};
+#[cfg(any(feature = "server", feature = "public"))]
+pub use tls::ServerStream;
+pub use tls::{Exporter, SERVER_NAME};
+
+/// The one break this crate can be built with, for a program that prints its features at start.
+pub fn features() -> Vec<&'static str> {
+    if cfg!(feature = "break-second-group") { vec!["break-second-group"] } else { Vec::new() }
+}
+
+/// What could not be done, in words for a person. No secret is in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CryptoError(String);
+
+impl CryptoError {
+    fn new(what: &str, e: impl std::fmt::Display) -> CryptoError {
+        CryptoError(format!("{what}: {e}"))
+    }
+}
+
+impl std::fmt::Display for CryptoError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CryptoError {}

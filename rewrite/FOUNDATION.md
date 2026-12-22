@@ -6,7 +6,7 @@ It rests on three spikes ([spike-rust-store.md](../docs/research/spike-rust-stor
 
 - **Every script runs on a Linux machine it is given.** Scripts are bash, refuse a flag they do not know, refuse to run without the binaries they are given by name, end a step that does not return with a failure, compare named figures and never a word in a page, and end in one line that says PASS or FAIL. Binaries refuse unknown flags too.
 - **A break is a Cargo feature,** off in every default build, and so is a pause point (the process waits at a named point so a script can kill it there). A binary prints the ones it was built with at start.
-- **The gate runs at every hand-back:** `rewrite/check-all.sh`, which runs `gate.sh` (build with `--locked`, Clippy with the denied lints, `checks/deps.sh`, `checks/compile.sh`, `cargo test`) and then the contract cases in memory, on disk, and with a kill before every write.
+- **The gate runs at every hand-back:** `rewrite/check-all.sh`, which runs `gate.sh` (build with `--locked`, Clippy with the denied lints, `checks/deps.sh`, `cargo deny`, `checks/compile.sh`, `cargo test`), then `scripts/tls.sh` against `ngd` as it ships, then the contract cases against a test build of it with a plain listener, in memory, on disk, and with a kill before every write.
 
 ## The crates
 

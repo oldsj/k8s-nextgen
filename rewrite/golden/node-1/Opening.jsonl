@@ -1,0 +1,10 @@
+{"Welcome":{"session":{"generation":1,"opened":42},"cluster_version":1,"address":"fd00:6e67:1::2","prefix":"fd00:6e67:1::/48","ping_ms":10000,"expires_ms":30000,"bulk_key":"0707070707070707070707070707070707070707070707070707070707070707"}}
+{"Refused":{"Protocol":{"spoken":[1]}}}
+{"Refused":{"Release":{"oldest":1}}}
+{"Refused":"NotAdmitted"}
+{"Refused":"EnrollmentEnded"}
+{"Refused":"EnrollmentUsed"}
+{"Refused":{"Held":{"for_ms":12000}}}
+{"Refused":{"NotReady":{"retry_ms":200}}}
+{"Refused":"Replaced"}
+{"Refused":"Removed"}

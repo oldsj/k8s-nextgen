@@ -1,5 +1,5 @@
 //! The log's files: groups, records, checksums, the chain, segments, the floor, history, the
-//! torn-tail rule and `verify`. Owned by track S. Format 1 of PLAN.md, "The log format":
+//! torn-tail rule and `verify`. Owned by track S. Format 1 of FOUNDATION.md, "The log format":
 //! segments that roll at 8 MiB, each starting with its header and a base record, groups, and the
 //! entry, vote, commit, cut-back, floor and base records.
 //!
@@ -81,7 +81,7 @@ pub const FLOOR_LEN: usize = 16 + 32;
 pub const HISTORY: &str = "history";
 /// History is capped by size, oldest removed first.
 pub const HISTORY_CAP: u64 = 1 << 30;
-/// Whether this build syncs what the log writes: not with the break of PLAN.md's slice S3.
+/// Whether this build syncs what the log writes: not with the break `break-no-sync`.
 pub const SYNCS: bool = !cfg!(feature = "break-no-sync");
 /// The file in the log folder that names its first and last segments.
 pub const HEAD: &str = "head";
@@ -1477,7 +1477,7 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
-    /// PLAN.md, S3b: the head says which segments the log folder holds.
+    /// The head says which segments the log folder holds.
     #[test]
     fn the_head_names_the_first_and_last_segments() {
         let store = [8u8; 16];
@@ -1550,7 +1550,7 @@ mod tests {
         }
     }
 
-    /// PLAN.md, S3: a segment leaves the log only behind a synced floor, and a log whose first
+    /// A segment leaves the log only behind a synced floor, and a log whose first
     /// segment starts above 0 is read only when a floor at or above the entry before it is there.
     #[test]
     fn a_log_starts_above_zero_only_behind_a_floor() {
@@ -1610,7 +1610,7 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
-    /// PLAN.md, S4: an install whose snapshot the log does not hold starts the log again in a
+    /// An install whose snapshot the log does not hold starts the log again in a
     /// new segment whose base names the snapshot's entry as both prev and floor. Read before its
     /// head, after its head, after the old segments moved, and with history; a segment above the
     /// log's end without that base is still damage.

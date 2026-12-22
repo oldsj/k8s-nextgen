@@ -1,0 +1,20 @@
+[package]
+name = "ng-nodeproto"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# checks/deps.sh holds the edges between workspace crates and the bans on external ones. This
+# crate is in the tree of a program that runs as root: a new line here is a line in
+# checks/root-crates.txt.
+[dependencies]
+ng-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+# The pinned hash of the version's description. The programs hash through ng-crypto.
+sha2.workspace = true

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# The gate of PLAN.md, run at every hand-back on a Linux machine: prints the count of local
+# The gate of FOUNDATION.md, run at every hand-back on a Linux machine: prints the count of local
 # allows of the wildcard lint, builds the workspace with --locked, runs Clippy with the denied
-# lints, checks/deps.sh, checks/compile.sh and cargo test. Stops at the first step that fails.
-# Ends GATE PASS or GATE FAIL.
+# lints, checks/deps.sh, cargo deny (deny.toml), checks/compile.sh and cargo test. Stops at the
+# first step that fails. Ends GATE PASS or GATE FAIL. cargo-deny reads the advisories from the
+# network.
 #
 # Usage: CARGO_TARGET_DIR=/a/folder/outside/the/tree ./gate.sh   (no arguments)
 set -uo pipefail
@@ -17,6 +18,10 @@ fail() {
 for tool in cargo timeout python3; do
     command -v "$tool" >/dev/null 2>&1 || fail "$tool not found"
 done
+# The version .github/workflows/rewrite.yml installs.
+DENY=0.22.3
+[ "$(cargo-deny --version 2>/dev/null)" = "cargo-deny $DENY" ] ||
+    fail "cargo-deny $DENY not found (it answers: $(cargo-deny --version 2>&1 | head -1)). Install that release from github.com/EmbarkStudios/cargo-deny, by the checksum in .github/workflows/rewrite.yml"
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 [ -n "${CARGO_TARGET_DIR:-}" ] || fail "CARGO_TARGET_DIR is not set: build output goes to a folder outside the tree"
@@ -55,6 +60,7 @@ step() {
 step build 3600 cargo build --workspace --all-targets --locked
 step clippy 3600 cargo clippy --workspace --all-targets --locked
 step deps 600 bash checks/deps.sh
+step deny 600 cargo deny --locked check
 step compile 3600 bash checks/compile.sh
 step test 3600 cargo test --workspace --locked
 

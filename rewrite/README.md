@@ -2,11 +2,22 @@
 
 The platform in Rust. [PLAN.md](PLAN.md) is the platform's plan: its programs, boundaries, protocol, budgets and slices. [FOUNDATION.md](FOUNDATION.md) holds the rules of what is built so far, the store and the typed core. Both are the specification, and this folder follows them. The decisions are in [docs/adr](../docs/adr).
 
-A Cargo workspace of fourteen crates under `crates/`, edition 2024, the toolchain pinned in `rust-toolchain.toml`, `Cargo.lock` committed. `checks/deps.sh` holds the boundaries: edges between workspace crates are an allow table; external crates are free if the root `Cargo.toml` declares them, except that only `ng-member` names `openraft`, only `ng-sqlstate` names `rusqlite`, `ng-seglog` names no `tokio`, and `ng-decide` has no dependency at all.
+A Cargo workspace of 33 crates under `crates/`, edition 2024, the toolchain pinned in `rust-toolchain.toml`, `Cargo.lock` committed. `checks/deps.sh` holds the boundaries: edges between workspace crates are an allow table; external crates are free if the root `Cargo.toml` declares them, but for the ones a table there gives to one crate alone (`openraft`, `rusqlite`, the TLS crates and others), and `ng-decide` has no dependency at all. For the two programs that run as root, `ng-agent` and `ng-super`, it also reads their whole trees: `checks/root-crates.txt` lists every external crate in them.
 
 - **Shared (slice 0):** `ng-model` (plain data) and `ng-storeapi` (the `Store` and `Reader` traits), typed in from the plan. They change only between slices, on a request in a hand-back.
 - **Track S, the store:** `ng-seglog`, `ng-sqlstate`, `ng-member`, `ng-storebin` (the binary `ngstore`). The load client that retries under request IDs is not a crate: it is a Go program under `tools/`, standard library only, written by track S.
 - **Track C, the typed core:** `ng-memstore`, `ng-storecheck`, `ng-kinds`, `ng-authz`, `ng-admission`, `ng-api`, `ng-decide`, `ng-server` (the binary `ngd`).
+- **The seams of M1 ([PLAN.md](PLAN.md), section 1):** `ng-nodeproto`, `ng-apitypes` and `ng-crypto` are built. The others hold a program that answers "declared, not built", or the types their neighbors need. A slice fills each in.
+
+`ngd` speaks TLS only, on loopback too. The contract cases speak plain HTTP, so they run against a test build with the cargo feature `plain-listener`; a default build does not know `--plain`.
+
+**The node protocol is pinned.** `pins/` holds the description of each version and its SHA-256, and `golden/` its frames byte for byte; a test fails when the types say something else. Version 1 may still change until a node outside the tests speaks it. Then a change is a new version. To write the files again after such a change:
+
+```sh
+cargo run -q -p ng-nodeproto --example describe >pins/node-1.txt
+(cd pins && sha256sum node-1.txt >SHA256SUMS)
+cargo test -p ng-nodeproto --test pins -- --ignored record
+```
 
 Build and run the gate on a Linux machine with rustup, which installs the pinned toolchain on first use. Build output goes to a folder outside the tree, one per track:
 
@@ -16,4 +27,4 @@ cargo build --workspace --locked
 ./gate.sh
 ```
 
-`gate.sh` prints how many local allows of the wildcard lint the workspace holds, builds with `--locked`, runs Clippy with the denied lints, `checks/deps.sh`, `checks/compile.sh` (the compile checks under `checks/compile/`) and `cargo test`, and ends `GATE PASS` or `GATE FAIL`.
+`gate.sh` prints how many local allows of the wildcard lint the workspace holds, builds with `--locked`, runs Clippy with the denied lints, `checks/deps.sh`, `cargo deny` (`deny.toml`: known faults, licenses, sources), `checks/compile.sh` (the compile checks under `checks/compile/`) and `cargo test`, and ends `GATE PASS` or `GATE FAIL`. It needs `cargo-deny` at the version it names; the workflow `rewrite.yml` shows the download and its checksum. `check-all.sh` runs the gate, `scripts/tls.sh` and the contract cases, and is what a change must pass.

@@ -134,6 +134,14 @@ async fn cluster_op(State(api): State<Api>, h: HeaderMap) -> Response {
     }
 }
 
+/// A route whose types are in `ng-apitypes` and whose answer is not built.
+async fn not_built(State(api): State<Api>, h: HeaderMap) -> Response {
+    match token(&api, &h).await {
+        Ok(_) => send(refusal(501, "P0525", "declared, not built: this release has the route and no answer for it")),
+        Err(r) => r,
+    }
+}
+
 /// Every route.
 pub fn router(api: Api) -> Router {
     Router::new()
@@ -159,6 +167,8 @@ pub fn router(api: Api) -> Router {
         .route("/v1/volume/replace", post(cluster_op))
         .route("/v1/secret/adopt/plan", post(cluster_op))
         .route("/v1/controllers", get(cluster_op))
+        .route("/v1/outcomes", get(not_built))
+        .route("/v1/node/add", post(not_built))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(api)
 }

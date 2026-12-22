@@ -1,7 +1,8 @@
-# The rewrite's workspace. The plan is PLAN.md. checks/deps.sh holds which workspace crate may
-# depend on which, and the few bans on external crates. External crates are declared here
-# once, at exact versions; any crate may name one with `workspace = true` and add features in
-# its own manifest. A crate not declared here fails the gate: adding one is a request.
+# The rewrite's workspace. The plan is PLAN.md; the rules of the store and the core are in
+# FOUNDATION.md. checks/deps.sh holds which workspace crate may depend on which, the bans on
+# external crates, and what the programs that run as root may link. External crates are declared
+# here once, at exact versions; any crate may name one with `workspace = true` and add features
+# in its own manifest. A crate not declared here fails the gate: adding one is a request.
 
 [workspace]
 resolver = "3"
@@ -20,6 +21,25 @@ members = [
     "crates/ng-api",
     "crates/ng-decide",
     "crates/ng-server",
+    "crates/ng-nodeproto",
+    "crates/ng-apitypes",
+    "crates/ng-crypto",
+    "crates/ng-control",
+    "crates/ng-session",
+    "crates/ng-secrets",
+    "crates/ng-outside",
+    "crates/ng-view",
+    "crates/ng-agent",
+    "crates/ng-sandbox",
+    "crates/ng-nodenet",
+    "crates/ng-volume",
+    "crates/ng-super",
+    "crates/ng-fetch",
+    "crates/ng-edge",
+    "crates/ng-author",
+    "crates/ng-install",
+    "crates/ng-cli",
+    "crates/ng-fakenode",
 ]
 # Compile checks are crates of their own, run one at a time by checks/compile.sh.
 exclude = ["checks"]
@@ -30,9 +50,14 @@ version = "0.0.0"
 publish = false
 
 [workspace.lints.clippy]
-# PLAN.md: no wildcard arm on `Type`, `Value`, `Op` or `Verdict`. Clippy cannot scope a lint
-# to a type, so it is denied on every match in the workspace.
+# FOUNDATION.md, "The crates": no wildcard arm on `Type`, `Value`, `Op` or `Verdict`. Clippy
+# cannot scope a lint to a type, so it is denied on every match in the workspace.
 wildcard_enum_match_arm = "deny"
+
+[workspace.lints.cargo]
+# The dependencies below hold crates that later slices of M1 name, and those may not edit this
+# file. Goes when wave 3 is in.
+unused_workspace_dependencies = "allow"
 
 [workspace.dependencies]
 ng-model = { path = "crates/ng-model" }
@@ -47,6 +72,19 @@ ng-authz = { path = "crates/ng-authz" }
 ng-admission = { path = "crates/ng-admission" }
 ng-api = { path = "crates/ng-api" }
 ng-decide = { path = "crates/ng-decide" }
+ng-nodeproto = { path = "crates/ng-nodeproto" }
+ng-apitypes = { path = "crates/ng-apitypes" }
+ng-crypto = { path = "crates/ng-crypto" }
+ng-control = { path = "crates/ng-control" }
+ng-session = { path = "crates/ng-session" }
+ng-secrets = { path = "crates/ng-secrets" }
+ng-outside = { path = "crates/ng-outside" }
+ng-view = { path = "crates/ng-view" }
+ng-sandbox = { path = "crates/ng-sandbox" }
+ng-nodenet = { path = "crates/ng-nodenet" }
+ng-volume = { path = "crates/ng-volume" }
+ng-author = { path = "crates/ng-author" }
+ng-install = { path = "crates/ng-install" }
 
 openraft = { version = "=0.10.2", default-features = false, features = ["tokio-rt", "serde"] }
 rusqlite = { version = "=0.44.0", features = ["bundled"] }
@@ -59,3 +97,25 @@ sha2 = { version = "=0.11.3", default-features = false }
 # The Stream trait openraft's state machine takes its entries through; openraft does not
 # re-export it. Already in the lock as openraft's own dependency.
 futures-core = "=0.3.34"
+
+# TLS and crypto (ADR 0018). ng-crypto alone names these.
+rustls = { version = "=0.23.49", default-features = false, features = ["std", "aws_lc_rs"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs"] }
+# rustls's own certificate checker: the pinned authority is checked with its calls.
+rustls-webpki = { version = "=0.103.17", default-features = false, features = ["std", "aws-lc-rs"] }
+aws-lc-rs = { version = "=1.20.0", default-features = false, features = ["aws-lc-sys", "alloc"] }
+rcgen = { version = "=0.14.12", default-features = false, features = ["aws_lc_rs"] }
+
+# Named by later slices of M1 at the versions of PLAN.md, section 4. None is in the lock until a
+# crate names it. checks/deps.sh says which crate may.
+rustix = { version = "=1.1.6", default-features = false, features = ["std"] }
+hyper = { version = "=1.13.1", default-features = false }
+hyper-util = { version = "=0.1.22", default-features = false }
+http-body-util = "=0.1.5"
+oci-client = { version = "=0.20.0", default-features = false }
+tar = { version = "=0.4.47", default-features = false }
+instant-acme = { version = "=0.8.6", default-features = false }
+hickory-proto = { version = "=0.26.4", default-features = false }
+jsonwebtoken = { version = "=12.0.0", default-features = false, features = ["aws_lc_rs"] }
+rquickjs = { version = "=0.15.0", default-features = false }
+swc_ts_fast_strip = "=62.0.0"

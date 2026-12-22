@@ -1,0 +1,13 @@
+[package]
+name = "ng-volume"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# checks/deps.sh holds the edges between workspace crates and the bans on external ones.
+# This crate is in the agent, which runs as root: a new external crate in the agent's tree is a line in checks/root-crates.txt.
+[dependencies]
+ng-nodeproto.workspace = true

@@ -1,0 +1,864 @@
+//! Version 1. Open until a release ships it; then frozen, and a change is version 2.
+//!
+//! The order on a link: the node sends a [`Hello`], the control plane answers an [`Opening`],
+//! and after a `Welcome` each end sends [`ToControl`] and [`ToNode`], the node a whole [`Report`]
+//! first. The first two are types of their own, so neither a second hello nor a report before one
+//! can be read.
+//!
+//! No message names a path, a command or a user of the node (ADR 0033). A path, a command or a
+//! user here is inside an instance's sandbox.
+
+use crate::bounded::{AtMost, AuthorityPin, Bytes, Detail, Host, Name, Prefix, Secret, UpTo};
+use crate::frame::{FrameError, MAX_FRAME, MAX_UNPROVEN, frames};
+use crate::wire;
+use crate::wire::{Definitions, Wire};
+use ng_model::{Gen, Hash, Id, Index};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::net::{IpAddr, Ipv6Addr};
+use std::num::{NonZeroU16, NonZeroU32};
+
+/// What a hello of this version says in `protocol`.
+pub const PROTOCOL: u16 = 1;
+
+/// What a node's proof signs first, so that a signature means one thing only.
+pub const PROOF_CONTEXT: &str = "nextgen node 1";
+
+/// A connection's exporter (RFC 9266, `tls-exporter`): 32 bytes both ends have and no other
+/// connection does.
+pub type Exporter = [u8; 32];
+
+/// The secret of a join file, sent once, in the first hello.
+pub type EnrollToken = Secret<32, 32>;
+
+/// The key under which a bulk connection proves its session.
+pub type BulkKey = Secret<32, 32>;
+
+frames!(MAX_UNPROVEN; Hello, BulkOpen);
+frames!(MAX_FRAME; Opening, ToControl, ToNode, BulkAsk, BulkAnswer);
+
+// ---- Joining. ----
+
+wire! {
+    /// The file that lets one machine join as one node, once and before its time. A person
+    /// carries it from the control plane to the machine. JSON, on its own.
+    pub struct Join {
+        /// The control plane, `ADDRESS:PORT`.
+        pub server: String,
+        /// The authorities to trust there. At least one.
+        pub authority: Vec<AuthorityPin>,
+        pub node: Name,
+        /// Goes back in the first hello, as `enroll`.
+        pub token: EnrollToken,
+    }
+}
+
+// ---- Opening a session. ----
+
+wire! {
+    /// A node's first frame. `proof` signs [`transcript`] with the node's key: 96 bytes, the two
+    /// halves of an ECDSA P-384 signature with SHA-384.
+    pub struct Hello {
+        pub body: HelloBody,
+        pub proof: Bytes<96, 96>,
+    }
+}
+
+wire! {
+    /// Who a node is and what it can do: everything the proof covers. What it runs is in its
+    /// first report.
+    pub struct HelloBody {
+        /// The version this hello is written in, first in every version (`hello_protocol`).
+        pub protocol: u16,
+        pub release: u32,
+        pub node: Name,
+        /// Made when the machine joined. A machine joined again under the same name has another.
+        pub incarnation: Id,
+        /// The operating system's boot. Another boot than the last one says that executions the
+        /// node no longer lists are gone, and did not fail.
+        pub boot: Id,
+        /// The agent's process. A second process of one incarnation is refused while the first
+        /// has the session.
+        pub run: Id,
+        /// The node's P-384 public key as DER. The private half never leaves the node.
+        pub key: Bytes<120, 120>,
+        /// Only in the first hello, and only after the server was checked: it binds the key.
+        pub enroll: Option<EnrollToken>,
+        pub facts: Facts,
+    }
+}
+
+wire! {
+    /// What the node can do and what it has. Each is something the node enforces or measured.
+    pub struct Facts {
+        pub arch: Arch,
+        pub kernel: String,
+        pub runtime: String,
+        pub classes: Vec<Isolation>,
+        pub cpus: NonZeroU32,
+        pub memory: Memory,
+        /// The volume group. None: the node keeps no volume.
+        pub group: Option<Space>,
+        pub disk: Space,
+    }
+}
+
+wire! {
+    /// The machine's memory in two parts, so that what is offered is never more than there is.
+    #[derive(PartialEq, Eq)]
+    pub struct Memory {
+        /// What instances may be given.
+        pub offered: u64,
+        /// What the node keeps, for the system and for the platform's own programs.
+        pub kept: u64,
+    }
+}
+
+wire! {
+    /// Room in two parts; the whole is their sum.
+    #[derive(PartialEq, Eq)]
+    pub struct Space {
+        pub used: u64,
+        pub free: u64,
+    }
+}
+
+wire! {
+    #[derive(Copy, PartialEq, Eq)]
+    pub enum Arch {
+        Amd64,
+        Arm64,
+    }
+}
+
+wire! {
+    /// An isolation class of ADR 0013 that a node has shown it can run.
+    #[derive(Copy, PartialEq, Eq)]
+    pub enum Isolation {
+        Sandbox,
+    }
+}
+
+wire! {
+    /// The control plane's first frame.
+    pub enum Opening {
+        Welcome(Welcome),
+        Refused(Refusal),
+    }
+}
+
+wire! {
+    pub struct Welcome {
+        pub session: SessionNo,
+        pub cluster_version: u32,
+        pub address: Ipv6Addr,
+        pub prefix: Prefix,
+        pub ping_ms: NonZeroU32,
+        /// The session ends when neither end has heard the other for this long.
+        pub expires_ms: NonZeroU32,
+        pub bulk_key: BulkKey,
+    }
+}
+
+wire! {
+    /// A session: the recovery generation, then the log index of the decision that opened it, so
+    /// the store orders sessions whoever leads.
+    #[derive(Copy, PartialEq, Eq, PartialOrd, Ord)]
+    pub struct SessionNo {
+        pub generation: Gen,
+        pub opened: Index,
+    }
+}
+
+impl fmt::Display for SessionNo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.generation.0, self.opened.0)
+    }
+}
+
+wire! {
+    /// Why there is no session, or no longer one. The control plane closes the connection after
+    /// it.
+    #[derive(PartialEq, Eq)]
+    pub enum Refusal {
+        /// The control plane speaks these versions and not the hello's. In this form in every
+        /// version.
+        Protocol { spoken: Vec<u16> },
+        /// The node's release is below the oldest one the cluster takes.
+        Release { oldest: u32 },
+        /// The proof does not hold, or the key is not the one bound to this node. One answer for
+        /// every cause: the control plane's own view says which.
+        NotAdmitted,
+        /// The join file is genuine and its time has passed.
+        EnrollmentEnded,
+        /// The join file is genuine and has bound another key.
+        EnrollmentUsed,
+        /// Another process or another machine has this node's session. It ends within this time
+        /// unless it speaks.
+        Held { for_ms: u32 },
+        /// The control plane cannot say yet: it is starting, or cannot read its store.
+        NotReady { retry_ms: u32 },
+        /// Another machine joined as this node. Every instance here stops.
+        Replaced,
+        /// The node was removed from the cluster. Every instance here stops.
+        Removed,
+    }
+}
+
+/// The bytes a hello's proof signs: the context, the connection's exporter, then the hello
+/// without its proof. The first two have one length each, so no two hellos share a transcript.
+pub fn transcript(exporter: &Exporter, body: &HelloBody) -> Result<Vec<u8>, FrameError> {
+    let mut out = Vec::from(PROOF_CONTEXT);
+    out.extend_from_slice(exporter);
+    serde_json::to_writer(&mut out, body).map_err(|e| FrameError::form(&e))?;
+    Ok(out)
+}
+
+// ---- From the node. ----
+
+wire! {
+    #[allow(clippy::large_enum_variant, reason = "one is held at a time, on its way in or out")]
+    pub enum ToControl {
+        Report(Report),
+        /// The oldest that are not stored yet, sent until `EndsStored` names them. More follow
+        /// then.
+        Ends(AtMost<End, 100>),
+        Pong(u64),
+    }
+}
+
+wire! {
+    /// The node's state, whole, sent when something in it changed, and as the first frame after a
+    /// `Welcome`: nothing is decided for the node before it.
+    pub struct Report {
+        pub session: SessionNo,
+        pub seq: u64,
+        /// The version of the set the node has finished applying.
+        pub applied: Option<u64>,
+        /// Every execution the node has a record of, ended ones too. A record is on its disk
+        /// before the process starts, so what is not here has not run there, or its end is
+        /// stored and the set asks for it no longer.
+        pub executions: Vec<ExecState>,
+        pub volumes: Vec<VolumeState>,
+        pub gateways: Vec<GatewayState>,
+        /// Only when they changed since the hello or the last report that had them.
+        pub facts: Option<Facts>,
+    }
+}
+
+wire! {
+    /// One execution of an instance, named by the node that started it.
+    #[derive(Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct ExecId(pub Id);
+}
+
+wire! {
+    pub struct ExecState {
+        pub id: ExecId,
+        pub instance: Id,
+        pub generation: u64,
+        /// The manifest the image reference came to, once known.
+        pub image: Option<Hash>,
+        /// How long it has been in this phase, on the node's clock.
+        pub for_ms: u64,
+        pub phase: Phase,
+    }
+}
+
+wire! {
+    pub enum Phase {
+        Fetching,
+        Starting,
+        Running { readiness: Readiness, memory: MemoryUse },
+        Stopping,
+        /// Its process ran and ended; how is in its `End`. Reported until the node may forget it
+        /// ([`record_may_go`]), so that a job which is done is not taken for one that never ran.
+        Ended,
+        /// It did not start, and is tried again.
+        Failed(Fault),
+    }
+}
+
+wire! {
+    #[derive(PartialEq, Eq)]
+    pub enum Readiness {
+        /// Every declared port has answered for this long.
+        Ready { for_ms: u64 },
+        /// These have not. None named: none was tried yet.
+        NotReady { ports: Vec<PortState> },
+    }
+}
+
+wire! {
+    /// A declared port that does not answer other instances.
+    #[derive(PartialEq, Eq)]
+    pub struct PortState {
+        pub port: NonZeroU16,
+        pub answers: Answers,
+    }
+}
+
+wire! {
+    /// Where such a port does accept a connection.
+    #[derive(Copy, PartialEq, Eq)]
+    pub enum Answers {
+        Nowhere,
+        /// Only on IPv4, which no other instance can reach (R0110).
+        OnlyIpv4,
+    }
+}
+
+wire! {
+    #[derive(PartialEq, Eq)]
+    pub struct MemoryUse {
+        pub used: u64,
+        pub peak: u64,
+        /// Processes the kernel ended for memory while the main one went on.
+        pub killed: u32,
+    }
+}
+
+wire! {
+    /// How an execution's main process ended, from its supervisor's record on the node's disk. A
+    /// node keeps the newest 20 of an instance.
+    pub struct End {
+        pub id: ExecId,
+        pub instance: Id,
+        pub generation: u64,
+        pub exit: Exit,
+        /// When, by the node's own clock, in milliseconds since 1970, UTC. Shown to a person;
+        /// nothing is decided by it, since that clock may be wrong.
+        pub ended_at_ms: i64,
+        pub ran_ms: u64,
+        pub was_ready: bool,
+        /// The kernel ended a process of it for memory.
+        pub out_of_memory: bool,
+        pub memory_peak: u64,
+        pub last_output: Bytes<0, 4096>,
+        /// How many ends of this instance just before this one the node did not keep.
+        pub not_kept: u32,
+    }
+}
+
+/// Whether a node may remove the record of an execution that has ended: its end is `stored`, and
+/// the set the node has applied asks no longer for that instance at that generation. With no set
+/// yet it may not. A record that went sooner would leave an agent that starts again with a job
+/// to run and nothing to say that it ran.
+pub fn record_may_go(instance: Id, generation: u64, stored: bool, set: Option<&BTreeMap<ItemId, Item>>) -> bool {
+    let Some(set) = set else { return false };
+    let asked = matches!(set.get(&ItemId::Instance(instance)), Some(Item::Instance(i)) if i.generation == generation);
+    stored && !asked
+}
+
+wire! {
+    #[derive(Copy, PartialEq, Eq)]
+    pub enum Exit {
+        Code(u8),
+        Signal(u8),
+        /// The supervisor was lost with the status, as in a power cut.
+        Lost,
+    }
+}
+
+wire! {
+    pub struct VolumeState {
+        pub volume: Id,
+        pub phase: VolumePhase,
+    }
+}
+
+wire! {
+    pub enum VolumePhase {
+        Made,
+        Mounted,
+        /// Deleted, and kept for a while.
+        Aside,
+        Failed(Fault),
+    }
+}
+
+wire! {
+    pub struct GatewayState {
+        pub gateway: Id,
+        pub phase: GatewayPhase,
+    }
+}
+
+wire! {
+    pub enum GatewayPhase {
+        Serving,
+        Failed(Fault),
+    }
+}
+
+// ---- What went wrong, as a code with its figures. The control plane makes the words. ----
+
+wire! {
+    pub struct Fault {
+        pub reason: Reason,
+        pub detail: Option<Detail>,
+    }
+}
+
+impl Fault {
+    /// A failure with no code of its own, and what is known of it.
+    pub fn internal(detail: &str) -> Fault {
+        Fault { reason: Reason::Internal, detail: Some(Detail::new(detail)) }
+    }
+
+    /// The answer of a function whose signature is here before its body.
+    pub fn not_built() -> Fault {
+        Fault::internal("declared, not built (P0525)")
+    }
+}
+
+wire! {
+    #[derive(PartialEq, Eq)]
+    pub enum Reason {
+        ImageNotFound,
+        ImageAuth,
+        ImageUnreachable,
+        ImageDigest { want: Hash, got: Hash },
+        ImageForm { what: ImageForm },
+        NoRoom { of: Room, need: u64, free: u64 },
+        /// A user past 65535 in an instance with a volume or a secret's file, whose owners a
+        /// sandbox's range must hold.
+        UserRange { uid: u32 },
+        /// A name the image does not hold.
+        UserUnknown,
+        VolumeMissing { volume: Id },
+        /// What is there under the volume's name is not the volume.
+        VolumeForeign { volume: Id },
+        SecretMissing { secret: Id, version: u64 },
+        /// The declared file at this path inside the instance has other bytes than declared.
+        FileDigest { path: String },
+        PathToPeer { node: Id },
+        Tool { tool: Tool, exit: i32 },
+        Internal,
+    }
+}
+
+wire! {
+    /// The part of an image that is not what it must be.
+    #[derive(Copy, PartialEq, Eq)]
+    pub enum ImageForm {
+        Manifest,
+        Config,
+        Layer,
+        /// It has none for this node's processor.
+        Platform,
+        /// More bytes or more entries than an image may have.
+        Size,
+    }
+}
+
+wire! {
+    #[derive(Copy, PartialEq, Eq)]
+    pub enum Room {
+        Memory,
+        VolumeGroup,
+        Disk,
+    }
+}
+
+wire! {
+    /// A program the node runs and did not write.
+    #[derive(Copy, PartialEq, Eq)]
+    pub enum Tool {
+        Runsc,
+        Nft,
+        Lvm,
+        MkfsErofs,
+        MkfsExt4,
+        Mount,
+    }
+}
+
+// ---- To the node. ----
+
+wire! {
+    pub enum ToNode {
+        /// Opens a change of the set to `version`. `from` is the version it changes, or null for
+        /// a whole set, as a session's first is. A node at another version than `from` closes the
+        /// connection and gets a whole one. Nothing is acted on before `SetEnd` agrees.
+        SetBegin { version: u64, from: Option<u64> },
+        Put(Item),
+        Drop(ItemId),
+        /// `digest` is the SHA-256 of `set_transcript` over the whole set.
+        SetEnd { version: u64, digest: Hash },
+        /// The decisions that hold these ends have committed, or nothing is left to hold them.
+        /// The node sends them no more. Their records go later ([`record_may_go`]).
+        EndsStored(Vec<ExecId>),
+        Ping(u64),
+        /// Asks for part of an execution's output, sent on a bulk connection that names `ask`.
+        OutputWanted { ask: u64, exec: ExecId, from: OutputFrom, most: UpTo<MAX_CONTENT> },
+        /// The session is over, for this reason.
+        Refused(Refusal),
+    }
+}
+
+wire! {
+    #[derive(Copy, PartialEq, Eq)]
+    pub enum OutputFrom {
+        /// The last bytes there are.
+        End,
+        /// From this position, counted from the execution's first byte.
+        Byte(u64),
+    }
+}
+
+wire! {
+    /// One thing a node should have. What there is more of as the cluster grows is an item each,
+    /// so that every item fits a frame.
+    pub enum Item {
+        Instance(Instance),
+        Volume(Volume),
+        SecretVersion(SecretVersion),
+        Gateway(Gateway),
+        Route(Route),
+        Certificate(Certificate),
+        SignIn(SignIn),
+        LiveSignIn(LiveSignIn),
+    }
+}
+
+wire! {
+    /// An item's name in the set. It says the kind, so nothing is dropped as another kind.
+    #[derive(Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum ItemId {
+        Instance(Id),
+        Volume(Id),
+        /// Two versions of one secret may be on a node at once.
+        SecretVersion { secret: Id, version: u64 },
+        Gateway(Id),
+        Route(Id),
+        Certificate(Id),
+        /// The sign-in of the gateway with this identity.
+        SignIn(Id),
+        LiveSignIn(Id),
+    }
+}
+
+impl Item {
+    pub fn id(&self) -> ItemId {
+        match self {
+            Item::Instance(i) => ItemId::Instance(i.id),
+            Item::Volume(v) => ItemId::Volume(v.id),
+            Item::SecretVersion(s) => ItemId::SecretVersion { secret: s.secret, version: s.version },
+            Item::Gateway(g) => ItemId::Gateway(g.id),
+            Item::Route(r) => ItemId::Route(r.id),
+            Item::Certificate(c) => ItemId::Certificate(c.id),
+            Item::SignIn(s) => ItemId::SignIn(s.gateway),
+            Item::LiveSignIn(l) => ItemId::LiveSignIn(l.id),
+        }
+    }
+
+    /// Its JSON, as `Put` carries it: the bytes a set's digest names by their hash. They hold what
+    /// the item holds, a secret's value too.
+    pub fn json(&self) -> Result<Vec<u8>, FrameError> {
+        serde_json::to_vec(self).map_err(|e| FrameError::form(&e))
+    }
+}
+
+/// The bytes a set's digest is taken over: the JSON of every item's name and the SHA-256 of
+/// [`Item::json`], in the order of the names. So two ends that agree have the same contents, and
+/// not only the same names.
+pub fn set_transcript(items: &BTreeMap<ItemId, Hash>) -> Result<Vec<u8>, FrameError> {
+    serde_json::to_vec(&items.iter().collect::<Vec<_>>()).map_err(|e| FrameError::form(&e))
+}
+
+wire! {
+    /// One instance at one generation.
+    pub struct Instance {
+        pub id: Id,
+        pub generation: u64,
+        pub image: Image,
+        /// Empty: the image's own.
+        pub command: Vec<String>,
+        /// Set over the image's own, in this order.
+        pub env: Vec<Variable>,
+        /// None: the image's own.
+        pub user: Option<User>,
+        pub ports: Vec<NonZeroU16>,
+        pub memory: u64,
+        pub address: Ipv6Addr,
+        pub isolation: Isolation,
+        pub lifecycle: Lifecycle,
+        pub stop_grace_ms: u32,
+    }
+}
+
+wire! {
+    /// Something that can be run, by its digest or by a name that comes to one.
+    #[derive(PartialEq, Eq)]
+    pub enum Image {
+        Oci { repository: String, at: At },
+    }
+}
+
+wire! {
+    #[derive(PartialEq, Eq)]
+    pub enum At {
+        Tag(String),
+        /// An index, a Docker manifest list or one manifest.
+        Digest(Hash),
+    }
+}
+
+wire! {
+    #[derive(PartialEq, Eq)]
+    pub struct Variable {
+        pub name: String,
+        pub value: String,
+    }
+}
+
+wire! {
+    /// The numbers the application sees. A sandbox's range holds 0 to 65535; an image may start as
+    /// a higher one, which the node runs or answers with `UserRange`.
+    #[derive(Copy, PartialEq, Eq)]
+    pub struct User {
+        pub uid: UpTo<MAX_USER>,
+        pub gid: UpTo<MAX_USER>,
+    }
+}
+
+/// The highest user or group number a signed 32-bit reader takes.
+pub const MAX_USER: u32 = 2_147_483_647;
+
+wire! {
+    #[derive(Copy, PartialEq, Eq)]
+    pub enum Lifecycle {
+        /// Started again when it ends.
+        Service,
+        /// Done when it ends with 0.
+        Job,
+    }
+}
+
+wire! {
+    pub struct Volume {
+        pub id: Id,
+        pub class: VolumeClass,
+        pub bytes: u64,
+        /// This node has reported the volume made. If its data is not there, that is
+        /// `VolumeMissing`, and the node makes no empty one in its place.
+        pub existing: bool,
+    }
+}
+
+wire! {
+    #[derive(Copy, PartialEq, Eq)]
+    pub enum VolumeClass {
+        /// On this node's own disk.
+        Pinned,
+    }
+}
+
+wire! {
+    /// One version of a secret, sent only to a node that runs something that reads it.
+    pub struct SecretVersion {
+        pub secret: Id,
+        pub version: u64,
+        pub fields: Vec<SecretField>,
+    }
+}
+
+wire! {
+    pub struct SecretField {
+        pub name: String,
+        pub value: Secret<0, 65536>,
+    }
+}
+
+wire! {
+    pub struct Gateway {
+        pub id: Id,
+        /// It listens here, on 443 and, to send people to 443, on 80.
+        pub address: IpAddr,
+    }
+}
+
+wire! {
+    pub struct Route {
+        pub id: Id,
+        pub gateway: Id,
+        pub host: Host,
+        pub who: Who,
+        /// None while none is issued. The gateway then serves nothing for the name, and never
+        /// without TLS.
+        pub certificate: Option<Id>,
+        pub port: NonZeroU16,
+        pub backends: Vec<Backend>,
+    }
+}
+
+wire! {
+    /// Who a route lets in.
+    #[derive(PartialEq, Eq)]
+    pub enum Who {
+        Public,
+        /// Anyone who is signed in.
+        SignedIn,
+        /// Someone signed in who is in one of these. None named: no one.
+        Groups(Vec<String>),
+        /// These persons. None named: no one.
+        Members(Vec<Id>),
+    }
+}
+
+impl Who {
+    /// Whether it lets in someone signed in as this person with these groups, or, with `None`,
+    /// someone who is not signed in.
+    pub fn lets_in(&self, signed_in: Option<(Id, &[String])>) -> bool {
+        match (self, signed_in) {
+            (Who::Public, _) | (Who::SignedIn, Some(_)) => true,
+            (Who::SignedIn | Who::Groups(_) | Who::Members(_), None) => false,
+            (Who::Groups(named), Some((_, groups))) => groups.iter().any(|g| named.contains(g)),
+            (Who::Members(named), Some((person, _))) => named.contains(&person),
+        }
+    }
+}
+
+wire! {
+    #[derive(PartialEq, Eq)]
+    pub struct Backend {
+        pub instance: Id,
+        pub address: Ipv6Addr,
+    }
+}
+
+wire! {
+    pub struct Certificate {
+        pub id: Id,
+        /// The certificate, then those that signed it, each as DER.
+        pub chain: Vec<Bytes<1, 65536>>,
+        /// As PKCS #8 DER.
+        pub key: Secret<1, 8192>,
+    }
+}
+
+wire! {
+    /// How a gateway signs people in.
+    pub struct SignIn {
+        pub gateway: Id,
+        pub host: Host,
+        pub certificate: Option<Id>,
+        /// Newest first: the gateway signs its cookies with the first and takes any.
+        pub keys: Vec<SignInKey>,
+        pub by: SignInBy,
+    }
+}
+
+wire! {
+    pub struct SignInKey {
+        pub version: u64,
+        pub key: Secret<32, 32>,
+    }
+}
+
+wire! {
+    pub enum SignInBy {
+        /// The gateway shows a code, and someone with a token admits it: then there is a
+        /// `LiveSignIn` with that code.
+        Code,
+    }
+}
+
+wire! {
+    /// A browser that was let in at a gateway and has not been signed out.
+    pub struct LiveSignIn {
+        pub id: Id,
+        pub gateway: Id,
+        pub person: Id,
+        /// For the header the gateway passes on.
+        pub name: String,
+        /// Milliseconds since 1970, UTC.
+        pub ends_ms: i64,
+        /// What the browser was shown.
+        pub code: Secret<8, 8>,
+    }
+}
+
+// ---- The bulk connection. ----
+
+wire! {
+    /// Its first frame. `mac` is the HMAC-SHA-384 of the bulk connection's own exporter under
+    /// the session's `bulk_key`, so neither can be used on another connection.
+    pub struct BulkOpen {
+        pub session: SessionNo,
+        pub mac: Bytes<48, 48>,
+    }
+}
+
+wire! {
+    /// What the node does next on it, one after another.
+    pub enum BulkAsk {
+        /// Asks for a declared file's content. A `BulkAnswer` follows, then the content's bytes.
+        File { sha256: Hash },
+        /// Answers `OutputWanted`: the bytes follow this frame.
+        Output {
+            ask: u64,
+            /// The position of the first byte that follows.
+            from: u64,
+            /// Whether the execution has ended, so that no more will come after these.
+            ended: bool,
+            content: Content,
+        },
+    }
+}
+
+wire! {
+    pub enum BulkAnswer {
+        Content(Content),
+        /// No instance placed on this node declares it.
+        NotYours,
+    }
+}
+
+wire! {
+    /// The raw bytes after a frame.
+    #[derive(PartialEq, Eq)]
+    pub struct Content {
+        pub bytes: UpTo<MAX_CONTENT>,
+        pub sha256: Hash,
+    }
+}
+
+/// The most bytes that follow one frame.
+pub const MAX_CONTENT: u32 = 1 << 20;
+
+// ---- The description. ----
+
+/// Everything two ends of this version must agree on. `pins/node-1.txt` is this text.
+pub fn description() -> String {
+    let mut all = Definitions::default();
+    Join::define(&mut all);
+    Hello::define(&mut all);
+    Opening::define(&mut all);
+    ToControl::define(&mut all);
+    ToNode::define(&mut all);
+    BulkOpen::define(&mut all);
+    BulkAsk::define(&mut all);
+    BulkAnswer::define(&mut all);
+    format!(
+        "\
+The node protocol, version {PROTOCOL}. Written by the build: cargo run -p ng-nodeproto --example describe
+
+names: link {link}, bulk {bulk}
+frame: 4 bytes of length, most significant first, then as many bytes of JSON, at most {MAX_FRAME}, a Hello and a BulkOpen at most {MAX_UNPROVEN}
+JSON: no white space, every field in the order below, an enum as {{\"Name\":value}} or \"Name\"
+file: Join, which a person carries to the machine
+link: the node sends Hello, the control plane Opening; then ToControl, a Report first, and ToNode
+bulk: the node sends BulkOpen; then a BulkAsk at a time, each with its answer and its bytes, at most {MAX_CONTENT}
+exporter: 32 bytes, label EXPORTER-Channel-Binding, no context
+proof: ECDSA P-384 with SHA-384, over {PROOF_CONTEXT:?}, the exporter, the JSON of HelloBody
+bulk proof: HMAC-SHA-384 under Welcome.bulk_key, over the exporter
+set digest: SHA-256 of the JSON of [[ItemId, SHA-256 of the Item's JSON], ...], by ItemId's variants in the order below, then their values
+
+{all}",
+        link = String::from_utf8_lossy(crate::LINK),
+        bulk = String::from_utf8_lossy(crate::BULK),
+        all = all.text(),
+    )
+}

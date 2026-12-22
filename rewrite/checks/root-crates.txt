@@ -1,0 +1,28 @@
+# Every external crate in the two programs that run as root: PROGRAM CRATE VERSION.
+# checks/deps.sh fails when this and `cargo tree` differ. Read a new crate before you add its line.
+ng-agent aws-lc-rs 1.20.0
+ng-agent aws-lc-sys 0.48.0
+ng-agent bitflags 2.13.2
+ng-agent itoa 1.0.19
+ng-agent linux-raw-sys 0.12.1
+ng-agent memchr 2.8.4
+ng-agent once_cell 1.21.4
+ng-agent proc-macro2 1.0.107
+ng-agent quote 1.0.47
+ng-agent rustix 1.1.6
+ng-agent rustls 0.23.49
+ng-agent rustls-pki-types 1.16.0
+ng-agent rustls-webpki 0.103.17
+ng-agent serde 1.0.230
+ng-agent serde_core 1.0.230
+ng-agent serde_derive 1.0.230
+ng-agent serde_json 1.0.157
+ng-agent subtle 2.6.1
+ng-agent syn 3.0.10
+ng-agent unicode-ident 1.0.27
+ng-agent untrusted 0.9.0
+ng-agent zeroize 1.9.2
+ng-agent zmij 1.0.23
+ng-super bitflags 2.13.2
+ng-super linux-raw-sys 0.12.1
+ng-super rustix 1.1.6

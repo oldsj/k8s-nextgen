@@ -1,4 +1,4 @@
-// Command loadgen is the load client of PLAN.md's slices S1 and S2: clients that commit through
+// Command loadgen is the load client of the store's fault scripts: clients that commit through
 // ngstore's POST /commit and retry under request IDs until each write has a definite answer.
 //
 // Each logical write has a request ID and a content hash that stay the same across its retries.
@@ -21,7 +21,7 @@
 //
 // stop asks the member for a clean stop and waits for its answer.
 //
-// run's --url may name several members, comma-separated (PLAN.md, slice S4): each client sends
+// run's --url may name several members, comma-separated: each client sends
 // to one, and after an answer that is not definite (421 from a member that does not lead, 503,
 // 504, 425, or no answer) it sends the same write's next attempt to the next member.
 //

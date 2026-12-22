@@ -1,6 +1,6 @@
 //! The `Store` and `Reader` traits and their errors.
 //!
-//! Typed in by slice 0 from PLAN.md, "The contract between the store and the core". Track C
+//! Typed in by slice 0 from FOUNDATION.md, "The contract between the store and the core". Track C
 //! builds against `ng-memstore` first; track S implements `Store` in `ng-member`.
 #![forbid(unsafe_code)]
 

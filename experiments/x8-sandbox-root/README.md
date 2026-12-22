@@ -116,14 +116,14 @@ The write rates swing with the disk. On EROFS, `initdb` through the gofer took a
 
 ### What bounds the overlay on the node
 
-`bound.sh` puts the execution's root folder and `runsc`'s log on an ext4 filesystem of their own, in a file of 288 MiB reserved by `fallocate`, for an overlay of 256 MiB. Then it writes past gVisor's limit on the overlay file's own descriptor, as the range's uid with no group and no capability. arm64 only, 22 December 2026, one run of each: Run on amd64 as well: the same result, 8 MiB past the limit and then refused, PASS, and the break fails on the same 2 checks; the filesystem took 94 ms to make there.
+`bound.sh` puts the execution's root folder and `runsc`'s log on an ext4 filesystem of their own, in a file of 288 MiB reserved by `fallocate`, for an overlay of 256 MiB. Then it writes past gVisor's limit on the overlay file's own descriptor, as the range's uid with no group and no capability. arm64 first, 22 December 2026, one run of each:
 
 | | Written past gVisor's limit, of 1,024 MiB tried | Files on the node's own disk that gVisor holds open for writing |
 |---|---|---|
 | On a filesystem of its own | 8 MiB, then "no space" | none |
 | The break, `X8_BREAK=1`: on the node's disk | 1,024 MiB | the overlay's file, and `runsc`'s log, held by the gofer |
 
-The application answered throughout. Making and mounting the filesystem took 8 to 36 ms. The same script shows two more things: an instance with only an IPv6 address answers the node, and a file of mode 0400 is read inside if a number of the range owns it, and not, even by root inside, if the node's root does.
+The application answered throughout. Making and mounting the filesystem took 8 to 36 ms. Run on amd64 as well: the same result, 8 MiB past the limit and then refused, PASS, and the break fails on the same 2 checks; the filesystem took 94 ms to make there. The same script shows two more things: an instance with only an IPv6 address answers the node, and a file of mode 0400 is read inside if a number of the range owns it, and not, even by root inside, if the node's root does.
 
 ### `/run`, `scratch`, capabilities
 

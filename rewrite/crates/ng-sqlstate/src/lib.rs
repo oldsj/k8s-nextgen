@@ -28,8 +28,13 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// The release of this build's applier, written in each entry and in the stamp.
-pub const RELEASE: u32 = 1;
+/// The release of this build's applier: the one the stamp names, and the newest cluster version
+/// it runs a store at (ADR 0020).
+pub const RELEASE: u32 = if cfg!(feature = "next-release") { 2 } else { 1 };
+/// The code of a store that needs a later release than this one: its database or a snapshot is
+/// at a cluster version above `RELEASE`, or its log holds an entry that brings it to one or was
+/// written at one. A start is refused with it, and the applier halts with it.
+pub const STORE_NEWER: &str = "P0506";
 /// The layout of the state database.
 pub const FORMAT: i64 = 1;
 /// `replaced_at` and `until` of a row that is still current.
@@ -314,7 +319,7 @@ impl Db {
 
     /// The applier's own checkpoints, run after its commit and its answers: past 16 MiB of
     /// write-ahead log with at most 1 MiB not copied, one passive checkpoint that copies the rest
-    /// so that the next write restarts the log; past 64 MiB, one after the checkpointer's step.
+    /// so that the next write restarts the log; past 48 MiB, one after the checkpointer's step.
     pub fn after_commit(&self) -> Result<(), String> {
         start::after_commit(&self.wal, &self.conn)
     }
@@ -585,9 +590,22 @@ fn opt_id(t: &Option<Id>) -> Option<&[u8]> {
 fn apply_normal(tx: &Connection, index: u64, p: &[u8], meta: &mut Meta) -> Result<Committed, String> {
     let release = payload::release_of(p)?;
     if release > RELEASE {
-        return Err(format!("written by release {release}, this applier is release {RELEASE}"));
+        return Err(format!("{STORE_NEWER}: written at cluster version {release}, above this release, {RELEASE}: start release {release} or later"));
     }
     let st = payload::decode(p)?;
+    // ADR 0020: a cluster version above this release is a later release's, and this one cannot
+    // know what it means. Tested before the entry's other checks, which are that release's to
+    // judge.
+    let version = match &st.proposal.body {
+        Body::Bootstrap { cluster_version } => Some(*cluster_version),
+        Body::Finalize { to, .. } => Some(*to),
+        Body::Changeset { .. } | Body::Decision { .. } => None,
+    };
+    if let Some(to) = version
+        && to > RELEASE
+    {
+        return Err(format!("{STORE_NEWER}: it brings the store to cluster version {to}, above this release, {RELEASE}: start release {to} or later"));
+    }
     if st.time < meta.time || st.running < meta.running {
         return Err(format!(
             "the stamp goes back: time {} running {} after time {} running {}",
@@ -628,6 +646,15 @@ fn apply_normal(tx: &Connection, index: u64, p: &[u8], meta: &mut Meta) -> Resul
         return Ok(answer(Verdict::FailedStale, None));
     }
 
+    // A finalize goes up, from the version the store is at: one that does not was evaluated at
+    // another state of the store.
+    if let Body::Finalize { from, to } = &prop.body
+        && (*from != meta.cluster_version || to <= from)
+    {
+        record_entry(tx, index, &st, prop, Verdict::FailedStale, p.len())?;
+        return Ok(answer(Verdict::FailedStale, None));
+    }
+
     // 3. The rows, the references, the resolves and the hold, under a savepoint.
     s(tx.execute_batch("SAVEPOINT entry"))?;
     match apply_changes(tx, index, prop)? {
@@ -644,8 +671,8 @@ fn apply_normal(tx: &Connection, index: u64, p: &[u8], meta: &mut Meta) -> Resul
                     .and_then(|mut q| q.execute(params![&r.actor.0[..], &r.id.0[..], &r.content.0[..], i(index), &r.reply[..]])))?;
                 reply = Some(r.reply.clone());
             }
-            if let Body::Bootstrap { cluster_version } = &prop.body {
-                meta.cluster_version = *cluster_version;
+            if let Some(to) = version {
+                meta.cluster_version = to;
             }
             meta.change = index;
             record_entry(tx, index, &st, prop, Verdict::Applied, p.len())?;
@@ -937,6 +964,9 @@ mod tests {
     use super::*;
     use ng_model::{Gen, Request};
 
+    /// What the write-ahead log stays within beside a reader or a snapshot's copy.
+    const HELD_BOUND: u64 = 256 << 20;
+
     fn id(b: u8) -> Id {
         Id([b; 16])
     }
@@ -1008,7 +1038,7 @@ mod tests {
         let later = payload::encode(RELEASE + 1, 200, 10, &insert(15, "e", None)).unwrap();
         let h = db.apply_group(&[ApplyEntry { index: 7, term: 1, item: Item::Normal(&later) }], [0; 32]).unwrap_err();
         assert_eq!(h.index, 7);
-        assert!(h.why.contains(&format!("release {}", RELEASE + 1)), "{}", h.why);
+        assert!(h.why.starts_with(STORE_NEWER) && h.why.contains(&format!("release {}", RELEASE + 1)), "{}", h.why);
         assert_eq!(db.meta().applied, Some((6, 1)));
 
         // An entry at or below the applied index halts the applier: nothing is applied twice,
@@ -1021,6 +1051,46 @@ mod tests {
         assert_eq!(h.index, 6);
         assert!(h.why.contains("already applied through 6"), "{}", h.why);
         assert_eq!((db.meta().applied, db.meta().change), (Some((6, 1)), 3));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ADR 0020: a finalize entry to a cluster version above this release halts the applier with
+    /// a stable code, and nothing of its group is applied, neither the entry before it nor the
+    /// one after; one to this release moves the store's version, once.
+    #[test]
+    fn a_finalize_above_the_release_halts() {
+        let dir = std::env::temp_dir().join(format!("ng-sqlstate-fin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut db = Db::open(&dir.join("state.db"), [7; 16]).unwrap();
+        let version = |body: Body| Proposal { body, rows: vec![], ..insert(0, "", None) };
+        let mut index = 0;
+        let mut apply = |db: &mut Db, props: &[Proposal]| {
+            let pays: Vec<Vec<u8>> = props.iter().map(|p| payload::encode(RELEASE, 1, 1, p).unwrap()).collect();
+            let entries: Vec<ApplyEntry<'_>> =
+                pays.iter().enumerate().map(|(n, p)| ApplyEntry { index: index + 1 + n as u64, term: 1, item: Item::Normal(p) }).collect();
+            let r = db.apply_group(&entries, [0; 32]);
+            if r.is_ok() {
+                index += props.len() as u64;
+            }
+            r.map(|v| v.into_iter().map(|c| c.unwrap().verdict).collect::<Vec<_>>())
+        };
+        // To this release from the version the store is at, then the same again, then backward.
+        let up = version(Body::Finalize { from: 0, to: RELEASE });
+        let back = version(Body::Finalize { from: RELEASE, to: RELEASE });
+        assert_eq!(apply(&mut db, &[up.clone(), up, back]).unwrap(), vec![Verdict::Applied, Verdict::FailedStale, Verdict::FailedStale]);
+        assert_eq!(db.meta().cluster_version, RELEASE);
+
+        let above = version(Body::Finalize { from: RELEASE, to: RELEASE + 1 });
+        let before = db.meta().clone();
+        for _ in 0..2 {
+            let h = apply(&mut db, &[insert(10, "a", None), above.clone(), insert(11, "b", None)]).unwrap_err();
+            assert_eq!(h.index, 5);
+            assert!(h.why.starts_with(STORE_NEWER) && h.why.contains(&format!("start release {} or later", RELEASE + 1)), "{}", h.why);
+            assert_eq!(db.meta(), &before);
+        }
+        let objects: i64 = db.conn.query_row("SELECT count(*) FROM history", [], |r| r.get(0)).unwrap();
+        assert_eq!(objects, 0, "an entry beside the finalize was applied");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1050,6 +1120,88 @@ mod tests {
         let size1 = std::fs::metadata(&path).unwrap().len();
         cp.stop();
         assert!(grown, "the database file is {size1} bytes, {size0} before about 3 MiB of frames: the checkpointer copied nothing");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The write-ahead log beside a reader that never lets go stays within its bound:
+    /// the applier ends the reader, in the middle of a call too, and it answers `Expired`.
+    #[test]
+    fn a_reader_that_never_lets_go_is_ended() {
+        use ng_storeapi::{ReadError, Reader};
+        let dir = std::env::temp_dir().join(format!("ng-sqlstate-reader-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.db");
+        let mut db = Db::open(&path, [9; 16]).unwrap();
+        let cp = db.start_checkpointer().unwrap();
+        let readers = Readers::open(&path, 2, &db.wal_view()).unwrap();
+        let budget = ng_model::Budget { caller: ng_model::Caller::System, millis: 600_000 };
+        // One object large enough that a digest of it is a long call.
+        let mut p = insert(1, "big", None);
+        p.rows[0].set = Fields::from([(FieldId(1), Raw(vec![1; 4 << 20]))]);
+        let pay = payload::encode(RELEASE, 1, 1, &p).unwrap();
+        db.apply_group(&[ApplyEntry { index: 1, term: 1, item: Item::Normal(&pay) }], [0; 32]).unwrap();
+        let still = readers.reader(None, &budget).unwrap();
+        // The second reads without a pause, so that it is ended inside a call.
+        let busy = readers.reader(None, &budget).unwrap();
+        let busy = std::thread::spawn(move || {
+            loop {
+                if let Err(e) = busy.digest() {
+                    return e;
+                }
+            }
+        });
+        // Frames without the cost of entries: each write is a little over 4 MiB of them.
+        let mut most = 0;
+        for _ in 0..80 {
+            db.conn.execute("UPDATE meta SET membership = randomblob(4194304)", []).unwrap();
+            db.after_commit().unwrap();
+            most = most.max(db.wal_view().read().log);
+        }
+        assert!(most < HELD_BOUND, "the write-ahead log reached {most} bytes");
+        assert!(db.wal_view().read().restarts > 0, "the write-ahead log has not restarted");
+        assert_eq!(still.get(id(1)), Err(ReadError::Expired));
+        assert_eq!(busy.join().unwrap(), ReadError::Expired);
+        // Their connections serve again.
+        for _ in 0..3 {
+            assert!(readers.reader(None, &budget).unwrap().get(id(1)).unwrap().is_some());
+        }
+        cp.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The write-ahead log beside a snapshot's copy stays within its bound: past the line the
+    /// applier waits for the copy, and then the log restarts.
+    #[test]
+    fn writes_wait_for_a_long_copy() {
+        let dir = std::env::temp_dir().join(format!("ng-sqlstate-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.db");
+        let db = Db::open(&path, [9; 16]).unwrap();
+        let cp = db.start_checkpointer().unwrap();
+        // The copy: a read point held until half a second after the log has passed the line.
+        let (wal, copying) = (db.wal_view(), db.wal_view().copying());
+        let c = Connection::open(&path).unwrap();
+        c.execute_batch("BEGIN; SELECT * FROM meta;").unwrap();
+        let copy = std::thread::spawn(move || {
+            while wal.read().log < start::HOLDS_END {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            drop(c);
+            drop(copying);
+        });
+        let mut most = 0;
+        for _ in 0..80 {
+            db.conn.execute("UPDATE meta SET membership = randomblob(4194304)", []).unwrap();
+            db.after_commit().unwrap();
+            most = most.max(db.wal_view().read().log);
+        }
+        copy.join().unwrap();
+        assert!((start::HOLDS_END..HELD_BOUND).contains(&most), "the write-ahead log reached {most} bytes");
+        assert!(db.wal_view().read().restarts > 0, "the write-ahead log has not restarted");
+        cp.stop();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -11,9 +11,10 @@
 //! `check_meta` is the second half alone. Once a new snapshot is whole, the others are tested
 //! newest first, each at most once in a process while its size and time are unchanged, and the
 //! two newest that pass are kept; one that fails is set aside in `snap/damaged/`, never
-//! repaired, and every other file is removed.
+//! repaired, and every other file is removed. Until an upgrade's finalize one more may be kept,
+//! for the release before (`Rollback`).
 
-use crate::start::{file_sum, open_immutable};
+use crate::start::{WalView, file_sum, open_immutable, stamp_problem};
 use crate::{FORMAT, Meta, RELEASE, hex, read_meta};
 use rusqlite::{Connection, OpenFlags};
 use std::fs::{self, File};
@@ -175,7 +176,8 @@ pub fn check(s: &SnapName, store: [u8; 16]) -> Result<Meta, String> {
 }
 
 /// The second half of `check`, without the sum: the `meta` row read immutably names the store,
-/// the index and term the file's name gives, this release's stamp at that index, and a chain.
+/// the index and term the file's name gives, a stamp this release goes on from
+/// (`stamp_problem`), and a chain.
 pub fn check_meta(s: &SnapName, store: [u8; 16]) -> Result<Meta, String> {
     let c = open_immutable(&s.db).map_err(|e| format!("it does not open: {e}"))?;
     let (m, format) = read_meta(&c).map_err(|e| format!("its meta does not read: {e}"))?.ok_or("it has no meta row")?;
@@ -188,8 +190,8 @@ pub fn check_meta(s: &SnapName, store: [u8; 16]) -> Result<Meta, String> {
     if m.applied != Some((s.index, s.term)) {
         return Err(format!("its meta says it applied {:?}, its name says {}", m.applied, s.name()));
     }
-    if m.stamp_index != Some(s.index) || m.stamp_release != RELEASE {
-        return Err(format!("its stamp names release {} at {:?}, not this release {RELEASE} at {}", m.stamp_release, m.stamp_index, s.index));
+    if let Some(why) = stamp_problem(&m, RELEASE) {
+        return Err(why);
     }
     if m.chain.is_none() {
         return Err("its meta names no chain".into());
@@ -216,6 +218,50 @@ pub fn restore(s: &SnapName, db: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// What the release before can start from, kept until an upgrade's finalize so that the upgrade
+/// can be rolled back (ADR 0020). That release does not go on from a database or a snapshot this
+/// one's applier wrote, and those are soon all there is; and it needs the log after its base.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Rollback {
+    /// Nothing: the store is at this release's cluster version, or this folder's log began with
+    /// a snapshot this release made on another member.
+    None,
+    /// The newest snapshot the cluster version's release goes on from.
+    Snapshot(SnapName),
+    /// The log from index 0: there is no such snapshot.
+    Log,
+}
+
+impl Rollback {
+    /// Whether a store at `version` can be rolled back: an upgrade to this release was started
+    /// and is not finalized.
+    fn open(version: u32) -> bool {
+        version != 0 && version < RELEASE
+    }
+
+    /// Chooses among snapshots that passed their test, newest first, each with its `meta`, for a
+    /// store at `version` whose log starts at `log_first`.
+    pub fn of<'a>(mut whole: impl Iterator<Item = (&'a SnapName, Meta)>, version: u32, log_first: u64) -> Rollback {
+        if !Rollback::open(version) {
+            return Rollback::None;
+        }
+        match whole.find(|(s, m)| stamp_problem(m, version).is_none() && s.index + 1 >= log_first) {
+            Some((s, _)) => Rollback::Snapshot(s.clone()),
+            None if log_first == 0 => Rollback::Log,
+            None => Rollback::None,
+        }
+    }
+
+    /// The first entry the log must keep for it.
+    pub fn log_from(&self) -> Option<u64> {
+        match self {
+            Rollback::None => None,
+            Rollback::Snapshot(s) => Some(s.index + 1),
+            Rollback::Log => Some(0),
+        }
+    }
+}
+
 /// What `make` made.
 #[derive(Debug)]
 pub struct Made {
@@ -223,6 +269,8 @@ pub struct Made {
     pub meta: Meta,
     /// The snapshots kept, newest first, each tested: at most two.
     pub kept: Vec<SnapName>,
+    /// What is kept beside them, or among them, for the release before.
+    pub rollback: Rollback,
     /// Snapshots that failed their test, set aside, each with why.
     pub aside: Vec<(SnapName, String)>,
     /// Files removed.
@@ -260,9 +308,9 @@ fn check_once(s: &SnapName, store: [u8; 16]) -> Result<(), String> {
 
 /// Makes a snapshot of the database at `db` in `snap`: `VACUUM INTO` on a connection of its
 /// own, the copy's `meta` read, the copy synced and renamed to INDEX-TERM.db, its sum written,
-/// synced and renamed, the folder synced; then every file but the two newest whole snapshots
-/// removed. `pause` is called at three points, for the fault script.
-pub fn make(db: &Path, snap: &Path, pause: &dyn Fn(&str)) -> Result<Made, String> {
+/// synced and renamed, the folder synced; then the others sorted (`keep`). `wal` is the write-ahead
+/// log the copy holds while it reads. `pause` is called at three points, for the fault script.
+pub fn make(db: &Path, snap: &Path, wal: &WalView, log_first: u64, pause: &dyn Fn(&str)) -> Result<Made, String> {
     let e = |what: &str| {
         let what = what.to_string();
         move |x: io::Error| format!("{what}: {x}")
@@ -276,6 +324,7 @@ pub fn make(db: &Path, snap: &Path, pause: &dyn Fn(&str)) -> Result<Made, String
     let tmp = snap.join(MAKING);
     remove(snap, std::slice::from_ref(&tmp)).map_err(e("remove an old copy"))?;
     {
+        let _reading = wal.copying();
         let c = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)
             .map_err(|x| format!("the snapshot's connection: {x}"))?;
         c.busy_timeout(Duration::from_secs(5)).map_err(|x| format!("the snapshot's connection: {x}"))?;
@@ -314,25 +363,30 @@ pub fn make(db: &Path, snap: &Path, pause: &dyn Fn(&str)) -> Result<Made, String
     if let Err(why) = check_once(&made, meta.store) {
         return Err(format!("the snapshot just made, {name}, does not pass its test: {why}"));
     }
-    keep(snap, made, meta)
+    keep(snap, made, meta, log_first)
 }
 
 /// After a snapshot is made or installed: keep it and the newest older one that passes its
 /// test; set aside each that fails, and each above it, which the database has not reached;
-/// remove every other copy and sum, the sum first.
-pub fn keep(snap: &Path, made: SnapName, meta: Meta) -> Result<Made, String> {
+/// remove every other copy and sum, the sum first. A received snapshot above it is left as it
+/// is: its install comes next, and this one was made between the two. What the release before can
+/// start from is kept too, until the finalize (`Rollback`).
+pub fn keep(snap: &Path, made: SnapName, meta: Meta, log_first: u64) -> Result<Made, String> {
     let e = |what: &str| {
         let what = what.to_string();
         move |x: io::Error| format!("{what}: {x}")
     };
     let (index, term, name) = (made.index, made.term, made.name());
     let all = list(snap).map_err(e("list the snapshots"))?;
-    let (mut kept, mut aside, mut gone) = (vec![made.clone()], Vec::new(), Vec::new());
+    let (mut kept, mut aside, mut extra) = (vec![made.clone()], Vec::new(), Vec::new());
     for s in &all {
         if s.db == made.db {
             continue;
         }
         if s.sum.is_some() && (s.index, s.term) > (index, term) {
+            if is_received(s) {
+                continue;
+            }
             aside.push((s.clone(), format!("it is above the snapshot {name}, which the database has not reached")));
             continue;
         }
@@ -341,6 +395,24 @@ pub fn keep(snap: &Path, made: SnapName, meta: Meta) -> Result<Made, String> {
                 Ok(()) => kept.push(s.clone()),
                 Err(why) => aside.push((s.clone(), why)),
             }
+            continue;
+        }
+        extra.push(s);
+    }
+    // Beyond the two, a snapshot is tested only while a rollback may start from it.
+    let mut whole = kept.clone();
+    if Rollback::open(meta.cluster_version) {
+        for s in extra.iter().filter(|s| s.sum.is_some()) {
+            match check_once(s, meta.store) {
+                Ok(()) => whole.push((*s).clone()),
+                Err(why) => aside.push(((*s).clone(), why)),
+            }
+        }
+    }
+    let rollback = Rollback::of(whole.iter().filter_map(|s| Some((s, meta_of(&s.db).ok()?))), meta.cluster_version, log_first);
+    let mut gone = Vec::new();
+    for s in extra {
+        if matches!(&rollback, Rollback::Snapshot(r) if r.db == s.db) || aside.iter().any(|(a, _)| a.db == s.db) {
             continue;
         }
         if let Some(sum) = &s.sum {
@@ -359,7 +431,7 @@ pub fn keep(snap: &Path, made: SnapName, meta: Meta) -> Result<Made, String> {
         gone.push(received_mark(&made));
     }
     remove(snap, &gone).map_err(e("remove old snapshots"))?;
-    Ok(Made { snap: made, meta, kept, aside, removed: gone.len() })
+    Ok(Made { snap: made, meta, kept, rollback, aside, removed: gone.len() })
 }
 
 /// The copy of a received snapshot being written.

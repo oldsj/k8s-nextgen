@@ -28,17 +28,17 @@ pub mod offline;
 mod sm;
 mod types;
 
-use logstore::LogStore;
+use logstore::{Cut, LogStore};
 use ng_model::{Budget, Committed, Index, Proposal};
 use ng_seglog::EntryKind;
-use ng_sqlstate::{Db, DbError, OpenReadError, Readers, SqlReader};
+use ng_sqlstate::{Db, DbError, OpenReadError, RELEASE, Readers, STORE_NEWER, SqlReader};
 use ng_storeapi::{Reader, Store, StoreError};
 use openraft::async_runtime::WatchReceiver;
 use openraft::error::{LinearizableReadError, RaftError};
 use openraft::raft::ReadPolicy;
 use openraft::{BasicNode, Config, ServerState, SnapshotPolicy};
 use serde::Serialize;
-use ng_sqlstate::snap::{self, SnapName};
+use ng_sqlstate::snap::{self, Rollback, SnapName};
 use sm::{Sm, SmShared, Snaps};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -51,6 +51,9 @@ use types::{Payload, TC};
 
 /// The largest normal entry's payload: 8 MiB.
 pub const MAX_PAYLOAD: usize = 8 << 20;
+
+/// How long the clean stop lets open readers finish before it ends them.
+const READERS_AT_STOP: Duration = Duration::from_secs(5);
 
 /// The Cargo features this member was built with, printed at start.
 pub fn features() -> Vec<&'static str> {
@@ -76,23 +79,29 @@ pub fn features() -> Vec<&'static str> {
     if cfg!(feature = "break-install-order") {
         v.push("break-install-order");
     }
+    if cfg!(feature = "next-release") {
+        v.push("next-release");
+    }
     v
 }
 
 /// A pause point for the fault script. When the environment's `NG_PAUSE` names `point` (a
 /// comma-separated list), the thread that reaches it says so on standard error and sleeps until
-/// the process is killed. The points: `snapshot-copied`, `snapshot-renamed`, `snapshot-summed`,
-/// `cut-floor-synced`, `cut-head-synced` and `cut-moved`; and the install's three (slice S4, for
-/// S5): `install-file` (the received file whole in `snap/`), `install-floor` (the floor synced),
-/// `install-replaced` (the database replaced).
+/// the process is killed, or until a file exists at the path `NG_PAUSE_GO` names. The points:
+/// `snapshot-copied`, `snapshot-renamed`, `snapshot-summed`, `cut-floor-synced`,
+/// `cut-head-synced` and `cut-moved`; and the install's three (slice S4, for S5): `install-file`
+/// (the received file whole in `snap/`), `install-floor` (the floor synced), `install-replaced`
+/// (the database replaced).
 pub(crate) fn pause(point: &str) {
     static WANT: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     let want = WANT.get_or_init(|| std::env::var("NG_PAUSE").map(|v| v.split(',').map(str::to_string).collect()).unwrap_or_default());
     if want.iter().any(|w| w == point) {
         eprintln!("ng-member: paused at {point}");
-        loop {
-            std::thread::sleep(Duration::from_secs(3600));
+        let go = std::env::var_os("NG_PAUSE_GO").map(PathBuf::from);
+        while !go.as_ref().is_some_and(|p| p.exists()) {
+            std::thread::sleep(Duration::from_millis(50));
         }
+        eprintln!("ng-member: went on from {point}");
     }
 }
 
@@ -121,6 +130,8 @@ impl MemberConfig {
 /// accepted the store and begun to write, and say what it changed.
 #[derive(Debug)]
 pub enum StartRefusal {
+    /// Another process, or another member of this one, has the folder open.
+    InUse { dir: String },
     /// The log is damaged somewhere other than a torn tail.
     Damage { segment: String, offset: u64, why: String },
     /// The folder holds a state database or a clean-stop marker and no log.
@@ -134,13 +145,12 @@ pub enum StartRefusal {
     LogEndsEarly { reach: u64, by: &'static str, log_last: Option<u64> },
     /// The log's chain at the applied index is not the one the trusted database recorded.
     ChainDiffers { index: u64 },
-    /// The database's stamp names a release above this one.
-    HigherRelease { stamp: u32 },
+    /// `what` is at a cluster version above this release (ADR 0020): the state database, a
+    /// snapshot, or the log's last normal entry.
+    StoreNewer { what: String, version: u32 },
     /// The database must be rebuilt, the log starts above index 0, and no snapshot the log
     /// reaches back to passed its test.
     NoSnapshot { first: u64, why: String },
-    /// The log's last normal entry was written by a release above this one.
-    LaterRelease { index: u64, release: u32 },
     Io(String),
     Database(String),
     Raft(String),
@@ -157,15 +167,15 @@ impl StartRefusal {
     pub fn is_refusal(&self) -> bool {
         match self {
             StartRefusal::Halted { .. } | StartRefusal::FailedAfterAccept { .. } => false,
-            StartRefusal::Damage { .. }
+            StartRefusal::InUse { .. }
+            | StartRefusal::Damage { .. }
             | StartRefusal::NoLog { .. }
             | StartRefusal::OtherStore { .. }
             | StartRefusal::NotThisStore { .. }
             | StartRefusal::LogEndsEarly { .. }
             | StartRefusal::ChainDiffers { .. }
-            | StartRefusal::HigherRelease { .. }
+            | StartRefusal::StoreNewer { .. }
             | StartRefusal::NoSnapshot { .. }
-            | StartRefusal::LaterRelease { .. }
             | StartRefusal::Io(_)
             | StartRefusal::Database(_)
             | StartRefusal::Raft(_) => true,
@@ -180,6 +190,7 @@ fn said(changed: &[String]) -> String {
 impl fmt::Display for StartRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            StartRefusal::InUse { dir } => write!(f, "another process has {dir} open: two members on one folder would destroy the store"),
             StartRefusal::Damage { segment, offset, why } => write!(f, "the log is damaged: {segment} at offset {offset}: {why}"),
             StartRefusal::NoLog { found } => write!(f, "the folder holds {found} and no log"),
             StartRefusal::OtherStore { log, database } => write!(f, "the log is store {log} and the state database is store {database}"),
@@ -192,11 +203,8 @@ impl fmt::Display for StartRefusal {
             StartRefusal::NoSnapshot { first, why } => {
                 write!(f, "the log starts at {first} and no snapshot it reaches back to passed its test: {why}")
             }
-            StartRefusal::HigherRelease { stamp } => {
-                write!(f, "the state database was last applied by release {stamp}, above this release {}", ng_sqlstate::RELEASE)
-            }
-            StartRefusal::LaterRelease { index, release } => {
-                write!(f, "the log's entry {index} was written by release {release}, above this release {}", ng_sqlstate::RELEASE)
+            StartRefusal::StoreNewer { what, version } => {
+                write!(f, "{STORE_NEWER}: {what} is at cluster version {version}, above this release, {RELEASE}: start release {version} or later")
             }
             StartRefusal::Io(e) => write!(f, "{e}"),
             StartRefusal::Database(e) => write!(f, "the state database: {e}"),
@@ -244,11 +252,22 @@ pub struct MemberStatus {
     pub floor: Option<u64>,
     /// Segments moved to history since start.
     pub moved: u64,
+    /// The cluster version the store is at. Below this build's release, an upgrade is not
+    /// finalized and can be rolled back.
+    pub cluster_version: u32,
+    pub release: u32,
+    /// What the release before would start from, `snapshot INDEX-TERM` or `log`, and the bytes on
+    /// disk that stay only for it: a snapshot beside the two newest, and the log's segments that
+    /// the cut would have moved. They grow with every write until the finalize.
+    pub rollback_from: Option<String>,
+    pub rollback_bytes: u64,
     /// The voters and the learners of the membership this member holds.
     pub voters: Vec<u64>,
     pub learners: Vec<u64>,
     /// Snapshots installed from another member since start.
     pub installed: u64,
+    /// Why the leader sends this member nothing, when it does not: see `net::Refused`.
+    pub refused: Option<String>,
     /// The write-ahead log's length since its last restart and the bytes not yet copied, in
     /// bytes; how often it restarted since start; whether the applier's 16 MiB rule stands down
     /// until the next restart.
@@ -329,6 +348,22 @@ struct Inner {
     stopper: sm::Stopper,
     stopping: AtomicBool,
     snaps: Arc<Snaps>,
+    refused: Arc<net::Refused>,
+    /// The lock on the member's folder, held until the clean stop has closed the store.
+    folder: std::sync::Mutex<Option<File>>,
+}
+
+/// Takes the folder for this member alone, before anything in it is read. The lock is on the
+/// folder itself, so it writes nothing, and the kernel drops it when the process ends. A folder
+/// that is not there yet is made: it holds no store, so no start of it is refused.
+fn take_folder(dir: &Path) -> Result<File, StartRefusal> {
+    std::fs::create_dir_all(dir).map_err(io)?;
+    let f = File::open(dir).map_err(io)?;
+    match f.try_lock() {
+        Ok(()) => Ok(f),
+        Err(std::fs::TryLockError::WouldBlock) => Err(StartRefusal::InUse { dir: dir.display().to_string() }),
+        Err(std::fs::TryLockError::Error(e)) => Err(io(e)),
+    }
 }
 
 /// One store member.
@@ -362,22 +397,47 @@ pub(crate) fn snap_dir(dir: &Path) -> PathBuf {
     dir.join("snap")
 }
 
-/// The newest stamp in the log: the time and running time of its last normal entry.
-fn last_stamp(l: &ng_seglog::Loaded) -> Result<(i64, i64), StartRefusal> {
+/// What the log's last normal entry carries.
+#[derive(Clone, Copy, Default)]
+struct Stamp {
+    time: i64,
+    running: i64,
+    /// The cluster version it was written at.
+    version: u32,
+}
+
+fn last_stamp(l: &ng_seglog::Loaded) -> Result<Stamp, StartRefusal> {
     let Some(n) = l.slots.iter().rposition(|s| s.kind == EntryKind::Normal) else {
-        return Ok((0, 0));
+        return Ok(Stamp::default());
     };
     let s = &l.slots[n];
     let seg = l.segments.iter().find(|g| g.seq == s.seg).ok_or_else(|| StartRefusal::Io(format!("segment {} is not in the log", s.seg)))?;
     let f = File::open(&seg.path).map_err(|e| StartRefusal::Io(e.to_string()))?;
     let p = ng_seglog::read_payload(&f, s.off, s.len).map_err(|e| StartRefusal::Io(e.to_string()))?;
     let damage = |why| StartRefusal::Damage { segment: ng_seglog::segment_name(s.seg), offset: s.off, why };
-    // The release is tested before the rest is decoded: a later release may write another JSON.
-    let release = ng_sqlstate::payload::release_of(&p).map_err(damage)?;
-    if release > ng_sqlstate::RELEASE {
-        return Err(StartRefusal::LaterRelease { index: l.first + n as u64, release });
+    // The version is tested before the rest is decoded: a later release may write another JSON.
+    let version = ng_sqlstate::payload::release_of(&p).map_err(damage)?;
+    if version > RELEASE {
+        return Err(StartRefusal::StoreNewer { what: format!("the log's entry {}", l.first + n as u64), version });
     }
-    ng_sqlstate::payload::stamp_of(&p).map_err(damage)
+    let (time, running) = ng_sqlstate::payload::stamp_of(&p).map_err(damage)?;
+    Ok(Stamp { time, running, version })
+}
+
+/// The state database or a whole snapshot of this store at a cluster version above this
+/// release, which only a later release makes. A snapshot of one is not damaged, so it is not set
+/// aside: the start is refused.
+fn newer(l: &ng_seglog::Loaded, p: &ng_sqlstate::Probe, snaps: &[SnapName]) -> Option<StartRefusal> {
+    let db = match &p.meta {
+        Some(Ok(m)) => Some(("the state database".to_string(), m.clone())),
+        Some(Err(_)) | None => None,
+    };
+    let whole = snaps.iter().filter(|s| s.sum.is_some());
+    let snaps = whole.filter_map(|s| Some((format!("snapshot {}", s.name()), snap::meta_of(&s.db).ok()?)));
+    db.into_iter()
+        .chain(snaps)
+        .find(|(_, m)| m.store == l.store && m.cluster_version > RELEASE)
+        .map(|(what, m)| StartRefusal::StoreNewer { what, version: m.cluster_version })
 }
 
 /// A snapshot as the read-only pass found it.
@@ -435,13 +495,10 @@ fn decide(l: &ng_seglog::Loaded, p: &ng_sqlstate::Probe, db: &Path, good: &[Seen
     {
         return Err(StartRefusal::OtherStore { log: log_store, database: ng_sqlstate::hex(&m.store) });
     }
-    if let Some(m) = meta {
-        if m.store != l.store {
-            return Err(StartRefusal::OtherStore { log: log_store, database: ng_sqlstate::hex(&m.store) });
-        }
-        if m.stamp_release > ng_sqlstate::RELEASE {
-            return Err(StartRefusal::HigherRelease { stamp: m.stamp_release });
-        }
+    if let Some(m) = meta
+        && m.store != l.store
+    {
+        return Err(StartRefusal::OtherStore { log: log_store, database: ng_sqlstate::hex(&m.store) });
     }
     // How far the log is known to have reached. The database's applied index is read from its
     // main file without the write-ahead log: after an unclean stop that is the last checkpoint's.
@@ -564,10 +621,10 @@ struct Plan {
     aside: Vec<(SnapName, String)>,
     /// Received snapshots above the log's end: installs that stopped before their floor.
     unfinished: Vec<SnapName>,
-    /// The newest snapshot that stays.
-    current: Option<Seen>,
-    /// The time and running time of the log's last normal entry.
-    stamp: (i64, i64),
+    /// The snapshots that stay, newest first: the newest is the one a rebuild uses, or the
+    /// newest that passed its test.
+    good: Vec<Seen>,
+    stamp: Stamp,
 }
 
 /// How a start that had accepted the store ended without a member.
@@ -697,16 +754,19 @@ async fn accept(dir: &Path, config: MemberConfig, read: Option<ng_seglog::Loaded
         }
     }
     let meta = db.meta().clone();
-    let (lt, lr) = plan.stamp;
+    let st = plan.stamp;
     let clock = Clock {
-        last_time: lt.max(meta.time),
-        last_running: lr.max(meta.running),
-        base_running: lr.max(meta.running),
+        last_time: st.time.max(meta.time),
+        last_running: st.running.max(meta.running),
+        base_running: st.running.max(meta.running),
         started: Instant::now(),
     };
     ph.mark(&format!("opened ({replayed} applied before raft)"));
 
-    let current = match plan.current {
+    let rollback = Rollback::of(plan.good.iter().map(|g| (&g.s, g.meta.clone())), meta.cluster_version, loaded.first);
+    let newest: Vec<SnapName> = plan.good.iter().take(snap::KEEP).map(|g| g.s.clone()).collect();
+    let seen = newest.get(1).map(|s| Cut { older: s.index, rollback: rollback.log_from() });
+    let current = match plan.good.into_iter().next() {
         Some(g) => Some((sm::snap_meta(&g.meta).map_err(|e| failed("the newest snapshot's meta", e))?, g.s.db)),
         None => None,
     };
@@ -716,11 +776,12 @@ async fn accept(dir: &Path, config: MemberConfig, read: Option<ng_seglog::Loaded
         current: std::sync::Mutex::new(current),
         lock: tokio::sync::Mutex::new(()),
         made: std::sync::atomic::AtomicU64::new(0),
+        wal: db.wal_view(),
+        rollback: std::sync::Mutex::new((rollback.clone(), sm::rollback_bytes(&rollback, &newest))),
     });
-    let readers = Arc::new(Readers::open(&dbp, 4).map_err(|e| failed("open the readers", e))?);
-    // No segment is cut until a snapshot made in this process has tested the one the cut keeps
-    // the log reaching back to.
-    let log = LogStore::start(&loaded, None).map_err(|e| failed("start the log", e))?;
+    let readers = Arc::new(Readers::open(&dbp, 4, &db.wal_view()).map_err(|e| failed("open the readers", e))?);
+    let log = LogStore::start(&loaded, seen).map_err(|e| failed("start the log", e))?;
+    log.stats.raise_version(st.version.max(meta.cluster_version));
     let sm = Sm::start(db, log.clone(), snaps.clone()).map_err(|e| failed("start the applier", e))?;
     let shared = sm.shared.clone();
     let stopper = sm.stopper();
@@ -754,6 +815,8 @@ async fn accept(dir: &Path, config: MemberConfig, read: Option<ng_seglog::Loaded
             stopper,
             stopping: AtomicBool::new(false),
             snaps,
+            refused: Arc::default(),
+            folder: std::sync::Mutex::new(None),
         }),
     })
 }
@@ -771,6 +834,7 @@ impl Member {
     /// from there on is not a refusal: it says what the start had changed.
     pub async fn open(dir: &Path, config: MemberConfig) -> Result<Member, StartRefusal> {
         let mut ph = Phases::new();
+        let folder = take_folder(dir)?;
         let (ld, dbp, mk, sd) = (log_dir(dir), db_path(dir), marker_path(dir), snap_dir(dir));
         // The read-only pass.
         let read = match ng_seglog::read(&ld) {
@@ -794,8 +858,12 @@ impl Member {
                 let reach = l.last().map(|x| x.index).or(l.before.map(|b| b.index));
                 let (unfinished, snaps): (Vec<SnapName>, Vec<SnapName>) =
                     snaps.iter().cloned().partition(|s| s.sum.is_some() && reach.is_none_or(|r| s.index > r) && snap::is_received(s));
+                if let Some(r) = newer(l, &probe, &snaps) {
+                    return Err(r);
+                }
                 let (good, mut aside) = look(l, &snaps);
                 let trust = decide(l, &probe, &dbp, &good)?;
+                let stamp = last_stamp(l)?;
                 let source = match &trust {
                     Trust::Rebuilt(_) => {
                         let (s, failed) = match choose(l, &good) {
@@ -812,11 +880,8 @@ impl Member {
                     }
                     Trust::Kept | Trust::New => None,
                 };
-                let stamp = last_stamp(l)?;
-                // The newest snapshot that stays: the one a rebuild uses, or the newest that
-                // passed its test.
-                let current = good.into_iter().find(|g| !aside.iter().any(|(s, _)| s.db == g.s.db));
-                Plan { trust, source, aside, unfinished, current, stamp }
+                let good = good.into_iter().filter(|g| !aside.iter().any(|(s, _)| s.db == g.s.db)).collect();
+                Plan { trust, source, aside, unfinished, good, stamp }
             }
             None if probe.anything() || !snaps.is_empty() => {
                 let found = [
@@ -832,33 +897,43 @@ impl Member {
                 .join(" and ");
                 return Err(StartRefusal::NoLog { found });
             }
-            None => Plan { trust: Trust::New, source: None, aside: Vec::new(), unfinished: Vec::new(), current: None, stamp: (0, 0) },
+            None => Plan { trust: Trust::New, source: None, aside: Vec::new(), unfinished: Vec::new(), good: Vec::new(), stamp: Stamp::default() },
         };
         ph.mark("database tested");
 
         // Accepted: from here on the start writes, and says what it wrote.
         let mut changed = Vec::new();
         match accept(dir, config, read, plan, ph, &mut changed).await {
-            Ok(m) => Ok(m),
+            Ok(m) => {
+                *m.inner.folder.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(folder);
+                Ok(m)
+            }
             Err(AfterAccept::Halted(why)) => Err(StartRefusal::Halted { why, changed }),
             Err(AfterAccept::Failed(why)) => Err(StartRefusal::FailedAfterAccept { why, changed }),
         }
     }
 
-    /// The clean stop: no commit is taken after it starts; `openraft` is shut down, the log is
-    /// flushed, and the applier checkpoints the whole write-ahead log, closes the database,
-    /// syncs it and writes the clean-stop marker. An error leaves no marker, and the next start
-    /// applies the log again.
+    /// The clean stop: no commit is taken and no reader opens after it starts; `openraft` is
+    /// shut down, open readers have 5 s to finish and are then ended, the log is flushed, and
+    /// the applier checkpoints the whole write-ahead log, closes the database, syncs it and
+    /// writes the clean-stop marker. An error leaves no marker, and the next start applies the
+    /// log again.
     pub async fn stop(&self) -> Result<String, String> {
         let i = &self.inner;
         i.stopping.store(true, Ordering::Release);
         // No commit is between its stamp and `openraft` while the order lock is held.
         let _order = i.order.lock().await;
         i.raft.shutdown().await.map_err(|e| format!("raft: {e}"))?;
+        let readers = i.readers.clone();
+        let ended = tokio::task::spawn_blocking(move || readers.close(READERS_AT_STOP)).await.map_err(|e| format!("the readers: {e}"))?;
+        if ended > 0 {
+            eprintln!("ng-member: the clean stop ended {ended} readers still open after {READERS_AT_STOP:?}");
+        }
         // No snapshot is being made, and none starts, while the applier closes the database.
         let _snap = i.snaps.lock.lock().await;
         i.log.flush().await.map_err(|e| format!("the log: {e}"))?;
         let m = i.stopper.stop(marker_path(&i.dir)).await?;
+        *i.folder.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         Ok(format!(
             "clean stop: applied={} size={} sha256={}",
             m.applied.map(|(x, t)| format!("{x}/{t}")).unwrap_or_else(|| "-".into()),
@@ -894,7 +969,7 @@ impl Member {
     pub async fn serve_raft(&self) -> Result<(), String> {
         let i = &self.inner;
         let ln = tokio::net::TcpListener::bind(&i.addr).await.map_err(|e| format!("the raft listener on {}: {e}", i.addr))?;
-        let s = net::Serve { raft: i.raft.clone(), store: i.store, snaps: i.snaps.clone() };
+        let s = net::Serve { raft: i.raft.clone(), store: i.store, snaps: i.snaps.clone(), log: i.log.clone(), refused: i.refused.clone() };
         tokio::spawn(net::serve(s, ln));
         Ok(())
     }
@@ -957,6 +1032,7 @@ impl Member {
         let last_log = i.log.last().map(|l| l.index);
         let applied = i.sm.applied_index();
         let wal = i.sm.wal.read();
+        let (rollback, bytes) = i.snaps.rollback.lock().map(|g| g.clone()).unwrap_or((Rollback::None, 0));
         MemberStatus {
             id: i.id,
             state,
@@ -980,9 +1056,18 @@ impl Member {
             snapshots: i.snaps.made.load(Ordering::Relaxed),
             floor: i.log.floor(),
             moved: i.log.stats.moved.load(Ordering::Relaxed),
+            cluster_version: i.sm.version.load(Ordering::Acquire),
+            release: RELEASE,
+            rollback_from: match rollback {
+                Rollback::None => None,
+                Rollback::Snapshot(s) => Some(format!("snapshot {}", s.name())),
+                Rollback::Log => Some("log".into()),
+            },
+            rollback_bytes: bytes + i.log.stats.rollback_bytes.load(Ordering::Acquire),
             voters,
             learners,
             installed: i.sm.installed.load(Ordering::Relaxed),
+            refused: i.refused.why(),
             wal_log: wal.log,
             wal_pending: wal.pending,
             wal_restarts: wal.restarts,
@@ -1013,6 +1098,7 @@ impl Member {
         r.map_err(|e| match e {
             OpenReadError::Busy => StoreError::Busy,
             OpenReadError::NotYet { .. } => StoreError::NotYet,
+            OpenReadError::Closed => StoreError::Stopped,
             OpenReadError::Engine(why) => {
                 eprintln!("ng-member: a reader did not open: {why}");
                 StoreError::Engine(format!("a reader did not open: {why}"))
@@ -1041,7 +1127,13 @@ impl Store for Member {
             c.raise(lt, lr);
             c.next()
         };
-        let bytes = ng_sqlstate::payload::encode(ng_sqlstate::RELEASE, time, running, &p).map_err(|e| {
+        // The cluster version the store is at: until a finalize, the release before this one must
+        // read what this one writes (ADR 0020). A store not made yet has none.
+        let version = match i.log.stats.version() {
+            0 => RELEASE,
+            v => v,
+        };
+        let bytes = ng_sqlstate::payload::encode(version, time, running, &p).map_err(|e| {
             eprintln!("ng-member: a proposal did not encode: {e}");
             StoreError::Engine(format!("a proposal did not encode: {e}"))
         })?;
@@ -1103,7 +1195,7 @@ impl Store for Member {
 
     async fn read_latest(&self, b: Budget) -> Result<SqlReader, StoreError> {
         let i = &self.inner;
-        if i.sm.halted().is_some() {
+        if i.sm.halted().is_some() || i.stopping.load(Ordering::Acquire) {
             return Err(StoreError::Stopped);
         }
         match tokio::time::timeout(i.commit_timeout, i.raft.ensure_linearizable(ReadPolicy::ReadIndex)).await {
@@ -1121,7 +1213,7 @@ impl Store for Member {
     }
 
     async fn read_at(&self, at: Index, b: Budget) -> Result<SqlReader, StoreError> {
-        if self.inner.sm.halted().is_some() {
+        if self.inner.sm.halted().is_some() || self.inner.stopping.load(Ordering::Acquire) {
             return Err(StoreError::Stopped);
         }
         self.reader(Some(at.0), b).await
@@ -1195,6 +1287,64 @@ mod tests {
         ready(&m).await;
         let after = m.digest().await.expect("digest");
         assert_eq!(before.1, after.1);
+        m.stop().await.expect("a clean stop");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder has one member at a time: a second start is refused while the first runs, and
+    /// changes nothing; after the clean stop the folder opens again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_folder_has_one_member() {
+        let dir = scratch("one-member");
+        let open = || Member::open(&dir, MemberConfig::new(1, "127.0.0.1:0"));
+        let m = open().await.expect("opens");
+        assert!(m.init().await.expect("init"));
+        ready(&m).await;
+        let e = open().await.err().expect("a second member on one folder");
+        assert!(matches!(e, StartRefusal::InUse { .. }) && e.is_refusal(), "{e}");
+        m.stop().await.expect("a clean stop");
+        let m = open().await.expect("opens after the stop");
+        assert!(m.status().start.starts_with("the database was trusted"), "{}", m.status().start);
+        m.stop().await.expect("a clean stop");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A reader open at the clean stop. One of the member's own is ended, and the stop is clean.
+    /// One outside the member keeps the write-ahead log: the stop says so and leaves no marker,
+    /// and the next start does not trust the database and reaches the same state from the log.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reader_open_at_the_stop() {
+        let dir = scratch("reader-stop");
+        let open = || Member::open(&dir, MemberConfig::new(1, "127.0.0.1:0"));
+        let budget = Budget { caller: ng_model::Caller::System, millis: 600_000 };
+        let m = open().await.expect("opens");
+        assert!(m.init().await.expect("init"));
+        ready(&m).await;
+        let failed: Vec<_> = ng_storecheck::run_all(&m).await.into_iter().filter(|(_, r)| r.is_err()).collect();
+        assert!(failed.is_empty(), "{failed:?}");
+
+        let held = m.read_latest(budget.clone()).await.expect("a reader");
+        m.stop().await.expect("a clean stop beside a reader");
+        assert_eq!(held.digest(), Err(ng_storeapi::ReadError::Expired));
+        assert_eq!(m.read_at(Index(1), budget).await.err(), Some(StoreError::Stopped));
+        drop((held, m));
+
+        let m = open().await.expect("opens again");
+        assert!(m.status().start.starts_with("the database was trusted"), "{}", m.status().start);
+        ready(&m).await;
+        let outside = ng_sqlstate::file_reader(&db_path(&dir)).expect("a reader outside the member");
+        // An entry after it, so that the log has a frame the reader does not see.
+        ng_storecheck::run_all(&m).await;
+        let digest = m.digest().await.expect("digest").1;
+        let e = m.stop().await.expect_err("a stop beside a reader outside the member");
+        assert!(e.contains("the last checkpoint"), "{e}");
+        assert!(!marker_path(&dir).exists());
+        drop((outside, m));
+
+        let m = open().await.expect("opens after a stop that was not clean");
+        assert!(m.status().start.starts_with("the database is applied again from the log"), "{}", m.status().start);
+        ready(&m).await;
+        assert_eq!(m.digest().await.expect("digest").1, digest);
         m.stop().await.expect("a clean stop");
         let _ = std::fs::remove_dir_all(&dir);
     }

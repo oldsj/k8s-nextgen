@@ -4,8 +4,8 @@
 //!   and truncates it, closes its connection, syncs the database and writes `state.clean`,
 //!   synced: the store, the database's size, its SHA-256 and its applied index and term. At start
 //!   the database is trusted only if the marker is there, no write-ahead log is left, and the
-//!   size, the hash, the applied index and the term all match, and the stamp names this release
-//!   and the applied index. The member removes the marker, synced, before it opens the database
+//!   size, the hash, the applied index and the term all match, and the stamp passes
+//!   (`stamp_problem`). The member removes the marker, synced, before it opens the database
 //!   for writing. The marker finds damage, not forgery: it has no key, so a marker rewritten to
 //!   match a damaged database is believed.
 //! - **The probe.** Everything the start reads of the database before it accepts the store is
@@ -15,27 +15,32 @@
 //!   checkpoint: evidence of how far the log reached, never a state that is served.
 //! - **Checkpoints off the commit.** SQLite's automatic checkpoint is off. A thread on its own
 //!   connection runs a passive checkpoint each time 1 MiB of frames is not yet copied, and at
-//!   least once a second while any frame is, then syncs the database file itself. The log restarts from its first frame only at a write that
-//!   finds every frame copied, which a checkpoint beside a stream of writes never leaves, so the
-//!   applier steps in between its transactions: once the log since its last restart passes
-//!   16 MiB with at most 1 MiB left to copy, it copies the rest on its own connection, and its
-//!   next write restarts the log; once the log or what is left to copy passes 64 MiB, it waits
-//!   for the checkpointer's step and copies on its own connection. The policy and its figures
-//!   are the Go build's (`checkpoint.go`): the lines are on the log's length, not only on what
-//!   is left to copy. A reader that holds an old read point, such as a snapshot's copy, keeps
-//!   the log from restarting while it reads. The checkpointer's
-//!   connection reads the database once when it opens: SQLite answers a checkpoint on a
-//!   connection that has never read with nothing to do (a log and a count of -1), and copies
-//!   nothing. An answer of -1 is an error, never "nothing left".
+//!   least once a second while any frame is, then syncs the database file itself. The log
+//!   restarts from its first frame only at a write that finds every frame copied, which a
+//!   checkpoint beside a stream of writes never leaves, so the applier steps in between its
+//!   transactions: once the log since its last restart passes 16 MiB with at most 1 MiB left to
+//!   copy, it copies the rest on its own connection, and its next write restarts the log; once
+//!   the log or what is left to copy passes 48 MiB, it waits for the checkpointer's step and
+//!   copies on its own connection. The policy is the Go build's (`checkpoint.go`): the lines are
+//!   on the log's length, not only on what is left to copy.
+//! - **What holds the log.** An open read point keeps the log from restarting, so beside one it
+//!   grows by what is written: a reader's, or a snapshot's copy, which reads the whole database
+//!   from one point. Past 240 MiB the applier waits for a copy to end and then ends every open
+//!   reader (`HOLDS_END`): a reader's limit is the writes made beside it, not a time.
+//!
+//! The checkpointer's connection reads the database once when it opens: SQLite answers a
+//! checkpoint on a connection that has never read with nothing to do (a log and a count of -1),
+//! and copies nothing. An answer of -1 is an error, never "nothing left".
 
-use crate::{Meta, hex, read_meta};
+use crate::read::OpenReaders;
+use crate::{Meta, STORE_NEWER, hex, read_meta};
 use rusqlite::wal::CheckpointMode;
 use rusqlite::{Connection, MAIN_DB, OpenFlags};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -46,8 +51,16 @@ pub const CHECKPOINT_EVERY: u64 = 1 << 20;
 /// copy, the applier copies the rest after its commit, so that its next write restarts the log.
 pub const APPLIER_CHECKPOINTS: u64 = 16 << 20;
 /// Once the log or what is left to copy passes this, the applier waits for the checkpointer's
-/// step and copies on its own connection.
-pub const APPLIER_WAITS: u64 = 64 << 20;
+/// step and copies on its own connection. It is tested after a commit, so the log ends one group
+/// of entries above it, and the line stands below the bound, `LOG_BOUND`.
+pub const APPLIER_WAITS: u64 = 48 << 20;
+/// What the log stays within when nothing holds it. Past it the store says what may.
+pub const LOG_BOUND: u64 = 64 << 20;
+/// Once the log passes this, something holds it: the applier waits for a snapshot's copy to end,
+/// then ends every open reader, so that the log can restart; with the group that passed the line
+/// the log stays within 256 MiB. A copy cannot be ended instead: a store whose copies never
+/// finish never cuts its log. A program that opens the database on its own is not bounded.
+pub const HOLDS_END: u64 = 240 << 20;
 /// The checkpointer runs a step at least this often while any frame is not copied.
 const STEP_AT_LEAST: Duration = Duration::from_secs(1);
 /// How long the applier waits before it goes on and says so.
@@ -72,7 +85,7 @@ struct Counts {
     /// Times the log restarted from its first frame since the database opened.
     restarts: u64,
     /// The applier's 16 MiB rule stands down from a copy of its own that left frames uncopied
-    /// (a reader holds them) until the log next restarts; the checkpointer and the 64 MiB rule
+    /// (a reader holds them) until the log next restarts; the checkpointer and the 48 MiB rule
     /// go on.
     stood_down: bool,
     /// Whether the line for a log past 64 MiB with no restart has been printed.
@@ -91,11 +104,15 @@ pub(crate) struct Wal {
     counts: Mutex<Counts>,
     grew: Condvar,
     page: u64,
+    /// The readers that may be holding the log.
+    pub(crate) readers: OpenReaders,
+    /// Snapshot copies reading the database now.
+    copies: AtomicU64,
 }
 
 impl Wal {
     pub(crate) fn new(page: u64) -> Arc<Wal> {
-        Arc::new(Wal { counts: Mutex::new(Counts::default()), grew: Condvar::new(), page: page.max(512) })
+        Arc::new(Wal { counts: Mutex::new(Counts::default()), grew: Condvar::new(), page: page.max(512), readers: OpenReaders::default(), copies: AtomicU64::new(0) })
     }
 
     /// Called by the hook after each commit with the frames now in the log.
@@ -114,10 +131,11 @@ impl Wal {
         if c.pending() * self.page >= CHECKPOINT_EVERY {
             self.grew.notify_one();
         }
-        if !c.warned && c.last * self.page >= APPLIER_WAITS {
+        if !c.warned && c.last * self.page >= LOG_BOUND {
             c.warned = true;
+            let held = if self.copies.load(Ordering::Acquire) > 0 { "a snapshot's copy is reading the database" } else { "a reader may be holding it" };
             eprintln!(
-                "ng-sqlstate: the write-ahead log has passed 64 MiB ({} bytes) and has not restarted (restarts since open: {}): a reader may be holding it",
+                "ng-sqlstate: the write-ahead log has passed 64 MiB ({} bytes) and has not restarted (restarts since open: {}): {held}",
                 c.last * self.page,
                 c.restarts
             );
@@ -172,13 +190,28 @@ fn sync_file(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_data()
 }
 
-/// The applier's own checkpoints, after its commit, on its own connection: past 64 MiB of log
+/// The applier's own checkpoints, after its commit, on its own connection: past 48 MiB of log
 /// or of frames not copied, a passive checkpoint once the checkpointer's step is done (waiting
-/// at most 10 s); past 16 MiB of log with at most 1 MiB not copied, a passive checkpoint that
-/// copies the rest, so that the next write restarts the log.
+/// at most 10 s), and past 240 MiB of log what holds it let go first; past 16 MiB of log with at
+/// most 1 MiB not copied, a passive checkpoint that copies the rest, so that the next write
+/// restarts the log.
 pub(crate) fn after_commit(wal: &Wal, conn: &Connection) -> Result<(), String> {
     let (log, pending) = wal.sizes();
     if log >= APPLIER_WAITS || pending >= APPLIER_WAITS {
+        if log >= HOLDS_END {
+            let started = Instant::now();
+            while wal.copies.load(Ordering::Acquire) > 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let waited = started.elapsed().as_millis();
+            if waited > 0 {
+                eprintln!("ng-sqlstate: the write-ahead log is {log} bytes: writes waited {waited} ms for a snapshot's copy to end");
+            }
+            let ended = wal.readers.end();
+            if ended > 0 {
+                eprintln!("ng-sqlstate: the write-ahead log is {log} bytes and readers hold it: ended {ended} of them, which answer Expired");
+            }
+        }
         let started = Instant::now();
         while !wal.checkpoint(conn)? {
             if started.elapsed() > WAIT_LIMIT {
@@ -221,7 +254,20 @@ pub struct WalCounts {
     pub stood_down: bool,
 }
 
+/// A snapshot's copy reading the database, until it is dropped.
+pub(crate) struct Copying(Arc<Wal>);
+
+impl Drop for Copying {
+    fn drop(&mut self) {
+        self.0.copies.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 impl WalView {
+    pub(crate) fn copying(&self) -> Copying {
+        self.0.copies.fetch_add(1, Ordering::AcqRel);
+        Copying(self.0.clone())
+    }
     pub fn read(&self) -> WalCounts {
         let (log, pending) = self.0.sizes();
         let (restarts, stood_down) = self.0.counts.lock().map(|c| (c.restarts, c.stood_down)).unwrap_or((0, false));
@@ -231,7 +277,7 @@ impl WalView {
 
 /// The replay's checkpoint after each group it applies. A group is many entries in one
 /// transaction, so what is left to copy after its commit is seldom under 1 MiB, and the rule of
-/// `after_commit` would let the log reach 64 MiB. Past 16 MiB of log the replay copies on its own
+/// `after_commit` would let the log reach 48 MiB. Past 16 MiB of log the replay copies on its own
 /// connection, after the checkpointer's step if one runs (waiting at most 10 s), and its next
 /// group restarts the log.
 pub(crate) fn after_group(wal: &Wal, conn: &Connection) -> Result<(), String> {
@@ -511,6 +557,33 @@ pub fn probe(db: &Path, marker: &Path) -> Probe {
     Probe { exists, wal_bytes, marker, meta }
 }
 
+/// Why the database `m` is the `meta` of is not one `release` goes on from, or `None` when it is.
+/// The one place a stamp is judged, for the state database and for a snapshot of it, from what
+/// that file says of itself and nothing else, so every start of one folder gets one answer
+/// (ADR 0020; the Go build's `stampProblem`).
+///
+/// The stamp must be of the applied index. At `release`'s own cluster version, or before a
+/// bootstrap, it must be `release`'s. At an earlier version the database is from before
+/// `release`'s finalize entry, and every entry after it is in the log, the finalize included: a
+/// stamp from that version up to `release` is gone on from. One at a later version is a later
+/// release's.
+pub(crate) fn stamp_problem(m: &Meta, release: u32) -> Option<String> {
+    if m.cluster_version > release {
+        return Some(format!("{STORE_NEWER}: it is at cluster version {}, above this release, {release}", m.cluster_version));
+    }
+    let (applied, _) = m.applied?;
+    let lowest = if m.cluster_version == 0 { release } else { m.cluster_version };
+    if m.stamp_index == Some(applied) && (lowest..=release).contains(&m.stamp_release) {
+        return None;
+    }
+    Some(format!(
+        "it applied through {applied} at cluster version {}, and its stamp names release {} at {}: not one that release {release} goes on from",
+        m.cluster_version,
+        m.stamp_release,
+        m.stamp_index.map(|i| i.to_string()).unwrap_or_else(|| "nothing".into())
+    ))
+}
+
 /// The start's test of a database: `Ok` with its `meta` when it may be trusted, `Err` with why
 /// not. Reads the database file to hash it; writes nothing.
 pub fn trust(db: &Path, p: &Probe) -> Result<Meta, String> {
@@ -544,14 +617,8 @@ pub fn trust(db: &Path, p: &Probe) -> Result<Meta, String> {
     if meta.store != marker.store || meta.applied != marker.applied {
         return Err("the database's store or applied index is not the marker's".into());
     }
-    if meta.applied.map(|(i, _)| i) != meta.stamp_index || (meta.applied.is_some() && meta.stamp_release != crate::RELEASE) {
-        return Err(format!(
-            "the stamp names release {} at {:?}, not this release {} at the applied index {:?}",
-            meta.stamp_release,
-            meta.stamp_index,
-            crate::RELEASE,
-            meta.applied.map(|(i, _)| i)
-        ));
+    if let Some(why) = stamp_problem(&meta, crate::RELEASE) {
+        return Err(format!("the database's stamp: {why}"));
     }
     Ok(meta)
 }
@@ -570,7 +637,10 @@ pub fn meta_page(db: &Path) -> Result<(u32, u64), String> {
 /// The applier's clean close: a checkpoint of the whole log that truncates it, the connection
 /// closed, the database synced, hashed, and the marker written.
 pub(crate) fn close_clean(conn: Connection, db: &Path, marker: &Path, meta: &Meta) -> Result<Marker, String> {
-    let (log, done) = conn.wal_checkpoint_v2(Some(MAIN_DB), CheckpointMode::TRUNCATE).map_err(|e| format!("the last checkpoint: {e}"))?;
+    // This member's readers are closed by now, so what is still in the way is another program's.
+    let (log, done) = conn
+        .wal_checkpoint_v2(Some(MAIN_DB), CheckpointMode::TRUNCATE)
+        .map_err(|e| format!("the last checkpoint: {e}; another program may have the state database open"))?;
     if log != 0 || done != 0 {
         return Err(format!("the last checkpoint left {log} frames with {done} copied"));
     }
@@ -593,5 +663,31 @@ mod tests {
         let none = Marker { applied: None, ..m };
         assert_eq!(Marker::parse(&none.line()), Ok(none));
         assert!(Marker::parse("nextgen-clean-1 store=00").is_err());
+    }
+
+    /// ADR 0020: what release 2 goes on from. (cluster version, stamp's release, stamp's index),
+    /// for a database that applied through 9.
+    #[test]
+    fn a_stamp_is_judged_by_its_own_database() {
+        let meta = |(cluster_version, stamp_release, stamp_index)| Meta {
+            store: [1; 16],
+            applied: Some((9, 1)),
+            change: 9,
+            chain: Some([0; 32]),
+            membership: None,
+            time: 0,
+            running: 0,
+            cluster_version,
+            stamp_release,
+            stamp_index: Some(stamp_index),
+        };
+        for ok in [(2, 2, 9), (1, 1, 9), (1, 2, 9), (0, 2, 9)] {
+            assert_eq!(stamp_problem(&meta(ok), 2), None, "{ok:?}");
+        }
+        // Another index; an earlier release's applier at this version, or before a bootstrap; a
+        // later release's applier; a later cluster version.
+        for bad in [(2, 2, 8), (1, 1, 8), (2, 1, 9), (0, 1, 9), (1, 3, 9), (3, 3, 9), (3, 2, 9)] {
+            assert!(stamp_problem(&meta(bad), 2).is_some(), "{bad:?}");
+        }
     }
 }

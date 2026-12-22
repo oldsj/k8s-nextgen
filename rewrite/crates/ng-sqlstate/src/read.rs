@@ -1,9 +1,11 @@
 //! Readers: four read-only connections for the system and four for tenants. A reader holds one
 //! read transaction at one read point and answers every call as of that point's index, by
-//! range tests on `history` and `ref_history`. Past its budget it is rolled back and every
-//! later call returns `Expired`; the budget is tested at each call (no thread reaps a reader
-//! that holds still, which is listed for later). A wait for a connection fails after 1.5 s.
+//! range tests on `history` and `ref_history`. A reader ends, and every later call returns
+//! `Expired`, when its budget is found spent at a call; when the write-ahead log has passed its
+//! bound with readers open (`HOLDS_END`), so a reader that holds still cannot hold the log for
+//! ever; and at the member's clean stop. A wait for a connection fails after 1.5 s.
 
+use crate::start::{Wal, WalView};
 use crate::{
     class_of, decode_changed, decode_fields, obligation_of, op_of, state_of, verdict_of,
 };
@@ -12,11 +14,10 @@ use ng_model::{
     RefRow, RequestRow, Row,
 };
 use ng_storeapi::{ReadError, Reader};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, InterruptHandle, OpenFlags, OptionalExtension, params};
 use sha2::{Digest, Sha256};
-use std::cell::Cell;
 use std::path::Path;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError, Weak};
 use std::time::{Duration, Instant};
 
 /// How long a reader waits for a connection before `Busy`.
@@ -60,11 +61,91 @@ fn open_ro(path: &Path) -> rusqlite::Result<Connection> {
     Ok(c)
 }
 
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A reader's connection, which its reader and the applier both reach: the applier takes it back
+/// when the write-ahead log has passed its bound, and at the clean stop.
+struct Held {
+    conn: Mutex<Option<Connection>>,
+    /// Emptied before the connection goes back to its pool, so an interrupt meant for this
+    /// reader never reaches the connection's next one.
+    interrupt: Mutex<Option<InterruptHandle>>,
+    pool: Arc<Pool>,
+}
+
+impl Held {
+    /// Rolls the reader's transaction back and gives the connection back to its pool, unless
+    /// that is done already.
+    fn give_back(&self, mut conn: MutexGuard<'_, Option<Connection>>) {
+        if let Some(c) = conn.take() {
+            *lock(&self.interrupt) = None;
+            let _ = c.execute_batch("ROLLBACK");
+            self.pool.put(c);
+        }
+    }
+
+    /// Ends the reader from another thread, its call in progress interrupted. A call may run
+    /// several statements, and an interrupt ends only one that is running, so it is sent until
+    /// the call lets go.
+    fn end(&self) {
+        loop {
+            match self.conn.try_lock() {
+                Ok(g) => return self.give_back(g),
+                Err(TryLockError::Poisoned(e)) => return self.give_back(e.into_inner()),
+                Err(TryLockError::WouldBlock) => {}
+            }
+            if let Some(h) = lock(&self.interrupt).as_ref() {
+                h.interrupt();
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+/// The readers open now, for the applier, which may have to end them.
+#[derive(Default)]
+pub(crate) struct OpenReaders(Mutex<Open>);
+
+#[derive(Default)]
+struct Open {
+    held: Vec<Weak<Held>>,
+    closed: bool,
+}
+
+impl OpenReaders {
+    /// Notes a new reader. `false` once closed.
+    fn add(&self, h: &Arc<Held>) -> bool {
+        let mut g = lock(&self.0);
+        g.held.retain(|w| w.strong_count() > 0);
+        g.held.push(Arc::downgrade(h));
+        !g.closed
+    }
+
+    /// Those with a connection: one whose call is running has one.
+    fn list(&self) -> Vec<Arc<Held>> {
+        let open = |h: &Arc<Held>| h.conn.try_lock().map_or(true, |g| g.is_some());
+        lock(&self.0).held.iter().filter_map(Weak::upgrade).filter(open).collect()
+    }
+
+    /// Ends every open reader; returns how many.
+    pub(crate) fn end(&self) -> usize {
+        let held = self.list();
+        for h in &held {
+            h.end();
+        }
+        held.len()
+    }
+}
+
 /// Why a reader could not be opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenReadError {
     Busy,
     NotYet { applied: Option<u64> },
+    /// The member is stopping.
+    Closed,
     Engine(String),
 }
 
@@ -72,11 +153,13 @@ pub enum OpenReadError {
 pub struct Readers {
     system: Arc<Pool>,
     tenant: Arc<Pool>,
+    wal: Arc<Wal>,
 }
 
 impl Readers {
-    /// Opens `each` read-only connections for the system and as many for tenants.
-    pub fn open(path: &Path, each: usize) -> Result<Readers, String> {
+    /// Opens `each` read-only connections for the system and as many for tenants, on the
+    /// database whose write-ahead log `wal` counts.
+    pub fn open(path: &Path, each: usize, wal: &WalView) -> Result<Readers, String> {
         let mk = || -> Result<Arc<Pool>, String> {
             let mut v = Vec::with_capacity(each);
             for _ in 0..each {
@@ -84,7 +167,7 @@ impl Readers {
             }
             Ok(Arc::new(Pool { conns: Mutex::new(v), cv: Condvar::new() }))
         };
-        Ok(Readers { system: mk()?, tenant: mk()? })
+        Ok(Readers { system: mk()?, tenant: mk()?, wal: wal.0.clone() })
     }
 
     /// A reader at `at`, or at the newest applied index when `at` is `None`. Blocks up to
@@ -95,34 +178,43 @@ impl Readers {
             Caller::Tenant(_) => self.tenant.clone(),
         };
         let conn = pool.take(WAIT).ok_or(OpenReadError::Busy)?;
-        begin(conn, pool, at, Duration::from_millis(u64::from(budget.millis)))
+        let r = begin(conn, pool, at, Duration::from_millis(u64::from(budget.millis)))?;
+        if self.wal.readers.add(&r.held) { Ok(r) } else { Err(OpenReadError::Closed) }
+    }
+
+    /// The clean stop, before the database is closed: no reader opens from here on; those open
+    /// have `wait` to finish, and the rest are ended. Returns how many it ended. A reader left
+    /// open would keep the write-ahead log, and the stop could not write its marker.
+    pub fn close(&self, wait: Duration) -> usize {
+        let open = &self.wal.readers;
+        lock(&open.0).closed = true;
+        let deadline = Instant::now() + wait;
+        while !open.list().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        open.end()
     }
 }
 
 fn begin(conn: Connection, pool: Arc<Pool>, at: Option<u64>, budget: Duration) -> Result<SqlReader, OpenReadError> {
-    let deadline = Instant::now() + budget;
-    let started = conn.execute_batch("BEGIN").and_then(|_| {
-        conn.query_row("SELECT applied_index, change, time, running FROM meta WHERE one = 1", [], |r| {
-            Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
-        })
-    });
-    let (applied, change, time, running) = match started {
-        Ok(v) => v,
-        Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK");
-            pool.put(conn);
-            return Err(OpenReadError::Engine(e.to_string()));
-        }
-    };
-    let applied = applied.map(|a| a as u64);
+    let interrupt = Mutex::new(Some(conn.get_interrupt_handle()));
     let mut reader = SqlReader {
-        conn: Some(conn),
-        pool,
+        held: Arc::new(Held { conn: Mutex::new(Some(conn)), interrupt, pool }),
         point: Point { index: Index(0), change: Index(0), time: 0, running: 0 },
         at: 0,
-        deadline,
-        expired: Cell::new(false),
+        deadline: Instant::now() + budget,
     };
+    // An error drops the reader, which gives its connection back.
+    let (applied, change, time, running) = reader
+        .with(|c| {
+            c.execute_batch("BEGIN").map_err(engine)?;
+            c.query_row("SELECT applied_index, change, time, running FROM meta WHERE one = 1", [], |r| {
+                Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
+            })
+            .map_err(engine)
+        })
+        .map_err(|e| OpenReadError::Engine(format!("{e:?}")))?;
+    let applied = applied.map(|a| a as u64);
     match (at, applied) {
         (None, a) => {
             let a = a.unwrap_or(0);
@@ -155,24 +247,23 @@ pub fn file_reader(path: &Path) -> Result<SqlReader, String> {
 
 /// The store at one read point.
 pub struct SqlReader {
-    conn: Option<Connection>,
-    pool: Arc<Pool>,
+    held: Arc<Held>,
     point: Point,
     at: i64,
     deadline: Instant,
-    expired: Cell<bool>,
 }
 
 impl Drop for SqlReader {
     fn drop(&mut self) {
-        if let Some(c) = self.conn.take() {
-            let _ = c.execute_batch("ROLLBACK");
-            self.pool.put(c);
-        }
+        self.held.give_back(lock(&self.held.conn));
     }
 }
 
+/// An interrupted call is one the applier ended (`Held::end`).
 fn engine(e: rusqlite::Error) -> ReadError {
+    if e.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted) {
+        return ReadError::Expired;
+    }
     ReadError::Engine(e.to_string())
 }
 
@@ -249,47 +340,59 @@ fn split_name_key(k: &[u8]) -> Result<(String, Vec<u8>), ReadError> {
     Ok((String::from_utf8(n.to_vec()).map_err(|e| ReadError::Engine(e.to_string()))?, id.to_vec()))
 }
 
+/// The live object of a name (`Reader::find`).
+fn find_sql() -> String {
+    format!(
+        "SELECT {ROW_COLS} FROM history WHERE tenant = ?1 AND kind = ?2 AND name = ?3 AND state = 0
+         AND written_at <= ?4 AND replaced_at > ?4"
+    )
+}
+
 impl SqlReader {
-    fn conn(&self) -> Result<&Connection, ReadError> {
-        if self.expired.get() {
-            return Err(ReadError::Expired);
+    /// Runs `f` on the reader's connection, or answers `Expired` once the reader has ended.
+    fn with<T>(&self, f: impl FnOnce(&Connection) -> Result<T, ReadError>) -> Result<T, ReadError> {
+        let g = lock(&self.held.conn);
+        match g.as_ref() {
+            Some(c) if Instant::now() <= self.deadline => f(c),
+            Some(_) => {
+                self.held.give_back(g);
+                Err(ReadError::Expired)
+            }
+            None => Err(ReadError::Expired),
         }
-        let c = self.conn.as_ref().ok_or(ReadError::Expired)?;
-        if Instant::now() > self.deadline {
-            let _ = c.execute_batch("ROLLBACK");
-            self.expired.set(true);
-            return Err(ReadError::Expired);
-        }
-        Ok(c)
     }
 
     fn point_at(&self, at: u64) -> Result<Point, ReadError> {
-        let c = self.conn()?;
-        let change: Option<i64> = c
-            .query_row("SELECT max(idx) FROM entries WHERE verdict = 0 AND idx <= ?1", [at as i64], |r| r.get(0))
-            .map_err(engine)?;
-        let tr: Option<(i64, i64)> = c
-            .query_row("SELECT time, running FROM entries WHERE idx <= ?1 ORDER BY idx DESC LIMIT 1", [at as i64], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
-            .optional()
-            .map_err(engine)?;
+        let (change, tr) = self.with(|c| {
+            let change: Option<i64> = c
+                .query_row("SELECT max(idx) FROM entries WHERE verdict = 0 AND idx <= ?1", [at as i64], |r| r.get(0))
+                .map_err(engine)?;
+            let tr: Option<(i64, i64)> = c
+                .query_row("SELECT time, running FROM entries WHERE idx <= ?1 ORDER BY idx DESC LIMIT 1", [at as i64], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .optional()
+                .map_err(engine)?;
+            Ok((change, tr))
+        })?;
         let (time, running) = tr.unwrap_or((0, 0));
         Ok(Point { index: Index(at), change: Index(change.unwrap_or(0) as u64), time, running })
     }
 
     fn rows(&self, sql: &str, p: impl rusqlite::Params) -> Result<Vec<Row>, ReadError> {
-        let c = self.conn()?;
-        let mut q = c.prepare_cached(sql).map_err(engine)?;
-        let it = q.query_map(p, row_of).map_err(engine)?;
-        it.collect::<rusqlite::Result<Vec<_>>>().map_err(engine)
+        self.with(|c| {
+            let mut q = c.prepare_cached(sql).map_err(engine)?;
+            let it = q.query_map(p, row_of).map_err(engine)?;
+            it.collect::<rusqlite::Result<Vec<_>>>().map_err(engine)
+        })
     }
 
     fn refs(&self, sql: &str, p: impl rusqlite::Params) -> Result<Vec<RefRow>, ReadError> {
-        let c = self.conn()?;
-        let mut q = c.prepare_cached(sql).map_err(engine)?;
-        let it = q.query_map(p, ref_of).map_err(engine)?;
-        it.collect::<rusqlite::Result<Vec<_>>>().map_err(engine)
+        self.with(|c| {
+            let mut q = c.prepare_cached(sql).map_err(engine)?;
+            let it = q.query_map(p, ref_of).map_err(engine)?;
+            it.collect::<rusqlite::Result<Vec<_>>>().map_err(engine)
+        })
     }
 }
 
@@ -304,11 +407,7 @@ impl Reader for SqlReader {
     }
 
     fn find(&self, tenant: Id, kind: Id, name: &str) -> Result<Option<Row>, ReadError> {
-        let sql = format!(
-            "SELECT {ROW_COLS} FROM history WHERE tenant = ?1 AND kind = ?2 AND name = ?3 AND state = 0
-             AND written_at <= ?4 AND replaced_at > ?4"
-        );
-        Ok(self.rows(&sql, params![&tenant.0[..], &kind.0[..], name, self.at])?.pop())
+        Ok(self.rows(&find_sql(), params![&tenant.0[..], &kind.0[..], name, self.at])?.pop())
     }
 
     fn list(&self, tenant: Id, kind: Id, page: Page) -> Result<Paged<Row>, ReadError> {
@@ -391,27 +490,27 @@ impl Reader for SqlReader {
     }
 
     fn request(&self, actor: Id, id: Id) -> Result<Option<RequestRow>, ReadError> {
-        let c = self.conn()?;
-        let mut q = c.prepare_cached("SELECT content, idx, reply FROM requests WHERE actor = ?1 AND id = ?2 AND idx <= ?3").map_err(engine)?;
-        q.query_row(params![&actor.0[..], &id.0[..], self.at], |r| {
-            let content: Vec<u8> = r.get(0)?;
-            Ok(RequestRow {
-                content: Hash(content.try_into().map_err(|_| rusqlite::Error::ToSqlConversionFailure("a content hash".into()))?),
-                index: Index(r.get::<_, i64>(1)? as u64),
-                reply: r.get(2)?,
+        self.with(|c| {
+            let mut q = c.prepare_cached("SELECT content, idx, reply FROM requests WHERE actor = ?1 AND id = ?2 AND idx <= ?3").map_err(engine)?;
+            q.query_row(params![&actor.0[..], &id.0[..], self.at], |r| {
+                let content: Vec<u8> = r.get(0)?;
+                Ok(RequestRow {
+                    content: Hash(content.try_into().map_err(|_| rusqlite::Error::ToSqlConversionFailure("a content hash".into()))?),
+                    index: Index(r.get::<_, i64>(1)? as u64),
+                    reply: r.get(2)?,
+                })
             })
+            .optional()
+            .map_err(engine)
         })
-        .optional()
-        .map_err(engine)
     }
 
     fn entry(&self, at: Index) -> Result<Option<EntryRow>, ReadError> {
-        let c = self.conn()?;
-        let mut q = c
-            .prepare_cached("SELECT idx, time, running, tenant, actor, body, verdict, bytes, request FROM entries WHERE idx = ?1 AND idx <= ?2")
-            .map_err(engine)?;
-        let row = q
-            .query_row(params![at.0 as i64, self.at], |r| {
+        let row = self.with(|c| {
+            let mut q = c
+                .prepare_cached("SELECT idx, time, running, tenant, actor, body, verdict, bytes, request FROM entries WHERE idx = ?1 AND idx <= ?2")
+                .map_err(engine)?;
+            q.query_row(params![at.0 as i64, self.at], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, i64>(1)?,
@@ -425,7 +524,8 @@ impl Reader for SqlReader {
                 ))
             })
             .optional()
-            .map_err(engine)?;
+            .map_err(engine)
+        })?;
         match row {
             None => Ok(None),
             Some((idx, time, running, tenant, actor, body, verdict, bytes, request)) => {
@@ -436,114 +536,145 @@ impl Reader for SqlReader {
     }
 
     fn count(&self, tenant: Id, changesets_only: bool) -> Result<u64, ReadError> {
-        let c = self.conn()?;
-        let n: i64 = c
-            .prepare_cached("SELECT count(*) FROM entries WHERE tenant = ?1 AND verdict = 0 AND idx <= ?2 AND (?3 = 0 OR body_type = 1)")
-            .and_then(|mut q| q.query_row(params![&tenant.0[..], self.at, i64::from(changesets_only)], |r| r.get(0)))
-            .map_err(engine)?;
+        let n: i64 = self.with(|c| {
+            c.prepare_cached("SELECT count(*) FROM entries WHERE tenant = ?1 AND verdict = 0 AND idx <= ?2 AND (?3 = 0 OR body_type = 1)")
+                .and_then(|mut q| q.query_row(params![&tenant.0[..], self.at, i64::from(changesets_only)], |r| r.get(0)))
+                .map_err(engine)
+        })?;
         Ok(n as u64)
     }
 
     fn index_at(&self, time: i64) -> Result<Option<Index>, ReadError> {
-        let c = self.conn()?;
-        let v: Option<i64> = c
-            .prepare_cached("SELECT max(idx) FROM entries WHERE time <= ?1 AND idx <= ?2")
-            .and_then(|mut q| q.query_row(params![time, self.at], |r| r.get(0)))
-            .map_err(engine)?;
+        let v: Option<i64> = self.with(|c| {
+            c.prepare_cached("SELECT max(idx) FROM entries WHERE time <= ?1 AND idx <= ?2")
+                .and_then(|mut q| q.query_row(params![time, self.at], |r| r.get(0)))
+                .map_err(engine)
+        })?;
         Ok(v.map(|v| Index(v as u64)))
     }
 
     fn changed(&self, after: Index, limit: u32) -> Result<Vec<Change>, ReadError> {
-        let c = self.conn()?;
         let lim = match limit {
             0 => PAGE_DEFAULT,
             n => n.min(PAGE_MAX),
         };
-        let mut q = c
-            .prepare_cached(
-                "SELECT written_at, op, id, tenant, kind, changed FROM history WHERE written_at > ?1 AND written_at <= ?2
-                 ORDER BY written_at, id LIMIT ?3",
-            )
-            .map_err(engine)?;
-        let it = q
-            .query_map(params![after.0 as i64, self.at, lim], |r| {
-                Ok(Change {
-                    index: Index(r.get::<_, i64>(0)? as u64),
-                    op: op_of(r.get(1)?)?,
-                    id: id_of(r.get(2)?)?,
-                    tenant: id_of(r.get(3)?)?,
-                    kind: id_of(r.get(4)?)?,
-                    fields: decode_changed(&r.get::<_, Vec<u8>>(5)?),
+        self.with(|c| {
+            let mut q = c
+                .prepare_cached(
+                    "SELECT written_at, op, id, tenant, kind, changed FROM history WHERE written_at > ?1 AND written_at <= ?2
+                     ORDER BY written_at, id LIMIT ?3",
+                )
+                .map_err(engine)?;
+            let it = q
+                .query_map(params![after.0 as i64, self.at, lim], |r| {
+                    Ok(Change {
+                        index: Index(r.get::<_, i64>(0)? as u64),
+                        op: op_of(r.get(1)?)?,
+                        id: id_of(r.get(2)?)?,
+                        tenant: id_of(r.get(3)?)?,
+                        kind: id_of(r.get(4)?)?,
+                        fields: decode_changed(&r.get::<_, Vec<u8>>(5)?),
+                    })
                 })
-            })
-            .map_err(engine)?;
-        it.collect::<rusqlite::Result<Vec<_>>>().map_err(engine)
+                .map_err(engine)?;
+            it.collect::<rusqlite::Result<Vec<_>>>().map_err(engine)
+        })
     }
 
     /// SHA-256 over the objects, the references and the requests held at the read point, each
     /// in identity order, every field length-prefixed.
     fn digest(&self) -> Result<Hash, ReadError> {
-        let c = self.conn()?;
-        let mut h = Sha256::new();
-        let put = |h: &mut Sha256, b: &[u8]| {
-            h.update((b.len() as u32).to_le_bytes());
-            h.update(b);
-        };
-        h.update(b"objects");
-        {
-            let mut q = c
-                .prepare("SELECT id, rev, state, written_at, tenant, kind, kind_rev, class, name, writer, target, fields
-                          FROM history WHERE written_at <= ?1 AND replaced_at > ?1 ORDER BY id")
-                .map_err(engine)?;
-            let mut rows = q.query([self.at]).map_err(engine)?;
-            while let Some(r) = rows.next().map_err(engine)? {
-                put(&mut h, &r.get::<_, Vec<u8>>(0).map_err(engine)?);
-                for n in [1usize, 2, 3] {
-                    h.update(r.get::<_, i64>(n).map_err(engine)?.to_le_bytes());
-                }
-                put(&mut h, &r.get::<_, Vec<u8>>(4).map_err(engine)?);
-                put(&mut h, &r.get::<_, Vec<u8>>(5).map_err(engine)?);
-                h.update(r.get::<_, i64>(6).map_err(engine)?.to_le_bytes());
-                h.update(r.get::<_, i64>(7).map_err(engine)?.to_le_bytes());
-                put(&mut h, r.get::<_, String>(8).map_err(engine)?.as_bytes());
-                put(&mut h, &r.get::<_, Vec<u8>>(9).map_err(engine)?);
-                put(&mut h, &r.get::<_, Option<Vec<u8>>>(10).map_err(engine)?.unwrap_or_default());
-                put(&mut h, &r.get::<_, Vec<u8>>(11).map_err(engine)?);
+        self.with(|c| digest_at(c, self.at))
+    }
+}
+
+fn digest_at(c: &Connection, at: i64) -> Result<Hash, ReadError> {
+    let mut h = Sha256::new();
+    let put = |h: &mut Sha256, b: &[u8]| {
+        h.update((b.len() as u32).to_le_bytes());
+        h.update(b);
+    };
+    h.update(b"objects");
+    {
+        let mut q = c
+            .prepare("SELECT id, rev, state, written_at, tenant, kind, kind_rev, class, name, writer, target, fields
+                      FROM history WHERE written_at <= ?1 AND replaced_at > ?1 ORDER BY id")
+            .map_err(engine)?;
+        let mut rows = q.query([at]).map_err(engine)?;
+        while let Some(r) = rows.next().map_err(engine)? {
+            put(&mut h, &r.get::<_, Vec<u8>>(0).map_err(engine)?);
+            for n in [1usize, 2, 3] {
+                h.update(r.get::<_, i64>(n).map_err(engine)?.to_le_bytes());
             }
+            put(&mut h, &r.get::<_, Vec<u8>>(4).map_err(engine)?);
+            put(&mut h, &r.get::<_, Vec<u8>>(5).map_err(engine)?);
+            h.update(r.get::<_, i64>(6).map_err(engine)?.to_le_bytes());
+            h.update(r.get::<_, i64>(7).map_err(engine)?.to_le_bytes());
+            put(&mut h, r.get::<_, String>(8).map_err(engine)?.as_bytes());
+            put(&mut h, &r.get::<_, Vec<u8>>(9).map_err(engine)?);
+            put(&mut h, &r.get::<_, Option<Vec<u8>>>(10).map_err(engine)?.unwrap_or_default());
+            put(&mut h, &r.get::<_, Vec<u8>>(11).map_err(engine)?);
         }
-        h.update(b"refs");
-        {
-            let mut q = c
-                .prepare("SELECT holder, field, pos, kind, tenant, name, target, obligation, since
-                          FROM ref_history WHERE since <= ?1 AND until > ?1 ORDER BY holder, field, pos")
-                .map_err(engine)?;
-            let mut rows = q.query([self.at]).map_err(engine)?;
-            while let Some(r) = rows.next().map_err(engine)? {
-                put(&mut h, &r.get::<_, Vec<u8>>(0).map_err(engine)?);
-                h.update(r.get::<_, i64>(1).map_err(engine)?.to_le_bytes());
-                h.update(r.get::<_, i64>(2).map_err(engine)?.to_le_bytes());
-                put(&mut h, &r.get::<_, Vec<u8>>(3).map_err(engine)?);
-                put(&mut h, &r.get::<_, Vec<u8>>(4).map_err(engine)?);
-                put(&mut h, r.get::<_, String>(5).map_err(engine)?.as_bytes());
-                put(&mut h, &r.get::<_, Option<Vec<u8>>>(6).map_err(engine)?.unwrap_or_default());
-                h.update(r.get::<_, i64>(7).map_err(engine)?.to_le_bytes());
-                h.update(r.get::<_, i64>(8).map_err(engine)?.to_le_bytes());
-            }
+    }
+    h.update(b"refs");
+    {
+        let mut q = c
+            .prepare("SELECT holder, field, pos, kind, tenant, name, target, obligation, since
+                      FROM ref_history WHERE since <= ?1 AND until > ?1 ORDER BY holder, field, pos")
+            .map_err(engine)?;
+        let mut rows = q.query([at]).map_err(engine)?;
+        while let Some(r) = rows.next().map_err(engine)? {
+            put(&mut h, &r.get::<_, Vec<u8>>(0).map_err(engine)?);
+            h.update(r.get::<_, i64>(1).map_err(engine)?.to_le_bytes());
+            h.update(r.get::<_, i64>(2).map_err(engine)?.to_le_bytes());
+            put(&mut h, &r.get::<_, Vec<u8>>(3).map_err(engine)?);
+            put(&mut h, &r.get::<_, Vec<u8>>(4).map_err(engine)?);
+            put(&mut h, r.get::<_, String>(5).map_err(engine)?.as_bytes());
+            put(&mut h, &r.get::<_, Option<Vec<u8>>>(6).map_err(engine)?.unwrap_or_default());
+            h.update(r.get::<_, i64>(7).map_err(engine)?.to_le_bytes());
+            h.update(r.get::<_, i64>(8).map_err(engine)?.to_le_bytes());
         }
-        h.update(b"requests");
-        {
-            let mut q = c
-                .prepare("SELECT actor, id, content, idx, reply FROM requests WHERE idx <= ?1 ORDER BY actor, id")
-                .map_err(engine)?;
-            let mut rows = q.query([self.at]).map_err(engine)?;
-            while let Some(r) = rows.next().map_err(engine)? {
-                put(&mut h, &r.get::<_, Vec<u8>>(0).map_err(engine)?);
-                put(&mut h, &r.get::<_, Vec<u8>>(1).map_err(engine)?);
-                put(&mut h, &r.get::<_, Vec<u8>>(2).map_err(engine)?);
-                h.update(r.get::<_, i64>(3).map_err(engine)?.to_le_bytes());
-                put(&mut h, &r.get::<_, Vec<u8>>(4).map_err(engine)?);
-            }
+    }
+    h.update(b"requests");
+    {
+        let mut q = c
+            .prepare("SELECT actor, id, content, idx, reply FROM requests WHERE idx <= ?1 ORDER BY actor, id")
+            .map_err(engine)?;
+        let mut rows = q.query([at]).map_err(engine)?;
+        while let Some(r) = rows.next().map_err(engine)? {
+            put(&mut h, &r.get::<_, Vec<u8>>(0).map_err(engine)?);
+            put(&mut h, &r.get::<_, Vec<u8>>(1).map_err(engine)?);
+            put(&mut h, &r.get::<_, Vec<u8>>(2).map_err(engine)?);
+            h.update(r.get::<_, i64>(3).map_err(engine)?.to_le_bytes());
+            put(&mut h, &r.get::<_, Vec<u8>>(4).map_err(engine)?);
         }
-        Ok(Hash(h.finalize().into()))
+    }
+    Ok(Hash(h.finalize().into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `find` runs for every name a request gives. Its search is by the index of live rows, on
+    /// the name and on `replaced_at`, so an object's old revisions are not read.
+    #[test]
+    fn find_uses_the_index_of_live_names() {
+        let dir = std::env::temp_dir().join(format!("ng-sqlstate-plan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = crate::Db::open(&dir.join("state.db"), [8; 16]).unwrap();
+        let c = open_ro(&dir.join("state.db")).unwrap();
+        let id = [0u8; 16];
+        let plan: Vec<String> = c
+            .prepare(&format!("EXPLAIN QUERY PLAN {}", find_sql()))
+            .unwrap()
+            .query_map(params![&id[..], &id[..], "a", 1], |r| r.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(plan, ["SEARCH history USING INDEX history_by_name_live (tenant=? AND kind=? AND name=? AND replaced_at>?)"]);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

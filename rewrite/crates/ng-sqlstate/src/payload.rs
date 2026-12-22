@@ -1,5 +1,10 @@
-//! A normal entry's payload: `v u8` = 1, the release that wrote it `u32`, then the entry as
-//! strict JSON: the proposal with the commit time and running time the leader's store stamped.
+//! A normal entry's payload: `v u8` = 1, the release a member needs to read it `u32`, then the
+//! entry as strict JSON: the proposal with the commit time and running time the leader's store
+//! stamped.
+//!
+//! The release is the store's cluster version when the entry was written, not the writer's own:
+//! until a finalize, what a later release writes must be read by the one before it, so that an
+//! upgrade can still be taken back (ADR 0020).
 
 use ng_model::Proposal;
 use serde::{Deserialize, Serialize};

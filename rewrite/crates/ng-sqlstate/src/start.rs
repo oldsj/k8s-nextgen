@@ -82,7 +82,7 @@ struct Counts {
     /// Times the log restarted from its first frame since the database opened.
     restarts: u64,
     /// The applier's 16 MiB rule stands down from a copy of its own that left frames uncopied
-    /// (a reader holds them) until the log next restarts; the checkpointer and the 64 MiB rule
+    /// (a reader holds them) until the log next restarts; the checkpointer and the 48 MiB rule
     /// go on.
     stood_down: bool,
     /// Whether the line for a log past 64 MiB with no restart has been printed.
@@ -184,7 +184,7 @@ fn sync_file(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_data()
 }
 
-/// The applier's own checkpoints, after its commit, on its own connection: past 64 MiB of log
+/// The applier's own checkpoints, after its commit, on its own connection: past 48 MiB of log
 /// or of frames not copied, a passive checkpoint once the checkpointer's step is done (waiting
 /// at most 10 s), and past 256 MiB of log every open reader ended before it; past 16 MiB of log
 /// with at most 1 MiB not copied, a passive checkpoint that copies the rest, so that the next
@@ -250,7 +250,7 @@ impl WalView {
 
 /// The replay's checkpoint after each group it applies. A group is many entries in one
 /// transaction, so what is left to copy after its commit is seldom under 1 MiB, and the rule of
-/// `after_commit` would let the log reach 64 MiB. Past 16 MiB of log the replay copies on its own
+/// `after_commit` would let the log reach 48 MiB. Past 16 MiB of log the replay copies on its own
 /// connection, after the checkpointer's step if one runs (waiting at most 10 s), and its next
 /// group restarts the log.
 pub(crate) fn after_group(wal: &Wal, conn: &Connection) -> Result<(), String> {

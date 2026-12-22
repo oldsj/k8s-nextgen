@@ -319,7 +319,7 @@ impl Db {
 
     /// The applier's own checkpoints, run after its commit and its answers: past 16 MiB of
     /// write-ahead log with at most 1 MiB not copied, one passive checkpoint that copies the rest
-    /// so that the next write restarts the log; past 64 MiB, one after the checkpointer's step.
+    /// so that the next write restarts the log; past 48 MiB, one after the checkpointer's step.
     pub fn after_commit(&self) -> Result<(), String> {
         start::after_commit(&self.wal, &self.conn)
     }

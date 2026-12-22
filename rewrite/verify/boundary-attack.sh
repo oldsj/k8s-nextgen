@@ -4,12 +4,14 @@
 # Usage: NGD=path/to/ngd verify/boundary-attack.sh   (a test build: --features plain-listener)
 #
 # Starts ngd on the memory store on a free port from 27700 to 27799 and tries, each printed
-# as "ok", "FAIL" (the claim broke) or "note" (printed for the report, not judged):
+# as "ok", "FAIL" (the claim broke), "known" (a finding that the design states and accepts, with
+# its reason and its remedy) or "note" (printed for the report, not judged):
 #
 #   A. a request ID used in one tenant, sent by another tenant's token;
 #   B. whether a plan says if a root object exists, through a reference to a root-only kind,
 #      and whether a tenant sees the root make the object its reference waits for;
-#   C. what a quota above the line has left, found by plans from below;
+#   C. what a quota above the line has left, found by plans from below: known and open for a
+#      tenant with no quota of its own (ADR 0022), and tried again with one;
 #   D. what a spent write budget above the line says;
 #   E. a kind declared in one tenant, used from its sibling;
 #   F. an approval of one tenant applied by another;
@@ -121,6 +123,11 @@ def note(name, detail):
     print("note " + name + ": " + str(detail))
 
 
+def known(name, found, detail):
+    """An open channel the design accepts. One no longer found is said too: the pages that state it are then wrong."""
+    print(("known " if found else "note GONE ") + name + ": " + detail)
+
+
 def same(name, a, b):
     check(name, a == b, f"{a[0]} {a[1][:240]!r} / {b[0]} {b[1][:240]!r}")
 
@@ -229,7 +236,15 @@ note("C1 the largest memory a plan in root/qa/k1 is not refused for", f"{l1[0]} 
 setup(qk2, "root/qa/k2", [put("workload", "w2", image=IMG, memory=40000001)])
 l2 = left()
 note("C1 after the sibling root/qa/k2 adds a workload of 40000001", f"{l2[0]} bytes")
-check("C1 a sibling's memory is not readable to the byte through plans", l1[0] - l2[0] != 40000001, f"{l1[0]} - {l2[0]} = {l1[0] - l2[0]}: the sibling's new workload, to the byte")
+known("C1 a tenant with no quota of its own reads a sibling's memory to the byte through plans", l1[0] - l2[0] == 40000001,
+      f"{l1[0]} - {l2[0]} = {l1[0] - l2[0]}. Open, and accepted: both draw on the quota of root/qa, so what one takes the other cannot have, and a "
+      "refusal has to say so (PLAN.md, section 4; ADR 0022, 'How full a quota above is'). The plan that makes such a tenant warns of it (W0204). "
+      "The remedy is a quota of the tenant's own, tried next and in scripts/boundary.sh, section 5")
+setup(ROOT, "root/qa", [put("tenant", "k1", memory=70000000)])
+l3 = left()
+setup(qk2, "root/qa/k2", [put("workload", "w3", image=IMG, memory=33554433)])
+l4 = left()
+check("C1 with a quota of its own the tenant finds that quota and nothing of its sibling's", l3[0] == l4[0] == 70000000, f"{l3[0]} before the sibling's write, {l4[0]} after")
 cs_k1 = call(qk1, "GET", "/v1/changesets", {"tenant": "root/qa/k1"})
 note("C1 writes the sounding made in root/qa/k1", cs_k1[1][:80])
 

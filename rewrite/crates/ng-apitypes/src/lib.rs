@@ -151,6 +151,9 @@ pub struct Applied {
     /// The answer of an earlier request with this ID.
     #[serde(default, skip_serializing_if = "is_false")]
     pub replayed: bool,
+    /// What the writer should know and is not refused for: `warning[CODE] ...`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<Rejection>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -178,6 +181,9 @@ pub struct Approved {
     pub index: Index,
     #[serde(default, skip_serializing_if = "is_false")]
     pub replayed: bool,
+    /// What the writer should know and is not refused for: `warning[CODE] ...`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<Rejection>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -188,6 +194,9 @@ pub struct Plan {
     /// Why an apply would be refused. Empty: it would not.
     pub rejections: Vec<Rejection>,
     pub diff_hash: Digest,
+    /// What the writer should know and is not refused for: `warning[CODE] ...`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<Rejection>,
 }
 
 /// One object's change, in a plan or between two points of history.
@@ -218,9 +227,10 @@ pub struct ChangedField {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub old: Option<Json>,
     pub new: Json,
-    /// The value is the kind's default and not the writer's.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub default: bool,
+    /// `true`: the value is the kind's default and not the writer's. `false`: the value stays, and
+    /// was a default until this writer gave it. None: a value the writer gives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -237,6 +247,9 @@ pub struct PlannedRef {
     pub tenant: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub withheld: bool,
+    /// For a person: what a withheld reference comes to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -247,6 +260,8 @@ pub enum RefState {
     Resolved,
     /// Not there: the reference waits for it.
     Unresolved,
+    /// In a tenant the reader may not see: the same whether the target exists or not.
+    Withheld,
 }
 
 /// The body of every answer that is not a success.
@@ -261,7 +276,7 @@ pub struct Refused {
     pub rejections: Vec<Rejection>,
 }
 
-/// Why one object is refused.
+/// Why one object is refused, or what its writer is warned of.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Rejection {
     pub code: String,
@@ -292,6 +307,8 @@ pub struct Object {
     pub kind_id: Id,
     /// The kind's identity and revision, `ID/N`.
     pub kind_rev: String,
+    /// The same for the revision whose shape its writer used.
+    pub written_in: String,
     pub name: String,
     pub rev: Rev,
     pub index: Index,
@@ -310,6 +327,12 @@ pub struct Field {
     pub id: u32,
     pub name: String,
     pub value: Json,
+    /// Nobody gave the value: it is a default, kept as it was when the object got it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub default: bool,
+    /// The default a new object gets now, where that is another; `null` for none.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    pub default_today: Option<Json>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -384,8 +407,23 @@ pub struct Kind {
     /// As the kind's object holds them.
     pub fields: Vec<Json>,
     pub next_field: u32,
+    /// How many incompatible changes back an input's shape may be.
+    pub accepts: u32,
     #[serde(default, skip_serializing_if = "is_false")]
     pub root_only: bool,
+    /// Of a decision kind: what it copies from its target, such as `workload.image`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<String>,
+    /// The diagnoses declared on it, each as its kind's object holds it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagnoses: Vec<Json>,
+    /// The steps that made this revision from the one before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub migration: Vec<Json>,
+    /// By a field's identity, what it reads in an object that holds no value of it, where that
+    /// is not its default now.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub unset: Map<String, Json>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

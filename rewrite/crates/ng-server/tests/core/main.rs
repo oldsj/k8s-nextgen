@@ -1,29 +1,28 @@
-//! A controller's decision, and what a release brings to an older store.
+//! The core's rules that no request reaches, by admission's own functions on the memory store: a
+//! controller's decision, and what a release brings to an older store. `golden` tests the second
+//! on disk, with `ngd`. They are here because `ng-admission` may name no store, its tests included
+//! (checks/deps.sh).
+//!
+//! A4's one break is a feature of admission's: with
+//! `cargo test -p ng-server --test core --features ng-admission/break-readset` the race test fails.
+#![forbid(unsafe_code)]
 
-use core_tests::{Rig, named, rig, seed_before, seed_file, seed_of};
+mod golden;
+mod rig;
+
 use ng_admission::{Admission, Decision, DecisionRow, Refused};
 use ng_authz::Catalog;
 use ng_memstore::MemStore;
 use ng_model::{Id, Index, Read, Row};
 use ng_storeapi::Reader;
+use rig::{Rig, folder, named, put, rig, seed_before, seed_file, seed_of};
 use serde_json::{Map, Value as Json, json};
-use std::path::PathBuf;
 use std::sync::Arc;
 
 const MIB: i64 = 1 << 20;
 
-fn folder(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("ng-core-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    d
-}
-
 async fn new(name: &str, seed: Json) -> Rig<MemStore> {
     rig(Arc::new(MemStore::new()), &folder(name), seed_of(&seed)).await
-}
-
-fn put(kind: &str, name: &str, fields: Json) -> Json {
-    json!({"op": "put", "kind": kind, "name": name, "fields": fields})
 }
 
 fn fields(j: Json) -> Map<String, Json> {
@@ -273,37 +272,6 @@ async fn a_refused_finalize_writes_nothing() {
     refuse(&r, &j, "P0506").await;
     j["cluster_version"] = json!(3);
     refuse(&r, &j, "P0527").await;
-}
-
-/// Every file of a folder and its bytes.
-fn files(dir: &std::path::Path) -> Vec<(PathBuf, Vec<u8>)> {
-    let mut out = Vec::new();
-    for e in std::fs::read_dir(dir).expect("a folder") {
-        let p = e.expect("an entry").path();
-        if p.is_dir() { out.extend(files(&p)) } else { out.push((p.clone(), std::fs::read(&p).expect("a file"))) }
-    }
-    out.sort();
-    out
-}
-
-/// What a server asks before it opens a store on disk: the log is rebuilt into a file elsewhere and
-/// judged there. Neither a yes nor a no touches the store.
-#[test]
-fn a_store_on_disk_is_judged_from_a_copy() {
-    use ng_member::offline::{open_reader, rebuild};
-    let store = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../golden/store-0"));
-    let was = files(&store);
-    let work = folder("judge");
-    std::fs::create_dir_all(&work).expect("a folder");
-    let copy = work.join("copy.db");
-    rebuild(&store, &copy, None).expect("the log, applied to a file elsewhere");
-    let r = open_reader(&copy).expect("a reader");
-    let plan = Admission::judge(&r, &seed_of(&seed_file())).expect("a store this release may bring forward");
-    assert!(plan.iter().any(|p| p == "kind node_facts is new"), "{plan:#?}");
-    let mut later = seed_file();
-    later["cluster_version"] = json!(2);
-    assert!(Admission::judge(&r, &seed_of(&later)).expect_err("two behind").starts_with("P0527"));
-    assert!(files(&store) == was, "judging wrote in the store's folder");
 }
 
 /// The seed and the applier are one release.

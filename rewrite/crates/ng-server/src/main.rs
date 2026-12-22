@@ -28,11 +28,12 @@ use door::Door;
 // The controller crate is linked here and called from C4 on; until then nothing names it.
 use ng_decide as _;
 use ng_storeapi::Store;
-use std::path::PathBuf;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::signal::unix::{SignalKind, signal};
 
 const USAGE: &str = "usage: ngd --store memory|DIR --listen ADDRESS:PORT --tokens FILE --root-key FILE\n       ngd token add FILE PERSON ROLE TENANT EXPIRES [AGENT]\n       ngd token remove FILE TOKEN";
@@ -122,9 +123,48 @@ fn parse(args: &[String]) -> Result<Opts, String> {
     })
 }
 
+/// A folder that only this user reads, outside the store's, removed when it is dropped.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Result<Scratch, String> {
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let dir = std::env::temp_dir().join(format!("ngd-{}-{now}", std::process::id()));
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        Ok(Scratch(dir))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_dir_all(&self.0) {
+            eprintln!("ngd: {} is left: {e}", self.0.display());
+        }
+    }
+}
+
+/// Judges what this release brings to a store of an earlier one, on a copy and before the store
+/// is opened (ADR 0020): opening writes, so a release that is refused only then would leave its
+/// marks in a store the release before goes on with. Costs one rebuild of the store, in TMPDIR,
+/// at the first start of a release.
+fn judge(dir: &Path) -> Result<(), String> {
+    use ng_member::offline::{may_be_older, open_reader, rebuild};
+    let refused = |why: String| format!("the store's start is refused: {why}");
+    if !may_be_older(dir).map_err(|r| refused(r.to_string()))? {
+        return Ok(());
+    }
+    let scratch = Scratch::new()?;
+    let copy = scratch.0.join("copy.db");
+    rebuild(dir, &copy, None).map_err(|e| refused(format!("no copy at {} to judge this release on: {e}", copy.display())))?;
+    for line in ng_admission::Admission::judge(&open_reader(&copy)?, &ng_kinds::seed()?).map_err(refused)? {
+        eprintln!("ngd: this release brings: {line}");
+    }
+    Ok(())
+}
+
 /// Opens the member in `dir`, makes it the store's only voter when the store is new, and waits
 /// until it leads with its whole log applied. A refused start is an error naming why.
-async fn open_member(dir: &std::path::Path, listen: &str) -> Result<(ng_member::Member, String), String> {
+async fn open_member(dir: &Path, listen: &str) -> Result<(ng_member::Member, String), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let member = ng_member::Member::open(dir, ng_member::MemberConfig::new(1, listen))
         .await
@@ -158,6 +198,7 @@ async fn serve(o: Opts) -> Result<(), String> {
     match &store {
         StoreArg::Memory => serve_on(&listen, door, auth, Arc::new(ng_memstore::MemStore::new()), "memory".into()).await,
         StoreArg::Dir(dir) => {
+            judge(dir)?;
             let (member, start) = open_member(dir, &listen).await?;
             let stopping = Arc::new(AtomicBool::new(false));
             // A halted member answers every write Stopped; the process ends so that a

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # The gate of FOUNDATION.md, run at every hand-back on a Linux machine: prints the count of local
 # allows of the wildcard lint, builds the workspace with --locked, runs Clippy with the denied
-# lints, checks/deps.sh, cargo deny (deny.toml), checks/compile.sh, cargo test and
-# tests/core/core.sh. Stops at the first step that fails. Ends GATE PASS or GATE FAIL. cargo-deny
-# reads the advisories from the network.
+# lints, checks/deps.sh, cargo deny (deny.toml), checks/compile.sh and cargo test. Stops at the
+# first step that fails. Ends GATE PASS or GATE FAIL. cargo-deny reads the advisories from the
+# network.
 #
 # Usage: CARGO_TARGET_DIR=/a/folder/outside/the/tree ./gate.sh   (no arguments)
 set -uo pipefail
@@ -63,6 +63,5 @@ step deps 600 bash checks/deps.sh
 step deny 600 cargo deny --locked check
 step compile 3600 bash checks/compile.sh
 step test 3600 cargo test --workspace --locked
-step core 3600 bash tests/core/core.sh
 
 echo "GATE PASS"

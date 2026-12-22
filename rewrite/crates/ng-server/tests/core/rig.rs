@@ -1,6 +1,5 @@
-//! What the core tests and the maker of the golden store share: a store with an admin's token, and
-//! the seed of a release before this one.
-#![forbid(unsafe_code)]
+//! What the core tests share: a store with an admin's token, and the seed of a release before
+//! this one.
 
 use ng_admission::Admission;
 use ng_authz::{Auth, Catalog, add_token};
@@ -8,10 +7,21 @@ use ng_kinds::{Seed, parse_seed};
 use ng_model::{Budget, Caller, Hash, Row};
 use ng_storeapi::{Reader, Store};
 use serde_json::{Value as Json, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-const SEED: &str = include_str!("../../seed/kinds.json");
+const SEED: &str = include_str!("../../../../seed/kinds.json");
+
+/// A folder of a test's own, not there yet.
+pub fn folder(name: &str) -> PathBuf {
+    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("core-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+
+pub fn put(kind: &str, name: &str, fields: Json) -> Json {
+    json!({"op": "put", "kind": kind, "name": name, "fields": fields})
+}
 
 /// This release's seed as its file has it.
 pub fn seed_file() -> Json {

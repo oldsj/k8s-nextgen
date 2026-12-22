@@ -27,8 +27,10 @@ tokio.workspace = true
 axum.workspace = true
 
 [dev-dependencies]
-# The test `answers` holds the API's types to what this program answers.
+# The test `answers` holds the API's types to what this program answers, and the test `core` the
+# seed's version to the applier's.
 ng-apitypes.workspace = true
+ng-sqlstate.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

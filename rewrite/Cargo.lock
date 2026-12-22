@@ -780,8 +780,11 @@ dependencies = [
 name = "ng-control"
 version = "0.0.0"
 dependencies = [
+ "ng-admission",
+ "ng-kinds",
  "ng-model",
  "ng-nodeproto",
+ "serde_json",
 ]
 
 [[package]]
@@ -931,6 +934,7 @@ dependencies = [
  "ng-member",
  "ng-memstore",
  "ng-model",
+ "ng-sqlstate",
  "ng-storeapi",
  "serde",
  "serde_json",

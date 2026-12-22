@@ -287,7 +287,7 @@ What the platform in `rewrite/` decides beyond the first build. The first build 
 | 117 declarations-and-sign-ins-not-written | A person's put of a `controller` is refused P0803 and of a `sign_in` P0408. |
 | 118 command-and-environment-bounded | A workload's `command` and `env` take at most 256 KiB together as JSON; one byte past is refused P0111. |
 
-A controller's decisions, a node's capacity and a release's finalize are not reached by a request. `rewrite/tests/core` tests them.
+A controller's decisions, a node's capacity and a release's finalize are not reached by a request. `ng-server`'s test `core` tests them (`rewrite/crates/ng-server/tests/core`).
 
 ### Against the ADRs
 

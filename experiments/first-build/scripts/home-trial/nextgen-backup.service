@@ -22,6 +22,9 @@ Type=oneshot
 # key at the target, and refuses a directory target that would hold the key.
 EnvironmentFile=/etc/nextgen/server.env
 EnvironmentFile=-/etc/nextgen/backup.env
+# A request of `nextgen backup now --store` (nextgen-backup-request.path) is taken first, by
+# whatever starts this run, so that its path unit does not start the run again (release 13, N).
+ExecCondition=/bin/rm -f /var/lib/nextgen/server/backup.request
 # With no target at all, the run is skipped, not failed (exit 1 of an ExecCondition), and says
 # so in one line. A configured one that fails marks the unit failed, as before; so does a push
 # that fails, after the directory's backup is made.

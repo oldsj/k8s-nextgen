@@ -1,0 +1,119 @@
+An independent check of release 12, slice S0 (plans/release-12.md, "Build log: S0", and the
+paragraph "Found wrong in this plan, after S0 and its check"): the shapes, and a release 11
+store carried forward. Fake nodes on the laptop only. Four of its scripts, kept so the rewrite
+has them; the check's other scripts were not kept.
+
+The claim (data safety): a release 11 store is carried forward to release 12 unchanged, and a
+node held to protocol 15 or 14 is sent what release 11 sends it, with nothing of protocol 16
+(peers, callers, ready, mesh_key, mesh_endpoint) in any frame. And, before slice R,
+cut_off: replace-now could not be written through any door.
+
+lib.sh      the helpers: a server at time scale 10 with the test hooks (start, stop), the CLI
+            against a store (nx, ok), a fake node (fake), a wait (waitfor)
+scn.sh      the scenario, in parts, for a store richer than the builder's: tokens; scn_base
+            (tenants a and b, secrets, a gateway with a sign-in host, a domain, a backup
+            target, three pinned volumes, a workload with a mount and a secret, a members
+            route, a job); scn_files (declared files, one content shared by two workloads and
+            the same bytes in tenant b); scn_quota (tenant a's files quota just above what it
+            holds; release 11 and later); scn_mem (three workloads placed by declared memory);
+            scn_hold (a workload with a volume held as recovering); scn_signin (a sign-in
+            admitted by a code); and dump, which reads every object of every kind in root, a
+            and b, at the latest index or at --at N, one file per object, so two dumps can be
+            compared with diff -r
+frames.py   reads a --test-frames file session by session: each session's protocol and cluster
+            version, its kinds of frames, any key of protocol 16 found by a walk of every
+            frame's JSON and by a search of the raw text, and how files travel (inline or by
+            digest). With cmp, two sessions path by path: the welcome's paths that differ,
+            whether the first sets are the same bytes after the session and the set's version,
+            and for every set of B the paths where it differs from its nearest set of A
+a6.sh       attack 6. fake-b, which ran f1, f2 (declared files) and w2 and went silent under
+            release 11, comes back to the raised store held to 14, then to 15. The control is
+            the same two sessions against release 11 reopened on a copy of the stopped store,
+            with a copy of fake-b's state; a restart alone changes some things, and the
+            control separates them from the raise. It prints each workload's instance and
+            diagnosis under both, whether fake-b's instances kept identity, generation and
+            start, the decisions since fake-b returned, and frames.py's reading of each session
+            and of the two comparisons
+a7.sh       attack 7. cut_off: replace-now through every door on the raised store: plan,
+            apply, apply --recover, approve then apply --approval, a tenant's own token, a
+            batch with a good workload beside it, carried workloads edited with a mount and
+            without, held, with files, in the other tenant, a mount dropped and replace-now set
+            in one change, and values near the enum's. After each try it reads every
+            workload's revision and cut_off in both tenants, since the backups controller
+            writes on a timer on this store and the index cannot say nothing was written
+
+The work folder. a6.sh and a7.sh do not make their store: they run on a work folder that the
+check's setup made, and the setup's two scripts were not kept. What the setup did, in order,
+with release 11's binary as the server and release 12's binary as both fake nodes (a release
+12 fake node held below 16 decodes anything of 16 and records it):
+
+  1. tokens; a release 11 server on WORKDIR/main; its address kept in WORKDIR/addr
+  2. fake-a held to 15 (--protocol 10-15, --test-frames WORKDIR/frames.fake-a), fake-b held
+     to 14 (--protocol 10-14, --test-frames WORKDIR/frames.fake-b)
+  3. scn_base, scn_files, scn_quota, scn_mem; every workload placed
+  4. one backup of volumes hv and slow made; scn_hold; fake-a's backup-script set to say
+     nothing, so the next order stays in flight; scn_signin
+  5. fake-b killed with -9; R0117 open on what it ran
+  6. dump WORKDIR/before; the server stopped; WORKDIR/main copied to WORKDIR/store.r11.stopped
+  7. a release 12 server started on WORKDIR/main at the address in WORKDIR/addr, so fake-a
+     reconnects to it; "finalize written at index ..." in WORKDIR/main.out; the server left
+     running
+
+What a6.sh and a7.sh read there: token.owner, token.ten, token.fake-b, tokens,
+main/nextgen.addr (the raised store's running server), main.secrets.key, store.r11.stopped/,
+fake-b/ (fake-b's state, with instances.json), frames.fake-b. a6.sh writes ctl3, ctl3n,
+frames.ctl3 and frames.fake-b.r12 beside them and refuses to run if ctl3 exists, so it runs
+once on a folder. a6.sh brings fake-b back for 10 s at each protocol and stops it again; a7.sh
+needs no fake node. The check ran a6.sh, then a7.sh.
+
+The binaries:
+
+  NEXTGEN      release 12: a build of this tree (release.Version 12), cmd/nextgen
+  NEXTGEN_R11  release 11: a build of the commit "Release 11: the node stops a backup run whose
+               order was withdrawn", cmd/nextgen; only a6.sh needs it
+
+  NEXTGEN=BINARY WORKDIR=FOLDER bash verify/attack/s012check/a7.sh
+  NEXTGEN=BINARY NEXTGEN_R11=BINARY WORKDIR=FOLDER bash verify/attack/s012check/a6.sh
+  python3 -I verify/attack/s012check/frames.py FRAMES-FILE...
+  python3 -I verify/attack/s012check/frames.py cmp FILE-A I FILE-B J
+
+WORKDIR is a folder outside the tree. Every fake node's frame file and the server's output
+hold the test secrets' values and a sign-in code: test values, kept out of the tree. SCALE
+sets the time scale (10). Stop the release 12 server the setup left running (its pid is in
+WORKDIR/main.pid) and any fake node (WORKDIR/NAME.pid) after the last script.
+
+What held, in the check, on release 12 at slice S0 (before slice R):
+
+  a6.sh  at 14 and at 15, release 12 raised against release 11 reopened: the welcome differs
+         only in cluster_version and the session's counter, the first sets are the same bytes
+         after the session and the set's version, and no set of release 12 differs from its
+         nearest set of release 11 at any path. At 14 files go inline, at 15 by digest with
+         the same file_content frames. No key of protocol 16 in any session of either
+         release, by a walk or as text. fake-b's instances kept identity, generation and
+         start through the kill, the raise and both returns; R0117 ended "ready" when it came
+         back
+  a7.sh  every door refused: P0525 on a workload with no mount, P0108 on one with a mount,
+         P0105 on "Replace-now", "replace_now", "replace-now " and "", P0102 on 1 and
+         ["replace-now"]; null read as left out, and the workload reads stay. No workload
+         changed on any refused try, and a batch's good workload was not made. Allowed: a
+         carried workload put again with stay and nothing else is unchanged; one edited with
+         cut_off left out, and one with a mount edited with stay, read stay
+
+a7.sh was written before slice R, and its wanted codes are S0's. Since slice R, replace-now on
+a workload with no mount is accepted, so on release 12 as built the doors that want P0525
+print "!! WANTED P0525" and a changed workload; that is the slice working, not a break. The
+doors that want P0108 (a mount), P0105 and P0102 still apply. To use it on release 12 as
+built, turn its P0525 lines round: want the change accepted, and the workload placed again
+once its node's session expires.
+
+Moved, not run since the move. Since the move, only syntax has been checked: bash -n on each
+script and python3 -I -m py_compile on frames.py. The scripts differ from the check's in their
+first lines alone. The work folder comes from WORKDIR, not from an argument. lib.sh and scn.sh
+are found from the script's own folder. The binaries come from NEXTGEN and NEXTGEN_R11, not
+from fixed paths. frames.py is found beside a6.sh. Release 10's binary, which these four never
+used, is dropped.
+
+Not attacked: a real node, the agent, or any VM; a raw HTTP write by hand (the CLI's plan,
+apply and approve are the three write routes for a changes file, and each was driven); a
+tenant kind named workload; a session below 14 after the raise; a restore order or a store
+backup in flight; a store older than release 7. Each run was single.

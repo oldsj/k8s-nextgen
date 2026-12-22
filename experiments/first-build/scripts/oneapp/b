@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# b: the browser on the device, for the walk (plans/one-application.md, "Another device"). It stands
+# for a person's eyes and fingers and is not a step of the path: a person already has a browser.
+# scripts/oneapp/walk.sh copies it into a walk's work folder beside m.
+#
+#   ./b open URL          load a page; print its title, its address after redirects, and its text
+#   ./b text              load the page again and print the same
+#   ./b fill LABEL TEXT   type TEXT into the field with that label, placeholder or name
+#   ./b click TEXT        click the button or link with that text; print the page after it
+#   ./b shot              save a picture of the page on the device; print where
+#
+# One Chromium runs headless on the device with one profile, so cookies, the application's own
+# sign-in and the open page carry over from one ./b to the next, as in one browser window. Each
+# call is recorded in steps.tsv as m records a command, with "browser" for where it ran; its
+# output is kept in out/N.txt.
+#
+# The harness's own forms, not the walker's (walk.sh runs them):
+#   b --install          on the device, through ONEAPP_D_SSH: python3-venv from the distribution,
+#                        Playwright for Python at the pinned version in a venv at /opt/oneapp-b,
+#                        its Chromium with the libraries it needs, and b.py and fill.py (from
+#                        ONEAPP_SRC, else beside b) beside it. It adds
+#                        nothing a person's browser would not have: no certificate is trusted and
+#                        no hosts line is written.
+#   b --harness VERB...  a verb of b.py's that only the harness uses (signed-in, trace, wait-at, stop),
+#                        not recorded in steps.tsv
+#
+# m.env beside it names ONEAPP_D_SSH; with --install the environment may give it instead.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+PLAYWRIGHT=1.49.1 # pinned: the venv installs exactly this release from PyPI
+ONEAPP_D_SSH=${ONEAPP_D_SSH:-}
+# shellcheck disable=SC1091
+[ -f "$here/m.env" ] && . "$here/m.env"
+[ -n "$ONEAPP_D_SSH" ] || { echo "b: no ONEAPP_D_SSH (m.env or the environment)" >&2; exit 2; }
+# shellcheck disable=SC2086 # a command prefix, split on purpose
+onD() { $ONEAPP_D_SSH "$@"; }
+run_b() { # run_b ARGS...: b.py on the device, each argument passed whole
+	local q="" a
+	for a in "$@"; do q="$q $(printf '%q' "$a")"; done
+	onD "/opt/oneapp-b/venv/bin/python3 -I /opt/oneapp-b/b.py$q"
+}
+
+case ${1:-} in
+--install)
+	src=${ONEAPP_SRC:-$here}
+	[ -f "$src/b.py" ] && [ -f "$src/fill.py" ] || { echo "b --install: no b.py and fill.py in $src (ONEAPP_SRC, else beside b)" >&2; exit 1; }
+	onD "sudo -n install -d -m 755 /opt/oneapp-b && sudo -n chown \"\$(id -u):\$(id -g)\" /opt/oneapp-b" || { echo "b --install: the device does not answer with sudo -n" >&2; exit 1; }
+	onD "cat > /opt/oneapp-b/b.py" <"$src/b.py" || exit 1
+	onD "cat > /opt/oneapp-b/fill.py" <"$src/fill.py" || exit 1
+	onD "set -e
+		export DEBIAN_FRONTEND=noninteractive
+		sudo -n apt-get update -q >/opt/oneapp-b/apt.out 2>&1
+		sudo -n apt-get install -yq --no-install-recommends python3-venv >>/opt/oneapp-b/apt.out 2>&1
+		[ -x /opt/oneapp-b/venv/bin/python3 ] || python3 -m venv /opt/oneapp-b/venv
+		/opt/oneapp-b/venv/bin/pip install -q 'playwright==$PLAYWRIGHT' >/opt/oneapp-b/pip.out 2>&1
+		# --with-deps installs the libraries Chromium needs from the distribution, as root.
+		sudo -n /opt/oneapp-b/venv/bin/python3 -m playwright install-deps chromium >/opt/oneapp-b/deps.out 2>&1
+		/opt/oneapp-b/venv/bin/python3 -m playwright install chromium >/opt/oneapp-b/browser.out 2>&1
+		/opt/oneapp-b/venv/bin/python3 -I /opt/oneapp-b/b.py version" || { echo "b --install failed on the device; its logs are in /opt/oneapp-b there" >&2; exit 1; }
+	exit 0
+	;;
+--harness)
+	shift
+	run_b "$@"
+	exit $?
+	;;
+open | fill | click) [ $# -ge 2 ] || { echo "usage: ./b open URL | ./b fill LABEL TEXT | ./b click TEXT" >&2; exit 2; } ;;
+text | shot) ;;
+*)
+	echo "usage: ./b open URL | ./b text | ./b fill LABEL TEXT | ./b click TEXT | ./b shot" >&2
+	exit 2
+	;;
+esac
+[ "$1" = fill ] && [ $# -lt 3 ] && { echo "usage: ./b fill LABEL TEXT" >&2; exit 2; }
+
+now() {
+	if [ -n "${EPOCHREALTIME:-}" ]; then printf '%s\n' "${EPOCHREALTIME/,/.}" | cut -c1-14; else perl -MTime::HiRes=time -e 'printf "%.3f\n", time'; fi
+}
+esc() { printf '%s' "$1" | awk 'BEGIN { ORS = "" } { gsub(/\\/, "\\\\"); gsub(/\t/, "\\t"); if (NR > 1) print "\\n"; print }'; }
+mkdir -p "$here/out"
+[ -f "$here/steps.tsv" ] || printf '#n\tbegan\tended\twhere\texit\ttask\tcommand\n' >"$here/steps.tsv"
+n=$(($(grep -vc '^#' "$here/steps.tsv") + 1))
+task=$(cat "$here/.task" 2>/dev/null || echo 0)
+began=$(now)
+run_b "$@" 2>&1 | tee "$here/out/$n.txt"
+rc=${PIPESTATUS[0]}
+ended=$(now)
+line="b"
+for a in "$@"; do line="$line $(printf '%q' "$a")"; done
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$n" "$began" "$ended" browser "$rc" "$task" "$(esc "$line")" >>"$here/steps.tsv"
+exit "$rc"

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -36,6 +37,68 @@ type vols struct {
 	noGroup bool // the group was not there at the last try: logged once until it is
 
 	labelled map[ident.ID]string // the label last written or found on each volume, "name fs"; under op
+
+	retry    map[ident.ID]bool // a try again is pending for the volume (retryLater)
+	roomSaid map[ident.ID]bool // the volume's lack of room is logged, until it is made
+}
+
+// volRetry is how often the agent tries again to make a volume it cannot make yet: while its
+// group is not there (after a boot), and while the group has too little free room for it.
+const volRetry = 2 * time.Second
+
+// noRoomError is a volume to be made whose logical volume is not there, in a group with less
+// free room than its size: nothing is made, and the agent tries again every volRetry.
+type noRoomError struct {
+	vg         string
+	free, need int64
+}
+
+func (e *noRoomError) Error() string {
+	return fmt.Sprintf("no room to make it: the volume group %s has %d MiB free, and the volume needs %d MiB; nothing was made, and this node tries again every %s until there is room",
+		e.vg, e.free>>20, (e.need+1<<20-1)>>20, volRetry)
+}
+
+// roomFor is nil when the group has the room to make the volume x, else a *noRoomError. When
+// the free room cannot be read it is nil, and lvcreate says what is wrong.
+func (v *vols) roomFor(x nodeproto.Volume) error {
+	free, err := v.lvm.Free()
+	if err != nil || free >= x.SizeBytes {
+		return nil
+	}
+	return &noRoomError{vg: v.lvm.VG, free: free, need: x.SizeBytes}
+}
+
+// noRoom says whether err is a volume not made for lack of room: the check before (roomFor), or
+// lvcreate's own refusal, as when the room went to something else between the two or LVM's
+// rounding up to its extent took more than was free.
+func noRoom(err error) bool {
+	var nr *noRoomError
+	return errors.As(err, &nr) || err != nil && strings.Contains(err.Error(), "insufficient free space")
+}
+
+// retryLater tries again to make the volume id in volRetry, once at a time for each volume,
+// while the Assign holds it active and it is not made (plans/one-application.md, "Build log: R,
+// the check and its fix"). Without it a volume not made for lack of room was tried again only at
+// the next Assign that changed, or the agent's next start: a restore waited, its workloads held,
+// after room was made.
+func (v *vols) retryLater(id ident.ID) {
+	v.mu.Lock()
+	pending := v.retry[id]
+	v.retry[id] = true
+	v.mu.Unlock()
+	if pending {
+		return
+	}
+	time.AfterFunc(volRetry, func() {
+		v.mu.Lock()
+		delete(v.retry, id)
+		x, in := v.want[id]
+		made := v.state[id].state == "made"
+		v.mu.Unlock()
+		if in && x.State == "active" && !made {
+			v.ready(id)
+		}
+	})
 }
 
 type volState struct {
@@ -45,7 +108,8 @@ type volState struct {
 
 func newVols(ag *Agent) *vols {
 	v := &vols{ag: ag, lvm: volume.LVM{VG: ag.o.VolumeGroup}, want: map[ident.ID]nodeproto.Volume{},
-		state: map[ident.ID]volState{}, kick: make(chan struct{}, 1), labelled: map[ident.ID]string{}}
+		state: map[ident.ID]volState{}, kick: make(chan struct{}, 1), labelled: map[ident.ID]string{},
+		retry: map[ident.ID]bool{}, roomSaid: map[ident.ID]bool{}}
 	return v
 }
 
@@ -150,6 +214,9 @@ func (v *vols) record(id ident.ID, s volState) {
 	v.mu.Lock()
 	old := v.state[id]
 	v.state[id] = s
+	if s.state == "made" {
+		delete(v.roomSaid, id)
+	}
 	v.mu.Unlock()
 	if old != s {
 		v.ag.poke()
@@ -194,8 +261,19 @@ func (v *vols) ready(id ident.ID) (string, error) {
 	// been made from a backup: nothing else stands in for it.
 	marks, err := v.lvm.Marks(id.String())
 	restore := err == nil && create && x.Restore != nil && (!marks.Exists || marks.Restoring != "")
+	// A volume to be made whose logical volume is not there needs its size free in the group.
+	// Without it nothing is made, the target is not asked, and the agent tries again (retryLater).
+	var room error
+	if err == nil && create && !marks.Exists && v.lvm.VG != "" {
+		room = v.roomFor(x)
+	}
 	switch {
 	case err != nil:
+	case restore && room != nil:
+		// The restore is not begun. Its run says why, so the volume's backup record and the
+		// wait of `volume restore` carry the words.
+		err = room
+		v.ag.restoreSet(nodeproto.BackupRun{Volume: id, Run: x.Restore.Run, Order: "restore", State: "failed", Error: room.Error()})
 	case restore:
 		var data string
 		if data, err = v.restoreReady(x); err == nil {
@@ -230,6 +308,8 @@ func (v *vols) ready(id ident.ID) (string, error) {
 			v.ag.logf("volume %s (%s): adopted %s by leave of --adopt-volume: old identity %s, new identity %s, filesystem %s",
 				x.Name, id, got.Path(), got.ID, id, got.FSUUID)
 			create, uuid = false, got.FSUUID // from here the existing path: mounted as it is, never formatted
+		} else if err == nil && room != nil {
+			err = room
 		}
 	}
 	var dev string
@@ -278,12 +358,28 @@ func (v *vols) ready(id ident.ID) (string, error) {
 		if first {
 			v.ag.logf("volume %s (%s): waiting: %v", x.Name, id, err)
 		}
-		time.AfterFunc(2*time.Second, func() {
+		time.AfterFunc(volRetry, func() {
 			select {
 			case v.kick <- struct{}{}:
 			default:
 			}
 		})
+		return "", err
+	}
+	if noRoom(err) {
+		var nr *noRoomError
+		if !errors.As(err, &nr) {
+			err = fmt.Errorf("%v; this node tries again every %s until there is room", err, volRetry)
+		}
+		v.mu.Lock()
+		said := v.roomSaid[id]
+		v.roomSaid[id] = true
+		v.mu.Unlock()
+		if !said {
+			v.ag.logf("volume %s (%s): waiting: %v", x.Name, id, err)
+		}
+		v.record(id, volState{state: "missing", err: err.Error()})
+		v.retryLater(id)
 		return "", err
 	}
 	v.ag.logf("volume %s (%s): %v", x.Name, id, err)

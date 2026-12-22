@@ -222,7 +222,68 @@ func Secret(args []string) int {
 	if rep.Result != nil {
 		PrintResult(Out, *rep.Result)
 	}
+	printSecretEnd(Out, verb, rep, *planOnly)
 	return ExitOK
+}
+
+// printSecretEnd ends a command that writes a version, or moves workloads to one, with what a
+// person looks for after it (plans/one-application.md, slice C): each workload that restarted and
+// the version it now runs, each other object that moved, and each earlier version that the
+// change left behind, which is kept, with the command that destroys it. With --plan it says the
+// same in the conditional and that nothing was written. It never prints a value.
+func printSecretEnd(w io.Writer, verb string, rep secrets.Reply, planOnly bool) {
+	if verb == "destroy" {
+		return
+	}
+	sp := rep.Plan.Secret
+	restarted, moved, now := "restarted", "moved", "now runs"
+	if planOnly {
+		restarted, moved, now = "would restart", "would move", "would run"
+	}
+	if sp != nil {
+		for _, m := range sp.Moves {
+			if m.Kind == "workload" {
+				fmt.Fprintf(w, "%s: workload %s, which %s version %d of secret %s\n", restarted, m.Name, now, m.To, rep.Secret)
+			} else {
+				fmt.Fprintf(w, "%s: %s %s, which %s version %d of secret %s\n", moved, m.Kind, m.Name, now, m.To, rep.Secret)
+			}
+		}
+	}
+	kept, destroys, nothing := "kept", "destroys", "nothing runs it now"
+	if planOnly {
+		kept, destroys, nothing = "would be kept", "would destroy", "nothing would run it then"
+	}
+	left := map[int64]bool{}
+	var olds []int64
+	if sp != nil {
+		for _, m := range sp.Moves {
+			if m.From > 0 && m.From != m.To && !left[m.From] {
+				left[m.From] = true
+				olds = append(olds, m.From)
+			}
+		}
+	}
+	for _, v := range olds {
+		var still []string
+		for _, s := range sp.Stays {
+			if s.Version == v {
+				still = append(still, s.Kind+" "+s.Name)
+			}
+		}
+		if len(still) > 0 {
+			fmt.Fprintf(w, "%s: version %d of secret %s, with its value: %s still runs it\n", kept, v, rep.Secret, strings.Join(still, ", "))
+			continue
+		}
+		fmt.Fprintf(w, "%s: version %d of secret %s, with its value; %s. nextgen secret destroy %s --version %d --tenant %s %s its value\n",
+			kept, v, rep.Secret, nothing, rep.Secret, v, rep.Tenant, destroys)
+	}
+	if len(olds) == 0 && rep.Version > 1 && verb != "roll" {
+		fmt.Fprintf(w, "%s: the earlier versions of secret %s, each with its value. nextgen secret show %s --tenant %s lists them; nextgen secret destroy %s --version N --tenant %s destroys one that nothing runs\n",
+			kept, rep.Secret, rep.Secret, rep.Tenant, rep.Secret, rep.Tenant)
+	}
+	if planOnly {
+		fmt.Fprintln(w, "nothing was written: this is the plan; the same command without --plan does it")
+	}
 }
 
 func generatedNote(rep secrets.Reply) string {

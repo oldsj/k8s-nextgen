@@ -1,0 +1,103 @@
+# The concepts a walker may meet (plans/one-application.md, "What is counted", Concepts). One term a
+# line; score.py finds each as a whole word, any case, in what the walker typed (a declaration
+# written by a heredoc included) and counts it once, in the task that first holds it.
+#
+# Made by hand on 12 December 2026 from three sources: CONTEXT.md's terms that name something a
+# person of the walk could type or declare (terms of the store's internals, of nested clusters, of
+# deferred subsystems, and those whose word is too common to tell apart, such as Object, Source,
+# Mark, Move, Position, Output, Device and Release, are left out); the seed's kinds
+# (internal/kinds/seed.go); and the words of nextgen's usage text and of the declaration's fields
+# the walk can need. A term written with a space or a hyphen is matched as written.
+
+# CONTEXT.md
+changeset
+outcome
+diagnosis
+tenant
+workload
+volume
+pinned volume
+backup target
+good backup
+route
+sign-in
+admit
+sign-in host
+cluster's own domain
+secret
+hold
+job
+instance
+node
+gateway
+domain
+cluster authority
+drain
+placement generation
+lifecycle
+declared file
+change effect
+canonical diff
+request ID
+read point
+bundle
+
+# kinds
+backup_target
+volume_backup
+sign_in
+certificate
+volume_node
+placement
+identity_provider
+file_content
+
+# command words
+apply
+plan
+explain
+view
+logs
+status
+authority
+types
+delete
+get
+list
+reveal
+generate
+import
+roll
+destroy
+token
+backup
+what-if
+waits
+usage
+decisions
+changesets
+referrers
+--wait
+--at
+--field
+
+# declaration fields
+calls
+mounts
+secrets
+secret_versions
+ready_within
+stop_grace
+isolation
+user
+env
+ports
+from_backup
+backup_every
+backup_keep
+pinned
+cut_off
+who
+where
+image_digest
+ref

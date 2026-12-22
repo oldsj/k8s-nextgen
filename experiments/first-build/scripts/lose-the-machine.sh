@@ -36,7 +36,9 @@
 # `backup list`, `backup continue`, `apply --recover`, get volume_backup's fields, the agent's
 # journal lines "backup run R of home/pg-data: started" and "...: done: backup ID", the writer's
 # "ack N" lines in its instance's log, and the server's test hooks NEXTGEN_BACKUP_PERIOD and
-# NEXTGEN_STORE_BACKUP_PERIOD (one minute here, as backup_every says).
+# NEXTGEN_STORE_BACKUP_PERIOD (one minute here, as backup_every says). D.14a and D.14b (added,
+# "Build log: losefix") turn B's store backup on as A's was and start its unit by hand: before
+# backup continue it must send nothing to the store's repository A wrote, and after it, send.
 #
 # LOSE_TEST_BREAK=nohold names the writer to --run as well, so it is not held: D.11 must fail.
 set -u
@@ -197,6 +199,12 @@ list)
 	;;
 # count KEYFILE: "N NEWEST" for pg-data at the target.
 count) "$0" list "$1" | sed -n 's|^volume root/home/pg-data: \([0-9]*\) backups, the newest \([0-9a-f]*\) .*|\1 \2|p; s|^volume root/home/pg-data: no backups.*|0 none|p' | head -1 ;;
+# scount KEYFILE: "N NEWEST TAGS" for the store's own repository at the target.
+scount)
+	l=$("$0" list "$1")
+	n=$(printf '%s\n' "$l" | sed -n "s|^the store's own: \([0-9]*\) backups, the newest \([0-9a-f]*\) .*|\1 \2|p" | head -1)
+	printf '%s %s\n' "$n" "$(printf '%s\n' "$l" | awk -v id="${n#* }" '$1 == id { sub(/.*tags=/, ""); print; exit }')"
+	;;
 # journal: the agent's lines of backup runs, with this machine's time.
 journal) journalctl -u nextgen-agent -o short-unix --no-pager 2>/dev/null | grep -E 'backup run |restore run ' ;;
 # destroy: what a script may do to a machine: every unit of this run stopped, the installation
@@ -712,6 +720,46 @@ say "   the plan of the lift: $LPLAN"
 say "PASS D.13 the plan of the lift names the writer; after the lift it signs in with the adopted password and goes on from K+1 (\"writer: from $FROM\", then ack $A1)"
 
 # ======================================================================================
+step "D.14a before backup continue: the store's own backup, pushed by its unit, is refused, and the store's repository keeps its count"
+# B's store backup turned on as A's was: the same repository, credential and authority. Its timer
+# is stopped first, so that only the runs started here push.
+OUT=$(onB 2>&1 <<EOF
+set -e
+systemctl stop nextgen-backup.timer
+install -m 600 $RD/cred /etc/nextgen/backup.cred
+install -m 644 $RD/ca.pem /etc/nextgen/backup-ca.pem
+printf 'NEXTGEN_BACKUP_TARGET=\nNEXTGEN_BACKUP_REPO=%s\nNEXTGEN_BACKUP_CREDENTIAL=/etc/nextgen/backup.cred\nNEXTGEN_BACKUP_CA=/etc/nextgen/backup-ca.pem\n' "$STORE_REPO" >/etc/nextgen/backup.env
+chmod 600 /etc/nextgen/backup.env
+echo written
+EOF
+)
+need written "turning B's store backup on"
+read -r SN0 SB0 ST0 <<EOF
+$(hB scount $RD/recovery.key)
+EOF
+[ -n "$SB0" ] && [ "$SN0" -ge 1 ] 2>/dev/null || fail "the store's repository: $SN0 backups, newest $SB0"
+r=$(hB diag pg-data $T R0308)
+SAID=$(say "$r" | cut -d' ' -f3- | python3 -I -c 'import json, sys; print(json.loads(sys.stdin.read()).get("store", ""))')
+case $ST0 in *"store=$SAID"*) ;; *) fail "the store's newest backup $SB0 is not tagged with A's store $SAID: $ST0" ;; esac
+S14=$(hB now)
+S14=${S14%%.*}
+sshB "sudo -n systemctl start nextgen-backup.service" >/dev/null 2>&1 && fail "B's store backup unit ended well before backup continue"
+OUT=$(sshB "sudo -n journalctl -u nextgen-backup.service --since @$S14 --no-pager -o cat" 2>&1)
+need "nothing was sent" "B's store backup unit"
+need "was written by store $SAID" "B's store backup unit"
+need "nextgen backup continue --store $SAID" "B's store backup unit"
+REFUSAL=$(say "$OUT" | grep -m1 'nothing was sent' | sed 's/^.*the backup did not leave the machine: //' | cut -c1-240)
+OUT=$(sshB "sudo -n cat /var/lib/nextgen/server/backup.last" 2>&1)
+need '"ok":false' "B's backup.last"
+need "was written by store $SAID" "B's backup.last"
+read -r SN1 SB1 ST1 <<EOF
+$(hB scount $RD/recovery.key)
+EOF
+[ "$SN1" = "$SN0" ] && [ "$SB1" = "$SB0" ] || fail "the store's repository went from $SN0 backups (newest $SB0) to $SN1 (newest $SB1): B's store wrote into A's store repository"
+say "   the unit's line: $REFUSAL"
+say "PASS D.14a before backup continue: the store's own backup, pushed by its unit, is refused, and the store's repository keeps its count ($SN0 backups, the newest ${SB0:0:8} tagged A's store $SAID, before and after; backup.last on B says not ok, with the line)"
+
+# ======================================================================================
 step "D.14 backup continue: before it [other-writer] was open and nothing was sent"
 r=$(hB diag pg-data $T R0308)
 case $r in "open "*) ;; *) fail "R0308 is not open on pg-data before backup continue: $r" ;; esac
@@ -735,6 +783,24 @@ say "   before: R0308 open, naming store $AID; the target held ${C0%% *} backups
 say "PASS D.14 backup continue: B's first backup is good; before it, [other-writer] was open and nothing was sent (B's backup ${NB:0:12}...; R0308 ${r%% *}; the target now holds ${C1%% *})"
 
 # ======================================================================================
+step "D.14b after backup continue: the store's own backup is good, tagged with B's store, and the count goes up by one"
+S14=$(hB now)
+S14=${S14%%.*}
+sshB "sudo -n systemctl start nextgen-backup.service" >/dev/null 2>&1 || fail "B's store backup unit failed after backup continue: $(sshB "sudo -n journalctl -u nextgen-backup.service --since @$S14 --no-pager -o cat" 2>&1 | tail -3)"
+OUT=$(sshB "sudo -n journalctl -u nextgen-backup.service --since @$S14 --no-pager -o cat" 2>&1)
+need "pushed backup" "B's store backup unit"
+BSTORE=$(say "$OUT" | sed -n 's/.*; tagged store \([0-9a-f-]*\);.*/\1/p' | head -1)
+[ -n "$BSTORE" ] && [ "$BSTORE" != "$SAID" ] || fail "the push names store \"$BSTORE\"; A's is $SAID"
+read -r SN2 SB2 ST2 <<EOF
+$(hB scount $RD/recovery.key)
+EOF
+[ "$SN2" = $((SN0 + 1)) ] || fail "the store's repository holds $SN2 backups after backup continue, $SN0 before"
+case $ST2 in *"store=$BSTORE"*) ;; *) fail "the store's newest backup $SB2 is not tagged with B's store $BSTORE: $ST2" ;; esac
+OUT=$(sshB "sudo -n cat /var/lib/nextgen/server/backup.last" 2>&1)
+need '"ok":true' "B's backup.last"
+say "PASS D.14b after backup continue: the store's own backup is good, tagged with B's store, and the count goes up by one ($SN0 to $SN2; the newest ${SB2:0:8} tagged store $BSTORE, A's was $SAID; backup.last on B says ok)"
+
+# ======================================================================================
 step "D.15 the time to recover"
 P1=$(sed -n 's/^   step 1 took \([0-9.]*\) s/\1/p' "$WORK/restore-fresh.out")
 P2=$(sed -n 's/^   step 2 took \([0-9.]*\) s/\1/p' "$WORK/restore-fresh.out")
@@ -750,4 +816,4 @@ say "PASS D.15 the time to recover, from the install's first line to the writer'
 STEP=end
 PASSED=1
 say ""
-say "lose-the-machine.sh: $([ "$MODE" = all ] && say "D.0 to D.15" || say "D.1 to D.15") passed. A was destroyed; B holds the restored cluster, the target and the volume group $VG: give it back fresh"
+say "lose-the-machine.sh: $([ "$MODE" = all ] && say "D.0 to D.15" || say "D.1 to D.15") passed, with D.14a and D.14b. A was destroyed; B holds the restored cluster, the target and the volume group $VG: give it back fresh"

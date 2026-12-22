@@ -1,12 +1,14 @@
 """Score a measurement's steps.tsv against the getting-started page (plans/first-fifteen-minutes.md,
-decision 15). Run by scripts/first/measure.sh as: python3 -I score.py PAGE WORK
+decision 15). Run by scripts/first/measure.sh as: python3 -I score.py PAGE WORK [SECTION]
 
 It reads only the page, WORK/steps.tsv, WORK/out/N.txt and WORK/stuck.txt, and prints one line per
 step with what it counted, then "key value" lines measure.sh reads. The rules, each from the log alone:
 
 - A step is one line of steps.tsv: one command typed through ./m.
 - The page's commands are the lines of its ```sh blocks above "<!-- end of the path", a heredoc
-  joined with its body into one command. "<!-- placeholders: A B -->" names the words that stand
+  joined with its body into one command. With SECTION, the text of a heading "## SECTION", they
+  are the lines of the ```sh blocks from that heading to "<!-- end of the section", or to the next
+  "## " heading when there is no such marker (plans/second-node.md, decision 7). "<!-- placeholders: A B -->" names the words that stand
   for a value the reader puts in (ADDRESS).
 - A command matches the page when, with every run of white space made one space, it equals a
   page command, a placeholder standing for any run of characters with no space, quote or bracket.
@@ -33,9 +35,26 @@ def norm(s):
     return " ".join(s.split())
 
 
-def page_commands(text):
-    end = text.find("<!-- end of the path")
-    path = text if end < 0 else text[:end]
+def section(text, name):
+    m = re.search(r"^## " + re.escape(name) + r"[ \t]*$", text, re.M)
+    if not m:
+        sys.exit("score.py: no heading \"## %s\" on the page" % name)
+    rest = text[m.end():]
+    end = len(rest)
+    marker = rest.find("<!-- end of the section")
+    heading = re.search(r"^## ", rest, re.M)
+    for i in (marker, heading.start() if heading else -1):
+        if 0 <= i < end:
+            end = i
+    return rest[:end]
+
+
+def page_commands(text, name=None):
+    if name:
+        path = section(text, name)
+    else:
+        end = text.find("<!-- end of the path")
+        path = text if end < 0 else text[:end]
     m = re.search(r"<!--\s*placeholders:([^>]*)-->", text)
     ph = m.group(1).split() if m else []
     cmds = []
@@ -97,7 +116,7 @@ WRITES = re.compile(r"(?<![0-9&>])>>?\s*(?!/dev/null|&)[^\s|&;]|\btee\b|^\s*(?:s
 def main():
     page, work = sys.argv[1], sys.argv[2]
     text = open(page).read()
-    cmds, ph = page_commands(text)
+    cmds, ph = page_commands(text, sys.argv[3] if len(sys.argv) > 3 else None)
     pats = [(c, pattern(c, ph)) for c in cmds]
     install = [p for c, p in pats if norm(c) == "sudo ./nextgen/install"]
     reboot = [p for c, p in pats if norm(c) == "sudo reboot"]

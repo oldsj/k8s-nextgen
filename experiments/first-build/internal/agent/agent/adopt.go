@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/oldsj/k8s-nextgen/internal/agent/netns"
+	"github.com/oldsj/k8s-nextgen/internal/agent/nodepath"
 	"github.com/oldsj/k8s-nextgen/internal/agent/sandbox"
 	"github.com/oldsj/k8s-nextgen/internal/agent/state"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
@@ -223,6 +224,16 @@ func Clean(runsc string) int {
 			n++
 			fmt.Printf("turned %s forwarding off, as the agent had turned it on\n", f.name)
 		}
+	}
+	// The path between nodes: the device first, then its table (N0-i); the key stays with the
+	// state directory, as the node's key does.
+	removed, _, err := nodepath.Remove("")
+	for _, r := range removed {
+		n++
+		fmt.Println("removed", r)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "nextgen agent clean:", err)
 	}
 	if netns.RemoveTable() {
 		n++

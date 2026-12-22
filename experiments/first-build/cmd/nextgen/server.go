@@ -162,11 +162,21 @@ func server(args []string) error {
 	clock := runclock.StartWith(t.PauseTick, t.PauseThreshold)
 	defer clock.Stop()
 	o.Clock = clock
+	// The stop signals are caught before the store opens, which takes its clean-stop marker:
+	// a stop from then on, however soon after the start, closes the store and writes it again.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	s, err := store.Open(*dir, o)
 	if err != nil {
 		return err
 	}
-	defer s.Close()
+	// A close that cannot write the marker is said, so a stop that leaves none is not silent;
+	// the next start then rebuilds the database from the log snapshot and the log.
+	defer func() {
+		if err := s.Close(); err != nil {
+			fmt.Fprintf(os.Stderr, "nextgen server: the store did not stop cleanly, so its next start rebuilds the database: %v\n", err)
+		}
+	}()
 	st := s.Status()
 	fig := figures(st)
 	fmt.Printf("member %v leads at term %v; voters %v; log %v..%v; applied %v\n",
@@ -226,8 +236,6 @@ func server(args []string) error {
 
 	q := fairq.New(fairq.Options{MaxWaiting: *fairWaiting})
 	adm := admission.New(s, q, admission.Options{SchemaBudget: *schemaBudget, TenantBudget: *tenantBudget, Budget: store.ScanBudget, CommitDeadline: *commitDeadline})
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	seeded, err := adm.Run(ctx)
 	if err != nil {
 		return err

@@ -27,7 +27,7 @@ An object that records what is happening, written by the system and referring to
 _Avoid_: Status, actual state
 
 **Decision**:
-An object a controller writes to record a choice it made about a declared object, such as which node an instance runs on or how many instances there are. Instances, outcomes and the start and end of each diagnosis are decisions. Decisions pass the same admission as changesets.
+An object a controller writes to record a choice it made about a declared object, such as which node an instance runs on or how many instances there are. Instances, outcomes and the start and end of each diagnosis are decisions. Decisions pass the same admission as changesets. A decision may name objects it was decided from, each at the revision read, and is refused as stale when one has changed by its commit. A decision's reason carries no figure that depends on another tenant's workloads.
 _Avoid_: Status, assignment, binding
 
 **Reference**:
@@ -79,7 +79,7 @@ A pass every hour, on `nextgen audit` and at the end of every test run, that inv
 _Avoid_: Resync, relist, periodic reconcile
 
 **What-if**:
-What the controllers would decide at once under a stated hypothesis, such as a node falling silent or rebooting, or the node a volume is fixed on reporting it missing, from their own functions evaluated twice, with the observations as they are and with the hypothesis laid over them, at one reading of the clock. Only the answers that differ are its consequences. It is never written and spends no decision budget, and what it cannot derive it calls not predicted. Asked with a token below the root, it answers about the token's tenants only.
+What the controllers would decide at once under a stated hypothesis, such as a node falling silent, answered with the node's session taken as expired, or rebooting, or the node a volume is fixed on reporting it missing, from their own functions evaluated twice, with the observations as they are and with the hypothesis laid over them, at one reading of the clock. Only the answers that differ are its consequences. It is never written and spends no decision budget, and what it cannot derive it calls not predicted. Asked with a token below the root, it answers about the token's tenants only.
 _Avoid_: Simulation, dry run, forecast, plan (that is a changeset's evaluation)
 
 **Quiescent**:
@@ -115,7 +115,7 @@ A role given to an actor on a tenant, inherited by the tenant's children. A gran
 _Avoid_: Binding, permission
 
 **Credential file**:
-A file, mode 0600, that holds one token and the one server it is for, the server's URL and its authority's pin, written by `token add --out`, with the token's expiry. The command-line tool finds it by itself, refuses it once expired, and sends its token to no other server.
+A file, mode 0600, that holds one token and the one server it is for, the server's URL and its authority's pin, written by `token add --out`, with the token's expiry. A node's file also names the node, the architecture, and the time by which it must first enrol. The command-line tool finds it by itself, refuses it once expired, and sends its token to no other server.
 _Avoid_: Kubeconfig, context (one file is for one server; there is no list), token file (that is the control plane's list of tokens)
 
 **Identity**:
@@ -157,7 +157,7 @@ _Avoid_: Attestation, approval, sign-off, health report
 ### Tenancy
 
 **Tenant**:
-A point in a tree of tenants that owns objects, quota and policy. Names are unique within a tenant. In the first build its quota is `memory`, a quota in bytes, where 0 is none, set by whoever writes the tenant's object.
+A point in a tree of tenants that owns objects, quota and policy. Names are unique within a tenant. In the first build its quotas are `memory`, a quota in bytes, where 0 is none, and `files`, the bytes of the file contents it holds, 64 MiB unless set and at most 1 GiB, each set by whoever writes the tenant's object.
 _Avoid_: Namespace, project, account, organization
 
 **Control-plane quota**:
@@ -235,8 +235,16 @@ A workload's state of being kept stopped, with its volumes in place, while its d
 _Avoid_: Pause, suspend, scale to zero, cordon, sleep
 
 **Declared file**:
-A file a workload declares by path, content, mode and owner. It belongs to the workload's revision and the placement copies it; the node writes it where only root reaches and binds it read-only at its path in every instance, so an instance cannot change it. A change to one is a restart.
+A file a workload declares by path, content, mode and owner. It belongs to the workload's revision. Its content is held once in the tenant, as a file content, and the placement copies the file's path, mode, owner, size and a reference to that content. The node writes it where only root reaches and binds it read-only at its path in every instance, so an instance cannot change it. A change to one is a restart.
 _Avoid_: ConfigMap, config volume, mounted file (a mount is a volume's)
+
+**File content**:
+The bytes of a declared file, held as an object of their own in the tenant of the workload that declares them, once for each distinct content, and named by their SHA-256. A declared file refers to it. It is never shared, found or counted across a tenant's line: another tenant that declares the same bytes holds its own. Only the turn writes one, from a workload's declaration, and it removes one in the entry that drops its last use by a live workload; a person neither writes nor deletes one. A tenant's files quota bounds the bytes of the contents it holds. A node is given a content only for an instance placed on it.
+_Avoid_: Blob, artifact (an artifact is large data in the artifact registry)
+
+**Node's copy**:
+The file contents a node holds, one folder for each tenant that only root reaches, each content named by its SHA-256. The node checks a content's bytes against its digest and size before it writes them, and keeps a content only while an instance of its assignment set uses it.
+_Avoid_: Cache (it is never shared across tenants and holds only what the set uses)
 
 **Gang**:
 A set of instances that are placed all together or not at all.
@@ -306,7 +314,7 @@ A tunnel to an outside VPN provider that carries all the outbound traffic, name 
 _Avoid_: Egress gateway, VPN sidecar, proxy
 
 **Cut-off behavior**:
-When the control plane replaces an instance on a node it cannot reach: Stay, Replace after lease or Replace now. The cut-off instance itself keeps running in every case.
+When the control plane replaces an instance on a node it cannot reach: Stay, Replace after lease or Replace now, as a workload's `cut_off` declares. Replace now is declared, never inferred: a workload with no volume that says nothing is Stay. The cut-off instance itself keeps running in every case. The first build has Stay and Replace now, Replace now only for a workload with no mount; with nothing to fence, two copies run while a cut-off node stays up.
 _Avoid_: Toleration, eviction timeout, partition policy
 
 **Lease**:
@@ -325,8 +333,12 @@ _Avoid_: Agent ID, boot ID
 A node's private key, made on the node and never leaving it. The node proves it in every session, and removing the node discards it.
 _Avoid_: Node certificate, join token, bootstrap token
 
+**Peer**:
+Another node that a node is told of for the encrypted path between nodes, with its mesh key (not its node key), its endpoint, its node address and the addresses of the instances there that this node may exchange packets with. A node is told only the peers its own placements need: a call, a caller, or a route whose gateway or backend is on that node. Not Peering, which is between clusters.
+_Avoid_: Neighbor, mesh member
+
 **Cluster authority**:
-The cluster's own certificate authority. Its key is derived from the secrets root key, and it signs the control plane's certificate, which nodes and tools pin. The route authority is a second key derived the same way. Its root vouches only for names under the cluster's own domain, and it signs the certificates of routes that say `certificate: "cluster"`.
+The cluster's own certificate authority. Its key is derived from the secrets root key, and it signs the control plane's certificate, which nodes and tools pin. In the design it also certifies each node key, for the TLS connection between two nodes from which the mesh takes its preshared key; that is not built. The route authority is a second key derived the same way. Its root vouches only for names under the cluster's own domain, and it signs the certificates of routes that say `certificate: "cluster"`.
 _Avoid_: CA, cluster CA, root CA
 
 **Supervisor**:
@@ -350,11 +362,11 @@ A numbered shape of the node protocol, with a pinned schema. A node and the cont
 _Avoid_: Schema hash
 
 **Assignment set**:
-What one node is told to run: every instance placed on it, with what each needs from the control plane, its declared files among them. It is sent whole when a session opens and as changes after, and always fits in one frame. It is derived from the placements and is not a decision.
+What one node is told to run: every instance placed on it, with what each needs from the control plane. A declared file is in it by its digest and size, and the node asks for a content it lacks. It is sent whole when a session opens and as changes after, and always fits in one frame. It is derived from the placements and is not a decision.
 _Avoid_: Assignment on its own (the placement is the decision), pod spec, desired state
 
 **Frame**:
-One message of the node protocol, at most 4 MiB. A node's whole assignment set travels in one, which bounds the declared files a node can carry, about 3 MiB as base64.
+One message of the node protocol, at most 4 MiB. A node's whole assignment set travels in one. A node below protocol version 15 is sent declared files' bytes inside the set, which bounds what it can carry to about 3 MiB as base64; at 15 a file travels by its digest, and each content in a message of its own.
 _Avoid_: Packet, chunk, page (that is a list's)
 
 **Withheld**:
@@ -414,7 +426,7 @@ The node's record, written on a volume it made ready, of the tenant path and nam
 _Avoid_: Tag, except when quoting LVM; label on its own
 
 **Backup target**:
-Where the cluster sends volumes' backups and the store's own. A cluster has one, named `default`, in the root tenant: a restic REST server, written by a credential that cannot delete. Each volume has its own repository there, under its own key. Each backup is tagged with the store that ordered it, and one store writes a repository.
+Where the cluster sends volumes' backups and the store's own. A cluster has one, named `default`, in the root tenant: a restic REST server, written by a credential that cannot delete. Each volume has its own repository there, under its own key. Each backup, the store's own included, is tagged with the store that ordered it, and one store writes a repository.
 _Avoid_: Backup location, repository (the restic word for what is at the target)
 
 **Carries on from**:
@@ -424,6 +436,10 @@ _Avoid_: Takeover, owner
 **Good backup**:
 A backup the target lists by its identifier after the run, not one that was restored. A volume's schedule counts from its newest good backup.
 _Avoid_: Successful backup, verified backup (nothing restored it)
+
+**Backup set**:
+The volumes of one tenant whose workloads are joined by declared calls, in either direction. On one node its members are backed up together at one instant, at the shortest period among them, and each backup carries one time and one set identifier. A person declares nothing to make a set: the calls do, and the control plane works it out each time it is needed. A set whose members are on two nodes is backed up in parts, one instant on each node. A restore takes a set from one instant, or its plan says it does not.
+_Avoid_: Consistency group, application backup, snapshot group
 
 **Shared volume**:
 A volume mounted by many instances at once. It exists on its own: the cluster attaches it and never creates or deletes it.
@@ -506,7 +522,7 @@ A plan's prediction that a change will not work as things stand, which does not 
 _Avoid_: Lint, advisory
 
 **Finalize**:
-The changeset that records a new cluster version once every control-plane member runs the new release, carrying the release's own changes to its kinds and its controllers' declarations in one log entry, after which rolling back to the previous release is refused. A member halted on an older release blocks it.
+The changeset that records a new cluster version once every control-plane member runs the new release, carrying the release's own changes to its kinds and its controllers' declarations in one log entry, after which rolling back to the previous release is refused. A member halted on an older release blocks it, and a release's applier halts at a finalize entry above its release.
 _Avoid_: Commit, activate, complete upgrade
 
 **Release**:
@@ -528,6 +544,10 @@ _Avoid_: Import (that is from an env file), restore (that brings back a whole st
 **Switch**:
 The log entry that makes a large migration's new kind revision current, after its rows were written in chunks. Admission holds new writes to that kind for the moment of the switch.
 _Avoid_: Cutover, flip
+
+**Ask**:
+A person's request for an action that changes no declared state, such as `nextgen backup now`. The control plane holds it in memory until the command stops waiting, a controller reads it as it reads a node's report, and a restart loses it. It is not a changeset and is not in history. The store's own backup is asked for through a file beside the store instead.
+_Avoid_: Job, request object, one-shot changeset
 
 **Request ID**:
 An identifier an actor attaches to an apply, so that a retry gets the stored reply instead of applying twice. The operation is part of the request's content, so one ID cannot answer both an apply and an approve. Request IDs are ordered per actor, and a retry whose stored reply has expired is answered as expired.

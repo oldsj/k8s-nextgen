@@ -41,6 +41,10 @@ var namedReads = []Read{
 	// (plans/release-10-shapes.md).
 	{"sign_in", 0, "", "plan's refusal of a write (P0408); the admit path (plans/first-fifteen-minutes.md, slice 7)"},
 	{"backup_target", 0, "", "plan's backup target checks; controller:backups (plans/lose-the-machine.md, L1)"},
+	// Release 11's declared kind is the release's as a whole: a content object is written and
+	// removed only by the turn, and read whole by plan, view and the node's assignment
+	// (plans/release-11.md, decisions 4 to 7).
+	{"file_content", 0, "", "plan's refusal of a person's write (P0409); the turn's files (plans/release-11.md, F1); the node's files (F2)"},
 }
 
 // ReadField is a declared kind's field that this release reads: the only way its code may read one.
@@ -57,7 +61,7 @@ var (
 	WorkloadImage       = reads("workload", "image", "runtime spec compare")
 	WorkloadCommand     = reads("workload", "command", "runtime spec compare")
 	WorkloadPorts       = reads("workload", "ports", "the node's address table; R0105")
-	WorkloadCalls       = reads("workload", "calls", "the node's list of peers; R0107")
+	WorkloadCalls       = reads("workload", "calls", "the node's list of peers; R0107; controller:backups, a volume's backup set (release 13, T1); R0119 (D)")
 	WorkloadOutside     = reads("workload", "outside", "plan's outside checks; the node's allow set and resolver (C5)")
 	WorkloadIsolation   = reads("workload", "isolation", "the runtime class choice")
 	WorkloadLifecycle   = reads("workload", "lifecycle", "the instance derivation")
@@ -65,20 +69,22 @@ var (
 	WorkloadReadyWithin = reads("workload", "ready_within", "R0105 and R0107; the node's assignment")
 	WorkloadEnv         = reads("workload", "env", "runtime spec compare")
 	WorkloadStopGrace   = reads("workload", "stop_grace", "the node's assignment")
-	WorkloadMounts      = reads("workload", "mounts", "placement on a pinned volume's node; the node's assignment")
+	WorkloadMounts      = reads("workload", "mounts", "placement on a pinned volume's node; the node's assignment; controller:backups, a volume's backup set (release 13, T1)")
 	WorkloadSecrets     = reads("workload", "secrets", "plan's secret checks; the node's assignment")
 	WorkloadSecretVers  = reads("workload", "secret_versions", "plan's secret checks; the node's assignment")
 	WorkloadUser        = reads("workload", "user", "the process's uid and gid; plan's line on a pinned volume's owner")
 	WorkloadFiles       = reads("workload", "files", "plan's file checks and lines; the node's assignment (plans/home-cluster.md, 1.2)")
-	WorkloadHold        = reads("workload", "hold", "controller:instances, which stops a held workload's instance; R0113; the node's assignment set; plan's line on a lift")
+	WorkloadHold        = reads("workload", "hold", "controller:instances, which stops a held workload's instance; R0113; the node's assignment set; plan's line on a lift; controller:backups, which orders no run under a hold")
 	VolumeClass         = reads("volume", "class", "plan's volume checks; the node's volumes")
 	VolumeSize          = reads("volume", "size", "plan's volume checks; the node's volumes")
 	VolumeReplacements  = reads("volume", "replacements", "volume replace; a fixed node that is stale")
 	// Release 10's backup fields (plans/lose-the-machine.md): plan refuses from_backup until
-	// L6; controller:backups reads all four once L1 seeds it.
+	// L6; controller:backups reads all four once L1 seeds it. Release 13's controller:backups
+	// reads them, and workload.calls, mounts and hold, for every volume and workload by the
+	// path all, for a volume's backup set (plans/release-13.md, "The shapes, exactly").
 	VolumeBackup      = reads("volume", "backup", "controller:backups (L1); plan's backup lines (L2)")
 	VolumeBackupEvery = reads("volume", "backup_every", "controller:backups (L1); plan's backup lines (L2)")
-	VolumeBackupKeep  = reads("volume", "backup_keep", "plan's backup lines (L2); backup prune (L7)")
+	VolumeBackupKeep  = reads("volume", "backup_keep", "plan's backup lines (L2); backup prune (L7); controller:backups (release 13)")
 	VolumeFromBackup  = reads("volume", "from_backup", "plan, which refuses it until L6 (P0525); controller:backups (L6)")
 )
 
@@ -87,6 +93,13 @@ var (
 	BackupTargetAddress = reads("backup_target", "address", "plan's backup target checks (R0903)")
 	TenantHostnames     = reads("tenant", "hostnames", "plan's check of the names' form; the name rules (plans/two-tenants.md, G3)")
 )
+
+// Release 11's field that plan reads (plans/release-11.md, decision 8).
+var TenantFiles = reads("tenant", "files", "plan, which refuses it until F1 (P0525); the files quota (Q0203, F1)")
+
+// Release 12's field (plans/release-12.md, "The shapes, exactly"). controller:instances and
+// controller:diagnoses declare it; slice R builds what reads it there.
+var WorkloadCutOff = reads("workload", "cut_off", "plan, which refuses replace-now on a workload with a mount (P0108); controller:instances and controller:diagnoses (R)")
 
 // The secret's fields that this release reads.
 var (

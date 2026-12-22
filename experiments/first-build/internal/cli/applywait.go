@@ -19,6 +19,7 @@ import (
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
 	"github.com/oldsj/k8s-nextgen/internal/api"
+	"github.com/oldsj/k8s-nextgen/internal/rev"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
 
@@ -33,7 +34,7 @@ const (
 )
 
 // ApplyExits is the line the usage gives for apply's exit codes.
-const ApplyExits = "exits 0 when every outcome converged, 2 when refused, 5 when an outcome failed or a diagnosis is open, 6 when the wait ended first; with --no-wait, 0 at the commit"
+const ApplyExits = "exits 0 when every outcome converged, 2 when refused, 5 when an outcome failed or a diagnosis is open (a process that exits on start, R0102, is started again and waited for until its ready_within has passed; every other diagnosis ends the wait at once), 6 when the wait ended first; with --no-wait, 0 at the commit"
 
 // waitEnv is the variable that chooses the wait where there is no terminal: 1 waits, 0 does not.
 const waitEnv = "NEXTGEN_APPLY_WAIT"
@@ -76,44 +77,91 @@ type routeLine struct {
 	lines []string
 }
 
+// planned is what the wait takes from the plan printed before the commit: the routes' lines
+// for its end, and the workloads whose change starts a new generation, whose wait follows that
+// generation and not the one running at the commit.
+type planned struct {
+	routes []routeLine
+	newGen map[string]bool
+}
+
 // planFirst plans the changeset before it is applied and prints the plan, when it has no
 // rejection. A plan with rejections is not printed: the apply that follows refuses with its
-// own words, as without the wait. It returns the routes' lines for the wait's end.
-// stopped is true when Ctrl-C or SIGTERM came during the plan: nothing was sent, and the
-// caller exits with 130.
-func planFirst(c *api.Client, tenant string, cs admission.Changeset) (routes []routeLine, stopped bool) {
+// own words, as without the wait. stopped is true when Ctrl-C or SIGTERM came during the plan:
+// nothing was sent, and the caller exits with 130.
+func planFirst(c *api.Client, tenant string, cs admission.Changeset) (p planned, stopped bool) {
 	cx, cancel := ctx()
 	defer cancel()
 	pl, err := c.Plan(cx, admission.PlanRequest{Tenant: TenantPath(tenant), Changeset: cs})
 	if cx.Err() != nil {
 		fmt.Fprintln(Err, "stopped while planning; nothing was sent")
-		return nil, true
+		return p, true
 	}
 	if err != nil || len(pl.Rejections) > 0 {
-		return nil, false
+		return p, false
 	}
 	PrintPlan(Out, TenantPath(tenant), pl)
+	p.newGen = map[string]bool{}
 	for _, o := range pl.Objects {
 		if o.Kind == "route" && o.Op != "retire" {
-			routes = append(routes, routeLine{name: o.Name, lines: o.Derives})
+			p.routes = append(p.routes, routeLine{name: o.Name, lines: o.Derives})
+		}
+		if o.Kind == "workload" && o.Op == "update" {
+			for _, f := range o.Fields {
+				if f.Old != nil && (strings.HasPrefix(f.Effect, "replace") || strings.HasPrefix(f.Effect, "restart")) {
+					p.newGen[o.Name] = true
+				}
+			}
 		}
 	}
-	return routes, false
+	return p, false
 }
 
 // target is one object the apply wrote whose outcome the wait reads.
 type target struct {
 	op, kind, name, id, rev string
 	readyWithin             time.Duration
-	started                 time.Time // when a report first showed its process started
-	last                    string    // the last progress line printed
-	done                    bool
-	result                  string // "converged", "failed", "progressing"
+	// newGen is set for a change that starts a new generation: a start counts only once the
+	// instance was placed after the commit, at index after, so the wait follows the new
+	// revision and not the generation that ran when it was written.
+	newGen  bool
+	after   rev.Index
+	started time.Time // when a report first showed its process started
+	last    string    // the last progress line printed
+	done    bool
+	result  string // "converged", "failed", "progressing"
+	// A start failure another start can mend (mendable), waited out inside ready_within:
+	// firstGen is the generation of the first start counted, rodeOut whether the wait went on
+	// past such a failure, and said the failures in a row its last line named.
+	firstGen int64
+	rodeOut  bool
+	said     int64
 }
+
+// mendable are the diagnoses another start can mend, which the wait does not end at while the
+// workload is inside its ready_within, counted from the first start it watches. Two codes:
+// R0119, which stands in R0102's place when a declared call was removed since the workload was
+// last ready and may name a removal that is not the cause; and
+// R0102, a process that exits before it was ever ready, as a server does whose database does
+// not answer yet; nothing in a declaration orders two workloads' starts, and the node starts
+// it again after its backoff. Every other diagnosis ends the wait at once, as before:
+//   - R0101 (the image cannot be pulled), R0109 (the sandbox did not start), R0112 (a pinned
+//     volume missing), R0114 and R0115 (declared files): the node fails the same way at the
+//     next start, since the image, the runtime, the volume and the files do not change by
+//     themselves;
+//   - R0106 (out of memory) and R0108 (a child killed for memory): the limit is the same at
+//     the next start;
+//   - R0103: a job's exit, and a job is judged by that exit;
+//   - R0104: the process was ready and then exited, which is not a start failure;
+//   - R0105, R0107 and R0110: they open only once the process has run its ready_within, so
+//     the time the wait would give is already spent;
+//   - R0111, R0113, R0117 and R0118: a node, a hold or a path, which a start does not change.
+var mendable = map[string]bool{"R0102": true, "R0119": true}
 
 // waitOutcomes reads each outcome of the changeset res committed until it is decided, and
 // prints how it ended. It returns the exit code.
-func waitOutcomes(c *api.Client, tenant string, res admission.Result, routes []routeLine) int {
+func waitOutcomes(c *api.Client, tenant string, res admission.Result, p planned) int {
+	routes := p.routes
 	tenant = TenantPath(tenant)
 	if res.Unchanged {
 		fmt.Fprintln(Out, "nothing was written, so there is nothing to wait for")
@@ -126,7 +174,8 @@ func waitOutcomes(c *api.Client, tenant string, res admission.Result, routes []r
 	var ts []*target
 	atCommit := 0
 	for _, o := range res.Objects {
-		t := &target{op: o.Op, kind: o.Kind, name: o.Name, id: o.ID.String(), rev: o.Rev.String()}
+		t := &target{op: o.Op, kind: o.Kind, name: o.Name, id: o.ID.String(), rev: o.Rev.String(),
+			newGen: o.Kind == "workload" && p.newGen[o.Name], after: res.Index}
 		switch {
 		case o.Op == "retire":
 			ts = append(ts, t) // a delete that did not retire its object in its own entry
@@ -245,6 +294,17 @@ func checkWorkload(cx context.Context, c *api.Client, tenant, cs string, t *targ
 		case "converged":
 			end("converged")
 			fmt.Fprintf(Out, "converged: workload %s rev %s%s\n", t.name, t.rev, outcomeEvidence(o))
+			if t.rodeOut {
+				gen := t.firstGen
+				if w.Instance != nil {
+					gen = w.Instance.Generation
+				}
+				if g, err := strconv.ParseInt(o.Evidence["generation"], 10, 64); err == nil {
+					gen = g
+				}
+				fmt.Fprintf(Out, "  workload %s: it took %d starts: the ones before generation %d exited on start, and generation %d became ready inside its ready_within (%s)\n",
+					t.name, gen-t.firstGen+1, gen, gen, t.readyWithin)
+			}
 			return nil
 		case "failed":
 			end("failed")
@@ -258,9 +318,13 @@ func checkWorkload(cx context.Context, c *api.Client, tenant, cs string, t *targ
 			return nil
 		}
 	}
-	if d := w.Diagnosis; d != nil && d.TargetRev == t.rev && d.NotKnown == "" {
+	if d := w.Diagnosis; d != nil && d.TargetRev == t.rev && d.NotKnown == "" && !t.rideOut(w, d) {
 		end("failed")
 		fmt.Fprintf(Out, "not converged: workload %s rev %s has a diagnosis open; its outcome is still progressing and fails at the progress deadline unless the cause ends\n", t.name, t.rev)
+		if t.rodeOut && d.Code == "R0102" {
+			fmt.Fprintf(Out, "  workload %s still exits on start after its ready_within (%s), counted from its first start\n",
+				t.name, t.readyWithin)
+		}
 		printTrouble(w, t, tenant)
 		return nil
 	}
@@ -268,8 +332,12 @@ func checkWorkload(cx context.Context, c *api.Client, tenant, cs string, t *targ
 		fmt.Fprintf(Out, "  workload %s: %s\n", t.name, p)
 		t.last = p
 	}
-	if t.started.IsZero() && processStarted(w) {
-		t.started = time.Now()
+	if t.started.IsZero() && w.Instance != nil && processStarted(w) && (!t.newGen || placedAfter(w, t.after)) {
+		t.started, t.firstGen = time.Now(), w.Instance.Generation
+		if t.newGen {
+			fmt.Fprintf(Out, "  workload %s: generation %d, placed by this change, started; up to ready_within (%s) and the settle time (%s) from now\n",
+				t.name, w.Instance.Generation, t.readyWithin, settle)
+		}
 	}
 	limit := begin.Add(pullWait)
 	if !t.started.IsZero() {
@@ -294,6 +362,48 @@ func checkWorkload(cx context.Context, c *api.Client, tenant, cs string, t *targ
 	fmt.Fprintf(Out, "  watch it with: nextgen view workload %s --tenant %s\n", t.name, tenant)
 	fmt.Fprintf(Out, "  its output:    nextgen logs workload %s --tenant %s --follow\n", t.name, tenant)
 	return nil
+}
+
+// rideOut says whether the wait goes on past diagnosis d: d is mendable, and the workload is
+// still inside its ready_within, counted from the first start the wait counted. It prints one
+// line for each failure it goes on past.
+func (t *target) rideOut(w view.Workload, d *view.Diagnosis) bool {
+	in := w.Instance
+	if !mendable[d.Code] || in == nil || (t.newGen && !placedAfter(w, t.after)) {
+		return false
+	}
+	if t.started.IsZero() {
+		// The start and its end came between two reads. In backoff the instance is still at
+		// the generation that ended; placed, the next one is already placed.
+		t.started, t.firstGen = time.Now(), in.Generation
+		if in.State == "placed" {
+			t.firstGen--
+		}
+	}
+	left := time.Until(t.started.Add(t.readyWithin))
+	if left <= 0 {
+		return false
+	}
+	t.rodeOut = true
+	if f := failuresOf(w); f > t.said || t.said == 0 {
+		t.said = max(f, 1)
+		backoff := "after its backoff"
+		if in.BackoffMs > 0 {
+			backoff = fmt.Sprintf("after its backoff (%.1f s)", float64(in.BackoffMs)/1000)
+		}
+		ran, _ := strconv.ParseFloat(d.Facts["ran"], 64)
+		fmt.Fprintf(Out, "  workload %s: exited on start, code %s after %.1f s, before it was ever ready (%s; failures in a row %d); another start can mend that, as when a workload it needs does not answer yet: the node starts it again %s, and the wait goes on until its ready_within (%s) from its first start has passed, %.1f s more\n",
+			t.name, d.Facts["code"], ran/1000, d.Code, f, backoff, t.readyWithin, left.Seconds())
+	}
+	return true
+}
+
+// failuresOf is the instance's failures in a row, 0 with no instance.
+func failuresOf(w view.Workload) int64 {
+	if w.Instance == nil {
+		return 0
+	}
+	return w.Instance.Failures
 }
 
 // checkRetire reads an object a delete is retiring: its outcome converges when it is retired.
@@ -371,6 +481,16 @@ func processStarted(w view.Workload) bool {
 	}
 	h := w.Health
 	return h != nil && (h.State == "running" || h.State == "exited")
+}
+
+// placedAfter says whether the workload's instance was placed after the commit at index i: a
+// generation the change started, not the one that ran when it was written.
+func placedAfter(w view.Workload, i rev.Index) bool {
+	if w.Instance == nil {
+		return false
+	}
+	at, err := rev.ParseIndex(w.Instance.PlacedAt)
+	return err == nil && at.Compare(i) > 0
 }
 
 // outcomeEvidence is the converged outcome's evidence in words, as view prints it.
@@ -475,7 +595,7 @@ func applySourceAndWait(wf writeFlags, req admission.ApplyRequest) int {
 	if !ok {
 		return code
 	}
-	routes, stopped := planFirst(c, *wf.tenant, ev.changeset(false))
+	pl, stopped := planFirst(c, *wf.tenant, ev.changeset(false))
 	if stopped {
 		return 130
 	}
@@ -488,5 +608,5 @@ func applySourceAndWait(wf writeFlags, req admission.ApplyRequest) int {
 	if !ok {
 		return code
 	}
-	return waitOutcomes(c, *wf.tenant, res, routes)
+	return waitOutcomes(c, *wf.tenant, res, pl)
 }

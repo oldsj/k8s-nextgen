@@ -196,7 +196,7 @@ for X in a b; do
 	Y=$(other "$X") R=$(rootof "$Y")
 	put_json "s1-p0401-put-$X" "{\"changes\":[$(wl s1-web '"ports":[{"port":9090}]')]}" >/dev/null
 	put_json "s1-p0401-del-$X" '{"changes":[{"op":"delete","kind":"workload","name":"s1-web"}]}' >/dev/null
-	I0=$(index)
+	I0=$(index_still)
 	for op in put del; do
 		as "$R" 2 plan -f "$WORK/s1-p0401-$op-$X.json" --tenant "$X"
 		need "error[P0401] s1-web: its writer is $(person "$X")" "$(person "$Y")'s plan ($op) of $X's s1-web"

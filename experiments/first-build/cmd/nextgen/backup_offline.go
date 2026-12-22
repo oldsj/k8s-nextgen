@@ -462,21 +462,28 @@ func (o offline) pruneOne(ctx context.Context, r repoSpec, c *restic.Client, kee
 func (o offline) fetch(id, to string) int {
 	failed := o.each(func(r repoSpec, c *restic.Client, ctx context.Context) error {
 		want := id
+		ss, err := c.Snapshots(ctx)
+		if err != nil {
+			return err
+		}
 		if id == "newest" {
-			ss, err := c.Snapshots(ctx)
-			if err != nil {
-				return err
-			}
 			n, ok := restic.Newest(ss)
 			if !ok {
 				return fmt.Errorf("no backup at the target")
 			}
 			want = n.ID
 		}
+		// Which store wrote it ("Build log: losefix"), so that a person sees whose backup it is.
+		by := "which the target does not list by that identifier"
+		for _, s := range ss {
+			if strings.HasPrefix(s.ID, want) {
+				by = writtenBy(s)
+			}
+		}
 		if err := c.Restore(ctx, want, to); err != nil {
 			return err
 		}
-		fmt.Printf("%s: restored backup %s into %s, every file checked by restic\n", r, backupShort(want), to)
+		fmt.Printf("%s: restored backup %s, %s, into %s, every file checked by restic\n", r, backupShort(want), by, to)
 		return nil
 	})
 	if failed > 0 {

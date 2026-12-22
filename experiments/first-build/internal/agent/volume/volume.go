@@ -79,7 +79,7 @@ var ErrGone = errors.New("volume gone")
 // Check says whether the volume group exists, in words a person can act on.
 func (l LVM) Check() error {
 	if l.VG == "" {
-		return fmt.Errorf("%w: this node has no volume group: start the agent with --volume-group NAME", ErrNoGroup)
+		return fmt.Errorf("%w: this node has no place for volumes: on its machine, sudo ./nextgen/install --data DISK (an empty disk) or --data file:SIZE (a file on the system disk) gives it one", ErrNoGroup)
 	}
 	if _, err := run("vgs", "--noheadings", "-o", "vg_name", l.VG); err != nil {
 		return fmt.Errorf("%w: volume group %s is not on this node, or not yet (the agent's --volume-group): %v", ErrNoGroup, l.VG, err)

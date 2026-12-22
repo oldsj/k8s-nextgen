@@ -1,9 +1,11 @@
 package controllers
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
 	"github.com/oldsj/k8s-nextgen/internal/restore"
+	"github.com/oldsj/k8s-nextgen/internal/rev"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
@@ -32,6 +35,14 @@ import (
 //     ordered a run at due_ms, or at once if it has no record. The run's identifier goes into
 //     the record, and the session sends the order in the node's next Assign while the record
 //     names it. One run at a time: none is ordered while one is.
+//   - Not made, or held (release 11). No run is ordered, and none is counted failed, until the
+//     node reports the volume made (its volume_node's contents existing), nor while every
+//     workload that mounts it is held, a retiring one counted with its hold. A run in flight
+//     then is withdrawn with no failure. An order is made on condition that every workload
+//     that mounts the volume is still at the revision read (admission.Unchanged), so one read
+//     before a hold is refused if it would commit after it, and decided again.
+//   - Mounted by none (release 11). No run is ordered, and R0307 does not open, while no
+//     workload mounts the volume: nothing writes to it. A run in flight is left to end.
 //   - Good. A run is good when its node reports it done with a backup the target lists. The
 //     record takes it, the run ends, and due_ms moves to one period after it was taken.
 //   - Failed. A run reported failed, reported done with nothing listed, or not ended within one
@@ -64,8 +75,9 @@ type BackupOptions struct {
 	StoreHour time.Duration
 }
 
-// defaultBackupEvery is a volume's period when nothing says another.
-const defaultBackupEvery = 24 * time.Hour
+// defaultBackupEvery is a volume's period when nothing says another: the seed's default for
+// backup_every, one hour from release 13 (plans/release-13.md, decision 14), where it was 24.
+const defaultBackupEvery = time.Hour
 
 // storeBackupHour is the store's own backup timer's period (scripts/home-trial/nextgen-backup.timer).
 const storeBackupHour = time.Hour
@@ -99,6 +111,20 @@ const storeBackupKey = "store.backup"
 
 func backupRunKey(vol ident.ID) string { return "b:" + vol.String() }
 
+// askKey is the key of the asks of a backup now that name a volume (release 13, N).
+func askKey(vol ident.ID) string { return "a:" + vol.String() }
+
+// asked is every ask of a backup now that names the volume vol and has not lapsed (release 13,
+// N; decision 10): an observation, held by the control plane in memory and never in the store.
+// An ask that is taken invokes the controller again for each volume it names.
+func (in *invocation) asked(vol ident.ID) []evidence.Ask {
+	in.observe(evidence.ObsVolumeAsked, askKey(vol))
+	if in.c.o.Evidence == nil {
+		return nil
+	}
+	return in.c.o.Evidence.Asked(vol)
+}
+
 // backupRun is a volume's run as its node last reported it: one of the accessors through which
 // a controller's function learns what a node says (runtime.go). What-if does not evaluate this
 // controller, so no hypothesis is laid over it.
@@ -107,7 +133,39 @@ func (in *invocation) backupRun(node string, vol, run ident.ID) (nodeproto.Backu
 	if in.c.o.Evidence == nil {
 		return nodeproto.BackupRun{}, false
 	}
-	return in.c.o.Evidence.BackupRun(node, run)
+	return in.c.o.Evidence.BackupRun(node, run, vol)
+}
+
+// nodeProtocol is a node's protocol as its last session's Hello gave it (release 13, T1): below
+// 17 a set is not ordered on it (decision 8). It is an observation: a session that opens or
+// ends invokes the controller again. It is held in memory, not read from the store.
+func (in *invocation) nodeProtocol(node string) (int, bool) {
+	in.observe("node.session", "sessions")
+	if in.c.o.Sessions == nil {
+		return 0, false
+	}
+	return in.c.o.Sessions.Protocol(node)
+}
+
+// setPrefix begins the last line of a run of a set that failed, so the line says which run it
+// was and a record shows it has taken that run's result (setTaken).
+func setPrefix(run ident.ID) string { return "set run " + short(run.String()) + ": " }
+
+// setTaken says whether the record rec holds its result of the set run run, as the node
+// reported it: the backup it made, or a failure of that run.
+func setTaken(rk kinds.KindRev, rec store.Object, rep nodeproto.BackupRun, ok bool, run ident.ID) bool {
+	if ok && rep.State == "done" && rep.Backup != "" && view.Str(rk, rec, "newest") == clip(rep.Backup, 128) {
+		return true
+	}
+	return strings.HasPrefix(view.Str(rk, rec, "last_error"), setPrefix(run))
+}
+
+// setOf is the set the node says a run's backup was taken in, or "" for one taken alone.
+func setOf(rep nodeproto.BackupRun) string {
+	if rep.Set == nil {
+		return ""
+	}
+	return clip(*rep.Set, 36)
 }
 
 // storeBackup is what the server last read of the store's backup.last.
@@ -233,11 +291,14 @@ func (c *Controllers) backupVolume(in *invocation) error {
 	if !hasTarget {
 		return stop("there is no backup target, so no backup is ordered", "lifted")
 	}
-	node := ""
+	// The asks of a backup now are read before anything else is waited for, so that every
+	// invocation that may order a run is invoked again by an ask (release 13, N).
+	asks := in.asked(o.ID)
+	node, contents := "", ""
 	if vn, ok, err := view.VolumeNodeRecord(v, k, o.ID); err != nil {
 		return err
 	} else if ok && view.Str(k.VolumeNode, vn, "state") == "fixed" {
-		node = view.Str(k.VolumeNode, vn, "node")
+		node, contents = view.Str(k.VolumeNode, vn, "node"), view.Str(k.VolumeNode, vn, "contents")
 	}
 	if node == "" {
 		return in.waitRead("volume_node", kinds.FieldState, "until volume %s is fixed on a node: a volume is backed up once a node holds it", name)
@@ -248,6 +309,52 @@ func (c *Controllers) backupVolume(in *invocation) error {
 	}
 
 	p := c.backupPeriod(vkr, o)
+	// A backup set (release 13, T1; plans/release-13.md, decisions 1, 5, 6 and 8). On a node at
+	// protocol 17 or above, a volume whose set has more than one member is backed up at the
+	// shortest period among them. The set's part on the node that may be backed up now has a
+	// lead (view.FindSetPart): it alone orders, one run for the part, and keeps it until each
+	// member has taken its result or one period passes; each other member orders nothing and
+	// takes its own result from the lead's run. A volume that may not be backed up now, one with
+	// a run of its own in flight, and every volume on a node below 17, is decided alone, as
+	// release 12 decided it.
+	//
+	// A node with no session since this control plane started (unheard) has no protocol known
+	// yet, and the protocol decides between one run for the set and one for each member. So a
+	// volume whose set has more than one member orders no run, alone or as a set, until the
+	// node's session opens; the session's opening invokes the controller again (nodeProtocol's
+	// observation), and it then decides as above. Meanwhile it is taken at the set's period, as
+	// before the restart, and everything else goes on: a run in flight is taken or fails, a hold
+	// withdraws it, and R0307 opens by its rule. A volume in no set is not changed.
+	var set view.BackupSet
+	var part view.SetPart
+	lead, member, unheard := false, false, false
+	if proto, known := in.nodeProtocol(node); !known || proto >= nodeproto.SetSince {
+		if set, err = view.FindBackupSet(v, k, o); err != nil {
+			return err
+		}
+		if set.Joined() {
+			for _, m := range set.Members {
+				p = min(p, c.backupPeriod(m.Kind, m.Volume))
+			}
+			unheard = !known
+		}
+		if set.Joined() && known {
+			if part, err = view.FindSetPart(v, k, rk, set, node, k.Root.String(), target); err != nil {
+				return err
+			}
+			if part.Joined() {
+				lead = part.Lead.Volume.ID == o.ID
+				member = !lead && slices.ContainsFunc(part.Members, func(m view.SetMember) bool { return m.Volume.ID == o.ID })
+			}
+			if lead { // the lead orders for every member of its run, so their asks are its own
+				for _, m := range part.Members {
+					if m.Volume.ID != o.ID {
+						asks = append(asks, in.asked(m.Volume.ID)...)
+					}
+				}
+			}
+		}
+	}
 	now := in.wallNow()
 	var newestAt, runAt time.Time
 	var failures, dueMs int64
@@ -258,6 +365,15 @@ func (c *Controllers) backupVolume(in *invocation) error {
 		failures = view.Int(rk, rec, "failures")
 		lastErr = view.Str(rk, rec, "last_error")
 		dueMs = view.Int(rk, rec, "due_ms")
+	}
+	// An ask of a backup now that the control plane took after this volume's last order makes a
+	// run owed now (release 13, N; decisions 10 and 12). A run in flight was ordered before it,
+	// so a second follows that one. The asks of a member of the lead's run count as the lead's.
+	var askers []string
+	for _, a := range asks {
+		if a.At.After(runAt) && !slices.Contains(askers, a.By) {
+			askers = append(askers, a.By)
+		}
 	}
 	// due is the wall time the newest good backup's next run is owed.
 	var due time.Time
@@ -272,7 +388,7 @@ func (c *Controllers) backupVolume(in *invocation) error {
 
 	fields := map[string]json.RawMessage{}
 	var said []string
-	good := false
+	good, owedUnheard := false, false
 	var waits []time.Time
 	d := admission.Decision{Tenant: o.Tenant, RequestID: ident.New(), Target: o.ID}
 
@@ -326,10 +442,48 @@ func (c *Controllers) backupVolume(in *invocation) error {
 		blocked = fmt.Sprintf("it was made from a backup store %s wrote, and this store does not carry on from it", madeFromStore)
 	}
 
-	// 1. The run in flight: good, failed, or not ended within one period.
-	if runID != "" {
-		run, _ := ident.Parse(runID)
-		rep, ok := in.backupRun(node, o.ID, run)
+	// Not made, held, and mounted by none (release 11). Until the node reports the volume made
+	// (controller:instances then writes its contents existing), there is nothing on the node to
+	// back up: no run is ordered and none is counted failed. While every workload that mounts it
+	// is held, a retiring one with the hold it has, its data may be half restored: no run is
+	// ordered, so no backup of it is listed as good. A run in flight when either begins is
+	// withdrawn with no failure counted; a node that already started it is not stopped, and its
+	// report is not taken. While no workload mounts it, nothing writes to it: no run is ordered,
+	// and one in flight is left to end.
+	notMade, onHold, unmounted := "", "", ""
+	if making == "" && contents != "existing" {
+		notMade = fmt.Sprintf("node %s has not reported it made", node)
+	}
+	ms, err := c.mounters(v, o)
+	if err != nil {
+		return err
+	}
+	var names []string
+	allHeld := len(ms) > 0
+	for _, m := range ms {
+		names = append(names, m.name)
+		allHeld = allHeld && m.held
+	}
+	switch {
+	case len(ms) == 0:
+		unmounted = "no workload mounts it"
+	case allHeld:
+		onHold = fmt.Sprintf("every workload that mounts it is held (%s)", strings.Join(names, ", "))
+	}
+	if why := cmp.Or(onHold, notMade); why != "" && runID != "" {
+		fields["run"] = raw("")
+		said = append(said, fmt.Sprintf("run %s is withdrawn, and no failure is counted: %s", short(runID), why))
+		runID = ""
+	}
+
+	// 1. The run in flight: good, failed, or not ended within one period. take reads the node's
+	// report of a run ordered at runAt into this volume's record, and says whether it ended;
+	// prefix begins the line of a failed run of a set.
+	newestSet := ""
+	if hasRec {
+		newestSet = view.Str(rk, rec, "newest_set")
+	}
+	take := func(rep nodeproto.BackupRun, ok bool, runID string, runAt time.Time, prefix string) bool {
 		fail := ""
 		switch {
 		case ok && rep.State == "done" && rep.Backup != "" && rep.Listed > 0:
@@ -341,7 +495,14 @@ func (c *Controllers) backupVolume(in *invocation) error {
 			due = taken.Add(p)
 			fields["newest"], fields["newest_at"], fields["newest_bytes"] = raw(clip(rep.Backup, 128)), raw(stamp(taken)), raw(max(rep.SizeBytes, 0))
 			fields["listed"], fields["failures"], fields["last_error"] = raw(rep.Listed), raw(0), raw("")
-			said = append(said, fmt.Sprintf("run %s made backup %s, which the target lists", short(runID), clip(rep.Backup, 64)))
+			if s := setOf(rep); s != newestSet {
+				newestSet, fields["newest_set"] = s, raw(s)
+			}
+			inSet := ""
+			if s := setOf(rep); s != "" {
+				inSet = " in set " + short(s)
+			}
+			said = append(said, fmt.Sprintf("run %s made backup %s%s, which the target lists", short(runID), clip(rep.Backup, 64), inSet))
 		case ok && rep.State == "done":
 			fail = fmt.Sprintf("node %s reported run %s done, and the target does not list its backup", node, short(runID))
 		case ok && rep.State == "failed":
@@ -367,21 +528,67 @@ func (c *Controllers) backupVolume(in *invocation) error {
 			}
 		default:
 			waits = append(waits, runAt.Add(p))
+			return false
 		}
 		if fail != "" {
 			failures++
-			lastErr = clip(fail, 1024)
+			lastErr = clip(prefix+fail, 1024)
 			fields["failures"], fields["last_error"] = raw(failures), raw(lastErr)
 			said = append(said, fmt.Sprintf("run %s failed: %s", short(runID), clip(fail, 200)))
 		}
-		if good || fail != "" {
+		return true
+	}
+	switch {
+	case lead && runID != "":
+		// The lead of a set's run takes its own result once, and keeps the run, so the node
+		// keeps every member's report, until each member it reported has taken its result, or
+		// one period passes.
+		run, _ := ident.Parse(runID)
+		rep, ok := in.backupRun(node, o.ID, run)
+		mine := hasRec && setTaken(rk, rec, rep, ok, run)
+		if !mine {
+			mine = take(rep, ok, runID, runAt, setPrefix(run))
+		}
+		var waiting []string
+		for _, m := range part.Members {
+			if m.Volume.ID == o.ID {
+				continue
+			}
+			mrep, mok := in.backupRun(node, m.Volume.ID, run)
+			if mok && (mrep.State == "running" || !setTaken(rk, part.Records[m.Volume.ID], mrep, mok, run)) {
+				waiting = append(waiting, m.Volume.Name)
+			}
+		}
+		switch {
+		case mine && len(waiting) == 0, !runAt.IsZero() && !now.Before(runAt.Add(p)):
+			runID = ""
+			fields["run"] = raw("")
+			said = append(said, fmt.Sprintf("set run %s ends", short(run.String())))
+		case mine:
+			waits = append(waits, runAt.Add(p))
+			said = append(said, fmt.Sprintf("set run %s stays until %s take their results", short(run.String()), strings.Join(waiting, ", ")))
+		}
+	case member && !part.Run.IsZero():
+		// A member takes its own result from the lead's run, once, with the lead's order time.
+		leadAt := parseTime(view.Str(rk, part.Records[part.Lead.Volume.ID], "run_at"))
+		rep, ok := in.backupRun(node, o.ID, part.Run)
+		if !leadAt.IsZero() && !(hasRec && setTaken(rk, rec, rep, ok, part.Run)) && take(rep, ok, part.Run.String(), leadAt, setPrefix(part.Run)) {
+			runAt = leadAt
+			fields["run_at"] = raw(stamp(leadAt))
+		}
+	case runID != "":
+		run, _ := ident.Parse(runID)
+		rep, ok := in.backupRun(node, o.ID, run)
+		if take(rep, ok, runID, runAt, "") {
 			runID = ""
 			fields["run"] = raw("")
 		}
 	}
-	// While the volume is being made from a backup, or R0308 holds its runs, nothing is owed: its
-	// period starts again when that ends, from its newest good backup or, with none, then.
-	held := making != "" || blocked != ""
+	// While the volume is being made from a backup or is not yet made, while every workload that
+	// mounts it is held, while no workload mounts it, or while R0308 holds its runs, nothing is
+	// owed: its period starts again when that ends, from its newest good backup or, with none,
+	// then.
+	held := making != "" || notMade != "" || onHold != "" || blocked != "" || unmounted != ""
 	switch {
 	case held && dueMs != 0 && newestAt.IsZero():
 		fields["due_ms"] = raw(0)
@@ -393,21 +600,82 @@ func (c *Controllers) backupVolume(in *invocation) error {
 		said = append(said, "R0308 ends")
 	}
 
-	// 2. A run ordered when owed, one at a time.
-	if runID == "" && !held {
+	// 2. A run ordered when owed, one at a time. A member of a set's run orders nothing; the
+	// lead orders when the first of the run's members is owed, and not before a quarter of a
+	// period after a failed run of any of them. An ask of a backup now newer than the last
+	// order makes the run owed at once (slice N). Nothing is ordered while held: while the
+	// volume is being made from a backup or is not yet made, while every workload that mounts
+	// it is held, while R0308 holds its runs, or while no workload mounts it. A member of a set
+	// on a node unheard since the start orders nothing while owed, and says so.
+	if runID == "" && !held && !member {
 		next := due
+		var retry time.Time
 		if failures > 0 && !runAt.IsZero() {
-			if r := runAt.Add(retryAfter(p)); r.After(next) {
-				next = r
+			retry = runAt.Add(retryAfter(p))
+		}
+		if lead {
+			for _, m := range part.Members {
+				mrec, ok := part.Records[m.Volume.ID]
+				if m.Volume.ID == o.ID {
+					continue
+				}
+				md := now
+				if ok {
+					if na := parseTime(view.Str(rk, mrec, "newest_at")); !na.IsZero() {
+						md = na.Add(p)
+					} else if dm := view.Int(rk, mrec, "due_ms"); dm > 0 {
+						md = time.UnixMilli(dm)
+					}
+					if ra := parseTime(view.Str(rk, mrec, "run_at")); view.Int(rk, mrec, "failures") > 0 && !ra.IsZero() && ra.Add(retryAfter(p)).After(retry) {
+						retry = ra.Add(retryAfter(p))
+					}
+				}
+				if md.Before(next) {
+					next = md
+				}
 			}
 		}
-		if now.Before(next) {
+		if retry.After(next) {
+			next = retry
+		}
+		if len(askers) > 0 {
+			next = now
+		}
+		switch {
+		case now.Before(next):
 			waits = append(waits, next)
-		} else {
+		case unheard:
+			// Owed, and the node's protocol is not known: nothing is ordered until its session
+			// opens, which invokes the controller again.
+			owedUnheard = true
+			said = append(said, fmt.Sprintf("a run is owed, and none is ordered, alone or as a set, until node %s opens a session: its protocol decides whether the set %s is backed up as one run", node, strings.Join(set.Names(), ", ")))
+		default:
 			run := ident.New()
 			fields["run"], fields["run_at"] = raw(run.String()), raw(stamp(now))
-			said = append(said, fmt.Sprintf("orders run %s on node %s", short(run.String()), node))
 			waits = append(waits, now.Add(p))
+			if lead {
+				// One run for the set's part on the node, on condition that no workload the set
+				// joins has changed since this read: a hold set on any member's workload, a call
+				// or a mount dropped, after it refuses the order (D0101).
+				var names []string
+				for _, m := range part.Members {
+					names = append(names, m.Volume.Name)
+				}
+				said = append(said, fmt.Sprintf("orders set run %s on node %s, of volumes %s", short(run.String()), node, strings.Join(names, ", ")))
+				for _, w := range set.Workloads {
+					d.Unchanged = append(d.Unchanged, admission.Unchanged{ID: w.ID, Rev: w.Rev})
+				}
+			} else {
+				said = append(said, fmt.Sprintf("orders run %s on node %s", short(run.String()), node))
+				// On condition that no workload that mounts the volume has changed since this
+				// read: a hold set, a retire or a mount dropped after it refuses the order (D0101).
+				for _, m := range ms {
+					d.Unchanged = append(d.Unchanged, admission.Unchanged{ID: m.id, Rev: m.rev})
+				}
+			}
+			if len(askers) > 0 {
+				said = append(said, "for a backup now asked by "+strings.Join(askers, ", "))
+			}
 		}
 	}
 
@@ -462,8 +730,25 @@ func (c *Controllers) backupVolume(in *invocation) error {
 		switch {
 		case making != "":
 			in.waitObs(evidence.ObsVolumeBackup, "volume %s: %s; no backup is ordered and R0307 does not open until it is made", name, making)
+		case notMade != "":
+			in.waitRead("volume_node", "contents", "volume %s: %s; no backup is ordered, none is counted failed and R0307 does not open until it does", name, notMade)
+		case onHold != "":
+			in.waitRead("workload", "hold", "volume %s: %s; no backup is ordered and R0307 does not open until a hold is lifted", name, onHold)
+			in.orRead("workload", "mounts")
 		case blocked != "":
 			in.waitRead("backup_target", "continues", "volume %s: %s; no backup is ordered until it does, or the target changes", name, blocked)
+		case unmounted != "" && at.IsZero():
+			in.waitRead("workload", "mounts", "volume %s: %s; no backup is ordered and R0307 does not open until a workload mounts it", name, unmounted)
+		case unmounted != "":
+			in.waitWall(at, "volume_backup", "due_ms", "field", fmt.Sprintf("volume %s: %s, so no run is ordered and R0307 does not open; the run in flight is counted failed at %s if it has not ended",
+				name, unmounted, stamp(at.Truncate(time.Second))))
+		case owedUnheard:
+			in.waitObs("node.session", "volume %s: a run is owed, and node %s has had no session since this control plane started: no run is ordered, alone or as a set, until it opens one, since its protocol decides whether the set %s is backed up as one run",
+				name, node, strings.Join(set.Names(), ", "))
+			if !at.IsZero() {
+				in.waitWall(at, "volume_backup", "due_ms", "field", fmt.Sprintf("volume %s: backed up every %s, and no run is ordered until node %s opens a session; R0307 opens if no good backup comes within a period of %s",
+					name, span(p), node, stamp(due.Truncate(time.Second))))
+			}
 		case !at.IsZero():
 			owed := "is owed"
 			if !now.Before(due) {
@@ -485,6 +770,53 @@ func (c *Controllers) backupVolume(in *invocation) error {
 	// registers what is owed next. It is registered here too, so the volume is never without it.
 	waitFor()
 	return nil
+}
+
+// mounter is a workload that mounts a volume, as controller:backups read it.
+type mounter struct {
+	id   ident.ID
+	name string // with "(retiring)" after it for one that is
+	rev  rev.Revision
+	held bool
+}
+
+// mounters lists the workloads that mount the volume o: the live ones and the retiring ones,
+// which keep their mounts and their hold until their tombstone. Each comes with the revision
+// read, so that an order of a run can be made on condition that none has changed since.
+func (c *Controllers) mounters(v store.View, o store.Object) ([]mounter, error) {
+	refs, err := v.Referrers(o.ID)
+	if err != nil {
+		return nil, err
+	}
+	var out []mounter
+	seen := map[ident.ID]bool{}
+	for _, ref := range refs {
+		w := ref.From
+		if w.State == store.Retired || seen[w.ID] {
+			continue
+		}
+		wkr, err := c.kindRev(v, w.KindRev)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		if wkr.Name != "workload" {
+			continue
+		}
+		if n, _ := kinds.RefFieldName(wkr, ref.Field); n != "mounts" && !strings.HasPrefix(n, "mounts.") {
+			continue
+		}
+		seen[w.ID] = true
+		m := mounter{id: w.ID, name: w.Name, rev: w.Rev}
+		if w.State == store.Retiring {
+			m.name += " (retiring)"
+		}
+		h := view.FStr(wkr, w, kinds.WorkloadHold)
+		m.held = h != "" && h != "none"
+		out = append(out, m)
+	}
+	return out, nil
 }
 
 // otherWriterRow opens R0308 on the volume o: store writer wrote the newest backup at its

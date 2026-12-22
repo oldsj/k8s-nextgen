@@ -22,6 +22,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/runclock"
 	"github.com/oldsj/k8s-nextgen/internal/session"
 	"github.com/oldsj/k8s-nextgen/internal/store"
+	"github.com/oldsj/k8s-nextgen/internal/timing"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
 
@@ -86,6 +87,16 @@ type reading struct {
 	volumes   map[string]nodeproto.VolumeReport // by node and volume
 	placeable map[string][]string               // by isolation class
 	frames    map[instGen]framedRead
+	silences  map[string]silence // by node (silence.go)
+}
+
+func (f *reading) silence(node string, read func(string) silence) silence {
+	if s, ok := f.silences[node]; ok {
+		return s
+	}
+	s := read(node)
+	f.silences[node] = s
+	return s
 }
 
 type framedRead struct {
@@ -116,7 +127,7 @@ type endRead struct {
 func newReading(running, resume runclock.Running) *reading {
 	return &reading{running: running, resume: resume, wall: time.Now(), healths: map[instGen]evidence.Health{},
 		ends: map[instGen]endRead{}, volumes: map[string]nodeproto.VolumeReport{}, placeable: map[string][]string{},
-		frames: map[instGen]framedRead{}}
+		frames: map[instGen]framedRead{}, silences: map[string]silence{}}
 }
 
 // health is the report about inst at gen as first read, with its age at the what-if's reading
@@ -283,6 +294,28 @@ func (h *hypothesis) placeable(class string, live []string) []string {
 		slices.Sort(out)
 	}
 	return out
+}
+
+// silence: silent, the node's session is lost (the form's own words): it has no connection
+// open and its session has expired as of the what-if's reading of the clock, so what follows an
+// expiry follows now: a workload placed there that declares cut_off: replace-now and mounts no
+// volume is placed again on another node, and R0117 opens on each other one. It is silent since that
+// reading, or since the controllers saw it go if it is silent already. Rebooted, it has
+// joined again and is not silent. Missing, the node the volume is fixed on is taken to be up
+// and reporting (the answer's limits say so); any other node is as it is.
+func (h *hypothesis) silence(node string, live silence, wall time.Time, now runclock.Running) silence {
+	if node != h.node {
+		return live
+	}
+	switch h.form {
+	case FormSilent:
+		if live.silent { // silent already: since when, as the controllers saw it go
+			return silence{silent: true, since: live.since, seen: live.seen, until: now}
+		}
+		return silence{silent: true, since: wall, seen: true, until: now}
+	default:
+		return silence{}
+	}
 }
 
 // WhatIfAnswer is a what-if's answer, as data. Each list holds figures first, so a script
@@ -604,7 +637,7 @@ func (c *Controllers) WhatIf(ctx context.Context, node, form string, scope *What
 		ans.Gateways = append(ans.Gateways, line)
 	}
 	ans.TookMs = time.Since(began).Milliseconds()
-	ans.Limits = whatIfLimits(ans, h, info)
+	ans.Limits = whatIfLimits(ans, h, info, c.o.Timing)
 	if scope != nil {
 		ans.Limits = append([]string{scope.line()}, ans.Limits...)
 	}
@@ -1423,7 +1456,7 @@ func (c *Controllers) outcomeVerdict(v store.View, o store.Object, kind, tenant 
 }
 
 // whatIfLimits are the limits every answer carries (plans/what-if.md, W1).
-func whatIfLimits(a *WhatIfAnswer, h *hypothesis, info session.Info) []string {
+func whatIfLimits(a *WhatIfAnswer, h *hypothesis, info session.Info, t timing.Settings) []string {
 	other := FormRebooted
 	if a.Form == FormRebooted {
 		other = FormSilent
@@ -1435,11 +1468,14 @@ func whatIfLimits(a *WhatIfAnswer, h *hypothesis, info session.Info) []string {
 		fmt.Sprintf("outcomes: `fails at` is said only of an outcome whose instance is on node %s under silent, where no report can come; for any other the deadline stands unless a report converges it first, and what that report would say is not predicted", h.node),
 		fmt.Sprintf("%d objects, %d evaluations: %d answers unchanged, %d differ, %d failed", a.Objects, a.Evaluations, a.Unchanged, a.Changed, a.Failed),
 		fmt.Sprintf("cost: one what-if runs at a time, and a second asked meanwhile is refused at once; this one held one of the API's four readers for %d ms. Measured on a laptop with fake nodes, silent took 0.7 s at 300 workloads, 5.4 to 6.6 s at 1,500 and 11.2 s at 5,000 with no instance placed; rebooted 0.2 s, 1.4 s and 2.3 s", a.TookMs),
-		fmt.Sprintf("forms not asked: %s; `removed` (node remove, and every move to another node) is not built; a hypothesis about a volume is asked as `what-if volume NAME missing --tenant T`", other),
-		"not covered: retirement, secrets and sign-in, which read no observation either form changes in one evaluation; sessions (a session expiring, a second agent taking the name over), certificates and records; whether admission would accept each decision, and whether a write budget would hold it",
+		fmt.Sprintf("forms not asked: %s; `removed` (node remove, and every move to another node but a replace-now workload's under silent) is not built; a hypothesis about a volume is asked as `what-if volume NAME missing --tenant T`", other),
+		"not covered: retirement, secrets and sign-in, which read no observation either form changes in one evaluation; sessions (when a session expires, a second agent taking the name over), certificates and records; whether admission would accept each decision, and whether a write budget would hold it",
 	}
 	for _, f := range a.FailedWhy {
 		l = append(l, "not predicted, its evaluation failed: "+f)
+	}
+	if a.Form == FormSilent {
+		l = append(l, fmt.Sprintf("node %s's session is taken as lost: no connection open and the session expired, as of the reading of the wall clock. So what happens once the session expires happens now: %s after the node was last heard, and never within %s of a start or resume of the control plane. A workload placed there that is not held or done, declares cut_off: replace-now and mounts no volume is placed again on another placeable node, as its next generation with reason lost; R0117 opens on it only when no other node can take it. R0117 opens on each other workload placed there that is not held or done, and it stays: nothing else is placed again while a node is only silent; `node remove %s` places a workload with no volume on another node", h.node, secs(t.Expiry), secs(t.Grace()), h.node))
 	}
 	if a.Form == FormRebooted {
 		l = append(l, "the new boot's session is not known: each lost end is read with session 0.0.0")

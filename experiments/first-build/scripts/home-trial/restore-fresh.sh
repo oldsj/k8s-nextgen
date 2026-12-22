@@ -21,8 +21,8 @@
 # lift: it prints the lift and `backup continue` and runs neither. Nothing is lifted by a script.
 #
 #   1. The recovery key: its identifier, then `nextgen backup fetch` of the store's newest
-#      backup (the store's repository is the target's address with /store, unless --store-repo).
-#      A wrong key stops here, with nothing on this machine changed.
+#      backup (the store's repository is the target's address with /store, unless --store-repo),
+#      and which store wrote it. A wrong key stops here, with nothing on this machine changed.
 #   2. Install, with the key at /etc/nextgen/secrets.key and the fetched secrets.sealed beside
 #      the new store as secrets.adopt (install.sh install --backup; the node enrols, new).
 #      --server-env FILE adds its lines to /etc/nextgen/server.env, such as a test period.
@@ -112,11 +112,23 @@ part() { local t; t=$(now); say "   step $1 took $(secs "$ts" "$t") s"; ts=$t; }
 
 say "== 1 the recovery key, and the store's newest backup"
 run "$bin" backup key check --secret-key "$key"
-if ! run "$bin" backup fetch --target "$store_repo" --credential "$cred" --secret-key "$key" ${cacert[@]+"${cacert[@]}"} --to "$W/store"; then
+show "$bin" backup fetch --target "$store_repo" --credential "$cred" --secret-key "$key" ${cacert[@]+"${cacert[@]}"} --to "$W/store"
+if ! fetched=$("$bin" backup fetch --target "$store_repo" --credential "$cred" --secret-key "$key" ${cacert[@]+"${cacert[@]}"} --to "$W/store" 2>&1); then
+	say "$fetched"
 	rm -rf "$W"
 	die "the store's backup did not come back (above); nothing on this machine was changed. A wrong key stops here"
 fi
+say "$fetched"
 [ -f "$W/store/server/secrets.sealed" ] || die "the fetched backup holds no server/secrets.sealed"
+# Which store wrote the backup taken: the lost machine's, or a store that carried on from it. A
+# store that tried a restore and was abandoned cannot have written it unless a person ran backup
+# continue on it, since a store sends nothing to a repository another store wrote last.
+store_by=$(say "$fetched" | sed -n 's/.*, written by store \([0-9a-f-]*\) .*/\1/p' | head -1)
+if [ -n "$store_by" ]; then
+	say "   the store's newest backup was written by store $store_by: its secrets are the ones adopted below; if that is not the lost machine's store, stop here and look at the backups (nextgen backup list --repo store=$store_repo ...)"
+else
+	say "   the store's newest backup names no store that wrote it (one made before backups were tagged)"
+fi
 part 1
 
 say "== 2 install, with the key and the earlier store's sealed secrets to adopt"
@@ -194,7 +206,9 @@ done
 part 5
 
 say "== 6 the checks, before the lift"
-stores=""
+# The stores whose backups this one carries on from: the store's own repository's writer, then
+# each volume's.
+stores=${store_by:+ $store_by}
 while read -r t v; do
 	[ -n "$v" ] || continue
 	m=$(field volume_backup "$v" "root/$t" made_from) at=$(field volume_backup "$v" "root/$t" made_from_at) by=$(field volume_backup "$v" "root/$t" made_from_store)
@@ -236,5 +250,5 @@ for t in "${tenants[@]}"; do
 	say "      nextgen plan -f $W/lift.root.$t.json --tenant root/$t"
 	say "      nextgen apply -f $W/lift.root.$t.json --tenant root/$t"
 done
-say "   8. once the lost machine is known to be gone, carry on its backups:"
+say "   8. once the lost machine is known to be gone, carry on its backups (the volumes' and the store's own):"
 for s in $stores; do say "      nextgen backup continue --store $s"; done

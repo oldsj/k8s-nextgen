@@ -124,7 +124,19 @@ opened=0 shut=0
 for t in root $(tenants root); do
 	for s in $(nx secret list --tenant "$t" --json 2>/dev/null | sed -n 's/^    "name": "\(.*\)",$/\1/p'); do
 		for n in $(nx secret show "$s" --tenant "$t" --json | sed -n 's/^ *"n": \([0-9]*\),$/\1/p'); do
-			if nx secret reveal "$s" --tenant "$t" --version "$n" --json >/dev/null 2>"$into/reveal.err"; then
+			rc=0
+			nx secret reveal "$s" --tenant "$t" --version "$n" --json >/dev/null 2>"$into/reveal.err" || rc=1
+			# A version of more than one field is refused unnamed (S0406, "has N fields; name one:
+			# a, b"): each field is revealed by name, and the version opens when every field does.
+			# No value is printed.
+			fl=$(sed -n 's/.*S0406.* fields; name one: //p' "$into/reveal.err" | head -1)
+			if [ "$rc" = 1 ] && [ -n "$fl" ]; then
+				rc=0
+				for f in $(printf '%s' "$fl" | tr ',' ' '); do
+					nx secret reveal "$s" "$f" --tenant "$t" --version "$n" --json >/dev/null 2>"$into/reveal.err" || { rc=1; break; }
+				done
+			fi
+			if [ "$rc" = 0 ]; then
 				opened=$((opened + 1))
 			elif grep -qE 'P0401|P0507' "$into/reveal.err"; then
 				# Reveal is the writer's alone (P0401), and the control plane's own secrets are

@@ -1,0 +1,42 @@
+The writer and the counter behind the fix of `nextgen volume restore`'s first finding
+(plans/one-application.md, "Build log: R, the check and its fix"): a backup's stated time is the
+instant its data is from.
+
+The claim: after a restore to a backup, every row the database stamped at or before the time the
+restore's plan states for that backup is back. Before the fix the stated time was the one restic
+stamps when it starts, 2 to 4 s after the volume's snapshot, and the independent check found 39
+to 64 rows of a writer adding one every 50 ms missing after each of five restores.
+
+    writer.sh          on the node, as root, in the background: a row every 50 ms into
+                       restore_tick, stamped by Postgres (clock_timestamp()), each its own
+                       transaction, until /run/rcheck2.stop exists; it starts psql again when
+                       the database is held or restarted
+    count.sh VOL ID    on the node, as root, with the writer stopped: reads the time the plan
+                       states for backup ID, lists the rows, restores VOL to ID alone, lists them
+                       again, and prints the counts; exit 0 when no row stamped at or before the
+                       stated time is missing, 1 when one is, 2 when it could not count
+
+Both take RC_PSQL, a command that runs psql in the database with statements on its standard
+input. For examples/tasks, as root on the node:
+
+    RC_PSQL='id=$(nextgen view workload tasks-db --tenant home --field instance.id);
+      g=$(nextgen view workload tasks-db --tenant home --field instance.generation);
+      runsc --root /run/nextgen/runsc exec "$(printf "%s-%010d" "$id" "$g")" \
+        psql -X -q -v ON_ERROR_STOP=1 -U vikunja -d vikunja -At'
+
+and count.sh takes RC_TENANT (home) and RC_WORKLOAD (tasks-db). A run: start the writer, wait
+until the volume has a backup taken while it ran (`nextgen view volume tasks-db --tenant home`,
+its "newest" line), wait 3 s more, touch /run/rcheck2.stop, then count.sh tasks-db with that
+backup's identifier. The restore sets the present copy aside as a logical volume of 1 GiB on the
+node; on a small volume group remove it (lvremove) before the next run.
+
+What a count says. "rows at or before it" and how many of those fell in the last 5 s before
+the stated time, where the old error lay; "missing after the restore", which must be 0; "rows
+after it, back after the restore", rows written between the stated instant and the snapshot's
+freeze, which the fix expects to be a few. A row is stamped when its INSERT runs and is in the
+backup only once its commit is on the disk; the fix's margin is the snapshot's own steps after
+the stated instant, which the commits of this writer fit in, and not a bound.
+
+Group R of scripts/one-application.sh runs the same check as R.7, on a real node, inside the
+harness (R_SSH and R_PSQL). These two scripts ran it on a volume's first backup and with the
+break; the build log gives the counts.

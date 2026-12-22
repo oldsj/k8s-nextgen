@@ -1,0 +1,12 @@
+{
+  "_": "The walk's images, each by the digest of its index (plans/one-application.md, slice W0). Read from the registry's own manifest on 12 December 2026, anonymously, with no image pulled: the Docker-Content-Digest of GET /v2/REPOSITORY/manifests/TAG at registry-1.docker.io. Each index lists a linux/amd64 manifest, and the node takes a manifest the declared index lists (internal/agent/image, agrees). server is the release before the newest, for task 2; upgraded is the newest, for task 6; db is the Postgres the build's scripts already run (examples/postgres/postgres.json), by digest.",
+  "server": "docker.io/vikunja/vikunja@sha256:f7dc8428d10aef17f3075886d3c1c022f566ec456f88985f02c137f4fc534576",
+  "server_tag": "2.7.1",
+  "server_version": "v2.7.1",
+  "upgraded": "docker.io/vikunja/vikunja@sha256:35d937baf3b5d5803bed6b9e11d007448b7b536df9e4346dc35551e1072636c3",
+  "upgraded_tag": "2.8.0",
+  "upgraded_version": "v2.8.0",
+  "db": "docker.io/library/postgres@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67",
+  "db_tag": "17.12-alpine3.25",
+  "missing": "docker.io/vikunja/vikunja@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+}

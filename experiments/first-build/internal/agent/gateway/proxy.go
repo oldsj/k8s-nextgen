@@ -5,7 +5,10 @@ package gateway
 // - 443: TLS, with the certificate chosen by server name: an exact name first, then the
 //   wildcard one label up. A name no certificate covers, or no name, fails the handshake.
 //   HTTP/1.1 and HTTP/2. The Host header must equal the server name, or 421.
-// - 80: a 308 to the same URL over HTTPS for a routed host; anything else is refused.
+// - 80: GET or HEAD of /.nextgen/root.pem, whatever the host, is the cluster's root (root.go);
+//   any other method there is 405. A target that does not begin with / is 400, whatever the host.
+//   Every other request is a 308 to the same URL over HTTPS for a routed host, and 404 for
+//   anything else.
 // - A host with no route on this address gets 404 "not found". The answer is the same for
 //   every unknown host and names no other route.
 // - A route with no ready instance gets 503 at once.
@@ -148,6 +151,7 @@ type table struct {
 	byAddr  map[string]map[string]*route // address, then host
 	certs   map[string]*tls.Certificate  // name, exact or "*.<domain>"
 	signIns []*signIn
+	root    servedRoot // the cluster's root, served on port 80 at RootPath (root.go)
 }
 
 type server struct {
@@ -510,6 +514,9 @@ func (g *gw) load(s *Snapshot) {
 		}
 		notes = append(notes, note)
 	}
+	// The root port 80 serves is set before the table is stored, and never after.
+	var rootNote string
+	t.root, rootNote = rootOf(t.certs)
 	g.t.Store(t)
 	// End the connections of every route this snapshot dropped or changed in kind.
 	kept := map[chan struct{}]bool{}
@@ -537,7 +544,7 @@ func (g *gw) load(s *Snapshot) {
 		}
 	}
 	sort.Strings(notes)
-	g.logf("loaded: %s; certificates: %s", orNone(notes), orNone(certNotes))
+	g.logf("loaded: %s; certificates: %s; %s", orNone(notes), orNone(certNotes), rootNote)
 	g.listen()
 }
 
@@ -754,12 +761,27 @@ func pemNames(text string) []string {
 
 func (g *gw) plain(addr string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t := g.t.Load() // one table for the whole request
+		// The one path that is not a redirect: matched on the request's own bytes, with no
+		// query, before the host is looked at (root.go).
+		if r.RequestURI == RootPath {
+			serveRoot(w, r, t.root)
+			return
+		}
+		// The redirect appends the target to the host, so a target that does not begin with "/"
+		// (such as "x:.evil.example/", or "*") would name another host. An absolute address is
+		// read for its path, which begins with "/".
+		uri := r.URL.RequestURI()
+		if !strings.HasPrefix(uri, "/") {
+			refuse(w, http.StatusBadRequest, "bad request: the target must begin with /")
+			return
+		}
 		host := hostOnly(r.Host)
-		if g.t.Load().byAddr[addr][host] == nil {
+		if t.byAddr[addr][host] == nil {
 			refuse(w, http.StatusNotFound, "not found")
 			return
 		}
-		http.Redirect(w, r, "https://"+host+r.URL.RequestURI(), http.StatusPermanentRedirect)
+		http.Redirect(w, r, "https://"+host+uri, http.StatusPermanentRedirect)
 	})
 }
 

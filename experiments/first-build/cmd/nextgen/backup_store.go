@@ -31,6 +31,13 @@ import (
 // The repository holds the backup directory's contents at its top: server/, tokens, agent/ and
 // the MANIFEST. A fetched directory is what backup.sh would have left in its directory target, so
 // `nextgen restore --from` and install.sh's secrets.adopt take it as they are.
+//
+// One store writes the repository ("Build log: losefix"). Each backup is tagged store=ID, the
+// store's identity (the root tenant's), as a volume's backup is. Before it sends to a repository
+// that already holds backups, push reads the newest one's tag, and sends nothing when another
+// store wrote it and this store does not carry on from it: the backup target's continues, which
+// `nextgen backup continue --store ID` sets, read from the store's own server. A backup with no
+// store tag, or store=none (one made before this, or by hand), stops nobody.
 const (
 	backupPushUsage  = "backup push --from BACKUP --dir STORE --target URL --credential FILE --secret-key FILE [--cacert FILE] [--restic PATH] [--cache D] [--timeout D]"
 	backupFetchUsage = "backup fetch --target URL --credential FILE --secret-key FILE --to DIR [--id ID] [--cacert FILE] [--restic PATH] [--timeout D]"
@@ -38,6 +45,51 @@ const (
 
 // storeTag marks the store's own backups in its repository.
 const storeTag = "nextgen-store"
+
+// tagValue is the value of a backup's tag k=V, or "".
+func tagValue(tags []string, k string) string {
+	for _, t := range tags {
+		if v, ok := strings.CutPrefix(t, k+"="); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+// otherStore says whether the newest of the store's backups in ss (tagged nextgen-store) was
+// written by a store that is not self, not continues, and not none or nothing, and returns that
+// backup and its store. The rule is the node's for a volume's repository
+// (internal/agent/agent/backup.go, otherWriter).
+func otherStore(ss []restic.Snapshot, self, continues string) (restic.Snapshot, string, bool) {
+	var mine []restic.Snapshot
+	for _, x := range ss {
+		if slices.Contains(x.Tags, storeTag) {
+			mine = append(mine, x)
+		}
+	}
+	n, ok := restic.Newest(mine)
+	if !ok {
+		return n, "", false
+	}
+	switch s := tagValue(n.Tags, "store"); {
+	case s == "" || s == "none" || s == self:
+		return n, s, false
+	case continues != "" && s == continues:
+		return n, s, false
+	default:
+		return n, s, true
+	}
+}
+
+// writtenBy says which store wrote backup s, as `view volume` says it for a volume.
+func writtenBy(s restic.Snapshot) string {
+	switch by := tagValue(s.Tags, "store"); by {
+	case "", "none":
+		return "which names no store that wrote it"
+	default:
+		return "written by store " + by
+	}
+}
 
 // openSealed opens the backup at dir and checks it whole under the root key: the MANIFEST's key
 // is this key, its MAC verifies, and every file matches it with nothing else beside. It returns
@@ -134,6 +186,12 @@ func runBackupPush(args []string) int {
 		}
 		return exitError
 	}
+	// This store's identity and the store it carries on from, from its own server: without
+	// them it cannot tell whether another store wrote the newest backup at the target.
+	self, continues, err := cli.StoreSelf(*dir)
+	if err != nil {
+		return failed(fmt.Errorf("this store's identity could not be read from its server, so nothing was sent: the store's repository may hold another store's backups (%v)", err))
+	}
 	c, k, id, skID, err := storeClient(*target, *cred, *key, *cacert, *bin, *cache)
 	if err != nil {
 		return failed(err)
@@ -154,7 +212,18 @@ func runBackupPush(args []string) int {
 		}
 		return failed(err)
 	}
-	tags := []string{storeTag, "made-" + m.Made, fmt.Sprintf("log-%d", m.LogLast), "key-" + id}
+	// One writer: a repository this run did not make may hold another store's newest backup.
+	if !made {
+		ss, err := c.Snapshots(ctx)
+		if err != nil {
+			return failed(fmt.Errorf("the store's repository at the target could not be listed before sending, so nothing was sent: %v", err))
+		}
+		if nb, by, other := otherStore(ss, self, continues); other {
+			return failed(fmt.Errorf("the newest backup in the store's repository at the target, %s taken %s, was written by store %s, and this store, %s, does not carry on from it; nothing was sent. If this store replaces store %s: nextgen backup continue --store %s",
+				shortID(nb.ID), nb.Time.UTC().Format(time.RFC3339), by, self, by, by))
+		}
+	}
+	tags := []string{storeTag, "made-" + m.Made, fmt.Sprintf("log-%d", m.LogLast), "key-" + id, "store=" + self}
 	s, err := c.Backup(ctx, *from, tags)
 	if err != nil {
 		return failed(err)
@@ -175,8 +244,8 @@ func runBackupPush(args []string) int {
 	if made {
 		how = "to the store's repository, made by this run"
 	}
-	fmt.Printf("pushed backup %s %s at the target: made %s, log index %d, %d files, %d bytes added of %d read; the target lists it, one of %d; store key %s under root key %s; backup.last written\n",
-		shortID(s.ID), how, m.Made, m.LogLast, n, s.BytesAdded, s.BytesProcessed, len(ss), skID, id)
+	fmt.Printf("pushed backup %s %s at the target: made %s, log index %d, %d files, %d bytes added of %d read; the target lists it, one of %d; tagged store %s; store key %s under root key %s; backup.last written\n",
+		shortID(s.ID), how, m.Made, m.LogLast, n, s.BytesAdded, s.BytesProcessed, len(ss), self, skID, id)
 	return exitOK
 }
 
@@ -287,8 +356,8 @@ func runBackupFetch(args []string) int {
 	}
 	done = true
 	restore.SyncDir(filepath.Dir(dst))
-	fmt.Printf("fetched backup %s, taken %s (made %s, log index %d), into %s: %d files, each matching the MANIFEST, and its MAC verifies under root key %s\n",
-		shortID(pick.ID), pick.Time.UTC().Format(time.RFC3339), m.Made, m.LogLast, dst, n, rid)
+	fmt.Printf("fetched backup %s, taken %s, %s (made %s, log index %d), into %s: %d files, each matching the MANIFEST, and its MAC verifies under root key %s\n",
+		shortID(pick.ID), pick.Time.UTC().Format(time.RFC3339), writtenBy(*pick), m.Made, m.LogLast, dst, n, rid)
 	return exitOK
 }
 

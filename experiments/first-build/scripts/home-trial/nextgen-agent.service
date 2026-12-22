@@ -28,6 +28,11 @@ Wants=nextgen-drain.service
 EnvironmentFile=/etc/nextgen/agent.env
 ExecStart=/usr/local/bin/nextgen agent --server ${NEXTGEN_SERVER} --node ${NEXTGEN_NODE} --dir /var/lib/nextgen/agent --image-cache /var/lib/nextgen/images --volume-group ${NEXTGEN_VOLUME_GROUP} --gateway-user nextgen-gw $NEXTGEN_AGENT_FLAGS
 KillMode=process
+# Whenever the agent stops, for any reason, a kill or a crash included, every volume it holds
+# mounted is thawed: a backup set's run freezes its volumes' filesystems for the instant of its
+# snapshots, and a freeze outlives the process that took it (plans/release-13.md, decision 3).
+# A volume that is not frozen is left as it is. The agent thaws them again at its start.
+ExecStopPost=-/bin/sh -c 'for m in /var/lib/nextgen/agent/volumes/*; do mountpoint -q "$$m" && fsfreeze -u "$$m" 2>/dev/null && echo "thawed $$m as the agent stopped"; done; exit 0'
 Restart=always
 RestartSec=2
 RestartSteps=5

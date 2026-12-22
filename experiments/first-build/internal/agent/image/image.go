@@ -222,9 +222,20 @@ func (c Cache) pull(ref string, miss *unvouched) (string, error) {
 }
 
 // copyIn runs skopeo for ref and checks what it wrote under ref's name.
+//
+// A reference by digest is copied with --preserve-digests: skopeo writes the manifest the
+// registry served, byte for byte, under the digest the declared index or list names for this
+// machine. Without it skopeo turns a Docker image manifest, which a Docker manifest list names,
+// into an OCI manifest of its own, with its config written again, so the manifest under the
+// name was one no list names and the start was refused (plans/home-in-shadow.d/img1.md). A
+// manifest skopeo cannot keep as served fails the pull, and nothing is kept under the name. A
+// reference by tag is copied as before.
 func (c Cache) copyIn(ref string) (string, error) {
-	if err := run(or(c.Skopeo, "skopeo"), "copy", "--retry-times", "2",
-		"docker://"+Qualify(ref), "oci:"+c.Dir+":"+tag(ref)); err != nil {
+	args := []string{"copy", "--retry-times", "2"}
+	if declared(ref) != "" {
+		args = append(args, "--preserve-digests")
+	}
+	if err := run(or(c.Skopeo, "skopeo"), append(args, "docker://"+Qualify(ref), "oci:"+c.Dir+":"+tag(ref))...); err != nil {
 		return "", err
 	}
 	d := c.Digest(ref)
@@ -379,6 +390,7 @@ func indexLists(b []byte, a, d string) error {
 		return fmt.Errorf("the index kept as %s hashes to %s", a, got)
 	}
 	var idx struct {
+		MediaType string `json:"mediaType"`
 		Manifests []struct {
 			Digest   string `json:"digest"`
 			Platform struct {
@@ -389,6 +401,13 @@ func indexLists(b []byte, a, d string) error {
 	}
 	if json.Unmarshal(b, &idx) != nil || len(idx.Manifests) == 0 {
 		return fmt.Errorf("%s is not an index", a)
+	}
+	// An OCI index (its media type may be left out) or a Docker manifest list: both list
+	// manifests by digest and platform, in the same fields.
+	switch idx.MediaType {
+	case "", ociIndex, dockerList:
+	default:
+		return fmt.Errorf("%s is of media type %q, which is neither an OCI index nor a Docker manifest list", a, idx.MediaType)
 	}
 	for _, m := range idx.Manifests {
 		if m.Digest == d && m.Platform.OS == "linux" && m.Platform.Architecture == runtime.GOARCH {
@@ -524,12 +543,26 @@ func (c Cache) view(src, d string, m manifest) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	mt := m.MediaType
-	if mt == "" {
-		mt = "application/vnd.oci.image.manifest.v1+json"
+	top, size := d, fi.Size()
+	switch m.MediaType {
+	case "", ociManifest:
+	case dockerManifest:
+		// umoci 0.4.7 unpacks OCI manifests only. A Docker image manifest is given to it as
+		// an OCI manifest made here, in this layout alone, that names the same config and
+		// layers by digest and size, so umoci reads the very blobs d names and verify hashed.
+		o, err := ociOf(d, m)
+		if err != nil {
+			return "", err
+		}
+		top, size = sum(o), int64(len(o))
+		if err := os.WriteFile(blobPath(dir, top), o, 0o644); err != nil {
+			return "", err
+		}
+	default:
+		return "", refuse("manifest %s is of media type %q, which the node does not unpack; nothing was unpacked", d, m.MediaType)
 	}
 	idx, err := json.Marshal(map[string]any{"schemaVersion": 2, "manifests": []any{map[string]any{
-		"mediaType": mt, "digest": d, "size": fi.Size(),
+		"mediaType": ociManifest, "digest": top, "size": size,
 		"annotations": map[string]string{"org.opencontainers.image.ref.name": "image"}}}})
 	if err != nil {
 		return "", err
@@ -538,6 +571,43 @@ func (c Cache) view(src, d string, m manifest) (string, error) {
 		return "", err
 	}
 	return dir, os.WriteFile(filepath.Join(dir, "index.json"), idx, 0o644)
+}
+
+const (
+	ociIndex       = "application/vnd.oci.image.index.v1+json"
+	ociManifest    = "application/vnd.oci.image.manifest.v1+json"
+	dockerList     = "application/vnd.docker.distribution.manifest.list.v2+json"
+	dockerManifest = "application/vnd.docker.distribution.manifest.v2+json"
+)
+
+// The Docker config and layer media types a Docker image manifest is unpacked with, and the
+// OCI media types umoci reads them as. Any other is refused.
+const (
+	dockerConfig = "application/vnd.docker.container.image.v1+json"
+	dockerLayer  = "application/vnd.docker.image.rootfs.diff.tar.gzip"
+	ociConfig    = "application/vnd.oci.image.config.v1+json"
+)
+
+// ociOf is an OCI manifest naming what the Docker image manifest d (m) names: the same config
+// and layers, by digest and size, in order, each with its OCI media type. A Docker config is
+// JSON in the OCI config's fields, so umoci reads the config d names, byte for byte.
+func ociOf(d string, m manifest) ([]byte, error) {
+	var xs []descriptor
+	for i, x := range append([]descriptor{m.Config}, m.Layers...) {
+		want, mt := dockerLayer, gzipLayer
+		if i == 0 {
+			want, mt = dockerConfig, ociConfig
+		}
+		if x.MediaType != want {
+			what := "its config"
+			if i > 0 {
+				what = fmt.Sprintf("its layer %d", i)
+			}
+			return nil, refuse("manifest %s names %s of media type %q, which the node does not unpack; nothing was unpacked", d, what, x.MediaType)
+		}
+		xs = append(xs, descriptor{MediaType: mt, Digest: x.Digest, Size: x.Size})
+	}
+	return json.Marshal(map[string]any{"schemaVersion": 2, "mediaType": ociManifest, "config": xs[0], "layers": xs[1:]})
 }
 
 // UnpackDigest unpacks manifest d, the digest Pull returned for ref, into a fresh bundle

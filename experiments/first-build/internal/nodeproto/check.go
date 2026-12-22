@@ -212,11 +212,29 @@ func isScalar(t reflect.Type) bool {
 // when empty. Release 10 declared them and filled none; two tenants' slice N2 fills the tenant
 // path, for a session at 14 and above only, so a session below 14 is still sent what release 9
 // sent it. The control plane still serves versions 10 to 13 (BuiltInSince, TenantSince,
-// BackupSince).
+// BackupSince). Version 15 is release 11's (plans/release-11.md, slice S0): a declared file by
+// its digest and size (File.digest, FileDigest), a pointer left out when absent, and the node's
+// fetch of a content it lacks (Msg.file_request, Msg.file_content); and a restore order's root
+// key identifier (RestoreOrder.key_id), a pointer too. Release 11 declares them and fills none
+// until its slices F2, F3 and B; the control plane still serves versions 10 to 14, and sends a
+// session below 15 neither a digest nor a key identifier (FileDigestSince), so its frames are
+// release 10's byte for byte. Nothing for a path between nodes is in it. Version 16 is release
+// 12's (plans/release-12.md, slice S0): the path between nodes. The node's WireGuard key and
+// endpoint in the Hello (Hello.mesh_key, Hello.mesh_endpoint), the node's peers (Assign.peers,
+// Peer), an instance's callers on other nodes (Assignment.callers, Caller) and a backend's
+// readiness on another node (Backend.ready). Each is a pointer or a list left out when empty.
+// Release 12 declares them and fills none until its slices C and N; the control plane still
+// serves versions 10 to 15, and sends a session below 16 none of them (PathSince), so its frames
+// are release 11's byte for byte. There is no capability 3: a key in the Hello is the agent's
+// promise to enforce the path. Version 17 is release 13's (plans/release-13.md, slice S0): a
+// backup set's identifier on a backup order and on the node's report of the run
+// (BackupOrder.set, BackupRun.set), each a pointer left out when nil. Release 13 declares them
+// and fills none until its slice T1; the control plane still serves versions 10 to 16, and
+// sends a session below 17 no set (SetSince), so its frames are release 12's byte for byte.
 // Earlier versions stay pinned so their hashes are on record.
 const (
 	ProtocolMin = 10
-	ProtocolMax = 14
+	ProtocolMax = 17
 )
 
 // Pinned maps each protocol version to its schema hash.
@@ -252,6 +270,19 @@ var Pinned = map[int]string{
 	// sha256:6bba94f7c0bf0003d6877cad522bb487ffc1a509331b886cd459e59c45f508aa, and no
 	// released agent spoke it.
 	14: "sha256:86e44a6b934af2d57b17b0c5d15e5e30dd493bf2efb7ca669bc310a0ed71a85a",
+	// 15 adds File.digest (FileDigest), Msg.file_request (FileRequest), Msg.file_content
+	// (FileContent) and RestoreOrder.key_id. This is S0's first pin; release 11 is open, and the
+	// supervisor pins it again at each amendment and at its close (plans/release-11.md, Part 3).
+	15: "sha256:9d95bb373a5fc0877a71155c45610d7b56e34f99cbe53d6257641b92d37d881d",
+	// 16 adds Hello.mesh_key and Hello.mesh_endpoint, Assign.peers (Peer), Assignment.callers
+	// (Caller) and Backend.ready. This is release 12's S0 pin, built while release 11 is open
+	// and held until it closes: if release 11's protocol 15 changes before then, 15's pin above
+	// and this one are both taken again (plans/release-12.md, "Build log: S0").
+	16: "sha256:eec61b8acdb57508a709c82e93941a20371145ffcebbafd04d91f396f0384c92",
+	// 17 adds BackupOrder.set and BackupRun.set. This is release 13's S0 pin; release 13 is
+	// open, and a change to protocol 17 before an install takes it is pinned here again
+	// (plans/release-13.md, "Build log: S0").
+	17: "sha256:4c1663d1493556954652ad55d9dddde365725dcf2f7b8300affaf7262ef0c833",
 }
 
 // Newest is the newest pinned version. Stage 2's step 8 asks for a version above it.

@@ -106,6 +106,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/kinds", s.authAs(authz.Read, true, s.kindsRoute)) // plans/stage5.md, decision 4
 	mux.HandleFunc("GET /v1/history", s.authAs(authz.Read, true, s.history))
 	mux.HandleFunc("GET /v1/referrers", s.authAs(authz.Read, true, s.referrers)) // plans/referrers.md
+	mux.HandleFunc("GET /v1/files", s.authAs(authz.Read, true, s.files))         // plans/release-11.md, F1
 	mux.HandleFunc("GET /v1/usage", s.authAs(authz.Read, true, s.usage))         // plans/write-budgets.md
 	mux.HandleFunc("GET /v1/diff", s.authAs(authz.Read, true, s.diff))
 	// These check a read's scope too, and leave every other tenant out with no count
@@ -115,6 +116,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/subscribe", s.authAs(authz.Read, true, s.subscribe))
 	mux.HandleFunc("GET /v1/status", s.auth(authz.Read, s.status))
 	mux.HandleFunc("GET /v1/view/volume", s.auth(authz.Read, s.viewVolume)) // plans/lose-the-machine.md, L2 (backups.go)
+	mux.HandleFunc("POST /v1/backup/now", s.auth(authz.Apply, s.backupNow)) // plans/release-13.md, N (backupnow.go)
+	mux.HandleFunc("GET /v1/backup/now", s.auth(authz.Apply, s.backupNowState))
+	mux.HandleFunc("POST /v1/backup/now/store", s.auth(authz.Admin, s.backupNowStore))
+	mux.HandleFunc("GET /v1/backup/now/store", s.auth(authz.Admin, s.backupNowStoreState))
 	mux.HandleFunc("GET /v1/controllers", s.auth(authz.Read, s.controllersRoute))
 	if s.Controllers != nil {
 		mux.HandleFunc("GET /v1/waits", s.auth(authz.Read, s.waitsRoute))

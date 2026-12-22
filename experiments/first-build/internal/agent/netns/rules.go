@@ -153,7 +153,9 @@ func outbound(o *Outbound, set func(name, typ string, els []string) string) (set
 //
 // guard6: the agent turned IPv6 forwarding on, so the machine forwarded nothing before. Every
 // forwarded IPv6 packet that is not to or from an instance is then dropped.
-func Ruleset(insts []Instance, flows []Flow, gw *GatewayOut, out *Outbound, guard6 bool) string {
+//
+// path: the device of the path between nodes, or "" when the node has none (pathLines).
+func Ruleset(insts []Instance, flows []Flow, gw *GatewayOut, out *Outbound, guard6 bool, path string) string {
 	var src6, src4, calls, accepts []string
 	for _, i := range insts {
 		if i.Veth == "" {
@@ -229,7 +231,7 @@ func Ruleset(insts []Instance, flows []Flow, gw *GatewayOut, out *Outbound, guar
     ct state related meta l4proto icmpv6 accept
     ct direction original iifname . ip6 daddr . tcp dport @calls oifname . ip6 saddr . tcp dport @accepts accept
     ct direction reply oifname . ip6 saddr . tcp sport @calls iifname . ip6 daddr . tcp sport @accepts accept
-    iifname "ngh*" drop
+` + pathLines(path) + `    iifname "ngh*" drop
     oifname "ngh*" drop
   }
   chain input { type filter hook input priority filter; policy accept;
@@ -240,6 +242,17 @@ func Ruleset(insts []Instance, flows []Flow, gw *GatewayOut, out *Outbound, guar
 ` + outNat + `}
 `)
 	return b.String()
+}
+
+// pathLines let IPv6 between an instance's interface and the path's device through, and leave
+// what may cross to the path's own table, inet nextgen-path (internal/agent/nodepath), whose
+// drop is final too. They are there only while the node has a path: a node that never had a
+// peer has the table it had before release 12.
+func pathLines(dev string) string {
+	if dev == "" {
+		return ""
+	}
+	return fmt.Sprintf("    meta nfproto ipv6 iifname \"ngh*\" oifname %q accept\n    meta nfproto ipv6 iifname %q oifname \"ngh*\" accept\n", dev, dev)
 }
 
 func guard6Line(on bool) string {

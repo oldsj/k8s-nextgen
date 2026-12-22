@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# m: run one command of the walk and record it (plans/one-application.md, "The walk"). Modelled on
+# scripts/first/m, which records the same way; scripts/oneapp/walk.sh copies this file into a
+# walk's work folder.
+#
+#   ./m COMMAND...            on the node N. The words are joined with spaces into one shell line,
+#                             as ssh joins them, and run by bash in your home folder there. A cd and
+#                             an export carry over to the next ./m on the same machine.
+#   ./m --device COMMAND...   the same on the device D, the other machine, where the browser is
+#   ./m --local COMMAND...    on this computer, in the work folder
+#   ./m --task N              say that task N of the task card begins now
+#   ./m --hint N              print the next hint for task N, and record that it was taken
+#
+# Each call appends one line to steps.tsv beside it: the step's number, when it began and when it
+# ended (seconds since 1970, to the millisecond, this computer's clock), where it ran (node,
+# device, local, task or hint; ./b adds browser), its exit code, the task it belongs to (the last
+# --task, 0 before any), and the command (a backslash, a tab and a newline written \\, \t and \n).
+# The output, both streams together, is printed and kept in out/N.txt. A hint's text is its output.
+# Nothing else is recorded: the walk is scored from this file alone (scripts/oneapp/score.py).
+#
+# --task N also runs the harness's own changes before that task, when it has any (walk.sh
+# --before N: the generated data before task 4, the two breaks before task 8, the mark before
+# task 9). They are the harness's, not the walker's: their output goes to the harness's folder,
+# and the line printed here says only that they were made. The harness's folder is not the work
+# folder and the walker does not read it. Only its lines that begin "walker: " are printed here,
+# without that word: what the card says the harness tells the walker (task 9's "yesterday").
+# The change runs with the machines m.env names, never the walker's environment. When it cannot
+# run (m.env names no harness for a task that has a change) or fails, ./m --task N prints one
+# line, that the harness could not prepare the task and the walk stops here, keeps the reason in
+# the harness's before-N.log, and exits non-zero, which steps.tsv records. It never skips quietly.
+#
+# The machines are reached with ONEAPP_N_SSH and ONEAPP_D_SSH from m.env beside it, each a command
+# prefix such as "ssh -F CONFIG HOST". m.env also names the hint sheets (ONEAPP_HINTS) and the
+# harness (ONEAPP_WALK, ONEAPP_HARNESS). On a machine m keeps the folder and the exported
+# variables between calls in ~/.m (mode 700), as scripts/first/m does.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+where=node
+case ${1:-} in
+--device) where=device; shift ;;
+--local) where=local; shift ;;
+--task) where=task; shift ;;
+--hint) where=hint; shift ;;
+esac
+bad=0
+[ $# -eq 0 ] && bad=1
+case $where in task | hint) printf '%s' "${1:-}" | grep -Eq '^[1-9]$' || bad=1 ;; esac
+if [ $bad = 1 ]; then
+	echo "usage: ./m COMMAND...  |  ./m --device COMMAND...  |  ./m --local COMMAND...  |  ./m --task N  |  ./m --hint N   (N is 1 to 9)" >&2
+	exit 2
+fi
+cmd="$*"
+ONEAPP_N_SSH="" ONEAPP_D_SSH="" ONEAPP_HINTS="" ONEAPP_WALK="" ONEAPP_HARNESS=""
+# shellcheck disable=SC1091
+[ -f "$here/m.env" ] && . "$here/m.env"
+case $where in
+node) [ -n "$ONEAPP_N_SSH" ] || { echo "m: no ONEAPP_N_SSH in $here/m.env" >&2; exit 2; } ;;
+device) [ -n "$ONEAPP_D_SSH" ] || { echo "m: no ONEAPP_D_SSH in $here/m.env" >&2; exit 2; } ;;
+esac
+
+now() {
+	if [ -n "${EPOCHREALTIME:-}" ]; then
+		printf '%s\n' "${EPOCHREALTIME/,/.}" | cut -c1-14
+	else
+		perl -MTime::HiRes=time -e 'printf "%.3f\n", time'
+	fi
+}
+esc() { printf '%s' "$1" | awk 'BEGIN { ORS = "" } { gsub(/\\/, "\\\\"); gsub(/\t/, "\\t"); if (NR > 1) print "\\n"; print }'; }
+
+mkdir -p "$here/out"
+[ -f "$here/steps.tsv" ] || printf '#n\tbegan\tended\twhere\texit\ttask\tcommand\n' >"$here/steps.tsv"
+n=$(($(grep -vc '^#' "$here/steps.tsv") + 1))
+out=$here/out/$n.txt
+task=$(cat "$here/.task" 2>/dev/null || echo 0)
+
+# The machine's side, as scripts/first/m has it: decode the command, restore the folder and the
+# exports, run it, save them.
+# shellcheck disable=SC2016
+remote='c=$(printf %s "$1" | base64 -d)
+d=$(cat ~/.m/cwd 2>/dev/null)
+cd "${d:-$HOME}" 2>/dev/null || cd
+[ -f ~/.m/env ] && . ~/.m/env
+eval "$c"
+rc=$?
+(umask 077 && mkdir -p ~/.m && pwd >~/.m/cwd && export -p | grep -Ev "^declare -x (SSH_[A-Z_]*|PWD|OLDPWD|SHLVL|_|XDG_[A-Z_]*|MOTD_SHOWN)=" >~/.m/env)
+exit $rc'
+b64() { base64 | tr -d '\n'; }
+
+began=$(now)
+case $where in
+local)
+	(cd "$here" && bash -c "$cmd") 2>&1 | tee "$out"
+	rc=${PIPESTATUS[0]}
+	;;
+node | device)
+	ssh_=$ONEAPP_N_SSH
+	[ "$where" = device ] && ssh_=$ONEAPP_D_SSH
+	# shellcheck disable=SC2086 # the prefix is split on purpose
+	$ssh_ "bash -c \"\$(printf %s $(printf '%s' "$remote" | b64) | base64 -d)\" m $(printf '%s' "$cmd" | b64)" 2>&1 | tee "$out"
+	rc=${PIPESTATUS[0]}
+	;;
+task)
+	task=$1
+	printf '%s\n' "$task" >"$here/.task"
+	rc=0
+	stop="the harness could not prepare task $task, so the walk stops here: write that to stuck.txt and do nothing more"
+	if [ -n "$ONEAPP_WALK" ] && [ -n "$ONEAPP_HARNESS" ] && [ -d "$ONEAPP_HARNESS" ]; then
+		# The harness's change runs with this walk's own machines, from m.env, and with nothing of
+		# the walker's environment: walk.sh --before reads m.env from the work folder too.
+		log=$ONEAPP_HARNESS/before-$task.log
+		if env ONEAPP_N_SSH="$ONEAPP_N_SSH" ONEAPP_D_SSH="$ONEAPP_D_SSH" ONEAPP_WORK="$here" \
+			bash "$ONEAPP_WALK" --before "$task" --work "$here" >"$log" 2>&1; then
+			{
+				echo "task $task begins; the harness made its changes for it, if it has any"
+				sed -n 's/^walker: //p' "$log"
+			} | tee "$out"
+		else
+			rc=$?
+			echo "$stop (exit $rc)" | tee "$out"
+		fi
+	else
+		case $task in
+		4 | 7 | 8 | 9) # the tasks the harness changes something before (walk.sh --before)
+			rc=3
+			echo "$stop (m.env names no harness)" | tee "$out"
+			;;
+		*) echo "task $task begins" | tee "$out" ;;
+		esac
+	fi
+	cmd="task $task"
+	;;
+hint)
+	t=$1
+	sheet=$ONEAPP_HINTS/$t.md
+	[ -f "$sheet" ] || { echo "m: no hint sheet for task $t" >&2; exit 2; }
+	taken=$(awk -F'\t' -v t="$t" '!/^#/ && $4 == "hint" && $7 ~ ("^hint " t "\\.") { c++ } END { print c + 0 }' "$here/steps.tsv")
+	k=$((taken + 1))
+	# A hint is a block that begins "## N.K" and runs to the next such line.
+	text=$(awk -v h="## $t.$k" 'index($0, "## ") == 1 { on = ($0 == h || index($0, h " ") == 1) } on' "$sheet")
+	if [ -z "$text" ]; then
+		echo "no more hints for task $t" | tee "$out"
+		k=none
+	else
+		printf '%s\n' "$text" | tee "$out"
+	fi
+	cmd="hint $t.$k"
+	rc=0
+	;;
+esac
+ended=$(now)
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$n" "$began" "$ended" "$where" "$rc" "$task" "$(esc "$cmd")" >>"$here/steps.tsv"
+exit "$rc"

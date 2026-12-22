@@ -2,10 +2,22 @@
 # Install the server, the agent and the gateway on one Linux machine, as systemd units (plans/home-trial.md,
 # slice 8). Run as root on the machine.
 #
-#   install.sh install --bin PATH [--node NAME] [--listen ADDR] [--volume-group VG]
+#   install.sh install --bin PATH [--node NAME] [--listen ADDR] [--listen-tls ADDR] [--volume-group VG]
 #                      [--secret-key FILE] [--server-flags "FLAGS"] [--live] [--adopt-volume NAME]... [--backup]
 #   install.sh fresh --bin PATH [--adopt-volume NAME]... [--allow-live] [--no-old-server [--allow-unlabelled]] [install's flags]
+#   install.sh join --bin PATH --credential FILE
 #   install.sh remove [--purge]
+#
+# join (plans/second-node.md, slice J) installs a second node: the binary, the agent and the
+# drain unit, and nothing else: no server, no gateway, no store, no token file, no owner's token,
+# no backup units, no user for the gateway. FILE is a node's credential file, as `install node`
+# on the first machine writes it (`nextgen token add --node NAME --out FILE`). It is copied to
+# /etc/nextgen/node.cred, mode 0600, and the agent takes the server, the authority's pin, the
+# node's name and the token from it (`--token-file`); /etc/nextgen/agent.env names no server and
+# no node, and gives the agent `--gateway-user=` after the unit's own, so it runs no gateway.
+# The unit files are the same as on the first machine. remove takes it away as it takes an
+# install; remove --purge also takes /etc/nextgen (the file) and /var/lib/nextgen (the agent's
+# key and the image cache).
 #
 # --adopt-volume gives the agent leave to adopt the labelled logical volume of the volume NAME
 # ("home/db") from an earlier store (plans/recoverable.md, A1). install writes the leave into
@@ -48,7 +60,9 @@
 # only, in /etc/nextgen/owner.token) and the node's token (in /etc/nextgen/agent.env). Run
 # again, it replaces the binary and the units and restarts them; the agent takes its running
 # instances back. --listen is the server's plain address, 127.0.0.1:7600 by default, for the
-# command-line tool on this machine. The server also listens with TLS on 127.0.0.1:7643, and
+# command-line tool on this machine. The server also listens with TLS on 127.0.0.1:7643 (another
+# address with --listen-tls, which the bundle's `install node` gives once a second node is asked
+# for: plans/second-node.md, slice J), and
 # the agent dials only that, with the cluster's authority pin, which install reads with
 # `nextgen authority` once the server has started and writes into /etc/nextgen/agent.env as
 # NEXTGEN_AUTHORITY, with NEXTGEN_SERVER, at every install (plans/node-link.md, "Build log:
@@ -73,15 +87,17 @@
 # remove stops and disables the units and removes them and the binary, so nothing of
 # nextgen starts by itself. Stopping the agent leaves its instances running (KillMode=process);
 # stopping nextgen-drain.service after it stops each one cleanly, within its stop grace; remove
-# then ends what is left with `nextgen agent clean` before it removes the binary. It keeps
-# /var/lib/nextgen and /etc/nextgen unless --purge, which also removes the user nextgen-gw. remove refuses
+# then ends what is left with `nextgen agent clean` before it removes the binary, the path
+# between nodes included (its device nextgen-wg and its table inet nextgen-path; plans/release-12.md,
+# slice N). It keeps /var/lib/nextgen and /etc/nextgen unless --purge, which also removes the user
+# nextgen-gw; the path's key, path.key, goes with the agent's directory, as the node's key does. remove refuses
 # on a machine that holds the standing install (scripts/home-stand.sh), unless NEXTGEN_STAND_DOWN=1,
 # and on a machine marked live:
 # take the marker away by hand first.
 set -euo pipefail
 
 UNITS="nextgen-server.service nextgen-agent.service nextgen-gateway.service"
-BACKUP_UNITS="nextgen-backup.service nextgen-backup.timer"
+BACKUP_UNITS="nextgen-backup.service nextgen-backup.timer nextgen-backup-request.path"
 # Kept out of UNITS, which install restarts: it is started, never restarted.
 DRAIN=nextgen-drain.service
 GWUSER=nextgen-gw
@@ -279,7 +295,7 @@ PY
 	if [ "$(stage)" = recorded ]; then
 		# 2. Stop the units, then every execution, and check that none is left. Done again in
 		#    full by a run that carries on, since a boot in between starts the old units again.
-		for u in nextgen-backup.timer nextgen-backup.service nextgen-gateway.service nextgen-agent.service nextgen-server.service; do systemctl stop "$u" 2>/dev/null || true; done
+		for u in nextgen-backup-request.path nextgen-backup.timer nextgen-backup.service nextgen-gateway.service nextgen-agent.service nextgen-server.service; do systemctl stop "$u" 2>/dev/null || true; done
 		# A shutdown drain unit, where a build installs one, is stopped too before agent clean.
 		systemctl stop nextgen-drain.service 2>/dev/null || true
 		killpoint stopped
@@ -365,6 +381,8 @@ PY
 		fi
 		if [ -n "$added" ]; then
 			sync
+			# The server install just started answers first, so it is not restarted mid-start.
+			for _ in $(seq 60); do NEXTGEN_TOKEN=$(cat /etc/nextgen/owner.token 2>/dev/null) "$src" status --server "http://$listen" >/dev/null 2>&1 && break; sleep 0.5; done
 			systemctl reset-failed nextgen-server.service nextgen-agent.service 2>/dev/null || true
 			systemctl restart nextgen-server.service && systemctl restart nextgen-agent.service nextgen-gateway.service
 			say "fresh: carried from the old settings:$added"
@@ -467,6 +485,7 @@ install)
 		--bin) src=$2; shift 2 ;;
 		--node) node=$2; shift 2 ;;
 		--listen) listen=$2; shift 2 ;;
+		--listen-tls) listen_tls=$2; shift 2 ;;
 		--volume-group) vg=$2; shift 2 ;;
 		--secret-key) key=$2; shift 2 ;;
 		--server-flags) sflags=$2; shift 2 ;;
@@ -492,7 +511,7 @@ install)
 	elif [ "$backup" = 1 ]; then
 		die "--backup: restic ${rver:-is not there or does not run}${rver:+ is older than $rmin, the lowest this build runs}; nothing was changed"
 	else
-		say "restic ${rver:-is not installed}${rver:+ is older than $rmin}: no volume can be backed up from this node (install --backup installs it)"
+		say "restic ${rver:-is not installed}${rver:+ is older than $rmin}: no volume can be backed up from this node (the bundle's install --data installs it, as install.sh install --backup does)"
 	fi
 	install -d -m 700 /etc/nextgen /var/lib/nextgen /var/lib/nextgen/server /var/lib/nextgen/agent
 	install -d -m 755 /var/lib/nextgen/images
@@ -504,7 +523,9 @@ install)
 		(umask 077 && printf 'NEXTGEN_TOKEN=%s\nNEXTGEN_NODE=%s\n' "$tok" "$node" >/etc/nextgen/agent.env)
 		say "made /etc/nextgen/tokens; the owner's token is in /etc/nextgen/owner.token"
 	fi
-	# The volume group is set at every install; empty means the node takes no volumes.
+	# The volume group is set at every install; empty means the node takes no volumes. The
+	# bundle's install gives the group it recorded for --data, else the one the agent has, so a
+	# later bundle install keeps it (plans/one-application.md, slice I).
 	sed -i '/^NEXTGEN_VOLUME_GROUP=/d' /etc/nextgen/agent.env
 	printf 'NEXTGEN_VOLUME_GROUP=%s\n' "$vg" >>/etc/nextgen/agent.env
 	# The leave to adopt is set at every install too: empty unless --adopt-volume was given.
@@ -520,7 +541,7 @@ install)
 	[ -f /etc/nextgen/backup.env ] || (umask 077 && printf 'NEXTGEN_BACKUP_TARGET=\n' >/etc/nextgen/backup.env)
 	systemctl daemon-reload
 	systemctl enable $UNITS $DRAIN >/dev/null 2>&1
-	systemctl enable nextgen-backup.timer >/dev/null 2>&1
+	systemctl enable nextgen-backup.timer nextgen-backup-request.path >/dev/null 2>&1
 	if [ "$live" = 1 ]; then
 		: >"$LIVE"
 		say "marked live: $LIVE"
@@ -536,17 +557,51 @@ install)
 	sed -i '/^NEXTGEN_SERVER=/d; /^NEXTGEN_AUTHORITY=/d' /etc/nextgen/agent.env
 	printf 'NEXTGEN_SERVER=https://%s\nNEXTGEN_AUTHORITY=%s\n' "$listen_tls" "$pin" >>/etc/nextgen/agent.env
 	sync
-	systemctl restart $UNITS
+	# The agent and the gateway only: the server was started just above, with this binary and
+	# these settings. Restarted with them, it was stopped tens of milliseconds after a new
+	# release's first start (plans/release-12.md, "Build log: the standing install's raise").
+	systemctl restart nextgen-agent.service nextgen-gateway.service
 	# start, not restart: on an upgrade it is already active, and this does nothing.
 	systemctl start $DRAIN
-	systemctl start nextgen-backup.timer
+	systemctl start nextgen-backup.timer nextgen-backup-request.path
 	say "installed and started: $UNITS $DRAIN"
+	;;
+join)
+	src="" cred=""
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--bin) src=$2; shift 2 ;;
+		--credential) cred=$2; shift 2 ;;
+		*) die "unknown flag $1 (join takes --bin and --credential)" ;;
+		esac
+	done
+	[ -n "$src" ] && [ -x "$src" ] || die "--bin PATH: the Linux binary for this machine"
+	[ -n "$cred" ] && [ -f "$cred" ] || die "--credential FILE: the node's credential file, as install node on the first machine writes it"
+	# A machine that holds a cluster is not made a second node of another one.
+	{ [ -e /etc/nextgen/tokens ] || [ -e /var/lib/nextgen/server ] || [ -e /etc/systemd/system/nextgen-server.service ]; } &&
+		die "this machine holds a cluster's control plane (/etc/nextgen/tokens, /var/lib/nextgen/server or nextgen-server.service): a second node is another machine; nothing was changed"
+	install -d -m 700 /etc/nextgen /var/lib/nextgen /var/lib/nextgen/agent
+	install -d -m 755 /var/lib/nextgen/images
+	install -m 755 "$src" "$BIN.new" && mv -f "$BIN.new" "$BIN"
+	install -m 600 -o root -g root "$cred" /etc/nextgen/node.cred.new && mv -f /etc/nextgen/node.cred.new /etc/nextgen/node.cred
+	# The unit's --server and --node are empty, so the agent takes both from the file; the
+	# flags after them add the file and take the unit's gateway user away.
+	(umask 077 && printf 'NEXTGEN_SERVER=\nNEXTGEN_NODE=\nNEXTGEN_VOLUME_GROUP=\nNEXTGEN_AGENT_FLAGS=--token-file /etc/nextgen/node.cred --gateway-user=\n' >/etc/nextgen/agent.env)
+	for u in nextgen-agent.service $DRAIN; do install -m 644 "$here/$u" "/etc/systemd/system/$u"; done
+	sync
+	systemctl daemon-reload
+	systemctl enable nextgen-agent.service $DRAIN >/dev/null 2>&1
+	systemctl restart nextgen-agent.service
+	systemctl start $DRAIN
+	say "installed and started: nextgen-agent.service $DRAIN (a second node; its server, pin and name are in /etc/nextgen/node.cred)"
 	;;
 remove)
 	purge=0
 	[ "${1:-}" = --purge ] && purge=1
 	[ -e "$LIVE" ] && die "refusing: $LIVE marks this machine live"
 	[ -e "$STAND" ] && [ "${NEXTGEN_STAND_DOWN:-0}" != 1 ] && die "refusing: the standing install is on this machine ($STAND); scripts/home-stand.sh down --yes removes it"
+	# The request's path unit first, so that nothing starts the store's backup during the removal.
+	systemctl disable --now nextgen-backup-request.path >/dev/null 2>&1 || true; rm -f /etc/systemd/system/nextgen-backup-request.path
 	# The drain after the agent: stopped then, it stops each instance within its grace.
 	for u in nextgen-backup.timer nextgen-backup.service $UNITS $DRAIN; do
 		systemctl disable --now "$u" >/dev/null 2>&1 || true
@@ -562,6 +617,9 @@ remove)
 	# The node's address device, runsc's state directory, where runsc leaves a bind-mounted
 	# null-netns, and the secrets' ramfs. All come back at the agent's next start.
 	ip link del nextgen0 2>/dev/null || true
+	# The path between nodes, should agent clean not have run: the device, then its table.
+	ip link del nextgen-wg 2>/dev/null || true
+	nft delete table inet nextgen-path 2>/dev/null || true
 	umount /run/nextgen/runsc/null-netns 2>/dev/null || true
 	# The secrets' ramfs: unmounting it drops every delivered value with it.
 	umount /run/nextgen/secrets 2>/dev/null && rmdir /run/nextgen/secrets
@@ -579,6 +637,6 @@ remove)
 	say "removed: $UNITS, $DRAIN, $BACKUP_UNITS, /usr/local/lib/nextgen and $BIN"
 	;;
 *)
-	die "usage: install.sh install --bin PATH [--node NAME] [--listen ADDR] [--volume-group VG] [--secret-key FILE] [--server-flags FLAGS] [--live] [--adopt-volume NAME]... | fresh --bin PATH [--adopt-volume NAME]... [--allow-live] [--no-old-server [--allow-unlabelled]] | remove [--purge]"
+	die "usage: install.sh install --bin PATH [--node NAME] [--listen ADDR] [--listen-tls ADDR] [--volume-group VG] [--secret-key FILE] [--server-flags FLAGS] [--live] [--adopt-volume NAME]... | fresh --bin PATH [--adopt-volume NAME]... [--allow-live] [--no-old-server [--allow-unlabelled]] | join --bin PATH --credential FILE | remove [--purge]"
 	;;
 esac

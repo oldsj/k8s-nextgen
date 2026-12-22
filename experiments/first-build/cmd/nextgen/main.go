@@ -22,8 +22,8 @@ var modes = map[string]mode{
 	"probe":      {cli.ProbeUsage, cli.Probe},
 	"test":       {"test crash POINT[@N]   (the server needs NEXTGEN_TEST_HOOKS=1)", cli.Test},
 	"check":      {"check outcomes", cli.Check},
-	"plan":       {"plan -f FILE --tenant T [--timing]", cli.Plan},
-	"apply":      {"apply -f FILE --tenant T [--request-id ID] [--timing] [--wait|--no-wait] [--recover [--run NAME]...] | apply --approval A --tenant T [--request-id ID] [--wait|--no-wait]   (" + cli.ApplyExits + ")", cli.Apply},
+	"plan":       {"plan -f FILE --tenant T [--timing]   (the same as apply -f FILE --tenant T --plan)", cli.Plan},
+	"apply":      {"apply -f FILE --tenant T [--request-id ID] [--timing] [--wait|--no-wait] [--recover [--run NAME]...] | apply -f FILE --tenant T --plan (prints what plan -f prints, writes nothing) | apply --approval A --tenant T [--request-id ID] [--wait|--no-wait]   (" + cli.ApplyExits + ")", cli.Apply},
 	"approve":    {"approve -f FILE --tenant T [--request-id ID]", cli.Approve},
 	"delete":     {"delete KIND NAME --tenant T [--request-id ID]", cli.Delete},
 	"volume":     {cli.VolumeUsage, cli.Volume},
@@ -62,6 +62,33 @@ const (
 	exitError    = 1
 	exitRejected = 2
 )
+
+// `nextgen backup now` (plans/release-13.md, slice N), beside the backup modes the other files
+// add; this file's init runs after theirs, so it wraps them all.
+func init() {
+	prev := modes["backup"]
+	modes["backup"] = mode{
+		usage: prev.usage + "\n       nextgen " + cli.BackupNowUsage,
+		run: func(args []string) int {
+			if len(args) > 0 && args[0] == "now" {
+				return cli.BackupNow(args[1:])
+			}
+			return prev.run(args)
+		},
+	}
+}
+
+// `nextgen volume aside list|remove` (plans/home-in-shadow.d/room1.md): the copies set aside on
+// this node. volumerestore.go's init, which runs after this one, wraps this in turn.
+func init() {
+	prev := modes["volume"]
+	modes["volume"] = mode{prev.usage + " | " + cli.VolumeAsideUsage, func(args []string) int {
+		if len(args) > 0 && args[0] == "aside" {
+			return cli.VolumeAside(args[1:])
+		}
+		return prev.run(args)
+	}}
+}
 
 func main() {
 	if len(os.Args) < 2 {

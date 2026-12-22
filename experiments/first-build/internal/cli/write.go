@@ -7,7 +7,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -146,8 +148,14 @@ func Plan(args []string) int {
 	wf := newWriteFlags(fs)
 	wf.evalTime, wf.evalMemory = evalFlags(fs)
 	if _, err := wf.parse(fs, args); err != nil || *wf.file == "" || *wf.tenant == "" {
-		return wf.usage("plan", err, "usage: plan -f FILE --tenant T")
+		return wf.usage("plan", err, "usage: plan -f FILE --tenant T (apply -f FILE --tenant T --plan prints the same)")
 	}
+	return planOnly(wf)
+}
+
+// planOnly is plan once its flags are read: what plan -f and apply --plan print, and their exit
+// status. It writes nothing.
+func planOnly(wf writeFlags) int {
 	if isSource(*wf.file) {
 		return planSource(wf)
 	}
@@ -201,12 +209,24 @@ func PrintPlan(w io.Writer, tenant string, pl admission.Plan) {
 			case len(f.DefaultIn) > 0:
 				effect += "    (default " + strings.Join(f.DefaultIn, ", ") + ")"
 			}
-			if f.Old != nil {
-				fmt.Fprintf(w, "    %s (field %d): %s -> %s%s\n", f.Name, f.ID, Plain(f.Old), Plain(f.New), effect)
-			} else {
+			var under []string // what the change is, under the field's line (imageLines, envLines)
+			switch {
+			case f.Old == nil:
 				fmt.Fprintf(w, "    %s (field %d) = %s%s\n", f.Name, f.ID, Plain(f.New), effect)
+			case o.Kind == "workload" && f.Name == "env":
+				if sum, lines, ok := envLines(f.Old, f.New); ok {
+					fmt.Fprintf(w, "    %s (field %d): %s%s\n", f.Name, f.ID, sum, effect)
+					under = lines
+					break
+				}
+				fmt.Fprintf(w, "    %s (field %d): %s -> %s%s\n", f.Name, f.ID, Plain(f.Old), Plain(f.New), effect)
+			default:
+				fmt.Fprintf(w, "    %s (field %d): %s -> %s%s\n", f.Name, f.ID, Plain(f.Old), Plain(f.New), effect)
+				if o.Kind == "workload" && f.Name == "image" {
+					under = imageLines(f.Old, f.New)
+				}
 			}
-			for _, e := range f.Elements {
+			for _, e := range append(under, f.Elements...) {
 				fmt.Fprintf(w, "      %s\n", e)
 			}
 		}
@@ -269,11 +289,27 @@ func Apply(args []string) int {
 	wf.evalTime, wf.evalMemory = evalFlags(fs)
 	waitF := fs.Bool("wait", false, "wait for each outcome, as when standard output is a terminal")
 	noWait := fs.Bool("no-wait", false, "return at the commit, as when standard output is not a terminal")
+	planF := fs.Bool("plan", false, "print what nextgen plan -f FILE prints with the same arguments, exit as it does, and write nothing")
 	recov := fs.Bool("recover", false, "a saved file applied to a fresh store: each backed-up volume is made from its newest backup, and each workload --run does not name is held (recover.go)")
 	var run runNames
 	fs.Var(&run, "run", "with --recover, a workload that starts; once for each")
-	const use = "usage:apply -f FILE --tenant T [--request-id ID] [--wait|--no-wait] [--recover [--run NAME]...] | apply --approval A --tenant T [--request-id ID] [--wait|--no-wait]; " + ApplyExits
-	if _, err := wf.parse(fs, args); err != nil || *wf.tenant == "" || (*wf.file == "") == (*wf.approval == "") ||
+	const use = "usage:apply -f FILE --tenant T [--request-id ID] [--wait|--no-wait] [--recover [--run NAME]...] | apply -f FILE --tenant T --plan | apply --approval A --tenant T [--request-id ID] [--wait|--no-wait]; " + ApplyExits
+	_, err := wf.parse(fs, args)
+	if err == nil && *planF {
+		// The plan alone, by plan -f's own code: the same output and the same exit.
+		switch {
+		case *waitF || *noWait:
+			return usageErr("apply", "--plan writes nothing, so there is nothing to wait for: leave out --wait and --no-wait")
+		case *recov || len(run) > 0:
+			return usageErr("apply", "--plan does not take --recover or --run: apply --recover prints its plan before it writes")
+		case *wf.approval != "":
+			return usageErr("apply", "--plan takes -f FILE, not --approval: plan -f the file the approval was made from")
+		case *wf.file == "" || *wf.tenant == "":
+			return usageErr("apply", "usage: apply -f FILE --tenant T --plan")
+		}
+		return planOnly(wf)
+	}
+	if err != nil || *wf.tenant == "" || (*wf.file == "") == (*wf.approval == "") ||
 		(*recov && (*wf.file == "" || isSource(*wf.file))) || (len(run) > 0 && !*recov) {
 		return wf.usage("apply", err, use+"; --recover reads a changeset as JSON (nextgen evaluate prints a source file's)")
 	}
@@ -329,7 +365,7 @@ func sendAndWait(wf writeFlags, cs *admission.Changeset, call func(context.Conte
 	if err != nil {
 		return fail(err)
 	}
-	var routes []routeLine
+	var pl planned
 	if cs != nil {
 		plain := *cs
 		plain.Changes = append([]admission.Change(nil), cs.Changes...)
@@ -337,7 +373,7 @@ func sendAndWait(wf writeFlags, cs *admission.Changeset, call func(context.Conte
 			plain.Changes[i].Source = nil
 		}
 		var stopped bool
-		if routes, stopped = planFirst(c, *wf.tenant, plain); stopped {
+		if pl, stopped = planFirst(c, *wf.tenant, plain); stopped {
 			return 130
 		}
 	}
@@ -345,7 +381,7 @@ func sendAndWait(wf writeFlags, cs *admission.Changeset, call func(context.Conte
 	if !ok {
 		return code
 	}
-	return waitOutcomes(c, *wf.tenant, res, routes)
+	return waitOutcomes(c, *wf.tenant, res, pl)
 }
 
 // Delete retires one object: a changeset with one delete.
@@ -463,6 +499,73 @@ func timing(on bool, start time.Time) {
 }
 
 // Plain prints JSON without the HTML escapes encoding/json adds (\u0026 for &, and so on).
+// imageLines say what a change of a workload's image is (plans/one-application.md, slice U,
+// decision 9): the old and the new digest on lines of their own, and for a reference by tag,
+// which names no digest, what that costs. Nothing records which image a tag gave: the node
+// pulls what the tag names when an instance starts, and only its report says what that was.
+func imageLines(old, new json.RawMessage) []string {
+	var o, n string
+	if json.Unmarshal(old, &o) != nil || json.Unmarshal(new, &n) != nil {
+		return nil
+	}
+	tagged := false
+	side := func(which, ref string) string {
+		if _, d, ok := strings.Cut(ref, "@"); ok {
+			return which + " digest " + d
+		}
+		tagged = true
+		return which + " digest none: by tag " + imageTag(ref)
+	}
+	out := []string{side("old", o), side("new", n)}
+	if tagged {
+		out = append(out, "by tag: nothing records which image ran; the node pulls what the tag names when an instance starts. Name the image NAME@sha256:... to fix it")
+	}
+	return out
+}
+
+// imageTag is a reference's tag: "latest" when it names none.
+func imageTag(ref string) string {
+	last := ref[strings.LastIndex(ref, "/")+1:]
+	if _, t, ok := strings.Cut(last, ":"); ok {
+		return t
+	}
+	return "latest"
+}
+
+// envLines say what a change of a workload's environment is: a count, and one line for each
+// value added, removed or changed, so one changed value is not the whole map printed twice. ok
+// is false when each side holds one value at most, which the field's own line shows whole.
+func envLines(old, new json.RawMessage) (sum string, lines []string, ok bool) {
+	var o, n map[string]string
+	if json.Unmarshal(old, &o) != nil || json.Unmarshal(new, &n) != nil || len(o) <= 1 && len(n) <= 1 {
+		return "", nil, false
+	}
+	q := func(s string) string {
+		b, _ := json.Marshal(s)
+		return Plain(b)
+	}
+	keys := map[string]bool{}
+	for k := range o {
+		keys[k] = true
+	}
+	for k := range n {
+		keys[k] = true
+	}
+	for _, k := range slices.Sorted(maps.Keys(keys)) {
+		ov, inOld := o[k]
+		nv, inNew := n[k]
+		switch {
+		case !inOld:
+			lines = append(lines, fmt.Sprintf("%s added: %s", k, q(nv)))
+		case !inNew:
+			lines = append(lines, fmt.Sprintf("%s removed: was %s", k, q(ov)))
+		case ov != nv:
+			lines = append(lines, fmt.Sprintf("%s: %s -> %s", k, q(ov), q(nv)))
+		}
+	}
+	return fmt.Sprintf("%s -> %s, %d changed", plural(len(o), "value"), plural(len(n), "value"), len(lines)), lines, true
+}
+
 func Plain(raw json.RawMessage) string {
 	if !bytes.Contains(raw, []byte(`\u00`)) {
 		return string(raw)

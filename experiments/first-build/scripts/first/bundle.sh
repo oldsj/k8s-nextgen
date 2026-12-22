@@ -18,6 +18,9 @@
 #   nextgen/runsc/             runsc and its sidecars (gvisor-bin/) at the gVisor release pinned in
 #                              scripts/stage4-vm.sh, from the release's gvisor.tar.bz2, checked
 #                              against its sha512 here, when the bundle is made
+#   nextgen/examples/tasks/    the application page's example, examples/tasks as it is: app.ts,
+#                              images.json, tasks.ts and tasks-upgraded.ts
+#                              (docs/an-application.md, "What you need")
 #   nextgen/RELEASE            the release, the commit, the architecture and the gVisor pin
 #   nextgen/SHA256SUMS         the SHA-256 of every other file, which install checks first
 #
@@ -43,9 +46,15 @@ die() { echo "bundle.sh: $*" >&2; exit 1; }
 
 rel=$(sed -n 's/^const Version = \([0-9][0-9]*\)$/\1/p' "$ROOT/internal/release/release.go")
 [ -n "$rel" ] || die "no release number in internal/release/release.go"
-commit=$(git -C "$ROOT" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
-dirty=$(git -C "$ROOT" status --porcelain -- cmd internal go.mod go.sum 2>/dev/null | head -1)
-[ -z "$dirty" ] || commit="$commit+changes"
+# The commit, with "+changes" when the files the binary is built from differ from it. A tree that
+# no git repository tracks, such as a copy, is built as it is, and RELEASE says so.
+if git -C "$ROOT" ls-files --error-unmatch internal/release/release.go >/dev/null 2>&1; then
+	commit=$(git -C "$ROOT" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
+	[ -z "$(git -C "$ROOT" status --porcelain -- cmd internal go.mod go.sum)" ] || commit="$commit+changes"
+else
+	commit="none, built outside a git repository"
+	echo "bundle.sh: no git repository tracks $ROOT: the bundle is built from its files as they are, and its RELEASE reads \"commit $commit\"" >&2
+fi
 s4=$ROOT/scripts/stage4-vm.sh
 gv=$(sed -n 's/^GVISOR_REL=\([0-9.]*\)$/\1/p' "$s4")
 [ -n "$gv" ] || die "no GVISOR_REL in scripts/stage4-vm.sh"
@@ -62,7 +71,7 @@ echo "building nextgen for linux/$arch (release $rel, commit $commit)"
 
 H=$ROOT/scripts/home-trial
 for f in install.sh backup.sh nextgen-server.service nextgen-agent.service nextgen-gateway.service \
-	nextgen-drain.service nextgen-backup.service nextgen-backup.timer; do
+	nextgen-drain.service nextgen-backup.service nextgen-backup.timer nextgen-backup-request.path; do
 	[ -f "$H/$f" ] || die "missing $H/$f"
 	cp "$H/$f" "$B/lib/$f"
 done
@@ -74,6 +83,14 @@ for f in install first-run.json; do
 done
 cp "$HERE/install" "$B/install" && chmod 755 "$B/install"
 cp "$HERE/first-run.json" "$B/lib/first-run.json" && chmod 644 "$B/lib/first-run.json"
+
+# The application page's example (docs/an-application.md, "What you need"): its four files, which
+# import only each other.
+mkdir -p "$B/examples/tasks"
+for f in app.ts images.json tasks.ts tasks-upgraded.ts; do
+	[ -f "$ROOT/examples/tasks/$f" ] || die "missing $ROOT/examples/tasks/$f"
+	cp "$ROOT/examples/tasks/$f" "$B/examples/tasks/$f" && chmod 644 "$B/examples/tasks/$f"
+done
 
 # runsc and its sidecars, from the pinned gVisor release, checked against its sha512.
 case $arch in amd64) garch=x86_64 ;; arm64) garch=aarch64 ;; esac
@@ -112,4 +129,5 @@ fi
 mv -f "$out/$name.new" "$out/$name"
 size=$(wc -c <"$out/$name" | tr -d ' ')
 echo "bundle: $(printf '%s\n' "$list" | grep -c .) entries, $size bytes ($((size / 1024 / 1024)) MiB); the binary $(wc -c <"$B/bin/nextgen" | tr -d ' ') bytes"
+echo "bundle: it carries the application page's example as nextgen/examples/tasks: $(printf '%s\n' "$list" | sed -n 's|^nextgen/examples/tasks/||p' | tr '\n' ' ')"
 echo "$out/$name"

@@ -9,11 +9,15 @@
 #   scripts/what-if.sh            # two fake nodes on this machine, no machine
 #
 # Two fake nodes, a and b; a tenant wi with a workload pg that mounts a pinned volume db and
-# four that mount none, w1 to w4. Placement takes the smallest name, so all five are on a. w4
-# listens on 8080; its second revision declares 8081, so it never reads ready, and its
-# outcome fails at the progress deadline (the server's --progress-deadline, 20 s). Before the
-# W3 steps, the job j and the workload late are deleted, so pg and w1 to w4 are the tenant's
-# live workloads; the fake node a keeps a volume as a file under its directory, volumes/ID.
+# four that mount none, w1 to w4. b joins once the five are placed on a: placement takes the
+# node with the least declared memory placed on it (plans/second-node.md, slice P), so with both
+# nodes live they would spread. b is stopped before the job j and the workload late are applied,
+# so that they go to a too. A node whose session expires opens R0117 on each workload placed
+# there (steps 1.5 and 1.6). w4 listens on 8080; its second revision declares 8081, so it
+# never reads ready, and its outcome fails at the progress deadline (the server's
+# --progress-deadline, 20 s). Before the W3 steps, the job j and the workload late are
+# deleted, so pg and w1 to w4 are the tenant's live workloads; the fake node a keeps a volume
+# as a file under its directory, volumes/ID.
 #
 # It needs bash 3.2 and no jq or curl, prints each step's result, and on any failure prints the
 # step and exits 1. Every nextgen command it runs is bounded: one that does not return within
@@ -194,9 +198,7 @@ session() {
 	done
 }
 fakenode a
-fakenode b
 session 20 a
-session 20 b
 printf '{"changes":[{"op":"put","kind":"tenant","name":"wi","fields":{"description":"made by scripts/what-if.sh"}}]}' >"$WORK/tenant.json"
 nx 0 apply -f "$WORK/tenant.json" --tenant root
 IMG=docker.io/library/busybox:1.37
@@ -213,6 +215,9 @@ w4() { printf '{"op":"put","kind":"workload","name":"w4","fields":{"image":"%s",
 } >"$WORK/up.json"
 at "$WORK/up.json"
 WS="pg w1 w2 w3 w4"
+for w in $WS; do waitv 60 "$w" instance.node a; done
+fakenode b
+session 20 b
 
 step "1.1 Five workloads are ready on a; volume db is fixed on a with its contents existing"
 for w in $WS; do
@@ -351,14 +356,20 @@ lacks "  not predicted " "what-if silent"
 n=$(say "$OUT" | grep -c '^  stays     ')
 [ "$n" = 5 ] || fail "what-if silent names $n instances that stay, want 5: $OUT"
 for w in $WS; do need "  stays     $w/0 of root/wi/$w: placed on node a" "what-if silent, $w"; done
-need "diagnoses (controller:diagnoses):
-  none would open or end" "what-if silent"
-l=$(line "  workload root/wi/w4 rev ")
-DUE=$(say "$l" | sed -n 's/.*: fails at \([0-9]*\) ms (.*/\1/p')
-[ -n "$DUE" ] || fail "what-if silent does not say w4's outcome fails at a due time: $l"
+# Since slice P, a silent node's session is taken as expired, and R0117 opens on each workload
+# placed there. controller:diagnoses then decides about each first, so controller:outcomes is not
+# evaluated for them and w4's due time is read from waits.
+for w in $WS; do need "  opens  R0117 for root/wi/$w: $w: opens error[R0117] $w's node a has been silent since " "what-if silent, $w"; done
+n=$(say "$OUT" | grep -c '^  opens  \|^  ends  ')
+[ "$n" = 5 ] || fail "what-if silent names $n diagnoses, want R0117 on the five: $OUT"
+need "not printed: controller:outcomes for workload root/wi/w4: not predicted, because controller:diagnoses would decide about it first" "what-if silent"
 lacks "may converge" "what-if silent"
-say "1.5 no decision by controller:instances; pg, w1 to w4 stay; no diagnosis opens; w4's outcome fails at $DUE ms"
-say "PASS 1.5 what-if node a silent, asked just after a new revision of one workload: no decision by instances is named and five instances stay; no diagnosis would open; that revision's outcome would not converge, and fails at the due time named"
+nx 0 waits
+l=$(say "$OUT" | grep '^controller:outcomes ' | grep -F ': w4: rev ' | head -1)
+DUE=$(say "$l" | sed -n 's/.*: due at \([0-9]*\) ms on the running clock.*/\1/p')
+[ -n "$DUE" ] || fail "waits gives no due time for w4's outcome: $OUT"
+say "1.5 no decision by controller:instances; pg, w1 to w4 stay; R0117 would open on each; w4's outcome not predicted, its due time in waits $DUE ms"
+say "PASS 1.5 what-if node a silent, asked just after a new revision of one workload: no decision by instances is named and five instances stay; R0117 would open on each, and that revision's outcome, which R0117 comes before, is not predicted"
 
 step "1.6 a is stopped for real"
 I6=$(last)
@@ -368,14 +379,16 @@ APID=""
 waitv 60 w4 outcome.state failed
 nx 0 decisions --from "$I6" --controller controller:instances --count
 [ "$OUT" = 0 ] || fail "controller:instances decided after a stopped: $(nx 0 decisions --from "$I6" --controller controller:instances && say "$OUT")"
-nx 0 decisions --from "$I6" --controller controller:diagnoses --count
-[ "$OUT" = 0 ] || fail "controller:diagnoses decided after a stopped: $(nx 0 decisions --from "$I6" --controller controller:diagnoses && say "$OUT")"
+nx 0 decisions --from "$I6" --controller controller:diagnoses
+for w in $WS; do need "workload $w: $w: opens error[R0117] $w's node a has been silent since " "the diagnoses decisions, against 1.5's"; done
+n=$(say "$OUT" | grep -c .)
+[ "$n" = 5 ] || fail "controller:diagnoses made $n decisions after a stopped, want R0117 on the five 1.5 named: $OUT"
 nx 0 decisions --from "$I6" --controller controller:outcomes --cause
 say "$OUT" | sed 's/^/    /' | cut -c1-240
 need "workload w4: w4: rev " "the outcome decision"
 need "cause: the due time of outcome (entry), $DUE ms on the running clock" "the outcome's failure, against 1.5's due time"
-say "1.6 no decision by instances or diagnoses; w4's outcome failed at the due time $DUE ms that 1.5 named"
-say "PASS 1.6 a is stopped for real and its reports go stale: no decision by instances or diagnoses follows, and that outcome fails at the due time 1.5 named"
+say "1.6 no decision by instances; R0117 opened on the five 1.5 named; w4's outcome failed at the due time $DUE ms that 1.5 read"
+say "PASS 1.6 a is stopped for real and its reports go stale: no decision by instances follows, controller:diagnoses opens R0117 on the five 1.5 named, and that outcome fails at the due time 1.5 read"
 
 step "1.7 A node, a form or a token the what-if does not answer"
 nx 2 what-if node nosuch silent
@@ -419,6 +432,12 @@ done
 say "1.9 under silent and under rebooted, w1 stays held, because it waits for its hold to be lifted"
 say "PASS 1.9 a held workload stays held under both forms, and the answer says why"
 
+# b is stopped, so that j and late go to a: with b live, placement would take b, which has no
+# memory placed. 1.11 asks about b while it is stopped.
+kill -9 "$BPID" 2>/dev/null
+wait "$BPID" 2>/dev/null
+BPID=""
+
 step "1.10 A done job stays done under both forms"
 printf '{"changes":[{"op":"put","kind":"workload","name":"j","fields":{"image":"%s","lifecycle":"job"}}]}' "$IMG" >"$WORK/job.json"
 at "$WORK/job.json"
@@ -449,14 +468,11 @@ case $l in *": fails at "*) fail "what-if node b silent says late's outcome fail
 case $l in *": unchanged by the hypothesis, "*"fails at "*": the hypothesis does not change its answer: "*) ;; *) fail "what-if node b silent does not say late's outcome is unchanged, with its deadline: $l" ;; esac
 [ "$(vf late outcome.state)" = progressing ] || fail "late's outcome was decided before the ask had answered; the step proves nothing: $(vf late outcome.state)"
 I11=$(last)
-kill -9 "$BPID" 2>/dev/null
-wait "$BPID" 2>/dev/null
-BPID=""
 waitv 60 late outcome.state converged
 nx 0 decisions --from "$I11" --controller controller:outcomes
 say "$OUT" | sed 's/^/    /' | cut -c1-200
 need "workload late: late: ready for " "the decision that converges late"
-say "1.11 the answer said late's outcome is unchanged by b, with its deadline; b stopped for real, and late converged"
+say "1.11 the answer said late's outcome is unchanged by b, with its deadline; with b stopped since before 1.10, late converged"
 say "PASS 1.11 an outcome on a node the hypothesis leaves alone: the answer does not say it fails, and it converges when that node goes on reporting"
 
 step "1.12 One what-if at a time: four asked at once, three refused at once, an apply meanwhile commits"
@@ -496,7 +512,7 @@ say "1.12 three refused within 1.5 s with the words; the apply committed while t
 say "PASS 1.12 one what-if at a time: of four asked at once three are refused at once, saying why, and an apply meanwhile commits"
 
 # W3 (plans/what-if.md, "Build log: W3"): a volume the node cannot find. j and late are
-# deleted first, so pg and w1 to w4 are the tenant's live workloads. Node b is down from 1.11
+# deleted first, so pg and w1 to w4 are the tenant's live workloads. Node b is down from 1.10
 # on, and w1 is held from 1.9. The steps run in the order 3.1, 3.3, 3.2, then 3.4 to 3.11:
 # asking must change nothing before the thing is done for real. 3.11 adds the workload cr and
 # its volume cv.

@@ -915,8 +915,11 @@ if wants 9L; then
 	for i in $(seq -w 1 20); do names="$names l$i"; done
 	script=$(for n in $names; do printf '%s=ok,' "$n"; done)
 	script=${script%,}
-	# Placement takes the placeable node with the smallest name, so nodes start from fake-e down
-	# to fake-a, each given four workloads once its session opens: four instances on each node.
+	# Nodes start from fake-e down to fake-a, each given four workloads once its session opens:
+	# four instances on each node. Placement takes the placeable node with the least declared
+	# memory placed on it, ties by name (plans/second-node.md, slice P), and the new node has
+	# none, so it takes all four; before slice P it took the smallest name, which the new node
+	# also has.
 	LF=""
 	set -- $names
 	for n in e d c b a; do

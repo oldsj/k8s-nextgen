@@ -80,26 +80,38 @@ type exe struct {
 	filePath   string // a declared file that could not be delivered (R0114), and why
 	fileErr    string
 
-	// after is closed when the previous generation is gone, before this one starts. Only its
-	// channel is kept: a pointer to the previous execution kept every generation in memory,
-	// each holding its last lines and its assignment (plans/home-trial.md, "Where the memory goes").
-	after  <-chan struct{}
-	stopc  chan struct{}
-	stopOn bool
-	done   chan struct{}
+	// after holds the done channel of each earlier generation of the instance still running
+	// when this one was made; it starts once every one is closed. Only the channels are kept: a
+	// pointer to the previous execution kept every generation in memory, each holding its last
+	// lines and its assignment (plans/home-trial.md, "Where the memory goes").
+	after []<-chan struct{}
+	// pending is set for an execution made while the instance's current one runs: it is the
+	// agent's next for the instance, reported in place of the current one, and it pulls and
+	// unpacks its image before the current one is asked to stop (handover.go;
+	// plans/one-application.md, decision 9).
+	pending bool
+	stopc   chan struct{}
+	stopOn  bool
+	done    chan struct{}
 }
 
 type oomSample struct{ boot, count int64 }
 
-func (ag *Agent) newExe(a nodeproto.Assignment, after *exe) *exe {
+func (ag *Agent) newExe(a nodeproto.Assignment, after []<-chan struct{}) *exe {
 	id := ExecID(a.Instance, a.Generation)
-	x := &exe{ag: ag, a: a, id: id, dir: ag.d.ExecDir(id), state: "pulling",
+	return &exe{ag: ag, a: a, id: id, dir: ag.d.ExecDir(id), state: "pulling",
 		group: sandbox.Group(a.Tenant, ag.proto >= nodeproto.TenantSince),
-		limit: a.Memory, stopc: make(chan struct{}), done: make(chan struct{})}
-	if after != nil {
-		x.after = after.done
+		limit: a.Memory, after: after, stopc: make(chan struct{}), done: make(chan struct{})}
+}
+
+// gone says whether the execution's goroutine has ended.
+func (x *exe) gone() bool {
+	select {
+	case <-x.done:
+		return true
+	default:
+		return false
 	}
-	return x
 }
 
 // requestStop asks the execution to stop; the caller holds the mutex.
@@ -108,6 +120,13 @@ func (x *exe) requestStop() {
 		x.stopOn = true
 		close(x.stopc)
 	}
+}
+
+// toldToStop reads, under the mutex, whether the execution was asked to stop.
+func (x *exe) toldToStop() bool {
+	x.ag.mu.Lock()
+	defer x.ag.mu.Unlock()
+	return x.stopOn
 }
 
 func (x *exe) running() bool { return x.state == "running" }
@@ -154,14 +173,21 @@ func (x *exe) execution(now int64) nodeproto.Execution {
 	return e
 }
 
-// run is the execution's life on this agent: wait for the previous generation, prepare, start
-// the supervisor, then watch until the exit.
+// run is the execution's life on this agent: wait for the earlier generations, prepare, start
+// the supervisor, then watch until the exit. A pending execution prepares first and waits for
+// them in start (handover.go).
 func (x *exe) run() {
 	defer close(x.done)
-	if x.after != nil {
-		select {
-		case <-x.after:
-		case <-x.stopc:
+	if len(x.after) > 0 {
+		// Told to stop meanwhile, it still waits: its end is not reported while an earlier
+		// generation runs, for the control plane counts that end as nothing running.
+		for _, c := range x.after {
+			<-c
+		}
+		x.ag.mu.Lock()
+		stop := x.stopOn
+		x.ag.mu.Unlock()
+		if stop {
 			x.set(func() { x.state, x.ended = "stopped", true })
 			return
 		}
@@ -226,56 +252,148 @@ func (x *exe) start() bool {
 	if err := ag.d.WriteRecord(r); err != nil {
 		return fail(func() { x.startErr = err.Error() })
 	}
-	x.set(func() { x.r = r })
-	// The node checks each delivery itself, before anything of the instance is made: where a
-	// file lands, a variable's name, the mode and the owner (nodeproto.CheckSecretDeliveries,
-	// the rules plan applies). One bad delivery refuses the start; nothing is delivered in part.
-	if err := nodeproto.CheckSecretDeliveries(a.Secrets); err != nil {
-		msg := "the node refuses this instance's secrets: " + err.Error()
-		os.WriteFile(filepath.Join(x.dir, "log"), []byte(msg+"\n"), 0o600)
-		return fail(func() { x.startErr = msg })
+	// A pending execution's record is not the instance's yet: the rules, the path, the volumes
+	// and the gateway go on with the current execution's until this one takes over.
+	if !x.pending {
+		x.set(func() { x.r = r })
 	}
-	// A secret the control plane could not read: the instance does not start without it.
-	for _, d := range a.Secrets {
-		if d.Error != "" {
-			msg := fmt.Sprintf("secret %s version %d was not sent: %s", d.Secret, d.Version, d.Error)
+	// prepare is everything that needs nothing an earlier generation holds: the checks of the
+	// secrets and the files, the files' contents, the pull, the unpack and the check of the
+	// image's user. A pending execution runs it while the current one still runs (handover.go).
+	prepare := func() error {
+		// The node checks each delivery itself, before anything of the instance is made: where a
+		// file lands, a variable's name, the mode and the owner (nodeproto.CheckSecretDeliveries,
+		// the rules plan applies). One bad delivery refuses the start; nothing is delivered in part.
+		if err := nodeproto.CheckSecretDeliveries(a.Secrets); err != nil {
+			msg := "the node refuses this instance's secrets: " + err.Error()
 			os.WriteFile(filepath.Join(x.dir, "log"), []byte(msg+"\n"), 0o600)
-			return fail(func() { x.startErr = msg })
+			return &prepFailure{set: func() { x.startErr = msg }}
+		}
+		// A secret the control plane could not read: the instance does not start without it.
+		for _, d := range a.Secrets {
+			if d.Error != "" {
+				msg := fmt.Sprintf("secret %s version %d was not sent: %s", d.Secret, d.Version, d.Error)
+				os.WriteFile(filepath.Join(x.dir, "log"), []byte(msg+"\n"), 0o600)
+				return &prepFailure{set: func() { x.startErr = msg }}
+			}
+		}
+		// The files, checked by the node itself as plan checked them (nodeproto.CheckFiles).
+		if p, err := nodeproto.CheckFiles(a.Files, mountPaths(a.Volumes), secretPaths(a.Secrets)); err != nil {
+			return &prepFailure{file: true, path: p, msg: "the node refuses this instance's files: " + err.Error()}
+		}
+		// Files sent by digest (protocol 15, files.go): each content from the node's copy, or
+		// fetched and checked against its digest first. The execution is reported pulling
+		// meanwhile. Told to stop while it waits, it ends stopped with nothing of its sandbox
+		// made; its record stays, so it still starts at most once. The count and total are
+		// checked again with the bytes in hand.
+		files, stopped, ferr := ag.files.resolve(a, x.stopc)
+		switch {
+		case stopped:
+			return &prepFailure{stopped: true}
+		case ferr != nil:
+			return &prepFailure{file: true, path: ferr.Path, msg: ferr.Err.Error()}
+		}
+		a.Files = files
+		if p, err := nodeproto.CheckFiles(a.Files, mountPaths(a.Volumes), secretPaths(a.Secrets)); err != nil {
+			return &prepFailure{file: true, path: p, msg: "the node refuses this instance's files: " + err.Error()}
+		}
+		dg, _, err := ag.cache.Pull(a.Image)
+		if err != nil {
+			msg := strings.TrimSpace(err.Error())
+			// The cache holds another image than the one the reference declares: not a failed
+			// pull but a refused start (R0109), with both digests in the node's words.
+			var rf *image.Refused
+			if errors.As(err, &rf) {
+				os.WriteFile(filepath.Join(x.dir, "log"), []byte("image "+a.Image+": "+msg+"\n"), 0o600)
+				return &prepFailure{set: func() { x.startErr = msg }}
+			}
+			os.WriteFile(filepath.Join(x.dir, "log"), []byte("pulling "+a.Image+"\npull failed: "+msg+"\n"), 0o600)
+			return &prepFailure{set: func() { x.pullErr = msg }}
+		}
+		x.set(func() { x.digest = dg })
+		r.Digest = dg
+		holdAfterPull(a.Image, dg)
+		// The image is unpacked before anything else of the instance is made, so its own user is
+		// known first: no instance runs as uid 0 (ADR 0013). A refused execution gets no volume,
+		// cgroup, address, namespace or sandbox; the node's words go to the instance's log and to
+		// its start error (R0109). What is unpacked is the manifest the pull returned, dg, by
+		// digest, with every blob hashed first (plans/home-cluster.md, "Build log: the unpack is
+		// bound to the pulled digest").
+		if err := ag.cache.UnpackDigest(a.Image, dg, r.Bundle); err != nil {
+			os.WriteFile(filepath.Join(x.dir, "log"), []byte("image "+a.Image+": "+err.Error()+"\n"), 0o600)
+			return &prepFailure{set: func() { x.startErr = err.Error() }}
+		}
+		if err := sandbox.CheckNotRoot(r.Bundle, a.User, sandbox.ImageUser(ag.cache.Dir, dg)); err != nil {
+			os.WriteFile(filepath.Join(x.dir, "log"), []byte(err.Error()+"\n"), 0o600)
+			return &prepFailure{set: func() { x.startErr = err.Error() }}
+		}
+		return nil
+	}
+	// stoppedBefore ends an execution told to stop before its supervisor was started: it starts
+	// nothing, and what this start made is undone (cleanup: the namespace, the cgroup, the bundle,
+	// the secrets and the files; a volume stays as it is, with its data).
+	stoppedBefore := func(why string) bool {
+		x.cleanup(r)
+		clearSecretValues(a)
+		x.set(func() { x.state, x.ended = "stopped", true; x.a = withoutSecretValues(x.a) })
+		ag.logf("stopped %s %s", x.id, why)
+		return false
+	}
+	// The order (decision 9): an execution made while the current one runs prepares first, then
+	// takes over and waits for the earlier generations to end; a failure is reported after that.
+	var perr error
+	late := false
+	if x.pending {
+		var stopped bool
+		stopped, perr = prepareThenReplace(prepare, x.handOver)
+		// Told to stop while it waited for the generations it replaces to end (a newer one
+		// arrived, or the set left the instance out): it starts nothing, as an execution told
+		// to stop while it waits in run (plans/one-application.md, "Build log: U on a machine").
+		ag.mu.Lock()
+		late = !stopped && x.stopOn
+		ag.mu.Unlock()
+		if stopped || late {
+			perr = &prepFailure{stopped: true}
+		}
+	} else {
+		perr = prepare()
+	}
+	if perr != nil {
+		pf, ok := perr.(*prepFailure)
+		switch {
+		case !ok:
+			return fail(func() { x.startErr = perr.Error() })
+		case pf.stopped:
+			why := "while its declared files were fetched"
+			switch {
+			case late:
+				why = "after the generation it replaces ended, before it started"
+			case x.pending:
+				why = "before it took over from the generation it replaces"
+			}
+			return stoppedBefore(why)
+		case pf.file:
+			return fileFail(pf.path, pf.msg)
+		default:
+			return fail(pf.set)
 		}
 	}
-	// The files, checked by the node itself as plan checked them (nodeproto.CheckFiles).
-	if p, err := nodeproto.CheckFiles(a.Files, mountPaths(a.Volumes), secretPaths(a.Secrets)); err != nil {
-		return fileFail(p, "the node refuses this instance's files: "+err.Error())
-	}
-	dg, _, err := ag.cache.Pull(a.Image)
-	if err != nil {
-		msg := strings.TrimSpace(err.Error())
-		// The cache holds another image than the one the reference declares: not a failed
-		// pull but a refused start (R0109), with both digests in the node's words.
-		var rf *image.Refused
-		if errors.As(err, &rf) {
-			os.WriteFile(filepath.Join(x.dir, "log"), []byte("image "+a.Image+": "+msg+"\n"), 0o600)
-			return fail(func() { x.startErr = msg })
+	// The stop is read again, under the lock, at each point after which the execution would
+	// touch the node: here, before its volumes are made, and below, before its supervisor is
+	// started. A newer generation or a hold that reaches the agent after the read above, while
+	// this one makes its volumes and its namespace (about 0.4 s on a test machine), would
+	// otherwise not prevent its start: a replaced or held generation would run on the volume
+	// until its stop ended (plans/one-application.md, "Build log: U, the check and its fix").
+	// The same in run's path: it reads the stop only before start, and nothing read it again
+	// after a preparation that was not pending.
+	if x.toldToStop() {
+		if x.pending {
+			return stoppedBefore("after the generation it replaces ended, before it started")
 		}
-		os.WriteFile(filepath.Join(x.dir, "log"), []byte("pulling "+a.Image+"\npull failed: "+msg+"\n"), 0o600)
-		return fail(func() { x.pullErr = msg })
+		return stoppedBefore("after it was prepared, before it started")
 	}
-	x.set(func() { x.digest = dg })
-	r.Digest = dg
-	holdAfterPull(a.Image, dg)
-	// The image is unpacked before anything else of the instance is made, so its own user is
-	// known first: no instance runs as uid 0 (ADR 0013). A refused execution gets no volume,
-	// cgroup, address, namespace or sandbox; the node's words go to the instance's log and to
-	// its start error (R0109). What is unpacked is the manifest the pull returned, dg, by
-	// digest, with every blob hashed first (plans/home-cluster.md, "Build log: the unpack is
-	// bound to the pulled digest").
-	if err := ag.cache.UnpackDigest(a.Image, dg, r.Bundle); err != nil {
-		os.WriteFile(filepath.Join(x.dir, "log"), []byte("image "+a.Image+": "+err.Error()+"\n"), 0o600)
-		return fail(func() { x.startErr = err.Error() })
-	}
-	if err := sandbox.CheckNotRoot(r.Bundle, a.User, sandbox.ImageUser(ag.cache.Dir, dg)); err != nil {
-		os.WriteFile(filepath.Join(x.dir, "log"), []byte(err.Error()+"\n"), 0o600)
-		return fail(func() { x.startErr = err.Error() })
+	if x.pending {
+		x.set(func() { x.r = r })
 	}
 	// Volumes are made and mounted on the node before anything else of the sandbox exists.
 	var binds []sandbox.Bind
@@ -367,9 +485,16 @@ func (x *exe) start() bool {
 	if err := ag.d.WriteRecord(r); err != nil {
 		return fail(func() { x.startErr = err.Error() })
 	}
+	// The second read, as late as it can be without holding the lock across the start: a stop
+	// that lands after it is the supervisor's fork and exec away from being seen, and is handled
+	// by watch, as the stop of a running execution.
 	ag.mu.Lock()
 	ag.finished[x.id] = true
+	stop := x.stopOn
 	ag.mu.Unlock()
+	if stop {
+		return stoppedBefore("after its volumes and namespace were made, before it started")
+	}
 	pid, start, err := sandbox.StartSupervisor(x.dir, false)
 	if err != nil {
 		return fail(func() { x.startErr = err.Error() })
@@ -387,6 +512,55 @@ func (x *exe) start() bool {
 	ag.mu.Unlock()
 	ag.logf("started %s", x.id)
 	return true
+}
+
+// prepFailure is how an execution's preparation ended early: told to stop, a declared file the
+// node cannot deliver (R0114), or what the report says otherwise (set).
+type prepFailure struct {
+	stopped   bool
+	file      bool
+	path, msg string
+	set       func()
+}
+
+func (p *prepFailure) Error() string { return "the execution was not prepared: " + p.msg }
+
+// handOver is a pending execution's step once it has prepared (handover.go). Unless it was told
+// to stop, it becomes the instance's current execution and asks the one it replaces to stop.
+// When it is the current execution, it gives the done channel of every earlier generation of
+// the instance still running, which the caller waits for before anything is made or reported.
+// A pending execution told to stop while the current one ran on takes over nothing and waits
+// for nothing: it was never reported, and it made nothing the current one holds. prepErr is its
+// preparation's error, for the log's line only: the agent's log says that the image was pulled
+// and unpacked before the instance it replaces was asked to stop (scripts/one-application.sh,
+// U.3 and U.4).
+func (x *exe) handOver(prepErr error) (earlier []<-chan struct{}, stopped bool) {
+	ag := x.ag
+	ag.mu.Lock()
+	defer ag.mu.Unlock()
+	inst := x.a.Instance
+	stopped = x.stopOn || ag.next[inst] != x
+	if !stopped {
+		delete(ag.next, inst)
+		if cur := ag.execs[inst]; cur != nil && cur != x {
+			if prepErr == nil {
+				ag.logf("prepared %s, its image pulled and unpacked, while %s ran: stopping %s", x.id, cur.id, cur.id)
+			} else {
+				ag.logf("not prepared %s while %s ran: stopping %s; the reason is reported once it has ended", x.id, cur.id, cur.id)
+			}
+			cur.requestStop()
+			ag.old = append(ag.old, cur)
+		}
+		ag.execs[inst] = x
+	}
+	if ag.execs[inst] == x {
+		for _, o := range ag.old {
+			if o != x && o.a.Instance == inst && o.a.Generation < x.a.Generation && !o.gone() {
+				earlier = append(earlier, o.done)
+			}
+		}
+	}
+	return earlier, stopped
 }
 
 // cpuCheck logs, once for the process, that tenants do not share the node's CPU equally when
@@ -859,10 +1033,15 @@ func withoutSecretValues(a nodeproto.Assignment) nodeproto.Assignment {
 	return a
 }
 
-// fileNotes is what the record keeps of each declared file: its path, size and SHA-256.
+// fileNotes is what the record keeps of each declared file: its path, size and SHA-256, as the
+// digest gives them for a file sent by digest.
 func fileNotes(fs []nodeproto.File) []state.FileNote {
 	var out []state.FileNote
 	for _, f := range fs {
+		if f.Digest != nil {
+			out = append(out, state.FileNote{Path: f.Path, Bytes: int(f.Digest.Size), SHA256: f.Digest.SHA256})
+			continue
+		}
 		s := sha256.Sum256(f.Content)
 		out = append(out, state.FileNote{Path: f.Path, Bytes: len(f.Content), SHA256: hex.EncodeToString(s[:])})
 	}

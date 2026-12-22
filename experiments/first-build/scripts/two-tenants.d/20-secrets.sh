@@ -51,7 +51,7 @@ nx 0 get secret g2-key --tenant a --field writer
 
 step "G2.1 a second admin of a attaches alice's secret"
 g2wl g2-avery g2-key
-I0=$(index)
+I0=$(index_still)
 as "$TOKEN_g2_avery" 2 plan -f "$WORK/g2-avery.json" --tenant a
 need "error[P0407] g2-avery.secrets[0].secret: secret g2-key was written by alice, and this workload's writer is avery" "avery's plan"
 say "$OUT" | sed -n '/P0407/,$p' | head -3 | sed 's/^/  /'

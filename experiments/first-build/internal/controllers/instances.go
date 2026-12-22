@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
 	"github.com/oldsj/k8s-nextgen/internal/derive"
+	"github.com/oldsj/k8s-nextgen/internal/diag"
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
@@ -24,14 +26,17 @@ func raw(x any) json.RawMessage { b, _ := json.Marshal(x); return b }
 
 // reconcileInstance is controller:instances for one workload (plans/stage2.md, "Restarts,
 // backoff and failures in a row"):
-//   - a live workload with no instance gets one, on the placeable node with the smallest name;
+//   - a live workload with no instance gets one: a workload that mounts a volume on the
+//     placeable node with the smallest name, any other on the placeable node with the least
+//     declared memory placed on it, ties by name (placeOn);
 //   - a counted end of the current execution is one decision: a lost execution records its
 //     end and its restart together, with no backoff and no failure; any other end records the
 //     failures in a row and the backoff;
 //   - once the cluster's running time passes the backoff entry's plus backoff_ms, the restart is one decision: a new placement
 //     generation on the same node;
 //   - a revision that needs a new generation restarts the instance at once on the same node,
-//     with reason revision, and resets its failures in a row;
+//     with reason revision, and resets its failures in a row; when it mounts a pinned volume
+//     fixed on another node, on that node, waiting while that node has no session;
 //   - one counted fresh report showing the instance ready for ResetAfter resets the failures
 //     in a row (the reset rule);
 //   - a retiring workload's instance is stopped once the node reports the stop or the
@@ -42,7 +47,11 @@ func raw(x any) json.RawMessage { b, _ := json.Marshal(x); return b }
 //     hold places a new generation on the same node, with reason lifted;
 //   - a job whose process exits 0 is done: nothing is started again until a revision needs a
 //     new generation, which runs it once more. A non-zero exit is a failure, as for a
-//     service.
+//     service;
+//   - an instance on a silent node stays there (R0117), unless its workload declares cut_off:
+//     replace-now and mounts no volume: then, once the node's session has expired, it is
+//     placed again on another placeable node, as its next generation with reason lost and no
+//     failure counted (plans/release-12.md, slice R).
 func (c *Controllers) reconcileInstance(in *invocation) error {
 	v, w, wid := store.View(in.v), in.o, in.obj
 	if w.State == store.Retired {
@@ -83,37 +92,53 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 			return in.waitObs("node.session", "for a node with a session that offers isolation class %s, to place %s for the first time: no node has one now",
 				isolation(k, w), w.Name)
 		}
-		node := nodes[0]
 		pins, err := c.pins(v, w)
 		if err != nil {
 			return err
 		}
-		if fixed := pinnedNode(pins); fixed != "" {
-			if !slices.Contains(nodes, fixed) {
-				// A pinned volume's node has no session: wait for it, never elsewhere.
-				return in.waitObs("node.session", "for node %s to have a session, to place %s for the first time: a pinned volume it mounts is fixed there, and it is placed nowhere else",
-					fixed, w.Name)
-			}
-			node = fixed
+		fixed := pinnedNode(pins)
+		if fixed != "" && !slices.Contains(nodes, fixed) {
+			// A pinned volume's node has no session: wait for it, never elsewhere.
+			return in.waitObs("node.session", "for node %s to have a session, to place %s for the first time: a pinned volume it mounts is fixed there, and it is placed nowhere else",
+				fixed, w.Name)
+		}
+		done, err := c.placing(in)
+		if err != nil {
+			return err
+		}
+		node, why, err := c.placeOn(in, w, nodes)
+		if err != nil {
+			done(false)
+			return err
+		}
+		if fixed != "" {
+			node, why = fixed, fixedWhy(pins, fixed)
 		}
 		for _, pn := range pins {
 			if pn.node == "" {
-				return c.fixVolume(in, w, pn, node)
+				done(false)
+				return c.fixVolume(in, w, pn, node, why, "")
 			}
 		}
 		instID, placeID, name := ident.New(), ident.New(), w.Name+"/0"
 		addr, err := c.address(v, instID)
 		if err != nil {
+			done(false)
 			return err
 		}
-		d.Reason = fmt.Sprintf("%s: first placement on %s, address %s", name, node, addr)
+		d.Reason = fmt.Sprintf("%s: first placement on %s, address %s%s", name, node, addr, why)
 		d.Rows = []admission.DecisionRow{
 			{Op: "insert", Kind: "instance", ID: instID, Name: name, Fields: map[string]json.RawMessage{
 				"generation": raw(1), "placement": raw(placeID.String()), "state": raw("placed"), "node": raw(node), "address": raw(addr)}},
 			{Op: "insert", Kind: "placement", ID: placeID, Name: name + ".1", Fields: map[string]json.RawMessage{
 				"instance": raw(instID.String()), "node": raw(node), "generation": raw(1), "reason": raw("first")}},
 		}
-		return in.decide(d)
+		// On condition that the workload is as it was read: a hold or a mount set after the
+		// read refuses the placement (D0101), and it is decided again from the new revision.
+		d.Unchanged = append(d.Unchanged, admission.Unchanged{ID: w.ID, Rev: w.Rev})
+		err = in.decide(d)
+		done(err == nil)
+		return err
 	}
 
 	state := view.Str(k.Instance, inst, "state")
@@ -219,28 +244,94 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 			return in.waitObs("node.session", "for a node with a session that offers isolation class %s, to place %s again: its node was removed, and no node has a session now",
 				isolation(k, w), inst.Name)
 		}
-		node = nodes[0]
 		pins, err := c.pins(v, w)
 		if err != nil {
 			return err
 		}
-		if fixed := pinnedNode(pins); fixed != "" {
-			if !slices.Contains(nodes, fixed) {
-				// R0111: the diagnoses controller names the volume.
-				return in.waitObs("node.session", "for node %s to have a session, to place %s again: a pinned volume it mounts is fixed there, and it is placed nowhere else",
-					fixed, inst.Name)
-			}
-			node = fixed
+		fixed := pinnedNode(pins)
+		if fixed != "" && !slices.Contains(nodes, fixed) {
+			// R0111: the diagnoses controller names the volume.
+			return in.waitObs("node.session", "for node %s to have a session, to place %s again: a pinned volume it mounts is fixed there, and it is placed nowhere else",
+				fixed, inst.Name)
+		}
+		done, err := c.placing(in)
+		if err != nil {
+			return err
+		}
+		var why string
+		if node, why, err = c.placeOn(in, w, nodes); err != nil {
+			done(false)
+			return err
+		}
+		if fixed != "" {
+			node, why = fixed, fixedWhy(pins, fixed)
 		}
 		for _, pn := range pins {
 			if pn.node == "" {
-				return c.fixVolume(in, w, pn, node) // after volume replace --empty
+				done(false)
+				return c.fixVolume(in, w, pn, node, why, "") // after volume replace --empty
 			}
 		}
-		d.Reason = fmt.Sprintf("%s: placed again as generation %d on %s, after its node was removed", inst.Name, gen+1, node)
+		d.Reason = fmt.Sprintf("%s: placed again as generation %d on %s, after its node was removed%s", inst.Name, gen+1, node, why)
 		d.Rows = restart("lost", 0)
 		d.Rows[0].Fields["node"] = raw(node)
-		return in.decide(d)
+		d.Unchanged = append(d.Unchanged, admission.Unchanged{ID: w.ID, Rev: w.Rev}) // as the first placement
+		err = in.decide(d)
+		done(err == nil)
+		return err
+	}
+
+	// Replace now when declared (plans/release-12.md, slice R). A workload that declares
+	// cut_off: replace-now and mounts no volume is placed again on another placeable node once
+	// its node's session has expired: as its next generation, with reason lost and no failure
+	// counted, at once even from a backoff. While the session has not expired it waits, and
+	// with no other node placeable it stays, with R0117 open saying so. Any other workload
+	// stays on a silent node (R0117). A held workload went to holdInstance above, and a job
+	// that is done is neither placed nor in backoff, so both are left as they are. The old
+	// node's set no longer holds the instance, so when that node returns it stops its copy;
+	// until then two copies may run, which no decision here can prevent.
+	if (state == "placed" || state == "backoff") && replaceNow(k, w) {
+		if s := in.silent(node); s.silent {
+			if !s.expired(in.running()) {
+				return in.waitObs("node.session", "for node %s's session to expire at %d ms on the running clock, to place %s again on another node: %s declares cut_off: replace-now and mounts no volume, and %s. A connection from it ends the wait",
+					node, time.Duration(s.until).Milliseconds(), inst.Name, w.Name, lastHeard(node, s))
+			}
+			nodes := in.placeableFor(isolation(k, w))
+			if len(nodes) == 0 {
+				// R0117 says no other node can take it. Invoked again when a node opens a session.
+				return in.waitObs("node.session", "for another node with a session that offers isolation class %s, to place %s again: %s declares cut_off: replace-now, and %s and its session has expired; no other node has one now",
+					isolation(k, w), inst.Name, w.Name, lastHeard(node, s))
+			}
+			done, err := c.placing(in)
+			if err != nil {
+				return err
+			}
+			from := node
+			var why string
+			if node, why, err = c.placeOn(in, w, nodes); err != nil {
+				done(false)
+				return err
+			}
+			d.Reason = fmt.Sprintf("%s: placed again as generation %d on %s: %s and its session has expired; %s declares cut_off: replace-now and mounts no volume, so it is not left there, and no failure is counted%s",
+				inst.Name, gen+1, node, lastHeard(from, s), w.Name, why)
+			d.Rows = restart("lost", 0) // restart's placement row reads node, now the one chosen
+			d.Rows[0].Fields["node"] = raw(node)
+			// On condition that the workload is still at the revision read: a changeset that
+			// sets it to stay, gives it a mount or holds it after this read refuses the move
+			// (D0101), and the controller reads again. And that the chosen node's record is too,
+			// so a node removed after this read is not given the instance. Its connection
+			// closing writes nothing, and is not a condition (silence.go).
+			d.Unchanged = append(d.Unchanged, admission.Unchanged{ID: w.ID, Rev: w.Rev})
+			if ns, rec, err := view.ReadNodeSession(v, k, node); err != nil {
+				done(false)
+				return err
+			} else if rec {
+				d.Unchanged = append(d.Unchanged, admission.Unchanged{ID: ns.Object.ID, Rev: ns.Object.Rev})
+			}
+			err = in.decide(d)
+			done(err == nil)
+			return err
+		}
 	}
 
 	if state == "placed" || state == "backoff" || state == "done" {
@@ -249,16 +340,55 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 			return err
 		}
 		if !derive.Runs(view.Named(k.Placement, p), view.Named(k.Workload, w)) {
-			d.Reason = fmt.Sprintf("%s: revision %s needs a new generation; restart as generation %d on %s, failures in a row reset",
-				inst.Name, w.Rev, gen+1, node)
-			if state == "done" {
-				d.Reason = fmt.Sprintf("%s: the job is done, and revision %s needs a new generation: it runs again as generation %d on %s",
-					inst.Name, w.Rev, gen+1, node)
+			// A pinned volume the revision mounts keeps the instance on that volume's node, as at
+			// a first placement: fixed on another node, the restart goes there, and waits for that
+			// node while it has no session; fixed nowhere, it is fixed first on the node the
+			// instance will run on. Two pinned volumes fixed on two nodes are refused at
+			// admission (R0306); were they stored, the first fixed, in the mounts' order, decides.
+			pins, err := c.pins(v, w)
+			if err != nil {
+				return err
 			}
-			d.Rows = restart("revision", 0)
+			from, why := node, ""
+			if fixed := pinnedNode(pins); fixed != "" && fixed != node {
+				if !slices.Contains(in.placeableFor(isolation(k, w)), fixed) {
+					// Invoked again when a node opens a session. Generation gen stays where it is.
+					return in.waitObs("node.session", "for node %s to have a session, to restart %s for revision %s: a pinned volume it mounts is fixed there, and it is placed nowhere else; generation %d stays on %s until then",
+						fixed, inst.Name, w.Rev, gen, from)
+				}
+				node, why = fixed, fixedWhy(pins, fixed)
+			}
+			for _, pn := range pins {
+				if pn.node == "" {
+					return c.fixVolume(in, w, pn, node, why, fmt.Sprintf("for the restart of %s at revision %s, which mounts it", inst.Name, w.Rev))
+				}
+			}
+			done := func(bool) {}
+			if node != from {
+				// The memory placed on two nodes changes: a choice by memory reads it after this.
+				if done, err = c.placing(in); err != nil {
+					return err
+				}
+				why = fmt.Sprintf("; it moves from node %s%s", from, why)
+			}
+			d.Reason = fmt.Sprintf("%s: revision %s needs a new generation; restart as generation %d on %s, failures in a row reset%s",
+				inst.Name, w.Rev, gen+1, node, why)
+			if state == "done" {
+				d.Reason = fmt.Sprintf("%s: the job is done, and revision %s needs a new generation: it runs again as generation %d on %s%s",
+					inst.Name, w.Rev, gen+1, node, why)
+			}
+			d.Rows = restart("revision", 0) // restart's placement row reads node, the volume's when it moves
 			d.Rows[0].Fields["failures"] = raw(0)
 			d.Rows[0].Fields["backoff_ms"] = raw(0)
-			return in.decide(d)
+			if node != from {
+				d.Rows[0].Fields["node"] = raw(node)
+			}
+			// On condition that the workload is at the revision this restart names: a later one,
+			// a hold among them, refuses it (D0101), and the restart is decided from that one.
+			d.Unchanged = append(d.Unchanged, admission.Unchanged{ID: w.ID, Rev: w.Rev})
+			err = in.decide(d)
+			done(err == nil)
+			return err
 		}
 	}
 
@@ -384,6 +514,103 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 		return in.nothing("%s: the job is done (generation %d exited 0), and is not started again until a revision needs a new generation", inst.Name, gen)
 	}
 	return in.nothing("%s is %s", inst.Name, state)
+}
+
+// placing takes the lock that lets one live invocation at a time choose a node for a
+// placement, since the choice reads the memory placed on each node and a placement chosen
+// meanwhile would not be in its view. It does not wait for the lock while the invocation holds
+// its view, one of the store's readers: when another invocation holds it, or when this view is
+// older than the last placement chosen under it, it returns errPlaceBusy, and the runtime runs
+// the invocation again shortly, from a newer view (runtime.go). done releases the lock; placed
+// says a placement was committed, whose index the next choice must read. An evaluation for
+// explain or a what-if takes no lock and is never turned away.
+func (c *Controllers) placing(in *invocation) (done func(placed bool), err error) {
+	if in.dry != nil {
+		return func(bool) {}, nil
+	}
+	if !c.placeMu.TryLock() {
+		return nil, errPlaceBusy
+	}
+	if c.placedAt.Compare(in.at) > 0 {
+		c.placeMu.Unlock()
+		return nil, errPlaceBusy
+	}
+	return func(placed bool) {
+		if placed && in.committed.Compare(c.placedAt) > 0 {
+			c.placedAt = in.committed
+		}
+		c.placeMu.Unlock()
+	}, nil
+}
+
+// placeOn chooses the node for a placement of w among the placeable nodes (plans/second-node.md,
+// decision 4, slice P). A workload that mounts a volume goes to the smallest name, as before:
+// placement cannot tell which node has a volume group. Any other goes to the node with the
+// least declared memory placed on it, ties by name. A node's placed memory is the memory of
+// the current placement of each live instance placed on it or in backoff there, from the
+// store; a held or done instance, or one waiting for a node, runs nothing and counts nothing.
+// No node reports what it has free, so a node can still be filled past its memory, as before.
+// why is the rule in words for the decision's reason, empty when one node is placeable.
+//
+// A tenant reads its own decisions (decisions, explain, view, history, subscribe), and a
+// node's placed memory is summed over every tenant's workloads. So why carries no figure,
+// count or name that depends on another tenant's workloads: it names the rule, and the
+// reason names the node chosen. The figures are for the cluster's operator: a live choice
+// prints them on the server's log, which no tenant's token reads, and root's scope reads every
+// placement they are summed from. An evaluation for explain or a what-if prints nothing.
+func (c *Controllers) placeOn(in *invocation, w store.Object, nodes []string) (node, why string, err error) {
+	node = nodes[0]
+	if len(nodes) == 1 {
+		return node, "", nil
+	}
+	if len(view.FMounts(c.k.Workload, w)) > 0 {
+		return node, fmt.Sprintf("; it mounts a volume, so it goes to the smallest name of the %d placeable nodes (%s), whatever memory is placed on each", len(nodes), strings.Join(nodes, ", ")), nil
+	}
+	placed, err := c.placedMemory(store.View(in.v), nodes)
+	if err != nil {
+		return "", "", err
+	}
+	figs := make([]string, 0, len(nodes))
+	for _, n := range nodes {
+		if placed[n] < placed[node] {
+			node = n
+		}
+		figs = append(figs, n+" "+diag.Bytes(placed[n]))
+	}
+	if in.dry == nil {
+		c.o.Logf("controller:instances: the node for workload %s (%s), read at %s: the declared memory placed on each placeable node, over every tenant: %s, so %s, the least (ties by name); its decision follows",
+			w.Name, w.ID, in.at, strings.Join(figs, ", "), node)
+	}
+	return node, "; it goes to the placeable node with the least declared memory placed on it, ties by name", nil
+}
+
+// placedMemory is the declared memory placed on each of nodes (placeOn).
+func (c *Controllers) placedMemory(v store.View, nodes []string) (map[string]int64, error) {
+	k := c.k
+	out := make(map[string]int64, len(nodes))
+	for _, n := range nodes {
+		insts, err := v.ByIndex(k.Instance.Kind, kinds.StrValue(n))
+		if err != nil {
+			return nil, err
+		}
+		for _, inst := range insts {
+			if inst.State != store.Live || view.Str(k.Instance, inst, "node") != n {
+				continue
+			}
+			if st := view.Str(k.Instance, inst, "state"); st != "placed" && st != "backoff" {
+				continue
+			}
+			p, err := v.ObjectByID(view.ID(k.Instance, inst, "placement"))
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			out[n] += view.Int(k.Placement, p, "memory")
+		}
+	}
+	return out, nil
 }
 
 // holdInstance is controller:instances for a held workload's instance. The instance left the
@@ -524,6 +751,16 @@ func (c *Controllers) pins(v store.View, w store.Object) ([]pin, error) {
 }
 
 // pinnedNode is the node a workload's pinned volumes keep it on: the first one fixed.
+// fixedWhy is what a placement's reason says of the pinned volume that fixes its node.
+func fixedWhy(pins []pin, node string) string {
+	for _, p := range pins {
+		if p.node == node {
+			return fmt.Sprintf("; pinned volume %s, which it mounts, is fixed there", p.vol.Name)
+		}
+	}
+	return ""
+}
+
 func pinnedNode(pins []pin) string {
 	for _, p := range pins {
 		if p.node != "" {
@@ -535,11 +772,15 @@ func pinnedNode(pins []pin) string {
 
 // fixVolume records a pinned volume's node, once, before the placement that needs it. The
 // entry that records it invokes this controller for the workload again, to be placed there.
-func (c *Controllers) fixVolume(in *invocation, w store.Object, pn pin, node string) error {
+// what names that placement; "" is the first placement of w.
+func (c *Controllers) fixVolume(in *invocation, w store.Object, pn pin, node, why, what string) error {
 	vol := pn.vol
 	n := view.FInt(c.k.Volume, vol, kinds.VolumeReplacements)
+	if what == "" {
+		what = "for the first placement of " + w.Name
+	}
 	d := admission.Decision{Tenant: vol.Tenant, RequestID: ident.New(), Target: vol.ID,
-		Reason: fmt.Sprintf("volume %s: fixed on node %s, for the first placement of %s", vol.Name, node, w.Name),
+		Reason: fmt.Sprintf("volume %s: fixed on node %s, %s", vol.Name, node, what),
 		Rows: []admission.DecisionRow{{Op: "insert", Kind: "volume_node", Name: vol.Name,
 			Fields: map[string]json.RawMessage{"node": raw(node), "replacement": raw(n)}}}}
 	if pn.hasStale {
@@ -548,6 +789,7 @@ func (c *Controllers) fixVolume(in *invocation, w store.Object, pn pin, node str
 		d.Rows = []admission.DecisionRow{{Op: "update", Kind: "volume_node", ID: pn.stale.ID, Prev: pn.stale.Rev,
 			Fields: map[string]json.RawMessage{"node": raw(node), "replacement": raw(n), "contents": raw("new")}}}
 	}
+	d.Reason += why // how its node was chosen (placeOn)
 	return in.decide(d)
 }
 
@@ -613,7 +855,11 @@ func (c *Controllers) reconcileVolume(in *invocation, vol store.Object) error {
 //     it missing (R0112) and never makes it empty;
 //   - after volume replace --empty, while the instance stays on the volume's node (which
 //     reported it missing), the volume is fixed again there with contents new, so the node
-//     makes it empty at the instance's next start.
+//     makes it empty at the instance's next start;
+//   - a pinned volume fixed nowhere that a placed instance's workload mounts while it is held,
+//     or whose hold was lifted with the instance still held, is fixed on the instance's node,
+//     where the start after the hold goes (plans/one-application.md, slice R: `volume restore`
+//     declares a volume again while its workloads are held).
 //
 // done is true when it decided; the entry invokes this controller for the workload again.
 func (c *Controllers) volumeContents(in *invocation, w, inst store.Object, has bool) (done bool, err error) {
@@ -626,7 +872,25 @@ func (c *Controllers) volumeContents(in *invocation, w, inst store.Object, has b
 		switch {
 		case pn.hasStale && has && view.Str(c.k.Instance, inst, "node") == view.Str(c.k.VolumeNode, pn.stale, "node") &&
 			slices.Contains(in.placeableFor(""), view.Str(c.k.VolumeNode, pn.stale, "node")):
-			return true, c.fixVolume(in, w, pn, view.Str(c.k.VolumeNode, pn.stale, "node"))
+			return true, c.fixVolume(in, w, pn, view.Str(c.k.VolumeNode, pn.stale, "node"), "", "")
+		case !pn.hasStale && pn.node == "" && has && w.State == store.Live && c.heldPlaced(w, inst) &&
+			slices.Contains(in.placeableFor(isolation(c.k, w)), view.Str(c.k.Instance, inst, "node")) &&
+			(pinnedNode(pins) == "" || pinnedNode(pins) == view.Str(c.k.Instance, inst, "node")):
+			// A pinned volume fixed nowhere, mounted by a placed workload. This case owns it while
+			// the workload is held, or its hold is lifted with the instance still held: no
+			// revision's restart runs then, and the start after the hold goes to the instance's
+			// node with no pin read. Otherwise the revision's restart in reconcileInstance owns it,
+			// since it can follow another pinned volume's node and wait for that node. It is fixed
+			// only on the instance's node while that node has a session that offers the workload's
+			// isolation class, and never while another pinned volume it mounts is fixed elsewhere:
+			// then nothing fixes it here. On condition that the workload is at the revision read.
+			node := view.Str(c.k.Instance, inst, "node")
+			d := admission.Decision{Tenant: pn.vol.Tenant, RequestID: ident.New(), Target: pn.vol.ID,
+				Reason: fmt.Sprintf("volume %s: fixed on node %s, for the start of %s after the hold on %s, at revision %s, which mounts it", pn.vol.Name, node, inst.Name, w.Name, w.Rev),
+				Rows: []admission.DecisionRow{{Op: "insert", Kind: "volume_node", Name: pn.vol.Name,
+					Fields: map[string]json.RawMessage{"node": raw(node), "replacement": raw(view.FInt(c.k.Volume, pn.vol, kinds.VolumeReplacements))}}}}
+			d.Unchanged = append(d.Unchanged, admission.Unchanged{ID: w.ID, Rev: w.Rev})
+			return true, in.decide(d)
 		case pn.node != "" && c.o.Evidence != nil:
 			rec, ok, err := view.VolumeNodeRecord(v, c.k, pn.vol.ID)
 			if err != nil || !ok {
@@ -647,6 +911,30 @@ func (c *Controllers) volumeContents(in *invocation, w, inst store.Object, has b
 		}
 	}
 	return false, nil
+}
+
+// heldPlaced says whether no revision's restart can decide inst's next node: its workload is
+// held, or the hold is lifted and inst is still held, so the next start is the lift's, on the
+// node inst is on.
+func (c *Controllers) heldPlaced(w, inst store.Object) bool {
+	hold := view.FStr(c.k.Workload, w, kinds.WorkloadHold)
+	return (hold != "" && hold != "none") || view.Str(c.k.Instance, inst, "state") == "held"
+}
+
+// replaceNow says whether w may be placed again on another node while its node is only
+// silent (plans/release-12.md, slice R): it declares cut_off: replace-now and mounts no volume.
+// A workload with a mount that declares it is refused at plan (P0108); one stored before that
+// refusal reads false here, and stays. Both controller:instances and controller:diagnoses ask it.
+func replaceNow(k view.Kinds, w store.Object) bool {
+	return view.FStr(k.Workload, w, kinds.WorkloadCutOff) == "replace-now" && len(view.FMounts(k.Workload, w)) == 0
+}
+
+// lastHeard says when node was last heard, from its silence, for a decision's words.
+func lastHeard(node string, s silence) string {
+	if !s.seen {
+		return fmt.Sprintf("node %s has not been heard since this control plane started at %s", node, s.since.UTC().Format(time.RFC3339))
+	}
+	return fmt.Sprintf("node %s has not been heard since %s", node, s.since.UTC().Format(time.RFC3339))
 }
 
 // isolation is the workload's isolation class; a node must list it in its hello.

@@ -176,7 +176,7 @@ need "error[R0211] page.who: gateway gw has no sign-in host" "a signed-in route 
 show 'R0211|help'
 put groups route page '{"host":"page.d.example.com","to":"page","port":8080,"who":"signed-in","gateway":"gw","groups":["staff"]}'
 nx 2 plan -f "$WORK/groups.json" --tenant app
-need "error[R0210] page.groups: who signed-in needs an identity provider, and none is declared" "a signed-in route naming groups with no provider"
+need "error[R0210] page.groups: groups are read from an identity provider, and none is declared" "a signed-in route naming groups with no provider"
 show 'R0210'
 route members page page.d.example.com members gw
 nx 2 plan -f "$WORK/members.json" --tenant app

@@ -57,6 +57,16 @@ type Decision struct {
 	Trigger *entry.Trigger `json:"trigger,omitempty"`
 	ReadAt  rev.Index      `json:"read_at,omitzero"`
 	DeclRev rev.Revision   `json:"decl_rev,omitzero"`
+	// Unchanged are objects the decision was decided from and does not write, each at the
+	// revision read. One that is at another revision when the decision commits refuses it as
+	// stale (D0101), and the controller reads again (plans/release-11.md, "Build log: B fix").
+	Unchanged []Unchanged `json:"unchanged,omitempty"`
+}
+
+// Unchanged is one object a decision was decided from, at the revision it was read at.
+type Unchanged struct {
+	ID  ident.ID     `json:"id"`
+	Rev rev.Revision `json:"rev"`
 }
 
 // DecisionRow is one object a decision writes. Op is insert, update or tombstone. An insert
@@ -149,6 +159,8 @@ func (a *Admitter) decide(v store.View, p authz.Principal, d Decision) (*entry.E
 		bad(CodeOp, "", "a decision writes at least one row")
 	case len(d.Rows) > a.o.MaxChanges:
 		bad(CodeTooMany, "", "%d rows, over the limit of %d", len(d.Rows), a.o.MaxChanges)
+	case len(d.Unchanged) > a.o.MaxChanges:
+		bad(CodeTooMany, "", "%d unchanged objects, over the limit of %d", len(d.Unchanged), a.o.MaxChanges)
 	case d.Reason == "" || len(d.Reason) > MaxReason:
 		bad(CodeOp, "", "a decision's reason is 1 to %d bytes, got %d", MaxReason, len(d.Reason))
 	}
@@ -158,6 +170,17 @@ func (a *Admitter) decide(v store.View, p authz.Principal, d Decision) (*entry.E
 	// The controller's declaration: the kinds it may write, and the cause it must record.
 	if err := checkDeclared(v, p.Controller, d, bad); err != nil {
 		return nil, Result{}, err
+	}
+	if len(rej) > 0 {
+		return done()
+	}
+	// What it was decided from is as it was read, in commit order (D0101).
+	for _, u := range d.Unchanged {
+		if cur, err := v.ObjectByID(u.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, Result{}, err
+		} else if cur.Rev != u.Rev {
+			bad(CodeStale, cur.Name, "stale: the object %s is at rev %s, decided from %s", u.ID, cur.Rev, u.Rev)
+		}
 	}
 	if len(rej) > 0 {
 		return done()

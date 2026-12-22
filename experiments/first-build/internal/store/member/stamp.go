@@ -16,35 +16,52 @@ const stampTable = `CREATE TABLE IF NOT EXISTS store_stamp (
 	idx INTEGER NOT NULL)`
 
 // stampProblem says why db, at applied index applied, is not trusted, or "" when it is, when
-// the member keeps no stamp, or when nothing is applied. Two tests:
+// the member keeps no stamp, or when nothing is applied. It is the one place a database's stamp
+// is judged: state.db at a start, and a log snapshot's copy before a rebuild puts it in place.
+// Which release it asks for is read from db alone, from its own cluster version, never from
+// another database, so every start of the same directory gets the same answer, under every
+// database check. Two tests:
 //   - the index: the stamp's index is the applied index, on every stamped store. An older
 //     release's applier moves the applied index and not the stamp, so this is what catches
 //     its writes, at any cluster version.
-//   - the release: with SameRelease, the stamp names this release. Without it (a store this
-//     release has not finalized), an earlier release's stamp is accepted: the release that
-//     brings a store forward opens it at the cluster version below its own, after that
-//     release's applier wrote the database, so it cannot ask for its own stamp there.
-func (m *Member) stampProblem(db *sql.DB, applied uint64) string {
+//   - the release: a database at this release's cluster version, or at none it can read, must
+//     carry this release's stamp. One at an earlier cluster version predates this release's
+//     finalize entry, and every entry after it is in the log, the finalize included: this
+//     release goes on from it as it goes on from a store it brings forward, where it opens a
+//     database the earlier release's applier wrote at that version and applies the log after
+//     it. So its stamp may name a release from its own cluster version up to this one. One
+//     below its cluster version is refused: that release applied a finalize entry above its
+//     own release.
+//
+// It returns the stamp's release, 0 when there is none to read, and db's cluster version, 0
+// when it has none.
+func (m *Member) stampProblem(db *sql.DB, applied uint64) (why string, rel, cv int64) {
+	if err := db.QueryRow(`SELECT cluster_version FROM store_info WHERE id = 1`).Scan(&cv); err != nil {
+		cv = 0
+	}
 	if m.opts.Stamp == 0 || applied == 0 {
-		return ""
+		return "", 0, cv
+	}
+	same, floor := cv <= 0 || cv >= m.opts.Stamp, cv
+	if same {
+		floor = 0
 	}
 	var n int
 	if err := db.QueryRow(`SELECT count(*) FROM sqlite_schema WHERE name = 'store_stamp'`).Scan(&n); err != nil {
-		return "reading its stamp: " + err.Error()
+		return "reading its stamp: " + err.Error(), 0, cv
 	}
 	if n == 0 {
-		return fmt.Sprintf("state.db at applied index %d has no stamp of the release that applied it: an older release wrote it", applied)
+		return fmt.Sprintf("state.db at applied index %d has no stamp of the release that applied it: an older release wrote it", applied), 0, cv
 	}
-	var rel int64
 	var idx uint64
 	if err := db.QueryRow(`SELECT release, idx FROM store_stamp WHERE id = 1`).Scan(&rel, &idx); err != nil {
-		return "reading its stamp: " + err.Error()
+		return "reading its stamp: " + err.Error(), 0, cv
 	}
-	if idx != applied || rel > m.opts.Stamp || m.opts.SameRelease && rel != m.opts.Stamp {
+	if idx != applied || rel > m.opts.Stamp || rel < floor || same && rel != m.opts.Stamp {
 		return fmt.Sprintf("state.db is at applied index %d, but its stamp says release %d applied through index %d: another release's applier wrote it, and this is release %d",
-			applied, rel, idx, m.opts.Stamp)
+			applied, rel, idx, m.opts.Stamp), rel, cv
 	}
-	return ""
+	return "", rel, cv
 }
 
 // newerStore says whether db's store_info names a cluster version above this release: a later

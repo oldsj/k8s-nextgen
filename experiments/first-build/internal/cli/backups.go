@@ -4,6 +4,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
@@ -57,6 +59,18 @@ func PrintVolume(w io.Writer, vv api.VolumeView) {
 		fmt.Fprintf(w, "  backup    on, every %s, keep %d, to %s, in repository %s\n", every, vv.Keep, vv.Target.Address, vv.Repository)
 		if idle {
 			fmt.Fprintf(w, "            nothing takes a backup yet: controller:backups is not running in this release\n")
+		}
+	}
+	if len(vv.Set) > 1 { // its backup set (release 13, T1)
+		var names, nodes []string
+		for _, m := range vv.Set {
+			if names = append(names, m.Name); m.Node != "" && !slices.Contains(nodes, m.Node) {
+				nodes = append(nodes, m.Node)
+			}
+		}
+		fmt.Fprintf(w, "  set       backed up together with the volumes of its set: %s\n", strings.Join(names, ", "))
+		if slices.Sort(nodes); len(nodes) > 1 {
+			fmt.Fprintf(w, "            the set spans nodes %s: each node's part is backed up at its own instant, not one\n", strings.Join(nodes, " and "))
 		}
 	}
 	rec := vv.Record

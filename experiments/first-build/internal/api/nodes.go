@@ -62,7 +62,26 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, err.Error())
 		return
 	}
-	s.Nodes.Serve(w, r, p, session.Token{Hash: hash, Added: s.Tokens.Added(hash), File: s.Tokens.Path()}, s.Tokens.Has)
+	// A node's line with an enrol-by time that has passed opens no session for a node with no
+	// recorded key: a credential file unused within its time enrols nothing, and the first
+	// machine makes another (plans/second-node.md, decision 2). A node that enrolled by then,
+	// and has not been removed since, reconnects as ever; a new key for it is the session's to
+	// refuse (S0111). Checked before the upgrade, so no session is opened.
+	if now := time.Now(); p.EnrolByPassed(now) {
+		in, rec, err := s.Nodes.Node(r.Context(), p.Node)
+		if err != nil {
+			writeErr(w, http.StatusServiceUnavailable, "the control plane cannot read its store, to see whether node "+p.Node+" has enrolled: "+err.Error()+"; retry")
+			return
+		}
+		if !rec || in.Key == "" || in.Removed {
+			at := p.EnrolBy.UTC().Format(authz.ShowTime)
+			fmt.Printf("node %s: refused before its session: its token was to enrol a first machine by %s, and none has enrolled\n", p.Node, at)
+			writeErr(w, http.StatusUnauthorized, "error[A0100] node "+p.Node+"'s token was to enrol a first machine by "+at+", and no machine has enrolled as "+p.Node+" with a key the control plane records, so the token enrols nothing now. A node enrolled by that time keeps its sessions; this one has none.\n"+
+				"  help: on the control plane's machine make a new credential file, valid for an hour: sudo ./nextgen/install node "+p.Node+" (or nextgen token add --file "+s.Tokens.Path()+" --node "+p.Node+" --expires 1h --out FILE --server URL --authority PIN), and give it to the second machine")
+			return
+		}
+	}
+	s.Nodes.Serve(w, r, p, session.Token{Hash: hash, Added: s.Tokens.Added(hash), File: s.Tokens.Path(), EnrolBy: p.EnrolBy}, s.Tokens.Has)
 }
 
 // tokensNow makes the tokens in force match the token file when the file has changed since

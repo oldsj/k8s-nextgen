@@ -121,7 +121,8 @@ func fileSHA256(path string) (string, error) {
 func (m *Member) writeCleanMarker(index, term uint64) error {
 	path := filepath.Join(m.dir, "state.db")
 	if wi, err := os.Stat(path + "-wal"); err == nil && wi.Size() > 0 {
-		return fmt.Errorf("member: no clean-stop marker: state.db-wal still holds %d bytes after close", wi.Size())
+		return fmt.Errorf("member: no clean-stop marker: state.db-wal still holds %d bytes after close, with %d reader connections still open",
+			wi.Size(), m.readers.Stats().InUse)
 	}
 	if err := syncFile(path); err != nil {
 		return err

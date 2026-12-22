@@ -1,12 +1,16 @@
 package cli
 
 import (
+	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"strconv"
 	"strings"
 
+	"github.com/oldsj/k8s-nextgen/internal/api"
 	"github.com/oldsj/k8s-nextgen/internal/diag"
+	"github.com/oldsj/k8s-nextgen/internal/session"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
 
@@ -18,7 +22,7 @@ func Node(args []string) int {
 		return nodeRemove(args[1:])
 	}
 	fs := flag.NewFlagSet("node", flag.ContinueOnError)
-	field := fs.String("field", "", "print one value alone: incarnation, session, refusals, agent, expires_in_ms, key, run, classes, runtime, address, removed")
+	field := fs.String("field", "", "print one value alone: incarnation, session, refusals, agent, expires_in_ms, key, run, classes, runtime, address, removed, protocol, mesh_key, mesh_endpoint, path, peers")
 	cf := connFlags(fs)
 	pos, err := Parse(fs, args)
 	if err != nil || len(pos) != 1 {
@@ -37,7 +41,9 @@ func Node(args []string) int {
 	vals := map[string]string{"name": in.Name, "incarnation": in.Incarnation, "agent": in.Agent, "session": in.Session,
 		"refusals": strconv.Itoa(in.Refusals), "expires_in_ms": strconv.FormatInt(in.ExpiresInMs, 10),
 		"replaced": strings.Join(in.Replaced, ","), "index": in.Index, "key": in.Key, "run": in.Run,
-		"classes": strings.Join(in.Classes, ","), "runtime": in.Runtime, "address": in.Address, "removed": strconv.FormatBool(in.Removed)}
+		"classes": strings.Join(in.Classes, ","), "runtime": in.Runtime, "address": in.Address, "removed": strconv.FormatBool(in.Removed),
+		"protocol": strconv.Itoa(in.Protocol), "mesh_key": in.MeshKey, "mesh_endpoint": in.MeshEndpoint, "path": pathLine(in),
+		"peers": strings.Join(in.Peers, ",")}
 	if *field != "" {
 		v, ok := vals[*field]
 		if !ok {
@@ -76,7 +82,37 @@ func Node(args []string) int {
 	for _, w := range in.Withheld {
 		fmt.Fprintf(Out, "  not served   %s\n", w)
 	}
+	if !in.Removed && in.Incarnation != "" {
+		key, ep := in.MeshKey, in.MeshEndpoint
+		if key == "" {
+			key = "none"
+		}
+		if ep == "" {
+			ep = "none"
+		}
+		fmt.Fprintf(Out, "  path         %s; key %s; endpoint %s\n", pathLine(in), key, ep)
+		if in.MeshNote != "" {
+			fmt.Fprintf(Out, "  published    %s\n", in.MeshNote)
+		}
+		peers := "none"
+		if len(in.Peers) > 0 {
+			peers = strings.Join(in.Peers, ", ")
+		}
+		fmt.Fprintf(Out, "  peers        %s, in the last set built for it\n", peers)
+	}
 	return ExitOK
+}
+
+// pathLine says whether the node has a path to other nodes (release 12): "ready" when its
+// agent speaks node protocol 16 and its record holds a key and an endpoint, or why not.
+func pathLine(in session.Info) string {
+	if in.PathNote != "" {
+		return "none: " + in.PathNote
+	}
+	if in.Removed || in.Incarnation == "" {
+		return "none"
+	}
+	return "ready"
 }
 
 // View prints a workload's view (plans/stage2.md, "The view"). Slice 6 adds the diagnosis
@@ -118,6 +154,20 @@ func View(args []string) int {
 			h.Seq, h.Node, h.Session, float64(h.AgeMs)/1000, h.State, float64(h.ReadyForMs)/1000)
 	}
 	fmt.Fprintf(Out, "  ready     %s\n", ready)
+	// The digest the node reported for the instance's generation: what runs, without being
+	// asked for (plans/one-application.md, decision 9). A reference by tag is recorded nowhere
+	// else. Under it, the reference the generation's placement declares, and why the two
+	// digests differ when they do.
+	if h := w.Health; h != nil && w.Instance != nil {
+		img := h.Image
+		if img == "" {
+			img = "none reported yet"
+		}
+		fmt.Fprintf(Out, "  image     %s (generation %d, %s)\n", img, w.Instance.Generation, h.State)
+		if l := declaredImageLine(cx, c, w.Instance.Placement, h.Image); l != "" {
+			fmt.Fprintf(Out, "            %s\n", l)
+		}
+	}
 	if h := w.Hold; h != nil {
 		fmt.Fprintf(Out, "  hold      %s\n", h.Line())
 	}
@@ -214,6 +264,41 @@ func View(args []string) int {
 		}
 	}
 	return ExitOK
+}
+
+// declaredImageLine is the line under view's image line: the image reference the instance's
+// placement declares, and what it says of the digest that runs. "" when the placement cannot
+// be read. The node reports a manifest's digest and not its platform, so the line names the
+// rule by which the two differ and not the platform: this release's node agent runs a digest
+// other than the declared one only when the declared one is an index that lists it for linux
+// on the node's architecture (internal/agent/image, agrees and indexLists).
+func declaredImageLine(cx context.Context, c *api.Client, placement, runs string) string {
+	if placement == "" {
+		return ""
+	}
+	p, err := c.ObjectByID(cx, placement, "")
+	if err != nil {
+		return ""
+	}
+	var ref string
+	for _, f := range p.Fields {
+		if f.Name == "image" {
+			_ = json.Unmarshal(f.Value, &ref)
+		}
+	}
+	if ref == "" {
+		return ""
+	}
+	_, digest, byDigest := strings.Cut(ref, "@")
+	switch {
+	case runs == "":
+		return "declared " + ref
+	case !byDigest:
+		return fmt.Sprintf("declared %s, by tag: the digest above is the one the node ran for the tag, and nothing else records it", ref)
+	case digest == runs:
+		return fmt.Sprintf("declared %s, the digest that runs", ref)
+	}
+	return fmt.Sprintf("declared %s, an index: an index names one manifest for each platform, and a node runs a digest other than the declared one only when the declared one is an index that lists it for linux on the node's architecture; the node's report does not name the platform", ref)
 }
 
 func viewField(w view.Workload, name string) (string, bool) {

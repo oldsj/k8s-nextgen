@@ -34,6 +34,11 @@ type Msg struct {
 	// output, and the node answers in parts. Neither is sent on a session of an earlier version.
 	OutputRequest *OutputRequest `json:"output_request,omitempty"`
 	Output        *Output        `json:"output,omitempty"`
+	// Version 15 (plans/release-11.md, decision 9): the node asks for a declared file's content
+	// it does not hold, and the control plane answers. Neither is sent on a session of an
+	// earlier version.
+	FileRequest *FileRequest `json:"file_request,omitempty"`
+	FileContent *FileContent `json:"file_content,omitempty"`
 }
 
 // Hello is the agent's first frame on a connection.
@@ -67,6 +72,16 @@ type Hello struct {
 	// /proc/sys/kernel/random/boot_id. A boot other than the one recorded for the incarnation
 	// says the node restarted, so the executions it lacks are gone, not failed. Zero: not known.
 	Boot ident.ID `json:"boot"`
+	// MeshKey and MeshEndpoint are what the node publishes for the path between nodes
+	// (version 16; plans/release-12.md, decisions 5 to 7): its WireGuard public key in base64,
+	// and its endpoint, ":PORT" or "ADDR:PORT". A key is the agent's promise to enforce the
+	// path; an agent at 16 that sends none is a node with no path. With no address in the
+	// endpoint the control plane takes the source address of the agent's connection. They are
+	// sent at the Hello only, and a change takes effect at the next session. ProofMessage does
+	// not cover them: they travel on a connection only the node key's holder opened. An agent
+	// below 16 sends neither, so its Hello is what it was (PathSince).
+	MeshKey      *string `json:"mesh_key,omitempty"`
+	MeshEndpoint *string `json:"mesh_endpoint,omitempty"`
 }
 
 // Welcome opens the session.
@@ -107,6 +122,25 @@ type Assign struct {
 	// whose check has passed. Its secret values are held in memory only, never logged or
 	// reported. A gateway with a signed-in route and no entry here answers 503 on that route.
 	SignIns []SignIn `json:"sign_ins"`
+	// Peers are the nodes this node has a path to (version 16; plans/release-12.md, "Node
+	// protocol 16"): one per node that a placement gives a reason to reach, when both nodes
+	// speak 16 and both have published a key and an endpoint. A session below 16 is sent none,
+	// so its frames are what release 11 sent (PathSince).
+	Peers []Peer `json:"peers,omitempty"`
+}
+
+// Peer is one node this node has a path to (version 16): its name, the WireGuard public key and
+// endpoint it published, its node address, and the addresses of its instances this node has a
+// reason to reach or be reached by: those this node's instances call, those that call this
+// node's instances, and those this node's gateway sends requests to. The peer's node address is
+// always allowed. The agent tells that a call, a caller or a backend crosses by its address
+// being one a peer allows.
+type Peer struct {
+	Name        string   `json:"name"`
+	PublicKey   string   `json:"public_key"`
+	Endpoint    string   `json:"endpoint"` // "ADDR:PORT"
+	NodeAddress string   `json:"node_address"`
+	Instances   []string `json:"instances"`
 }
 
 // SignIn is one gateway's sign-in (version 9; plans/c4-sign-in.md): the provider as the
@@ -225,20 +259,35 @@ type Repository struct {
 // identity of the store that orders it, with which the node tags the backup; Continues is an
 // earlier store's identity whose backups this one carries on from, or "". KeyID names the
 // root key's version the volume's key was derived from.
+//
+// Set (version 17; plans/release-13.md, "Node protocol 17") names the backup set the order is
+// part of: the orders in one Assign with the same Set are one run at one instant, and each
+// carries the lead's Run. It is nil for a volume backed up alone. It is a pointer, left out
+// when nil, so an order sent to a session below 17 is byte for byte release 12's (SetSince).
+// Release 13's slice T1 fills it for a session at 17 and leaves it nil below.
 type BackupOrder struct {
 	Run        ident.ID   `json:"run"`
 	Repository Repository `json:"repository"`
 	Store      string     `json:"store"`
 	KeyID      string     `json:"key_id"`
 	Continues  string     `json:"continues"`
+	Set        *string    `json:"set,omitempty"`
 }
 
 // RestoreOrder is one restore (version 14): make the volume from the backup named Backup at
 // the repository, "newest" for the newest the repository lists, in place of an empty volume.
+//
+// KeyID (version 15; plans/release-11.md, Part 2) names the root key's version the volume's
+// key was derived from, as BackupOrder.KeyID does, so a restore that fails can say whether the
+// cluster's key changed or another cluster wrote the backup. It is a pointer, left out when
+// nil, so that a restore order sent to a session below 15 is byte for byte release 10's (the
+// schema's rule 3 allows omitempty on a pointer). Release 11's slice B fills it for a session
+// at 15 and leaves it nil below.
 type RestoreOrder struct {
 	Run        ident.ID   `json:"run"`
 	Repository Repository `json:"repository"`
 	Backup     string     `json:"backup"`
+	KeyID      *string    `json:"key_id,omitempty"`
 }
 
 // Attach is one volume an instance attaches, read-write, at a path inside it.
@@ -288,17 +337,64 @@ type Assignment struct {
 	// be sent to any session. The control plane fills it for a session at version 14 and above
 	// (internal/session, tenant.go) and sends a session below 14 none (TenantSince).
 	Tenant []string `json:"tenant,omitempty"`
+	// Callers are the callers on other nodes that may reach this instance through the path
+	// between nodes (version 16; plans/release-12.md, decision 9): an instance that calls this
+	// workload through workload.calls, with this workload's declared ports, or a gateway's node
+	// address, with the route's port. Each is on a node that is this node's peer. A session
+	// below 16 is sent none (PathSince).
+	Callers []Caller `json:"callers,omitempty"`
+}
+
+// Caller is one caller of an instance from another node (version 16): its address, its node's
+// name, and the ports it may reach.
+type Caller struct {
+	Address string `json:"address"`
+	Node    string `json:"node"`
+	Ports   []Port `json:"ports"`
 }
 
 // File is one declared file of an instance (version 12). The node writes Content into a
 // directory of the execution that only root can reach, owned by User (-1: the user the
 // instance's process runs as) with permission bits Mode, and binds it read-only at Path. The
 // node checks the set itself before anything of the instance is made (CheckFiles).
+//
+// Digest (version 15; plans/release-11.md, decision 9) names the file's content by its SHA-256
+// and size, in place of Content: the node uses the content it holds of that digest in the
+// instance's tenant, or asks for it (FileRequest) and checks the bytes against the digest before
+// it writes anything. Absent, Content holds the bytes, as at every version before. A session
+// below 15 is sent none, so its frames are what release 10 sent (FileDigestSince).
 type File struct {
-	Path    string `json:"path"`
+	Path    string      `json:"path"`
+	Content []byte      `json:"content"`
+	Mode    int         `json:"mode"` // 292 is 0444
+	User    int64       `json:"user"`
+	Digest  *FileDigest `json:"digest,omitempty"`
+}
+
+// FileDigest is a declared file's content by digest (version 15): the SHA-256 of the decoded
+// bytes, as 64 lower-case hex digits, and their size.
+type FileDigest struct {
+	SHA256 string `json:"sha256"`
+	Size   int64  `json:"size"`
+}
+
+// FileRequest asks the control plane for one declared file's content (version 15): the content
+// of digest SHA256, which the instance at Generation, assigned to this node, declares. The
+// control plane answers with one FileContent of the same digest, and answers only for a digest
+// an instance in the node's own current assignment set uses, read in that instance's tenant.
+type FileRequest struct {
+	Instance   ident.ID `json:"instance"`
+	Generation int64    `json:"generation"`
+	SHA256     string   `json:"sha256"`
+}
+
+// FileContent is the control plane's answer to a FileRequest (version 15): the content's bytes,
+// at most 512 KiB, base64 in the frame's JSON, or Error, without the bytes, saying why there
+// are none, such as a digest no instance of the node uses.
+type FileContent struct {
+	SHA256  string `json:"sha256"`
 	Content []byte `json:"content"`
-	Mode    int    `json:"mode"` // 292 is 0444
-	User    int64  `json:"user"`
+	Error   string `json:"error"`
 }
 
 // SecretDelivery is one secret reference of an instance and the values it resolves to
@@ -402,10 +498,15 @@ type Route struct {
 	Members []ident.ID `json:"members,omitempty"`
 }
 
-// Backend is one instance a route reaches.
+// Backend is one instance a route reaches. Ready (version 16; plans/release-12.md, decision 10)
+// is set only for a backend on another node, a peer of this one: the health the control plane
+// last heard from that node. A backend on this node is judged by the node's own inventory, as
+// before; one on another node sent without Ready gets no request. A session below 16 is sent
+// none (PathSince).
 type Backend struct {
 	Instance ident.ID `json:"instance"`
 	Address  string   `json:"address"`
+	Ready    *bool    `json:"ready,omitempty"`
 }
 
 // Report is the agent's full inventory: one entry per execution it holds.
@@ -429,6 +530,10 @@ type Report struct {
 // SizeBytes what it added, and Listed how many backups of the volume the repository then
 // lists. For a done restore, Backup, TakenAt and Store are the backup's that the volume was
 // made from. Error says why a run failed, without any secret value.
+//
+// Set (version 17) is the backup set the backup was taken in, as its order named it, and nil
+// for a backup taken alone. One run of a set has several volumes, so a node keys its runs by
+// run and volume. An agent below 17 sends none; release 12's control plane reads none.
 type BackupRun struct {
 	Volume    ident.ID `json:"volume"`
 	Run       ident.ID `json:"run"`
@@ -440,6 +545,7 @@ type BackupRun struct {
 	Listed    int64    `json:"listed"`
 	Store     string   `json:"store"`
 	Error     string   `json:"error"`
+	Set       *string  `json:"set,omitempty"`
 }
 
 // GatewayReport is one assigned gateway's state on the node (version 8): "served", or

@@ -47,6 +47,8 @@ func runDebug(args []string) int {
 		return debugConformance(args[1:])
 	case "dns-txt":
 		return debugDNSTXT(args[1:])
+	case "path": // hidden: the path between nodes, driven by hand (debug_path.go)
+		return debugPath(args[1:])
 	case "tap": // hidden: a test hook (debug_tap.go)
 		return debugTap(args[1:])
 	case "tls": // hidden: a test hook (debug_tls.go)

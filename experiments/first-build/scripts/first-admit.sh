@@ -10,7 +10,8 @@
 # Step 10 runs a second control plane whose code life is shortened under the test hooks
 # (NEXTGEN_TEST_SIGN_IN_CODE_FOR), with a second fake node, and a gateway in its snapshot test
 # mode on loopback, fed what that fake node was sent: the script plays the agent's relay. A
-# curl cookie jar is the browser.
+# curl cookie jar is the browser. It also admits a sign-in whose life is shortened and longer
+# than its code's, whose code must go at the code's end (plans/release-11.md, slice B).
 #
 #   scripts/first-admit.sh                    # builds the binary
 #   NEXTGEN=bin/nextgen scripts/first-admit.sh
@@ -578,10 +579,30 @@ hop "https://page.d.example.com/"
 [ "$HC" = 200 ] || fail "the browser admitted before got $HC at the route once its sign-in came without its code"
 grep -qi '^X-Nextgen-User: owner' "$G/body" || fail "the app was not told the person: $(head -5 "$G/body")"
 say "    the gateway, sent the sign-in with no code: the browser's route cookie, taken before, still gets 200, and the app is told owner"
+say "PASS 7.10 five minutes after the admit the node is sent the sign-in without its code"
+# Release 11, slice B: the code's end is computed from made, so a sign-in whose life is
+# shortened, and still longer than its code's, keeps its due. Before, the due was computed from
+# ends less the full lifetime, fell before made and was skipped, and the code went only at the
+# sessions' own resend, up to 5 s later.
+LIFE=$((FOR + 14))
+C10=$(code)
+admit owner "$C10" --test-lifetime ${LIFE}s
+ID10S=$ID
+ENDS10S=$(say "$OUT" | sed -n 's/^admitted: .*, until \([^,]*\), on .*/\1/p')
+sent "$C10" yes 1
+nx 0 sign-in list
+MADE=$(say "$OUT" | grep "$ID10S" | sed -n 's/.* made \([^ ]*\) .*/\1/p')
+[ -n "$MADE" ] || fail "sign-in list has no made time for $ID10S: $OUT"
+GOT=$(python3 -I "$WORK/nocode.py" "$SENT" "$ID10S" "$MADE" "$FOR" $((FOR + 10))) || fail "sign-in $ID10S, made $MADE, life $LIFE s: $GOT in what fake-b was last sent, $((FOR + 10)) s on"
+set -- $GOT
+AFTER=$1
+[ "$AFTER" -ge -200 ] && [ "$AFTER" -le 1000 ] || fail "the sign-in with a life of $LIFE s was sent without its code $AFTER ms after its code's end ($MADE + $FOR s), not within a second"
+[ "$2" = "$ENDS10S" ] || fail "the sign-in with a life of $LIFE s is sent with end $2, not $ENDS10S"
+say "    a sign-in admitted with a life of $LIFE s: fake-b is sent it until $2, with no code $AFTER ms after its code's end ($MADE + $FOR s)"
 kill "$GPID" "$APID" "$F2" "$S2" 2>/dev/null
 D=$D_MAIN
 SENT=$PRIV/fake-a.json
-say "PASS 7.10 five minutes after the admit the node is sent the sign-in without its code"
+say "PASS a sign-in with a shortened life stops sending its code at the code's end (life $LIFE s, code $FOR s: the code gone $AFTER ms after its end)"
 
 step "11. A tenant admin's plan of a members route: nobody above the tenant by name"
 printf '{"changes":[

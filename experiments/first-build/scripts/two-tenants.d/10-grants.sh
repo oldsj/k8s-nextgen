@@ -210,7 +210,7 @@ as "$TOKEN_b" 0 apply -f "$WORK/g1-bw.json" --tenant b
 need committed "bob's apply in b"
 g1wl g1-w2
 put_json g1-approve-b '{"changes":[{"op":"put","kind":"workload","name":"g1-bw2","fields":{"image":"docker.io/library/busybox:1.37","user":"1000"}}]}' >/dev/null
-I0=$(index)
+I0=$(index_still)
 for op in "plan -f $WORK/g1-w2.json" "apply -f $WORK/g1-w2.json" "approve -f $WORK/g1-approve-b.json" "delete workload g1-bw"; do
 	as "$TOKEN_a" 2 $op --tenant b
 	need "error[A0101] alice may not" "alice: $op in b"
@@ -281,7 +281,7 @@ untilheld 1 "ada's apply"
 say "ada's apply passed its check at the request and is held before the write queue"
 retire ada g1-mark-ada
 C1=$(csets)
-I1=$(settle)
+I1=$(index_still) # settle's 1 s missed an outcome that converges a second after ready
 say "ada's line is removed; enrolment retired ada; the store's index is $I1"
 hook "release=1"
 wait "$HP"
@@ -328,7 +328,7 @@ bgpid "$HP"
 untilheld 1 "amy's apply of her approval"
 retire amy g1-mark-amy
 C1=$(csets)
-I1=$(settle)
+I1=$(index_still)
 hook "release=1"
 wait "$HP"
 OUT=$(cat "$WORK/g1-held-amy.out")

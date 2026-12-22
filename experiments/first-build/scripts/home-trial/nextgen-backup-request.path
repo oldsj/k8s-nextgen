@@ -1,0 +1,15 @@
+# The store's own backup on request (plans/release-13.md, slice N, decision 13): `nextgen backup
+# now --store` has the server write backup.request beside the store, and this unit starts
+# nextgen-backup.service, the unit the hourly timer starts. The server gains no power to start a
+# unit. PathExists, not PathChanged: a request written while a run is under way is not lost, since
+# systemd checks again when the service stops, and the service's first line removes the request
+# before anything else, so a run that is skipped for want of a target does not start again.
+[Unit]
+Description=nextgen control-plane backup, on request
+
+[Path]
+PathExists=/var/lib/nextgen/server/backup.request
+Unit=nextgen-backup.service
+
+[Install]
+WantedBy=paths.target

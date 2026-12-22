@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
@@ -14,6 +16,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
 	"github.com/oldsj/k8s-nextgen/internal/runclock"
 	"github.com/oldsj/k8s-nextgen/internal/store"
@@ -136,13 +139,109 @@ func (c *Controllers) reconcileDiagnosis(in *invocation) error {
 		}
 	}
 	if !held {
-		cand = c.candidate(in, w, inst)
+		cand = c.candidate(in, w, inst, running)
+	}
+	// R0119 (plans/release-13.md, decisions 17 and 18), from the store alone: it stands in place
+	// of R0102, R0104 or R0105 when a changeset removed a declared call after the start of the
+	// workload's last ready generation, the call is still removed, and the workload it named
+	// still exists. An open R0119 that no longer stands ends lifted, whatever the bucket, as
+	// R0113's does: its call was declared again, or that workload is gone, which is a person's
+	// change and does not flap. One whose removal a ready generation has followed since is
+	// replaced or ends ready by the rules below.
+	if !held {
+		replaceable := cand.code == "R0102" || cand.code == "R0104" || cand.code == "R0105"
+		r0119 := hasOpen && view.Str(k.Diagnosis, open, "code") == "R0119"
+		if replaceable || (r0119 && !cand.ready) {
+			rm, err := c.removedCall(in, w, inst)
+			if err != nil {
+				return err
+			}
+			switch {
+			case replaceable && rm.stands:
+				failing := cand.code
+				if decl, ok := k.Workload.Diagnosis(cand.code); ok {
+					failing += ": " + diag.Render(decl, cand.facts).First
+				}
+				cand = candidate{code: "R0119", facts: map[string]string{"workload": w.Name, "other": rm.other,
+					"changeset": rm.changeset, "by": rm.by, "at": rm.at, "failing": failing}}
+			case r0119 && rm.since && !rm.stands:
+				d.Reason = fmt.Sprintf("%s: %s; R0119 ends", w.Name, rm.lifted)
+				d.Rows = []admission.DecisionRow{end("lifted")}
+				if err := in.decide(d); err != nil {
+					return err
+				}
+				bk.Spend(wid, 1, now)
+				return nil
+			}
+		}
+	}
+	// An open R0117 whose instance was placed on another node since it opened (a replace-now
+	// workload, once another node could take it: plans/release-12.md, decision 14) ends lifted,
+	// whatever the reports say, and its words name that node. The node the instance was on is
+	// read from the instance as it was when the diagnosis opened.
+	moved := ""
+	if hasOpen && has && !held && view.Str(k.Diagnosis, open, "code") == "R0117" {
+		if was, err := v.AsOf(open.Index, inst.ID); err == nil {
+			if n := view.Str(k.Instance, inst, "node"); n != "" && view.Str(k.Instance, was, "node") != n {
+				moved = n
+			}
+		}
 	}
 	switch {
+	case hasOpen && view.Str(k.Diagnosis, open, "code") == "R0118" && (cand.ready || cand.code == ""):
+		// R0118 ends lifted once the node's set no longer records the instance as lacking a
+		// path (plans/release-12.md, decision 12), whatever the reports say. A session that
+		// comes and goes can flap it, so the end draws on the bucket as a ready end does.
+		ok, wait := bk.CanEnd(wid, now)
+		if !ok {
+			bk.SetDamped(wid, wait, now)
+			in.waitUntil(time.Duration(running)+wait+10*time.Millisecond, "diagnosis", "", "entry",
+				fmt.Sprintf("%s: its diagnosis ends once the damping bucket holds two", w.Name))
+			return nil
+		}
+		// The open diagnosis's facts are not among the reads controller:diagnoses declares, so
+		// the reason names no node.
+		d.Reason = fmt.Sprintf("%s: its instance's node has a path to every node it needs, or needs none now; R0118 ends", w.Name)
+		d.Rows = []admission.DecisionRow{end("lifted")}
+		if err := in.decide(d); err != nil {
+			return err
+		}
+		bk.Spend(wid, 1, now)
+		return nil
+	case moved != "":
+		// A placement is a decision, not a reading that flaps, but the end still draws on the
+		// bucket, as every end but a retirement's and a hold's does.
+		ok, wait := bk.CanEnd(wid, now)
+		if !ok {
+			bk.SetDamped(wid, wait, now)
+			in.waitUntil(time.Duration(running)+wait+10*time.Millisecond, "diagnosis", "", "entry",
+				fmt.Sprintf("%s: its diagnosis ends once the damping bucket holds two", w.Name))
+			return nil
+		}
+		d.Reason = fmt.Sprintf("%s: %s is placed again on node %s, as generation %d; R0117 ends", w.Name, inst.Name, moved, view.Int(k.Instance, inst, "generation"))
+		d.Rows = []admission.DecisionRow{end("lifted")}
+		if err := in.decide(d); err != nil {
+			return err
+		}
+		bk.Spend(wid, 1, now)
+		return nil
 	case cand.ready:
 		if !hasOpen {
 			bk.ClearDamped(wid)
 			return in.nothing("%s reports ready, and %s has no open diagnosis", inst.Name, w.Name)
+		}
+		// R0119 ends ready once a generation has stayed ready for the settle time an outcome
+		// waits (plans/release-13.md, decision 18): a generation ready for less is not one the
+		// rule counts as ready, and it would open again for the same removal if it failed now.
+		if view.Str(k.Diagnosis, open, "code") == "R0119" {
+			gen := view.Int(k.Instance, inst, "generation")
+			h := in.health(inst.ID, gen)
+			if readyFor := time.Duration(h.Exec.ReadyForMs) * time.Millisecond; h.State == evidence.Ready && readyFor < c.o.Timing.Settle {
+				in.waitReport(c.o.Timing.Settle-readyFor, "diagnosis", "state",
+					fmt.Sprintf("%s: R0119 ends once generation %d has been ready for %s", w.Name, gen, secs(c.o.Timing.Settle)))
+				return in.nothing("%s is ready at generation %d, for %s of the settle time, %s: R0119 stays open until then", inst.Name, gen,
+					secs(readyFor), secs(c.o.Timing.Settle))
+			}
 		}
 		ok, wait := bk.CanEnd(wid, now)
 		if !ok {
@@ -163,6 +262,27 @@ func (c *Controllers) reconcileDiagnosis(in *invocation) error {
 		what := fmt.Sprintf("the reports about %s show neither ready nor a failure to diagnose now", inst.Name)
 		if cand.unknown != "" {
 			what = cand.unknown
+		}
+		// R0117 says the node is silent. Once the node has a connection open again that is no
+		// longer so, and it ends even while no report yet shows the instance ready or failing:
+		// end reason lifted, the silence lifted, since the seed has no other word for it. The
+		// node's return is evidence that can flap, so the end draws on the bucket as a ready end
+		// does.
+		if node := view.Str(k.Instance, inst, "node"); hasOpen && view.Str(k.Diagnosis, open, "code") == "R0117" && !in.silent(node).silent {
+			ok, wait := bk.CanEnd(wid, now)
+			if !ok {
+				bk.SetDamped(wid, wait, now)
+				in.waitUntil(time.Duration(running)+wait+10*time.Millisecond, "diagnosis", "", "entry",
+					fmt.Sprintf("%s: its diagnosis ends once the damping bucket holds two", w.Name))
+				return nil
+			}
+			d.Reason = fmt.Sprintf("%s: node %s has a connection open again; R0117 ends (%s)", w.Name, node, what)
+			d.Rows = []admission.DecisionRow{end("lifted")}
+			if err := in.decide(d); err != nil {
+				return err
+			}
+			bk.Spend(wid, 1, now)
+			return nil
 		}
 		if hasOpen {
 			return in.nothing("%s, so %s stays open", what, view.Str(k.Diagnosis, open, "code"))
@@ -250,18 +370,65 @@ func (c *Controllers) loadBucket(b *diag.Buckets, v store.View, w store.Object, 
 	return nil
 }
 
-// candidate reads the instance's current generation in the evidence.
-func (c *Controllers) candidate(in *invocation, w, inst store.Object) candidate {
+// candidate reads the instance's current generation in the evidence, at the running time now.
+func (c *Controllers) candidate(in *invocation, w, inst store.Object, now runclock.Running) candidate {
 	k, v := c.k, store.View(in.v)
 	gen := view.Int(k.Instance, inst, "generation")
 	ms := func(n int64) string { return strconv.FormatInt(n, 10) }
 	facts := map[string]string{"workload": w.Name}
+	// The instance's node is silent and its session has expired (R0117, plans/second-node.md,
+	// slice P): no report about the instance can come, and nothing is placed again while a node
+	// is only silent, so the instance stays where it is. Once the node has a connection open
+	// again, its reports judge the instance as before: a fresh report of ready ends R0117, and
+	// a failure replaces it. A held workload has R0113 instead, and a job that is done nothing.
+	// A workload that declares cut_off: replace-now and mounts no volume (plans/release-12.md,
+	// slice R) is placed again by controller:instances on another placeable node at the same
+	// expiry, so R0117 opens on it only when no other node can take it. R0117's then says which.
+	if st := view.Str(k.Instance, inst, "state"); st == "placed" || st == "backoff" {
+		node := view.Str(k.Instance, inst, "node")
+		s := in.silent(node)
+		if s.expired(now) {
+			facts["node"], facts["since"] = node, s.since.UTC().Format(time.RFC3339)
+			mounts := view.FMounts(k.Workload, w)
+			switch {
+			case replaceNow(k, w):
+				class := isolation(k, w)
+				if nodes := in.placeableFor(class); len(nodes) > 0 {
+					return candidate{unknown: fmt.Sprintf("node %s's session has expired, and %s declares cut_off: replace-now and mounts no volume: controller:instances places %s again on a placeable node (%s), and R0117 does not open",
+						node, w.Name, inst.Name, strings.Join(nodes, ", "))}
+				}
+				facts["then"] = fmt.Sprintf("it declares cut_off: replace-now, and no other node can take it: no other node has a connection open that offers isolation class %s", class)
+			case len(mounts) > 0:
+				facts["then"] = fmt.Sprintf("it mounts volume %s, which is on node %s, so it stays there", mounts[0].Volume, node)
+			case !s.seen:
+				facts["then"] = fmt.Sprintf("nothing has been heard from node %s since this control plane started, and it stays there: nothing is placed again while a node is only silent", node)
+			default:
+				facts["then"] = fmt.Sprintf("it stays on node %s: nothing is placed again while a node is only silent, unless the workload says it may be, with the line cut_off: replace-now", node)
+			}
+			return candidate{code: "R0117", facts: facts}
+		}
+		if s.silent {
+			then := fmt.Sprintf("when R0117 opens on %s", w.Name)
+			if replaceNow(k, w) {
+				then = fmt.Sprintf("when controller:instances places %s again on another node, since %s declares cut_off: replace-now, or R0117 opens on it if no other node can take it", inst.Name, w.Name)
+			}
+			in.waitObs("node.session", "for node %s's session to expire at %d ms on the running clock, %s: the node has had no connection open since %s. A connection from it ends the wait",
+				node, time.Duration(s.until).Milliseconds(), then, s.since.UTC().Format(time.RFC3339))
+		}
+	}
 	// Files withheld from the node's assignment set for the frame (plans/home-cluster.md, 1.2,
 	// fix round): said at once, while the instance still runs, not only once a restart fails.
 	if view.Str(k.Instance, inst, "state") == "placed" {
 		if fr, ok := in.filesWithheld(inst.ID, gen); ok {
 			facts["node"], facts["total"], facts["cap"] = fr.Node, strconv.Itoa(fr.Total), strconv.Itoa(fr.Cap)
 			return candidate{code: "R0115", facts: facts}
+		}
+		// The instance needs a node its node's set could not name as a peer (R0118,
+		// plans/release-12.md, decision 12): said while it runs, since what crosses is dropped
+		// at both ends whatever its reports say.
+		if p, ok := in.pathless(inst.ID, gen); ok {
+			facts["node"], facts["other"], facts["why"], facts["lacking"] = p.Node, p.Other, p.Why, p.Lacking
+			return candidate{code: "R0118", facts: facts}
 		}
 	}
 	if end, ok := in.ended(inst.ID, gen); ok && !end.Lost {
@@ -419,4 +586,222 @@ func (c *Controllers) calleeNotReady(in *invocation, callee store.Object) (bool,
 	}
 	h := in.health(inst.ID, view.Int(c.k.Instance, inst, "generation"))
 	return h.State == evidence.NotReady, ""
+}
+
+// removal is what R0119 needs of a workload's history of calls (plans/release-13.md, decision
+// 18). since says a changeset removed a declared call after the start of the workload's last
+// ready generation; stands, that one of those calls is still removed and the workload it named
+// still exists, and then other, changeset, by and at are the newest such removal's. lifted says,
+// when none stands, why the newest removal since does not.
+type removal struct {
+	since, stands            bool
+	other, changeset, by, at string
+	lifted                   string
+}
+
+// removedCall reads a workload's history of calls for R0119, from the store alone: nothing on
+// the node is read. A removal is a revision whose calls lack a name its previous revision had.
+// The workload it named is the one of that name in the workload's own tenant at the previous
+// revision, by identity: one deleted and declared again under its name is another object, and
+// the removal does not stand. Only the newest removal of each name is read.
+func (c *Controllers) removedCall(in *invocation, w, inst store.Object) (removal, error) {
+	v, k := store.View(in.v), c.k
+	hist, err := v.History(w.ID)
+	if err != nil {
+		return removal{}, err
+	}
+	type event struct {
+		name      string
+		prev, cur store.Object
+	}
+	var evs []event // newest first
+	seen := map[string]bool{}
+	for i := len(hist) - 1; i > 0; i-- {
+		cur, prev := hist[i], hist[i-1]
+		if cur.Rev.Compare(w.Rev) > 0 {
+			continue // after the revision read
+		}
+		var was, is []string
+		view.FJSON(k.Workload, prev, kinds.WorkloadCalls, &was)
+		view.FJSON(k.Workload, cur, kinds.WorkloadCalls, &is)
+		for _, n := range was {
+			if !slices.Contains(is, n) && !seen[n] {
+				seen[n] = true
+				evs = append(evs, event{n, prev, cur})
+			}
+		}
+	}
+	if len(evs) == 0 {
+		return removal{}, nil
+	}
+	ready, err := c.lastReadyStart(in, w, inst, evs[len(evs)-1].cur.Index)
+	if err != nil {
+		return removal{}, err
+	}
+	var now []string
+	view.FJSON(k.Workload, w, kinds.WorkloadCalls, &now)
+	var out removal
+	for _, e := range evs {
+		// The test of "since the last ready generation": a removal at or before the start of
+		// a generation known to have been ready does not count.
+		if e.cur.Index.Compare(ready) <= 0 {
+			continue
+		}
+		out.since = true
+		if slices.Contains(now, e.name) {
+			if out.lifted == "" {
+				out.lifted = fmt.Sprintf("its call to %s, removed by changeset %s, is declared again", e.name, e.cur.Changeset)
+			}
+			continue
+		}
+		callee, err := v.ObjectAsOf(e.prev.Index, w.Tenant, k.Workload.Kind, e.name)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return removal{}, err
+		}
+		o, err := v.ObjectByID(callee.ID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return removal{}, err
+		}
+		if err != nil || o.State != store.Live {
+			if out.lifted == "" {
+				out.lifted = fmt.Sprintf("workload %s (%s), whose call changeset %s removed, is gone", e.name, callee.ID, e.cur.Changeset)
+			}
+			continue
+		}
+		out.stands = true
+		out.other, out.changeset, out.by = e.name, e.cur.Changeset.String(), v.ActorName(e.cur.Writer)
+		out.at = "index " + e.cur.Index.String()
+		if ms, err := v.CommitTimeAt(e.cur.Index); err == nil {
+			out.at = store.FormatTime(ms)
+		}
+		return out, nil
+	}
+	return out, nil
+}
+
+// lastReadyStart is the index at which the workload's last ready generation was placed, or the
+// zero index when no generation placed after floor is known to have been ready. The plan reads
+// it from the workload's outcomes: the generation that ran when a changeset to it last
+// converged. controller:outcomes reads diagnosis, so this controller may not read outcome
+// (P0801), and the generation is read from the instance's history instead. A generation is
+// known ready when the node reported it ready for the settle time an outcome waits:
+//   - an ended one, from the end its instance recorded (last_end's max_ready_for_ms): an exit,
+//     a loss, a stop for a hold;
+//   - the current one whose end is not recorded, from its reports in this run;
+//   - one replaced by a new revision while it ran, which records no end: when it ran for its
+//     ready_within and the settle time, on the running clock, and no diagnosis was open on the
+//     workload when it was replaced. This stands in for the outcome its changeset converged.
+func (c *Controllers) lastReadyStart(in *invocation, w, inst store.Object, floor rev.Index) (rev.Index, error) {
+	v, k := store.View(in.v), c.k
+	rows, err := v.History(inst.ID)
+	if err != nil {
+		return rev.Index{}, err
+	}
+	settle := c.o.Timing.Settle.Milliseconds()
+	lastEnd := func(o store.Object) map[string]string {
+		m := map[string]string{}
+		view.JSON(k.Instance, o, "last_end", &m)
+		return m
+	}
+	// Each generation's rows, oldest first: a restart writes the new generation and its
+	// placement in one entry, so a generation's first row is where it was placed.
+	type span struct {
+		gen         int64
+		first, last int
+	}
+	var gs []span
+	for i, r := range rows {
+		g := view.Int(k.Instance, r, "generation")
+		if n := len(gs); n > 0 && gs[n-1].gen == g {
+			gs[n-1].last = i
+			continue
+		}
+		gs = append(gs, span{g, i, i})
+	}
+	for j := len(gs) - 1; j >= 0; j-- {
+		s := gs[j]
+		start := rows[s.first].Index
+		if start.Compare(floor) <= 0 {
+			break // placed before every removal: a removal after it counts either way
+		}
+		before := map[string]string{}
+		if s.first > 0 {
+			before = lastEnd(rows[s.first-1])
+		}
+		// This generation's end, when recorded, is in the next generation's first row (a loss,
+		// a lift) or in its own last row (a failure's backoff, a hold, a job done).
+		after := rows[s.last]
+		if j+1 < len(gs) {
+			after = rows[gs[j+1].first]
+		}
+		if e := lastEnd(after); !maps.Equal(e, before) {
+			n, _ := strconv.ParseInt(e["max_ready_for_ms"], 10, 64)
+			if e["ever_ready"] == "true" && n >= settle {
+				return start, nil
+			}
+			continue
+		}
+		if j == len(gs)-1 {
+			// The current generation: its reports, or the end counted before it is recorded.
+			if x, ok := c.execOf(in, inst.ID, s.gen); ok && x.EverReady && x.MaxReadyForMs >= settle {
+				return start, nil
+			}
+			continue
+		}
+		if view.Str(k.Instance, rows[s.last], "state") != "placed" {
+			continue
+		}
+		next := rows[gs[j+1].first].Index
+		a, err1 := v.RunningAt(start)
+		b, err2 := v.RunningAt(next)
+		if err1 != nil || err2 != nil || b-a < view.FInt(k.Workload, w, kinds.WorkloadReadyWithin)+settle {
+			continue
+		}
+		open, err := c.openAt(in, w, next)
+		if err != nil {
+			return rev.Index{}, err
+		}
+		if !open {
+			return start, nil
+		}
+	}
+	return rev.Index{}, nil
+}
+
+// execOf is what the node said of one generation's execution in this run: its counted end, or
+// its last counted report.
+func (c *Controllers) execOf(in *invocation, inst ident.ID, gen int64) (nodeproto.Execution, bool) {
+	if e, ok := in.ended(inst, gen); ok && !e.Lost {
+		return e.Exec, true
+	}
+	h := in.health(inst, gen)
+	return h.Exec, h.Node != ""
+}
+
+// openAt says whether a diagnosis of the workload was open at index at.
+func (c *Controllers) openAt(in *invocation, w store.Object, at rev.Index) (bool, error) {
+	v, k := store.View(in.v), c.k
+	ds, err := view.Diagnoses(v, k, w.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, d := range ds {
+		if view.Str(k.Diagnosis, d, "state") != "open" && d.Index.Compare(at) < 0 {
+			continue // ended before at
+		}
+		was, err := v.AsOf(at, d.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue // opened after at
+		}
+		if err != nil {
+			return false, err
+		}
+		if view.Str(k.Diagnosis, was, "state") == "open" {
+			return true, nil
+		}
+	}
+	return false, nil
 }

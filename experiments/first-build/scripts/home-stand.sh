@@ -250,6 +250,10 @@ VG=${VG:-nextgen}
 NODE=node-1
 T=home
 LIVE=/etc/nextgen/live
+# The test provider's settings for the server and the agent: a systemd drop-in of the stand's own.
+DROPIN=stand-test-hooks.conf
+DROPIN_SERVER=/etc/systemd/system/nextgen-server.service.d
+DROPIN_AGENT=/etc/systemd/system/nextgen-agent.service.d
 die() { say "FAIL $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die "run as root"
 # One run at a time (up, raise, down): a lock outside the folders a raise moves. A run handed
@@ -537,20 +541,28 @@ up)
 		sflags="--dns-authority $TESTBED_DNS:$TESTBED_DNS_PORT"
 		say "   the test bed's units: $(systemctl is-active ng-testbed-named ng-testbed-pebble | tr '\n' ' ')"
 	fi
+	# The test provider listens on loopback, which the control plane reads, and the gateway's
+	# user reaches, only under these test hooks (as scripts/home3.sh sets them). They are set in
+	# drop-ins of the stand's own, before the raise and the install, so that every start of the
+	# server and the agent has them, the first under a new build included. install.sh writes
+	# server.env afresh at each install and starts the server at once: lines added to it after
+	# the install came a start too late, and on a store that declares the provider the sign-in
+	# controller read it refused, opened R0601 and waited an hour before it read it again
+	# (plans/release-13.md, "Build log: X, the raise rehearsed"). install.sh's daemon-reload reads
+	# the drop-ins; down removes them.
+	if [ "$TEST_IDP" = 1 ]; then
+		install -d -m 755 "$DROPIN_SERVER" "$DROPIN_AGENT"
+		printf '[Service]\nEnvironment=NEXTGEN_TEST_HOOKS=1 NEXTGEN_SIGNIN_ALLOW_LOOPBACK=1\n' >"$DROPIN_SERVER/$DROPIN"
+		printf '[Service]\nEnvironment=NEXTGEN_TEST_HOOKS=1\n' >"$DROPIN_AGENT/$DROPIN"
+		sync
+	else
+		rm -f "$DROPIN_SERVER/$DROPIN" "$DROPIN_AGENT/$DROPIN"
+	fi
 	raise
 	case $? in 0 | 3) ;; *) die "the raise" ;; esac
 	[ -s "$ST/raised" ] && say "   last raise: $(tail -1 "$ST/raised")"
 	install_new "$sflags"
 	: >"$ST/installed"
-	if [ "$TEST_IDP" = 1 ]; then
-		# The test provider listens on loopback, which the control plane reads, and the gateway's
-		# user reaches, only under these test hooks (as scripts/home3.sh sets them). install.sh
-		# writes server.env afresh at each install, so they are added at each up.
-		printf 'NEXTGEN_TEST_HOOKS=1\nNEXTGEN_SIGNIN_ALLOW_LOOPBACK=1\n' >>/etc/nextgen/server.env
-		grep -q '^NEXTGEN_TEST_HOOKS=1' /etc/nextgen/agent.env || printf 'NEXTGEN_TEST_HOOKS=1\n' >>/etc/nextgen/agent.env
-		sync
-		systemctl restart nextgen-server nextgen-agent
-	fi
 	for _ in $(seq 60); do nx status >/dev/null && break; sleep 0.5; done
 	say "   installed: $(systemctl is-active nextgen-server nextgen-agent nextgen-gateway | tr '\n' ' ')"
 	if [ "$TEST_BED" = 1 ]; then
@@ -631,6 +643,9 @@ authorize)
 down)
 	# The live marker first, so that install.sh remove and testbed.sh down run.
 	rm -f "$LIVE" "$ST/live-ours"
+	# The stand's drop-ins, before install.sh remove's daemon-reload; their folders when empty.
+	rm -f "$DROPIN_SERVER/$DROPIN" "$DROPIN_AGENT/$DROPIN"
+	rmdir "$DROPIN_SERVER" "$DROPIN_AGENT" 2>/dev/null
 	export NEXTGEN_STAND_DOWN=1
 	say "down: $(bash "$INSTALL" remove --purge 2>&1 | tail -1)"
 	# Only the stand's volumes, and only with --volumes: never one that was in the group before

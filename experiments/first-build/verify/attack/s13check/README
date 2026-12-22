@@ -1,0 +1,141 @@
+An independent check of release 13, slices S0 and F (plans/release-13.md, "Build log: S0" and
+"Build log: F"): a release 12 store carried forward, and the applier's halt at a finalize entry
+above its release. Laptop only, servers on loopback, fake nodes. The check's scripts, kept so
+the rewrite has them, and the overlay sources it built its stand-ins from.
+
+The claims (data safety). S0: a release 12 store is carried into release 13 in one finalize
+entry with every stored value kept; a refused carry writes no entry; a node held to protocol 16
+is sent what release 12 sends it. F: release 13's applier applies no finalize entry above its
+release; it halts, and every later start halts at the same index.
+
+lib.sh       the helpers: a server on a folder (start, stop), the CLI against it (nx, must), a
+             fake node (fake, stopnode), a dump of the database (dump, through dump.py), a hash
+             of every file in a folder (hashdir), the store's entries (entries) and its
+             objects' fields (fields)
+make12.sh W [SNAPSHOT_EVERY]
+             a release 12 store at W/r12, made by release 12's binary and stopped clean:
+             tenants a and b; volumes that took the default period, one that declared its own
+             (6h, keep 7), one that declared the old default in words (24h, keep 14), one with
+             backup off; a held workload; a done job; a backup target and a fake node that
+             answers each run, so volume_backup records exist; and a last volume write after
+             the others. A log snapshot every SNAPSHOT_EVERY entries (12). Writes W/dump.r12,
+             W/hash.r12 and W/r12.fields
+carry.sh W   on copies of W/r12. C1 the raise with no node, every table before and after, row
+             by row; C2 a second start; C3 release 13 killed (-9) just before and just after it
+             says the finalize entry is written, then started again; C4 the database lost,
+             rebuilt by release 13 from release 12's log snapshot and log; C5 what the backups
+             controller waits for, and `view volume`, for a carried volume that declared no
+             period, one made under release 13, and the carried one once its unchanged
+             declaration is applied; C6 release 12 on the carried store: its refusal and the
+             files it changed; C7 three seeds that may not be carried (a default removed, a
+             default added, a field made required): `debug release-plan` and the server, the
+             entries and the files after each, and release 12 on the folder after
+waits13.sh W what controller:backups says it waits for on a copy of carry.sh's carried store,
+             with a fake node held to protocol 16, then for a volume made under release 13. Run
+             after carry.sh
+frames.sh W  a scenario of its own (two tenants, a volume backed up, one with backup off, a
+             held workload with a volume, a done job, and a volume whose first run the fake node
+             never answers, so a backup order stays in the node's set). On copies of the
+             stopped store and of the node's folder, release 12 reopens it and release 13
+             raises it, each with a fake node of release 13 held to 10-16 that records every
+             frame (--test-frames); the assign frames are compared byte for byte, with only the
+             session and the set's version masked
+halt.sh W [SNAPSHOT_EVERY]
+             a release 13 store (a log snapshot every SNAPSHOT_EVERY entries, 6; 0 for none),
+             raised by the release 14 stand-in, one more changeset, stopped. H1 release 13 on
+             that folder; H2 the database lost: three starts, the files across them, then the
+             stand-in on the halted folder; H3 the stand-in killed after its last write, and
+             H3b its write-ahead log lost; H4 release 13 killed during the halted start at four
+             delays; H5 `nextgen restore` by release 13 of a backup whose log holds the entry
+             above its newest log snapshot; H6 a store born at release 14, its database gone
+             and no log snapshot, started by release 13
+halt3.sh W   two more cases on halt.sh's work folder, run after it. H7 the finalize entry in the
+             middle of a batch replayed over a database that is behind it, under each database
+             check (rebuild, quick, off), three starts each; H6b what the stand-in does with the
+             database release 13 rebuilt before it refused a store born at release 14
+r0307.sh W   release 13 alone, a fake node: a volume on the default period (1h) is backed up;
+             125 s later its declaration is applied with backup_every 1m and the fake node told
+             to answer no further run; `problems` before and after
+dump.py DB OUT     a database's schema and every table's rows, sorted, one a line, with a row
+                   count and the start of a SHA-256 for each table; opened read-only
+diffdump.py A B [LIMIT]   two dumps compared table by table: rows only in A, only in B
+colcheck.py A B    for each table whose schema differs: are B's rows A's with columns appended,
+                   and what do those columns hold; and each volume row's backup_every and
+                   backup_keep in both
+
+What they need. S13, a folder outside the tree that holds bin/ and scripts/: the scripts find
+lib.sh and the Python files at S13/scripts, so copy this folder's scripts there. W, a work
+folder outside the tree, which make12.sh and halt.sh remove and make again. python3, sqlite3.
+The binaries, in S13/bin:
+
+  ng12             release 12: a build of release 12's tree, cmd/nextgen
+  ng13             release 13: a build of this tree at the check's base, cmd/nextgen
+  ng14             the release 14 stand-in: release 13's tree built with release.Version 14
+                   and the same seed, by `go build -overlay _ov/ov14.json`
+  ng13x_removed    release 13 with backup_keep's default removed (_ov/ov_removed.json)
+  ng13x_added      release 13 with a default added to a tenant's description (_ov/ov_added.json)
+  ng13x_required   release 13 with backup_every made required (_ov/ov_required.json)
+
+The overlay files name two placeholders: TREE, the absolute path of experiments/first-build in
+the tree to build, and OV, the absolute path of _ov. Replace both before a build, for instance
+`sed "s|TREE|$PWD|; s|OV|$PWD/verify/attack/s13check/_ov|" _ov/ov14.json > /path/ov.json`, then
+`go build -overlay /path/ov.json -o S13/bin/ng14 ./cmd/nextgen` from experiments/first-build.
+release14.go is internal/release/release.go with Version 14. Each seed_*.go is the whole of
+internal/kinds/seed.go at the check's base with one field changed; on a later tree, make the
+same one-field change to that tree's seed.go rather than use these copies. The folder's name
+begins with an underscore so that the go tool does not read these files as packages of the
+module: in a folder named ov, `go list ./...` fails with "found packages release and kinds".
+
+  S13=FOLDER bash S13/scripts/make12.sh W
+  S13=FOLDER bash S13/scripts/carry.sh W
+  S13=FOLDER bash S13/scripts/waits13.sh W
+  S13=FOLDER bash S13/scripts/frames.sh W2
+  S13=FOLDER bash S13/scripts/halt.sh W3 [SNAPSHOT_EVERY]
+  S13=FOLDER bash S13/scripts/halt3.sh W3
+  S13=FOLDER bash S13/scripts/r0307.sh W4
+
+How it was run. 13 December 2026, one pass, on the laptop, on release 13 at commit 2ee8700.
+make12.sh and carry.sh on two release 12 stores, one with its last log snapshot before the last
+volume write and one after; halt.sh with a log snapshot and with none, then halt3.sh; r0307.sh
+twice; frames.sh and waits13.sh once. Each case printed its own lines; there is no PASS line.
+
+What held:
+
+  S0 HELD   70 tables dumped before and after the raise: 58 the same, and the 12 that differ
+            all the plan's (the new column on volume_backup, three kind revisions, two
+            controllers, the finalize entry, meta and stamp). The volume table byte for byte
+            the same. A second start, kills around the finalize entry and a lost database
+            rebuilt from release 12's snapshot end in the same rows. A carried volume that
+            declared no period is still backed up every 24h; one made under release 13 reads
+            1h and 336. The three refused seeds: P0516 (and P0511), exit 1, entries unchanged;
+            release 12 opens each folder after. Release 12 on the carried store: P0506, exit 1,
+            no file changed. A node held to 16: the same bytes as release 12 sends, with a
+            backup order in flight
+  F  HELD   with and without a log snapshot, in the middle of a replayed batch under each
+            database check, with kills during the halted start: every start halts at the same
+            entry, and the batch is rolled back with it. The stand-in then starts each halted
+            folder and serves the same rows. With the database present, release 13 refuses
+            with P0506 and changes no file: the halt is reached only when the database is gone
+            or behind the entry
+
+Found, all low:
+
+  1. R0307 opens at once when a period shrinks below half the newest backup's age (r0307.sh):
+     the stale time is counted from the newest backup with the period read now. A carried
+     volume on the old default whose newest backup is over two hours old gets it when its
+     unchanged declaration is first applied; it closes when the run is done. Shown by the
+     mechanism (1h to 1m); the carried 24h to 1h case by reading only
+  2. A refused carry, and `debug release-plan`, change three files (the clean-stop marker, one
+     log segment, the database file), though no entry is written and release 12 reads the same
+     rows after (carry.sh, C1 and C7)
+  3. "Build log: F" said a bootstrap entry above the release is served; it is rebuilt and
+     refused (halt.sh, H6). The build log has been corrected
+
+Not run: a volume row from before release 10; a release 11 store; the standing install's store;
+a real node or agent at protocol 16; R0307 on the carried default itself; a release 12 store
+left by a kill; many halted starts in a row; three members; a release 14 with its own seed.
+
+Moved, not run since the move. Only syntax has been checked: bash -n on each script and
+python3 -I -m py_compile on each Python file. The scripts are the check's, unchanged. The overlay
+files had absolute paths in them, now the placeholders TREE and OV, and the folder ov is now
+_ov.

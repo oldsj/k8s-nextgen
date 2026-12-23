@@ -339,17 +339,19 @@ async fn a_quota_of_tenants_is_kept_for_its_tenant() {
     assert_eq!(codes, ["P0604"]);
     assert!(said.contains("holds 20000 of a budget of 20000"), "{said}");
 
-    // A tenant below counts as itself and its quota, and an orphan of a deleted one still counts.
+    // A tenant below counts as itself and its quota, and is not deleted while it holds any.
     r.apply("root/a", json!([with("x", 500)])).await;
     r.apply("root/a/x", some("t", 500)).await;
     let (codes, said) = r.refused(&bob, "root/a/x", some("more", 1)).await;
     assert_eq!(codes, ["Q0204"]);
     assert!(said.contains("root/a/x has a quota of 500 tenants and holds 500"), "{said}");
-    r.apply("root/a", json!([{"op": "delete", "kind": "tenant", "name": "x"}])).await;
-    let (codes, said) = r.refused(&bob, "root/a", some("t", 501)).await;
+    let (codes, said) = r.refused(&r.token, "root/a", json!([{"op": "delete", "kind": "tenant", "name": "x"}])).await;
+    assert_eq!(codes, ["P0410"]);
+    assert!(said.contains("holds at least 1 tenant (t0)"), "{said}");
+    let (codes, said) = r.refused(&bob, "root/a", some("t", 500)).await;
     assert_eq!(codes, ["Q0204"]);
-    assert!(said.contains("holds 500, and this changeset asks 501 more"), "{said}");
-    r.apply("root/a", some("t", 500)).await;
+    assert!(said.contains("holds 501, and this changeset asks 500 more"), "{said}");
+    r.apply("root/a", some("t", 499)).await;
 
     // A quota set on a tenant that has some, one below what it holds, and one taken away.
     let set = async |n: u32| r.refused(&r.token, "root", json!([with("b", n)])).await.0;
@@ -420,6 +422,76 @@ async fn a_user_is_a_number_a_node_takes() {
     for good in ["0", "1000", "1000:0", "2147483647:2147483647", ""] {
         r.apply("root", with(json!({"user": good}))).await;
     }
+}
+
+/// One of the cluster's own figures.
+async fn figure(r: &Rig<MemStore>, name: &str) -> u64 {
+    let (status, all) = r.admission.reads().status(&r.token).await;
+    assert_eq!(status, 200, "{all}");
+    let one = all.as_array().expect("figures").iter().find(|f| f["name"] == name).expect("the figure");
+    one["value"].as_str().expect("text").parse().expect("a number")
+}
+
+/// A controller waits beside the root's tenants, for two turns at most whatever one of them sends:
+/// the one that is out and one of the tenant's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_controller_does_not_wait_behind_a_tenant() {
+    let r = new("beside", seed_file()).await;
+    r.apply("root", json!([put("tenant", "a", json!({}))])).await;
+    let w = workload(&r, "api", "64Mi").await;
+    let sends = (0..8).map(|n| ng_authz::add_token(&r.tokens, &format!("p{n}"), "admin", "root/a", "never", None).expect("a token"));
+    let sends: Vec<String> = sends.collect();
+    r.admission.enrol().await.expect("enrolled");
+    let load: Vec<_> = (0..32)
+        .map(|n| {
+            let (admission, token) = (r.admission.clone(), sends[n % 8].clone());
+            tokio::spawn(async move {
+                for i in 0.. {
+                    let some: Vec<Json> = (0..50).map(|k| put("tenant", &format!("t{n}-{k}"), json!({"description": i.to_string()}))).collect();
+                    let body = json!({"tenant": "root/a", "changeset": {"changes": some}}).to_string();
+                    let (status, answer) = admission.apply(&token, body.as_bytes()).await;
+                    assert_eq!(status, 200, "{answer}");
+                }
+            })
+        })
+        .collect();
+    while figure(&r, "writes_waiting").await < 16 {
+        tokio::task::yield_now().await;
+    }
+    for i in 0..40 {
+        let full = fields(json!({"target": ng_authz::id_text(w.id), "target_rev": "1", "code": "R0101", "state": "open"}));
+        let open = DecisionRow::Insert { id: id(i + 1), kind: "diagnosis".into(), name: "api/r0101".into(), fields: full };
+        for row in [open, DecisionRow::End { id: id(i + 1), prev: 1 }] {
+            let d = about(&r, "diagnoses", &w, vec![row]).await;
+            let sent = r.reader().await.point().index.0;
+            let written = r.admission.decide(&d).await.expect("the decision").0;
+            assert!(written - sent <= 3, "written {} entries after it was sent", written - sent);
+        }
+    }
+    assert!(figure(&r, "writes_waiting").await >= 16, "the load went away");
+    load.iter().for_each(tokio::task::JoinHandle::abort);
+}
+
+/// A token removed while its write waits for a turn writes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_removed_while_it_waits_writes_nothing() {
+    let r = new("removed", seed_file()).await;
+    r.apply("root", json!([put("tenant", "a", json!({})), put("tenant", "b", json!({}))])).await;
+    let bob = ng_authz::add_token(&r.tokens, "bob", "admin", "root/b", "never", None).expect("a token");
+    r.admission.enrol().await.expect("enrolled");
+    let send = |token: &str, tenant: &str, changes: Json| {
+        let (admission, token, body) = (r.admission.clone(), token.to_owned(), json!({"tenant": tenant, "changeset": {"changes": changes}}).to_string());
+        tokio::spawn(async move { admission.apply(&token, body.as_bytes()).await })
+    };
+    let turns = figure(&r, "write_turns").await;
+    let long = send(&r.token, "root/a", (0..1000).map(|n| put("tenant", &format!("t{n}"), json!({}))).collect());
+    while figure(&r, "write_turns").await == turns {}
+    let waits = send(&bob, "root/b", json!([put("tenant", "late", json!({}))]));
+    while figure(&r, "writes_waiting").await == 0 {}
+    ng_authz::remove_token(&r.tokens, &bob).expect("removed");
+    assert!(!long.is_finished(), "the long turn ended before the token was removed");
+    assert_eq!(waits.await.expect("an answer").0, 401);
+    assert_eq!(long.await.expect("an answer").0, 200);
 }
 
 /// The token file is its owner's alone after every change, whatever it was before.

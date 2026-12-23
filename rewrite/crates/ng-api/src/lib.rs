@@ -75,11 +75,28 @@ async fn token(api: &Api, h: &HeaderMap) -> Result<String, Response> {
     Ok(token.to_owned())
 }
 
-/// The token, and then the body: nobody is read from who has not said who they are.
-async fn token_and_body(api: &Api, h: &HeaderMap, body: Body) -> Result<(String, Vec<u8>), Response> {
+/// A write's body, and the request's place among those its actor has in hand, which it keeps
+/// until it is answered.
+struct Held {
+    body: Vec<u8>,
+    _hand: ng_admission::Hand,
+}
+
+impl std::ops::Deref for Held {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.body
+    }
+}
+
+/// The token, and then the body: nobody is read from who has not said who they are, or who has
+/// their share of requests in hand already.
+async fn token_and_body(api: &Api, h: &HeaderMap, body: Body) -> Result<(String, Held), Response> {
     let token = token(api, h).await?;
+    let hand = api.admission.hold(&token).map_err(send)?;
     match to_bytes(body, MAX_BODY).await {
-        Ok(b) => Ok((token, b.into())),
+        Ok(b) => Ok((token, Held { body: b.into(), _hand: hand })),
         Err(e) => Err(send(refusal(413, "A0400", &format!("the body cannot be read, or is longer than {MAX_BODY} bytes: {e}")))),
     }
 }

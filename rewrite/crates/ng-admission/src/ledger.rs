@@ -9,8 +9,8 @@
 //!
 //! The levels are a fold over the log, kept in memory and carried forward at each turn from the
 //! last index folded; opened on a store with entries, the fold starts at the first. The rules
-//! follow the Go build's `store/levels.go`. Not built: the fair write queue, a refusal before
-//! the turn, decision budgets, the levels in `/v1/usage`.
+//! follow the Go build's `store/levels.go`. Not built: a refusal before the turn,
+//! decision budgets, the levels in `/v1/usage`.
 
 use ng_authz::Catalog;
 use ng_kinds::{Value, WRITTEN, decode};
@@ -202,7 +202,6 @@ impl Ledger {
         }
         let rd = |e| format!("the store's read failed: {e:?}");
         let (wb, tq) = (budget_field(c)?, quota_field(c)?);
-        let mut requoted: HashSet<Id> = HashSet::new();
         // Every row change after the last index folded, by index.
         let mut rows: BTreeMap<u64, Vec<Change>> = BTreeMap::new();
         let mut after = Some(self.folded);
@@ -217,11 +216,33 @@ impl Ledger {
             }
         }
         let mut set: HashMap<Id, HashMap<u64, i64>> = HashMap::new();
+        // All that is read is read before a level moves. The store may end the reader at any call,
+        // and what was charged by then would be charged again by the next fold.
+        let mut entries = Vec::new();
         for i in self.folded.0 + 1..=to.0 {
-            let Some(e) = c.reader().entry(Index(i)).map_err(rd)? else { continue };
-            if e.verdict != Verdict::Applied {
-                continue;
+            entries.extend(c.reader().entry(Index(i)).map_err(rd)?.filter(|e| e.verdict == Verdict::Applied).map(|e| (i, e)));
+        }
+        let mut quotas: HashMap<Id, i64> = HashMap::new();
+        for ch in rows.values().flatten().filter(|ch| ch.kind == c.tenant_kind && ch.id != c.root) {
+            if wb.is_some_and(|f| ch.fields.contains(&f))
+                && let Entry::Vacant(e) = set.entry(ch.id)
+            {
+                e.insert(budgets_since(c, ch.id, self.folded, wb)?);
             }
+            let gone = match ch.op {
+                Op::Retire | Op::Tombstone => true,
+                Op::Insert | Op::Update => false,
+            };
+            // A quota counts as it is now, so only its newest value is read.
+            if (gone || tq.is_some_and(|f| ch.fields.contains(&f)))
+                && let Entry::Vacant(e) = quotas.entry(ch.id)
+            {
+                let row = c.get(ch.id)?.filter(|r| r.state == State::Live);
+                let q = row.as_ref().and_then(|r| r.fields.get(&tq?)).map(decode);
+                e.insert(if let Some(Ok(Value::Int(q))) = q { q } else { 0 });
+            }
+        }
+        for (i, e) in entries {
             let rs = rows.get(&i).map(Vec::as_slice).unwrap_or(&[]);
             let run = e.running;
             if charged(&e.body)
@@ -243,12 +264,8 @@ impl Ledger {
                     }
                     Op::Retire | Op::Tombstone => {
                         self.live.remove(&ch.id);
-                        requoted.insert(ch.id);
                     }
                     Op::Update => {}
-                }
-                if tq.is_some_and(|f| ch.fields.contains(&f)) {
-                    requoted.insert(ch.id);
                 }
                 let budget_set = wb.is_some_and(|f| ch.fields.contains(&f));
                 let put = match ch.op {
@@ -258,11 +275,7 @@ impl Ledger {
                 if !put || !budget_set || ch.id == c.root {
                     continue;
                 }
-                let revs = match set.entry(ch.id) {
-                    Entry::Occupied(e) => e.into_mut(),
-                    Entry::Vacant(e) => e.insert(budgets_since(c, ch.id, self.folded, wb)?),
-                };
-                let b = revs.get(&i).copied().unwrap_or(0).max(0);
+                let b = set.get(&ch.id).and_then(|revs| revs.get(&i)).copied().unwrap_or(0).max(0);
                 let inserted = match ch.op {
                     Op::Insert => true,
                     Op::Update | Op::Retire | Op::Tombstone => false,
@@ -270,14 +283,12 @@ impl Ledger {
                 self.budget(ch.id, b, run, inserted);
             }
         }
-        // A quota counts as it is now, so only its newest value is read.
-        for id in requoted {
-            let row = c.get(id)?.filter(|r| r.state == State::Live && r.id != c.root);
-            let raw = row.as_ref().and_then(|r| r.fields.get(&tq?));
-            match raw.map(decode) {
-                Some(Ok(Value::Int(q))) if q > 0 => self.quotas.insert(id, q),
-                Some(_) | None => self.quotas.remove(&id),
-            };
+        for (id, q) in quotas {
+            if q > 0 {
+                self.quotas.insert(id, q);
+            } else {
+                self.quotas.remove(&id);
+            }
         }
         self.folded = to;
         Ok(())

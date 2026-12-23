@@ -5,6 +5,7 @@
 //	harness apply-time -addr URL -token-file FILE [-n 200]
 //	harness apply-load -addr URL -token-file FILE [-clients 1] [-seconds 10] [-count 0] [-tokens FILE]
 //	harness read-time -addr URL -token-file FILE [-objects 1000] [-n 1000] [-lists 20]
+//	harness fair -addr IP:PORT -pin PIN -people FILE [-node FAKENODE] [-seconds 8]   (fair.go)
 //	harness start -addr URL -token-file FILE -out FILE -err FILE -- SERVER ARGS...
 //
 // kill-proxy starts ngd with the arguments after "--" and serves the same API on -listen. Before
@@ -71,6 +72,8 @@ func main() {
 		applyLoad(os.Args[2:])
 	case "read-time":
 		readTime(os.Args[2:])
+	case "fair":
+		runFair(os.Args[2:])
 	case "start":
 		startServer(os.Args[2:])
 	default:
@@ -83,6 +86,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "       harness apply-time -addr URL -token-file FILE [-n 200]")
 	fmt.Fprintln(os.Stderr, "       harness apply-load -addr URL -token-file FILE [-clients 1] [-seconds 10] [-count 0] [-tokens FILE]")
 	fmt.Fprintln(os.Stderr, "       harness read-time -addr URL -token-file FILE [-objects 1000] [-n 1000] [-lists 20]")
+	fmt.Fprintln(os.Stderr, "       harness fair -addr IP:PORT -pin PIN -people FILE [-node FAKENODE] [-seconds 8]")
 	fmt.Fprintln(os.Stderr, "       harness start -addr URL -token-file FILE -out FILE -err FILE -- SERVER ARGS...")
 	os.Exit(2)
 }

@@ -56,6 +56,9 @@ fn features() -> Vec<&'static str> {
     if cfg!(feature = "break-requests") {
         f.push("break-requests");
     }
+    if cfg!(feature = "break-fair") {
+        f.push("break-fair");
+    }
     if cfg!(feature = "plain-listener") {
         f.push("plain-listener");
     }

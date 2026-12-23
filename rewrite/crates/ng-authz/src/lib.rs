@@ -17,11 +17,13 @@
 mod catalog;
 mod creds;
 mod erase;
+mod fair;
 mod proof;
 mod reads;
 
-pub use catalog::{Catalog, MAX_TENANT_DEPTH, ix, parse_index, rev_text};
+pub use catalog::{Catalog, MAX_TENANT_DEPTH, ended, ix, parse_index, rev_text};
 pub use creds::{Agent, Auth, Line, add_token, remove_token};
+pub use fair::{Figures, OverShare, Place, Queue, Turn};
 pub use proof::{Actor, Sight, grant_name, may_approve, no_write};
 pub use reads::{Read, Reads};
 

@@ -157,7 +157,7 @@ _Avoid_: Attestation, approval, sign-off, health report
 ### Tenancy
 
 **Tenant**:
-A point in a tree of tenants that owns objects, quota and policy. Names are unique within a tenant. In the first build its quotas are `memory`, a quota in bytes, where 0 is none, and `files`, the bytes of the file contents it holds, 64 MiB unless set and at most 1 GiB, each set by whoever writes the tenant's object. The platform adds `tenants`, the most tenants there may be below it, where 0 is none.
+A point in a tree of tenants that owns objects, quota and policy. Names are unique within a tenant. In the first build its quotas are `memory`, a quota in bytes, where 0 is none, and `files`, the bytes of the file contents it holds, 64 MiB unless set and at most 1 GiB, each set by whoever writes the tenant's object. The platform adds `tenants`, the most tenants there may be below it, where 0 is none. A tenant that holds anything, a tenant below it included, is not deleted.
 _Avoid_: Namespace, project, account, organization
 
 **Control-plane quota**:

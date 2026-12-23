@@ -80,9 +80,30 @@ impl Actor {
         &self.line.path
     }
 
+    /// The actor as an answer to it names it: "PERSON", or "PERSON via AGENT".
+    pub(crate) fn shown(&self) -> String {
+        match &self.agent {
+            Some(a) => format!("{} via {a}", self.person),
+            None => self.person.clone(),
+        }
+    }
+
+    /// Whether the token's lines, by their words alone, may let it write to a tenant path: what
+    /// can be told before the turn, with no read of the store. Never false where
+    /// `Sight::may_write` says yes, and no right is given by it.
+    pub fn may_reach(&self, path: &str) -> bool {
+        let holds = |l: &Held| matches_admin(l.role) && within(path, &l.path);
+        holds(&self.line) && self.bound.as_ref().is_none_or(|lines| lines.iter().any(holds))
+    }
+
     pub(crate) fn hash(&self) -> &str {
         &self.hash
     }
+}
+
+/// Whether a tenant path is `top` or below it.
+fn within(path: &str, top: &str) -> bool {
+    path.strip_prefix(top).is_some_and(|r| r.is_empty() || r.starts_with('/'))
 }
 
 /// The name of the grant enrolment writes for an actor's role on a tenant.
@@ -269,9 +290,8 @@ impl Sight {
     /// names or above it. A tenant that does not exist outside the actor's reach gets the same
     /// refusal as one that does; the test reads no more for one than the other.
     pub fn may_write(&self, path: &str) -> Result<(), Reply> {
-        let within = |top: &str| path.strip_prefix(top).is_some_and(|r| r.is_empty() || r.starts_with('/'));
         match &self.reach {
-            Some(r) if r.parts.iter().any(|p| matches_admin(p.role) && within(&p.path)) => Ok(()),
+            Some(r) if r.parts.iter().any(|p| matches_admin(p.role) && within(path, &p.path)) => Ok(()),
             Some(_) | None => Err(no_write()),
         }
     }

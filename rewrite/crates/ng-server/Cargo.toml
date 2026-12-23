@@ -51,3 +51,5 @@ break-refcheck = ["ng-admission/break-refcheck"]
 break-proof = ["ng-authz/break-proof"]
 # C3's one break, passed to admission: request IDs kept in memory in place of the entry.
 break-requests = ["ng-admission/break-requests"]
+# A7's one break, passed to the authorization crate: the fair queue is first come, first served.
+break-fair = ["ng-authz/break-fair"]

@@ -9,10 +9,14 @@
 //!
 //! Reads run on the async thread inside `block_in_place`, so they may borrow the proof; the
 //! server runs on tokio's multi-thread runtime, which that needs.
+//!
+//! A read waits for its turn in a fair queue first (`Reads::turn`, ADR 0022), holding no thread
+//! and no connection, and holds one connection at a time in it, from before its proof to its end.
 
-use crate::catalog::{Catalog, ix, parse_index};
+use crate::catalog::{Catalog, ended, ix, parse_index};
 use crate::erase::{Opener, boxed};
 use crate::creds::Auth;
+use crate::fair::{Place, Queue, Turn};
 use crate::proof::{Actor, ReadProof, Reach, Sight, Target, covers, is_secret_kind, reach, text_field};
 use crate::{Reply, hidden, id_text, parse_id, refusal};
 use ng_kinds::{KindDef, Value, decode, display};
@@ -21,20 +25,22 @@ use ng_storeapi::{ReadError, Reader, Store, StoreError};
 use serde_json::{Map, Value as Json, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, PoisonError};
+use std::time::Duration;
 
 type Query = HashMap<String, String>;
 
-/// Why a read gives no answer: hidden (missing, or not the actor's to read), a bad request, or
-/// a fault of the store.
+/// Why a read gives no answer: hidden (missing, or not the actor's to read), a bad request, a
+/// reader the store ended, or a fault of the store.
 enum Fail {
     Hidden,
     Bad(String),
+    Ended,
     Fault(String),
 }
 
 impl From<String> for Fail {
     fn from(s: String) -> Fail {
-        Fail::Fault(s)
+        if ended(&s) { Fail::Ended } else { Fail::Fault(s) }
     }
 }
 
@@ -42,6 +48,7 @@ fn fail_reply(f: Fail) -> Reply {
     match f {
         Fail::Hidden => hidden(),
         Fail::Bad(m) => refusal(400, "A0400", &m),
+        Fail::Ended => refusal(503, "S0503", "the store ended this read, because its 5 s were over or to cut its own log: try it again, or ask for less"),
         Fail::Fault(m) => refusal(500, "S0500", &m),
     }
 }
@@ -54,7 +61,7 @@ fn reply(r: Result<Json, Fail>) -> Reply {
 }
 
 fn rd<T>(r: Result<T, ReadError>) -> Result<T, Fail> {
-    r.map_err(|e| Fail::Fault(format!("the store's read failed: {e:?}")))
+    r.map_err(|e| Fail::from(format!("the store's read failed: {e:?}")))
 }
 
 /// Every item of a paged read.
@@ -96,11 +103,24 @@ fn written(body: &Body) -> bool {
     }
 }
 
+/// How many reads run at once: the four connections `ng-member` opens for tenants
+/// (`Readers::open`), of which a turn holds one at a time, so none waits for one with a thread.
+const TURNS: usize = 4;
+/// How many of them one child of the root has, with everything below it.
+const EACH: usize = 2;
+/// How many reads of one actor wait. One more is refused at once.
+const WAITING: usize = 16;
+/// How long a read waits for its turn.
+const PATIENCE: Duration = Duration::from_secs(5);
+
 /// The reads, with the store boxed behind them and the server's credentials beside it.
 #[derive(Clone)]
 pub struct Reads {
     store: Arc<dyn Opener>,
     auth: Arc<Auth>,
+    turns: Queue,
+    /// Admission's queue, for its figures alone.
+    writes: Queue,
 }
 
 /// The reads a route may name.
@@ -175,6 +195,22 @@ fn object_of(c: &Catalog<'_>, view: &View<'_>, p: &ReadProof<'_>, q: &Query) -> 
     Ok(row)
 }
 
+/// An object as it was at an index before the read point, by its history: a second reader there
+/// would be a second connection held by one turn.
+fn as_of(c: &Catalog<'_>, id: Id, at: Index) -> Result<Option<Row>, Fail> {
+    let mut after = None;
+    loop {
+        let p = rd(c.r.history(id, Page { after: after.take(), limit: 32 }))?;
+        if let Some(row) = p.items.into_iter().find(|r| r.index <= at) {
+            return Ok(Some(row));
+        }
+        match p.next {
+            Some(n) => after = Some(n),
+            None => return Ok(None),
+        }
+    }
+}
+
 /// The tenants at and below one, live, nearest first.
 fn subtree(c: &Catalog<'_>, t: Id) -> Result<Vec<Id>, Fail> {
     let mut out = vec![t];
@@ -193,15 +229,32 @@ fn subtree(c: &Catalog<'_>, t: Id) -> Result<Vec<Id>, Fail> {
 
 impl Reads {
     /// The one public item with a store type parameter. `auth` is the server's credentials:
-    /// admission makes the reads with the `Auth` it enrols (`Admission::reads`).
-    pub fn new<S: Store>(store: Arc<S>, auth: Arc<Auth>) -> Reads {
-        Reads { store: boxed(store), auth }
+    /// admission makes the reads with the `Auth` it enrols (`Admission::reads`). `writes` is
+    /// admission's queue, whose figures `status` shows.
+    pub fn new<S: Store>(store: Arc<S>, auth: Arc<Auth>, writes: Queue) -> Reads {
+        Reads { store: boxed(store), auth, turns: Queue::new(TURNS, EACH), writes }
+    }
+
+    /// The one way into a read: the actor a request's token is, and its turn, which it holds
+    /// until its last reader is closed. It waits in the tenant the token is for.
+    async fn turn(&self, token: &str) -> Result<(Turn, Actor), Reply> {
+        let Some(actor) = self.auth.check(token) else { return Err(unknown_token()) };
+        let place = Place { path: actor.line().to_owned(), actor: id_text(actor.id()) };
+        match tokio::time::timeout(PATIENCE, self.turns.turn(&place, Some(WAITING))).await {
+            // The token again: one removed while its read waited reads nothing.
+            Ok(Ok(turn)) => Ok((turn, self.auth.again(&actor).ok_or_else(unknown_token)?)),
+            Ok(Err(over)) => Err(over.reply(&actor, "reads waiting")),
+            Err(_) => Err(refusal(503, "S0503", &format!("this read had no turn within {} s; try it again", PATIENCE.as_secs()))),
+        }
     }
 
     /// A read for a request: the token is checked against the server's credentials, a proof
     /// is made for the actor it is, and the read is made with it. The proof ends with the call.
     pub async fn read(&self, which: Read, token: &str, q: &Query) -> Reply {
-        let Some(actor) = self.auth.check(token) else { return unknown_token() };
+        let (_turn, actor) = match self.turn(token).await {
+            Ok(t) => t,
+            Err(r) => return r,
+        };
         let p = match self.prove(&actor, q).await {
             Ok(p) => p,
             Err(r) => return r,
@@ -221,13 +274,13 @@ impl Reads {
         }
     }
 
-    async fn reader(&self, at: Option<&String>) -> Result<Box<dyn Reader>, Fail> {
+    async fn reader(&self, actor: &Actor, at: Option<&String>) -> Result<Box<dyn Reader>, Fail> {
         let r = match at {
             Some(s) => {
                 let i = parse_index(s).ok_or_else(|| Fail::Bad(format!("{s:?} is not an index")))?;
-                self.store.at(i).await
+                self.store.at(i, actor.id()).await
             }
-            None => self.store.latest().await,
+            None => self.store.latest(actor.id()).await,
         };
         r.map_err(|e| match e {
             StoreError::NotYet => Fail::Bad("that index is not applied yet".into()),
@@ -247,18 +300,15 @@ impl Reads {
     /// The actor's reach is read at the latest point. Every failure is `hidden`.
     async fn prove<'a>(&self, actor: &'a Actor, q: &Query) -> Result<ReadProof<'a>, Reply> {
         let at = q.get("at").or_else(|| q.get("to"));
-        let latest = self.reader(None).await.map_err(fail_reply)?;
-        let point = match at {
-            Some(_) => Some(self.reader(at).await.map_err(fail_reply)?),
-            None => None,
-        };
+        let mut reader = self.reader(actor, None).await.map_err(fail_reply)?;
+        let reach = tokio::task::block_in_place(|| reach(&Catalog::open(&*reader)?, actor)).map_err(|e| fail_reply(e.into()))?;
+        if at.is_some() {
+            // One connection at a time: with two, turns could each hold one and wait for another.
+            drop(reader);
+            reader = self.reader(actor, at).await.map_err(fail_reply)?;
+        }
         let tested = tokio::task::block_in_place(|| -> Result<(Reach, Target), Fail> {
-            let now = Catalog::open(&*latest)?;
-            let reach = reach(&now, actor)?;
-            let c = match &point {
-                Some(r) => Catalog::open(&**r)?,
-                None => Catalog::open(&*latest)?,
-            };
+            let c = Catalog::open(&*reader)?;
             let target = match (q.get("id"), q.get("tenant")) {
                 (Some(id), _) => {
                     let id = parse_id(id).ok_or_else(|| Fail::Bad(format!("id {id:?} is not an identity")))?;
@@ -291,14 +341,17 @@ impl Reads {
             }
         });
         let (reach, target) = tested.map_err(fail_reply)?;
-        Ok(ReadProof::new(actor, reach, target, point.unwrap_or(latest)))
+        Ok(ReadProof::new(actor, reach, target, reader))
     }
 
-    /// The store's figures: for a root token only.
+    /// The figures of the store and of the two queues: for a root token only.
     pub async fn status(&self, token: &str) -> Reply {
-        let Some(actor) = self.auth.check(token) else { return unknown_token() };
+        let (_turn, actor) = match self.turn(token).await {
+            Ok(t) => t,
+            Err(r) => return r,
+        };
         let actor = &actor;
-        let r = match self.reader(None).await {
+        let r = match self.reader(actor, None).await {
             Ok(r) => r,
             Err(e) => return fail_reply(e),
         };
@@ -314,11 +367,18 @@ impl Reads {
             let last = crate::catalog::last_entry(c.r)?;
             let digest = c.r.digest().map_err(|e| format!("the store's read failed: {e:?}"))?;
             let hex: String = digest.0.iter().map(|b| format!("{b:02x}")).collect();
-            Ok(Some(json!([
-                {"name": "last", "value": ix(last)},
-                {"name": "change", "value": ix(p.change)},
-                {"name": "digest", "value": hex}
-            ])))
+            let mut figures = vec![("last".to_owned(), ix(last)), ("change".into(), ix(p.change)), ("digest".into(), hex)];
+            for (name, queue) in [("write", &self.writes), ("read", &self.turns)] {
+                let f = queue.figures();
+                figures.extend([
+                    (format!("{name}_turns"), f.given.to_string()),
+                    (format!("{name}_turn_median_us"), f.median.as_micros().to_string()),
+                    (format!("{name}_turn_longest_us"), f.longest.as_micros().to_string()),
+                    (format!("{name}s_waiting"), f.waiting.to_string()),
+                    (format!("{name}s_refused"), f.refused.to_string()),
+                ]);
+            }
+            Ok(Some(figures.into_iter().map(|(name, value)| json!({"name": name, "value": value})).collect()))
         });
         match out {
             Ok(Some(j)) => (200, j),
@@ -331,9 +391,12 @@ impl Reads {
     /// secret adopted, the controllers listed): admin on the root through a root token, and
     /// then not built in this slice.
     pub async fn cluster_op(&self, token: &str) -> Reply {
-        let Some(actor) = self.auth.check(token) else { return unknown_token() };
+        let (_turn, actor) = match self.turn(token).await {
+            Ok(t) => t,
+            Err(r) => return r,
+        };
         let actor = &actor;
-        let r = match self.reader(None).await {
+        let r = match self.reader(actor, None).await {
             Ok(r) => r,
             Err(e) => return fail_reply(e),
         };
@@ -535,14 +598,9 @@ impl Reads {
 
     async fn diff(&self, p: &ReadProof<'_>, q: &Query) -> Reply {
         let Some(from_s) = q.get("from") else { return reply(Err(Fail::Bad("the query needs from".into()))) };
-        let from_r = match self.reader(Some(from_s)).await {
-            Ok(r) => r,
-            Err(e) => return reply(Err(e)),
-        };
         run(p, |c, v| {
             let t = tenant_of(p)?;
-            let before = Catalog::open(&*from_r)?;
-            let from = before.r.point().index;
+            let from = parse_index(from_s).ok_or_else(|| Fail::Bad(format!("{from_s:?} is not an index")))?;
             let to = c.r.point().index;
             if from > to {
                 return Err(Fail::Bad("from is after to".into()));
@@ -565,7 +623,7 @@ impl Reads {
             }
             let mut objects = Vec::new();
             for id in ids {
-                let old = before.get(id)?.filter(|r| r.state != State::Retired);
+                let old = as_of(c, id, from)?.filter(|r| r.state != State::Retired);
                 let Some(new) = c.get(id)? else { continue };
                 if !v.reach.root && is_secret_kind(c, new.kind)? {
                     continue;

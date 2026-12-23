@@ -19,3 +19,5 @@ ng-author.workspace = true
 ng-install.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Reads a secret from the terminal without an echo.
+rustix = { workspace = true, features = ["termios"] }

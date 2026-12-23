@@ -2,12 +2,13 @@
 //! that was typed in the wrong place.
 
 use crate::fail::Fail;
+use crate::table::Command;
+use ng_apitypes::Id;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-#[derive(Debug)]
 pub struct Args {
-    command: String,
+    command: &'static Command,
     pub words: Vec<String>,
     flags: BTreeMap<String, String>,
 }
@@ -22,16 +23,10 @@ pub fn tenant_path(t: &str) -> String {
 }
 
 impl Args {
-    /// `values` are the flags that take one; `switches` take none. Flags and words come in any
-    /// order.
-    pub fn parse(
-        command: &str,
-        given: &[String],
-        values: &[&str],
-        switches: &[&str],
-    ) -> Result<Args, Fail> {
+    /// Flags and words come in any order.
+    pub fn parse(command: &'static Command, given: &[String]) -> Result<Args, Fail> {
         let mut args = Args {
-            command: command.to_owned(),
+            command,
             words: Vec::new(),
             flags: BTreeMap::new(),
         };
@@ -50,25 +45,34 @@ impl Args {
                      Put the token in a credential file and name the file in NEXTGEN_CREDENTIAL",
                 ));
             }
-            let value = if values.contains(&name) {
-                let value = inline
-                    .or_else(|| it.next().cloned())
-                    .filter(|v| !v.is_empty());
-                value.ok_or_else(|| Fail::usage(format!("{name} needs a value")))?
-            } else if switches.contains(&name) && inline.is_none() {
-                String::new()
-            } else {
-                let known: Vec<&str> = values.iter().chain(switches).copied().collect();
-                return Err(Fail::usage(format!(
-                    "{command} takes {} and --json, and was given another flag",
-                    known.join(", ")
-                )));
+            let flag = command.flags.iter().find(|f| f.name == name);
+            let value = match flag {
+                Some(f) if !f.value.is_empty() => {
+                    let value = inline
+                        .or_else(|| it.next().cloned())
+                        .filter(|v| !v.is_empty());
+                    value.ok_or_else(|| Fail::usage(format!("{name} needs a value")))?
+                }
+                Some(_) if inline.is_none() => String::new(),
+                Some(_) | None => {
+                    let known: Vec<&str> = command.flags.iter().map(|f| f.name).collect();
+                    let and = if known.is_empty() { "" } else { " and " };
+                    return Err(Fail::usage(format!(
+                        "{} takes {}{and}--json, and was given another flag",
+                        command.name,
+                        known.join(", ")
+                    )));
+                }
             };
             if args.flags.insert(name.to_owned(), value).is_some() {
                 return Err(Fail::usage(format!("{name} is given twice")));
             }
         }
         Ok(args)
+    }
+
+    pub fn command(&self) -> &'static Command {
+        self.command
     }
 
     pub fn get(&self, flag: &str) -> Option<&str> {
@@ -81,7 +85,7 @@ impl Args {
 
     pub fn need(&self, flag: &str, what: &str) -> Result<&str, Fail> {
         self.get(flag)
-            .ok_or_else(|| Fail::usage(format!("{} needs {flag} {what}", self.command)))
+            .ok_or_else(|| Fail::usage(format!("{} needs {flag} {what}", self.command.name)))
     }
 
     /// The path of the tenant that `--tenant` names, else the credential's.
@@ -104,7 +108,32 @@ impl Args {
         };
         words
             .try_into()
-            .map_err(|_| Fail::usage(format!("{} {takes}", self.command)))
+            .map_err(|_| Fail::usage(format!("{} {takes}", self.command.name)))
+    }
+
+    /// The command's first word, and one or more after it.
+    pub fn first_and_more(&self, what: &str) -> Result<(&str, &[String]), Fail> {
+        match self.words.split_first() {
+            Some((first, more)) if !more.is_empty() => Ok((first, more)),
+            Some(_) | None => Err(Fail::usage(format!("{} takes {what}", self.command.name))),
+        }
+    }
+
+    /// The number that a flag must have.
+    pub fn number(&self, flag: &str, what: &str) -> Result<u64, Fail> {
+        let text = self.need(flag, what)?;
+        text.parse()
+            .map_err(|_| Fail::usage(format!("{flag} takes a number")))
+    }
+
+    /// The identity of an earlier request, if the person gave one.
+    pub fn request(&self) -> Result<Option<Id>, Fail> {
+        let read = |id: &str| {
+            id.parse().map_err(|_| {
+                Fail::usage("--request-id takes the identity that an earlier command printed")
+            })
+        };
+        self.get("--request-id").map(read).transpose()
     }
 
     /// `500ms`, `30s` or `5m`.
@@ -132,29 +161,30 @@ impl Args {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::table::find;
 
     #[test]
     fn no_message_repeats_what_was_typed() {
-        let given = |words: &[&str]| words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+        let read = |words: &[&str]| {
+            let words: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
+            let (command, n) = find(&words).expect("a command");
+            Args::parse(command, &words[n..])
+        };
         for words in [
-            &["--token", "s3cret"][..],
-            &["--token=s3cret"],
-            &["--tokn=s3cret"],
-            &["-s3cret"],
-            &["--plan=s3cret"],
+            &["apply", "--token", "s3cret"][..],
+            &["apply", "--token=s3cret"],
+            &["apply", "--tokn=s3cret"],
+            &["apply", "-s3cret"],
+            &["apply", "--plan=s3cret"],
+            &["node", "list", "--s3cret"],
         ] {
-            let fail =
-                Args::parse("apply", &given(words), &["-f"], &["--plan"]).expect_err("refused");
+            let fail = read(words).err().expect("refused");
             assert!(!fail.to_string().contains("s3cret"), "{fail}");
         }
-        let args =
-            Args::parse("get", &given(&["workload", "s3cret", "more"]), &[], &[]).expect("read");
-        assert!(
-            !args
-                .exactly::<2>("KIND NAME")
-                .expect_err("too many")
-                .to_string()
-                .contains("s3cret")
-        );
+        let Ok(args) = read(&["get", "workload", "s3cret", "more"]) else {
+            panic!("not read");
+        };
+        let fail = args.exactly::<2>("KIND NAME").expect_err("too many");
+        assert!(!fail.to_string().contains("s3cret"), "{fail}");
     }
 }

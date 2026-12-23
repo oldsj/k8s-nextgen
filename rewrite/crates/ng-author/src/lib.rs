@@ -30,6 +30,7 @@
 #![forbid(unsafe_code)]
 
 mod child;
+mod declarations;
 mod engine;
 mod folder;
 mod lower;
@@ -38,6 +39,7 @@ mod refusal;
 mod strip;
 
 pub use child::child;
+pub use declarations::declarations;
 pub use parent::{Source, evaluate};
 pub use refusal::{Position, Refusal, printable};
 

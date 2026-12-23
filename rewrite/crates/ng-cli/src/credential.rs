@@ -14,6 +14,8 @@ pub struct Trusted {
     /// `ADDRESS:PORT`.
     pub server: String,
     pub pins: Pins,
+    /// The same, as the file has them.
+    pub authority: Vec<String>,
     pub token: String,
     /// The path of the tenant to use when the command names none.
     pub tenant: Option<String>,
@@ -93,6 +95,7 @@ fn parse(text: &str, file: &Path) -> Result<Trusted, &'static str> {
     Ok(Trusted {
         server,
         pins,
+        authority,
         token,
         tenant,
         file: file.to_owned(),

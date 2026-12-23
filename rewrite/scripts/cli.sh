@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # The command line from outside, against `ngd` in memory over TLS.
 #
-# Usage: NGD=path/to/ngd NEXTGEN=path/to/nextgen scripts/cli.sh   (no arguments; needs go, jq)
+# Usage: NGD=path/to/ngd NEXTGEN=path/to/nextgen FAKENODE=path/to/ng-fakenode scripts/cli.sh
+#        (no arguments; needs go, jq, python3)
 #
-#   1. every command, on the examples: the plan is printed before the write, a layer changes what
+#   1. the commands that write and read what is declared, on the examples: the plan is printed before the write, a layer changes what
 #      it says, a second apply writes nothing, and each command's exit code;
 #   2. every file in examples/ whose first line says `// EXPECT CODE LINE`: the refusal has that
 #      code and points at that line, exits 2 within 30 s, and nothing is written. Twelve of them
@@ -12,11 +13,14 @@
 #   4. the token: only from a credential file that its owner alone can read, to the pinned server
 #      alone, and in no argument, no output and not in the evaluating process, which holds its
 #      three pipes and no descriptor more, whatever was open around the command;
-#   5. against a stand-in (scripts/cli/main.go): what `--wait` answers, 0, 5 and 6, and an apply whose
+#   5. against a stand-in (scripts/cli/main.go): what the wait answers, 0, 5 and 6, and an apply whose
 #      answer was lost, which its request's identity writes once. The stand-in plays outcomes
-#      that take a node; ngd itself has none here.
+#      that take a node; ngd itself has none here;
+#   6. every other command, with a node that is no machine, what each says to do next, and what
+#      a token of another tenant is told: node/commands.py.
 #
-# Ends CLI PASS or CLI FAIL. The one break: the step limit out of ng-author's engine.rs.
+# Ends CLI PASS or CLI FAIL. The breaks: the step limit out of ng-author's engine.rs, and the one
+# that node/commands.py names.
 set -u
 # Some checks read other programs' words, and `cd` must print nothing.
 export LC_ALL=C
@@ -29,7 +33,8 @@ die() {
 [ "$#" -eq 0 ] || die "unknown argument: $1 (it takes none)"
 [ -n "${NGD:-}" ] && [ -x "$NGD" ] || die "NGD must name the built ngd"
 [ -n "${NEXTGEN:-}" ] && [ -x "$NEXTGEN" ] || die "NEXTGEN must name the built nextgen"
-for need in go jq; do command -v "$need" >/dev/null || die "$need is needed"; done
+[ -n "${FAKENODE:-}" ] && [ -x "$FAKENODE" ] || die "FAKENODE must name the built ng-fakenode"
+for need in go jq python3; do command -v "$need" >/dev/null || die "$need is needed"; done
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/ngcli.XXXXXX")
@@ -125,7 +130,7 @@ run 0 "plan" plan -f demo.ts --tenant home
 says "  what it would make" "+ workload web (new)"
 says "  and that nothing was written" "nothing was written"
 run 1 "  and nothing was" get workload web --tenant home
-run 0 "apply" apply -f demo.ts --tenant home
+run 0 "apply --no-wait" apply -f demo.ts --tenant home --no-wait
 says "  the plan comes with it" "+ workload web (new)"
 says "  what was written" "made workload web, revision 1"
 says "  and the next step" "next: nextgen get workload"
@@ -135,7 +140,7 @@ says "  writes nothing" "nothing to write"
 run 0 "a layer, with --plan" apply -f prod.ts --tenant root/home --plan
 says "  old and new" 'memory: "128Mi" -> "512Mi"'
 first=$(index workload web)
-run 0 "the layer" apply -f prod.ts --tenant home
+run 0 "the layer" apply -f prod.ts --tenant home --no-wait
 run 0 "get" get workload web --tenant home
 says "  the value" '"512Mi"'
 run 0 "get --field" get workload web --tenant home --field memory
@@ -149,7 +154,7 @@ says "  both" "api  live"
 echo 'tenant("many", {}); ' >many-tenant.ts
 echo 'for (let n = 0; n < 150; n++) workload(`w${n}`, { image: "docker.io/library/busybox:1.37" });' >many.ts
 run 0 "150 workloads" apply -f many-tenant.ts --tenant root
-run 0 "  in a tenant of their own" apply -f many.ts --tenant many
+run 0 "  in a tenant of their own" apply -f many.ts --tenant many --no-wait
 run 0 "list, over 64 KiB" list workload --tenant many --json
 is "  all of them" "$(jq length "$WORK/out") $(($(wc -c <"$WORK/out") > 65536))" "150 1"
 run 0 "history" history workload web --tenant home
@@ -162,7 +167,7 @@ run 0 "delete" delete workload web --tenant home
 says "  what went" "deleted workload web"
 run 0 "a reference that waits" plan -f waits.ts --tenant home
 says "  is said in the plan" "front, calls"
-for words in "plan -f demo.ts" "apply -f everything.ts" "delete workload api" "list workload" "history workload everything" "diff --from $first" \
+for words in "plan -f demo.ts" "apply -f everything.ts --no-wait" "delete workload api --no-wait" "list workload" "history workload everything" "diff --from $first" \
 	"apply -f mistakes/bare-name.ts" "apply -f mistakes/port-out-of-range.ts" "get workload nobody"; do
 	# shellcheck disable=SC2086 # the words are arguments
 	timeout 60 "$NEXTGEN" $words --tenant home --json >"$WORK/out" 2>"$WORK/err"
@@ -176,6 +181,7 @@ for words in "plan -f demo.ts" "apply -f everything.ts" "delete workload api" "l
 done
 timeout 60 "$NEXTGEN" apply -f mistakes/port-out-of-range.ts --tenant home --json >"$WORK/out"
 is "a refusal in JSON has the place" "$(jq -r '.rejections[0].at | "\(.file):\(.line)"' "$WORK/out")" mistakes/port-out-of-range.ts:2
+run 1 "a limit to no wait" apply -f demo.ts --tenant home --no-wait --timeout 3s
 run 1 "a flag it does not have" apply -f demo.ts --tenant home --frce
 run 1 "no tenant" apply -f demo.ts
 says "  says what it needs" "needs --tenant"
@@ -305,24 +311,23 @@ code=$?
 is "no HOME and no credential named: 1" "$code" 1
 says "  says what to set" "name its file in NEXTGEN_CREDENTIAL"
 
-echo "== --wait, and an answer that was lost"
+echo "== the wait, and an answer that was lost"
 export NEXTGEN_CREDENTIAL=$WORK/standin.credential
 for name in fine mends fails stuck slow cut; do
 	echo "workload(\"$name\", { image: \"docker.io/library/busybox:1.37\" });" >"$name.ts"
 done
-run 0 "converged: 0" apply -f fine.ts --tenant home --wait
+run 0 "converged: 0" apply -f fine.ts --tenant home
 says "  is said" "converged: 1 outcome"
-run 0 "a diagnosis that may mend is waited out: 0" apply -f mends.ts --tenant home --wait
+run 0 "a diagnosis that may mend is waited out: 0" apply -f mends.ts --tenant home
 says "  and is shown on the way" "R0102"
-run 5 "failed: 5" apply -f fails.ts --tenant home --wait
+run 5 "failed: 5" apply -f fails.ts --tenant home
 says "  with why" "its image does not exist"
-says "  and the next step" "next: correct the file"
-run 5 "a diagnosis that stays: 5" apply -f stuck.ts --tenant home --wait
-run 6 "undecided at the end: 6" apply -f slow.ts --tenant home --wait --timeout 3s
-again=$(sed -n 's/.*--request-id \([0-9a-f-]*\).*/\1/p' "$WORK/out")
-run 6 "  the same wait again, by its identity" apply -f slow.ts --tenant home --wait --timeout 1s --request-id "$again"
-says "  which wrote nothing new" "by the earlier request"
-run 0 "delete --wait" delete workload fine --tenant home --wait
+says "  and the next step" "next: nextgen explain --id"
+run 5 "a diagnosis that stays: 5" apply -f stuck.ts --tenant home
+run 6 "undecided at the end: 6" apply -f slow.ts --tenant home --timeout 3s
+again=$(sed -n 's/^next: nextgen outcomes \([0-9a-f-]*\) --wait$/\1/p' "$WORK/out")
+run 6 "  what it says to do next goes on with the wait" outcomes "$again" --wait --timeout 1s
+run 0 "delete waits too" delete workload fine --tenant home
 run 4 "an apply whose answer is lost: 4" apply -f cut.ts --tenant home
 says "  may be written" "may be written or not"
 again=$(sed -n 's/.*--request-id \([0-9a-f-]*\).*/\1/p' "$WORK/out")
@@ -332,8 +337,20 @@ is "  written once" "$("$NEXTGEN" history workload cut --tenant home --json | jq
 run 0 "a line the control plane writes on a reference" plan -f waits.ts --tenant home
 says "  is printed as it is" "elsewhere: the control plane's own words"
 export NEXTGEN_CREDENTIAL=$WORK/credential
-run 5 "ngd itself, with no node to run it: 5" apply -f slow.ts --tenant root --wait --timeout 3s
+run 5 "ngd itself, with no node to run it: 5" apply -f slow.ts --tenant root --timeout 3s
 says "  and says why it does not run" "R0120"
+
+echo "== every command"
+mkdir "$WORK/bin"
+# Beside each other, as an install has them: the token commands run the ngd that is there.
+cp "$NGD" "$NEXTGEN" "$WORK/bin" && cp "$FAKENODE" "$WORK/bin/ng-fakenode" || die "copying the programs"
+if python3 "$HERE/node/commands.py" "$WORK/bin" >"$WORK/out" 2>&1; then
+	sed 's/^/ok    /' "$WORK/out"
+else
+	code=$?
+	tail -c 6000 "$WORK/out"
+	failed=1
+fi
 
 if grep -qF "$TOKEN" "$WORK/all" "$WORK/ngd.out" "$WORK/ngd.err"; then
 	code=-

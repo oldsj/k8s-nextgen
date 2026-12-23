@@ -67,12 +67,41 @@ fn with_units(kind: &Json, v: &Json) -> Json {
     }
 }
 
+/// The value of an object's field, `null` if it has none.
+pub fn field<'a>(o: &'a Object, name: &str) -> &'a Json {
+    let field = o.fields.iter().find(|f| f.name == name);
+    field.map_or(&Json::Null, |f| &f.value)
+}
+
 pub fn state(s: State) -> &'static str {
     match s {
         State::Live => "live",
         State::Retiring => "retiring",
         State::Retired => "retired",
     }
+}
+
+/// A time by the wall clock, given in milliseconds since 1970.
+pub fn time(ms: i64) -> String {
+    let s = ms.div_euclid(1000);
+    let (days, s) = (s.div_euclid(86_400), s.rem_euclid(86_400));
+    // The day in years that begin in March, so that a leap day is the last of its year.
+    let days = days + 719_468;
+    let (era, day) = (days.div_euclid(146_097), days.rem_euclid(146_097));
+    let year = (day - day / 1_460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let (day, month) = (
+        day - (153 * month + 2) / 5 + 1,
+        if month < 10 { month + 3 } else { month - 9 },
+    );
+    let year = year + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC",
+        s / 3600,
+        s / 60 % 60,
+        s % 60
+    )
 }
 
 pub fn count(n: usize, what: &str) -> String {
@@ -202,7 +231,7 @@ pub fn object(out: &Out, units: &Units, o: &Object) {
 
 #[cfg(test)]
 mod tests {
-    use super::with_units;
+    use super::{time, with_units};
     use serde_json::json;
 
     #[test]
@@ -225,5 +254,17 @@ mod tests {
             with_units(&json!({"base": "int"}), &json!(1024)),
             json!(1024)
         );
+    }
+
+    #[test]
+    fn a_time_is_said_as_a_calendar_has_it() {
+        for (s, want) in [
+            (0, "1970-01-01 00:00:00 UTC"),
+            (951_782_400, "2000-02-29 00:00:00 UTC"),
+            (1_798_761_599, "2026-12-31 23:59:59 UTC"),
+            (4_107_542_400, "2100-03-01 00:00:00 UTC"),
+        ] {
+            assert_eq!(time(s * 1000), want);
+        }
     }
 }

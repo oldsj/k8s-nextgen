@@ -7,40 +7,25 @@
 
 mod api;
 mod args;
+mod cluster;
 mod credential;
 mod fail;
 mod http;
+mod machine;
 mod read;
+mod secret;
 mod show;
+mod table;
+mod terminal;
+mod view;
+mod volume;
 mod write;
-
-// Linked before anything here names it, so that the gate reads this program's real tree.
-use ng_install as _;
 
 use args::Args;
 use fail::Fail;
 use ng_apitypes::{Json, Map};
 use std::io::Write;
 use std::process::ExitCode;
-
-const USAGE: &str = "nextgen, the command line of a cluster
-
-  nextgen apply -f FILE.ts --tenant T [--plan] [--wait [--timeout 5m]] [--request-id ID]
-  nextgen plan -f FILE.ts --tenant T            the same as apply --plan
-  nextgen delete KIND NAME --tenant T [--plan] [--wait]
-  nextgen list KIND --tenant T [--at INDEX]
-  nextgen get KIND NAME --tenant T [--at INDEX] [--field NAME]
-  nextgen history KIND NAME --tenant T
-  nextgen diff --from INDEX [--to INDEX] --tenant T
-
-  --json                 one JSON document in place of text, on every command
-  --id ID                in place of KIND NAME and --tenant, for get and history
-  --tenant T             may be left out when the credential file names a tenant
-  NEXTGEN_CREDENTIAL     the credential file, else ~/.config/nextgen/credential
-
-  Exit codes: 0 done, 1 an error, 2 refused, 3 over the tenant's share of writes,
-  4 no connection; with --wait also 5 an object failed or was replaced, and 6 the wait
-  ended before all was decided.";
 
 /// Where a command prints.
 pub struct Out {
@@ -77,32 +62,31 @@ fn put(text: &str) {
     }
 }
 
-fn run(command: &str, words: &[String], out: &mut Out) -> Result<u8, Fail> {
-    let args = |values: &[&str], switches: &[&str]| Args::parse(command, words, values, switches);
-    match command {
-        "apply" => write::apply(
-            &args(
-                &["-f", "--tenant", "--timeout", "--request-id"],
-                &["--plan", "--wait"],
-            )?,
-            out,
-        ),
-        "plan" => write::plan(&args(&["-f", "--tenant"], &[])?, out),
-        "delete" => write::delete(
-            &args(
-                &["--tenant", "--timeout", "--request-id"],
-                &["--plan", "--wait"],
-            )?,
-            out,
-        ),
-        "get" => read::get(&args(&["--tenant", "--at", "--field", "--id"], &[])?, out),
-        "list" => read::list(&args(&["--tenant", "--at"], &[])?, out),
-        "history" => read::history(&args(&["--tenant", "--id"], &[])?, out),
-        "diff" => read::diff(&args(&["--tenant", "--from", "--to"], &[])?, out),
-        // Not repeated: the word may be a token typed in the wrong place.
-        _ => Err(Fail::usage(
-            "there is no such command; `nextgen help` lists them",
-        )),
+fn run(words: &[String], out: &mut Out) -> Result<u8, Fail> {
+    if let Some((command, n)) = table::find(words) {
+        return (command.run)(&Args::parse(command, &words[n..])?, out);
+    }
+    // The word is not repeated: it may be a token typed in the wrong place.
+    let near = words
+        .first()
+        .map(|w| table::commands(w))
+        .unwrap_or_default();
+    Err(Fail::usage(if near.is_empty() {
+        "there is no such command; `nextgen help` lists them".to_owned()
+    } else {
+        format!("there is no such command; there are\n{near}")
+    }))
+}
+
+/// The help of the command that these words name, else of all.
+fn help(words: &[String]) -> String {
+    match (
+        table::find(words),
+        words.first().map(|w| table::commands(w)),
+    ) {
+        (Some((command, _)), _) => command.usage(),
+        (None, Some(group)) if !group.is_empty() => group,
+        (None, _) => table::usage(),
     }
 }
 
@@ -118,16 +102,18 @@ fn main() -> ExitCode {
         }
     }
     let Some(command) = words.first().cloned() else {
-        eprintln!("{USAGE}");
+        eprintln!("{}", table::usage());
         return ExitCode::from(1);
     };
     if command == ng_author::CHILD {
         return ng_author::child();
     }
-    if matches!(command.as_str(), "help" | "--help" | "-h")
-        || words.iter().any(|w| w == "--help" || w == "-h")
-    {
-        put(USAGE);
+    if matches!(command.as_str(), "help" | "--help" | "-h") {
+        put(&help(&words[1..]));
+        return ExitCode::SUCCESS;
+    }
+    if words.iter().any(|w| w == "--help" || w == "-h") {
+        put(&help(&words));
         return ExitCode::SUCCESS;
     }
     let json = words.iter().any(|w| w == "--json");
@@ -136,7 +122,7 @@ fn main() -> ExitCode {
         json,
         document: Json::Object(Map::new()),
     };
-    let code = run(&command, &words[1..], &mut out).unwrap_or_else(|fail| {
+    let code = run(&words, &mut out).unwrap_or_else(|fail| {
         if json {
             for (name, value) in fail.json() {
                 out.part(&name, value);

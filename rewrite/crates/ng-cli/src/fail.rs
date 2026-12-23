@@ -3,6 +3,7 @@
 
 use ng_apitypes::{Json, Map, Refused, Rejection};
 use ng_author::{Position, Refusal, printable};
+use ng_install::Stopped;
 use serde_json::json;
 use std::fmt;
 
@@ -10,7 +11,7 @@ pub const ERROR: u8 = 1;
 pub const REFUSED: u8 = 2;
 pub const OVER_SHARE: u8 = 3;
 pub const NO_CONNECTION: u8 = 4;
-/// An outcome failed or was superseded, or a diagnosis is open.
+/// An outcome failed or was superseded, a diagnosis is open, or a check did not hold.
 pub const NOT_CONVERGED: u8 = 5;
 /// The wait ended before every outcome was decided.
 pub const UNDECIDED: u8 = 6;
@@ -38,6 +39,8 @@ pub enum Fail {
     /// The control plane refused objects.
     Rejected(Vec<Placed>),
     Connection(String),
+    /// An install, a join or a removal of this machine.
+    Stopped(Stopped),
 }
 
 impl Fail {
@@ -48,7 +51,8 @@ impl Fail {
     pub fn code(&self) -> u8 {
         match self {
             Fail::Local(_) => ERROR,
-            Fail::Source(_) | Fail::Rejected(_) => REFUSED,
+            Fail::Source(_) | Fail::Rejected(_) | Fail::Stopped(Stopped::Missing(_)) => REFUSED,
+            Fail::Stopped(Stopped::Failed { .. }) => ERROR,
             Fail::Server { status: 429, .. } => OVER_SHARE,
             Fail::Server {
                 status: 401 | 403 | 409 | 422,
@@ -62,6 +66,13 @@ impl Fail {
     pub fn json(&self) -> Map<String, Json> {
         let document = match self {
             Fail::Local(e) | Fail::Connection(e) => json!({ "error": e }),
+            Fail::Stopped(Stopped::Missing(all)) => {
+                let one = |m: &ng_install::Missing| json!({ "what": m.what, "fix": m.fix });
+                json!({ "error": "the machine is not ready", "missing": all.iter().map(one).collect::<Vec<_>>() })
+            }
+            Fail::Stopped(Stopped::Failed { step, why, again }) => {
+                json!({ "error": why, "step": step, "again": again })
+            }
             Fail::Source(refusals) => {
                 json!({ "error": "the source file is refused", "refusals": refusals })
             }
@@ -89,6 +100,19 @@ impl fmt::Display for Fail {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Fail::Local(e) | Fail::Connection(e) => f.write_str(e),
+            Fail::Stopped(Stopped::Missing(all)) => {
+                for m in all {
+                    writeln!(f, "missing: {}\n  next: {}", m.what, m.fix)?;
+                }
+                f.write_str("refused: nothing was changed")
+            }
+            Fail::Stopped(Stopped::Failed { step, why, again }) => {
+                write!(f, "nextgen: {step}: {why}")?;
+                if *again {
+                    f.write_str("\nnext: the same command goes on from there")?;
+                }
+                Ok(())
+            }
             Fail::Source(refusals) => {
                 refusals.iter().try_for_each(|r| writeln!(f, "{r}"))?;
                 f.write_str("refused: nothing was sent")

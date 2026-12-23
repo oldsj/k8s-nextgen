@@ -1,6 +1,7 @@
 //! The root key and what is derived from it.
 
 use crate::CryptoError;
+use aws_lc_rs::aead::{AES_256_GCM, Aad, NONCE_LEN, Nonce, RandomizedNonceKey};
 use aws_lc_rs::hkdf;
 
 /// The cluster's root key: 32 bytes in a file only its owner reads. Everything that must be the
@@ -13,6 +14,7 @@ pub(crate) enum Purpose {
     ClusterAuthority,
     JoinFiles,
     Secrets,
+    SecretRequests,
 }
 
 impl RootKey {
@@ -39,6 +41,7 @@ impl RootKey {
             Purpose::ClusterAuthority => b"nextgen cluster authority, ECDSA P-384, 1",
             Purpose::JoinFiles => b"nextgen join files, HMAC-SHA-384, 1",
             Purpose::Secrets => b"nextgen secrets, AES-256-GCM, 1",
+            Purpose::SecretRequests => b"nextgen secret requests, HMAC-SHA-384, 1",
         };
         let mut out = [0; 48];
         hkdf::Salt::none(hkdf::HKDF_SHA384)
@@ -82,12 +85,38 @@ impl JoinKey {
     }
 }
 
-/// What the values of secrets are sealed under. Sealing comes with `ng-secrets`.
-pub struct SealKey(#[expect(dead_code, reason = "sealing is not built")] [u8; 48]);
+/// What the values of secrets are sealed under, and what the store keeps of a request that has one.
+pub struct SealKey {
+    values: RandomizedNonceKey,
+    requests: [u8; 48],
+}
 
 impl SealKey {
     pub fn new(root: &RootKey) -> Result<SealKey, CryptoError> {
-        root.derive(&Purpose::Secrets).map(SealKey)
+        let key = root.derive(&Purpose::Secrets)?;
+        let values = RandomizedNonceKey::new(&AES_256_GCM, &key[..32]).map_err(|e| CryptoError::new("the sealing key", e))?;
+        Ok(SealKey { values, requests: root.derive(&Purpose::SecretRequests)? })
+    }
+
+    /// The nonce, which is random, then the value encrypted, then its tag. It opens under the same
+    /// name and no other.
+    pub fn seal(&self, name: &[u8], mut value: Vec<u8>) -> Result<Vec<u8>, CryptoError> {
+        let nonce = self.values.seal_in_place_append_tag(Aad::from(name), &mut value).map_err(|e| CryptoError::new("sealing", e))?;
+        Ok([&nonce.as_ref()[..], &value].concat())
+    }
+
+    /// None: it was not sealed under this key and this name, or it was changed since.
+    pub fn open(&self, name: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
+        let (nonce, value) = sealed.split_first_chunk::<NONCE_LEN>()?;
+        let mut value = value.to_vec();
+        let open = self.values.open_in_place(Nonce::from(nonce), Aad::from(name), &mut value).ok()?.len();
+        value.truncate(open);
+        Some(value)
+    }
+
+    /// Tells one request from another, and lets nobody without the key try guesses of its values.
+    pub fn request(&self, content: &[u8]) -> [u8; 48] {
+        crate::hmac_sha384(&self.requests, content)
     }
 }
 
@@ -108,6 +137,23 @@ mod tests {
             other[i] ^= 1;
             assert_eq!(key("1").until([1; 16], &other), None, "byte {i}");
         }
+    }
+
+    #[test]
+    fn a_value_opens_under_its_own_key_and_name_only() {
+        let key = |digit: &str| SealKey::new(&RootKey::parse(&digit.repeat(64)).expect("a key")).expect("derived");
+        let sealed = key("1").seal(b"a", b"hunter2".to_vec()).expect("sealed");
+        assert_eq!(key("1").open(b"a", &sealed).as_deref(), Some(&b"hunter2"[..]));
+        assert_ne!(key("1").seal(b"a", b"hunter2".to_vec()).expect("sealed"), sealed, "one nonce twice");
+        assert_eq!(key("1").open(b"b", &sealed), None);
+        assert_eq!(key("2").open(b"a", &sealed), None);
+        for i in 0..sealed.len() {
+            let mut other = sealed.clone();
+            other[i] ^= 1;
+            assert_eq!(key("1").open(b"a", &other), None, "byte {i}");
+            assert_eq!(key("1").open(b"a", &sealed[..i]), None, "cut at {i}");
+        }
+        assert_ne!(key("1").request(b"a"), key("2").request(b"a"));
     }
 
     #[test]

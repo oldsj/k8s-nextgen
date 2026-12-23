@@ -55,6 +55,11 @@ pub mod path {
     /// `NodeAdd` to `NodeAdded`. A root admin's.
     pub const NODE_ADD: &str = "/v1/node/add";
 
+    /// `SecretChange` to `SecretChanged`, and nothing is written.
+    pub const SECRET_PLAN: &str = "/v1/secret/plan";
+    /// `SecretChange` to `SecretChanged`.
+    pub const SECRET_APPLY: &str = "/v1/secret/apply";
+
     // Each of these is declared, not built (P0525).
 
     /// As `OBJECT`: to `Explained`.
@@ -69,10 +74,6 @@ pub mod path {
     pub const LOGS: &str = "/v1/logs";
     /// To `Controllers`. A root admin's.
     pub const CONTROLLERS: &str = "/v1/controllers";
-    /// `SecretChange` to `SecretChanged`, and nothing is written.
-    pub const SECRET_PLAN: &str = "/v1/secret/plan";
-    /// `SecretChange` to `SecretChanged`. Built in an older form that takes no value.
-    pub const SECRET_APPLY: &str = "/v1/secret/apply";
     /// What taking over the secrets of a first build's store would do. A root admin's.
     pub const SECRET_ADOPT_PLAN: &str = "/v1/secret/adopt/plan";
     /// Takes them over. A root admin's.
@@ -856,7 +857,8 @@ pub struct LogsHead {
 
 // ---- Secrets. No answer holds a value. ----
 
-/// The next version of a secret: the fields of the one before, with these changes.
+/// The next version of a secret: the fields of the one before, with these changes. What reads the
+/// secret moves to it. With no field named, no version is made, and it moves to the newest.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SecretChange {
@@ -876,10 +878,14 @@ pub struct SecretChange {
     /// The version is made, and what runs an older one goes on with it.
     #[serde(default)]
     pub stage: bool,
+    /// Asked for alone: this version's value is destroyed, unless something runs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destroy: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SecretChanged {
+    /// The version it made, moved to or destroyed.
     pub version: u64,
     pub fields: Vec<FieldNote>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -887,7 +893,10 @@ pub struct SecretChanged {
     /// None: it was a plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index: Option<Index>,
-    /// What else the change does: the workloads that move to this version.
+    /// The answer of an earlier request with this ID.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub replayed: bool,
+    /// What the change does to the store: the secret, and the objects that move to this version.
     pub plan: Plan,
 }
 
@@ -896,8 +905,10 @@ pub struct SecretChanged {
 pub struct FieldNote {
     pub field: String,
     pub what: FieldChange,
-    /// The length of its value.
-    pub bytes: u64,
+    /// How long the value is, of one that was given. That of a value kept from the version before
+    /// is not told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

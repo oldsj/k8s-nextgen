@@ -465,11 +465,9 @@
     {"kind": "workload", "field": "mounts.volume", "code": "P0502"}
   ],
   "not_built": [
-    {"kind": "workload", "field": "secret_versions", "what": "the version of each secret a workload runs is recorded by the turn, never by a person"},
     {"kind": "volume", "field": "replacements", "what": "an empty volume in place of a lost one"},
     {"kind": "volume", "field": "from_backup", "what": "a volume made from a backup"},
     {"kind": "domain", "field": "remove_records", "what": "removing records no route wants"},
-    {"kind": "domain", "field": "secret_versions", "what": "the version of each credential a domain runs is recorded by the turn, never by a person"},
     {"kind": "identity_provider", "what": "sign-in by an identity provider"},
     {"kind": "backup_target", "what": "the backups of volumes"}
   ]

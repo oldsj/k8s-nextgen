@@ -393,8 +393,9 @@ fn refs_to_sql(newest: bool) -> String {
     )
 }
 
-/// A page of those written while they waited for its name, which its insert resolved.
-fn refs_resolved_sql(newest: bool) -> String {
+/// A page of those written waiting for a name, after one entry and up to another: what its insert
+/// resolved, or what waits for it still.
+fn refs_waited_sql(newest: bool) -> String {
     let (table, held) = refs_table(newest);
     format!(
         "SELECT {REF_COLS} FROM {table} WHERE target IS NULL AND tenant = ?1 AND kind = ?8 AND name = ?9
@@ -408,6 +409,26 @@ type RefKey = (i64, Vec<u8>, u32, u32);
 
 fn ref_key(r: &RefRow) -> RefKey {
     (obligation_code(r.r.obligation), r.from.0.to_vec(), r.field.0, r.r.pos)
+}
+
+fn ref_after(page: &Page) -> Result<RefKey, ReadError> {
+    match page.after.as_deref() {
+        Some([o, h @ .., f0, f1, f2, f3, p0, p1, p2, p3]) if h.len() == 16 => {
+            Ok((i64::from(*o), h.to_vec(), u32::from_le_bytes([*f0, *f1, *f2, *f3]), u32::from_le_bytes([*p0, *p1, *p2, *p3])))
+        }
+        Some(_) => Err(ReadError::Engine("a page position of the wrong length".into())),
+        None => Ok((-1, Vec::new(), 0, 0)),
+    }
+}
+
+fn ref_page(items: Vec<RefRow>, lim: u32) -> Paged<RefRow> {
+    paged(items, lim, |r| {
+        let (o, mut h, f, p) = ref_key(r);
+        h.insert(0, o as u8);
+        h.extend_from_slice(&f.to_le_bytes());
+        h.extend_from_slice(&p.to_le_bytes());
+        h
+    })
 }
 
 /// The live object of a name (`Reader::find`).
@@ -564,17 +585,11 @@ impl Reader for SqlReader {
     /// Those written with the object as their target, and those that waited for its name.
     fn refs_to(&self, target: Id, page: Page) -> Result<Paged<RefRow>, ReadError> {
         let lim = limit(&page);
-        let (o, h, f, p): RefKey = match page.after.as_deref() {
-            Some([o, h @ .., f0, f1, f2, f3, p0, p1, p2, p3]) if h.len() == 16 => {
-                (i64::from(*o), h.to_vec(), u32::from_le_bytes([*f0, *f1, *f2, *f3]), u32::from_le_bytes([*p0, *p1, *p2, *p3]))
-            }
-            Some(_) => return Err(ReadError::Engine("a page position of the wrong length".into())),
-            None => (-1, Vec::new(), 0, 0),
-        };
+        let (o, h, f, p) = ref_after(&page)?;
         let mut items = self.refs(&refs_to_sql(self.newest), params![&target.0[..], self.at, o, h, f, p, lim])?;
         let by = self.with(|c| resolved_to(c, &target).map_err(engine))?.filter(|r| r.idx <= self.at);
         if let Some(r) = by {
-            let waited = self.refs(&refs_resolved_sql(self.newest), params![r.tenant, self.at, o, h, f, p, lim, r.kind, r.name, r.after, r.idx])?;
+            let waited = self.refs(&refs_waited_sql(self.newest), params![r.tenant, self.at, o, h, f, p, lim, r.kind, r.name, r.after, r.idx])?;
             items.extend(waited.into_iter().map(|mut w| {
                 (w.r.target, w.since) = (Some(target), Index(r.idx as u64));
                 w
@@ -582,13 +597,20 @@ impl Reader for SqlReader {
             items.sort_by_key(ref_key);
             items.truncate(lim as usize);
         }
-        Ok(paged(items, lim, |r| {
-            let (o, mut h, f, p) = ref_key(r);
-            h.insert(0, o as u8);
-            h.extend_from_slice(&f.to_le_bytes());
-            h.extend_from_slice(&p.to_le_bytes());
-            h
-        }))
+        Ok(ref_page(items, lim))
+    }
+
+    fn waiting(&self, tenant: Id, kind: Id, name: &str, page: Page) -> Result<Paged<RefRow>, ReadError> {
+        let lim = limit(&page);
+        let (o, h, f, p) = ref_after(&page)?;
+        // Those before the last object that took the name are that object's.
+        let taken: i64 = self.with(|c| {
+            c.prepare_cached("SELECT coalesce(max(idx), 0) FROM resolved WHERE tenant = ?1 AND kind = ?2 AND name = ?3 AND idx <= ?4")
+                .and_then(|mut q| q.query_row(params![&tenant.0[..], &kind.0[..], name, self.at], |r| r.get(0)))
+                .map_err(engine)
+        })?;
+        let items = self.refs(&refs_waited_sql(self.newest), params![&tenant.0[..], self.at, o, h, f, p, lim, &kind.0[..], name, taken, self.at])?;
+        Ok(ref_page(items, lim))
     }
 
     fn request(&self, actor: Id, id: Id) -> Result<Option<RequestRow>, ReadError> {
@@ -781,7 +803,7 @@ mod tests {
         assert_eq!(plan(&list_sql(true)), ["SEARCH objects USING INDEX objects_by_name (tenant=? AND kind=? AND (name,id)>(?,?))"]);
         assert_eq!(plan(&refs_to_sql(true)), ["SEARCH refs USING INDEX refs_by_target (target=? AND (obligation,holder,field,pos)>(?,?,?,?))"]);
         assert_eq!(
-            plan(&refs_resolved_sql(true)),
+            plan(&refs_waited_sql(true)),
             ["SEARCH refs USING INDEX refs_waiting (tenant=? AND kind=? AND name=? AND (obligation,holder,field,pos)>(?,?,?,?))"]
         );
         assert_eq!(plan(crate::HELD), ["SEARCH refs USING COVERING INDEX refs_by_target (target=? AND obligation=?)"]);

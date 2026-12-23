@@ -321,7 +321,8 @@ class Node:
         return [int(p) for p in read(f"{SLICE}/i-{execution}/cgroup.procs").split()]
 
     def image(self, folder, **config):
-        """Puts an image that is this folder on the node, as if it had been fetched. Its digest."""
+        """Puts an image that is this folder on the node, as if it had been fetched from where `put` has
+        it. Its digest."""
         name = f"{STATE}/new.erofs"
         subprocess.run(["mkfs.erofs", "--quiet", "--all-root", name, folder], check=True, stdout=subprocess.DEVNULL)
         with open(name, "rb") as f:
@@ -332,6 +333,8 @@ class Node:
         os.rename(name, f"{STATE}/images/{digest}.erofs")
         with open(f"{STATE}/images/{digest}.json", "w") as f:
             json.dump(words, f, separators=(",", ":"))
+        with open(f"{STATE}/images/{digest}.rights", "w") as f:
+            json.dump([{"repository": "example.test/image", "login": None}], f)
         return digest
 
     def let_go(self):

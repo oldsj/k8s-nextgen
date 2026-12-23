@@ -3,6 +3,9 @@
 //!
 //! - `ng-fetch pull` has the network. From a reference to the manifests, the config and the layers,
 //!   each a file named by its SHA-256 in hex.
+//! - `ng-fetch show` has the network, and asks for the one document an image is named by, which it
+//!   leaves in the folder in the same way. It is for an image that is here already: whoever starts
+//!   it hashes that file, which shows that this registry gives the image for this login.
 //! - `ng-fetch build` needs no network and must be given none. From those files to one, `image.erofs`.
 //!   Its order names the image by digest: the declared one, so that the whole chain from it is
 //!   checked again here, or for a tag the one `pull` answered.
@@ -57,9 +60,10 @@ fn main() -> ExitCode {
         Some("pull") if args.len() == 1 => {
             |order| pull::pull(order).map(|manifest| FromFetch::Pulled { manifest })
         }
+        Some("show") if args.len() == 1 => |order| pull::show(order).map(|()| FromFetch::Shown),
         Some("build") if args.len() == 1 => |order| build::build(order).map(FromFetch::Built),
         Some(_) | None => {
-            eprintln!("usage: ng-fetch pull | ng-fetch build   (the order on standard input)");
+            eprintln!("usage: ng-fetch pull | show | build   (the order on standard input)");
             return ExitCode::from(2);
         }
     };

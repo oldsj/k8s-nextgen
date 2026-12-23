@@ -30,13 +30,39 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+use tokio::runtime::Runtime;
 use tokio::task::JoinSet;
 
-pub fn pull(order: &ToFetch) -> Result<Hash, Fault> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+fn runtime() -> Result<Runtime, Fault> {
+    tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(|e| local("the runtime", &e))?;
+        .map_err(|e| local("the runtime", &e))
+}
+
+/// A manifest or an index, in this folder under its hash.
+fn keep(document: &[u8]) -> Result<(), Fault> {
+    let name = hex(Hash(ng_crypto::sha256(document)));
+    fs::write(&name, document).map_err(|e| local("writing a manifest", &e))
+}
+
+/// `ng-fetch show`: one request, for the document that the image is named by. What it is refused
+/// with is what `pull` is, word for word, since that begins with the same request.
+pub fn show(order: &ToFetch) -> Result<(), Fault> {
+    let Image::Oci {
+        at: At::Digest(hash),
+        ..
+    } = &order.image
+    else {
+        return Err(Fault::internal("an image is shown by its digest"));
+    };
+    let runtime = runtime()?;
+    let registry = runtime.block_on(Registry::new(order))?;
+    keep(&runtime.block_on(registry.document(Some(*hash)))?)
+}
+
+pub fn pull(order: &ToFetch) -> Result<Hash, Fault> {
+    let runtime = runtime()?;
     let registry = Arc::new(runtime.block_on(Registry::new(order))?);
     let top = match &order.image {
         Image::Oci {
@@ -49,8 +75,7 @@ pub fn pull(order: &ToFetch) -> Result<Hash, Fault> {
         runtime.block_on(registry.document(want))
     })?;
     for document in documents {
-        let name = hex(Hash(ng_crypto::sha256(&document)));
-        fs::write(&name, document).map_err(|e| local("writing a manifest", &e))?;
+        keep(&document)?;
     }
 
     let mut blobs = Vec::new();

@@ -20,6 +20,7 @@ ng-authz.workspace = true
 ng-admission.workspace = true
 ng-api.workspace = true
 ng-control.workspace = true
+ng-secrets.workspace = true
 ng-session.workspace = true
 ng-view.workspace = true
 ng-model.workspace = true
@@ -30,6 +31,8 @@ axum.workspace = true
 # Both are in axum's tree. Named for a limit on each API connection, which axum::serve has none of.
 hyper = { workspace = true, features = ["http1", "server"] }
 hyper-util = { workspace = true, features = ["service", "tokio"] }
+# Closes the process's memory, as the agent and the fetcher do.
+rustix = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
 # The test `answers` holds the API's types to what this program answers, and the test `core` the
@@ -54,3 +57,5 @@ break-proof = ["ng-authz/break-proof"]
 break-requests = ["ng-admission/break-requests"]
 # A7's one break, passed to the authorization crate: the fair queue is first come, first served.
 break-fair = ["ng-authz/break-fair"]
+# B8's break, passed to admission: the answer to a secret's change holds its values.
+break-value = ["ng-admission/break-value"]

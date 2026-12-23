@@ -18,7 +18,7 @@
 //! starts, until a later try has removed all of it. The node's other instances go on.
 
 use crate::identity::fresh;
-use crate::images::{Hold, Ready};
+use crate::images::{Ask, Hold, Ready};
 use crate::node::{Node, Now, Stores, number};
 use crate::secrets::owned;
 use crate::wake::Waker;
@@ -561,7 +561,8 @@ impl Worker {
                 *at = At::Digest(*manifest);
             }
         }
-        let image = Need::Waiting(self.stores.images.get(&image, &self.waker));
+        let ask = Ask { image, login: w.login.clone() };
+        let image = Need::Waiting(self.stores.images.get(&ask, |l| self.stores.secrets.login(l), &self.waker));
         let files = w.files.iter().map(|f| Need::Waiting(self.stores.bulk.file(f, &self.waker))).collect();
         self.next = Next::Coming(Box::new(Coming { id, asked: Arc::clone(w), image, files, whole: false, pause }));
     }

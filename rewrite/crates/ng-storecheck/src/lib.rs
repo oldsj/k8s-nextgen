@@ -308,6 +308,8 @@ async fn reference_waits_then_resolves<S: Store>(s: &S) -> Result<(), String> {
     let r = latest(s).await?;
     let waits = |refs: Vec<ng_model::RefRow>| refs.len() == 1 && refs[0].r.target.is_none();
     ensure(waits(rd(r.refs_from(x))?), || "the reference does not wait".into())?;
+    let waiting = |r: &S::Reader| rd(r.waiting(c.tenant, c.kind, "target", ALL)).map(|p| p.items.iter().map(|t| t.from).collect::<Vec<_>>());
+    ensure(waiting(&r)? == [x], || "waiting does not find it by the name".into())?;
     drop(r);
     // The insert alone resolves it: its entry says nothing of who waits.
     let two = commit(s, c.proposal(base(s).await?, vec![c.insert(y, "target")])).await?;
@@ -316,10 +318,11 @@ async fn reference_waits_then_resolves<S: Store>(s: &S) -> Result<(), String> {
     ensure(rd(r.refs_to(y, ALL))?.items.iter().any(|t| t.from == x), || "refs_to does not find the referrer".into())?;
     let now = rd(r.refs_from(x))?;
     ensure(now.len() == 1 && now[0].r.target == Some(y) && now[0].since == two.index, || format!("the reference reads {now:?}"))?;
+    ensure(waiting(&r)?.is_empty(), || "a reference that is resolved waits".into())?;
     ensure(rd(r.get(x))?.is_some_and(|r| r.rev == 1), || "a resolve made a revision of the referrer".into())?;
     drop(r);
     let then = s.read_at(one.index, BUDGET).await.map_err(store_err)?;
-    ensure(waits(rd(then.refs_from(x))?), || "as of before, the reference does not read waiting".into())?;
+    ensure(waits(rd(then.refs_from(x))?) && waiting(&then)? == [x], || "as of before, the reference does not read waiting".into())?;
     ensure(rd(then.refs_to(y, ALL))?.items.is_empty(), || "as of before, the target has a referrer".into())
 }
 

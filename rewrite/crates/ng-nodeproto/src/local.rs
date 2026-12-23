@@ -120,6 +120,7 @@ wire! {
     pub struct ToFetch {
         pub image: Image,
         pub arch: Arch,
+        /// Never for `build`, which reads what an image's author wrote.
         pub login: Option<Login>,
         /// The most bytes this step may take of the disk.
         pub most: u64,
@@ -139,6 +140,8 @@ wire! {
     pub enum FromFetch {
         /// `pull` is done: every blob of this manifest is in the folder, each checked.
         Pulled { manifest: Hash },
+        /// `show` is done: what the image is named by is in the folder, for the agent to hash.
+        Shown,
         /// `build` is done: the image is one file in the folder.
         Built(Built),
         Failed(Fault),

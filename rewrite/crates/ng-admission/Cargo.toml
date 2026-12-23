@@ -28,3 +28,5 @@ break-requests = []
 # The one break of A4: the objects a decision was decided from are not compared. The race test
 # (ng-server/tests/core) then passes a stale decision.
 break-readset = []
+# B8's break: a secret's change answers with the values it was given, so they are in the store too.
+break-value = []

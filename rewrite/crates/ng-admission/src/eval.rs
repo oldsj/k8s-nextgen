@@ -10,7 +10,7 @@
 use crate::decide::SAID;
 use crate::ledger::Ledger;
 use crate::shapes::{self, Shapes};
-use crate::{canon, files, quota};
+use crate::{canon, files, quota, secrets};
 use ng_authz::{Catalog, MAX_TENANT_DEPTH, Sight, id_text, rev_text};
 use ng_kinds::{CONTROLLER, KIND_KIND, KindDef, Room, Seed, Step, Value, Writer, Written, check_kind, codes, convert_value, display, encode, refs as ref_uses, valid_name};
 use ng_model::{Class, FieldId, Fields, Hash, Id, Obligation, Op, Page, Ref, RefSet, Row, RowOp, State};
@@ -22,17 +22,17 @@ use std::rc::Rc;
 /// The most changes a changeset has, and the most rows a decision writes (P0602).
 pub(crate) const MAX_CHANGES: usize = 1000;
 /// The most references the objects of one changeset make (P0602). An entry holds about 40,000.
-const MAX_REFS: usize = 10_000;
+pub(crate) const MAX_REFS: usize = 10_000;
 /// The most the objects of one changeset come to, encoded: what is put, with its defaults, and
 /// what it replaces (P0603). An entry of the store holds 8 MiB.
-const MAX_HELD: usize = 8 << 20;
+pub(crate) const MAX_HELD: usize = 8 << 20;
 /// The most lookups deleting the tenants of one changeset takes (P0602): one for each tenant and
 /// each kind it may hold objects of.
 const MAX_LOOKS: usize = 20_000;
 /// The most kinds of what a tenant holds that a refusal to delete it names.
 const MAX_NAMED: usize = 8;
 /// The least an entry holds for a row beside its values: its identities, its name and its revisions.
-const ROW: usize = 200;
+pub(crate) const ROW: usize = 200;
 /// The most rejections an answer lists, and the most bytes of one's message. A changeset with one
 /// is refused, so leaving the rest out changes nothing else.
 const MAX_REJECTIONS: usize = 1000;
@@ -280,14 +280,16 @@ fn class_text(c: Class) -> &'static str {
     }
 }
 
-/// Who a changeset is evaluated for: the actor, what it may see, the release's actor, whether
-/// the changeset comes from `secret set`, the one writer of secret objects, and whether its
-/// input may be in an older shape of its kind. An approval's may not: it is applied as approved.
+/// Who a changeset is evaluated for: the actor, what it may see, the release's actor, the change of
+/// a secret that the changeset stands for, the one writer of secret objects, who keeps their
+/// values, and whether its input may be in an older shape of its kind. An approval's may not: it is
+/// applied as approved.
 pub(crate) struct Who<'s> {
     pub actor: Id,
     pub sight: &'s Sight,
     pub release: Id,
-    pub secret_set: bool,
+    pub secret: Option<&'s secrets::Planned>,
+    pub vault: &'s dyn secrets::Vault,
     pub older: bool,
 }
 
@@ -302,7 +304,8 @@ pub(crate) fn evaluate(
     ids: &mut dyn Ids,
 ) -> Result<Evaluation, String> {
     let actor = who.actor;
-    let mut cx = Ctx { c, seed, tenant, rejections: Vec::new(), warnings: Vec::new(), shapes: HashMap::new(), kinds_below: None };
+    let refused = who.secret.map(|p| p.rejections.clone()).unwrap_or_default();
+    let mut cx = Ctx { c, seed, tenant, rejections: refused, warnings: Vec::new(), shapes: HashMap::new(), kinds_below: None };
     let mut changes: &[Change] = &cs.changes;
     if changes.len() > MAX_CHANGES {
         cx.reject("P0602", "", "", None, format!("{} changes, over the limit of {MAX_CHANGES}", changes.len()));
@@ -326,6 +329,7 @@ pub(crate) fn evaluate(
     }
     // The contents of the files the workloads put declare, each with its workload.
     let mut declared: Vec<(String, files::Content)> = Vec::new();
+    let mut book = secrets::Book::new(c, who.vault, tenant, actor, who.secret)?;
     for ch in changes {
         if held > MAX_HELD || cx.full() {
             break;
@@ -354,7 +358,7 @@ pub(crate) fn evaluate(
             cx.reject("P0402", kind, name, None, format!("{kind} objects are written by enrolment only, from the credential file"));
             continue;
         }
-        if krow.tenant == c.root && kind == "secret" && !who.secret_set {
+        if krow.tenant == c.root && kind == secrets::KIND && who.secret.is_none() && ch.op != "delete" {
             cx.reject("P0403", kind, name, None, "secret objects are written by secret set only".into());
             continue;
         }
@@ -471,6 +475,15 @@ pub(crate) fn evaluate(
                         continue;
                     }
                     declared.extend(files::refer(&def, &mut values)?.into_iter().map(|content| (name.to_owned(), content)));
+                }
+                if krow.tenant == c.root {
+                    let bad = secrets::record(&mut book, kind, &def, &mut values, cur.as_ref())?;
+                    if !bad.is_empty() {
+                        for (code, field, msg) in bad {
+                            cx.reject(code, kind, name, Some(&field), msg);
+                        }
+                        continue;
+                    }
                 }
                 let mut written = shapes::record(&values, None, &[], older);
                 let (id, action) = match cur {
@@ -609,7 +622,15 @@ pub(crate) fn evaluate(
                     let new = made.get(&(scope, tk.id, u.name.clone())).copied();
                     let target = match new {
                         Some(id) => Some(id),
-                        None => c.find(scope, tk.id, &u.name)?.map(|r| r.id),
+                        None => {
+                            let row = c.find(scope, tk.id, &u.name)?;
+                            if let Some(row) = row.as_ref().filter(|_| tk.tenant == c.root && kind == secrets::KIND)
+                                && let Some((code, msg)) = secrets::may_read(c, scope, &u.name, row, actor)?
+                            {
+                                cx.reject(code, &it.kind, &it.name, Some(&f.name), msg);
+                            }
+                            row.map(|r| r.id)
+                        }
                     };
                     let state = match (target, new) {
                         _ if hidden => "withheld",
@@ -683,6 +704,10 @@ pub(crate) fn evaluate(
         }
     }
 
+    let moved = match who.secret {
+        Some(planned) => secrets::follow(&mut book, planned, actor, &mut held, &mut cx.rejections)?,
+        None => Vec::new(),
+    };
     holding(&mut cx, &items, who.sight)?;
     overcommit(&mut cx, &items);
     alone(&mut cx, &items, &refsets, &deleted)?;
@@ -749,7 +774,11 @@ pub(crate) fn evaluate(
                         olds.insert(*id, encode(&o));
                     }
                     if let Some(f) = field_json(id) {
-                        let mut m = json!({"id": id.0, "name": f.name, "old": display(&f.ty, &o), "new": display(&f.ty, v)});
+                        let (mut was, mut now) = (display(&f.ty, &o), display(&f.ty, v));
+                        if it.kind == secrets::KIND && f.name == "versions" {
+                            (was, now) = secrets::differing(&was, &now);
+                        }
+                        let mut m = json!({"id": id.0, "name": f.name, "old": was, "new": now});
                         if *dflt || !is_changed {
                             m["default"] = json!(*dflt);
                         }
@@ -778,6 +807,19 @@ pub(crate) fn evaluate(
             }
             Action::Unchanged => {}
         }
+    }
+    for m in moved {
+        canon_objs.push(canon::Obj {
+            op: "update",
+            kind: m.kind.clone(),
+            name: m.row.name.clone(),
+            id: m.row.id,
+            prev: m.row.prev,
+            fields: m.row.set.iter().map(|(k, v)| (k.0, m.row.old.get(k).cloned(), v.clone())).collect(),
+        });
+        reply_objects.push(json!({"op": "update", "kind": m.kind, "name": m.row.name, "id": id_text(m.row.id), "rev": rev_text(m.row.rev)}));
+        plan_objects.push(m.shown);
+        rows.push(m.row);
     }
     // A kind changed with convert steps rewrites every live object of the kind, in its tenant
     // and the tenants below that see it, in this entry: each takes a new revision in the new
@@ -931,7 +973,8 @@ fn overcommit(cx: &mut Ctx<'_, '_>, items: &[Item]) {
 }
 
 /// The most a workload's `command` and `env` take together as JSON: they go to a node in one frame
-/// of at most 1 MiB, beside the rest of the workload (ADR 0033).
+/// of at most 1 MiB, beside the rest of the workload (ADR 0033), and stay there in memory in the
+/// form `runsc` writes, which is the longer.
 const MAX_START: usize = 256 << 10;
 const START_SIZE: &str = "P0111";
 
@@ -1043,7 +1086,7 @@ fn too_large(def: &KindDef, values: &Values) -> Option<files::Refusal> {
     let size = |name: &str| {
         let f = def.field(name)?;
         let (v, _) = values.get(&f.id).filter(|(v, _)| *v != Value::Absent)?;
-        Some(display(&f.ty, v).to_string().len())
+        Some(secrets::as_runsc_writes(&display(&f.ty, v).to_string()))
     };
     let (command, env) = (size("command").unwrap_or(0), size("env").unwrap_or(0));
     let field = if command > env { "command" } else { "env" };

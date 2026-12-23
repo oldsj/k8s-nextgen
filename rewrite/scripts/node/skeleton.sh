@@ -235,6 +235,8 @@ mv "$W/page.erofs" "$W/state/images/$DIGEST.erofs"
 jq -cn --arg d "$DIGEST" --argjson bytes "$(stat -c %s "$W/state/images/$DIGEST.erofs")" \
     '{manifest: $d, sha256: $d, bytes: $bytes, config: {command: [], env: [{name: "PATH", value: "/bin"}], user: {uid: 0, gid: 0}, groups: [], stop_signal: 15, folder: "/", tmp_is_empty: true}}' \
     >"$W/state/images/$DIGEST.json"
+# Who may run it is asked of the registry, and there is none: these words say that it was.
+echo '[{"repository":"example.test/page","login":null}]' >"$W/state/images/$DIGEST.rights"
 
 (umask 077 && head -c 32 /dev/urandom | od -An -vtx1 | tr -d ' \n' >"$W/root-key" && : >"$W/tokens")
 TOKEN=$("$BIN/ngd" token add "$W/tokens" ann admin root never | tail -1)

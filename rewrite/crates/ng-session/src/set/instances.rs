@@ -80,6 +80,7 @@ fn item(p: &Seen, instance: &Seen, workload: &Seen, volumes: &BTreeMap<String, I
         workload: workload.id,
         generation: u64::try_from(p.int("generation")).map_err(|_| "generation")?,
         image: image(p.text("image")),
+        login: None,
         command: texts("command"),
         env: p.value("env").as_object().into_iter().flatten().map(variable).collect(),
         user: match p.text("user") {

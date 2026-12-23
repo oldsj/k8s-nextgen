@@ -1533,6 +1533,7 @@ dependencies = [
  "ng-authz",
  "ng-kinds",
  "ng-model",
+ "ng-secrets",
  "ng-session",
  "ng-view",
  "serde",
@@ -1754,8 +1755,10 @@ name = "ng-secrets"
 version = "0.0.0"
 dependencies = [
  "ng-apitypes",
+ "ng-control",
  "ng-crypto",
  "ng-model",
+ "serde_json",
 ]
 
 [[package]]
@@ -1784,10 +1787,12 @@ dependencies = [
  "ng-memstore",
  "ng-model",
  "ng-nodeproto",
+ "ng-secrets",
  "ng-session",
  "ng-sqlstate",
  "ng-storeapi",
  "ng-view",
+ "rustix",
  "serde",
  "serde_json",
  "tokio",

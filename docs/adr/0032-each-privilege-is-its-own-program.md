@@ -13,7 +13,7 @@ The platform is several small programs, and what each may do is fixed by what it
 | Control plane | A user of its own, with no capability | Read and write its store; accept connections; call certificate authorities, DNS providers and identity providers |
 | Node agent | Root | Change its machine. It accepts no connection from any network |
 | Supervisor, one for each execution | Root with no additional group, in a cgroup beside the instance's | Start `runsc` and stay the parent of gVisor's processes, keep the instance's output, write how it ended |
-| Fetcher, one for each pull | A user of its own, with no capability | In one mode, reach a registry and write blobs; in the other, with no network, turn blobs into one image file |
+| Fetcher, one for each pull | A user of its own, with no capability | In two modes, reach a registry: for all of an image, or for the one document that shows a login's right to an image the node has; in the third, with no network and no login, turn blobs into one image file |
 | Edge: gateway and resolver | Two users of their own, with no capability | Serve on sockets the agent opened and handed over; the gateway connects to the instances its routes name, the resolver to the machine's name servers, and the node's rules refuse either anything else |
 | Edge: relay to ports that listen on IPv4 alone | A user of its own, with no capability | Serve on the one socket the agent opened and handed over, and connect to those ports on its node; the node's rules refuse it anything else |
 | Command-line tool | The person who runs it; root for install, join and raise | What that person may. Source files are evaluated in a child of its own with an empty environment |

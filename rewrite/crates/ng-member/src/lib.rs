@@ -1204,6 +1204,8 @@ impl Store for Member {
             Err(_) => Err(StoreError::Unknown),
             Ok(Err(_)) => Err(if i.sm.halted().is_some() { StoreError::Stopped } else { StoreError::Unknown }),
             Ok(Ok(Ok(resp))) => Ok(resp.data),
+            // `NotLeader` says that nothing was logged: `openraft` answers `ForwardToLeader` before
+            // it appends, and `LogEntryDiscarded` for an entry it had.
             Ok(Ok(Err(e))) => Err(match e {
                 openraft::error::ClientWriteError::ForwardToLeader(f) => StoreError::NotLeader { leader: f.leader_id },
                 openraft::error::ClientWriteError::LogEntryDiscarded(_) => StoreError::Unknown,

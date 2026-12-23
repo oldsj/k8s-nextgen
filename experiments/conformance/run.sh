@@ -72,7 +72,7 @@ else
 	CASES=("$HERE"/cases/*.json)
 fi
 NEXTGEN=$BIN NEXTGEN_TOKENS=$WORK/tokens "$WORK/conformance" -addr "$ADDR" -token-file "$WORK/token" \
-	-token-cmd "$HERE/tokens-first-build.sh" ${TAGS[@]+"${TAGS[@]}"} "${CASES[@]}" | tee "$WORK/result"
+	-token-cmd "$HERE/tokens-first-build.sh" -first-build ${TAGS[@]+"${TAGS[@]}"} "${CASES[@]}" | tee "$WORK/result"
 code=${PIPESTATUS[0]}
 
 kill -TERM "$PID"

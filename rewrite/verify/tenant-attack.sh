@@ -41,7 +41,7 @@ start() {
 	(
 		ulimit -v 3145728
 		export MALLOC_ARENA_MAX=2
-		exec "$NGD" --plain --store "$1" --listen "127.0.0.1:$PORT" --tokens "$TOKENS"
+		exec "$NGD" --plain --root-key "$WORK/root-key" --store "$1" --listen "127.0.0.1:$PORT" --tokens "$TOKENS"
 	) >"$WORK/ngd.out" 2>"$WORK/ngd.err" &
 	PID=$!
 	for _ in $(seq 1 200); do
@@ -59,6 +59,7 @@ cleanup() { stop; rm -rf "$WORK"; }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 TOKENS=$WORK/tokens
+(umask 077 && od -An -v -tx1 -N32 /dev/urandom | tr -d ' \n' >"$WORK/root-key")
 : >"$TOKENS"
 chmod 600 "$TOKENS"
 ROOT_TOKEN=$("$NGD" token add "$TOKENS" probe-root admin root never | tail -1) || die "ngd token add"

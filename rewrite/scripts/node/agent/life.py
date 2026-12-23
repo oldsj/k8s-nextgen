@@ -199,9 +199,9 @@ def main():
 
     print("4. cut off")
     node.items["secret"] = {"SecretVersion": {"secret": identity("secret"), "version": 1, "fields": [{"name": "word", "value": b"open sesame".hex()}]}}
-    reads = {"secrets": [{"secret": identity("secret"), "version": 1, "field": "word", "to": {"File": {"path": "/run/word", "mode": 0o400, "owner": None}}}],
+    reads = {"secrets": [{"secret": identity("secret"), "version": 1, "field": "word", "to": {"File": {"path": "/run/secrets/word", "mode": 0o400, "owner": None}}}],
              "files": [node.file("/etc/app.conf", b"declared\n")]}
-    service = start("service", "cat /etc/app.conf /run/word; exec sleep 1000000", **reads)
+    service = start("service", "cat /etc/app.conf /run/secrets/word; exec sleep 1000000", **reads)
     done = start("done", "sleep 3; exit 0", lifecycle="Job")
     failing = start("failing", "sleep 3; exit 1", lifecycle="Job")
     crashing = start("crashing", "sleep 3; exit 1")

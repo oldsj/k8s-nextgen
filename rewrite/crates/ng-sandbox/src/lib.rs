@@ -63,8 +63,14 @@ const BLOCK: u64 = 4096;
 /// One part in so many of the state's disk stays free: neither an image nor an execution takes it. On
 /// a full disk no end can be written down, and a server beside the agent halts.
 const FLOOR: u64 = 20;
-/// The most that all secrets and `runsc`'s states on a node may take of its memory.
-const PRIVATE: &str = "256m";
+/// The most that all secrets and `runsc`'s states on a node take of its memory: the greater of this
+/// and of one part in so many of what the node offers. An instance is charged 64 MiB or more, and at
+/// most two executions of it are there at once, each with at most 2 MiB here (ADR 0029), so what a
+/// node is given fits.
+const PRIVATE_LEAST: u64 = 256 << 20;
+const PRIVATE_PART: u64 = 16;
+/// Where the files of secrets are inside, and nothing else is.
+pub const SECRETS: &str = "/run/secrets";
 
 /// Where this node keeps things. The same folders in every call.
 #[derive(Clone, Debug)]
@@ -208,8 +214,9 @@ pub enum Mount {
     /// owner is past the range belongs to root inside, and what its owner might do, everyone may: it
     /// is no secret.
     File { from: PathBuf, to: String, owner: User, mode: u32 },
-    /// A secret, kept in memory. No one inside can write it.
-    Secret { what: Sealed, to: String, owner: User, mode: u32 },
+    /// The files of secrets, below [`SECRETS`] and kept in memory: one mount, however many there are.
+    /// No one inside can write them.
+    Secrets(Vec<Sealed>),
     /// An empty folder in memory, counted in the instance's: a scratch folder, or `/tmp` where the
     /// image's is empty. It always has a size, since without one a full folder ends the instance.
     Memory { to: String, most: u64, owner: User, mode: u16 },
@@ -219,14 +226,24 @@ impl Mount {
     /// Where it is inside.
     pub fn to(&self) -> &str {
         match self {
-            Mount::Volume { to, .. } | Mount::File { to, .. } | Mount::Secret { to, .. } | Mount::Memory { to, .. } => to,
+            Mount::Volume { to, .. } | Mount::File { to, .. } | Mount::Memory { to, .. } => to,
+            Mount::Secrets(_) => SECRETS,
         }
     }
 }
 
-/// What of a secret is shown at one path.
+/// What of a secret is shown at one path below [`SECRETS`].
 #[derive(Clone, Debug)]
-pub enum Sealed {
+pub struct Sealed {
+    /// Below it: `db/password`.
+    pub to: String,
+    pub what: What,
+    pub owner: User,
+    pub mode: u32,
+}
+
+#[derive(Clone, Debug)]
+pub enum What {
     /// One field, as a file.
     Field(Secret<0, 65536>),
     /// All of them, as a folder with a file for each.
@@ -336,19 +353,30 @@ pub fn discard(id: ExecId, d: &Dirs) -> Result<(), Fault> {
 
 /// Whether what is asked for can be put in place at all.
 fn possible(e: &Execution) -> Result<(), Fault> {
+    let owned = |by: User| match [by.uid.get(), by.gid.get()].into_iter().find(|n| *n >= UserRange::SIZE) {
+        Some(past) => Err(Fault { reason: Reason::UserRange { uid: past }, detail: None }),
+        None => Ok(()),
+    };
+    let plain = |path: &str| path.split('/').all(|part| !matches!(part, "" | "." | "..")) && !path.contains('\0');
+    let no_path = |to: &str| Fault::internal(&format!("{to:?} is no path that something can be put at"));
     for m in &e.mounts {
-        let (to, owner) = match m {
-            Mount::Volume { .. } => (m.to(), Some(e.user)),
-            Mount::Secret { owner, .. } => (m.to(), Some(*owner)),
-            Mount::File { .. } | Mount::Memory { .. } => (m.to(), None),
-        };
-        if let Some(past) = owner.and_then(|o| [o.uid.get(), o.gid.get()].into_iter().find(|n| *n >= UserRange::SIZE)) {
-            return Err(Fault { reason: Reason::UserRange { uid: past }, detail: None });
+        match m {
+            Mount::Volume { .. } => owned(e.user)?,
+            Mount::Secrets(all) => {
+                for s in all {
+                    owned(s.owner)?;
+                    let of = if let What::Whole(fields) = &s.what { fields.as_slice() } else { &[] };
+                    // This crate makes these paths as root.
+                    if !plain(&s.to) || of.iter().any(|f| f.name.contains('/') || !plain(&f.name)) {
+                        return Err(no_path(&s.to));
+                    }
+                }
+            }
+            Mount::File { .. } | Mount::Memory { .. } => {}
         }
         // `runsc` makes these paths as root, below a folder of the execution's own.
-        let plain = |part: &str| !part.is_empty() && part != "." && part != "..";
-        if !to.strip_prefix('/').is_some_and(|rest| rest.split('/').all(plain)) || to.contains('\0') {
-            return Err(Fault::internal(&format!("{to:?} is no path that something can be put at")));
+        if !m.to().strip_prefix('/').is_some_and(plain) {
+            return Err(no_path(m.to()));
         }
     }
     for v in &e.secret_env {
@@ -367,6 +395,40 @@ fn text<const N: usize>(value: &Secret<0, N>) -> Option<&str> {
 /// The room a file takes on the execution's own filesystem.
 fn room(file: &Path) -> std::io::Result<u64> {
     Ok((fs::metadata(file)?.len() / BLOCK + 2) * BLOCK)
+}
+
+/// Writes the files of secrets into a folder of their own, which is one mount inside. Each has its own
+/// owner and mode, and the folders above them are root's inside, which everyone may enter.
+fn put_secrets(folder: &Path, all: &[Sealed], root: u32) -> std::io::Result<()> {
+    let make = |at: &Path, (uid, gid): (u32, u32), mode: u32| {
+        fs::create_dir(at)?;
+        chown(at, Some(uid), Some(gid))?;
+        fs::set_permissions(at, fs::Permissions::from_mode(mode))
+    };
+    make(folder, (root, root), 0o755)?;
+    for Sealed { to, what, owner, mode } in all {
+        let owner = (root + owner.uid.get(), root + owner.gid.get());
+        let mut at = folder.to_owned();
+        let (above, name) = to.rsplit_once('/').unwrap_or(("", to));
+        for part in above.split('/').filter(|p| !p.is_empty()) {
+            at.push(part);
+            if !at.exists() {
+                make(&at, (root, root), 0o755)?;
+            }
+        }
+        at.push(name);
+        match what {
+            What::Field(value) => put(&at, value.expose(), owner, *mode)?,
+            What::Whole(fields) => {
+                // Who may read a file in it may enter it.
+                make(&at, owner, mode | (mode & 0o444) >> 2)?;
+                for f in fields {
+                    put(&at.join(&f.name), f.value.expose(), owner, *mode)?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Everything the supervisor finds in place: the execution's own filesystem, its files, its spec,
@@ -399,22 +461,7 @@ fn prepare(e: &Execution, at: &Place, lock: &File) -> Result<(), Fault> {
                 let (owner, mode) = if past { ((root, root), mode | mode >> 6) } else { (mine(*owner), *mode) };
                 fs::read(from).and_then(|bytes| put(&at.file(n), &bytes, owner, mode)).map_err(io("a declared file"))?;
             }
-            Mount::Secret { what: Sealed::Field(value), owner, mode, .. } => {
-                put(&at.secret(n), value.expose(), mine(*owner), *mode).map_err(io("a secret's file"))?;
-            }
-            Mount::Secret { what: Sealed::Whole(fields), owner, mode, .. } => {
-                let (folder, (uid, gid)) = (at.secret(n), mine(*owner));
-                fs::create_dir(&folder).map_err(io("a secret's folder"))?;
-                for f in fields {
-                    if f.name.is_empty() || f.name == "." || f.name == ".." || f.name.contains(['/', '\0']) {
-                        return Err(Fault::internal(&format!("the field {:?} of a secret can be no file", f.name)));
-                    }
-                    put(&folder.join(&f.name), f.value.expose(), (uid, gid), *mode).map_err(io("a secret's file"))?;
-                }
-                // Who may read a file in it may enter it.
-                let enter = fs::Permissions::from_mode(mode | (mode & 0o444) >> 2);
-                chown(&folder, Some(uid), Some(gid)).and_then(|()| fs::set_permissions(&folder, enter)).map_err(io("a secret's folder"))?;
-            }
+            Mount::Secrets(all) => put_secrets(&at.secrets(), all, root).map_err(io("the files of secrets"))?,
         }
     }
     let spec = serde_json::to_vec(&spec::spec(e, at)).map_err(|e| failed("its spec", &e))?;
@@ -647,8 +694,8 @@ pub fn found(d: &Dirs) -> Result<Machine, Fault> {
 }
 
 /// Makes the folders that hold secrets and records, which only root enters, and mounts the one in
-/// memory.
-pub fn make_folders(d: &Dirs) -> Result<(), Fault> {
+/// memory, on a node that offers so much of it.
+pub fn make_folders(d: &Dirs, offered: u64) -> Result<(), Fault> {
     for folder in [&d.state, &d.run, &d.private(), &d.images(), &d.state.join(place::EXECUTIONS), &d.state.join(output::KEPT)] {
         fs::DirBuilder::new()
             .recursive(true)
@@ -657,7 +704,7 @@ pub fn make_folders(d: &Dirs) -> Result<(), Fault> {
             .and_then(|()| fs::set_permissions(folder, fs::Permissions::from_mode(0o700)))
             .map_err(|e| failed(&folder.display().to_string(), &e))?;
     }
-    place::mount_private(d).map_err(|e| failed("the filesystem for secrets", &e))
+    place::mount_private(d, PRIVATE_LEAST.max(offered / PRIVATE_PART)).map_err(|e| failed("the filesystem for secrets", &e))
 }
 
 #[cfg(test)]

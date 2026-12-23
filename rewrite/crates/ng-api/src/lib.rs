@@ -20,6 +20,7 @@ use axum::routing::{MethodFilter, get, on, post};
 use ng_admission::Admission;
 use ng_apitypes::{Applied, NodeAdd, NodeAdded, path};
 use ng_authz::{Read, Reads, Reply, refusal};
+use ng_secrets::Secrets;
 use ng_session::Sessions;
 use ng_view::Views;
 use serde_json::json;
@@ -39,6 +40,7 @@ mod mistakes;
 pub struct Api {
     reads: Reads,
     admission: Admission,
+    secrets: Secrets,
     /// None where nodes have nothing to trust: behind a listener with no TLS, in a test build.
     sessions: Option<Sessions>,
     views: Views,
@@ -46,8 +48,8 @@ pub struct Api {
 
 impl Api {
     /// The routes over admission and its reads, which share the server's credentials.
-    pub fn new(admission: Admission, sessions: Option<Sessions>, views: Views) -> Api {
-        Api { reads: admission.reads(), admission, sessions, views }
+    pub fn new(admission: Admission, secrets: Secrets, sessions: Option<Sessions>, views: Views) -> Api {
+        Api { reads: admission.reads(), admission, secrets, sessions, views }
     }
 }
 
@@ -137,19 +139,35 @@ macro_rules! write_route {
     };
 }
 
-write_route!(apply, apply);
 write_route!(plan, plan);
 write_route!(approve, approve);
 
-async fn secret_apply(State(api): State<Api>, h: HeaderMap, Query(q): Q, body: Body) -> Response {
-    let (t, body) = match token_and_body(&api, &h, body).await {
-        Ok(both) => both,
-        Err(r) => return r,
-    };
-    let (Some(tenant), Some(name)) = (q.get("tenant"), q.get("name")) else {
-        return send(refusal(400, "A0400", "the query needs tenant and name"));
-    };
-    send(api.admission.secret_apply(&t, tenant, name, &body).await)
+/// A write that may bring values or take them away, which goes on to its end when its client is
+/// gone. Ended between a value and its entry, it would leave a value that nobody can remove, and
+/// after an entry that destroys or deletes, one that is to be gone.
+async fn to_its_end(write: impl Future<Output = Reply> + Send + 'static) -> Response {
+    send(tokio::spawn(write).await.unwrap_or_else(|_| refusal(500, "S0500", "the request ended with a fault")))
+}
+
+async fn apply(State(api): State<Api>, h: HeaderMap, body: Body) -> Response {
+    match token_and_body(&api, &h, body).await {
+        Ok((t, body)) => to_its_end(async move { api.admission.apply(&t, &body).await }).await,
+        Err(r) => r,
+    }
+}
+
+async fn secret_apply(State(api): State<Api>, h: HeaderMap, body: Body) -> Response {
+    match token_and_body(&api, &h, body).await {
+        Ok((t, body)) => to_its_end(async move { api.secrets.change(&api.admission, &t, &body, false).await }).await,
+        Err(r) => r,
+    }
+}
+
+async fn secret_plan(State(api): State<Api>, h: HeaderMap, body: Body) -> Response {
+    match token_and_body(&api, &h, body).await {
+        Ok((t, body)) => send(api.secrets.change(&api.admission, &t, &body, true).await),
+        Err(r) => r,
+    }
 }
 
 /// Puts the node in the store as the caller, who must be the root's admin for it, and answers with
@@ -181,10 +199,15 @@ async fn node_add(State(api): State<Api>, h: HeaderMap, body: Body) -> Response 
 }
 
 async fn status(State(api): State<Api>, h: HeaderMap) -> Response {
-    match token(&api, &h).await {
-        Ok(t) => send(api.reads.status(&t).await),
-        Err(r) => r,
+    let t = match token(&api, &h).await {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    let (status, mut answer) = api.reads.status(&t).await;
+    if let (200, Some(figures)) = (status, answer.as_array_mut()) {
+        figures.extend(api.secrets.figures().map(|(name, value)| json!({"name": name, "value": value.to_string()})));
     }
+    send((status, answer))
 }
 
 /// The cluster's own operations: refused to all but a root admin, and not built.
@@ -206,14 +229,13 @@ pub enum Whom {
 
 /// The routes whose types are in `ng-apitypes` and whose answers are not built. Each says so
 /// (P0525), and only to whom it will answer.
-pub const NOT_BUILT: [(Method, &str, Whom); 9] = [
+pub const NOT_BUILT: [(Method, &str, Whom); 8] = [
     (Method::GET, path::OUTCOMES, Whom::Known),
     (Method::GET, path::EXPLAIN, Whom::Known),
     (Method::GET, path::PROBLEMS, Whom::Known),
     (Method::GET, path::WHAT_IF, Whom::Known),
     (Method::GET, path::VIEW, Whom::Known),
     (Method::GET, path::LOGS, Whom::Known),
-    (Method::POST, path::SECRET_PLAN, Whom::Known),
     (Method::POST, path::SECRET_ADOPT_PLAN, Whom::RootAdmin),
     (Method::POST, path::SECRET_ADOPT_APPLY, Whom::RootAdmin),
 ];
@@ -273,7 +295,8 @@ pub fn router(api: Api) -> Router {
         .route("/v1/usage", get(usage))
         .route("/v1/files", get(files))
         .route("/v1/secret/list", get(secret_list))
-        .route("/v1/secret/apply", post(secret_apply))
+        .route(path::SECRET_APPLY, post(secret_apply))
+        .route(path::SECRET_PLAN, post(secret_plan))
         .route("/v1/status", get(status))
         .route(path::CONTROLLERS, get(controllers))
         .route("/v1/snapshot", post(cluster_op))

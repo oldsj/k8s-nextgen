@@ -26,16 +26,16 @@ Every case carries `tags`. `-tags` runs only the cases whose every tag is in the
 |-----|-------|-----------------|
 | core | 42 | the API and the root token alone; declared files and `cut_off`; what a node cannot take |
 | tenants | 38 | a token maker (`-token-cmd`); tokens scoped to a tenant |
-| writers | 15 | a token maker; a second actor, or an agent acting for a person |
+| writers | 16 | a token maker; a second actor, or an agent acting for a person |
 | kinds | 20 | kinds declared and changed at run time |
 | quota | 19 | memory quota, files quota, quota of tenants, write budgets and usage |
 | history | 11 | as-of reads, history and diff |
-| plan | 13 | plan as an apply that writes nothing |
-| requests | 5 | request IDs |
-| secrets | 1 | a server that holds secrets (`run.sh` starts one with a key) |
-| adr | 23 | written to an ADR line the first build does not meet (`follows`, `known_failure`); left out of a run that lists the other tags |
+| plan | 14 | plan as an apply that writes nothing |
+| requests | 6 | request IDs |
+| secrets | 10 | a server that holds secrets (`run.sh` starts one with a key) |
+| adr | 32 | written to an ADR line the first build does not meet (`follows`, `known_failure`); left out of a run that lists the other tags |
 
-There are 136 cases; one with several tags counts under each. Every case that makes a token carries `tenants` or `writers`, so `-tags core,kinds,quota,history,plan,requests` runs the 73 cases that need no token maker and that the first build meets.
+There are 145 cases; one with several tags counts under each. Every case that makes a token carries `tenants` or `writers`, so `-tags core,kinds,quota,history,plan,requests` runs the 73 cases that need no token maker and that the first build meets.
 
 ## Tokens
 
@@ -67,10 +67,11 @@ A case is one JSON object. Unknown keys are refused, so a typo fails to load rat
 ```
 
 - **`tags`**: required, at least one (above).
-- **`follows`** and **`known_failure`**: given together, for a case written to an ADR line that the first build does not meet. `follows` names the line; `known_failure` says what the first build does. The case still counts as failed, and its failure prints both. Twenty-three cases carry them now: 86, 108 to 116, 118, 123 to 128, 130, 131, 140 to 142 and 150.
+- **`follows`** and **`known_failure`**: given together, for a case written to an ADR line that the first build does not meet. `follows` names the line; `known_failure` says what the first build does. The case still counts as failed, and its failure prints both. Thirty-two cases carry them now: 86, 108 to 116, 118, 123 to 128, 130, 131, 140 to 142, 150 and 170 to 178.
 - **`tenants`**: names of fresh tenants. The runner makes each under the root before the setup, with one apply of a `tenant` object. In the file, `{t:a}` stands for tenant `a`'s path and `{run}` for a token unique to this case in this run (for names in the root tenant, and for persons). Each tenant's creation reply is saved as `tenant_a`.
 - **A step** is one HTTP request: `method`, `path`, `query` (a map), `body` (any JSON). `save` keeps the reply's JSON under a name. `as` sends it with a token the case made; without it the root token is used. A setup or after step must be accepted unless its `outcome` says `refused` or `any`; `status` and `codes`, when given, must match too.
 - **Steps that send no request**, each alone in its step: `token` (`{name, person, tenant, role, expires, agent}`, default expiry 1h; with `agent`, the token is that agent's acting for the person) makes a token; `remove_token` (a name) removes one; `wait_ms` waits, for an expiry.
+- **`secret`** (`{tenant, name, generate}`), alone in its step, makes a secret whose named fields the server generates. The first build and the platform take that in two forms: the runner sends the platform's, and with `-first-build`, which `run.sh` gives, the other.
 - **`test`** is the request under test. Its reply is saved as `test`.
 - **`after`** steps run after the objects are checked. Their replies feed `figures`, and they may clean up what a case left in the root tenant.
 - **References to saved replies.** A JSON string `"$NAME.PATH"` anywhere in a step or an expectation is replaced by the value at that path: `$test.objects.0.id`, `$s.index`. A path element is a key, a list position (`-1` is the last), or `KEY=VALUE`, the first list element whose KEY is VALUE (`name=api`, `field=gateway`). `"$new:NAME"` is a fresh identity, made once per name in the case (for request IDs).
@@ -345,11 +346,27 @@ The first build lets nobody write a node (P0402), so it fails the case (tag `adr
 |------|-----------|
 | 160 pinned-volume-mounted-twice-refused | A second live workload that mounts a pinned volume is refused R0302, in a changeset of its own or beside the first, and nothing is written; a volume of its own is admitted. |
 
+### Secrets: cases 170 to 178 (ADR 0029, ADR 0027)
+
+Written with the platform's sealed values. The first build takes a change of a secret in another form and refuses these requests, so it fails them all (tag `adr`). What a file, a log or a core could hold, a kill between the seal and the commit, and an older store beside newer values need the server's folder: `rewrite/scripts/secrets.sh` shows them.
+
+| Case | Invariant |
+|------|-----------|
+| 170 secret-set-moves-what-reads-it | A secret set again makes one version and moves every workload that reads it, in the same changeset; one held at a version stays. The answer names each field and no value, and a workload put again keeps what it runs. |
+| 171 secret-staged-version-moves-nothing | `stage` moves no workload. One that names the secret for the first time takes the newest; a change that names no field makes no version and moves the rest to it. |
+| 172 secret-version-in-use-not-destroyed | A version that a workload is to run is not destroyed (P0506). Once nothing runs it, it is, and no workload is held at it (P0503). |
+| 173 secret-fields-carried-set-and-left-out | A version has the fields of the one before, but for those the change sets or leaves out. A field that is not there is not left out (P0502), and a version has one or more (P0104). |
+| 174 secret-read-only-by-its-writer | An object reads only a secret its own writer wrote (P0407), whichever is written first; only its writer changes a secret (P0401). One that asks for a field or a version that is not there, or for bytes in a variable, is told no more than that. |
+| 175 secret-version-recorded-not-written | The version a workload runs is the platform's to record: an author who writes another is refused (P0505), one who sends back what was read is not, and a reference holds one (P0503 when it is not there). |
+| 176 secret-change-that-breaks-a-reader | A new field that sets a variable twice (P0104), or one left out that a workload reads (P0502), refuses the whole change and names the workload. |
+| 177 secret-request-id-makes-one-version | The same change with the same request ID answers as it did and makes no second version, also of generated values; the ID with another value is refused (P0701). |
+| 178 secret-plan-writes-nothing | A plan says which version it would make and what would move, or why it is refused, and writes nothing. A name of the control plane's own secrets is refused in the root (P0507). |
+
 A controller's decisions, a node's capacity and a release's finalize are not reached by a request. `ng-server`'s test `core` tests them (`rewrite/crates/ng-server/tests/core`).
 
 ### Against the ADRs
 
-Twenty-three cases are written against an ADR line the first build fails, and carry `follows`, `known_failure` and the tag `adr`, so a run that lists the other tags leaves them out. Cases 108 to 116, 118, 123 to 128, 130, 131, 140 to 142 and 150 are in the tables above. The first was:
+Thirty-two cases are written against an ADR line the first build fails, and carry `follows`, `known_failure` and the tag `adr`, so a run that lists the other tags leaves them out. Cases 108 to 116, 118, 123 to 128, 130, 131, 140 to 142, 150 and 170 to 178 are in the tables above. The first was:
 
 - **Case 86.** ADR 0002: "A source behind a migration is told, not overridden. The kind revision names the oldest shape it accepts. Input in an accepted older shape is converted forward through the stored migrations, with a warning". The first build names no oldest shape and refuses old-shape input (P0101, P0103). Case 111 checks the warning.
 

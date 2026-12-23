@@ -17,8 +17,13 @@
 //! It speaks TLS and nothing else, on loopback too, with a certificate of the authority derived
 //! from the root key (64 hex digits in a file only its owner reads). The start's line prints the
 //! authority's pin, which every client checks. A join file names `--advertise`, or the address it
-//! listens on. A test build (`--features plain-listener`) also
-//! takes `--plain` in place of `--root-key`, for the contract cases; the build that ships cannot.
+//! listens on. A test build (`--features plain-listener`) also takes `--plain`, HTTP with no TLS,
+//! for the contract cases, which with `--store memory` makes a root key for the run; the build that
+//! ships cannot.
+//!
+//! The values of secrets are in a folder of their own beside the store's, `DIR.secrets`, sealed under
+//! a key derived from the root key: a root key that did not seal them is refused before anything is
+//! written. With `--store memory` they are in memory too.
 //!
 //! `--audit-every` is how often the controllers are asked about every object once more, an hour if it
 //! is not given. `--shorter-times` divides every length of time they decide by, for a script that
@@ -33,9 +38,11 @@ mod room;
 
 use door::{Door, House};
 use ng_control::{Clocks, Control, Watched};
-use ng_crypto::ServerTls;
+use ng_crypto::{SealKey, ServerTls};
+use ng_secrets::Secrets;
 use ng_session::Sessions;
 use ng_storeapi::Store;
+use rustix::process::{DumpableBehavior, set_dumpable_behavior};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -63,6 +70,9 @@ fn features() -> Vec<&'static str> {
     }
     if cfg!(feature = "break-fair") {
         f.push("break-fair");
+    }
+    if cfg!(feature = "break-value") {
+        f.push("break-value");
     }
     if cfg!(feature = "plain-listener") {
         f.push("plain-listener");
@@ -103,12 +113,15 @@ struct Opts {
     advertise: Option<String>,
     tokens: PathBuf,
     door: Door,
+    seal: SealKey,
     clocks: Clocks,
 }
 
 fn parse(args: &[String]) -> Result<Opts, String> {
-    let (mut store, mut listen, mut advertise, mut tokens, mut door) = (None, None, None, None, None);
+    let (mut store, mut listen, mut advertise, mut tokens, mut key) = (None, None, None, None, None);
     let mut clocks = Clocks::default();
+    #[cfg(feature = "plain-listener")]
+    let mut plain = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = || it.next().cloned().ok_or(format!("{a} needs a value"));
@@ -118,11 +131,11 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--advertise" => advertise = Some(val()?),
             "--tokens" => tokens = Some(val()?),
             // Read here, before the store is opened: a wrong key starts nothing.
-            "--root-key" => door = Some(Door::Tls(door::root_key(&PathBuf::from(val()?))?)),
+            "--root-key" => key = Some(door::root_key(&PathBuf::from(val()?))?),
             "--audit-every" => clocks.audit_every = Duration::from_secs(number(a, &val()?)?.into()),
             "--shorter-times" => clocks.shorter_by = number(a, &val()?)?,
             #[cfg(feature = "plain-listener")]
-            "--plain" => door = Some(Door::Plain),
+            "--plain" => plain = true,
             other => return Err(format!("unknown argument {other:?}")),
         }
     }
@@ -132,14 +145,35 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         Some(dir) => StoreArg::Dir(PathBuf::from(dir)),
         None => return Err("--store is required".into()),
     };
+    // With no TLS a key is there for the values of secrets alone, and one in memory is read by
+    // nobody again.
+    #[cfg(feature = "plain-listener")]
+    if plain && key.is_none() && matches!(store, StoreArg::Memory) {
+        let drawn: [u8; 32] = ng_crypto::random().map_err(|e| e.to_string())?;
+        let text: String = drawn.iter().map(|b| format!("{b:02x}")).collect();
+        key = Some(ng_crypto::RootKey::parse(&text).map_err(|e| e.to_string())?);
+    }
+    let key = key.ok_or("--root-key is required")?;
+    let seal = SealKey::new(&key).map_err(|e| format!("the root key: {e}"))?;
+    let door = Door::Tls(key);
+    #[cfg(feature = "plain-listener")]
+    let door = if plain { Door::Plain } else { door };
     Ok(Opts {
         store,
         listen: listen.ok_or("--listen is required")?,
         advertise,
         tokens: PathBuf::from(tokens.ok_or("--tokens is required")?),
-        door: door.ok_or("--root-key is required")?,
+        door,
+        seal,
         clocks,
     })
+}
+
+/// Where the values of a store's secrets are: beside it, so that a copy of the store has none.
+fn beside(store: &Path) -> Result<PathBuf, String> {
+    let mut name = store.file_name().ok_or("--store needs a folder with a name, since the values of secrets go in one beside it")?.to_owned();
+    name.push(".secrets");
+    Ok(store.with_file_name(name))
 }
 
 fn number(option: &str, value: &str) -> Result<u32, String> {
@@ -216,13 +250,20 @@ async fn open_member(dir: &Path, listen: &str) -> Result<(ng_member::Member, Str
 }
 
 async fn serve(o: Opts) -> Result<(), String> {
-    let Opts { store, listen, advertise, tokens, door, clocks } = o;
+    let Opts { store, listen, advertise, tokens, door, seal, clocks } = o;
     let auth = Arc::new(ng_authz::Auth::open(&tokens)?);
     match &store {
-        StoreArg::Memory => serve_on((&listen, advertise), door, auth, clocks, Arc::new(ng_memstore::MemStore::new()), "memory".into()).await,
+        StoreArg::Memory => {
+            let secrets = Secrets::open(None, seal)?;
+            serve_on((&listen, advertise), door, auth, clocks, secrets, (Arc::new(ng_memstore::MemStore::new()), "memory".into())).await
+        }
         StoreArg::Dir(dir) => {
+            let values = beside(dir)?;
+            ng_secrets::check(&values, &seal)?;
             judge(dir)?;
             let (member, start) = open_member(dir, &listen).await?;
+            // Once the store is this process's, nobody else writes there.
+            let secrets = Secrets::open(Some(&values), seal)?;
             let stopping = Arc::new(AtomicBool::new(false));
             // A halted member answers every write Stopped; the process ends so that a
             // supervisor sees it, as `ngstore` does. Not while a clean stop runs.
@@ -258,15 +299,23 @@ async fn serve(o: Opts) -> Result<(), String> {
                     }
                 }
             });
-            serve_on((&listen, advertise), door, auth, clocks, Arc::new(member), format!("{} ({start})", dir.display())).await
+            serve_on((&listen, advertise), door, auth, clocks, secrets, (Arc::new(member), format!("{} ({start})", dir.display()))).await
         }
     }
 }
 
-async fn serve_on<S: Store>((listen, advertise): (&str, Option<String>), door: Door, auth: Arc<ng_authz::Auth>, clocks: Clocks, store: Arc<S>, what: String) -> Result<(), String> {
+async fn serve_on<S: Store>(
+    (listen, advertise): (&str, Option<String>),
+    door: Door,
+    auth: Arc<ng_authz::Auth>,
+    clocks: Clocks,
+    secrets: Secrets,
+    (store, what): (Arc<S>, String),
+) -> Result<(), String> {
     // Admission writes through the store the controllers are woken by.
     let store = Arc::new(Watched::new(store));
     let admission = ng_admission::Admission::open(Arc::clone(&store), auth).await?;
+    admission.keep_values(secrets.vault()).await?;
     // The controllers of every crate that holds some, each crate's own list.
     let control = Control::new(store, admission.clone(), ng_control::controllers(), clocks).await?;
     let listener = tokio::net::TcpListener::bind(listen).await.map_err(|e| format!("listen {listen}: {e}"))?;
@@ -290,7 +339,7 @@ async fn serve_on<S: Store>((listen, advertise): (&str, Option<String>), door: D
     if clocks.audit_every != audit_every {
         println!("ngd: the controllers are asked about every object again each {} s", clocks.audit_every.as_secs());
     }
-    let api = ng_api::router(ng_api::Api::new(admission, sessions.clone(), ng_view::Views::new(control.clone())));
+    let api = ng_api::router(ng_api::Api::new(admission, secrets, sessions.clone(), ng_view::Views::new(control.clone())));
     tokio::spawn(control.run());
     House::new(api, sessions).open(listener, tls).await;
     Ok(())
@@ -300,6 +349,11 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("token") {
         return token(&args[1..]);
+    }
+    // It holds the root key and values of secrets: no core file, and no other process reads its memory.
+    if let Err(e) = set_dumpable_behavior(DumpableBehavior::NotDumpable) {
+        eprintln!("ngd: closing its memory to others: {e}");
+        return ExitCode::FAILURE;
     }
     let o = match parse(&args) {
         Ok(o) => o,

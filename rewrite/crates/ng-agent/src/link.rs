@@ -5,6 +5,7 @@ use crate::bulk::{Session, Wanted};
 use crate::edge::{Edge, served};
 use crate::facts;
 use crate::identity::{Identity, Network, sha256};
+use crate::images::Ask;
 use crate::node::{Node, Stores};
 use crate::reach::Reaches;
 use crate::resolver::Resolver;
@@ -15,7 +16,7 @@ use ng_model::{Hash, Id};
 use ng_nodeproto::LINK;
 use ng_nodeproto::bounded::{AtMost, Bytes};
 use ng_nodeproto::frame::{Decoder, Frame, MAX_FRAME, decode, encode};
-use ng_nodeproto::v1::{At, Hello, HelloBody, Image, Item, ItemId, Opening, PROTOCOL, Refusal, Report, SessionNo, ToControl, ToNode, record_may_go, set_transcript, transcript};
+use ng_nodeproto::v1::{Hello, HelloBody, Item, ItemId, Opening, PROTOCOL, Refusal, Report, SessionNo, ToControl, ToNode, record_may_go, set_transcript, transcript};
 use rustix::event::PollFlags;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Read, Write};
@@ -349,14 +350,9 @@ impl Link {
     /// worker acts on the set.
     fn give(&mut self, set: &Set) {
         let secrets = set.values().filter_map(|item| if let Item::SecretVersion(s) = item { Some(s) } else { None });
-        if let Err(e) = self.stores.secrets.set(secrets) {
-            eprintln!("ng-agent: the secrets: {e}");
-        }
+        self.stores.secrets.set(secrets);
         let instances = || set.values().filter_map(|item| if let Item::Instance(i) = item { Some(i) } else { None });
-        self.stores.images.name(instances().filter_map(|i| match &i.image {
-            Image::Oci { at: At::Digest(d), .. } => Some(*d),
-            Image::Oci { at: At::Tag(_), .. } => None,
-        }).collect());
+        self.stores.images.name(instances().map(|i| Ask { image: i.image.clone(), login: i.login.clone() }).collect());
         let files: BTreeSet<Hash> = instances().flat_map(|i| i.files.iter().map(|f| f.sha256)).collect();
         if let Err(e) = self.stores.bulk.keep(&files) {
             eprintln!("ng-agent: the declared files: {e}");
@@ -369,6 +365,7 @@ impl Link {
         if self.unsettled.is_some_and(|at| at <= Instant::now()) {
             self.settle();
         }
+        self.stores.secrets.copy_again();
         let set = self.set.as_ref().map(|(_, items, _)| items);
         for (exec, instance, generation, stored) in self.node.over() {
             if record_may_go(instance, generation, stored, set)

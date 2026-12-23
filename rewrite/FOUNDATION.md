@@ -108,7 +108,7 @@ pub enum ReadError { Expired, Reset, Engine(String) }
 
 pub trait Store: Send + Sync + 'static {
     type Reader: Reader;
-    /// Logs, replicates and applies one proposal. Returns after the apply. `Unknown`: it may still commit.
+    /// Logs, replicates and applies one proposal. Returns after the apply. `TooLarge` and `NotLeader`: it was not logged. After any other error it may still commit.
     fn commit(&self, p: Proposal) -> impl Future<Output = Result<Committed, StoreError>> + Send;
     /// The store now: waits on the leadership check, then on the apply of everything committed before it.
     fn read_latest(&self, b: Budget) -> impl Future<Output = Result<Self::Reader, StoreError>> + Send;
@@ -130,6 +130,7 @@ pub trait Reader: Send + 'static {
     fn about(&self, target: Id, page: Page) -> Result<Paged<Row>, ReadError>;           // decisions that belong to it
     fn refs_from(&self, from: Id) -> Result<Vec<RefRow>, ReadError>;
     fn refs_to(&self, target: Id, page: Page) -> Result<Paged<RefRow>, ReadError>;      // by obligation, holder, field and position
+    fn waiting(&self, tenant: Id, kind: Id, name: &str, page: Page) -> Result<Paged<RefRow>, ReadError>;  // for a name no object has taken, in the same order
     fn request(&self, actor: Id, id: Id) -> Result<Option<RequestRow>, ReadError>;
     fn entry(&self, at: Index) -> Result<Option<EntryRow>, ReadError>;
     fn count(&self, tenant: Id, changesets_only: bool) -> Result<u64, ReadError>;      // entries Applied for a tenant

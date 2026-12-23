@@ -231,6 +231,7 @@ serve() {
                 fail "nextgen token add"
         done
         TOKCMD=$CONF/tokens-first-build.sh
+        FORM=(-first-build)
         SERVER=("$WORK/nextgen" server --dir "$dir/cp" --listen "127.0.0.1:$PORT" --tokens "$TOKFILE" --secret-key "$dir/secrets.key")
     else
         TOKFILE=$dir/tokens
@@ -247,7 +248,9 @@ exec "$WORK/ngd" token "\$op" "$TOKFILE" "\$@"
 TOK
         chmod +x "$dir/tokens.sh"
         TOKCMD=$dir/tokens.sh
-        SERVER=("$WORK/ngd" --store "$dir/store" --listen "127.0.0.1:$PORT" --tokens "$TOKFILE" --plain)
+        FORM=()
+        (umask 077 && od -An -v -tx1 -N32 /dev/urandom | tr -d ' \n' >"$dir/root-key")
+        SERVER=("$WORK/ngd" --store "$dir/store" --root-key "$dir/root-key" --listen "127.0.0.1:$PORT" --tokens "$TOKFILE" --plain)
     fi
     TOKEN_FILE=$dir/token
     [ -s "$TOKEN_FILE" ] || fail "$kind: no root token"
@@ -289,7 +292,7 @@ measure_one() {
     o=$(beside)
     start=$(ms)
     NEXTGEN=$WORK/nextgen NEXTGEN_TOKENS=$dir/tokens "$WORK/conformance" -addr "http://127.0.0.1:$PORT" \
-        -token-file "$TOKEN_FILE" -token-cmd "$TOKCMD" "$CASES"/*.json >"$dir/run.out" 2>&1
+        -token-file "$TOKEN_FILE" -token-cmd "$TOKCMD" "${FORM[@]}" "$CASES"/*.json >"$dir/run.out" 2>&1
     took=$(since "$start")
     line=$(grep -E '^conformance: [0-9]+ of [0-9]+ cases pass' "$dir/run.out" | tail -1)
     put "$kind.cases" "${line#conformance: } in $took s, of which the runner's own waiting is at least 74 s; the store holds $(last) entries after${o:+; beside $o}"

@@ -364,7 +364,7 @@ impl Link {
         self.stores.secrets.set(secrets);
         let volumes = set.values().filter_map(|item| if let Item::Volume(v) = item { Some(v) } else { None });
         let instances = || set.values().filter_map(|item| if let Item::Instance(i) = item { Some(i) } else { None });
-        self.stores.images.name(instances().map(|i| Ask { image: i.image.clone(), login: i.login.clone() }).collect());
+        self.stores.images.name(instances().map(|i| Ask { image: i.image.clone(), private: i.private, login: i.login.clone() }).collect());
         let files: BTreeSet<Hash> = instances().flat_map(|i| i.files.iter().map(|f| f.sha256)).collect();
         if let Err(e) = self.stores.bulk.keep(&files) {
             eprintln!("ng-agent: the declared files: {e}");

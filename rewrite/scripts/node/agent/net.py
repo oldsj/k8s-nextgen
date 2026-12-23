@@ -270,12 +270,26 @@ def python_image(node):
     return busybox_image(node, tree)
 
 
+ROOM = "/proc/sys/net/netfilter/nf_conntrack_max"
+
+
+def write(path, text):
+    with open(path, "w") as f:
+        f.write(text)
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit("usage: net.sh BIN")
     ok = Checks("NET")
     if left():
         sys.exit(f"this machine has a node, or what is left of one: {left()}")
+    # The parts are of the kernel's table, whose size differs between machines, and this script opens a
+    # fixed number of connections: no more room than it can fill a tenant's part of.
+    room = read(ROOM).strip()
+    if int(room) > 262144:
+        atexit.register(lambda: write(ROOM, room))
+        write(ROOM, "262144")
     world = World()
     always = lambda *addresses, ttl=3, alias=None: lambda _: (ttl, addresses, alias)
     world.names |= {
@@ -558,6 +572,10 @@ def main():
     ok.is_so(f"beside one that sends 50,000 questions, another has its answers in {max(t['ms'] for t in took)} ms at most",
              flood.is_alive() and all(t.get("addresses") == [PUBLIC] and t["ms"] < AT_ONCE for t in took), took)
     flood.join()
+    before = world.asked["pub.test"]
+    ok.equal("what one has looked up is not known for another: the server is asked again", (dns(one, "pub.test")["addresses"], world.asked["pub.test"] - before), ([PUBLIC], 1))
+    got = dns(named, "pub.test", connected=True, flood=400)
+    ok.is_so(f"400 questions over one connection take {got['ms']} ms: 200 at once, and then 100 a second", got.get("addresses") == [PUBLIC] and 1800 < got["ms"] < 6000, got)
     ok.equal("a name whose address will change", says(named, ["moves.test", 8000]), "outside sees " + BESIDE)
     opened = time.monotonic()
     put_in_place(lambda: node.call("three", "two", 8081), lambda: says(three, ["two", 8081]).startswith("two"), "a new call does not hold")
@@ -630,7 +648,7 @@ def main():
     ok.is_so("of 1,500 machines that one says are on its link the node remembers none, since it has one table for all links", neighbors(link) <= max(before, 1), neighbors(link))
 
     # First packets without end, to where it may connect: the kernel's table has room for the others.
-    size = int(read("/proc/sys/net/netfilter/nf_conntrack_max"))
+    size = int(read(ROOM))
     start = int(read("/proc/sys/net/netfilter/nf_conntrack_count"))
     many = [packet(pool["two"], PUBLIC, port, 8000) for port in range(20000, 60000)]
     most = 0
@@ -645,16 +663,46 @@ def main():
     over = [s for p, (s, state) in tracked().items() if state in (7, 8) and p in range(20000, 32768)]
     ok.is_so(f"{len(over)} that are over are still followed, none for longer than 10 s", over and max(over) <= 10, sorted(over)[-20:])
 
+    node.set()
+    print("   a tenant of many executions")
+    greedy = [f"greedy {n}" for n in range(16)]
+    for n in greedy:
+        node.put(n, image, ["/bin/sh", "-c", "exec sleep 1000000"], tenant="9d" * 16, memory=32 << 20, outside=[internet])
+    node.set()
+    from_ = dict(zip(greedy, ready(*greedy)))
+    source = lambda e: next(w for w in run("ip", "-4", "route", "show", "table", "all", "dev", link_of(e)).stdout.split() if w.startswith("198.18.") and w != "198.18.255.254")
+    floods = [threading.Thread(target=send, args=(e, [packet(source(e), PUBLIC, port, 8000) for port in range(20000, 28000)], 25)) for e in from_.values()]
+    start, most, took = int(read("/proc/sys/net/netfilter/nf_conntrack_count")), 0, []
+    [f.start() for f in floods]
+    while any(f.is_alive() for f in floods):
+        most = max(most, int(read("/proc/sys/net/netfilter/nf_conntrack_count")) - start)
+        if most > size // 5:
+            got = one.ask("try", what={"two": to_two, "outside": to_home})
+            took.append((got["two"][0].startswith("two") and got["outside"][0].startswith("outside"), max(ms for _, ms in got.values())))
+        time.sleep(0.05)
+    ok.is_so(f"16 executions of one tenant, whose own parts are the whole table, hold {most} of {size} together", size // 5 < most < size * 3 // 10, most)
+    ok.is_so(f"and another tenant's new connection opens each of {len(took)} times meanwhile, in {max((ms for _, ms in took), default=0)} ms at most", took and all(good for good, _ in took), took)
+    node.drop(*greedy)
+    node.set()
+    node.until("they do not go", lambda: not any(node.executions(n) for n in greedy), 60)
+
     print("6. the resolver ends, and the agent")
     status = dict(l.split(":\t", 1) for l in read(f"/proc/{resolver[0]}/status").splitlines() if ":\t" in l) if resolver else {}
     ok.is_so("the resolver is one process, of a user of its own, with no capability and no way to gain one", len(resolver) == 1 and set(status["Uid"].split()) == {str(RESOLVER_USER)}
              and int(status["CapEff"], 16) == 0 == int(status["CapBnd"], 16) and status["NoNewPrivs"] == "1" and status["Seccomp"] == "2", status)
     os.mkdir(W + "/disk")
     run("mount", "-t", "tmpfs", "disk", W + "/disk")
+    kept = answers_on(resolver[0])
     os.kill(resolver[0], 9)
     got = dns(named, "pub.test")
-    ok.is_so(f"it was killed: a question meanwhile is answered in {got['ms']} ms", got.get("addresses") == [PUBLIC], got)
+    again = "timed out" in got.get("error", "")  # lost with the socket of the one that ended, as below
+    if again:
+        got = dns(named, "pub.test")
+    ok.is_so(f"it was killed: a question meanwhile is answered in {got['ms']} ms{', asked again' if again else ''}", got.get("addresses") == [PUBLIC], got)
     pid = read(f"{SLICE}/resolver/cgroup.procs").split()[0]
+    anew = answers_on(int(pid))
+    ok.is_so("the next has another socket, not the one that the first had", os.fstat(anew.fileno()).st_ino != os.fstat(kept.fileno()).st_ino)
+    anew.close(), kept.close()
     mounted = lambda: {l.split()[4]: l.split()[5].split(",")[0] for l in read(f"/proc/{pid}/mountinfo").splitlines()}
     before = mounted()
     run("umount", W + "/disk")
@@ -710,17 +758,19 @@ def main():
     node.set()
     node.until("the gateway does not serve", lambda: node.report["gateways"] and node.report["gateways"][0]["phase"] == "Serving" and answers_80())
     pids = lambda program: read(f"{SLICE}/{program}/cgroup.procs").split()
-    asked, over = [], threading.Event()
+    asked, lost, over = [], [], threading.Event()
 
     def ask_on():
         while not over.is_set():
-            asked.append(dns(named, "pub.test"))
+            got = dns(named, "pub.test")
+            # One that comes in the moment before the agent sees its resolver end is lost with that one's
+            # socket, which no other program gets. Whoever asks names asks again.
+            if "timed out" in got.get("error", ""):
+                lost.append(got)
+                got = dns(named, "pub.test")
+            asked.append(got)
             time.sleep(0.02)  # the rules let 100 a second through
-    # This resolver is of an agent before, and has the only copy of its port: until this agent has opened
-    # it anew, a question is refused.
-    was = pids("resolver")
-    os.kill(int(was[0]), 9)
-    node.until("the resolver does not come back", lambda: pids("resolver") not in ([], was) and dns(named, "pub.test").get("addresses") == [PUBLIC], 10)
+    # The first of them is of an agent before.
     asking = threading.Thread(target=ask_on)
     asking.start()
     stays = []
@@ -736,7 +786,39 @@ def main():
     over.set()
     asking.join()
     ok.equal("the resolver and the gateway's program killed in turn, 20 times: each comes back with all it served, and the other goes on with what is open", stays, [True] * 20)
-    ok.is_so(f"each of {len(asked)} questions meanwhile is answered", asked and all(a.get("addresses") == [PUBLIC] for a in asked), [a for a in asked if a.get("addresses") != [PUBLIC]][:5])
+    ok.is_so(f"each of {len(asked)} questions meanwhile is answered, {len(lost)} of them when asked again", asked and all(a.get("addresses") == [PUBLIC] for a in asked) and len(lost) <= 10,
+             (lost, [a for a in asked if a.get("addresses") != [PUBLIC]][:5]))
+    # A name server of the machine's own, which was there first: the agent cannot have the port.
+    node.kill_agent()
+    os.kill(int(pids("resolver")[0]), 9)
+    others, theirs = [], socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+    node.until("the port is not free", lambda: not pids("resolver"))
+    theirs.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)  # the machine's own has the port over IPv4
+
+    def bound():
+        try:
+            theirs.bind(("::", 53))
+        except OSError:
+            return False
+        return True
+    # A process that ends is out of its group before its sockets are closed.
+    node.until("the port stays taken", bound)
+    listens = socket.create_server(("::", 53), family=socket.AF_INET6)
+    for s in theirs, listens:
+        s.setblocking(False)
+    reports = node.reports
+    node.start_agent(node.slow)
+    node.until("the next agent has no session", lambda: node.reports > reports)
+    node.until("nothing is said of the port", lambda: "no name outside the cluster can be looked up here" in read(W + "/agent.log"))
+    got = [dns(named, "pub.test", connected=c) for c in (False, True)]
+    for what in (lambda: theirs.recv(100)), listens.accept:
+        try:
+            others.append(what())
+        except BlockingIOError:
+            pass
+    ok.is_so("another name server that has port 53 of every address of the machine: no instance reaches it", all("refused" in g.get("error", "").lower() for g in got) and not others, (got, others))
+    theirs.close(), listens.close()
+    node.until("the resolver does not get its port once it is free", lambda: dns(named, "pub.test").get("addresses") == [PUBLIC], 10)
     node.drop("old", "one calls old", "gateway")
     node.set()
     node.until("with nothing to relay its program stays", lambda: not os.path.exists(f"{SLICE}/edge"))

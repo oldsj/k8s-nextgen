@@ -2,7 +2,7 @@
 //! volume or a secret's value, is another area's.
 
 use super::{Area, Made, On, secrets};
-use ng_control::{LeftOut, Seen, meant, parse_id, user};
+use ng_control::{LeftOut, Named, Seen, meant, parse_id, user};
 use ng_kinds::image::{self, By};
 use ng_model::{Hash, Id};
 use ng_nodeproto::bounded::UpTo;
@@ -33,6 +33,7 @@ impl Area for Instances {
         let (Some(workload), Some(instance)) = (object(workload)?, object(instance)?) else { return Ok(made) };
         let id = ItemId::Instance(instance.id);
         let login = secrets::login(on, p, &workload, &mut made)?;
+        let private = listed(on, p, &mut made)?;
         let secrets = secrets::of(on, p, &mut made)?;
         let mut leave = |why| made.left_out.push(LeftOut { object: workload.id, item: id, why });
         let mut may = Vec::new();
@@ -46,7 +47,7 @@ impl Area for Instances {
         if login.is_some() && !on.delivers(Delivers::Secrets) {
             leave("the login of its registry: its node does not deliver secrets".to_owned());
         }
-        match item(p, &instance, &workload, may, login.filter(|_| on.delivers(Delivers::Secrets)), secrets) {
+        match item(p, &instance, &workload, may, private, login.filter(|_| on.delivers(Delivers::Secrets)), secrets) {
             Ok(i) => made.items.push(Item::Instance(i)),
             Err(what) => leave(format!("the placement {} has no {what} that can be sent", p.name)),
         }
@@ -54,11 +55,21 @@ impl Area for Instances {
     }
 }
 
+/// Whether the root lists a registry at or above the placement's image, with a login or without. Any
+/// tenant may then name one at a private address. A tenant's own `registry` lists nothing: it would
+/// have the node ask whatever is in the home's network, and tell the tenant what answers.
+fn listed(on: &On<'_, '_>, p: &Seen, made: &mut Made) -> Result<bool, String> {
+    let root = on.look.root;
+    made.waits.insert(Named { tenant: root, kind: "registry".to_owned(), name: String::new() });
+    let repository = image::image(p.text("image")).0;
+    Ok(on.look.within(root, "registry")?.iter().any(|r| image::covers(r.text("address"), repository)))
+}
+
 /// One instance at the generation its placement is. All of it is the placement's, copied from the
 /// workload when it was made, but for the time it has to stop, what it may reach outside and the
-/// login its image is asked for with. What it names is sent as the object that the name meant then.
+/// login its image is asked for with. `private` is the root's to say. What it names is sent as the object that the name meant then.
 /// Err: what of the placement cannot be sent.
-fn item(p: &Seen, instance: &Seen, workload: &Seen, outside: Vec<Outside>, login: Option<RegistryLogin>, secrets: Option<Vec<SecretAt>>) -> Result<Instance, &'static str> {
+fn item(p: &Seen, instance: &Seen, workload: &Seen, outside: Vec<Outside>, private: bool, login: Option<RegistryLogin>, secrets: Option<Vec<SecretAt>>) -> Result<Instance, &'static str> {
     let list = |field: &str| p.value(field).as_array().into_iter().flatten();
     let texts = |field: &str| list(field).filter_map(Json::as_str).map(str::to_owned).collect();
     let port = |x: &Json| Some(Port { port: port(&x["port"])?, ipv4: x["ipv4"] == Json::Bool(true) });
@@ -66,9 +77,11 @@ fn item(p: &Seen, instance: &Seen, workload: &Seen, outside: Vec<Outside>, login
     let mount = |m: &Json| Some(MountAt { volume: meant(p, "volume", m["volume"].as_str()?)?, path: m["path"].as_str()?.to_owned() });
     Ok(Instance {
         id: instance.id,
+        tenant: workload.tenant,
         workload: workload.id,
         generation: u64::try_from(p.int("generation")).map_err(|_| "generation")?,
         image: named(p.text("image")),
+        private,
         login,
         command: texts("command"),
         env: p.value("env").as_object().into_iter().flatten().map(variable).collect(),

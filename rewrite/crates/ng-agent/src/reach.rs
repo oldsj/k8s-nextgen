@@ -28,6 +28,8 @@ use std::time::Duration;
 const AFTER: Duration = Duration::from_secs(5);
 /// No answer holds longer.
 const LONGEST: Duration = Duration::from_secs(3600);
+/// The most addresses of one answer. The resolver sends no more.
+const ADDRESSES: usize = 16;
 
 /// One instance: where it is, and what it may reach outside the cluster.
 #[derive(Clone, Serialize, Deserialize)]
@@ -180,11 +182,27 @@ struct Opened {
     port: NonZeroU16,
     /// By [`now`].
     until: Duration,
+    /// Of the answer before the last.
+    before: bool,
 }
 
-/// All that is open.
+/// All that is open: of each name that an instance declares the last answer, and for a moment the one
+/// before it, since a connection to that one may be on its way. So however often a resolver says that
+/// a name has moved, what is kept does not grow.
 #[derive(Default)]
 pub struct Answers(Vec<Opened>);
+
+/// What an answer changes.
+pub struct Found {
+    /// The addresses that the instance may be told.
+    pub may: Vec<Ipv4Addr>,
+    /// What is to be opened for them first, for `within`. Nothing, where all of it is open for as long
+    /// already.
+    pub new: Vec<(Ipv4Addr, NonZeroU16)>,
+    pub within: Duration,
+    /// What is then closed.
+    pub gone: Vec<(Ipv4Addr, NonZeroU16)>,
+}
 
 /// The machine's clock that counts from its start.
 fn now() -> Duration {
@@ -229,9 +247,9 @@ impl Answers {
         plan.opened.extend(left.map(|(o, within)| ng_nodenet::Opened { from: o.instance, to: o.to, port: o.port, within }));
     }
 
-    /// Of the addresses a name was just looked up as, those the instance may be told, and what is to be
-    /// opened for them first, with the time. Nothing, where all of it is open for as long already.
-    pub fn looked_up(&self, reaches: &Reaches, instance: Id, name: &Host, addresses: &[Ipv4Addr], holds: Duration) -> (Vec<Ipv4Addr>, Vec<(Ipv4Addr, NonZeroU16)>, Duration) {
+    /// A name was just looked up as these addresses.
+    pub fn looked_up(&self, reaches: &Reaches, instance: Id, name: &Host, addresses: &[Ipv4Addr], holds: Duration) -> Found {
+        let addresses = &addresses[..addresses.len().min(ADDRESSES)];
         let within = holds.min(LONGEST) + AFTER;
         let (outside, until) = (reaches.outside(instance), now() + holds.min(LONGEST));
         let declared: Vec<(&Reach, NonZeroU16)> = outside.iter().map(|o| (&o.to, o.port)).collect();
@@ -240,15 +258,27 @@ impl Answers {
             addresses.iter().flat_map(|a| ports.iter().map(move |p| (*a, *p))).filter(|(a, p)| ng_nodenet::may_open(*a, *p, &declared)).collect();
         let is_open = |(a, p): &(Ipv4Addr, NonZeroU16)| self.0.iter().any(|o| (o.instance, o.to, o.port) == (instance, *a, *p) && o.name == *name && o.until >= until);
         let told: BTreeSet<Ipv4Addr> = may.iter().map(|(a, _)| *a).collect();
-        (addresses.iter().filter(|a| told.contains(a)).copied().collect(), may.into_iter().filter(|m| !is_open(m)).collect(), within)
+        let new: Vec<_> = may.into_iter().filter(|m| !is_open(m)).collect();
+        // Another name's may be the same address.
+        let stays = |to| new.contains(&to) || self.0.iter().any(|o| o.instance == instance && (o.to, o.port) == to && !(o.before && o.name == *name));
+        let gone = self.0.iter().filter(|o| o.before && o.instance == instance && o.name == *name).map(|o| (o.to, o.port)).filter(|to| !stays(*to)).collect();
+        Found { may: addresses.iter().filter(|a| told.contains(a)).copied().collect(), new, within, gone }
     }
 
     /// Notes what is open from now on.
-    pub fn opened(&mut self, instance: Id, name: &Host, new: &[(Ipv4Addr, NonZeroU16)], within: Duration, d: &Dirs) -> io::Result<()> {
-        let now = now();
-        self.0.retain(|o| o.until > now && !(o.instance == instance && o.name == *name && new.contains(&(o.to, o.port))));
-        self.0.extend(new.iter().map(|(to, port)| Opened { instance, name: name.clone(), to: *to, port: *port, until: now + within }));
+    pub fn opened(&mut self, instance: Id, name: &Host, found: &Found, d: &Dirs) -> io::Result<()> {
+        self.note(instance, name, found);
         self.save(d)
+    }
+
+    fn note(&mut self, instance: Id, name: &Host, found: &Found) {
+        let now = now();
+        let its = |o: &Opened| o.instance == instance && o.name == *name;
+        self.0.retain(|o| o.until > now && !(its(o) && (o.before || found.new.contains(&(o.to, o.port)))));
+        for o in self.0.iter_mut().filter(|o| its(o) && !found.may.contains(&o.to)) {
+            (o.before, o.until) = (true, o.until.min(now + AFTER));
+        }
+        self.0.extend(found.new.iter().map(|(to, port)| Opened { instance, name: name.clone(), to: *to, port: *port, until: now + found.within, before: false }));
     }
 }
 
@@ -268,5 +298,33 @@ fn server(text: &str) -> Option<SocketAddr> {
             let index = index.and_then(|i| i.trim().parse().ok()).or_else(|| link.parse().ok()).unwrap_or(0);
             Some(SocketAddrV6::new(a, 53, 0, index).into())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whoever takes the resolver can say what it likes of a name that is declared.
+    #[test]
+    fn a_name_that_moves_without_end_keeps_two_answers() {
+        let (instance, name): (Id, Host) = (Id([1; 16]), "a.test".parse().expect("a name"));
+        let port = NonZeroU16::new(443).expect("a port");
+        let outside = vec![Outside { to: Reach::Name(name.clone()), port }];
+        let reaches = Reaches { instances: BTreeMap::from([(instance, One { address: Ipv6Addr::LOCALHOST, outside, leaves: false })]), ..Reaches::default() };
+        let mut answers = Answers::default();
+        let mut say = |name: &Host, last: u8| {
+            let all: Vec<Ipv4Addr> = (0..40).map(|n| Ipv4Addr::new(9, 9, last, n)).collect();
+            let found = answers.looked_up(&reaches, instance, name, &all, LONGEST);
+            answers.note(instance, name, &found);
+            (answers.0.len(), found.may.len(), found.new.len(), found.gone.first().copied())
+        };
+        assert_eq!(say(&name, 0), (16, 16, 16, None));
+        assert_eq!(say(&name, 0), (16, 16, 0, None));
+        assert_eq!(say(&name, 1), (32, 16, 16, None));
+        for n in 2..9 {
+            assert_eq!(say(&name, n), (32, 16, 16, Some((Ipv4Addr::new(9, 9, n - 2, 0), port))));
+        }
+        assert_eq!(say(&"b.test".parse().expect("a name"), 9), (32, 0, 0, None));
     }
 }

@@ -194,7 +194,7 @@ impl Registry {
                 RegistryAuth::Basic(user.clone(), password.to_owned())
             }
         };
-        let reach = Reach::default();
+        let reach = Reach::new(order.private);
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .dns_resolver(Arc::new(reach.clone()))
@@ -429,7 +429,7 @@ async fn exchange(
         let host = first.host_str().unwrap_or_default();
         return Err(fault(
             Reason::ImageUnreachable,
-            &format!("{host}: nothing may be fetched from there"),
+            &format!("{host}: {}", reach.why()),
         ));
     }
     let mut headers = parts.headers;

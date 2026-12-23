@@ -198,11 +198,6 @@ impl<const N: usize> Keeper<N> {
         Ok(())
     }
 
-    /// Whether the program is one that an earlier agent started.
-    pub fn is_earlier(&self) -> bool {
-        self.child.is_none() && group::is_populated(self.program.group)
-    }
-
     pub fn is_connected(&self, socket: usize) -> bool {
         self.links[socket].is_some()
     }

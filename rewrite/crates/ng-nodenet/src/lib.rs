@@ -48,6 +48,9 @@ pub struct NetPlan {
     pub outside: Vec<Out>,
     /// What names were looked up as, for as long as each answer still holds.
     pub opened: Vec<Opened>,
+    /// The agent holds port 53 of the node's address for its resolver. If not, whatever else of the
+    /// machine listens there is as closed to instances as all of the node is.
+    pub resolves: bool,
     /// The platform's own programs on this node. None: the node is to run nothing, and with the last
     /// execution all of the network goes.
     pub programs: Option<Programs>,
@@ -99,6 +102,7 @@ pub struct Programs {
 pub struct Attached {
     pub exec: ExecId,
     pub instance: Id,
+    pub tenant: Id,
     /// No other execution here has it. It is the same for as long as the execution is, since the
     /// connections that it marks outlive the agent.
     pub number: NonZeroU16,
@@ -382,9 +386,10 @@ fn pass(want: &NetPlan, fresh: bool, keep: &Path, lock: &File) -> Result<NetStat
 }
 
 /// Lets an instance's executions connect to an address that a name it declares was just looked up as,
-/// and moves no other rule. What was opened belongs in the next [`NetPlan`], with the time it has left.
-pub fn open(executions: &[ExecId], to: &[(Ipv4Addr, NonZeroU16)], within: Duration, lock: &File) -> Result<(), Fault> {
-    rules::open(executions, to, within, lock)
+/// takes from them what was opened for an older answer, and moves no other rule. What was opened
+/// belongs in the next [`NetPlan`], with the time it has left.
+pub fn open(executions: &[ExecId], to: &[(Ipv4Addr, NonZeroU16)], within: Duration, gone: &[(Ipv4Addr, NonZeroU16)], lock: &File) -> Result<(), Fault> {
+    rules::open(executions, to, within, gone, lock)
 }
 
 /// Whether an instance may be told that a name is at this address: one on the internet, or one that it

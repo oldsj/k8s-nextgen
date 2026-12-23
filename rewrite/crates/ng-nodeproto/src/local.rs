@@ -142,6 +142,8 @@ wire! {
     /// The order to a fetcher, its only input.
     pub struct ToFetch {
         pub image: Image,
+        /// As in [`Instance`](crate::v1::Instance).
+        pub private: bool,
         pub arch: Arch,
         /// Never for `build`, which reads what an image's author wrote.
         pub login: Option<Login>,

@@ -5,6 +5,7 @@ use crate::bulk::Bulk;
 use crate::identity::Network;
 use crate::images::Images;
 use crate::reach::{self, Answers, Reaches};
+use crate::resolver::Resolver;
 use crate::secrets::Secrets;
 use crate::volumes::Volumes;
 use crate::wake::Waker;
@@ -81,6 +82,8 @@ struct Net {
     reaches: Reaches,
     answers: Answers,
     servers: Vec<SocketAddr>,
+    /// The port that instances ask names on is the resolver's.
+    resolves: bool,
     /// It is so: the last call put it in place.
     holds: bool,
     /// The hosts file of each execution that runs, as it was last written.
@@ -101,7 +104,7 @@ pub fn number(range: UserRange) -> NonZeroU16 {
 /// The place in the network of an execution of this instance.
 pub fn attached(exec: ExecId, of: &Instance, range: UserRange, receives: bool) -> Attached {
     let relayed = of.ports.iter().filter(|p| p.ipv4).map(|p| p.port).collect();
-    Attached { exec, instance: of.id, number: number(range), address: of.address, receives, relayed }
+    Attached { exec, instance: of.id, tenant: of.tenant, number: number(range), address: of.address, receives, relayed }
 }
 
 /// The node's address, and the executions with a port that is relayed.
@@ -151,6 +154,8 @@ impl Node {
             reaches: Reaches::load(&dirs),
             answers: Answers::load(&dirs),
             servers: reach::servers(),
+            // One that an earlier agent started has it, and answers on.
+            resolves: Resolver::runs(),
             holds: false,
             hosts: BTreeMap::new(),
         });
@@ -376,7 +381,7 @@ impl Node {
         let Some(n) = net.network else { return Err(Fault::internal("the node has no address yet")) };
         net.reaches.sweep(&net.running());
         let executions = net.executions.values().cloned().collect();
-        let mut plan = NetPlan { address: n.address, prefix: n.prefix, executions, calls: Vec::new(), outside: Vec::new(), opened: Vec::new(), programs: None };
+        let mut plan = NetPlan { address: n.address, prefix: n.prefix, executions, calls: Vec::new(), outside: Vec::new(), opened: Vec::new(), resolves: net.resolves, programs: None };
         net.reaches.plan(&mut plan, &net.servers);
         net.answers.sweep(&net.reaches, &self.dirs).map_err(|e| Fault::internal(&format!("what is open is not written down: {e}")))?;
         net.answers.plan(&mut plan);
@@ -491,19 +496,31 @@ impl Node {
         true
     }
 
+    /// Whether port 53 of the node's address is held for the resolver. The rules follow.
+    pub fn resolves(&self, is: bool) -> Result<(), Fault> {
+        {
+            let mut net = lock(&self.net);
+            if net.resolves == is {
+                return Ok(());
+            }
+            (net.resolves, net.holds) = (is, false);
+        }
+        self.settle()
+    }
+
     /// A name was looked up for an instance. Those of its addresses that it may be told, each open to
     /// it by now.
     pub fn open(&self, instance: Id, name: &Host, addresses: &[Ipv4Addr], holds: Duration) -> Result<Vec<Ipv4Addr>, Fault> {
         let mut net = lock(&self.net);
-        let (may, new, within) = net.answers.looked_up(&net.reaches, instance, name, addresses, holds);
-        if !new.is_empty() {
+        let found = net.answers.looked_up(&net.reaches, instance, name, addresses, holds);
+        if !found.new.is_empty() {
             let executions: Vec<ExecId> = net.executions.values().filter(|a| a.instance == instance).map(|a| a.exec).collect();
-            ng_nodenet::open(&executions, &new, within, &self.lock)?;
-            if let Err(e) = net.answers.opened(instance, name, &new, within, &self.dirs) {
+            ng_nodenet::open(&executions, &found.new, found.within, &found.gone, &self.lock)?;
+            if let Err(e) = net.answers.opened(instance, name, &found, &self.dirs) {
                 eprintln!("ng-agent: what is open is not written down: {e}");
             }
         }
-        Ok(may)
+        Ok(found.may)
     }
 
     /// A place in the network for an execution, which has its range. `receives`: what is sent to its

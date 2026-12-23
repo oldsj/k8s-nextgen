@@ -82,7 +82,8 @@ pub struct Made {
     pub left_out: Vec<LeftOut>,
     /// Every row it read, or looked for by its identity. The root is among them unsaid.
     pub from: BTreeSet<Id>,
-    /// What it would have read by its name, had it been there.
+    /// What it would have read by its name, had it been there. No name: every object of that kind in
+    /// that tenant, there or not.
     pub waits: BTreeSet<Named>,
     /// It lacks something that the store does not hold, so no change says when that is there. It is
     /// made again with whatever changes next: the diagnosis that such a thing has ends with a change.
@@ -179,7 +180,8 @@ impl Set {
             let Some(row) = (if of.is_empty() { None } else { on.object(*id)? }) else { continue };
             let leads: BTreeSet<Id> = look.refers_to(*id, None)?.into_iter().chain(row.target).chain([*id]).collect();
             let named = Named { tenant: row.tenant, kind: row.kind.clone(), name: row.name.clone() };
-            let rest = leads.iter().filter_map(|to| self.from.get(to)).chain(self.waits.get(&named)).flatten();
+            let any = Named { name: String::new(), ..named.clone() };
+            let rest = leads.iter().filter_map(|to| self.from.get(to)).chain(self.waits.get(&named)).chain(self.waits.get(&any)).flatten();
             again.extend(rest.filter(|(n, _)| of.contains(n)));
             let root = |n: &usize| areas[*n].root() == kind && (leads.contains(&self.node) || self.parts.contains_key(&(*n, *id)));
             again.extend(of.iter().copied().filter(root).map(|n| (n, *id)));
@@ -485,6 +487,20 @@ mod tests {
         assert_eq!((values.get(&(pull, 2)), login, r.instance("page").await.int("generation")), (Some(&field("new")), with(2), 1));
         assert!(!set.hashes().contains_key(&ItemId::SecretVersion { secret: pull, version: 1 }));
 
+        // A node that delivers no secrets, as one of another release, is sent neither it nor its value.
+        let delivers = async |what: Json| {
+            let f = r.seen("node_facts", "one").await;
+            r.write("sessions", DecisionRow::Update { id: f.id, prev: f.rev, fields: fields(json!({"delivers": what})) }).await;
+        };
+        delivers(json!([])).await;
+        assert!(follow(&mut set).await);
+        assert_eq!(sent(&mut set).2, None);
+        assert!(!set.hashes().keys().any(|id| matches!(id, ItemId::SecretVersion { .. })), "{:?}", set.hashes());
+        assert!(set.left_out().iter().any(|l| l.item == ItemId::Instance(i.id) && l.why.contains("the login of its registry")), "{:?}", set.left_out());
+        delivers(json!(["secrets"])).await;
+        assert!(follow(&mut set).await);
+        assert_eq!(sent(&mut set).2, with(2));
+
         // Nothing is placed anew while the node is silent, and what it runs is of the old image.
         r.control.gone(one, SESSION);
         r.apply(json!([page("b.example/page:1", "b")])).await;
@@ -498,6 +514,44 @@ mod tests {
         assert_eq!(set.hashes().into_keys().collect::<Vec<_>>(), [ItemId::Instance(i.id)]);
         let left: Vec<_> = set.left_out().into_iter().map(|l| (l.object, l.item)).collect();
         assert_eq!(left, [(db, ItemId::SecretVersion { secret: db, version: 1 })]);
+    }
+
+    /// The root says which registries may be at a private address. What it says later reaches the
+    /// images that its registries are at, and it alone says so: no tenant's own registry does.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_private_registry_is_the_roots_to_list() {
+        let r = Rig::new("listed").await;
+        let one = r.node("one", 2 << 30, json!(["secrets"])).await;
+        let registry = |name: &str, address: &str| json!({"op": "put", "kind": "registry", "name": name, "fields": {"address": address}});
+        r.apply(json!([{"op": "put", "kind": "tenant", "name": "home", "fields": {"memory": "1Gi"}}])).await;
+        let page = json!([registry("mine", "nas.example/team"), workload("page", json!({"image": "nas.example/team/page:1", "registry": "mine"}))]);
+        let body = json!({"tenant": "root/home", "changeset": {"changes": page}}).to_string();
+        let (status, answer) = r.admission.apply(&r.token, body.as_bytes()).await;
+        assert_eq!(status, 200, "{answer}");
+        for _ in 0..100 {
+            if !r.control.read(|look| look.placed_on(one)).await.expect("a read").is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let follow = async |set: &mut Set| r.control.read(|look| set.follow(look)).await.expect("a read");
+        let sent = |set: &mut Set| set.take_items().into_iter().map(|i| if let Item::Instance(i) = i { (i.tenant, i.private, i.login) } else { panic!("{i:?}") }).collect::<Vec<_>>();
+        let home = r.seen("tenant", "home").await.id;
+        let mut set = r.set(one).await;
+        assert_eq!(sent(&mut set), [(home, false, None)]);
+
+        r.apply(json!([registry("beside", "nas.example/teams"), registry("other", "nas.example:5000")])).await;
+        assert!(follow(&mut set).await);
+        assert_eq!(sent(&mut set), [(home, false, None)]);
+        r.apply(json!([registry("nas", "nas.example")])).await;
+        assert!(follow(&mut set).await);
+        assert_eq!(sent(&mut set), [(home, true, None)]);
+        // Another object of the root makes nothing again.
+        r.apply(json!([workload("another", json!({"memory": "64Gi"}))])).await;
+        assert!(!follow(&mut set).await);
+        r.apply(json!([{"op": "delete", "kind": "registry", "name": "nas"}])).await;
+        assert!(follow(&mut set).await);
+        assert_eq!(sent(&mut set), [(home, false, None)]);
     }
 
     /// What is called may be declared after its caller runs, and nothing of the caller's changes

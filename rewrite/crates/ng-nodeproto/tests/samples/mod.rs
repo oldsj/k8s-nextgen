@@ -242,9 +242,11 @@ pub fn items() -> Vec<Item> {
     let plain = |n, image, user, lifecycle| {
         Instance {
             id: id(n),
+            tenant: id(2),
             workload: id(28),
             generation: 3,
             image,
+            private: false,
             login: None,
             command: vec!["sh".into(), "-c".into(), "echo caf\u{e9} \u{1f600}".into()],
             env: vec![Variable { name: "A".into(), value: "tab\there".into() }],

@@ -200,9 +200,11 @@ ImageForm one of
 
 Instance {
   id: 16 bytes in hex
+  tenant: 16 bytes in hex
   workload: 16 bytes in hex
   generation: u64
   image: Image
+  private: bool
   login: RegistryLogin or null
   command: [text]
   env: [Variable]

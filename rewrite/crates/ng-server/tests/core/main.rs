@@ -11,6 +11,7 @@ mod golden;
 mod people;
 mod rig;
 mod sealed;
+mod told;
 
 use ng_admission::{Admission, Decision, DecisionRow, Refused};
 use ng_authz::Catalog;
@@ -590,7 +591,7 @@ async fn the_largest_instance_fits_a_frame() {
     let user = json!({"uid": wide, "gid": wide});
     let file = |under: &str, n| json!({"File": {"path": path(under, n), "mode": 0o444, "owner": wide}});
     let item = json!({"Instance": {
-        "id": id, "workload": id, "generation": u64::MAX, "image": {"Oci": {"repository": image, "at": {"Tag": "latest"}}},
+        "id": id, "tenant": id, "workload": id, "generation": u64::MAX, "image": {"Oci": {"repository": image, "at": {"Tag": "latest"}}}, "private": false,
         "login": {"user": "u".repeat(255), "secret": id, "version": i64::MAX, "field": "f".repeat(63)},
         "command": asked["command"], "env": some(4096, &|n| json!({"name": format!("V{n:04}"), "value": ""})), "user": user,
         "ports": asked["ports"], "memory": u64::MAX, "limit": u64::MAX, "root_bytes": u64::MAX, "scratch": asked["scratch"],

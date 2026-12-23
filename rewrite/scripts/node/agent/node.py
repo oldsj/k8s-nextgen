@@ -65,9 +65,10 @@ def left():
 
 
 class Node:
-    def __init__(self, programs, runsc=None, images=None):
+    def __init__(self, programs, runsc=None, images=None, disk=None):
         """`programs` holds ng-agent, ng-standin, ng-super and, for a script that needs them, ng-fetch,
-        ng-edge and mkfs.erofs. `images`: a folder to keep fetched images in between runs."""
+        ng-edge and mkfs.erofs. `images`: a folder to keep fetched images in between runs. `disk`: the
+        MiB of a filesystem of its own for the state."""
         if os.geteuid() != 0:
             sys.exit("it needs root")
         if os.path.exists(W) or os.path.exists(RUN) or left():
@@ -78,16 +79,21 @@ class Node:
         os.makedirs(RUN, 0o700)
         for folder in (STATE, W + "/files"):
             os.mkdir(folder, 0o700)
+        if disk:
+            with open(W + "/disk", "wb") as f:
+                f.truncate(disk * MB)
+            # Nothing is kept for root, as on a filesystem that knows no such thing.
+            subprocess.run(["mkfs.ext4", "-q", "-m0", W + "/disk"], check=True)
+            subprocess.run(["mount", "-o", "loop", W + "/disk", STATE], check=True)
         os.mkdir(PROGRAMS, 0o755)
         if images:
             os.makedirs(images, 0o700, exist_ok=True)
             os.symlink(images, STATE + "/images")
-        else:
-            os.mkdir(STATE + "/images", 0o700)
         for name in ("ng-super", "ng-fetch", "ng-edge", "mkfs.erofs"):
             if os.path.exists(f"{programs}/{name}"):
                 shutil.copy(f"{programs}/{name}", PROGRAMS)
         self.programs, self.agent, self.items = programs, None, {}
+        self.held = []  # open folders and processes of the script that keep something from being given back
         self.reports, self.ends, self.outputs, self.said = 0, [], {}, collections.Counter()
         self.report = {"executions": [], "applied": None, "gateways": [], "signed_out": []}
         self.changed = threading.Condition()
@@ -117,6 +123,15 @@ class Node:
     def kill_agent(self):
         self.agent.kill()
         self.agent.wait()
+
+    def program(self, name, text):
+        """Puts a script in the place of a program of the bundle: what that does once it is taken over."""
+        path = f"{PROGRAMS}/{name}"
+        if os.path.exists(path):
+            os.remove(path)
+        with open(path, "w") as f:
+            f.write(text)
+        os.chmod(path, 0o755)
 
     def _hear(self):
         for line in self.standin.stdout:
@@ -232,7 +247,7 @@ class Node:
 
     def image(self, folder, **config):
         """Puts an image that is this folder on the node, as if it had been fetched. Its digest."""
-        name = f"{W}/new.erofs"
+        name = f"{STATE}/new.erofs"
         subprocess.run(["mkfs.erofs", "--quiet", "--all-root", name, folder], check=True, stdout=subprocess.DEVNULL)
         with open(name, "rb") as f:
             digest = hashlib.sha256(f.read()).hexdigest()
@@ -244,7 +259,18 @@ class Node:
             json.dump(words, f, separators=(",", ":"))
         return digest
 
+    def let_go(self):
+        while self.held:
+            it = self.held.pop()
+            if isinstance(it, int):
+                os.close(it)
+            elif it.poll() is None:
+                run("pkill", "-KILL", "-P", it.pid)
+                it.kill()
+                it.wait()
+
     def clean(self):
+        self.let_go()
         for p in (self.agent, getattr(self, "standin", None)):
             if p and p.poll() is None:
                 p.kill()
@@ -267,8 +293,10 @@ class Node:
             run("ip", "netns", "del", os.path.basename(n))
         run("ip", "link", "del", "nextgen0")
         run("nft", "delete", "table", "inet", "nextgen")
-        shutil.rmtree(RUN, ignore_errors=True)
-        shutil.rmtree(W, ignore_errors=True)
+        # Not by Python, which gives up on a folder some thousand levels deep.
+        run("rm", "-rf", "--one-file-system", RUN, W)
+        if os.path.exists(W) or os.path.exists(RUN):
+            print(f"left: {W} or {RUN}", file=sys.stderr)
         try:
             os.rmdir(SLICE)
         except OSError:

@@ -20,7 +20,10 @@
 #      waits, also when the agent was started meanwhile; a job that ended with 0 does not; secrets and
 #      declared files are there; every end is told afterwards;
 #   5. the agent killed while a tool of its runs: the next one does nothing beside it; a supervisor
-#      killed at any time of a start; a gVisor that does not answer.
+#      killed at any time of a start; a gVisor that does not answer;
+#   6. an execution of which something cannot be given back, ended or never started: it keeps its user
+#      range, nothing of its instance starts beside it, and the node's others go on, over an agent that
+#      starts too. An agent that waits for a tool of the one before says for which.
 #
 # Ends LIFE PASS or LIFE FAIL.
 set -euo pipefail

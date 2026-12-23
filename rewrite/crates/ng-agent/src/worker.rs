@@ -11,6 +11,10 @@
 //! **What ends** is started again as another generation, which the control plane decides. A node
 //! with no session for 30 s does it itself: the same generation, as a new execution, after the wait
 //! the control plane would have made (ADR 0033).
+//!
+//! **What cannot be given back.** Something of an execution may stay after it: a mount that is in use,
+//! a process the kernel cannot end. The execution keeps its user range, and nothing of its instance
+//! starts, until a later try has removed all of it. The node's other instances go on.
 
 use crate::identity::fresh;
 use crate::images::{Hold, Ready};
@@ -42,6 +46,8 @@ const LOOK_WHEN_READY: Duration = Duration::from_secs(5);
 /// Between two tries of a start that failed: doubling from the first to the second.
 const AGAIN_FIRST: Duration = Duration::from_secs(1);
 const AGAIN_LAST: Duration = Duration::from_secs(60);
+/// The longest between two tries to give back what an execution has left.
+const LEFT_LAST: Duration = Duration::from_secs(10);
 /// Between two tries to ask one to end that is only being started.
 const ASK_EACH: Duration = Duration::from_millis(20);
 /// The waits after ends in a row, and how long one must have been ready to begin a new row: those of
@@ -135,6 +141,16 @@ struct Over {
     lasted: bool,
 }
 
+/// An execution that is over, or has to be, and of which something is still on the machine.
+struct Left {
+    id: ExecId,
+    /// It ran, and its end is not told yet. None: it did not start, or cannot be read.
+    ran: Option<Running>,
+    /// When to try again, and the wait after that.
+    at: Instant,
+    pause: Duration,
+}
+
 /// Something that an execution needs and that may still be on its way.
 enum Need<T> {
     Waiting(Receiver<Result<T, Fault>>),
@@ -215,6 +231,8 @@ struct Worker {
     /// At most two, the older generation first.
     running: Vec<Running>,
     next: Next,
+    /// While there is one, nothing starts.
+    left: Vec<Left>,
     /// Every execution of this instance that has a record and has ended, oldest first.
     over: Vec<Over>,
     /// The manifest of the newest generation here. One whose image is a tag is started again from the
@@ -222,11 +240,18 @@ struct Worker {
     image: Option<(u64, Hash, Hold)>,
 }
 
-/// Starts the worker of an instance, with what was found on the machine of it.
-pub fn start(instance: Id, node: Arc<Node>, stores: Arc<Stores>, found: Vec<Found>) -> Result<Handle, String> {
+/// Starts the worker of an instance, with what was found on the machine of it: also what was set aside,
+/// with its generation and why.
+pub fn start(
+    instance: Id,
+    node: Arc<Node>,
+    stores: Arc<Stores>,
+    found: Vec<Found>,
+    aside: Vec<(ExecId, u64, String)>,
+) -> Result<Handle, String> {
     let (orders, inbox) = channel();
     let waker = Waker::new()?;
-    if !found.is_empty() {
+    if !found.is_empty() || !aside.is_empty() {
         node.will_look(instance);
     }
     let mut w = Worker {
@@ -238,10 +263,15 @@ pub fn start(instance: Id, node: Arc<Node>, stores: Arc<Stores>, found: Vec<Foun
         recorded: None,
         running: Vec::new(),
         next: Next::Nothing,
+        left: Vec::new(),
         over: Vec::new(),
         image: None,
     };
     let run = move || {
+        for (id, generation, why) in aside {
+            w.node.show(id, instance, generation, None, Now::Failed(Fault::internal(&why)));
+            w.left.push(Left { id, ran: None, at: Instant::now() + AGAIN_FIRST, pause: AGAIN_FIRST });
+        }
         w.take_back(found);
         w.run(&inbox);
     };
@@ -381,9 +411,12 @@ impl Worker {
             }
         }
 
-        self.prepare(want.as_ref(), told, &mut next);
+        self.give_back(&mut next);
+        if self.left.is_empty() {
+            self.prepare(want.as_ref(), told, &mut next);
+        }
 
-        let whole = matches!(&self.next, Next::Coming(c) if c.whole);
+        let whole = self.left.is_empty() && matches!(&self.next, Next::Coming(c) if c.whole);
         let answers = |g: u64| self.running.iter().any(|r| r.asked.generation == g && r.ready && r.receives);
         let gives_way = match &want {
             None => told,
@@ -433,7 +466,12 @@ impl Worker {
         }
         let Some(w) = want else { return };
         match &self.next {
-            Next::Coming(_) => self.go_on(w),
+            Next::Coming(_) => {
+                self.go_on(w);
+                if let Next::Failed { at, .. } = &self.next {
+                    sooner(next, *at);
+                }
+            }
             Next::Failed { at, .. } if *at > Instant::now() => sooner(next, *at),
             Next::Failed { .. } | Next::Nothing => {
                 if self.running.iter().all(|r| r.asked.generation != w.generation) {
@@ -553,11 +591,8 @@ impl Worker {
                 self.recorded = Some(w);
             }
             Err(fault) => {
-                if let Err(e) = self.node.detach(id) {
-                    self.say(&format!("its network was not removed: {e:?}"));
-                }
-                self.node.free_range(id);
                 self.failed(id, w.generation, pause, fault);
+                self.discard(id, AGAIN_FIRST);
             }
         }
     }
@@ -699,9 +734,49 @@ impl Worker {
 
     // ---- What has ended. ----
 
+    /// Keeps an execution of which something is left, for another try after this time.
+    fn leave(&mut self, id: ExecId, ran: Option<Running>, pause: Duration) {
+        self.left.push(Left { id, ran, at: Instant::now() + pause, pause });
+    }
+
+    /// Tries again to give back what executions that are over have left.
+    fn give_back(&mut self, next: &mut Option<Instant>) {
+        for l in std::mem::take(&mut self.left) {
+            let pause = (l.pause * 2).min(LEFT_LAST);
+            match l.ran {
+                ran if l.at > Instant::now() => self.left.push(Left { ran, ..l }),
+                Some(r) => self.take_end(r, pause),
+                None => self.discard(l.id, pause),
+            }
+        }
+        for l in &self.left {
+            sooner(next, l.at);
+        }
+    }
+
+    /// Removes one that did not start or cannot be read, and gives back its network and its range. What
+    /// was to be a start stays on the board as the failure it is, until the next one.
+    fn discard(&mut self, id: ExecId, pause: Duration) {
+        let gone = ng_sandbox::discard(id, &self.node.dirs).and_then(|()| self.node.detach(id));
+        if let Err(e) = gone {
+            self.say(&format!("something of an execution that is over is left: {e:?}"));
+            self.leave(id, None, pause);
+            return;
+        }
+        self.node.free_range(id);
+        if !matches!(&self.next, Next::Failed { id: of, .. } if *of == id) {
+            self.node.unshow(id);
+        }
+    }
+
+    /// Its supervisor has gone.
+    fn has_ended(&mut self, r: Running) {
+        self.take_end(r, AGAIN_FIRST);
+    }
+
     /// Takes the end of an execution whose supervisor has gone, and gives back its network and its
     /// range.
-    fn has_ended(&mut self, r: Running) {
+    fn take_end(&mut self, r: Running, pause: Duration) {
         let end = loop {
             match ng_sandbox::ended(r.id, &self.node.dirs) {
                 Ok(Some(end)) => break Some(end),
@@ -713,7 +788,11 @@ impl Worker {
                 }
                 Err(fault) => {
                     self.say(&format!("its end cannot be taken: {fault:?}"));
-                    std::thread::sleep(AGAIN_FIRST);
+                    if pause == AGAIN_FIRST {
+                        self.node.show(r.id, self.instance, r.asked.generation, r.image, Now::Stopping);
+                    }
+                    self.leave(r.id, Some(r), pause);
+                    return;
                 }
             }
         };

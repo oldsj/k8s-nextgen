@@ -20,8 +20,8 @@
 #   5. secrets and declared files: whose they are inside, and that no value is on a disk, in a log or in
 #      an argument or environment on the node;
 #   6. the gateway's program: no privilege, started again when it ends, and gone with its gateway;
-#   7. `ng-fetch`, taken over: what it holds and reaches, and that it cannot pass its image off as
-#      another;
+#   7. `ng-fetch`, taken over: what it holds and reaches, that it writes in its own folder only, that it
+#      cannot pass its image off as another, and that no folders it leaves stop an agent;
 #   8. nothing is left.
 #
 # Ends ISOLATE PASS or ISOLATE FAIL. The one break: the user range taken out of the spec.

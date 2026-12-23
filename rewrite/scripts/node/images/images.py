@@ -114,7 +114,7 @@ def hostile():
         if took > 5:
             print(f"      {name}: {took:.0f} s")
     path, answer = built(layers.Image([layers.end(layers.entry(b"x", body=bytes(9 << 20)))], HERE), most=8 << 20)
-    check(reason(answer) == "Size", "9 MiB where 8 are allowed", answer)
+    check(reason(answer) == "NoRoom", "9 MiB where 8 are allowed", answer)
     # What a layer claims or repeats is not held in memory: these are larger than what there is.
     for name, layer in corpus.greedy_layers():
         path, answer = built(layers.Image([layer], HERE), memory="128M")
@@ -206,6 +206,12 @@ def lies(reg):
     here = f"registry.test:{PORT}/lies/x"
     path = folder("lies")
     check("Built" in both(path, order(f"{here}@sha256:{digest}"), **HOW), "the image, told truly")
+    whole = len(image.config) + sum(map(len, image.blobs))
+    for most, wants in (whole, "Pulled"), (whole - 1, "NoRoom"):
+        path = folder("lies")
+        answer = step("pull", path, order(f"{here}@sha256:{digest}", most=most), **HOW)
+        got = [n for n in os.listdir(path) if n in map(layers.sha, image.blobs)]
+        check(reason(answer) == wants and len(got) == (2 if wants == "Pulled" else 0), f"blobs of {whole} bytes where {most} are allowed", f"{answer} {got}")
 
     kinds = {"index": top, "manifest": image.manifest, "config": image.config, "layer 1": image.blobs[0], "layer 2": image.blobs[1]}
     for name, body in kinds.items():

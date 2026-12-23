@@ -1,8 +1,8 @@
 """See ../life.sh."""
-import os, shutil, sys, threading, time, urllib.request
+import json, os, shutil, subprocess, sys, threading, time, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from node import SLICE, STATE, W, Checks, Node, busybox_image, identity, left, machine, read, run  # noqa: E402
+from node import PROGRAMS, SLICE, STATE, W, Checks, Node, busybox_image, identity, left, machine, read, run  # noqa: E402
 
 RUNSC = os.environ.get("RUNSC", "/usr/local/bin/runsc")
 STUBBORN = "trap '' TERM; echo here; while :; do sleep 1; done"
@@ -176,7 +176,8 @@ def main():
     tools = ("ip", "nft", "mount", "mkfs.ext4")
     for tool in tools:
         with open(f"{slow}/{tool}", "w") as f:
-            f.write(f'#!/bin/sh\nof=$PPID\necho "$of in {tool}" >>{calls}\nsleep 0.2\n{shutil.which(tool)} "$@"\ns=$?\necho "$of out {tool}" >>{calls}\nexit $s\n')
+            # Its parent is `timeout`, and that one's the agent.
+            f.write(f'#!/bin/sh\nof=$(cut -d" " -f4 /proc/$PPID/stat)\necho "$of in {tool}" >>{calls}\nsleep 0.2\n{shutil.which(tool)} "$@"\ns=$?\necho "$of out {tool}" >>{calls}\nexit $s\n')
         os.chmod(f"{slow}/{tool}", 0o755)
     open(calls, "w").close()
     node.drop("service", "done", "failing", "crashing", "secret")
@@ -249,7 +250,78 @@ def main():
     end, took = gone("deaf", 30)
     ok.is_so(f"a gVisor that does not answer is ended all the same ({took:.1f} s)", took < 15, end["exit"])
 
-    print("6. what is left")
+    print("6. what cannot be given back")
+    # A folder held open here keeps an execution's filesystem mounted. A process that the kernel cannot end
+    # yet does the same.
+    hold = lambda e: node.held.append(os.open(f"{STATE}/x/{e}/f", os.O_RDONLY | os.O_DIRECTORY))
+    record = lambda e: read(f"{STATE}/x/{e}/record")
+    slot = lambda e: json.loads(record(e))["slot"]
+    of = lambda name: sorted(e for e in os.listdir(STATE + "/x") if identity(name) in record(e))
+    ended = start("ended", "exec sleep 1000000")
+    hold(ended)
+    with open(f"{SLICE}/i-{ended}/cgroup.kill", "w") as f:
+        f.write("1")
+    runsc = read(PROGRAMS + "/runsc")
+    node.program("runsc", f'''#!/bin/sh
+case " $* " in *" run --detach "*)
+    echo here >{W}/asked
+    while [ ! -e {W}/held ]; do sleep 0.05; done
+    exit 1;;
+esac
+exec {RUNSC} "$@"
+''')
+    node.put("failed", image, ["/bin/sh", "-c", "exec sleep 1000000"])
+    node.set()
+    node.until("no start is tried", lambda: read(W + "/asked"))
+    failed, = of("failed")
+    hold(failed)
+    open(W + "/held", "w").close()
+    node.until("a start that fails is no failure", lambda: node.failure("failed"))
+    node.program("runsc", runsc)
+    after = start("after", "exec sleep 1000000")
+    ok.is_so("another instance starts, with a range that neither of the two had", slot(after) not in (slot(ended), slot(failed)), [slot(e) for e in (ended, failed, after)])
+
+    def next_agent():
+        node.kill_agent()
+        reports = node.reports
+        node.start_agent()
+        node.until("the next agent does not report", lambda: node.reports > reports, 30)
+
+    os.mkdir(STATE + "/x/stray")
+    next_agent()
+    time.sleep(4)
+    ok.is_so("the next agent goes on with the rest", node.get("page") == "the last\n" and node.ready("after") == after, node.report["executions"])
+    ok.equal("nothing runs beside the two", (of("ended"), of("failed")), ([ended], [failed]))
+    ok.is_so("and it says which", failed in read(W + "/agent.log") and node.executions("ended") and node.executions("failed"), node.report["executions"])
+    with open(f"{STATE}/x/{failed}/record", "w") as f:
+        f.write("{}")
+    next_agent()
+    node.put("late", image, ["/bin/sh", "-c", "exec sleep 1000000"])
+    node.set()
+    fault = node.until("one starts beside an execution that may be its own", lambda: node.failure("late"))
+    ok.is_so("while one can be neither read nor removed, nothing new starts, and it says why", failed in str(fault["detail"]) and not of("late") and not of("failed"), fault)
+    ok.equal("what runs goes on", node.get("page"), "the last\n")
+    node.let_go()
+    end_of(ended, 90)
+    for name in ("failed", "late"):
+        node.until(f"{name} does not start once that is over", lambda: node.ready(name), 90)
+    ok.is_so("once all is given back, the end is told and the others start", not os.path.exists(f"{STATE}/x/{failed}") and "stray" in read(W + "/agent.log"))
+    os.rmdir(STATE + "/x/stray")
+
+    # A tool of an agent before that does not end.
+    node.kill_agent()
+    holder = subprocess.Popen(["flock", STATE + "/lock", "sleep", "600"])
+    node.held.append(holder)
+    time.sleep(0.2)
+    since = len(read(W + "/agent.log"))
+    node.start_agent()
+    node.until("an agent that waits does not say for what", lambda: f"sleep ({''.join(read(f'/proc/{holder.pid}/task/{holder.pid}/children').split())})" in read(W + "/agent.log")[since:], 10)
+    ok.is_so("an agent that waits for a tool of the one before names it", True)
+    node.let_go()
+    reports = node.reports
+    node.until("no session after it", lambda: node.reports > reports, 30)
+
+    print("7. what is left")
     node.items.clear()
     node.set()
     node.until("something is left", lambda: not left(), 40)

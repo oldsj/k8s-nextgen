@@ -33,18 +33,21 @@ use identity::Identity;
 use images::Images;
 use ng_model::Id;
 use ng_nodenet::Attached;
-use ng_sandbox::{Dirs, Found, Machine};
+use ng_nodeproto::v1::ExecId;
+use ng_sandbox::{Aside, Dirs, Found, Machine};
 // Its first call comes with volumes (B9).
 use ng_volume as _;
 use node::{Node, Stores};
 use rustix::fs::{FlockOperation, flock};
+use rustix::io::Errno;
 use rustix::process::{DumpableBehavior, set_dumpable_behavior};
 use secrets::Secrets;
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use wake::Waker;
 
 const USAGE: &str = "usage: ng-agent --state DIR --run DIR --programs DIR [--join FILE]";
@@ -66,19 +69,79 @@ fn parse() -> Result<(Dirs, Option<PathBuf>), String> {
     Ok((Dirs { state: need(state, "--state")?, run: need(run, "--run")?, programs: need(programs, "--programs")? }, join))
 }
 
+/// How long an agent waits for the state's lock before it says so, and then each time.
+const SAID_AFTER: Duration = Duration::from_secs(2);
+const SAID_EACH: Duration = Duration::from_secs(10);
+
+/// One agent on a machine. Another waits here until the first has gone, and with it every tool that it
+/// had started and that still changes the machine: `mount`, `ip`, `nft` and `mkfs.ext4` hold this file
+/// too. They can write nothing in it, and each has a minute.
+fn only_one(state: &Path) -> Result<File, String> {
+    let path = state.join("lock");
+    let not = |e: &dyn std::fmt::Display| format!("the state's lock: {e}");
+    let lock = File::create(&path).and_then(|_| File::open(&path)).map_err(|e| not(&e))?;
+    let mut say_at = Instant::now() + SAID_AFTER;
+    loop {
+        match flock(&lock, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => return Ok(lock),
+            Err(Errno::WOULDBLOCK) => {}
+            Err(e) => return Err(not(&e)),
+        }
+        if say_at <= Instant::now() {
+            eprintln!("ng-agent: waits for {}, which is open in {}", path.display(), open_in(&path));
+            say_at = Instant::now() + SAID_EACH;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The other processes that have this file open, for a person.
+fn open_in(path: &Path) -> String {
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let all = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+    let other = all.filter_map(|p| p.file_name().to_str()?.parse::<u32>().ok()).filter(|p| *p != std::process::id());
+    // By the links' own words: to follow one could wait for a disk that does not answer.
+    let has_it = |p: &u32| {
+        let files = std::fs::read_dir(format!("/proc/{p}/fd")).into_iter().flatten().flatten();
+        files.filter_map(|f| std::fs::read_link(f.path()).ok()).any(|to| to == path)
+    };
+    let name = |p| format!("{} ({p})", std::fs::read_to_string(format!("/proc/{p}/comm")).unwrap_or_default().trim_end());
+    let found: Vec<String> = other.filter(has_it).map(name).collect();
+    if found.is_empty() { "no process that can be seen".to_owned() } else { found.join(", ") }
+}
+
+/// What the machine has of one instance.
+#[derive(Default)]
+struct Here {
+    found: Vec<Found>,
+    /// Those set aside, each with its generation and why.
+    aside: Vec<(ExecId, u64, String)>,
+}
+
 /// What the machine runs already, by instance.
-fn found(dirs: &Dirs) -> Result<BTreeMap<Id, Vec<Found>>, String> {
-    let mut by_instance: BTreeMap<Id, Vec<Found>> = BTreeMap::new();
+fn found(node: &Node) -> Result<BTreeMap<Id, Here>, String> {
+    let mut by_instance: BTreeMap<Id, Here> = BTreeMap::new();
     if cfg!(feature = "break-adopt") {
         return Ok(by_instance);
     }
-    let Machine { executions, unread } = ng_sandbox::found(dirs).map_err(|e| format!("{e:?}"))?;
+    let Machine { executions, unread, aside, strange } = ng_sandbox::found(&node.dirs).map_err(|e| format!("{e:?}"))?;
+    let hex = |id: ExecId| id.0.0.iter().map(|b| format!("{b:02x}")).collect::<String>();
     for (id, why) in unread {
-        let id: String = id.0.0.iter().map(|b| format!("{b:02x}")).collect();
-        eprintln!("ng-agent: execution {id} was stopped and its record removed, since this release cannot read it: {why}");
+        eprintln!("ng-agent: execution {} was stopped and its record removed, since this release cannot read it: {why}", hex(id));
+    }
+    for (name, why) in strange {
+        eprintln!("ng-agent: {name:?} stays among the executions, and is none: {why}");
     }
     for f in executions {
-        by_instance.entry(f.asked.id).or_default().push(f);
+        node.hold_range(f.id, Some(f.range));
+        by_instance.entry(f.asked.id).or_default().found.push(f);
+    }
+    for Aside { id, of, why } in aside {
+        eprintln!("ng-agent: execution {} is set aside: {why}", hex(id));
+        node.hold_range(id, of.map(|(_, _, range)| range));
+        // One that may be any instance's has a worker of its own, which removes it.
+        let (instance, generation, _) = of.map_or((id.0, 0, None), |(i, g, r)| (i, g, Some(r)));
+        by_instance.entry(instance).or_default().aside.push((id, generation, why));
     }
     Ok(by_instance)
 }
@@ -93,12 +156,7 @@ fn run() -> Result<ExitCode, String> {
     set_dumpable_behavior(DumpableBehavior::NotDumpable).map_err(|e| format!("closing its memory to others: {e}"))?;
     let fault = |e| format!("{e:?}");
     ng_sandbox::make_folders(&dirs).map_err(fault)?;
-    // One agent on a machine. Another waits here until the first has gone, and with it every tool that
-    // it had started and that still changes the machine: `mount`, `ip`, `nft` and `mkfs.ext4` hold
-    // this file too. They can write nothing in it.
-    let lock = dirs.state.join("lock");
-    let only = File::create(&lock).and_then(|_| File::open(&lock)).map_err(|e| format!("the state's lock: {e}"))?;
-    flock(&only, FlockOperation::LockExclusive).map_err(|e| format!("the state's lock: {e}"))?;
+    let only = only_one(&dirs.state)?;
     let features: &[&str] = if cfg!(feature = "break-adopt") { &["break-adopt"] } else { &[] };
     let identity = Identity::open(&dirs.state, join.as_deref())?;
     println!("ng-agent: node {} of {}, features {features:?}", identity.node(), identity.server());
@@ -107,25 +165,22 @@ fn run() -> Result<ExitCode, String> {
 
     let (waker, edge_waker) = (Waker::new()?, Waker::new()?);
     let node = Arc::new(Node::new(dirs, only, identity.network(), waker.clone(), edge_waker.clone()));
-    let found = found(&node.dirs)?;
+    let found = found(&node)?;
     let stores = Arc::new(Stores {
         images: Arc::new(Images::new(&node.dirs).map_err(|e| format!("the images: {e}"))?),
         bulk: Bulk::new(&node.dirs)?,
         secrets: Secrets::new(&node.dirs).map_err(|e| format!("the secrets: {e}"))?,
     });
     // Until a set comes, the node goes by the records.
-    node.asks(found.iter().filter_map(|(id, all)| Some((*id, worker::recorded(all)?.generation))).collect());
-    for f in found.values().flatten() {
-        node.hold_range(f.id, f.range);
-    }
-    let live = found.values().flat_map(|all| {
-        let receiver = worker::receiver(all);
-        all.iter().filter(|f| f.running.is_some()).map(move |f| (f, receiver == Some(f.id)))
+    node.asks(found.iter().filter_map(|(id, here)| Some((*id, worker::recorded(&here.found)?.generation))).collect());
+    let live = found.values().flat_map(|here| {
+        let receiver = worker::receiver(&here.found);
+        here.found.iter().filter(|f| f.running.is_some()).map(move |f| (f, receiver == Some(f.id)))
     });
     node.take_back(live.map(|(f, receives)| Attached { exec: f.id, instance: f.asked.id, address: f.asked.address, receives })).map_err(fault)?;
     let mut workers = BTreeMap::new();
-    for (instance, executions) in found {
-        workers.insert(instance, worker::start(instance, Arc::clone(&node), Arc::clone(&stores), executions)?);
+    for (instance, here) in found {
+        workers.insert(instance, worker::start(instance, Arc::clone(&node), Arc::clone(&stores), here.found, here.aside)?);
     }
     let edge = Edge::start(Arc::clone(&node), edge_waker)?;
     let refusal = link::Link::new(identity, node, stores, edge, waker, identity::fresh()?, boot, workers).run()?;

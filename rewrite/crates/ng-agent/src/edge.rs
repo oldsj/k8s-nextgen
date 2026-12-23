@@ -6,7 +6,7 @@
 //! work: it cannot open the ports a second time, sends what to serve without sockets, and the
 //! program goes on with those it has.
 
-use crate::confined::{Confined, EDGE, folder};
+use crate::confined::{Confined, EDGE, folder, remove};
 use crate::node::Node;
 use crate::wake::Waker;
 use ng_model::Id;
@@ -18,12 +18,12 @@ use rustix::event::PollFlags;
 use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, ErrorKind, IoSlice, Read, Write};
+use std::io::{self, IoSlice, Read, Write};
 use std::mem::MaybeUninit;
 use std::net::{IpAddr, TcpListener};
 use std::num::NonZeroU32;
 use std::os::fd::AsFd;
-use std::os::unix::fs::chown;
+use std::os::unix::fs::lchown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
@@ -180,10 +180,7 @@ impl Keeper {
         if let Some(mut child) = self.child.take() {
             child.wait().map_err(words)?;
         }
-        match fs::remove_dir_all(self.folder()) {
-            Err(e) if e.kind() != ErrorKind::NotFound => return Err(words(e)),
-            Ok(()) | Err(_) => {}
-        }
+        remove(&self.folder()).map_err(words)?;
         if !std::mem::take(&mut self.said).is_empty() {
             self.node.gateway_says(Vec::new(), Vec::new());
         }
@@ -202,7 +199,7 @@ impl Keeper {
             let path = at.join(SOCKET);
             let _ = fs::remove_file(&path);
             let listener = UnixListener::bind(&path).map_err(|e| format!("its socket: {e}"))?;
-            chown(&path, Some(EDGE), Some(EDGE)).map_err(|e| format!("its socket's owner: {e}"))?;
+            lchown(&path, Some(EDGE), Some(EDGE)).map_err(|e| format!("its socket's owner: {e}"))?;
             self.listener = Some(listener);
         }
         if let Some(child) = &mut self.child
@@ -239,6 +236,7 @@ impl Keeper {
             files: FILES,
             ends_first: false,
             network: true,
+            apart: None,
         };
         // By a path in the folder it stands in: it can enter none above.
         let mut command = how.command(&self.node.dirs.programs, "ng-edge", &["gateway", "--socket", SOCKET])?;

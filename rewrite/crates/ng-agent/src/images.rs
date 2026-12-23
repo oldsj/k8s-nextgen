@@ -8,22 +8,24 @@
 //!
 //! **Which image goes.** One goes only when the disk has less room than asked for, or less than a
 //! tenth of it: first the one that was used longest ago. None goes that an execution here was
-//! started from or is about to be, or that the set in force names.
+//! started from or is about to be, or that the set in force names. With nothing left to remove, half
+//! of that tenth may be taken: a small image still starts. The rest is the disk's floor, which
+//! executions keep to as well, and under which every fetcher is ended.
 
-use crate::confined::{Confined, fetcher, folder};
+use crate::confined::{Confined, fetcher, folder, remove};
 use crate::wake::Waker;
 use ng_model::Hash;
 use ng_nodeproto::frame::{Decoder, MAX_FRAME, decode, encode};
 use ng_nodeproto::local::{Built, FromFetch, ToFetch};
 use ng_nodeproto::v1::{Arch, At, Fault, Image, Reason, Room};
-use ng_sandbox::{Dirs, group};
+use ng_sandbox::{Dirs, Disk, group};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{CWD, Mode, OFlags, openat};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::num::NonZeroU32;
-use std::os::unix::fs::{MetadataExt, PermissionsExt, fchown};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, fchown};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -42,8 +44,9 @@ const WEIGHT: NonZeroU32 = NonZeroU32::new(25).expect("not zero");
 /// The most one step may take. A slow registry and a large image take their time; both programs also
 /// have limits of their own, on processor time and on how slowly a blob may come.
 const STEP_WITHIN: Duration = Duration::from_secs(3600);
-/// This part of the disk stays free of images.
-const FREE_PART: u64 = 10;
+/// How often a step that runs is held against the room on the disk. All fetchers share it, and none is
+/// trusted to keep to its order.
+const LOOK: Duration = Duration::from_millis(100);
 
 /// An image that is here, and stays for as long as this does.
 #[derive(Clone)]
@@ -58,6 +61,13 @@ pub struct Ready {
 pub type Hold = Arc<()>;
 type Answer = Result<Ready, Fault>;
 type Waiter = (Sender<Answer>, Waker);
+
+/// An image that could go.
+struct Unused {
+    used: SystemTime,
+    words: PathBuf,
+    bytes: u64,
+}
 
 #[derive(Default)]
 struct Inner {
@@ -74,8 +84,8 @@ struct Inner {
 }
 
 pub struct Images {
+    dirs: Dirs,
     folder: PathBuf,
-    programs: PathBuf,
     inner: Mutex<Inner>,
 }
 
@@ -102,16 +112,21 @@ pub fn arch() -> Option<Arch> {
 impl Images {
     /// Ends the fetchers of an agent before this one, and removes what they had not finished.
     pub fn new(dirs: &Dirs) -> std::io::Result<Images> {
-        let images = Images { folder: dirs.state.join("images"), programs: dirs.programs.clone(), inner: Mutex::default() };
-        fs::create_dir_all(&images.folder)?;
+        let images = Images { dirs: dirs.clone(), folder: dirs.images(), inner: Mutex::default() };
         images.end()?;
         for entry in fs::read_dir(&images.folder)? {
             let path = entry?.path();
-            if path.is_dir() {
-                fs::remove_dir_all(&path)?;
+            let gone = if path.is_dir() {
+                remove(&path)
             } else if !path.with_extension("json").exists() {
                 // Its words come after the file itself.
-                fs::remove_file(&path)?;
+                fs::remove_file(&path)
+            } else {
+                Ok(())
+            };
+            // What stays takes room and is no image. It stops no agent.
+            if let Err(e) = gone {
+                eprintln!("ng-agent: {}: {e}", path.display());
             }
         }
         Ok(images)
@@ -217,13 +232,20 @@ impl Images {
                 inner.queue.remove(0)
             };
             let since = Instant::now();
-            let mut built = self.fetch(&image, slot);
+            let fetch = || {
+                let built = self.fetch(&image, slot);
+                // Before anything else goes for its room.
+                if let Err(e) = remove(&self.part(slot)) {
+                    eprintln!("ng-agent: {}: {e}", self.part(slot).display());
+                }
+                built
+            };
+            let mut built = fetch();
             if let Err(Fault { reason: Reason::NoRoom { of: Room::Disk, need, .. }, .. }) = &built
                 && self.make_room(*need).is_ok_and(|(_, removed)| removed)
             {
-                built = self.fetch(&image, slot);
+                built = fetch();
             }
-            let _ = fs::remove_dir_all(self.part(slot));
             match &built {
                 Ok((digest, b)) => eprintln!("ng-agent: image {}: {} bytes, fetched in {} ms", hex(*digest), b.bytes, since.elapsed().as_millis()),
                 Err(fault) => eprintln!("ng-agent: an image was not fetched: {fault:?}"),
@@ -256,6 +278,8 @@ impl Images {
         // By the declared digest, and always, also when `pull` names an image that is here: its word
         // alone does not make that one this one. `build` checks the chain from the digest again.
         *at = At::Digest(digest);
+        // What `pull` brought is on the disk by now.
+        (order.most, _) = self.make_room(0)?;
         let FromFetch::Built(built) = self.step("build", &order, slot, user)? else {
             return Err(Fault::internal("ng-fetch build answered something else"));
         };
@@ -279,12 +303,13 @@ impl Images {
             files: FILES,
             ends_first: true,
             network: step == "pull",
+            apart: Some(&self.dirs),
         };
         let order = encode(order).map_err(|e| failed("the order to ng-fetch", &e))?;
         let run = || {
             let mut child =
-                how.command(&self.programs, "ng-fetch", &[step])?.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-            let answer = talk(&mut child, &order, Instant::now() + STEP_WITHIN);
+                how.command(&self.dirs.programs, "ng-fetch", &[step])?.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+            let answer = talk(&mut child, &order, &self.folder);
             let events = fs::read_to_string(group::path(&group).join("memory.events")).unwrap_or_default();
             group::end(&group)?;
             let status = child.wait()?;
@@ -326,40 +351,41 @@ impl Images {
         f.set_permissions(fs::Permissions::from_mode(0o400))?;
         fs::rename(&from, self.file(digest))?;
         let new = self.folder.join("words.new");
-        let mut f = File::create(&new)?;
+        let mut f = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&new)?;
         f.write_all(&serde_json::to_vec(built)?)?;
         f.sync_all()?;
         fs::rename(&new, self.words(digest))?;
         File::open(&self.folder)?.sync_all()
     }
 
-    /// Removes images until so many bytes are free beside the part that stays free. How many more
-    /// an image may take then, and whether any went.
+    /// Removes images until so many bytes are free beside the part that stays free, or none if all of
+    /// them would not be enough. How many more an image may take then, and whether any went.
     pub fn make_room(&self, need: u64) -> Result<(u64, bool), Fault> {
         let mut inner = self.lock();
-        let mut removed = false;
-        loop {
-            let disk = rustix::fs::statvfs(&self.folder).map_err(|e| failed("the node's disk", &e))?;
-            let (free, stays) = (disk.f_bavail * disk.f_frsize, disk.f_blocks * disk.f_frsize / FREE_PART);
-            if free < need.saturating_add(stays) && self.remove_one(&mut inner).map_err(|e| failed("removing an image", &e))? {
-                removed = true;
-                continue;
-            }
-            // With nothing left to remove, half of the part that stays may go: a small image still
-            // starts, and the agent can still write its records.
-            let most = free.saturating_sub(stays / 2);
-            if most == 0 {
-                return Err(Fault { reason: Reason::NoRoom { of: Room::Disk, need: need.max(stays / 2), free }, detail: None });
-            }
-            return Ok((most, removed));
+        let look = || Disk::of(&self.folder).map_err(|e| failed("the node's disk", &e));
+        let mut unused = self.unused(&mut inner).map_err(|e| failed("the images", &e))?;
+        let (mut disk, all) = (look()?, unused.iter().map(|u| u.bytes).sum::<u64>());
+        // Not for one that would not fit then either: whoever makes an image says what it needs.
+        if disk.free.saturating_add(all) < need.saturating_add(disk.floor) {
+            disk.has(need)?;
         }
+        let mut removed = false;
+        while disk.free < need.saturating_add(2 * disk.floor)
+            && let Some(Unused { words, .. }) = unused.pop()
+        {
+            Self::remove_one(&words).map_err(|e| failed("removing an image", &e))?;
+            removed = true;
+            disk = look()?;
+        }
+        disk.has(1).or_else(|_| disk.has(need.max(1)))?;
+        Ok((disk.free - disk.floor, removed))
     }
 
-    /// Removes the image that was used longest ago. False: every one is in use or named.
-    fn remove_one(&self, inner: &mut Inner) -> std::io::Result<bool> {
+    /// The images that are neither in use nor named, the one used longest ago last.
+    fn unused(&self, inner: &mut Inner) -> std::io::Result<Vec<Unused>> {
         inner.held.retain(|_, h| h.strong_count() > 0);
         let named: BTreeSet<PathBuf> = inner.named.iter().map(|d| self.words(*d)).collect();
-        let mut oldest: Option<(SystemTime, PathBuf)> = None;
+        let mut all = Vec::new();
         for entry in fs::read_dir(&self.folder)? {
             let words = entry?.path();
             if words.extension().is_none_or(|e| e != "json") || named.contains(&words) {
@@ -368,22 +394,29 @@ impl Images {
             // One that cannot be read is of no use to anyone.
             let built = serde_json::from_slice::<Built>(&fs::read(&words)?).ok();
             let used = if built.is_some() { fs::metadata(&words)?.modified()? } else { SystemTime::UNIX_EPOCH };
-            if built.is_none_or(|b| !inner.held.contains_key(&b.manifest)) && oldest.as_ref().is_none_or(|(then, _)| used < *then) {
-                oldest = Some((used, words));
+            if built.is_none_or(|b| !inner.held.contains_key(&b.manifest)) {
+                let bytes = fs::metadata(words.with_extension("erofs")).map_or(0, |m| m.blocks() * 512);
+                all.push(Unused { used, words, bytes });
             }
         }
-        let Some((_, words)) = oldest else { return Ok(false) };
+        all.sort_by_key(|u| std::cmp::Reverse(u.used));
+        Ok(all)
+    }
+
+    fn remove_one(words: &Path) -> std::io::Result<()> {
         eprintln!("ng-agent: the image {} goes: the disk needs its room, and nothing uses it", words.display());
-        fs::remove_file(&words)?;
+        fs::remove_file(words)?;
         match fs::remove_file(words.with_extension("erofs")) {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
-            Ok(()) | Err(_) => Ok(true),
+            Ok(()) | Err(_) => Ok(()),
         }
     }
 }
 
-/// Gives `ng-fetch` its order and reads its one answer.
-fn talk(child: &mut std::process::Child, order: &[u8], until: Instant) -> Result<FromFetch, String> {
+/// Gives `ng-fetch` its order and reads its one answer. If the disk of this folder reaches its floor
+/// before that, the answer is that there is no room.
+fn talk(child: &mut std::process::Child, order: &[u8], disk: &Path) -> Result<FromFetch, String> {
+    let until = Instant::now() + STEP_WITHIN;
     let (Some(mut to), Some(mut from)) = (child.stdin.take(), child.stdout.take()) else { return Err("it has no pipes".to_owned()) };
     match to.write_all(order) {
         // One that ends before it has read all is heard below.
@@ -393,11 +426,16 @@ fn talk(child: &mut std::process::Child, order: &[u8], until: Instant) -> Result
     drop(to);
     let mut decoder = Decoder::new(MAX_FRAME);
     loop {
-        let left = until.saturating_duration_since(Instant::now());
-        let limit = Timespec { tv_sec: left.as_secs().cast_signed(), tv_nsec: left.subsec_nanos().into() };
+        if let Err(fault) = Disk::of(disk).map_err(|e| e.to_string())?.has(0) {
+            return Ok(FromFetch::Failed(fault));
+        }
+        if until <= Instant::now() {
+            return Err("it took too long".to_owned());
+        }
+        let limit = Timespec { tv_sec: 0, tv_nsec: LOOK.subsec_nanos().into() };
         match poll(&mut [PollFd::new(&from, PollFlags::IN)], Some(&limit)) {
-            Ok(0) => return Err("it took too long".to_owned()),
-            Ok(_) | Err(rustix::io::Errno::INTR) => {}
+            Ok(0) | Err(rustix::io::Errno::INTR) => continue,
+            Ok(_) => {}
             Err(e) => return Err(e.to_string()),
         }
         let n = from.read(decoder.space()).map_err(|e| e.to_string())?;

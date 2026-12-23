@@ -32,11 +32,11 @@ pub fn local(what: &str, e: &io::Error) -> Fault {
     Fault::internal(&format!("{what}: {e}"))
 }
 
-/// Fails when this folder's file system has less room than `need`.
-pub fn room(need: u64) -> Result<(), Fault> {
+/// Fails when `need` is more than `most`, or than this folder's file system has room for.
+pub fn room(need: u64, most: u64) -> Result<(), Fault> {
     let disk =
         rustix::fs::statvfs(".").map_err(|e| local("this folder's file system", &e.into()))?;
-    let free = disk.f_bavail.saturating_mul(disk.f_frsize);
+    let free = disk.f_bavail.saturating_mul(disk.f_frsize).min(most);
     if free < need {
         return Err(Fault {
             reason: Reason::NoRoom {

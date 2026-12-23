@@ -60,7 +60,8 @@ pub fn pull(order: &ToFetch) -> Result<Hash, Fault> {
             blobs.push(*blob);
         }
     }
-    room(blobs.iter().map(|b| b.size).sum())?;
+    // Of each, no byte past its declared size is kept, so the sum holds for what comes too.
+    room(blobs.iter().map(|b| b.size).sum(), order.most)?;
     runtime.block_on(async {
         let mut left = blobs.into_iter();
         let mut running = JoinSet::new();
@@ -281,7 +282,7 @@ impl Registry {
             })?;
             hash.update(&bytes);
             file.write_all(&bytes).map_err(|e| {
-                room(left + bytes.len() as u64)
+                room(left + bytes.len() as u64, u64::MAX)
                     .err()
                     .unwrap_or_else(|| local(what, &e))
             })?;

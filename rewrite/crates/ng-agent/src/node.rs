@@ -88,8 +88,9 @@ pub struct Node {
     board: Mutex<Board>,
     net: Mutex<Net>,
     /// The slot of the range each execution has. After a restart of the agent an ended one and one
-    /// that runs can have the same: the record keeps the slot, and the range was given out again.
-    ranges: Mutex<BTreeMap<ExecId, u32>>,
+    /// that runs can have the same: the record keeps the slot, and the range was given out again. None:
+    /// an execution set aside, of which nobody knows the range nor the instance.
+    ranges: Mutex<BTreeMap<ExecId, Option<u32>>>,
     /// Since when there is no session. None: there is one.
     alone: Mutex<Option<Instant>>,
     /// Wakes the link's thread.
@@ -354,8 +355,9 @@ impl Node {
 
     // ---- User ranges. ----
 
-    pub fn hold_range(&self, exec: ExecId, range: UserRange) {
-        lock(&self.ranges).insert(exec, range.slot());
+    /// `None`: it has one that nobody knows.
+    pub fn hold_range(&self, exec: ExecId, range: Option<UserRange>) {
+        lock(&self.ranges).insert(exec, range.map(UserRange::slot));
     }
 
     /// The execution has its range no longer. Another that has the same keeps it.
@@ -363,12 +365,17 @@ impl Node {
         lock(&self.ranges).remove(&exec);
     }
 
-    /// The first range that no execution has, for this one.
+    /// The first range that no execution has, for this one. No execution starts without it, so none
+    /// starts beside one that may be of any instance and have any range.
     pub fn take_range(&self, exec: ExecId) -> Result<UserRange, Fault> {
         let mut held = lock(&self.ranges);
-        let slot = (0..).find(|s| held.values().all(|h| h != s)).unwrap_or(u32::MAX);
+        if let Some((ExecId(id), _)) = held.iter().find(|(_, slot)| slot.is_none()) {
+            let id: String = id.0.iter().map(|b| format!("{b:02x}")).collect();
+            return Err(Fault::internal(&format!("execution {id} can be neither read nor removed, so its user range and its instance are not known")));
+        }
+        let slot = (0..).find(|s| held.values().all(|h| *h != Some(*s))).unwrap_or(u32::MAX);
         let range = UserRange::at(slot).ok_or_else(|| Fault::internal("every user range is taken"))?;
-        held.insert(exec, slot);
+        held.insert(exec, Some(slot));
         Ok(range)
     }
 }
@@ -396,11 +403,15 @@ mod tests {
         let range = node.take_range(exec(1)).expect("a range");
         // What an agent that starts again finds: a job that ended with this range, and the one that
         // was given it after that.
-        node.hold_range(exec(0), range);
+        node.hold_range(exec(0), Some(range));
         node.free_range(exec(0));
         assert_ne!(node.take_range(exec(2)).expect("a range").slot(), range.slot());
         node.free_range(exec(1));
         assert_eq!(node.take_range(exec(3)).expect("a range").slot(), range.slot());
+        node.hold_range(exec(4), None);
+        assert!(node.take_range(exec(5)).is_err(), "beside one whose range is not known");
+        node.free_range(exec(4));
+        assert!(node.take_range(exec(5)).is_ok());
     }
 
     /// The set without the instance comes first: the worker, which has not been told yet, starts

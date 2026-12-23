@@ -6,9 +6,10 @@
 //! program. The program's folder may lie below one that only root enters: it stands in it, and can
 //! reach what is above by no name.
 
-use ng_sandbox::{Cpu, group};
+use ng_sandbox::{Cpu, Dirs, group};
 use rustix::fs::{Mode, OFlags, openat};
 use rustix::io::Errno;
+use rustix::mount::{MountFlags, UnmountFlags, mount_bind, mount_remount, unmount};
 use rustix::process::{Gid, Resource, Rlimit, Uid, setrlimit, setsid, umask};
 use rustix::thread::{
     CapabilitySet, remove_capability_from_bounding_set, set_no_new_privs, set_thread_groups, set_thread_res_gid, set_thread_res_uid,
@@ -16,11 +17,12 @@ use rustix::thread::{
 use std::convert::Infallible;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::num::NonZeroU32;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, chown};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The first argument of an agent that is to become another program.
@@ -52,14 +54,53 @@ pub struct Confined<'a> {
     /// Whether the kernel ends it before anything else when the node has no memory left.
     pub ends_first: bool,
     pub network: bool,
+    /// With the node's folders: it can write in its own folder and nowhere else, `/tmp` and shared
+    /// memory included, and sees none of what is mounted below them.
+    pub apart: Option<&'a Dirs>,
+}
+
+/// Removes a folder that such a program could write in, if it is there. `fs::remove_dir_all` holds a
+/// descriptor for each level, so a tree some thousand folders deep would stop it, and with it whoever
+/// waits. Here every folder first moves up to the top, so that two are open at most.
+pub fn remove(at: &Path) -> std::io::Result<()> {
+    let mut number = 0_u64;
+    let mut goes = || -> std::io::Result<()> {
+        for entry in fs::read_dir(at)? {
+            let (path, is) = entry.and_then(|e| Ok((e.path(), e.file_type()?)))?;
+            if !is.is_dir() {
+                fs::remove_file(&path)?;
+                continue;
+            }
+            for entry in fs::read_dir(&path)? {
+                let (below, is) = entry.and_then(|e| Ok((e.path(), e.file_type()?)))?;
+                if !is.is_dir() {
+                    fs::remove_file(&below)?;
+                    continue;
+                }
+                let mut up = at.join(number.to_string());
+                while fs::symlink_metadata(&up).is_ok() {
+                    number += 1;
+                    up = at.join(number.to_string());
+                }
+                fs::rename(&below, &up)?;
+            }
+            fs::remove_dir(&path)?;
+        }
+        fs::remove_dir(at)
+    };
+    loop {
+        match goes() {
+            // A folder that changes while it is read may keep some of its names to itself.
+            Err(e) if e.kind() == ErrorKind::DirectoryNotEmpty => {}
+            Err(e) if e.kind() == ErrorKind::NotFound && !at.exists() => return Ok(()),
+            done => return done,
+        }
+    }
 }
 
 /// A new folder of that user's, where there was one or not.
 pub fn folder(at: &Path, user: u32) -> std::io::Result<()> {
-    match fs::remove_dir_all(at) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-        Ok(()) | Err(_) => {}
-    }
+    remove(at)?;
     fs::DirBuilder::new().mode(0o700).create(at)?;
     chown(at, Some(user), Some(user))
 }
@@ -69,16 +110,22 @@ impl Confined<'_> {
     pub fn command(&self, programs: &Path, program: &str, args: &[&str]) -> std::io::Result<Command> {
         group::make(self.group, self.memory, self.processes, Cpu { weight: self.weight, most: None })?;
         let me = std::env::current_exe()?;
-        let mut c = if self.network {
+        let own: Vec<&str> = [("--net", !self.network), ("--mount", self.apart.is_some()), ("--ipc", self.apart.is_some())]
+            .into_iter()
+            .filter_map(|(namespace, its_own)| its_own.then_some(namespace))
+            .collect();
+        let mut c = if own.is_empty() {
             Command::new(me)
         } else {
             let mut c = Command::new("unshare");
-            c.arg("--net").arg("--").arg(me);
+            c.args(own).arg("--").arg(me);
             c
         };
         let made = fs::metadata(group::path(self.group))?.ino();
         c.arg(WORD).arg(group::path(self.group)).arg(made.to_string()).arg(self.user.to_string()).arg(self.files.to_string());
-        c.arg(if self.ends_first { "1000" } else { "0" }).arg(self.folder);
+        c.arg(if self.ends_first { "1000" } else { "0" });
+        let none = Path::new("");
+        c.args(self.apart.map_or([none, none], |d| [d.state.as_path(), d.run.as_path()])).arg(self.folder);
         c.arg(programs.join(program)).args(args);
         // The bundle's programs before the system's: of `mkfs.erofs` the system's is too old.
         c.env_clear().env("PATH", format!("{}:/usr/sbin:/usr/bin:/sbin:/bin", programs.display()));
@@ -86,11 +133,75 @@ impl Confined<'_> {
     }
 }
 
+/// A mount of this process's namespace.
+struct Mounted {
+    at: PathBuf,
+    flags: MountFlags,
+    kind: Vec<u8>,
+}
+
+/// The mounts of `/proc/self/mountinfo`, those below others after them.
+fn mounts(table: &[u8]) -> Option<Vec<Mounted>> {
+    let one = |line: &[u8]| {
+        let words: Vec<&[u8]> = line.split(|b| *b == b' ').collect();
+        let kind = words.iter().position(|w| *w == b"-")? + 1;
+        let flag = |name: &&[u8]| match *name {
+            b"nosuid" => MountFlags::NOSUID,
+            b"nodev" => MountFlags::NODEV,
+            b"noexec" => MountFlags::NOEXEC,
+            // The kernel keeps the rest as they are.
+            _ => MountFlags::empty(),
+        };
+        let flags = words.get(5)?.split(|b| *b == b',').map(|w| flag(&w)).collect();
+        // A space, a tab, a line's end and a backslash are written as three octal digits.
+        let (mut at, mut left) = (Vec::new(), *words.get(4)?);
+        while let Some((first, rest)) = left.split_first() {
+            let digits = (*first == b'\\').then(|| rest.get(..3)).flatten();
+            let byte = digits.and_then(|d| u8::from_str_radix(std::str::from_utf8(d).ok()?, 8).ok());
+            at.push(byte.unwrap_or(*first));
+            left = if byte.is_some() { &rest[3..] } else { rest };
+        }
+        Some(Mounted { at: PathBuf::from(OsString::from_vec(at)), flags, kind: words.get(kind)?.to_vec() })
+    };
+    table.split(|b| *b == b'\n').filter(|l| !l.is_empty()).map(one).collect()
+}
+
+/// Makes everything read-only for this process, whose mounts are its own, but its folder. What is
+/// mounted below the node's folders, and every network namespace, goes: a mount that is held here
+/// would outlive the instance it is of.
+fn read_only_but(folder: &Path, of_the_node: [&Path; 2]) -> Result<(), String> {
+    let whole = |path: &Path| fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()));
+    let folder = whole(folder)?;
+    let [state, run] = of_the_node.map(whole);
+    let (state, run) = (state?, run?);
+    let table = fs::read("/proc/self/mountinfo").map_err(|e| format!("its mounts: {e}"))?;
+    let all = mounts(&table).ok_or("its mounts cannot be read")?;
+    mount_bind(&folder, &folder).map_err(|e| format!("its folder: {e}"))?;
+    for m in all.iter().rev() {
+        let below = |of: &Path| m.at != *of && m.at.starts_with(of);
+        let goes = m.kind == b"nsfs" || (below(&state) || below(&run)) && !folder.starts_with(&m.at);
+        let done = if goes {
+            unmount(&m.at, UnmountFlags::DETACH)
+        } else if m.kind == b"autofs" {
+            // To go there would mount something. Only root writes in one.
+            continue;
+        } else {
+            mount_remount(&m.at, MountFlags::BIND | MountFlags::RDONLY | m.flags, "")
+        };
+        match done {
+            // Not there any more, or beneath another mount, where nothing reaches it.
+            Ok(()) | Err(Errno::INVAL | Errno::NOENT | Errno::NOTDIR) => {}
+            Err(e) => return Err(format!("the mount {}: {e}", m.at.display())),
+        }
+    }
+    Ok(())
+}
+
 /// What the new process does, with the arguments after [`WORD`]. It returns only when it could not.
 pub fn enter(args: impl Iterator<Item = OsString>) -> Result<Infallible, String> {
     let args: Vec<OsString> = args.collect();
-    let [group, made, user, files, score, folder, program, args @ ..] = args.as_slice() else {
-        return Err("confined GROUP NUMBER USER FILES SCORE FOLDER PROGRAM ARGUMENT...".to_owned());
+    let [group, made, user, files, score, state, run, folder, program, args @ ..] = args.as_slice() else {
+        return Err("confined GROUP NUMBER USER FILES SCORE STATE RUN FOLDER PROGRAM ARGUMENT...".to_owned());
     };
     let number = |text: &OsString| text.to_str().and_then(|t| t.parse::<u32>().ok()).ok_or_else(|| format!("{text:?} is no number"));
     let (user, files) = (number(user)?, number(files)?);
@@ -108,6 +219,9 @@ pub fn enter(args: impl Iterator<Item = OsString>) -> Result<Infallible, String>
     fs::write("/proc/self/oom_score_adj", score.as_encoded_bytes()).map_err(|e| format!("its place when memory runs out: {e}"))?;
     // Nothing that ends the agent's session ends it.
     setsid().map_err(not("a session of its own"))?;
+    if !state.is_empty() {
+        read_only_but(Path::new(folder), [Path::new(state), Path::new(run)])?;
+    }
     std::env::set_current_dir(folder).map_err(|e| format!("its folder: {e}"))?;
     umask(Mode::from_raw_mode(0o077));
     setrlimit(Resource::Nofile, Rlimit { current: Some(files.into()), maximum: Some(files.into()) }).map_err(not("its open files"))?;
@@ -127,4 +241,36 @@ pub fn enter(args: impl Iterator<Item = OsString>) -> Result<Infallible, String>
     set_thread_res_uid(uid, uid, uid).map_err(not("its user"))?;
     set_no_new_privs(true).map_err(not("giving up new privileges"))?;
     Err(format!("{}: {}", program.display(), Command::new(program).args(args).exec()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mount_is_read_as_the_kernel_writes_it() {
+        let table = b"30 1 0:27 / /run rw,nosuid,nodev,relatime shared:5 master:1 - tmpfs tmpfs rw\n\
+            31 30 0:28 / /run/a\\040b\\134 ro,noexec - autofs none rw\n";
+        let all = mounts(table).expect("a table");
+        let seen: Vec<_> = all.iter().map(|m| (m.at.to_str().expect("text"), m.flags, m.kind.as_slice())).collect();
+        assert_eq!(seen, [("/run", MountFlags::NOSUID | MountFlags::NODEV, &b"tmpfs"[..]), ("/run/a b\\", MountFlags::NOEXEC, b"autofs")]);
+        assert!(mounts(b"30 1 0:27 / /run rw\n").is_none());
+    }
+
+    /// Names that the removal itself would give are there, and a link leads out.
+    #[test]
+    fn a_folder_goes_however_deep() {
+        let at = std::env::temp_dir().join(format!("ng-remove-{}", std::process::id()));
+        let kept = at.with_extension("kept");
+        fs::create_dir_all(&kept).expect("a folder");
+        for n in 0..3 {
+            fs::create_dir_all(at.join(format!("{n}/1/0/2/x"))).expect("folders");
+            fs::write(at.join(format!("{n}/1/file")), "").expect("a file");
+            std::os::unix::fs::symlink(&kept, at.join(format!("{n}/1/0/link"))).expect("a link");
+        }
+        remove(&at).expect("removed");
+        assert!(!at.exists() && kept.exists());
+        remove(&at).expect("nothing to remove");
+        fs::remove_dir(&kept).expect("removed");
+    }
 }

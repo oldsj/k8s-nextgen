@@ -24,7 +24,7 @@ Every case carries `tags`. `-tags` runs only the cases whose every tag is in the
 
 | Tag | Cases | Needs or covers |
 |-----|-------|-----------------|
-| core | 55 | the API and the root token alone; declared files and `cut_off`; what a node cannot take |
+| core | 54 | the API and the root token alone; declared files and `cut_off`; what a node cannot take |
 | tenants | 42 | a token maker (`-token-cmd`); tokens scoped to a tenant |
 | writers | 17 | a token maker; a second actor, or an agent acting for a person |
 | kinds | 20 | kinds declared and changed at run time |
@@ -33,9 +33,9 @@ Every case carries `tags`. `-tags` runs only the cases whose every tag is in the
 | plan | 18 | plan as an apply that writes nothing |
 | requests | 6 | request IDs |
 | secrets | 11 | a server that holds secrets (`run.sh` starts one with a key) |
-| adr | 43 | written to an ADR line the first build does not meet (`follows`, `known_failure`); left out of a run that lists the other tags |
+| adr | 44 | written to an ADR line the first build does not meet (`follows`, `known_failure`); left out of a run that lists the other tags |
 
-There are 162 cases; one with several tags counts under each. Every case that makes a token carries `tenants` or `writers`, so `-tags core,kinds,quota,history,plan,requests` runs the 78 cases that need no token maker and that the first build meets.
+There are 162 cases; one with several tags counts under each. Every case that makes a token carries `tenants` or `writers`, so `-tags core,kinds,quota,history,plan,requests` runs the 77 cases that need no token maker and that the first build meets.
 
 ## Tokens
 
@@ -67,7 +67,7 @@ A case is one JSON object. Unknown keys are refused, so a typo fails to load rat
 ```
 
 - **`tags`**: required, at least one (above).
-- **`follows`** and **`known_failure`**: given together, for a case written to an ADR line that the first build does not meet. `follows` names the line; `known_failure` says what the first build does. The case still counts as failed, and its failure prints both. Forty-three cases carry them now: 86, 108 to 116, 118, 123 to 128, 130, 131, 140 to 142, 150, 170 to 179, 181, 190 to 197 and 201.
+- **`follows`** and **`known_failure`**: given together, for a case written to an ADR line that the first build does not meet. `follows` names the line; `known_failure` says what the first build does. The case still counts as failed, and its failure prints both. Forty-four cases carry them now: 07, 86, 108 to 116, 118, 123 to 128, 130, 131, 140 to 142, 150, 170 to 179, 181, 190 to 197 and 201.
 - **`tenants`**: names of fresh tenants. The runner makes each under the root before the setup, with one apply of a `tenant` object. In the file, `{t:a}` stands for tenant `a`'s path and `{run}` for a token unique to this case in this run (for names in the root tenant, and for persons). Each tenant's creation reply is saved as `tenant_a`.
 - **A step** is one HTTP request: `method`, `path`, `query` (a map), `body` (any JSON). `save` keeps the reply's JSON under a name. `as` sends it with a token the case made; without it the root token is used. A setup or after step must be accepted unless its `outcome` says `refused` or `any`; `status` and `codes`, when given, must match too.
 - **Steps that send no request**, each alone in its step: `token` (`{name, person, tenant, role, expires, agent}`, default expiry 1h; with `agent`, the token is that agent's acting for the person) makes a token; `remove_token` (a name) removes one; `wait_ms` waits, for an expiry.
@@ -99,7 +99,7 @@ Every expectation is a named figure. None is a sentence.
 | 04 whole-refused-delete-missing | A put beside a delete of a missing object: refused P0205, the put not written. |
 | 05 whole-refused-update | A refused changeset leaves an object it would have updated as it was: same fields, same index. |
 | 06 ref-missing-waits | A person's reference to a missing workload is accepted and shows unresolved. |
-| 07 ref-missing-secret-refused | A reference to a missing secret is refused P0501. |
+| 07 ref-missing-secret-refused | A reference to a missing secret is refused P0541 (tag `adr`; the first build says P0501). |
 | 08 ref-resolves-and-history | A waiting reference resolves when its target is made, without a new revision of the referrer; as of the index before, it reads unresolved. |
 | 09 delete-depended-refused | A delete that would leave a dangling reference: refused P0301, the target live, no index moves. |
 | 10 delete-with-referrer-changed | The same delete with the referrer changed in the same changeset: accepted, the target retired by the delete's own entry. |
@@ -355,13 +355,13 @@ Written with the platform's sealed values. The first build takes a change of a s
 |------|-----------|
 | 170 secret-set-moves-what-reads-it | A secret set again makes one version and moves every workload that reads it, in the same changeset; one held at a version stays. The answer names each field and no value, and a workload put again keeps what it runs. |
 | 171 secret-staged-version-moves-nothing | `stage` moves no workload. One that names the secret for the first time takes the newest; a change that names no field makes no version and moves the rest to it. |
-| 172 secret-version-in-use-not-destroyed | A version that a workload is to run is not destroyed (P0506). Once nothing runs it, it is, and no workload is held at it (P0503). |
-| 173 secret-fields-carried-set-and-left-out | A version has the fields of the one before, but for those the change sets or leaves out. A field that is not there is not left out (P0502), and a version has one or more (P0104). |
+| 172 secret-version-in-use-not-destroyed | A version that a workload is to run is not destroyed (P0545). Once nothing runs it, it is, and no workload is held at it (P0543). |
+| 173 secret-fields-carried-set-and-left-out | A version has the fields of the one before, but for those the change sets or leaves out. A field that is not there is not left out (P0542), and a version has one or more (P0104). |
 | 174 secret-read-only-by-its-writer | An object reads only a secret its own writer wrote (P0407), whichever is written first; only its writer changes a secret (P0401). One that asks for a field or a version that is not there, or for bytes in a variable, is told no more than that. |
-| 175 secret-version-recorded-not-written | The version a workload runs is the platform's to record: an author who writes another is refused (P0505), one who sends back what was read is not, and a reference holds one (P0503 when it is not there). |
-| 176 secret-change-that-breaks-a-reader | A new field that sets a variable twice (P0104), or one left out that a workload reads (P0502), refuses the whole change and names the workload. |
+| 175 secret-version-recorded-not-written | The version a workload runs is the platform's to record: an author who writes another is refused (P0544), one who sends back what was read is not, and a reference holds one (P0543 when it is not there). |
+| 176 secret-change-that-breaks-a-reader | A new field that sets a variable twice (P0104), or one left out that a workload reads (P0542), refuses the whole change and names the workload. |
 | 177 secret-request-id-makes-one-version | The same change with the same request ID answers as it did and makes no second version, also of generated values; the ID with another value is refused (P0701). |
-| 178 secret-plan-writes-nothing | A plan says which version it would make and what would move, or why it is refused, and writes nothing. A name of the control plane's own secrets is refused in the root (P0507). |
+| 178 secret-plan-writes-nothing | A plan says which version it would make and what would move, or why it is refused, and writes nothing. A name of the control plane's own secrets is refused in the root (P0546). |
 | 179 registry-login-for-its-own-images | A workload names a registry only for an image at or below its address (P0108), which never changes (P0104). Another writer's workload may name it, but it reads only a secret of its own writer (P0407). A new password moves the registry and no workload. |
 
 ### What a declaration may change of a volume: cases 180 to 183 (ADR 0006)

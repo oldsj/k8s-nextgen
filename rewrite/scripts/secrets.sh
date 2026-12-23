@@ -196,7 +196,7 @@ def life(c):
     check("stage moves nothing", runs("follows") == {name: 2}, runs("follows"))
     c.made(name)
     check("and then it is moved to", runs("follows") == {name: 3} == runs("whole"), runs("follows"))
-    c.not_made("P0506", "held", name, destroy=1)
+    c.not_made("P0545", "held", name, destroy=1)
     check("generated", {"field": "password", "what": "generated"} in c.made(name, generate=["password"])["fields"])
     c.made(name, set={"password": marker}, imported=True)
     check("how each was made", [v["how"] for v in c.versions(name).values()] == ["set", "set", "set", "generated", "imported"], c.versions(name))

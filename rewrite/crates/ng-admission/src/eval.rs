@@ -624,7 +624,7 @@ pub(crate) fn evaluate(
                 let outside = if hidden { Some(c.tenant_path(scope)?) } else { None };
                 let rule = seed.must_resolve.iter().find(|m| m.kind == it.kind && m.field == field_name);
                 let must = match rule {
-                    Some(m) if c.kind_row(c.root, &it.kind)?.is_some_and(|k| k.id == it.krow.id) => Some(if m.code == "P0502" { "P0502" } else { "P0501" }),
+                    Some(m) if c.kind_row(c.root, &it.kind)?.is_some_and(|k| k.id == it.krow.id) => Some(if m.code == "P0547" { "P0547" } else { "P0541" }),
                     Some(_) | None => None,
                 };
                 for u in uses {

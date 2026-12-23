@@ -535,7 +535,7 @@ async fn a_user_is_a_number_a_node_takes() {
     }
     let secret = |user: i64| with(json!({"secrets": [{"secret": "s", "path": "/run/secrets/s", "user": user}]}));
     assert_eq!(r.refused(&r.token, "root", secret(2_147_483_648)).await.0, ["P0104"]);
-    assert_eq!(r.refused(&r.token, "root", secret(2_147_483_647)).await.0, ["P0501"]);
+    assert_eq!(r.refused(&r.token, "root", secret(2_147_483_647)).await.0, ["P0541"]);
     for good in ["0", "1000", "1000:0", "2147483647:2147483647", ""] {
         r.apply("root", with(json!({"user": good}))).await;
     }
@@ -647,7 +647,7 @@ async fn the_largest_instance_fits_a_frame() {
     let mut why = refused(&asked).await;
     why.sort();
     why.dedup();
-    assert_eq!(why, ["P0501 secrets", "P0502 mounts"]);
+    assert_eq!(why, ["P0541 secrets", "P0547 mounts"]);
     for counted in ["ports", "calls", "outside", "secrets", "mounts", "scratch"] {
         let mut more = asked.clone();
         let list = more[counted].as_array_mut().expect("a list");

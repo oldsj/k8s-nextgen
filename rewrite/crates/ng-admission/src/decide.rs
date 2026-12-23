@@ -3,7 +3,7 @@
 //! and holds no token, so no route leads here; its writer is its own actor.
 //!
 //! The rules, in the order they are asked: the declaration (D0109, D0108), the objects it read
-//! (D0101), the secrets of its own that it has made (P0507, D0103), its target and rows (D0102,
+//! (D0101), the secrets of its own that it has made (P0546, D0103), its target and rows (D0102,
 //! D0103, D0101 for a row that moved), and what every node has for the placements and the volumes it
 //! is given (D0101). A decision with a refusal writes nothing.
 

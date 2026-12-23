@@ -24,12 +24,12 @@ pub(crate) const KIND: &str = "secret";
 /// What records the version an object reads, by the secret's name. Only the turn writes it.
 const VERSIONS: &str = "secret_versions";
 
-const NO_SECRET: &str = "P0501";
-const NO_FIELD: &str = "P0502";
-const NO_VERSION: &str = "P0503";
-const RECORDED: &str = "P0505";
-const IN_USE: &str = "P0506";
-const OWN: &str = "P0507";
+const NO_SECRET: &str = "P0541";
+const NO_FIELD: &str = "P0542";
+const NO_VERSION: &str = "P0543";
+const RECORDED: &str = "P0544";
+const IN_USE: &str = "P0545";
+const OWN: &str = "P0546";
 const THEIRS: &str = "P0407";
 const WRITER: &str = "P0401";
 const SIZE: &str = "P0603";

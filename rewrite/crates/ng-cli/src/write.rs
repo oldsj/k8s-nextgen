@@ -150,7 +150,6 @@ impl Write {
                 units,
                 &format!("{}{}", self.tenant, self.whose),
                 &planned.value,
-                &planned.json,
             );
         }
         if !planned.value.rejections.is_empty() && !self.again {

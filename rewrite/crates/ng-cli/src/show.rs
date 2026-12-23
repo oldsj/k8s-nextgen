@@ -2,7 +2,7 @@
 //! outcome are the control plane's own.
 
 use crate::Out;
-use ng_apitypes::{ChangeOp, Changed, Json, Kind, Object, RefTo, State};
+use ng_apitypes::{ChangeOp, Changed, Json, Kind, Object, RefState, RefTo, Rejection, State};
 use ng_author::printable;
 
 /// The kinds, for the values a person writes with a unit: the API gives bytes and milliseconds.
@@ -90,7 +90,11 @@ pub fn changes(out: &Out, units: &Units, objects: &[Changed]) {
         out.line(printable(&format!("{mark} {} {}{note}", o.kind, o.name)));
         let value = |field: &str, v| units.value(&o.kind, field, v);
         for f in &o.fields {
-            let default = if f.default { "  (default)" } else { "" };
+            let default = match f.default {
+                Some(true) => "  (default)",
+                Some(false) => "  (was the default, now yours)",
+                None => "",
+            };
             out.line(match &f.old {
                 Some(old) => format!(
                     "    {}: {} -> {}{default}",
@@ -108,7 +112,18 @@ pub fn changes(out: &Out, units: &Units, objects: &[Changed]) {
     }
 }
 
-pub fn plan(out: &Out, units: &Units, tenant: &str, plan: &ng_apitypes::Plan, json: &Json) {
+/// What the control plane warns of, and does all the same.
+pub fn warnings(out: &Out, all: &[Rejection]) {
+    for w in all {
+        let mut message = w.message.lines().map(printable);
+        let first = message.next().unwrap_or_default();
+        let of = printable(&format!("[{}] {} {}", w.code, w.kind, w.object));
+        out.line(format!("warning{of}: {first}"));
+        message.for_each(|line| out.line(format!("  {line}")));
+    }
+}
+
+pub fn plan(out: &Out, units: &Units, tenant: &str, plan: &ng_apitypes::Plan) {
     out.line(format!(
         "plan for {}, read at index {}",
         printable(tenant),
@@ -121,33 +136,23 @@ pub fn plan(out: &Out, units: &Units, tenant: &str, plan: &ng_apitypes::Plan, js
     if !plan.references.is_empty() {
         out.line("references");
     }
-    for (i, r) in plan.references.iter().enumerate() {
-        // A line the control plane wrote about it stands as it is. `ng-apitypes` has no field
-        // for it yet, so it is read from the answer.
-        let said = json["references"][i]["message"].as_str().map(str::to_owned);
+    for r in &plan.references {
         let state = || {
-            let state = json["references"][i]["state"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned();
-            let tenant = r
-                .tenant
-                .as_ref()
-                .map(|t| format!(" in {t}"))
-                .unwrap_or_default();
-            format!(
-                "{state}{tenant}{}",
-                if r.withheld { ", withheld" } else { "" }
-            )
+            let state = match r.state {
+                RefState::New => "new",
+                RefState::Resolved => "resolved",
+                RefState::Unresolved => "unresolved",
+                RefState::Withheld => "withheld",
+            };
+            let tenant = r.tenant.as_ref().map(|t| format!(" in {t}"));
+            format!("{state}{}", tenant.unwrap_or_default())
         };
-        out.line(printable(&format!(
-            "  {}, {} -> {}: {}",
-            r.object,
-            r.field,
-            r.target,
-            said.unwrap_or_else(state)
-        )));
+        // A line the control plane wrote about it stands as it is.
+        let said = r.message.clone().unwrap_or_else(state);
+        let line = format!("  {}, {} -> {}: {said}", r.object, r.field, r.target);
+        out.line(printable(&line));
     }
+    warnings(out, &plan.warnings);
 }
 
 pub fn object(out: &Out, units: &Units, o: &Object) {

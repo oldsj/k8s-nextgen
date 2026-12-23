@@ -496,10 +496,10 @@
       {"kind": "workload", "path": "all"}, {"kind": "workload", "field": "calls", "path": "all"}, {"kind": "workload", "field": "mounts", "path": "all"}, {"kind": "workload", "field": "hold", "path": "all"}]}
   ],
   "must_resolve": [
-    {"kind": "workload", "field": "secrets.secret", "code": "P0501"},
-    {"kind": "workload", "field": "mounts.volume", "code": "P0502"},
-    {"kind": "workload", "field": "registry", "code": "P0501"},
-    {"kind": "registry", "field": "password", "code": "P0501"}
+    {"kind": "workload", "field": "secrets.secret", "code": "P0541"},
+    {"kind": "workload", "field": "mounts.volume", "code": "P0547"},
+    {"kind": "workload", "field": "registry", "code": "P0541"},
+    {"kind": "registry", "field": "password", "code": "P0541"}
   ],
   "not_built": [
     {"kind": "volume", "field": "from_backup", "what": "a volume made from a backup"},

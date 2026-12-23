@@ -303,7 +303,7 @@ async fn a_controllers_own_key_and_its_row_are_written_together() {
 
     // A name is made only by the controller it is kept for, and what a row names is made here.
     let was = (v.rig.digest().await, v.there().await);
-    for (key, names, code) in [("sign-in-key", "sign-in-key", "P0507"), ("db", "db", "P0507"), (KEY, "tls-other", "P0203")] {
+    for (key, names, code) in [("sign-in-key", "sign-in-key", "P0546"), ("db", "db", "P0546"), (KEY, "tls-other", "P0203")] {
         assert_eq!(v.certificate(key, names, []).await.expect_err("it is refused").code, code, "{key} {names}");
     }
     assert!(was == (v.rig.digest().await, v.there().await));
@@ -422,6 +422,6 @@ async fn who_may_not_read_a_secret_is_told_only_that() {
         put("domain", "own", json!({"domain": "example.test", "credential": "sign-in-key"})),
     ] {
         let (codes, said) = v.rig.refused(&v.rig.token, "root", json!([asks])).await;
-        assert!(codes == ["P0507"] && !said.contains("password"), "{asks}: {codes:?} {said}");
+        assert!(codes == ["P0546"] && !said.contains("password"), "{asks}: {codes:?} {said}");
     }
 }

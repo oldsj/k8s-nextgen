@@ -11,7 +11,7 @@ Kubernetes serves several versions of a type at once, translates between them wi
 ### Current objects
 
 - **A migration is data.** It is a list of declarative steps (rename, set a default, drop, convert with a built-in function), stored on the new kind revision, in the kind's `migration` field ([ADR 0001](0001-kinds-are-objects.md)).
-  - One step per top-level field, none on a reference or a record's sub-fields (P0518, P0516).
+  - One step per top-level field, none on a reference or a record's sub-fields (P0548, P0516).
   - The leader checks the steps for totality against the old and new kinds, fallback values included even when no current object needs them, runs them on every current object before proposing, and the log carries the rewritten rows. A migration that fails on any object is refused before anything is proposed, naming the object ([spike-tracer-bullet.md](../research/spike-tracer-bullet.md)).
   - It covers the kind's objects in the declaring tenant and in every tenant below it that sees the kind. Each rewritten object keeps its writer and gets a revision one up.
   - A changeset that changes a kind writes no object of that kind (P0518), because the migration reads every object at the kind's current revision. A change to a field the release's code reads is refused with the reader's name (P0501).

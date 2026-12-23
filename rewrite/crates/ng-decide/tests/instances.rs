@@ -13,9 +13,25 @@ fn facts(command: &str) -> Vec<(String, Fact)> {
     vec![("command".into(), Fact::Json(command.into())), ("image".into(), Fact::Json("page".into()))]
 }
 
+/// A node's identity. It is made of its name here, and one that was removed has another ([`old`]).
+fn id(name: &str) -> [u8; 16] {
+    let mut id = [0; 16];
+    id.iter_mut().zip(name.bytes()).for_each(|(to, from)| *to = from);
+    id
+}
+
+fn on(name: &str) -> On {
+    On { id: id(name), name: name.into() }
+}
+
+/// A node of this name that was removed.
+fn old(name: &str) -> On {
+    On { id: id(&format!("old {name}")), name: name.into() }
+}
+
 /// A node that is heard, and has nothing of the page.
 fn node(name: &str, free: i64) -> Node {
-    Node { name: name.into(), state: NodeState::Heard(None), runs_class: true, lacks: Vec::new(), free, charged: 0, volumes: 0 }
+    Node { id: id(name), name: name.into(), state: NodeState::Heard(None), runs_class: true, lacks: Vec::new(), free, charged: 0, volumes: 0 }
 }
 
 fn room(memory: i64) -> Until {
@@ -23,7 +39,7 @@ fn room(memory: i64) -> Until {
 }
 
 fn waits_for(name: &str) -> Until {
-    Until::Node(name.into())
+    Until::Node(id(name))
 }
 
 fn seen() -> Seen {
@@ -41,7 +57,7 @@ fn runs() -> View {
         volumes: Vec::new(),
         instance: Some(Instance {
             id: [0; 16],
-            node: "one".into(),
+            node: on("one"),
             generation: 3,
             phase: Phase::Placed,
             failures: 0,
@@ -137,7 +153,45 @@ fn nothing_is_decided_for_a_node_that_is_not_heard() {
     }
     first.nodes = Vec::new();
     assert_eq!(wait(&first, 0).0, [room(CHARGE)]);
-    quiet(&change(|v, i, _| (v.live, i.node) = (false, "removed".into())));
+}
+
+/// The next node of its name has nothing of it, and what the machine of the first says is not asked.
+#[test]
+fn what_was_on_a_removed_node_goes_to_another() {
+    let gone = |f: &dyn Fn(&mut View, &mut Instance)| {
+        change(|v, i, _| {
+            (i.node, i.failures) = (old("one"), 2);
+            // The next node of that name is heard, and is charged for nothing of the page.
+            v.nodes = vec![node("one", 0)];
+            f(v, i);
+        })
+    };
+    let full = gone(&|_, _| ());
+    assert_eq!(act(&full, 0), Act::Leave);
+    let waiting = gone(&|_, i| (i.phase, i.placement) = (Phase::Waiting, None));
+    assert_eq!(wait(&waiting, 0).0, [room(CHARGE), waits_for("one")]);
+    let again = |reason| Act::Again { node: id("two"), reason };
+    let with_two = |mut v: View| {
+        v.nodes.push(node("two", 4 * GIB));
+        v
+    };
+    for (phase, reason) in [(Phase::Placed, Reason::Lost), (Phase::Backoff, Reason::Lost), (Phase::Stopped, Reason::Lost), (Phase::Waiting, Reason::Lost), (Phase::Held, Reason::Lifted)] {
+        assert_eq!(act(&with_two(gone(&|_, i| i.phase = phase)), 0), again(reason), "{phase:?}");
+    }
+    // A job that did its work there did it, until it is another job.
+    let job = |command: &str| with_two(gone(&|v, i| (v.facts, i.job, i.phase) = (facts(command), true, Phase::Done)));
+    quiet(&job("a"));
+    assert_eq!(act(&job("b"), 0), again(Reason::Revision));
+    // Nothing is waited for that only the removed node could say.
+    assert_eq!(act(&gone(&|v, _| v.held = true), 0), Act::Hold);
+    quiet(&gone(&|v, i| (v.held, i.phase) = (true, Phase::Held)));
+    for phase in [Phase::Placed, Phase::Stopped, Phase::Waiting, Phase::Held] {
+        assert_eq!(act(&gone(&|v, i| (v.live, i.phase) = (false, phase)), 0), Act::Remove);
+    }
+    // Its volume is on that machine, and it goes nowhere without it.
+    let data = || vec![Volume { name: "data".into(), bytes: GIB, node: Some(old("one")), in_use: false }];
+    assert_eq!(act(&with_two(gone(&|v, _| v.volumes = data())), 0), Act::Leave);
+    quiet(&with_two(gone(&|v, i| (v.volumes, i.phase) = (data(), Phase::Waiting))));
 }
 
 #[test]
@@ -147,11 +201,11 @@ fn a_first_placement_goes_where_there_is_room() {
     let waits = [room(CHARGE), waits_for("one")];
     v.nodes = vec![node("one", GIB), node("three", 4 * GIB), node("two", 4 * GIB)];
     // The room of node one is the memory asked, without what each instance costs beside it.
-    assert_eq!(act(&v, 0), Act::Place { node: "three".into() });
+    assert_eq!(act(&v, 0), Act::Place { node: id("three") });
     v.nodes = vec![node("one", GIB)];
     assert_eq!(wait(&v, 0).0, waits);
     v.nodes = vec![node("one", CHARGE)];
-    assert_eq!(act(&v, 0), Act::Place { node: "one".into() });
+    assert_eq!(act(&v, 0), Act::Place { node: id("one") });
     v.nodes[0].runs_class = false;
     assert_eq!(wait(&v, 0).0, waits);
     v.nodes[0].runs_class = true;
@@ -289,26 +343,27 @@ fn a_hold_stops_it_and_its_lift_starts_it_again() {
 
 #[test]
 fn a_volume_keeps_what_mounts_it_on_its_node() {
-    let volume = |name: &str, node: Option<&str>| Volume { name: name.into(), bytes: 2 * GIB, node: node.map(Into::into), in_use: false };
+    let volume = |name: &str, node: Option<&str>| Volume { name: name.into(), bytes: 2 * GIB, node: node.map(on), in_use: false };
     let mut v = runs();
     v.instance = None;
     v.nodes = vec![Node { volumes: GIB, ..node("one", 9 * GIB) }, Node { volumes: 2 * GIB, ..node("two", 4 * GIB) }];
     v.volumes = vec![volume("data", None)];
     // The node with the most memory has no room for the volume.
-    assert_eq!(act(&v, 0), Act::Place { node: "two".into() });
+    assert_eq!(act(&v, 0), Act::Place { node: id("two") });
     v.volumes.push(volume("more", None));
     let need = Need { memory: CHARGE, volumes: 4 * GIB };
     assert_eq!(wait(&v, 0).0, [Until::Room(need), waits_for("one"), waits_for("two")]);
     // One that is there needs no more room, and nothing else runs it.
     v.volumes = vec![volume("data", Some("one"))];
-    assert_eq!(act(&v, 0), Act::Place { node: "one".into() });
+    assert_eq!(act(&v, 0), Act::Place { node: id("one") });
     v.nodes[0].state = NodeState::Silent;
     assert_eq!(wait(&v, 0).0, [room(CHARGE), waits_for("one")]);
     // What ran for one that is deleted has it still.
     v.volumes[0].in_use = true;
     assert_eq!(wait(&v, 0).0, [waits_for("one")]);
-    v.volumes = vec![volume("data", Some("gone"))];
-    assert_eq!(wait(&v, 0).0, [room(CHARGE)]);
+    // Its data is on a machine that was removed. The next node of that name is no home for it.
+    v.volumes = vec![Volume { node: Some(old("two")), ..volume("data", None) }];
+    quiet(&v);
     v.volumes = vec![volume("data", Some("one")), volume("more", Some("two"))];
     quiet(&v);
     // One that runs, and is to mount a volume of another node, leaves its own.

@@ -74,7 +74,7 @@ fn gateway(v: &View<'_>, now: Now) -> Answer {
 fn route(v: &View<'_>) -> Answer {
     let r = v.object();
     let gateway = Some(r).filter(|r| r.live() && r.text("who") != "public").and_then(|r| v.gateway_of(r)).and_then(|id| v.all("gateway").iter().find(|g| g.id == id));
-    let facts = gateway.and_then(|g| v.all("node_facts").iter().find(|f| f.text("node") == g.text("node")));
+    let facts = gateway.and_then(|g| v.node_of(g)).and_then(|on| v.all("node_facts").iter().find(|f| v.node_of(f) == Some(on)));
     let delivers = facts.is_none_or(|f| f.value("delivers").as_array().is_some_and(|all| all.iter().any(|d| d == Delivers::SignIn.word())));
     let mut told = Told::new(v);
     told.is(NO_SIGN_IN, gateway.filter(|_| !delivers).map(|g| json!({"route": r.name, "node": g.text("node"), "gateway": g.name})));

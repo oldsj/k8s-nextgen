@@ -335,7 +335,7 @@ The first build deletes no tenant (P0504), so it fails both (tag `adr`).
 
 ### A node is deleted until it has joined: case 150 (ADR 0014)
 
-The first build lets nobody write a node (P0402), so it fails the case (tag `adr`). A joined node's delete is refused (P0525); no request makes a node join, so `rewrite/scripts/node/control.py` shows that.
+The first build lets nobody write a node (P0402), so it fails the case (tag `adr`). A joined node's delete is refused (P0528); no request makes a node join, so `rewrite/scripts/node/control.py` shows that.
 
 | Case | Invariant |
 |------|-----------|

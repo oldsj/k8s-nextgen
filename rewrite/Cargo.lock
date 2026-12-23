@@ -1843,7 +1843,6 @@ name = "ng-session"
 version = "0.0.0"
 dependencies = [
  "ng-admission",
- "ng-apitypes",
  "ng-authz",
  "ng-control",
  "ng-crypto",

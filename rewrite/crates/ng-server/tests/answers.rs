@@ -208,6 +208,12 @@ fn every_answer_is_its_type() {
         assert_eq!(same::<api::Refused>(what, body).code.as_deref(), Some(want), "{what}");
     }
 
+    let remove = |plan| api::NodeRemove { name: "n1".into(), request_id: id(8), plan };
+    ngd.post::<api::NodeRemoved>(path::NODE_REMOVE, 200, &remove(true));
+    for replayed in [false, true] {
+        assert_eq!(ngd.post::<api::NodeRemoved>(path::NODE_REMOVE, 200, &remove(false)).replayed, replayed);
+    }
+
     let delete = api::Changes { changes: vec![api::Change::Delete { kind: "workload".into(), name: "web".into() }] };
     let gone: api::Applied = ngd.post(path::APPLY, 200, &apply(6, delete));
     assert!(gone.objects.iter().all(|o| o.op == api::WrittenOp::Retired), "{gone:?}");

@@ -85,7 +85,7 @@ ALLOWED = {
     "ng-apitypes":   {"ng-model"},
     "ng-crypto":     set(),
     "ng-control":    {"ng-model", "ng-storeapi", "ng-kinds", "ng-admission", "ng-decide", "ng-nodeproto"},
-    "ng-session":    {"ng-model", "ng-kinds", "ng-control", "ng-secrets", "ng-nodeproto", "ng-crypto", "ng-apitypes"},
+    "ng-session":    {"ng-model", "ng-kinds", "ng-control", "ng-secrets", "ng-nodeproto", "ng-crypto"},
     "ng-secrets":    {"ng-model", "ng-kinds", "ng-admission", "ng-control", "ng-crypto", "ng-apitypes"},
     "ng-outside":    {"ng-model", "ng-kinds", "ng-control", "ng-decide", "ng-secrets", "ng-nodeproto", "ng-crypto", "ng-apitypes"},
     "ng-view":       {"ng-model", "ng-kinds", "ng-authz", "ng-control", "ng-decide", "ng-nodeproto", "ng-apitypes"},

@@ -111,6 +111,7 @@ fn a_volume_is_what_its_node_says_of_it() {
         name: "data".into(),
         live: true,
         node: "one".into(),
+        removed: false,
         existing: true,
         state: State::Fixed,
         due_ms: 0,
@@ -140,6 +141,13 @@ fn a_volume_is_what_its_node_says_of_it() {
             let silent = |v: &mut View| (v.live, v.existing, v.state, v.said, v.scarce, v.first, v.declared) = (live, existing, state, Some(Said::Nothing), true, true, 1);
             assert_eq!(of(&silent), nothing(), "{state:?} {live} {existing}");
         }
+    }
+
+    // Nor does it when the node was removed: the data is on its machine. A deleted one is forgotten.
+    for state in [State::Fixed, State::Aside, State::Removing, State::Lost] {
+        let removed = |live, said: Option<Said>| of(&|v| (v.removed, v.live, v.state, v.said, v.declared) = (true, live, state, said, 1));
+        assert_eq!((removed(true, None), removed(true, Some(Said::Missing))), (nothing(), nothing()), "{state:?}");
+        assert_eq!(removed(false, None), Ok(Act::Forget), "{state:?}");
     }
 
     // A deleted one: aside for 7 days, or until the group has under a tenth free and it is its turn.

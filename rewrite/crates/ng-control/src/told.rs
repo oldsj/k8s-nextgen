@@ -242,7 +242,7 @@ impl Told {
         }
         let state = match before.map(|n| n.state) {
             Some(heard @ NodeState::Heard { .. }) => heard,
-            Some(NodeState::NotYet | NodeState::Silent { .. }) | None => {
+            Some(NodeState::NotYet | NodeState::Silent { .. } | NodeState::Gone) | None => {
                 self.news.nodes.insert(node);
                 NodeState::Heard { since: came }
             }

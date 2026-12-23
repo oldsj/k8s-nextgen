@@ -164,7 +164,7 @@ pub fn install(ask: &Install, api: &dyn Cluster, say: &mut dyn FnMut(Said)) -> R
         })?;
     }
     step(say, "this machine's node", || {
-        if machine::joined().is_none() {
+        if machine::joined().is_none_or(|j| j.removed) {
             files::put(files::JOIN, api.node_add(&node)?.join.as_bytes(), 0o600, None)?;
         }
         start_node()?;
@@ -192,7 +192,7 @@ pub fn join(file: &Path, say: &mut dyn FnMut(Said)) -> Result<(), Stopped> {
     step(say, "this machine's node", || {
         files::folder(ETC)?;
         let kept = units(&bundle, &[DRAIN, AGENT])?;
-        if machine::joined().is_none() {
+        if machine::joined().is_none_or(|j| j.removed) {
             files::put(files::JOIN, &join, 0o600, None)?;
         }
         start_node()?;
@@ -242,7 +242,7 @@ fn pin() -> Result<String, String> {
 /// Starts the agent, and waits for the control plane to have taken this machine as its node.
 fn start_node() -> Result<(), String> {
     run("systemctl", &["enable", "--now", AGENT])?;
-    within(AGENT, || machine::joined().is_some_and(|j| j.network.is_some()))?;
+    within(AGENT, || machine::joined().is_some_and(|j| j.is_node()))?;
     // It is used up.
     match std::fs::remove_file(files::JOIN) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(files::named(Path::new(files::JOIN))(e)),

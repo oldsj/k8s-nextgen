@@ -8,7 +8,12 @@
 //!
 //! A volume is fixed on a node with the first generation that mounts it, and from then on what mounts
 //! it runs there and nowhere else. A workload that is held is taken off its node, and placed again
-//! once its hold is lifted. A node that is removed, and `cut_off`, are later slices'.
+//! once its hold is lifted. `cut_off` is a later slice's.
+//!
+//! **A node that was removed is told apart from every other by its identity,** also from the next one
+//! of its name. What was on it is waited for no longer: its instance is placed on another node, and
+//! keeps its identity and with it its address. Where a volume was fixed there the instance waits,
+//! since the data is on that machine and nothing gives it up by itself.
 
 use crate::copies::{Fact, runs};
 use crate::times::Times;
@@ -64,16 +69,24 @@ pub struct Volume {
     pub name: String,
     pub bytes: i64,
     /// The node it is fixed on. None: it is on none yet.
-    pub node: Option<String>,
+    pub node: Option<On>,
     /// That node says that an instance has it, and it is not this workload's.
     pub in_use: bool,
+}
+
+/// A node that something refers to, which may have been removed since: it is one of the cluster's by
+/// its identity alone, and its name is for words.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct On {
+    pub id: [u8; 16],
+    pub name: String,
 }
 
 #[derive(Clone, Debug)]
 pub struct Instance {
     /// Its identity, whose last bytes are random ([`spread`]).
     pub id: [u8; 16],
-    pub node: String,
+    pub node: On,
     pub generation: i64,
     pub phase: Phase,
     pub failures: i64,
@@ -94,10 +107,13 @@ pub enum Phase {
     Stopped,
     /// Its workload is held, and nothing of it is on its node.
     Held,
+    /// Its node was removed, and no other can take it yet.
+    Waiting,
 }
 
 #[derive(Clone, Debug)]
 pub struct Node {
+    pub id: [u8; 16],
     pub name: String,
     pub state: NodeState,
     /// Whether it runs the class the workload asks for.
@@ -140,17 +156,22 @@ impl View {
     }
 
     /// The nodes its volumes are on, each once.
-    fn homes(&self) -> Vec<&str> {
-        let mut homes: Vec<&str> = self.volumes.iter().filter_map(|x| x.node.as_deref()).collect();
+    fn homes(&self) -> Vec<&On> {
+        let mut homes: Vec<&On> = self.volumes.iter().filter_map(|x| x.node.as_ref()).collect();
         homes.sort_unstable();
         homes.dedup();
         homes
     }
 
+    /// Whether a node was removed.
+    fn gone(&self, on: &On) -> bool {
+        self.nodes.iter().all(|n| n.id != on.id)
+    }
+
     /// The nodes that could be given its first generation if they are heard, or once they are.
     pub fn fits(&self) -> impl Iterator<Item = &Node> {
         let (need, homes) = (self.need(), self.homes());
-        self.nodes.iter().filter(move |n| n.suits() && n.has(need) && homes.iter().all(|home| *home == n.name))
+        self.nodes.iter().filter(move |n| n.suits() && n.has(need) && homes.iter().all(|home| home.id == n.id))
     }
 }
 
@@ -199,14 +220,20 @@ pub enum Reason {
     Revision,
     /// It was taken off its node, and may run again.
     Lifted,
+    /// Its node was removed.
+    Lost,
 }
 
 /// What to write. The runtime makes the rows of it, with their identities. A generation that is
 /// placed fixes the volumes that are on no node yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Act {
-    /// The instance and its first generation.
-    Place { node: String },
+    /// The instance and its first generation, on the node with this identity.
+    Place { node: [u8; 16] },
+    /// The next generation of an instance whose node was removed, on this one.
+    Again { node: [u8; 16], reason: Reason },
+    /// It is on no node: its own was removed, and no other can take it.
+    Leave,
     /// The next generation on the same node, in place of the current one.
     Next { reason: Reason, failures: i64 },
     /// The end, and when the next generation is due.
@@ -230,8 +257,8 @@ pub enum Act {
 pub enum Until {
     /// A time on the running clock.
     Time(i64),
-    /// The node with this name is heard, or no longer is.
-    Node(String),
+    /// The node with this identity is heard, or no longer is.
+    Node([u8; 16]),
     /// The instance's node has applied what the store asked of it when the instance's row was last
     /// written.
     Applied,
@@ -258,17 +285,15 @@ pub fn decide(v: &View, running: i64, times: &Times) -> Answer {
     let need = v.need();
     let Some(i) = &v.instance else { return first(v, need) };
     let g = i.generation;
-    let Some(node) = v.nodes.iter().find(|n| n.name == i.node) else {
-        return Answer::Nothing(format!("{}: node {} is not in the cluster, and nothing is decided for generation {g}", v.name, i.node));
-    };
-    let its_node = || Until::Node(i.node.clone());
+    let Some(node) = v.nodes.iter().find(|n| n.id == i.node.id) else { return removed(v, i, need) };
+    let its_node = || Until::Node(i.node.id);
     let seen = match &node.state {
         NodeState::Heard(Some(seen)) => seen,
         NodeState::NotYet | NodeState::Heard(None) => {
-            return Answer::Wait(vec![its_node()], format!("{}: node {} has not been heard yet, and nothing is decided for it until it is", v.name, i.node));
+            return Answer::Wait(vec![its_node()], format!("{}: node {} has not been heard yet, and nothing is decided for it until it is", v.name, i.node.name));
         }
         NodeState::Silent => {
-            return Answer::Wait(vec![its_node()], format!("{}: node {} is silent, and nothing is decided for it until it is heard again", v.name, i.node));
+            return Answer::Wait(vec![its_node()], format!("{}: node {} is silent, and nothing is decided for it until it is heard again", v.name, i.node.name));
         }
     };
     // An end is stored before anything else is asked, of a deleted workload too: its node tells it
@@ -276,48 +301,49 @@ pub fn decide(v: &View, running: i64, times: &Times) -> Answer {
     if let (Phase::Placed | Phase::Backoff, Some(end)) = (i.phase, seen.end) {
         return ended(v, i, seen, end, running, times);
     }
-    let elsewhere = v.homes().into_iter().find(|home| *home != i.node);
+    let elsewhere = v.homes().into_iter().find(|home| home.id != i.node.id);
     let leaves = if !v.live {
         Some("is deleted".into())
     } else if let Some(home) = elsewhere {
-        Some(format!("mounts a volume that is on {home}"))
+        Some(format!("mounts a volume that is on {}", home.name))
     } else {
         (v.held && !matches!(i.phase, Phase::Done | Phase::Held)).then(|| "is held".into())
     };
     if let Some(why) = leaves {
         return if !matches!(i.phase, Phase::Stopped | Phase::Held) {
-            Answer::Do(Act::Withdraw, format!("{} {why}: generation {g} is taken off {}", v.name, i.node))
+            Answer::Do(Act::Withdraw, format!("{} {why}: generation {g} is taken off {}", v.name, i.node.name))
         } else if seen.current && !seen.here {
             let act = if v.live && elsewhere.is_none() { Act::Hold } else { Act::Remove };
-            Answer::Do(act, format!("{} {why}, and nothing of it is left on {}", v.name, i.node))
+            Answer::Do(act, format!("{} {why}, and nothing of it is left on {}", v.name, i.node.name))
         } else {
             // Once the set is applied, what is left to come is that the node has none of it.
             let applied = (!seen.current).then_some(Until::Applied);
-            Answer::Wait(applied.into_iter().chain([its_node()]).collect(), format!("{} {why}, and {} is stopping generation {g}", v.name, i.node))
+            Answer::Wait(applied.into_iter().chain([its_node()]).collect(), format!("{} {why}, and {} is stopping generation {g}", v.name, i.node.name))
         };
     }
 
     let next = |reason, failures, why: &str| {
         if !node.suits() {
             let lacks = if node.runs_class { node.lacks.join(", ") } else { "its class".into() };
-            return Answer::Wait(vec![its_node()], format!("{}: {why}, and {} does not deliver {lacks}", v.name, i.node));
+            return Answer::Wait(vec![its_node()], format!("{}: {why}, and {} does not deliver {lacks}", v.name, i.node.name));
         }
         if !node.has(need) {
             let room = Until::Room(Need { memory: need.memory.saturating_sub(node.charged), ..need });
-            return Answer::Wait(vec![room, its_node()], format!("{}: {why}, and {} has no room for generation {}", v.name, i.node, g + 1));
+            return Answer::Wait(vec![room, its_node()], format!("{}: {why}, and {} has no room for generation {}", v.name, i.node.name, g + 1));
         }
-        Answer::Do(Act::Next { reason, failures }, format!("{}: {why}: generation {} on {}", v.name, g + 1, i.node))
+        Answer::Do(Act::Next { reason, failures }, format!("{}: {why}: generation {} on {}", v.name, g + 1, i.node.name))
     };
     match i.phase {
         Phase::Held if v.held => return Answer::Nothing(format!("{} is held, and nothing of it runs", v.name)),
-        Phase::Held | Phase::Stopped => return next(Reason::Lifted, 0, "it may run again"),
+        // One that waits has a node that was removed, and does not come to this.
+        Phase::Held | Phase::Stopped | Phase::Waiting => return next(Reason::Lifted, 0, "it may run again"),
         Phase::Placed | Phase::Backoff | Phase::Done => {}
     }
     if !v.held && !i.placement.as_ref().is_some_and(|p| runs(p, &v.facts)) {
         return next(Reason::Revision, 0, "its revision needs a new generation");
     }
     match i.phase {
-        Phase::Placed if i.failures == 0 => Answer::Nothing(format!("{}: generation {g} is placed on {}", v.name, i.node)),
+        Phase::Placed if i.failures == 0 => Answer::Nothing(format!("{}: generation {g} is placed on {}", v.name, i.node.name)),
         Phase::Placed => match seen.ready_since.map(|since| since.saturating_add(times.reset_after)) {
             Some(at) if at <= running => {
                 Answer::Do(Act::Reset, format!("{}: generation {g} has been ready long enough to forget {} failures", v.name, i.failures))
@@ -326,11 +352,11 @@ pub fn decide(v: &View, running: i64, times: &Times) -> Answer {
             None => Answer::Nothing(format!("{}: generation {g} is not ready, after {} failures in a row", v.name, i.failures)),
         },
         Phase::Backoff if seen.runs => {
-            Answer::Do(Act::Runs { failures: i.failures }, format!("{}: {} runs generation {g} again by itself", v.name, i.node))
+            Answer::Do(Act::Runs { failures: i.failures }, format!("{}: {} runs generation {g} again by itself", v.name, i.node.name))
         }
         Phase::Backoff if i.due_ms > running => Answer::Wait(vec![Until::Time(i.due_ms)], format!("{}: the next generation waits for its backoff", v.name)),
         Phase::Backoff => next(Reason::Failure, i.failures, "its backoff is over"),
-        Phase::Done | Phase::Stopped | Phase::Held => {
+        Phase::Done | Phase::Stopped | Phase::Held | Phase::Waiting => {
             Answer::Nothing(format!("{}: its work is done, and runs again when a revision needs a new generation", v.name))
         }
     }
@@ -353,25 +379,77 @@ fn first(v: &View, need: Need) -> Answer {
     if v.held {
         return Answer::Nothing(format!("{} is held, and none is placed until that is lifted", v.name));
     }
+    match place(v, need) {
+        Place::On(n) => Answer::Do(Act::Place { node: n.id }, format!("{}: first placement, on {}", v.name, n.name)),
+        Place::Never(why) => Answer::Nothing(why),
+        Place::Later(until, why) => Answer::Wait(until, why),
+    }
+}
+
+/// A workload whose instance was on a node that was removed. Its agent stops what it runs, now or
+/// once it is heard, and nothing that it says is believed: so none of that is waited for.
+fn removed(v: &View, i: &Instance, need: Need) -> Answer {
+    let was = format!("{}: its node {} was removed", v.name, i.node.name);
+    if !v.live {
+        return Answer::Do(Act::Remove, format!("{} is deleted, and its node {} was removed", v.name, i.node.name));
+    }
+    let same = i.placement.as_ref().is_some_and(|p| runs(p, &v.facts));
+    if v.held {
+        return if matches!(i.phase, Phase::Done | Phase::Held) {
+            Answer::Nothing(format!("{} is held, and nothing of it runs", v.name))
+        } else {
+            Answer::Do(Act::Hold, format!("{was}, and it is held"))
+        };
+    }
+    if i.phase == Phase::Done && same {
+        return Answer::Nothing(format!("{}: its work is done, and runs again when a revision needs a new generation", v.name));
+    }
+    let leaves = |why: &str| Answer::Do(Act::Leave, format!("{was}: {why}"));
+    match place(v, need) {
+        Place::On(n) => {
+            let reason = match i.phase {
+                Phase::Done => Reason::Revision,
+                Phase::Held => Reason::Lifted,
+                Phase::Placed | Phase::Backoff | Phase::Stopped | Phase::Waiting => Reason::Lost,
+            };
+            Answer::Do(Act::Again { node: n.id, reason }, format!("{was}: generation {} on {}", i.generation + 1, n.name))
+        }
+        Place::Never(why) if i.phase == Phase::Waiting => Answer::Nothing(why),
+        Place::Later(until, why) if i.phase == Phase::Waiting => Answer::Wait(until, why),
+        Place::Never(why) | Place::Later(_, why) => leaves(&why),
+    }
+}
+
+/// Where a workload that is on no node may go.
+enum Place<'a> {
+    On(&'a Node),
+    /// Nowhere, until something that is declared changes.
+    Never(String),
+    Later(Vec<Until>, String),
+}
+
+fn place(v: &View, need: Need) -> Place<'_> {
     let homes = v.homes();
     if let [one, other, ..] = homes.as_slice() {
-        return Answer::Nothing(format!("{} mounts volumes on {one} and on {other}, and can run on only one node", v.name));
+        return Place::Never(format!("{} mounts volumes on {} and on {}, and can run on only one node", v.name, one.name, other.name));
+    }
+    if let Some((x, home)) = v.volumes.iter().find_map(|x| Some((x, x.node.as_ref().filter(|on| v.gone(on))?))) {
+        return Place::Never(format!("{} waits: its volume {} is on the machine of node {}, which was removed, and no empty one is made in its place", v.name, x.name, home.name));
     }
     // What ran for a workload that is deleted may still be stopping, and writes there until then.
     if let Some(x) = v.volumes.iter().find(|x| x.in_use) {
-        let nodes = homes.iter().map(|home| Until::Node((*home).into())).collect();
-        return Answer::Wait(nodes, format!("{} waits for its volume {}: another instance has it still", v.name, x.name));
+        let nodes = homes.iter().map(|home| Until::Node(home.id)).collect();
+        return Place::Later(nodes, format!("{} waits for its volume {}: another instance has it still", v.name, x.name));
     }
     let fits = v.fits().filter(|n| matches!(n.state, NodeState::Heard(_)));
     // The node with the most room, the first by name among equals.
     if let Some(n) = fits.max_by(|a, b| a.free.cmp(&b.free).then_with(|| b.name.cmp(&a.name))) {
-        return Answer::Do(Act::Place { node: n.name.clone() }, format!("{}: first placement, on {}", v.name, n.name));
+        return Place::On(n);
     }
-    // A home that is not in the cluster has no room, and has some when it is again.
-    let nodes = v.nodes.iter().filter(|n| homes.iter().all(|home| *home == n.name)).map(|n| Until::Node(n.name.clone()));
-    let on = homes.first().map(|home| format!(" to be {home}, where its volumes are, and")).unwrap_or_default();
+    let nodes = v.nodes.iter().filter(|n| homes.iter().all(|home| home.id == n.id)).map(|n| Until::Node(n.id));
+    let on = homes.first().map(|home| format!(" to be {}, where its volumes are, and", home.name)).unwrap_or_default();
     let why = format!("{} waits for a node{on} that is heard, runs its class, delivers what it asks for and has room for it", v.name);
-    Answer::Wait([Until::Room(need)].into_iter().chain(nodes).collect(), why)
+    Place::Later([Until::Room(need)].into_iter().chain(nodes).collect(), why)
 }
 
 /// What the end of a placed generation comes to: a job that is done, or a failure and its wait. A
@@ -380,7 +458,7 @@ fn ended(v: &View, i: &Instance, seen: &Seen, end: Exit, running: i64, times: &T
     let g = i.generation;
     let failures = i.failures.saturating_add(seen.ends.max(1));
     if seen.runs {
-        return Answer::Do(Act::Runs { failures }, format!("{}: generation {g} ended {}, and {} runs it again by itself", v.name, how(end), i.node));
+        return Answer::Do(Act::Runs { failures }, format!("{}: generation {g} ended {}, and {} runs it again by itself", v.name, how(end), i.node.name));
     }
     if i.job && end == Exit::Code(0) {
         return Answer::Do(Act::Done, format!("{}: generation {g} did its work", v.name));

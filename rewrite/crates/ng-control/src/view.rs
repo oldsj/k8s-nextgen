@@ -4,7 +4,7 @@
 
 use crate::paths::{Back, Declared, Read};
 use crate::room::Room;
-use crate::told::Heardsay;
+use crate::told::{Heard, Heardsay};
 use crate::{Answer, Controller, Look, NodeState, Now, Said, Seen, Times, Took, Undeclared, Until, Written, id_text};
 use ng_kinds::{ANY_KIND, Clock};
 use ng_model::{Id, Index, Row};
@@ -35,6 +35,8 @@ pub struct NodeNow<'a> {
     pub row: &'a Seen,
     pub state: NodeState,
     pub delivers: &'a [Delivers],
+    /// The isolation classes that it runs.
+    pub classes: &'a [String],
     /// The memory it may still be given, after all that is placed on it.
     pub free: i64,
     /// The room its volume group may still be given, after every volume that is fixed there.
@@ -126,9 +128,17 @@ impl View<'_> {
         self.read(self.look.refs(of, field)).to
     }
 
-    /// The live node with a name.
-    pub fn node(&self, name: &str) -> Option<NodeNow<'_>> {
-        self.nodes().find(|n| n.row.name == name)
+    /// The node that an object of the view refers to, which may have been removed ([`Look::node_of`]).
+    pub fn node_of(&self, of: &Seen) -> Option<Id> {
+        if !of.fields().contains_key("node") {
+            self.undeclared.note(|| format!("{}.node", of.kind));
+        }
+        self.read(self.look.node_of(of.id))
+    }
+
+    /// Whether a node is heard, or was removed.
+    pub fn state(&self, node: Id) -> NodeState {
+        self.nodes().find(|n| n.row.id == node).map_or(NodeState::Gone, |n| n.state)
     }
 
     /// Every live node.
@@ -137,8 +147,8 @@ impl View<'_> {
             self.undeclared.note(|| "node.session".into());
         }
         self.nodes.iter().flat_map(|n| n.iter()).map(|row| {
-            let (given, delivers) = self.world.room.of(&row.name);
-            NodeNow { row, state: self.world.says.state(row.id), delivers, free: given.memory, volumes: given.volumes }
+            let (given, (delivers, classes)) = (self.world.room.of(row.id), self.world.room.can(row.id));
+            NodeNow { row, state: self.world.says.state(row.id), delivers, classes, free: given.memory, volumes: given.volumes }
         })
     }
 
@@ -155,17 +165,16 @@ impl View<'_> {
     }
 
     /// What a node says of a volume. None: that node is not heard.
-    pub fn volume_on(&self, volume: &Seen, node: &str) -> Option<VolumeNow<'_>> {
+    pub fn volume_on(&self, volume: &Seen, node: Id) -> Option<VolumeNow<'_>> {
         if !self.declared.observes_volumes() {
             self.undeclared.note(|| "what nodes say of volumes".into());
             return None;
         }
-        let room = self.world.room;
-        let h = self.world.says.heard(room.named(node)?)?;
+        let h = self.world.heard(node)?;
         let phase = h.report.volumes.iter().find(|x| x.volume == volume.id).map(|x| &x.phase);
         let bytes = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
         let group = h.report.facts.as_ref().and_then(|f| f.group.as_ref()).map(|g| (bytes(g.used), bytes(g.free)));
-        Some(VolumeNow { phase, group, first_aside: room.first_aside(node) })
+        Some(VolumeNow { phase, group, first_aside: self.world.room.first_aside(node) })
     }
 
     /// What its node says of the object, a gateway. None: that is not known, since the node is not
@@ -174,7 +183,7 @@ impl View<'_> {
         if !self.declared.observes_gateways() {
             self.undeclared.note(|| "what nodes say of gateways".into());
         }
-        let h = self.world.says.heard(self.world.room.named(self.object.text("node"))?)?;
+        let h = self.world.heard(self.node_of(&self.object)?)?;
         h.report.gateways.iter().find(|g| g.gateway == self.object.id).map(|g| &g.phase)
     }
 
@@ -231,6 +240,14 @@ pub(crate) struct World<'a> {
     pub times: &'a Times,
     /// When the control plane started, on the running clock.
     pub started: i64,
+}
+
+impl World<'_> {
+    /// What a node said last. None: it is not heard, or was removed. Nothing that one says after that
+    /// is believed, also while its session is not over yet.
+    fn heard(&self, node: Id) -> Option<&Heard> {
+        self.says.heard(node).filter(|_| self.room.has(node))
+    }
 }
 
 /// The rows every object's view holds alike, until one of their kind changes.
@@ -307,9 +324,8 @@ pub(crate) fn invoke(look: &Look<'_>, c: &dyn Controller, d: &Declared, row: &Ro
 
 /// What the node of an instance says of it.
 fn says(look: &Look<'_>, world: &World<'_>, instance: &Row) -> Result<Option<Said>, String> {
-    let name = look.with(instance, |field| field == "node", None)?.text("node").to_owned();
-    let Some(node) = world.room.named(&name) else { return Ok(None) };
-    let Some(h) = world.says.heard(node) else { return Ok(None) };
+    let Some(node) = look.node_of(instance.id)? else { return Ok(None) };
+    let Some(h) = world.heard(node) else { return Ok(None) };
     let executions = h.executions(instance.id, world.now.running);
     let ends: Vec<_> = h.ends.iter().filter(|e| e.instance == instance.id).cloned().collect();
     let kept = world.says.kept(node, |id| executions.iter().any(|e| e.id == id) || ends.iter().any(|e| e.id == id));

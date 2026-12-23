@@ -1,4 +1,5 @@
-//! What each node may still be given, in memory and in room for volumes, and what it delivers.
+//! What each node may still be given, in memory and in room for volumes, and what it delivers. A
+//! node is its identity here, so what was on one that was removed counts for no other.
 //! Kept as rows change, so that no question reads every placement. Admission judges room again in
 //! its turn (D0101): a figure here that lags costs a second question, and never what a node has not.
 
@@ -15,14 +16,16 @@ pub(crate) struct Facts {
     /// Used and free of its volume group. None: it has none.
     group: Option<(i64, i64)>,
     delivers: Vec<Delivers>,
+    /// The isolation classes that it runs.
+    classes: Vec<String>,
 }
 
 /// What a row of one of the kinds comes to. None: it is no more.
 pub(crate) enum Moved {
     /// By its identity, with the memory its object allows, in tenths of what it has.
-    Node(Id, Option<(String, i64)>),
-    /// By the node's name.
-    Facts(String, Option<Facts>),
+    Node(Id, Option<i64>),
+    /// By the row's identity, with the node's: a row that ended does not say whose it was.
+    Facts(Id, Option<(Id, Facts)>),
     /// What a placement or a volume takes of its node, by the row's identity.
     Taken(Id, Option<Taken>),
     /// The size a volume declares. One that is deleted takes what it did until its node has none of it.
@@ -30,7 +33,7 @@ pub(crate) enum Moved {
 }
 
 pub(crate) struct Taken {
-    node: String,
+    node: Id,
     memory: i64,
     /// The volume that is fixed there, and its size.
     volume: Option<(Id, i64)>,
@@ -75,8 +78,10 @@ impl Moved {
         }
         let r = look.seen(row)?;
         let live = row.state == State::Live;
+        // None too of a row that ended.
+        let on = if live && kind != "node" && kind != "volume" { look.node_of(r.id)? } else { None };
         Ok(Some(match kind {
-            "node" => Moved::Node(r.id, live.then(|| (r.name.clone(), tenths(r.text("memory_overcommit"))))),
+            "node" => Moved::Node(r.id, live.then(|| tenths(r.text("memory_overcommit")))),
             "node_facts" => {
                 let figure = |of: &str, part: &str| r.value(of)[part].as_i64();
                 let facts = || Facts {
@@ -84,16 +89,17 @@ impl Moved {
                     kept: figure("memory", "kept").unwrap_or(0),
                     group: figure("group", "used").zip(figure("group", "free")),
                     delivers: r.value("delivers").as_array().into_iter().flatten().filter_map(|d| Delivers::from_word(d.as_str()?)).collect(),
+                    classes: r.value("classes").as_array().into_iter().flatten().filter_map(|c| Some(c.as_str()?.to_owned())).collect(),
                 };
-                Moved::Facts(r.name.clone(), live.then(facts))
+                Moved::Facts(r.id, on.map(|node| (node, facts())))
             }
             "volume" => Moved::Size(r.id, r.int("size")),
             "volume_node" => {
                 let volume = r.target.map(|id| look.object(id)).transpose()?.flatten().map(|x| (x.id, x.int("size")));
                 let aside = matches!(r.text("state"), "aside" | "removing").then(|| (r.text("state") == "aside", r.int("due_ms")));
-                Moved::Taken(r.id, live.then(|| Taken { node: r.text("node").to_owned(), memory: 0, volume, aside }))
+                Moved::Taken(r.id, on.map(|node| Taken { node, memory: 0, volume, aside }))
             }
-            _ => Moved::Taken(r.id, live.then(|| Taken { node: r.text("node").to_owned(), memory: r.int("charge"), volume: None, aside: None })),
+            _ => Moved::Taken(r.id, on.map(|node| Taken { node, memory: r.int("charge"), volume: None, aside: None })),
         }))
     }
 }
@@ -101,11 +107,14 @@ impl Moved {
 /// Every node, with what is on it.
 #[derive(Default)]
 pub(crate) struct Room {
-    nodes: BTreeMap<Id, (String, i64)>,
-    facts: BTreeMap<String, Facts>,
+    /// Those that are live, with the memory that each one's object allows.
+    nodes: BTreeMap<Id, i64>,
+    facts: BTreeMap<Id, Facts>,
+    /// The node of each row of facts.
+    whose: BTreeMap<Id, Id>,
     taken: BTreeMap<Id, Taken>,
-    /// The sums of what is taken, of memory and for volumes, by the node's name.
-    sums: BTreeMap<String, (i64, i64)>,
+    /// The sums of what is taken, of memory and for volumes, by node.
+    sums: BTreeMap<Id, (i64, i64)>,
 }
 
 impl Room {
@@ -119,29 +128,33 @@ impl Room {
         Ok(room)
     }
 
-    /// What may still be given to the node with this name, and what it delivers. A node that has
-    /// said nothing of itself is given nothing.
-    pub fn of(&self, name: &str) -> (Given, &[Delivers]) {
-        let tenths = self.nodes.values().find(|(n, _)| n == name).map(|(_, t)| *t);
-        let (Some(tenths), Some(f)) = (tenths, self.facts.get(name)) else { return (Given::default(), &[]) };
-        let (memory, volumes) = self.sums.get(name).copied().unwrap_or_default();
+    /// What may still be given to a node. One that has said nothing of itself is given nothing, and
+    /// so is one that was removed.
+    pub fn of(&self, node: Id) -> Given {
+        let (Some(tenths), Some(f)) = (self.nodes.get(&node), self.facts.get(&node)) else { return Given::default() };
+        let (memory, volumes) = self.sums.get(&node).copied().unwrap_or_default();
         let volumes = f.group.map_or(0, |(used, free)| group_free(used, free, volumes));
-        (Given { memory: free(f.offered, f.kept, tenths, memory), volumes }, &f.delivers)
+        Given { memory: free(f.offered, f.kept, *tenths, memory), volumes }
+    }
+
+    /// What a node delivers, and the isolation classes that it runs.
+    pub fn can(&self, node: Id) -> (&[Delivers], &[String]) {
+        self.facts.get(&node).map_or((&[], &[]), |f| (&f.delivers, &f.classes))
+    }
+
+    /// Whether a node is there, and was not removed.
+    pub fn has(&self, node: Id) -> bool {
+        self.nodes.contains_key(&node)
     }
 
     /// The row of the volume that goes first of those set aside on a node.
-    pub fn first_aside(&self, node: &str) -> Option<Id> {
+    pub fn first_aside(&self, node: Id) -> Option<Id> {
         let aside = self.taken.iter().filter(|(_, t)| t.node == node).filter_map(|(id, t)| Some((t.aside?, *id)));
         aside.min().map(|(_, id)| id)
     }
 
-    /// The live node with a name.
-    pub fn named(&self, name: &str) -> Option<Id> {
-        self.nodes.iter().find(|(_, (n, _))| n == name).map(|(id, _)| *id)
-    }
-
     fn sum(&mut self, of: &Taken, sign: i64) {
-        let sums = self.sums.entry(of.node.clone()).or_default();
+        let sums = self.sums.entry(of.node).or_default();
         sums.0 += sign * of.memory;
         sums.1 += sign * of.volume.map_or(0, |(_, bytes)| bytes);
     }
@@ -149,38 +162,37 @@ impl Room {
     /// Applies what changed as one. Gives what each node it is about could be given, and can: None
     /// for one that was not there.
     pub fn apply(&mut self, moved: Vec<Moved>) -> Vec<(Option<Given>, Given)> {
-        let mut before: BTreeMap<String, Option<Given>> = BTreeMap::new();
-        let mut touch = |room: &Room, name: &str| {
-            if !before.contains_key(name) {
-                let there = room.named(name).is_some() && room.facts.contains_key(name);
-                before.insert(name.to_owned(), there.then(|| room.of(name).0));
-            }
+        let mut before: BTreeMap<Id, Option<Given>> = BTreeMap::new();
+        let mut touch = |room: &Room, node: Id| {
+            before.entry(node).or_insert_with(|| (room.has(node) && room.facts.contains_key(&node)).then(|| room.of(node)));
         };
         for m in moved {
             match m {
                 Moved::Node(id, now) => {
-                    for (name, _) in self.nodes.get(&id).into_iter().chain(&now) {
-                        touch(self, name);
-                    }
+                    touch(self, id);
                     match now {
                         Some(node) => self.nodes.insert(id, node),
                         None => self.nodes.remove(&id),
                     };
                 }
-                Moved::Facts(name, now) => {
-                    touch(self, &name);
-                    match now {
-                        Some(facts) => self.facts.insert(name, facts),
-                        None => self.facts.remove(&name),
-                    };
+                Moved::Facts(row, now) => {
+                    if let Some(node) = self.whose.remove(&row) {
+                        touch(self, node);
+                        self.facts.remove(&node);
+                    }
+                    if let Some((node, facts)) = now {
+                        touch(self, node);
+                        self.whose.insert(row, node);
+                        self.facts.insert(node, facts);
+                    }
                 }
                 Moved::Taken(id, now) => {
                     if let Some(was) = self.taken.remove(&id) {
-                        touch(self, &was.node);
+                        touch(self, was.node);
                         self.sum(&was, -1);
                     }
                     if let Some(now) = now {
-                        touch(self, &now.node);
+                        touch(self, now.node);
                         self.sum(&now, 1);
                         self.taken.insert(id, now);
                     }
@@ -188,7 +200,7 @@ impl Room {
                 Moved::Size(volume, bytes) => {
                     let of = self.taken.iter().find(|(_, t)| t.volume.is_some_and(|(id, was)| id == volume && was != bytes)).map(|(id, _)| *id);
                     if let Some((id, mut t)) = of.and_then(|id| self.taken.remove_entry(&id)) {
-                        touch(self, &t.node);
+                        touch(self, t.node);
                         self.sum(&t, -1);
                         t.volume = Some((volume, bytes));
                         self.sum(&t, 1);
@@ -197,6 +209,6 @@ impl Room {
                 }
             }
         }
-        before.into_iter().map(|(name, was)| (was, self.of(&name).0)).collect()
+        before.into_iter().map(|(node, was)| (was, self.of(node))).collect()
     }
 }

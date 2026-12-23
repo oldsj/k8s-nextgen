@@ -1,7 +1,7 @@
 //! controller:instances: what `ng_decide::instances` is given, and the rows of what it answers. It
 //! acts on volumes too, for what their node says of them (`ng_decide::volumes`).
 
-use crate::{Answer, Clock, Controller, Decision, DecisionRow, Now, Said, Seen, Until, View, VolumeNow, address, fit, id_text};
+use crate::{Answer, Clock, Controller, Decision, DecisionRow, NodeNow, NodeState, Now, Said, Seen, Until, View, VolumeNow, address, fit, id_text};
 use ng_decide::copies::IDENTITIES;
 use ng_decide::instances::{self, Act, Answer as Decided, Exit, Instance, Phase, Reason, Seen as Told, Until as Ends, counts};
 use ng_decide::volumes::{self, Act as Kept, Answer as Settled, Said as Tells, State as Holds, Until as Comes};
@@ -23,7 +23,7 @@ pub(crate) fn phase(state: &str) -> Phase {
         "done" => Phase::Done,
         "stopped" => Phase::Stopped,
         "held" => Phase::Held,
-        // Nothing writes the last one, `waiting`.
+        "waiting" => Phase::Waiting,
         _ => Phase::Placed,
     }
 }
@@ -81,20 +81,22 @@ fn view(v: &View<'_>) -> instances::View {
     let w = v.object();
     let instance = v.its("instance").next();
     let placement = v.its("placement").next();
+    let on = instance.map(|i| (i, fit::on(v, i)));
+    let placed = on.as_ref().is_some_and(|(_, on)| v.state(Id(on.id)) != NodeState::Gone);
     instances::View {
         name: w.name.clone(),
         live: w.live(),
         held: w.text("hold") == "recovering",
         facts: placement.map_or_else(Vec::new, |p| fit::declared(v, p)),
         memory: w.int("memory"),
-        volumes: fit::volumes(v, |x, on| instance.is_none() && matches!(v.volume_on(x, on), Some(VolumeNow { phase: Some(VolumePhase::Mounted), .. }))),
+        volumes: fit::volumes(v, |x, node| !placed && matches!(v.volume_on(x, node), Some(VolumeNow { phase: Some(VolumePhase::Mounted), .. }))),
         nodes: fit::nodes(v, |n| {
-            let here = instance.filter(|i| i.text("node") == n.row.name)?;
+            let (here, _) = on.as_ref().filter(|(_, on)| on.id == n.row.id.0)?;
             Some(told(v.said(here.id)?, here))
         }),
-        instance: instance.map(|i| Instance {
+        instance: on.as_ref().map(|(i, on)| Instance {
             id: i.id.0,
-            node: i.text("node").to_owned(),
+            node: on.clone(),
             generation: i.int("generation"),
             phase: phase(i.text("state")),
             failures: i.int("failures"),
@@ -108,11 +110,10 @@ fn view(v: &View<'_>) -> instances::View {
 /// What ends a wait, by the identities the runtime knows things by.
 fn until(v: &View<'_>, end: Ends) -> Option<Until> {
     let instance = || v.its("instance").next();
-    let node = |name: &str| v.node(name).map(|n| n.row.id);
     Some(match end {
         Ends::Time(at) => Until::Time { at, clock: Clock::Running },
-        Ends::Node(name) => Until::Node(node(&name)?),
-        Ends::Applied => Until::Applied { node: node(instance()?.text("node"))?, at: instance()?.index },
+        Ends::Node(id) => Until::Node(Id(id)),
+        Ends::Applied => Until::Applied { node: v.node_of(instance()?)?, at: instance()?.index },
         Ends::Room(need) => Until::Room { memory: u64::try_from(need.memory).unwrap_or(0), volumes: u64::try_from(need.volumes).unwrap_or(0) },
     })
 }
@@ -141,6 +142,7 @@ fn last_end(v: &View<'_>, instance: &Seen) -> Json {
         "ends": all[all.len().saturating_sub(COUNTED)..].join(" "),
         "generation": e.generation.to_string(),
         "node": instance.text("node"),
+        "node_id": v.node_of(instance).map(id_text).unwrap_or_default(),
         "ended_at_ms": e.ended_at_ms.to_string(),
         "ran_ms": e.ran_ms.to_string(),
         "was_ready": e.was_ready.to_string(),
@@ -196,7 +198,18 @@ fn fixed(v: &View<'_>, node: &str) -> impl Iterator<Item = DecisionRow> {
 /// The number of the first volume's row among the identities one invocation makes.
 const FIRST_VOLUME: u8 = 2;
 
-fn rows(v: &View<'_>, act: Act) -> Vec<DecisionRow> {
+/// The node that a generation is placed on by this. None: it places none.
+fn placed_on<'a>(v: &'a View<'_>, act: &Act) -> Option<NodeNow<'a>> {
+    let id = match act {
+        Act::Place { node } | Act::Again { node, .. } => Id(*node),
+        Act::Next { .. } => v.node_of(v.its("instance").next()?)?,
+        Act::Leave | Act::Backoff { .. } | Act::Runs { .. } | Act::Done | Act::Reset | Act::Withdraw | Act::Hold | Act::Remove => return None,
+    };
+    v.nodes().find(|n| n.row.id == id)
+}
+
+/// `on` is the node that the act places a generation on.
+fn rows(v: &View<'_>, act: Act, on: Option<&Seen>) -> Vec<DecisionRow> {
     let w = v.object();
     let (first, second) = (v.fresh(0), v.fresh(1));
     let sizes = instances::sizes(w.int("memory"));
@@ -210,9 +223,10 @@ fn rows(v: &View<'_>, act: Act) -> Vec<DecisionRow> {
             "limit": sizes.limit, "charge": sizes.charge, IDENTITIES: fit::identities(v)
         })),
     };
-    if let Act::Place { node } = &act {
+    if let Act::Place { .. } = &act {
+        let Some(node) = on else { return Vec::new() };
         // A node is an object of the root tenant and of no other.
-        let Some(root) = v.node(node).map(|n| n.row.tenant) else { return Vec::new() };
+        let (root, node) = (node.tenant, node.name.as_str());
         let instance = DecisionRow::Insert {
             id: first,
             kind: "instance".to_owned(),
@@ -235,19 +249,26 @@ fn rows(v: &View<'_>, act: Act) -> Vec<DecisionRow> {
         DecisionRow::Update { id: i.id, prev: i.rev, fields }
     };
     let ends = |kind| v.its(kind).map(|r| DecisionRow::End { id: r.id, prev: r.rev });
+    let next = |reason, more: Json| {
+        let Some(node) = on.map(|n| n.name.as_str()) else { return Vec::new() };
+        let generation = i.int("generation") + 1;
+        let (reason, waited) = match reason {
+            Reason::Failure => ("failure", i.int("backoff_ms")),
+            Reason::Revision => ("revision", 0),
+            Reason::Lifted => ("lifted", 0),
+            Reason::Lost => ("lost", 0),
+        };
+        let mut fields = json!({"generation": generation, "placement": id_text(first), "state": "placed", "backoff_ms": 0, "due_ms": 0});
+        map(more).into_iter().for_each(|(name, value)| fields[name] = value);
+        ends("placement").chain([update(fields, true), place(first, (i.id, &i.name), node, generation, reason, waited)]).chain(fixed(v, node)).collect()
+    };
     match act {
         Act::Place { .. } => Vec::new(),
-        Act::Next { reason, failures } => {
-            let generation = i.int("generation") + 1;
-            let (reason, waited) = match reason {
-                Reason::Failure => ("failure", i.int("backoff_ms")),
-                Reason::Revision => ("revision", 0),
-                Reason::Lifted => ("lifted", 0),
-            };
-            let fields = json!({"generation": generation, "placement": id_text(first), "state": "placed", "failures": failures, "backoff_ms": 0, "due_ms": 0});
-            let node = i.text("node");
-            ends("placement").chain([update(fields, true), place(first, (i.id, &i.name), node, generation, reason, waited)]).chain(fixed(v, node)).collect()
-        }
+        Act::Next { reason, failures } => next(reason, json!({"failures": failures})),
+        // It keeps its row, and so its identity and its address. That it was lost is no failure, and
+        // those it had are not forgotten.
+        Act::Again { node: _, reason } => next(reason, json!({"node": on.map(|n| &n.name)})),
+        Act::Leave => ends("placement").chain([update(json!({"state": "waiting", "backoff_ms": 0, "due_ms": 0}), true)]).collect(),
         Act::Backoff { failures, wait_ms, due_ms } => {
             vec![update(json!({"state": "backoff", "failures": failures, "backoff_ms": wait_ms, "due_ms": due_ms, "last_end": last_end(v, i)}), true)]
         }
@@ -262,8 +283,9 @@ fn rows(v: &View<'_>, act: Act) -> Vec<DecisionRow> {
         Act::Done => vec![update(json!({"state": "done", "failures": 0, "last_end": last_end(v, i)}), true)],
         Act::Reset => vec![update(json!({"failures": 0}), false)],
         Act::Withdraw => ends("placement").chain([update(json!({"state": "stopped"}), true)]).collect(),
-        Act::Hold => vec![update(json!({"state": "held"}), false)],
-        Act::Remove => ends("instance").collect(),
+        // Of one whose node was removed the placement stands until now.
+        Act::Hold => ends("placement").chain([update(json!({"state": "held"}), false)]).collect(),
+        Act::Remove => ends("placement").chain(ends("instance")).collect(),
     }
 }
 
@@ -271,14 +293,15 @@ fn rows(v: &View<'_>, act: Act) -> Vec<DecisionRow> {
 fn volume(v: &View<'_>, now: Now) -> Answer {
     let x = v.object();
     let Some(row) = v.its("volume_node").next() else { return Answer::Nothing { why: format!("volume {} is on no node", x.name) } };
-    let name = row.text("node");
-    let on = v.volume_on(x, name);
+    let node = v.node_of(row);
+    let on = node.and_then(|node| v.volume_on(x, node));
     let first = on.and_then(|on| on.first_aside);
     let answer = volumes::decide(
         &volumes::View {
             name: x.name.clone(),
             live: x.live(),
-            node: name.to_owned(),
+            node: row.text("node").to_owned(),
+            removed: node.is_none_or(|node| v.state(node) == NodeState::Gone),
             existing: row.text("contents") == "existing",
             state: match row.text("state") {
                 "aside" => Holds::Aside,
@@ -303,7 +326,7 @@ fn volume(v: &View<'_>, now: Now) -> Answer {
         v.times(),
     );
     let known = |end| match end {
-        Comes::Node => v.node(name).map(|n| Until::Node(n.row.id)),
+        Comes::Node => node.map(Until::Node),
         Comes::Time(at) => Some(Until::Time { at, clock: Clock::Running }),
         Comes::First => first.map(Until::Row),
     };
@@ -341,8 +364,10 @@ impl Controller for Instances {
             Decided::Wait(ends, why) => Answer::Wait { until: ends.into_iter().filter_map(|end| until(v, end)).collect(), why },
             Decided::Do(act, reason) => {
                 let read = |r: &Seen| Read { id: r.id, rev: r.rev };
-                let on = [w].into_iter().chain(v.its("instance")).chain(v.its("placement")).chain(v.all("volume")).chain(v.all("volume_node"));
-                Answer::Write(Decision { reason, reads: on.map(read).collect(), rows: rows(v, act), own: Vec::new() })
+                // A node that is removed before this is judged refuses it.
+                let node = placed_on(v, &act).map(|n| n.row);
+                let on = [w].into_iter().chain(v.its("instance")).chain(v.its("placement")).chain(v.all("volume")).chain(v.all("volume_node")).chain(node);
+                Answer::Write(Decision { reason, reads: on.map(read).collect(), rows: rows(v, act, node), own: Vec::new() })
             }
         }
     }

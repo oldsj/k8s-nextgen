@@ -97,7 +97,8 @@ impl Link {
     }
 
     /// Has a session for as long as this machine is a node. Returns the refusal that ends that,
-    /// once nothing runs here.
+    /// once nothing runs here. The key of one that was removed goes last, so that an agent which is
+    /// cut off before then is told again. Volumes stay as they are.
     pub fn run(mut self) -> Result<Refusal, String> {
         let until = Instant::now() + LOOK_WITHIN;
         while !(self.node.all_looked() && self.stores.volumes.looked()) && Instant::now() < until {
@@ -117,14 +118,23 @@ impl Link {
                     (why, after)
                 }
                 Over::Out(refusal) => {
+                    self.set = Some((0, Set::new(), BTreeMap::new()));
                     self.act(Set::new());
                     while !self.node.is_empty() || self.unsettled.is_some() {
+                        // No one stores an end of this machine any more, so none is waited for.
+                        let over: Vec<_> = self.node.over().into_iter().map(|(exec, ..)| exec).collect();
+                        self.node.ends_stored(&over);
                         self.forget();
                         self.waker.wait(&[], Some(Instant::now() + Duration::from_secs(1)))?;
                     }
+                    // What the last of them wrote.
+                    self.forget();
                     // Nothing else of ours may stay either.
                     let ended = self.edge.end().and_then(|()| self.resolver.end()).and_then(|()| self.stores.images.end());
                     ended.map_err(|e| format!("ending the gateway, the resolver and the fetchers: {e}"))?;
+                    if refusal == Refusal::Removed {
+                        self.identity.removed()?;
+                    }
                     return Ok(refusal);
                 }
             };

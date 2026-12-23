@@ -6,7 +6,7 @@
 //! Nothing of the state changes but how each execution ended: the next agent tells that, and starts
 //! again what its set asks for.
 
-use crate::identity::{Identity, Network};
+use crate::identity::{self, Network};
 use ng_nodeproto::v1::{Fault, Reason};
 use ng_nodenet::NetPlan;
 use ng_sandbox::{Dirs, Found, Machine, group};
@@ -39,7 +39,7 @@ pub fn drain(dirs: &Dirs, kept: Option<String>, lock: &File) -> Result<(), Strin
     for g in fs::read_dir(group::path("")).into_iter().flatten().flatten().filter(|g| g.path().is_dir()) {
         group::end(&g.file_name().to_string_lossy()).unwrap_or_else(|e| note("a cgroup", Fault::internal(&e.to_string())));
     }
-    match Identity::open(&dirs.state, None).map(|i| i.network()) {
+    match identity::network(&dirs.state) {
         Err(e) => note("whose node this is", Fault::internal(&e)),
         // It never had a network, nor a volume.
         Ok(None) => {}

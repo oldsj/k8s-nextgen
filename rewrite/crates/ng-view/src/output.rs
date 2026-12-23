@@ -39,37 +39,42 @@ pub struct Printed {
 struct Found {
     instance: String,
     node: String,
-    node_id: Option<Id>,
+    node_id: Id,
     generation: u64,
     newest: u64,
     /// None: its node alone knows it, and is not heard.
     exec: Option<ExecId>,
 }
 
-/// The execution of a generation of a workload's instance, or of the newest that has one.
+/// The execution of a generation of a workload's instance, or of the newest that has one. What was
+/// on a node that is removed went with it, and is no longer to be had from the next of its name.
 fn find(q: &Inquiry<'_>, workload: Id, generation: Option<u64>) -> Result<Option<Found>, String> {
     let rows = q.look().decisions(workload)?;
     let Some(i) = rows.iter().find(|r| r.kind == "instance") else { return Ok(None) };
     let newest = u64::try_from(i.int("generation")).unwrap_or(0);
-    let at = |name: &str| q.look().named("node", name).map(|n| n.map(|n| n.id));
-    let found = |generation, exec, node: &str| Ok::<_, String>(Some(Found { instance: i.name.clone(), node: node.to_owned(), node_id: at(node)?, generation, newest, exec }));
-    let (node, wanted) = (i.text("node"), generation.unwrap_or(newest));
-    // One before the newest may be stopping there still.
-    let said = at(node)?.and_then(|id| q.executions(id, i.id));
-    if said.is_none() && wanted == newest && i.text("state") == "placed" {
-        return found(newest, None, node);
-    }
-    if let Some(e) = said.into_iter().flatten().rfind(|e| e.generation == wanted) {
-        return found(wanted, Some(e.id), node);
-    }
-    if let Some((g, exec)) = at(node)?.and_then(|id| q.past(id, i.id, generation)) {
-        return found(g, Some(exec), node);
+    let live = |node: Option<Id>| Ok::<_, String>(node.map(|n| q.look().is_live(n)).transpose()?.unwrap_or(false).then_some(node).flatten());
+    let found = |generation, exec, node_id, node: &str| Ok(Some(Found { instance: i.name.clone(), node: node.to_owned(), node_id, generation, newest, exec }));
+    let wanted = generation.unwrap_or(newest);
+    if let Some(on) = live(q.look().node_of(i.id)?)? {
+        let node = i.text("node");
+        // One before the newest may be stopping there still.
+        let said = q.executions(on, i.id)?;
+        if said.is_none() && wanted == newest && i.text("state") == "placed" {
+            return found(newest, None, on, node);
+        }
+        if let Some(e) = said.into_iter().flatten().rfind(|e| e.generation == wanted) {
+            return found(wanted, Some(e.id), on, node);
+        }
+        if let Some((g, exec)) = q.past(on, i.id, generation) {
+            return found(g, Some(exec), on, node);
+        }
     }
     // What ended before the control plane started is known as far as the store has it: not of a
     // generation that another revision replaced.
     let end = |r: &Seen| {
         let end = r.value("last_end");
-        Some((end["generation"].as_str()?.parse::<u64>().ok()?, ExecId(parse_id(end["execution"].as_str()?)?), end["node"].as_str()?.to_owned()))
+        let node = (parse_id(end["node_id"].as_str()?)?, end["node"].as_str()?.to_owned());
+        Some((end["generation"].as_str()?.parse::<u64>().ok()?, ExecId(parse_id(end["execution"].as_str()?)?), node))
     };
     let mut ended = None;
     q.look().revisions(i.id, |r| {
@@ -77,7 +82,8 @@ fn find(q: &Inquiry<'_>, workload: Id, generation: Option<u64>) -> Result<Option
         let before = end(&r).is_some_and(|(g, ..)| generation.is_some_and(|want| g < want));
         ended.is_none() && !before
     })?;
-    ended.map_or(Ok(None), |(g, exec, node)| found(g, Some(exec), &node))
+    let Some((g, exec, (on, node))) = ended else { return Ok(None) };
+    live(Some(on))?.map_or(Ok(None), |on| found(g, Some(exec), on, &node))
 }
 
 fn number<T: std::str::FromStr>(q: &HashMap<String, String>, name: &str) -> Result<Option<T>, Reply> {
@@ -101,9 +107,9 @@ impl Views {
                 let found = self.control.inquire(asker.actor(), None, |q| find(q, id, generation)).await.map_err(|e| fault(&asker, &e))?;
                 (asker.actor(), found)
             };
-            let Some(f) = found else { return Err(refusal(404, "H0102", "no output of it is known: nothing of it has run, or not this generation, or another revision replaced it before the control plane started")) };
+            let Some(f) = found else { return Err(refusal(404, "H0102", "no output of it is known: nothing of it has run, or not this generation, or its node was removed, or another revision replaced it before the control plane started")) };
             let away = || refusal(503, "S0504", &format!("node {} has the output, and is not heard now", f.node));
-            let (node, exec) = f.node_id.zip(f.exec).ok_or_else(away)?;
+            let (node, exec) = (f.node_id, f.exec.ok_or_else(away)?);
             let more = |few: &Few, most: usize| few.one(actor, most);
             // A follower whose other asks are at nodes looks again, and one that begins is told.
             let printed = match (more(&self.printing, PRINTING), &waits) {

@@ -234,13 +234,13 @@ pub(crate) fn walk(look: &Look<'_>, read: &Read, row: &Row) -> Result<BTreeSet<I
 /// The kinds whose rows put an object on a node.
 const ON_NODES: [&str; 2] = ["instance", "volume_node"];
 
-/// The node a row is, or is about: by the name it holds, since a row that ended refers to nothing.
+/// The node a row is, or is about. A row that ended refers to nothing: what is said of a node ends
+/// with the node itself, whose own row leads to all that was on it.
 pub(crate) fn node_of(look: &Look<'_>, row: &Row) -> Result<Option<Id>, String> {
     if look.kind_named(row.kind)?.as_deref() == Some("node") {
         return Ok(Some(row.id));
     }
-    let name = look.with(row, |field| field == "node", None)?.text("node").to_owned();
-    Ok(look.named("node", &name)?.map(|n| n.id))
+    look.node_of(row.id)
 }
 
 /// The rows a view holds of what is read by paths from its object.

@@ -9,7 +9,7 @@ use crate::{Answer, Clock, Controller, Decision, DecisionRow, NodeState, Now, Se
 use ng_admission::rev_text;
 use ng_decide::copies::runs;
 use ng_decide::diagnoses::{self, Answer as Decided, At, Callee, Ended, Link, Nowhere, Open, Phase as Is, Placed, Removed, Running, Seen as Said, Until as Ends, asks_removed};
-use ng_decide::instances::{self, Phase};
+use ng_decide::instances::{self, On, Phase};
 use ng_model::{Hash, Id, Index, Read};
 use ng_nodeproto::v1::{Answers, ExecState, Fault, ImageForm, Phase as Doing, Readiness, Reason, Room, Tool};
 use serde_json::{Map, Value as Json, json};
@@ -168,20 +168,20 @@ fn ended(i: &Seen) -> Option<Ended> {
 
 /// Whether a node is heard, and since when it is not. One that was not heard yet has been quiet
 /// since the control plane started, as far as is known.
-fn link(v: &View<'_>, node: &str, now: Now) -> Link {
+fn link(v: &View<'_>, node: &On, now: Now) -> Link {
     let quiet = |since: i64| Link::Quiet { since, wall: now.wall.saturating_sub(now.running.saturating_sub(since)) };
-    match v.node(node).map(|n| n.state) {
-        None => Link::Gone,
-        Some(NodeState::Heard { .. }) => Link::Heard,
-        Some(NodeState::Silent { since }) => quiet(since),
-        Some(NodeState::NotYet) => quiet(v.started()),
+    match v.state(Id(node.id)) {
+        NodeState::Gone => Link::Gone,
+        NodeState::Heard { .. } => Link::Heard,
+        NodeState::Silent { since } => quiet(since),
+        NodeState::NotYet => quiet(v.started()),
     }
 }
 
 /// Where the workload is, or why it is nowhere.
 fn at(v: &View<'_>, now: Now) -> At {
     let w = v.object();
-    let Some(i) = v.its("instance").next() else {
+    let Some(i) = v.its("instance").next().filter(|i| i.text("state") != "waiting") else {
         let of = instances::View {
             name: w.name.clone(),
             live: w.live(),
@@ -205,18 +205,19 @@ fn at(v: &View<'_>, now: Now) -> At {
             volumes: need.volumes,
             lacks: lacks.chain(class.filter(|_| !of.nodes.is_empty())).collect(),
             pinned: away,
-            fits: of.fits().map(|n| (n.name.clone(), link(v, &n.name, now))).collect(),
+            fits: of.fits().map(|n| On { id: n.id, name: n.name.clone() }).map(|on| { let is = link(v, &on, now); (on, is) }).collect(),
         });
     };
     let p = v.its("placement").next();
+    let on = fit::on(v, i);
     At::Placed(Placed {
-        node: i.text("node").to_owned(),
-        link: link(v, i.text("node"), now),
+        link: link(v, &on, now),
+        node: on,
         phase: match phase(i.text("state")) {
             Phase::Placed => Is::Placed,
             Phase::Backoff => Is::Backoff,
             Phase::Done => Is::Done,
-            Phase::Stopped | Phase::Held => Is::Stopped,
+            Phase::Stopped | Phase::Held | Phase::Waiting => Is::Stopped,
         },
         current: p.is_some_and(|p| runs(&fit::placed(v, p), &fit::declared(v, p))),
         end: ended(i),
@@ -335,7 +336,7 @@ impl Controller for Diagnoses {
             ready_within_ms: w.int("ready_within"),
             ports: w.value("ports").as_array().into_iter().flatten().filter_map(|p| p["port"].as_i64()).collect(),
             held: held(v),
-            open: open.map(|d| Open { code: d.text("code").to_owned(), rev: d.text("target_rev").to_owned() }),
+            open: open.map(|d| Open { code: d.text("code").to_owned(), rev: d.text("target_rev").to_owned(), removed: !d.value("facts")["removed"].is_null() }),
             full,
             at: at(v, now),
             calls: callees(v),
@@ -370,8 +371,8 @@ impl Controller for Diagnoses {
             }
         };
         let (rows, reason): (Vec<DecisionRow>, String) = match diagnoses::decide(&view, now.running, v.times()) {
-            Decided::Nothing(why) => return waits(v, Vec::new(), other, why),
-            Decided::Wait(until, why) => return waits(v, until, other, why),
+            Decided::Nothing(why) => return waits(Vec::new(), other, why),
+            Decided::Wait(until, why) => return waits(until, other, why),
             Decided::Open { code, facts, full, why } => (vec![opens(code, facts, full)], why),
             // Of the same code at another revision there is one row, which opens again.
             Decided::Replace { code, facts, full, why } => {
@@ -391,11 +392,11 @@ impl Controller for Diagnoses {
 
 /// `other` is what a call that was removed led to. No declared read leads there, so its row ends
 /// the wait.
-fn waits(v: &View<'_>, until: Vec<Ends>, other: Option<Id>, why: String) -> Answer {
+fn waits(until: Vec<Ends>, other: Option<Id>, why: String) -> Answer {
     let known = |end| {
         Some(match end {
             Ends::Time(at) => Until::Time { at, clock: Clock::Running },
-            Ends::Node(name) => Until::Node(v.node(&name)?.row.id),
+            Ends::Node(id) => Until::Node(Id(id)),
         })
     };
     let until: Vec<Until> = until.into_iter().filter_map(known).chain(other.map(Until::Row)).collect();

@@ -19,6 +19,10 @@ serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
 
+[features]
+# B11b's break: a node is found by the name that a row has of it, and not by the identity.
+break-names = []
+
 [dev-dependencies]
 # The runtime's own tests are over the store in memory, with a token to declare objects by.
 ng-authz.workspace = true

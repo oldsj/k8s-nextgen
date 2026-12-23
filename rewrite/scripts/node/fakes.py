@@ -96,6 +96,10 @@ class Ngd:
             f.write(self.call("POST", "/v1/node/add", {"name": name, "request_id": str(uuid.uuid4())})["join"])
         return file
 
+    def remove(self, name, plan=False):
+        """Removes a node, or says what that would do."""
+        return self.call("POST", "/v1/node/remove", {"name": name, "request_id": str(uuid.uuid4()), "plan": plan})
+
     def rows(self, kind, tenant="root"):
         """The live rows of a decision kind, by name, each with its fields by name. An instance's
         name ends with a part of its workload's identity (page/0-1a2b3c4d), which is left out."""

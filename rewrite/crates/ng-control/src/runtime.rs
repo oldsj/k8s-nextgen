@@ -1203,9 +1203,9 @@ fn settled(look: &Look<'_>, says: &Heardsay, instances: &BTreeSet<Id>) -> Result
             if row.is_none() {
                 no_more.insert(end.instance);
             }
-            let node = row.as_ref().map(|r| look.named("node", r.text("node"))).transpose()?.flatten();
+            let node = row.as_ref().map(|r| look.node_of(r.id)).transpose()?.flatten();
             let holder = row.as_ref().map(|r| EndHolder {
-                on_this_node: node.is_some_and(|n| n.id == from),
+                on_this_node: node == Some(from),
                 asked: matches!(r.text("state"), "placed" | "backoff"),
                 generation: r.int("generation"),
                 counted: r.value("last_end")["ends"].as_str().unwrap_or_default(),

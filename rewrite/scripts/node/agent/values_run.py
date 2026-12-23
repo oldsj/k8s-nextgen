@@ -1,36 +1,17 @@
 """See ../values.sh."""
-import base64, os, queue, secrets, shutil, statistics, sys, threading, time, urllib.request, uuid
+import base64, os, queue, secrets, statistics, sys, threading, time, urllib.request, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, HERE + "/..", HERE + "/../images"]
 import fakes, layers, registry  # noqa: E402
-from fakes import Ngd, Wrong, changeset, check, soon, workload  # noqa: E402
-from node import STATE, W, Node, busybox_image, machine, read, run  # noqa: E402
+from fakes import Ngd, changeset, check, soon, workload  # noqa: E402
+from joined import Joined  # noqa: E402
+from node import STATE, W, busybox_image, machine, read, run  # noqa: E402
 from private import NAME, Private, holds  # noqa: E402
 
 RUNSC = os.environ.get("RUNSC", "/usr/local/bin/runsc")
 A, B = "root/amber", "root/birch"
 VALUES = []
-
-
-class Joined(Node):
-    """This machine as a node of an ngd."""
-
-    def __init__(self, ngd, *how):
-        self.ngd = ngd
-        super().__init__(*how)
-
-    def open(self):
-        shutil.copy(self.ngd.join("one"), W + "/join")
-
-    def joined(self):
-        return "ng-agent: session" in read(W + "/agent.log")
-
-    def until(self, *what):
-        try:
-            return super().until(*what)
-        except SystemExit as e:
-            raise Wrong(e)
 
 
 def value():

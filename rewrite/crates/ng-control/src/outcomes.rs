@@ -42,7 +42,8 @@ fn revisions(v: &View<'_>) -> Vec<Revision> {
 
 fn instance(v: &View<'_>) -> Option<Instance> {
     let p = v.its("placement").next();
-    let Some(i) = v.its("instance").next() else {
+    // One that waits for a node is on none.
+    let Some(i) = v.its("instance").next().filter(|i| i.text("state") != "waiting") else {
         return p.map(|p| Instance { node: p.text("node").to_owned(), generation: p.int("generation"), phase: Is::Stopped, current: false, ready_since: None, quiet: false });
     };
     let said = v.said(i.id);
@@ -53,7 +54,7 @@ fn instance(v: &View<'_>) -> Option<Instance> {
             Phase::Placed => Is::Placed,
             Phase::Backoff => Is::Backoff,
             Phase::Done => Is::Done,
-            Phase::Stopped => Is::Stopped,
+            Phase::Stopped | Phase::Waiting => Is::Stopped,
             Phase::Held => Is::Held,
         },
         current: p.is_some_and(|p| runs(&fit::placed(v, p), &fit::declared(v, p))),

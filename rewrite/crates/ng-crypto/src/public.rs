@@ -4,6 +4,7 @@
 
 use crate::CryptoError;
 use crate::tls::ServerStream;
+use aws_lc_rs::digest;
 use rustls::ServerConfig;
 use rustls::crypto::CryptoProvider;
 use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
@@ -74,5 +75,31 @@ impl PublicTls {
     /// for and the protocol chosen.
     pub async fn accept<IO: AsyncRead + AsyncWrite + Unpin>(&self, io: IO) -> io::Result<ServerStream<IO>> {
         self.0.accept(io).await
+    }
+}
+
+/// The answer to a WebSocket's `Sec-WebSocket-Key` (RFC 6455, 4.2.2). It shows that a server
+/// read the request as a WebSocket's, and is the one use of SHA-1 here: it keeps no secret.
+pub fn websocket_accept(key: &str) -> String {
+    const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut h = digest::Context::new(&digest::SHA1_FOR_LEGACY_USE_ONLY);
+    h.update(key.as_bytes());
+    h.update(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+    // 20 bytes, and one of zeros to make a last three: 28 letters, the last of them padding.
+    let mut sum = h.finish().as_ref().to_vec();
+    sum.push(0);
+    let (threes, _) = sum.as_chunks::<3>();
+    let bits = threes.iter().map(|[a, b, c]| u32::from_be_bytes([0, *a, *b, *c]));
+    let mut out: String = bits.flat_map(|n| [18, 12, 6, 0].map(|by| char::from(BASE64[(n >> by & 63) as usize]))).collect();
+    out.pop();
+    out.push('=');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_answer_is_the_one_in_rfc_6455() {
+        assert_eq!(super::websocket_accept("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
     }
 }

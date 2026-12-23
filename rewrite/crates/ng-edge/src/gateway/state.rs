@@ -1,0 +1,309 @@
+//! What the gateway serves now: one table, made whole at each `Act` and put in place at once.
+//!
+//! A request reads the table it finds when it arrives. What must reach requests already running
+//! (a route that is gone or lets in fewer, a sign-in that ended) lives beside the table, under
+//! the item's identity, and is watched by each of them.
+
+use super::limits::REQUESTS_ROUTE;
+use hyper::header::HeaderValue;
+use ng_crypto::RouteCertificate;
+use ng_model::Id;
+use ng_nodeproto::local::EdgeItem;
+use ng_nodeproto::v1::{Backend, Certificate, Gateway, ItemId, LiveSignIn, Route, SignIn, SignInKey, Who};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::{Semaphore, watch};
+
+pub fn now_ms() -> i64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+}
+
+/// The names and what each is, at every gateway.
+#[derive(Default)]
+pub struct Table {
+    pub gateways: HashMap<Id, Site>,
+    pub live: HashMap<Id, Arc<Live>>,
+    /// Kept to stand in for a new one that does not load.
+    certificates: HashMap<Id, RouteCertificate>,
+}
+
+/// One gateway.
+#[derive(Default)]
+pub struct Site {
+    hosts: HashMap<String, Served>,
+    pub sign_in: Option<Arc<SignInHost>>,
+}
+
+/// What a name is.
+#[derive(Clone)]
+pub enum Served {
+    Route(Arc<Page>),
+    SignIn(Arc<SignInHost>),
+}
+
+/// A route as it is served.
+pub struct Page {
+    pub id: Id,
+    pub host: String,
+    pub port: u16,
+    certificate: Option<RouteCertificate>,
+    backends: Vec<Backend>,
+    pub life: Arc<Life>,
+}
+
+/// What of a route stays the same while its table changes.
+pub struct Life {
+    /// Whom it lets in. None: it is gone.
+    pub who: watch::Sender<Option<Arc<Who>>>,
+    pub room: Arc<Semaphore>,
+    turn: AtomicUsize,
+}
+
+/// Where a gateway signs people in.
+pub struct SignInHost {
+    pub gateway: Id,
+    pub host: String,
+    pub keys: Vec<SignInKey>,
+    certificate: Option<RouteCertificate>,
+}
+
+#[cfg(test)]
+impl SignInHost {
+    pub fn for_test(host: &str, keys: Vec<SignInKey>) -> SignInHost {
+        SignInHost { gateway: Id([9; 16]), host: host.to_owned(), keys, certificate: None }
+    }
+}
+
+/// A sign-in that was admitted.
+pub struct Live {
+    pub item: LiveSignIn,
+    pub name: HeaderValue,
+    pub fate: Arc<Fate>,
+}
+
+/// What of a sign-in stays the same while its table changes.
+pub struct Fate {
+    /// It has ended: signed out here, or no longer sent.
+    pub over: watch::Sender<bool>,
+    /// A browser has used its code.
+    pub taken: AtomicBool,
+}
+
+impl Live {
+    /// Whether it lets its browser in now.
+    pub fn holds(&self) -> bool {
+        !*self.fate.over.borrow() && now_ms() < self.item.ends_ms
+    }
+
+    pub fn left(&self) -> Duration {
+        Duration::from_millis(u64::try_from(self.item.ends_ms - now_ms()).unwrap_or(0))
+    }
+}
+
+impl Site {
+    pub fn at(&self, host: &str) -> Option<&Served> {
+        self.hosts.get(host)
+    }
+
+    /// The certificate for a name now. None: nothing is served for it.
+    pub fn certificate(&self, host: &str) -> Option<RouteCertificate> {
+        match self.hosts.get(host)? {
+            Served::Route(p) => p.certificate.clone(),
+            Served::SignIn(s) => s.certificate.clone(),
+        }
+    }
+}
+
+impl Page {
+    /// Its instances that answer, each once, from the next in turn on.
+    pub fn answering<'a>(&'a self, ready: &'a HashSet<Id>) -> impl Iterator<Item = &'a Backend> {
+        let turn = self.life.turn.fetch_add(1, Ordering::Relaxed);
+        let n = self.backends.len();
+        (0..n).map(move |i| &self.backends[turn.wrapping_add(i) % n]).filter(|b| ready.contains(&b.instance))
+    }
+}
+
+/// The table and the instances that answer, for every reader.
+#[derive(Default)]
+pub struct Now {
+    table: RwLock<Arc<Table>>,
+    ready: RwLock<Arc<HashSet<Id>>>,
+}
+
+fn read<T>(l: &RwLock<Arc<T>>) -> Arc<T> {
+    l.read().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+fn put<T>(l: &RwLock<Arc<T>>, new: Arc<T>) {
+    *l.write().unwrap_or_else(PoisonError::into_inner) = new;
+}
+
+impl Now {
+    pub fn table(&self) -> Arc<Table> {
+        read(&self.table)
+    }
+
+    pub fn ready(&self) -> Arc<HashSet<Id>> {
+        read(&self.ready)
+    }
+
+    pub fn answers(&self, ids: Vec<Id>) {
+        put(&self.ready, Arc::new(ids.into_iter().collect()));
+    }
+
+    /// Puts what `wanted` holds in place of what is served, then tells what is running.
+    pub fn act(&self, wanted: &Wanted) {
+        let old = self.table();
+        let new = Arc::new(wanted.table(&old));
+        put(&self.table, new.clone());
+        let lives = |t: &Table| -> Vec<Arc<Life>> {
+            let served = t.gateways.values().flat_map(|s| s.hosts.values());
+            served.filter_map(|s| if let Served::Route(p) = s { Some(p.life.clone()) } else { None }).collect()
+        };
+        let kept: HashSet<*const Life> = lives(&new).iter().map(Arc::as_ptr).collect();
+        for life in lives(&old).iter().filter(|l| !kept.contains(&Arc::as_ptr(l))) {
+            life.who.send_replace(None);
+        }
+        for (id, live) in &old.live {
+            if !new.live.contains_key(id) {
+                live.fate.over.send_replace(true);
+            }
+        }
+    }
+}
+
+/// What the agent has said, before and after the last `Act`.
+#[derive(Default)]
+pub struct Wanted {
+    gateways: BTreeMap<Id, Gateway>,
+    routes: BTreeMap<Id, Route>,
+    /// None: it did not load.
+    certificates: BTreeMap<Id, Option<RouteCertificate>>,
+    sign_in: BTreeMap<Id, SignIn>,
+    live: BTreeMap<Id, LiveSignIn>,
+}
+
+fn load(c: &Certificate) -> Option<RouteCertificate> {
+    let chain: Vec<&[u8]> = c.chain.iter().map(|c| c.as_slice()).collect();
+    RouteCertificate::new(&chain, c.key.expose())
+        .map_err(|e| eprintln!("ng-edge: certificate {}: {e}; what was served under it before stays", super::hex(&c.id.0)))
+        .ok()
+}
+
+impl Wanted {
+    pub fn gateways(&self) -> impl Iterator<Item = &Gateway> {
+        self.gateways.values()
+    }
+
+    pub fn put(&mut self, item: EdgeItem) {
+        match item {
+            EdgeItem::Gateway(g) => drop(self.gateways.insert(g.id, g)),
+            EdgeItem::Route(r) => drop(self.routes.insert(r.id, r)),
+            EdgeItem::Certificate(c) => drop(self.certificates.insert(c.id, load(&c))),
+            EdgeItem::SignIn(s) => drop(self.sign_in.insert(s.gateway, s)),
+            EdgeItem::LiveSignIn(l) => drop(self.live.insert(l.id, l)),
+        }
+    }
+
+    pub fn drop(&mut self, id: ItemId) {
+        match id {
+            ItemId::Gateway(id) => drop(self.gateways.remove(&id)),
+            ItemId::Route(id) => drop(self.routes.remove(&id)),
+            ItemId::Certificate(id) => drop(self.certificates.remove(&id)),
+            ItemId::SignIn(id) => drop(self.sign_in.remove(&id)),
+            ItemId::LiveSignIn(id) => drop(self.live.remove(&id)),
+            // Never sent here.
+            ItemId::Instance(_) | ItemId::Volume(_) | ItemId::SecretVersion { .. } => {}
+        }
+    }
+
+    fn table(&self, old: &Table) -> Table {
+        let mut certificates = HashMap::new();
+        for (id, loaded) in &self.certificates {
+            if let Some(c) = loaded.as_ref().or_else(|| old.certificates.get(id)) {
+                certificates.insert(*id, c.clone());
+            }
+        }
+        let held = |id: Option<Id>| id.and_then(|id| certificates.get(&id).cloned());
+
+        let mut gateways: HashMap<Id, Site> = self.gateways.keys().map(|id| (*id, Site::default())).collect();
+        let mut twice = Vec::new();
+        for r in self.routes.values() {
+            let Some(site) = gateways.get_mut(&r.gateway) else {
+                continue;
+            };
+            let host = r.host.to_string();
+            let page = Page {
+                id: r.id,
+                port: r.port.get(),
+                certificate: held(r.certificate),
+                backends: r.backends.clone(),
+                life: life_of(r, old),
+                host: host.clone(),
+            };
+            if site.hosts.insert(host.clone(), Served::Route(Arc::new(page))).is_some() {
+                twice.push((r.gateway, host));
+            }
+        }
+        for (gateway, host) in twice {
+            // The control plane lets no two routes have one name. If it did, serving either could
+            // let in someone the other keeps out.
+            eprintln!("ng-edge: two routes are at {host}; neither is served");
+            gateways.get_mut(&gateway).map(|s| s.hosts.remove(&host));
+        }
+        for s in self.sign_in.values() {
+            let Some(site) = gateways.get_mut(&s.gateway) else {
+                continue;
+            };
+            let host = Arc::new(SignInHost {
+                gateway: s.gateway,
+                host: s.host.to_string(),
+                keys: s.keys.clone(),
+                certificate: held(s.certificate),
+            });
+            // Its name is its own, whatever route may claim it.
+            site.hosts.insert(host.host.clone(), Served::SignIn(host.clone()));
+            site.sign_in = Some(host);
+        }
+
+        let mut live = HashMap::new();
+        for l in self.live.values() {
+            let Ok(name) = HeaderValue::from_bytes(l.name.as_bytes()) else {
+                eprintln!("ng-edge: sign-in {}: its person's name cannot be in a header; it opens nothing", super::hex(&l.id.0));
+                continue;
+            };
+            let same = old.live.get(&l.id).filter(|was| was.item.person == l.person);
+            let fate = same.map_or_else(
+                || Arc::new(Fate { over: watch::Sender::new(false), taken: AtomicBool::new(false) }),
+                |was| was.fate.clone(),
+            );
+            live.insert(l.id, Arc::new(Live { item: l.clone(), name, fate }));
+        }
+        Table { gateways, live, certificates }
+    }
+}
+
+/// The life of the route of this identity while it stays at its name, told whom it now lets in.
+fn life_of(r: &Route, old: &Table) -> Arc<Life> {
+    let was = old.gateways.get(&r.gateway).and_then(|s| s.hosts.get(r.host.as_str()));
+    if let Some(Served::Route(was)) = was
+        && was.id == r.id
+    {
+        was.life.who.send_if_modified(|who| {
+            let other = who.as_deref() != Some(&r.who);
+            if other {
+                *who = Some(Arc::new(r.who.clone()));
+            }
+            other
+        });
+        return was.life.clone();
+    }
+    Arc::new(Life {
+        who: watch::Sender::new(Some(Arc::new(r.who.clone()))),
+        room: Arc::new(Semaphore::new(REQUESTS_ROUTE)),
+        turn: AtomicUsize::new(0),
+    })
+}

@@ -241,6 +241,9 @@ wire! {
         pub executions: Vec<ExecState>,
         pub volumes: Vec<VolumeState>,
         pub gateways: Vec<GatewayState>,
+        /// Live sign-ins of the node's set that a person ended at one of its gateways, each until
+        /// the set holds it no more: the control plane then ends it at every other gateway too.
+        pub signed_out: Vec<Id>,
         /// Only when they changed since the hello or the last report that had them.
         pub facts: Option<Facts>,
     }
@@ -766,10 +769,11 @@ wire! {
 }
 
 wire! {
-    /// A browser that was let in at a gateway and has not been signed out.
+    /// A browser that someone with a token admitted and that has not been signed out. It is sent
+    /// to every gateway that signs in by code: whoever admits a code does not say which one
+    /// showed it, and only that one can match it.
     pub struct LiveSignIn {
         pub id: Id,
-        pub gateway: Id,
         pub person: Id,
         /// For the header the gateway passes on.
         pub name: String,
@@ -777,6 +781,9 @@ wire! {
         pub ends_ms: i64,
         /// What the browser was shown.
         pub code: Secret<8, 8>,
+        /// When the code opens nothing any more, soon after it was admitted, so that a guessed
+        /// one can match only the newest sign-ins. Milliseconds since 1970, UTC.
+        pub code_ends_ms: i64,
     }
 }
 

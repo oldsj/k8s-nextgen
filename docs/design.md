@@ -502,6 +502,7 @@ A layer 4 and layer 7 gateway is part of the network layer. Other core features 
 - **The sign-in host is reserved.** A gateway's sign-in host belongs to no route: no route in any tenant may claim it ([ADR 0025](adr/0025-sign-in-and-route-reach.md)).
 - **Who and where are separate settings.** A tenant's policy can forbid any value. See [ADR 0025](adr/0025-sign-in-and-route-reach.md).
   - **Who:** `public` (anyone), `signed-in` (any user who signs in through the gateway, or, when the route lists groups, a signed-in user in one of the route's groups at the identity provider), or `members` (signed-in people with a grant of any role but `node` on the route's tenant or above it; the plan names them).
+  - A route that needs a sign-in takes a WebSocket, or a request other than GET, HEAD and OPTIONS, only from its own pages: the gateway refuses one that a browser says came from a page of another origin, since two hosts under one domain share a site and `SameSite` cookies do not keep them apart. Cost: a front end on another host cannot call such an API.
   - **Where:** `internet`, or `private`: only on networks the gateway listens on privately, such as a LAN, a cloud's private network or a VPN.
   - The default is `members` and `private`. Being a node on the mesh grants nothing here: joining the mesh as a node and reaching a route are separate grants.
 - **Gateways have classes.** A cluster can run several gateways, such as one on private networks and one on the internet. Each gateway has a class with fixed abilities, implemented by a provider fully or not at all, as volumes and isolation do. A route names a gateway or gets its tenant's default, and the plan states what the chosen class cannot do. See [ADR 0026](adr/0026-gateway-classes.md).
@@ -509,7 +510,7 @@ A layer 4 and layer 7 gateway is part of the network layer. Other core features 
 
 | Class | Example providers | What it cannot do |
 |---|---|---|
-| **Built-in** (default) | The Go proxy on nodes | Nothing: L7, sign-in, raw TCP and UDP, holding connections while a workload wakes |
+| **Built-in** (default) | The edge on nodes | Nothing: L7, sign-in, raw TCP and UDP, holding connections while a workload wakes |
 | **Cloud L4** | A cloud TCP load balancer or an announced address in front of built-in gateway nodes | Nothing; it forwards to the built-in class |
 | **Managed L7** | A cloud application load balancer, or a CDN in front | Whatever the provider lacks, such as holding a connection during a wake |
 | **Tunnel** | An outbound tunnel for a cluster behind NAT | Whatever the provider lacks, such as raw UDP |

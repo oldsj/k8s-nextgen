@@ -16,6 +16,10 @@ wire! {
     /// starts from nothing: the agent puts everything and says `Act`, and from then on sends what
     /// changed. So a gateway that starts again is right after its first `Act`.
     pub enum ToEdge {
+        /// With a `Gateway` may come its two listening sockets, as the descriptors of the message
+        /// that starts the frame (`SCM_RIGHTS`): for 443, then for 80. With none, the edge goes on
+        /// with those it has. The agent keeps its own copies, so that connections wait in them
+        /// while an edge that ended is started again.
         Put(EdgeItem),
         Drop(ItemId),
         /// All that came since the last `Act` holds from here on, at once, and none of it before.
@@ -39,9 +43,13 @@ wire! {
 }
 
 wire! {
-    /// What the gateway says of itself, whole, when it changed.
+    /// What the gateway says of itself, whole: after a connection's first `Act`, and when it
+    /// changed. The agent passes it on in its report.
     pub struct FromEdge {
+        /// One with no listening sockets is `Failed`, and is served when they come.
         pub gateways: Vec<GatewayState>,
+        /// As in [`Report::signed_out`](crate::v1::Report).
+        pub signed_out: Vec<Id>,
     }
 }
 

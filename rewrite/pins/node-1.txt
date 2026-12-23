@@ -205,11 +205,11 @@ Lifecycle one of
 
 LiveSignIn {
   id: 16 bytes in hex
-  gateway: 16 bytes in hex
   person: 16 bytes in hex
   name: text
   ends_ms: i64
   code: secret, 8 bytes in hex
+  code_ends_ms: i64
 }
 
 Memory {
@@ -308,6 +308,7 @@ Report {
   executions: [ExecState]
   volumes: [VolumeState]
   gateways: [GatewayState]
+  signed_out: [16 bytes in hex]
   facts: Facts or null
 }
 

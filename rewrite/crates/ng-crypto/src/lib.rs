@@ -36,7 +36,7 @@ pub use pin::{Pin, Pins};
 #[cfg(feature = "public")]
 pub use public::{PublicTls, RouteCertificate, websocket_accept};
 #[cfg(feature = "server")]
-pub use root::RootKey;
+pub use root::{JoinKey, RootKey};
 #[cfg(feature = "server")]
 pub use server::{Accepted, ServerTls};
 #[cfg(any(feature = "server", feature = "public"))]

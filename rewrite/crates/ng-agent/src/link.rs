@@ -1,0 +1,374 @@
+//! The node's end of the link (ADR 0033): one thread that owns the connection, keeps the set and
+//! hands it to the workers. A lost connection changes nothing on the node.
+
+use crate::facts;
+use crate::identity::{Identity, Network, sha256};
+use crate::node::Node;
+use crate::wake::Waker;
+use crate::worker::{self, Handle, Order};
+use ng_crypto::{ClientStream, ClientTls};
+use ng_model::{Hash, Id};
+use ng_nodeproto::LINK;
+use ng_nodeproto::bounded::{AtMost, Bytes};
+use ng_nodeproto::frame::{Decoder, Frame, MAX_FRAME, decode, encode};
+use ng_nodeproto::v1::{Hello, HelloBody, Item, ItemId, Opening, PROTOCOL, Refusal, Report, SessionNo, ToControl, ToNode, record_may_go, set_transcript, transcript};
+use rustix::event::PollFlags;
+use std::collections::BTreeMap;
+use std::io::{ErrorKind, Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// The release this program is of, as a hello says it.
+const RELEASE: u32 = 1;
+/// How long the control plane has for each step until the session is open.
+const OPEN_WITHIN: Duration = Duration::from_secs(10);
+/// Between two tries to reach it: doubling from the first to the second.
+const AGAIN_FIRST: Duration = Duration::from_millis(250);
+const AGAIN_LAST: Duration = Duration::from_secs(15);
+/// Between two reports: at most five a second.
+const REPORT_EACH: Duration = Duration::from_millis(200);
+const ENDS_AT_ONCE: usize = 100;
+/// How long the workers have to look at what they took back, before the node reports without them.
+const LOOK_WITHIN: Duration = Duration::from_secs(3);
+
+type Set = BTreeMap<ItemId, Item>;
+
+/// How a try to have a session ended.
+enum Over {
+    /// Try again after a pause, which is longer after each try. The control plane may say for how
+    /// long at most.
+    Lost { why: String, most: Option<Duration> },
+    /// This machine is no node of the cluster any more. Nothing may run here.
+    Out(Refusal),
+}
+
+/// A set on its way in.
+struct Coming {
+    version: u64,
+    items: Set,
+    hashes: BTreeMap<ItemId, Hash>,
+}
+
+pub struct Link {
+    identity: Identity,
+    node: Arc<Node>,
+    waker: Waker,
+    run: Id,
+    boot: Id,
+    workers: BTreeMap<Id, Handle>,
+    /// The last set that was whole, with each item's hash. None: none since the agent started.
+    set: Option<(u64, Set, BTreeMap<ItemId, Hash>)>,
+}
+
+impl Link {
+    pub fn new(identity: Identity, node: Arc<Node>, waker: Waker, run: Id, boot: Id, workers: BTreeMap<Id, Handle>) -> Link {
+        Link { identity, node, waker, run, boot, workers, set: None }
+    }
+
+    /// Has a session for as long as this machine is a node. Returns the refusal that ends that,
+    /// once nothing runs here.
+    pub fn run(mut self) -> Result<Refusal, String> {
+        let until = Instant::now() + LOOK_WITHIN;
+        while !self.node.all_looked() && Instant::now() < until {
+            self.waker.wait(None, Some(until))?;
+        }
+        let mut pause = AGAIN_FIRST;
+        loop {
+            let began = Instant::now();
+            let (why, after) = match self.session() {
+                Over::Lost { why, most } => {
+                    // Each session is written in the store, so only one that lasted starts over.
+                    if began.elapsed() > pause * 4 {
+                        pause = AGAIN_FIRST;
+                    }
+                    let after = most.map_or(pause, |m| m.min(pause));
+                    pause = (pause * 2).min(AGAIN_LAST);
+                    (why, after)
+                }
+                Over::Out(refusal) => {
+                    self.act(Set::new());
+                    while !self.node.is_empty() {
+                        self.forget();
+                        self.waker.wait(None, Some(Instant::now() + Duration::from_secs(1)))?;
+                    }
+                    return Ok(refusal);
+                }
+            };
+            eprintln!("ng-agent: no session: {why}; the next try in {} ms", after.as_millis());
+            let next = Instant::now() + after;
+            while Instant::now() < next {
+                self.waker.wait(None, Some(next))?;
+                self.forget();
+            }
+        }
+    }
+
+    /// One session, from its connection to its end.
+    fn session(&mut self) -> Over {
+        let (mut wire, session, expires) = match self.open() {
+            Ok(opened) => opened,
+            Err(over) => return over,
+        };
+        eprintln!("ng-agent: session {session}");
+        match self.talk(&mut wire, session, expires) {
+            Ok(refusal) => refused(refusal),
+            Err(why) => Over::Lost { why, most: None },
+        }
+    }
+
+    fn open(&mut self) -> Result<(Wire, SessionNo, Duration), Over> {
+        let lost = |why: String| Over::Lost { why, most: None };
+        let server = self.identity.server();
+        let address = server.to_socket_addrs().ok().and_then(|mut a| a.next()).ok_or_else(|| lost(format!("{server} is no address")))?;
+        let tls = ClientTls::new(self.identity.pins.clone(), LINK).map_err(|e| lost(e.to_string()))?;
+        let socket = TcpStream::connect_timeout(&address, OPEN_WITHIN).map_err(|e| lost(e.to_string()))?;
+        let limits = socket.set_nodelay(true).and_then(|()| socket.set_read_timeout(Some(OPEN_WITHIN))).and_then(|()| socket.set_write_timeout(Some(OPEN_WITHIN)));
+        limits.map_err(|e| lost(e.to_string()))?;
+        let mut stream = ClientStream::connect(socket, &tls).map_err(|e| lost(e.to_string()))?;
+
+        let hello = self.hello(&stream).map_err(lost)?;
+        stream.write_all(&hello).and_then(|()| stream.flush()).map_err(|e| lost(e.to_string()))?;
+        let mut decoder = Decoder::new(MAX_FRAME);
+        let opening = loop {
+            let n = stream.read(decoder.space()).map_err(|e| lost(format!("no answer to the hello: {e}")))?;
+            if n == 0 {
+                return Err(lost("the control plane closed the connection at the hello".to_owned()));
+            }
+            if let Some(payload) = decoder.filled(n).map_err(|e| lost(e.to_string()))? {
+                break decode::<Opening>(&payload).map_err(|e| lost(e.to_string()))?;
+            }
+        };
+        let welcome = match opening {
+            Opening::Welcome(w) => w,
+            Opening::Refused(refusal) => return Err(refused(refusal)),
+        };
+        let network = Network { address: welcome.address, prefix: welcome.prefix };
+        self.identity.welcomed(network).map_err(lost)?;
+        self.node.set_network(network).map_err(|e| lost(format!("the node's network: {e:?}")))?;
+        stream.socket().set_nonblocking(true).map_err(|e| lost(e.to_string()))?;
+        Ok((Wire { stream, decoder, out: Vec::new() }, welcome.session, Duration::from_millis(welcome.expires_ms.get().into())))
+    }
+
+    fn hello(&self, stream: &ClientStream) -> Result<Vec<u8>, String> {
+        let text = |e: &dyn std::fmt::Display| e.to_string();
+        let body = HelloBody {
+            protocol: PROTOCOL,
+            release: RELEASE,
+            node: self.identity.node().clone(),
+            incarnation: self.identity.incarnation(),
+            boot: self.boot,
+            run: self.run,
+            key: Bytes::new(self.identity.key.public()).ok_or("the node's key has another length")?,
+            enroll: self.identity.token().cloned(),
+            facts: facts::now(&self.node.dirs)?,
+        };
+        let exporter = stream.exporter().map_err(|e| text(&e))?;
+        let signed = transcript(&exporter, &body).map_err(|e| text(&e))?;
+        let proof = self.identity.key.sign(&signed).map_err(|e| text(&e))?;
+        encode(&Hello { body, proof: Bytes::new(proof).ok_or("the proof has another length")? }).map_err(|e| text(&e))
+    }
+
+    /// Reports, sends ends and takes the set, until the connection or the session is over.
+    fn talk(&mut self, wire: &mut Wire, session: SessionNo, expires: Duration) -> Result<Refusal, String> {
+        self.node.new_session();
+        let mut seq = 0;
+        // When the last report was sent, and the set it named.
+        let mut reported: Option<(Instant, Option<u64>)> = None;
+        let mut heard = Instant::now();
+        let mut coming: Option<Coming> = None;
+        loop {
+            let due = self.report_at(reported);
+            let now = Instant::now();
+            if due.is_some_and(|at| at <= now) {
+                let applied = self.applied();
+                seq += 1;
+                let report = Report {
+                    session,
+                    seq,
+                    applied,
+                    executions: self.node.states(),
+                    volumes: Vec::new(),
+                    gateways: Vec::new(),
+                    signed_out: Vec::new(),
+                    facts: None,
+                };
+                wire.queue(&ToControl::Report(report))?;
+                reported = Some((now, applied));
+            }
+            if let Some(ends) = AtMost::new(self.node.ends_to_send(ENDS_AT_ONCE)).filter(|e| !e.as_slice().is_empty()) {
+                wire.queue(&ToControl::Ends(ends))?;
+            }
+            while let Some(payload) = wire.next()? {
+                heard = Instant::now();
+                match decode::<ToNode>(&payload).map_err(|e| e.to_string())? {
+                    ToNode::Ping(n) => wire.queue(&ToControl::Pong(n))?,
+                    ToNode::EndsStored(ids) => self.node.ends_stored(&ids),
+                    ToNode::Refused(refusal) => return Ok(refusal),
+                    ToNode::SetBegin { version, from } => coming = Some(self.begin(version, from)?),
+                    ToNode::Put(item) => {
+                        let c = coming.as_mut().ok_or("an item outside a set")?;
+                        c.hashes.insert(item.id(), sha256(&item.json().map_err(|e| e.to_string())?));
+                        c.items.insert(item.id(), item);
+                    }
+                    ToNode::Drop(id) => {
+                        let c = coming.as_mut().ok_or("an item outside a set")?;
+                        c.hashes.remove(&id);
+                        c.items.remove(&id);
+                    }
+                    ToNode::SetEnd { version, digest } => {
+                        let c = coming.take().filter(|c| c.version == version).ok_or("the end of another set")?;
+                        if sha256(&set_transcript(&c.hashes).map_err(|e| e.to_string())?) != digest {
+                            return Err("the set is not the one the control plane means".to_owned());
+                        }
+                        self.act(c.items.clone());
+                        self.set = Some((version, c.items, c.hashes));
+                    }
+                    // B5 opens the bulk connection for it.
+                    ToNode::OutputWanted { .. } => {}
+                }
+            }
+            self.forget();
+            wire.send()?;
+
+            let expiry = heard + expires;
+            if Instant::now() >= expiry {
+                return Err("the control plane has said nothing".to_owned());
+            }
+            let next = self.report_at(reported).map_or(expiry, |at| expiry.min(at));
+            let watch = if wire.waits() { PollFlags::IN | PollFlags::OUT } else { PollFlags::IN };
+            self.waker.wait(Some((wire.stream.socket(), watch)), Some(next))?;
+        }
+    }
+
+    /// The version of the set this node works from.
+    fn applied(&self) -> Option<u64> {
+        self.set.as_ref().map(|(version, ..)| *version)
+    }
+
+    /// When a report is due, after the last one of this session and the set it named. The first is,
+    /// whether anything changed or not. So is one for a set that changes nothing here: a delete
+    /// waits until the node says that it has the set without the instance.
+    fn report_at(&self, last: Option<(Instant, Option<u64>)>) -> Option<Instant> {
+        let Some((at, told)) = last else { return Some(Instant::now()) };
+        (self.node.report_due() || told != self.applied()).then_some(at + REPORT_EACH)
+    }
+
+    fn begin(&self, version: u64, from: Option<u64>) -> Result<Coming, String> {
+        match (from, &self.set) {
+            (None, _) => Ok(Coming { version, items: Set::new(), hashes: BTreeMap::new() }),
+            (Some(from), Some((mine, items, hashes))) if from == *mine => Ok(Coming { version, items: items.clone(), hashes: hashes.clone() }),
+            (Some(from), _) => Err(format!("a change of the set {from}, which is not here")),
+        }
+    }
+
+    /// Tells every worker what the set has for its instance, and starts those of new ones.
+    fn act(&mut self, set: Set) {
+        for item in set.values() {
+            match item {
+                Item::Instance(i) => {
+                    if !self.workers.contains_key(&i.id) {
+                        match worker::start(i.id, Arc::clone(&self.node), Vec::new()) {
+                            Ok(w) => {
+                                self.workers.insert(i.id, w);
+                            }
+                            Err(e) => {
+                                eprintln!("ng-agent: {e}");
+                                continue;
+                            }
+                        }
+                    }
+                    self.workers[&i.id].tell(Order::Want(Some(Arc::new(i.clone()))));
+                }
+                // The slices that build them bring their workers.
+                Item::Volume(_) | Item::SecretVersion(_) | Item::Gateway(_) | Item::Route(_) | Item::Certificate(_) | Item::SignIn(_) | Item::LiveSignIn(_) => {}
+            }
+        }
+        for (id, worker) in &self.workers {
+            if !set.contains_key(&ItemId::Instance(*id)) {
+                worker.tell(Order::Want(None));
+            }
+        }
+    }
+
+    /// Lets the records go that may, and the workers that have nothing left.
+    fn forget(&mut self) {
+        let set = self.set.as_ref().map(|(_, items, _)| items);
+        for (exec, instance, generation, stored) in self.node.over() {
+            if record_may_go(instance, generation, stored, set)
+                && let Some(w) = self.workers.get(&instance)
+            {
+                w.tell(Order::Forget(exec));
+            }
+        }
+        let Some(set) = set else { return };
+        let idle: Vec<Id> = self.workers.keys().filter(|id| !set.contains_key(&ItemId::Instance(**id)) && !self.node.has_any(**id)).copied().collect();
+        for id in idle {
+            if let Some(w) = self.workers.remove(&id) {
+                w.end();
+            }
+        }
+    }
+}
+
+fn refused(refusal: Refusal) -> Over {
+    let why = format!("refused: {refusal:?}");
+    match refusal {
+        Refusal::Removed | Refusal::Replaced => Over::Out(refusal),
+        Refusal::Held { for_ms: most } | Refusal::NotReady { retry_ms: most } => Over::Lost { why, most: Some(Duration::from_millis(most.into())) },
+        Refusal::Protocol { .. } | Refusal::Release { .. } | Refusal::NotAdmitted | Refusal::EnrollmentEnded | Refusal::EnrollmentUsed => {
+            Over::Lost { why, most: None }
+        }
+    }
+}
+
+/// The open connection, which never blocks.
+struct Wire {
+    stream: ClientStream,
+    decoder: Decoder,
+    /// Bytes that wait for room.
+    out: Vec<u8>,
+}
+
+impl Wire {
+    fn queue(&mut self, message: &impl Frame) -> Result<(), String> {
+        self.out.extend(encode(message).map_err(|e| e.to_string())?);
+        Ok(())
+    }
+
+    fn waits(&self) -> bool {
+        !self.out.is_empty() || self.stream.wants_write()
+    }
+
+    fn send(&mut self) -> Result<(), String> {
+        while !self.out.is_empty() {
+            match self.stream.write(&self.out) {
+                Ok(n) => drop(self.out.drain(..n)),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(()),
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        match self.stream.flush() {
+            Err(e) if e.kind() != ErrorKind::WouldBlock => Err(e.to_string()),
+            Ok(()) | Err(_) => Ok(()),
+        }
+    }
+
+    /// The next frame's JSON. None: no whole one is here.
+    fn next(&mut self) -> Result<Option<Vec<u8>>, String> {
+        loop {
+            match self.stream.read(self.decoder.space()) {
+                Ok(0) => return Err("the control plane closed the connection".to_owned()),
+                Ok(n) => {
+                    if let Some(payload) = self.decoder.filled(n).map_err(|e| e.to_string())? {
+                        return Ok(Some(payload));
+                    }
+                }
+                Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(None),
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+    }
+}

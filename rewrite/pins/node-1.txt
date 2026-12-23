@@ -389,6 +389,7 @@ ToNode one of
 
 Tool one of
   Runsc
+  Ip
   Nft
   Lvm
   MkfsErofs

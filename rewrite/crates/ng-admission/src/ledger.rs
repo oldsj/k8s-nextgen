@@ -14,7 +14,7 @@
 
 use ng_authz::Catalog;
 use ng_kinds::{Value, WRITTEN, decode};
-use ng_model::{Body, Change, FieldId, Id, Index, Op, Page, State, Verdict};
+use ng_model::{Body, Change, Changes, FieldId, Id, Index, Op, Page, State, Verdict};
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -203,31 +203,18 @@ impl Ledger {
         let rd = |e| format!("the store's read failed: {e:?}");
         let (wb, tq) = (budget_field(c)?, quota_field(c)?);
         let mut requoted: HashSet<Id> = HashSet::new();
-        // Every row change after the last index folded, by index. A page that ends inside an
-        // entry is read again from that entry.
+        // Every row change after the last index folded, by index.
         let mut rows: BTreeMap<u64, Vec<Change>> = BTreeMap::new();
-        let mut after = self.folded;
-        let mut limit = 1000u32;
-        loop {
-            let batch = c.reader().changed(after, limit).map_err(rd)?;
-            let (Some(first), Some(last)) = (batch.first().map(|ch| ch.index), batch.last().map(|ch| ch.index)) else { break };
-            let full = batch.len() == limit as usize;
-            if full && first == last {
-                limit = limit.saturating_mul(10);
-                continue;
-            }
-            let mut past = false;
+        let mut after = Some(self.folded);
+        while let Some(at) = after {
+            let (batch, more) = match c.reader().changed(at, 1000).map_err(rd)? {
+                Changes::All(batch) => (batch, false),
+                Changes::Part(batch) => (batch, true),
+            };
+            after = batch.last().map(|ch| ch.index).filter(|_| more);
             for ch in batch {
-                if ch.index.0 > to.0 {
-                    past = true;
-                } else if !(full && ch.index == last) {
-                    rows.entry(ch.index.0).or_default().push(ch);
-                }
+                rows.entry(ch.index.0).or_default().push(ch);
             }
-            if !full || past {
-                break;
-            }
-            after = Index(last.0 - 1);
         }
         let mut set: HashMap<Id, HashMap<u64, i64>> = HashMap::new();
         for i in self.folded.0 + 1..=to.0 {

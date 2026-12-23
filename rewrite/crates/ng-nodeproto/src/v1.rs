@@ -469,6 +469,7 @@ wire! {
     #[derive(Copy, PartialEq, Eq)]
     pub enum Tool {
         Runsc,
+        Ip,
         Nft,
         Lvm,
         MkfsErofs,

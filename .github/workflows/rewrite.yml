@@ -6,6 +6,7 @@ on:
   push:
     branches: [main]
     paths: ["rewrite/**", "experiments/conformance/**", ".github/workflows/rewrite.yml"]
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
@@ -108,3 +109,49 @@ jobs:
       - working-directory: rewrite
         run: cargo build --locked --release -p ng-edge
       - run: sudo env "PATH=$PATH" "EDGE=$CARGO_TARGET_DIR/release/ng-edge" rewrite/scripts/edge.sh
+
+  # The platform on a real machine, as root: scripts/node/skeleton.sh on both architectures.
+  node:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            gvisor: 8f8f9763dc3dc7df0962ad1cd694d06542154f9b56bfc5d385d94efb698a55e5bef9835841840f173725c3a8f029c33d786f6902225dbd05edeb5984fa2c2a55
+          - os: ubuntu-24.04-arm
+            gvisor: a4b84d18a5908a9aecf9fc4267d0832d8232a7cb199bd0b29a71c7f08aace9935a2fc98f543b29ac1479524a59a2837ba5e1716d2cf81cf1d0714cb83d07c617
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/../rewrite-target
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The pinned Rust toolchain
+        working-directory: rewrite
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "rewrite -> ../../rewrite-target"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: What the script needs on the machine
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends busybox-static erofs-utils nftables jq file
+      - name: gVisor, the release PLAN.md pins
+        env:
+          SHA512: ${{ matrix.gvisor }}
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSfL -o gvisor.tar.bz2 "https://storage.googleapis.com/gvisor/releases/release/20261130.0/$(uname -m)/gvisor.tar.bz2"
+          echo "$SHA512  gvisor.tar.bz2" | sha512sum -c
+          sudo tar -xjf gvisor.tar.bz2 -C /usr/local/bin runsc gvisor-bin/gvisor_sentry gvisor-bin/gvisor-sentry-prewarmer gvisor-bin/gvisor-proc-umounter
+      - name: The programs, ng-super linked statically against musl
+        working-directory: rewrite
+        run: |
+          cargo build --locked --release -p ng-server -p ng-agent -p ng-fakenode
+          MUSL="$(uname -m)-unknown-linux-musl"
+          rustup target add "$MUSL"
+          cargo build --locked --release --target "$MUSL" -p ng-super
+          cp "$CARGO_TARGET_DIR/$MUSL/release/ng-super" "$CARGO_TARGET_DIR/release/"
+      - run: uname -r && sudo rewrite/scripts/node/skeleton.sh "$CARGO_TARGET_DIR/release"

@@ -12,13 +12,16 @@
 #![forbid(unsafe_code)]
 
 use axum::Router;
-use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Query, State};
+use axum::body::{Body, to_bytes};
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use ng_admission::Admission;
+use ng_apitypes::{Applied, NodeAdd, NodeAdded};
 use ng_authz::{Read, Reads, Reply, refusal};
+use ng_session::Sessions;
+use serde_json::json;
 use std::collections::HashMap;
 
 #[cfg(any(
@@ -35,12 +38,14 @@ mod mistakes;
 pub struct Api {
     reads: Reads,
     admission: Admission,
+    /// None where nodes have nothing to trust: behind a listener with no TLS, in a test build.
+    sessions: Option<Sessions>,
 }
 
 impl Api {
     /// The routes over admission and its reads, which share the server's credentials.
-    pub fn new(admission: Admission) -> Api {
-        Api { reads: admission.reads(), admission }
+    pub fn new(admission: Admission, sessions: Option<Sessions>) -> Api {
+        Api { reads: admission.reads(), admission, sessions }
     }
 }
 
@@ -70,6 +75,15 @@ async fn token(api: &Api, h: &HeaderMap) -> Result<String, Response> {
     Ok(token.to_owned())
 }
 
+/// The token, and then the body: nobody is read from who has not said who they are.
+async fn token_and_body(api: &Api, h: &HeaderMap, body: Body) -> Result<(String, Vec<u8>), Response> {
+    let token = token(api, h).await?;
+    match to_bytes(body, MAX_BODY).await {
+        Ok(b) => Ok((token, b.into())),
+        Err(e) => Err(send(refusal(413, "A0400", &format!("the body cannot be read, or is longer than {MAX_BODY} bytes: {e}")))),
+    }
+}
+
 macro_rules! read_route {
     ($name:ident, $read:ident) => {
         async fn $name(State(api): State<Api>, h: HeaderMap, Query(q): Q) -> Response {
@@ -95,9 +109,9 @@ read_route!(secret_list, Secrets);
 
 macro_rules! write_route {
     ($name:ident, $method:ident) => {
-        async fn $name(State(api): State<Api>, h: HeaderMap, body: Bytes) -> Response {
-            match token(&api, &h).await {
-                Ok(t) => send(api.admission.$method(&t, &body).await),
+        async fn $name(State(api): State<Api>, h: HeaderMap, body: Body) -> Response {
+            match token_and_body(&api, &h, body).await {
+                Ok((t, body)) => send(api.admission.$method(&t, &body).await),
                 Err(r) => r,
             }
         }
@@ -108,15 +122,43 @@ write_route!(apply, apply);
 write_route!(plan, plan);
 write_route!(approve, approve);
 
-async fn secret_apply(State(api): State<Api>, h: HeaderMap, Query(q): Q, body: Bytes) -> Response {
-    let t = match token(&api, &h).await {
-        Ok(t) => t,
+async fn secret_apply(State(api): State<Api>, h: HeaderMap, Query(q): Q, body: Body) -> Response {
+    let (t, body) = match token_and_body(&api, &h, body).await {
+        Ok(both) => both,
         Err(r) => return r,
     };
     let (Some(tenant), Some(name)) = (q.get("tenant"), q.get("name")) else {
         return send(refusal(400, "A0400", "the query needs tenant and name"));
     };
     send(api.admission.secret_apply(&t, tenant, name, &body).await)
+}
+
+/// Puts the node in the store as the caller, who must be the root's admin for it, and answers with
+/// the file that lets one machine join as it.
+async fn node_add(State(api): State<Api>, h: HeaderMap, body: Body) -> Response {
+    let (t, body) = match token_and_body(&api, &h, body).await {
+        Ok(both) => both,
+        Err(r) => return r,
+    };
+    let Ok(NodeAdd { name, request_id }) = serde_json::from_slice(&body) else {
+        return send(refusal(400, "A0400", "the body is a node's name and a request_id"));
+    };
+    let Some(sessions) = &api.sessions else {
+        return send(refusal(501, "P0525", "no node can join a control plane that speaks no TLS"));
+    };
+    let put = json!({"op": "put", "kind": "node", "name": name, "fields": {"actor": name}});
+    let apply = json!({"tenant": "root", "request_id": request_id, "changeset": {"changes": [put]}}).to_string();
+    let (status, answer) = api.admission.apply(&t, apply.as_bytes()).await;
+    if status != 200 {
+        return send((status, answer));
+    }
+    let added = match (sessions.join(&name).await, serde_json::from_value::<Applied>(answer)) {
+        (Ok(Some(j)), Ok(applied)) => serde_json::to_value(NodeAdded { id: ng_apitypes::Id(j.node), index: applied.index, until: j.until, join: j.file }).map_err(|e| e.to_string()),
+        (Ok(None), _) => return send(refusal(409, "P0528", &format!("node {name} has joined already, and a second machine cannot be it"))),
+        (Err(e), _) => Err(e),
+        (_, Err(e)) => Err(e.to_string()),
+    };
+    send(added.map_or_else(|e| refusal(500, "S0500", &e), |a| (200, a)))
 }
 
 async fn status(State(api): State<Api>, h: HeaderMap) -> Response {
@@ -168,7 +210,6 @@ pub fn router(api: Api) -> Router {
         .route("/v1/secret/adopt/plan", post(cluster_op))
         .route("/v1/controllers", get(cluster_op))
         .route("/v1/outcomes", get(not_built))
-        .route("/v1/node/add", post(not_built))
-        .layer(DefaultBodyLimit::max(MAX_BODY))
+        .route("/v1/node/add", post(node_add))
         .with_state(api)
 }

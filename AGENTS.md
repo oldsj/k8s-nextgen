@@ -1,6 +1,6 @@
 # AGENTS.md
 
-`k8s-nextgen` (a working name) is a cluster orchestrator built around a transactional, typed, versioned state store, meant to be better than Kubernetes and not only equal to it. The platform is written in Rust under `rewrite/`, by the plan in `rewrite/PLAN.md`. Its store, typed core and API exist; no part of it runs on a node yet. An earlier build in Go, under `experiments/first-build`, tested the design. It is frozen at release 13: read it as the reference for behavior, do not change it, and take its limits and figures from its plans and from `docs/rewrite-lessons.md`. The public repository is `oldsj/k8s-nextgen`. `CLAUDE.md` only imports this file, so edit this one.
+`k8s-nextgen` (a working name) is a cluster orchestrator built around a transactional, typed, versioned state store, meant to be better than Kubernetes and not only equal to it. The platform is written in Rust under `rewrite/`, by the plan in `rewrite/PLAN.md`. Its store, typed core and API exist, and a first page runs sandboxed on a node; most of the first milestone is still to come. An earlier build in Go, under `experiments/first-build`, tested the design. It is frozen at release 13: read it as the reference for behavior, do not change it, and take its limits and figures from its plans and from `docs/rewrite-lessons.md`. The public repository is `oldsj/k8s-nextgen`. `CLAUDE.md` only imports this file, so edit this one.
 
 ## Layout
 

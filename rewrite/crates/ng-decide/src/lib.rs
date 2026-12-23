@@ -16,6 +16,8 @@
 
 extern crate alloc;
 
+pub mod diagnoses;
+pub mod instances;
 pub mod json;
 pub mod outcomes;
 

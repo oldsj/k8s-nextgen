@@ -1,0 +1,311 @@
+//! What the link's thread and the workers share: what each execution is doing, the ends not stored
+//! yet, the network and the user ranges.
+
+use crate::identity::Network;
+use crate::wake::Waker;
+use ng_model::{Hash, Id};
+use ng_nodenet::{Attached, NetPlan};
+use ng_nodeproto::v1::{End, ExecId, ExecState, Fault, MemoryUse, Phase, PortState, Readiness};
+use ng_sandbox::{Dirs, UserRange};
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::Ipv6Addr;
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
+
+fn ms(since: Instant) -> u64 {
+    u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// An execution's phase, with moments where the report has lengths of time.
+#[derive(Clone, Debug)]
+pub enum Now {
+    Starting,
+    Ready(Instant),
+    NotReady(Vec<PortState>),
+    Stopping,
+    Ended,
+    Failed(Fault),
+}
+
+struct Shown {
+    instance: Id,
+    generation: u64,
+    image: Option<Hash>,
+    since: Instant,
+    now: Now,
+}
+
+struct Unstored {
+    end: End,
+    /// Sent in this session. A new session sends it again.
+    sent: bool,
+    stored: bool,
+}
+
+#[derive(Default)]
+struct Board {
+    executions: BTreeMap<ExecId, Shown>,
+    ends: BTreeMap<ExecId, Unstored>,
+    /// Workers that took an execution back from the machine and have not looked at it yet.
+    looking: BTreeSet<Id>,
+    /// Something changed that a report says.
+    changed: bool,
+}
+
+/// The node's network as the last call put it in place.
+struct Net {
+    network: Option<Network>,
+    executions: BTreeMap<ExecId, Attached>,
+}
+
+pub struct Node {
+    pub dirs: Dirs,
+    board: Mutex<Board>,
+    net: Mutex<Net>,
+    /// The slot of the range each execution has. After a restart of the agent an ended one and one
+    /// that runs can have the same: the record keeps the slot, and the range was given out again.
+    ranges: Mutex<BTreeMap<ExecId, u32>>,
+    /// Wakes the link's thread.
+    link: Waker,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Node {
+    pub fn new(dirs: Dirs, network: Option<Network>, link: Waker) -> Node {
+        Node { dirs, board: Mutex::default(), net: Mutex::new(Net { network, executions: BTreeMap::new() }), ranges: Mutex::default(), link }
+    }
+
+    // ---- What the workers say. ----
+
+    /// The execution is in this phase from now on.
+    pub fn show(&self, exec: ExecId, instance: Id, generation: u64, image: Option<Hash>, now: Now) {
+        let mut b = lock(&self.board);
+        b.executions.insert(exec, Shown { instance, generation, image, since: Instant::now(), now });
+        b.changed = true;
+        self.link.wake();
+    }
+
+    /// It is not, or no longer, on the node.
+    pub fn unshow(&self, exec: ExecId) {
+        let mut b = lock(&self.board);
+        b.executions.remove(&exec);
+        b.ends.remove(&exec);
+        b.changed = true;
+        self.link.wake();
+    }
+
+    pub fn has_ended(&self, end: End) {
+        lock(&self.board).ends.insert(end.id, Unstored { end, sent: false, stored: false });
+        self.link.wake();
+    }
+
+    /// So many ends of its instance just before this one were removed unsent.
+    pub fn not_kept(&self, exec: ExecId, count: u32) {
+        if let Some(e) = lock(&self.board).ends.get_mut(&exec) {
+            e.end.not_kept = count;
+        }
+    }
+
+    /// The worker will look at what it took back before the node reports.
+    pub fn will_look(&self, instance: Id) {
+        lock(&self.board).looking.insert(instance);
+    }
+
+    pub fn looked(&self, instance: Id) {
+        if lock(&self.board).looking.remove(&instance) {
+            self.link.wake();
+        }
+    }
+
+    // ---- What the link takes. ----
+
+    pub fn all_looked(&self) -> bool {
+        lock(&self.board).looking.is_empty()
+    }
+
+    pub fn report_due(&self) -> bool {
+        lock(&self.board).changed
+    }
+
+    /// Every execution as it is now, for a report.
+    pub fn states(&self) -> Vec<ExecState> {
+        let mut b = lock(&self.board);
+        b.changed = false;
+        let one = |(id, s): (&ExecId, &Shown)| {
+            let running = |readiness| {
+                let (used, peak, killed) = ng_sandbox::memory(*id, &self.dirs);
+                Phase::Running { readiness, memory: MemoryUse { used, peak, killed } }
+            };
+            let phase = match &s.now {
+                Now::Starting => Phase::Starting,
+                Now::Ready(since) => running(Readiness::Ready { for_ms: ms(*since) }),
+                Now::NotReady(ports) => running(Readiness::NotReady { ports: ports.clone() }),
+                Now::Stopping => Phase::Stopping,
+                Now::Ended => Phase::Ended,
+                Now::Failed(fault) => Phase::Failed(fault.clone()),
+            };
+            ExecState { id: *id, instance: s.instance, generation: s.generation, image: s.image, for_ms: ms(s.since), phase }
+        };
+        b.executions.iter().map(one).collect()
+    }
+
+    pub fn new_session(&self) {
+        for e in lock(&self.board).ends.values_mut() {
+            e.sent = false;
+        }
+    }
+
+    /// The oldest ends that are neither stored nor sent in this session, so that at most so many
+    /// are out at a time.
+    pub fn ends_to_send(&self, most: usize) -> Vec<End> {
+        let mut b = lock(&self.board);
+        let out = b.ends.values().filter(|e| e.sent && !e.stored).count();
+        // An execution's identity begins with its time, so theirs is the order of the ends' starts.
+        let oldest = b.ends.values_mut().filter(|e| !e.sent && !e.stored).take(most.saturating_sub(out));
+        oldest.map(|e| {
+            e.sent = true;
+            e.end.clone()
+        }).collect()
+    }
+
+    pub fn ends_stored(&self, ids: &[ExecId]) {
+        let mut b = lock(&self.board);
+        for id in ids {
+            if let Some(e) = b.ends.get_mut(id) {
+                e.stored = true;
+            }
+        }
+    }
+
+    /// Every execution that has ended, with its instance, its generation and whether its end is
+    /// stored.
+    pub fn over(&self) -> Vec<(ExecId, Id, u64, bool)> {
+        lock(&self.board).ends.values().map(|e| (e.end.id, e.end.instance, e.end.generation, e.stored)).collect()
+    }
+
+    pub fn has_any(&self, instance: Id) -> bool {
+        lock(&self.board).executions.values().any(|e| e.instance == instance)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        lock(&self.board).executions.is_empty()
+    }
+
+    // ---- The network. ----
+
+    pub fn set_network(&self, network: Network) -> Result<(), Fault> {
+        let mut net = lock(&self.net);
+        if net.network == Some(network) {
+            return Ok(());
+        }
+        net.network = Some(network);
+        Self::put(&net).map(|_| ())
+    }
+
+    fn put(net: &Net) -> Result<BTreeMap<ExecId, PathBuf>, Fault> {
+        let Some(n) = net.network else { return Err(Fault::internal("the node has no address yet")) };
+        let plan = NetPlan { address: n.address, prefix: n.prefix, executions: net.executions.values().cloned().collect() };
+        ng_nodenet::apply(&plan).map(|state| state.netns)
+    }
+
+    /// What was on the machine when the agent started, and nothing else.
+    pub fn take_back(&self, executions: impl Iterator<Item = Attached>) -> Result<(), Fault> {
+        let mut net = lock(&self.net);
+        net.executions = executions.map(|a| (a.exec, a)).collect();
+        // A node that never had an address never had an instance.
+        if net.network.is_some() { Self::put(&net).map(|_| ()) } else { Ok(()) }
+    }
+
+    /// A place in the network for an execution, which then receives what is sent to its instance.
+    pub fn attach(&self, exec: ExecId, instance: Id, address: Ipv6Addr) -> Result<PathBuf, Fault> {
+        let mut net = lock(&self.net);
+        for other in net.executions.values_mut().filter(|a| a.instance == instance) {
+            other.receives = false;
+        }
+        net.executions.insert(exec, Attached { exec, instance, address, receives: true });
+        Self::put(&net)?.remove(&exec).ok_or_else(|| Fault::internal("no network namespace was made"))
+    }
+
+    pub fn detach(&self, exec: ExecId) -> Result<(), Fault> {
+        let mut net = lock(&self.net);
+        if net.executions.remove(&exec).is_none() {
+            return Ok(());
+        }
+        Self::put(&net).map(|_| ())
+    }
+
+    // ---- User ranges. ----
+
+    pub fn hold_range(&self, exec: ExecId, range: UserRange) {
+        lock(&self.ranges).insert(exec, range.slot());
+    }
+
+    /// The execution has its range no longer. Another that has the same keeps it.
+    pub fn free_range(&self, exec: ExecId) {
+        lock(&self.ranges).remove(&exec);
+    }
+
+    /// The first range that no execution has, for this one.
+    pub fn take_range(&self, exec: ExecId) -> Result<UserRange, Fault> {
+        let mut held = lock(&self.ranges);
+        let slot = (0..).find(|s| held.values().all(|h| h != s)).unwrap_or(u32::MAX);
+        let range = UserRange::at(slot).ok_or_else(|| Fault::internal("every user range is taken"))?;
+        held.insert(exec, slot);
+        Ok(range)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ng_nodeproto::bounded::Bytes;
+    use ng_nodeproto::v1::Exit;
+
+    fn node() -> Node {
+        let dirs = Dirs { state: PathBuf::new(), run: PathBuf::new(), programs: PathBuf::new() };
+        Node::new(dirs, None, Waker::new().expect("a waker"))
+    }
+
+    fn exec(n: u8) -> ExecId {
+        ExecId(Id([n; 16]))
+    }
+
+    /// Two instances with one range could act on each other's processes and files.
+    #[test]
+    fn an_ended_execution_does_not_free_the_range_of_one_that_runs() {
+        let node = node();
+        let range = node.take_range(exec(1)).expect("a range");
+        // What an agent that starts again finds: a job that ended with this range, and the one that
+        // was given it after that.
+        node.hold_range(exec(0), range);
+        node.free_range(exec(0));
+        assert_ne!(node.take_range(exec(2)).expect("a range").slot(), range.slot());
+        node.free_range(exec(1));
+        assert_eq!(node.take_range(exec(3)).expect("a range").slot(), range.slot());
+    }
+
+    #[test]
+    fn an_end_that_is_not_stored_holds_up_no_other() {
+        let node = node();
+        let ended = |n| {
+            let last_output = Bytes::new(Vec::new()).expect("none is within the limit");
+            let (id, instance) = (exec(n), exec(n).0);
+            node.has_ended(End { id, instance, generation: 1, exit: Exit::Code(0), ended_at_ms: 0, ran_ms: 0, was_ready: false, out_of_memory: false, memory_peak: 0, last_output, not_kept: 0 });
+        };
+        let sent = || node.ends_to_send(2).iter().map(|e| e.id).collect::<Vec<_>>();
+        ended(1);
+        assert_eq!(sent(), [exec(1)]);
+        ended(2);
+        ended(3);
+        assert_eq!(sent(), [exec(2)]);
+        assert_eq!(sent(), []);
+        node.ends_stored(&[exec(2)]);
+        assert_eq!(sent(), [exec(3)]);
+        node.new_session();
+        assert_eq!(sent(), [exec(1), exec(3)]);
+    }
+}

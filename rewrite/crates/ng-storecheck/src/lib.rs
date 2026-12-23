@@ -9,7 +9,7 @@
 #![forbid(unsafe_code)]
 
 use ng_model::{
-    Body, Budget, Caller, Class, Committed, FieldId, Fields, Gen, Hash, Id, Index, Obligation, Op, Page, Proposal, Raw, Ref, RefSet,
+    Body, Budget, Caller, Change, Changes, Class, Committed, FieldId, Fields, Gen, Hash, Id, Index, Obligation, Op, Page, Proposal, Raw, Ref, RefSet,
     Request, RowOp, State, Verdict,
 };
 use ng_storeapi::{Reader, Store, StoreError};
@@ -33,6 +33,7 @@ pub const CHECKS: &[&str] = &[
     "entries-counts-and-changes",
     "digest-and-times",
     "finalize-moves-up-once",
+    "changes-in-parts",
 ];
 
 /// Runs every check against the store and returns each one's result, in `CHECKS` order.
@@ -52,6 +53,7 @@ pub async fn run_all<S: Store>(s: &S) -> Vec<(&'static str, Result<(), String>)>
         (CHECKS[11], entries_counts_and_changes(s).await),
         (CHECKS[12], digest_and_times(s).await),
         (CHECKS[13], finalize_moves_up_once(s).await),
+        (CHECKS[14], changes_in_parts(s).await),
     ]
 }
 
@@ -414,12 +416,53 @@ async fn entries_counts_and_changes<S: Store>(s: &S) -> Result<(), String> {
     let e = rd(r.entry(done.index))?.ok_or("the entry is not recorded")?;
     ensure(e.tenant == c.tenant && e.actor == c.actor && e.verdict == Verdict::Applied, || format!("entry {e:?}"))?;
     ensure(e.time == done.time, || "the entry's time is not the commit's".into())?;
-    let changes = rd(r.changed(start, 0))?;
+    let changes = changes_from(&r, start, 0)?.concat();
     ensure(changes.iter().any(|ch| ch.id == x && ch.op == Op::Insert && ch.index == done.index), || "the change feed lacks the insert".into())?;
     ensure(!changes.iter().any(|ch| ch.index == failed.index), || "the change feed holds a failed entry".into())?;
     ensure(changes.windows(2).all(|w| w[0].index <= w[1].index), || "the change feed is not in commit order".into())?;
     let at = rd(r.index_at(done.time))?.ok_or("index_at finds nothing at the commit's time")?;
     ensure(at >= done.index, || "index_at is before the entry".into())
+}
+
+/// Every change after an index, part after part.
+fn changes_from(r: &dyn Reader, mut after: Index, limit: u32) -> Result<Vec<Vec<Change>>, String> {
+    let mut parts = Vec::new();
+    loop {
+        match rd(r.changed(after, limit))? {
+            Changes::All(rest) => {
+                parts.push(rest);
+                return Ok(parts);
+            }
+            Changes::Part(part) => {
+                let last = part.last().ok_or("a part with nothing in it")?.index;
+                ensure(last > after, || "a part that does not go on".into())?;
+                after = last;
+                parts.push(part);
+            }
+        }
+    }
+}
+
+/// A list of changes that was cut says so, whatever cut it: the caller's limit or the store's own.
+/// No entry is split over two parts, and the parts together are every change.
+async fn changes_in_parts<S: Store>(s: &S) -> Result<(), String> {
+    let c = Ctx::new();
+    let start = latest(s).await?.point().index;
+    // The third entry is larger than any store gives at once.
+    let sizes = [2, 2, 1100, 1];
+    for (e, size) in sizes.iter().enumerate() {
+        let rows = (0..*size).map(|n| c.insert(fresh(), &format!("e{e}-{n}"))).collect();
+        commit_rows(s, &c, rows, Verdict::Applied).await?;
+    }
+    let r = latest(s).await?;
+    for limit in [1, 3, 4, 1000, 10_000, u32::MAX] {
+        let parts = changes_from(&r, start, limit)?;
+        let got: usize = parts.iter().map(Vec::len).sum();
+        ensure(got == sizes.iter().sum::<usize>(), || format!("{got} changes in {} parts with a limit of {limit}", parts.len()))?;
+        let split = parts.windows(2).any(|p| p[0].last().map(|c| c.index) == p[1].first().map(|c| c.index));
+        ensure(!split, || format!("an entry is split with a limit of {limit}"))?;
+    }
+    ensure(changes_from(&r, start, 4)?.first().map(Vec::len) == Some(4), || "a limit two entries fill gives them".into())
 }
 
 /// A finalize takes the store from the version it is at to a later one, and one from any other

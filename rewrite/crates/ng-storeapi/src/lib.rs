@@ -5,7 +5,7 @@
 #![forbid(unsafe_code)]
 
 use ng_model::{
-    Budget, Change, Committed, EntryRow, Hash, Id, Index, Page, Paged, Point, Proposal, RefRow,
+    Budget, Changes, Committed, EntryRow, Hash, Id, Index, Page, Paged, Point, Proposal, RefRow,
     RequestRow, Row,
 };
 
@@ -72,8 +72,9 @@ pub trait Reader: Send + 'static {
     fn count(&self, tenant: Id, changesets_only: bool) -> Result<u64, ReadError>;
     /// The last entry at or before a commit time.
     fn index_at(&self, time: i64) -> Result<Option<Index>, ReadError>;
-    /// In commit order; `Reset` when not held.
-    fn changed(&self, after: Index, limit: u32) -> Result<Vec<Change>, ReadError>;
+    /// `Reset` when not held. A part ends with a whole entry, and holds at most `limit` changes or
+    /// the store's own limit, but for one entry that is larger, which is given whole.
+    fn changed(&self, after: Index, limit: u32) -> Result<Changes, ReadError>;
     /// Objects, references and requests, in identity order.
     fn digest(&self) -> Result<Hash, ReadError>;
 }

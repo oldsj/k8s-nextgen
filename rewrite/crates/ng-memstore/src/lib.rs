@@ -13,7 +13,7 @@
 #![forbid(unsafe_code)]
 
 use ng_model::{
-    Body, Budget, Change, Committed, EntryRow, FieldId, Hash, Id, Index, Obligation, Op, Page, Paged, Point, Proposal, RefRow,
+    Body, Budget, Change, Changes, Committed, EntryRow, FieldId, Hash, Id, Index, Obligation, Op, Page, Paged, Point, Proposal, RefRow,
     RequestRow, Row, State, Verdict,
 };
 use ng_storeapi::{ReadError, Reader, Store, StoreError};
@@ -617,11 +617,18 @@ impl Reader for MemReader {
         Ok(st.entries.iter().take(self.at as usize).rfind(|e| e.time <= time).map(|e| e.index))
     }
 
-    fn changed(&self, after: Index, limit: u32) -> Result<Vec<Change>, ReadError> {
+    fn changed(&self, after: Index, limit: u32) -> Result<Changes, ReadError> {
         let st = self.st();
-        let start = st.changes.partition_point(|c| c.index.0 <= after.0);
-        let limit = if limit == 0 { PAGE } else { limit as usize };
-        Ok(st.changes[start..].iter().take_while(|c| c.index.0 <= self.at).take(limit).cloned().collect())
+        let up_to = |at: u64| st.changes.partition_point(|c| c.index.0 <= at);
+        let found = &st.changes[up_to(after.0)..up_to(self.at)];
+        // The disk store's limit, so that what is wrong with a part is wrong here too.
+        let most = if limit == 0 { PAGE } else { PAGE.min(limit as usize) };
+        let Some(next) = found.get(most).map(|c| c.index.0) else { return Ok(Changes::All(found.to_vec())) };
+        let whole = match found.partition_point(|c| c.index.0 < next) {
+            0 => found.partition_point(|c| c.index.0 <= next),
+            n => n,
+        };
+        Ok(Changes::Part(found[..whole].to_vec()))
     }
 
     fn digest(&self) -> Result<Hash, ReadError> {

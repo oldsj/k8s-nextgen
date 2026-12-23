@@ -443,7 +443,7 @@ fn equal(a: &Fact, b: &Fact) -> bool {
 }
 
 /// `derive.Runs`: a placement runs a revision when every copied fact equals the revision's.
-fn runs(placement: &[(String, Fact)], revision: &[(String, Fact)]) -> bool {
+pub(crate) fn runs(placement: &[(String, Fact)], revision: &[(String, Fact)]) -> bool {
     COPIES.iter().all(|name| equal(fact(placement, name), fact(revision, name)))
 }
 

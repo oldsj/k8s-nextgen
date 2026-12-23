@@ -132,7 +132,7 @@ pub trait Reader: Send + 'static {
     fn entry(&self, at: Index) -> Result<Option<EntryRow>, ReadError>;
     fn count(&self, tenant: Id, changesets_only: bool) -> Result<u64, ReadError>;      // entries Applied for a tenant
     fn index_at(&self, time: i64) -> Result<Option<Index>, ReadError>;                 // the last entry at or before a commit time
-    fn changed(&self, after: Index, limit: u32) -> Result<Vec<Change>, ReadError>;     // in commit order; Reset when not held
+    fn changed(&self, after: Index, limit: u32) -> Result<Changes, ReadError>;         // All or Part, in commit order, whole entries; Reset when not held
     fn digest(&self) -> Result<Hash, ReadError>;                                       // objects, references and requests, in identity order
 }
 ```

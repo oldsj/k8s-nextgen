@@ -80,7 +80,7 @@ fn faults() -> Vec<Fault> {
         Reason::PathToPeer { node: id(7) },
         Reason::Internal,
     ];
-    let tools = [Tool::Runsc, Tool::Nft, Tool::Lvm, Tool::MkfsErofs, Tool::MkfsExt4, Tool::Mount];
+    let tools = [Tool::Runsc, Tool::Ip, Tool::Nft, Tool::Lvm, Tool::MkfsErofs, Tool::MkfsExt4, Tool::Mount];
     let detail = || Some(Detail::new("said \"no\": exit status 1"));
     let mut all: Vec<Fault> = reasons.into_iter().map(|reason| Fault { reason, detail: None }).collect();
     all.extend(tools.map(|tool| Fault { reason: Reason::Tool { tool, exit: -1 }, detail: detail() }));

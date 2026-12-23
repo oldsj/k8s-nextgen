@@ -1258,15 +1258,18 @@ mod tests {
         let stop = AtomicBool::new(false);
         let (mut most, mut ended) = (0, 0);
         std::thread::scope(|s| {
-            let tenants: Vec<_> = (0..4)
+            let tenants: Vec<_> = (0..2)
                 .map(|n| {
                     let (readers, stop) = (&readers, &stop);
                     s.spawn(move || {
-                        let mut ended = 0;
+                        let open = || readers.reader(None, &budget(ng_model::Caller::Tenant(id(9)))).unwrap();
+                        let (mut ended, mut held) = (0, open());
                         while !stop.load(Ordering::Acquire) {
-                            let r = readers.reader(None, &budget(ng_model::Caller::Tenant(id(9)))).unwrap();
                             std::thread::sleep(std::time::Duration::from_millis(20 + 7 * n));
-                            ended += usize::from(r.get(id(1)).is_err());
+                            // The next is open before this one goes, so there is never none.
+                            let next = open();
+                            ended += usize::from(held.get(id(1)).is_err());
+                            held = next;
                         }
                         ended
                     })

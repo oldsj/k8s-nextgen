@@ -115,6 +115,24 @@ async fn a_decision_from_an_object_that_changed_is_refused() {
     assert_eq!(memory, ng_kinds::Value::Int(128 * MIB), "the facts copied are the target's as it is");
 }
 
+/// A node is deleted until it has joined. Deleted later it would leave its session, its facts and
+/// what it runs to the next node of its name, which is another.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_that_has_joined_is_not_deleted() {
+    let r = new("joined", seed_file()).await;
+    let delete = || json!([{"op": "delete", "kind": "node", "name": "n1"}]);
+    let first = node(&r, "n1", json!({})).await;
+    r.apply("root", delete()).await;
+    let n = node(&r, "n1", json!({})).await;
+    assert_ne!(n.id, first.id);
+    let given = fields(json!({"node": "n1", "incarnation": "00000000-0000-7000-8000-000000000002"}));
+    let row = DecisionRow::Insert { id: id(1), kind: "node_session".into(), name: "n1".into(), fields: given };
+    r.admission.decide(&about(&r, "sessions", &n, vec![row]).await).await.expect("its session");
+    let before = r.digest().await;
+    assert_eq!(r.refused(&r.token, "root", delete()).await.0, ["P0525"]);
+    assert_eq!(r.digest().await, before);
+}
+
 /// Two placements decided from one state both ask for a node's last room: one is written. A node
 /// holds no more than it says it offers, never more than its memory less 512 MiB, unless its object
 /// allows more, and one that has said nothing is given nothing.

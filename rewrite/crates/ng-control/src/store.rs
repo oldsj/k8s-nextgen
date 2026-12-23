@@ -8,7 +8,7 @@ use ng_model::{Budget, Caller, Change, Changes, Class, Committed, FieldId, Gen, 
 use ng_storeapi::{ReadError, Reader, Store, StoreError};
 use serde_json::{Map, Value as Json};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -32,32 +32,44 @@ impl<S: Store> Watched<S> {
     }
 }
 
+/// Tells whoever follows the store of a commit's end.
+fn mark(applied: &watch::Sender<Index>, out: &Result<Committed, StoreError>) {
+    match out {
+        Ok(c) => {
+            applied.send_if_modified(|at| {
+                let newer = c.verdict == Verdict::Applied && c.index > *at;
+                if newer {
+                    *at = c.index;
+                }
+                newer
+            });
+        }
+        // It may still commit, so whoever waits looks, and looks again.
+        Err(_) => {
+            applied.send_modify(|_| ());
+            let applied = applied.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(DOUBT).await;
+                applied.send_modify(|_| ());
+            });
+        }
+    }
+}
+
 impl<S: Store> Store for Watched<S> {
     type Reader = S::Reader;
 
+    /// A task of its own sees it through. Whoever asked may leave before the answer, as a client
+    /// that closes its connection does, and the store applies the entry all the same.
     async fn commit(&self, p: Proposal) -> Result<Committed, StoreError> {
-        let out = self.store.commit(p).await;
-        match &out {
-            Ok(c) => {
-                self.applied.send_if_modified(|at| {
-                    let newer = c.verdict == Verdict::Applied && c.index > *at;
-                    if newer {
-                        *at = c.index;
-                    }
-                    newer
-                });
-            }
-            // It may still commit, so whoever waits looks, and looks again.
-            Err(_) => {
-                self.applied.send_modify(|_| ());
-                let applied = self.applied.clone();
-                tokio::spawn(async move {
-                    tokio::time::sleep(DOUBT).await;
-                    applied.send_modify(|_| ());
-                });
-            }
-        }
-        out
+        let (store, applied) = (Arc::clone(&self.store), self.applied.clone());
+        let done = tokio::spawn(async move {
+            let out = store.commit(p).await;
+            mark(&applied, &out);
+            out
+        });
+        // Not done: the process ends, or the store came to a fault in its code.
+        done.await.unwrap_or(Err(StoreError::Unknown))
     }
 
     async fn read_latest(&self, b: Budget) -> Result<S::Reader, StoreError> {
@@ -169,6 +181,24 @@ impl Stored {
         let r = reader.await.map_err(|e| format!("the store: {e:?}"))?;
         tokio::task::block_in_place(|| f(&Look::open(&*r, &self.known)?))
     }
+}
+
+/// What an object is called, which is all that is known of one that is not there yet.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Named {
+    pub tenant: Id,
+    pub kind: String,
+    pub name: String,
+}
+
+/// An object's references in one field.
+#[derive(Debug, Default)]
+pub struct Refs {
+    /// The objects they lead to, by the name each is written with.
+    pub to: BTreeMap<String, Id>,
+    /// Those that wait for their object. The one that takes the name ends the wait, and the object
+    /// that refers does not change with it.
+    pub waits: BTreeSet<Named>,
 }
 
 /// The store at one read point, by name.
@@ -310,7 +340,7 @@ impl<'a> Look<'a> {
     }
 
     /// The objects that an object's references lead to, now: of one field, or of every one.
-    pub(crate) fn refers_to(&self, from: Id, field: Option<&str>) -> Result<Vec<Id>, String> {
+    pub fn refers_to(&self, from: Id, field: Option<&str>) -> Result<Vec<Id>, String> {
         let of = match (field, self.get(from)?) {
             (None, _) => None,
             (Some(_), None) => return Ok(Vec::new()),
@@ -323,13 +353,20 @@ impl<'a> Look<'a> {
         Ok(refs.into_iter().filter(|r| of.is_none_or(|f| f == r.field)).filter_map(|r| r.r.target).collect())
     }
 
-    /// What an object's references in one field lead to now, by the name each is written with. One
-    /// that waits for its object is not among them.
-    pub fn refs(&self, from: &Seen, field: &str) -> Result<BTreeMap<String, Id>, String> {
+    /// An object's references in one field, as they are now.
+    pub fn refs(&self, from: &Seen, field: &str) -> Result<Refs, String> {
         let row = self.get(from.id)?.ok_or("an object that was read is not there")?;
-        let Some(of) = self.field_of(&row, field)? else { return Ok(BTreeMap::new()) };
-        let refs = rd(self.r.refs_from(from.id))?;
-        Ok(refs.into_iter().filter(|r| r.field == of).filter_map(|r| Some((r.r.name, r.r.target?))).collect())
+        let mut out = Refs::default();
+        let Some(of) = self.field_of(&row, field)? else { return Ok(out) };
+        for r in rd(self.r.refs_from(from.id))?.into_iter().filter(|r| r.field == of).map(|r| r.r) {
+            if let Some(id) = r.target {
+                out.to.insert(r.name, id);
+            } else {
+                let kind = self.kind_row(r.kind)?.ok_or("the kind of a reference is missing")?.name.clone();
+                out.waits.insert(Named { tenant: r.tenant, kind, name: r.name });
+            }
+        }
+        Ok(out)
     }
 
     fn field_of(&self, row: &Row, name: &str) -> Result<Option<FieldId>, String> {

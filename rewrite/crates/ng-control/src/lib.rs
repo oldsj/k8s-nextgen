@@ -23,7 +23,7 @@ pub use ng_admission::{DecisionRow, Refused};
 pub use instances::user;
 pub use ng_kinds::Clock;
 pub use runtime::{Asked, Control, STALE, Standing};
-pub use store::{Look, Watched};
+pub use store::{Look, Named, Refs, Watched};
 pub use told::{LeftOut, NodeForm, Suppose};
 pub use view::{NodeNow, View};
 

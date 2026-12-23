@@ -262,7 +262,7 @@ async fn serve_on<S: Store>(listen: &str, advertise: Option<String>, door: Door,
             let (authority, join) = door::authority(&key)?;
             let pin = authority.pin().to_string();
             let tls = ServerTls::new(authority, &[door::HTTP, ng_session::LINK, ng_session::BULK]).map_err(|e| e.to_string())?;
-            let sessions = Sessions::new(control.clone(), join, advertise.unwrap_or_else(|| addr.to_string()), &pin)?;
+            let sessions = Sessions::new(control.clone(), ng_session::areas(), join, advertise.unwrap_or_else(|| addr.to_string()), &pin)?;
             (Some(tls), Some(sessions), format!("authority {pin}"))
         }
         #[cfg(feature = "plain-listener")]

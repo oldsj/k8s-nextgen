@@ -1,0 +1,22 @@
+{
+  "case": "node-that-never-joined-deleted",
+  "invariant": "A node that never joined is deleted as any object is, and one made again under its name is another, at revision 1. One that has joined is refused, which needs a node: rewrite/scripts/node/control.py shows it.",
+  "tags": ["core", "adr"],
+  "follows": "ADR 0014: 'A node that never joined is deleted as any object is; the delete of one that has joined is refused, since it would leave the node's session, facts and key behind.'",
+  "known_failure": "the first build lets nobody write a node (P0402)",
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "save": "old", "body": {"tenant": "root", "changeset": {"changes": [{"op": "put", "kind": "node", "name": "n-{run}", "fields": {"actor": "00000000-0000-7000-8000-000000000001"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [{"op": "delete", "kind": "node", "name": "n-{run}"}]}}},
+  "after": [
+    {"method": "GET", "path": "/v1/object", "save": "gone", "query": {"id": "$old.objects.0.id"}},
+    {"method": "POST", "path": "/v1/apply", "outcome": "accepted", "save": "new", "body": {"tenant": "root", "changeset": {"changes": [{"op": "put", "kind": "node", "name": "n-{run}", "fields": {"actor": "00000000-0000-7000-8000-000000000001"}}]}}},
+    {"method": "GET", "path": "/v1/history", "save": "newhist", "query": {"id": "$new.objects.0.id"}}],
+  "expect": {
+    "outcome": "accepted",
+    "figures": [
+      {"figure": "gone.state", "equals": "retired"},
+      {"figure": "new.objects.0.op", "equals": "insert"},
+      {"figure": "new.objects.0.rev", "equals": "1.1"},
+      {"figure": "newhist", "lacks": {"id": "$old.objects.0.id"}}]
+  }
+}

@@ -14,6 +14,8 @@ use std::sync::Arc;
 pub(crate) struct Node {
     /// `Heard` or `Silent`.
     pub state: NodeState,
+    /// The newest one it was heard in. None: it is only supposed.
+    session: Option<SessionNo>,
     /// None: its session is over, and what it said counts no longer.
     pub heard: Option<Heard>,
 }
@@ -21,7 +23,6 @@ pub(crate) struct Node {
 /// What a node said in its session.
 #[derive(Clone)]
 pub(crate) struct Heard {
-    session: SessionNo,
     pub report: Arc<Report>,
     /// When the report came, on the running clock.
     pub came: i64,
@@ -110,10 +111,21 @@ fn decides(e: &ExecState) -> (Id, u64, u8, bool) {
 }
 
 impl Told {
+    /// Whether this is the session the node has.
+    pub fn holds(&self, node: Id, session: SessionNo) -> bool {
+        self.says.nodes.get(&node).is_some_and(|n| n.heard.is_some() && n.session == Some(session))
+    }
+
     /// A whole report. The first of a session is what everything decided for the node waits for.
+    /// One of an older session than the newest is of a connection that is ending, and says what
+    /// was so before.
     pub fn heard(&mut self, node: Id, report: Report, came: i64) {
+        let session = Some(report.session);
         let nodes = Arc::make_mut(&mut self.says.nodes);
         let before = nodes.get(&node);
+        if before.is_some_and(|n| session < n.session) {
+            return;
+        }
         let by_id = |r: &Report| r.executions.iter().map(|e| (e.id, decides(e))).collect::<BTreeMap<ExecId, _>>();
         let old = before.and_then(|n| n.heard.as_ref()).map(|h| by_id(&h.report)).unwrap_or_default();
         let new = by_id(&report);
@@ -127,22 +139,21 @@ impl Told {
                 NodeState::Heard { since: came }
             }
         };
-        let session = report.session;
+        let same = before.is_some_and(|n| n.session == session);
         let report = Arc::new(report);
         let heard = match before.and_then(|n| n.heard.clone()) {
-            Some(h) if h.session == session => Heard { report, came, ..h },
+            Some(h) if same => Heard { report, came, ..h },
             // It tells its ends again in each session. Those of the session this one took the place
             // of are true as well.
-            older => Heard { session, report, came, applied: Index(0), ends: older.map(|h| h.ends).unwrap_or_default() },
+            older => Heard { report, came, applied: Index(0), ends: older.map(|h| h.ends).unwrap_or_default() },
         };
-        nodes.insert(node, Node { state, heard: Some(heard) });
+        nodes.insert(node, Node { state, session, heard: Some(heard) });
     }
 
     /// The set the node has applied is what the store asked of it at this index. False: that is no
     /// news.
     pub fn applied(&mut self, node: Id, session: SessionNo, at: Index) -> bool {
-        let known = |n: &Node| n.heard.as_ref().is_some_and(|h| h.session == session && h.applied < at);
-        if !self.says.nodes.get(&node).is_some_and(known) {
+        if !self.holds(node, session) || self.says.heard(node).is_none_or(|h| h.applied >= at) {
             return false;
         }
         if let Some(h) = Arc::make_mut(&mut self.says.nodes).get_mut(&node).and_then(|n| n.heard.as_mut()) {
@@ -180,10 +191,10 @@ impl Told {
 
     /// The session is over, and what the node said counts no longer. False: it has another by now.
     pub fn gone(&mut self, node: Id, session: SessionNo, now: i64) -> bool {
-        if !self.says.nodes.get(&node).and_then(|n| n.heard.as_ref()).is_some_and(|h| h.session == session) {
+        if !self.holds(node, session) {
             return false;
         }
-        Arc::make_mut(&mut self.says.nodes).insert(node, Node { state: NodeState::Silent { since: now }, heard: None });
+        Arc::make_mut(&mut self.says.nodes).insert(node, Node { state: NodeState::Silent { since: now }, session: Some(session), heard: None });
         self.news.nodes.insert(node);
         self.stored.remove(&node);
         self.left_out.remove(&node);
@@ -237,7 +248,7 @@ impl Heardsay {
         let nodes = Arc::make_mut(&mut self.nodes);
         match form {
             NodeForm::Silent => {
-                nodes.insert(node, Node { state: NodeState::Silent { since: running }, heard: None });
+                nodes.insert(node, Node { state: NodeState::Silent { since: running }, session: None, heard: None });
             }
             NodeForm::Rebooted => {
                 let Some(h) = nodes.get_mut(&node).and_then(|n| n.heard.as_mut()) else { return };
@@ -278,10 +289,10 @@ mod tests {
         End { id, instance, generation: 1, exit: Exit::Code(0), ended_at_ms: 0, ran_ms: 0, was_ready: false, out_of_memory: false, memory_peak: 0, last_output, not_kept: 0 }
     }
 
-    /// The older connection of a node can end after the newer has been heard, whose ends would then
-    /// wait for the next session.
+    /// The older connection of a node can end, and say its last, after the newer has been heard.
+    /// The newer one's ends would else wait for the next session, and what it runs be forgotten.
     #[test]
-    fn the_end_of_an_older_session_leaves_what_the_newer_one_said() {
+    fn an_older_session_leaves_what_the_newer_one_said() {
         let (node, exec) = (Id([1; 16]), ExecId(Id([2; 16])));
         let session = |count| SessionNo { generation: Gen(1), term: 1, count };
         let report = |count| Report { session: session(count), seq: 1, applied: None, executions: Vec::new(), volumes: Vec::new(), gateways: Vec::new(), signed_out: Vec::new(), facts: None };
@@ -292,11 +303,14 @@ mod tests {
         t.ended(node, &[end(exec, node)]);
         assert_eq!(t.says.state(node), NodeState::Heard { since: 5 });
 
-        assert!(!t.gone(node, session(1), 9));
+        t.heard(node, report(1), 8);
+        assert_eq!(t.says.heard(node).map(|h| (h.report.session, h.came)), Some((session(2), 7)));
+        assert!(!t.gone(node, session(1), 9) && !t.holds(node, session(1)));
         assert_eq!(t.says.heard(node).map(|h| h.ends.len()), Some(1));
         t.settled(&[(node, exec)]);
         assert_eq!((t.says.heard(node).map(|h| h.ends.len()), t.stored.len()), (Some(0), 1));
         assert!(t.gone(node, session(2), 9));
+        t.heard(node, report(1), 10);
         assert_eq!((t.says.state(node), t.stored.len()), (NodeState::Silent { since: 9 }, 0));
     }
 }

@@ -18,7 +18,7 @@ pub(super) struct Instances;
 
 impl Area for Instances {
     fn kinds(&self) -> &'static [&'static str] {
-        &["placement", "instance", "workload", "node_facts"]
+        &["placement", "instance", "workload", "volume", "node_facts"]
     }
 
     fn items(&self, look: &Look<'_>, node: Id) -> Result<Made, String> {
@@ -29,7 +29,11 @@ impl Area for Instances {
             made.from.insert(p.id);
             let Some(workload) = p.target.map(|id| look.object(id)).transpose()?.flatten() else { continue };
             made.from.insert(workload.id);
-            let Some(instance) = parse_id(p.text("instance")).map(|id| look.object(id)).transpose()?.flatten() else { continue };
+            let Some(instance) = parse_id(p.text("instance")) else { continue };
+            made.from.insert(instance);
+            let Some(instance) = look.object(instance)? else { continue };
+            let volumes = look.refs(&p, "mounts")?;
+            made.waits.extend(volumes.waits);
             let id = ItemId::Instance(instance.id);
             let mut leave = |why| made.left_out.push(LeftOut { object: workload.id, item: id, why });
             let mut may = Vec::new();
@@ -40,8 +44,7 @@ impl Area for Instances {
                     Some(o) => may.push(o),
                 }
             }
-            let volumes = look.refs(&p, "mounts")?;
-            match item(&p, &instance, &workload, &volumes, may) {
+            match item(&p, &instance, &workload, &volumes.to, may) {
                 Ok(i) => made.items.push(Item::Instance(i)),
                 Err(what) => leave(format!("the placement {} has no {what} that can be sent", p.name)),
             }

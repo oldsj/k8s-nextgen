@@ -7,6 +7,7 @@ use ng_model::{Hash, Index};
 use ng_nodeproto::frame::{Decoder, MAX_FRAME};
 use ng_nodeproto::v1::{Item, ItemId, ToControl, ToNode, set_transcript};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Instant;
 use tokio::io::AsyncWrite;
 use tokio::time::MissedTickBehavior;
@@ -62,8 +63,9 @@ impl<S: Wire> Session<S> {
         control.heard(node, first);
         self.just_heard();
         applied.borrow_and_update();
-        let mut set = control.read(|look| Set::read(look, node)).await?;
-        control.left_out(node, set.left_out());
+        let areas = Arc::clone(&self.seat.sessions.0.areas);
+        let mut set = control.read(|look| Set::read(areas, look, node)).await?;
+        control.left_out(node, number, set.left_out());
         let mut sent = send_set(&mut self.stream, None, &mut set).await?;
 
         let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING, PING);
@@ -90,7 +92,7 @@ impl<S: Wire> Session<S> {
                     applied.borrow_and_update();
                     let read_again = control.read(|look| set.follow(look)).await?;
                     if read_again {
-                        control.left_out(node, set.left_out());
+                        control.left_out(node, number, set.left_out());
                     }
                     if read_again && set.hashes() != sent.hashes {
                         sent = send_set(&mut self.stream, Some(&sent), &mut set).await?;
@@ -99,7 +101,7 @@ impl<S: Wire> Session<S> {
                     }
                 }
                 Ok(()) = stored.changed() => {
-                    let ids = control.take_stored(node);
+                    let ids = control.take_stored(node, number);
                     if !ids.is_empty() {
                         send(&mut self.stream, &ToNode::EndsStored(ids)).await?;
                     }

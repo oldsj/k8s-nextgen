@@ -401,6 +401,10 @@ pub(crate) fn evaluate(
                     cx.reject(codes::KIND_DELETE, kind, name, None, "a kind is not deleted in this release".into());
                     continue;
                 }
+                if krow.tenant == c.root && kind == "node" && joined(c, &cur)? {
+                    cx.reject("P0525", kind, name, None, "it has joined: `node remove`, which ends its session, its facts and its key, is declared and not built".into());
+                    continue;
+                }
                 items.push(Item { kind: kind.into(), krow, def, name: name.into(), id: cur.id, action: Action::Delete { cur }, written: Written::default(), convert: None });
             }
             "put" => {
@@ -928,6 +932,15 @@ fn overcommit(cx: &mut Ctx<'_, '_>, items: &[Item]) {
 /// of at most 1 MiB, beside the rest of the workload (ADR 0033).
 const MAX_START: usize = 256 << 10;
 const START_SIZE: &str = "P0111";
+
+/// Whether a node has joined. The row that says so is found by its name and holds by its identity:
+/// one that an older node of the name left is not its.
+fn joined(c: &Catalog<'_>, node: &Row) -> Result<bool, String> {
+    let Some(kind) = c.kind_row(c.root, "node_session")? else { return Ok(false) };
+    let Some(session) = c.find(c.root, kind.id, &node.name)? else { return Ok(false) };
+    let refs = c.reader().refs_from(session.id).map_err(|e| format!("the store's read failed: {e:?}"))?;
+    Ok(refs.iter().any(|r| r.r.target == Some(node.id)))
+}
 
 /// Refuses to delete a tenant that holds anything, live or retiring, a tenant below it too
 /// (P0410, ADR 0008): nothing would delete it later, or say whose it was. The changeset writes in

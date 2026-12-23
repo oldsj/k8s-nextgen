@@ -23,7 +23,9 @@ impl Area for Calls {
             let Some(workload) = p.target.map(|id| look.object(id)).transpose()?.flatten() else { continue };
             made.from.insert(workload.id);
             let Some(caller) = parse_id(p.text("instance")) else { continue };
-            for (name, callee) in look.refs(&workload, "calls")? {
+            let calls = look.refs(&workload, "calls")?;
+            made.waits.extend(calls.waits);
+            for (name, callee) in calls.to {
                 made.from.insert(callee);
                 let Some(to) = look.object(callee)? else { continue };
                 let mut leave = |why| made.left_out.push(LeftOut { object: workload.id, item: ItemId::Call { caller, callee }, why });
@@ -33,6 +35,7 @@ impl Area for Calls {
                 }
                 let mut at = Vec::new();
                 for i in look.referring(callee, "instance", "workload")? {
+                    made.from.insert(i.id);
                     if i.text("state") == "stopped" {
                         continue;
                     }

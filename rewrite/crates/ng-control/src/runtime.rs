@@ -211,8 +211,10 @@ impl Control {
     }
 
     /// The ends that have been stored since this was last asked, or that nothing is left to hold.
-    pub fn take_stored(&self, node: Id) -> Vec<ExecId> {
-        self.told().stored.remove(&node).unwrap_or_default()
+    /// None for a session that is no longer the node's, which could tell them to no one.
+    pub fn take_stored(&self, node: Id, session: SessionNo) -> Vec<ExecId> {
+        let mut t = self.told();
+        if t.holds(node, session) { t.stored.remove(&node).unwrap_or_default() } else { Vec::new() }
     }
 
     /// Marked changed when [`Control::take_stored`] may have more.
@@ -230,8 +232,11 @@ impl Control {
 
     /// The items of a node's set that could not be made, in place of those named before. The node
     /// has all the others.
-    pub fn left_out(&self, node: Id, items: Vec<LeftOut>) {
+    pub fn left_out(&self, node: Id, session: SessionNo, items: Vec<LeftOut>) {
         let mut t = self.told();
+        if !t.holds(node, session) {
+            return;
+        }
         let before = t.left_out.remove(&node).unwrap_or_default();
         for i in items.iter().filter(|i| !before.contains(i)) {
             eprintln!("ngd: left out of the set of node {}: {:?} of {}: {}", id_text(node), i.item, id_text(i.object), i.why);
@@ -432,8 +437,7 @@ impl Run {
             Until::Row(_) | Until::Room { .. } => false,
         });
         self.news.applied.clear();
-        let news = !(self.news.instances.is_empty() && self.news.nodes.is_empty() && self.news.checks.is_empty());
-        if !(self.unread || news || !self.parted.is_empty() || !self.todo.is_empty()) {
+        if !self.behind() {
             return Ok(Next::At(self.due(now)));
         }
         self.earlier().await;
@@ -447,6 +451,15 @@ impl Run {
             self.answered(q).await;
         }
         Ok(Next::Now)
+    }
+
+    /// Whether anything is still to be followed or asked, with all that a step that failed left.
+    fn behind(&self) -> bool {
+        // What was applied has ended its waits by now, and nothing else follows it.
+        let News { instances, nodes, checks, applied: _ } = &self.news;
+        let news = !(instances.is_empty() && nodes.is_empty() && checks.is_empty());
+        let rows = !(self.parted.is_empty() && self.was.is_empty() && self.changed.is_empty());
+        self.unread || self.after.is_none() || news || rows || !self.todo.is_empty()
     }
 
     /// How long until the first time that ends a wait. The wall clock may be set forward, so a wait

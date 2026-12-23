@@ -7,14 +7,16 @@ use ng_authz::{Auth, Catalog, add_token};
 use ng_control::{Answer, Asked, Clock, Control, Controller, Decision, DecisionRow, NodeForm, Now, Suppose, Until, View, Watched, id_text};
 use ng_kinds::parse_seed;
 use ng_memstore::MemStore;
-use ng_model::{Budget, Caller, Gen, Id, Index, Page, Row};
+use ng_model::{Budget, Caller, Committed, Gen, Id, Index, Page, Proposal, Row};
 use ng_nodeproto::v1::{ExecId, ExecState, MemoryUse, Phase, Readiness, Report, SessionNo};
-use ng_storeapi::{Reader, Store};
+use ng_storeapi::{Reader, Store, StoreError};
 use serde_json::{Map, Value as Json, json};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::sync::Notify;
 
 const MIB: u64 = 1 << 20;
 
@@ -47,10 +49,62 @@ impl Controller for Probe {
     }
 }
 
+/// The store in memory, with what a real one may do.
+#[derive(Default)]
+struct Real {
+    inner: Arc<MemStore>,
+    /// Once this is set, the next commit takes a while, and tells that it began. As a member's, it
+    /// goes on when nobody waits for it.
+    slow: AtomicBool,
+    begun: Notify,
+    /// Once this is set, the first read after one of an older index fails.
+    fails: AtomicBool,
+    failing: AtomicBool,
+}
+
+impl Store for Real {
+    type Reader = <MemStore as Store>::Reader;
+
+    async fn commit(&self, p: Proposal) -> Result<Committed, StoreError> {
+        let (inner, slow) = (Arc::clone(&self.inner), self.slow.swap(false, SeqCst));
+        let done = tokio::spawn(async move {
+            if slow {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            inner.commit(p).await
+        });
+        if slow {
+            self.begun.notify_one();
+        }
+        done.await.expect("the commit")
+    }
+
+    async fn read_latest(&self, b: Budget) -> Result<Self::Reader, StoreError> {
+        if self.failing.swap(false, SeqCst) {
+            return Err(StoreError::Busy);
+        }
+        self.inner.read_latest(b).await
+    }
+
+    async fn read_at(&self, at: Index, b: Budget) -> Result<Self::Reader, StoreError> {
+        self.failing.store(self.fails.swap(false, SeqCst), SeqCst);
+        self.inner.read_at(at, b).await
+    }
+
+    fn now(&self) -> (i64, i64) {
+        self.inner.now()
+    }
+
+    fn term(&self) -> Result<u64, StoreError> {
+        self.inner.term()
+    }
+}
+
 /// A store with a node in it, and the runtime with the test's controller, not running yet.
 #[derive(Clone)]
 struct Rig {
-    store: Arc<Watched<MemStore>>,
+    real: Arc<Real>,
+    store: Arc<Watched<Real>>,
     admission: Admission,
     token: String,
     control: Control,
@@ -79,12 +133,13 @@ async fn rig(name: &str, more: Json) -> Rig {
     let file = folder.join("tokens");
     let token = add_token(&file, "ann", "admin", "root", "never", None).expect("a token");
     let auth = Arc::new(Auth::open(&file).expect("the token file"));
-    let store = Arc::new(Watched::new(Arc::new(MemStore::new())));
+    let real = Arc::new(Real::default());
+    let store = Arc::new(Watched::new(Arc::clone(&real)));
     let admission = Admission::open_with(Arc::clone(&store), auth, seed).await.expect("admission");
     let script = Arc::new(Mutex::new(Script::default()));
     let probe: Vec<Box<dyn Controller>> = vec![Box::new(Probe(Arc::clone(&script)))];
     let control = Control::new(Arc::clone(&store), admission.clone(), probe).await.expect("the runtime");
-    let r = Rig { store, admission, token, control, script };
+    let r = Rig { real, store, admission, token, control, script };
     r.apply(json!([put("node", "one", json!({"actor": "one"}))])).await;
     r.offers(1024 * MIB).await;
     r
@@ -288,12 +343,46 @@ async fn a_cause_between_the_read_and_the_wait_is_not_lost() {
     assert_eq!(r.asked().await, all.iter().map(|name| ((*name).to_owned(), 2)).collect());
 }
 
+/// A client may close its connection while its change is written. The change is applied all the
+/// same, later, and asks as any other does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_whose_client_left_asks() {
+    let r = rig("left", volumes()).await;
+    tokio::spawn(r.control.clone().run());
+    let mut n = BTreeMap::new();
+    r.asks("the start", &mut n, &[]).await;
+    r.real.slow.store(true, SeqCst);
+    tokio::select! {
+        () = r.volumes(&["a"]) => panic!("it was answered before the client left"),
+        () = r.real.begun.notified() => {}
+    }
+    r.asks("the change is applied", &mut n, &["a"]).await;
+}
+
+/// A step may fail after it read what a changed row referred to before. What it had read is
+/// followed by the next, though nothing else comes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_step_that_fails_loses_nothing() {
+    let r = rig("fails", json!({"acts_on": ["volume"], "reads": [{"kind": "workload", "path": "targets"}]})).await;
+    r.volumes(&["disk"]).await;
+    let mounts = |mounts: Json| put("workload", "w", json!({"image": "a.example/w:1", "mounts": mounts}));
+    r.apply(json!([mounts(json!([{"volume": "disk", "path": "/d"}]))])).await;
+    tokio::spawn(r.control.clone().run());
+    let mut n = BTreeMap::new();
+    r.asks("the start", &mut n, &["disk"]).await;
+    r.real.fails.store(true, SeqCst);
+    r.apply(json!([mounts(json!([]))])).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!r.real.fails.load(SeqCst) && !r.real.failing.load(SeqCst), "no read failed");
+    r.asks("the volume is mounted no longer", &mut n, &["disk"]).await;
+}
+
 /// What a controller does not declare fails its invocation, as a fault in its code does. It writes
 /// nothing, it is told, and it is asked again later and not at once.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_is_not_declared_writes_nothing() {
     let r = rig("undeclared", volumes()).await;
-    let faults: [(&str, &str, Fault); 8] = [
+    let faults: [(&str, &str, Fault); 9] = [
         ("field", "volume.class", |v, _| {
             assert!(v.object().value("class").is_null() && !v.object().fields().contains_key("class"));
             write(v)
@@ -316,6 +405,7 @@ async fn what_is_not_declared_writes_nothing() {
         }),
         ("fault", "a fault in its code", |_, _| panic!("a fault of the test's own")),
         ("over", "has come already", |_, now| Answer::Wait { until: vec![Until::Time { at: now.running, clock: Clock::Running }], why: String::new() }),
+        ("endless", "names nothing", |_, _| Answer::Wait { until: Vec::new(), why: String::new() }),
         ("refused", "D0102", |v, _| {
             let row = DecisionRow::Insert { id: v.fresh(0), kind: "volume_node".into(), name: "x".into(), fields: fields(json!({"volume": "another", "node": "one"})) };
             Answer::Write(Decision { reason: "a test".into(), reads: Vec::new(), rows: vec![row] })
@@ -333,7 +423,7 @@ async fn what_is_not_declared_writes_nothing() {
     assert_eq!(r.rows("volume_node").await.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), ["good"]);
     let figures = || async { r.control.standing().await.expect("the figures").2.into_iter().find(|s| s.name == "probe").expect("the controller") };
     let s = figures().await;
-    assert_eq!((s.asked, s.written, s.refused, s.waiting), (9, 1, 8, 8), "{s:?}");
+    assert_eq!((s.asked, s.written, s.refused, s.waiting), (10, 1, 9, 9), "{s:?}");
     for (name, why, _) in faults {
         let said = r.says("probe", r.row("volume", name).await.id, None).await;
         assert!(said.answer.as_ref().is_err_and(|e| e.contains(why)), "{name}: {said:?}");
@@ -341,7 +431,7 @@ async fn what_is_not_declared_writes_nothing() {
 
     tokio::time::sleep(Duration::from_secs(5)).await;
     let asked = r.asked().await;
-    assert_eq!((asked["good"], asked.values().filter(|n| **n > 1).count()), (1, 8), "{asked:?}");
+    assert_eq!((asked["good"], asked.values().filter(|n| **n > 1).count()), (1, 9), "{asked:?}");
     assert_eq!(figures().await.waiting, 0);
 }
 

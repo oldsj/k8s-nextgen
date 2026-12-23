@@ -5,30 +5,37 @@
 mod calls;
 mod instances;
 
-use ng_control::{LeftOut, Look, Seen};
+use ng_control::{LeftOut, Look, Named, Seen};
 use ng_crypto::sha256;
 use ng_model::{Hash, Id, Index};
 use ng_nodeproto::frame::encode;
 use ng_nodeproto::v1::{Item, ItemId, ToNode};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-trait Area: Send + Sync {
+/// One sort of what a node is sent. The crate's own are in [`areas`].
+pub trait Area: Send + Sync {
     /// A change of any other kind does not make it read again.
     fn kinds(&self) -> &'static [&'static str];
     /// Err: the store could not be read. What is wrong with a row is in what is left out.
     fn items(&self, look: &Look<'_>, node: Id) -> Result<Made, String>;
 }
 
-/// Each area is a file here and a line in this list.
-const AREAS: [&dyn Area; 2] = [&instances::Instances, &calls::Calls];
+/// The areas made from the store alone. Each is a file here and a line in this list.
+pub fn areas() -> Vec<Box<dyn Area>> {
+    vec![Box::new(instances::Instances), Box::new(calls::Calls)]
+}
 
+/// What an area comes to, and what may change that: a change of a row of its kinds that it was
+/// made from, that is about one of those or refers to one, or that takes a name it waits for.
 #[derive(Default)]
-struct Made {
-    items: Vec<Item>,
-    left_out: Vec<LeftOut>,
-    /// The rows it was made from. A change of one, or of a decision about one, makes the area read
-    /// again; and so does every placement on the node.
-    from: BTreeSet<Id>,
+pub struct Made {
+    pub items: Vec<Item>,
+    pub left_out: Vec<LeftOut>,
+    /// Every row it read, or looked for by its identity. The node is among them unsaid.
+    pub from: BTreeSet<Id>,
+    /// What it would have read by its name, had it been there.
+    pub waits: BTreeSet<Named>,
 }
 
 /// One area's part of a node's set.
@@ -38,10 +45,12 @@ struct Part {
     hashes: BTreeMap<ItemId, Hash>,
     left_out: Vec<LeftOut>,
     from: BTreeSet<Id>,
+    waits: BTreeSet<Named>,
 }
 
 /// A node's whole set.
 pub(crate) struct Set {
+    areas: Arc<[Box<dyn Area>]>,
     node: Id,
     /// It is the node's set at this index.
     pub at: Index,
@@ -50,7 +59,8 @@ pub(crate) struct Set {
 
 impl Part {
     fn read(area: &dyn Area, look: &Look<'_>, node: Id) -> Result<Part, String> {
-        let Made { items, mut left_out, from } = area.items(look, node)?;
+        let Made { items, mut left_out, mut from, waits } = area.items(look, node)?;
+        from.insert(node);
         let (mut kept, mut hashes) = (Vec::new(), BTreeMap::new());
         for item in items {
             let id = item.id();
@@ -66,18 +76,18 @@ impl Part {
                 kept.push(item);
             }
         }
-        Ok(Part { items: kept, hashes, left_out, from })
+        Ok(Part { items: kept, hashes, left_out, from, waits })
     }
 
     /// Whether what changed may make other items.
-    fn rests_on(&self, area: &dyn Area, look: &Look<'_>, node: Id, changes: &[(Id, String)]) -> Result<bool, String> {
-        for (id, kind) in changes.iter().filter(|(_, kind)| area.kinds().contains(&kind.as_str())) {
-            let row = if self.from.contains(id) { None } else { look.object(*id)? };
-            let new = |row: &Seen| -> Result<bool, String> {
-                let about = row.target.is_some_and(|t| self.from.contains(&t));
-                Ok(about || kind == "placement" && look.refs(row, "node")?.values().any(|n| *n == node))
-            };
-            if self.from.contains(id) || row.as_ref().map(new).transpose()?.unwrap_or(false) {
+    fn rests_on(&self, area: &dyn Area, look: &Look<'_>, changes: &[(Id, String)]) -> Result<bool, String> {
+        for (id, _) in changes.iter().filter(|(_, kind)| area.kinds().contains(&kind.as_str())) {
+            if self.from.contains(id) {
+                return Ok(true);
+            }
+            let Some(Seen { tenant, kind, name, target, .. }) = look.object(*id)? else { continue };
+            let leads = look.refers_to(*id, None)?.into_iter().chain(target).any(|to| self.from.contains(&to));
+            if leads || self.waits.contains(&Named { tenant, kind, name }) {
                 return Ok(true);
             }
         }
@@ -95,9 +105,9 @@ fn about(item: &ItemId) -> Id {
 }
 
 impl Set {
-    pub fn read(look: &Look<'_>, node: Id) -> Result<Set, String> {
-        let parts = AREAS.iter().map(|area| Part::read(*area, look, node)).collect::<Result<_, _>>()?;
-        Ok(Set { node, at: look.point, parts })
+    pub fn read(areas: Arc<[Box<dyn Area>]>, look: &Look<'_>, node: Id) -> Result<Set, String> {
+        let parts = areas.iter().map(|area| Part::read(&**area, look, node)).collect::<Result<_, _>>()?;
+        Ok(Set { areas, node, at: look.point, parts })
     }
 
     /// Brings it to the look's point, reading only the areas that something changed for. False:
@@ -105,15 +115,15 @@ impl Set {
     pub fn follow(&mut self, look: &Look<'_>) -> Result<bool, String> {
         let changes = look.changed(self.at)?;
         let mut any = false;
-        for (area, part) in AREAS.iter().zip(&mut self.parts) {
+        for (area, part) in self.areas.iter().zip(&mut self.parts) {
             // None: anything may have changed.
             let again = match &changes {
-                Some(c) => part.rests_on(*area, look, self.node, c)?,
+                Some(c) => part.rests_on(&**area, look, c)?,
                 None => true,
             };
             any |= again;
             if again {
-                *part = Part::read(*area, look, self.node)?;
+                *part = Part::read(&**area, look, self.node)?;
             }
         }
         self.at = look.point;
@@ -156,6 +166,8 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    const SESSION: SessionNo = SessionNo { generation: Gen(1), term: 1, count: 1 };
+
     struct Rig {
         folder: PathBuf,
         admission: Admission,
@@ -181,8 +193,8 @@ mod tests {
     }
 
     impl Rig {
-        async fn new() -> Rig {
-            let folder = std::env::temp_dir().join(format!("ng-session-set-{}", std::process::id()));
+        async fn new(name: &str) -> Rig {
+            let folder = std::env::temp_dir().join(format!("ng-session-{name}-{}", std::process::id()));
             std::fs::create_dir_all(&folder).expect("a folder for the tokens");
             let file = folder.join("tokens");
             let token = add_token(&file, "ann", "admin", "root", "never", None).expect("a token");
@@ -218,8 +230,7 @@ mod tests {
             let id = self.control.fresh().expect("an identity");
             self.write("sessions", DecisionRow::Insert { id, kind: "node_facts".into(), name: name.into(), fields: given }).await;
             let node = self.seen("node", name).await.id;
-            let session = SessionNo { generation: Gen(1), term: 1, count: 1 };
-            self.control.heard(node, Report { session, seq: 1, applied: None, executions: Vec::new(), volumes: Vec::new(), gateways: Vec::new(), signed_out: Vec::new(), facts: None });
+            self.control.heard(node, Report { session: SESSION, seq: 1, applied: None, executions: Vec::new(), volumes: Vec::new(), gateways: Vec::new(), signed_out: Vec::new(), facts: None });
             node
         }
 
@@ -236,7 +247,7 @@ mod tests {
         }
 
         async fn set(&self, node: Id) -> Set {
-            self.control.read(|look| Set::read(look, node)).await.expect("a set")
+            self.control.read(|look| Set::read(areas().into(), look, node)).await.expect("a set")
         }
     }
 
@@ -244,7 +255,7 @@ mod tests {
     /// refuses every such declaration, so the row here is a decision's.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_bad_row_costs_one_item_and_a_change_reads_only_what_rests_on_it() {
-        let r = Rig::new().await;
+        let r = Rig::new("set").await;
         let one = r.node("one", 2 << 30, json!(["calls"])).await;
         let two = r.node("two", 8 << 30, json!([])).await;
         r.apply(json!([workload("good", json!({})), workload("bad", json!({})), workload("caller", json!({"calls": ["bad"]}))])).await;
@@ -272,7 +283,7 @@ mod tests {
         assert_eq!(calls(&mut first), Some(("bad".into(), 1, vec![])));
         let left: Vec<_> = first.left_out().into_iter().chain(second.left_out()).map(|l| (l.object, l.item, l.why.contains("address"))).collect();
         assert_eq!(left, [(caller.target.expect("a workload"), call, true), (bad.target.expect("a workload"), ItemId::Instance(bad.id), true)]);
-        r.control.left_out(two, second.left_out());
+        r.control.left_out(two, SESSION, second.left_out());
         assert_eq!(r.control.standing().await.expect("the figures").3, 1);
 
         // Its node was chosen when it delivered calls.
@@ -281,5 +292,24 @@ mod tests {
         assert!(follow(&mut first).await);
         assert_eq!(first.hashes().into_keys().collect::<Vec<_>>(), [ItemId::Instance(caller.id)]);
         assert!(first.left_out().iter().any(|l| l.item == call && l.why.contains("does not deliver")), "{:?}", first.left_out());
+    }
+
+    /// What is called may be declared after its caller runs, and nothing of the caller's changes
+    /// with it. What takes a name that a set waits for makes that set another.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn what_is_called_may_come_after_its_caller() {
+        let r = Rig::new("late").await;
+        let one = r.node("one", 2 << 30, json!(["calls"])).await;
+        r.apply(json!([workload("caller", json!({"calls": ["callee"]}))])).await;
+        let caller = r.instance("caller").await;
+        let mut set = r.set(one).await;
+        assert_eq!(set.hashes().into_keys().collect::<Vec<_>>(), [ItemId::Instance(caller.id)]);
+        let follow = async |set: &mut Set| r.control.read(|look| set.follow(look)).await.expect("a read");
+        r.apply(json!([workload("another", json!({"memory": "64Gi"}))])).await;
+        assert!(!follow(&mut set).await, "a name it does not wait for");
+        r.apply(json!([workload("callee", json!({"memory": "64Gi"}))])).await;
+        assert!(follow(&mut set).await, "the name it waits for");
+        let callee = r.seen("workload", "callee").await.id;
+        assert!(set.hashes().contains_key(&ItemId::Call { caller: caller.id, callee }), "{:?}", set.hashes());
     }
 }

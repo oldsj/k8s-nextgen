@@ -13,6 +13,7 @@ mod talk;
 
 pub use bulk::Bulk;
 pub use ng_nodeproto::{BULK, LINK};
+pub use set::{Area, Made, areas};
 
 use admit::Admitted;
 use ng_control::Control;
@@ -52,6 +53,8 @@ struct Open {
 
 struct Inner {
     control: Control,
+    /// What a node's set is made of.
+    areas: Arc<[Box<dyn Area>]>,
     join: JoinKey,
     /// Where nodes reach the control plane, and the authority to trust there.
     server: String,
@@ -123,10 +126,11 @@ pub struct Joining {
 }
 
 impl Sessions {
-    /// `server` is `ADDRESS:PORT` as a node reaches it, and `authority` its pin.
-    pub fn new(control: Control, join: JoinKey, server: String, authority: &str) -> Result<Sessions, String> {
+    /// `areas` are what nodes' sets are made of, [`areas()`] and those that hold more than the
+    /// store does. `server` is `ADDRESS:PORT` as a node reaches it, and `authority` its pin.
+    pub fn new(control: Control, areas: Vec<Box<dyn Area>>, join: JoinKey, server: String, authority: &str) -> Result<Sessions, String> {
         let authority = authority.parse().map_err(str::to_owned)?;
-        let inner = Inner { control, join, server, authority, opening: tokio::sync::Mutex::new(0), open: Mutex::default() };
+        let inner = Inner { control, areas: areas.into(), join, server, authority, opening: tokio::sync::Mutex::new(0), open: Mutex::default() };
         Ok(Sessions(Arc::new(inner)))
     }
 

@@ -9,7 +9,8 @@ Usage: control.py BIN      BIN holds ngd and ng-fakenode. It needs no root.
   2. a node that is not heard yet, after a kill of ngd, and one that went silent start nothing;
   3. a workload deleted and made again while its node is away is placed on another node, and the
      first instance is stopped when its node comes back;
-  4. a workload goes only to a node that delivers what it asks for, and what it calls is sent there;
+  4. a workload goes only to a node that delivers what it asks for, and what it calls is sent
+     there, declared before it or after; a node that has joined is not deleted;
   5. 1,000 changes in one tenant do not hold up one in another;
   6. at rest for a minute nothing is asked, however often the nodes report.
 
@@ -154,6 +155,19 @@ def run():
     seen = (call.get("ports"), [a["instance"] for a in call.get("at", [])], [a["address"] for a in call.get("at", [])])
     check("what it may reach is sent", seen == ([8080], [ident(callee)], [callee["address"]]), call)
     check("nothing is left out", ngd.call("GET", "/v1/controllers")["left_out"] == 0)
+    # Nothing of the caller's changes when what it calls is declared after it runs.
+    ngd.apply(workload("early", memory="64Mi", calls=["late"]))
+    soon("the caller is placed", lambda: instance("early"))
+    one.settle()
+    check("nothing is there to call", "late" not in one.calls, one.calls)
+    ngd.apply(workload("late", memory="64Gi"))
+    one.settle()
+    check("a call to what no node has room for", one.calls.get("late", {}).get("at") == [], one.calls)
+    ngd.apply(workload("late", memory="64Mi"))
+    late = soon("what it calls is placed", lambda: instance("late"))
+    one.settle()
+    check("and where it is", [a["address"] for a in one.calls["late"]["at"]] == [late["address"]], one.calls["late"])
+    ngd.refused("P0525", {"op": "delete", "kind": "node", "name": "one"})
     print("4. a workload that calls another is placed where calls are delivered, and its node is told whom it may reach")
 
     three = Living(ngd.join("three"), "k3", "memory", "80")

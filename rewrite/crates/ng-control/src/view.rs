@@ -199,7 +199,7 @@ fn says(look: &Look<'_>, world: &World<'_>, instance: &Row) -> Result<Option<Sai
 }
 
 /// Whether each end of a wait can still come. One that has come already would ask again in a loop,
-/// or never.
+/// or never; and a wait that names no end has none.
 fn still_to_come(answer: &Answer, world: &World<'_>) -> Result<(), String> {
     let Answer::Wait { until, .. } = answer else { return Ok(()) };
     let come = |u: &Until| match u {
@@ -209,6 +209,7 @@ fn still_to_come(answer: &Answer, world: &World<'_>) -> Result<(), String> {
         Until::Node(_) | Until::Row(_) | Until::Room { .. } => false,
     };
     match until.iter().find(|u| come(u)) {
+        None if until.is_empty() => Err("it waits, and names nothing that ends the wait".to_owned()),
         Some(u) => Err(format!("it waits for {u:?}, which has come already")),
         None => Ok(()),
     }

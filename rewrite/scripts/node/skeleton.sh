@@ -5,7 +5,7 @@
 #
 # Usage, as root: skeleton.sh BIN
 #
-#   BIN     holds ngd, ng-agent, ng-super, ng-fetch and ng-fakenode, built for this machine
+#   BIN     holds ngd, ng-agent, ng-super, ng-fetch, ng-edge and ng-fakenode, built for this machine
 #   RUNSC   the pinned runsc, with its helpers beside it (default /usr/local/bin/runsc)
 #   KILLS   how often each of the two programs is killed (default 20)
 #   ONLY    "page" stops once the page answers and leaves all of it running, for a look by hand;
@@ -28,7 +28,9 @@
 #      starts the page as the set has it;
 #   9. ngd is gone: for 30 s nothing is started, then the node starts again itself what ended, also
 #      with an agent that was started with no ngd to ask; when ngd is back, it is told of each end;
-#  10. delete: nothing is left of it on the machine.
+#  10. a second workload fetches the page by its name once it declares the call, and no longer once the
+#      call is taken away; neither starts it again;
+#  11. delete: nothing is left of it on the machine.
 #
 # "Nothing twice" is read from outside: `runsc` is called through a wrapper that writes down every
 # start, and no generation of an instance may be started a second time while there is an ngd.
@@ -52,6 +54,13 @@ die() {
     exit 1
 }
 
+# What the agent may change of the machine's own, and gives back.
+settings() { (cd /proc/sys/net && grep -H . ipv4/ip_forward ipv6/conf/all/forwarding && grep -H . ipv6/conf/*/accept_ra | grep -v -e /ng -e /nextgen0/); }
+SETTINGS=$(settings)
+# A hosted runner has Docker, whose rules drop what others forward. The script makes room for the time
+# it runs: the agent changes no table but its own.
+docker() { for t in iptables ip6tables; do "$t" "$1" DOCKER-USER -j ACCEPT 2>/dev/null || true; done; }
+
 # ---- What is on the machine of a node. ----
 
 left() {
@@ -62,6 +71,8 @@ left() {
     ip netns list | grep '^ng-' | sed 's/^/netns /' || true
     ip -o link | grep -oE ' (ngv|ngp|nextgen0)[^ :@]*' | sed 's/^/link/' || true
     nft list tables | grep nextgen | sed 's/^/nft /' || true
+    ip -6 rule show | grep '^7000:' | sed 's/^/routing rule /' || true
+    { diff <(echo "$SETTINGS") <(settings) || true; } | sed 's/^/setting /'
     if [ -d "$SLICE" ]; then find "$SLICE" -mindepth 1 -type d | sed 's/^/cgroup /'; fi
     for f in "$W/state/x" "$RUN/s/x" "$RUN/s/b" "$RUN/s/v"; do [ ! -d "$f" ] || find "$f" -mindepth 1 -maxdepth 1 | sed 's/^/folder /'; done
 }
@@ -82,6 +93,9 @@ clean() {
     ip netns list | grep -oE '^ng-[^ ]*' | while read -r n; do ip netns del "$n"; done
     ip link del nextgen0 2>/dev/null
     nft delete table inet nextgen 2>/dev/null
+    ip -6 rule show | grep '^7000:' | while read -r _ r; do ip -6 rule del $r; done
+    while IFS=: read -r f v; do echo "$v" >"/proc/sys/net/$f"; done <"$W/settings"
+    docker -D
     rm -rf "$W" "$RUN"
 }
 
@@ -178,7 +192,7 @@ ends_told() { [ -z "$(find "$W/state/x" -mindepth 1 -maxdepth 1 | sed 1d)" ]; }
 [ "$(id -u)" = 0 ] || die "it needs root"
 for tool in mkfs.erofs mkfs.ext4 nft ip jq curl busybox losetup file; do command -v "$tool" >/dev/null || die "there is no $tool"; done
 [ -x "$RUNSC" ] || die "there is no runsc at $RUNSC"
-for p in ngd ng-agent ng-super ng-fetch ng-fakenode; do [ -x "$BIN/$p" ] || die "there is no $BIN/$p"; done
+for p in ngd ng-agent ng-super ng-fetch ng-edge ng-fakenode; do [ -x "$BIN/$p" ] || die "there is no $BIN/$p"; done
 if [ "${ONLY:-}" = clean ]; then
     # Never on a machine this script did not make a node of: what it removes is any node's.
     [ -d "$W" ] || die "there is no $W here"
@@ -191,10 +205,12 @@ trap finish EXIT
 trap 'exit 1' INT TERM
 # The programs in it are started by users of their own, who may enter and see no name.
 mkdir -m 711 "$W" && mkdir -m 700 "$RUN"
+docker -I
+echo "$SETTINGS" >"$W/settings"
 say "$(uname -m), $(nproc) CPUs, kernel $(uname -r), $("$RUNSC" --version | head -1)"
 
 mkdir "$W/programs" "$W/image" "$W/image/bin" "$W/image/www" "$W/image/tmp"
-cp "$BIN/ng-super" "$BIN/ng-fetch" "$W/programs/"
+cp "$BIN/ng-super" "$BIN/ng-fetch" "$BIN/ng-edge" "$W/programs/"
 cat >"$W/programs/runsc" <<S
 #!/bin/sh
 # Writes down each start before it makes it.
@@ -370,6 +386,32 @@ until_so 60 "the ends of the time without ngd are not told" ends_told
 until_so 60 "the page does not answer" says "n$KILLS"
 say "9. without ngd: the page started again after $WAITED ms, and again by a new agent; both ends were told after"
 
+# It serves what it fetched last.
+caller() {
+    local start='busybox httpd -p [::]:8080 -h /www; while :; do busybox wget -q -T 2 -O /tmp/got http://page:8080/ || echo nothing >/tmp/got; busybox mv /tmp/got /www/index.html; busybox sleep 0.1; done'
+    jq -cn --arg image "example.test/page@sha256:$DIGEST" --arg start "$start" --argjson calls "$1" \
+        '{op: "put", kind: "workload", name: "caller", fields: {image: $image, command: ["/bin/busybox", "sh", "-c", $start], calls: $calls, ports: [{port: 8080}], memory: "64Mi", stop_grace: "1s"}}'
+}
+# The end that was told makes another generation, once its wait is over. That comes first.
+settled() { found_instance && [ "$(jq '.[0]' "$W/instances" | field generation)" = $((KILLS + 2)) ] && says "n$KILLS" && [ "$(find "$W/state/x" -mindepth 1 -maxdepth 1 | wc -l)" = 1 ]; }
+until_so 60 "the page does not run again at the next generation" settled
+fetched() { [ "$(curl -s -g -m 2 "http://[$CALLER]:8080/")" = "$1" ]; }
+BEFORE=$(starts | wc -l)
+apply "$(caller '[]')" >/dev/null
+found_caller() { CALLER=$(call GET "/v1/objects?tenant=root&kind=instance" | jq -r '.[] | select(.name | startswith("caller/"))' | field address) && [ -n "$CALLER" ]; }
+until_so 20 "the caller has no instance" found_caller
+until_so 30 "the caller does not answer, or reaches what it does not declare" fetched nothing
+T0=$(now)
+apply "$(caller '["page"]')" >/dev/null
+until_so 10 "a declared call does not hold" fetched "$(look)"
+T1=$(now)
+apply "$(caller '[]')" >/dev/null
+until_so 10 "a call that was taken away holds" fetched nothing
+T2=$(now)
+[ "$(starts | wc -l)" = $((BEFORE + 1)) ] || die "a changed call started something: $(starts | tail -3)"
+say "10. another workload fetches the page by name $((T1 - T0)) ms after its call was applied, and no longer $((T2 - T1)) ms after that was taken away; it was started once"
+
+apply '{"op":"delete","kind":"workload","name":"caller"}' >/dev/null
 apply '{"op":"delete","kind":"workload","name":"page"}' >/dev/null
 gone() { [ -z "$(left | grep -v -F -e "$BIN/" -e "process $NGD " -e "process $AGENT ")" ]; }
 until_so 30 "something of the page is left" gone
@@ -380,4 +422,4 @@ kill "$AGENT" "$NGD"
 wait "$AGENT" "$NGD" 2>/dev/null || true
 AGENT='' NGD=''
 [ -z "$(left)" ] || die "something is left on the machine"
-say "10. deleted: no process, mount, loop device, namespace, link, rule, cgroup or folder of it is left"
+say "11. deleted: no process, mount, loop device, namespace, link, rule, cgroup or folder of it is left"

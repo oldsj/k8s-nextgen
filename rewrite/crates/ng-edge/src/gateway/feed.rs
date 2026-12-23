@@ -7,14 +7,14 @@
 
 use super::Shared;
 use super::state::Wanted;
+use crate::agent::receive;
 use ng_model::Id;
 use ng_nodeproto::frame::{Decoder, MAX_FRAME, decode, encode};
 use ng_nodeproto::local::{EdgeItem, FromEdge, ToEdge};
 use ng_nodeproto::v1::{Fault, Gateway, GatewayPhase, GatewayState, ItemId};
-use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, recvmsg, sockopt};
+use rustix::net::sockopt;
 use std::collections::HashMap;
-use std::io::{self, IoSliceMut};
-use std::mem::MaybeUninit;
+use std::io;
 use std::net::IpAddr;
 use std::os::fd::OwnedFd;
 use std::path::Path;
@@ -119,22 +119,6 @@ async fn talk(shared: &Arc<Shared>, agent: &UnixStream, sockets: &mut Sockets) -
             }
         }
     }
-}
-
-/// Reads what has come, and takes the descriptors that came with it.
-fn receive(agent: &UnixStream, into: &mut [u8], came: &mut Vec<OwnedFd>) -> io::Result<usize> {
-    let mut room = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
-    let mut control = RecvAncillaryBuffer::new(&mut room);
-    let got = recvmsg(agent, &mut [IoSliceMut::new(into)], &mut control, RecvFlags::CMSG_CLOEXEC | RecvFlags::DONTWAIT)?;
-    for message in control.drain() {
-        if let RecvAncillaryMessage::ScmRights(fds) = message {
-            came.extend(fds);
-        }
-    }
-    if got.flags.contains(ReturnFlags::CTRUNC) || came.len() > 2 {
-        return Err(io::Error::other("more descriptors came than a gateway has"));
-    }
-    Ok(got.bytes)
 }
 
 fn say(shared: &Shared, wanted: &Wanted, sockets: &Sockets) -> FromEdge {

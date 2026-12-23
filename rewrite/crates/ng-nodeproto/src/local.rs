@@ -9,7 +9,7 @@ use crate::bounded::{Host, UpTo};
 use crate::v1::{Arch, Certificate, Fault, Gateway, GatewayState, Image, ItemId, LiveSignIn, MAX_USER, Route, SignIn, User, Variable};
 use crate::wire;
 use ng_model::{Hash, Id};
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
 frames!(MAX_FRAME; ToEdge, FromEdge, ToFetch, FromFetch, ToResolver, FromResolver);
 
@@ -60,18 +60,24 @@ wire! {
     /// the names outside the cluster that an instance declared and no other name: a workload that
     /// an instance calls is in its hosts file.
     pub enum ToResolver {
+        /// The machine's name servers, in their order. The first of a connection brings the two
+        /// sockets on port 53 of the node's cluster address, for datagrams and for connections, as
+        /// a gateway's come ([`ToEdge::Put`]).
+        Servers(Vec<SocketAddr>),
         Put(Lookups),
         /// This instance's names are answered no more.
         Drop(Id),
         /// All that came since the last `Act` holds from here on, at once, and none of it before.
         Act,
-        /// The addresses of the `Open` with this number can be reached now.
-        Opened { ask: u64 },
+        /// Of the `Open` with this number, the addresses that the instance may be told. They can be
+        /// reached now. None: the node's rules could not be changed.
+        Opened { ask: u64, addresses: Option<Vec<Ipv4Addr>> },
     }
 }
 
 wire! {
-    /// The names one instance may look up. It is known by the address it asks from.
+    /// The names one instance may look up. It is known by the address it asks from. For one with no
+    /// names there is none, and no name exists for it.
     pub struct Lookups {
         pub instance: Id,
         pub address: Ipv6Addr,
@@ -81,8 +87,8 @@ wire! {
 
 wire! {
     pub enum FromResolver {
-        /// The addresses it is about to answer with, and for how long the answer holds. It
-        /// answers after `Opened`, so that the first connection is let through.
+        /// The addresses a name was looked up as, and for how long an answer with them holds. It
+        /// answers after `Opened`, with what that says, so that the first connection is let through.
         Open { ask: u64, instance: Id, name: Host, addresses: Vec<Ipv4Addr>, for_ms: u32 },
     }
 }

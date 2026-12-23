@@ -26,7 +26,7 @@ pub fn now(dirs: &Dirs) -> Result<Facts, String> {
         classes: if version.status.success() { vec![Isolation::Sandbox] } else { Vec::new() },
         // Each part of the agent adds what it delivers, once it does. Declared files are fetched and
         // checked here (`bulk`), and wait for a control plane that answers `BulkAsk::File`.
-        delivers: vec![Delivers::Scratch, Delivers::Secrets],
+        delivers: vec![Delivers::Scratch, Delivers::Secrets, Delivers::Calls, Delivers::Outside],
         runtime,
         cpus: std::thread::available_parallelism().ok().and_then(|n| u32::try_from(n.get()).ok()).and_then(NonZeroU32::new).unwrap_or(NonZeroU32::MIN),
         memory: Memory { offered: total - kept, kept },

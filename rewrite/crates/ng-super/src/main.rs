@@ -281,9 +281,10 @@ fn supervise(a: &Args) -> io::Result<()> {
 
     let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
     let killed = figure(&a.cgroup, "memory.events", Some("oom_kill"));
+    let refused = figure(&a.cgroup, "pids.events", Some("max"));
     let peak = figure(&a.cgroup, "memory.peak", None);
     let ran = since.elapsed().as_millis();
-    write_synced(&a.folder.join("end"), &format!("{how}\nat {at}\nran {ran}\nkilled {killed}\npeak {peak}\n"))?;
+    write_synced(&a.folder.join("end"), &format!("{how}\nat {at}\nran {ran}\nkilled {killed}\nrefused {refused}\npeak {peak}\n"))?;
 
     // gVisor's own record of the container, then whatever is left of its processes.
     let mut delete = Command::new(&a.runsc);

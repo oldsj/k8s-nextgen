@@ -12,3 +12,4 @@ workspace = true
 [dependencies]
 ng-model.workspace = true
 ng-nodeproto.workspace = true
+rustix = { workspace = true, features = ["event", "net"] }

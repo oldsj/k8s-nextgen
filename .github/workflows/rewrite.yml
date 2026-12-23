@@ -167,3 +167,4 @@ jobs:
       - run: sudo rewrite/scripts/node/isolate.sh "$RUNNER_TEMP/bin"
       - run: sudo rewrite/scripts/node/limits.sh "$RUNNER_TEMP/bin"
       - run: sudo rewrite/scripts/node/life.sh "$RUNNER_TEMP/bin"
+      - run: sudo rewrite/scripts/node/net.sh "$RUNNER_TEMP/bin"

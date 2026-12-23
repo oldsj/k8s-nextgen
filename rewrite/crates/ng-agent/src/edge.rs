@@ -237,6 +237,7 @@ impl Keeper {
             ends_first: false,
             network: true,
             apart: None,
+            stays: true,
         };
         // By a path in the folder it stands in: it can enter none above.
         let mut command = how.command(&self.node.dirs.programs, "ng-edge", &["gateway", "--socket", SOCKET])?;

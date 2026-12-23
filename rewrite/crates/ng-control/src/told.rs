@@ -269,6 +269,7 @@ impl Heardsay {
                         ran_ms: e.for_ms,
                         was_ready,
                         out_of_memory: false,
+                        process_limit: false,
                         memory_peak: 0,
                         last_output: Bytes::new(Vec::new()).expect("none is within the limit"),
                         not_kept: 0,
@@ -286,7 +287,7 @@ mod tests {
 
     fn end(id: ExecId, instance: Id) -> End {
         let last_output = Bytes::new(Vec::new()).expect("none is within the limit");
-        End { id, instance, generation: 1, exit: Exit::Code(0), ended_at_ms: 0, ran_ms: 0, was_ready: false, out_of_memory: false, memory_peak: 0, last_output, not_kept: 0 }
+        End { id, instance, generation: 1, exit: Exit::Code(0), ended_at_ms: 0, ran_ms: 0, was_ready: false, out_of_memory: false, process_limit: false, memory_peak: 0, last_output, not_kept: 0 }
     }
 
     /// The older connection of a node can end, and say its last, after the newer has been heard.

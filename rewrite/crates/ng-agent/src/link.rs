@@ -6,6 +6,8 @@ use crate::edge::{Edge, served};
 use crate::facts;
 use crate::identity::{Identity, Network, sha256};
 use crate::node::{Node, Stores};
+use crate::reach::Reaches;
+use crate::resolver::Resolver;
 use crate::wake::Waker;
 use crate::worker::{self, Handle, Order};
 use ng_crypto::{ClientStream, ClientTls};
@@ -31,6 +33,8 @@ const AGAIN_LAST: Duration = Duration::from_secs(15);
 /// Between two reports: at most five a second.
 const REPORT_EACH: Duration = Duration::from_millis(200);
 const ENDS_AT_ONCE: usize = 100;
+/// Between two tries to put a set's rules in place.
+const SETTLE_AGAIN: Duration = Duration::from_secs(1);
 /// How long the workers have to look at what they took back, before the node reports without them.
 const LOOK_WITHIN: Duration = Duration::from_secs(3);
 
@@ -57,10 +61,15 @@ pub struct Link {
     node: Arc<Node>,
     stores: Arc<Stores>,
     edge: Edge,
+    resolver: Resolver,
     waker: Waker,
     run: Id,
     boot: Id,
     workers: BTreeMap<Id, Handle>,
+    /// The version of the last set whose rules are in place: what a report calls applied.
+    applied: Option<u64>,
+    /// When to try again to put the rules of the set in place. None: they are.
+    unsettled: Option<Instant>,
     /// The last set that was whole, with each item's hash. None: none since the agent started.
     set: Option<(u64, Set, BTreeMap<ItemId, Hash>)>,
     /// Whether output is kept of an instance that is not here any more.
@@ -74,12 +83,13 @@ impl Link {
         node: Arc<Node>,
         stores: Arc<Stores>,
         edge: Edge,
+        resolver: Resolver,
         waker: Waker,
         run: Id,
         boot: Id,
         workers: BTreeMap<Id, Handle>,
     ) -> Link {
-        Link { identity, node, stores, edge, waker, run, boot, workers, set: None, output_left: true }
+        Link { identity, node, stores, edge, resolver, waker, run, boot, workers, applied: None, unsettled: None, set: None, output_left: true }
     }
 
     /// Has a session for as long as this machine is a node. Returns the refusal that ends that,
@@ -104,12 +114,13 @@ impl Link {
                 }
                 Over::Out(refusal) => {
                     self.act(Set::new());
-                    while !self.node.is_empty() {
+                    while !self.node.is_empty() || self.unsettled.is_some() {
                         self.forget();
                         self.waker.wait(&[], Some(Instant::now() + Duration::from_secs(1)))?;
                     }
                     // Nothing else of ours may stay either.
-                    self.edge.end().and_then(|()| self.stores.images.end()).map_err(|e| format!("ending the gateway and the fetchers: {e}"))?;
+                    let ended = self.edge.end().and_then(|()| self.resolver.end()).and_then(|()| self.stores.images.end());
+                    ended.map_err(|e| format!("ending the gateway, the resolver and the fetchers: {e}"))?;
                     return Ok(refusal);
                 }
             };
@@ -207,7 +218,7 @@ impl Link {
             let due = self.report_at(reported);
             let now = Instant::now();
             if due.is_some_and(|at| at <= now) {
-                let applied = self.applied();
+                let applied = self.applied;
                 seq += 1;
                 let (gateways, signed_out) = self.node.gateways();
                 let report = Report {
@@ -248,8 +259,8 @@ impl Link {
                         if sha256(&set_transcript(&c.hashes).map_err(|e| e.to_string())?) != digest {
                             return Err("the set is not the one the control plane means".to_owned());
                         }
-                        self.act(c.items.clone());
-                        self.set = Some((version, c.items, c.hashes));
+                        self.set = Some((version, c.items.clone(), c.hashes));
+                        self.act(c.items);
                     }
                     ToNode::OutputWanted { ask, exec, from, most } => self.stores.bulk.output(Wanted { ask, exec, from, most: most.get() }),
                 }
@@ -261,15 +272,10 @@ impl Link {
             if Instant::now() >= expiry {
                 return Err("the control plane has said nothing".to_owned());
             }
-            let next = self.report_at(reported).map_or(expiry, |at| expiry.min(at));
+            let next = [self.report_at(reported), self.unsettled].into_iter().flatten().fold(expiry, Instant::min);
             let watch = if wire.waits() { PollFlags::IN | PollFlags::OUT } else { PollFlags::IN };
             self.waker.wait(&[(wire.stream.socket(), watch)], Some(next))?;
         }
-    }
-
-    /// The version of the set this node works from.
-    fn applied(&self) -> Option<u64> {
-        self.set.as_ref().map(|(version, ..)| *version)
     }
 
     /// When a report is due, after the last one of this session and the set it named. The first is,
@@ -277,7 +283,7 @@ impl Link {
     /// waits until the node says that it has the set without the instance.
     fn report_at(&self, last: Option<(Instant, Option<u64>)>) -> Option<Instant> {
         let Some((at, told)) = last else { return Some(Instant::now()) };
-        (self.node.report_due() || told != self.applied()).then_some(at + REPORT_EACH)
+        (self.node.report_due() || told != self.applied).then_some(at + REPORT_EACH)
     }
 
     fn begin(&self, version: u64, from: Option<u64>) -> Result<Coming, String> {
@@ -288,11 +294,28 @@ impl Link {
         }
     }
 
+    /// Puts the rules of the set in place, and the names that go with them. Until that is done the
+    /// ones before stay, nothing new starts, since a start needs its own, and the set is not applied.
+    fn settle(&mut self) {
+        match self.node.settle() {
+            Ok(()) => {
+                self.unsettled = None;
+                self.applied = self.set.as_ref().map(|(version, ..)| *version);
+            }
+            Err(e) => {
+                eprintln!("ng-agent: the network of the set is not in place: {e:?}; it is tried again");
+                self.unsettled = Some(Instant::now() + SETTLE_AGAIN);
+            }
+        }
+    }
+
     /// Tells every worker what the set has for its instance, and starts those of new ones.
     fn act(&mut self, set: Set) {
         let wanted = set.values().filter_map(|item| if let Item::Instance(i) = item { Some((i.id, i.generation)) } else { None });
         self.node.asks(wanted.collect());
         self.give(&set);
+        self.node.reaches(Reaches::of(set.values()));
+        self.settle();
         for item in set.values() {
             match item {
                 Item::Instance(i) => {
@@ -309,10 +332,10 @@ impl Link {
                     }
                     self.workers[&i.id].tell(Order::Want(Some(Arc::new(i.clone()))));
                 }
-                // `give` has these.
-                Item::SecretVersion(_) | Item::Gateway(_) | Item::Route(_) | Item::Certificate(_) | Item::SignIn(_) | Item::LiveSignIn(_) => {}
-                // The slices that build them bring their workers.
-                Item::Call(_) | Item::Volume(_) => {}
+                // `give` and the network have these.
+                Item::Call(_) | Item::SecretVersion(_) | Item::Gateway(_) | Item::Route(_) | Item::Certificate(_) | Item::SignIn(_) | Item::LiveSignIn(_) => {}
+                // The slice that builds them brings their workers.
+                Item::Volume(_) => {}
             }
         }
         for (id, worker) in &self.workers {
@@ -343,6 +366,9 @@ impl Link {
 
     /// Lets the records go that may, and the workers that have nothing left.
     fn forget(&mut self) {
+        if self.unsettled.is_some_and(|at| at <= Instant::now()) {
+            self.settle();
+        }
         let set = self.set.as_ref().map(|(_, items, _)| items);
         for (exec, instance, generation, stored) in self.node.over() {
             if record_may_go(instance, generation, stored, set)

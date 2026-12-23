@@ -40,6 +40,9 @@ pub const fn fetcher(slot: u32) -> u32 {
     USERS + 1 + slot
 }
 
+/// The user of the resolver.
+pub const RESOLVER: u32 = USERS + 50;
+
 /// How one is held.
 pub struct Confined<'a> {
     /// Its cgroup's name. It is made new here: whoever starts it ended the one before.
@@ -57,6 +60,10 @@ pub struct Confined<'a> {
     /// With the node's folders: it can write in its own folder and nowhere else, `/tmp` and shared
     /// memory included, and sees none of what is mounted below them.
     pub apart: Option<&'a Dirs>,
+    /// It runs for as long as the node does. If it is apart, what the machine unmounts goes from it too:
+    /// a disk that it held on to could be taken out with something not written. So does it see what is
+    /// mounted after its start, as any other user does.
+    pub stays: bool,
 }
 
 /// Removes a folder that such a program could write in, if it is there. `fs::remove_dir_all` holds a
@@ -118,7 +125,7 @@ impl Confined<'_> {
             Command::new(me)
         } else {
             let mut c = Command::new("unshare");
-            c.args(own).arg("--").arg(me);
+            c.args(own).args(["--propagation", if self.stays { "slave" } else { "private" }]).arg("--").arg(me);
             c
         };
         let made = fs::metadata(group::path(self.group))?.ino();

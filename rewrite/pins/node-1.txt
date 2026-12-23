@@ -92,6 +92,7 @@ End {
   ran_ms: u64
   was_ready: bool
   out_of_memory: bool
+  process_limit: bool
   memory_peak: u64
   last_output: 0 to 4096 bytes in hex
   not_kept: u32

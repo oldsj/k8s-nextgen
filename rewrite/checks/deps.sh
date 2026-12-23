@@ -120,6 +120,7 @@ ONLY_NAMED_BY = {
     "rustls": "ng-crypto", "tokio-rustls": "ng-crypto", "rustls-webpki": "ng-crypto",
     "aws-lc-rs": "ng-crypto", "rcgen": "ng-crypto",
     "oci-client": "ng-fetch", "tar": "ng-fetch", "instant-acme": "ng-outside",
+    "hickory-proto": "ng-edge",
     "rquickjs": "ng-author", "swc_ts_fast_strip": "ng-author",
     "swc_common": "ng-author", "swc_ecma_parser": "ng-author", "close_fds": "ng-author",
 }

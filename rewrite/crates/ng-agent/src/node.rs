@@ -4,15 +4,19 @@
 use crate::bulk::Bulk;
 use crate::identity::Network;
 use crate::images::Images;
+use crate::reach::{self, Answers, Reaches};
 use crate::secrets::Secrets;
 use crate::wake::Waker;
 use ng_model::{Hash, Id};
 use ng_nodenet::{Attached, NetPlan};
+use ng_nodeproto::bounded::Host;
+use ng_nodeproto::local::Lookups;
 use ng_nodeproto::v1::{End, ExecId, ExecState, Fault, GatewayState, MemoryUse, Phase, PortState, Readiness};
 use ng_sandbox::{Dirs, UserRange};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::net::Ipv6Addr;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -68,10 +72,28 @@ struct Board {
     changed: bool,
 }
 
-/// The node's network as the last call put it in place.
+/// The node's network as it is to be.
 struct Net {
     network: Option<Network>,
     executions: BTreeMap<ExecId, Attached>,
+    reaches: Reaches,
+    answers: Answers,
+    servers: Vec<SocketAddr>,
+    /// It is so: the last call put it in place.
+    holds: bool,
+    /// The hosts file of each execution that runs, as it was last written.
+    hosts: BTreeMap<ExecId, String>,
+}
+
+impl Net {
+    fn running(&self) -> BTreeSet<Id> {
+        self.executions.values().map(|a| a.instance).collect()
+    }
+}
+
+/// The number of the execution that has this range: 0 marks no connection.
+pub fn number(range: UserRange) -> NonZeroU16 {
+    u16::try_from(range.slot()).ok().and_then(|s| NonZeroU16::MIN.checked_add(s)).expect("a node has fewer ranges than 16 bits count")
 }
 
 /// What this node keeps for its instances: images, declared files and secrets.
@@ -97,6 +119,8 @@ pub struct Node {
     link: Waker,
     /// Wakes the gateway's thread.
     edge: Waker,
+    /// Wakes the resolver's thread.
+    names: Waker,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -104,9 +128,17 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Node {
-    pub fn new(dirs: Dirs, lock: File, network: Option<Network>, link: Waker, edge: Waker) -> Node {
-        let net = Mutex::new(Net { network, executions: BTreeMap::new() });
-        Node { dirs, lock, board: Mutex::default(), net, ranges: Mutex::default(), alone: Mutex::new(Some(Instant::now())), link, edge }
+    pub fn new(dirs: Dirs, lock: File, network: Option<Network>, link: Waker, edge: Waker, names: Waker) -> Node {
+        let net = Mutex::new(Net {
+            network,
+            executions: BTreeMap::new(),
+            reaches: Reaches::load(&dirs),
+            answers: Answers::load(&dirs),
+            servers: reach::servers(),
+            holds: false,
+            hosts: BTreeMap::new(),
+        });
+        Node { dirs, lock, board: Mutex::default(), net, ranges: Mutex::default(), alone: Mutex::new(Some(Instant::now())), link, edge, names }
     }
 
     // ---- The session. ----
@@ -310,14 +342,21 @@ impl Node {
             return Ok(());
         }
         net.network = Some(network);
-        self.put(&net).map(|_| ())
+        self.put(&mut net).map(|_| ())
     }
 
-    fn put(&self, net: &Net) -> Result<BTreeMap<ExecId, PathBuf>, Fault> {
+    fn put(&self, net: &mut Net) -> Result<BTreeMap<ExecId, PathBuf>, Fault> {
+        net.holds = false;
         let Some(n) = net.network else { return Err(Fault::internal("the node has no address yet")) };
+        net.reaches.sweep(&net.running());
         let executions = net.executions.values().cloned().collect();
-        let plan = NetPlan { address: n.address, prefix: n.prefix, executions, calls: Vec::new(), outside: Vec::new() };
-        ng_nodenet::apply(&plan, &self.lock).map(|state| state.netns)
+        let mut plan = NetPlan { address: n.address, prefix: n.prefix, executions, calls: Vec::new(), outside: Vec::new(), opened: Vec::new(), programs: None };
+        net.reaches.plan(&mut plan, &net.servers);
+        net.answers.sweep(&net.reaches, &self.dirs).map_err(|e| Fault::internal(&format!("what is open is not written down: {e}")))?;
+        net.answers.plan(&mut plan);
+        let state = ng_nodenet::apply(&plan, &self.dirs.run.join("net"), &self.lock)?;
+        net.holds = true;
+        Ok(state.netns)
     }
 
     /// What was on the machine when the agent started, and nothing else.
@@ -325,15 +364,110 @@ impl Node {
         let mut net = lock(&self.net);
         net.executions = executions.map(|a| (a.exec, a)).collect();
         // A node that never had an address never had an instance.
-        if net.network.is_some() { self.put(&net).map(|_| ()) } else { Ok(()) }
+        if net.network.is_some() { self.put(&mut net).map(|_| ()) } else { Ok(()) }
     }
 
-    /// A place in the network for an execution. `receives`: what is sent to its instance comes to it
-    /// at once, and not to another execution before [`Node::receive`].
-    pub fn attach(&self, exec: ExecId, instance: Id, address: Ipv6Addr, receives: bool) -> Result<PathBuf, Fault> {
+    /// What the set in force says that instances may reach. [`Node::settle`] puts it in place.
+    pub fn reaches(&self, mut reaches: Reaches) {
         let mut net = lock(&self.net);
-        net.executions.insert(exec, Attached { exec, instance, address, receives });
-        self.put(&net)?.remove(&exec).ok_or_else(|| Fault::internal("no network namespace was made"))
+        reaches.keep(&net.reaches, &net.running());
+        if reaches.same(&net.reaches) {
+            return;
+        }
+        if let Err(e) = reaches.save(&self.dirs) {
+            eprintln!("ng-agent: what the instances may reach is not on the disk: {e}");
+        }
+        (net.reaches, net.holds) = (reaches, false);
+    }
+
+    /// Puts the network in place, unless it is: the rules, and then the names in the hosts files.
+    /// With no worker and no restart, whatever changed.
+    pub fn settle(&self) -> Result<(), Fault> {
+        let mut net = lock(&self.net);
+        if !net.holds && (net.network.is_some() || !net.executions.is_empty()) {
+            self.put(&mut net)?;
+        }
+        self.write_hosts(&mut net);
+        self.names.wake();
+        Ok(())
+    }
+
+    /// Another program took our rules away. Until this has put them back, what the machine forwards is
+    /// open to instances, so one that fails is tried again, with [`Node::settle`].
+    pub fn is_open(&self) -> Result<(), Fault> {
+        let mut net = lock(&self.net);
+        if net.network.is_some() && (net.reaches.serves() || !net.executions.is_empty()) {
+            eprintln!("ng-agent: another program removed the node's rules; they are put back");
+            self.put(&mut net)?;
+        }
+        Ok(())
+    }
+
+    fn write_hosts(&self, net: &mut Net) {
+        for (exec, written) in &mut net.hosts {
+            let Some(a) = net.executions.get(exec) else { continue };
+            let text = net.reaches.hosts(a.instance);
+            if *written != text {
+                match ng_sandbox::set_hosts(*exec, &text, &self.dirs) {
+                    Ok(()) => *written = text,
+                    Err(e) => eprintln!("ng-agent: {e:?}"),
+                }
+            }
+        }
+    }
+
+    /// The texts that the hosts file and the resolver file of a new execution begin with.
+    pub fn names_for(&self, instance: Id) -> (String, String) {
+        let net = lock(&self.net);
+        let resolver = net.network.map(|n| format!("nameserver {}\noptions timeout:2 attempts:3\n", n.address));
+        (net.reaches.hosts(instance), resolver.unwrap_or_default())
+    }
+
+    /// The execution runs, with this text in its hosts file. From now on it follows the set.
+    pub fn follows(&self, exec: ExecId, hosts: String) {
+        let mut net = lock(&self.net);
+        net.hosts.insert(exec, hosts);
+        self.write_hosts(&mut net);
+    }
+
+    /// The names that instances may look up, and the address they ask. None: no resolver is to run.
+    pub fn lookups(&self) -> Option<(Ipv6Addr, Vec<Lookups>)> {
+        let net = lock(&self.net);
+        Some((net.network?.address, net.reaches.lookups()?))
+    }
+
+    /// The machine's name servers, for the programs that may ask them. Whether these are others than
+    /// before, so that [`Node::settle`] has to put the rules in place.
+    pub fn servers_are(&self, servers: &[SocketAddr]) -> bool {
+        let mut net = lock(&self.net);
+        if net.servers == servers {
+            return false;
+        }
+        (net.servers, net.holds) = (servers.to_vec(), false);
+        true
+    }
+
+    /// A name was looked up for an instance. Those of its addresses that it may be told, each open to
+    /// it by now.
+    pub fn open(&self, instance: Id, name: &Host, addresses: &[Ipv4Addr], holds: Duration) -> Result<Vec<Ipv4Addr>, Fault> {
+        let mut net = lock(&self.net);
+        let (may, new, within) = net.answers.looked_up(&net.reaches, instance, name, addresses, holds);
+        if !new.is_empty() {
+            let executions: Vec<ExecId> = net.executions.values().filter(|a| a.instance == instance).map(|a| a.exec).collect();
+            ng_nodenet::open(&executions, &new, within, &self.lock)?;
+            if let Err(e) = net.answers.opened(instance, name, &new, within, &self.dirs) {
+                eprintln!("ng-agent: what is open is not written down: {e}");
+            }
+        }
+        Ok(may)
+    }
+
+    /// A place in the network for an execution, which has its range. `receives`: what is sent to its
+    /// instance comes to it at once, and not to another execution before [`Node::receive`].
+    pub fn attach(&self, exec: ExecId, instance: Id, address: Ipv6Addr, range: UserRange, receives: bool) -> Result<PathBuf, Fault> {
+        let mut net = lock(&self.net);
+        net.executions.insert(exec, Attached { exec, instance, number: number(range), address, receives });
+        self.put(&mut net)?.remove(&exec).ok_or_else(|| Fault::internal("no network namespace was made"))
     }
 
     /// From now on this one of its instance's executions gets what is sent to the instance.
@@ -342,15 +476,19 @@ impl Node {
         for a in net.executions.values_mut().filter(|a| a.instance == instance) {
             a.receives = a.exec == exec;
         }
-        self.put(&net).map(|_| ())
+        self.put(&mut net).map(|_| ())
     }
 
     pub fn detach(&self, exec: ExecId) -> Result<(), Fault> {
         let mut net = lock(&self.net);
-        if net.executions.remove(&exec).is_none() {
+        net.hosts.remove(&exec);
+        if net.executions.remove(&exec).is_none() && net.holds {
             return Ok(());
         }
-        self.put(&net).map(|_| ())
+        let done = self.put(&mut net).map(|_| ());
+        // With the last instance the resolver goes.
+        self.names.wake();
+        done
     }
 
     // ---- User ranges. ----
@@ -389,7 +527,8 @@ mod tests {
     fn node() -> Node {
         let dirs = Dirs { state: PathBuf::new(), run: PathBuf::new(), programs: PathBuf::new() };
         let lock = File::open("/dev/null").expect("a file");
-        Node::new(dirs, lock, None, Waker::new().expect("a waker"), Waker::new().expect("a waker"))
+        let waker = || Waker::new().expect("a waker");
+        Node::new(dirs, lock, None, waker(), waker(), waker())
     }
 
     fn exec(n: u8) -> ExecId {
@@ -462,7 +601,7 @@ mod tests {
         let ended = |n| {
             let last_output = Bytes::new(Vec::new()).expect("none is within the limit");
             let (id, instance) = (exec(n), exec(n).0);
-            node.has_ended(End { id, instance, generation: 1, exit: Exit::Code(0), ended_at_ms: 0, ran_ms: 0, was_ready: false, out_of_memory: false, memory_peak: 0, last_output, not_kept: 0 });
+            node.has_ended(End { id, instance, generation: 1, exit: Exit::Code(0), ended_at_ms: 0, ran_ms: 0, was_ready: false, out_of_memory: false, process_limit: false, memory_peak: 0, last_output, not_kept: 0 });
         };
         let sent = || node.ends_to_send(2).iter().map(|e| e.id).collect::<Vec<_>>();
         ended(1);

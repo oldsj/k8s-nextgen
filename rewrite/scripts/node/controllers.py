@@ -213,7 +213,8 @@ def codes(a, nodes):
     a.put("second", {}, mounts=[{"volume": "files", "path": "/data"}])
     a.opens("second", "R0111", volume="files", node=home)
     nodes[home].back()
-    a.ends("second", "R0111", "lifted")
+    # Placed, and ready too if that came before the diagnosis was looked at again.
+    a.ends("second", "R0111", "ready", "lifted")
     check("its volume's node takes it", at("second") == home, at("second"))
 
     a.put("asked", {})

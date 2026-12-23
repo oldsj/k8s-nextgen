@@ -146,11 +146,20 @@ fn path_fault(p: &str) -> Option<String> {
     place_fault(p).or_else(secrets)
 }
 
+/// Why a text is no variable's name, whoever sets it. One that an image reads may have a dot or a
+/// hyphen in it, so `env` takes those.
+fn begin_fault(name: &str) -> Option<String> {
+    let begins = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
+    (!begins).then(|| format!("{name:?} is not a variable's name, which begins with a letter or an underscore"))
+}
+
 /// Why a secret's value cannot be put in a variable.
 pub(crate) fn variable_fault(name: &str) -> Option<String> {
-    let begins = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
-    if !begins || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-        return Some(format!("{name:?} is not a variable's name: a letter or underscore, then letters, digits and underscores"));
+    if let Some(why) = begin_fault(name) {
+        return Some(why);
+    }
+    if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return Some(format!("{name:?} is not a name for a variable that has a secret's value: letters, digits and underscores"));
     }
     let up = name.to_ascii_uppercase();
     let acted_on = ACTED_ON.contains(&up.as_str()) || ACTED_ON_FAMILIES.iter().any(|f| up.starts_with(f));
@@ -265,6 +274,9 @@ pub(crate) fn users(def: &KindDef, values: &Values) -> Vec<Refusal> {
         out.extend(places(def, values));
         out.extend(secrets_to(def, values));
         out.extend(outside(def, values));
+    }
+    if let Some(Value::Map(env)) = value(def, values, "env") {
+        out.extend(env.keys().filter_map(|name| Some((codes::NAME, "env".into(), begin_fault(name)?))));
     }
     let number = |s: &str| s.len() <= 10 && s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<i64>().is_ok_and(|n| n <= MAX_USER);
     if let Some(Value::Str(u)) = value(def, values, "user")

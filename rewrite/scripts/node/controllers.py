@@ -414,7 +414,7 @@ def scenario(t, each):
 
 def outline(t):
     """A tenant's rows that decisions wrote, without what names or times them."""
-    drop = {"id", "rev", "target", "target_rev", "changeset", "superseded_by", "workload_rev", "address", "node", "due_ms", "last_end", "full_ms", "instance", "workload", "volume", "placement", "secret_versions"}
+    drop = {"id", "rev", "target", "target_rev", "changeset", "superseded_by", "workload_rev", "address", "node", "due_ms", "last_end", "full_ms", "instance", "workload", "volume", "placement", "secret_versions", "identities"}
     names = {r["id"]: r["name"] for r in t.ngd.call("GET", f"/v1/objects?tenant={t.name}&kind=workload")}
     out = []
     for kind in ("instance", "placement", "diagnosis", "outcome", "volume_node"):

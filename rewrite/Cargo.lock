@@ -1656,6 +1656,7 @@ version = "0.0.0"
 dependencies = [
  "flate2",
  "ng-crypto",
+ "ng-kinds",
  "ng-model",
  "ng-nodeproto",
  "oci-client",
@@ -1754,11 +1755,13 @@ dependencies = [
 name = "ng-secrets"
 version = "0.0.0"
 dependencies = [
+ "ng-admission",
  "ng-apitypes",
  "ng-control",
  "ng-crypto",
  "ng-model",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -1806,9 +1809,11 @@ dependencies = [
  "ng-authz",
  "ng-control",
  "ng-crypto",
+ "ng-kinds",
  "ng-memstore",
  "ng-model",
  "ng-nodeproto",
+ "ng-secrets",
  "serde_json",
  "tokio",
 ]

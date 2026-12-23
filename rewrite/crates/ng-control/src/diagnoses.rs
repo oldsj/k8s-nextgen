@@ -176,7 +176,7 @@ fn at(v: &View<'_>, now: Now) -> At {
             Phase::Done => Is::Done,
             Phase::Stopped | Phase::Held => Is::Stopped,
         },
-        current: p.is_some_and(|p| runs(&fit::facts(p, w), &fit::facts(w, p))),
+        current: p.is_some_and(|p| runs(&fit::placed(v, p), &fit::declared(v, p))),
         end: ended(i),
         seen: said(v, i, now),
         mounts: w.value("mounts").as_array().is_some_and(|m| !m.is_empty()),

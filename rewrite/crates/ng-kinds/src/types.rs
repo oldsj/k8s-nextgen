@@ -90,12 +90,13 @@ pub fn valid_field_name(s: &str) -> bool {
         && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
 }
 
-/// A map's key: a letter or underscore, then letters, digits, underscores, dots and hyphens.
+/// A map's key: a letter, digit or underscore, then those, dots and hyphens. Every object's name is
+/// one, since a map may be keyed by them.
 fn valid_key(s: &str) -> bool {
     let b = s.as_bytes();
     !b.is_empty()
         && b.len() <= 253
-        && (b[0].is_ascii_alphabetic() || b[0] == b'_')
+        && (b[0].is_ascii_alphanumeric() || b[0] == b'_')
         && b.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
 }
 

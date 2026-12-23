@@ -7,6 +7,7 @@
 
 use crate::eval::{MAX_CHANGES, MAX_HELD, MAX_REFS, ROW, Rejection, Values};
 use crate::files::{self, Refusal, records, sub, text, value, variable_fault};
+use crate::registry;
 use crate::shapes;
 use ng_authz::{Actor, Catalog};
 use ng_kinds::{KindDef, Value, Written, codes, display, encode};
@@ -14,6 +15,7 @@ use ng_model::{Class, Fields, Id, Op, Page, Paged, RefRow, Row, RowOp, State};
 use ng_storeapi::ReadError;
 use serde_json::{Map, Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -47,6 +49,10 @@ const MAX_VARIABLES: usize = 256 << 10;
 /// The most that one execution's secrets take of the memory its node keeps them in. With `command`
 /// and `env` (`MAX_START`), which are there three times too, an execution takes at most 2 MiB.
 const MAX_ON_NODE: usize = 1 << 20;
+/// What a node's copy of a registry's login may take. A workload that names a registry is charged all
+/// of it, so a new password, which reaches the instances that run, takes none of them past what
+/// they were judged by.
+const MAX_LOGIN: usize = 40 << 10;
 const PAGE: usize = 4096;
 /// The secrets that the control plane's own controllers make, in the root.
 const OWN_NAMES: [(&str, &str); 2] = [("sign-in-key", "sign-in"), ("acme-account", "certificates")];
@@ -147,10 +153,15 @@ pub struct Made {
     pub again: bool,
 }
 
+/// The end of a [`Sealer::seal`]. Err: why nothing of the version is kept.
+pub type Sealing<'a> = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
+
 /// Holds the values of one change.
 pub trait Sealer: Send + Sync {
-    /// Keeps the version for good, or nothing of it.
-    fn seal(&self, made: &Made) -> Result<(), String>;
+    /// Keeps the version for good, or nothing of it. The turn waits for it, and no other write
+    /// passes meanwhile: where several members hold the store, most of them are to have the value
+    /// before an entry names it.
+    fn seal<'a>(&'a self, made: &'a Made) -> Sealing<'a>;
 }
 
 /// A change of a secret as a turn judges it.
@@ -502,6 +513,8 @@ enum To {
     Variable(Option<String>),
     /// The control plane uses it itself.
     Here,
+    /// The password a node asks a registry with.
+    Login,
 }
 
 /// One place in an object that names a secret.
@@ -537,6 +550,10 @@ fn uses(kind: &str, def: &KindDef, values: &Values) -> Vec<Use> {
             .iter()
             .filter_map(|at| Some(Use { at: (*at).to_owned(), secret: given(at)?, field: Some("value".into()), held: None, to: To::Here }))
             .collect(),
+        registry::KIND => {
+            let one = |secret| Use { at: "password".into(), secret, field: given("field"), held: None, to: To::Login };
+            given("password").into_iter().map(one).collect()
+        }
         _ => Vec::new(),
     }
 }
@@ -644,11 +661,11 @@ pub(crate) fn record(book: &mut Book<'_, '_>, kind: &str, def: &KindDef, values:
         Some(cur.is_none_or(|row| def.read(f, row.fields.get(&f.id)) != *new))
     };
     // A value that is not here stops the change that would run it, and no other change.
-    let reads = versions != before || ["secrets", "credential", "certificates_credential", "records_credential"].iter().any(|n| moved(n) == Some(true));
+    let reads = versions != before || ["secrets", registry::NAMED, "password", "field", "credential", "certificates_credential", "records_credential"].iter().any(|n| moved(n) == Some(true));
     if !reads && moved("env") != Some(true) {
         return Ok(Vec::new());
     }
-    judge(book, &uses, value(def, values, "env"), &versions, reads)
+    judge(book, &uses, def, values, &versions, reads)
 }
 
 fn recorded(versions: &BTreeMap<String, i64>) -> Value {
@@ -665,12 +682,13 @@ fn kib(bytes: usize) -> String {
 }
 
 /// What is wrong with what an object reads at these versions, and what it takes on a node.
-fn judge(book: &mut Book<'_, '_>, uses: &[Use], env: Option<&Value>, versions: &BTreeMap<String, i64>, strict: bool) -> Result<Vec<Refusal>, String> {
+fn judge(book: &mut Book<'_, '_>, uses: &[Use], def: &KindDef, values: &Values, versions: &BTreeMap<String, i64>, strict: bool) -> Result<Vec<Refusal>, String> {
     let mut out: Vec<Refusal> = Vec::new();
-    let mut names: BTreeSet<String> = if let Some(Value::Map(m)) = env { m.keys().cloned().collect() } else { BTreeSet::new() };
+    let mut names: BTreeSet<String> = if let Some(Value::Map(m)) = value(def, values, "env") { m.keys().cloned().collect() } else { BTreeSet::new() };
     let mut copies: BTreeSet<&str> = BTreeSet::new();
     let mut folders: BTreeSet<&str> = BTreeSet::new();
-    let (mut on_node, mut variables) = (0, 0);
+    let login = if registry::named(def, values).is_some() { MAX_LOGIN } else { 0 };
+    let (mut on_node, mut variables) = (login, 0);
     for u in uses {
         let mut bad = |code, field: &str, why: String| out.push((code, if field.is_empty() { u.at.clone() } else { format!("{}.{field}", u.at) }, why));
         let (Some(now), Some(n)) = (book.now(&u.secret)?, versions.get(&u.secret)) else { continue };
@@ -692,8 +710,12 @@ fn judge(book: &mut Book<'_, '_>, uses: &[Use], env: Option<&Value>, versions: &
             let has: Vec<&str> = all.iter().map(|f| f.name.as_str()).collect();
             bad(NO_FIELD, "", format!("{of} has no field {field}; it has {}", has.join(", ")));
         }
-        if !matches!(u.to, To::Here) && copies.insert(&u.secret) {
-            on_node += copy(&all);
+        match u.to {
+            To::File(_) | To::Variable(_) if copies.insert(&u.secret) => on_node += copy(&all),
+            To::Login if copy(&all) > MAX_LOGIN => {
+                bad(START, "", format!("{of} takes {} on a node, and the login of a registry at most {}: keep it in a secret of its own", kib(copy(&all)), kib(MAX_LOGIN)));
+            }
+            To::File(_) | To::Variable(_) | To::Here | To::Login => {}
         }
         if let To::File(path) = &u.to {
             // Every folder of the path is made in the node's memory too, one for all that are in it.
@@ -704,6 +726,8 @@ fn judge(book: &mut Book<'_, '_>, uses: &[Use], env: Option<&Value>, versions: &
             match &u.to {
                 To::File(_) => on_node += pages(f.bytes),
                 To::Here => {}
+                To::Login if f.bytes == 0 || f.variable.is_none() => bad(codes::RANGE, "", format!("field {} of {of} is no password: it is empty, or no text", f.name)),
+                To::Login => {}
                 To::Variable(named) => {
                     let name = named.as_ref().unwrap_or(&f.name);
                     // One that names its field was judged with the workload, but for a clash.
@@ -728,7 +752,8 @@ fn judge(book: &mut Book<'_, '_>, uses: &[Use], env: Option<&Value>, versions: &
         out.push((START, "secrets".into(), format!("the variables from its secrets take {}; a workload's take at most {}: deliver them as files", kib(variables), kib(MAX_VARIABLES))));
     }
     if on_node > MAX_ON_NODE {
-        let msg = format!("its secrets take {} of a node's memory, and an instance's take at most {}: a file takes whole pages of 4 KiB, a folder one, a variable three times its length, and each version twice its own", kib(on_node), kib(MAX_ON_NODE));
+        let login = if login > 0 { format!(", and the login of a registry {}", kib(login)) } else { String::new() };
+        let msg = format!("its secrets take {} of a node's memory, and an instance's take at most {}: a file takes whole pages of 4 KiB, a folder one, a variable three times its length, each version twice its own{login}", kib(on_node), kib(MAX_ON_NODE));
         out.push((START, "secrets".into(), msg));
     }
     Ok(out)
@@ -791,7 +816,7 @@ pub(crate) fn follow(book: &mut Book<'_, '_>, planned: &Planned, writer: Id, hel
         }
         let mut new = old.clone();
         new.insert(planned.name.clone(), to);
-        for (code, field, message) in judge(book, &uses, value(&def, &values, "env"), &new, true)? {
+        for (code, field, message) in judge(book, &uses, &def, &values, &new, true)? {
             reject(code, Some(field), message);
         }
         let mut written = Written::of(&cur.fields);

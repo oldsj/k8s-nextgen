@@ -128,13 +128,19 @@ class Node:
         with open(PROGRAMS + "/runsc", "w") as f:
             f.write(f'#!/bin/sh\n{{ echo "$@"; env; }} >>{self.arguments}\nexec {runsc} "$@"\n')
         os.chmod(PROGRAMS + "/runsc", 0o755)
-        self.log = open(W + "/standin.log", "w")
-        self.standin = subprocess.Popen([programs + "/ng-standin", "127.0.0.1:27801", W + "/join", W + "/files"],
-                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, text=True)
+        self.open()
+        self.start_agent()
+        self.until("the agent has no session", self.joined, 20)
+
+    def open(self):
+        """Starts the control plane, which writes `W/join`."""
+        self.standin = subprocess.Popen([self.programs + "/ng-standin", "127.0.0.1:27801", W + "/join", W + "/files"],
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(W + "/standin.log", "w"), text=True)
         threading.Thread(target=self._hear, daemon=True).start()
         self.until("the stand-in does not listen", lambda: self.said["Listening"], 10)
-        self.start_agent()
-        self.until("the agent has no session", lambda: self.reports, 20)
+
+    def joined(self):
+        return self.reports
 
     # ---- The two programs. ----
 

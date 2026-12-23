@@ -317,7 +317,8 @@ async fn serve_on<S: Store>(
     let admission = ng_admission::Admission::open(Arc::clone(&store), auth).await?;
     admission.keep_values(secrets.vault()).await?;
     // The controllers of every crate that holds some, each crate's own list.
-    let control = Control::new(store, admission.clone(), ng_control::controllers(), clocks).await?;
+    let controllers = [ng_control::controllers(), ng_secrets::controllers()].into_iter().flatten().collect();
+    let control = Control::new(store, admission.clone(), controllers, clocks).await?;
     let listener = tokio::net::TcpListener::bind(listen).await.map_err(|e| format!("listen {listen}: {e}"))?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     let (tls, sessions, how) = match door {
@@ -325,7 +326,7 @@ async fn serve_on<S: Store>(
             let (authority, join) = door::authority(&key)?;
             let pin = authority.pin().to_string();
             let tls = ServerTls::new(authority, &[door::HTTP, ng_session::LINK, ng_session::BULK]).map_err(|e| e.to_string())?;
-            let sessions = Sessions::new(control.clone(), ng_session::areas(), join, advertise.unwrap_or_else(|| addr.to_string()), &pin)?;
+            let sessions = Sessions::new(control.clone(), ng_session::areas(secrets.clone()), join, advertise.unwrap_or_else(|| addr.to_string()), &pin)?;
             (Some(tls), Some(sessions), format!("authority {pin}"))
         }
         #[cfg(feature = "plain-listener")]
@@ -339,7 +340,8 @@ async fn serve_on<S: Store>(
     if clocks.audit_every != audit_every {
         println!("ngd: the controllers are asked about every object again each {} s", clocks.audit_every.as_secs());
     }
-    let api = ng_api::router(ng_api::Api::new(admission, secrets, sessions.clone(), ng_view::Views::new(control.clone())));
+    let api = ng_api::router(ng_api::Api::new(admission, secrets.clone(), sessions.clone(), ng_view::Views::new(control.clone())));
+    tokio::spawn(secrets.watch(control.clone()));
     tokio::spawn(control.run());
     House::new(api, sessions).open(listener, tls).await;
     Ok(())

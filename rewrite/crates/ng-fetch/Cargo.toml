@@ -28,3 +28,5 @@ tokio.workspace = true
 [dev-dependencies]
 # Reads the merged stream in a test: another reader than ours.
 tar.workspace = true
+# Which images a login is given for: the control plane decides, and this program asks the registry.
+ng-kinds.workspace = true

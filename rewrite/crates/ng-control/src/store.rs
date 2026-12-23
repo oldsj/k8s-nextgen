@@ -335,12 +335,6 @@ impl<'a> Look<'a> {
         self.get(id)?.map(|r| self.seen(&r)).transpose()
     }
 
-    /// The live object of a kind of the root that has a name.
-    pub fn called(&self, by: &Named) -> Result<Option<Id>, String> {
-        let Some((krow, _)) = self.kind(&by.kind)? else { return Ok(None) };
-        Ok(self.find(by.tenant, krow.id, &by.name)?.map(|r| r.id))
-    }
-
     /// A live object of the root tenant.
     pub fn named(&self, kind: &str, name: &str) -> Result<Option<Seen>, String> {
         let Some((krow, _)) = self.kind(kind)? else { return Ok(None) };
@@ -474,6 +468,11 @@ impl<'a> Look<'a> {
     /// The live placements on a node.
     pub fn placed_on(&self, node: Id) -> Result<Vec<Seen>, String> {
         self.referring(node, "placement", "node")
+    }
+
+    /// The live objects of a root kind in every tenant.
+    pub fn every(&self, kind: &str) -> Result<Vec<Seen>, String> {
+        self.everywhere(kind)?.iter().map(|row| self.seen(row)).collect()
     }
 
     /// The live objects of a root kind in every tenant, or of every declared kind.

@@ -12,8 +12,8 @@
 #      name is looked for in the same places and is found, so the look sees what is there;
 #   2. what ngd leaves when it aborts: no core file, and its memory is closed to its own user;
 #   3. another root key is refused and nothing is written; so is a folder of values with no key;
-#   4. a value changed on the disk and one taken away: each is told when something would run it, and
-#      no other version is touched;
+#   4. a value changed on the disk and one taken away: each is told when something would run it, no
+#      other version is touched, and R0501 names both for as long as they are not put back;
 #   5. ngd killed at each step of keeping a version, of destroying one and of deleting a secret, and
 #      then 40 times at a moment nobody chose: the same request afterward gives one version, no
 #      number has two values, and no value stays that the store says is gone. And 40 clients killed
@@ -64,7 +64,7 @@ ANSWERS = []
 class Cluster(Ngd):
     def start(self):
         log = open(path("ngd.log"), "a")
-        args = ["--store", path("store"), "--listen", SERVER, "--tokens", path("tokens"), "--root-key", path("root-key")]
+        args = ["--store", path("store"), "--listen", SERVER, "--tokens", path("tokens"), "--root-key", path("root-key"), "--shorter-times", "300"]
         core = lambda: resource.setrlimit(resource.RLIMIT_CORE, (resource.getrlimit(resource.RLIMIT_CORE)[1],) * 2)
         self.process = subprocess.Popen([f"{BIN}/ngd", *args], stdout=subprocess.PIPE, stderr=log, text=True, preexec_fn=core, cwd=path("."))
         RUNNING.append(self.process)
@@ -111,6 +111,15 @@ class Cluster(Ngd):
         reads = [{"secret": name, "field": field, "version": version, "path": "/run/secrets/x"}]
         got = self.call("POST", "/v1/plan", {"tenant": "root", "changeset": {"changes": [workload("probe", reads)]}})
         return not got["rejections"]
+
+    def lost(self, name, state, versions):
+        """Waits until R0501 stands so on a secret, and gives its facts."""
+        for _ in range(200):
+            row = self.rows("diagnosis").get(f"{name}/r0501", {})
+            if (row.get("state"), row.get("facts", {}).get("versions")) == (state, versions):
+                return row["facts"]
+            time.sleep(0.05)
+        check(f"R0501 on {name}: {state} for {versions}", False, row)
 
     def figure(self, name):
         return int(next(f["value"] for f in self.call("GET", "/v1/status") if f["name"] == name))
@@ -265,6 +274,7 @@ def damage(c, name):
     file_of = lambda n: next(os.path.join(HELD, f) for f in os.listdir(HELD) if f.endswith(f".{secret}.{n}"))
     c.stop()
     changed, gone, moved = file_of(1), file_of(4), file_of(5)
+    whole = open(changed, "rb").read()
     with open(changed, "r+b") as f:
         f.seek(20)
         f.write(bytes([f.read(1)[0] ^ 1]))
@@ -275,15 +285,27 @@ def damage(c, name):
     check("one that is gone is not there", not c.opens(name, 4))
     check("the others are as they were", c.opens(name, 3) and c.opens(name, 5))
     c.apply(workload("other", [], env={"A": "c"}))
+    row = c.lost(name, "open", "1, 4")
+    check("and says why", "does not open" in row["error"], row)
     with open(gone, "wb") as f:
         f.write(open(moved, "rb").read())
     c.kill()
-    check("another version's value in its place does not open", not c.opens(name, 4))
+    check("another version's value in its place does not open", not c.opens(name, 4) and c.lost(name, "open", "1, 4"))
+    # What is put back is found with no start between.
     with open(gone, "wb") as f:
         f.write(kept)
-    c.kill()
+    c.lost(name, "open", "1")
     check("one that is put back opens", c.opens(name, 4))
-    print("4. a value changed, one taken away and one moved: told, and nothing else is touched")
+    with open(changed, "wb") as f:
+        f.write(whole)
+    c.lost(name, "ended", "1")
+    check("and so does the other", c.opens(name, 1))
+    os.remove(gone)
+    c.lost(name, "open", "4")
+    check("one that goes while ngd runs is told in a plan too", not c.opens(name, 4))
+    c.made(name, destroy=4)
+    c.lost(name, "ended", "4")
+    print("4. a value changed, one taken away and one moved: told, nothing else is touched, and R0501 opens and ends with them")
 
 
 def killed(c):

@@ -116,6 +116,15 @@ impl View<'_> {
         self.all(kind).iter().filter(|r| r.target == Some(self.object.id))
     }
 
+    /// The objects that one of the view refers to by a field, each by the name it is written with.
+    /// The field itself has the names alone, and one name can mean another object later.
+    pub fn refers(&self, of: &Seen, field: &str) -> BTreeMap<String, Id> {
+        if !of.fields().contains_key(field) {
+            self.undeclared.note(|| format!("{}.{field}", of.kind));
+        }
+        self.read(self.look.refs(of, field)).to
+    }
+
     /// The live node with a name.
     pub fn node(&self, name: &str) -> Option<NodeNow<'_>> {
         self.nodes().find(|n| n.row.name == name)

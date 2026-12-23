@@ -10,6 +10,8 @@ A secret is an object that records a set of named fields and its versions. A one
 
 A workload declares a secret by name and field, never by version. The store records which version each workload revision runs, as a lockfile does: the newest when the workload first names the secret, and from then on what it runs, also when the same declaration is put again. `secret set` plans the new version and every workload that moves to it, in one changeset with one plan and one approval. `--stage` writes the version and moves nobody, and a change that names no field makes no version and moves the workloads to the newest. A declared `version: N` is a hold, and the plan says "held at 3, latest is 5". Following the latest value applies only to an external provider whose value changes outside changesets, and the plan states its costs for each workload that follows. Rolling a secret back copies the old value into a new version, so numbers never rewind.
 
+A name is free again once its secret is deleted, and the next secret of that name begins at version 1. So what is placed records which secret it reads, by identity, and not only its name and version: an instance is replaced when either changes, and a node is sent values by identity.
+
 A set is judged for everything it moves. A new version that lacks a field a workload reads, gives it a variable it may not have, or takes it past a limit is refused, and the refusal names the workload. So is a set that would move an object another writer wrote (P0401): it is staged, and each writer moves their own.
 
 **Nothing destroys a value by itself.** A person destroys a version's value by its number. That is refused while anything runs the version (P0506), a placement included, and the record keeps who destroyed it and when. Deleting a secret destroys all of its values, and is refused while anything names it. Cost: versions add up. A secret has at most 256 that still hold a value, and the refusal of one more names `destroy`.
@@ -26,7 +28,7 @@ A version is judged, sealed and committed in one admission turn, in that order, 
 
 A file goes only by the word of the store: its record that the version was destroyed or the secret deleted, or its answer that the entry which was to name the version was not written. An empty file keeps the highest number, but for a secret whose first entry was not written: nothing has its identity. Two kinds of answer say so. The entry never reached the log, because it is too large or the member does not lead; or it did and has a verdict other than applied. That a request was replayed is one of those: what the store holds is another entry of the same request, which names a version of its own. When the store moved under the turn, the turn judges the change again, and the same values take the same number. After any other error the entry may still be written, so the file stays, as after a stop between the seal and the entry. A file the store knows nothing of is kept, counted in the control plane's status and in its tenant's quota, and never served.
 
-A version the store names and the folder lacks, or that does not open, opens a diagnosis on its secret (R0501). It stops new starts only. What runs goes on, what would start says which version is missing, and a change that touches neither the secrets nor the versions of a workload that names it is still taken. Setting the secret again mends it.
+A version the store names and the folder lacks, or that does not open, opens a diagnosis on its secret (R0501), one for a secret, which names the versions and why. The control plane opens every version when it starts and every 10 minutes after, so the diagnosis ends by itself once the file is back. It stops new starts only. What runs goes on, what would start says which version is missing, and a change that touches neither the secrets nor the versions of a workload that names it is still taken. Setting the secret again mends its workloads, and destroying the lost version ends the diagnosis. Cost: a node that connects anew while a version does not open is not sent it, and drops its own copy, so what ends there does not start again.
 
 **What the store keeps of a request that carries values is a MAC**, under a key of its own from the root key. Every other request leaves a plain hash of its body, so that a repeated request ID is known. For one with a value in it, that hash would let whoever holds a copy of the store test guesses.
 
@@ -39,6 +41,7 @@ A version the store names and the folder lacks, or that does not open, opens a d
 | Versions of a secret that hold a value | 256 |
 | Variables from secrets in one workload, with their names | 256 KiB |
 | What one execution's secrets take on its node | 1 MiB |
+| Of that, the secret with a registry's password | 40 KiB |
 | The sealed values of a tenant | its `files` quota, counted apart from its declared files |
 
 On a node, each file and each folder takes whole pages of 4 KiB for each place it is put, a variable three times its length, and the node's own copy of a version twice its bytes. With a `command` and `env` of 256 KiB, which are there three times too, an execution takes at most 2 MiB of the memory that is kept for secrets. That memory is the greater of 256 MiB and a sixteenth of what the node offers. Every placement is charged 64 MiB or more, and an instance has two executions at most, so what a node is given fits.
@@ -47,7 +50,9 @@ A value reaches an instance as a file in memory that is never swapped, below `/r
 
 **A tenant's right to a private registry is an object.** A `registry` names an address, a user and a secret, and a workload names the registry. The control plane gives a node the login only with a workload that names it, and only for images at or below the address. An image already on a node is shared by its digest, and the right to it is shown for each repository and login: a login that has not given this digest here asks the registry once. Cost: whoever may write a workload in the tenant can run every image the login may pull, and read it from inside, without being shown the password. A login taken back at the registry stops nothing on a node that has shown it, until its secret's version changes. A registry whose token server has another host's name is not served.
 
-The node's half of this is built. The kind `registry`, and the login in what a node is sent, are not yet.
+An address is a host, with a port or none and a path or none, and never changes: another address is another registry. A workload whose image is not at or below it is refused in the plan (P0108), so whoever writes workloads leads no login to a host of their choice. The control plane and the node's fetcher split an image's name in the same way, and a test holds one to the other. The registry's writer must be the secret's (P0407); the workload's need not be. A tenant below does not inherit it.
+
+A registry follows its secret as a workload does, so a set moves the registry and no workload. The new login reaches the nodes that run its images and restarts nothing. Each workload that names a registry is charged 40 KiB of its 1 MiB for the login, whatever that takes, and a password's secret that takes more is refused: so a new password is judged by itself, and takes no workload past its limit.
 
 The registry shows the right by sending the document that has the image's digest, and the agent hashes those bytes itself: it does not take the word of the program that read them. A login with no right is refused in the words it would be refused with were the image not there. So whoever holds the exact bytes of an image's manifest can serve them from a registry of their own and run an image that is already on the node; a digest alone is not enough.
 
@@ -88,6 +93,7 @@ People's secrets are adopted by name. Not built on the platform yet: its sealed 
 
 ## Open
 
+- **A sealed value whose entry has an unknown fate.** It stays, counts in its tenant's quota, and nobody can remove it. A file that the store does not name can also be from after an older copy of the store, and nothing tells the two apart.
 - **Issued credentials.** `secret generate` and two references get a database password to both sides once, but rotating it needs an issuer that holds the admin secret and creates logins. Until then that rotation is by hand.
 - **Handing a secret to another writer**, between people or between a person and a controller. Until it is designed, the other writer makes a secret of its own and the references change to it.
 - **Expiry and reminders, finding which secret a leaked value was, and checking the root key's hand copy.** Each is found by hand until it is built.

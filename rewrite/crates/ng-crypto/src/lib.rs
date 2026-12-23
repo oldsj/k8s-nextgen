@@ -5,8 +5,9 @@
 //!   checks it, blocking, for programs with no async runtime.
 //! - [`NodeKey`]: the key a node proves itself with, and [`node_signed`], the check.
 //! - [`sha256`], [`Sha256`], [`hmac_sha384`], [`random`].
-//! - Feature `server`: `RootKey`, the cluster's one stored secret; `Authority`, which signs the
-//!   control plane's certificate with a key derived from it; `ServerTls`, the end that accepts.
+//! - Feature `server`: `RootKey`, the cluster's one stored secret; `SealKey`, which seals the values
+//!   of secrets under a key derived from it; `Authority`, which signs the control plane's
+//!   certificate with another; `ServerTls`, the end that accepts.
 //! - Feature `public`: `PublicTls`, the gateway's offer to the public's clients, and
 //!   `websocket_accept`.
 //!

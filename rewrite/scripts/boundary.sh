@@ -61,11 +61,14 @@ for p in $(seq 27900 27999); do
 done
 [ -n "$PORT" ] || die "no free port from 27900 to 27999"
 case "${STORE:-memory}" in
-memory) STORE_ARG=memory ;;
-disk) STORE_ARG=$WORK/store ;;
+memory) STORE_ARG=(memory) ;;
+disk)
+	(umask 077 && od -An -v -tx1 -N32 /dev/urandom | tr -d ' \n' >"$WORK/root-key")
+	STORE_ARG=("$WORK/store" --root-key "$WORK/root-key")
+	;;
 *) die "STORE is memory or disk" ;;
 esac
-"$NGD" --store "$STORE_ARG" --listen "127.0.0.1:$PORT" --tokens "$TOKENS" --plain >"$WORK/ngd.out" 2>"$WORK/ngd.err" &
+"$NGD" --store "${STORE_ARG[@]}" --listen "127.0.0.1:$PORT" --tokens "$TOKENS" --plain >"$WORK/ngd.out" 2>"$WORK/ngd.err" &
 PID=$!
 for _ in $(seq 1 100); do
 	grep -q 'listening' "$WORK/ngd.out" 2>/dev/null && break
@@ -76,7 +79,7 @@ grep -q 'listening' "$WORK/ngd.out" || die "ngd did not start"
 head -1 "$WORK/ngd.out"
 
 ADDR="http://127.0.0.1:$PORT" ROOT_TOKEN="$ROOT_TOKEN" NGD="$NGD" TOKENS="$TOKENS" python3 -I - <<'PY'
-import json, os, statistics, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+import json, os, statistics, subprocess, sys, time, urllib.error, urllib.parse, urllib.request, uuid
 
 ADDR, NGD, TOKENS = os.environ["ADDR"], os.environ["NGD"], os.environ["TOKENS"]
 ROOT = os.environ["ROOT_TOKEN"]
@@ -130,7 +133,7 @@ ok(ROOT, "POST", "/v1/apply", body={"tenant": "root", "changeset": {"changes": [
 ok(ROOT, "POST", "/v1/apply", body={"tenant": "root/pa", "changeset": {"changes": [{"op": "put", "kind": "tenant", "name": "kid", "fields": {}}]}})
 wa = ok(ROOT, "POST", "/v1/apply", body={"tenant": "root/pa", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "w", "fields": {"image": "docker.io/library/busybox:1.37"}}]}})
 wb = ok(ROOT, "POST", "/v1/apply", body={"tenant": "root/pb", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "w", "fields": {"image": "docker.io/library/busybox:1.37"}}]}})
-ok(ROOT, "POST", "/v1/secret/apply", {"tenant": "root/pb", "name": "db"}, {"op": "set", "set": {"generate": ["password"]}})
+ok(ROOT, "POST", "/v1/secret/apply", body={"tenant": "root/pb", "name": "db", "request_id": str(uuid.uuid4()), "generate": ["password"]})
 ok(ROOT, "POST", "/v1/approve", body={"tenant": "root/pb", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "w2", "fields": {"image": "docker.io/library/busybox:1.37"}}]}})
 alice = token("probe-alice", "admin", "root/pa")
 kim = token("probe-kim", "admin", "root/pa/kid")
@@ -197,9 +200,9 @@ for tenant in ["root/pb-nosuch", "root", "root/pab", "root/p", "root/pb/../pa"]:
     for path in ["/v1/apply", "/v1/plan", "/v1/approve"]:
         got = call(alice, "POST", path, body={"tenant": tenant, "changeset": cs})
         same(f"{path} on {tenant}: equals apply on the other tenant", got, want)
-got = call(alice, "POST", "/v1/secret/apply", {"tenant": "root/pb", "name": "db"}, {"op": "set", "set": {"generate": ["password"]}})
+got = call(alice, "POST", "/v1/secret/apply", body={"tenant": "root/pb", "name": "db", "request_id": str(uuid.uuid4()), "generate": ["password"]})
 same("secret set on the other tenant: equals apply on it", got, want)
-got = call(alice, "POST", "/v1/secret/apply", {"tenant": "root/pb-nosuch", "name": "db"}, {"op": "set", "set": {"generate": ["password"]}})
+got = call(alice, "POST", "/v1/secret/apply", body={"tenant": "root/pb-nosuch", "name": "db", "request_id": str(uuid.uuid4()), "generate": ["password"]})
 same("secret set on a missing tenant: equals apply on the other tenant", got, want)
 inside = call(alice, "POST", "/v1/apply", body={"tenant": "root/pa/../pa", "changeset": cs})
 check("a path with .. inside the line names no tenant", inside[0] == 404, f"{inside[0]} {inside[1][:200]!r}")

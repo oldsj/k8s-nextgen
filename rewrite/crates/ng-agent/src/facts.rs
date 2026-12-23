@@ -9,14 +9,19 @@ use std::process::Command;
 /// programs.
 const KEPT: u64 = (512 + 128) << 20;
 
-pub fn now(dirs: &Dirs) -> Result<Facts, String> {
-    let arch = crate::images::arch().ok_or("no release is made for this processor")?;
+/// What this machine's memory comes to for instances, and for the node itself.
+pub fn memory() -> Result<Memory, String> {
     let total = std::fs::read_to_string("/proc/meminfo")
         .ok()
         .and_then(|t| t.lines().find_map(|l| l.strip_prefix("MemTotal:")?.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()))
         .ok_or("/proc/meminfo has no total")?
         << 10;
     let kept = KEPT.min(total);
+    Ok(Memory { offered: total - kept, kept })
+}
+
+pub fn now(dirs: &Dirs) -> Result<Facts, String> {
+    let arch = crate::images::arch().ok_or("no release is made for this processor")?;
     let version = Command::new(dirs.programs.join("runsc")).arg("--version").output().map_err(|e| format!("runsc: {e}"))?;
     let runtime = String::from_utf8_lossy(&version.stdout).lines().next().unwrap_or_default().to_owned();
     let disk = rustix::fs::statvfs(&dirs.state).map_err(|e| format!("{}: {e}", dirs.state.display()))?;
@@ -29,7 +34,7 @@ pub fn now(dirs: &Dirs) -> Result<Facts, String> {
         delivers: vec![Delivers::Scratch, Delivers::Secrets, Delivers::Calls, Delivers::Outside, Delivers::Ipv4Relay],
         runtime,
         cpus: std::thread::available_parallelism().ok().and_then(|n| u32::try_from(n.get()).ok()).and_then(NonZeroU32::new).unwrap_or(NonZeroU32::MIN),
-        memory: Memory { offered: total - kept, kept },
+        memory: memory()?,
         group: None,
         disk: Space { used: (disk.f_blocks - disk.f_bfree) * disk.f_frsize, free: disk.f_bavail * disk.f_frsize },
     })

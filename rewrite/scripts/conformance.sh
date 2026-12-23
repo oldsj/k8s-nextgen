@@ -89,16 +89,21 @@ free_port() {
 }
 PORT=$(free_port)
 [ -n "$PORT" ] || die "no free port from 27900 to 27999"
-STORE=memory
-[ "$MODE" = memory ] || STORE=$WORK/store
+STORE=(memory)
+if [ "$MODE" != memory ]; then
+	# The values of secrets beside a folder are sealed under a root key, which must be the same at
+	# the next start.
+	(umask 077 && od -An -v -tx1 -N32 /dev/urandom | tr -d ' \n' >"$WORK/root-key")
+	STORE=("$WORK/store" --root-key "$WORK/root-key")
+fi
 started=$SECONDS
 
 if [ "$MODE" = kill ]; then
 	INNER=$(free_port "$PORT")
 	[ -n "$INNER" ] || die "no second free port from 27900 to 27999"
 	"$HARNESS" kill-proxy -listen "127.0.0.1:$PORT" -upstream "127.0.0.1:$INNER" -token-file "$WORK/token" \
-		-out "$WORK/ngd.out" -err "$WORK/ngd.err" -store "$STORE" -ngstore "$NGSTORE" -- \
-		"$NGD" --store "$STORE" --listen "127.0.0.1:$INNER" --tokens "$TOKENS" --plain >"$WORK/proxy.out" 2>"$WORK/kills.log" &
+		-out "$WORK/ngd.out" -err "$WORK/ngd.err" -store "${STORE[0]}" -ngstore "$NGSTORE" -- \
+		"$NGD" --store "${STORE[@]}" --listen "127.0.0.1:$INNER" --tokens "$TOKENS" --plain >"$WORK/proxy.out" 2>"$WORK/kills.log" &
 	PID=$!
 	for _ in $(seq 1 600); do
 		grep -q 'listening' "$WORK/proxy.out" 2>/dev/null && break
@@ -107,7 +112,7 @@ if [ "$MODE" = kill ]; then
 	done
 	grep -q 'listening' "$WORK/proxy.out" || die "the kill proxy did not start"
 else
-	"$NGD" --store "$STORE" --listen "127.0.0.1:$PORT" --tokens "$TOKENS" --plain >"$WORK/ngd.out" 2>"$WORK/ngd.err" &
+	"$NGD" --store "${STORE[@]}" --listen "127.0.0.1:$PORT" --tokens "$TOKENS" --plain >"$WORK/ngd.out" 2>"$WORK/ngd.err" &
 	PID=$!
 	for _ in $(seq 1 600); do
 		grep -q 'listening' "$WORK/ngd.out" 2>/dev/null && break
@@ -128,7 +133,7 @@ PID=""
 trusted=0
 if [ "$MODE" = disk ]; then
 	say "the stop: $(grep 'on SIGTERM' "$WORK/ngd.err" | tail -1)"
-	"$NGD" --store "$STORE" --listen "127.0.0.1:$PORT" --tokens "$TOKENS" --plain >"$WORK/again.out" 2>"$WORK/again.err" &
+	"$NGD" --store "${STORE[@]}" --listen "127.0.0.1:$PORT" --tokens "$TOKENS" --plain >"$WORK/again.out" 2>"$WORK/again.err" &
 	PID=$!
 	for _ in $(seq 1 600); do
 		grep -q 'listening' "$WORK/again.out" 2>/dev/null && break

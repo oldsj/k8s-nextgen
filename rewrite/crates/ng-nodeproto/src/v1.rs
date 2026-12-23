@@ -623,6 +623,9 @@ wire! {
         pub workload: Id,
         pub generation: u64,
         pub image: Image,
+        /// With what the image is asked for at its registry. None: with no login. Another one
+        /// restarts nothing.
+        pub login: Option<RegistryLogin>,
         /// Empty: the image's own.
         pub command: Vec<String>,
         /// Set over the image's own, in this order.
@@ -661,6 +664,17 @@ wire! {
         Tag(String),
         /// An index, a Docker manifest list or one manifest.
         Digest(Hash),
+    }
+}
+
+wire! {
+    /// A user of a registry, and where the password is: a field of an item `SecretVersion`.
+    #[derive(PartialEq, Eq)]
+    pub struct RegistryLogin {
+        pub user: String,
+        pub secret: Id,
+        pub version: u64,
+        pub field: String,
     }
 }
 

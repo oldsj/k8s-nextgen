@@ -30,3 +30,5 @@ tokio.workspace = true
 # B1's one break: what runs on the machine is not taken back when the agent starts, so the set
 # starts a second copy beside it.
 break-adopt = []
+# B8's break on the node: an image that is here starts for whoever names it.
+break-right = []

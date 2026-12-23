@@ -79,12 +79,12 @@ pub(crate) struct Settled {
 
 type Record = BTreeMap<FieldId, Value>;
 
-fn value<'v>(def: &KindDef, values: &'v Values, name: &str) -> Option<&'v Value> {
+pub(crate) fn value<'v>(def: &KindDef, values: &'v Values, name: &str) -> Option<&'v Value> {
     values.get(&def.field(name)?.id).map(|(v, _)| v)
 }
 
 /// A field that is a list of records: its sub-fields and its records.
-fn records<'v>(def: &'v KindDef, values: &'v Values, name: &str) -> (&'v [SubField], Vec<&'v Record>) {
+pub(crate) fn records<'v>(def: &'v KindDef, values: &'v Values, name: &str) -> (&'v [SubField], Vec<&'v Record>) {
     let mut subs: &[SubField] = &[];
     if let Some(Type::List { elem }) = def.field(name).map(|f| &f.ty)
         && let Type::Record { fields } = &**elem
@@ -102,11 +102,11 @@ fn records<'v>(def: &'v KindDef, values: &'v Values, name: &str) -> (&'v [SubFie
     (subs, out)
 }
 
-fn sub<'v>(subs: &[SubField], r: &'v Record, name: &str) -> Option<&'v Value> {
+pub(crate) fn sub<'v>(subs: &[SubField], r: &'v Record, name: &str) -> Option<&'v Value> {
     r.get(&subs.iter().find(|s| s.name == name)?.id).filter(|v| **v != Value::Absent)
 }
 
-fn text<'v>(subs: &[SubField], r: &'v Record, name: &str) -> Option<&'v str> {
+pub(crate) fn text<'v>(subs: &[SubField], r: &'v Record, name: &str) -> Option<&'v str> {
     if let Some(Value::Str(s)) = sub(subs, r, name) { Some(s) } else { None }
 }
 
@@ -147,7 +147,7 @@ fn path_fault(p: &str) -> Option<String> {
 }
 
 /// Why a secret's value cannot be put in a variable.
-fn variable_fault(name: &str) -> Option<String> {
+pub(crate) fn variable_fault(name: &str) -> Option<String> {
     let begins = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
     if !begins || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
         return Some(format!("{name:?} is not a variable's name: a letter or underscore, then letters, digits and underscores"));
@@ -519,8 +519,9 @@ fn held(c: &Catalog<'_>, id: Id, moved: &HashSet<Id>) -> Result<bool, String> {
     }
 }
 
-/// A tenant's files quota. It bounds that tenant alone: neither those above it nor below.
-fn quota(c: &Catalog<'_>, tenant: Id) -> Result<i64, String> {
+/// A tenant's files quota. It bounds that tenant alone: neither those above it nor below. The
+/// values of its secrets are held to it too, counted apart (`secrets.rs`).
+pub(crate) fn quota(c: &Catalog<'_>, tenant: Id) -> Result<i64, String> {
     let row = c.get(tenant)?.ok_or("the tenant is missing")?;
     let (_, def) = c.kind_of(&row)?;
     for (_, name, v) in Catalog::values(&def, &row) {

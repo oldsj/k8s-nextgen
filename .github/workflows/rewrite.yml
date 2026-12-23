@@ -44,6 +44,8 @@ jobs:
           echo "$SHA256  deny.tar.gz" | sha256sum -c
           tar -xzf deny.tar.gz --strip-components=1 "$NAME/cargo-deny"
           install -m 755 cargo-deny "$HOME/.cargo/bin/cargo-deny"
+      - name: What scripts/secrets.sh kills ngd with, at a chosen call
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends strace
       - run: rewrite/check-all.sh
 
   # Images made by the bundle's own mkfs.erofs: scripts/node/images.sh on both architectures, all of
@@ -138,7 +140,7 @@ jobs:
           workspaces: "rewrite -> ../../rewrite-target"
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: What the scripts need on the machine
-        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends busybox-static erofs-utils nftables jq file
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends busybox-static erofs-utils nftables jq file autoconf automake libtool pkg-config
       - name: gVisor, the release PLAN.md pins
         env:
           SHA512: ${{ matrix.gvisor }}
@@ -163,8 +165,12 @@ jobs:
         run: |
           cargo build --locked --release --example ng-standin -p ng-agent
           cp "$CARGO_TARGET_DIR/release/examples/ng-standin" "$RUNNER_TEMP/bin/"
+      - name: The bundle's mkfs.erofs, for the images that the agent has made
+        run: rewrite/bundle/mkfs-erofs.sh "$RUNNER_TEMP/bin/mkfs.erofs"
       - run: uname -r && sudo rewrite/scripts/node/skeleton.sh "$RUNNER_TEMP/bin"
       - run: sudo rewrite/scripts/node/isolate.sh "$RUNNER_TEMP/bin"
       - run: sudo rewrite/scripts/node/limits.sh "$RUNNER_TEMP/bin"
       - run: sudo rewrite/scripts/node/life.sh "$RUNNER_TEMP/bin"
       - run: sudo rewrite/scripts/node/net.sh "$RUNNER_TEMP/bin"
+      # Not as many instances as this machine takes: that is a run by hand.
+      - run: sudo MOST=24 rewrite/scripts/node/secrets.sh "$RUNNER_TEMP/bin"

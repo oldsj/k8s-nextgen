@@ -3,11 +3,12 @@
 // no nextgen command. Each case runs in fresh tenants of its own. See README.md for the
 // format.
 //
-//	conformance -addr http://127.0.0.1:PORT [-token-file FILE] [-token-cmd CMD] [-tags T,U] CASE.json...
+//	conformance -addr http://127.0.0.1:PORT [-token-file FILE] [-token-cmd CMD] [-first-build] [-tags T,U] CASE.json...
 //
 // The token is read from -token-file, or else from $NEXTGEN_TOKEN. -token-cmd names the
 // program that makes and removes a case's own tokens, the one step outside the API (README.md,
-// "Tokens"). -tags runs only the cases whose every tag is listed. It prints PASS or FAIL for
+// "Tokens"). -first-build says which build is asked, for the one step whose request the two take
+// in different forms (README.md, "The format"). -tags runs only the cases whose every tag is listed. It prints PASS or FAIL for
 // each case, with each figure that differed, and exits 1 when any case fails.
 package main
 
@@ -48,8 +49,9 @@ type Case struct {
 	Expect    Expect   `json:"expect"`
 }
 
-// Step is one request to the API, or one of three steps that send none: token makes a token
-// (the one step outside the API), remove_token removes one, and wait_ms waits.
+// Step is one request to the API; or secret, a request in the form of the build under test; or
+// one of three steps that send none: token makes a token (the one step outside the API),
+// remove_token removes one, and wait_ms waits.
 type Step struct {
 	Method      string            `json:"method"`
 	Path        string            `json:"path"`
@@ -63,6 +65,16 @@ type Step struct {
 	Token       *TokenSpec        `json:"token"`
 	RemoveToken string            `json:"remove_token"`
 	WaitMS      int               `json:"wait_ms"`
+	Secret      *SecretSpec       `json:"secret"`
+}
+
+// SecretSpec is a secret a case needs and nobody knows the values of: the control plane makes one
+// for each field of Generate. The first build is asked in another form than the platform
+// (-first-build), so the case names what it needs and the runner how it is asked for.
+type SecretSpec struct {
+	Tenant   string   `json:"tenant"`
+	Name     string   `json:"name"`
+	Generate []string `json:"generate"`
 }
 
 // TokenSpec is a token a case makes for a person of its own, named "{run}-NAME", with ROLE on
@@ -134,10 +146,14 @@ type client struct {
 	base  string
 	token string
 	http  *http.Client
+	// first says that the first build is asked: its secret/apply has another form.
+	first bool
 }
 
 // as is the client with another token.
-func (c *client) as(token string) *client { return &client{base: c.base, token: token, http: c.http} }
+func (c *client) as(token string) *client {
+	return &client{base: c.base, token: token, http: c.http, first: c.first}
+}
 
 type reply struct {
 	status int
@@ -189,13 +205,17 @@ func (c *client) do(method, path string, query map[string]string, body []byte) (
 var errorCode = regexp.MustCompile(`^error\[([A-Z][0-9]{4})\]`)
 
 // outcome reads a reply as accepted or refused, and the refusal's diagnosis codes. A plan
-// is refused when it lists rejections, though its status is 200. A refusal with no
-// rejections gives its code in a "code" field, or, in the first build, at the head of its
-// error's text, the one place it carries it.
+// is refused when it lists rejections, though its status is 200; the plan of a change of a
+// secret is under "plan" in its answer. A refusal with no rejections gives its code in a "code"
+// field, or, in the first build, at the head of its error's text, the one place it carries it.
 func outcome(r reply) (string, []string) {
 	var codes []string
 	if m, ok := r.body.(map[string]any); ok {
-		if rs, ok := m["rejections"].([]any); ok {
+		of := m
+		if plan, ok := m["plan"].(map[string]any); ok {
+			of = plan
+		}
+		if rs, ok := of["rejections"].([]any); ok {
 			for _, x := range rs {
 				if xm, ok := x.(map[string]any); ok {
 					if c, ok := xm["code"].(string); ok {
@@ -492,10 +512,37 @@ func (r *run) step(s Step) (reply, error) {
 	return rep, nil
 }
 
-// special runs a step that sends no request; it reports whether the step was one.
+// makeSecret makes the secret of one SecretSpec.
+func (r *run) makeSecret(x SecretSpec) error {
+	tenant, err := r.substString(x.Tenant)
+	if err != nil {
+		return err
+	}
+	if tenant == "" || x.Name == "" || len(x.Generate) == 0 {
+		return errors.New("a secret needs a tenant, a name and a field to generate")
+	}
+	query, body := map[string]string(nil), any(map[string]any{"tenant": tenant, "name": x.Name, "request_id": newID(), "generate": x.Generate})
+	if r.c.first {
+		query, body = map[string]string{"tenant": tenant, "name": x.Name}, map[string]any{"op": "set", "set": map[string]any{"generate": x.Generate}}
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	rep, err := r.c.do("POST", "/v1/secret/apply", query, raw)
+	if err != nil {
+		return err
+	}
+	if got, codes := outcome(rep); got != "accepted" {
+		return fmt.Errorf("secret %s: refused (status %d, codes %v)", x.Name, rep.status, codes)
+	}
+	return nil
+}
+
+// special runs a step that is not one request as written; it reports whether the step was one.
 func (r *run) special(s Step) (bool, error) {
 	n := 0
-	for _, set := range []bool{s.Token != nil, s.RemoveToken != "", s.WaitMS > 0} {
+	for _, set := range []bool{s.Token != nil, s.RemoveToken != "", s.WaitMS > 0, s.Secret != nil} {
 		if set {
 			n++
 		}
@@ -504,13 +551,15 @@ func (r *run) special(s Step) (bool, error) {
 		return false, nil
 	}
 	if n > 1 || s.Path != "" || len(s.Body) > 0 || s.As != "" || s.Save != "" {
-		return true, errors.New("a token, remove_token or wait_ms step is that alone")
+		return true, errors.New("a token, remove_token, wait_ms or secret step is that alone")
 	}
 	switch {
 	case s.Token != nil:
 		return true, r.makeToken(*s.Token)
 	case s.RemoveToken != "":
 		return true, r.removeToken(s.RemoveToken)
+	case s.Secret != nil:
+		return true, r.makeSecret(*s.Secret)
 	default:
 		time.Sleep(time.Duration(s.WaitMS) * time.Millisecond)
 		return true, nil
@@ -1056,6 +1105,7 @@ func main() {
 	addr := flag.String("addr", "", "the control plane's base address, http://IP:PORT")
 	tokenFile := flag.String("token-file", "", "a file holding the bearer token (default $NEXTGEN_TOKEN)")
 	tokenCmd := flag.String("token-cmd", "", "the program that makes and removes a case's tokens: CMD add PERSON ROLE TENANT EXPIRES, CMD remove TOKEN")
+	first := flag.Bool("first-build", false, "the first build is asked: a secret step takes its form of secret/apply")
 	tagList := flag.String("tags", "", "run only the cases whose every tag is in this comma-separated list")
 	flag.Parse()
 	token := os.Getenv("NEXTGEN_TOKEN")
@@ -1068,7 +1118,7 @@ func main() {
 		token = strings.TrimSpace(string(b))
 	}
 	if *addr == "" || token == "" || flag.NArg() == 0 {
-		fmt.Fprintln(os.Stderr, "usage: conformance -addr http://IP:PORT [-token-file FILE] [-token-cmd CMD] [-tags T,U] CASE.json...")
+		fmt.Fprintln(os.Stderr, "usage: conformance -addr http://IP:PORT [-token-file FILE] [-token-cmd CMD] [-first-build] [-tags T,U] CASE.json...")
 		os.Exit(2)
 	}
 	var want map[string]bool
@@ -1080,7 +1130,7 @@ func main() {
 			}
 		}
 	}
-	c := &client{base: strings.TrimSuffix(*addr, "/"), token: token, http: &http.Client{Timeout: 30 * time.Second}}
+	c := &client{base: strings.TrimSuffix(*addr, "/"), token: token, http: &http.Client{Timeout: 30 * time.Second}, first: *first}
 	var rb [3]byte
 	rand.Read(rb[:])
 	runTag := "c" + hex.EncodeToString(rb[:])

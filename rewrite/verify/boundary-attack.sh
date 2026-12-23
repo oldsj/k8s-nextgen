@@ -298,7 +298,7 @@ for tenant in ["root/pa", "root/pa/kid", "root/pb", "root/pb-nosuch", "root"]:
     for path in ["/v1/apply", "/v1/plan", "/v1/approve"]:
         same(f"G1 reader {path} on {tenant}: the plain 403", call(rex, "POST", path, body={"tenant": tenant, "changeset": cs}), want403)
     same(f"G1 reader secret set on {tenant}: the plain 403",
-         call(rex, "POST", "/v1/secret/apply", {"tenant": tenant, "name": "s"}, {"op": "set", "set": {"generate": ["password"]}}), want403)
+         call(rex, "POST", "/v1/secret/apply", body={"tenant": tenant, "name": "s", "request_id": str(uuid.uuid4()), "generate": ["password"]}), want403)
 g_del = call(rex, "POST", "/v1/apply", body={"tenant": "root/pa", "changeset": {"changes": [{"op": "delete", "kind": "workload", "name": "w"}]}})
 same("G2 reader delete of an object that exists: the plain 403", g_del, want403)
 g_ap = call(rex, "POST", "/v1/apply", body={"tenant": "root/pa", "approval": missing})

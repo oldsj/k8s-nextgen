@@ -50,7 +50,7 @@ pub(crate) fn spec(e: &Execution, at: &Place) -> Value {
                        "uidMappings": mapped, "gidMappings": mapped})
             }
             Mount::File { to, .. } => to_read(&format!("m{n}"), &at.file(n), to),
-            Mount::Secret { to, .. } => to_read(&format!("m{n}"), &at.secret(n), to),
+            Mount::Secrets(_) => to_read(&format!("m{n}"), &at.secrets(), m.to()),
             Mount::Memory { to, most, owner, mode } => {
                 let options = [format!("mode={mode:04o}"), format!("size={most}"), format!("uid={}", owner.uid.get()), format!("gid={}", owner.gid.get())];
                 let options: Vec<&str> = ["nosuid", "nodev"].into_iter().chain(options.iter().map(String::as_str)).collect();

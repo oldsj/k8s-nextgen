@@ -1,7 +1,7 @@
 //! The admission turn: a changeset evaluated into a proposal at one read point and committed;
 //! a plan as the same with no commit; an approval as an evaluation kept for later; request IDs;
-//! the bootstrap and finalize entries; enrolment; controllers' decisions; `secret set` in its
-//! smallest form.
+//! the bootstrap and finalize entries; enrolment; controllers' decisions; and changes of secrets,
+//! by the names of their fields and never a value (`secrets.rs`).
 //!
 //! A write takes the request's bearer token, never an actor: the token is checked against the
 //! server's credentials, the one `Auth` admission enrols and makes its reads with
@@ -28,6 +28,7 @@ mod hands;
 mod ledger;
 mod quota;
 mod release;
+mod secrets;
 mod shapes;
 
 pub use decide::{Decision, DecisionRow, Refused};
@@ -35,6 +36,7 @@ pub use hands::Hand;
 // A crate that holds a controller may not name the crate that has it.
 pub use ng_authz::rev_text;
 pub use release::actor_name;
+pub use secrets::{Field, Made, Sealer, SecretAsk, Vault};
 use enrol::tombstone;
 use eval::{Changeset, Evaluation, Ids, Who};
 use ledger::{Ledger, Seen, always_admitted, budget_field};
@@ -51,7 +53,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::io::Read;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 type Fut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -124,14 +126,6 @@ struct Input {
     for_person: Option<String>,
 }
 
-/// `secret set` in its smallest form: the secret's name and the names of the fields it holds.
-/// No value is made or kept in this slice.
-#[derive(Clone, Debug)]
-struct SecretSet {
-    name: String,
-    keys: Vec<String>,
-}
-
 /// When enrolment last ran: the credential file's generation, and, while a line waits for its
 /// tenant, the index it was tried at.
 #[derive(Default)]
@@ -157,11 +151,11 @@ impl Mode {
     }
 }
 
-/// What a turn's evaluation ends in: an answer, or a proposal to commit and the reply it gets
-/// once applied (without its index, which the commit gives).
+/// What a turn's evaluation ends in: an answer, or a proposal to commit, the reply it gets once
+/// applied (without its index, which the commit gives), and what becomes of secrets' values.
 enum Step {
     Answer(Reply),
-    Commit { proposal: Box<Proposal>, reply: Json },
+    Commit { proposal: Box<Proposal>, reply: Json, values: secrets::After },
 }
 
 struct Inner {
@@ -176,6 +170,7 @@ struct Inner {
     /// Held by the one request that enrols; those that find it held wait, and then find it done.
     enrolling: tokio::sync::Mutex<()>,
     requests: Requests,
+    vault: OnceLock<Arc<dyn Vault>>,
 }
 
 /// Where a turn finds a request ID it has seen: the store's record of the entry that carried it,
@@ -297,11 +292,26 @@ impl Admission {
                 enrolled: std::sync::Mutex::new(Enrolled::default()),
                 enrolling: tokio::sync::Mutex::new(()),
                 requests: Requests::default(),
+                vault: OnceLock::new(),
             }),
         };
         a.carry_forward().await?;
         a.enrol().await.map_err(|(_, j)| format!("enrolment: {j}"))?;
         Ok(a)
+    }
+
+    /// Gives admission who keeps the values of secrets, once, before the first request. Values that
+    /// the store has recorded as destroyed go now. Without one, no secret has a value and none is
+    /// written.
+    pub async fn keep_values(&self, vault: Arc<dyn Vault>) -> Result<(), String> {
+        loop {
+            match self.evaluate(|r, _| secrets::sweep(&Catalog::open(r)?, &*vault)).await {
+                Ok(Some(done)) => break done?,
+                Ok(None) => {}
+                Err(e) => return Err(format!("the store: {e:?}")),
+            }
+        }
+        self.inner.vault.set(vault).map_err(|_| "admission has its values already".to_owned())
     }
 
     /// What this release would do to a store at a read point, one line for each thing it brings,
@@ -467,44 +477,38 @@ impl Admission {
     /// Each write takes the request's bearer token, checked against the server's credentials,
     /// never an actor the caller made.
     pub async fn apply(&self, token: &str, body: &[u8]) -> Reply {
-        let Some(who) = self.inner.auth.check(token) else { return unknown_token() };
-        self.turn(Mode::Apply, &who, body, None).await
+        self.write(Mode::Apply, token, body).await
     }
 
     pub async fn plan(&self, token: &str, body: &[u8]) -> Reply {
-        let Some(who) = self.inner.auth.check(token) else { return unknown_token() };
-        self.turn(Mode::Plan, &who, body, None).await
+        self.write(Mode::Plan, token, body).await
     }
 
     pub async fn approve(&self, token: &str, body: &[u8]) -> Reply {
-        let Some(who) = self.inner.auth.check(token) else { return unknown_token() };
-        self.turn(Mode::Approve, &who, body, None).await
+        self.write(Mode::Approve, token, body).await
     }
 
-    /// `secret set` in its smallest form: `{"op": "set", "set": {"generate": [names]}}` writes
-    /// the secret object `name` in `tenant` with those field names and its next version. The
-    /// values are neither made nor kept in this slice.
-    pub async fn secret_apply(&self, token: &str, tenant: &str, name: &str, body: &[u8]) -> Reply {
+    async fn write(&self, mode: Mode, token: &str, body: &[u8]) -> Reply {
         let Some(who) = self.inner.auth.check(token) else { return unknown_token() };
-        let doc: Json = match serde_json::from_slice(body) {
-            Ok(d) => d,
-            Err(e) => return bad(&format!("the request body: {e}")),
-        };
-        if doc["op"] != "set" {
-            return refusal(501, "A0501", "only the op set is built in this release");
+        match serde_json::from_slice(body) {
+            Ok(input) => self.turn(mode, &who, input, None).await,
+            Err(e) => bad(&format!("the request body: {e}")),
         }
-        let mut keys: Vec<String> = doc["set"]["generate"].as_array().map(|a| a.iter().filter_map(|k| k.as_str().map(str::to_owned)).collect()).unwrap_or_default();
-        keys.sort();
-        keys.dedup();
-        let input = serde_json::to_vec(&json!({"tenant": tenant})).unwrap_or_default();
-        self.turn(Mode::Apply, &who, &input, Some(SecretSet { name: name.to_owned(), keys })).await
     }
 
-    async fn turn(&self, mode: Mode, who: &Actor, body: &[u8], secret: Option<SecretSet>) -> Reply {
-        let input: Input = match serde_json::from_slice(body) {
-            Ok(i) => i,
-            Err(e) => return bad(&format!("the request body: {e}")),
-        };
+    /// Makes a version of a secret and moves what reads it, moves it alone, or destroys a version;
+    /// or, for a plan, says what that would do. The values are sealed in the turn, once it is judged
+    /// and before its entry is written, so a version the store names is always there.
+    pub async fn secret(&self, token: &str, ask: &SecretAsk<'_>, plan: bool) -> Reply {
+        let Some(who) = self.inner.auth.check(token) else { return unknown_token() };
+        if self.inner.vault.get().is_none() {
+            return fault("no values are kept here");
+        }
+        let input = Input { tenant: ask.tenant.clone(), request_id: Some(ask.request_id.clone()), changeset: None, approval: None, for_person: None };
+        self.turn(if plan { Mode::Plan } else { Mode::Apply }, &who, input, Some(ask)).await
+    }
+
+    async fn turn(&self, mode: Mode, who: &Actor, input: Input, secret: Option<&SecretAsk<'_>>) -> Reply {
         if input.tenant.split('/').count() > MAX_TENANT_DEPTH + 1 {
             return bad(&format!("the tenant's path has more than {MAX_TENANT_DEPTH} names below the root"));
         }
@@ -514,9 +518,20 @@ impl Admission {
         };
         // The token again, inside the turn: one removed while its request waited writes nothing.
         let Some(who) = self.inner.auth.again(who) else { return unknown_token() };
+        let vault = self.inner.vault.get().map_or(&secrets::NoVault as &dyn Vault, |v| &**v);
+        // A value whose entry was not written, by the store's own answer, goes at once: no version of
+        // the store will ever name it. One whose entry has an unknown fate stays, as after a kill.
+        let take_back = |made: Option<&Made>| {
+            if let Some(made) = made
+                && let Err(e) = tokio::task::block_in_place(|| vault.unwritten(made))
+            {
+                eprintln!("ng-admission: a value that no entry names is still there: {e}");
+            }
+        };
+        let mut unwritten = None;
         for _ in 0..TRIES {
             let step = self.evaluate(|r, (ms, run)| {
-                let at = Turn { mode, given: &given, input: &input, secret: secret.as_ref(), actor: &who, auth: &self.inner.auth, seed: &self.inner.seed, ms, run, requests: &self.inner.requests };
+                let at = Turn { mode, given: &given, input: &input, secret, vault, unwritten: unwritten.as_ref(), actor: &who, auth: &self.inner.auth, seed: &self.inner.seed, ms, run, requests: &self.inner.requests };
                 evaluate_turn(&at, r, &self.inner.ledger)
             });
             let step = match step.await {
@@ -525,17 +540,36 @@ impl Admission {
                 Ok(None) => continue,
                 Err(e) => return store_fault(&e),
             };
-            let (proposal, mut reply) = match step {
+            let (proposal, mut reply, values) = match step {
                 Step::Answer(r) => return r,
-                Step::Commit { proposal, reply } => (proposal, reply),
+                Step::Commit { proposal, reply, values } => (proposal, reply, values),
             };
+            // Before the entry: a kill between the two leaves a value that no entry names.
+            if let (Some(made), Some(ask)) = (&values.made, secret)
+                && let Err(e) = tokio::task::block_in_place(|| ask.sealer.seal(made))
+            {
+                return fault(&format!("the version could not be sealed, and nothing was changed: {e}"));
+            }
             #[cfg(feature = "break-requests")]
             let req = proposal.request.clone();
             let committed = match self.inner.engine.commit(*proposal).await {
                 Ok(c) => c,
-                Err(StoreError::TooLarge) => return one_refusal("P0603", "", "its entry would be larger than one may be: write it in parts".into()),
-                Err(e) => return store_fault(&e),
+                Err(StoreError::TooLarge) => {
+                    take_back(values.made.as_ref());
+                    return one_refusal("P0603", "", "its entry would be larger than one may be: write it in parts".into());
+                }
+                Err(e @ StoreError::NotLeader { .. }) => {
+                    take_back(values.made.as_ref());
+                    return store_fault(&e);
+                }
+                // It may be in the log, and commit yet.
+                Err(e @ (StoreError::Unknown | StoreError::NotYet | StoreError::Busy | StoreError::Stopped | StoreError::Engine(_))) => return store_fault(&e),
             };
+            // Every verdict but `Applied` is of an entry that changed nothing. `Replayed` is too: what
+            // the store has is another entry of the same request, with a version of its own.
+            if committed.verdict != Verdict::Applied {
+                take_back(values.made.as_ref());
+            }
             match committed.verdict {
                 Verdict::Applied => {
                     #[cfg(feature = "break-requests")]
@@ -543,10 +577,17 @@ impl Admission {
                     if let Json::Object(m) = &mut reply {
                         m.insert("index".into(), json!(ix(committed.index)));
                     }
+                    if let Some(made) = &values.made {
+                        vault.recorded(made.secret, made.version);
+                    }
+                    let gone = |(id, n): &(Id, Option<u64>)| vault.remove(*id, *n).err();
+                    if let Some(e) = tokio::task::block_in_place(|| values.gone.iter().find_map(gone)) {
+                        return fault(&format!("the store has recorded it at index {}, and a value is still there: {e}. The next start tries again", ix(committed.index)));
+                    }
                     return (200, reply);
                 }
                 // The store moved, or a request landed between the read and the commit: evaluate again.
-                Verdict::FailedStale | Verdict::Replayed => continue,
+                Verdict::FailedStale | Verdict::Replayed => unwritten = values.made,
                 Verdict::FailedRequest => return one_refusal("P0701", "", "the request ID was used for another request".into()),
                 Verdict::FailedPrev | Verdict::FailedIdentity | Verdict::FailedName | Verdict::FailedHeld => {
                     return fault(&format!("the store failed the entry at index {}: {:?}", committed.index.0, committed.verdict));
@@ -563,7 +604,10 @@ struct Turn<'t> {
     /// Its turn in the queue, which it tells of the tenant it finds.
     given: &'t ng_authz::Turn,
     input: &'t Input,
-    secret: Option<&'t SecretSet>,
+    secret: Option<&'t SecretAsk<'t>>,
+    vault: &'t dyn Vault,
+    /// What it sealed at its last try, whose entry was not written.
+    unwritten: Option<&'t Made>,
     actor: &'t Actor,
     auth: &'t Auth,
     seed: &'t Seed,
@@ -600,22 +644,10 @@ fn was_there(c: &Catalog<'_>, id: Id, at: Index) -> Result<bool, String> {
     }
 }
 
-/// The changeset `secret set` stands for: the secret object with its field names and its next
-/// version.
-fn secret_changeset(c: &Catalog<'_>, tenant: Id, s: &SecretSet) -> Result<Json, String> {
-    let sk = c.kind_row(c.root, "secret")?.ok_or("there is no secret kind")?;
-    let def = c.def(&sk)?;
-    let version = match c.find(tenant, sk.id, &s.name)? {
-        Some(row) => Catalog::values(&def, &row)
-            .into_iter()
-            .find(|(_, n, _)| n == "version")
-            .map_or(0, |(_, _, v)| match v {
-                Value::Int(n) => n,
-                Value::Absent | Value::Str(_) | Value::Bool(_) | Value::List(_) | Value::Map(_) | Value::Record(_) => 0,
-            }),
-        None => 0,
-    };
-    Ok(json!({"changes": [{"op": "put", "kind": "secret", "name": s.name, "fields": {"version": version + 1, "keys": s.keys}}]}))
+/// A plan as it is answered.
+fn plan_of(ev: &Evaluation, rejections: Vec<Json>, at: Index, diff_hash: &str) -> Json {
+    let plan = json!({"read_at": ix(at), "objects": ev.plan_objects, "references": ev.references, "rejections": rejections, "diff_hash": diff_hash});
+    warned(plan, &ev.warnings)
 }
 
 /// One turn's evaluation at one read point. Blocking: it reads the store.
@@ -656,7 +688,7 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
         && let Some(rid) = &input.request_id
     {
         let Some(id) = parse_id(rid) else { return Ok(Step::Answer(bad(&format!("request_id {rid:?} is not an identity")))) };
-        let want = content(mode, input);
+        let want = t.secret.map_or_else(|| content(mode, input), |ask| Hash(ask.content));
         if let Some(row) = t.requests.find(r, actor, id)? {
             if row.content != want {
                 return Ok(Step::Answer(one_refusal("P0701", "", format!("the request ID {rid} was used for another request"))));
@@ -675,8 +707,9 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
     // made for a named person is applied by that person only, and each is applied once: the entry
     // that applies it retires it.
     let mut approved = None;
-    let cs_json = match (&input.approval, &input.changeset, mode, t.secret) {
-        (_, _, _, Some(s)) => secret_changeset(&c, tenant, s)?,
+    let planned = t.secret.map(|ask| secrets::plan(&c, t.vault, tenant, ask, t.actor, t.ms, t.unwritten)).transpose()?;
+    let cs_json = match (&input.approval, &input.changeset, mode, &planned) {
+        (_, _, _, Some(p)) => p.changeset.clone(),
         (Some(a), None, Mode::Apply, None) => {
             let ap = parse_id(a).map(|id| c.get(id)).transpose()?.flatten();
             let apk = c.kind_row(c.root, "approval")?.ok_or("there is no approval kind")?;
@@ -728,18 +761,13 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
         Err(e) => return Ok(Step::Answer(bad(&format!("the changeset: {e}")))),
     };
     let mut ids = Fresh { ms: t.ms };
-    let who = Who { actor: writer, sight: &sight, release, secret_set: t.secret.is_some(), older: approved.is_none() && mode != Mode::Approve };
+    let who = Who { actor: writer, sight: &sight, release, secret: planned.as_ref(), vault: t.vault, older: approved.is_none() && mode != Mode::Approve };
     let ev: Evaluation = eval::evaluate(&c, seed, tenant, &who, &ledger, &cs, &mut ids)?;
     let diff_hash = canon::hash_text(&ev.diff);
     if mode == Mode::Plan {
         let rejections: Vec<Json> = ev.rejections.iter().map(eval::Rejection::json).collect();
-        return Ok(Step::Answer((
-            200,
-            warned(
-                json!({"read_at": ix(point.index), "objects": ev.plan_objects, "references": ev.references, "rejections": rejections, "diff_hash": diff_hash}),
-                &ev.warnings,
-            ),
-        )));
+        let plan = plan_of(&ev, rejections, point.index, &diff_hash);
+        return Ok(Step::Answer((200, if let Some(p) = planned { p.answer(plan) } else { plan })));
     }
     if !ev.rejections.is_empty() {
         return Ok(Step::Answer(refused(&ev.rejections)));
@@ -749,8 +777,16 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
     {
         return Ok(Step::Answer(one_refusal("P0702", "", "the changeset no longer makes the diff that was approved".into())));
     }
+    // Rejections aside, an answer to a change of a secret holds its plan.
+    let answered = planned.as_ref().map(|p| p.answer(plan_of(&ev, Vec::new(), point.index, &diff_hash)));
     if mode == Mode::Apply && ev.unchanged() {
-        let reply = json!({"index": ix(point.index), "objects": [], "outcomes": 0, "unchanged": true});
+        let reply = match answered {
+            Some(mut reply) => {
+                reply["index"] = json!(ix(point.index));
+                return Ok(Step::Answer((200, reply)));
+            }
+            None => json!({"index": ix(point.index), "objects": [], "outcomes": 0, "unchanged": true}),
+        };
         return Ok(Step::Answer((200, warned(reply, &ev.warnings))));
     }
 
@@ -826,7 +862,7 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
                 rows: vec![row],
                 refs: Vec::new(),
             };
-            Ok(Step::Commit { proposal: Box::new(proposal), reply })
+            Ok(Step::Commit { proposal: Box::new(proposal), reply, values: secrets::After::default() })
         }
         Mode::Apply => {
             let cs_id = ids.fresh();
@@ -837,7 +873,10 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
             if ev.rewritten > 0 {
                 m.insert("rewritten".into(), json!(ev.rewritten));
             }
-            let reply = warned(Json::Object(m), &ev.warnings);
+            let reply = answered.unwrap_or_else(|| warned(Json::Object(m), &ev.warnings));
+            let secret = c.kind_row(c.root, secrets::KIND)?.ok_or("there is no secret kind")?.id;
+            let mut values = planned.map_or_else(secrets::After::default, |p| p.after(tenant, &ev.rows, secret));
+            values.gone.extend(ev.rows.iter().filter(|r| r.kind == secret && r.op == Op::Tombstone).map(|r| (r.id, None)));
             let mut rows = ev.rows;
             rows.extend(approved.map(|(_, ap)| tombstone(&ap, ap.writer)));
             let proposal = Proposal {
@@ -850,7 +889,7 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
                 rows,
                 refs: ev.refs,
             };
-            Ok(Step::Commit { proposal: Box::new(proposal), reply })
+            Ok(Step::Commit { proposal: Box::new(proposal), reply, values })
         }
         Mode::Plan => Err("a plan is not committed".into()),
     }

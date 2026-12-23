@@ -206,6 +206,7 @@ fn asks_for_all(plain: Instance) -> Instance {
     let secret = |field: Option<&str>, to| SecretAt { secret: id(6), version: 2, field: field.map(Into::into), to };
     Instance {
         id: id(27),
+        login: Some(RegistryLogin { user: "robot".into(), secret: id(6), version: 2, field: "password".into() }),
         ports: vec![Port { port: port(5432), ipv4: true }],
         scratch: vec!["/var/cache/page".into()],
         mounts: vec![MountAt { volume: id(5), path: "/data".into() }],
@@ -233,6 +234,7 @@ pub fn items() -> Vec<Item> {
             workload: id(28),
             generation: 3,
             image,
+            login: None,
             command: vec!["sh".into(), "-c".into(), "echo caf\u{e9} \u{1f600}".into()],
             env: vec![Variable { name: "A".into(), value: "tab\there".into() }],
             user,

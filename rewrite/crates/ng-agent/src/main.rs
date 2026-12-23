@@ -157,9 +157,12 @@ fn run() -> Result<ExitCode, String> {
     // It holds secrets and the node's key: no core file, and no other process reads its memory.
     set_dumpable_behavior(DumpableBehavior::NotDumpable).map_err(|e| format!("closing its memory to others: {e}"))?;
     let fault = |e| format!("{e:?}");
-    ng_sandbox::make_folders(&dirs).map_err(fault)?;
+    ng_sandbox::make_folders(&dirs, facts::memory()?.offered).map_err(fault)?;
     let only = only_one(&dirs.state)?;
-    let features: &[&str] = if cfg!(feature = "break-adopt") { &["break-adopt"] } else { &[] };
+    let features: Vec<&str> = [("break-adopt", cfg!(feature = "break-adopt")), ("break-right", cfg!(feature = "break-right"))]
+        .into_iter()
+        .filter_map(|(name, on)| on.then_some(name))
+        .collect();
     let identity = Identity::open(&dirs.state, join.as_deref())?;
     println!("ng-agent: node {} of {}, features {features:?}", identity.node(), identity.server());
     let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").map_err(|e| format!("the machine's boot: {e}"))?;

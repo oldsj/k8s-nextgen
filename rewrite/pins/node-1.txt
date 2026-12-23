@@ -189,6 +189,7 @@ Instance {
   workload: 16 bytes in hex
   generation: u64
   image: Image
+  login: RegistryLogin or null
   command: [text]
   env: [Variable]
   user: User or null
@@ -365,6 +366,13 @@ Refusal one of
     retry_ms: u32
   Replaced
   Removed
+
+RegistryLogin {
+  user: text
+  secret: 16 bytes in hex
+  version: u64
+  field: text
+}
 
 Report {
   session: SessionNo

@@ -490,6 +490,17 @@ fn paged<T, K: Ord + Clone>(mut items: Vec<(K, T)>, page: &Page, key: impl Fn(&K
     Paged { items: out, next: if more { last } else { None } }
 }
 
+fn refs_page(rows: impl Iterator<Item = RefRow>, page: &Page) -> Paged<RefRow> {
+    let items: Vec<((u8, Id, u32, u32), RefRow)> = rows.map(|r| ((obligation_byte(r.r.obligation), r.from, r.field.0, r.r.pos), r)).collect();
+    paged(items, page, |k| {
+        let mut v = vec![k.0];
+        v.extend_from_slice(&k.1.0);
+        v.extend_from_slice(&k.2.to_be_bytes());
+        v.extend_from_slice(&k.3.to_be_bytes());
+        v
+    })
+}
+
 fn name_key(k: &(String, Id)) -> Vec<u8> {
     let mut v = k.0.as_bytes().to_vec();
     v.push(0);
@@ -579,16 +590,13 @@ impl Reader for MemReader {
 
     fn refs_to(&self, target: Id, page: Page) -> Result<Paged<RefRow>, ReadError> {
         let st = self.st();
-        let rows = self.held(&st, st.referrers(target)).filter(|r| r.r.target == Some(target));
-        let items: Vec<((u8, Id, u32, u32), RefRow)> =
-            rows.map(|r| ((obligation_byte(r.r.obligation), r.from, r.field.0, r.r.pos), r)).collect();
-        Ok(paged(items, &page, |k| {
-            let mut v = vec![k.0];
-            v.extend_from_slice(&k.1.0);
-            v.extend_from_slice(&k.2.to_be_bytes());
-            v.extend_from_slice(&k.3.to_be_bytes());
-            v
-        }))
+        Ok(refs_page(self.held(&st, st.referrers(target)).filter(|r| r.r.target == Some(target)), &page))
+    }
+
+    fn waiting(&self, tenant: Id, kind: Id, name: &str, page: Page) -> Result<Paged<RefRow>, ReadError> {
+        let st = self.st();
+        let named = st.refs_named.get(&(tenant, kind, name.to_owned())).into_iter().flatten();
+        Ok(refs_page(self.held(&st, named.map(|i| &st.refs[*i])).filter(|r| r.r.target.is_none()), &page))
     }
 
     fn request(&self, actor: Id, id: Id) -> Result<Option<RequestRow>, ReadError> {

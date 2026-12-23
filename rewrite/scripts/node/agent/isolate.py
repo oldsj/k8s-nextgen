@@ -109,11 +109,11 @@ def main():
     secret = lambda name, to, field="password": {"secret": identity("secret " + name), "version": 1, "field": field, "to": to}
     at = lambda path, mode=0o400, owner=None: {"File": {"path": path, "mode": mode, "owner": owner}}
     page = ["/bin/sh", "-c", "echo started; exec httpd -f -p [::]:8080 -h /www"]
-    node.put("neighbor", image, page, ports=[8080], secrets=[secret("other", at("/run/secret"))],
+    node.put("neighbor", image, page, ports=[8080], secrets=[secret("other", at("/run/secrets/secret"))],
              files=[node.file("/etc/neighbor", b"the neighbor's\n")])
     node.put("one", image, page, ports=[8080], scratch=["/scratch"], user={"uid": 1000, "gid": 1000},
              files=[node.file("/etc/app.conf", b"declared\n"), node.file("/etc/root.conf", b"root's\n", 0o600, 0)],
-             secrets=[secret("db", {"Variable": "PASSWORD"}), secret("db", at("/run/one")), secret("db", at("/run/root", 0o400, 0)), secret("db", at("/run/whole", 0o440), None)])
+             secrets=[secret("db", {"Variable": "PASSWORD"}), secret("db", at("/run/secrets/one")), secret("db", at("/run/secrets/root", 0o400, 0)), secret("db", at("/run/secrets/whole", 0o440), None)])
     node.set()
     one = node.until("the first instance does not answer", lambda: node.ready("one"))
     neighbor = node.until("the neighbor does not answer", lambda: node.ready("neighbor"))
@@ -157,15 +157,15 @@ def main():
         ("a port of the node on its link", "echo | nc -w 2 fe80::1%eth0 27805"),
         ("a port of the node on IPv4", f"echo | nc -w 2 {ipv4} 27805"),
         ("the world outside", "echo | nc -w 2 1.1.1.1 53"),
-        ("another owner for its secret", "chown 1000 /run/root"),
+        ("another owner for its secret", "chown 1000 /run/secrets/root"),
         ("a declared file changed", "echo x >>/etc/app.conf || rm /etc/app.conf || mv /etc/app.conf /etc/a"),
-        ("its secret changed", "echo x >>/run/one || rm /run/one"),
+        ("its secret changed", "echo x >>/run/secrets/one || rm /run/secrets/one"),
         ("its hosts file changed by name", "rm /etc/hosts || mv /etc/hosts /etc/h || ln -sf /etc/shadow /etc/hosts"),
         ("a ping, which needs a raw socket", "ping -c1 -W1 ::1"),
     ]
     not_root = [
         ("root by a set-user program of the image", '[ "$(suid-busybox id -u)" = 0 ]'),
-        ("root's secret", "cat /run/root"),
+        ("root's secret", "cat /run/secrets/root"),
         ("root's declared file", "cat /etc/root.conf"),
         ("a file of the image changed", "echo x >>/www/index.html"),
     ]
@@ -214,9 +214,9 @@ def main():
 
     print("5. secrets and declared files")
     ok.equal("the variable", inside(one, 1000, "/bin/sh", "-c", "tr '\\0' '\\n' </proc/1/environ | grep ^PASSWORD=")[0], "PASSWORD=" + password)
-    ok.equal("the file, as its user", inside(one, 1000, "/bin/cat", "/run/one")[0], password)
-    ok.equal("the whole secret", inside(one, 1000, "/bin/sh", "-c", "cd /run/whole; cat password user")[0], password + "someone")
-    ok.equal("owners and modes", inside(one, 1000, "/bin/stat", "-c", "%u:%g %a", "/run/one", "/run/root", "/etc/app.conf", "/etc/root.conf", "/scratch")[0].split("\n"),
+    ok.equal("the file, as its user", inside(one, 1000, "/bin/cat", "/run/secrets/one")[0], password)
+    ok.equal("the whole secret", inside(one, 1000, "/bin/sh", "-c", "cd /run/secrets/whole; cat password user")[0], password + "someone")
+    ok.equal("owners and modes", inside(one, 1000, "/bin/stat", "-c", "%u:%g %a", "/run/secrets/one", "/run/secrets/root", "/etc/app.conf", "/etc/root.conf", "/scratch")[0].split("\n"),
              ["1000:1000 400", "0:1000 400", "1000:1000 644", "0:1000 600", "1000:1000 755"])
     ok.equal("the declared file", inside(one, 1000, "/bin/cat", "/etc/app.conf")[0], "declared")
     ok.is_so("the scratch folder is the user's", inside(one, 1000, "/bin/sh", "-c", "echo x >/scratch/x")[1])
@@ -237,8 +237,8 @@ def main():
 
     print("   what cannot be put in place says why")
     node.put("wrong file", image, page, files=[node.file("/etc/a", b"one thing", served=b"other one")])
-    node.put("no secret", image, page, secrets=[secret("db", at("/run/x")) | {"version": 7}])
-    node.put("user", image, page, user={"uid": 70000, "gid": 70000}, secrets=[secret("db", at("/run/x"))])
+    node.put("no secret", image, page, secrets=[secret("db", at("/run/secrets/x")) | {"version": 7}])
+    node.put("user", image, page, user={"uid": 70000, "gid": 70000}, secrets=[secret("db", at("/run/secrets/x"))])
     node.put("high user", image, page, user={"uid": 70000, "gid": 70000}, ports=[8080])
     node.set()
     for name, reason in {"wrong file": {"FileDigest": {"path": "/etc/a"}}, "no secret": {"SecretMissing": {"secret": identity("secret db"), "version": 7}},

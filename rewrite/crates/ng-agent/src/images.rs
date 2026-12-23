@@ -6,6 +6,13 @@
 //! one answer of a bounded size and one file. It names neither: were a hostile image to take it over,
 //! the only image it could make another of is that one.
 //!
+//! **Who may run an image that is here.** The file is shared by digest, the right to it is not.
+//! `DIGEST.rights` has each repository and login that was shown to give it here. An instance with one
+//! of those starts at once, also while the registry is away. For any other its own login asks the
+//! registry for the one document with that digest: given it, the right is on the list; refused it, the
+//! fault is the one it would be were the image not here. A right goes when no instance of the set has
+//! its login any more, so one shown by a password holds no longer than that password's version.
+//!
 //! **Which image goes.** One goes only when the disk has less room than asked for, or less than a
 //! tenth of it: first the one that was used longest ago. None goes that an execution here was
 //! started from or is about to be, or that the set in force names. With nothing left to remove, half
@@ -13,14 +20,16 @@
 //! executions keep to as well, and under which every fetcher is ended.
 
 use crate::confined::{Confined, fetcher, folder, remove};
+use crate::identity::sha256;
 use crate::wake::Waker;
 use ng_model::Hash;
 use ng_nodeproto::frame::{Decoder, MAX_FRAME, decode, encode};
-use ng_nodeproto::local::{Built, FromFetch, ToFetch};
-use ng_nodeproto::v1::{Arch, At, Fault, Image, Reason, Room};
+use ng_nodeproto::local::{Built, FromFetch, Login, ToFetch};
+use ng_nodeproto::v1::{Arch, At, Fault, Image, Reason, RegistryLogin, Room};
 use ng_sandbox::{Dirs, Disk, group};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{CWD, Mode, OFlags, openat};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
@@ -48,6 +57,33 @@ const STEP_WITHIN: Duration = Duration::from_secs(3600);
 /// trusted to keep to its order.
 const LOOK: Duration = Duration::from_millis(100);
 
+/// What of one image's rights the set no longer names, once there are so many, goes for a new one.
+const RIGHTS: usize = 64;
+/// The largest document that `ng-fetch` takes from a registry.
+const DOCUMENT: u64 = 4 << 20;
+
+/// An image as an instance asks for it. The login is part of it, so nobody waits on another's right.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Ask {
+    pub image: Image,
+    pub login: Option<RegistryLogin>,
+}
+
+/// What was shown to give an image: a repository, its registry in it, and a login or none. The login is
+/// a user and which version of which secret the password is.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Right {
+    repository: String,
+    login: Option<RegistryLogin>,
+}
+
+impl Ask {
+    fn right(&self) -> Right {
+        let Image::Oci { repository, .. } = &self.image;
+        Right { repository: repository.clone(), login: self.login.clone() }
+    }
+}
+
 /// An image that is here, and stays for as long as this does.
 #[derive(Clone)]
 pub struct Ready {
@@ -73,12 +109,14 @@ struct Unused {
 struct Inner {
     /// By manifest, which is what an execution's record has.
     held: BTreeMap<Hash, Weak<()>>,
-    /// The digests the set in force names.
-    named: BTreeSet<Hash>,
-    /// Images on their way, with those that wait for them: one fetch for all.
-    coming: Vec<(Image, Vec<Waiter>)>,
-    /// Those of them that no thread has taken yet, oldest first.
-    queue: Vec<Image>,
+    /// The images the set in force names.
+    named: Vec<Ask>,
+    /// By an image's words, as `DIGEST.rights` beside them has it. One with no entry was not read yet.
+    rights: BTreeMap<PathBuf, Vec<Right>>,
+    /// Images on their way, with those that wait for them: one fetch for all who ask the same.
+    coming: Vec<(Ask, Vec<Waiter>)>,
+    /// Those of them that no thread has taken yet, oldest first, each with its password.
+    queue: Vec<(Ask, Option<Login>)>,
     /// Which places for a fetcher are taken.
     busy: [bool; AT_ONCE],
 }
@@ -116,12 +154,14 @@ impl Images {
         images.end()?;
         for entry in fs::read_dir(&images.folder)? {
             let path = entry?.path();
+            let words = path.with_extension("json");
             let gone = if path.is_dir() {
                 remove(&path)
-            } else if !path.with_extension("json").exists() {
+            } else if !words.exists() {
                 // Its words come after the file itself.
                 fs::remove_file(&path)
             } else {
+                Self::rights(&mut images.lock().rights, &words);
                 Ok(())
             };
             // What stays takes room and is no image. It stops no agent.
@@ -155,9 +195,55 @@ impl Images {
         fs::metadata(self.file(digest)).is_ok_and(|m| m.len() == built.bytes).then_some(built)
     }
 
-    /// The digests that the set in force names.
-    pub fn name(&self, digests: BTreeSet<Hash>) {
-        self.lock().named = digests;
+    /// The images that the set in force names. A right by a login that is not among them goes.
+    pub fn name(&self, asks: Vec<Ask>) {
+        let mut inner = self.lock();
+        for (words, rights) in &mut inner.rights {
+            let before = rights.len();
+            rights.retain(|r| r.login.is_none() || asks.iter().any(|a| a.login == r.login));
+            if rights.len() != before {
+                self.write_rights(words, rights);
+            }
+        }
+        inner.named = asks;
+    }
+
+    /// The rights to one image, from the disk the first time. A list that cannot be read shows none.
+    fn rights<'a>(all: &'a mut BTreeMap<PathBuf, Vec<Right>>, words: &Path) -> &'a mut Vec<Right> {
+        let read = || fs::read(words.with_extension("rights")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        all.entry(words.to_owned()).or_insert_with(|| read().unwrap_or_default())
+    }
+
+    /// Whether this image may be run with no request to its registry.
+    fn may(inner: &mut Inner, words: &Path, ask: &Ask) -> bool {
+        cfg!(feature = "break-right") || Self::rights(&mut inner.rights, words).contains(&ask.right())
+    }
+
+    fn shown(&self, inner: &mut Inner, words: &Path, ask: &Ask) {
+        let Inner { named, rights, .. } = inner;
+        let rights = Self::rights(rights, words);
+        if rights.contains(&ask.right()) {
+            return;
+        }
+        if rights.len() >= RIGHTS {
+            rights.retain(|r| named.iter().any(|a| a.right() == *r));
+        }
+        rights.push(ask.right());
+        self.write_rights(words, rights);
+    }
+
+    /// A list that is not on the disk is asked for again by the next agent, and holds for this one.
+    fn write_rights(&self, words: &Path, rights: &[Right]) {
+        let new = self.folder.join("rights.new");
+        let write = || {
+            let mut f = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&new)?;
+            f.write_all(&serde_json::to_vec(rights)?)?;
+            f.sync_all()?;
+            fs::rename(&new, words.with_extension("rights"))
+        };
+        if let Err(e) = write() {
+            eprintln!("ng-agent: who may run the image {}: {e}", words.display());
+        }
     }
 
     fn hold_in(inner: &mut Inner, manifest: Hash) -> Hold {
@@ -178,25 +264,33 @@ impl Images {
         Ready { file: self.file(digest), _hold: Self::hold_in(inner, built.manifest), built }
     }
 
-    /// Asks for an image. The answer is there at once if the image is here; if not, it is fetched, and
-    /// the waker is woken when there is an answer. A tag is asked of its registry each time.
-    pub fn get(self: &Arc<Self>, image: &Image, waker: &Waker) -> Receiver<Answer> {
+    /// Asks for an image. The answer is there at once if the image is here and the right to it was
+    /// shown; if not, its registry is asked, with what `login` gives, and the waker is woken when there
+    /// is an answer. A tag is asked of its registry each time.
+    pub fn get(self: &Arc<Self>, ask: &Ask, login: impl FnOnce(&RegistryLogin) -> Result<Login, Fault>, waker: &Waker) -> Receiver<Answer> {
         let (to, answer) = channel();
         let mut inner = self.lock();
-        let Image::Oci { at, .. } = image;
+        let Image::Oci { at, .. } = &ask.image;
         if let At::Digest(d) = at
+            && Self::may(&mut inner, &self.words(*d), ask)
             && let Some(built) = self.here(*d)
         {
             let _ = to.send(Ok(self.ready(&mut inner, *d, built)));
             return answer;
         }
         let waiter = (to, waker.clone());
-        if let Some((_, waiting)) = inner.coming.iter_mut().find(|(i, _)| i == image) {
+        if let Some((_, waiting)) = inner.coming.iter_mut().find(|(a, _)| a == ask) {
             waiting.push(waiter);
             return answer;
         }
-        inner.coming.push((image.clone(), vec![waiter]));
-        inner.queue.push(image.clone());
+        inner.coming.push((ask.clone(), vec![waiter]));
+        match ask.login.as_ref().map(login).transpose() {
+            Ok(login) => inner.queue.push((ask.clone(), login)),
+            Err(fault) => {
+                Self::answer(&mut inner, ask, &Err(fault));
+                return answer;
+            }
+        }
         if let Some(slot) = inner.busy.iter().position(|b| !b) {
             inner.busy[slot] = true;
             let me = Arc::clone(self);
@@ -205,14 +299,14 @@ impl Images {
                 eprintln!("ng-agent: a thread for images: {e}");
                 inner.busy[slot] = false;
                 inner.queue.pop();
-                Self::answer(&mut inner, image, &Err(failed("a thread for images", &e)));
+                Self::answer(&mut inner, ask, &Err(failed("a thread for images", &e)));
             }
         }
         answer
     }
 
-    fn answer(inner: &mut Inner, image: &Image, answer: &Answer) {
-        if let Some(n) = inner.coming.iter().position(|(i, _)| i == image) {
+    fn answer(inner: &mut Inner, ask: &Ask, answer: &Answer) {
+        if let Some(n) = inner.coming.iter().position(|(a, _)| a == ask) {
             for (to, waker) in inner.coming.swap_remove(n).1 {
                 let _ = to.send(answer.clone());
                 waker.wake();
@@ -223,7 +317,7 @@ impl Images {
     /// Fetches one image after another, until none waits.
     fn work(&self, slot: usize) {
         loop {
-            let image = {
+            let (ask, login) = {
                 let mut inner = self.lock();
                 if inner.queue.is_empty() {
                     inner.busy[slot] = false;
@@ -233,7 +327,7 @@ impl Images {
             };
             let since = Instant::now();
             let fetch = || {
-                let built = self.fetch(&image, slot);
+                let built = self.bring(&ask, &login, slot);
                 // Before anything else goes for its room.
                 if let Err(e) = remove(&self.part(slot)) {
                     eprintln!("ng-agent: {}: {e}", self.part(slot).display());
@@ -247,12 +341,15 @@ impl Images {
                 built = fetch();
             }
             match &built {
-                Ok((digest, b)) => eprintln!("ng-agent: image {}: {} bytes, fetched in {} ms", hex(*digest), b.bytes, since.elapsed().as_millis()),
+                Ok((digest, b, how)) => eprintln!("ng-agent: image {}: {} bytes, {how} in {} ms", hex(*digest), b.bytes, since.elapsed().as_millis()),
                 Err(fault) => eprintln!("ng-agent: an image was not fetched: {fault:?}"),
             }
             let mut inner = self.lock();
-            let answer = built.map(|(digest, b)| self.ready(&mut inner, digest, b));
-            Self::answer(&mut inner, &image, &answer);
+            let answer = built.map(|(digest, b, _)| {
+                self.shown(&mut inner, &self.words(digest), &ask);
+                self.ready(&mut inner, digest, b)
+            });
+            Self::answer(&mut inner, &ask, &answer);
         }
     }
 
@@ -260,13 +357,34 @@ impl Images {
         self.folder.join(format!("part-{slot}"))
     }
 
-    /// Fetches it. With what it is, the digest it is here by.
-    fn fetch(&self, image: &Image, slot: usize) -> Result<(Hash, Built), Fault> {
+    /// Has the right to an image that is here shown, and fetches any other. With what the image is, the
+    /// digest it is here by, and which of the two was done.
+    fn bring(&self, ask: &Ask, login: &Option<Login>, slot: usize) -> Result<(Hash, Built, &'static str), Fault> {
         let (part, user) = (self.part(slot), fetcher(u32::try_from(slot).unwrap_or(0)));
         folder(&part, user).map_err(|e| failed("an image's folder", &e))?;
-        let (most, _) = self.make_room(0)?;
         let arch = arch().ok_or_else(|| Fault::internal("no release is made for this processor"))?;
-        let mut order = ToFetch { image: image.clone(), arch, login: None, most };
+        let mut order = ToFetch { image: ask.image.clone(), arch, login: login.clone(), most: DOCUMENT };
+        let here = |at: &At| {
+            let At::Digest(d) = at else { return None };
+            let mut inner = self.lock();
+            // It stays while its right is shown.
+            self.here(*d).map(|built| (*d, Self::hold_in(&mut inner, built.manifest), built))
+        };
+        let Image::Oci { at, .. } = &ask.image;
+        if let Some((digest, _hold, built)) = here(at) {
+            let FromFetch::Shown = self.step("show", &order, slot, user)? else {
+                return Err(Fault::internal("ng-fetch show answered something else"));
+            };
+            // The registry's bytes, and not the word of a program that read them.
+            let f = theirs(&part.join(hex(digest)), user, DOCUMENT).map_err(|e| failed("what shows the right to an image", &e))?;
+            let mut bytes = Vec::new();
+            f.take(DOCUMENT).read_to_end(&mut bytes).map_err(|e| failed("what shows the right to an image", &e))?;
+            if sha256(&bytes) != digest {
+                return Err(Fault::internal("ng-fetch show left another document than was asked for"));
+            }
+            return Ok((digest, built, "shown"));
+        }
+        (order.most, _) = self.make_room(0)?;
         let FromFetch::Pulled { manifest } = self.step("pull", &order, slot, user)? else {
             return Err(Fault::internal("ng-fetch pull answered something else"));
         };
@@ -278,6 +396,7 @@ impl Images {
         // By the declared digest, and always, also when `pull` names an image that is here: its word
         // alone does not make that one this one. `build` checks the chain from the digest again.
         *at = At::Digest(digest);
+        order.login = None;
         // What `pull` brought is on the disk by now.
         (order.most, _) = self.make_room(0)?;
         let FromFetch::Built(built) = self.step("build", &order, slot, user)? else {
@@ -287,7 +406,7 @@ impl Images {
             return Err(Fault::internal("the two steps of ng-fetch name two manifests"));
         }
         self.take(&part, &built, user, digest).map_err(|e| failed("taking an image", &e))?;
-        Ok((digest, built))
+        Ok((digest, built, "fetched"))
     }
 
     /// One run of `ng-fetch`, to its answer. Nothing of it runs any more when this returns.
@@ -302,7 +421,7 @@ impl Images {
             weight: WEIGHT,
             files: FILES,
             ends_first: true,
-            network: step == "pull",
+            network: step != "build",
             apart: Some(&self.dirs),
             stays: false,
         };
@@ -343,9 +462,8 @@ impl Images {
             return Ok(());
         }
         let from = part.join("image.erofs");
-        let f = File::from(openat(CWD, &from, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())?);
-        let is = f.metadata()?;
-        if !is.is_file() || is.nlink() != 1 || is.uid() != user || is.len() != built.bytes {
+        let f = theirs(&from, user, built.bytes)?;
+        if f.metadata()?.len() != built.bytes {
             return Err(std::io::Error::other("it is not the file that ng-fetch told of"));
         }
         fchown(&f, Some(0), Some(0))?;
@@ -374,7 +492,7 @@ impl Images {
         while disk.free < need.saturating_add(2 * disk.floor)
             && let Some(Unused { words, .. }) = unused.pop()
         {
-            Self::remove_one(&words).map_err(|e| failed("removing an image", &e))?;
+            Self::remove_one(&mut inner, &words).map_err(|e| failed("removing an image", &e))?;
             removed = true;
             disk = look()?;
         }
@@ -385,7 +503,11 @@ impl Images {
     /// The images that are neither in use nor named, the one used longest ago last.
     fn unused(&self, inner: &mut Inner) -> std::io::Result<Vec<Unused>> {
         inner.held.retain(|_, h| h.strong_count() > 0);
-        let named: BTreeSet<PathBuf> = inner.named.iter().map(|d| self.words(*d)).collect();
+        let digest = |a: &Ask| match &a.image {
+            Image::Oci { at: At::Digest(d), .. } => Some(self.words(*d)),
+            Image::Oci { at: At::Tag(_), .. } => None,
+        };
+        let named: BTreeSet<PathBuf> = inner.named.iter().filter_map(digest).collect();
         let mut all = Vec::new();
         for entry in fs::read_dir(&self.folder)? {
             let words = entry?.path();
@@ -404,14 +526,28 @@ impl Images {
         Ok(all)
     }
 
-    fn remove_one(words: &Path) -> std::io::Result<()> {
+    fn remove_one(inner: &mut Inner, words: &Path) -> std::io::Result<()> {
         eprintln!("ng-agent: the image {} goes: the disk needs its room, and nothing uses it", words.display());
-        fs::remove_file(words)?;
-        match fs::remove_file(words.with_extension("erofs")) {
+        let gone = |kind| match fs::remove_file(words.with_extension(kind)) {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
             Ok(()) | Err(_) => Ok(()),
-        }
+        };
+        // Nobody's right outlives it: were it fetched again, each would be shown again.
+        inner.rights.remove(words);
+        gone("rights")?;
+        gone("json")?;
+        gone("erofs")
     }
+}
+
+/// Opens a file that a fetcher left, if it is one, of no more than so many bytes and the fetcher's own.
+fn theirs(path: &Path, user: u32, most: u64) -> std::io::Result<File> {
+    let f = File::from(openat(CWD, path, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())?);
+    let is = f.metadata()?;
+    if !is.is_file() || is.nlink() != 1 || is.uid() != user || is.len() > most {
+        return Err(std::io::Error::other("it is not the file that ng-fetch told of"));
+    }
+    Ok(f)
 }
 
 /// Gives `ng-fetch` its order and reads its one answer. If the disk of this folder reaches its floor

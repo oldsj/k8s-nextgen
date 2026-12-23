@@ -7,7 +7,7 @@ use ng_nodeproto::v1::{ExecId, Exit, Instance, OutputFrom};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{CWD, FlockOperation, Mode, OFlags, ResolveFlags, flock, openat2};
 use rustix::io::Errno;
-use rustix::mount::{MountFlags, UnmountFlags, mount, unmount};
+use rustix::mount::{MountFlags, UnmountFlags, mount, mount_remount, unmount};
 use rustix::process::{Pid, PidfdFlags, WaitId, WaitIdOptions, pidfd_open, waitid};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, DirBuilder, File};
@@ -128,16 +128,17 @@ fn sync(folder: &Path) -> io::Result<()> {
     File::open(folder)?.sync_all()
 }
 
-/// Mounts the filesystem for secrets, unless an agent before this one did.
-pub(crate) fn mount_private(d: &Dirs) -> io::Result<()> {
-    let at = d.private();
+/// Mounts the filesystem for secrets with this size, or gives it to the one that an agent before this
+/// one mounted.
+pub(crate) fn mount_private(d: &Dirs, size: u64) -> io::Result<()> {
+    let (at, how) = (d.private(), MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC);
     if fs::metadata(&at)?.dev() != fs::metadata(&d.run)?.dev() {
-        return Ok(());
+        let options = std::ffi::CString::new(format!("size={size}"))?;
+        return Ok(mount_remount(&at, how, options.as_c_str())?);
     }
     // A kernel that cannot promise `noswap` refuses this.
-    let options = std::ffi::CString::new(format!("noswap,mode=0700,size={}", crate::PRIVATE))?;
-    mount("nextgen", &at, "tmpfs", MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC, options.as_c_str())?;
-    Ok(())
+    let options = std::ffi::CString::new(format!("noswap,mode=0700,size={size}"))?;
+    Ok(mount("nextgen", &at, "tmpfs", how, options.as_c_str())?)
 }
 
 fn boot() -> io::Result<String> {
@@ -188,9 +189,9 @@ impl Place {
         self.folder.join(format!("f/m/{mount}"))
     }
 
-    /// The secret of the mount with this number.
-    pub fn secret(&self, mount: usize) -> PathBuf {
-        self.bundle.join(mount.to_string())
+    /// The folder of the files of secrets.
+    pub fn secrets(&self) -> PathBuf {
+        self.bundle.join("secrets")
     }
 
     /// Opens its hosts file to write it, while the application runs. On its filesystem a gVisor

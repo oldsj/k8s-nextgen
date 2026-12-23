@@ -62,10 +62,12 @@ const RIGHTS: usize = 64;
 /// The largest document that `ng-fetch` takes from a registry.
 const DOCUMENT: u64 = 4 << 20;
 
-/// An image as an instance asks for it. The login is part of it, so nobody waits on another's right.
+/// An image as an instance asks for it. All of it counts, so nobody waits on another's right.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Ask {
     pub image: Image,
+    /// Whether its registry may be at a private address.
+    pub private: bool,
     pub login: Option<RegistryLogin>,
 }
 
@@ -363,7 +365,7 @@ impl Images {
         let (part, user) = (self.part(slot), fetcher(u32::try_from(slot).unwrap_or(0)));
         folder(&part, user).map_err(|e| failed("an image's folder", &e))?;
         let arch = arch().ok_or_else(|| Fault::internal("no release is made for this processor"))?;
-        let mut order = ToFetch { image: ask.image.clone(), arch, login: login.clone(), most: DOCUMENT };
+        let mut order = ToFetch { image: ask.image.clone(), private: ask.private, arch, login: login.clone(), most: DOCUMENT };
         let here = |at: &At| {
             let At::Digest(d) = at else { return None };
             let mut inner = self.lock();

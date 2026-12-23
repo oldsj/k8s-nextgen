@@ -1,11 +1,11 @@
 """The judge of images.sh. See there for what it shows."""
-import base64, collections, hashlib, json, os, re, shutil, subprocess, sys, time
+import base64, collections, hashlib, json, os, re, shutil, socket, subprocess, sys, threading, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import compare, corpus, fetcher, layers, registry
 from fetcher import both, folder, order, step, strays
 
-WORK, CACHE, ADDRESS = os.environ["WORK"], os.environ["CACHE"], os.environ["ADDRESS"]
+WORK, CACHE, ADDRESS, PUBLIC = (os.environ[n] for n in ("WORK", "CACHE", "ADDRESS", "PUBLIC"))
 PORT, OTHER = int(os.environ["PORT"]), int(os.environ["PORT"]) + 1
 HERE = {"aarch64": "Arm64", "x86_64": "Amd64"}[os.uname().machine]
 AWAY = {"Arm64": "Amd64", "Amd64": "Arm64"}[HERE]
@@ -330,6 +330,68 @@ def private(reg, away, there):
         check(secret not in log, f"{secret[:8]}... in the journal")
 
 
+def unlisted(reg):
+    """A tenant names an image, and the root lists no registry for it."""
+    section("a registry that the root does not list")
+    _, digest = private.image
+    count = PORT + 2
+    listener = socket.create_server(("::", count), family=socket.AF_INET6, dualstack_ipv6=True, backlog=64)
+    came = []
+
+    def is_roots(port):
+        """An open connection from there is one of root's, so not the fetcher's: a virtual machine's
+        own agent looks at each new listener."""
+        for table in "tcp", "tcp6":
+            with open(f"/proc/net/{table}") as f:
+                for line in f.readlines()[1:]:
+                    _, mine, other, state, _, _, _, uid, *_ = line.split()
+                    if [int(x.split(":")[1], 16) for x in (mine, other)] == [port, count]:
+                        return (state, uid) == ("01", "0")
+        return False
+
+    def hear():
+        while True:
+            conn, peer = listener.accept()
+            if not is_roots(peer[1]):
+                came.append(peer[0])
+            conn.close()
+    threading.Thread(target=hear, daemon=True).start()
+
+    def ask(where, mode="pull", **how):
+        came.clear()
+        answer = step(mode, folder("unlisted"), order(f"{where}@sha256:{digest}", **how), **HOW)
+        time.sleep(0.1)
+        return answer
+    sentence = "this name has no public address, and the root lists no registry of this name"
+    login = ("tester", registry.PASSWORD)
+    for host in ADDRESS, "registry.test", "127.0.0.1", "localhost", "loop.test", "six.test", "link.test", "169.254.169.254", "168.63.129.16", "10.255.255.1", "there-is-none.invalid":
+        for how in {}, {"login": login}, {"mode": "show"}:
+            answer = ask(f"{host}:{count}/private/x", private=False, **how)
+            want = {"Failed": {"reason": "ImageUnreachable", "detail": f"{host}: {sentence}"}}
+            check(answer == want and not came, f"{host} {' '.join(how)}: the one sentence, and no connection", f"{answer} {came}")
+    answer = ask(f"registry.test:{count}/private/x")
+    check(reason(answer) == "ImageUnreachable" and sentence not in str(answer) and came, "one that is listed: the listener counts, and what is wrong is said", f"{answer} {came}")
+    answer = ask(f"loop.test:{count}/private/x")
+    check(reason(answer) == "ImageUnreachable" and not came, "one that is listed, at this machine itself: no connection", f"{answer} {came}")
+
+    there = registry.Registry(PUBLIC, PORT, f"{WORK}/tls/cert.pem", f"{WORK}/tls/key.pem")
+    there.blobs = reg.blobs
+    for host in "public.test", "both.test":
+        check("Pulled" in ask(f"{host}:{PORT}/private/x", private=False), f"{host}: a public one needs no list")
+    inside = f"registry.test:{count}"
+    for name, how in {
+        "sends a blob to a private name": registry.How(redirect=lambda _: f"https://{inside}/x"),
+        "sends a blob to a private address": registry.How(redirect=lambda _: f"https://{ADDRESS}:{count}/x"),
+        "has its tokens there": registry.How(auth="Bearer", realm=f"https://{inside}/token"),
+        "has its tokens at this machine": registry.How(auth="Bearer", realm=f"https://127.0.0.1:{count}/token"),
+    }.items():
+        there.how = {"private/x": how, "": registry.How(auth=how.auth, realm=how.realm)}
+        for listed in False, True:
+            answer = ask(f"public.test:{PORT}/private/x", private=listed)
+            check("Failed" in answer and not came, f"a public one, {'' if listed else 'not '}listed, that {name}: no connection", f"{answer} {came}")
+    listener.close()
+
+
 def cached(image, arch, reg):
     """Fetches a public image once with skopeo, bytes unchanged. Gives (the name it is served by, the
     tag's digest, the manifest's digest, skopeo's folder)."""
@@ -481,6 +543,7 @@ def main():
     if "lies" in parts:
         private.image = lies(reg)
         private(reg, away, f"blobs.test:{OTHER}")
+        unlisted(reg)
     if "public" in parts:
         public(reg)
     outside()

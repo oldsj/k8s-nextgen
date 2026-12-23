@@ -6,8 +6,10 @@
 //! them to that instance, and may leave some out: a name's owner chooses what it points at.
 //!
 //! An answer holds for as long as its records say, within [`HOLDS_AT_LEAST`] and [`HOLDS_AT_MOST`]. Until
-//! then the same name is asked of no server again and the agent is asked nothing, so an instance that asks
-//! without end costs the time of this program alone, of which the node's rules give it a part.
+//! then the same name is asked of no server again for this instance and the agent is asked nothing, so an
+//! instance that asks without end costs the time of this program alone. Of that it has a part: the node's
+//! rules count its datagrams, and this program what it asks over connections. What is known is known for
+//! one instance: the time an answer takes tells it of no other that asked.
 //!
 //! With no agent, what is known is answered, and what is new waits for the next one.
 
@@ -52,6 +54,10 @@ const FOR_THE_AGENT: usize = 64;
 /// Of one instance, the questions that wait at a time, and the connections.
 const WAITING_EACH: usize = 64;
 const CONNECTIONS_EACH: usize = 8;
+/// Over its connections an instance may ask as often as the node's rules let it with datagrams: 100
+/// times a second, and 200 times at once. What comes sooner waits.
+const ASKS_EACH: Duration = Duration::from_millis(10);
+const ASKS_AT_ONCE: Duration = Duration::from_secs(2);
 /// A connection with no question on it is closed after this long.
 const QUIET: Duration = Duration::from_secs(10);
 /// The longest datagram, and what a client that names no size takes.
@@ -74,7 +80,7 @@ type Known = Arc<tokio::sync::Mutex<Option<Found>>>;
 struct Table {
     servers: Vec<SocketAddr>,
     names: HashMap<Ipv6Addr, (Id, HashSet<Host>)>,
-    known: HashMap<Host, Known>,
+    known: HashMap<(Id, Host), Known>,
     /// What each instance may be told of a name.
     told: HashMap<(Id, Host), Found>,
     /// The questions to the agent that have no answer yet.
@@ -82,6 +88,8 @@ struct Table {
     asks: u64,
     /// By who asks: questions and connections now.
     busy: HashMap<IpAddr, (usize, usize)>,
+    /// By who asks over connections: when all it asked is paid for, at one each [`ASKS_EACH`].
+    paid: HashMap<IpAddr, Instant>,
 }
 
 struct Shared {
@@ -225,8 +233,7 @@ impl Shared {
         let mut t = self.table();
         t.servers = servers.to_vec();
         t.names = names.values().map(|l| (l.address, (l.instance, l.names.iter().cloned().collect()))).collect();
-        let declared: HashSet<&Host> = names.values().flat_map(|l| &l.names).collect();
-        t.known.retain(|name, _| declared.contains(name));
+        t.known.retain(|(id, name), _| names.get(id).is_some_and(|l| l.names.contains(name)));
         // What an instance may be told goes by all it declares.
         t.told.clear();
     }
@@ -240,6 +247,15 @@ impl Shared {
         }
         *count += 1;
         Some(Turn { shared: self.clone(), from, connection })
+    }
+
+    /// How long this question waits, so that no instance asks more often than it may.
+    fn waits(&self, from: IpAddr) -> Duration {
+        let (mut t, now) = (self.table(), Instant::now());
+        t.paid.retain(|_, at| *at > now);
+        let paid = t.paid.entry(from).or_insert(now);
+        *paid += ASKS_EACH;
+        paid.saturating_duration_since(now).saturating_sub(ASKS_AT_ONCE)
     }
 
     async fn datagrams(self: Arc<Self>, socket: Arc<UdpSocket>) {
@@ -279,6 +295,7 @@ impl Shared {
             let shared = self.clone();
             tokio::spawn(async move {
                 while let Ok(Ok(question)) = timeout(QUIET, read_one(&mut stream)).await {
+                    sleep(shared.waits(from.ip())).await;
                     let Some(answer) = shared.answer(from.ip(), &question, false).await else { break };
                     if !matches!(timeout(QUIET, write_one(&mut stream, &answer)).await, Ok(Ok(()))) {
                         break;
@@ -349,7 +366,7 @@ impl Shared {
             if let Some(told) = t.told.get(&(instance, name.clone())).filter(|f| f.until > Instant::now()) {
                 return Ok(told.clone());
             }
-            let known = t.known.entry(name.clone()).or_default().clone();
+            let known = t.known.entry((instance, name.clone())).or_default().clone();
             (instance, name, known)
         };
         let found = self.ask_servers(&name, &known).await?;
@@ -544,5 +561,17 @@ mod tests {
             assert_eq!(got, Some(vec![to]));
             assert!(shared.table().waiting.is_empty());
         });
+    }
+
+    /// 100 a second and 200 at once, and one instance's do not count for another.
+    #[test]
+    fn questions_over_connections_are_paced() {
+        let shared = Shared { table: Mutex::default(), out: mpsc::channel(1).0 };
+        let of = |last| IpAddr::from(Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, last));
+        let begun = Instant::now();
+        assert!((0..200).all(|_| shared.waits(of(1)).is_zero()));
+        let last = (0..300).map(|_| shared.waits(of(1))).last().expect("one");
+        assert!(last <= ASKS_EACH * 300 && last + begun.elapsed() >= ASKS_EACH * 300, "{last:?}");
+        assert!(shared.waits(of(2)).is_zero());
     }
 }

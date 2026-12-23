@@ -507,6 +507,12 @@ impl<'a> Look<'a> {
         self.from(self.root, kind)
     }
 
+    /// The live objects of a root kind in one tenant.
+    pub fn within(&self, tenant: Id, kind: &str) -> Result<Vec<Seen>, String> {
+        let Some((krow, _)) = self.kind(kind)? else { return Ok(Vec::new()) };
+        self.all(|p| self.r.list(tenant, krow.id, p))?.iter().filter(|r| r.state == State::Live).map(|row| self.seen(row)).collect()
+    }
+
     /// The live objects of a root kind in a tenant and in those below it.
     pub fn below(&self, top: Id, kind: &str) -> Result<Vec<Seen>, String> {
         self.from(top, kind)?.iter().map(|row| self.seen(row)).collect()

@@ -107,9 +107,10 @@ def ask_dns(server, name, kind, connected, flood):
     try:
         if connected:
             with socket.create_connection((server, 53), 3) as c:
-                c.sendall(struct.pack(">H", len(question)) + question)
                 f = c.makefile("rb")
-                reply = f.read(struct.unpack(">H", f.read(2))[0])
+                for _ in range(flood):
+                    c.sendall(struct.pack(">H", len(question)) + question)
+                    reply = f.read(struct.unpack(">H", f.read(2))[0])
         else:
             c = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
             c.settimeout(3)

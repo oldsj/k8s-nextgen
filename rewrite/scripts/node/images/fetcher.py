@@ -8,8 +8,8 @@ FOLDERS = os.environ["WORK"] + "/folders"
 MOST = 20 << 30
 
 
-def order(image, arch=None, login=None, most=MOST):
-    """`image` is REPOSITORY:TAG or REPOSITORY@sha256:HEX."""
+def order(image, arch=None, login=None, most=MOST, private=True):
+    """`image` is REPOSITORY:TAG or REPOSITORY@sha256:HEX. `private`: the root lists its registry."""
     if "@sha256:" in image:
         repository, digest = image.split("@sha256:")
         at = {"Digest": digest}
@@ -19,7 +19,7 @@ def order(image, arch=None, login=None, most=MOST):
     if login:
         login = {"user": login[0], "password": login[1].encode().hex()}
     arch = arch or {"aarch64": "Arm64", "x86_64": "Amd64"}[os.uname().machine]
-    return {"image": {"Oci": {"repository": repository, "at": at}}, "arch": arch, "login": login, "most": most}
+    return {"image": {"Oci": {"repository": repository, "at": at}}, "private": private, "arch": arch, "login": login, "most": most}
 
 
 def folder(name):

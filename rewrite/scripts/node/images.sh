@@ -15,14 +15,17 @@
 #
 #   1. hostile layers and documents, made here: each ends in the Reason expected;
 #   2. what the format allows and few images have, and random images: equal to umoci's, entry by entry;
-#   3. PLAN.md section 4, rule 10: each file's time is kept, which 2 and 6 compare; two makings of one
+#   3. PLAN.md section 4, rule 10: each file's time is kept, which 2 and 7 compare; two makings of one
 #      image are the same file; and an older mkfs.erofs, which does neither, is refused;
 #   4. a registry that lies about each blob, and a folder changed between `pull` and `build`;
 #   5. a password: where it goes, and that no answer and no log has it; redirects;
-#   6. twenty public images (images/public.txt) by tag and by digest, in gzip and zstd, equal to umoci's;
-#   7. no file and no process of its user is left anywhere but in its folder.
+#   6. an image whose registry the root does not list: at a private address, at this machine and at no
+#      address it ends in one sentence, and a listener there counts no connection;
+#   7. twenty public images (images/public.txt) by tag and by digest, in gzip and zstd, equal to umoci's;
+#   8. no file and no process of its user is left anywhere but in its folder.
 #
-# Ends IMAGES PASS or IMAGES FAIL. The one break: `fault::compare` in ng-fetch made to agree.
+# Ends IMAGES PASS or IMAGES FAIL. The breaks: `fault::compare` in ng-fetch made to agree; and
+# `Reach::new` in ng-fetch made to take every registry as listed.
 set -u
 die() {
 	echo "images.sh: $*" >&2
@@ -41,9 +44,11 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 WORK=$(mktemp -d /var/tmp/ngimages.XXXXXX) || die "no folder to work in"
 FETCH_USER="ngimg${WORK##*.}"
 FETCH_USER=$(printf '%s' "$FETCH_USER" | tr '[:upper:]' '[:lower:]')
+HAS_PUBLIC=''
 cleanup() {
 	mountpoint -q "$WORK/mount" && umount "$WORK/mount"
 	id "$FETCH_USER" >/dev/null 2>&1 && userdel "$FETCH_USER"
+	[ -z "$HAS_PUBLIC" ] || ip addr del "$PUBLIC/32" dev lo
 	rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -58,19 +63,23 @@ export TOOLS="$WORK/tools:/usr/sbin:/usr/bin:/sbin:/bin"
 
 ADDRESS=$(ip -4 route get 192.0.2.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')
 [ -n "$ADDRESS" ] || die "this machine has no address of its own"
-printf '127.0.0.1 localhost loop.test\n%s registry.test blobs.test stranger.test\n' "$ADDRESS" >"$WORK/hosts"
+# An address of the internet that nobody announces, which this machine has while this runs.
+PUBLIC=11.22.33.44
+ip addr add "$PUBLIC/32" dev lo || die "this machine has $PUBLIC already"
+HAS_PUBLIC=yes
+printf '127.0.0.1 localhost loop.test\n%s registry.test blobs.test stranger.test\n%s public.test\n::1 six.test\nfe80::1 link.test\n%s both.test\n%s both.test\n' "$ADDRESS" "$PUBLIC" "$ADDRESS" "$PUBLIC" >"$WORK/hosts"
 (
 	cd "$WORK/tls" &&
 		openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -keyout ca.key -out ours.pem \
 			-subj "/CN=images.sh" -addext basicConstraints=critical,CA:TRUE &&
 		openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout key.pem -out request.pem -subj "/CN=registry.test" &&
-		printf 'subjectAltName=DNS:registry.test,DNS:blobs.test,DNS:loop.test,IP:127.0.0.1\n' >names &&
+		printf 'subjectAltName=DNS:registry.test,DNS:blobs.test,DNS:public.test,DNS:both.test,DNS:loop.test,IP:127.0.0.1\n' >names &&
 		openssl x509 -req -in request.pem -CA ours.pem -CAkey ca.key -CAcreateserial -days 2 -extfile names -out cert.pem &&
 		# The real registries' authorities as well, for the images that come from their own.
 		cat ours.pem /etc/ssl/certs/ca-certificates.crt >ca.pem && chmod 644 ca.pem
 ) >"$WORK/tls/log" 2>&1 || die "making a certificate: $(tail -3 "$WORK/tls/log")"
 
-export WORK FETCH_USER ADDRESS NG_FETCH="$WORK/ng-fetch" CACHE="${CACHE:-$WORK/cache}" PORT="${PORT:-25443}"
+export WORK FETCH_USER ADDRESS PUBLIC NG_FETCH="$WORK/ng-fetch" CACHE="${CACHE:-$WORK/cache}" PORT="${PORT:-25443}"
 export RANDOM_IMAGES="${RANDOM_IMAGES:-300}"
 if python3 -I -B "$HERE/images/images.py"; then
 	echo "IMAGES PASS"

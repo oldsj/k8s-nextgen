@@ -708,13 +708,18 @@ pub fn set_transcript(items: &BTreeMap<ItemId, Hash>) -> Result<Vec<u8>, FrameEr
 }
 
 wire! {
-    /// One instance at one generation. A change of anything in it but `stop_grace_ms` and
-    /// `outside`, which hold at once, comes with another generation.
+    /// One instance at one generation. A change of anything in it but `stop_grace_ms`, `outside`,
+    /// `private` and `login`, which hold at once, comes with another generation.
     pub struct Instance {
         pub id: Id,
+        /// What a tenant's instances on one node share is counted by this.
+        pub tenant: Id,
         pub workload: Id,
         pub generation: u64,
         pub image: Image,
+        /// Whether its registry may be at a private address: the root lists one at or above the
+        /// image. If not, no connection is made to such an address, and the fault does not say so.
+        pub private: bool,
         /// With what the image is asked for at its registry. None: with no login. Another one
         /// restarts nothing.
         pub login: Option<RegistryLogin>,

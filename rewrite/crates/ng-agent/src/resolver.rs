@@ -1,9 +1,16 @@
 //! The resolver's program, `ng-edge resolve`, on a node that has something to run: started with no
 //! privilege, given its two sockets and the names it may answer, and started again when it ends.
 //!
-//! As with the gateway ([`crate::edge`]), the agent keeps its own copies of the sockets, so a question
-//! asked while the program starts again waits, and the program outlives the agent. Before it answers
-//! with an address, the agent opens that address to the instance that asked, and to no other.
+//! The agent keeps its own copies of the sockets, so a question asked while the program starts again
+//! waits, but for one that came in the moment before the agent saw it end; and the program outlives the
+//! agent. It reads what strangers write, so each connection of it
+//! gets sockets that no program had before: one that was taken leaves nothing to the next. New ones
+//! are opened beside those before (`SO_REUSEPORT`, which the kernel grants to one user alone), so the
+//! port is never closed in between, nor when another agent begins. The rules let instances
+//! ask on that port only while it is held here.
+//!
+//! Before the program answers with an address, the agent opens that address to the instance that asked,
+//! and to no other.
 //!
 //! This thread also sees to what else on the machine decides about the network: its name servers, rules
 //! of other programs that drop what instances send, and whether ours are still there.
@@ -18,11 +25,12 @@ use ng_nodeproto::local::{FromResolver, Lookups, ToResolver};
 use ng_nodeproto::v1::Fault;
 use ng_nodenet::Watch;
 use ng_sandbox::group;
+use rustix::net::{AddressFamily, SocketFlags, SocketType, bind, listen, socket_with, sockopt};
 use std::collections::BTreeMap;
 use std::io::{self, ErrorKind};
-use std::net::{Ipv6Addr, SocketAddr, TcpListener, UdpSocket};
+use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::num::NonZeroU32;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -78,6 +86,11 @@ impl Resolver {
         Ok(Resolver { waker })
     }
 
+    /// Whether one runs, of this agent or of an earlier one.
+    pub fn runs() -> bool {
+        group::is_populated(PROGRAM.group)
+    }
+
     /// Ends the program now, on a machine that is no node any more.
     pub fn end(&self) -> io::Result<()> {
         self.waker.wake();
@@ -94,13 +107,36 @@ struct Told {
     sent: BTreeMap<Id, Vec<u8>>,
 }
 
+/// Its port, for datagrams and for connections.
+struct Sockets {
+    at: Ipv6Addr,
+    udp: OwnedFd,
+    tcp: OwnedFd,
+    /// A program has them.
+    given: bool,
+}
+
+impl Sockets {
+    fn open(at: Ipv6Addr) -> io::Result<Sockets> {
+        let one = |kind| {
+            let socket = socket_with(AddressFamily::INET6, kind, SocketFlags::CLOEXEC, None)?;
+            sockopt::set_socket_reuseport(&socket, true)?;
+            sockopt::set_socket_reuseaddr(&socket, kind == SocketType::STREAM)?;
+            bind(&socket, &SocketAddrV6::new(at, PORT, 0, 0))?;
+            Ok::<_, io::Error>(socket)
+        };
+        let (udp, tcp) = (one(SocketType::DGRAM)?, one(SocketType::STREAM)?);
+        listen(&tcp, 128)?;
+        Ok(Sockets { at, udp, tcp, given: false })
+    }
+}
+
 struct Keeper {
     node: Arc<Node>,
     waker: Waker,
     program: confined::Keeper<1>,
     told: Told,
-    /// Its port, at the node's address.
-    sockets: Option<(Ipv6Addr, UdpSocket, TcpListener)>,
+    sockets: Option<Sockets>,
     /// Why that could not be opened, as last said.
     closed: String,
     servers: Vec<SocketAddr>,
@@ -126,7 +162,7 @@ impl Keeper {
             self.program.hang_up();
         }
 
-        let quiet = self.program.is_connected(0) && self.told.servers.is_some() && (self.sockets.is_some() || self.program.is_earlier());
+        let quiet = self.program.is_connected(0) && self.told.servers.is_some() && self.sockets.is_some();
         let again = if done.is_err() || self.unsettled { LOOK } else if quiet { LOOK_AROUND } else { LOOK.min(self.program.pause()) };
         let (rules, came) = self.program.wait(&self.waker, Some(&self.watch), (runs || done.is_err()).then(|| Instant::now() + again))?;
         if rules && self.watch.is_gone().map_err(|e| format!("the machine's rules: {e:?}"))? {
@@ -149,6 +185,7 @@ impl Keeper {
     /// With nothing to run on this node, no program runs and no port is open.
     fn end(&mut self) -> Result<(), String> {
         self.sockets = None;
+        self.admit();
         self.program.end()
     }
 
@@ -185,8 +222,9 @@ impl Keeper {
     }
 
     fn serve(&mut self, address: Ipv6Addr, names: Vec<Lookups>) -> Result<(), String> {
-        self.program.run()?;
+        // First: what is asked before the new sockets are there is lost with those of a program that ended.
         self.open(address);
+        self.program.run()?;
         if self.program.is_connected(0)
             && let Err(e) = self.tell(names)
         {
@@ -195,21 +233,29 @@ impl Keeper {
         Ok(())
     }
 
-    /// Opens the port, unless it is.
+    /// The rules follow what is held here.
+    fn admit(&mut self) {
+        if let Err(e) = self.node.resolves(self.sockets.is_some()) {
+            self.settled(Err(e));
+        }
+    }
+
+    /// Opens the port, unless it is, and anew once the program that has it hung up.
     fn open(&mut self, address: Ipv6Addr) {
-        if self.sockets.as_ref().is_some_and(|(at, ..)| *at == address) {
+        let theirs = self.program.is_connected(0) && self.told.servers.is_some();
+        if self.sockets.as_ref().is_some_and(|s| s.at == address && (!s.given || theirs)) {
             return;
         }
-        let both = UdpSocket::bind((address, PORT)).and_then(|udp| Ok((address, udp, TcpListener::bind((address, PORT))?)));
-        match both {
-            Ok(both) => {
-                self.sockets = Some(both);
+        // Those before are closed once these are there.
+        let new = Sockets::open(address);
+        self.sockets = None;
+        match new {
+            Ok(new) => {
+                self.sockets = Some(new);
                 self.closed.clear();
                 // It is told of them.
                 self.told.servers = None;
             }
-            // The program that an earlier agent started has it.
-            Err(_) if self.program.is_earlier() => {}
             // The node's network is not made yet.
             Err(e) if e.kind() == ErrorKind::AddrNotAvailable => {}
             Err(e) => {
@@ -220,6 +266,7 @@ impl Keeper {
                 }
             }
         }
+        self.admit();
     }
 
     /// Does what it asks for.
@@ -245,8 +292,12 @@ impl Keeper {
         let (program, told, mut news) = (&mut self.program, &mut self.told, false);
         if told.servers.as_ref().is_none_or(|(_, s)| *s != self.servers) {
             let has_them = told.servers.as_ref().is_some_and(|(with, _)| *with);
-            let with = self.sockets.as_ref().filter(|_| !has_them);
-            let fds = with.map(|(_, udp, tcp)| [udp.as_fd(), tcp.as_fd()]);
+            let with = self.sockets.as_mut().filter(|_| !has_them);
+            let fds = with.map(|s| {
+                // Also when they do not arrive whole.
+                s.given = true;
+                [s.udp.as_fd(), s.tcp.as_fd()]
+            });
             program.send(0, &ToResolver::Servers(self.servers.clone()), fds.as_ref().map_or(&[], |f| f.as_slice()))?;
             told.servers = Some((self.sockets.is_some(), self.servers.clone()));
             news = true;

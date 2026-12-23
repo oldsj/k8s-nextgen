@@ -1,6 +1,6 @@
 //! A tenant's right to a private registry (ADR 0029): what a `registry` may say, and which images
-//! a workload that names one may run. A node is given the login with such a workload, so what is
-//! accepted here decides which host it can be sent to.
+//! a workload that names one may run. One with no login only lists its address. A node is given the
+//! login with such a workload, so what is accepted here decides which host it can be sent to.
 
 use crate::eval::Values;
 use crate::files::{Refusal, value};
@@ -11,7 +11,7 @@ use ng_model::{Id, Row};
 pub(crate) const KIND: &str = "registry";
 /// The field a workload names one in.
 pub(crate) const NAMED: &str = "registry";
-/// Two fields that do not go together.
+/// Two fields that do not go together, or one that is there without the other.
 const TOGETHER: &str = "P0108";
 
 fn text<'v>(def: &KindDef, values: &'v Values, name: &str) -> &'v str {
@@ -36,9 +36,12 @@ pub(crate) fn check(def: &KindDef, values: &Values, cur: Option<&Row>) -> Vec<Re
         Some(_) | None => out.extend(image::address_fault(address).map(|why| (codes::RANGE, "address".into(), why))),
     }
     let user = text(def, values, "user");
+    if user.is_empty() != text(def, values, "password").is_empty() {
+        out.push((TOGETHER, "user".into(), "a login is a user and a password: give both, or neither".into()));
+    }
     // The two are sent as one text, parted by the first colon.
-    if user.is_empty() || user.contains(':') || user.chars().any(char::is_control) {
-        out.push((codes::RANGE, "user".into(), "a user is one character or more, with no colon and no control character".into()));
+    if user.contains(':') || user.chars().any(char::is_control) {
+        out.push((codes::RANGE, "user".into(), "a user has no colon and no control character".into()));
     }
     out
 }

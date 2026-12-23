@@ -587,7 +587,7 @@ impl Worker {
                 *at = At::Digest(*manifest);
             }
         }
-        let ask = Ask { image, login: w.login.clone() };
+        let ask = Ask { image, private: w.private, login: w.login.clone() };
         let image = Need::Waiting(self.stores.images.get(&ask, |l| self.stores.secrets.login(l), &self.waker));
         let files = w.files.iter().map(|f| Need::Waiting(self.stores.bulk.file(f, &self.waker))).collect();
         self.next = Next::Coming(Box::new(Coming { id, asked: Arc::clone(w), image, files, volumes: None, whole: None, pause }));

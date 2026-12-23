@@ -260,7 +260,7 @@ class Node:
         before = self.items.get(name)
         at = image if isinstance(image, dict) else {"Oci": {"repository": "example.test/image", "at": {"Digest": image}}}
         instance = {
-            "id": i, "workload": i, "generation": before["Instance"]["generation"] + 1 if before else 1, "image": at,
+            "id": i, "tenant": "7e" * 16, "workload": i, "generation": before["Instance"]["generation"] + 1 if before else 1, "image": at, "private": False,
             "command": list(command), "env": [], "user": None, "ports": [], "memory": 128 * MB, "root_bytes": 64 * MB,
             "scratch": [], "mounts": [], "files": [], "secrets": [], "outside": [],
             "address": f"fd00:6e67:b5:0:{i[:4]}:{i[4:8]}:{i[8:12]}:{i[12:16]}", "isolation": "Sandbox", "lifecycle": "Service",

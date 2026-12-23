@@ -30,12 +30,18 @@
 //! socket of the gateway's program, which reads from the kernel whom it was for. The caller sees the
 //! instance's address and port throughout. The look at a port has another source, and is never turned.
 //!
-//! **What stays when the table is filled again:** the sets `begun`, `open` and `asks`, which count. A
+//! **The table of connections** is the machine's, and one for all. Of what is open, and again of what
+//! begins, an execution has its part and all of a tenant's here together have theirs: with the first
+//! alone, a tenant of enough executions would leave none to the others.
+//!
+//! **What stays when the table is filled again:** the sets `begun`, `open`, `begun_by`, `open_by` and `asks`,
+//! which count. A
 //! release that gives a set or a chain here another type gives it another name as well; if one does
 //! not, the first try to load the table fails, and the second begins from none.
 
 use crate::forwarding::Guard;
 use crate::{Attached, GATEWAY, NODE_LINK, NetPlan, Out, POOL, POOL_LENGTH, Programs, RELAY, address4, link_local, run, shown, tool};
+use ng_model::Id;
 use ng_nodeproto::v1::{ExecId, Fault, Reach, Tool};
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, RecvFlags, SocketFlags, SocketType, bind, netlink, recv, socket_with};
@@ -43,7 +49,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroU16;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::time::Duration;
@@ -51,10 +57,12 @@ use std::time::Duration;
 /// Where no instance ever gets, whatever it declares, beside the node's own addresses and the pool:
 /// "this network", loopback, a machine's own link with the address where clouds keep its secrets,
 /// multicast, and what is reserved.
-const NEVER: [(Ipv4Addr, u32); 5] = [
+const NEVER: [(Ipv4Addr, u32); 6] = [
     (Ipv4Addr::new(0, 0, 0, 0), 8),
     (Ipv4Addr::new(127, 0, 0, 0), 8),
     (Ipv4Addr::new(169, 254, 0, 0), 16),
+    // Azure answers its machines here, with their secrets among other things.
+    (Ipv4Addr::new(168, 63, 129, 16), 32),
     (Ipv4Addr::new(224, 0, 0, 0), 4),
     (Ipv4Addr::new(240, 0, 0, 0), 4),
 ];
@@ -76,6 +84,8 @@ const PRIVATE: [(Ipv4Addr, u32); 10] = [
 /// again with what it begins at once. After that it may begin a [`KEPT`]th of it each second, since the
 /// kernel keeps a connection that is over for a while.
 const PART: u32 = 16;
+/// The same for all executions of one tenant.
+const PART_OF_TENANT: u32 = 4;
 /// For how many seconds, in place of 120 for one that ended well.
 const KEPT: u32 = 10;
 /// The table's size where the kernel does not say, since nothing has used it yet.
@@ -194,12 +204,14 @@ fn timed(key: &str, within: Duration) -> String {
 pub(crate) fn text(want: &NetPlan, guard: Guard, fresh: bool) -> String {
     let sets = Sets::of(want);
     let most = std::fs::read_to_string("/proc/sys/net/netfilter/nf_conntrack_max").ok();
-    let most = most.and_then(|t| t.trim().parse().ok()).unwrap_or(CONNECTIONS) / PART;
+    let most = most.and_then(|t| t.trim().parse().ok()).unwrap_or(CONNECTIONS);
     let mut all = String::from(if fresh { NONE } else { NO_ARP });
     // Every set is there before it is emptied.
     let _ = writeln!(all, "table inet nextgen {{\n    ct timeout ended {{ protocol tcp; policy = {{ close : {KEPT}s, time_wait : {KEPT}s }}; }}");
     all += "\x20   set begun { type mark; size 65535; flags dynamic,timeout; timeout 1m; }\n\
             \x20   set open { type mark; size 65535; flags dynamic; }\n\
+            \x20   set begun_by { type ipv6_addr; size 65535; flags dynamic,timeout; timeout 1m; }\n\
+            \x20   set open_by { type ipv6_addr; size 65535; flags dynamic; }\n\
             \x20   set asks { type ifname; size 65535; flags dynamic,timeout; timeout 1m; }\n";
     for (name, (kind, _)) in &sets.0 {
         let _ = writeln!(all, "    set {name} {{ {kind} }}");
@@ -235,7 +247,29 @@ pub(crate) fn text(want: &NetPlan, guard: Guard, fresh: bool) -> String {
     all + "}\n"
 }
 
-fn chains(want: &NetPlan, guard: Guard, most: u32) -> String {
+/// How much of the table one may begin a second, once it has begun its part at once.
+fn rate(part: u32) -> u32 {
+    (part / KEPT).max(1)
+}
+
+/// The limits of each tenant, beside those of its executions. The key is the tenant's identity, which
+/// is as long as an address: it says the same in the next table, where what was counted goes on.
+fn by_tenant(want: &NetPlan, table: u32) -> String {
+    let mut links: BTreeMap<Id, Vec<String>> = BTreeMap::new();
+    for a in &want.executions {
+        links.entry(a.tenant).or_default().push(link(a.exec));
+    }
+    let (most, mut all) = (table / PART_OF_TENANT, String::new());
+    for (tenant, links) in links {
+        let (key, links) = (Ipv6Addr::from(tenant.0), links.join(", "));
+        let _ = writeln!(all, "        iifname {{ {links} }} update @begun_by {{ {key} limit rate over {}/second burst {most} packets }} counter goto refuse", rate(most));
+        let _ = writeln!(all, "        iifname {{ {links} }} add @open_by {{ {key} ct count over {most} }} counter goto refuse");
+    }
+    all
+}
+
+fn chains(want: &NetPlan, guard: Guard, table: u32) -> String {
+    let most = table / PART;
     let (node, never, private) = (want.address, list(&NEVER), list(&PRIVATE));
     let mut to = String::new();
     for a in &want.executions {
@@ -243,6 +277,14 @@ fn chains(want: &NetPlan, guard: Guard, most: u32) -> String {
     }
     // Where the agent has turned forwarding on, what is not an instance's is still not forwarded.
     let guarded = |on: bool, family: &str| if on { format!("        meta nfproto {family} iifname != \"ngv*\" oifname != \"ngv*\" drop\n") } else { String::new() };
+    // Without a resolver of ours the port may be another program's, also for a question of before.
+    let port = format!("        ip6 daddr {node} meta l4proto {{ tcp, udp }} th dport 53 goto");
+    let (names, resolves) = if want.resolves {
+        let limit = format!("        ip6 daddr {node} udp dport 53 update @asks {{ iifname limit rate over {ASKS}/second burst {ASKS_AT_ONCE} packets }} counter drop\n");
+        (limit, format!("{port} admit\n"))
+    } else {
+        (format!("{port} refuse\n"), String::new())
+    };
     let guards = guarded(guard.v4, "ipv4") + &guarded(guard.v6, "ipv6");
     format!(
         r#"
@@ -253,7 +295,7 @@ fn chains(want: &NetPlan, guard: Guard, most: u32) -> String {
     chain admit {{
         update @begun {{ ct mark limit rate over {rate}/second burst {most} packets }} counter goto refuse
         add @open {{ ct mark ct count over {most} }} counter goto refuse
-        meta l4proto tcp ct timeout set "ended"
+{tenants}        meta l4proto tcp ct timeout set "ended"
         accept
     }}
     chain source {{
@@ -274,14 +316,12 @@ fn chains(want: &NetPlan, guard: Guard, most: u32) -> String {
         iifname != "ngv*" iifname != "lo" ip6 daddr {node} meta l4proto {{ tcp, udp }} th dport {{ 53, {RELAY} }} counter drop
         iifname != "ngv*" accept
         ip6 daddr {{ {node}, {GATEWAY}, ff02::/16 }} icmpv6 type {{ nd-neighbor-solicit, nd-neighbor-advert }} accept
-        ip6 daddr {node} udp dport 53 update @asks {{ iifname limit rate over {ASKS}/second burst {ASKS_AT_ONCE} packets }} counter drop
-        ct state established ct mark != 0 accept
+{names}        ct state established ct mark != 0 accept
         ct state related meta l4proto {{ icmp, ipv6-icmp }} iifname . ct mark and 0xffff @has accept
         ct state related meta l4proto {{ icmp, ipv6-icmp }} iifname . ct mark and 0xffff0000 @has accept
         ct state != new counter drop
         iifname . ip6 daddr . tcp dport @calls goto admit
-        ip6 daddr {node} meta l4proto {{ tcp, udp }} th dport 53 goto admit
-        meta nfproto ipv6 goto refuse
+{resolves}        meta nfproto ipv6 goto refuse
         ip daddr {{ {never}, {POOL}/{POOL_LENGTH} }} goto refuse
         fib daddr type != unicast goto refuse
         iifname . ip daddr . tcp dport @prefixes goto admit
@@ -333,7 +373,8 @@ fn chains(want: &NetPlan, guard: Guard, most: u32) -> String {
     }}
 "#,
         prefix = want.prefix,
-        rate = (most / KEPT).max(1),
+        rate = rate(most),
+        tenants = by_tenant(want, table),
     )
 }
 
@@ -429,13 +470,19 @@ pub fn others_that_drop() -> Result<Vec<String>, Fault> {
 }
 
 /// See [`crate::open`]. One that is open already is so for the new time.
-pub(crate) fn open(executions: &[ExecId], to: &[(Ipv4Addr, NonZeroU16)], within: Duration, lock: &File) -> Result<(), Fault> {
+pub(crate) fn open(executions: &[ExecId], to: &[(Ipv4Addr, NonZeroU16)], within: Duration, gone: &[(Ipv4Addr, NonZeroU16)], lock: &File) -> Result<(), Fault> {
     let mut orders = String::new();
     for exec in executions {
         for (address, port) in to {
             let key = format!("{} . {address} . {port}", link(*exec));
             for (what, element) in [("add", key.clone()), ("delete", key.clone()), ("add", timed(&key, within))] {
                 let _ = writeln!(orders, "{what} element inet nextgen names {{ {element} }}");
+            }
+        }
+        for (address, port) in gone {
+            // One that is not there cannot be deleted.
+            for what in ["add", "delete"] {
+                let _ = writeln!(orders, "{what} element inet nextgen names {{ {} . {address} . {port} }}", link(*exec));
             }
         }
     }
@@ -464,9 +511,9 @@ mod tests {
         for a in ["1.1.1.1", "9.255.255.255", "11.0.0.0", "100.128.0.0", "172.32.0.1", "198.20.0.1", "223.255.255.255"] {
             assert!(is_public(a.parse().expect("an address")), "{a}");
         }
-        for a in ["10.0.0.1", "100.64.0.1", "100.127.255.255", "127.0.0.1", "169.254.169.254", "172.31.0.1", "192.168.1.1", "198.18.128.1", "198.19.255.255", "224.0.0.1", "255.255.255.255", "0.0.0.0"] {
+        for a in ["10.0.0.1", "100.64.0.1", "100.127.255.255", "127.0.0.1", "169.254.169.254", "172.31.0.1", "192.168.1.1", "198.18.128.1", "198.19.255.255", "168.63.129.16", "224.0.0.1", "255.255.255.255", "0.0.0.0"] {
             assert!(!is_public(a.parse().expect("an address")), "{a}");
         }
-        assert!(is_never(GATEWAY4) && is_never(POOL) && !is_never(Ipv4Addr::new(198, 18, 1, 1)));
+        assert!(is_never(GATEWAY4) && is_never(POOL) && is_never(Ipv4Addr::new(168, 63, 129, 16)) && !is_never(Ipv4Addr::new(198, 18, 1, 1)));
     }
 }

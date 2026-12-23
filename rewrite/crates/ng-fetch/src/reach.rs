@@ -4,8 +4,11 @@
 //! - Only `https`, for every request. A registry with no certificate cannot be used.
 //! - Never this machine itself, nor a link-local address, where clouds keep a machine's own secrets.
 //!   An IPv6 address that a translator or a tunnel reads an IPv4 address from is judged by that one.
-//! - A registry on a public address may not send us on to a private one. One on a private address
-//!   may send us anywhere else.
+//! - A private address only for an image whose registry the root lists. With any other image no
+//!   connection is made to one, and [`Nowhere`] is all that is said, as of a name that does not
+//!   exist: whoever writes a workload learns nothing of the home's network by what it names.
+//! - Also a listed registry, while it is on a public address, may not send us on to a private one.
+//!   One on a private address may send us anywhere else.
 //! - At most [`limits::REDIRECTS`] redirects. The login and the token go to the registry's own
 //!   scheme, name and port and are left out from the first step away from it, for good.
 
@@ -21,6 +24,9 @@ enum Zone {
     Public,
 }
 
+/// Where a cloud answers its own machines, at an address that is public by its number.
+const PLATFORM: Ipv4Addr = Ipv4Addr::new(168, 63, 129, 16);
+
 /// Whether no machine can have this address: "this network", multicast, and what is reserved.
 fn nobody(ip: Ipv4Addr) -> bool {
     let [a, ..] = ip.octets();
@@ -32,7 +38,7 @@ fn zone(ip: IpAddr) -> Option<Zone> {
     let v4 = |ip: Ipv4Addr| {
         let [a, b, ..] = ip.octets();
         match ip {
-            _ if ip.is_loopback() || ip.is_link_local() || nobody(ip) => None,
+            _ if ip.is_loopback() || ip.is_link_local() || nobody(ip) || ip == PLATFORM => None,
             // The second is what a provider puts between itself and its customers.
             _ if ip.is_private() || (a == 100 && b & 0xc0 == 64) => Some(Zone::Private),
             _ => Some(Zone::Public),
@@ -77,17 +83,45 @@ fn zone(ip: IpAddr) -> Option<Zone> {
     }
 }
 
-/// The rule on addresses, for one pull. The first name looked up is the registry's, and sets it.
-#[derive(Clone, Default)]
-pub struct Reach(Arc<OnceLock<Zone>>);
+/// The rule on addresses, for one pull: the lowest zone that may be asked. For a registry that the
+/// root lists, the first name looked up is the registry's, and sets it.
+#[derive(Clone)]
+pub struct Reach {
+    floor: Arc<OnceLock<Zone>>,
+    listed: bool,
+}
+
+/// The whole of what is said when an image of a registry that the root does not list leads to no
+/// public address: whether there is no such name, or one that is private, or this machine's own.
+#[derive(Debug)]
+pub struct Nowhere;
+
+impl std::fmt::Display for Nowhere {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("this name has no public address, and the root lists no registry of this name")
+    }
+}
+
+impl std::error::Error for Nowhere {}
 
 impl Reach {
+    /// `listed`: the root lists the image's registry.
+    pub fn new(listed: bool) -> Reach {
+        let floor = if listed { OnceLock::new() } else { OnceLock::from(Zone::Public) };
+        Reach { floor: Arc::new(floor), listed }
+    }
+
+    /// Why nothing is fetched from an address that is not allowed.
+    pub fn why(&self) -> String {
+        if self.listed { "nothing may be fetched from there".to_owned() } else { Nowhere.to_string() }
+    }
+
     fn allowed(&self, found: impl Iterator<Item = IpAddr>) -> Vec<SocketAddr> {
         let found: Vec<(Zone, IpAddr)> = found.filter_map(|ip| Some((zone(ip)?, ip))).collect();
         let Some(lowest) = found.iter().map(|(zone, _)| *zone).min() else {
             return Vec::new();
         };
-        let floor = *self.0.get_or_init(|| lowest);
+        let floor = *self.floor.get_or_init(|| lowest);
         // The client puts the port in.
         found
             .into_iter()
@@ -110,8 +144,13 @@ impl Resolve for Reach {
     fn resolve(&self, name: Name) -> Resolving {
         let reach = self.clone();
         Box::pin(async move {
-            let found = tokio::net::lookup_host((name.as_str(), 0)).await?;
-            let allowed = reach.allowed(found.map(|a| a.ip()));
+            let found = tokio::net::lookup_host((name.as_str(), 0)).await;
+            if !reach.listed {
+                // One end for every reason, a lookup's own failure among them.
+                let allowed = found.map(|f| reach.allowed(f.map(|a| a.ip()))).unwrap_or_default();
+                return if allowed.is_empty() { Err(Nowhere.into()) } else { Ok(Box::new(allowed.into_iter()) as Addrs) };
+            }
+            let allowed = reach.allowed(found?.map(|a| a.ip()));
             if allowed.is_empty() {
                 return Err("its address is one that nothing may be fetched from here".into());
             }
@@ -166,6 +205,8 @@ mod tests {
             "169.254.169.254",
             "224.0.0.1",
             "255.255.255.255",
+            "168.63.129.16",
+            "::ffff:168.63.129.16",
             "::1",
             "::",
             "fe80::1",
@@ -214,8 +255,26 @@ mod tests {
 
     #[test]
     fn a_public_registry_does_not_lead_inside() {
-        let reach = Reach::default();
-        assert_eq!(reach.allowed(ips(&["1.1.1.1"]).into_iter()).len(), 1);
+        let listed = Reach::new(true);
+        assert_eq!(listed.allowed(ips(&["1.1.1.1"]).into_iter()).len(), 1);
+        does_not_lead_inside(&listed);
+    }
+
+    /// Whatever is looked up first.
+    #[test]
+    fn a_registry_that_is_not_listed_is_never_inside() {
+        does_not_lead_inside(&Reach::new(false));
+    }
+
+    #[tokio::test]
+    async fn no_such_name_and_this_machine_are_one_answer() {
+        for name in ["localhost", "there-is-none.invalid"] {
+            let answer = Reach::new(false).resolve(name.parse().unwrap()).await;
+            assert!(answer.err().unwrap().is::<Nowhere>(), "{name}");
+        }
+    }
+
+    fn does_not_lead_inside(reach: &Reach) {
         for ip in [
             "10.0.0.1",
             "172.31.1.1",
@@ -248,8 +307,8 @@ mod tests {
     }
 
     #[test]
-    fn a_private_registry_may_lead_out() {
-        let reach = Reach::default();
+    fn a_listed_private_registry_may_lead_out() {
+        let reach = Reach::new(true);
         for ip in ["172.31.1.1", "10.0.0.1", "8.8.8.8"] {
             assert_eq!(reach.allowed(ips(&[ip]).into_iter()).len(), 1, "{ip}");
         }
@@ -259,7 +318,7 @@ mod tests {
     #[test]
     fn redirects_end() {
         let (reach, from) = (
-            Reach::default(),
+            Reach::new(false),
             Url::parse("https://registry.test/v2/").unwrap(),
         );
         assert!(next(&reach, &from, Some("/elsewhere"), limits::REDIRECTS).is_ok());

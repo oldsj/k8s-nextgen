@@ -4,7 +4,9 @@ status: proposed
 
 # Each privilege is its own program, installed as one
 
-The design said one binary with two roles, control plane and node. In the first build that binary is also the gateway, the supervisor of every instance and the command-line tool. So the process that runs as root on a node contains a web server, a database, a script engine and an image parser, and every supervisor of an instance maps all of it: 22 MiB resident each, for a job that needs almost nothing.
+One binary that is control plane, node agent, gateway, supervisor and command-line tool is easy to install. But then the process that runs as root on a node contains a web server, a database, a script engine and an image parser, and every supervisor of an instance maps all of it: 22 MiB resident each in the first build, for a job that needs almost nothing.
+
+## Decision
 
 The platform is several small programs, and what each may do is fixed by what it is:
 
@@ -20,13 +22,13 @@ The platform is several small programs, and what each may do is fixed by what it
 
 They are one release. One file is copied to a machine and one command makes a cluster; the programs are raised together, and two of different releases are never run together on one machine for longer than the raise takes. Where the design or a page says "one binary, one command", it now means one bundle and one command.
 
-The programs that run as root contain no web server, no store, no script engine, no DNS library, no registry client and no archive reader. That is checked on the whole tree of what they link and not only on what they name, because in Rust as in Go a linked library's code can run before the program's first line. The list of outside crates in them is kept by hand, with versions, and a build that differs from the list fails.
+The programs that run as root contain no web server, no store, no script engine, no DNS library, no registry client and no archive reader. That is checked on the whole tree of what they link and not only on what they name, because a linked library's code can run before the program's first line. The list of outside crates in them is kept by hand, with versions, and a build that differs from the list fails.
 
 What crosses from an unprivileged program to the agent is a typed message on a local socket or a file the agent checks, never a path, a command or a user name. The edge asks for its routes and certificates and says what it serves. The resolver says what a declared name was looked up as, and the agent decides which of those addresses it opens; neither can ask for any other change to the node.
 
 ## Considered Options
 
-- **One binary, each process confined by its unit and a system-call filter**, as the first build does in part. Rejected: a filter limits what a taken process may do and not what is in it, every supervisor pays for the whole binary, and nobody can say in one line what runs as root.
+- **One binary, each process confined by its unit and a system-call filter**. Rejected: a filter limits what a taken process may do and not what is in it, every supervisor pays for the whole binary, and nobody can say in one line what runs as root.
 - **One binary that is several by the name it is called by.** Rejected for the same reasons; it only saves disk.
 - **An agent with no root**, helped by a small root process that does each privileged act. Not taken now: nearly all of the agent's work is privileged, so the helper would have the agent's whole interface. What handles bytes from outside is what was moved out.
 - **The supervisor inside the agent.** Rejected: instances would end with the agent.
@@ -35,12 +37,21 @@ What crosses from an unprivileged program to the agent is a typed message on a l
 
 - A bug in a parser of headers, names or images is in a process that holds no privilege on the node. A bug in the agent's link to the control plane is still a bug in a process that is root; its input is one typed protocol from an authenticated server.
 - An execution's supervisor is about a megabyte (a budget, not measured), and stays up while the agent is replaced.
-- More on disk: about 60 MiB for a machine with every program and about 25 MiB for one that is only a node, against 35.8 MiB for the first build's one binary. These are estimates. gVisor's `runsc` and the three sidecars it needs add 68 MiB on arm64, measured.
+- More on disk: about 60 MiB for a machine with every program and about 25 MiB for one that is only a node. These are estimates. gVisor's `runsc` and the three sidecars it needs add 68 MiB on arm64, measured.
 - The gateway needs its low ports opened by the agent, so a change of a gateway's address goes through the agent. A gateway process that crashes is started again with the same sockets, and connections wait in them.
 - Whoever takes the gateway process still has the keys of the names it serves and sees their traffic. Whoever takes the control plane can place any sandboxed workload and read every secret. Neither gets a shell on a node by it.
-- The relay carries connections between instances of every tenant on its node, and the gateway holds the certificates' keys and reads what strangers send. So they are two processes: whoever takes the relay reads, changes and cuts what it carries and has no key, and whoever takes the gateway reaches the instances its routes name and no others. The platform still has both in the gateway's process ([PLAN.md](../../rewrite/PLAN.md), B10a). Cost: one more process on a node with such a port.
+- The relay carries connections between instances of every tenant on its node, and the gateway holds the certificates' keys and reads what strangers send. So they are two processes: whoever takes the relay reads, changes and cuts what it carries and has no key, and whoever takes the gateway reaches the instances its routes name and no others. Cost: one more process on a node with such a port.
 - The fetcher and the edge run as user numbers that have no name on the node and own no file outside a folder of their own. Each fetch at a time has another number, so two fetchers cannot reach each other. The agent starts both, each in a cgroup with limits, and the edge goes on when the agent is replaced. The node's rules know these numbers: a fetcher reaches registries and the machine's name servers, and neither an instance nor the node itself, at any of its addresses.
-- The edge puts a system-call filter on itself. The fetcher is to do the same, and the control plane to refuse to start as root, whatever its unit says (B11).
+- The edge puts a system-call filter on itself. The fetcher does the same, and the control plane refuses to start as root, whatever its unit says.
 - A fetcher can write in its folder and nowhere else on the node, `/tmp` and shared memory included: every other mount is read-only to it. Only root enters the folder that holds the images, so a fetcher that has been taken reads neither another tenant's image nor what its config says. The resolver is held in the same way. It runs for as long as the node does, so what the machine unmounts goes from it too, or a disk would stay in use after it was let go of.
 - On the managed node, where the agent is the only userland, the same programs are in the image and the agent starts them in place of systemd ([ADR 0014](0014-node-modes-trust-tiers-and-lifecycles.md)).
 - The proxy for a tenant's calls ([ADR 0023](0023-networking.md)) is the edge program in a fourth role, inside the tenant's sandbox.
+
+## Not built yet
+
+The programs exist and the gate checks what links into the root ones. Not built ([rewrite/PLAN.md](../../rewrite/PLAN.md)):
+
+- **The relay as a process of its own.** It runs in the gateway's process until B10a.
+- **The fetcher's system-call filter,** and the control plane's refusal to start as root (B11).
+- **The bundle,** its install, join and raise by one command.
+- **The proxy for a tenant's calls,** and the managed node.

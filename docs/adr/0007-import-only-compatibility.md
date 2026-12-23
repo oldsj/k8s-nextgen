@@ -16,3 +16,7 @@ Running existing Kubernetes operators would need an emulated Kubernetes API, and
 - Software built as Kubernetes controllers on custom types (Argo Workflows, Argo CD, Tekton, Kubeflow, cert-manager, every operator) does not run. Its function is covered by the core, re-expressed as kinds and controllers, or kept on a Kubernetes cluster alongside.
 - Software that launches work through a pluggable launcher (an Airflow executor, a JupyterHub spawner) needs a new plugin, so the job interface has to stay sufficient for one: launch, watch, read logs, read the exit status, cancel.
 - This is the largest group of users the design leaves behind.
+
+## Not built yet
+
+The importer.

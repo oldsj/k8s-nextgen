@@ -59,7 +59,7 @@ What a controller states it acts on, reads, observes, writes and waits for: the 
 _Avoid_: Watch, informer, dependencies, permissions
 
 **Trigger**:
-What invoked a controller for one object: a change to a declared read at a log index, a report that changed an observation it read or went stale, a due time that passed, the start of the control plane, a reset of its change feed, or the audit scan. Every decision of a controller on the runtime records its trigger.
+What invoked a controller for one object: a change to a declared read at a log index, a report that changed an observation it read or went stale, a due time that passed, the start of the control plane, a reset of its change feed, or the audit scan.
 _Avoid_: Event, edge, resync, evaluation
 
 **Wait**:
@@ -119,7 +119,7 @@ A person, an agent, a source, a node or a controller that makes a change. Each i
 _Avoid_: User, principal, subject, client
 
 **Grant**:
-A role given to an actor on a tenant, inherited by the tenant's children. A grant is an object in the store. What a role allows is fixed by the release: in the first build `admin` reads, plans, applies and approves, `reader` reads, and `node` opens its node's session. A grant goes when no token line of its actor carries it: the line was removed (the actor is retired) or it expired (the actor stays).
+A role given to an actor on a tenant, inherited by the tenant's children. A grant is an object in the store. What a role allows is fixed by the release: `admin` reads, plans, applies and approves, `reader` reads. A grant goes when no token line of its actor carries it: the line was removed (the actor is retired) or it expired (the actor stays).
 _Avoid_: Binding, permission
 
 **Credential file**:

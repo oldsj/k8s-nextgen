@@ -4,11 +4,13 @@ status: proposed
 
 # The platform is written in Rust
 
-The first build is in Go. It was made to test the design, and it is rewritten: what it taught carries over, its code does not. Its lessons ask for rules held by the build and not by review: a walker over types cannot miss a construct, a controller's function cannot write, reach the store or read the clock ([ADR 0030](0030-controllers-run-on-declared-reads-and-due-times.md)), a read of a tenant needs a proof ([ADR 0022](0022-control-plane-quota-and-authorization.md)), and what runs as root is small and known ([ADR 0032](0032-each-privilege-is-its-own-program.md)). The project also wants low use of memory and processor on small machines.
+The first build, in Go, was made to test the design. What it taught carries over and its code does not. Its lessons ask for rules held by the build and not by review: a walker over types cannot miss a construct, a controller's function cannot write, reach the store or read the clock ([ADR 0030](0030-controllers-run-on-declared-reads-and-due-times.md)), a read of a tenant needs a proof ([ADR 0022](0022-control-plane-quota-and-authorization.md)), and what runs as root is small and known ([ADR 0032](0032-each-privilege-is-its-own-program.md)). The project also wants low use of memory and processor on small machines.
+
+## Decision
 
 The whole platform is written in Rust: the store, the control plane, the node agent and its supervisors, the gateway and the resolver, and the command-line tool. Four things stay outside the language, so that the language can be changed again and the rewrite can be checked against what came before:
 
-- **The contract.** The conformance cases drive any build through its API and nothing else, and both builds are held to them.
+- **The contract.** The conformance cases drive any build through its API and nothing else.
 - **The scripts** that kill, cut power, attack and measure. They test from outside.
 - **Adopted programs**: gVisor's `runsc` with three of its sidecars, `restic`, the kernel's WireGuard, and the distribution's tools for nftables, volumes and filesystems.
 - **What a person writes**, which is TypeScript ([ADR 0016](0016-typescript-as-the-authoring-language.md)).
@@ -46,3 +48,7 @@ The rules that go with the language:
 
 - **Three control-plane members on three machines** under partitions and power cuts. The rule that one crate names the Raft library is what keeps a change of library possible.
 - **When the formal checks come.** [Verus](https://github.com/verus-lang/verus) checks Rust code against a written specification; the controllers' functions and quota arithmetic are small and pure enough for it. It waits until they have settled.
+
+## Not built yet
+
+Three members on three machines, the mesh and placement over several nodes ([rewrite/PLAN.md](../../rewrite/PLAN.md), M3), so what this ADR says of them rests on the design alone.

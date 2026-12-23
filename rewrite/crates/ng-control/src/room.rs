@@ -1,9 +1,9 @@
-//! The memory each node may still be given, and what it delivers. Kept as nodes and placements
-//! change, so that no question reads every placement. Admission judges room again in its turn
-//! (D0101): a figure here that lags costs a second question, and never memory a node has not.
+//! What each node may still be given, in memory and in room for volumes, and what it delivers.
+//! Kept as rows change, so that no question reads every placement. Admission judges room again in
+//! its turn (D0101): a figure here that lags costs a second question, and never what a node has not.
 
 use crate::{Look, Seen};
-use ng_decide::instances::{PER_INSTANCE, free};
+use ng_decide::instances::{PER_INSTANCE, free, group_free};
 use ng_model::{Id, Row, State};
 use ng_nodeproto::v1::Delivers;
 use std::collections::BTreeMap;
@@ -12,21 +12,51 @@ use std::collections::BTreeMap;
 pub(crate) struct Facts {
     offered: i64,
     kept: i64,
+    /// Used and free of its volume group. None: it has none.
+    group: Option<(i64, i64)>,
     delivers: Vec<Delivers>,
 }
 
-/// What a row of one of the three kinds comes to. None: it is no more.
+/// What a row of one of the kinds comes to. None: it is no more.
 pub(crate) enum Moved {
     /// By its identity, with the memory its object allows, in tenths of what it has.
     Node(Id, Option<(String, i64)>),
     /// By the node's name.
     Facts(String, Option<Facts>),
-    /// By its identity, with its node's name and what it is charged there.
-    Placement(Id, Option<(String, i64)>),
+    /// What a placement or a volume takes of its node, by the row's identity.
+    Taken(Id, Option<Taken>),
+    /// The size a volume declares. One that is deleted takes what it did until its node has none of it.
+    Size(Id, i64),
+}
+
+pub(crate) struct Taken {
+    node: String,
+    memory: i64,
+    /// The volume that is fixed there, and its size.
+    volume: Option<(Id, i64)>,
+}
+
+/// What a node may still be given.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Given {
+    pub memory: i64,
+    pub volumes: i64,
+}
+
+impl Given {
+    pub fn has(self, memory: u64, volumes: u64) -> bool {
+        let reaches = |free: i64, need: u64| need == 0 || u64::try_from(free).is_ok_and(|free| free >= need);
+        reaches(self.memory, memory) && reaches(self.volumes, volumes)
+    }
 }
 
 /// The kinds the figures are made from.
-pub(crate) const KINDS: [&str; 3] = ["node", "node_facts", "placement"];
+const KINDS: [&str; 4] = ["node", "node_facts", "placement", "volume_node"];
+
+/// Whether a changed field is in the figures, and so ends the waits for room and no other.
+pub(crate) fn counts(kind: &str, field: &str) -> bool {
+    matches!((kind, field), ("node", "memory_overcommit") | ("node_facts", "memory" | "group"))
+}
 
 fn tenths(allowed: &str) -> i64 {
     allowed.replace('.', "").parse().unwrap_or(10)
@@ -54,7 +84,7 @@ pub(crate) fn charge(placement: &Seen) -> i64 {
 impl Moved {
     /// `kind` is the row's. None: the figures do not rest on it.
     pub fn of(look: &Look<'_>, row: &Row, kind: &str) -> Result<Option<Moved>, String> {
-        if !KINDS.contains(&kind) {
+        if kind != "volume" && !KINDS.contains(&kind) {
             return Ok(None);
         }
         let r = look.seen(row)?;
@@ -62,24 +92,33 @@ impl Moved {
         Ok(Some(match kind {
             "node" => Moved::Node(r.id, live.then(|| (r.name.clone(), tenths(r.text("memory_overcommit"))))),
             "node_facts" => {
-                let memory = r.value("memory");
-                let figure = |name: &str| memory[name].as_i64().unwrap_or(0);
-                let named = r.value("delivers").as_array().into_iter().flatten().filter_map(|d| delivers(d.as_str()?));
-                Moved::Facts(r.name.clone(), live.then(|| Facts { offered: figure("offered"), kept: figure("kept"), delivers: named.collect() }))
+                let figure = |of: &str, part: &str| r.value(of)[part].as_i64();
+                let facts = || Facts {
+                    offered: figure("memory", "offered").unwrap_or(0),
+                    kept: figure("memory", "kept").unwrap_or(0),
+                    group: figure("group", "used").zip(figure("group", "free")),
+                    delivers: r.value("delivers").as_array().into_iter().flatten().filter_map(|d| delivers(d.as_str()?)).collect(),
+                };
+                Moved::Facts(r.name.clone(), live.then(facts))
             }
-            _ => Moved::Placement(r.id, live.then(|| (r.text("node").to_owned(), charge(&r)))),
+            "volume" => Moved::Size(r.id, r.int("size")),
+            "volume_node" => {
+                let volume = r.target.map(|id| look.object(id)).transpose()?.flatten().map(|x| (x.id, x.int("size")));
+                Moved::Taken(r.id, live.then(|| Taken { node: r.text("node").to_owned(), memory: 0, volume }))
+            }
+            _ => Moved::Taken(r.id, live.then(|| Taken { node: r.text("node").to_owned(), memory: charge(&r), volume: None })),
         }))
     }
 }
 
-/// Every node, with what is placed on it.
+/// Every node, with what is on it.
 #[derive(Default)]
 pub(crate) struct Room {
     nodes: BTreeMap<Id, (String, i64)>,
     facts: BTreeMap<String, Facts>,
-    placements: BTreeMap<Id, (String, i64)>,
-    /// The sum of the placements' charges, by the node's name.
-    charged: BTreeMap<String, i64>,
+    taken: BTreeMap<Id, Taken>,
+    /// The sums of what is taken, of memory and for volumes, by the node's name.
+    sums: BTreeMap<String, (i64, i64)>,
 }
 
 impl Room {
@@ -95,12 +134,12 @@ impl Room {
 
     /// What may still be given to the node with this name, and what it delivers. A node that has
     /// said nothing of itself is given nothing.
-    pub fn of(&self, name: &str) -> (i64, &[Delivers]) {
+    pub fn of(&self, name: &str) -> (Given, &[Delivers]) {
         let tenths = self.nodes.values().find(|(n, _)| n == name).map(|(_, t)| *t);
-        match (tenths, self.facts.get(name)) {
-            (Some(tenths), Some(f)) => (free(f.offered, f.kept, tenths, self.charged.get(name).copied().unwrap_or(0)), &f.delivers),
-            (_, _) => (0, &[]),
-        }
+        let (Some(tenths), Some(f)) = (tenths, self.facts.get(name)) else { return (Given::default(), &[]) };
+        let (memory, volumes) = self.sums.get(name).copied().unwrap_or_default();
+        let volumes = f.group.map_or(0, |(used, free)| group_free(used, free, volumes));
+        (Given { memory: free(f.offered, f.kept, tenths, memory), volumes }, &f.delivers)
     }
 
     /// The live node with a name.
@@ -108,21 +147,27 @@ impl Room {
         self.nodes.iter().find(|(_, (n, _))| n == name).map(|(id, _)| *id)
     }
 
-    /// Applies what changed as one. Gives what each node that now has more had and has: one that
-    /// was not there had nothing at all.
-    pub fn apply(&mut self, moved: Vec<Moved>) -> Vec<(i64, i64)> {
-        let had = |room: &Room, name: &str| if room.named(name).is_some() && room.facts.contains_key(name) { room.of(name).0 } else { i64::MIN };
-        let mut before: BTreeMap<String, i64> = BTreeMap::new();
+    fn sum(&mut self, of: &Taken, sign: i64) {
+        let sums = self.sums.entry(of.node.clone()).or_default();
+        sums.0 += sign * of.memory;
+        sums.1 += sign * of.volume.map_or(0, |(_, bytes)| bytes);
+    }
+
+    /// Applies what changed as one. Gives what each node it is about could be given, and can: None
+    /// for one that was not there.
+    pub fn apply(&mut self, moved: Vec<Moved>) -> Vec<(Option<Given>, Given)> {
+        let mut before: BTreeMap<String, Option<Given>> = BTreeMap::new();
         let mut touch = |room: &Room, name: &str| {
             if !before.contains_key(name) {
-                before.insert(name.to_owned(), had(room, name));
+                let there = room.named(name).is_some() && room.facts.contains_key(name);
+                before.insert(name.to_owned(), there.then(|| room.of(name).0));
             }
         };
         for m in moved {
             match m {
                 Moved::Node(id, now) => {
-                    for name in self.nodes.get(&id).into_iter().chain(&now).map(|(name, _)| name.clone()).collect::<Vec<_>>() {
-                        touch(self, &name);
+                    for (name, _) in self.nodes.get(&id).into_iter().chain(&now) {
+                        touch(self, name);
                     }
                     match now {
                         Some(node) => self.nodes.insert(id, node),
@@ -136,19 +181,29 @@ impl Room {
                         None => self.facts.remove(&name),
                     };
                 }
-                Moved::Placement(id, now) => {
-                    if let Some((node, n)) = self.placements.remove(&id) {
-                        touch(self, &node);
-                        *self.charged.entry(node).or_default() -= n;
+                Moved::Taken(id, now) => {
+                    if let Some(was) = self.taken.remove(&id) {
+                        touch(self, &was.node);
+                        self.sum(&was, -1);
                     }
-                    if let Some((node, n)) = now {
-                        touch(self, &node);
-                        *self.charged.entry(node.clone()).or_default() += n;
-                        self.placements.insert(id, (node, n));
+                    if let Some(now) = now {
+                        touch(self, &now.node);
+                        self.sum(&now, 1);
+                        self.taken.insert(id, now);
+                    }
+                }
+                Moved::Size(volume, bytes) => {
+                    let of = self.taken.iter().find(|(_, t)| t.volume.is_some_and(|(id, was)| id == volume && was != bytes)).map(|(id, _)| *id);
+                    if let Some((id, mut t)) = of.and_then(|id| self.taken.remove_entry(&id)) {
+                        touch(self, &t.node);
+                        self.sum(&t, -1);
+                        t.volume = Some((volume, bytes));
+                        self.sum(&t, 1);
+                        self.taken.insert(id, t);
                     }
                 }
             }
         }
-        before.into_iter().map(|(name, was)| (was, had(self, &name))).filter(|(was, now)| now > was).collect()
+        before.into_iter().map(|(name, was)| (was, self.of(&name).0)).collect()
     }
 }

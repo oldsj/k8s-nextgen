@@ -86,7 +86,7 @@ Held against [spike-rust-core.md](spike-rust-core.md):
 - **The walker rule held,** with the spike's condition: it is a lint.
 - **The proof's lifetime did not hold the boundary.** The spike said a proof "cannot be built, defaulted or kept outside its module". A leaked actor kept one. What holds now is privacy and crate edges. *Inference:* Go has that tool too, so the gain over Go here is smaller than the spike claimed.
 - **The types do not check admission,** as the spike said. Every rule the second round added is a check on data at run time.
-- **A real controller's decision fits the pure shape.** The port matched on the first run that compared anything. It showed what the Go function reads for itself: the running clock, seven store reads, the timing settings. Its writes are left to the port's caller, untwinned.
+- **A real controller's decision fits the pure shape.** The port matched on the first run that compared anything. It showed what the Go function reads for itself: the running clock, seven store reads, the timing settings. Its writes are left to the port's caller, untwinned. The twin was taken out later in December, once the platform's outcomes no longer decided as the first build's do: a delete, a hold and what is stored are others now ([ADR 0028](../adr/0028-evidence-outcomes-and-watches.md)).
 - **The cost.** 231 lines of Go became 542 of Rust, 182 of them types for what the function is handed. A build from clean took 41.5 s for the first build and 74.0 s for `ngd` (one run, unequal jobs: [the measurements](rewrite-measured.md)). Each request checks its token twice, not measured.
 
 ## Both builds hold one admission turn across the commit

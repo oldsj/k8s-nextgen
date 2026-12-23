@@ -1,5 +1,5 @@
 //! The binary `ngstore`: a member served over HTTP for the fault scripts and the measurements,
-//! with `rebuild`, `verify`, `digest`, `check` and `meta-page` commands on files. Owned by track
+//! with `rebuild`, `verify`, `chain`, `digest`, `check` and `meta-page` commands on files. Owned by track
 //! S. `POST /stop` makes a clean stop, answers, and ends the process. `POST /snapshot` asks for a
 //! snapshot now; `GET /status` shows the newest once it is whole. `NG_PAUSE` in the environment
 //! names pause points for the fault script, and `NG_PAUSE_GO` the file that ends a pause
@@ -18,6 +18,7 @@
 //!             [--raft ADDR:PORT --store HEX [--init ID=ADDR:PORT,...]]
 //! ngstore rebuild --dir DIR --out FILE [--through INDEX]
 //! ngstore verify --dir DIR
+//! ngstore chain --dir DIR --at INDEX
 //! ngstore digest --db FILE
 //! ngstore check --db FILE --actor HEX --tenant HEX [--unrecorded N] ACKFILE...
 //! ngstore meta-page --db FILE
@@ -41,6 +42,7 @@ const USAGE: &str = "usage:
   ngstore run --dir DIR --listen ADDR:PORT [--id N] [--commit-timeout-ms MS] [--raft ADDR:PORT --store HEX [--init ID=ADDR:PORT,...]]
   ngstore rebuild --dir DIR --out FILE [--through INDEX]
   ngstore verify --dir DIR
+  ngstore chain --dir DIR --at INDEX
   ngstore digest --db FILE
   ngstore check --db FILE --actor HEX --tenant HEX [--unrecorded N] ACKFILE...
   ngstore meta-page --db FILE";
@@ -102,6 +104,7 @@ fn main() -> ExitCode {
         "run" => run(rest),
         "rebuild" => rebuild(rest),
         "verify" => verify(rest),
+        "chain" => chain(rest),
         "digest" => digest(rest),
         "check" => check(rest),
         "meta-page" => meta_page(rest),
@@ -352,6 +355,14 @@ fn rebuild(words: &[String]) -> Result<ExitCode, String> {
 fn verify(words: &[String]) -> Result<ExitCode, String> {
     let a = Args::parse(words, &["dir"])?;
     println!("verify: {}", offline::verify(&PathBuf::from(a.need("dir")?))?);
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The log's chain at an entry, for a script that asks whether a later log holds the same entries.
+fn chain(words: &[String]) -> Result<ExitCode, String> {
+    let a = Args::parse(words, &["dir", "at"])?;
+    let at = a.num("at")?.ok_or("--at is required")?;
+    println!("{}", hex(&offline::chain(&PathBuf::from(a.need("dir")?), at)?));
     Ok(ExitCode::SUCCESS)
 }
 

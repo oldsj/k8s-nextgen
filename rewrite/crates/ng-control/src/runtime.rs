@@ -1,40 +1,69 @@
 //! The runtime: one task that asks every controller about every object something changed for. One
 //! question after another, so a node's room is never given twice.
 //!
-//! A step reads the store at one point. It follows every change up to there, and then asks one
-//! question at the same point. So whatever comes after what a controller saw is still to be
-//! followed when its wait is registered, and no cause is lost between the two. What nodes say is
-//! taken by the same rule: what is new is taken together with the copy the question is asked from.
+//! A step reads the store at one point. It follows every change up to there, and then asks
+//! questions at the same point, until one is to be written. So whatever comes after what a
+//! controller saw is still to be followed when its wait is registered, and no cause is lost between
+//! the two. What nodes say is taken by the same rule: what is new is taken together with the copy
+//! the questions are asked from.
 //!
-//! All it keeps in memory can be lost: it starts by asking about every object.
+//! All it keeps in memory can be lost: it starts by asking about every object. When nothing is left
+//! to ask, and once in a while, it asks about every object again: that is the audit, and whatever
+//! it finds to write is a cause that was missed.
 
-use crate::paths::{Changed, Declared, lead, walk};
-use crate::room::{Moved, Room};
-use crate::store::Stored;
+use crate::paths::{Changed, Declared, lead, node_of, walk};
+use crate::room::{self, Moved, Room};
+use crate::store::{Decided, Stored};
 use crate::told::{Heardsay, News, Told};
 use crate::turns::{Ask, Turns};
 use crate::view::{Shared, World, invoke};
-use crate::{Answer, Controller, Decision, LeftOut, Look, Now, Refused, Suppose, Until, Watched, id_text};
+use crate::waits::{Waits, Why, millis};
+use crate::{Answer, Controller, Decision, LeftOut, Look, Now, Refused, Suppose, Times, Until, Watched, id_text};
 use ng_admission::Admission;
+use ng_decide::budget::{counts_for, held_until};
 use ng_decide::instances::{EndHolder, end_is_settled};
 use ng_kinds::{CONTROLLER, Clock, Runs};
 use ng_model::{Change, Gen, Id, Index};
 use ng_nodeproto::v1::{End, ExecId, Report, SessionNo};
 use ng_storeapi::Store;
 use serde_json::Value as Json;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::convert::Infallible;
 use std::io::Read;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::{Notify, watch};
+use tokio::task::JoinSet;
 
 /// The code of a decision refused because something it was made from has changed.
 pub const STALE: &str = "D0101";
-/// How long after a failure an object is asked about again, on the running clock. A change of what
-/// the controller reads asks sooner.
+/// How long after a failure an object is asked about again, on the running clock: twice as long
+/// after each in a row, up to the last. A change of what the controller declares asks sooner, and
+/// starts it anew.
 const AGAIN: i64 = 5_000;
+const AGAIN_LAST: i64 = 300_000;
+/// After this long at one change the change feed is called stopped (ADR 0030).
+const STOPPED: i64 = 10_000;
+/// The most questions one step asks, none of them to be written but the last.
+const AT_ONCE: usize = 32;
 /// How often in a row a decision may be refused as stale and be made again at once.
 const STALE_IN_A_ROW: u32 = 3;
+
+/// How fast the runtime goes by.
+#[derive(Clone, Copy, Debug)]
+pub struct Clocks {
+    /// Every length of time a controller decides by, its budget's refill among them, is divided by
+    /// this: a script cannot wait for hours. 1 is as declared.
+    pub shorter_by: u32,
+    /// How long after the start, and after the end of the last, an audit begins.
+    pub audit_every: Duration,
+}
+
+impl Default for Clocks {
+    fn default() -> Clocks {
+        Clocks { shorter_by: 1, audit_every: Duration::from_secs(3600) }
+    }
+}
 
 /// The counts of one controller since the control plane started.
 #[derive(Clone, Copy, Default)]
@@ -42,7 +71,9 @@ struct Counts {
     asked: u64,
     written: u64,
     refused: u64,
+    missed: u64,
     waiting: u64,
+    held: u64,
 }
 
 /// One controller the store declares, and what it has done since the control plane started.
@@ -57,17 +88,64 @@ pub struct Standing {
     pub written: u64,
     /// Decisions that admission refused, and questions that failed.
     pub refused: u64,
+    /// The decisions the audit found, each for a cause that asked nothing.
+    pub missed: u64,
     /// The objects it waits for something about, now.
     pub waiting: u64,
+    /// Those of them whose decision its budget holds.
+    pub held: u64,
+}
+
+/// The controllers at one index of the store.
+#[derive(Clone, Debug)]
+pub struct Standings {
+    pub generation: Gen,
+    pub index: Index,
+    pub controllers: Vec<Standing>,
+    /// How many items are left out of nodes' sets now.
+    pub left_out: u64,
+    /// The audits that asked about every object, since the control plane started.
+    pub audits: u64,
+    /// The changes are not followed, so the controllers decide nothing.
+    pub stopped: Option<Stopped>,
+}
+
+/// The change feed fails at one change, and goes on trying.
+#[derive(Clone, Debug)]
+pub struct Stopped {
+    /// The entry it cannot follow. None: it did not begin.
+    pub at: Option<Index>,
+    /// How long it has failed there.
+    pub for_ms: u64,
+    pub error: String,
+}
+
+/// A change that could not be followed, since a time on the running clock.
+struct Failing {
+    at: Option<Index>,
+    since: i64,
+    error: String,
+    /// It is in the log.
+    said: bool,
 }
 
 /// What a controller says for an object. Nothing of it is written.
 #[derive(Debug)]
 pub struct Asked {
     pub controller: String,
-    pub built: bool,
-    /// Err: why there is no answer.
-    pub answer: Result<Answer, String>,
+    pub says: Says,
+}
+
+#[derive(Debug)]
+pub enum Says {
+    Answer(Answer),
+    /// It decides, and its budget holds the decision until this time on the running clock: it made
+    /// as many about this object as it may, of `budget` and one more for each `refill_ms`.
+    Held { until: i64, budget: u32, refill_ms: i64, reason: String },
+    /// Why there is no answer.
+    Failed(String),
+    /// Its code is not in this release.
+    NotBuilt,
 }
 
 struct Inner {
@@ -75,10 +153,19 @@ struct Inner {
     admission: Admission,
     /// In the order they are asked about one object.
     controllers: Vec<Box<dyn Controller>>,
+    clocks: Clocks,
+    times: Times,
+    /// When this began, on the running clock.
+    started: i64,
     told: Mutex<Told>,
     counts: Mutex<BTreeMap<String, Counts>>,
     /// Why the last question failed, by the object and the controller's place.
     failed: Mutex<BTreeMap<Ask, String>>,
+    /// When decisions were stored that a budget still counts, the oldest first, on the running
+    /// clock. The store has them; they are read from it once.
+    past: Mutex<BTreeMap<Ask, Vec<i64>>>,
+    audits: Mutex<u64>,
+    failing: Mutex<Option<Failing>>,
     /// Something was told.
     wake: Notify,
     /// Marked changed when ends were stored.
@@ -97,8 +184,9 @@ impl Control {
     /// The runtime on the store that admission writes: both must be given the same one. Each crate
     /// that holds controllers hands its own. Refused: one that the store does not declare, one
     /// given twice, and one whose declaration this release cannot follow.
-    pub async fn new<S: Store>(store: Arc<Watched<S>>, admission: Admission, mut controllers: Vec<Box<dyn Controller>>) -> Result<Control, String> {
+    pub async fn new<S: Store>(store: Arc<Watched<S>>, admission: Admission, mut controllers: Vec<Box<dyn Controller>>, clocks: Clocks) -> Result<Control, String> {
         let store = Stored::new(store);
+        let started = store.now().1;
         let order = store
             .read(|look| {
                 for (n, c) in controllers.iter().enumerate() {
@@ -116,9 +204,15 @@ impl Control {
             store,
             admission,
             controllers,
+            clocks,
+            times: Times::shorter_by(clocks.shorter_by),
+            started,
             told: Mutex::default(),
             counts: Mutex::default(),
             failed: Mutex::default(),
+            past: Mutex::default(),
+            audits: Mutex::default(),
+            failing: Mutex::default(),
             wake: Notify::new(),
             stored: watch::Sender::new(()),
         })))
@@ -258,17 +352,38 @@ impl Control {
 
     // ---- What a person asks. ----
 
-    /// Every controller the store declares, in the order they are asked, and how many items are
-    /// left out of nodes' sets now.
-    pub async fn standing(&self) -> Result<(Gen, Index, Vec<Standing>, u64), String> {
-        let (generation, at, declared) = self.read(|look| Ok((look.generation, look.point, look.declarations()?))).await?;
+    /// Every controller the store declares, in the order they are asked.
+    pub async fn standing(&self) -> Result<Standings, String> {
+        let (generation, index, declared) = self.read(|look| Ok((look.generation, look.point, look.declarations()?))).await?;
         let counts = locked(&self.0.counts).clone();
         let one = |d: &Arc<Declared>| {
-            let Counts { asked, written, refused, waiting } = counts.get(&d.of.name).copied().unwrap_or_default();
-            Standing { name: d.of.name.clone(), runs: d.of.runs, built: self.built(d), asked, written, refused, waiting }
+            let Counts { asked, written, refused, missed, waiting, held } = counts.get(&d.of.name).copied().unwrap_or_default();
+            Standing { name: d.of.name.clone(), runs: d.of.runs, built: self.built(d), asked, written, refused, missed, waiting, held }
         };
         let left_out = self.told().left_out.values().map(|items| items.len() as u64).sum();
-        Ok((generation, at, declared.iter().map(one).collect(), left_out))
+        let audits = *locked(&self.0.audits);
+        Ok(Standings { generation, index, controllers: declared.iter().map(one).collect(), left_out, audits, stopped: self.stopped() })
+    }
+
+    /// What the change feed stands still at, once it has for long enough to be called stopped.
+    fn stopped(&self) -> Option<Stopped> {
+        let now = self.now().running;
+        locked(&self.0.failing).as_ref().filter(|f| now - f.since >= STOPPED).map(|f| Stopped { at: f.at, for_ms: u64::try_from(now - f.since).unwrap_or(0), error: f.error.clone() })
+    }
+
+    /// Until when a decision is held, with the budget that holds it.
+    fn held(&self, ask: Ask, d: &Declared, running: i64) -> Option<(i64, u32, i64)> {
+        let (budget, refill) = self.budget(d);
+        let until = held_until(locked(&self.0.past).get(&ask)?, budget, refill, running)?;
+        Some((until, budget, refill))
+    }
+
+    fn budget(&self, d: &Declared) -> (u32, i64) {
+        (d.of.budget, self.0.times.of(i64::try_from(d.of.refill_ms).unwrap_or(i64::MAX)))
+    }
+
+    fn audit_every(&self) -> i64 {
+        i64::try_from(self.0.clocks.audit_every.as_millis()).unwrap_or(i64::MAX)
     }
 
     /// The runtime's controllers are given to it. One that runs in a node's session is the
@@ -286,8 +401,9 @@ impl Control {
     pub async fn asked(&self, object: Id, suppose: Option<Suppose>) -> Result<Vec<Asked>, String> {
         let now = self.now();
         let mut says = self.told().says.clone();
+        let (times, started) = (&self.0.times, self.0.started);
         if let Some(s) = suppose {
-            says.suppose(s, now.wall, now.running);
+            says.suppose(s, now.wall, now.running, times.silent_after);
         }
         let mut seed = object;
         seed.0[14] ^= 0xff;
@@ -296,18 +412,26 @@ impl Control {
             // No declaration names a tenant's own kind, but by naming all.
             let kind = look.kind_named(row.kind)?.unwrap_or_default();
             let room = Room::read(look)?;
-            let world = World { says: &says, room: &room, now };
+            let world = World { says: &says, room: &room, now, times, started };
             let mut out = Vec::new();
             for d in look.declarations()?.iter().filter(|d| d.of.acts_on_kind(&kind, row.class)) {
                 let place = self.0.controllers.iter().position(|c| c.name() == d.of.name);
-                let failed = place.and_then(|controller| locked(&self.0.failed).get(&Ask { object, controller }).cloned());
-                let answer = match (place, failed) {
-                    (None, _) => Err("declared, not built".to_owned()),
+                let says = match place.map(|controller| Ask { object, controller }) {
+                    None => Says::NotBuilt,
                     // What failed is told until it is asked again and does not.
-                    (Some(_), Some(why)) if suppose.is_none() => Err(why),
-                    (Some(n), _) => invoke(look, &*self.0.controllers[n], d, &row, &world, &mut Shared::default(), seed),
+                    Some(ask) => match locked(&self.0.failed).get(&ask).cloned() {
+                        Some(why) if suppose.is_none() => Says::Failed(why),
+                        Some(_) | None => match invoke(look, &*self.0.controllers[ask.controller], d, &row, &world, &mut Shared::default(), seed) {
+                            Ok(Answer::Write(w)) => match self.held(ask, d, now.running) {
+                                Some((until, budget, refill_ms)) => Says::Held { until, budget, refill_ms, reason: w.reason },
+                                None => Says::Answer(Answer::Write(w)),
+                            },
+                            Ok(answer) => Says::Answer(answer),
+                            Err(why) => Says::Failed(why),
+                        },
+                    },
                 };
-                out.push(Asked { controller: d.of.name.clone(), built: place.is_some(), answer });
+                out.push(Asked { controller: d.of.name.clone(), says });
             }
             Ok(out)
         })
@@ -316,32 +440,44 @@ impl Control {
 
     // ---- The runtime. ----
 
-    /// Runs the controllers for as long as the process lives.
+    /// Runs the controllers for as long as the process lives. A fault in the runtime's own code
+    /// ends all it had in memory, and it begins again from the store.
     pub async fn run(self) {
-        let mut run = Run::new(self);
         loop {
-            let pause = match run.step().await {
-                Ok(Next::Now) => continue,
-                Ok(Next::At(pause)) => pause,
-                Err(e) => {
-                    eprintln!("ngd: the controllers: {e}");
-                    // What was not followed is still to be.
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                    continue;
-                }
-            };
-            let sleep = async {
-                match pause {
-                    Some(d) => tokio::time::sleep(d).await,
-                    None => std::future::pending().await,
-                }
-            };
-            tokio::select! {
-                // The other end is dropped with the store, when the process ends.
-                Ok(()) = run.applied.changed() => run.applied.mark_changed(),
-                () = run.control.0.wake.notified() => {}
-                () = sleep => {}
+            // It ends with this future, as a task of its own would not.
+            let mut one = JoinSet::new();
+            one.spawn(Run::new(self.clone()).lives());
+            match one.join_next().await {
+                Some(Err(end)) if end.is_panic() => {}
+                // The process ends.
+                Some(_) | None => return,
             }
+            self.fails(None, "a fault in the runtime's code".to_owned());
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
+    /// The changes could not be followed. That is told once it has gone on for a while.
+    fn fails(&self, at: Option<Index>, error: String) {
+        let now = self.now().running;
+        let mut failing = locked(&self.0.failing);
+        match &mut *failing {
+            // The 10 s are counted at one change.
+            Some(f) if f.at == at => {
+                f.error = error;
+                if !f.said && now - f.since >= STOPPED {
+                    f.said = true;
+                    let at = at.map_or("the start".to_owned(), |at| format!("index {}", at.0));
+                    eprintln!("ngd: the controllers have stopped: for {} ms the change at {at} could not be followed: {}", now - f.since, f.error);
+                }
+            }
+            Some(_) | None => *failing = Some(Failing { at, since: now, error, said: false }),
+        }
+    }
+
+    fn follows(&self) {
+        if let Some(f) = locked(&self.0.failing).take().filter(|f| f.said) {
+            eprintln!("ngd: the controllers go on, after {} ms", self.now().running - f.since);
         }
     }
 }
@@ -350,13 +486,17 @@ impl Control {
 enum Next {
     Now,
     /// When something comes, or after this long.
-    At(Option<Duration>),
+    At(Duration),
 }
 
-/// A wait, with the lane its object is in.
-struct Waiting {
-    lane: Id,
-    until: Vec<Until>,
+/// Every object asked about once more, a few at a time, each only while nothing else is to be.
+struct Audit {
+    /// When the next begins, on the running clock.
+    due: i64,
+    /// What is left to ask of the one that has begun, and how much it asked.
+    left: VecDeque<(Id, Ask)>,
+    asked: u64,
+    on: bool,
 }
 
 /// A question that was asked, on its way to be written or kept.
@@ -367,6 +507,9 @@ struct Question {
     declared: u64,
     read_at: Index,
     answer: Result<Answer, String>,
+    /// Until when the budget holds what it is to write.
+    held: Option<i64>,
+    audit: bool,
 }
 
 /// The runtime's memory. All of it can be lost.
@@ -377,6 +520,8 @@ struct Run {
     unread: bool,
     /// The index the changes were followed up to. None: every object is to be asked about.
     after: Option<Index>,
+    /// The last one they were, whatever came after.
+    followed: Option<Index>,
     /// What was told and not followed yet.
     news: News,
     /// Rows that changed since ends were last looked at.
@@ -390,18 +535,28 @@ struct Run {
     room: Room,
     shared: Shared,
     todo: Turns,
-    waits: BTreeMap<Ask, Waiting>,
+    waits: Waits,
     /// How often in a row a question's decision was refused as stale.
     stale: BTreeMap<Ask, u32>,
+    /// How often in a row a question failed, with nothing it rests on changed.
+    failures: BTreeMap<Ask, u32>,
+    audit: Audit,
 }
 
 impl Run {
     fn new(control: Control) -> Run {
+        // What an earlier one had kept is gone.
+        for c in locked(&control.0.counts).values_mut() {
+            (c.waiting, c.held) = (0, 0);
+        }
+        locked(&control.0.failed).clear();
+        let audit = Audit { due: control.now().running.saturating_add(control.audit_every()), left: VecDeque::new(), asked: 0, on: false };
         Run {
             applied: control.applied(),
             control,
             unread: true,
             after: None,
+            followed: None,
             news: News::default(),
             changed: BTreeSet::new(),
             parted: Vec::new(),
@@ -410,13 +565,44 @@ impl Run {
             room: Room::default(),
             shared: Shared::default(),
             todo: Turns::default(),
-            waits: BTreeMap::new(),
+            waits: Waits::default(),
             stale: BTreeMap::new(),
+            failures: BTreeMap::new(),
+            audit,
         }
     }
 
-    /// Follows what is new and asks one question. A step that fails loses nothing: what it did not
-    /// follow is followed by the next.
+    /// One step after another. It has no end.
+    async fn lives(mut self) -> Infallible {
+        loop {
+            let pause = match self.step().await {
+                Ok(next) => {
+                    self.control.follows();
+                    match next {
+                        Next::Now => continue,
+                        Next::At(pause) => pause,
+                    }
+                }
+                Err(e) => {
+                    // What was not followed is still to be. An audit would judge by what is not known.
+                    self.control.fails(self.followed.map(|at| Index(at.0 + 1)), e);
+                    self.audit.left.clear();
+                    self.audit.on = false;
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    continue;
+                }
+            };
+            tokio::select! {
+                // The other end is dropped with the store, when the process ends.
+                Ok(()) = self.applied.changed() => self.applied.mark_changed(),
+                () = self.control.0.wake.notified() => {}
+                () = tokio::time::sleep(pause) => {}
+            }
+        }
+    }
+
+    /// Follows what is new and asks what is to be asked. A step that fails loses nothing: what it
+    /// did not follow is followed by the next.
     async fn step(&mut self) -> Result<Next, String> {
         let control = self.control.clone();
         if self.applied.has_changed().unwrap_or(false) {
@@ -429,25 +615,25 @@ impl Run {
             t.says.clone()
         };
         let now = control.now();
-        self.wake(|run, until| match until {
-            Until::Time { at, clock: Clock::Running } => *at <= now.running,
-            Until::Time { at, clock: Clock::Wall } => *at <= now.wall,
-            Until::Node(node) => run.news.nodes.contains(node),
-            Until::Applied { node, at } => run.news.applied.get(node).is_some_and(|to| to >= at),
-            Until::Row(_) | Until::Room { .. } => false,
-        });
+        self.wake(self.waits.on_time(now), true);
+        let nodes = self.news.nodes.iter().flat_map(|node| self.waits.on_node(*node));
+        let applied = self.news.applied.iter().flat_map(|(node, to)| self.waits.on_applied(*node, *to));
+        let over = nodes.chain(applied).collect();
+        self.wake(over, false);
         self.news.applied.clear();
-        if !self.behind() {
-            return Ok(Next::At(self.due(now)));
+        if !self.behind() && !self.audits(now) {
+            let audit = millis(self.audit.due - now.running);
+            return Ok(Next::At(self.waits.due(now).map_or(audit, |due| due.min(audit))));
         }
         self.earlier().await;
-        let question = control
+        let questions = control
             .read(|look| {
                 self.follow(look, &says)?;
-                Ok(self.question(look, &says))
+                // What a changed row referred to before is read next, and may ask more.
+                if self.todo.is_empty() && self.parted.is_empty() { self.audited(look, &says, now) } else { Ok(self.questions(look, &says)) }
             })
             .await?;
-        if let Some(q) = question {
+        for q in questions {
             self.answered(q).await;
         }
         Ok(Next::Now)
@@ -456,41 +642,101 @@ impl Run {
     /// Whether anything is still to be followed or asked, with all that a step that failed left.
     fn behind(&self) -> bool {
         // What was applied has ended its waits by now, and nothing else follows it.
-        let News { instances, nodes, checks, applied: _ } = &self.news;
-        let news = !(instances.is_empty() && nodes.is_empty() && checks.is_empty());
+        let News { instances, volumes, nodes, checks, applied: _ } = &self.news;
+        let news = !(instances.is_empty() && volumes.is_empty() && nodes.is_empty() && checks.is_empty());
         let rows = !(self.parted.is_empty() && self.was.is_empty() && self.changed.is_empty());
         self.unread || self.after.is_none() || news || rows || !self.todo.is_empty()
     }
 
-    /// How long until the first time that ends a wait. The wall clock may be set forward, so a wait
-    /// on it is looked at each minute.
-    fn due(&self, now: Now) -> Option<Duration> {
-        const LOOK: i64 = 60_000;
-        let left = |until: &Until| match until {
-            Until::Time { at, clock: Clock::Running } => Some(at - now.running),
-            Until::Time { at, clock: Clock::Wall } => Some((at - now.wall).min(LOOK)),
-            Until::Node(_) | Until::Applied { .. } | Until::Row(_) | Until::Room { .. } => None,
-        };
-        let first = self.waits.values().flat_map(|w| &w.until).filter_map(left).min();
-        first.map(|ms| Duration::from_millis(u64::try_from(ms).unwrap_or(0).max(1)))
-    }
-
-    /// Ends the waits that something ends, and asks again.
-    fn wake(&mut self, ends: impl Fn(&Run, &Until) -> bool) {
-        let over: Vec<Ask> = self.waits.iter().filter(|(_, w)| w.until.iter().any(|u| ends(self, u))).map(|(ask, _)| *ask).collect();
+    /// Asks again what waited for something that has come. After a time alone, a failure is still
+    /// one in a row.
+    fn wake(&mut self, over: Vec<Ask>, time: bool) {
         for ask in over {
-            if let Some(w) = self.unwait(ask) {
-                self.todo.add(w.lane, ask);
+            if let Some(lane) = self.unwait(ask) {
+                if !time {
+                    self.failures.remove(&ask);
+                }
+                self.todo.add(lane, ask);
             }
         }
     }
 
-    fn unwait(&mut self, ask: Ask) -> Option<Waiting> {
-        let was = self.waits.remove(&ask);
-        if was.is_some() {
-            self.control.count(self.control.0.controllers[ask.controller].name(), |c| c.waiting -= 1);
+    /// Asks these, for a change of what their controllers declare.
+    fn asks(&mut self, asks: BTreeSet<(Id, Ask)>) {
+        for (lane, ask) in asks {
+            self.failures.remove(&ask);
+            self.todo.add(lane, ask);
         }
-        was
+    }
+
+    fn unwait(&mut self, ask: Ask) -> Option<Id> {
+        let was = self.waits.remove(ask)?;
+        self.control.count(self.control.0.controllers[ask.controller].name(), |c| {
+            c.waiting -= 1;
+            c.held -= u64::from(was.why == Why::Held);
+        });
+        Some(was.lane)
+    }
+
+    fn wait(&mut self, lane: Id, ask: Ask, why: Why, until: Vec<Until>) {
+        self.unwait(ask);
+        self.waits.insert(ask, lane, why, until);
+        self.control.count(self.control.0.controllers[ask.controller].name(), |c| {
+            c.waiting += 1;
+            c.held += u64::from(why == Why::Held);
+        });
+    }
+
+    // ---- The audit. ----
+
+    /// Whether an audit has begun, or is to.
+    fn audits(&self, now: Now) -> bool {
+        self.audit.on || self.audit.due <= now.running
+    }
+
+    /// Asks a few objects more of the audit, once every change up to the look's point was followed
+    /// and nothing is left to ask for one. `now` is the step's own: a time that came since then has
+    /// not been followed yet.
+    fn audited(&mut self, look: &Look<'_>, says: &Heardsay, now: Now) -> Result<Vec<Question>, String> {
+        if !self.audits(now) {
+            return Ok(Vec::new());
+        }
+        if !self.audit.on {
+            self.audit = Audit { due: self.audit.due, left: self.everyone(look)?.into(), asked: 0, on: true };
+        }
+        let mut out = Vec::new();
+        while out.len() < AT_ONCE {
+            let Some((lane, ask)) = self.audit.left.pop_front() else {
+                self.audited_all(now);
+                break;
+            };
+            // What is held or fails is asked again at its own time.
+            if self.waits.why(ask).is_some_and(|why| why != Why::Asked) {
+                continue;
+            }
+            self.audit.asked += 1;
+            let q = self.ask_one(look, says, now, lane, ask, true);
+            let writes = matches!(q.answer, Ok(Answer::Write(_)));
+            out.push(q);
+            if writes {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    fn audited_all(&mut self, now: Now) {
+        let missed: u64 = locked(&self.control.0.counts).values().map(|c| c.missed).sum();
+        *locked(&self.control.0.audits) += 1;
+        eprintln!("ngd: an audit asked {} questions; causes missed since the start: {missed}", self.audit.asked);
+        self.audit = Audit { due: now.running.saturating_add(self.control.audit_every()), left: VecDeque::new(), asked: 0, on: false };
+        self.forget(now);
+    }
+
+    /// Drops the times of decisions that no budget counts any more.
+    fn forget(&self, now: Now) {
+        let longest = self.declared.iter().map(|d| self.control.budget(d)).map(|(budget, refill)| counts_for(budget, refill)).max().unwrap_or(0);
+        locked(&self.control.0.past).retain(|_, times| times.last().is_some_and(|at| at.saturating_add(longest) > now.running));
     }
 
     // ---- What changed, and whom it concerns. ----
@@ -520,6 +766,7 @@ impl Run {
         // Something may have been applied that nothing was marked for yet.
         self.unread |= self.after != Some(look.point);
         while self.unread {
+            self.followed = self.after.or(self.followed);
             let Some(after) = self.after else {
                 self.everything(look, says)?;
                 break;
@@ -538,7 +785,7 @@ impl Run {
                 None => self.after = None,
             }
         }
-        self.unread = false;
+        (self.unread, self.followed) = (false, self.after);
         self.before(look)?;
         self.said(look, says)
     }
@@ -547,27 +794,68 @@ impl Run {
     fn everything(&mut self, look: &Look<'_>, says: &Heardsay) -> Result<(), String> {
         let mut declared = Vec::new();
         for c in &self.control.0.controllers {
-            declared.push(look.declaration(c.name())?.ok_or_else(|| format!("there is no controller {}", c.name()))?);
+            let d = look.declaration(c.name())?.ok_or_else(|| format!("the store does not declare the controller {}", c.name()))?;
+            d.followed()?;
+            declared.push(d);
         }
         let room = Room::read(look)?;
-        let mut asks = Vec::new();
-        for (controller, d) in declared.iter().enumerate() {
+        (self.declared, self.room, self.shared) = (declared, room, Shared::default());
+        let mut asks = self.everyone(look)?;
+        asks.extend(self.recall(look)?);
+        (self.parted, self.was) = (Vec::new(), Vec::new());
+        self.changed.extend(says.nodes.values().filter_map(|n| n.heard.as_ref()).flat_map(|h| h.ends.iter().map(|e| e.instance)));
+        self.wake(self.waits.everyone(), false);
+        // A declaration may have changed, and what was found by the old one is no audit.
+        self.audit.left.clear();
+        self.audit.on = false;
+        self.asks(asks.into_iter().collect());
+        self.after = Some(look.point);
+        Ok(())
+    }
+
+    /// Every question there is, each once and in the order of the tenants' lists.
+    fn everyone(&self, look: &Look<'_>) -> Result<Vec<(Id, Ask)>, String> {
+        let (mut out, mut seen) = (Vec::new(), BTreeSet::new());
+        for (controller, d) in self.declared.iter().enumerate() {
+            let mut add = |object, tenant| {
+                let ask = Ask { object, controller };
+                if seen.insert(ask) {
+                    out.push((look.lane(tenant)?, ask));
+                }
+                Ok::<_, String>(())
+            };
             for kind in &d.of.acts_on {
-                asks.extend(look.everywhere(kind)?.iter().map(|row| (row.id, row.tenant, controller)));
+                look.everywhere(kind)?.iter().try_for_each(|row| add(row.id, row.tenant))?;
             }
             // A deleted object is in no list. What is left of it is about it.
             for kind in &d.of.writes {
-                asks.extend(look.everywhere(kind)?.iter().filter_map(|row| Some((row.target?, row.tenant, controller))));
+                look.everywhere(kind)?.iter().try_for_each(|row| row.target.map_or(Ok(()), |id| add(id, row.tenant)))?;
             }
         }
-        let asks = asks.into_iter().map(|(object, tenant, controller)| Ok((look.lane(tenant)?, Ask { object, controller }))).collect::<Result<Vec<_>, String>>()?;
-        (self.declared, self.room, self.shared) = (declared, room, Shared::default());
-        (self.parted, self.was) = (Vec::new(), Vec::new());
-        self.changed.extend(says.nodes.values().filter_map(|n| n.heard.as_ref()).flat_map(|h| h.ends.iter().map(|e| e.instance)));
-        self.wake(|_, _| true);
-        asks.into_iter().for_each(|(lane, ask)| self.todo.add(lane, ask));
-        self.after = Some(look.point);
-        Ok(())
+        Ok(out)
+    }
+
+    /// Reads from the store, once, the decisions that the budgets still count, so that a restart
+    /// forgets no hold. In the same stretch of the log an object may have been deleted that nothing
+    /// is about yet, and so is in no list: each is to be asked about.
+    fn recall(&self, look: &Look<'_>) -> Result<Vec<(Id, Ask)>, String> {
+        let mut past = locked(&self.control.0.past);
+        let first = past.is_empty();
+        let longest = self.declared.iter().map(|d| self.control.budget(d)).map(|(budget, refill)| counts_for(budget, refill)).max().unwrap_or(0);
+        let (decided, before) = look.decided_since(self.control.now().running.saturating_sub(longest))?;
+        let actors = self.declared.iter().map(|d| look.actor_of(&d.of.name)).collect::<Result<Vec<_>, _>>()?;
+        for Decided { actor, target, running } in decided.into_iter().filter(|_| first) {
+            if let Some(controller) = actors.iter().position(|a| *a == Some(actor)) {
+                past.entry(Ask { object: target, controller }).or_default().push(running);
+            }
+        }
+        let mut asks = BTreeSet::new();
+        for (id, _) in look.changed(before)?.unwrap_or_default() {
+            for controller in 0..self.declared.len() {
+                self.ask(look, controller, [id], &mut asks)?;
+            }
+        }
+        Ok(asks.into_iter().collect())
     }
 
     /// Follows one part of the changes. Everything is read first, so that a read that fails leaves
@@ -587,21 +875,31 @@ impl Run {
             // A path that follows what the row referred to before is walked once that is read.
             self.led(look, c, |read| !read.is_of_targets(), &BTreeSet::new(), &mut asks)?;
         }
+        let mut nodes = BTreeSet::new();
+        for c in rows.iter().filter(|c| self.is_of_node(c)) {
+            nodes.extend(node_of(look, &c.row)?);
+        }
         self.shared.changed(&rows.iter().filter_map(|c| c.kind.as_deref()).collect());
         let ids: BTreeSet<Id> = rows.iter().map(|c| c.row.id).collect();
-        let more = self.room.apply(moved);
-        self.wake(|_, until| match until {
-            Until::Row(id) => ids.contains(id),
-            Until::Room { need } => more.iter().any(|(was, now)| reaches(*now, *need) && !reaches(*was, *need)),
-            Until::Time { .. } | Until::Node(_) | Until::Applied { .. } => false,
-        });
-        asks.into_iter().for_each(|(lane, ask)| self.todo.add(lane, ask));
+        let mut over = self.waits.on_room(&self.room.apply(moved));
+        over.extend(ids.iter().flat_map(|id| self.waits.on_row(*id)));
+        over.extend(nodes.iter().flat_map(|node| self.waits.on_node(*node)));
+        self.wake(over, false);
+        self.asks(asks);
         let retired: BTreeSet<Id> = rows.iter().filter(|c| c.retired).map(|c| c.row.id).collect();
         self.control.told().retired(&retired);
         self.changed.extend(ids);
         let by_targets = |c: &Changed| self.declared.iter().flat_map(|d| &d.reads).any(|r| r.is_of_targets() && r.is_of(c.kind.as_deref(), c.row.class));
         self.parted.extend(rows.into_iter().filter(by_targets));
         Ok(true)
+    }
+
+    /// Whether a change is of what a node can do. Whoever waits for the node may have what it asks
+    /// for now. What the node has room for ends the waits for that, and only those it is enough for.
+    fn is_of_node(&self, c: &Changed) -> bool {
+        let Some(kind) = c.kind.as_deref() else { return false };
+        let read = |f: &String| !room::counts(kind, f) && self.declared.iter().flat_map(|d| &d.reads).any(|r| r.kind == kind && r.is_of_placed() && r.shows(f));
+        matches!(kind, "node" | "node_facts") && (c.state || c.fields.iter().any(read))
     }
 
     /// Follows the paths that lead to what a changed row refers to, or did.
@@ -611,7 +909,7 @@ impl Run {
             self.led(look, c, crate::paths::Read::is_of_targets, was, &mut asks)?;
         }
         self.was.clear();
-        asks.into_iter().for_each(|(lane, ask)| self.todo.add(lane, ask));
+        self.asks(asks);
         Ok(())
     }
 
@@ -635,28 +933,35 @@ impl Run {
     fn ask(&self, look: &Look<'_>, controller: usize, objects: impl IntoIterator<Item = Id>, asks: &mut BTreeSet<(Id, Ask)>) -> Result<(), String> {
         for object in objects {
             let Some(row) = look.get(object)? else { continue };
-            let kind = look.kind_named(row.kind)?;
-            if kind.is_some_and(|kind| self.declared[controller].of.acts_on_kind(&kind, row.class)) {
+            // One that a tenant declared has no name here, and is acted on by naming all.
+            let kind = look.kind_named(row.kind)?.unwrap_or_default();
+            if self.declared[controller].of.acts_on_kind(&kind, row.class) {
                 asks.insert((look.lane(row.tenant)?, Ask { object, controller }));
             }
         }
         Ok(())
     }
 
-    /// Follows what nodes and outside systems said. A change of what is said of an instance leads
-    /// where a change of its row does; and when a node is heard, or no longer is, that is a change
-    /// for every instance it has.
+    /// Follows what nodes and outside systems said. A change of what is said of an instance or a
+    /// volume leads where a change of its row does; and when a node is heard, or no longer is, that
+    /// is a change for every instance and every volume it has.
     fn said(&mut self, look: &Look<'_>, says: &Heardsay) -> Result<(), String> {
         let mut asks = BTreeSet::new();
-        let mut instances = self.news.instances.clone();
+        let (mut instances, mut volumes) = (self.news.instances.clone(), self.news.volumes.clone());
         for node in &self.news.nodes {
             instances.extend(look.referrers(*node, "instance", Some("node"))?.iter().map(|row| row.id));
+            volumes.extend(look.referrers(*node, "volume_node", Some("node"))?.iter().filter_map(|row| row.target));
         }
-        for id in &instances {
-            let Some(row) = look.get(*id)? else { continue };
-            let kind = look.kind_named(row.kind)?;
-            for (controller, d) in self.declared.iter().enumerate().filter(|(_, d)| d.observes_instances()) {
-                for read in d.reads.iter().filter(|r| r.kind == "instance" && r.is_of(kind.as_deref(), row.class)) {
+        let of = |all: &BTreeSet<Id>, kind| all.iter().map(|id| (*id, kind)).collect::<Vec<_>>();
+        for (id, kind) in [of(&instances, "instance"), of(&volumes, "volume")].concat() {
+            // A node may say anything of an identity, and is believed only of what it is asked for.
+            let Some(row) = look.get(id)? else { continue };
+            if look.kind_named(row.kind)?.as_deref() != Some(kind) {
+                continue;
+            }
+            let observes = |d: &Declared| if kind == "volume" { d.observes_volumes() } else { d.observes_instances() };
+            for (controller, d) in self.declared.iter().enumerate().filter(|(_, d)| observes(d)) {
+                for read in d.reads.iter().filter(|r| r.kind == kind) {
                     self.ask(look, controller, walk(look, read, &row)?, &mut asks)?;
                 }
             }
@@ -668,7 +973,7 @@ impl Run {
         }
         let settled = settled(look, says, &(&instances | &self.changed))?;
 
-        asks.into_iter().for_each(|(lane, ask)| self.todo.add(lane, ask));
+        self.asks(asks);
         self.news = News::default();
         self.changed.clear();
         if !settled.is_empty() {
@@ -678,40 +983,80 @@ impl Run {
         Ok(())
     }
 
-    // ---- One question. ----
+    // ---- Questions. ----
+
+    /// Asks what is next, until there is something to write: what is asked after that would rest on
+    /// what the store no longer has.
+    fn questions(&mut self, look: &Look<'_>, says: &Heardsay) -> Vec<Question> {
+        let mut out = Vec::new();
+        while out.len() < AT_ONCE {
+            let Some((lane, ask)) = self.todo.next() else { break };
+            let now = self.control.now();
+            let q = self.ask_one(look, says, now, lane, ask, false);
+            let writes = matches!(q.answer, Ok(Answer::Write(_))) && q.held.is_none();
+            out.push(q);
+            if writes {
+                break;
+            }
+        }
+        out
+    }
 
     /// Asks a controller about one object. Whatever fails is that question's failure.
-    fn question(&mut self, look: &Look<'_>, says: &Heardsay) -> Option<Question> {
-        let (lane, ask) = self.todo.next()?;
-        let c = &*self.control.0.controllers[ask.controller];
+    fn ask_one(&mut self, look: &Look<'_>, says: &Heardsay, now: Now, lane: Id, ask: Ask, audit: bool) -> Question {
+        let control = Arc::clone(&self.control.0);
+        let c = &*control.controllers[ask.controller];
         let d = Arc::clone(&self.declared[ask.controller]);
-        let world = World { says, room: &self.room, now: self.control.now() };
-        let (tenant, answer) = match look.get(ask.object) {
-            Ok(Some(row)) => (row.tenant, self.control.fresh().and_then(|seed| invoke(look, c, &d, &row, &world, &mut self.shared, seed))),
-            Ok(None) => (look.root, Ok(Answer::Nothing { why: "the object is gone".into() })),
+        let world = World { says, room: &self.room, now, times: &control.times, started: control.started };
+        let nothing = |why: &str| Ok(Answer::Nothing { why: why.into() });
+        let row = look.get(ask.object).and_then(|row| row.map(|row| Ok((look.lives(row.tenant)?, row))).transpose());
+        let (tenant, answer) = match row {
+            Ok(Some((true, row))) => (row.tenant, self.control.fresh().and_then(|seed| invoke(look, c, &d, &row, &world, &mut self.shared, seed))),
+            Ok(Some((false, row))) => (row.tenant, nothing("its tenant is deleted")),
+            Ok(None) => (look.root, nothing("the object is gone")),
             Err(e) => (look.root, Err(e)),
         };
-        self.control.count(c.name(), |c| c.asked += 1);
-        Some(Question { lane, ask, tenant, declared: d.rev, read_at: look.point, answer })
+        if !audit {
+            self.control.count(c.name(), |c| c.asked += 1);
+        }
+        let held = if let Ok(Answer::Write(_)) = &answer { self.control.held(ask, &d, now.running).map(|(until, ..)| until) } else { None };
+        Question { lane, ask, tenant, declared: d.rev, read_at: look.point, answer, held, audit }
     }
 
     /// Writes what was answered, or keeps what it waits for.
-    async fn answered(&mut self, Question { lane, ask, tenant, declared, read_at, answer }: Question) {
+    async fn answered(&mut self, Question { lane, ask, tenant, declared, read_at, answer, held, audit }: Question) {
         let control = self.control.clone();
         let name = control.0.controllers[ask.controller].name();
+        let was = self.waits.why(ask);
         self.unwait(ask);
         let stale = self.stale.remove(&ask).unwrap_or(0);
+        if audit && matches!(answer, Ok(Answer::Write(_))) {
+            control.count(name, |c| c.missed += 1);
+            eprintln!("ngd: the audit found a cause that {name} was not asked for, about {}", id_text(ask.object));
+        }
         let failed = match answer {
             Ok(Answer::Nothing { why: _ }) => None,
             Ok(Answer::Wait { until, why: _ }) => {
-                self.wait(lane, ask, until);
+                self.wait(lane, ask, Why::Asked, until);
                 None
             }
-            Ok(Answer::Write(d)) => {
+            // It is not kept: at the end of the hold the controller decides from what is so then.
+            Ok(Answer::Write(d)) if held.is_some() => {
+                if was != Some(Why::Held) {
+                    eprintln!("ngd: {name} for {}: its budget holds this: {}", id_text(ask.object), d.reason);
+                }
+                self.wait(lane, ask, Why::Held, held.map(|at| Until::Time { at, clock: Clock::Running }).into_iter().collect());
+                None
+            }
+            Ok(Answer::Write(mut d)) => {
+                if audit {
+                    d.reason.insert_str(0, "audit: ");
+                }
                 let reason = d.reason.clone();
                 match control.write(name, declared, (tenant, Some(ask.object)), read_at, d).await {
                     // Its rows lead back to the object, so it is asked about again.
                     Ok(at) => {
+                        self.stored(ask);
                         eprintln!("ngd: {name} at 1.{}: {reason}", at.0);
                         None
                     }
@@ -733,6 +1078,8 @@ impl Run {
         match failed {
             None => {
                 told.remove(&ask);
+                drop(told);
+                self.failures.remove(&ask);
             }
             Some(why) => {
                 // Said once, for as long as it fails the same way.
@@ -741,19 +1088,24 @@ impl Run {
                     told.insert(ask, why);
                 }
                 drop(told);
-                self.wait(lane, ask, vec![Until::Time { at: control.now().running + AGAIN, clock: Clock::Running }]);
+                let n = self.failures.entry(ask).or_default();
+                let again = AGAIN.saturating_mul(1 << (*n).min(16)).min(AGAIN_LAST);
+                *n = n.saturating_add(1);
+                let at = control.now().running + control.0.times.of(again);
+                self.wait(lane, ask, Why::Failed, vec![Until::Time { at, clock: Clock::Running }]);
             }
         }
     }
 
-    fn wait(&mut self, lane: Id, ask: Ask, until: Vec<Until>) {
-        self.waits.insert(ask, Waiting { lane, until });
-        self.control.count(self.control.0.controllers[ask.controller].name(), |c| c.waiting += 1);
+    /// Counts a decision that was stored, for the budget.
+    fn stored(&self, ask: Ask) {
+        let running = self.control.now().running;
+        let (budget, refill) = self.control.budget(&self.declared[ask.controller]);
+        let mut past = locked(&self.control.0.past);
+        let times = past.entry(ask).or_default();
+        times.push(running);
+        times.retain(|at| at.saturating_add(counts_for(budget, refill)) > running);
     }
-}
-
-fn reaches(free: i64, need: u64) -> bool {
-    u64::try_from(free).is_ok_and(|free| free >= need)
 }
 
 /// The ends told of these instances that the store holds by now, or never will.
@@ -765,9 +1117,9 @@ fn settled(look: &Look<'_>, says: &Heardsay, instances: &BTreeSet<Id>) -> Result
             let node = row.as_ref().map(|r| look.named("node", r.text("node"))).transpose()?.flatten();
             let holder = row.as_ref().map(|r| EndHolder {
                 on_this_node: node.is_some_and(|n| n.id == from),
-                placed: r.text("state") == "placed",
+                asked: matches!(r.text("state"), "placed" | "backoff"),
                 generation: r.int("generation"),
-                last_end: r.value("last_end")["execution"].as_str(),
+                counted: r.value("last_end")["ends"].as_str().unwrap_or_default(),
             });
             if end_is_settled(holder, i64::try_from(end.generation).unwrap_or(i64::MAX), &id_text(end.id.0)) {
                 out.push((from, end.id));

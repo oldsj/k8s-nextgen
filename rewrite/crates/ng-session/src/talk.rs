@@ -8,11 +8,13 @@ use ng_nodeproto::frame::{Decoder, MAX_FRAME};
 use ng_nodeproto::v1::{Item, ItemId, ToControl, ToNode, set_transcript};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::io::AsyncWrite;
 use tokio::time::MissedTickBehavior;
 
 const OTHER: &str = "the same agent opened another";
+/// What a node says of itself is written this often at most, after what its hello said.
+const FACTS_EVERY: Duration = Duration::from_secs(60);
 
 /// The set the node was sent last.
 struct Sent {
@@ -54,12 +56,14 @@ impl<S: Wire> Session<S> {
             () = over.notified() => return Err(OTHER.to_owned()),
         };
         let Some(first) = first else { return Ok(()) };
-        let ToControl::Report(first) = message(&first)? else { return Err("its first message is no report".to_owned()) };
+        let ToControl::Report(mut first) = message(&first)? else { return Err("its first message is no report".to_owned()) };
         if first.session != number {
             return Err("it reports for another session".to_owned());
         }
         // What the node had before is not known to be this store's: its first set is whole.
         let mut reported: Option<u64> = None;
+        // What it last said of itself that is not in the store yet, and when it may be written.
+        let (mut facts, mut may_write) = (first.facts.take(), tokio::time::Instant::now() + FACTS_EVERY);
         control.heard(node, first);
         self.just_heard();
         applied.borrow_and_update();
@@ -80,8 +84,9 @@ impl<S: Wire> Session<S> {
                     self.just_heard();
                     match message(&frame)? {
                         ToControl::Report(r) if r.session != number => return Err("it reports for another session".to_owned()),
-                        ToControl::Report(r) => {
+                        ToControl::Report(mut r) => {
                             reported = r.applied;
+                            facts = r.facts.take().or(facts);
                             control.heard(node, r);
                         }
                         ToControl::Ends(ends) => control.ended(node, ends.as_slice()),
@@ -104,6 +109,15 @@ impl<S: Wire> Session<S> {
                     let ids = control.take_stored(node, number);
                     if !ids.is_empty() {
                         send(&mut self.stream, &ToNode::EndsStored(ids)).await?;
+                    }
+                }
+                () = tokio::time::sleep_until(may_write), if facts.is_some() => {
+                    may_write = tokio::time::Instant::now() + FACTS_EVERY;
+                    if let Some(now) = facts.take()
+                        && let Err(e) = self.seat.sessions.changed(node, &now).await
+                    {
+                        eprintln!("ngd: node {}: its facts are written later: {e}", self.name);
+                        facts = Some(now);
                     }
                 }
                 _ = ping.tick() => {

@@ -1,7 +1,7 @@
 // Command harness drives ngd from outside for the scripts beside it. It speaks only the HTTP API
 // and signals, and imports nothing from the build.
 //
-//	harness kill-proxy -listen ADDR -upstream ADDR -token-file FILE -out FILE -err FILE -- NGD ARGS...
+//	harness kill-proxy -listen ADDR -upstream ADDR -token-file FILE -out FILE -err FILE -store DIR -ngstore NGSTORE -- NGD ARGS...
 //	harness apply-time -addr URL -token-file FILE [-n 200]
 //	harness apply-load -addr URL -token-file FILE [-clients 1] [-seconds 10] [-count 0] [-tokens FILE]
 //	harness read-time -addr URL -token-file FILE [-objects 1000] [-n 1000] [-lists 20]
@@ -12,9 +12,19 @@
 // it forwards any request that is not a GET, it reads the root's status figures `last` and
 // `digest`, kills ngd with SIGKILL, starts it again, waits until it answers, and reads them
 // again: the two must be equal. Every write the conformance runner sends, the first of each
-// case included, so lands on a process started since the request before it. Each kill is one
-// line on standard error. On SIGTERM it kills ngd, prints a summary line, and exits 0 only when
-// every kill compared equal.
+// case included, so lands on a process started since the request before it. A controller of ngd's
+// own may write between the two reads: when `last` went on, the kill counts as moved, and ngd is
+// killed again until one compares equal, 20 times at most. `last` gone back, or another digest at
+// the same `last`, is a difference at once.
+//
+// What was written since could hide an entry that was lost, so every kill, moved or not, compares
+// the log too. While ngd is dead, `ngstore chain` reads from its store the log's chain at the
+// `last` that was shown: a hash over that entry and all before it. It must be there, and at the
+// next kill, after a start and whatever was written since, it must be the same.
+//
+// Each kill is one line on standard error. On SIGTERM it kills ngd, compares the log once more,
+// prints a summary line, and exits 0 only when every request had a kill that compared equal and
+// none differed.
 //
 // apply-time makes one tenant below the root, then applies one small object to it N times in
 // sequence over one connection and prints the median, the 90th percentile, the lowest and the
@@ -82,7 +92,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: harness kill-proxy -listen ADDR -upstream ADDR -token-file FILE -out FILE -err FILE -- NGD ARGS...")
+	fmt.Fprintln(os.Stderr, "usage: harness kill-proxy -listen ADDR -upstream ADDR -token-file FILE -out FILE -err FILE -store DIR -ngstore NGSTORE -- NGD ARGS...")
 	fmt.Fprintln(os.Stderr, "       harness apply-time -addr URL -token-file FILE [-n 200]")
 	fmt.Fprintln(os.Stderr, "       harness apply-load -addr URL -token-file FILE [-clients 1] [-seconds 10] [-count 0] [-tokens FILE]")
 	fmt.Fprintln(os.Stderr, "       harness read-time -addr URL -token-file FILE [-objects 1000] [-n 1000] [-lists 20]")
@@ -154,9 +164,14 @@ type proxy struct {
 	fwd      *httputil.ReverseProxy
 	kills    int
 	equal    int
+	moved    int
 	differ   int
 	faults   int
 	restarts []time.Duration
+	// The store's folder, and the program that reads its log.
+	store, ngstore string
+	// The newest index shown before a kill, and the log's chain there while ngd was dead.
+	shown, chain string
 }
 
 func (p *proxy) start() error {
@@ -196,20 +211,78 @@ func (p *proxy) kill() {
 	p.cmd = nil
 }
 
-func (p *proxy) killAndCompare(why string) {
+// wentOn says whether an index, "1.13", is after another.
+func wentOn(from, to string) bool {
+	var a, b [2]uint64
+	if _, err := fmt.Sscanf(from, "%d.%d", &a[0], &a[1]); err != nil {
+		return false
+	}
+	if _, err := fmt.Sscanf(to, "%d.%d", &b[0], &b[1]); err != nil {
+		return false
+	}
+	return slices.Compare(a[:], b[:]) < 0
+}
+
+// chainAt is the log's chain at an index, "1.13", read from the store of an ngd that is dead.
+func (p *proxy) chainAt(index string) (string, error) {
+	_, at, _ := strings.Cut(index, ".")
+	out, err := exec.Command(p.ngstore, "chain", "--dir", p.store, "--at", at).CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("%s", bytes.TrimSpace(out))
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// lost says what the log of the dead ngd no longer holds of what was shown before the last kill, or
+// nothing.
+func (p *proxy) lost() string {
+	if p.shown == "" {
+		return ""
+	}
+	switch chain, err := p.chainAt(p.shown); {
+	case err != nil:
+		return fmt.Sprintf("the log up to %s, shown before the last kill, is gone: %v", p.shown, err)
+	case chain != p.chain:
+		return fmt.Sprintf("the log up to %s, shown before the last kill, is another: chain %.16s -> %.16s", p.shown, p.chain, chain)
+	}
+	return ""
+}
+
+// killUntilEqual kills ngd until a kill during which no controller wrote has compared.
+func (p *proxy) killUntilEqual(why string) {
+	for try := 1; p.killAndCompare(why, try == 20); try++ {
+	}
+}
+
+// killAndCompare says whether to kill again: something was written meanwhile, and this was not the
+// last try.
+func (p *proxy) killAndCompare(why string, last bool) bool {
 	p.kills++
 	before, err := status(p.client, p.base, p.token)
 	if err != nil {
 		p.faults++
 		fmt.Fprintf(os.Stderr, "kill %d before %s: FAULT: the status before the kill: %v\n", p.kills, why, err)
-		return
+		return false
+	}
+	p.kill()
+	lost := p.lost()
+	chain, err := p.chainAt(before.last)
+	if err != nil && lost == "" {
+		lost = fmt.Sprintf("the log does not hold %s, just shown: %v", before.last, err)
+	}
+	p.shown, p.chain = before.last, chain
+	if err != nil {
+		p.shown = ""
+	}
+	if lost != "" {
+		p.differ++
+		fmt.Fprintf(os.Stderr, "kill %d before %s: DIFFER: %s\n", p.kills, why, lost)
 	}
 	t0 := time.Now()
-	p.kill()
 	if err := p.start(); err != nil {
 		p.faults++
 		fmt.Fprintf(os.Stderr, "kill %d before %s: FAULT: the start after the kill: %v\n", p.kills, why, err)
-		return
+		return false
 	}
 	took := time.Since(t0)
 	p.restarts = append(p.restarts, took)
@@ -217,23 +290,28 @@ func (p *proxy) killAndCompare(why string) {
 	if err != nil {
 		p.faults++
 		fmt.Fprintf(os.Stderr, "kill %d before %s: FAULT: the status after the start: %v\n", p.kills, why, err)
-		return
+		return false
 	}
-	verdict := "equal"
-	if before != after {
+	verdict, again := "equal", false
+	switch {
+	case before == after:
+		p.equal++
+	case wentOn(before.last, after.last) && !last:
+		verdict, again = "moved", true
+		p.moved++
+	default:
 		verdict = "DIFFER"
 		p.differ++
-	} else {
-		p.equal++
 	}
 	fmt.Fprintf(os.Stderr, "kill %d before %s: %s -> %s: %s (%d ms)\n", p.kills, why, before, after, verdict, took.Milliseconds())
+	return again
 }
 
 func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if r.Method != http.MethodGet {
-		p.killAndCompare(r.Method + " " + r.URL.Path)
+		p.killUntilEqual(r.Method + " " + r.URL.Path)
 	}
 	p.fwd.ServeHTTP(w, r)
 }
@@ -245,8 +323,8 @@ func (p *proxy) summary() string {
 	if len(d) > 0 {
 		med, max = d[len(d)/2], d[len(d)-1]
 	}
-	return fmt.Sprintf("kill-proxy: %d kills, %d equal, %d differ, %d faults; a start after a kill took %d ms at the median, %d ms at most",
-		p.kills, p.equal, p.differ, p.faults, med.Milliseconds(), max.Milliseconds())
+	return fmt.Sprintf("kill-proxy: %d kills, %d equal, %d moved, %d differ, %d faults; a start after a kill took %d ms at the median, %d ms at most",
+		p.kills, p.equal, p.moved, p.differ, p.faults, med.Milliseconds(), max.Milliseconds())
 }
 
 func killProxy(args []string) {
@@ -256,9 +334,11 @@ func killProxy(args []string) {
 	tokenFile := fs.String("token-file", "", "a file holding a root token")
 	outPath := fs.String("out", "", "ngd's standard output, appended")
 	errPath := fs.String("err", "", "ngd's standard error, appended")
+	store := fs.String("store", "", "the folder of ngd's store")
+	ngstore := fs.String("ngstore", "", "the program ngstore, which reads the log of a dead ngd")
 	fs.Parse(args)
 	argv := fs.Args()
-	if *listen == "" || *upstream == "" || *tokenFile == "" || *outPath == "" || *errPath == "" || len(argv) == 0 {
+	if *listen == "" || *upstream == "" || *tokenFile == "" || *outPath == "" || *errPath == "" || *store == "" || *ngstore == "" || len(argv) == 0 {
 		usage()
 	}
 	open := func(path string) *os.File {
@@ -282,6 +362,7 @@ func killProxy(args []string) {
 		argv: argv, out: open(*outPath), err: open(*errPath),
 		base: "http://" + *upstream, token: readToken(*tokenFile),
 		client: &http.Client{Timeout: 10 * time.Second, Transport: tr}, fwd: fwd,
+		store: *store, ngstore: *ngstore,
 	}
 	if err := p.start(); err != nil {
 		fmt.Fprintln(os.Stderr, "harness:", err)
@@ -294,6 +375,10 @@ func killProxy(args []string) {
 		<-stop
 		p.mu.Lock()
 		p.kill()
+		if lost := p.lost(); lost != "" {
+			p.differ++
+			fmt.Fprintf(os.Stderr, "the end: DIFFER: %s\n", lost)
+		}
 		fmt.Println(p.summary())
 		if p.differ == 0 && p.faults == 0 {
 			os.Exit(0)

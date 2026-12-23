@@ -27,9 +27,9 @@ pub fn carry(want: &KindDef, wrote: &KindDef, have: &KindDef) -> Result<Option<K
     fields("", &list(wrote), &list(want), true, &mut out);
     let code = |d: &Json| d.get("code").cloned();
     for d in &wrote.diagnoses {
-        let same = want.diagnoses.iter().find(|n| code(n) == code(d)).is_some_and(|n| n.get("facts") == d.get("facts"));
-        if !same {
-            out.push(kb(codes::DIAGNOSIS_GONE, "diagnoses", format!("a release does not remove the diagnosis {} or change its facts", d["code"])));
+        let still = want.diagnoses.iter().find(|n| code(n) == code(d)).is_some_and(|n| facts_grow(d, n));
+        if !still {
+            out.push(kb(codes::DIAGNOSIS_GONE, "diagnoses", format!("a release does not remove the diagnosis {}, or take away or change a fact of it", d["code"])));
         }
     }
     let mut def = want.clone();
@@ -55,6 +55,18 @@ pub fn carry(want: &KindDef, wrote: &KindDef, have: &KindDef) -> Result<Option<K
 fn copies_grow(want: &KindDef, wrote: &KindDef) -> bool {
     let new = |copy: &String| copy.split_once('.').is_some_and(|(_, f)| want.field(f).is_some() && wrote.field(f).is_none());
     want.copies.strip_prefix(wrote.copies.as_slice()).is_some_and(|more| more.iter().all(new))
+}
+
+/// Whether every fact a diagnosis had is there still, of the same type. One stored before is read by
+/// the new definition, so a fact it may lack is not required: a new one is optional, and one that
+/// was required may become so.
+fn facts_grow(old: &Json, new: &Json) -> bool {
+    let list = |d: &Json| d["facts"].as_array().cloned().unwrap_or_default();
+    let required = |f: &Json| f.get("required") == Some(&Json::Bool(true));
+    let named = |facts: &[Json], f: &Json| facts.iter().find(|x| x["name"] == f["name"]).cloned();
+    let (was, is) = (list(old), list(new));
+    let kept = was.iter().all(|f| named(&is, f).is_some_and(|n| n["type"] == f["type"]));
+    kept && is.iter().filter(|f| required(f)).all(|f| named(&was, f).is_some_and(|o| required(&o)))
 }
 
 /// The changes between two field lists in their definition form: a kind's own fields when `top`,
@@ -168,6 +180,23 @@ mod tests {
         assert_eq!(to(kind(&["a", "b", "c"], &["w.a", "w.b"])), Err(codes::KIND_SHAPE));
         assert_eq!(to(kind(&["a", "b", "c"], &["w.c"])), Err(codes::KIND_SHAPE));
         assert_eq!(to(kind(&["a", "b"], &["w.a", "w.d"])), Err(codes::KIND_SHAPE));
+    }
+
+    #[test]
+    fn a_diagnosis_gains_facts_that_one_stored_before_may_lack() {
+        let kind = |facts: Json| KindDef { diagnoses: vec![json!({"code": "R0001", "facts": facts})], ..def(json!([{"id": 1, "name": "a", "type": {"base": "int"}}])) };
+        let fact = |name: &str, base: &str, required: bool| json!({"name": name, "required": required, "type": {"base": base}});
+        let old = kind(json!([fact("a", "int", true), fact("b", "string", false)]));
+        let to = |facts: Json| carry(&kind(facts), &old, &old).map(|d| d.is_some()).map_err(|b| b[0].code);
+        assert_eq!(to(json!([fact("a", "int", false), fact("b", "string", false), fact("c", "int", false)])), Ok(true));
+        for bad in [
+            json!([fact("a", "int", true)]),
+            json!([fact("a", "string", true), fact("b", "string", false)]),
+            json!([fact("a", "int", true), fact("b", "string", true)]),
+            json!([fact("a", "int", true), fact("b", "string", false), fact("c", "int", true)]),
+        ] {
+            assert_eq!(to(bad), Err(codes::DIAGNOSIS_GONE));
+        }
     }
 
     #[test]

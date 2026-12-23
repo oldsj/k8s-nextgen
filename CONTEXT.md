@@ -71,7 +71,7 @@ A time at which a controller looks at an object again, such as the end of a rest
 _Avoid_: Timer, requeue, resync period, timeout
 
 **Decision budget**:
-How many decisions one controller may write about one object: a number in hand, and one more after each stated length of running time, 20 and 30 s in the first build. A decision past it is held by the budget: not proposed, nothing written, and decided again from current state at the hold's end. The count is read from the store. Any decision may be held, since a node repeats an end until it is stored. "Held" also names a retiring object held by what refers to it, a Held control plane and a workload under a Hold, so a line about a budget says "held by its decision budget".
+How many decisions one controller may write about one object: a number in hand, and one more after each stated length of running time, 20 and 30 s in the first build. A decision past it is held by the budget: not proposed, nothing written, and decided again from current state at the hold's end. Stored decisions are counted, over a restart too. Any decision may be held, since a node repeats an end until it is stored. "Held" also names a retiring object held by what refers to it, a Held control plane and a workload under a Hold, so a line about a budget says "held by its decision budget".
 _Avoid_: Rate limit, throttle, backoff, requeue
 
 **Step record**:
@@ -79,7 +79,7 @@ A decision that holds what a job with steps outside the store wants and what is 
 _Avoid_: Workflow, saga, journal, checkpoint
 
 **Audit scan**:
-A pass every hour, on `nextgen audit` and at the end of every test run, that invokes every controller for every object it acts on. It starts once the controllers are at rest, so on a cluster that is never at rest it does not run. A scan that could not start ends without a verdict, and is counted. A decision it makes is a trigger that was missed, and is counted.
+A pass every hour, and at the end of every test run, that invokes every controller for every object it acts on, one at a time while nothing else is to be asked. A decision it makes is a trigger that was missed, and is counted. What a decision budget holds, and what failed, it leaves to be asked again when that is over.
 _Avoid_: Resync, relist, periodic reconcile
 
 **What-if**:
@@ -127,7 +127,7 @@ The store-assigned identifier of an object, which never changes. A new object un
 _Avoid_: UID, name, key
 
 **Retirement**:
-What deleting a declared object starts: no new decisions, no new reference resolves to it, its controllers tear down what they made, and its outcome reports anything still held. Its own references hold until it completes. It completes when nothing holds the object: no dependency reference resolves to it, and no decision that belongs to it still holds something. The tombstone is then written, and the object's references go with it.
+What deleting a declared object starts: no new decisions, no new reference resolves to it, its controllers tear down what they made, and its outcome reports anything still held. Its own references hold until it completes. It completes when nothing holds the object: no dependency reference resolves to it, and no decision that belongs to it still holds something. The tombstone is then written, and the object's references go with it. The platform writes the tombstone with the delete until retirement is built, and the delete's outcome waits until nothing of the object is left.
 _Avoid_: Finalizer, cascade, garbage collection
 
 **Writer**:
@@ -443,7 +443,7 @@ The digest of a memory image's manifest, which names the runtime build, the imag
 _Avoid_: Image identity, image ID, checkpoint ID
 
 **Pinned volume**:
-A volume that is a raw disk on one node and keeps its instance there.
+A volume that is a raw disk on one node and keeps its instance there. One live workload mounts it.
 
 **Volume label**:
 The node's record, written on a volume it made ready, of the tenant path and name it was made for and its filesystem. A node makes nothing beside a labelled volume of the same name, and adopts it only with the owner's leave. Not a Label, which is a key and value on an object.
@@ -530,7 +530,7 @@ The server's evaluation of a changeset: the exact differences it would make and 
 _Avoid_: Dry run, diff, preview
 
 **Outcome**:
-What became of a changeset after it was applied, for each object it changed: converged, failed, superseded by a later changeset, or still progressing. It is opened in the changeset's own log entry, and a superseded outcome names the changeset that first replaced it. `apply` exits 0 only when every outcome of its changeset converged.
+What became of a changeset after it was applied, for each object it changed: converged, failed, superseded by a later changeset, or still progressing. The outcomes controller opens it for each revision the changeset wrote, and decides it once; a superseded outcome names the changeset that first replaced it. `apply` exits 0 only when every outcome of its changeset converged.
 _Avoid_: Status, result, rollout status
 
 **Progress deadline**:

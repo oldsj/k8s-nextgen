@@ -32,6 +32,9 @@ mod shapes;
 
 pub use decide::{Decision, DecisionRow, Refused};
 pub use hands::Hand;
+// A crate that holds a controller may not name the crate that has it.
+pub use ng_authz::rev_text;
+pub use release::actor_name;
 use enrol::tombstone;
 use eval::{Changeset, Evaluation, Ids, Who};
 use ledger::{Ledger, Seen, always_admitted, budget_field};

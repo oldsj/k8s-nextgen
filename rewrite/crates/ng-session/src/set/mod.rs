@@ -1,44 +1,86 @@
-//! What a node should have, made area by area. An area says which kinds its items are made of, and
-//! from which rows it made them, so a change makes only the areas and the nodes read again that it
-//! is about. A row that makes no item costs that item and no other.
+//! What a node should have, made part by part. A decision that puts something on the node, such as
+//! a placement, is a part's root, and an area is the items of one sort that come of such roots. A
+//! part names every row it was made from, so a change makes only those parts again that rest on it.
+//! A row that makes no item costs that item and no other.
 
 mod calls;
 mod instances;
+mod volumes;
 
 use ng_control::{LeftOut, Look, Named, Seen};
 use ng_crypto::sha256;
 use ng_model::{Hash, Id, Index};
 use ng_nodeproto::frame::encode;
 use ng_nodeproto::v1::{Item, ItemId, ToNode};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// One sort of what a node is sent. The crate's own are in [`areas`].
 pub trait Area: Send + Sync {
-    /// A change of any other kind does not make it read again.
+    /// The kind of its roots. Each names its node in the field `node`.
+    fn root(&self) -> &'static str;
+    /// What else its items are made of. A change of any other kind makes none again.
     fn kinds(&self) -> &'static [&'static str];
-    /// Err: the store could not be read. What is wrong with a row is in what is left out.
-    fn items(&self, look: &Look<'_>, node: Id) -> Result<Made, String>;
+    /// What comes of one root. Err: the store could not be read. What is wrong with a row is in
+    /// what is left out.
+    fn items(&self, on: &On<'_, '_>, root: &Seen) -> Result<Made, String>;
 }
 
 /// The areas made from the store alone. Each is a file here and a line in this list.
 pub fn areas() -> Vec<Box<dyn Area>> {
-    vec![Box::new(instances::Instances), Box::new(calls::Calls)]
+    vec![Box::new(instances::Instances), Box::new(calls::Calls), Box::new(volumes::Volumes)]
 }
 
-/// What an area comes to, and what may change that: a change of a row of its kinds that it was
-/// made from, that is about one of those or refers to one, or that takes a name it waits for.
+/// The store at one point, as every part of a node's set reads it: an object that several rest on
+/// is read once.
+pub struct On<'l, 'a> {
+    pub look: &'l Look<'a>,
+    /// What the node delivers, as the row of its facts names it. What changes with no new
+    /// generation can come to a node that was chosen before it was asked for.
+    delivers: Arc<BTreeSet<String>>,
+    read: RefCell<BTreeMap<Id, Option<Arc<Seen>>>>,
+}
+
+fn delivers(look: &Look<'_>, node: Id) -> Result<Arc<BTreeSet<String>>, String> {
+    let facts = look.referring(node, "node_facts", "node")?.pop();
+    let named = facts.iter().flat_map(|f| f.value("delivers").as_array()).flatten();
+    Ok(Arc::new(named.filter_map(|d| d.as_str()).map(str::to_owned).collect()))
+}
+
+impl<'l, 'a> On<'l, 'a> {
+    fn new(look: &'l Look<'a>, delivers: Arc<BTreeSet<String>>) -> On<'l, 'a> {
+        On { look, delivers, read: RefCell::default() }
+    }
+
+    pub fn object(&self, id: Id) -> Result<Option<Arc<Seen>>, String> {
+        if let Some(seen) = self.read.borrow().get(&id) {
+            return Ok(seen.clone());
+        }
+        let seen = self.look.object(id)?.map(Arc::new);
+        self.read.borrow_mut().insert(id, seen.clone());
+        Ok(seen)
+    }
+
+    pub fn delivers(&self, what: &str) -> bool {
+        self.delivers.contains(what)
+    }
+}
+
+/// What a root comes to in one area, and what may change that: a change of a row that it was made
+/// from, of one that is about one of those or refers to one, or of one that takes a name it waits
+/// for.
 #[derive(Default)]
 pub struct Made {
     pub items: Vec<Item>,
     pub left_out: Vec<LeftOut>,
-    /// Every row it read, or looked for by its identity. The node is among them unsaid.
+    /// Every row it read, or looked for by its identity. The root is among them unsaid.
     pub from: BTreeSet<Id>,
     /// What it would have read by its name, had it been there.
     pub waits: BTreeSet<Named>,
 }
 
-/// One area's part of a node's set.
+/// What a node's set has of one root, in one area.
 struct Part {
     /// Those not sent yet: what was sent is kept by its hash alone.
     items: Vec<Item>,
@@ -48,19 +90,25 @@ struct Part {
     waits: BTreeSet<Named>,
 }
 
+/// A part, by its area's place in the list and its root.
+type Of = (usize, Id);
+
 /// A node's whole set.
 pub(crate) struct Set {
     areas: Arc<[Box<dyn Area>]>,
     node: Id,
     /// It is the node's set at this index.
     pub at: Index,
-    parts: Vec<Part>,
+    delivers: Arc<BTreeSet<String>>,
+    parts: BTreeMap<Of, Part>,
+    /// The parts that rest on a row, and those that wait for a name.
+    from: BTreeMap<Id, BTreeSet<Of>>,
+    waits: BTreeMap<Named, BTreeSet<Of>>,
 }
 
 impl Part {
-    fn read(area: &dyn Area, look: &Look<'_>, node: Id) -> Result<Part, String> {
-        let Made { items, mut left_out, mut from, waits } = area.items(look, node)?;
-        from.insert(node);
+    fn read(area: &dyn Area, on: &On<'_, '_>, root: &Seen) -> Result<Part, String> {
+        let Made { items, mut left_out, from, waits } = area.items(on, root)?;
         let (mut kept, mut hashes) = (Vec::new(), BTreeMap::new());
         for item in items {
             let id = item.id();
@@ -78,21 +126,6 @@ impl Part {
         }
         Ok(Part { items: kept, hashes, left_out, from, waits })
     }
-
-    /// Whether what changed may make other items.
-    fn rests_on(&self, area: &dyn Area, look: &Look<'_>, changes: &[(Id, String)]) -> Result<bool, String> {
-        for (id, _) in changes.iter().filter(|(_, kind)| area.kinds().contains(&kind.as_str())) {
-            if self.from.contains(id) {
-                return Ok(true);
-            }
-            let Some(Seen { tenant, kind, name, target, .. }) = look.object(*id)? else { continue };
-            let leads = look.refers_to(*id, None)?.into_iter().chain(target).any(|to| self.from.contains(&to));
-            if leads || self.waits.contains(&Named { tenant, kind, name }) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
 }
 
 /// The object an item is of.
@@ -106,50 +139,88 @@ fn about(item: &ItemId) -> Id {
 
 impl Set {
     pub fn read(areas: Arc<[Box<dyn Area>]>, look: &Look<'_>, node: Id) -> Result<Set, String> {
-        let parts = areas.iter().map(|area| Part::read(&**area, look, node)).collect::<Result<_, _>>()?;
-        Ok(Set { areas, node, at: look.point, parts })
+        let on = On::new(look, delivers(look, node)?);
+        let mut set = Set { areas: Arc::clone(&areas), node, at: look.point, delivers: Arc::clone(&on.delivers), parts: BTreeMap::new(), from: BTreeMap::new(), waits: BTreeMap::new() };
+        for (n, area) in areas.iter().enumerate() {
+            for root in look.referring(node, area.root(), "node")? {
+                set.put((n, root.id), Part::read(&**area, &on, &root)?);
+            }
+        }
+        Ok(set)
     }
 
-    /// Brings it to the look's point, reading only the areas that something changed for. False:
-    /// that is none.
+    /// Brings it to the look's point, making only the parts again that something changed for.
+    /// False: that is none. After an error it is not the node's set.
     pub fn follow(&mut self, look: &Look<'_>) -> Result<bool, String> {
-        let changes = look.changed(self.at)?;
-        let mut any = false;
-        for (area, part) in self.areas.iter().zip(&mut self.parts) {
-            // None: anything may have changed.
-            let again = match &changes {
-                Some(c) => part.rests_on(&**area, look, c)?,
-                None => true,
-            };
-            any |= again;
-            if again {
-                *part = Part::read(&**area, look, self.node)?;
+        let changes = match look.changed(self.at)? {
+            Some(changes) if changes.iter().any(|(_, kind)| kind == "node_facts") && delivers(look, self.node)? != self.delivers => None,
+            changes => changes,
+        };
+        // None: anything may have changed. What the node delivers, any part may rest on.
+        let Some(changes) = changes else {
+            *self = Set::read(Arc::clone(&self.areas), look, self.node)?;
+            return Ok(true);
+        };
+        let on = On::new(look, Arc::clone(&self.delivers));
+        let areas = Arc::clone(&self.areas);
+        let mut again = BTreeSet::new();
+        for (id, kind) in &changes {
+            let of: Vec<usize> = (0..areas.len()).filter(|n| areas[*n].root() == kind || areas[*n].kinds().contains(&kind.as_str())).collect();
+            let Some(row) = (if of.is_empty() { None } else { on.object(*id)? }) else { continue };
+            let leads: BTreeSet<Id> = look.refers_to(*id, None)?.into_iter().chain(row.target).chain([*id]).collect();
+            let named = Named { tenant: row.tenant, kind: row.kind.clone(), name: row.name.clone() };
+            let rest = leads.iter().filter_map(|to| self.from.get(to)).chain(self.waits.get(&named)).flatten();
+            again.extend(rest.filter(|(n, _)| of.contains(n)));
+            let root = |n: &usize| areas[*n].root() == kind && (leads.contains(&self.node) || self.parts.contains_key(&(*n, *id)));
+            again.extend(of.iter().copied().filter(root).map(|n| (n, *id)));
+        }
+        for (n, id) in &again {
+            self.take((*n, *id));
+            let here = look.refers_to(*id, Some("node"))?.contains(&self.node);
+            if let Some(root) = on.object(*id)?.filter(|r| r.live() && here) {
+                self.put((*n, *id), Part::read(&*areas[*n], &on, &root)?);
             }
         }
         self.at = look.point;
-        Ok(any)
+        Ok(!again.is_empty())
+    }
+
+    fn put(&mut self, of: Of, part: Part) {
+        for id in &part.from {
+            self.from.entry(*id).or_default().insert(of);
+        }
+        for name in &part.waits {
+            self.waits.entry(name.clone()).or_default().insert(of);
+        }
+        self.parts.insert(of, part);
+    }
+
+    fn take(&mut self, of: Of) {
+        fn less<K: Ord>(all: &mut BTreeMap<K, BTreeSet<Of>>, key: &K, of: Of) {
+            if let Some(parts) = all.get_mut(key) {
+                parts.remove(&of);
+                if parts.is_empty() {
+                    all.remove(key);
+                }
+            }
+        }
+        let Some(part) = self.parts.remove(&of) else { return };
+        part.from.iter().for_each(|id| less(&mut self.from, id, of));
+        part.waits.iter().for_each(|name| less(&mut self.waits, name, of));
     }
 
     pub fn hashes(&self) -> BTreeMap<ItemId, Hash> {
-        self.parts.iter().flat_map(|p| &p.hashes).map(|(id, h)| (*id, *h)).collect()
+        self.parts.values().flat_map(|p| &p.hashes).map(|(id, h)| (*id, *h)).collect()
     }
 
     /// The items read since this was last asked.
     pub fn take_items(&mut self) -> Vec<Item> {
-        self.parts.iter_mut().flat_map(|p| std::mem::take(&mut p.items)).collect()
+        self.parts.values_mut().flat_map(|p| std::mem::take(&mut p.items)).collect()
     }
 
     pub fn left_out(&self) -> Vec<LeftOut> {
-        self.parts.iter().flat_map(|p| &p.left_out).cloned().collect()
+        self.parts.values().flat_map(|p| &p.left_out).cloned().collect()
     }
-}
-
-/// Whether a node delivers something, as the row of its facts names it, with that row. What changes
-/// with no new generation can come to a node that was chosen before it was asked for.
-fn delivers(look: &Look<'_>, node: Id, what: &str) -> Result<(bool, Option<Id>), String> {
-    let Some(facts) = look.referring(node, "node_facts", "node")?.pop() else { return Ok((false, None)) };
-    let named = facts.value("delivers").as_array().is_some_and(|all| all.iter().any(|d| d == what));
-    Ok((named, Some(facts.id)))
 }
 
 #[cfg(test)]
@@ -157,7 +228,7 @@ mod tests {
     use super::*;
     use ng_admission::Admission;
     use ng_authz::{Auth, add_token};
-    use ng_control::{Control, Decision, DecisionRow, Watched, controllers};
+    use ng_control::{Clocks, Control, Decision, DecisionRow, Watched, controllers};
     use ng_memstore::MemStore;
     use ng_model::Gen;
     use ng_nodeproto::v1::{Call, Report, SessionNo};
@@ -201,7 +272,7 @@ mod tests {
             let auth = Arc::new(Auth::open(&file).expect("the token file"));
             let store = Arc::new(Watched::new(Arc::new(MemStore::new())));
             let admission = Admission::open(Arc::clone(&store), auth).await.expect("admission");
-            let control = Control::new(store, admission.clone(), controllers()).await.expect("the runtime");
+            let control = Control::new(store, admission.clone(), controllers(), Clocks::default()).await.expect("the runtime");
             tokio::spawn(control.clone().run());
             Rig { folder, admission, token, control }
         }
@@ -228,7 +299,7 @@ mod tests {
             let given = fields(json!({"node": name, "arch": "arm64", "kernel": "k", "runtime": "r", "cpus": 4, "classes": ["sandbox"], "delivers": delivers,
                 "memory": {"offered": offered, "kept": 1 << 30}, "disk": {"used": 0, "free": 1}}));
             let id = self.control.fresh().expect("an identity");
-            self.write("sessions", DecisionRow::Insert { id, kind: "node_facts".into(), name: name.into(), fields: given }).await;
+            self.write("sessions", DecisionRow::Insert { id, kind: "node_facts".into(), name: name.into(), about: None, fields: given }).await;
             let node = self.seen("node", name).await.id;
             self.control.heard(node, Report { session: SESSION, seq: 1, applied: None, executions: Vec::new(), volumes: Vec::new(), gateways: Vec::new(), signed_out: Vec::new(), facts: None });
             node
@@ -284,7 +355,7 @@ mod tests {
         let left: Vec<_> = first.left_out().into_iter().chain(second.left_out()).map(|l| (l.object, l.item, l.why.contains("address"))).collect();
         assert_eq!(left, [(caller.target.expect("a workload"), call, true), (bad.target.expect("a workload"), ItemId::Instance(bad.id), true)]);
         r.control.left_out(two, SESSION, second.left_out());
-        assert_eq!(r.control.standing().await.expect("the figures").3, 1);
+        assert_eq!(r.control.standing().await.expect("the figures").left_out, 1);
 
         // Its node was chosen when it delivered calls.
         let f = r.seen("node_facts", "one").await;

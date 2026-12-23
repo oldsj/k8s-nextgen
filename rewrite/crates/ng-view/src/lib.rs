@@ -5,7 +5,7 @@
 //! caller may see. All but [`Views::controllers`] answer "declared, not built" (P0525) until B7.
 #![forbid(unsafe_code)]
 
-use ng_apitypes::{ControllerNow, Controllers, Index};
+use ng_apitypes::{ControllerNow, Controllers, Index, Stopped};
 use ng_authz::{Reads, Reply, refusal};
 use ng_control::{Control, Standing};
 use ng_kinds::Runs;
@@ -40,10 +40,17 @@ impl Views {
             asked: s.asked,
             written: s.written,
             refused: s.refused,
+            missed: s.missed,
             waiting: s.waiting,
+            held: s.held,
         };
         let answer = match self.0.standing().await {
-            Ok((generation, at, all, left_out)) => serde_json::to_value(Controllers { index: Index { generation: generation.0, n: at.0 }, controllers: all.into_iter().map(one).collect(), left_out }),
+            Ok(s) => {
+                let index = |n: u64| Index { generation: s.generation.0, n };
+                let stopped = s.stopped.as_ref().map(|x| Stopped { at: x.at.map(|at| index(at.0)), for_ms: x.for_ms, error: x.error.clone() });
+                let (index, controllers) = (index(s.index.0), s.controllers.into_iter().map(one).collect());
+                serde_json::to_value(Controllers { index, controllers, left_out: s.left_out, audits: s.audits, stopped })
+            }
             Err(e) => return refusal(500, "S0500", &e),
         };
         answer.map_or_else(|e| refusal(500, "S0500", &e.to_string()), |json| (200, json))

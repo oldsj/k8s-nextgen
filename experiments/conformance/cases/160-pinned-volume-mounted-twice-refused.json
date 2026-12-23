@@ -1,0 +1,30 @@
+{
+  "case": "pinned-volume-mounted-twice-refused",
+  "invariant": "A pinned volume is mounted by one live workload: a second one is refused with R0302 naming it, whether its mount comes in a changeset of its own or beside the first, and nothing is written; a volume of its own is admitted.",
+  "tags": ["core"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "64Mi"}},
+      {"op": "put", "kind": "volume", "name": "more", "fields": {"class": "pinned", "size": "64Mi"}},
+      {"op": "put", "kind": "workload", "name": "db", "fields": {"image": "docker.io/library/busybox:1.37", "mounts": [{"volume": "data", "path": "/data"}]}},
+      {"op": "put", "kind": "workload", "name": "copy", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "together", "outcome": "refused", "codes": ["R0302"], "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "one", "fields": {"image": "docker.io/library/busybox:1.37", "mounts": [{"volume": "more", "path": "/data"}]}},
+      {"op": "put", "kind": "workload", "name": "two", "fields": {"image": "docker.io/library/busybox:1.37", "mounts": [{"volume": "more", "path": "/data"}]}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "copy", "fields": {"image": "docker.io/library/busybox:1.37", "mounts": [{"volume": "data", "path": "/data"}]}}]}}},
+  "after": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "copy", "fields": {"image": "docker.io/library/busybox:1.37", "mounts": [{"volume": "more", "path": "/data"}]}}]}}}],
+  "expect": {
+    "outcome": "refused",
+    "status": 409,
+    "codes": ["R0302"],
+    "objects": [
+      {"tenant": "{t:a}", "kind": "workload", "name": "copy", "fields": {"mounts": []}}],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}],
+    "figures": [
+      {"figure": "test.rejections", "contains": {"code": "R0302", "object": "copy"}}]
+  }
+}

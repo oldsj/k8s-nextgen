@@ -2,9 +2,9 @@
 # Everything a change must pass before it is merged, on a Linux machine: the gate, then ADR 0018
 # from outside against `ngd` as it ships (scripts/tls.sh), the command line against the same
 # (scripts/cli.sh), its side of the node link against nodes that lie (scripts/node/link.py) and
-# what wakes its controllers (scripts/node/control.py, about two minutes), then the contract cases
-# against a test build of it with the plain listener, in memory, on disk, and killed before every
-# write.
+# what wakes its controllers (scripts/node/control.py, about two minutes), what they decide and say
+# (scripts/controllers.sh, over four minutes), then the contract cases against a test build of it
+# with the plain listener, in memory, on disk, and killed before every write.
 #
 # Usage: CARGO_TARGET_DIR=/a/folder/outside/the/tree ./check-all.sh   (no arguments)
 # Needs cargo, cargo-deny, go, python3, jq and curl. Ends CHECK PASS or CHECK FAIL.
@@ -51,16 +51,17 @@ fi
 tail -1 "$BIN/cli.out"
 
 (cd "$HERE" && cargo build --locked --release -p ng-fakenode) || fail "building the fake node"
-for script in link control; do
-    echo "check-all: scripts/node/$script.py"
-    if ! python3 "$HERE/scripts/node/$script.py" "$CARGO_TARGET_DIR/release" >"$BIN/$script.out" 2>&1; then
-        cat "$BIN/$script.out"
-        fail "scripts/node/$script.py"
+for script in node/link.py node/control.py controllers.sh; do
+    echo "check-all: scripts/$script"
+    case $script in *.py) with=python3 ;; *) with=bash ;; esac
+    if ! "$with" "$HERE/scripts/$script" "$CARGO_TARGET_DIR/release" >"$BIN/script.out" 2>&1; then
+        cat "$BIN/script.out"
+        fail "scripts/$script"
     fi
-    tail -1 "$BIN/$script.out"
+    tail -1 "$BIN/script.out"
 done
 
-export RUNNER=$BIN/conformance HARNESS=$BIN/harness NGD=$BIN/ngd-plain
+export RUNNER=$BIN/conformance HARNESS=$BIN/harness NGD=$BIN/ngd-plain NGSTORE=$CARGO_TARGET_DIR/release/ngstore
 export CASES=$REPO/experiments/conformance/cases
 TAGS=adr,core,history,kinds,plan,quota,requests,secrets,tenants,writers
 for mode in "" --disk --kill; do
@@ -72,6 +73,7 @@ for mode in "" --disk --kill; do
         cat "$BIN/cases.out"
         fail "the cases ${mode:---memory}"
     fi
+    grep '^kill-proxy: [0-9]' "$BIN/cases.out"
     tail -1 "$BIN/cases.out"
 done
 echo "CHECK PASS"

@@ -804,6 +804,21 @@ pub struct Controllers {
     pub controllers: Vec<ControllerNow>,
     /// The items of nodes' sets that could not be made, now. Each is told in `ngd`'s log.
     pub left_out: u64,
+    /// How often every object was asked about once more, to find what was missed.
+    pub audits: u64,
+    /// The controllers cannot follow the store's changes, so they decide nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<Stopped>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Stopped {
+    /// The entry they cannot follow. None: they did not begin.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<Index>,
+    /// How long it has failed, in milliseconds.
+    pub for_ms: u64,
+    pub error: String,
 }
 
 /// One controller the store declares. The counts are since the control plane started.
@@ -816,8 +831,12 @@ pub struct ControllerNow {
     pub asked: u64,
     pub written: u64,
     pub refused: u64,
+    /// The decisions that an audit found, each for a cause that had asked nothing. Any is a fault.
+    pub missed: u64,
     /// The objects it waits for something about, now.
     pub waiting: u64,
+    /// Those of them whose decision its budget holds.
+    pub held: u64,
 }
 
 /// Goes before the bytes of an execution's output.

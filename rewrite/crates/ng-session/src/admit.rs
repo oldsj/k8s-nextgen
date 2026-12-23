@@ -160,8 +160,9 @@ impl Sessions {
                     DecisionRow::Update { id: s.id, prev: s.rev, fields }
                 }
                 None => {
+                    fields.retain(|_, v| !v.is_null());
                     fields.insert("node".into(), name.into());
-                    DecisionRow::Insert { id: control.fresh().map_err(fault)?, kind: kind.to_owned(), name: name.to_owned(), fields }
+                    DecisionRow::Insert { id: control.fresh().map_err(fault)?, kind: kind.to_owned(), name: name.to_owned(), about: None, fields }
                 }
             });
             Ok(())
@@ -188,6 +189,23 @@ impl Sessions {
             Err(e) if e.code == STALE => Err(AGAIN),
             Err(e) => Err(fault(format!("{} {}", e.code, e.message))),
         }
+    }
+}
+
+impl Sessions {
+    /// Writes what a node said of itself since its hello, when that is another thing than the store
+    /// has. An error is worth another try.
+    pub(crate) async fn changed(&self, node: Id, now: &Facts) -> Result<(), String> {
+        let control = &self.0.control;
+        let read = control.read(|look| Ok((look.point, look.object(node)?.map(|n| look.named("node_facts", &n.name)).transpose()?.flatten())));
+        let (at, Some(stored)) = read.await? else { return Err("the store has no facts of it".to_owned()) };
+        let now = facts(now);
+        if !differ(&stored, &now) {
+            return Ok(());
+        }
+        let row = DecisionRow::Update { id: stored.id, prev: stored.rev, fields: now };
+        let d = Decision { reason: format!("{} has other facts", stored.name), reads: vec![Read { id: stored.id, rev: stored.rev }], rows: vec![row] };
+        control.decide("sessions", at, d).await.map(|_| ()).map_err(|e| format!("{} {}", e.code, e.message))
     }
 }
 
@@ -218,6 +236,7 @@ fn facts(f: &Facts) -> Map<String, Json> {
         "delivers": f.delivers.iter().map(delivers).collect::<Vec<_>>(),
         "cpus": f.cpus,
         "memory": {"offered": f.memory.offered, "kept": f.memory.kept},
+        "group": f.group.as_ref().map(|g| json!({"used": g.used, "free": g.free})),
         "disk": {"used": f.disk.used, "free": f.disk.free},
     });
     match all {

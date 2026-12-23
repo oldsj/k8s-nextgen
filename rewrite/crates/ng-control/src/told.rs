@@ -1,10 +1,10 @@
 //! What nodes said, and what is new in it since the runtime last looked. All of it can be lost: a
 //! node says it again in its next session.
 
-use crate::NodeState;
+use crate::{Kept, NodeState};
 use ng_model::{Id, Index};
 use ng_nodeproto::bounded::Bytes;
-use ng_nodeproto::v1::{End, ExecId, ExecState, Exit, ItemId, Phase, Readiness, Report, SessionNo};
+use ng_nodeproto::v1::{End, ExecId, ExecState, Exit, Fault, ItemId, Phase, Readiness, Reason, Report, SessionNo, VolumePhase, VolumeState};
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -18,6 +18,8 @@ pub(crate) struct Node {
     session: Option<SessionNo>,
     /// None: its session is over, and what it said counts no longer.
     pub heard: Option<Heard>,
+    /// What is kept of its executions from one report to the next, and over its sessions.
+    kept: Arc<BTreeMap<ExecId, Kept>>,
 }
 
 /// What a node said in its session.
@@ -62,6 +64,7 @@ pub(crate) struct Heardsay {
 pub(crate) struct News {
     /// The instances something new was said of.
     pub instances: BTreeSet<Id>,
+    pub volumes: BTreeSet<Id>,
     /// The nodes whose state changed.
     pub nodes: BTreeSet<Id>,
     /// The nodes that applied a newer set, each with the index it is the store's at.
@@ -72,6 +75,7 @@ pub(crate) struct News {
 impl News {
     pub fn add(&mut self, more: News) {
         self.instances.extend(more.instances);
+        self.volumes.extend(more.volumes);
         self.nodes.extend(more.nodes);
         self.applied.extend(more.applied);
         self.checks.extend(more.checks);
@@ -96,18 +100,77 @@ pub(crate) struct Told {
     pub left_out: BTreeMap<Id, Vec<LeftOut>>,
 }
 
-/// What of an execution's state a controller decides by. Memory and lengths of time are not.
-fn decides(e: &ExecState) -> (Id, u64, u8, bool) {
-    let (phase, ready) = match &e.phase {
-        Phase::Fetching => (0, false),
-        Phase::Starting => (1, false),
-        Phase::Running { readiness: Readiness::Ready { .. }, .. } => (2, true),
-        Phase::Running { readiness: Readiness::NotReady { .. }, .. } => (2, false),
-        Phase::Stopping => (3, false),
-        Phase::Ended => (4, false),
-        Phase::Failed(_) => (5, false),
+/// Whether two states of an execution are the same to a controller. The memory it has in use and
+/// lengths of time are no news.
+fn same(a: &ExecState, b: &ExecState) -> bool {
+    let phase = match (&a.phase, &b.phase) {
+        (Phase::Fetching, Phase::Fetching) | (Phase::Starting, Phase::Starting) | (Phase::Stopping, Phase::Stopping) | (Phase::Ended, Phase::Ended) => true,
+        (Phase::Running { readiness: a, memory: x }, Phase::Running { readiness: b, memory: y }) => {
+            let ready = match (a, b) {
+                (Readiness::Ready { .. }, Readiness::Ready { .. }) => true,
+                (Readiness::NotReady { ports: a }, Readiness::NotReady { ports: b }) => a == b,
+                (Readiness::Ready { .. }, Readiness::NotReady { .. }) | (Readiness::NotReady { .. }, Readiness::Ready { .. }) => false,
+            };
+            ready && x.killed == y.killed
+        }
+        (Phase::Failed(a), Phase::Failed(b)) => same_fault(a, b),
+        (Phase::Fetching | Phase::Starting | Phase::Running { .. } | Phase::Stopping | Phase::Ended | Phase::Failed(_), _) => false,
     };
-    (e.instance, e.generation, phase, ready)
+    phase && a.instance == b.instance && a.generation == b.generation
+}
+
+/// Whether two failures are for the same reason. How much a node has free is none.
+fn same_fault(a: &Fault, b: &Fault) -> bool {
+    match (&a.reason, &b.reason) {
+        (Reason::NoRoom { of: a, need: x, free: _ }, Reason::NoRoom { of: b, need: y, free: _ }) => a == b && x == y,
+        (a, b) => a == b,
+    }
+}
+
+fn same_volume(a: &VolumeState, b: &VolumeState) -> bool {
+    match (&a.phase, &b.phase) {
+        (VolumePhase::Made, VolumePhase::Made) | (VolumePhase::Mounted, VolumePhase::Mounted) | (VolumePhase::Aside, VolumePhase::Aside) => true,
+        (VolumePhase::Failed(a), VolumePhase::Failed(b)) => same_fault(a, b),
+        (VolumePhase::Made | VolumePhase::Mounted | VolumePhase::Aside | VolumePhase::Failed(_), _) => false,
+    }
+}
+
+/// The objects whose part of one list is not the same in the other.
+fn news<K: Ord, T>(old: &[T], new: &[T], key: impl Fn(&T) -> K, same: impl Fn(&T, &T) -> bool, about: impl Fn(&T) -> Id) -> Vec<Id> {
+    let by = |all| <[T]>::iter(all).map(|x| (key(x), x)).collect::<BTreeMap<K, &T>>();
+    let (old, new) = (by(old), by(new));
+    let in_one = |one: &BTreeMap<K, &T>, other: &BTreeMap<K, &T>| one.iter().filter(|(k, x)| !other.get(k).is_some_and(|y| same(x, y))).map(|(_, x)| about(x)).collect::<Vec<_>>();
+    [in_one(&old, &new), in_one(&new, &old)].concat()
+}
+
+/// What is kept of each execution, after a report that says these. What is not in the report any
+/// more is kept while its end is still to be stored. Whether a child was ended for memory just now
+/// is known only of an execution that was heard of before, or that this session did not have.
+fn keeps(before: &BTreeMap<ExecId, Kept>, report: &Report, ends: &[End], same_session: bool, came: i64) -> BTreeMap<ExecId, Kept> {
+    let mut out: BTreeMap<ExecId, Kept> = ends.iter().filter_map(|e| Some((e.id, *before.get(&e.id)?))).collect();
+    for e in &report.executions {
+        let was = before.get(&e.id);
+        let mut k = was.copied().unwrap_or(Kept { ready_ms: None, killed: 0, killed_at: None, first: came });
+        if let Phase::Running { readiness, memory } = &e.phase {
+            if memory.killed > k.killed {
+                k.killed_at = (was.is_some() || same_session).then_some(came);
+                k.killed = memory.killed;
+            }
+            if let Readiness::Ready { for_ms } = readiness {
+                k.ready_ms = k.ready_ms.max(Some(i64::try_from(*for_ms).unwrap_or(i64::MAX)));
+            }
+        }
+        out.insert(e.id, k);
+    }
+    out
+}
+
+/// How long an execution was ready before it ended, where the last report has it ready: it was so
+/// until its end, by the node's own clock.
+fn ready_until(e: &End, report: &Report) -> Option<i64> {
+    let x = report.executions.iter().find(|x| x.id == e.id)?;
+    let Phase::Running { readiness: Readiness::Ready { for_ms }, .. } = x.phase else { return None };
+    i64::try_from(for_ms.saturating_add(e.ran_ms.saturating_sub(x.for_ms)).min(e.ran_ms.max(for_ms))).ok()
 }
 
 impl Told {
@@ -126,12 +189,10 @@ impl Told {
         if before.is_some_and(|n| session < n.session) {
             return;
         }
-        let by_id = |r: &Report| r.executions.iter().map(|e| (e.id, decides(e))).collect::<BTreeMap<ExecId, _>>();
-        let old = before.and_then(|n| n.heard.as_ref()).map(|h| by_id(&h.report)).unwrap_or_default();
-        let new = by_id(&report);
-        let differ = |(id, x): (&ExecId, &(Id, u64, u8, bool)), other: &BTreeMap<ExecId, _>| (other.get(id) != Some(x)).then_some(x.0);
-        self.news.instances.extend(old.iter().filter_map(|e| differ(e, &new)));
-        self.news.instances.extend(new.iter().filter_map(|e| differ(e, &old)));
+        let old = before.and_then(|n| n.heard.as_ref()).map(|h| Arc::clone(&h.report));
+        let (executions, volumes) = old.as_deref().map_or((&[][..], &[][..]), |r| (&r.executions, &r.volumes));
+        self.news.instances.extend(news(executions, &report.executions, |e| e.id, same, |e| e.instance));
+        self.news.volumes.extend(news(volumes, &report.volumes, |v| v.volume, same_volume, |v| v.volume));
         let state = match before.map(|n| n.state) {
             Some(heard @ NodeState::Heard { .. }) => heard,
             Some(NodeState::NotYet | NodeState::Silent { .. }) | None => {
@@ -140,6 +201,7 @@ impl Told {
             }
         };
         let same = before.is_some_and(|n| n.session == session);
+        let kept = before.map(|n| Arc::clone(&n.kept)).unwrap_or_default();
         let report = Arc::new(report);
         let heard = match before.and_then(|n| n.heard.clone()) {
             Some(h) if same => Heard { report, came, ..h },
@@ -147,7 +209,8 @@ impl Told {
             // of are true as well.
             older => Heard { report, came, applied: Index(0), ends: older.map(|h| h.ends).unwrap_or_default() },
         };
-        nodes.insert(node, Node { state, session, heard: Some(heard) });
+        let kept = Arc::new(keeps(&kept, &heard.report, &heard.ends, same, came));
+        nodes.insert(node, Node { state, session, heard: Some(heard), kept });
     }
 
     /// The set the node has applied is what the store asked of it at this index. False: that is no
@@ -165,13 +228,16 @@ impl Told {
 
     /// How executions ended. Each is told again until its node hears that it is stored.
     pub fn ended(&mut self, node: Id, ends: &[End]) {
-        let Some(h) = Arc::make_mut(&mut self.says.nodes).get_mut(&node).and_then(|n| n.heard.as_mut()) else { return };
-        let held = Arc::make_mut(&mut h.ends);
+        let Some(n) = Arc::make_mut(&mut self.says.nodes).get_mut(&node) else { return };
+        let Some(h) = n.heard.as_mut() else { return };
+        let (held, kept) = (Arc::make_mut(&mut h.ends), Arc::make_mut(&mut n.kept));
         for e in ends {
             // One told again may be stored by now, so it is looked at again.
             self.news.instances.insert(e.instance);
             if !held.iter().any(|x| x.id == e.id) {
                 held.push(e.clone());
+                let k = kept.entry(e.id).or_insert(Kept { ready_ms: None, killed: 0, killed_at: None, first: h.came });
+                k.ready_ms = k.ready_ms.max(ready_until(e, &h.report));
             }
         }
     }
@@ -194,7 +260,9 @@ impl Told {
         if !self.holds(node, session) {
             return false;
         }
-        Arc::make_mut(&mut self.says.nodes).insert(node, Node { state: NodeState::Silent { since: now }, session: Some(session), heard: None });
+        if let Some(n) = Arc::make_mut(&mut self.says.nodes).get_mut(&node) {
+            (n.state, n.heard) = (NodeState::Silent { since: now }, None);
+        }
         self.news.nodes.insert(node);
         self.stored.remove(&node);
         self.left_out.remove(&node);
@@ -243,18 +311,24 @@ impl Heardsay {
         self.nodes.get(&node)?.heard.as_ref()
     }
 
-    /// As it would be if this were so.
-    pub fn suppose(&mut self, Suppose::Node { node, form }: Suppose, wall: i64, running: i64) {
+    /// What is kept of the executions of an instance on a node.
+    pub fn kept(&self, node: Id, of: impl Fn(ExecId) -> bool) -> BTreeMap<ExecId, Kept> {
+        self.nodes.get(&node).map(|n| n.kept.iter().filter(|(id, _)| of(**id)).map(|(id, k)| (*id, *k)).collect()).unwrap_or_default()
+    }
+
+    /// As it would be if this were so. A node that is supposed silent has been so for `grace`:
+    /// what is asked is what comes of it, and not that this is waited for.
+    pub fn suppose(&mut self, Suppose::Node { node, form }: Suppose, wall: i64, running: i64, grace: i64) {
         let nodes = Arc::make_mut(&mut self.nodes);
         match form {
             NodeForm::Silent => {
-                nodes.insert(node, Node { state: NodeState::Silent { since: running }, session: None, heard: None });
+                nodes.insert(node, Node { state: NodeState::Silent { since: running.saturating_sub(grace) }, session: None, heard: None, kept: Arc::default() });
             }
             NodeForm::Rebooted => {
                 let Some(h) = nodes.get_mut(&node).and_then(|n| n.heard.as_mut()) else { return };
                 let ends = Arc::make_mut(&mut h.ends);
                 for e in &mut Arc::make_mut(&mut h.report).executions {
-                    let was_ready = decides(e).3;
+                    let was_ready = matches!(e.phase, Phase::Running { readiness: Readiness::Ready { .. }, .. });
                     match e.phase {
                         Phase::Fetching | Phase::Starting | Phase::Running { .. } | Phase::Stopping => {}
                         Phase::Ended | Phase::Failed(_) => continue,
@@ -284,6 +358,8 @@ impl Heardsay {
 mod tests {
     use super::*;
     use ng_model::Gen;
+    use ng_nodeproto::v1::{Answers, MemoryUse, PortState, Room};
+    use std::num::NonZeroU16;
 
     fn end(id: ExecId, instance: Id) -> End {
         let last_output = Bytes::new(Vec::new()).expect("none is within the limit");
@@ -313,5 +389,33 @@ mod tests {
         assert!(t.gone(node, session(2), 9));
         t.heard(node, report(1), 10);
         assert_eq!((t.says.state(node), t.stored.len()), (NodeState::Silent { since: 9 }, 0));
+    }
+
+    /// What a controller decides by is news once, and what it does not is none.
+    #[test]
+    fn what_is_news_is_told_once() {
+        let node = Id([1; 16]);
+        let running = |readiness, killed| Phase::Running { readiness, memory: MemoryUse { used: 1, peak: 1, killed } };
+        let not = |ports: &[u16]| Readiness::NotReady { ports: ports.iter().map(|p| PortState { port: NonZeroU16::new(*p).expect("a port"), answers: Answers::Nowhere }).collect() };
+        let room = |free| Phase::Failed(Fault { reason: Reason::NoRoom { of: Room::Disk, need: 9, free }, detail: None });
+        let mut t = Told::default();
+        let mut tell = |came, for_ms, phase, volume| {
+            let exec = ExecState { id: ExecId(Id([2; 16])), instance: Id([3; 16]), generation: 1, image: None, for_ms, phase };
+            let volumes = vec![VolumeState { volume: Id([4; 16]), phase: volume }];
+            let session = SessionNo { generation: Gen(1), term: 1, count: 1 };
+            t.heard(node, Report { session, seq: 1, applied: None, executions: vec![exec], volumes, gateways: Vec::new(), signed_out: Vec::new(), facts: None }, came);
+            let News { instances, volumes, .. } = std::mem::take(&mut t.news);
+            let kept = t.says.kept(node, |_| true).into_values().next().expect("the execution");
+            (instances.len(), volumes.len(), kept.ready_ms, kept.killed_at)
+        };
+        assert_eq!(tell(1, 0, Phase::Starting, VolumePhase::Made), (1, 1, None, None));
+        assert_eq!(tell(2, 5, Phase::Starting, VolumePhase::Made), (0, 0, None, None));
+        assert_eq!(tell(3, 0, running(not(&[80]), 0), VolumePhase::Mounted), (1, 1, None, None));
+        assert_eq!(tell(4, 0, running(not(&[80, 81]), 0), VolumePhase::Mounted), (1, 0, None, None));
+        assert_eq!(tell(5, 9, running(Readiness::Ready { for_ms: 8 }, 0), VolumePhase::Mounted), (1, 0, Some(8), None));
+        assert_eq!(tell(6, 9, running(Readiness::Ready { for_ms: 3 }, 1), VolumePhase::Mounted), (1, 0, Some(8), Some(6)));
+        assert_eq!(tell(7, 9, room(1), VolumePhase::Aside), (1, 1, Some(8), Some(6)));
+        assert_eq!(tell(8, 9, room(2), VolumePhase::Aside), (0, 0, Some(8), Some(6)));
+        assert_eq!(tell(9, 9, Phase::Failed(Fault { reason: Reason::Internal, detail: None }), VolumePhase::Aside), (1, 0, Some(8), Some(6)));
     }
 }

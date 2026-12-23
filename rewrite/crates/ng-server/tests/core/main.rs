@@ -69,14 +69,14 @@ async fn node(r: &Rig<MemStore>, name: &str, extra: Json) -> Row {
 async fn facts(r: &Rig<MemStore>, n: u8, node: &Row, offered: i64, kept: i64) {
     let given = fields(json!({"node": node.name, "arch": "arm64", "kernel": "k", "runtime": "r", "cpus": 4,
         "memory": {"offered": offered, "kept": kept}, "disk": {"used": 0, "free": 1}}));
-    let row = DecisionRow::Insert { id: id(n), kind: "node_facts".into(), name: node.name.clone(), fields: given };
+    let row = DecisionRow::Insert { id: id(n), kind: "node_facts".into(), name: node.name.clone(), about: None, fields: given };
     let d = about(r, "sessions", node, vec![row]).await;
     r.admission.decide(&d).await.expect("the node's facts");
 }
 
 fn placement(n: u8, workload: &Row, node: &str) -> DecisionRow {
     let given = fields(json!({"instance": "0", "node": node, "generation": 1, "reason": "first", "workload": workload.name}));
-    DecisionRow::Insert { id: id(n), kind: "placement".into(), name: format!("{}/0.{n}", workload.name), fields: given }
+    DecisionRow::Insert { id: id(n), kind: "placement".into(), name: format!("{}/0.{n}", workload.name), about: None, fields: given }
 }
 
 async fn workload(r: &Rig<MemStore>, name: &str, memory: &str) -> Row {
@@ -126,7 +126,7 @@ async fn a_node_that_has_joined_is_not_deleted() {
     let n = node(&r, "n1", json!({})).await;
     assert_ne!(n.id, first.id);
     let given = fields(json!({"node": "n1", "incarnation": "00000000-0000-7000-8000-000000000002"}));
-    let row = DecisionRow::Insert { id: id(1), kind: "node_session".into(), name: "n1".into(), fields: given };
+    let row = DecisionRow::Insert { id: id(1), kind: "node_session".into(), name: "n1".into(), about: None, fields: given };
     r.admission.decide(&about(&r, "sessions", &n, vec![row]).await).await.expect("its session");
     let before = r.digest().await;
     assert_eq!(r.refused(&r.token, "root", delete()).await.0, ["P0525"]);
@@ -174,7 +174,7 @@ async fn a_controller_writes_what_it_declares() {
     let r = new("declared", seed_file()).await;
     let w = workload(&r, "api", "64Mi").await;
     let seen = |code: &str| fields(json!({"changeset": "c", "target": ng_authz::id_text(w.id), "target_rev": "1", "state": code}));
-    let row = DecisionRow::Insert { id: id(1), kind: "outcome".into(), name: "api".into(), fields: seen("progressing") };
+    let row = DecisionRow::Insert { id: id(1), kind: "outcome".into(), name: "api".into(), about: None, fields: seen("progressing") };
     assert_eq!(code(r.admission.decide(&about(&r, "instances", &w, vec![row.clone()]).await).await), "D0108");
     let mut d = about(&r, "outcomes", &w, vec![row]).await;
     d.declared += 1;
@@ -184,7 +184,7 @@ async fn a_controller_writes_what_it_declares() {
 
     // Two controllers declare that they write diagnoses, and neither may touch the other's row.
     let full = fields(json!({"target": ng_authz::id_text(w.id), "target_rev": "1", "code": "R0101", "state": "open"}));
-    let open = DecisionRow::Insert { id: id(2), kind: "diagnosis".into(), name: "api/r0101".into(), fields: full };
+    let open = DecisionRow::Insert { id: id(2), kind: "diagnosis".into(), name: "api/r0101".into(), about: None, fields: full };
     r.admission.decide(&about(&r, "diagnoses", &w, vec![open]).await).await.expect("the diagnosis");
     let end = DecisionRow::End { id: id(2), prev: 1 };
     assert_eq!(code(r.admission.decide(&about(&r, "secrets", &w, vec![end.clone()]).await).await), "D0103");
@@ -278,7 +278,7 @@ async fn a_refused_finalize_writes_nothing() {
     let r = before("rows", wrote).await;
     let w = r.row("root/a", "workload", "api").await;
     let given = fields(json!({"changeset": "c", "target": ng_authz::id_text(w.id), "target_rev": "1", "state": "converged"}));
-    let row = DecisionRow::Insert { id: id(1), kind: "outcome".into(), name: "api".into(), fields: given };
+    let row = DecisionRow::Insert { id: id(1), kind: "outcome".into(), name: "api".into(), about: None, fields: given };
     r.admission.decide(&about(&r, "retirement", &w, vec![row]).await).await.expect("a row of its own");
     refuse(&r, &seed_file(), "P0522").await;
     // Another build of the same release, a later release's store, and one two releases behind.
@@ -478,7 +478,7 @@ async fn a_controller_does_not_wait_behind_a_tenant() {
     }
     for i in 0..40 {
         let full = fields(json!({"target": ng_authz::id_text(w.id), "target_rev": "1", "code": "R0101", "state": "open"}));
-        let open = DecisionRow::Insert { id: id(i + 1), kind: "diagnosis".into(), name: "api/r0101".into(), fields: full };
+        let open = DecisionRow::Insert { id: id(i + 1), kind: "diagnosis".into(), name: "api/r0101".into(), about: None, fields: full };
         for row in [open, DecisionRow::End { id: id(i + 1), prev: 1 }] {
             let d = about(&r, "diagnoses", &w, vec![row]).await;
             let sent = r.reader().await.point().index.0;

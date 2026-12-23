@@ -3,6 +3,7 @@
 //!
 //! ```text
 //! ngd --store memory|DIR --listen ADDRESS:PORT --tokens FILE --root-key FILE [--advertise ADDRESS:PORT]
+//!     [--audit-every SECONDS] [--shorter-times N]
 //! ngd token add FILE PERSON ROLE TENANT EXPIRES [AGENT]   prints the token; AGENT acts for PERSON
 //! ngd token remove FILE TOKEN
 //! ```
@@ -19,6 +20,10 @@
 //! listens on. A test build (`--features plain-listener`) also
 //! takes `--plain` in place of `--root-key`, for the contract cases; the build that ships cannot.
 //!
+//! `--audit-every` is how often the controllers are asked about every object once more, an hour if it
+//! is not given. `--shorter-times` divides every length of time they decide by, for a script that
+//! cannot wait for hours. Both are printed when they are given.
+//!
 //! Every token, the root token and any other, is made by `ngd token add`; the server reads the
 //! file again when it changes.
 #![forbid(unsafe_code)]
@@ -27,7 +32,7 @@ mod door;
 mod room;
 
 use door::{Door, House};
-use ng_control::{Control, Watched};
+use ng_control::{Clocks, Control, Watched};
 use ng_crypto::ServerTls;
 use ng_session::Sessions;
 use ng_storeapi::Store;
@@ -39,7 +44,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::signal::unix::{SignalKind, signal};
 
-const USAGE: &str = "usage: ngd --store memory|DIR --listen ADDRESS:PORT --tokens FILE --root-key FILE [--advertise ADDRESS:PORT]\n       ngd token add FILE PERSON ROLE TENANT EXPIRES [AGENT]\n       ngd token remove FILE TOKEN";
+const USAGE: &str = "usage: ngd --store memory|DIR --listen ADDRESS:PORT --tokens FILE --root-key FILE [--advertise ADDRESS:PORT]\n           [--audit-every SECONDS] [--shorter-times N]\n       ngd token add FILE PERSON ROLE TENANT EXPIRES [AGENT]\n       ngd token remove FILE TOKEN";
 
 /// How long a start waits for the member to lead and apply its whole log.
 const READY_WITHIN: Duration = Duration::from_secs(60);
@@ -98,10 +103,12 @@ struct Opts {
     advertise: Option<String>,
     tokens: PathBuf,
     door: Door,
+    clocks: Clocks,
 }
 
 fn parse(args: &[String]) -> Result<Opts, String> {
     let (mut store, mut listen, mut advertise, mut tokens, mut door) = (None, None, None, None, None);
+    let mut clocks = Clocks::default();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = || it.next().cloned().ok_or(format!("{a} needs a value"));
@@ -112,6 +119,8 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--tokens" => tokens = Some(val()?),
             // Read here, before the store is opened: a wrong key starts nothing.
             "--root-key" => door = Some(Door::Tls(door::root_key(&PathBuf::from(val()?))?)),
+            "--audit-every" => clocks.audit_every = Duration::from_secs(number(a, &val()?)?.into()),
+            "--shorter-times" => clocks.shorter_by = number(a, &val()?)?,
             #[cfg(feature = "plain-listener")]
             "--plain" => door = Some(Door::Plain),
             other => return Err(format!("unknown argument {other:?}")),
@@ -129,7 +138,12 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         advertise,
         tokens: PathBuf::from(tokens.ok_or("--tokens is required")?),
         door: door.ok_or("--root-key is required")?,
+        clocks,
     })
+}
+
+fn number(option: &str, value: &str) -> Result<u32, String> {
+    value.parse().ok().filter(|n| *n > 0).ok_or(format!("{option} needs a whole number above zero, and not {value:?}"))
 }
 
 /// A folder that only this user reads, outside the store's, removed when it is dropped.
@@ -202,10 +216,10 @@ async fn open_member(dir: &Path, listen: &str) -> Result<(ng_member::Member, Str
 }
 
 async fn serve(o: Opts) -> Result<(), String> {
-    let Opts { store, listen, advertise, tokens, door } = o;
+    let Opts { store, listen, advertise, tokens, door, clocks } = o;
     let auth = Arc::new(ng_authz::Auth::open(&tokens)?);
     match &store {
-        StoreArg::Memory => serve_on(&listen, advertise, door, auth, Arc::new(ng_memstore::MemStore::new()), "memory".into()).await,
+        StoreArg::Memory => serve_on((&listen, advertise), door, auth, clocks, Arc::new(ng_memstore::MemStore::new()), "memory".into()).await,
         StoreArg::Dir(dir) => {
             judge(dir)?;
             let (member, start) = open_member(dir, &listen).await?;
@@ -244,17 +258,17 @@ async fn serve(o: Opts) -> Result<(), String> {
                     }
                 }
             });
-            serve_on(&listen, advertise, door, auth, Arc::new(member), format!("{} ({start})", dir.display())).await
+            serve_on((&listen, advertise), door, auth, clocks, Arc::new(member), format!("{} ({start})", dir.display())).await
         }
     }
 }
 
-async fn serve_on<S: Store>(listen: &str, advertise: Option<String>, door: Door, auth: Arc<ng_authz::Auth>, store: Arc<S>, what: String) -> Result<(), String> {
+async fn serve_on<S: Store>((listen, advertise): (&str, Option<String>), door: Door, auth: Arc<ng_authz::Auth>, clocks: Clocks, store: Arc<S>, what: String) -> Result<(), String> {
     // Admission writes through the store the controllers are woken by.
     let store = Arc::new(Watched::new(store));
     let admission = ng_admission::Admission::open(Arc::clone(&store), auth).await?;
     // The controllers of every crate that holds some, each crate's own list.
-    let control = Control::new(store, admission.clone(), ng_control::controllers()).await?;
+    let control = Control::new(store, admission.clone(), ng_control::controllers(), clocks).await?;
     let listener = tokio::net::TcpListener::bind(listen).await.map_err(|e| format!("listen {listen}: {e}"))?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     let (tls, sessions, how) = match door {
@@ -269,6 +283,13 @@ async fn serve_on<S: Store>(listen: &str, advertise: Option<String>, door: Door,
         Door::Plain => (None, None, "plain".to_owned()),
     };
     println!("ngd: listening on {addr}, {how}, store {what}, features {:?}", features());
+    let Clocks { shorter_by, audit_every } = Clocks::default();
+    if clocks.shorter_by != shorter_by {
+        println!("ngd: every length of time that the controllers decide by is divided by {}", clocks.shorter_by);
+    }
+    if clocks.audit_every != audit_every {
+        println!("ngd: the controllers are asked about every object again each {} s", clocks.audit_every.as_secs());
+    }
     let api = ng_api::router(ng_api::Api::new(admission, sessions.clone(), ng_view::Views::new(control.clone())));
     tokio::spawn(control.run());
     House::new(api, sessions).open(listener, tls).await;

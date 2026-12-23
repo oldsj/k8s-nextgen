@@ -31,9 +31,9 @@ pub(crate) struct Changed {
     /// None: the kind is a tenant's own.
     pub kind: Option<String>,
     /// It was made, retired or ended.
-    state: bool,
+    pub state: bool,
     pub retired: bool,
-    fields: BTreeSet<String>,
+    pub fields: BTreeSet<String>,
     /// The entries that may have taken a reference out of it.
     pub parted: Vec<Index>,
 }
@@ -64,11 +64,8 @@ impl Declared {
         if self.of.runs != Runs::Runtime {
             return Err(format!("the store declares that the runtime does not run the controller {name}"));
         }
-        if self.of.acts_on.iter().any(|k| k == ANY_KIND) {
-            return Err(format!("the controller {name} acts on every kind, which this release does not follow"));
-        }
         for r in &self.reads {
-            let whole = |step: &PathStep| matches!(step, PathStep::Targets | PathStep::All);
+            let whole = |step: &PathStep| matches!(step, PathStep::Targets | PathStep::All | PathStep::Placed);
             let unknown = r.path.iter().any(|s| matches!(s, PathStep::Function(_))) || r.path.len() > 1 && r.path.iter().any(whole);
             if unknown {
                 return Err(format!("the controller {name} reads {} by the path {:?}, which this release does not follow", r.kind, r.path));
@@ -81,6 +78,10 @@ impl Declared {
     pub fn observes_instances(&self) -> bool {
         let of_an_instance = |o: &Observation| matches!(o, Observation::InstanceReadiness | Observation::InstanceState | Observation::InstanceExecution);
         self.of.observes.iter().any(of_an_instance)
+    }
+
+    pub fn observes_volumes(&self) -> bool {
+        self.of.observes.contains(&Observation::VolumeState)
     }
 
     pub fn observes_nodes(&self) -> bool {
@@ -96,6 +97,11 @@ impl Read {
     /// Whether every row of the kind concerns every object.
     pub fn is_of_all(&self) -> bool {
         self.path == [PathStep::All]
+    }
+
+    /// Whether a view holds every row of the kind, though each concerns only what is on its node.
+    pub fn is_of_placed(&self) -> bool {
+        self.path == [PathStep::Placed]
     }
 
     pub fn is_of_itself(&self) -> bool {
@@ -195,12 +201,30 @@ pub(crate) fn walk(look: &Look<'_>, read: &Read, row: &Row) -> Result<BTreeSet<I
                     None => next.extend(look.refers_to(id, Some(name))?),
                 },
                 PathStep::Referrers { kind, field } => next.extend(look.referrers(id, kind, Some(field))?.iter().map(|r| r.id)),
+                PathStep::Placed => {
+                    let Some(node) = node_of(look, row)? else { continue };
+                    for kind in ON_NODES {
+                        next.extend(look.referrers(node, kind, Some("node"))?.iter().filter_map(|r| r.target));
+                    }
+                }
                 PathStep::Targets | PathStep::All | PathStep::Function(_) => {}
             }
         }
         at = next;
     }
     Ok(at)
+}
+
+/// The kinds whose rows put an object on a node.
+const ON_NODES: [&str; 2] = ["instance", "volume_node"];
+
+/// The node a row is, or is about: by the name it holds, since a row that ended refers to nothing.
+pub(crate) fn node_of(look: &Look<'_>, row: &Row) -> Result<Option<Id>, String> {
+    if look.kind_named(row.kind)?.as_deref() == Some("node") {
+        return Ok(Some(row.id));
+    }
+    let name = look.with(row, |field| field == "node", None)?.text("node").to_owned();
+    Ok(look.named("node", &name)?.map(|n| n.id))
 }
 
 /// The rows a view holds of what is read by paths from its object.
@@ -239,7 +263,7 @@ impl<'l, 'a> Back<'l, 'a> {
                     PathStep::Field(_) if look.is_decision(&read.kind)? => rows.extend(self.about(id)?.iter().filter(|r| r.kind == krow.id).map(|r| (r.id, r.clone()))),
                     PathStep::Field(name) => rows.extend(look.referrers(id, &read.kind, Some(name))?.into_iter().map(|r| (r.id, r))),
                     PathStep::Targets => rows.extend(look.referrers(id, &read.kind, None)?.into_iter().map(|r| (r.id, r))),
-                    PathStep::All => rows.extend(look.everywhere(&read.kind)?.into_iter().map(|r| (r.id, r))),
+                    PathStep::All | PathStep::Placed => rows.extend(look.everywhere(&read.kind)?.into_iter().map(|r| (r.id, r))),
                     PathStep::Function(_) => {}
                 }
             }

@@ -24,7 +24,7 @@ Every case carries `tags`. `-tags` runs only the cases whose every tag is in the
 
 | Tag | Cases | Needs or covers |
 |-----|-------|-----------------|
-| core | 41 | the API and the root token alone; declared files and `cut_off`; what a node cannot take |
+| core | 42 | the API and the root token alone; declared files and `cut_off`; what a node cannot take |
 | tenants | 38 | a token maker (`-token-cmd`); tokens scoped to a tenant |
 | writers | 15 | a token maker; a second actor, or an agent acting for a person |
 | kinds | 20 | kinds declared and changed at run time |
@@ -35,7 +35,7 @@ Every case carries `tags`. `-tags` runs only the cases whose every tag is in the
 | secrets | 1 | a server that holds secrets (`run.sh` starts one with a key) |
 | adr | 23 | written to an ADR line the first build does not meet (`follows`, `known_failure`); left out of a run that lists the other tags |
 
-There are 135 cases; one with several tags counts under each. Every case that makes a token carries `tenants` or `writers`, so `-tags core,kinds,quota,history,plan,requests` runs the 72 cases that need no token maker and that the first build meets.
+There are 136 cases; one with several tags counts under each. Every case that makes a token carries `tenants` or `writers`, so `-tags core,kinds,quota,history,plan,requests` runs the 73 cases that need no token maker and that the first build meets.
 
 ## Tokens
 
@@ -338,6 +338,12 @@ The first build lets nobody write a node (P0402), so it fails the case (tag `adr
 | Case | Invariant |
 |------|-----------|
 | 150 node-that-never-joined-deleted | A node that never joined is deleted, and one made again under its name is another, at revision 1. |
+
+### A volume has one user: case 160 (ADR 0006)
+
+| Case | Invariant |
+|------|-----------|
+| 160 pinned-volume-mounted-twice-refused | A second live workload that mounts a pinned volume is refused R0302, in a changeset of its own or beside the first, and nothing is written; a volume of its own is admitted. |
 
 A controller's decisions, a node's capacity and a release's finalize are not reached by a request. `ng-server`'s test `core` tests them (`rewrite/crates/ng-server/tests/core`).
 

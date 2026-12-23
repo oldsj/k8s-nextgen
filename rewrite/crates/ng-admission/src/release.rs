@@ -32,7 +32,7 @@ pub(crate) enum Due {
 }
 
 /// The name of a controller's actor. No person's name holds a colon.
-pub(crate) fn actor_name(controller: &str) -> String {
+pub fn actor_name(controller: &str) -> String {
     format!("controller:{controller}")
 }
 

@@ -22,7 +22,7 @@ What it says, quoted where a claim is made:
 
 Candidates, most ready first:
 
-- **A controller's decision** in `ng-decide`. The crate is `no_std` with no dependency. A decision takes a view, what was observed and the times as values, and returns a decision, nothing to do with a reason, or a wait that names what ends it. The outcomes controller's decision already gives the same answer as the first build's on 5,000 generated cases (`rewrite/scripts/twin.sh`). A proof would say something a twin cannot: that a property holds for every input, for instance that a failed outcome is never decided before its deadline.
+- **A controller's decision** in `ng-decide`. The crate is `no_std` with no dependency. A decision takes a view, what was observed and the times as values, and returns a decision, nothing to do with a reason, or a wait that names what ends it. The outcomes controller's decision was first a port, held to the first build's by 5,000 generated cases; it decides by other rules now, and tests give it its cases. A proof would say something neither can: that a property holds for every input, for instance that a failed outcome is never decided before its deadline.
 - **Quota and write-budget arithmetic.** Small, pure, and where an off-by-one is a tenant's data or another tenant's capacity.
 - **The volume epoch majority rule**, when the rewrite reaches volumes.
 - **The store's applier**, with care. Its verdict order is a pure function of an entry and the state. The file handling around it is not.

@@ -14,12 +14,14 @@ use std::collections::BTreeSet;
 
 /// The kind a declaration is an object of.
 pub const CONTROLLER: &str = "controller";
+/// The kind of a node, and the field by which a row names one.
+const NODE: &str = "node";
 /// In `acts_on` or a read's kind: every declared kind, a tenant's included.
 pub const ANY_KIND: &str = "*";
 /// The release's named functions a read's path may use.
 const PATH_FNS: &[&str] = &["sign-in-key", "routes"];
 /// The release's named durations a due time may add.
-const DURATIONS: &[&str] = &["reset_after", "progress_deadline", "settle", "child_oom", "refill"];
+const DURATIONS: &[&str] = &["reset_after", "progress_deadline", "settle", "child_oom", "refill", "silent_after"];
 
 /// One controller's declaration.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -92,6 +94,9 @@ pub enum PathStep {
     Function(String),
     /// Every object the controller acts on.
     All,
+    /// Of a node, or of a row about one: the objects with a decision on that node. One that has
+    /// none there waits for the node or for room, and a change of either ends its wait.
+    Placed,
 }
 
 /// What nodes report that a controller is invoked by. It is held in memory and never stored.
@@ -181,6 +186,7 @@ fn path<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<PathStep>, D::Error> {
             ("self", true) => PathStep::Itself,
             ("targets", true) => PathStep::Targets,
             ("all", true) => PathStep::All,
+            ("placed", true) => PathStep::Placed,
             ("field", false) => PathStep::Field(arg.into()),
             ("fn", false) => PathStep::Function(arg.into()),
             ("referrers", false) => arg.split_once('.').map(|(k, f)| PathStep::Referrers { kind: k.into(), field: f.into() })?,
@@ -247,6 +253,7 @@ pub(crate) fn check_declarations(ds: &[Declaration], kind: &dyn Fn(&str) -> Opti
                         !refs.is_empty()
                     }
                     PathStep::Function(f) => PATH_FNS.contains(&f.as_str()),
+                    PathStep::Placed => r.path.len() == 1 && def.as_ref().is_some_and(|k| r.kind == NODE || k.field(NODE).is_some()),
                     PathStep::Targets | PathStep::All => true,
                 };
                 if !good {

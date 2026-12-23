@@ -59,3 +59,5 @@ break-requests = ["ng-admission/break-requests"]
 break-fair = ["ng-authz/break-fair"]
 # B8's break, passed to admission: the answer to a secret's change holds its values.
 break-value = ["ng-admission/break-value"]
+# B7c's break, passed to the authorization crate: a list is collected whole before it is sent.
+break-lists = ["ng-authz/break-lists"]

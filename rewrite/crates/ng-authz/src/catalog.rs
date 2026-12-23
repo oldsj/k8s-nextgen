@@ -149,14 +149,17 @@ impl<'a> Catalog<'a> {
         if let Some(d) = self.defs.borrow().get(&key) {
             return Ok(d.clone());
         }
-        let d = if kind_row.id == self.kind_kind {
-            kind_kind()
-        } else {
-            KindDef::from_fields(&kind_row.fields).map_err(|e| format!("kind {}: {e}", kind_row.name))?
-        };
-        let d = Rc::new(d);
+        let d = Rc::new(self.read_def(kind_row)?);
         self.defs.borrow_mut().insert(key, d.clone());
         Ok(d)
+    }
+
+    /// The same, and not kept: for an answer that goes through every kind there is.
+    pub(crate) fn read_def(&self, kind_row: &Row) -> Result<KindDef, String> {
+        if kind_row.id == self.kind_kind {
+            return Ok(kind_kind());
+        }
+        KindDef::from_fields(&kind_row.fields).map_err(|e| format!("kind {}: {e}", kind_row.name))
     }
 
     /// An object's kind at the read point: its kind object's current revision and definition.

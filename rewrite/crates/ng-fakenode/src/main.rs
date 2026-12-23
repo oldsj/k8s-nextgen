@@ -257,7 +257,24 @@ fn asked(server: &str, pin: &str, [token, method, path, body]: [&str; 4]) -> Don
     let mut answer = Vec::new();
     stream.read_to_end(&mut answer)?;
     let end = answer.windows(4).position(|w| w == b"\r\n\r\n").ok_or("the answer has no end of its head")?;
-    Ok((String::from_utf8(answer[..end].to_vec())?, answer.split_off(end + 4)))
+    let (head, body) = (String::from_utf8(answer[..end].to_vec())?, answer.split_off(end + 4));
+    let body = if head.to_ascii_lowercase().contains("\r\ntransfer-encoding: chunked") { joined(&body)? } else { body };
+    Ok((head, body))
+}
+
+/// The body that came in chunks. One without its last chunk was cut off.
+fn joined(mut rest: &[u8]) -> Done<Vec<u8>> {
+    let mut body = Vec::new();
+    loop {
+        let line = rest.windows(2).position(|w| w == b"\r\n").ok_or("the answer was cut off")?;
+        let size = usize::from_str_radix(str::from_utf8(&rest[..line])?, 16)?;
+        rest = &rest[line + 2..];
+        body.extend(rest.get(..size).ok_or("the answer was cut off")?);
+        rest = rest.get(size + 2..).ok_or("the answer was cut off")?;
+        if size == 0 {
+            return Ok(body);
+        }
+    }
 }
 
 fn call(server: &str, pin: &str, token: &str, method: &str, path: &str) -> Done<bool> {

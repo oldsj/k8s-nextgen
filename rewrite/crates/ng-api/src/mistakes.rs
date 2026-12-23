@@ -37,7 +37,7 @@ pub async fn own_auth(api: &crate::Api, q: &std::collections::HashMap<String, St
     let auth = ng_authz::Auth::open(&path).ok()?;
     let who = auth.check(&token)?;
     let proof = api.reads.prove(&who, q).await.ok()?;
-    Some(api.reads.objects(&proof, q).await.0)
+    api.reads.objects(&proof, q, todo!()).ok().map(|()| 200)
 }
 
 #[cfg(feature = "mistake-raw-read")]

@@ -71,6 +71,9 @@ fn features() -> Vec<&'static str> {
     if cfg!(feature = "break-fair") {
         f.push("break-fair");
     }
+    if cfg!(feature = "break-lists") {
+        f.push("break-lists");
+    }
     if cfg!(feature = "break-value") {
         f.push("break-value");
     }

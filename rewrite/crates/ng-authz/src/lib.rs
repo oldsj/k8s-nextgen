@@ -17,6 +17,7 @@
 //! and asks `Sight` before it names another tenant's object in an answer.
 #![forbid(unsafe_code)]
 
+mod answer;
 mod catalog;
 mod creds;
 mod erase;
@@ -24,6 +25,7 @@ mod fair;
 mod proof;
 mod reads;
 
+pub use answer::{Answer, Cut, Pieces};
 pub use catalog::{Catalog, MAX_TENANT_DEPTH, ended, ix, parse_index, rev_text};
 pub use creds::{Agent, Auth, Line, add_token, remove_token};
 pub use fair::{Figures, OverShare, Place, Queue, Turn};
@@ -57,7 +59,7 @@ impl Role {
     }
 }
 
-/// A reply: an HTTP status and a JSON body.
+/// A reply: an HTTP status and a JSON body. What a read finds is an [`Answer`].
 pub type Reply = (u16, Json);
 
 /// The one reply for an object or tenant that does not exist at the read point, or that the

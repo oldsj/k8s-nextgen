@@ -145,6 +145,13 @@ is "  the value at that index" "$(cat "$WORK/out")" 128Mi
 run 0 "get --id" get --id "$("$NEXTGEN" get workload web --tenant home --json | jq -r .id)"
 run 0 "list" list workload --tenant home
 says "  both" "api  live"
+# Longer than the control plane holds of an answer, so it comes in chunks.
+echo 'tenant("many", {}); ' >many-tenant.ts
+echo 'for (let n = 0; n < 150; n++) workload(`w${n}`, { image: "docker.io/library/busybox:1.37" });' >many.ts
+run 0 "150 workloads" apply -f many-tenant.ts --tenant root
+run 0 "  in a tenant of their own" apply -f many.ts --tenant many
+run 0 "list, over 64 KiB" list workload --tenant many --json
+is "  all of them" "$(jq length "$WORK/out") $(($(wc -c <"$WORK/out") > 65536))" "150 1"
 run 0 "history" history workload web --tenant home
 says "  what a revision changed" 'memory: "128Mi" -> "512Mi"'
 run 0 "diff" diff --from "$first" --tenant home

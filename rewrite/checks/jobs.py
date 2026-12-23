@@ -23,6 +23,7 @@ WORKFLOW = ROOT.parent / ".github/workflows/rewrite.yml"
 
 BY_HAND = {
     "boundary.sh": "the tenant boundary, for a pass on it",
+    "budget.sh": "figures, over an hour on a machine that does nothing else",
     "fair.sh": "three minutes of load on a machine that does nothing else",
     "fault-one.sh": "a store's member under load and faults, for as long as it is told",
     "fault-three.sh": "three members through six faults",

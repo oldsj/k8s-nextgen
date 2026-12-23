@@ -12,7 +12,11 @@
 //!
 //! A read waits for its turn in a fair queue first (`Reads::turn`, ADR 0022), holding no thread
 //! and no connection, and holds one connection at a time in it, from before its proof to its end.
+//!
+//! It is written out as it is read (`Out`): its rows come a few at a time from one reader, so they
+//! are all of one index, and each is judged before a byte of it is written.
 
+use crate::answer::{self, Answer, Out};
 use crate::catalog::{Catalog, ended, ix, parse_index};
 use crate::erase::{Opener, boxed};
 use crate::creds::Auth;
@@ -20,22 +24,23 @@ use crate::fair::{Place, Queue, Turn};
 use crate::proof::{Actor, ReadProof, Reach, Sight, Target, covers, is_secret_kind, reach, text_field};
 use crate::{Reply, fault, hidden, id_text, parse_id, refusal};
 use ng_kinds::{KindDef, Value, decode, display};
-use ng_model::{Body, Changes, Id, Index, Page, Paged, Row, State, Verdict};
+use ng_model::{Body, Changes, FieldId, Id, Index, Page, Paged, Row, State, Verdict};
 use ng_storeapi::{ReadError, Reader, Store, StoreError};
 use serde_json::{Map, Value as Json, json};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 type Query = HashMap<String, String>;
 
 /// Why a read gives no answer: hidden (missing, or not the actor's to read), a bad request, a
-/// reader the store ended, or a fault of the store.
-enum Fail {
+/// reader the store ended, a fault of the store, or a client that has gone or reads too slowly.
+pub(crate) enum Fail {
     Hidden,
     Bad(String),
     Ended,
     Fault(String),
+    NotTaken,
 }
 
 impl From<String> for Fail {
@@ -48,23 +53,17 @@ impl From<String> for Fail {
 pub fn faulted(said: &str) -> Reply {
     match Fail::from(said.to_owned()) {
         Fail::Fault(m) => refusal(500, "S0500", &m),
-        f @ (Fail::Hidden | Fail::Bad(_) | Fail::Ended) => fail_reply(f),
+        f @ (Fail::Hidden | Fail::Bad(_) | Fail::Ended | Fail::NotTaken) => fail_reply(f),
     }
 }
 
-fn fail_reply(f: Fail) -> Reply {
+pub(crate) fn fail_reply(f: Fail) -> Reply {
     match f {
         Fail::Hidden => hidden(),
         Fail::Bad(m) => refusal(400, "A0400", &m),
         Fail::Ended => refusal(503, "S0503", "the store ended this read, because its 5 s were over or to cut its own log: try it again, or ask for less"),
         Fail::Fault(m) => fault(&m),
-    }
-}
-
-fn reply(r: Result<Json, Fail>) -> Reply {
-    match r {
-        Ok(j) => (200, j),
-        Err(f) => fail_reply(f),
+        Fail::NotTaken => refusal(503, "S0503", "the answer was not taken in time"),
     }
 }
 
@@ -72,18 +71,24 @@ fn rd<T>(r: Result<T, ReadError>) -> Result<T, Fail> {
     r.map_err(|e| Fail::from(format!("the store's read failed: {e:?}")))
 }
 
-/// Every item of a paged read.
-fn all<T>(mut page: impl FnMut(Page) -> Result<Paged<T>, ReadError>) -> Result<Vec<T>, Fail> {
-    let mut out = Vec::new();
-    let mut after = None;
-    loop {
-        let p = rd(page(Page { after: after.take(), limit: 0 }))?;
-        out.extend(p.items);
-        match p.next {
-            Some(n) => after = Some(n),
-            None => return Ok(out),
+/// How many rows of the store are held at once. One may be of 700 KB, and a page costs one search
+/// in an index more than its rows.
+const FEW: u32 = 8;
+
+/// The items of a paged read, a few at a time.
+fn each<T>(mut page: impl FnMut(Page) -> Result<Paged<T>, ReadError>) -> impl Iterator<Item = Result<T, Fail>> {
+    let (mut held, mut next) = (Vec::new().into_iter(), Some(None));
+    std::iter::from_fn(move || {
+        loop {
+            if let Some(item) = held.next() {
+                return Some(Ok(item));
+            }
+            match rd(page(Page { after: next.take()?, limit: FEW })) {
+                Ok(p) => (held, next) = (p.items.into_iter(), p.next.map(Some)),
+                Err(e) => return Some(Err(e)),
+            }
         }
-    }
+    })
 }
 
 fn need<'q>(q: &'q Query, k: &str) -> Result<&'q str, Fail> {
@@ -234,10 +239,6 @@ impl View<'_> {
 }
 
 /// Runs a read at the proof's read point.
-fn run(p: &ReadProof<'_>, f: impl FnOnce(&Catalog<'_>, &View<'_>) -> Result<Json, Fail>) -> Reply {
-    reply(within(p, f))
-}
-
 fn within<T>(p: &ReadProof<'_>, f: impl FnOnce(&Catalog<'_>, &View<'_>) -> Result<T, Fail>) -> Result<T, Fail> {
     let guard = p.reader.lock().unwrap_or_else(PoisonError::into_inner);
     let view = View { reach: &p.reach };
@@ -308,7 +309,8 @@ fn subtree(c: &Catalog<'_>, t: Id) -> Result<Vec<Id>, Fail> {
     let mut i = 0;
     while i < out.len() {
         let at = out[i];
-        for row in all(|p| c.r.list(at, c.tenant_kind, p))? {
+        for row in each(|p| c.r.list(at, c.tenant_kind, p)) {
+            let row = row?;
             if row.id != c.root && row.state == State::Live {
                 out.push(row.id);
             }
@@ -340,29 +342,36 @@ impl Reads {
     }
 
     /// A read for a request: the token is checked against the server's credentials, a proof
-    /// is made for the actor it is, and the read is made with it. The proof ends with the call.
-    pub async fn read(&self, which: Read, token: &str, q: &Query) -> Reply {
-        let (_turn, actor) = match self.turn(token).await {
-            Ok(t) => t,
-            Err(r) => return r,
-        };
-        let p = match self.prove(&actor, q).await {
-            Ok(p) => p,
-            Err(r) => return r,
-        };
-        match which {
-            Read::Object => self.object(&p, q).await,
-            Read::Objects => self.objects(&p, q).await,
-            Read::History => self.history(&p, q).await,
-            Read::Referrers => self.referrers(&p, q).await,
-            Read::Kinds => self.kinds(&p, q).await,
-            Read::Changesets => self.changesets(&p, q).await,
-            Read::Decisions => self.decisions(&p, q).await,
-            Read::Diff => self.diff(&p, q).await,
-            Read::Usage => self.usage(&p, q).await,
-            Read::Files => self.files(&p, q).await,
-            Read::Secrets => self.secrets(&p, q).await,
-        }
+    /// is made for the actor it is, and the read is made with it. The proof and the turn end with
+    /// the read, which goes on while its answer is taken and ends when nobody takes it.
+    pub async fn read(&self, which: Read, token: &str, q: &Query) -> Result<Answer, Reply> {
+        let (turn, actor) = self.turn(token).await?;
+        let (mut out, answer) = answer::begin();
+        let (reads, q) = (self.clone(), q.clone());
+        tokio::spawn(async move {
+            let _turn = turn;
+            let p = match reads.prove(&actor, &q).await {
+                Ok(p) => p,
+                Err(r) => return out.refuse(r),
+            };
+            let read = match which {
+                Read::Object => reads.object(&p, &q, &mut out),
+                Read::Objects => reads.objects(&p, &q, &mut out),
+                Read::History => reads.history(&p, &q, &mut out),
+                Read::Referrers => reads.referrers(&p, &q, &mut out),
+                Read::Kinds => reads.kinds(&p, &mut out),
+                Read::Changesets => reads.changesets(&p, &mut out),
+                Read::Decisions => reads.decisions(&p, &q, &mut out),
+                Read::Diff => reads.diff(&p, &q, &mut out),
+                Read::Usage => reads.usage(&p, &mut out),
+                Read::Files => reads.files(&p, &mut out),
+                Read::Secrets => reads.secrets(&p, &mut out),
+            };
+            // The store's connection is given back before the last of the answer is waited for.
+            drop(p);
+            tokio::task::block_in_place(|| out.end(read));
+        });
+        answer.await
     }
 
     /// Judges who asks about what, for an answer that another crate makes from the controllers and
@@ -555,36 +564,40 @@ impl Reads {
         }
     }
 
-    async fn object(&self, p: &ReadProof<'_>, q: &Query) -> Reply {
-        run(p, |c, v| {
+    fn object(&self, p: &ReadProof<'_>, q: &Query, out: &mut Out) -> Result<(), Fail> {
+        within(p, |c, v| {
             let row = object_of(c, v, p, q)?;
-            Ok(v.render(c, &row)?)
+            out.json(&v.render(c, &row)?)
         })
     }
 
-    async fn objects(&self, p: &ReadProof<'_>, q: &Query) -> Reply {
-        run(p, |c, v| {
+    fn objects(&self, p: &ReadProof<'_>, q: &Query, out: &mut Out) -> Result<(), Fail> {
+        within(p, |c, v| {
             let t = tenant_of(p)?;
             let kind = c.kind_row(t, need(q, "kind")?)?.ok_or(Fail::Hidden)?;
             if !v.reach.root && is_secret_kind(c, kind.id)? {
                 return Err(Fail::Hidden);
             }
-            let rows = all(|pg| c.r.list(t, kind.id, pg))?;
-            let out: Result<Vec<Json>, String> = rows.iter().map(|r| v.render(c, r)).collect();
-            Ok(Json::Array(out?))
+            out.list("");
+            for row in each(|pg| c.r.list(t, kind.id, pg)) {
+                out.item(&v.render(c, &row?)?)?;
+            }
+            out.close("")
         })
     }
 
-    async fn history(&self, p: &ReadProof<'_>, q: &Query) -> Reply {
-        run(p, |c, v| {
+    fn history(&self, p: &ReadProof<'_>, q: &Query, out: &mut Out) -> Result<(), Fail> {
+        within(p, |c, v| {
             let row = object_of(c, v, p, q)?;
-            let revs = all(|pg| c.r.history(row.id, pg))?;
-            let out: Result<Vec<Json>, String> = revs.iter().map(|r| v.render(c, r)).collect();
-            Ok(Json::Array(out?))
+            out.list("");
+            for rev in each(|pg| c.r.history(row.id, pg)) {
+                out.item(&v.render(c, &rev?)?)?;
+            }
+            out.close("")
         })
     }
 
-    async fn referrers(&self, p: &ReadProof<'_>, q: &Query) -> Reply {
+    fn referrers(&self, p: &ReadProof<'_>, q: &Query, out: &mut Out) -> Result<(), Fail> {
         // A page: at most `limit` (1 to 1,000, default 500) after the key `after`, a key being
         // "IDENTITY/FIELD/POS" of the referring object, its field and the position in it, as a
         // reply gives it. The total counts every referrer the actor sees, on every page.
@@ -592,87 +605,92 @@ impl Reads {
             None => 500,
             Some(s) => match s.parse::<usize>() {
                 Ok(n) if (1..=1000).contains(&n) => n,
-                _ => return reply(Err(Fail::Bad(format!("limit {s:?} is not a number from 1 to 1000")))),
+                _ => return Err(Fail::Bad(format!("limit {s:?} is not a number from 1 to 1000"))),
             },
         };
         let after = match q.get("after") {
             None => None,
             Some(s) => match ref_key(s) {
                 Some(k) => Some(k),
-                None => return reply(Err(Fail::Bad(format!("after {s:?} is not a key from a reply: IDENTITY/FIELD/POS")))),
+                None => return Err(Fail::Bad(format!("after {s:?} is not a key from a reply: IDENTITY/FIELD/POS"))),
             },
         };
-        run(p, |c, v| {
+        within(p, |c, v| {
             let row = object_of(c, v, p, q)?;
-            let mut seen = Vec::new();
-            for rr in all(|pg| c.r.refs_to(row.id, pg))? {
+            // The page's keys and one more: the store has them in another order.
+            let (mut total, mut keys) = (0, BTreeSet::new());
+            for rr in each(|pg| c.r.refs_to(row.id, pg)) {
+                let rr = rr?;
                 let Some(from) = c.get(rr.from)? else { continue };
                 if !v.sees(c, from.tenant, from.kind)? {
                     continue;
                 }
-                seen.push(((from.id.0, rr.field.0, rr.r.pos), from, rr));
+                total += 1;
+                let key = (from.id.0, rr.field.0, rr.r.pos);
+                if after.is_none_or(|a| key > a) {
+                    keys.insert(key);
+                    if keys.len() > limit + 1 {
+                        keys.pop_last();
+                    }
+                }
             }
-            seen.sort_by_key(|a| a.0);
-            let total = seen.len();
-            let rest: Vec<_> = seen.into_iter().filter(|(k, ..)| after.is_none_or(|a| *k > a)).collect();
-            let truncated = rest.len() > limit;
-            let mut referrers = Vec::new();
-            let mut next = None;
-            for ((id, field, pos), from, rr) in rest.into_iter().take(limit) {
+            let truncated = keys.len() > limit;
+            if truncated {
+                keys.pop_last();
+            }
+            let text = |(id, field, pos): &([u8; 16], u32, u32)| format!("{}/{field}/{pos}", id_text(Id(*id)));
+            let next = keys.last().filter(|_| truncated).map(|k| format!("\"next\":{},", json!(text(k)))).unwrap_or_default();
+            out.list(&format!("{{\"decisions\":[],\"index\":{},{next}\"object\":{},\"referrers\":", json!(ix(c.r.point().index)), c.brief(&row)?));
+            for key in &keys {
+                let from = c.get(Id(key.0))?.ok_or_else(|| Fail::Fault("a referrer that was read is not there".into()))?;
                 let (_, def) = c.kind_of(&from)?;
-                let key = format!("{}/{field}/{pos}", id_text(Id(id)));
                 let mut b = c.brief(&from)?;
                 if let Json::Object(m) = &mut b {
-                    m.insert("through".into(), json!(Catalog::through(&def, rr.field, rr.r.pos)));
-                    m.insert("key".into(), json!(key));
+                    m.insert("through".into(), json!(Catalog::through(&def, FieldId(key.1), key.2)));
+                    m.insert("key".into(), json!(text(key)));
                 }
-                referrers.push(b);
-                next = Some(key);
+                out.item(&b)?;
             }
-            let mut out = json!({
-                "object": c.brief(&row)?,
-                "index": ix(c.r.point().index),
-                "total": total,
-                "referrers": referrers,
-                "decisions": [],
-                "truncated": truncated,
-            });
-            if truncated
-                && let (Json::Object(m), Some(n)) = (&mut out, next)
-            {
-                m.insert("next".into(), json!(n));
-            }
-            Ok(out)
+            out.close(&format!(",\"total\":{total},\"truncated\":{truncated}}}"))
         })
     }
 
-    async fn kinds(&self, p: &ReadProof<'_>, _q: &Query) -> Reply {
-        run(p, |c, _v| {
-            let t = tenant_of(p)?;
-            let mut by_name: BTreeMap<String, Json> = BTreeMap::new();
-            for tenant in c.chain(t)? {
-                for k in all(|pg| c.r.list(tenant, c.kind_kind, pg))? {
-                    if by_name.contains_key(&k.name) || k.state != State::Live {
+    /// The kinds a tenant has, by name: each the nearest of its name up the tree.
+    fn kinds(&self, p: &ReadProof<'_>, out: &mut Out) -> Result<(), Fail> {
+        within(p, |c, _v| {
+            // Each tenant's kinds come in the order of their names, so the lists are read side by side.
+            let mut up = Vec::new();
+            for tenant in c.chain(tenant_of(p)?)? {
+                let mut kinds = each(move |pg| c.r.list(tenant, c.kind_kind, pg)).filter(|k| k.as_ref().map_or(true, |k| k.state == State::Live));
+                let first = kinds.next().transpose()?;
+                up.push((c.tenant_path(tenant)?, kinds, first));
+            }
+            out.list(&format!("{{\"index\":{},\"kinds\":", json!(ix(c.r.point().index))));
+            while let Some(name) = up.iter().filter_map(|(_, _, k)| k.as_ref().map(|k| &k.name)).min().cloned() {
+                let mut shown = false;
+                for (tenant, kinds, next) in &mut up {
+                    let Some(k) = next.take_if(|k| k.name == name) else { continue };
+                    *next = kinds.next().transpose()?;
+                    if std::mem::replace(&mut shown, true) {
                         continue;
                     }
-                    let def = c.def(&k)?;
-                    let mut m = def.to_json();
+                    let mut m = c.read_def(&k)?.to_json();
                     m.insert("id".into(), json!(Catalog::kind_rev_text(k.id, k.rev)));
                     m.insert("kind_id".into(), json!(id_text(k.id)));
                     m.insert("name".into(), json!(k.name));
-                    m.insert("tenant".into(), json!(c.tenant_path(tenant)?));
+                    m.insert("tenant".into(), json!(tenant));
                     m.insert("n".into(), json!(k.rev));
-                    by_name.insert(k.name.clone(), Json::Object(m));
+                    out.item(&Json::Object(m))?;
                 }
             }
-            Ok(json!({"tenant": p.path(), "index": ix(c.r.point().index), "kinds": by_name.into_values().collect::<Vec<_>>()}))
+            out.close(&format!(",\"tenant\":{}}}", json!(p.path())))
         })
     }
 
-    async fn changesets(&self, p: &ReadProof<'_>, _q: &Query) -> Reply {
-        run(p, |c, _v| {
+    fn changesets(&self, p: &ReadProof<'_>, out: &mut Out) -> Result<(), Fail> {
+        within(p, |c, _v| {
             let t = tenant_of(p)?;
-            let mut out = Vec::new();
+            out.list("");
             for i in 1..=c.r.point().index.0 {
                 let Some(e) = rd(c.r.entry(Index(i)))? else { continue };
                 if e.tenant != t || e.verdict != Verdict::Applied {
@@ -709,21 +727,21 @@ impl Reads {
                 m.insert("changes".into(), json!(changes));
                 m.insert("outcomes".into(), json!(changes));
                 m.insert("index".into(), json!(ix(e.index)));
-                out.push(Json::Object(m));
+                out.item(&Json::Object(m))?;
             }
-            Ok(Json::Array(out))
+            out.close("")
         })
     }
 
     /// The decision entries written in a tenant after an index.
-    async fn decisions(&self, p: &ReadProof<'_>, q: &Query) -> Reply {
-        run(p, |c, _v| {
+    fn decisions(&self, p: &ReadProof<'_>, q: &Query, out: &mut Out) -> Result<(), Fail> {
+        within(p, |c, _v| {
             let t = tenant_of(p)?;
             let from = match q.get("from") {
                 Some(s) => parse_index(s).ok_or_else(|| Fail::Bad(format!("from {s:?} is not an index")))?,
                 None => Index(0),
             };
-            let mut out = Vec::new();
+            out.list("{\"decisions\":");
             for i in from.0 + 1..=c.r.point().index.0 {
                 let Some(e) = rd(c.r.entry(Index(i)))? else { continue };
                 if e.tenant != t || e.verdict != Verdict::Applied {
@@ -731,42 +749,45 @@ impl Reads {
                 }
                 match &e.body {
                     Body::Decision { id, reason, read_at, .. } => {
-                        out.push(json!({"id": id_text(*id), "reason": reason, "read_at": ix(*read_at), "index": ix(e.index)}))
+                        out.item(&json!({"id": id_text(*id), "reason": reason, "read_at": ix(*read_at), "index": ix(e.index)}))?;
                     }
                     Body::Bootstrap { .. } | Body::Changeset { .. } | Body::Finalize { .. } => {}
                 }
             }
-            Ok(json!({"tenant": p.path(), "from": ix(from), "index": ix(c.r.point().index), "decisions": out}))
+            out.close(&format!(",\"from\":{},\"index\":{},\"tenant\":{}}}", json!(ix(from)), json!(ix(c.r.point().index)), json!(p.path())))
         })
     }
 
-    async fn diff(&self, p: &ReadProof<'_>, q: &Query) -> Reply {
-        let Some(from_s) = q.get("from") else { return reply(Err(Fail::Bad("the query needs from".into()))) };
-        run(p, |c, v| {
+    fn diff(&self, p: &ReadProof<'_>, q: &Query, out: &mut Out) -> Result<(), Fail> {
+        let from_s = need(q, "from")?;
+        within(p, |c, v| {
             let t = tenant_of(p)?;
             let from = parse_index(from_s).ok_or_else(|| Fail::Bad(format!("{from_s:?} is not an index")))?;
             let to = c.r.point().index;
             if from > to {
                 return Err(Fail::Bad("from is after to".into()));
             }
-            // Every object of the tenant that a change after `from` touched.
-            let mut ids: Vec<Id> = Vec::new();
-            let mut listed: HashSet<Id> = HashSet::new();
+            out.list(&format!("{{\"from\":{},\"objects\":", json!({"index": ix(from)})));
+            // Every object of the tenant that a change after `from` touched, once. Their identities
+            // are all that is kept of those that were told.
+            let mut told: HashSet<Id> = HashSet::new();
             let mut after = Some(from);
-            while let Some(at) = after {
-                let (batch, more) = match rd(c.r.changed(at, 1000))? {
-                    Changes::All(batch) => (batch, false),
-                    Changes::Part(batch) => (batch, true),
+            let mut batch = Vec::new().into_iter();
+            loop {
+                let Some(ch) = batch.next() else {
+                    let Some(at) = after else { break };
+                    let (next, more) = match rd(c.r.changed(at, 1000))? {
+                        Changes::All(next) => (next, false),
+                        Changes::Part(next) => (next, true),
+                    };
+                    after = next.last().map(|ch| ch.index).filter(|_| more);
+                    batch = next.into_iter();
+                    continue;
                 };
-                after = batch.last().map(|ch| ch.index).filter(|_| more);
-                for ch in batch.iter().filter(|ch| ch.tenant == t) {
-                    if listed.insert(ch.id) {
-                        ids.push(ch.id);
-                    }
+                let id = ch.id;
+                if ch.tenant != t || !told.insert(id) {
+                    continue;
                 }
-            }
-            let mut objects = Vec::new();
-            for id in ids {
                 let old = as_of(c, id, from)?.filter(|r| r.state != State::Retired);
                 let Some(new) = c.get(id)? else { continue };
                 if !v.reach.root && is_secret_kind(c, new.kind)? {
@@ -791,16 +812,17 @@ impl Reads {
                         None => fields.push(json!({"id": fid.0, "name": name, "old": Json::Null, "new": display(ty, &val)})),
                     }
                 }
-                objects.push(json!({"op": op, "kind": krow.name, "name": new.name, "id": id_text(id), "fields": fields}));
+                out.item(&json!({"op": op, "kind": krow.name, "name": new.name, "id": id_text(id), "fields": fields}))?;
             }
-            Ok(json!({"tenant": p.path(), "from": {"index": ix(from)}, "to": {"index": ix(to)}, "objects": objects}))
+            out.close(&format!(",\"tenant\":{},\"to\":{}}}", json!(p.path()), json!({"index": ix(to)})))
         })
     }
 
     /// What the people's writes in a tenant and the tenants below it came to: for each, the
-    /// entries and bytes charged to it, and who wrote most.
-    async fn usage(&self, p: &ReadProof<'_>, _q: &Query) -> Reply {
-        run(p, |c, _v| {
+    /// entries and bytes charged to it, and who wrote most. The tallies are kept until the whole log
+    /// is read: a few numbers for each tenant and each who wrote in it.
+    fn usage(&self, p: &ReadProof<'_>, out: &mut Out) -> Result<(), Fail> {
+        within(p, |c, _v| {
             let t = tenant_of(p)?;
             let tenants = subtree(c, t)?;
             let within: HashSet<Id> = tenants.iter().copied().collect();
@@ -818,7 +840,7 @@ impl Reads {
                 a.0 += 1;
                 a.1 += u64::from(e.bytes);
             }
-            let mut out = Vec::new();
+            out.list(&format!("{{\"index\":{},\"tenant\":{},\"tenants\":", json!(ix(c.r.point().index)), json!(p.path())));
             for tid in tenants {
                 let shares = match by.get(&tid) {
                     None => Vec::new(),
@@ -836,16 +858,16 @@ impl Reads {
                         vec![json!({"share": "changes", "entries": entries, "bytes": bytes, "heaviest": heaviest})]
                     }
                 };
-                out.push(json!({"tenant": c.tenant_path(tid)?, "id": id_text(tid), "state": "live", "shares": shares}));
+                out.item(&json!({"tenant": c.tenant_path(tid)?, "id": id_text(tid), "state": "live", "shares": shares}))?;
             }
-            Ok(json!({"tenant": p.path(), "index": ix(c.r.point().index), "tenants": out}))
+            out.close("}")
         })
     }
 
     /// A tenant's file contents: each one's digest, size and the workloads whose files use it,
     /// and the tenant's quota. Never a content's bytes.
-    async fn files(&self, p: &ReadProof<'_>, _q: &Query) -> Reply {
-        run(p, |c, _v| {
+    fn files(&self, p: &ReadProof<'_>, out: &mut Out) -> Result<(), Fail> {
+        within(p, |c, _v| {
             let t = tenant_of(p)?;
             let fk = c.kind_row(c.root, "file_content")?.ok_or(Fail::Hidden)?;
             let wk = c.kind_row(c.root, "workload")?.ok_or(Fail::Hidden)?;
@@ -857,46 +879,40 @@ impl Reads {
             let tenant = c.get(t)?.ok_or(Fail::Hidden)?;
             let quota = int(&c.kind_of(&tenant)?.1, &tenant, "files");
             let mut held = 0;
-            let mut contents = Vec::new();
-            let mut after = None;
-            loop {
-                // A content is up to 700 KB, so they are read a few at a time.
-                let page = rd(c.r.list(t, fk.id, Page { after: after.take(), limit: 32 }))?;
-                for row in page.items.iter().filter(|r| r.state == State::Live) {
-                    let mut workloads = Vec::new();
-                    let mut files = 0;
-                    for rr in all(|pg| c.r.refs_to(row.id, pg))? {
-                        if let Some(from) = c.get(rr.from)?.filter(|f| f.kind == wk.id) {
-                            files += 1;
-                            workloads.push(from.name);
-                        }
+            out.list("{\"contents\":");
+            for row in each(|pg| c.r.list(t, fk.id, pg)) {
+                let row = row?;
+                if row.state != State::Live {
+                    continue;
+                }
+                let mut workloads = BTreeSet::new();
+                let mut files = 0;
+                for rr in each(|pg| c.r.refs_to(row.id, pg)) {
+                    if let Some(from) = c.get(rr?.from)?.filter(|f| f.kind == wk.id) {
+                        files += 1;
+                        workloads.insert(from.name);
                     }
-                    workloads.sort();
-                    workloads.dedup();
-                    let size = int(&def, row, "size");
-                    held += size;
-                    let digest = def.field("sha256").and_then(|f| row.fields.get(&f.id)).and_then(|raw| decode(raw).ok());
-                    let sha256 = if let Some(Value::Str(s)) = digest { s } else { String::new() };
-                    contents.push(json!({"name": row.name, "sha256": sha256, "size": size, "state": "live", "workloads": workloads, "files": files}));
                 }
-                match page.next {
-                    Some(n) => after = Some(n),
-                    None => break,
-                }
+                let size = int(&def, &row, "size");
+                held += size;
+                let digest = def.field("sha256").and_then(|f| row.fields.get(&f.id)).and_then(|raw| decode(raw).ok());
+                let sha256 = if let Some(Value::Str(s)) = digest { s } else { String::new() };
+                out.item(&json!({"name": row.name, "sha256": sha256, "size": size, "state": "live", "workloads": workloads, "files": files}))?;
             }
-            Ok(json!({"tenant": p.path(), "index": ix(c.r.point().index), "quota": quota, "held": held, "contents": contents}))
+            out.close(&format!(",\"held\":{held},\"index\":{},\"quota\":{quota},\"tenant\":{}}}", json!(ix(c.r.point().index)), json!(p.path())))
         })
     }
 
     /// A tenant's secrets: names and the names of their fields, never a value (this slice keeps
     /// none).
-    async fn secrets(&self, p: &ReadProof<'_>, _q: &Query) -> Reply {
-        run(p, |c, _v| {
+    fn secrets(&self, p: &ReadProof<'_>, out: &mut Out) -> Result<(), Fail> {
+        within(p, |c, _v| {
             let t = tenant_of(p)?;
-            let Some(sk) = c.find(c.root, c.kind_kind, "secret")? else { return Ok(Json::Array(Vec::new())) };
+            out.list("");
+            let Some(sk) = c.find(c.root, c.kind_kind, "secret")? else { return out.close("") };
             let def = c.def(&sk)?;
-            let mut out = Vec::new();
-            for row in all(|pg| c.r.list(t, sk.id, pg))? {
+            for row in each(|pg| c.r.list(t, sk.id, pg)) {
+                let row = row?;
                 let field = |name: &str| def.field(name).and_then(|f| row.fields.get(&f.id)).and_then(|raw| decode(raw).ok());
                 let keys: Vec<Json> = match field("keys") {
                     Some(Value::List(l)) => l
@@ -912,9 +928,9 @@ impl Reads {
                     Some(Value::Int(n)) => n,
                     Some(Value::Absent | Value::Str(_) | Value::Bool(_) | Value::List(_) | Value::Map(_) | Value::Record(_)) | None => 0,
                 };
-                out.push(json!({"tenant": p.path(), "name": row.name, "id": id_text(row.id), "version": version, "fields": keys}));
+                out.item(&json!({"tenant": p.path(), "name": row.name, "id": id_text(row.id), "version": version, "fields": keys}))?;
             }
-            Ok(Json::Array(out))
+            out.close("")
         })
     }
 }
@@ -925,7 +941,7 @@ mod tests {
 
     #[test]
     fn a_fault_is_told_as_one_and_not_in_its_words() {
-        let (status, told) = reply(Err(Fail::from("tenant root/amber is missing".to_owned())));
+        let (status, told) = fail_reply(Fail::from("tenant root/amber is missing".to_owned()));
         assert_eq!((status, told["code"].as_str()), (500, Some("S0500")));
         assert!(!told.to_string().contains("amber"), "{told}");
     }

@@ -1,6 +1,6 @@
 //! The HTTP routes the conformance cases use. Plumbing only: a route takes the request's bearer
 //! token and hands it, with the request, to `ng-authz` (reads) or `ng-admission` (writes), and
-//! sends back the reply they make.
+//! sends back the reply they make, a long read's while it is made.
 //!
 //! A route never holds an actor, a credential or a proof. Both crates check the token against
 //! the server's own credentials, the one `Auth` admission enrols; a read route names its read
@@ -19,7 +19,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodFilter, get, on, post};
 use ng_admission::Admission;
 use ng_apitypes::{Applied, NodeAdd, NodeAdded, path};
-use ng_authz::{Read, Reads, Reply, come_again, refusal};
+use ng_authz::{Answer, Read, Reads, Reply, come_again, refusal};
 use ng_secrets::Secrets;
 use ng_session::{NoOutput, Output, Sessions};
 use ng_view::{Printed, Views, Wanted};
@@ -63,6 +63,17 @@ fn send((status, body): Reply) -> Response {
     // A refusal for now says when to come again, in whole seconds and never too early.
     let again = body["retry_ms"].as_u64().filter(|_| status == StatusCode::TOO_MANY_REQUESTS).map(|ms| [(header::RETRY_AFTER, ms.div_ceil(1000).max(1))]);
     (status, again, axum::Json(body)).into_response()
+}
+
+/// A read's answer. A long one goes out in chunks while it is read, and one that is cut off ends its
+/// connection without the last chunk.
+fn found(read: Result<Answer, Reply>) -> Response {
+    let body = match read {
+        Ok(Answer::Whole(whole)) => Body::from(whole),
+        Ok(Answer::Long(pieces)) => Body::from_stream(pieces),
+        Err(refused) => return send(refused),
+    };
+    ([(header::CONTENT_TYPE, "application/json")], body).into_response()
 }
 
 /// The request's bearer token, or the reply for no token or an unknown one. A changed
@@ -111,7 +122,7 @@ macro_rules! read_route {
     ($name:ident, $read:ident) => {
         async fn $name(State(api): State<Api>, h: HeaderMap, Query(q): Q) -> Response {
             match token(&api, &h).await {
-                Ok(t) => send(api.reads.read(Read::$read, &t, &q).await),
+                Ok(t) => found(api.reads.read(Read::$read, &t, &q).await),
                 Err(r) => r,
             }
         }

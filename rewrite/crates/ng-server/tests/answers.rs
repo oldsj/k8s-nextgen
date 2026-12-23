@@ -12,6 +12,7 @@ use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 struct Ngd {
     child: Child,
@@ -65,7 +66,8 @@ impl Ngd {
         self.token = String::from_utf8(add.output().expect("ngd").stdout).expect("text").lines().last().expect("a token").to_owned();
     }
 
-    fn ask(&self, method: &str, path: &str, body: &[u8]) -> (u16, Json) {
+    /// Sends a request. Its answer is the caller's to read.
+    fn send(&self, method: &str, path: &str, body: &[u8]) -> ClientStream {
         let socket = TcpStream::connect(&self.address).expect("connected");
         let mut stream = ClientStream::connect(socket, &self.tls).expect("TLS");
         let head = format!(
@@ -76,12 +78,17 @@ impl Ngd {
         );
         stream.write_all(&[head.as_bytes(), body].concat()).expect("sent");
         stream.flush().expect("sent");
+        stream
+    }
+
+    fn ask(&self, method: &str, path: &str, body: &[u8]) -> (u16, Json) {
         let mut answer = Vec::new();
-        stream.read_to_end(&mut answer).expect("an answer");
+        self.send(method, path, body).read_to_end(&mut answer).expect("an answer");
         let answer = String::from_utf8(answer).expect("text");
         let (head, body) = answer.split_once("\r\n\r\n").expect("a head and a body");
         let status = head.split(' ').nth(1).and_then(|s| s.parse().ok()).expect("a status");
-        (status, serde_json::from_str(body).unwrap_or_else(|e| panic!("{path}: {e}: {body}")))
+        let body = if head.contains("transfer-encoding: chunked") { joined(body) } else { body.to_owned() };
+        (status, serde_json::from_str(&body).unwrap_or_else(|e| panic!("{path}: {e}: {body}")))
     }
 
     fn get<T: DeserializeOwned + Serialize>(&self, path: &str) -> T {
@@ -94,6 +101,20 @@ impl Ngd {
         let (status, json) = self.ask("POST", path, &serde_json::to_vec(body).expect("JSON"));
         assert_eq!(status, want, "{path}: {json}");
         same(path, json)
+    }
+}
+
+/// A body that came in chunks.
+fn joined(mut rest: &str) -> String {
+    let mut body = String::new();
+    loop {
+        let (size, after) = rest.split_once("\r\n").expect("a chunk's size");
+        let size = usize::from_str_radix(size, 16).expect("a chunk's size");
+        body.push_str(&after[..size]);
+        rest = after[size..].strip_prefix("\r\n").expect("a chunk's end");
+        if size == 0 {
+            return body;
+        }
     }
 }
 
@@ -285,4 +306,41 @@ fn a_default_a_warning_and_a_withheld_reference_are_their_types() {
     let gateway = plan.references.iter().find(|r| r.field == "gateway").expect("the gateway");
     assert_eq!((gateway.state, gateway.withheld, gateway.id, gateway.tenant.as_deref()), (api::RefState::Withheld, true, None, Some("root")));
     assert!(gateway.message.is_some());
+}
+
+/// A list longer than what the sockets hold, asked for by clients that do not read it: each is cut
+/// off, which it can tell, and gives its turn back in time for another's read.
+#[test]
+fn a_list_that_is_not_taken_is_cut_off() {
+    let ngd = start("cut");
+    let kind = json!({"class": "declared", "fields": [{"id": 1, "name": "text", "type": {"base": "string"}}]});
+    ngd.post::<api::Applied>(path::APPLY, 200, &apply(1, put("kind", "blob", kind)));
+    for n in 0..40 {
+        let text = json!({"text": "x".repeat(600_000)});
+        ngd.post::<api::Applied>(path::APPLY, 200, &apply(n + 2, put("blob", &format!("b{n}"), text)));
+    }
+    let list = "/v1/objects?tenant=root&kind=blob";
+    assert_eq!(ngd.get::<Vec<api::Object>>(list).len(), 40);
+
+    // As many as this token has turns.
+    let slow = [ngd.send("GET", list, b""), ngd.send("GET", list, b"")];
+    std::thread::sleep(Duration::from_millis(300));
+    let began = Instant::now();
+    ngd.get::<api::Object>("/v1/object?tenant=root&kind=blob&name=b0");
+    let waited = began.elapsed();
+    assert!(waited > Duration::from_millis(500) && waited < Duration::from_secs(4), "another read waited {waited:?}");
+    // The other one may have begun later, and is then let go later: what is read in time comes whole.
+    let mut cut = 0;
+    for mut client in slow {
+        let mut got = Vec::new();
+        // The connection ends, cleanly or not.
+        let _ = client.read_to_end(&mut got);
+        assert!(got.starts_with(b"HTTP/1.1 200 ") && got.len() > 1 << 16, "{} bytes", got.len());
+        if got.ends_with(b"\r\n0\r\n\r\n") {
+            assert!(got.len() > 40 * 600_000, "an answer that was cut off after {} bytes ends as a whole one", got.len());
+        } else {
+            cut += 1;
+        }
+    }
+    assert!(cut > 0, "nobody was cut off");
 }

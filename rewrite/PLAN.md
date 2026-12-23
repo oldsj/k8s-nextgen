@@ -256,7 +256,7 @@ Rust must be no worse than Go, or this page says why. Go's figures are from [rew
 | a2 | Applies a second, one client | 45 to 89 on the same disk | 0.6 of the disk's synced writes a second | `measure.sh` |
 | b1 | Stripped: `ngd`; `ng-agent`; `ng-super`; `ng-edge`; `ng-fetch`; `nextgen`; all | 35.8 MiB for one binary that is all of them | 18; 7; 1; 8; 10; 16; 60 MiB | `ls`. All is more than Go's: the reason is section 1 |
 | b3 | Adopted, in the bundle: `runsc` and its three sidecars, `mkfs.erofs` | not counted | 76 MiB; 68.9 on arm64 (17.6, 50.3 and 1.0), 73.4 on amd64 (18.7, 53.7 and about 1) | `ls` |
-| b2 | A clean release build; the gate; `cargo check` of one crate after one line | 41 s; none; none | 6 minutes; 10 minutes; 5 s, on 4 CPUs | `gate.sh` prints each step's time |
+| b2 | A clean release build; the gate; `cargo check` of one crate after one line | 41 s; none; none | 6 minutes; 10 minutes, all of `check-all.sh`; 5 s, on 4 CPUs. **Missed:** 26 minutes on a hosted machine on 23 December 2026, one part after another. Since then a change waits for the gate, the contract cases, and the scripts that guard data, sign-in and isolation, side by side and on amd64. `controllers.sh`, `control.py`, `limits.sh`, `life.sh` and all of arm64 run once a day. A change of text alone runs nothing | `check-all.sh` and `gate.sh` print each step's time |
 | i1 | Install on a clean machine; second node's join | 19 to 25 s; 24 s | 25 s; 25 s, most of it packages. The second is timed in M3 | `scripts/one-machine.sh` |
 | n1 | `ngd` CPU with 500 instances on 5 fake nodes: place all; one new command; a start until all nodes are heard | not measured | 3 s; 20 ms; 2 s. B1: 14.3 s; 90 ms; 9 s. W2: 3.4 s; 20 ms; 0.5 s. B7a: 2.7 s; 13 ms; 0.4 s | `FIGURES=1 scripts/controllers.sh` |
 
@@ -264,7 +264,7 @@ Rust must be no worse than Go, or this page says why. Go's figures are from [rew
 
 ## 6. Slices: M0's rest, and M1
 
-**For every slice.** It owns the crates it names and touches no other. It ends with its script's PASS, its one break shown and put back, `check-all.sh`, and a hand-back that lists what it did not verify. A script tests from outside, through the API, the command line and the machine, so it outlives the code. A slice that needs a line in a seam file asks for it in the hand-back. Effort is Opus at medium unless marked **X** (xhigh). Node scripts live in `scripts/node/`, run as root on a machine they are given, and leave it as they found it.
+**For every slice.** It owns the crates it names and touches no other. It ends with its script's PASS, its one break shown and put back, `gate.sh`, and a hand-back that lists what it did not verify. A script tests from outside, through the API, the command line and the machine, so it outlives the code. A slice that needs a line in a seam file asks for it in the hand-back. Effort is Opus at medium unless marked **X** (xhigh). Node scripts live in `scripts/node/`, run as root on a machine they are given, and leave it as they found it. A new script is named in a part of `check-all.sh` or in a job of `rewrite.yml` (for the node, in the shorter half of the job `node`), or `checks/jobs.py` fails the gate.
 
 ### M0's rest
 

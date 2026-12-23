@@ -77,7 +77,9 @@ def run():
                 return before
 
     ngd.apply(workload("big", memory="5Gi"))
-    ngd.apply(workload("small", memory="64Mi"))
+    # It is told of as not ready a hundred times. Where that takes longer than the time it has to be
+    # ready, each would open a diagnosis, and the last would wait for minutes to end (ADR 0028).
+    ngd.apply(workload("small", memory="64Mi", ready_within="10m"))
     soon("both are placed", lambda: instance("big") and instance("small"))
     one.settle()
     ngd.apply(workload("next", memory="4Gi"))
@@ -192,6 +194,8 @@ def run():
     # Each is ready for a while before that is written.
     left = lambda: [o["name"] for t in ("root", "root/a", "root/b") for o in ngd.rows("outcome", t).values() if o["state"] == "progressing"]
     soon("every outcome is decided", lambda: not left(), 60)
+    # A wait of theirs that comes due in the minute would ask.
+    soon("no diagnosis waits for a time", lambda: figures("diagnoses")["waiting"] == 0, 120)
     still(seconds=2)
     before = ngd.controllers()
     for _ in range(60):

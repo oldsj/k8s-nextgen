@@ -1,21 +1,33 @@
 # The Rust build's checks. GitHub-hosted runners only: this repository is public.
+#
+# A change must pass the gate, the contract cases, and what guards data, sign-in and isolation, on
+# amd64. Once a day, and when asked for by hand, all of it runs, on arm64 too. Text alone runs nothing.
 name: rewrite
 on:
   pull_request:
-    paths: ["rewrite/**", "experiments/conformance/**", ".github/workflows/rewrite.yml"]
+    paths: ["rewrite/**", "!rewrite/**/*.md", "experiments/conformance/**", ".github/workflows/rewrite.yml"]
   push:
     branches: [main]
-    paths: ["rewrite/**", "experiments/conformance/**", ".github/workflows/rewrite.yml"]
+    paths: ["rewrite/**", "!rewrite/**/*.md", "experiments/conformance/**", ".github/workflows/rewrite.yml"]
+  schedule:
+    - cron: "23 7 * * *"
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: rewrite-${{ github.ref }}
+  group: rewrite-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 jobs:
+  # Each part on a machine of its own; `control` once a day. The gate's check jobs.py holds the parts
+  # and the scripts of this file against what there is.
   check:
+    name: check (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["gate", "control", "cases"]' || '["gate", "cases"]') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 30
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/../rewrite-target
       CARGO_INCREMENTAL: "0"
@@ -23,7 +35,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - if: matrix.part != 'control'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.5"
           cache: false
@@ -33,8 +46,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: "rewrite -> ../../rewrite-target"
+          # A cache for each part: they build different things, and the first to end would leave its
+          # own to all three.
+          key: ${{ matrix.part }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: cargo-deny, the version gate.sh asks for
+        if: matrix.part == 'gate'
         env:
           NAME: cargo-deny-0.22.3-x86_64-unknown-linux-musl
           SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
@@ -45,8 +62,9 @@ jobs:
           tar -xzf deny.tar.gz --strip-components=1 "$NAME/cargo-deny"
           install -m 755 cargo-deny "$HOME/.cargo/bin/cargo-deny"
       - name: What scripts/secrets.sh kills ngd with, at a chosen call
+        if: matrix.part == 'gate'
         run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends strace
-      - run: rewrite/check-all.sh
+      - run: rewrite/check-all.sh ${{ matrix.part }}
 
   # Images made by the bundle's own mkfs.erofs: scripts/node/images.sh on both architectures, all of
   # it but the twenty public images, which are a run by hand.
@@ -54,7 +72,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-24.04", "ubuntu-24.04-arm"]' || '["ubuntu-24.04"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -87,7 +105,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-24.04", "ubuntu-24.04-arm"]' || '["ubuntu-24.04"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -114,17 +132,22 @@ jobs:
 
   # The platform on a real machine, as root, on both architectures: the skeleton, and the sandbox's
   # attempts from inside, limits, life and volumes. The twenty public images and the figures are runs by hand.
+  # In two halves of about nine minutes each on 23 December 2026: put a new script in the shorter one.
+  # Both build the same, and share a cache.
   node:
+    name: node (${{ matrix.os }}, ${{ matrix.half }})
     strategy:
       fail-fast: false
       matrix:
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-24.04", "ubuntu-24.04-arm"]' || '["ubuntu-24.04"]') }}
+        half: [first, second]
         include:
-          - os: ubuntu-24.04
-            gvisor: 8f8f9763dc3dc7df0962ad1cd694d06542154f9b56bfc5d385d94efb698a55e5bef9835841840f173725c3a8f029c33d786f6902225dbd05edeb5984fa2c2a55
-          - os: ubuntu-24.04-arm
-            gvisor: a4b84d18a5908a9aecf9fc4267d0832d8232a7cb199bd0b29a71c7f08aace9935a2fc98f543b29ac1479524a59a2837ba5e1716d2cf81cf1d0714cb83d07c617
+          - half: first
+            scripts: node/skeleton.sh node/volumes.sh
+          - half: second
+            scripts: node/isolate.sh node/net.sh node/secrets.sh node/values.sh ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'node/limits.sh node/life.sh' || '' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 30
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/../rewrite-target
       CARGO_INCREMENTAL: "0"
@@ -143,11 +166,13 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends busybox-static erofs-utils lvm2 nftables jq file autoconf automake libtool pkg-config
       - name: gVisor, the release PLAN.md pins
         env:
-          SHA512: ${{ matrix.gvisor }}
+          x86_64: 8f8f9763dc3dc7df0962ad1cd694d06542154f9b56bfc5d385d94efb698a55e5bef9835841840f173725c3a8f029c33d786f6902225dbd05edeb5984fa2c2a55
+          aarch64: a4b84d18a5908a9aecf9fc4267d0832d8232a7cb199bd0b29a71c7f08aace9935a2fc98f543b29ac1479524a59a2837ba5e1716d2cf81cf1d0714cb83d07c617
         run: |
           cd "$RUNNER_TEMP"
           curl -sSfL -o gvisor.tar.bz2 "https://storage.googleapis.com/gvisor/releases/release/20261130.0/$(uname -m)/gvisor.tar.bz2"
-          echo "$SHA512  gvisor.tar.bz2" | sha512sum -c
+          machine=$(uname -m)
+          echo "${!machine}  gvisor.tar.bz2" | sha512sum -c
           sudo tar -xjf gvisor.tar.bz2 -C /usr/local/bin runsc gvisor-bin/gvisor_sentry gvisor-bin/gvisor-sentry-prewarmer gvisor-bin/gvisor-proc-umounter
       - name: The programs, ng-super linked statically against musl
         working-directory: rewrite
@@ -167,13 +192,17 @@ jobs:
           cp "$CARGO_TARGET_DIR/release/examples/ng-standin" "$RUNNER_TEMP/bin/"
       - name: The bundle's mkfs.erofs, for the images that the agent has made
         run: rewrite/bundle/mkfs-erofs.sh "$RUNNER_TEMP/bin/mkfs.erofs"
-      - run: uname -r && sudo rewrite/scripts/node/skeleton.sh "$RUNNER_TEMP/bin"
-      - run: sudo rewrite/scripts/node/isolate.sh "$RUNNER_TEMP/bin"
-      - run: sudo rewrite/scripts/node/limits.sh "$RUNNER_TEMP/bin"
-      - run: sudo rewrite/scripts/node/life.sh "$RUNNER_TEMP/bin"
-      - run: sudo rewrite/scripts/node/net.sh "$RUNNER_TEMP/bin"
-      # Not as many instances as this machine takes: that is a run by hand.
-      - run: sudo MOST=24 rewrite/scripts/node/secrets.sh "$RUNNER_TEMP/bin"
-      - run: sudo rewrite/scripts/node/values.sh "$RUNNER_TEMP/bin"
-      # On loop devices of its own. Its cuts of the power are a run by hand.
-      - run: sudo rewrite/scripts/node/volumes.sh "$RUNNER_TEMP/bin"
+      # MOST is for secrets.sh: not as many instances as this machine takes, which is a run by hand.
+      # volumes.sh has loop devices of its own, and its cuts of the power are a run by hand.
+      - name: The scripts
+        env:
+          SCRIPTS: ${{ matrix.scripts }}
+        run: |
+          uname -r
+          for script in $SCRIPTS; do
+            echo "::group::$script"
+            start=$SECONDS
+            sudo MOST=24 "rewrite/scripts/$script" "$RUNNER_TEMP/bin"
+            echo "::endgroup::"
+            echo "$script: $((SECONDS - start)) s"
+          done

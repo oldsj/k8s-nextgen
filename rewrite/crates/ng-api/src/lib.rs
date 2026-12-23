@@ -316,7 +316,7 @@ pub enum Whom {
 
 /// The routes whose types are in `ng-apitypes` and whose answers are not built. Each says so
 /// (P0525), and only to whom it will answer.
-pub const NOT_BUILT: [(Method, &str, Whom); 8] = [
+pub const NOT_BUILT: [(Method, &str, Whom); 7] = [
     (Method::POST, path::SECRET_ADOPT_PLAN, Whom::RootAdmin),
     (Method::POST, path::SECRET_ADOPT_APPLY, Whom::RootAdmin),
     (Method::POST, path::SIGN_IN_ADMIT, Whom::Known),

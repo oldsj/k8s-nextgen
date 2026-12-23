@@ -7,7 +7,7 @@ A Cargo workspace of 33 crates under `crates/`, edition 2024, the toolchain pinn
 - **Shared (slice 0):** `ng-model` (plain data) and `ng-storeapi` (the `Store` and `Reader` traits), typed in from the plan. They change only between slices, on a request in a hand-back.
 - **Track S, the store:** `ng-seglog`, `ng-sqlstate`, `ng-member`, `ng-storebin` (the binary `ngstore`). The load client that retries under request IDs is not a crate: it is a Go program under `tools/`, standard library only, written by track S.
 - **Track C, the typed core:** `ng-memstore`, `ng-storecheck`, `ng-kinds`, `ng-authz`, `ng-admission`, `ng-api`, `ng-decide`, `ng-server` (the binary `ngd`).
-- **The seams of M1 ([PLAN.md](PLAN.md), section 1):** `ng-nodeproto`, `ng-apitypes` and `ng-crypto` are built. The others hold a program that answers "declared, not built", or the types their neighbors need. A slice fills each in.
+- **The seams of M1 ([PLAN.md](PLAN.md), section 1):** `ng-nodeproto`, `ng-apitypes` and `ng-crypto` are built, and the gateway of `ng-edge`, which `scripts/edge.sh` tries from outside (as root, about six minutes, so `check-all.sh` does not run it). The others hold a program that answers "declared, not built", or the types their neighbors need. A slice fills each in.
 
 `ngd` speaks TLS only, on loopback too. The contract cases speak plain HTTP, so they run against a test build with the cargo feature `plain-listener`; a default build does not know `--plain`.
 

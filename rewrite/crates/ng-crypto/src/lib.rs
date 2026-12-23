@@ -7,7 +7,8 @@
 //! - [`sha256`], [`Sha256`], [`hmac_sha384`], [`random`].
 //! - Feature `server`: `RootKey`, the cluster's one stored secret; `Authority`, which signs the
 //!   control plane's certificate with a key derived from it; `ServerTls`, the end that accepts.
-//! - Feature `public`: `PublicTls`, the gateway's offer to the public's clients.
+//! - Feature `public`: `PublicTls`, the gateway's offer to the public's clients, and
+//!   `websocket_accept`.
 //!
 //! Between our own programs there is one offer: TLS 1.3, `SecP384r1MLKEM1024`,
 //! `TLS_AES_256_GCM_SHA384`, and a P-384 key that signs with SHA-384. `scripts/tls.sh` tries
@@ -33,7 +34,7 @@ pub use client::{ClientStream, ClientTls, ConnectError};
 pub use keys::{NodeKey, Sha256, hmac_sha384, hmac_sha384_holds, node_signed, random, sha256};
 pub use pin::{Pin, Pins};
 #[cfg(feature = "public")]
-pub use public::{PublicTls, RouteCertificate};
+pub use public::{PublicTls, RouteCertificate, websocket_accept};
 #[cfg(feature = "server")]
 pub use root::RootKey;
 #[cfg(feature = "server")]

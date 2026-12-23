@@ -290,7 +290,7 @@ A declared way to reach a workload from outside the cluster, stating its hostnam
 _Avoid_: Ingress, service, load balancer, endpoint
 
 **Sign-in**:
-As an object, `sign_in`: a person's admitted browser, at every gateway with a sign-in host and no identity provider. It is written only by `sign-in admit` with that person's own token, and is sent to gateways until its end, its deletion, or the removal of the person's token. A built-in sign-in's browser is admitted by a code it shows; the code opens nothing in another browser. Its code is sent to gateways for five minutes after its admit, and no other live sign-in holds the same code. The word also names the act of signing in.
+As an object, `sign_in`: a person's admitted browser, at every gateway with a sign-in host and no identity provider. It is written only by `sign-in admit` with that person's own token, and is sent to gateways until its end, its deletion, or the removal of the person's token. A built-in sign-in's browser is admitted by a code it shows; the code opens nothing in another browser. Its code opens a gateway for five minutes after its admit, once, and no other live sign-in holds the same code. Signing out in the browser ends it at every gateway. The word also names the act of signing in.
 _Avoid_: Login, session (that is a node's), cookie
 
 **Admit**:

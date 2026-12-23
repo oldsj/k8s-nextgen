@@ -175,6 +175,7 @@ fn to_control() -> Vec<ToControl> {
             executions,
             volumes: volumes.map(|phase| VolumeState { volume: id(5), phase }).into(),
             gateways: gateways.map(|phase| GatewayState { gateway: id(8), phase }).into(),
+            signed_out: vec![id(22)],
             facts: Some(facts(None, Arch::Arm64)),
         }),
         ToControl::Report(Report {
@@ -184,6 +185,7 @@ fn to_control() -> Vec<ToControl> {
             executions: Vec::new(),
             volumes: Vec::new(),
             gateways: Vec::new(),
+            signed_out: Vec::new(),
             facts: None,
         }),
         ToControl::Ends(AtMost::new(ends.into()).expect("few")),
@@ -254,11 +256,11 @@ pub fn items() -> Vec<Item> {
         }),
         Item::LiveSignIn(LiveSignIn {
             id: id(22),
-            gateway: id(8),
             person: id(21),
             name: "someone".into(),
             ends_ms: 1_800_000_000_000,
             code: secret(b"ABCD2345"),
+            code_ends_ms: 1_799_957_100_000,
         }),
     ]
 }

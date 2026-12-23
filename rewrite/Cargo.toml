@@ -112,6 +112,11 @@ rustix = { version = "=1.1.6", default-features = false, features = ["std"] }
 hyper = { version = "=1.13.1", default-features = false }
 hyper-util = { version = "=0.1.22", default-features = false }
 http-body-util = "=0.1.5"
+# ng-edge's system-call filter, and the numbers of the calls.
+seccompiler = "=0.5.0"
+libc = { version = "=0.2.191", default-features = false }
+# ng-edge's allocator: the C library's keeps what a burst of connections took.
+tikv-jemallocator = { version = "=0.8.0", default-features = false }
 oci-client = { version = "=0.20.0", default-features = false }
 tar = { version = "=0.4.47", default-features = false }
 # ng-fetch's: the client oci-client itself sends with, so that ng-fetch decides on redirects and

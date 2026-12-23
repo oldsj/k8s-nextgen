@@ -12,3 +12,17 @@ workspace = true
 ng-model.workspace = true
 ng-nodeproto.workspace = true
 ng-crypto = { workspace = true, features = ["public"] }
+tokio.workspace = true
+hyper = { workspace = true, features = ["server", "client", "http1", "http2"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+http-body-util.workspace = true
+rustix = { workspace = true, features = ["net", "process", "thread"] }
+# The system-call filter, and the numbers it is made of.
+seccompiler.workspace = true
+libc.workspace = true
+# Row m5 of PLAN.md. Its own thread gives memory back with no request to wake it.
+tikv-jemallocator = { workspace = true, features = ["background_threads"] }
+
+[features]
+# B4's one break: the sender's own sign-in headers are let through, so scripts/edge.sh fails.
+break-trusted-headers = []

@@ -4,24 +4,28 @@ a disk store, and what GET /v1/controllers counts.
 
 Usage: control.py BIN      BIN holds ngd and ng-fakenode. It needs no root.
 
-  1. a workload that no node has room for is placed when another is deleted, and 200 reports of
+  1. a person's right ends in the store when their token runs out or is taken out of the file, with
+     nobody calling the API, and who works on is answered;
+  2. a workload that no node has room for is placed when another is deleted, and 200 reports of
      another instance in between ask about that one alone;
-  2. a node that is not heard yet, after a kill of ngd, and one that went silent start nothing;
-  3. a workload deleted and made again while its node is away is placed on another node, and the
+  3. a node that is not heard yet, after a kill of ngd, and one that went silent start nothing;
+  4. a workload deleted and made again while its node is away is placed on another node, and the
      first instance is stopped when its node comes back;
-  4. a workload goes only to a node that delivers what it asks for, and what it calls is sent
+  5. a workload goes only to a node that delivers what it asks for, and what it calls is sent
      there, declared before it or after; a node that has joined is not deleted;
-  5. 1,000 changes in one tenant do not hold up one in another;
-  6. at rest for a minute nothing is asked, however often the nodes report;
-  7. an audit finds nothing that was missed.
+  6. 1,000 changes in one tenant do not hold up one in another;
+  7. at rest for a minute nothing is asked, however often the nodes report;
+  8. an audit finds nothing that was missed.
 
 Ends CONTROL PASS or CONTROL FAIL.
 """
 
+import os
 import queue
+import subprocess
 import time
 
-from fakes import Ngd, Node, check, fresh, main, running, soon, workload
+from fakes import BIN, Ngd, Node, check, fresh, main, path, running, soon, workload
 
 
 class Living(Node):
@@ -59,8 +63,45 @@ class Living(Node):
                 self.lives()
 
 
+def written():
+    """When a file of the store was last written: what ngd does, seen with no request that would have it
+    do more."""
+    return max(os.stat(os.path.join(folder, f)).st_mtime_ns for folder, _, files in os.walk(path("store")) for f in files)
+
+
+def ends(ngd):
+    bob, carol = ngd.person("bob", "6s"), ngd.person("carol")
+    granted = lambda: sorted(next(f["value"] for f in r["fields"] if f["name"] == "actor") for r in ngd.call("GET", "/v1/objects?tenant=root&kind=grant"))
+    people = lambda: {n: r["id"] for n, r in ngd.rows("actor").items() if n in ("ann", "bob", "carol")}
+    was = people()
+    check("each has an actor and a grant", len(was) == 3 and granted() == sorted(was.values()), (was, granted()))
+    time.sleep(2)
+    before = written()
+    time.sleep(1.5)
+    check("nothing is written at rest", written() == before)
+    soon("the end of a line is written", lambda: written() != before)
+    time.sleep(1.5)
+    before = written()
+    subprocess.run([f"{BIN}/ngd", "token", "remove", path("tokens"), carol], check=True)
+    soon("the end of a person is written", lambda: written() != before)
+    time.sleep(1.5)
+    before = written()
+    now = people()
+    check("who ran out keeps the actor, and who is removed does not", now == {n: was[n] for n in ("ann", "bob")}, now)
+    check("neither has a grant", granted() == [was["ann"]], granted())
+    check("no request had to write it", written() == before)
+    of = {"id": 1, "name": "of", "type": {"base": "ref", "ref": "actor"}}
+    ngd.apply({"op": "put", "kind": "kind", "name": "badge", "fields": {"class": "declared", "fields": [of]}})
+    ngd.refused("P0402", {"op": "put", "kind": "badge", "name": "b", "fields": {"of": "ann"}})
+    owner, ngd.token = ngd.token, bob
+    ngd.refused("A0100", workload("w"))
+    ngd.token = owner
+    print("1. a right that runs out, and one that is taken away, end in the store with nobody asking")
+
+
 def run():
     ngd = Ngd()
+    ends(ngd)
     one = Living(ngd.join("one"), "k1")
     one.lives()
     one.settle()
@@ -101,7 +142,7 @@ def run():
     soon("it is placed", lambda: instance("next"), 3)
     one.settle()
     soon("the other one is gone", lambda: instance("big") is None)
-    print("1. room made by a delete places what waits for it, and nothing else asks about it")
+    print("2. room made by a delete places what waits for it, and nothing else asks about it")
 
     two = Living(ngd.join("two"), "k2")
     two.lives()
@@ -124,7 +165,7 @@ def run():
     one.settle()
     still()
     check("nor for the second node, now that the first is heard", rows() == was, rows())
-    print("2. a node that is silent, and one that is not heard yet, start nothing")
+    print("3. a node that is silent, and one that is not heard yet, start nothing")
 
     first = instance("away")
     ngd.apply({"op": "delete", "kind": "workload", "name": "away"})
@@ -141,7 +182,7 @@ def run():
     two.settle()
     check("the first is stopped", two.has == {}, two.has)
     soon("and gone", lambda: list(named()) == [new])
-    print("3. a workload made again under its name is placed at once, and the first stops when its node is back")
+    print("4. a workload made again under its name is placed at once, and the first stops when its node is back")
 
     ngd.apply(workload("callee", memory="64Mi", ports=[{"port": 8080}]), workload("caller", memory="64Mi", calls=["callee"]))
     soon("what is called is placed", lambda: instance("callee"))
@@ -171,7 +212,7 @@ def run():
     one.settle()
     check("and where it is", [a["address"] for a in one.calls["late"]["at"]] == [late["address"]], one.calls["late"])
     ngd.refused("P0525", {"op": "delete", "kind": "node", "name": "one"})
-    print("4. a workload that calls another is placed where calls are delivered, and its node is told whom it may reach")
+    print("5. a workload that calls another is placed where calls are delivered, and its node is told whom it may reach")
 
     three = Living(ngd.join("three"), "k3", "memory", "120")
     three.lives()
@@ -186,7 +227,7 @@ def run():
     left = 1000 - len(ngd.rows("instance", "root/a"))
     check("the first tenant's are not all placed", left > 0, left)
     check("it waited for two of them at most", placed - number(applied) <= 3, (applied, placed))
-    print(f"5. one change was decided {placed - number(applied)} entries after it, with {left} of another tenant's still to do")
+    print(f"6. one change was decided {placed - number(applied)} entries after it, with {left} of another tenant's still to do")
 
     soon("all are placed", lambda: len(ngd.rows("instance", "root/a")) == 1000, 60)
     for n in (one, two, three):
@@ -205,9 +246,9 @@ def run():
     after = ngd.controllers()
     check("nothing was asked", after == before, [(before[c], after[c]) for c in after if before[c] != after[c]])
     check("hardly a decision was refused", all(c["refused"] < 10 for c in before.values()), before)
-    print("6. at rest for a minute nothing was asked, over 180 reports of 1,000 instances")
+    print("7. at rest for a minute nothing was asked, over 180 reports of 1,000 instances")
     ngd.audited()
-    print("7. what an audit asks about every object finds nothing that was missed")
+    print("8. what an audit asks about every object finds nothing that was missed")
 
 
 main("CONTROL", run)

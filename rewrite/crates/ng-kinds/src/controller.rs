@@ -16,6 +16,10 @@ use std::collections::BTreeSet;
 pub const CONTROLLER: &str = "controller";
 /// The kind of a node, and the field by which a row names one.
 const NODE: &str = "node";
+/// The one controller that ends objects of a declared kind, and the kind (ADR 0004). A person's
+/// sign-in is written when it is admitted, and ends for its time or because a gateway was told so.
+/// The controller makes and changes none.
+pub const ENDS: (&str, &str) = ("sign-in", "sign_in");
 /// In `acts_on` or a read's kind: every declared kind, a tenant's included.
 pub const ANY_KIND: &str = "*";
 /// The release's named functions a read's path may use.
@@ -34,7 +38,8 @@ pub struct Declaration {
     pub acts_on: Vec<String>,
     pub reads: Vec<FieldRead>,
     pub observes: Vec<Observation>,
-    /// The decision kinds it writes. Admission refuses it any other.
+    /// The decision kinds it writes, and for one controller a kind it ends. Admission refuses it any
+    /// other.
     pub writes: Vec<String>,
     pub due: Vec<Due>,
     pub checks: Vec<Check>,
@@ -230,7 +235,7 @@ pub(crate) fn check_declarations(ds: &[Declaration], kind: &dyn Fn(&str) -> Opti
             }
         }
         for w in &d.writes {
-            if kind(w).is_none_or(|k| k.class != Class::Decision) {
+            if kind(w).is_none_or(|k| k.class != Class::Decision && (d.name.as_str(), w.as_str()) != ENDS) {
                 bad(format!("it writes {w:?}, which is not a decision kind"));
             }
         }

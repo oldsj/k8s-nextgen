@@ -253,7 +253,8 @@ def causes(a):
     for name, code in (("third", "R0102"), ("middle", "R0107"), ("front", "R0107")):
         DOES[name] = {}
         a.ends(name, code, "ready", "replaced")
-    soon("nothing is wrong", lambda: not [d for d in a.rows("diagnosis").values() if d["state"] == "open"])
+    nothing_is_wrong = lambda: not [d for d in a.rows("diagnosis").values() if d["state"] == "open"]
+    soon("nothing is wrong", nothing_is_wrong)
 
     # Two that call each other, each of which only waits: neither is the other's cause.
     a.apply(workload("left", memory="64Mi", command=["left"], calls=["right"], **port), workload("right", memory="64Mi", command=["right"], calls=["left"], **port))
@@ -266,8 +267,10 @@ def causes(a):
     a.put("left", mute, ["again"], calls=["right"], **port)
     a.opens("left", "R0107", ran=ran, callee="right", callee_id=ident("right"), callee_code="R0102")
     DOES["left"] = DOES["right"] = {}
-    for name, code in (("right", "R0102"), ("left", "R0107")):
-        a.ends(name, code, "ready")
+    a.ends("right", "R0102", "ready")
+    # As above, the left one may be ready a moment later than what it calls.
+    a.ends("left", "R0107", "ready", "replaced")
+    soon("nothing is wrong", nothing_is_wrong)
 
     a.put("flaps", {}, **port)
     soon("it is placed", lambda: a.instance("flaps"))

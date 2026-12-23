@@ -352,10 +352,10 @@ pub(crate) fn evaluate(
             continue;
         }
         let def = c.def(&krow)?;
-        // Actors and grants are written by enrolment only, from the credential file: a token
+        // Actors and grants are written by enrollment only, from the credential file: a token
         // cannot widen its own rights through the API.
         if krow.tenant == c.root && (kind == "actor" || kind == "grant") {
-            cx.reject("P0402", kind, name, None, format!("{kind} objects are written by enrolment only, from the credential file"));
+            cx.reject("P0402", kind, name, None, format!("{kind} objects are written by enrollment only, from the credential file"));
             continue;
         }
         if krow.tenant == c.root && kind == secrets::KIND && who.secret.is_none() && ch.op != "delete" {
@@ -604,10 +604,12 @@ pub(crate) fn evaluate(
                     continue;
                 };
                 let scope = c.ref_scope(tenant, &tk)?;
-                // The root's actors and grants are its own: a reference to one from a tenant
-                // below is refused whether it exists or not, so it cannot probe who has a token.
-                if scope == c.root && tenant != c.root && tk.tenant == c.root && (kind == "actor" || kind == "grant") {
-                    cx.reject("P0402", &it.kind, &it.name, Some(&f.name), format!("refers to the root's {kind} objects, which a tenant does not reference"));
+                // What rests on a token is over with it, and what refers to an object keeps it. So
+                // nobody's object refers to an actor, a grant or a sign-in, in the root as below it
+                // (ADR 0025). It is refused whether there is one of the name or not, so a tenant
+                // cannot probe who has a token.
+                if tk.tenant == c.root && matches!(kind.as_str(), "actor" | "grant" | "sign_in") {
+                    cx.reject("P0402", &it.kind, &it.name, Some(&f.name), format!("refers to {kind} objects, which end with a person's token: nothing that a person writes refers to one"));
                     continue;
                 }
                 // A name in a tenant the caller may not read: the plan says the same of one that

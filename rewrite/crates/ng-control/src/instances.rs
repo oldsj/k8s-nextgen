@@ -56,28 +56,28 @@ pub(crate) fn current<'a>(said: &'a Said, instance: &'a Seen) -> impl DoubleEnde
     said.executions.iter().filter(move |e| i64::try_from(e.generation) == Ok(generation) && !over(e))
 }
 
-fn told(said: &Said, instance: &Seen, now: Now) -> Told {
-    let current = || current(said, instance);
-    let ready = current().filter_map(|e| match &e.phase {
-        Doing::Running { readiness: Readiness::Ready { for_ms }, .. } => Some(now.running.saturating_sub(i64::try_from(*for_ms).unwrap_or(i64::MAX))),
-        Doing::Running { readiness: Readiness::NotReady { .. }, .. } | Doing::Fetching | Doing::Starting | Doing::Stopping | Doing::Ended | Doing::Failed(_) => None,
-    });
+/// Since when an instance is ready, by the executions of its current generation.
+pub(crate) fn ready_since(said: &Said, instance: &Seen) -> Option<i64> {
+    current(said, instance).filter_map(|e| said.kept.get(&e.id)?.ready_since).min()
+}
+
+fn told(said: &Said, instance: &Seen) -> Told {
     let new: Vec<&End> = ends(said, instance).collect();
     Told {
         current: said.current,
         here: !said.executions.is_empty(),
-        ready_since: ready.min(),
+        ready_since: ready_since(said, instance),
         end: new.last().map(|e| match e.exit {
             Ended::Code(c) => Exit::Code(c),
             Ended::Signal(s) => Exit::Signal(s),
             Ended::Lost => Exit::Lost,
         }),
         ends: i64::try_from(new.len()).unwrap_or(i64::MAX),
-        runs: current().next().is_some(),
+        runs: current(said, instance).next().is_some(),
     }
 }
 
-fn view(v: &View<'_>, now: Now) -> instances::View {
+fn view(v: &View<'_>) -> instances::View {
     let w = v.object();
     let instance = v.its("instance").next();
     let placement = v.its("placement").next();
@@ -90,7 +90,7 @@ fn view(v: &View<'_>, now: Now) -> instances::View {
         volumes: fit::volumes(v, |x, on| instance.is_none() && matches!(v.volume_on(x, on), Some(VolumeNow { phase: Some(VolumePhase::Mounted), .. }))),
         nodes: fit::nodes(v, |n| {
             let here = instance.filter(|i| i.text("node") == n.row.name)?;
-            Some(told(v.said(here.id)?, here, now))
+            Some(told(v.said(here.id)?, here))
         }),
         instance: instance.map(|i| Instance {
             id: i.id.0,
@@ -336,7 +336,7 @@ impl Controller for Instances {
         if w.kind == "volume" {
             return volume(v, now);
         }
-        match instances::decide(&view(v, now), now.running, v.times()) {
+        match instances::decide(&view(v), now.running, v.times()) {
             Decided::Nothing(why) => Answer::Nothing { why },
             Decided::Wait(ends, why) => Answer::Wait { until: ends.into_iter().filter_map(|end| until(v, end)).collect(), why },
             Decided::Do(act, reason) => {

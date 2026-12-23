@@ -1,4 +1,4 @@
-//! Enrolment: the actors and grants the credential file describes, written in the root by the
+//! Enrollment: the actors and grants the credential file describes, written in the root by the
 //! release's actor, the only writer of either (a person's put of one is refused, P0402).
 //!
 //! - Each line's actor is an actor object whose identity is the line's actor identity, named
@@ -9,23 +9,28 @@
 //! - A line is bound to the tenant its path named when it was first enrolled: the actor's
 //!   `lines` maps the line's key to that tenant's identity, and a token reaches only the tenant
 //!   its line is bound to (`ng-authz`). A line whose tenant is gone is dead, even when a new
-//!   tenant has its path: it gets no grant, and enrolment says so each time it runs.
+//!   tenant has its path: it gets no grant, and enrollment says so each time it runs.
 //! - An expired line keeps its actor and loses its grant; a person whose every own line is gone
-//!   is retired, grants first. A person added again later is a new actor and inherits nothing.
+//!   ends too. A person added again later is a new actor and inherits nothing.
+//! - A person's sign-ins end with the last grant of a line of their own, in the same entry (ADR
+//!   0025): what a browser was let in for is that right.
+//! - What is over and cannot end, since an object of an earlier release refers to it, stays and
+//!   holds up nothing else. Such an actor keeps no line, so it has no right.
 //! - A line with an agent makes an actor of its own, of type agent, named `agent-<identity>`,
 //!   shown as "PERSON via AGENT", with `for` holding the person's identity. The line's binding
 //!   and grant are the agent's; a request holds the lower of them and the person's own
 //!   (`ng-authz`). An agent ends with its person: its line gives nothing once the person has no
-//!   line of their own, also when one of the same name is added again, and enrolment says so.
+//!   line of their own, also when one of the same name is added again, and enrollment says so.
 //!
-//! Retirements are written in one entry and the rest in the next, so a person removed and
-//! added again under one name is never two live actors of one name in one entry.
+//! What ends is written in one entry and the rest in the next, so a person removed and added again
+//! under one name is never two live actors of one name in one entry. An actor whose name another
+//! live one has is left out, so that it does not fail the entry for everyone in it.
 
 use crate::Fresh;
 use crate::eval::listed;
 use ng_authz::{Catalog, Line, grant_name, id_text, parse_id};
 use ng_kinds::{Value, decode, encode, insert_fields};
-use ng_model::{Body, Fields, Gen, Id, Op, Proposal, Row, RowOp, State};
+use ng_model::{Body, FieldId, Fields, Gen, Id, Obligation, Op, Page, Proposal, Row, RowOp};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn text(def: &ng_kinds::KindDef, row: &Row, name: &str) -> Option<String> {
@@ -73,15 +78,43 @@ pub(crate) fn tombstone(row: &Row, writer: Id) -> RowOp {
     }
 }
 
-/// What one enrolment pass finds: the next entry the lines call for at this read point, if
-/// any; whether a line waits for its tenant; and what enrolment says of lines it cannot enrol.
+/// What one enrollment pass finds: the next entry the lines call for at this read point, if any;
+/// whether a line waits for its tenant, or what is over for the end of what refers to it; and what
+/// enrollment says of either, and of lines it cannot enroll.
 pub(crate) struct Next {
     pub proposal: Option<Proposal>,
     pub waiting: bool,
     pub notes: Vec<String>,
 }
 
-/// The next enrolment entry the lines call for at this read point.
+/// An object that depends on a row and does not end with it, in words. The store refuses the whole
+/// entry that ends a row with one.
+fn holder(c: &Catalog<'_>, row: &Row, ending: &BTreeSet<Id>) -> Result<Option<String>, String> {
+    let mut after = None;
+    loop {
+        let p = c.reader().refs_to(row.id, Page { after: after.take(), limit: 0 }).map_err(|e| format!("the store's read failed: {e:?}"))?;
+        if let Some(r) = p.items.iter().find(|r| r.r.obligation == Obligation::Dependency && !ending.contains(&r.from)) {
+            let by = c.get(r.from)?.ok_or("what refers to it is missing")?;
+            return Ok(Some(format!("{} {} of tenant {}", c.kind_of(&by)?.0.name, by.name, c.tenant_path(by.tenant)?)));
+        }
+        match p.next {
+            Some(n) => after = Some(n),
+            None => return Ok(None),
+        }
+    }
+}
+
+/// An actor's `lines` as they are to be.
+fn bind(a: &Row, field: FieldId, lines: BTreeMap<String, Value>, writer: Id) -> RowOp {
+    RowOp {
+        op: Op::Update,
+        set: Fields::from([(field, encode(&Value::Map(lines)))]),
+        old: a.fields.get(&field).map(|raw| (field, raw.clone())).into_iter().collect(),
+        ..tombstone(a, writer)
+    }
+}
+
+/// The next enrollment entry the lines call for at this read point.
 pub(crate) fn next(c: &Catalog<'_>, lines: &[Line], ms: i64) -> Result<Next, String> {
     let ak = c.find(c.root, c.kind_kind, "actor")?.ok_or("there is no actor kind")?;
     let gk = c.find(c.root, c.kind_kind, "grant")?.ok_or("there is no grant kind")?;
@@ -101,7 +134,7 @@ pub(crate) fn next(c: &Catalog<'_>, lines: &[Line], ms: i64) -> Result<Next, Str
             }
             Some(a) => {
                 notes.push(format!(
-                    "enrolment: the line of agent {} for {} on {} is dead: the person it acts for has no line of their own",
+                    "enrollment: the line of agent {} for {} on {} is dead: the person it acts for has no line of their own",
                     a.name, l.person, l.tenant
                 ));
                 None
@@ -125,7 +158,7 @@ pub(crate) fn next(c: &Catalog<'_>, lines: &[Line], ms: i64) -> Result<Next, Str
                 desired.insert(grant_name(l.role, grantee, t), (grantee, t, l.role.name()));
             }
             (Some(b), Some(_) | None) => notes.push(format!(
-                "enrolment: the {} line of {} for {} was enrolled on tenant {}, which is gone; the line is dead and gets no grant",
+                "enrollment: the {} line of {} for {} was enrolled on tenant {}, which is gone; the line is dead and gets no grant",
                 l.role.name(),
                 l.person,
                 l.tenant,
@@ -139,17 +172,35 @@ pub(crate) fn next(c: &Catalog<'_>, lines: &[Line], ms: i64) -> Result<Next, Str
         }
     }
     let grants = listed(c, c.root, gk.id)?;
+    let sign_ins = match c.find(c.root, c.kind_kind, "sign_in")? {
+        Some(k) => listed(c, c.root, k.id)?,
+        None => Vec::new(),
+    };
+    let lines_field = adef.field("lines").ok_or("the actor kind has no field lines")?.id;
 
-    // Retirements first: grants no line calls for, then actors no line names.
-    let mut rows = Vec::new();
-    for g in &grants {
-        if !desired.contains_key(&g.name) {
-            rows.push(tombstone(g, release));
+    // What is over goes first, in one entry. A sign-in refers to its person, so it comes before.
+    let has_right: BTreeSet<Id> = desired.values().map(|(actor, _, _)| *actor).collect();
+    let mut over: Vec<(&str, &Row)> = grants.iter().filter(|g| !desired.contains_key(&g.name)).map(|g| ("grant", g)).collect();
+    for s in &sign_ins {
+        let refs = c.reader().refs_from(s.id).map_err(|e| format!("the store's read failed: {e:?}"))?;
+        if !refs.iter().filter_map(|r| r.r.target).any(|person| has_right.contains(&person)) {
+            over.push(("sign-in", s));
         }
     }
-    for a in &actors {
-        if !wanted.contains_key(&a.id) {
-            rows.push(tombstone(a, release));
+    over.extend(actors.iter().filter(|a| !wanted.contains_key(&a.id)).map(|a| ("actor", a)));
+    let mut ending = BTreeSet::new();
+    let mut rows = Vec::new();
+    for (what, row) in over {
+        let Some(by) = holder(c, row, &ending)? else {
+            ending.insert(row.id);
+            rows.push(tombstone(row, release));
+            continue;
+        };
+        waiting = true;
+        notes.push(format!("enrollment: the {what} {} is over and cannot end while {by} refers to it", row.name));
+        // A line that is gone from the file gives nothing. The actor is not to hold one either.
+        if held.get(&row.id).is_some_and(|lines| !lines.is_empty()) {
+            rows.push(bind(row, lines_field, BTreeMap::new(), release));
         }
     }
     let mut ids = Fresh { ms };
@@ -167,43 +218,28 @@ pub(crate) fn next(c: &Catalog<'_>, lines: &[Line], ms: i64) -> Result<Next, Str
         return Ok(Next { proposal: Some(entry(rows, &mut ids)), waiting, notes });
     }
 
-    let lines_field = adef.field("lines").ok_or("the actor kind has no field lines")?.id;
     for a in &actors {
         let Some(new) = binds.get(&a.id) else { continue };
         let mut merged = held.get(&a.id).cloned().unwrap_or_default();
         merged.extend(new.clone());
-        let mut set = Fields::new();
-        set.insert(lines_field, encode(&Value::Map(merged)));
-        let mut old = Fields::new();
-        if let Some(raw) = a.fields.get(&lines_field) {
-            old.insert(lines_field, raw.clone());
-        }
-        rows.push(RowOp {
-            op: Op::Update,
-            id: a.id,
-            tenant: a.tenant,
-            kind: a.kind,
-            kind_rev: a.kind_rev,
-            class: a.class,
-            name: a.name.clone(),
-            rev: a.rev + 1,
-            prev: a.rev,
-            writer: release,
-            target: None,
-            set,
-            old,
-        });
+        rows.push(bind(a, lines_field, merged, release));
     }
-    let live: BTreeSet<Id> = actors.iter().map(|a| a.id).collect();
+    let mut live: BTreeSet<Id> = actors.iter().map(|a| a.id).collect();
+    let mut names = BTreeSet::new();
     for (id, (name, display, ty, of)) in &wanted {
         if live.contains(id) {
             continue;
         }
         if c.get(*id)?.is_some() {
             // An identity once retired is not used again: the line names an actor that is gone.
-            notes.push(format!("enrolment: actor {} of {display} was retired; its line is not enrolled", id_text(*id)));
+            notes.push(format!("enrollment: actor {} of {display} was retired; its line is not enrolled", id_text(*id)));
             continue;
         }
+        if !names.insert(name) || c.find(c.root, ak.id, name)?.is_some() {
+            notes.push(format!("enrollment: another actor has the name {name}; the lines of {display} with the identity {} are not enrolled", id_text(*id)));
+            continue;
+        }
+        live.insert(*id);
         let new = Value::Map(binds.get(id).cloned().unwrap_or_default());
         let mut values = vec![("display", Value::Str(display.clone())), ("type", Value::Str((*ty).into())), ("lines", new)];
         if let Some(p) = of {
@@ -228,7 +264,7 @@ pub(crate) fn next(c: &Catalog<'_>, lines: &[Line], ms: i64) -> Result<Next, Str
     }
     let have: BTreeSet<&str> = grants.iter().map(|g| g.name.as_str()).collect();
     for (name, (actor, tenant, role)) in &desired {
-        if have.contains(name.as_str()) || c.get(*actor)?.is_some_and(|a| a.state != State::Live) {
+        if have.contains(name.as_str()) || !live.contains(actor) {
             continue;
         }
         let set = insert_fields(

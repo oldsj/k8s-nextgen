@@ -102,6 +102,13 @@ pub struct Kept {
     pub killed_at: Option<i64>,
     /// When it was first heard of, since the control plane started.
     pub first: i64,
+    /// Since when it runs, and since when it is ready, on the running clock. None: it does not, or is
+    /// not. The longer a report takes to come, the later it dates both. One that dates them earlier
+    /// than the last moves neither: it is no news, so whoever waits for a time counted from here
+    /// would not be asked when the earlier one came. One that dates them later does, for a break that
+    /// no report told of, and a wait that ends too early only asks once more.
+    pub runs_since: Option<i64>,
+    pub ready_since: Option<i64>,
 }
 
 /// Why an invocation fails whatever its controller answers: it read something it does not declare,

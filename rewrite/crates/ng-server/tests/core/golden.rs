@@ -47,14 +47,20 @@ async fn fill(r: &Rig<Member>) {
     assert_eq!(status, 200, "{answer}");
 }
 
-/// A store on disk that a release with this seed made and filled, stopped clean.
-async fn make(dir: &Path, seed: &Json) {
+/// A new store on disk.
+pub async fn member(dir: &Path) -> Member {
     assert!(!dir.exists(), "{} is there already", dir.display());
     let member = Member::open(dir, MemberConfig::new(1, "127.0.0.1:1")).await.expect("a new store");
     member.init().await.expect("its only voter");
     while !member.status().ready {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    member
+}
+
+/// A store on disk that a release with this seed made and filled, stopped clean.
+async fn make(dir: &Path, seed: &Json) {
+    let member = member(dir).await;
     let tokens = folder("make");
     fill(&rig(Arc::new(member.clone()), &tokens, seed_of(seed)).await).await;
     member.stop().await.expect("a clean stop");

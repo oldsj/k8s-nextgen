@@ -30,7 +30,7 @@
 //! cannot wait for hours. Both are printed when they are given.
 //!
 //! Every token, the root token and any other, is made by `ngd token add`; the server reads the
-//! file again when it changes.
+//! file again when it changes, and looks once a second whether it has or a line of it ran out.
 #![forbid(unsafe_code)]
 
 mod door;
@@ -343,6 +343,7 @@ async fn serve_on<S: Store>(
     if clocks.audit_every != audit_every {
         println!("ngd: the controllers are asked about every object again each {} s", clocks.audit_every.as_secs());
     }
+    tokio::spawn(admission.clone().keep_enrolled());
     let api = ng_api::router(ng_api::Api::new(admission, secrets.clone(), sessions.clone(), ng_view::Views::new(control.clone())));
     tokio::spawn(secrets.watch(control.clone()));
     tokio::spawn(control.run());

@@ -1,0 +1,376 @@
+//! The end of a person's right (ADR 0025), on both stores: what goes with it, that it comes by
+//! itself, and that nothing in the store makes another person's request or a start fail for it.
+//! Nothing writes a sign-in yet, so the tests write theirs as its admission will.
+
+use crate::about;
+use crate::golden::member;
+use crate::rig::{Rig, folder, put, rig, seed_file, seed_of};
+use ng_admission::{Admission, DecisionRow};
+use ng_authz::{Auth, Catalog, add_token, remove_token};
+use ng_kinds::{Value, insert_fields};
+use ng_memstore::MemStore;
+use ng_model::{Body, Budget, Committed, Fields, Gen, Id, Index, Obligation, Op, Page, Proposal, Ref, RefSet, Row, RowOp, State, Verdict};
+use ng_storeapi::{Reader, Store, StoreError};
+use serde_json::{Value as Json, json};
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Each of these on the store in memory and on one on disk.
+macro_rules! on_both {
+    ($($name:ident),+) => {
+        mod memory {
+            $(#[tokio::test(flavor = "multi_thread")]
+            async fn $name() {
+                let dir = super::folder(concat!("people-memory-", stringify!($name)));
+                super::$name(super::rig(super::Arc::new(super::MemStore::new()), &dir, super::seed_of(&super::seed_file())).await).await;
+            })+
+        }
+        mod disk {
+            $(#[tokio::test(flavor = "multi_thread")]
+            async fn $name() {
+                let dir = super::folder(concat!("people-disk-", stringify!($name)));
+                std::fs::create_dir_all(&dir).expect("a folder");
+                let store = super::member(&dir.join("store")).await;
+                super::$name(super::rig(super::Arc::new(store.clone()), &dir, super::seed_of(&super::seed_file())).await).await;
+                store.stop().await.expect("a clean stop");
+                std::fs::remove_dir_all(&dir).expect("the folder");
+            })+
+        }
+    };
+}
+
+on_both!(
+    who_is_removed_ends_whole,
+    an_end_comes_with_nobody_asking,
+    nothing_refers_to_what_ends_with_a_token,
+    what_an_older_store_refers_to_holds_up_nobody,
+    a_name_that_is_taken_holds_up_nobody,
+    one_controller_ends_a_sign_in
+);
+
+fn person(tokens: &Path, name: &str, expires: &str) -> String {
+    add_token(tokens, name, "reader", "root", expires, None).expect("a token")
+}
+
+/// Writes an object of a root kind that refers to one row, as ann and with no rule asked: a sign-in,
+/// or what a store of an earlier release may hold.
+async fn refers<S: Store>(r: &Rig<S>, kind: &str, name: &str, field: &str, to: &Row, more: &[(&str, &str)]) -> Row {
+    let id = Id(ng_crypto::random().expect("random bytes"));
+    let ann = r.row("root", "actor", "ann").await.id;
+    let (proposal, base) = {
+        let rd = r.reader().await;
+        let c = Catalog::open(&rd).expect("the catalog");
+        let k = c.kind_row(c.root, kind).expect("a read").expect("the kind");
+        let def = c.def(&k).expect("its definition");
+        let mut values = vec![(field, Value::Str(to.name.clone()))];
+        values.extend(more.iter().map(|(f, v)| (*f, Value::Str((*v).into()))));
+        let row = RowOp {
+            op: Op::Insert, id, tenant: c.root, kind: k.id, kind_rev: k.rev, class: def.class, name: name.into(), rev: 1, prev: 0,
+            writer: ann, target: None, set: insert_fields(&def, &values), old: Fields::new(),
+        };
+        let one = Ref { pos: 0, kind: to.kind, tenant: c.root, name: to.name.clone(), target: Some(to.id), obligation: Obligation::Dependency };
+        let refs = vec![RefSet { from: id, field: def.field(field).expect("the field").id, refs: vec![one] }];
+        let point = rd.point();
+        let body = Body::Decision { id, target: None, reason: "a test".into(), read_at: point.index, reads: Vec::new(), declared: 0 };
+        (Proposal { base: Some(point.change), generation: Gen(1), tenant: c.root, actor: ann, body, request: None, rows: vec![row], refs }, point)
+    };
+    let done = r.store.commit(proposal).await.expect("a commit");
+    assert_eq!(done.verdict, Verdict::Applied, "{base:?}");
+    r.row("root", kind, name).await
+}
+
+async fn signs_in<S: Store>(r: &Rig<S>, name: &str, who: &str) -> Row {
+    let person = r.row("root", "actor", who).await;
+    refers(r, "sign_in", name, "person", &person, &[("code", "none"), ("made", "0"), ("ends", "0")]).await
+}
+
+/// The grants of an actor.
+async fn grants<S: Store>(r: &Rig<S>, actor: &Row) -> Vec<Row> {
+    let rd = r.reader().await;
+    let c = Catalog::open(&rd).expect("the catalog");
+    let k = c.kind_row(c.root, "grant").expect("a read").expect("the kind");
+    let all = rd.list(c.root, k.id, Page { after: None, limit: 1000 }).expect("a list").items;
+    all.into_iter().filter(|g| g.name.contains(&ng_authz::id_text(actor.id))).collect()
+}
+
+/// The state of a row, and the entry that left it so.
+async fn stands<S: Store>(r: &Rig<S>, row: &Row) -> (State, Index) {
+    let now = r.reader().await.get(row.id).expect("a read").expect("a row that was there");
+    (now.state, now.index)
+}
+
+/// A person who may still ask is answered.
+async fn served<S: Store>(r: &Rig<S>) {
+    let asked = r.admission.admit(&r.token).await;
+    assert!(asked.is_ok(), "ann has done nothing and is refused: {asked:?}");
+    r.apply("root", json!([put("tenant", "a", json!({"description": ng_authz::id_text(Id(ng_crypto::random().expect("bytes")))}))])).await;
+}
+
+/// Admission opened again on the store and the file as they are.
+async fn again<S: Store>(r: &mut Rig<S>) {
+    r.auth = Arc::new(Auth::open(&r.tokens).expect("the token file"));
+    r.admission = Admission::open_with(Arc::clone(&r.store), Arc::clone(&r.auth), seed_of(&seed_file())).await.expect("a start");
+}
+
+/// Someone signed in whose token is taken out: actor, grant and sign-ins go in one entry, and
+/// nobody else's request knows of it.
+async fn who_is_removed_ends_whole<S: Store>(mut r: Rig<S>) {
+    let (bob, more) = (person(&r.tokens, "bob", "never"), person(&r.tokens, "bob", "never"));
+    served(&r).await;
+    let actor = r.row("root", "actor", "bob").await;
+    let own = [signs_in(&r, "s1", "bob").await, signs_in(&r, "s2", "bob").await];
+    let anns = signs_in(&r, "s3", "ann").await;
+    let granted = grants(&r, &actor).await;
+    assert_eq!(granted.len(), 1);
+    again(&mut r).await;
+
+    remove_token(&r.tokens, &more).expect("removed");
+    served(&r).await;
+    assert_eq!(stands(&r, &own[0]).await.0, State::Live, "a line of bob's is left");
+
+    remove_token(&r.tokens, &bob).expect("removed");
+    served(&r).await;
+    let (state, at) = stands(&r, &actor).await;
+    assert_eq!(state, State::Retired);
+    for row in own.iter().chain(&granted) {
+        assert_eq!(stands(&r, row).await, (State::Retired, at), "{}", row.name);
+    }
+    assert_eq!(stands(&r, &anns).await.0, State::Live);
+    again(&mut r).await;
+    served(&r).await;
+}
+
+/// Waits until a row has ended, and asks admission nothing.
+async fn ended<S: Store>(r: &Rig<S>, row: &Row) -> Index {
+    let since = Instant::now();
+    loop {
+        match stands(r, row).await {
+            (State::Retired, at) => return at,
+            (State::Live | State::Retiring, _) => assert!(since.elapsed() < Duration::from_secs(10), "{} is still there", row.name),
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// A line that runs out takes the grant and the sign-ins and leaves the person, who may be given
+/// another. One that is taken out takes the person too. Nobody asks anything meanwhile.
+async fn an_end_comes_with_nobody_asking<S: Store>(r: Rig<S>) {
+    let carol = person(&r.tokens, "carol", "never");
+    person(&r.tokens, "bob", "3s");
+    served(&r).await;
+    let (bobs, carols) = (r.row("root", "actor", "bob").await, r.row("root", "actor", "carol").await);
+    let (first, second) = (signs_in(&r, "s1", "bob").await, signs_in(&r, "s2", "carol").await);
+    let look = tokio::spawn(r.admission.clone().keep_enrolled());
+
+    let at = ended(&r, &first).await;
+    let now = r.reader().await;
+    assert_eq!(now.get(bobs.id).expect("a read").map(|a| a.state), Some(State::Live));
+    drop(now);
+    assert!(grants(&r, &bobs).await.is_empty());
+    assert_eq!(stands(&r, &second).await.0, State::Live);
+
+    remove_token(&r.tokens, &carol).expect("removed");
+    let then = ended(&r, &second).await;
+    assert_eq!(stands(&r, &carols).await, (State::Retired, then));
+    // Two entries of enrollment in all this time, and none at rest.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!((then.0 - at.0, r.reader().await.point().change), (1, then));
+    look.abort();
+}
+
+const BADGE: &str = "badge";
+
+/// A kind of the root's own that refers to each of what a token's end takes.
+async fn badges<S: Store>(r: &Rig<S>) {
+    let of = |id: u32, kind: &str| json!({"id": id, "name": format!("to-{kind}").replace(['-', '_'], ""), "type": {"base": "ref", "ref": kind}});
+    let fields = json!({"class": "declared", "fields": [of(1, "actor"), of(2, "grant"), of(3, "sign_in")]});
+    r.apply("root", json!([put("kind", BADGE, fields)])).await;
+}
+
+async fn nothing_refers_to_what_ends_with_a_token<S: Store>(r: Rig<S>) {
+    badges(&r).await;
+    let ann = r.row("root", "actor", "ann").await;
+    let grant = grants(&r, &ann).await.remove(0).name;
+    signs_in(&r, "s1", "ann").await;
+    // Whether there is one of the name or not: a reference that waits holds what takes the name.
+    for (field, name) in [("toactor", "ann"), ("toactor", "nobody"), ("togrant", &grant), ("togrant", "none"), ("tosignin", "s1"), ("tosignin", "s2")] {
+        let badge = put(BADGE, "b", json!({field: name}));
+        assert_eq!(r.refused(&r.token, "root", json!([badge])).await.0, ["P0402"], "{field}: {name}");
+    }
+    r.apply("root", json!([put(BADGE, "b", json!({}))])).await;
+}
+
+async fn what_an_older_store_refers_to_holds_up_nobody<S: Store>(mut r: Rig<S>) {
+    badges(&r).await;
+    let (bob, carol) = (person(&r.tokens, "bob", "never"), person(&r.tokens, "carol", "never"));
+    served(&r).await;
+    let (bobs, carols) = (r.row("root", "actor", "bob").await, r.row("root", "actor", "carol").await);
+    let granted = grants(&r, &bobs).await.remove(0);
+    let (kept, free, other) = (signs_in(&r, "s1", "bob").await, signs_in(&r, "s2", "bob").await, signs_in(&r, "s3", "carol").await);
+    for (name, field, to) in [("b1", "toactor", &bobs), ("b2", "togrant", &granted), ("b3", "tosignin", &kept)] {
+        refers(&r, BADGE, name, field, to, &[]).await;
+    }
+    again(&mut r).await;
+    served(&r).await;
+
+    for t in [&bob, &carol] {
+        remove_token(&r.tokens, t).expect("removed");
+    }
+    served(&r).await;
+    for gone in [&carols, &other, &free] {
+        assert_eq!(stands(&r, gone).await.0, State::Retired, "{}", gone.name);
+    }
+    for stays in [&bobs, &granted, &kept] {
+        assert_eq!(stands(&r, stays).await.0, State::Live, "{}", stays.name);
+    }
+    let rd = r.reader().await;
+    let c = Catalog::open(&rd).expect("the catalog");
+    let now = c.get(bobs.id).expect("a read").expect("the actor");
+    let lines = Catalog::values(&c.kind_of(&now).expect("its kind").1, &now).into_iter().find(|(_, name, _)| name == "lines").expect("its lines").2;
+    assert_eq!(lines, Value::Map(Default::default()), "a line of who has none");
+    let at = rd.point().index;
+    drop(rd);
+    for _ in 0..5 {
+        r.admission.admit(&r.token).await.expect("ann");
+    }
+    assert_eq!(r.reader().await.point().index, at, "what cannot end is written about again and again");
+    assert_eq!(r.admission.admit(&bob).await.expect_err("a token that is gone").0, 401);
+    again(&mut r).await;
+
+    // Another bob waits for the name, and dave for nothing.
+    person(&r.tokens, "bob", "never");
+    person(&r.tokens, "dave", "never");
+    served(&r).await;
+    let dave = r.row("root", "actor", "dave").await;
+    assert_eq!((grants(&r, &dave).await.len(), r.row("root", "actor", "bob").await.id), (1, bobs.id));
+    let end = |name: &str| json!({"op": "delete", "kind": BADGE, "name": name});
+    r.apply("root", json!([end("b1"), end("b2"), end("b3")])).await;
+    served(&r).await;
+    for gone in [&bobs, &granted, &kept] {
+        assert_eq!(stands(&r, gone).await.0, State::Retired, "{}", gone.name);
+    }
+    let bob = r.row("root", "actor", "bob").await;
+    assert!(bob.id != bobs.id && grants(&r, &bob).await.len() == 1);
+}
+
+/// `ngd token add` takes any name, that of one of the store's own actors too.
+async fn a_name_that_is_taken_holds_up_nobody<S: Store>(r: Rig<S>) {
+    person(&r.tokens, "release", "never");
+    person(&r.tokens, "dave", "never");
+    served(&r).await;
+    let dave = r.row("root", "actor", "dave").await;
+    assert_eq!(grants(&r, &dave).await.len(), 1);
+}
+
+/// The one exception to ADR 0004's rule: `sign-in` ends a sign-in that a person's admit wrote. It
+/// makes and changes none, and no other controller ends one.
+async fn one_controller_ends_a_sign_in<S: Store>(r: Rig<S>) {
+    let row = signs_in(&r, "s1", "ann").await;
+    let ann = r.row("root", "actor", "ann").await;
+    let as_code = async |controller: &str, target: &Row, change: DecisionRow| {
+        let d = about(&r, controller, target, vec![change]).await;
+        r.admission.decide(&d).await.map_or_else(|e| e.code, |_| "written")
+    };
+    let end = |row: &Row| DecisionRow::End { id: row.id, prev: row.rev };
+    let fields = |j: Json| j.as_object().expect("fields").clone();
+    let change = DecisionRow::Update { id: row.id, prev: row.rev, fields: fields(json!({"ends": "9"})) };
+    let make = DecisionRow::Insert { id: Id([7; 16]), kind: "sign_in".into(), name: "s2".into(), about: None, fields: fields(json!({"person": "ann", "code": "c", "made": "0", "ends": "9"})) };
+    assert_eq!(as_code("sign-in", &row, change).await, "P0205");
+    assert_eq!(as_code("sign-in", &row, make).await, "P0203");
+    assert_eq!(as_code("sign-in", &ann, end(&ann)).await, "P0205");
+    assert_eq!(as_code("certificates", &row, end(&row)).await, "P0205");
+    assert_eq!(as_code("sign-in", &row, end(&row)).await, "written");
+    let last = r.reader().await.get(row.id).expect("a read").expect("the row");
+    let by = r.row("root", "actor", "controller:sign-in").await;
+    assert_eq!((last.state, last.writer), (State::Retired, by.id));
+}
+
+/// A store that will not take an enrollment, for as long as it is told so.
+#[derive(Default)]
+struct Refuses {
+    inner: MemStore,
+    how: Mutex<Option<Result<Verdict, StoreError>>>,
+    asked: AtomicUsize,
+}
+
+impl Store for Refuses {
+    type Reader = <MemStore as Store>::Reader;
+
+    async fn commit(&self, mut p: Proposal) -> Result<Committed, StoreError> {
+        let how = self.how.lock().expect("a lock").clone();
+        let enrolls = if let Body::Decision { reason, .. } = &p.body { reason == "enrol" } else { false };
+        let Some(how) = how.filter(|_| enrolls) else { return self.inner.commit(p).await };
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        // A refused entry takes an index and changes nothing, as one from an old state does.
+        p.base = Some(Index(0));
+        let verdict = how?;
+        Ok(Committed { verdict, ..self.inner.commit(p).await? })
+    }
+
+    async fn read_latest(&self, b: Budget) -> Result<Self::Reader, StoreError> {
+        self.inner.read_latest(b).await
+    }
+
+    async fn read_at(&self, at: Index, b: Budget) -> Result<Self::Reader, StoreError> {
+        self.inner.read_at(at, b).await
+    }
+
+    fn now(&self) -> (i64, i64) {
+        self.inner.now()
+    }
+
+    fn term(&self) -> Result<u64, StoreError> {
+        self.inner.term()
+    }
+}
+
+/// An enrollment that the store does not take fails no request and no start. It is tried again when
+/// the store has moved, by itself when the store did not answer, and not at each request.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_enrollment_that_is_not_written_fails_nobody() {
+    let mut r = rig(Arc::new(Refuses::default()), &folder("people-refuses"), seed_of(&seed_file())).await;
+    let say = |how| *r.store.how.lock().expect("a lock") = how;
+    let there = async |r: &Rig<Refuses>, name: &str| {
+        let rd = r.reader().await;
+        let c = Catalog::open(&rd).expect("the catalog");
+        let k = c.kind_row(c.root, "actor").expect("a read").expect("the kind");
+        c.find(c.root, k.id, name).expect("a read").is_some()
+    };
+    say(Some(Ok(Verdict::FailedHeld)));
+    let bob = person(&r.tokens, "bob", "never");
+    for wait in [0, 0, 0, 1100, 0, 0] {
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+        r.admission.admit(&r.token).await.expect("ann has done nothing");
+    }
+    assert_eq!(r.store.asked.swap(0, Ordering::Relaxed), 1, "the same entry was sent again to a store that has not moved");
+    // Nothing is given by an enrollment that did not happen.
+    r.admission.admit(&bob).await.expect("a token of the file");
+    let asks = json!({"tenant": "root", "changeset": {"changes": []}}).to_string();
+    assert_eq!(r.admission.plan(&bob, asks.as_bytes()).await.0, 403);
+    r.apply("root", json!([put("tenant", "a", json!({}))])).await;
+    r.admission.admit(&r.token).await.expect("ann");
+    assert_eq!(r.store.asked.swap(0, Ordering::Relaxed), 1);
+    say(None);
+    r.apply("root", json!([put("tenant", "b", json!({}))])).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    r.admission.admit(&r.token).await.expect("ann");
+    assert!(there(&r, "bob").await);
+
+    say(Some(Err(StoreError::Busy)));
+    person(&r.tokens, "dave", "never");
+    let auth = Arc::new(Auth::open(&r.tokens).expect("the token file"));
+    let opened = Admission::open_with(Arc::clone(&r.store), Arc::clone(&auth), seed_of(&seed_file())).await.expect("a start");
+    let look = tokio::spawn(opened.clone().keep_enrolled());
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!there(&r, "dave").await);
+    say(None);
+    let since = Instant::now();
+    while !there(&r, "dave").await {
+        assert!(since.elapsed() < Duration::from_secs(10), "nothing tried it again");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    look.abort();
+    r.admission = opened;
+}

@@ -1,6 +1,6 @@
 //! The admission turn: a changeset evaluated into a proposal at one read point and committed;
 //! a plan as the same with no commit; an approval as an evaluation kept for later; request IDs;
-//! the bootstrap and finalize entries; enrolment; controllers' decisions; and changes of secrets,
+//! the bootstrap and finalize entries; enrollment; controllers' decisions; and changes of secrets,
 //! by the names of their fields and never a value (`secrets.rs`).
 //!
 //! A write takes the request's bearer token, never an actor: the token is checked against the
@@ -44,7 +44,7 @@ use enrol::tombstone;
 use eval::{Changeset, Evaluation, Ids, Who};
 use ledger::{Ledger, Seen, always_admitted, budget_field, spent};
 use hands::Hands;
-use ng_authz::{Actor, Auth, Catalog, MAX_TENANT_DEPTH, Place, Queue, Reads, Reply, Sight, hidden, id_text, ix, parse_id, refusal};
+use ng_authz::{Actor, Auth, Catalog, MAX_TENANT_DEPTH, Place, Queue, Reads, Reply, Sight, Standing, hidden, id_text, ix, parse_id, refusal};
 use ng_kinds::{Seed, Value, insert_fields};
 use ng_model::{Body, Budget, Caller as ReadCaller, Committed, Fields, Gen, Hash, Id, Index, Op, Page, Proposal, Request, RowOp, State, Verdict};
 use ng_storeapi::{Reader, Store, StoreError};
@@ -65,7 +65,7 @@ const BUDGET: Budget = Budget { caller: ReadCaller::System, millis: 5000 };
 /// How many times a turn evaluates again after the store moved under it.
 const TRIES: usize = 5;
 /// How many writes of one actor wait for a turn. One more is refused at once. A controller and
-/// enrolment have no such limit: they are the platform's own, and each waits in its own place.
+/// enrollment have no such limit: they are the platform's own, and each waits in its own place.
 const WAITING: usize = 4;
 /// How many writes of one actor are in hand, from its token's check to its answer: those that
 /// wait and the one in its turn. Each may hold a body of 8 MiB.
@@ -129,12 +129,29 @@ struct Input {
     for_person: Option<String>,
 }
 
-/// When enrolment last ran: the credential file's generation, and, while a line waits for its
-/// tenant, the index it was tried at.
+/// How often the platform looks by itself whether the credential file has changed or a line of it
+/// has run out, and how long an enrollment that was not written waits for its next try.
+const LOOK: Duration = Duration::from_secs(1);
+
+/// How the last enrollment ended.
 #[derive(Default)]
 struct Enrolled {
-    generation: u64,
-    waiting: Option<Index>,
+    /// The credential file as it stood. None: there was no enrollment yet.
+    file: Option<Standing>,
+    /// While a line waits for its tenant, what is over for the end of what refers to it, or an
+    /// entry was not written: the store's last change it was tried at.
+    tried: Option<Index>,
+    /// When its entry was not written.
+    failed: Option<Instant>,
+    /// What was said then, so that it is said once.
+    said: Vec<String>,
+}
+
+/// A code that a gateway's sign-in page shows, to be let in. It lets a browser in until it is used,
+/// so no log is to have it: this has no `Debug`.
+pub struct SignInAsk {
+    pub code: String,
+    pub request_id: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -273,9 +290,11 @@ fn content(mode: Mode, input: &Input) -> Hash {
 impl Admission {
     /// Opens admission on a store with this release's seed: writes the bootstrap entry of an empty
     /// store, or brings an older one to this release in one finalize entry (ADR 0020), then
-    /// enrols the credential file's lines. A store this release may not serve is refused with a
-    /// code, and nothing is written. `auth` is the server's credentials, the one `Auth` both
-    /// admission and the reads (`Admission::reads`) check tokens against.
+    /// enrolls the credential file's lines. A store this release may not serve is refused with a
+    /// code, and nothing is written. An enrollment that the store refuses is told in the log and does
+    /// not keep the server from starting: nothing is given by one that did not happen. `auth` is the
+    /// server's credentials, the one `Auth` both admission and the reads (`Admission::reads`) check
+    /// tokens against.
     pub async fn open<S: Store>(store: Arc<S>, auth: Arc<Auth>) -> Result<Admission, String> {
         Admission::open_with(store, auth, ng_kinds::seed()?).await
     }
@@ -300,7 +319,7 @@ impl Admission {
             }),
         };
         a.carry_forward().await?;
-        a.enrol().await.map_err(|(_, j)| format!("enrolment: {j}"))?;
+        a.enrol().await.map_err(|(_, j)| format!("enrollment: {j}"))?;
         Ok(a)
     }
 
@@ -412,63 +431,100 @@ impl Admission {
         self.enrol().await
     }
 
-    /// Enrols the credential file's lines when the file changed since the last enrolment, or
-    /// when a line waited for its tenant and the store has moved since. Cheap when neither: the
-    /// API calls it at every request, before the request's own read or turn.
+    /// Enrolls the credential file's lines when the file changed or a line of it ran out since the
+    /// last enrollment, or when something waited for the store to move and it has. Cheap when
+    /// neither: the API calls it at every request, before the request's own read or turn.
     ///
-    /// One request enrols for all that wait. It looks first without a turn, and takes one only
+    /// One request enrolls for all that wait. It looks first without a turn, and takes one only
     /// when there is something to write: a line that waits for its tenant while others write
     /// would else cost each request a turn.
+    ///
+    /// An entry that is not written is said in the log and tried again, and is no error: each
+    /// request's own right rests on the file, the line's binding and the grant (`ng-authz`). Only a
+    /// store that cannot be read is one.
     pub async fn enrol(&self) -> Result<(), Reply> {
         if self.settled(None) {
             return Ok(());
         }
         let _alone = self.inner.enrolling.lock().await;
         let mut turn = None;
+        let mut last = None;
         for _ in 0..=2 * TRIES {
             let looks = turn.is_none();
             let found = self.evaluate(|r, (ms, _)| {
-                let at = r.point().index;
+                let at = r.point().change;
                 if looks && self.settled(Some(at)) {
                     return Ok(None);
                 }
-                let (generation, lines) = self.inner.auth.lines();
-                Ok(Some((at, generation, enrol::next(&Catalog::open(r)?, &lines, ms)?)))
+                let (file, lines) = self.inner.auth.lines();
+                Ok(Some((at, file, enrol::next(&Catalog::open(r)?, &lines, ms)?)))
             });
             let Some(found) = found.await.map_err(|e| store_fault(&e))? else { continue };
-            let Some((at, generation, next)) = found.map_err(|e| ng_authz::fault(&e))? else { return Ok(()) };
+            let Some((at, file, next)) = found.map_err(|e| ng_authz::fault(&e))? else { return Ok(()) };
             let Some(p) = next.proposal else {
-                // Said once a pass settles, so each enrolment says it once.
-                for n in &next.notes {
-                    eprintln!("{n}");
-                }
-                let mut st = self.inner.enrolled.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                st.generation = generation;
-                st.waiting = next.waiting.then_some(at);
+                self.enrolled(file, next.waiting.then_some(at), None, next.notes);
                 return Ok(());
             };
             if turn.is_none() {
                 // What it writes is found again in the turn, at the turn's read point.
-                turn = Some(self.inner.writes.turn(&own("enroll"), None).await.map_err(|_| fault("enrolment has no turn"))?);
+                turn = Some(self.inner.writes.turn(&own("enroll"), None).await.map_err(|_| fault("enrollment has no turn"))?);
                 continue;
             }
-            let c = self.inner.engine.commit(p).await.map_err(|e| store_fault(&e))?;
-            match c.verdict {
-                Verdict::Applied | Verdict::FailedStale | Verdict::FailedName => continue,
-                Verdict::Replayed | Verdict::FailedRequest | Verdict::FailedPrev | Verdict::FailedIdentity | Verdict::FailedHeld => {
-                    return Err(fault(&format!("enrolment: {:?}", c.verdict)));
+            match self.inner.engine.commit(p).await {
+                Ok(c) if matches!(c.verdict, Verdict::Applied | Verdict::FailedStale) => last = Some((file, at)),
+                Ok(c) => {
+                    self.not_enrolled(file, at, &format!("the store refused its entry: {:?}", c.verdict));
+                    return Ok(());
+                }
+                // It may do so at the same change of the store.
+                Err(e) => {
+                    self.not_enrolled(file, Index(0), &format!("the store did not take its entry: {e:?}"));
+                    return Ok(());
                 }
             }
         }
-        Err(fault("enrolment did not settle"))
+        if let Some((file, at)) = last {
+            self.not_enrolled(file, at, "it did not settle");
+        }
+        Ok(())
     }
 
-    /// Whether every line of the credential file as it is now is enrolled, or waits for a tenant
-    /// that the last enrolment did not find at the index given.
+    fn not_enrolled(&self, file: Standing, at: Index, why: &str) {
+        let said = format!("enrollment: {why}. What the credential file changed is not in the store yet, and is tried again; no right rests on it");
+        self.enrolled(file, Some(at), Some(Instant::now()), vec![said]);
+    }
+
+    fn enrolled(&self, file: Standing, tried: Option<Index>, failed: Option<Instant>, said: Vec<String>) {
+        let mut st = self.inner.enrolled.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for new in said.iter().filter(|n| !st.said.contains(n)) {
+            eprintln!("{new}");
+        }
+        *st = Enrolled { file: Some(file), tried, failed, said };
+    }
+
+    /// Whether the credential file as it stands now is enrolled, but for what the last enrollment
+    /// could not do at this change of the store, or a moment ago.
     fn settled(&self, at: Option<Index>) -> bool {
-        let (generation, _) = self.inner.auth.lines();
+        let file = self.inner.auth.standing();
         let st = self.inner.enrolled.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        st.generation == generation && (st.waiting.is_none() || st.waiting == at)
+        st.file == Some(file) && (st.tried.is_none() || st.tried == at || st.failed.is_some_and(|t| t.elapsed() < LOOK))
+    }
+
+    /// Enrolls by itself, with nobody asking anything: a right that has ended takes the sign-ins
+    /// that rest on it with it. At rest it costs one look at the file's stamp each second, and reads
+    /// no store: what waits for the store to move waits for a request, which is what moves it.
+    pub async fn keep_enrolled(self) {
+        loop {
+            tokio::time::sleep(LOOK).await;
+            let due = {
+                let file = self.inner.auth.standing();
+                let st = self.inner.enrolled.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                st.file != Some(file) || st.failed.is_some()
+            };
+            if due && let Err((_, e)) = self.enrol().await {
+                eprintln!("enrollment: {e}");
+            }
+        }
     }
 
     /// Takes one of an actor's places for a write in hand, before the request's body is read.
@@ -498,6 +554,15 @@ impl Admission {
             Ok(input) => self.turn(mode, &who, input, None).await,
             Err(e) => bad(&format!("the request body: {e}")),
         }
+    }
+
+    /// Lets in the browser that shows a code, as the person whose token this is; or, for a plan, says
+    /// what that would do. Declared, not built (P0525).
+    pub async fn admit_sign_in(&self, token: &str, _ask: &SignInAsk, _plan: bool) -> Reply {
+        if self.inner.auth.check(token).is_none() {
+            return unknown_token();
+        }
+        refusal(501, "P0525", "a sign-in by a code is declared, not built")
     }
 
     /// Makes a version of a secret and moves what reads it, moves it alone, or destroys a version;

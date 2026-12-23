@@ -1,14 +1,13 @@
 //! controller:outcomes: what `ng_decide::outcomes` is given, and the rows of what it answers. A
 //! revision's row is made here and not by admission, so a changeset writes only what it declares.
 
-use crate::instances::{current as executions, phase};
+use crate::instances::{phase, ready_since};
 use crate::{Answer, Clock, Controller, Decision, DecisionRow, Now, Seen, Until, View, fit, id_text};
 use ng_admission::rev_text;
 use ng_decide::copies::runs;
 use ng_decide::instances::Phase;
 use ng_decide::outcomes::{self, Answer as Decided, Instance, Phase as Is, Revision, Row, State, Verdict};
 use ng_model::Read;
-use ng_nodeproto::v1::{Phase as Doing, Readiness};
 use serde_json::{Map, json};
 
 pub(crate) struct Outcomes;
@@ -41,16 +40,12 @@ fn revisions(v: &View<'_>) -> Vec<Revision> {
     out
 }
 
-fn instance(v: &View<'_>, now: Now) -> Option<Instance> {
+fn instance(v: &View<'_>) -> Option<Instance> {
     let p = v.its("placement").next();
     let Some(i) = v.its("instance").next() else {
         return p.map(|p| Instance { node: p.text("node").to_owned(), generation: p.int("generation"), phase: Is::Stopped, current: false, ready_since: None, quiet: false });
     };
     let said = v.said(i.id);
-    let ready = said.into_iter().flat_map(|s| executions(s, i)).filter_map(|e| match &e.phase {
-        Doing::Running { readiness: Readiness::Ready { for_ms }, .. } => Some(now.running.saturating_sub(i64::try_from(*for_ms).unwrap_or(i64::MAX))),
-        Doing::Running { readiness: Readiness::NotReady { .. }, .. } | Doing::Fetching | Doing::Starting | Doing::Stopping | Doing::Ended | Doing::Failed(_) => None,
-    });
     Some(Instance {
         node: i.text("node").to_owned(),
         generation: i.int("generation"),
@@ -62,7 +57,7 @@ fn instance(v: &View<'_>, now: Now) -> Option<Instance> {
             Phase::Held => Is::Held,
         },
         current: p.is_some_and(|p| runs(&fit::placed(v, p), &fit::declared(v, p))),
-        ready_since: ready.min(),
+        ready_since: said.and_then(|s| ready_since(s, i)),
         quiet: said.is_none(),
     })
 }
@@ -113,7 +108,7 @@ impl Controller for Outcomes {
             live: w.live(),
             held: w.text("hold") == "recovering",
             revisions: revisions(v),
-            instance: instance(v, now),
+            instance: instance(v),
             // What is said of another revision says nothing of this one.
             open: v
                 .its("diagnosis")

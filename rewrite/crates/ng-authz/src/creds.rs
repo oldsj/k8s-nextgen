@@ -17,15 +17,15 @@
 //! has one for the same person takes that line's agent actor.
 //!
 //! The server reads the file again whenever it changes, so a token added or removed while it
-//! runs takes effect at its next request; enrolment (`ng-admission`) makes the actors and
-//! grants the lines describe.
+//! runs takes effect at its next request, and it looks once a second with nobody asking; enrollment
+//! (`ng-admission`) makes the actors and grants the lines describe.
 //!
 //! A file that is missing or does not parse admits no token until it reads again, and the
 //! server prints why when it finds it so: when the file goes, and at each changed file that
-//! still does not parse. The last lines read are kept for enrolment meanwhile, so a slip in the
+//! still does not parse. The last lines read are kept for enrollment meanwhile, so a slip in the
 //! file retires no actor and no grant.
 //!
-//! Each line has a key, derived from its token's SHA-256 and not the hash itself. Enrolment
+//! Each line has a key, derived from its token's SHA-256 and not the hash itself. Enrollment
 //! binds a line's key to the tenant its path named when the line was first enrolled, and a token
 //! reaches only the tenant its line is bound to: a line whose tenant was deleted is dead, even
 //! when a new tenant is made at the same path.
@@ -66,7 +66,11 @@ impl Credential {
     }
 
     fn in_force(&self) -> bool {
-        !self.expires.is_some_and(|e| e <= now_secs())
+        self.in_force_at(now_secs())
+    }
+
+    fn in_force_at(&self, now: i64) -> bool {
+        self.expires.is_none_or(|e| e > now)
     }
 
     fn held(&self) -> Held {
@@ -74,7 +78,7 @@ impl Credential {
     }
 }
 
-/// A line as enrolment reads it: whose it is, the role and tenant it holds, whether it has
+/// A line as enrollment reads it: whose it is, the role and tenant it holds, whether it has
 /// expired, and its key. It carries no token and no hash.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
@@ -86,6 +90,14 @@ pub struct Line {
     pub expired: bool,
     /// The agent the line is a token of, acting for the person; the line's role is the agent's.
     pub agent: Option<Agent>,
+}
+
+/// What an enrollment rests on: the file as it was last read, and the first end of a line in force.
+/// It is another once the file was read again or a line has run out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Standing {
+    generation: u64,
+    ends: Option<i64>,
 }
 
 fn hash(token: &str) -> String {
@@ -339,12 +351,19 @@ impl Auth {
         }
     }
 
-    /// The file's lines, and a number that moves each time the file is read again. While the
-    /// file does not read, the last lines read and their number stay, so enrolment changes
-    /// nothing; no token is admitted meanwhile.
-    pub fn lines(&self) -> (u64, Vec<Line>) {
+    /// How the file stands now, with one look at its stamp and no copy of a line.
+    pub fn standing(&self) -> Standing {
+        let _ = self.reload();
+        standing(&self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner), now_secs())
+    }
+
+    /// The file's lines, and how it stood when they were read. While the file does not read, the
+    /// last lines read stay, so enrollment changes nothing but for a line that runs out; no token
+    /// is admitted meanwhile.
+    pub fn lines(&self) -> (Standing, Vec<Line>) {
         let _ = self.reload();
         let st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = now_secs();
         let mut out: Vec<Line> = st
             .by_hash
             .values()
@@ -354,12 +373,12 @@ impl Auth {
                 person: c.person.clone(),
                 role: c.role,
                 tenant: c.tenant.clone(),
-                expired: !c.in_force(),
+                expired: !c.in_force_at(now),
                 agent: c.agent.clone(),
             })
             .collect();
         out.sort_by(|a, b| (&a.person, &a.tenant, a.role.name(), a.key).cmp(&(&b.person, &b.tenant, b.role.name(), b.key)));
-        (st.generation, out)
+        (standing(&st, now), out)
     }
 
     /// The actor a bearer token is, or None for a token that is unknown or has expired, and
@@ -391,6 +410,10 @@ impl Auth {
         }
         in_force(&self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner), actor)
     }
+}
+
+fn standing(st: &Loaded, now: i64) -> Standing {
+    Standing { generation: st.generation, ends: st.by_hash.values().filter_map(|c| c.expires).filter(|e| *e > now).min() }
 }
 
 fn in_force(st: &Loaded, actor: Id) -> Vec<Held> {

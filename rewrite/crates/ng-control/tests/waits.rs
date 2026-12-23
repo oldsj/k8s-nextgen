@@ -8,10 +8,12 @@ use ng_control::{Answer, Asked, Clock, Clocks, Control, Controller, Decision, De
 use ng_kinds::{Seed, parse_seed};
 use ng_memstore::MemStore;
 use ng_model::{Budget, Caller, Committed, Gen, Id, Index, Page, Proposal, Row};
-use ng_nodeproto::v1::{ExecId, ExecState, MemoryUse, Phase, Readiness, Report, SessionNo};
+use ng_nodeproto::bounded::Bytes;
+use ng_nodeproto::v1::{Answers, End, ExecId, ExecState, Exit, MemoryUse, Phase, PortState, Readiness, Report, SessionNo};
 use ng_storeapi::{Reader, Store, StoreError};
 use serde_json::{Map, Value as Json, json};
 use std::collections::{BTreeMap, VecDeque};
+use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
@@ -640,4 +642,63 @@ async fn not_heard_yet_and_silent_are_two_answers() {
     let after = instance().await.expect("it is there");
     assert_eq!((after.id, after.rev), (placed.id, placed.rev), "nothing was decided about it");
     running.abort();
+}
+
+/// The first report of something comes late, and a later one that comes at once dates it 4 s earlier.
+/// Whoever waits 5 s from it knows only the date it was asked with. An audit sets each wait anew by
+/// what is said then, so the one audit here comes between the two times: it finds a cause that
+/// nobody was asked for, unless the date stays.
+async fn a_later_report_dates_nothing_earlier(controller: &str, shorter_by: u32, ready: bool) {
+    let r = rig(&format!("dates-{controller}"), volumes()).await;
+    r.apply(json!([put("workload", "w", json!({"image": "a.example/w:1", "ports": [{"port": 80}]}))])).await;
+    let one = r.row("node", "one").await.id;
+    let clocks = Clocks { shorter_by, audit_every: Duration::from_millis(2500) };
+    let control = Control::new(Arc::clone(&r.store), r.admission.clone(), ng_control::controllers(), clocks).await.expect("the runtime");
+    let r = Rig { control, ..r };
+    let running = tokio::spawn(r.control.clone().run());
+    r.hears(one, Vec::new());
+    r.asked().await;
+    let instance = r.rows("instance").await.pop().expect("it is placed").id;
+    let silent = || Readiness::NotReady { ports: vec![PortState { port: NonZeroU16::new(80).expect("a port"), answers: Answers::Nowhere }] };
+    let hears = |exec, for_ms| {
+        let readiness = if ready { Readiness::Ready { for_ms } } else { silent() };
+        let phase = Phase::Running { readiness, memory: MemoryUse { used: 1, peak: 1, killed: 0 } };
+        r.hears(one, vec![ExecState { id: exec, instance, generation: 1, image: None, for_ms, phase }]);
+        r.control.matches(one, SESSION, Index(u64::MAX));
+    };
+    let [before, now] = [8, 9].map(|n| ExecId(Id([n; 16])));
+    hears(now, 0);
+    // Its node ran it once before, so there is a failure to forget.
+    let last_output = Bytes::new(Vec::new()).expect("none is within the limit");
+    let end = End { id: before, instance, generation: 1, exit: Exit::Code(1), ended_at_ms: 0, ran_ms: 1, was_ready: false, out_of_memory: false, process_limit: false, memory_peak: 0, last_output, not_kept: 0 };
+    r.control.ended(one, &[end]);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    hears(now, 4200);
+    let figures = async || {
+        let s = r.control.standing().await.expect("the figures");
+        let of = s.controllers.iter().find(|c| c.name == controller).expect("the controller").written;
+        (s.audits, of, s.controllers.iter().map(|c| c.missed).sum::<u64>())
+    };
+    let (audits, written, _) = figures().await;
+    tokio::time::sleep(Duration::from_millis(6000)).await;
+    let after = figures().await;
+    assert!(audits == 0 && after.0 > 0 && after.1 > written, "{controller} was to write once its time had come: {written}, {after:?}");
+    assert_eq!(after.2, 0, "an audit found what {controller} was not asked for");
+    running.abort();
+}
+
+/// Each with what divides the time it waits for, so that it is 5 s.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_later_report_forgets_no_failure_earlier() {
+    a_later_report_dates_nothing_earlier("instances", 120, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_later_report_decides_no_outcome_earlier() {
+    a_later_report_dates_nothing_earlier("outcomes", 2, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_later_report_opens_no_diagnosis_earlier() {
+    a_later_report_dates_nothing_earlier("diagnoses", 2, false).await;
 }

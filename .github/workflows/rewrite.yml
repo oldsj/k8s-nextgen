@@ -174,3 +174,4 @@ jobs:
       - run: sudo rewrite/scripts/node/net.sh "$RUNNER_TEMP/bin"
       # Not as many instances as this machine takes: that is a run by hand.
       - run: sudo MOST=24 rewrite/scripts/node/secrets.sh "$RUNNER_TEMP/bin"
+      - run: sudo rewrite/scripts/node/values.sh "$RUNNER_TEMP/bin"

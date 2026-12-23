@@ -4,6 +4,7 @@
 
 pub mod codes;
 mod controller;
+pub mod image;
 mod kind;
 mod migrate;
 mod release;

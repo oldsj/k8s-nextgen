@@ -5,6 +5,7 @@
 
 mod calls;
 mod instances;
+mod secrets;
 mod volumes;
 
 use ng_control::{LeftOut, Look, Named, Seen};
@@ -12,6 +13,7 @@ use ng_crypto::sha256;
 use ng_model::{Hash, Id, Index};
 use ng_nodeproto::frame::encode;
 use ng_nodeproto::v1::{Item, ItemId, ToNode};
+use ng_secrets::Secrets;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -27,9 +29,10 @@ pub trait Area: Send + Sync {
     fn items(&self, on: &On<'_, '_>, root: &Seen) -> Result<Made, String>;
 }
 
-/// The areas made from the store alone. Each is a file here and a line in this list.
-pub fn areas() -> Vec<Box<dyn Area>> {
-    vec![Box::new(instances::Instances), Box::new(calls::Calls), Box::new(volumes::Volumes)]
+/// The areas of this crate. Each is a file here and a line in this list. The values of secrets are
+/// the one thing in them that the store does not hold.
+pub fn areas(values: Secrets) -> Vec<Box<dyn Area>> {
+    vec![Box::new(instances::Instances), Box::new(calls::Calls), Box::new(volumes::Volumes), Box::new(secrets::Values(values))]
 }
 
 /// The store at one point, as every part of a node's set reads it: an object that several rest on
@@ -78,6 +81,9 @@ pub struct Made {
     pub from: BTreeSet<Id>,
     /// What it would have read by its name, had it been there.
     pub waits: BTreeSet<Named>,
+    /// It lacks something that the store does not hold, so no change says when that is there. It is
+    /// made again with whatever changes next: the diagnosis that such a thing has ends with a change.
+    pub again: bool,
 }
 
 /// What a node's set has of one root, in one area.
@@ -88,6 +94,7 @@ struct Part {
     left_out: Vec<LeftOut>,
     from: BTreeSet<Id>,
     waits: BTreeSet<Named>,
+    again: bool,
 }
 
 /// A part, by its area's place in the list and its root.
@@ -108,7 +115,7 @@ pub(crate) struct Set {
 
 impl Part {
     fn read(area: &dyn Area, on: &On<'_, '_>, root: &Seen) -> Result<Part, String> {
-        let Made { items, mut left_out, from, waits } = area.items(on, root)?;
+        let Made { items, mut left_out, from, waits, again } = area.items(on, root)?;
         let (mut kept, mut hashes) = (Vec::new(), BTreeMap::new());
         for item in items {
             let id = item.id();
@@ -124,7 +131,7 @@ impl Part {
                 kept.push(item);
             }
         }
-        Ok(Part { items: kept, hashes, left_out, from, waits })
+        Ok(Part { items: kept, hashes, left_out, from, waits, again })
     }
 }
 
@@ -163,7 +170,7 @@ impl Set {
         };
         let on = On::new(look, Arc::clone(&self.delivers));
         let areas = Arc::clone(&self.areas);
-        let mut again = BTreeSet::new();
+        let mut again: BTreeSet<Of> = self.parts.iter().filter(|(_, part)| part.again).map(|(of, _)| *of).collect();
         for (id, kind) in &changes {
             let of: Vec<usize> = (0..areas.len()).filter(|n| areas[*n].root() == kind || areas[*n].kinds().contains(&kind.as_str())).collect();
             let Some(row) = (if of.is_empty() { None } else { on.object(*id)? }) else { continue };
@@ -213,9 +220,10 @@ impl Set {
         self.parts.values().flat_map(|p| &p.hashes).map(|(id, h)| (*id, *h)).collect()
     }
 
-    /// The items read since this was last asked.
+    /// The items read since this was last asked, each once: two instances may read one secret.
     pub fn take_items(&mut self) -> Vec<Item> {
-        self.parts.values_mut().flat_map(|p| std::mem::take(&mut p.items)).collect()
+        let all = self.parts.values_mut().flat_map(|p| std::mem::take(&mut p.items));
+        all.map(|item| (item.id(), item)).collect::<BTreeMap<_, _>>().into_values().collect()
     }
 
     pub fn left_out(&self) -> Vec<LeftOut> {
@@ -228,10 +236,12 @@ mod tests {
     use super::*;
     use ng_admission::Admission;
     use ng_authz::{Auth, add_token};
-    use ng_control::{Clocks, Control, Decision, DecisionRow, Watched, controllers};
+    use ng_control::{Clocks, Control, Decision, DecisionRow, Watched, controllers, meant};
+    use ng_crypto::{RootKey, SealKey};
     use ng_memstore::MemStore;
     use ng_model::Gen;
-    use ng_nodeproto::v1::{Call, Report, SessionNo};
+    use ng_nodeproto::bounded::UpTo;
+    use ng_nodeproto::v1::{Call, RegistryLogin, Report, SecretAt, SecretTo, SessionNo};
     use serde_json::{Map, Value as Json, json};
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -244,6 +254,7 @@ mod tests {
         admission: Admission,
         token: String,
         control: Control,
+        secrets: Secrets,
     }
 
     impl Drop for Rig {
@@ -274,13 +285,22 @@ mod tests {
             let admission = Admission::open(Arc::clone(&store), auth).await.expect("admission");
             let control = Control::new(store, admission.clone(), controllers(), Clocks::default()).await.expect("the runtime");
             tokio::spawn(control.clone().run());
-            Rig { folder, admission, token, control }
+            let key = SealKey::new(&RootKey::parse(&"5a".repeat(32)).expect("a root key")).expect("a key");
+            let secrets = Secrets::open(None, key).expect("values held in memory");
+            admission.keep_values(secrets.vault()).await.expect("the values");
+            Rig { folder, admission, token, control, secrets }
         }
 
         async fn apply(&self, changes: Json) {
             let body = json!({"tenant": "root", "changeset": {"changes": changes}}).to_string();
             let (status, answer) = self.admission.apply(&self.token, body.as_bytes()).await;
             assert_eq!(status, 200, "{body}: {answer}");
+        }
+
+        async fn secret(&self, name: &str, value: &str, request: u8) {
+            let body = json!({"tenant": "root", "name": name, "request_id": format!("00000000-0000-7000-8000-0000000000{request:02x}"), "set": {"password": value}}).to_string();
+            let (status, answer) = self.secrets.change(&self.admission, &self.token, body.as_bytes(), false).await;
+            assert_eq!(status, 200, "{answer}");
         }
 
         async fn write(&self, controller: &str, row: DecisionRow) {
@@ -297,12 +317,16 @@ mod tests {
         async fn node(&self, name: &str, offered: u64, delivers: Json) -> Id {
             self.apply(json!([{"op": "put", "kind": "node", "name": name, "fields": {"actor": name}}])).await;
             let given = fields(json!({"node": name, "arch": "arm64", "kernel": "k", "runtime": "r", "cpus": 4, "classes": ["sandbox"], "delivers": delivers,
-                "memory": {"offered": offered, "kept": 1 << 30}, "disk": {"used": 0, "free": 1}}));
+                "memory": {"offered": offered, "kept": 1 << 30}, "disk": {"used": 0, "free": 1}, "group": {"used": 0, "free": 100u64 << 30}}));
             let id = self.control.fresh().expect("an identity");
             self.write("sessions", DecisionRow::Insert { id, kind: "node_facts".into(), name: name.into(), about: None, fields: given }).await;
             let node = self.seen("node", name).await.id;
-            self.control.heard(node, Report { session: SESSION, seq: 1, applied: None, executions: Vec::new(), volumes: Vec::new(), gateways: Vec::new(), signed_out: Vec::new(), facts: None });
+            self.heard(node, SESSION);
             node
+        }
+
+        fn heard(&self, node: Id, session: SessionNo) {
+            self.control.heard(node, Report { session, seq: 1, applied: None, executions: Vec::new(), volumes: Vec::new(), gateways: Vec::new(), signed_out: Vec::new(), facts: None });
         }
 
         /// The instance of a workload, once it is placed.
@@ -318,7 +342,7 @@ mod tests {
         }
 
         async fn set(&self, node: Id) -> Set {
-            self.control.read(|look| Set::read(areas().into(), look, node)).await.expect("a set")
+            self.control.read(|look| Set::read(areas(self.secrets.clone()).into(), look, node)).await.expect("a set")
         }
     }
 
@@ -363,6 +387,114 @@ mod tests {
         assert!(follow(&mut first).await);
         assert_eq!(first.hashes().into_keys().collect::<Vec<_>>(), [ItemId::Instance(caller.id)]);
         assert!(first.left_out().iter().any(|l| l.item == call && l.why.contains("does not deliver")), "{:?}", first.left_out());
+    }
+
+    /// A name that is deleted and declared again is another object. Nothing that a placement copied
+    /// tells the two apart: a secret made again begins at version 1.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn what_is_made_again_under_its_name_is_another_object() {
+        let r = Rig::new("again").await;
+        let one = r.node("one", 2 << 30, json!(["secrets", "volumes"])).await;
+        let volume = json!({"op": "put", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "1Gi"}});
+        let page = || workload("page", json!({"mounts": [{"volume": "data", "path": "/data"}], "secrets": [{"secret": "1db", "field": "password", "path": "/run/secrets/password"}]}));
+        let placed = async |generation| {
+            for _ in 0..100 {
+                let now = r.control.read(|look| look.placed_on(one)).await.expect("a read").pop();
+                if let Some(p) = now.filter(|p| p.int("generation") == generation) {
+                    return p;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            panic!("there is no generation {generation}");
+        };
+        let named = async || (r.seen("volume", "data").await.id, r.seen("secret", "1db").await.id);
+        let means = |p: &Seen| meant(p, "volume", "data").zip(meant(p, "secret", "1db"));
+
+        r.secret("1db", "Zmlyc3Q=", 1).await;
+        r.apply(json!([volume, page()])).await;
+        let (old, first) = (named().await, placed(1).await);
+        assert_eq!(means(&first), Some(old));
+
+        r.control.gone(one, SESSION);
+        r.apply(json!([workload("page", json!({})), {"op": "delete", "kind": "volume", "name": "data"}, {"op": "delete", "kind": "secret", "name": "1db"}])).await;
+        r.secret("1db", "c2Vjb25k", 2).await;
+        r.apply(json!([volume, page()])).await;
+        let new = named().await;
+        assert!(old.0 != new.0 && old.1 != new.1);
+        // Until its node is heard, what runs there is what was placed.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(means(&placed(1).await), Some(old));
+
+        r.heard(one, SessionNo { count: 2, ..SESSION });
+        let second = placed(2).await;
+        assert_eq!(means(&second), Some(new));
+        for copy in ["mounts", "secrets", "secret_versions"] {
+            assert_eq!(first.value(copy), second.value(copy), "{copy}");
+        }
+    }
+
+    /// A value is sent to the node that runs what reads it and to no other, and a login only for an
+    /// image at its registry's address: also while the workload names another image already.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_value_goes_with_what_reads_it_and_a_login_to_its_own_host() {
+        let r = Rig::new("values").await;
+        let one = r.node("one", 2 << 30, json!(["secrets"])).await;
+        let two = r.node("two", 8 << 30, json!([])).await;
+        r.secret("db", "Zmlyc3Q=", 1).await;
+        r.secret("pull", "dG9rZW4=", 2).await;
+        let registry = |name: &str, address: &str| json!({"op": "put", "kind": "registry", "name": name, "fields": {"address": address, "user": "ann", "password": "pull", "field": "password"}});
+        let page = |image: &str, registry: &str| {
+            let secrets = json!([{"secret": "db", "field": "password", "path": "/run/secrets/db"}, {"secret": "db", "deliver": "environment"}]);
+            workload("page", json!({"image": image, "registry": registry, "secrets": secrets}))
+        };
+        r.apply(json!([registry("a", "a.example/team"), registry("b", "b.example"), page("a.example/team/page:1", "a"), workload("other", json!({}))])).await;
+        let i = r.instance("page").await;
+        assert_eq!((i.text("node"), r.instance("other").await.text("node")), ("one", "two"));
+        let (db, pull) = (r.seen("secret", "db").await.id, r.seen("secret", "pull").await.id);
+
+        let sent = |set: &mut Set| {
+            let (mut values, mut to, mut login) = (BTreeMap::new(), Vec::new(), None);
+            for item in set.take_items() {
+                if let Item::SecretVersion(s) = item {
+                    values.insert((s.secret, s.version), s.fields.iter().map(|f| (f.name.clone(), f.value.expose().to_vec())).collect::<Vec<_>>());
+                } else if let Item::Instance(i) = item {
+                    (to, login) = (i.secrets, i.login);
+                }
+            }
+            (values, to, login)
+        };
+        let field = |value: &str| vec![("password".to_owned(), value.as_bytes().to_vec())];
+        let mut set = r.set(one).await;
+        let (values, to, login) = sent(&mut set);
+        assert_eq!(values, BTreeMap::from([((db, 1), field("first")), ((pull, 1), field("token"))]));
+        let at = |to| SecretAt { secret: db, version: 1, field: Some("password".into()), to };
+        assert_eq!(to, [at(SecretTo::File { path: "/run/secrets/db".into(), mode: UpTo::new(0o400).expect("a mode"), owner: None }), at(SecretTo::Variable("password".into()))]);
+        let with = |version| Some(RegistryLogin { user: "ann".into(), secret: pull, version, field: "password".into() });
+        assert_eq!(login, with(1));
+        let other = r.set(two).await.hashes();
+        assert!(!other.is_empty() && other.keys().all(|id| matches!(id, ItemId::Instance(_))), "{other:?}");
+
+        // What runs gets a new password as it runs, and the one before is no more on the node.
+        r.secret("pull", "bmV3", 3).await;
+        let follow = async |set: &mut Set| r.control.read(|look| set.follow(look)).await.expect("a read");
+        assert!(follow(&mut set).await);
+        let (values, _, login) = sent(&mut set);
+        assert_eq!((values.get(&(pull, 2)), login, r.instance("page").await.int("generation")), (Some(&field("new")), with(2), 1));
+        assert!(!set.hashes().contains_key(&ItemId::SecretVersion { secret: pull, version: 1 }));
+
+        // Nothing is placed anew while the node is silent, and what it runs is of the old image.
+        r.control.gone(one, SESSION);
+        r.apply(json!([page("b.example/page:1", "b")])).await;
+        assert!(follow(&mut set).await);
+        assert_eq!(sent(&mut set).2, None);
+        assert!(!set.hashes().contains_key(&ItemId::SecretVersion { secret: pull, version: 2 }));
+
+        // A value that is lost costs what would start with it, and nothing that runs.
+        r.secrets.vault().remove(db, Some(1)).expect("removed");
+        let set = r.set(one).await;
+        assert_eq!(set.hashes().into_keys().collect::<Vec<_>>(), [ItemId::Instance(i.id)]);
+        let left: Vec<_> = set.left_out().into_iter().map(|l| (l.object, l.item)).collect();
+        assert_eq!(left, [(db, ItemId::SecretVersion { secret: db, version: 1 })]);
     }
 
     /// What is called may be declared after its caller runs, and nothing of the caller's changes

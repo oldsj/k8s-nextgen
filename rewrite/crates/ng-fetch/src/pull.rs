@@ -483,3 +483,26 @@ async fn exchange(
     }
     Err(Fault::internal("a request with no answer"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Reference;
+    use ng_kinds::image::covers;
+
+    /// The control plane decides which images a login is given for, and this program which host is asked.
+    #[test]
+    fn a_login_goes_to_the_host_it_was_declared_for() {
+        let hosts = ["docker.io", "a.example", "a.example:5000", "b.example", "b.example:1", "localhost", "team:5000", "team.x", "a_b.example"];
+        let named = [
+            "page", "team/page", "a.example", "team.x", "docker.io/page", "docker.io/team/page", "index.docker.io/team/page", "a.example/page", "a.example:5000/page",
+            "a.example:5000/x/y", "b.example/a.example/page", "localhost/page", "team:5000/page", "team.x/page", "team/a.example/page", "a_b.example/page",
+        ];
+        for repository in named {
+            let image: Reference = format!("{repository}:1").parse().expect(repository);
+            assert!(covers(&format!("{}/{}", image.registry(), image.repository()), repository), "{repository}: {image}");
+            for host in hosts {
+                assert_eq!(covers(host, repository), host == image.registry(), "{repository} at {host}: {image}");
+            }
+        }
+    }
+}

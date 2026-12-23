@@ -350,6 +350,15 @@ impl Control {
         }
     }
 
+    /// How long after a check of an outside system the next one is, as the controllers that act on
+    /// what it says declare it.
+    pub async fn check_every(&self, system: &str) -> Result<Duration, String> {
+        let declared = self.read(|look| look.declarations()).await?;
+        let period = declared.iter().flat_map(|d| &d.of.checks).filter(|c| c.system == system).map(|c| c.period_ms).min();
+        let ms = period.ok_or_else(|| format!("no controller declares a check of {system}"))?;
+        Ok(millis(self.0.times.of(i64::try_from(ms).unwrap_or(i64::MAX))))
+    }
+
     // ---- What a person asks. ----
 
     /// Every controller the store declares, in the order they are asked.

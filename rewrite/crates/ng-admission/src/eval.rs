@@ -10,7 +10,7 @@
 use crate::decide::SAID;
 use crate::ledger::Ledger;
 use crate::shapes::{self, Shapes};
-use crate::{canon, files, quota, secrets};
+use crate::{canon, files, quota, registry, secrets};
 use ng_authz::{Catalog, MAX_TENANT_DEPTH, Sight, id_text, rev_text};
 use ng_kinds::{CONTROLLER, KIND_KIND, KindDef, Room, Seed, Step, Value, Writer, Written, check_kind, codes, convert_value, display, encode, refs as ref_uses, valid_name};
 use ng_model::{Class, FieldId, Fields, Hash, Id, Obligation, Op, Page, Ref, RefSet, Row, RowOp, State};
@@ -477,7 +477,8 @@ pub(crate) fn evaluate(
                     declared.extend(files::refer(&def, &mut values)?.into_iter().map(|content| (name.to_owned(), content)));
                 }
                 if krow.tenant == c.root {
-                    let bad = secrets::record(&mut book, kind, &def, &mut values, cur.as_ref())?;
+                    let mut bad = if kind == registry::KIND { registry::check(&def, &values, cur.as_ref()) } else { Vec::new() };
+                    bad.extend(secrets::record(&mut book, kind, &def, &mut values, cur.as_ref())?);
                     if !bad.is_empty() {
                         for (code, field, msg) in bad {
                             cx.reject(code, kind, name, Some(&field), msg);
@@ -708,6 +709,7 @@ pub(crate) fn evaluate(
         Some(planned) => secrets::follow(&mut book, planned, actor, &mut held, &mut cx.rejections)?,
         None => Vec::new(),
     };
+    logins(&mut cx, &items)?;
     holding(&mut cx, &items, who.sight)?;
     overcommit(&mut cx, &items);
     alone(&mut cx, &items, &refsets, &deleted)?;
@@ -1028,6 +1030,25 @@ fn holding(cx: &mut Ctx<'_, '_>, items: &[Item], sight: &Sight) -> Result<(), St
         if !found.is_empty() {
             let msg = format!("it holds at least {}. Delete what it holds first; what a controller wrote there goes with what it was written for", found.join(", "));
             cx.reject("P0410", &it.kind, &it.name, None, msg);
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a workload that names a registry its image is not at. The registry may be one that this
+/// changeset makes.
+fn logins(cx: &mut Ctx<'_, '_>, items: &[Item]) -> Result<(), String> {
+    let c = cx.c;
+    let of = |it: &&Item, kind: &str| it.krow.tenant == c.root && it.kind == kind;
+    let made = |name: &str| {
+        let it = items.iter().filter(|it| of(it, registry::KIND)).find(|it| it.name == name)?;
+        let Action::Insert { values } = &it.action else { return None };
+        if let Some(Value::Str(s)) = files::value(&it.def, values, "address") { Some(s.clone()) } else { None }
+    };
+    for it in items.iter().filter(|it| of(it, "workload")) {
+        let (Action::Insert { values } | Action::Update { values, .. }) = &it.action else { continue };
+        if let Some((code, field, why)) = registry::covered(c, cx.tenant, &it.def, values, made)? {
+            cx.reject(code, &it.kind, &it.name, Some(&field), why);
         }
     }
     Ok(())

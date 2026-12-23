@@ -1,0 +1,49 @@
+{
+  "case": "registry-login-for-its-own-images",
+  "invariant": "A workload may name a registry only for an image at or below its address, which never changes (P0108, P0104), so no login is led to another host. Who writes the workload need not be who wrote the registry, but the registry reads only a secret of its own writer (P0407). A new password moves the registry and no workload.",
+  "tags": ["secrets", "tenants", "writers", "adr"],
+  "follows": "ADR 0029, 'A tenant's right to a private registry is an object': 'only for images at or below the address'",
+  "known_failure": "the first build has no kind registry; its nodes ask every registry with no login",
+  "tenants": ["a", "b"],
+  "setup": [
+    {"token": {"name": "alice", "tenant": "{t:a}", "role": "admin"}},
+    {"token": {"name": "bob", "tenant": "{t:a}", "role": "admin"}},
+    {"as": "alice", "method": "POST", "path": "/v1/secret/apply", "body": {"tenant": "{t:a}", "name": "pull", "request_id": "$new:1", "set": {"password": "dG9rZW4=", "empty": ""}}},
+    {"as": "alice", "method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "registry", "name": "team", "fields": {"address": "registry.example:5000/team", "user": "ann", "password": "pull", "field": "password"}}]}}},
+    {"as": "bob", "method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "web", "fields": {"image": "registry.example:5000/team/page:1", "registry": "team"}}]}}},
+    {"as": "alice", "method": "POST", "path": "/v1/secret/apply", "body": {"tenant": "{t:a}", "name": "pull", "request_id": "$new:2", "set": {"password": "bmV3"}}, "save": "moved"},
+    {"as": "alice", "method": "POST", "path": "/v1/secret/apply", "body": {"tenant": "{t:a}", "name": "pull", "request_id": "$new:3", "destroy": 1}}
+  ],
+  "test": {"as": "bob", "method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "web", "fields": {"image": "registry.example/team/page:1", "registry": "team"}}]}}},
+  "after": [
+    {"as": "bob", "method": "POST", "path": "/v1/plan", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "web", "fields": {"image": "registry.example:5000/teams/page:1", "registry": "team"}}]}}, "outcome": "refused", "codes": ["P0108"]},
+    {"as": "bob", "method": "POST", "path": "/v1/plan", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "web", "fields": {"image": "other.example/registry.example:5000/team/page:1", "registry": "team"}}]}}, "outcome": "refused", "codes": ["P0108"]},
+    {"as": "bob", "method": "POST", "path": "/v1/plan", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "web", "fields": {"image": "page:1", "registry": "team"}}]}}, "outcome": "refused", "codes": ["P0108"]},
+    {"as": "alice", "method": "POST", "path": "/v1/plan", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "registry", "name": "new", "fields": {"address": "new.example", "user": "ann", "password": "pull", "field": "password"}}, {"op": "put", "kind": "workload", "name": "page", "fields": {"image": "newer.example/page", "registry": "new"}}]}}, "outcome": "refused", "codes": ["P0108"]},
+    {"as": "bob", "method": "POST", "path": "/v1/plan", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "web", "fields": {"image": "registry.example:5000/team/page:1", "registry": "none"}}]}}, "outcome": "refused", "codes": ["P0501"]},
+    {"method": "POST", "path": "/v1/plan", "body": {"tenant": "{t:b}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "web", "fields": {"image": "registry.example:5000/team/page:1", "registry": "team"}}]}}, "outcome": "refused", "codes": ["P0501"]},
+    {"as": "bob", "method": "POST", "path": "/v1/plan", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "registry", "name": "mine", "fields": {"address": "registry.example:5000/team", "user": "ann", "password": "pull", "field": "password"}}]}}, "outcome": "refused", "codes": ["P0407"]},
+    {"as": "bob", "method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "web", "fields": {"image": "other.example/page:1", "registry": "team"}}]}}, "outcome": "refused", "codes": ["P0108"]},
+    {"as": "alice", "method": "POST", "path": "/v1/plan", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "registry", "name": "team", "fields": {"address": "registry.example:5000", "user": "ann", "password": "pull", "field": "password"}}]}}, "outcome": "refused", "codes": ["P0104"]},
+    {"as": "alice", "method": "POST", "path": "/v1/plan", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "registry", "name": "new", "fields": {"address": "https://registry.example", "user": "ann", "password": "pull", "field": "password"}}]}}, "outcome": "refused", "codes": ["P0104"]},
+    {"as": "alice", "method": "POST", "path": "/v1/plan", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "registry", "name": "new", "fields": {"address": "registry.example/team/../other", "user": "ann", "password": "pull", "field": "password"}}]}}, "outcome": "refused", "codes": ["P0104"]},
+    {"as": "alice", "method": "POST", "path": "/v1/plan", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "registry", "name": "new", "fields": {"address": "registry.example:5000/team", "user": "ann:x", "password": "pull", "field": "password"}}]}}, "outcome": "refused", "codes": ["P0104"]},
+    {"as": "alice", "method": "POST", "path": "/v1/plan", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "registry", "name": "new", "fields": {"address": "registry.example:5000/team", "user": "ann", "password": "pull", "field": "empty"}}]}}, "outcome": "refused", "codes": ["P0104"]},
+    {"as": "alice", "method": "POST", "path": "/v1/plan", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "registry", "name": "new", "fields": {"address": "registry.example:5000/team", "user": "ann", "password": "pull", "field": "none"}}]}}, "outcome": "refused", "codes": ["P0502"]},
+    {"as": "alice", "method": "POST", "path": "/v1/plan", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "delete", "kind": "registry", "name": "team"}]}}, "outcome": "refused", "codes": ["P0301"]},
+    {"as": "alice", "method": "POST", "path": "/v1/secret/apply", "body": {"tenant": "{t:a}", "name": "pull", "request_id": "$new:4", "destroy": 2}, "outcome": "refused", "codes": ["P0506"]}
+  ],
+  "expect": {
+    "outcome": "refused",
+    "status": 409,
+    "codes": ["P0108"],
+    "objects": [
+      {"tenant": "{t:a}", "kind": "registry", "name": "team", "fields": {"secret_versions": {"pull": 2}}},
+      {"tenant": "{t:a}", "kind": "workload", "name": "web", "fields": {"registry": "team", "image": "registry.example:5000/team/page:1"}}
+    ],
+    "figures": [
+      {"figure": "test.rejections", "contains": {"code": "P0108", "kind": "workload", "object": "web", "field": "registry"}},
+      {"figure": "moved.plan.objects", "lacks": {"kind": "workload"}}
+    ]
+  }
+}

@@ -2,6 +2,7 @@
 //! acts on volumes too, for what their node says of them (`ng_decide::volumes`).
 
 use crate::{Answer, Clock, Controller, Decision, DecisionRow, Now, Said, Seen, Until, View, VolumeNow, address, fit, id_text};
+use ng_decide::copies::IDENTITIES;
 use ng_decide::instances::{self, Act, Answer as Decided, Exit, Instance, Phase, Reason, Seen as Told, Until as Ends, counts};
 use ng_decide::volumes::{self, Act as Kept, Answer as Settled, Said as Holds, Until as Comes};
 use ng_model::{Id, Read};
@@ -84,7 +85,7 @@ fn view(v: &View<'_>, now: Now) -> instances::View {
         name: w.name.clone(),
         live: w.live(),
         held: w.text("hold") == "recovering",
-        facts: placement.map_or_else(Vec::new, |p| fit::facts(w, p)),
+        facts: placement.map_or_else(Vec::new, |p| fit::declared(v, p)),
         memory: w.int("memory"),
         volumes: fit::volumes(v, |x, on| instance.is_none() && matches!(v.volume_on(x, on), Some(VolumeNow { phase: Some(VolumePhase::Mounted), .. }))),
         nodes: fit::nodes(v, |n| {
@@ -97,7 +98,7 @@ fn view(v: &View<'_>, now: Now) -> instances::View {
             phase: phase(i.text("state")),
             failures: i.int("failures"),
             due_ms: i.int("due_ms"),
-            placement: placement.map(|p| fit::facts(p, w)),
+            placement: placement.map(|p| fit::placed(v, p)),
             job: placement.is_some_and(|p| p.text("lifecycle") == "job"),
         }),
     }
@@ -203,7 +204,8 @@ fn rows(v: &View<'_>, act: Act) -> Vec<DecisionRow> {
         name: format!("{}.{generation}", instance.1),
         about: None,
         fields: map(json!({
-            "workload": w.name, "instance": id_text(instance.0), "node": node, "generation": generation, "reason": reason, "backoff_ms": backoff_ms
+            "workload": w.name, "instance": id_text(instance.0), "node": node, "generation": generation, "reason": reason, "backoff_ms": backoff_ms,
+            IDENTITIES: fit::identities(v)
         })),
     };
     if let Act::Place { node } = &act {
@@ -326,8 +328,8 @@ impl Controller for Instances {
 
 #[cfg(test)]
 mod tests {
-    use ng_decide::copies::{ADDED, COPIES};
-    use ng_kinds::{display, seed};
+    use ng_decide::copies::{ADDED, COPIES, NAMING};
+    use ng_kinds::{display, ref_paths, seed};
 
     /// A copy the comparison does not know would change what a node is sent and restart nothing.
     /// Once a default here moves, its line in `ADDED` keeps the older one, and is no longer
@@ -342,5 +344,11 @@ mod tests {
             let f = kind("workload").field(name).expect("a field");
             assert_eq!(display(&f.ty, f.default.as_ref().expect("a default")).to_string(), before);
         }
+        // Those that name objects. A file's content is named by its hash, and is never another.
+        let mut naming = Vec::new();
+        for f in kind("placement").fields.iter().filter(|f| COPIES.contains(&f.name.as_str()) && f.name != "files") {
+            ref_paths(&f.ty, "", &mut naming);
+        }
+        assert_eq!(naming.len(), NAMING.len(), "{naming:?}");
     }
 }

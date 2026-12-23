@@ -86,7 +86,7 @@ ALLOWED = {
     "ng-crypto":     set(),
     "ng-control":    {"ng-model", "ng-storeapi", "ng-kinds", "ng-admission", "ng-decide", "ng-nodeproto"},
     "ng-session":    {"ng-model", "ng-kinds", "ng-control", "ng-secrets", "ng-nodeproto", "ng-crypto", "ng-apitypes"},
-    "ng-secrets":    {"ng-model", "ng-kinds", "ng-control", "ng-crypto", "ng-apitypes"},
+    "ng-secrets":    {"ng-model", "ng-kinds", "ng-admission", "ng-control", "ng-crypto", "ng-apitypes"},
     "ng-outside":    {"ng-model", "ng-kinds", "ng-control", "ng-decide", "ng-secrets", "ng-crypto", "ng-apitypes"},
     "ng-view":       {"ng-model", "ng-kinds", "ng-authz", "ng-control", "ng-decide", "ng-nodeproto", "ng-apitypes"},
     "ng-agent":      {"ng-model", "ng-nodeproto", "ng-crypto", "ng-sandbox", "ng-nodenet", "ng-volume"},
@@ -104,13 +104,15 @@ ALLOWED = {
 # Test dependencies beyond the table: each store runs the store's checks in its own tests, and
 # ngd's tests hold the API's types to its answers, the seed's version to the applier's, and
 # admission's limits to what one message to a node holds. The runtime and a node's set are tried
-# over the store in memory.
+# over the store in memory. The fetcher's tests hold which host it asks to which images a login is
+# given for.
 DEV_ALSO = {
     "ng-member":   {"ng-storecheck"},
     "ng-memstore": {"ng-storecheck"},
     "ng-server":   {"ng-apitypes", "ng-sqlstate", "ng-nodeproto"},
     "ng-control":  {"ng-authz", "ng-memstore"},
     "ng-session":  {"ng-admission", "ng-authz", "ng-memstore"},
+    "ng-fetch":    {"ng-kinds"},
 }
 # ng-api never names these directly, so a handler cannot name an unscoped read.
 API_NEVER = {"ng-storeapi", "ng-memstore", "ng-member", "ng-sqlstate", "ng-seglog",

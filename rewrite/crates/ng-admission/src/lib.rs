@@ -27,6 +27,7 @@ mod files;
 mod hands;
 mod ledger;
 mod quota;
+mod registry;
 mod release;
 mod secrets;
 mod shapes;
@@ -36,7 +37,7 @@ pub use hands::Hand;
 // A crate that holds a controller may not name the crate that has it.
 pub use ng_authz::rev_text;
 pub use release::actor_name;
-pub use secrets::{Field, Made, Sealer, SecretAsk, Vault};
+pub use secrets::{Field, Made, Sealer, Sealing, SecretAsk, Vault};
 use enrol::tombstone;
 use eval::{Changeset, Evaluation, Ids, Who};
 use ledger::{Ledger, Seen, always_admitted, budget_field};
@@ -546,7 +547,7 @@ impl Admission {
             };
             // Before the entry: a kill between the two leaves a value that no entry names.
             if let (Some(made), Some(ask)) = (&values.made, secret)
-                && let Err(e) = tokio::task::block_in_place(|| ask.sealer.seal(made))
+                && let Err(e) = ask.sealer.seal(made).await
             {
                 return fault(&format!("the version could not be sealed, and nothing was changed: {e}"));
             }

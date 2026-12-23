@@ -14,7 +14,7 @@
 
 use crate::NoValue;
 use ng_apitypes::SecretValue;
-use ng_control::{Field, Made, Vault};
+use ng_admission::{Field, Made, Vault};
 use ng_crypto::SealKey;
 use ng_model::Id;
 use std::collections::{BTreeMap, HashMap};
@@ -231,6 +231,27 @@ impl Folder {
         };
         let open = sealed.strip_prefix(&[FORM]).and_then(|s| self.key.open(name.as_bytes(), s)).and_then(|p| unpacked(&p));
         open.ok_or_else(|| NoValue::Failed(format!("{name} does not open: it was changed since it was sealed")))
+    }
+
+    /// Whether a version that the store names is here and opens. A file that was put back since the
+    /// folder was opened is found.
+    pub fn opens(&self, tenant: Id, secret: Id, version: u64) -> Result<(), NoValue> {
+        // Under the lock, or one that is being removed would be taken for one that was put back.
+        let mut held = self.held();
+        let there = self.dir.as_ref().and_then(|d| fs::metadata(d.join(name(tenant, secret, version))).ok()).map_or(0, |m| m.len());
+        if there > 0 && held.versions.get(&(secret, version)).is_none_or(|v| v.bytes == 0) {
+            held.add(tenant, secret, version, there, Vec::new());
+        }
+        if let Some(v) = held.versions.get_mut(&(secret, version)) {
+            v.recorded = true;
+        }
+        drop(held);
+        let opened = self.values(secret, version).map(drop);
+        if let (Err(_), Some(v)) = (&opened, self.held().versions.get_mut(&(secret, version))) {
+            // Else a plan would go on by what the fields of a value that is lost were like.
+            v.fields = None;
+        }
+        opened
     }
 
     fn unlink(&self, held: &mut Held, secret: Id, version: u64) -> Result<(), String> {

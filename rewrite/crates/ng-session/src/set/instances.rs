@@ -1,13 +1,13 @@
 //! A placement on the node, as an instance to run. What needs an item of its own beside it, a
 //! volume or a secret's value, is another area's.
 
-use super::{Area, Made, On};
-use ng_control::{LeftOut, Named, Seen, parse_id, user};
+use super::{Area, Made, On, secrets};
+use ng_control::{LeftOut, Seen, meant, parse_id, user};
+use ng_kinds::image::{self, By};
 use ng_model::{Hash, Id};
 use ng_nodeproto::bounded::UpTo;
-use ng_nodeproto::v1::{At, FileAt, Image, Instance, Isolation, Item, ItemId, Lifecycle, MountAt, Outside, Port, Reach, Variable};
+use ng_nodeproto::v1::{At, FileAt, Image, Instance, Isolation, Item, ItemId, Lifecycle, MountAt, Outside, Port, Reach, RegistryLogin, SecretAt, Variable};
 use serde_json::Value as Json;
-use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::num::NonZeroU16;
 
@@ -22,7 +22,7 @@ impl Area for Instances {
     }
 
     fn kinds(&self) -> &'static [&'static str] {
-        &["instance", "workload", "volume"]
+        &["instance", "workload", "registry"]
     }
 
     fn items(&self, on: &On<'_, '_>, p: &Seen) -> Result<Made, String> {
@@ -31,21 +31,9 @@ impl Area for Instances {
         made.from.extend(workload.into_iter().chain(instance));
         let object = |id: Option<Id>| Ok::<_, String>(id.map(|id| on.object(id)).transpose()?.flatten());
         let (Some(workload), Some(instance)) = (object(workload)?, object(instance)?) else { return Ok(made) };
-        // What a placement copied refers to nothing in the store, so its volumes are found by name.
-        let mut volumes = BTreeMap::new();
-        for name in p.value("mounts").as_array().into_iter().flatten().filter_map(|m| m["volume"].as_str()) {
-            let named = Named { tenant: p.tenant, kind: "volume".to_owned(), name: name.to_owned() };
-            match on.look.called(&named)? {
-                Some(id) => {
-                    made.from.insert(id);
-                    volumes.insert(named.name, id);
-                }
-                None => {
-                    made.waits.insert(named);
-                }
-            }
-        }
         let id = ItemId::Instance(instance.id);
+        let login = secrets::login(on, p, &workload, &mut made)?;
+        let secrets = secrets::of(on, p, &mut made)?;
         let mut leave = |why| made.left_out.push(LeftOut { object: workload.id, item: id, why });
         let mut may = Vec::new();
         for o in workload.value("outside").as_array().into_iter().flatten() {
@@ -55,7 +43,10 @@ impl Area for Instances {
                 Some(o) => may.push(o),
             }
         }
-        match item(p, &instance, &workload, &volumes, may) {
+        if login.is_some() && !on.delivers("secrets") {
+            leave("the login of its registry: its node does not deliver secrets".to_owned());
+        }
+        match item(p, &instance, &workload, may, login.filter(|_| on.delivers("secrets")), secrets) {
             Ok(i) => made.items.push(Item::Instance(i)),
             Err(what) => leave(format!("the placement {} has no {what} that can be sent", p.name)),
         }
@@ -64,23 +55,21 @@ impl Area for Instances {
 }
 
 /// One instance at the generation its placement is. All of it is the placement's, copied from the
-/// workload when it was made, but for the time it has to stop and what it may reach outside. Err:
-/// what of the placement cannot be sent.
-fn item(p: &Seen, instance: &Seen, workload: &Seen, volumes: &BTreeMap<String, Id>, outside: Vec<Outside>) -> Result<Instance, &'static str> {
+/// workload when it was made, but for the time it has to stop, what it may reach outside and the
+/// login its image is asked for with. What it names is sent as the object that the name meant then.
+/// Err: what of the placement cannot be sent.
+fn item(p: &Seen, instance: &Seen, workload: &Seen, outside: Vec<Outside>, login: Option<RegistryLogin>, secrets: Option<Vec<SecretAt>>) -> Result<Instance, &'static str> {
     let list = |field: &str| p.value(field).as_array().into_iter().flatten();
     let texts = |field: &str| list(field).filter_map(Json::as_str).map(str::to_owned).collect();
     let port = |x: &Json| Some(Port { port: port(&x["port"])?, ipv4: x["ipv4"] == Json::Bool(true) });
     let variable = |(name, v): (&String, &Json)| Variable { name: name.clone(), value: v.as_str().unwrap_or_default().to_owned() };
-    let mount = |m: &Json| Some(MountAt { volume: *volumes.get(m["volume"].as_str()?)?, path: m["path"].as_str()?.to_owned() });
-    if list("secrets").next().is_some() {
-        return Err("secrets");
-    }
+    let mount = |m: &Json| Some(MountAt { volume: meant(p, "volume", m["volume"].as_str()?)?, path: m["path"].as_str()?.to_owned() });
     Ok(Instance {
         id: instance.id,
         workload: workload.id,
         generation: u64::try_from(p.int("generation")).map_err(|_| "generation")?,
-        image: image(p.text("image")),
-        login: None,
+        image: named(p.text("image")),
+        login,
         command: texts("command"),
         env: p.value("env").as_object().into_iter().flatten().map(variable).collect(),
         user: match p.text("user") {
@@ -93,7 +82,7 @@ fn item(p: &Seen, instance: &Seen, workload: &Seen, volumes: &BTreeMap<String, I
         scratch: texts("scratch"),
         mounts: list("mounts").map(mount).collect::<Option<_>>().ok_or("mounts")?,
         files: list("files").map(file).collect::<Option<_>>().ok_or("files")?,
-        secrets: Vec::new(),
+        secrets: secrets.ok_or("secrets")?,
         outside,
         address: instance.text("address").parse().map_err(|_| "address")?,
         isolation: Isolation::Sandbox,
@@ -151,18 +140,14 @@ fn reach(o: &Json) -> Option<Outside> {
     Some(Outside { to, port: port(&o["port"])? })
 }
 
-/// `REPOSITORY@sha256:DIGEST`, `REPOSITORY:TAG`, or a repository, whose tag is then `latest`.
-fn image(text: &str) -> Image {
-    if let Some((repository, digest)) = text.split_once("@sha256:")
-        && let Ok(digest) = serde_json::from_value(digest.into())
-    {
-        return Image::Oci { repository: repository.to_owned(), at: At::Digest(digest) };
-    }
-    match text.rsplit_once(':') {
-        // A colon before a slash is a registry's port.
-        Some((repository, tag)) if !tag.contains('/') => Image::Oci { repository: repository.to_owned(), at: At::Tag(tag.to_owned()) },
-        Some(_) | None => Image::Oci { repository: text.to_owned(), at: At::Tag("latest".to_owned()) },
-    }
+fn named(text: &str) -> Image {
+    let (repository, by) = image::image(text);
+    let at = match by {
+        // One that is no digest is no tag either, and the node says so.
+        By::Digest(d) => serde_json::from_value(d.into()).map_or_else(|_| At::Tag(format!("sha256:{d}")), At::Digest),
+        By::Tag(tag) => At::Tag(tag.to_owned()),
+    };
+    Image::Oci { repository: repository.to_owned(), at }
 }
 
 #[cfg(test)]
@@ -170,18 +155,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn an_image_is_a_digest_or_a_tag() {
-        let of = |text: &str| match image(text) {
-            Image::Oci { repository, at: At::Tag(t) } => (repository, t),
-            Image::Oci { repository, at: At::Digest(_) } => (repository, "digest".to_owned()),
-        };
-        let own = |a: &str, b: &str| (a.to_owned(), b.to_owned());
-        assert_eq!(of(&format!("a.example:5000/x/page@sha256:{}", "ab".repeat(32))), own("a.example:5000/x/page", "digest"));
-        assert_eq!(of("a.example:5000/x/page"), own("a.example:5000/x/page", "latest"));
-        assert_eq!(of("a.example:5000/x/page:2"), own("a.example:5000/x/page", "2"));
-        assert_eq!(of("page"), own("page", "latest"));
-    }
     /// A wrong one would let an instance reach more than was declared.
     #[test]
     fn a_destination_is_sent_as_it_was_declared() {

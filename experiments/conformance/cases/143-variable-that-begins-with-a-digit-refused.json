@@ -1,0 +1,19 @@
+{
+  "case": "variable-that-begins-with-a-digit-refused",
+  "invariant": "A variable in a workload's env begins with a letter or an underscore, or it is refused (P0106), as one that a secret's value is put in is (P0104, case 141). Dots and hyphens after that are taken: images read such names.",
+  "tags": ["core"],
+  "tenants": ["a"],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "env": {"1A": "x"}}}]}}},
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "other", "fields": {"image": "docker.io/library/busybox:1.37", "env": {"_A1": "x", "discovery.type": "single-node", "a-b": "x"}}}]}}}
+  ],
+  "expect": {
+    "outcome": "refused",
+    "status": 409,
+    "codes": ["P0106"],
+    "objects": [
+      {"tenant": "{t:a}", "kind": "workload", "name": "web", "exists": false},
+      {"tenant": "{t:a}", "kind": "workload", "name": "other"}
+    ]
+  }
+}

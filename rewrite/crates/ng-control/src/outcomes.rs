@@ -42,7 +42,7 @@ fn revisions(v: &View<'_>) -> Vec<Revision> {
 }
 
 fn instance(v: &View<'_>, now: Now) -> Option<Instance> {
-    let (w, p) = (v.object(), v.its("placement").next());
+    let p = v.its("placement").next();
     let Some(i) = v.its("instance").next() else {
         return p.map(|p| Instance { node: p.text("node").to_owned(), generation: p.int("generation"), phase: Is::Stopped, current: false, ready_since: None, quiet: false });
     };
@@ -61,7 +61,7 @@ fn instance(v: &View<'_>, now: Now) -> Option<Instance> {
             Phase::Stopped => Is::Stopped,
             Phase::Held => Is::Held,
         },
-        current: p.is_some_and(|p| runs(&fit::facts(p, w), &fit::facts(w, p))),
+        current: p.is_some_and(|p| runs(&fit::placed(v, p), &fit::declared(v, p))),
         ready_since: ready.min(),
         quiet: said.is_none(),
     })

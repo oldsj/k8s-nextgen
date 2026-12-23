@@ -7,11 +7,13 @@
 #![forbid(unsafe_code)]
 
 mod folder;
+mod watch;
 
 use folder::Folder;
 pub use folder::check;
+pub use watch::controllers;
+use ng_admission::{Admission, Field, Made, Sealer, Sealing, SecretAsk, Vault};
 use ng_apitypes::{SecretChange, SecretValue};
-use ng_control::{Admission, Field, Made, Sealer, SecretAsk, Vault};
 use ng_crypto::SealKey;
 use ng_model::Id;
 use serde_json::{Value as Json, json};
@@ -146,7 +148,13 @@ struct Given<'a> {
 }
 
 impl Sealer for Given<'_> {
-    fn seal(&self, made: &Made) -> Result<(), String> {
+    fn seal<'a>(&'a self, made: &'a Made) -> Sealing<'a> {
+        Box::pin(async { tokio::task::block_in_place(|| self.keep(made)) })
+    }
+}
+
+impl Given<'_> {
+    fn keep(&self, made: &Made) -> Result<(), String> {
         let mut fields = self.values.clone();
         if !made.carried.is_empty() {
             let mut before = self.folder.values(made.secret, made.before).map_err(|e| format!("version {}: {e:?}", made.before))?;

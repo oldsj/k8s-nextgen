@@ -2,26 +2,49 @@
 //! it, and for the one that says why it is on none.
 
 use crate::room::charge;
-use crate::{NodeNow, Seen, View};
-use ng_decide::copies::Fact;
+use crate::{NodeNow, Seen, View, id_text, parse_id};
+use ng_decide::copies::{Fact, IDENTITIES, NAMING};
 use ng_decide::instances::{Node, NodeState, Seen as Told, Volume};
+use ng_model::Id;
 use ng_nodeproto::v1::Delivers;
-use serde_json::Value as Json;
+use serde_json::{Map, Value as Json};
 
-/// The facts a placement holds of its workload: what both have by one name, in what is declared
-/// that a controller reads of each.
-pub(crate) fn facts(of: &Seen, and: &Seen) -> Vec<(String, Fact)> {
-    let both = of.fields().iter().filter(|(name, _)| and.fields().contains_key(*name));
-    both.map(|(name, v)| (name.clone(), if v.is_null() { Fact::Absent } else { Fact::Json(v.to_string()) })).collect()
+/// What the view's workload declares now of the facts its placement holds.
+pub(crate) fn declared(v: &View<'_>, placement: &Seen) -> Vec<(String, Fact)> {
+    facts(v.object(), placement, &identities(v))
+}
+
+/// The facts a placement holds of the view's workload.
+pub(crate) fn placed(v: &View<'_>, placement: &Seen) -> Vec<(String, Fact)> {
+    facts(placement, v.object(), placement.value(IDENTITIES))
+}
+
+/// What both have by one name, in what is declared that a controller reads of each, and which
+/// objects its names mean.
+fn facts(of: &Seen, and: &Seen, identities: &Json) -> Vec<(String, Fact)> {
+    let both = of.fields().iter().filter(|(name, _)| and.fields().contains_key(*name)).map(|(name, v)| (name.as_str(), v));
+    both.chain([(IDENTITIES, identities)]).map(|(name, v)| (name.to_owned(), if v.is_null() { Fact::Absent } else { Fact::Json(v.to_string()) })).collect()
+}
+
+/// The identities of the objects that the view's workload names, as a placement keeps them.
+pub(crate) fn identities(v: &View<'_>) -> Json {
+    let of = |(field, kind)| v.refers(v.object(), field).into_iter().map(move |(name, id)| (format!("{kind}.{name}"), Json::from(id_text(id))));
+    NAMING.into_iter().flat_map(of).collect::<Map<_, _>>().into()
+}
+
+/// The object that a name in a placement's facts means. None: the placement has none by it.
+pub fn meant(placement: &Seen, kind: &str, name: &str) -> Option<Id> {
+    parse_id(placement.value(IDENTITIES)[format!("{kind}.{name}")].as_str()?)
 }
 
 /// What a workload asks for that not every node can give, by the names it asks in.
 fn asks(w: &Seen) -> Vec<(&'static str, Delivers)> {
-    const OF: [(&str, Delivers); 7] = [
+    const OF: [(&str, Delivers); 8] = [
         ("scratch", Delivers::Scratch),
         ("files", Delivers::Files),
         ("secrets", Delivers::Secrets),
         ("secret_versions", Delivers::Secrets),
+        ("registry", Delivers::Secrets),
         ("mounts", Delivers::Volumes),
         ("calls", Delivers::Calls),
         ("outside", Delivers::Outside),
@@ -29,7 +52,8 @@ fn asks(w: &Seen) -> Vec<(&'static str, Delivers)> {
     let some = |v: &Json| match v {
         Json::Array(a) => !a.is_empty(),
         Json::Object(o) => !o.is_empty(),
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::String(_) => false,
+        Json::String(s) => !s.is_empty(),
+        Json::Null | Json::Bool(_) | Json::Number(_) => false,
     };
     let ipv4 = w.value("ports").as_array().into_iter().flatten().any(|p| p["ipv4"] == Json::Bool(true));
     OF.into_iter().filter(|(field, _)| some(w.value(field))).chain(ipv4.then_some(("a port on IPv4 alone", Delivers::Ipv4Relay))).collect()

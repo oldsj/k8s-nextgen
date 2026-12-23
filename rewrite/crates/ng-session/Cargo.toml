@@ -10,7 +10,9 @@ workspace = true
 # checks/deps.sh holds the edges between workspace crates and the bans on external ones.
 [dependencies]
 ng-model.workspace = true
+ng-kinds.workspace = true
 ng-control.workspace = true
+ng-secrets.workspace = true
 ng-nodeproto.workspace = true
 ng-crypto = { workspace = true, features = ["server"] }
 serde_json.workspace = true

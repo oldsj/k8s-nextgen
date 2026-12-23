@@ -166,7 +166,7 @@ fn every_answer_is_its_type() {
     assert!(!ngd.get::<Vec<api::Figure>>(path::STATUS).is_empty());
     let controllers = ngd.get::<api::Controllers>(path::CONTROLLERS).controllers;
     let of = |built| controllers.iter().filter(|c| c.built == built).map(|c| c.name.as_str()).collect::<Vec<_>>();
-    assert_eq!(of(true), ["sessions", "instances", "diagnoses", "outcomes"]);
+    assert_eq!(of(true), ["secrets", "sessions", "instances", "diagnoses", "outcomes"]);
     assert!(of(false).contains(&"records"), "{controllers:?}");
 
     let delete = api::Changes { changes: vec![api::Change::Delete { kind: "workload".into(), name: "web".into() }] };

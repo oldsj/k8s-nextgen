@@ -10,6 +10,7 @@ use crate::v1::{Arch, Certificate, Fault, Gateway, GatewayState, Image, ItemId, 
 use crate::wire;
 use ng_model::{Hash, Id};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::num::NonZeroU16;
 
 frames!(MAX_FRAME; ToEdge, FromEdge, ToFetch, FromFetch, ToResolver, FromResolver);
 
@@ -29,6 +30,25 @@ wire! {
         /// Every instance that answers now, at any time and with no `Act`: this changes far more
         /// often than the rest. A request for a route with none of them waits or is refused.
         Ready(Vec<Id>),
+        /// The executions on this node whose application listens on IPv4 alone, all of them, at any
+        /// time and with no `Act`. A connection to one that is not among them any more is cut. With it
+        /// may come the relay's one listening socket, as a gateway's two come.
+        Relays(Vec<Relay>),
+    }
+}
+
+wire! {
+    /// Where the relay takes a connection to an instance's IPv4-only port. The node's rules have
+    /// judged the caller before the relay has the connection.
+    #[derive(PartialEq, Eq)]
+    pub struct Relay {
+        /// The instance's address, which its callers use.
+        pub address: Ipv6Addr,
+        pub ports: Vec<NonZeroU16>,
+        /// One of its executions, by its address in the node's IPv4 pool.
+        pub to: Ipv4Addr,
+        /// Of two executions of the instance, this one gets what is new.
+        pub receives: bool,
     }
 }
 
@@ -52,6 +72,8 @@ wire! {
         pub gateways: Vec<GatewayState>,
         /// As in [`Report::signed_out`](crate::v1::Report).
         pub signed_out: Vec<Id>,
+        /// It has the relay's listening socket.
+        pub relays: bool,
     }
 }
 

@@ -135,14 +135,20 @@ impl Body for Up {
     }
 }
 
-/// Nagle's wait off, and an end found when the other side is gone without a word.
+/// As [`keep`], and also no wait for one that takes nothing.
 pub fn tune(socket: &TcpStream) -> std::io::Result<()> {
+    keep(socket)?;
+    sockopt::set_tcp_user_timeout(socket, 60_000)?;
+    Ok(())
+}
+
+/// Nagle's wait off, and an end found when the other side is gone without a word.
+pub fn keep(socket: &TcpStream) -> std::io::Result<()> {
     socket.set_nodelay(true)?;
     sockopt::set_socket_keepalive(socket, true)?;
     sockopt::set_tcp_keepidle(socket, Duration::from_secs(60))?;
     sockopt::set_tcp_keepintvl(socket, Duration::from_secs(15))?;
     sockopt::set_tcp_keepcnt(socket, 4)?;
-    sockopt::set_tcp_user_timeout(socket, 60_000)?;
     Ok(())
 }
 

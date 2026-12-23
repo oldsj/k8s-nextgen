@@ -10,14 +10,15 @@ use crate::wake::Waker;
 use ng_model::{Hash, Id};
 use ng_nodenet::{Attached, NetPlan};
 use ng_nodeproto::bounded::Host;
-use ng_nodeproto::local::Lookups;
-use ng_nodeproto::v1::{End, ExecId, ExecState, Fault, GatewayState, MemoryUse, Phase, PortState, Readiness};
+use ng_nodeproto::local::{Lookups, Relay};
+use ng_nodeproto::v1::{End, ExecId, ExecState, Fault, GatewayState, Instance, MemoryUse, Phase, PortState, Readiness};
 use ng_sandbox::{Dirs, UserRange};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::num::NonZeroU16;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -96,6 +97,15 @@ pub fn number(range: UserRange) -> NonZeroU16 {
     u16::try_from(range.slot()).ok().and_then(|s| NonZeroU16::MIN.checked_add(s)).expect("a node has fewer ranges than 16 bits count")
 }
 
+/// The place in the network of an execution of this instance.
+pub fn attached(exec: ExecId, of: &Instance, range: UserRange, receives: bool) -> Attached {
+    let relayed = of.ports.iter().filter(|p| p.ipv4).map(|p| p.port).collect();
+    Attached { exec, instance: of.id, number: number(range), address: of.address, receives, relayed }
+}
+
+/// The node's address, and the executions with a port that is relayed.
+pub type Relays = Option<(Ipv6Addr, Vec<Relay>)>;
+
 /// What this node keeps for its instances: images, declared files and secrets.
 pub struct Stores {
     pub images: Arc<Images>,
@@ -109,6 +119,10 @@ pub struct Node {
     pub lock: File,
     board: Mutex<Board>,
     net: Mutex<Net>,
+    /// As the network in place has them.
+    relays: Mutex<Relays>,
+    /// The relay cannot be had: no port that needs it answers.
+    no_relay: AtomicBool,
     /// The slot of the range each execution has. After a restart of the agent an ended one and one
     /// that runs can have the same: the record keeps the slot, and the range was given out again. None:
     /// an execution set aside, of which nobody knows the range nor the instance.
@@ -138,7 +152,7 @@ impl Node {
             holds: false,
             hosts: BTreeMap::new(),
         });
-        Node { dirs, lock, board: Mutex::default(), net, ranges: Mutex::default(), alone: Mutex::new(Some(Instant::now())), link, edge, names }
+        Node { dirs, lock, board: Mutex::default(), net, relays: Mutex::default(), no_relay: AtomicBool::new(false), ranges: Mutex::default(), alone: Mutex::new(Some(Instant::now())), link, edge, names }
     }
 
     // ---- The session. ----
@@ -356,7 +370,25 @@ impl Node {
         net.answers.plan(&mut plan);
         let state = ng_nodenet::apply(&plan, &self.dirs.run.join("net"), &self.lock)?;
         net.holds = true;
+        let relayed = plan.executions.into_iter().filter(|a| !a.relayed.is_empty());
+        let relays: Vec<Relay> = relayed.map(|a| Relay { address: a.address, to: ng_nodenet::address4(a.number), receives: a.receives, ports: a.relayed }).collect();
+        *lock(&self.relays) = (!relays.is_empty()).then_some((n.address, relays));
+        self.edge.wake();
         Ok(state.netns)
+    }
+
+    /// What the relay takes connections for. None: it is not needed.
+    pub fn relays(&self) -> Relays {
+        lock(&self.relays).clone()
+    }
+
+    /// Whether the relay can be had.
+    pub fn relay_is(&self, there: bool) {
+        self.no_relay.store(!there, Ordering::Relaxed);
+    }
+
+    pub fn has_relay(&self) -> bool {
+        !self.no_relay.load(Ordering::Relaxed)
     }
 
     /// What was on the machine when the agent started, and nothing else.
@@ -464,9 +496,9 @@ impl Node {
 
     /// A place in the network for an execution, which has its range. `receives`: what is sent to its
     /// instance comes to it at once, and not to another execution before [`Node::receive`].
-    pub fn attach(&self, exec: ExecId, instance: Id, address: Ipv6Addr, range: UserRange, receives: bool) -> Result<PathBuf, Fault> {
+    pub fn attach(&self, exec: ExecId, of: &Instance, range: UserRange, receives: bool) -> Result<PathBuf, Fault> {
         let mut net = lock(&self.net);
-        net.executions.insert(exec, Attached { exec, instance, number: number(range), address, receives });
+        net.executions.insert(exec, attached(exec, of, range, receives));
         self.put(&mut net)?.remove(&exec).ok_or_else(|| Fault::internal("no network namespace was made"))
     }
 

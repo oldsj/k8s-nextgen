@@ -15,7 +15,8 @@
 #      changed while it runs or while it is being stopped;
 #   2. a new generation: the one before answers until the new one does, and stays if that never does or
 #      its image cannot be had; no request is lost, from the node or from another instance, one that is
-#      open over the change is answered by the older one, and the newer may call before it is called;
+#      open over the change is answered by the older one, and the newer may call before it is called; the same for one that
+#      listens on IPv4 alone and is relayed, also to and from a generation on IPv6;
 #   3. output: by position, after the end too, and of the last three ended generations;
 #   4. cut off: after 30 s what ended starts again at the same generation, with the control plane's
 #      waits, also when the agent was started meanwhile; a job that ended with 0 does not; secrets and

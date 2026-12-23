@@ -30,7 +30,7 @@
 #      with an agent that was started with no ngd to ask; when ngd is back, it counts each end and
 #      starts nothing;
 #  10. a second workload fetches the page by its name once it declares the call, and no longer once the
-#      call is taken away; neither starts it again;
+#      call is taken away; neither starts it again. It listens on IPv4 alone, and is relayed;
 #  11. delete: nothing is left of it on the machine.
 #
 # All the while the controllers are asked about everything again every 10 s, and what that finds to
@@ -405,11 +405,11 @@ found_instance
 [ "$(starts | wc -l)" = $((BEFORE + 2)) ] && [ "$(look)" = "$AFTER" ] || die "the ends that were told started something"
 say "9. without ngd: the page started again after $WAITED ms, and again by a new agent; both ends were counted after, and started nothing"
 
-# It serves what it fetched last.
+# It serves what it fetched last, on IPv4 alone, so the node relays to it.
 caller() {
-    local start='busybox httpd -p [::]:8080 -h /www; while :; do busybox wget -q -T 2 -O /tmp/got http://page:8080/ || echo nothing >/tmp/got; busybox mv /tmp/got /www/index.html; busybox sleep 0.1; done'
+    local start='busybox httpd -p 0.0.0.0:8080 -h /www; while :; do busybox wget -q -T 2 -O /tmp/got http://page:8080/ || echo nothing >/tmp/got; busybox mv /tmp/got /www/index.html; busybox sleep 0.1; done'
     jq -cn --arg image "example.test/page@sha256:$DIGEST" --arg start "$start" --argjson calls "$1" \
-        '{op: "put", kind: "workload", name: "caller", fields: {image: $image, command: ["/bin/busybox", "sh", "-c", $start], calls: $calls, ports: [{port: 8080}], memory: "64Mi", stop_grace: "1s"}}'
+        '{op: "put", kind: "workload", name: "caller", fields: {image: $image, command: ["/bin/busybox", "sh", "-c", $start], calls: $calls, ports: [{port: 8080, ipv4: true}], memory: "64Mi", stop_grace: "1s"}}'
 }
 fetched() { [ "$(curl -s -g -m 2 "http://[$CALLER]:8080/")" = "$1" ]; }
 BEFORE=$(starts | wc -l)

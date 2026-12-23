@@ -34,12 +34,11 @@ use edge::Edge;
 use identity::Identity;
 use images::Images;
 use ng_model::Id;
-use ng_nodenet::Attached;
 use ng_nodeproto::v1::ExecId;
 use ng_sandbox::{Aside, Dirs, Found, Machine};
 // Its first call comes with volumes (B9).
 use ng_volume as _;
-use node::{Node, Stores, number};
+use node::{Node, Stores};
 use rustix::fs::{FlockOperation, flock};
 use rustix::io::Errno;
 use rustix::process::{DumpableBehavior, set_dumpable_behavior};
@@ -180,7 +179,7 @@ fn run() -> Result<ExitCode, String> {
         let receiver = worker::receiver(&here.found);
         here.found.iter().filter(|f| f.running.is_some()).map(move |f| (f, receiver == Some(f.id)))
     });
-    node.take_back(live.map(|(f, receives)| Attached { exec: f.id, instance: f.asked.id, number: number(f.range), address: f.asked.address, receives })).map_err(fault)?;
+    node.take_back(live.map(|(f, receives)| node::attached(f.id, &f.asked, f.range, receives))).map_err(fault)?;
     let mut workers = BTreeMap::new();
     for (instance, here) in found {
         workers.insert(instance, worker::start(instance, Arc::clone(&node), Arc::clone(&stores), here.found, here.aside)?);

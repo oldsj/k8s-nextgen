@@ -1,0 +1,234 @@
+//! The relay to ports on IPv4 alone (ADR 0023, part 7).
+//!
+//! The node's rules judge a connection to such a port as any other and then turn it to the one socket
+//! here. The kernel says which instance and port it was for, never the caller. It is passed on to the
+//! execution that receives, by its address in the node's IPv4 pool, and stays with that one until it
+//! ends, or until the execution is gone.
+//!
+//! What holds for one caller is counted by its address, which the rules let no other use.
+
+use super::limits::{RELAYED, RELAYED_FROM, RELAYED_FROM_NODE, RELAYED_TO, locked};
+use super::{Shared, onward};
+use ng_nodeproto::local::Relay;
+use rustix::net::sockopt;
+use std::collections::HashMap;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV6};
+use std::os::fd::OwnedFd;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::io::copy_bidirectional;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::task::JoinHandle;
+use tokio::time::{sleep, sleep_until, timeout};
+
+/// An application whose queue is full takes a connection at a later try of the kernel's.
+const CONNECTS_WITHIN: Duration = Duration::from_secs(10);
+/// Of new connections, one caller may have so many at once, and then one each time this has passed:
+/// 200 a second. The kernel keeps a port of the node's for a minute after a connection that the caller
+/// closed, and has 28,000 of them for each port of an instance.
+const AT_ONCE: u32 = 1_000;
+const EACH: Duration = Duration::from_millis(5);
+
+/// One end of what is relayed.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum End {
+    From(Ipv6Addr),
+    To(Ipv6Addr),
+}
+
+struct Count {
+    open: usize,
+    /// When all it began would have been due, at one each [`EACH`].
+    due: Instant,
+}
+
+pub struct Relays {
+    now: watch::Sender<Vec<Relay>>,
+    all: Arc<Semaphore>,
+    by: Mutex<HashMap<End, Count>>,
+}
+
+/// One connection's place, given back when it is dropped.
+struct Place {
+    ends: [End; 2],
+    relays: Arc<Relays>,
+    /// When it is this one's turn.
+    turn: Instant,
+    _one: OwnedSemaphorePermit,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut by = locked(&self.relays.by);
+        for end in self.ends {
+            if let Some(c) = by.get_mut(&end) {
+                c.open -= 1;
+            }
+        }
+    }
+}
+
+/// While it is held, connections are taken.
+pub struct Taking(JoinHandle<()>);
+
+impl Drop for Taking {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Takes connections from the socket that the agent gave.
+pub fn take(shared: &Arc<Shared>, fd: OwnedFd) -> io::Result<Taking> {
+    let listener = std::net::TcpListener::from(fd);
+    listener.set_nonblocking(true)?;
+    let listener = TcpListener::from_std(listener)?;
+    let node = listener.local_addr()?.ip();
+    let relays = shared.relays.clone();
+    Ok(Taking(tokio::spawn(async move {
+        loop {
+            match listener.accept().await {
+                Ok((socket, peer)) => {
+                    // One that is over already, or was not turned here by the rules, is for nobody.
+                    let Ok(at) = sockopt::ipv6_original_dst(&socket) else { continue };
+                    let most = if peer.ip() == node { RELAYED_FROM_NODE } else { RELAYED_FROM };
+                    match relays.enter(peer.ip(), *at.ip(), most) {
+                        Some(place) => drop(tokio::spawn(relays.clone().pass(socket, at, place))),
+                        None => reset(&socket),
+                    }
+                }
+                // One that ended before it was taken, or no room for another: neither ends the rest.
+                Err(_) => sleep(Duration::from_millis(20)).await,
+            }
+        }
+    })))
+}
+
+/// Has the other side see a broken connection, and not an end, once this one is dropped.
+fn reset(socket: &TcpStream) {
+    let _ = sockopt::set_socket_linger(socket, Some(Duration::ZERO));
+}
+
+fn has(relay: &Relay, port: u16) -> bool {
+    relay.ports.iter().any(|p| p.get() == port)
+}
+
+impl Relays {
+    pub fn new() -> Arc<Relays> {
+        Arc::new(Relays { now: watch::Sender::default(), all: Arc::new(Semaphore::new(RELAYED)), by: Mutex::default() })
+    }
+
+    /// These are all there are from now on.
+    pub fn put(&self, all: Vec<Relay>) {
+        self.now.send_replace(all);
+    }
+
+    /// Forgets those that have nothing open and began nothing of late.
+    pub fn sweep(&self) {
+        let now = Instant::now();
+        locked(&self.by).retain(|_, c| c.open > 0 || c.due > now);
+    }
+
+    /// A place for one connection, if both its ends have one left. `most`: what its caller may have.
+    fn enter(self: &Arc<Relays>, from: IpAddr, to: Ipv6Addr, most: usize) -> Option<Place> {
+        let IpAddr::V6(from) = from else { return None };
+        let one = self.all.clone().try_acquire_owned().ok()?;
+        let (ends, now) = ([End::From(from), End::To(to)], Instant::now());
+        let mut by = locked(&self.by);
+        let open = |end| by.get(end).map_or(0, |c| c.open);
+        if open(&ends[0]) >= most || open(&ends[1]) >= RELAYED_TO {
+            return None;
+        }
+        for end in ends {
+            let c = by.entry(end).or_insert(Count { open: 0, due: now });
+            c.open += 1;
+        }
+        let turn = by.get_mut(&ends[0]).map_or(now, |c| {
+            c.due = c.due.max(now) + EACH;
+            c.due
+        });
+        drop(by);
+        Some(Place { ends, relays: self.clone(), turn: turn.checked_sub(EACH * AT_ONCE).unwrap_or(now), _one: one })
+    }
+
+    /// The execution that a new connection to this address and port goes to: the one that receives.
+    /// While an instance's next generation has the port on IPv6, that is still the one before.
+    fn to(&self, at: SocketAddrV6) -> Option<Ipv4Addr> {
+        let now = self.now.borrow();
+        now.iter().filter(|r| r.address == *at.ip() && has(r, at.port())).max_by_key(|r| r.receives).map(|r| r.to)
+    }
+
+    /// Ends once this execution of the instance is gone: its address in the pool may be another's next.
+    async fn gone(&self, at: SocketAddrV6, to: Ipv4Addr) {
+        // The sender lives in `self`, so there is no other end.
+        let _ = self.now.subscribe().wait_for(|now| !now.iter().any(|r| (r.address, r.to) == (*at.ip(), to) && has(r, at.port()))).await;
+    }
+
+    async fn pass(self: Arc<Relays>, mut caller: TcpStream, at: SocketAddrV6, place: Place) {
+        sleep_until(place.turn.into()).await;
+        let whole = if let Some(to) = self.to(at) {
+            let both = async {
+                let mut app = timeout(CONNECTS_WITHIN, TcpStream::connect((to, at.port()))).await.ok()?.ok()?;
+                onward::keep(&caller).and_then(|()| onward::keep(&app)).ok()?;
+                let done = copy_bidirectional(&mut caller, &mut app).await;
+                if done.is_err() {
+                    reset(&app);
+                }
+                done.ok()
+            };
+            tokio::select! {
+                done = both => done.is_some(),
+                () = self.gone(at, to) => false,
+            }
+        } else {
+            false
+        };
+        if !whole {
+            reset(&caller);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::num::NonZeroU16;
+
+    fn address(n: u16) -> Ipv6Addr {
+        Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, n)
+    }
+
+    #[test]
+    fn one_caller_leaves_room_for_the_others() {
+        let relays = Relays::new();
+        let mut held: Vec<Place> = (0..).map_while(|_| relays.enter(address(1).into(), address(9), RELAYED_FROM)).collect();
+        assert_eq!(held.len(), RELAYED_FROM);
+        held.extend((0..).map_while(|_| relays.enter(address(2).into(), address(9), RELAYED_FROM)));
+        assert_eq!(held.len(), RELAYED_TO);
+        assert!(relays.enter(address(3).into(), address(9), RELAYED_FROM).is_none(), "to an instance that has all it may");
+        assert!(relays.enter(address(3).into(), address(8), RELAYED_FROM).is_some());
+        drop(held);
+        assert!(relays.enter(address(1).into(), address(9), RELAYED_FROM).is_some());
+        assert_eq!(relays.all.available_permits(), RELAYED);
+
+        // What it closes at once still counts.
+        let begin = Instant::now();
+        let last = (0..=2 * AT_ONCE).filter_map(|_| relays.enter(address(4).into(), address(9), RELAYED_FROM)).last();
+        assert!(last.expect("a place").turn > begin + EACH * (AT_ONCE - 200));
+        assert!(relays.enter(address(5).into(), address(9), RELAYED_FROM).expect("a place").turn <= Instant::now());
+    }
+
+    #[test]
+    fn what_is_new_goes_to_the_one_that_receives() {
+        let relays = Relays::new();
+        let one = |n, receives| Relay { address: address(1), ports: vec![NonZeroU16::MIN], to: Ipv4Addr::new(198, 18, 128, n), receives };
+        let to = |port| relays.to(SocketAddrV6::new(address(1), port, 0, 0)).map(|a| a.octets()[3]);
+        relays.put(vec![one(1, true), one(2, false)]);
+        assert_eq!((to(1), to(2)), (Some(1), None));
+        relays.put(vec![one(1, false), one(2, true)]);
+        assert_eq!(to(1), Some(2));
+        relays.put(vec![one(1, false)]);
+        assert_eq!(to(1), Some(1));
+    }
+}

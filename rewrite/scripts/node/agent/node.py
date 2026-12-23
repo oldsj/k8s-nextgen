@@ -20,6 +20,11 @@ def identity(name):
     return hashlib.sha256(name.encode()).hexdigest()[:32]
 
 
+def ipv4(port):
+    """A port whose application listens on IPv4 alone, as an instance declares it."""
+    return {"port": port, "ipv4": True}
+
+
 def run(*command, **how):
     return subprocess.run([str(c) for c in command], capture_output=True, text=True, **how)
 
@@ -172,13 +177,16 @@ class Node:
     def killed_in(self, tool, times=1):
         """Sends the set, and kills the agent while this tool runs that it started from now on: the
         first such, or a later one."""
-        seen, agent = len(read(self.calls).splitlines()), self.agent.pid
+        before, agent = read(self.calls).splitlines(), self.agent.pid
+        seen = len(before)
+        # One that runs already ends among the new ones.
+        already = before.count(f"{agent} in {tool}") - before.count(f"{agent} out {tool}")
         self.set()
 
         def runs():
             new = read(self.calls).splitlines()[seen:]
             begun = new.count(f"{agent} in {tool}")
-            return begun >= times and begun > new.count(f"{agent} out {tool}")
+            return begun >= times and begun + already > new.count(f"{agent} out {tool}")
         self.until(f"{tool} is not run", runs)
         self.kill_agent()
 
@@ -249,7 +257,7 @@ class Node:
             "address": f"fd00:6e67:b5:0:{i[:4]}:{i[4:8]}:{i[8:12]}:{i[12:16]}", "isolation": "Sandbox", "lifecycle": "Service",
             "stop_grace_ms": 1000,
         } | more
-        instance["ports"] = [{"port": p, "ipv4": False} for p in instance["ports"]]
+        instance["ports"] = [p if isinstance(p, dict) else {"port": p, "ipv4": False} for p in instance["ports"]]
         self.items[name] = {"Instance": instance}
         return instance
 

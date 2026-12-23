@@ -8,7 +8,7 @@ use ng_crypto::{Exporter, node_signed, random, sha256};
 use ng_model::{Gen, Id, Index, Read};
 use ng_nodeproto::bounded::Name;
 use ng_nodeproto::hello_protocol;
-use ng_nodeproto::v1::{Arch, BulkKey, Delivers, Facts, Hello, HelloBody, Isolation, PROTOCOL, Refusal, SessionNo, ToNode, Welcome, transcript};
+use ng_nodeproto::v1::{Arch, BulkKey, Facts, Hello, HelloBody, Isolation, PROTOCOL, Refusal, SessionNo, ToNode, Welcome, transcript};
 use serde_json::{Map, Value as Json, json};
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -223,22 +223,13 @@ fn facts(f: &Facts) -> Map<String, Json> {
     let class = |c: &Isolation| match c {
         Isolation::Sandbox => "sandbox",
     };
-    let delivers = |d: &Delivers| match d {
-        Delivers::Scratch => "scratch",
-        Delivers::Files => "files",
-        Delivers::Secrets => "secrets",
-        Delivers::Volumes => "volumes",
-        Delivers::Calls => "calls",
-        Delivers::Outside => "outside",
-        Delivers::Ipv4Relay => "ipv4-relay",
-    };
     let short = |s: &str| s.chars().take(128).collect::<String>();
     let all = json!({
         "arch": arch,
         "kernel": short(&f.kernel),
         "runtime": short(&f.runtime),
         "classes": f.classes.iter().map(class).collect::<Vec<_>>(),
-        "delivers": f.delivers.iter().map(delivers).collect::<Vec<_>>(),
+        "delivers": f.delivers.iter().map(|d| d.word()).collect::<Vec<_>>(),
         "cpus": f.cpus,
         "memory": {"offered": f.memory.offered, "kept": f.memory.kept},
         "group": f.group.as_ref().map(|g| json!({"used": g.used, "free": g.free})),

@@ -8,6 +8,7 @@
 
 mod admit;
 mod bulk;
+mod remove;
 mod set;
 mod talk;
 

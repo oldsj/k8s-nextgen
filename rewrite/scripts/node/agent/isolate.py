@@ -183,7 +183,7 @@ def main():
     root_disk = run("findmnt", "-no", "SOURCE", "/").stdout.strip()
     loop = next(l.split()[0] for l in open("/proc/self/mounts") if f"/x/{one}/f " in l)
     super_of = lambda e: int(read(f"{STATE}/x/{e}/begun"))
-    node.items["gateway"] = {"Gateway": {"id": identity("gateway"), "address": "127.0.0.9"}}
+    node.items["gateway"] = {"Gateway": {"id": identity("gateway"), "address": "127.0.0.9", "root": None}}
     node.set()
     node.until("the gateway does not serve", lambda: node.report["gateways"] and node.report["gateways"][0]["phase"] == "Serving")
     words = dict(W=W, RUN=RUN, SLICE=SLICE, DISK=root_disk, LOOP=loop, AGENT=node.agent.pid, SELF=one, NEIGHBOR=neighbor,

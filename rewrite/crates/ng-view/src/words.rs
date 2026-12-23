@@ -401,6 +401,7 @@ pub(crate) fn says(s: &Says, now: (i64, i64)) -> String {
         Says::Held { until, budget, refill_ms, reason } => {
             format!("has decided {budget} times, as often as it may about one object, and may once more each {}; it goes on at {}: {}", length(*refill_ms), time(*until), clean(reason))
         }
+        Says::Steps { system, why } => format!("works at {}: {}", clean(system), clean(why)),
         Says::Failed { why } => format!("could not be asked: {}", clean(why)),
         Says::NotBuilt => "is not in this release, and decides nothing".to_owned(),
     }

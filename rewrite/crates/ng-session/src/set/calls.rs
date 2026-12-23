@@ -4,7 +4,7 @@
 use super::instances::port;
 use super::{Area, Made, On};
 use ng_control::{LeftOut, Seen, parse_id};
-use ng_nodeproto::v1::{Call, Callee, Item, ItemId};
+use ng_nodeproto::v1::{Call, Callee, Delivers, Item, ItemId};
 
 pub(super) struct Calls;
 
@@ -28,7 +28,7 @@ impl Area for Calls {
             made.from.insert(callee);
             let Some(to) = on.object(callee)? else { continue };
             let mut leave = |why| made.left_out.push(LeftOut { object: workload.id, item: ItemId::Call { caller, callee }, why });
-            if !on.delivers("calls") {
+            if !on.delivers(Delivers::Calls) {
                 leave(format!("the call to {name}: its node does not deliver calls"));
                 continue;
             }

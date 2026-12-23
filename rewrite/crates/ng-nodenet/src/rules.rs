@@ -340,7 +340,8 @@ fn chains(want: &NetPlan, guard: Guard, most: u32) -> String {
 /// What our own programs without privilege may connect to. Each is a user of its own. It is judged by
 /// the address it asked for, so before a connection is turned to the relay.
 fn programs(want: &NetPlan, p: &Programs) -> String {
-    let (gateway, resolver, first, last) = (p.gateway, p.resolver, p.fetchers.start(), p.fetchers.end());
+    let (gateway, relay, resolver, first, last) = (p.gateway, p.relay, p.resolver, p.fetchers.start(), p.fetchers.end());
+    let edges = BTreeSet::from([gateway, relay, resolver]).iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
     let set = |of: Vec<String>, before: &str, after: &str| if of.is_empty() { String::new() } else { format!("        {before} {{ {} }} {after}\n", of.join(", ")) };
     let servers = |who: &str| {
         let four = p.servers.iter().filter_map(|s| if let IpAddr::V4(a) = s.ip() { Some(format!("{a} . {}", s.port())) } else { None }).collect();
@@ -350,18 +351,18 @@ fn programs(want: &NetPlan, p: &Programs) -> String {
     let routes = set(p.routes.iter().map(|(a, port)| format!("{a} . {port}")).collect(), &format!("meta skuid {gateway} ip6 daddr . tcp dport"), "accept");
     // What the relay closes is forgotten as soon as what its caller closes.
     let relayed = want.executions.iter().flat_map(|a| a.relayed.iter().map(|port| format!("{} . {port}", address4(a.number)))).collect();
-    let relayed = set(relayed, &format!("meta skuid {gateway} ip daddr . tcp dport"), "ct timeout set \"ended\" accept");
+    let relayed = set(relayed, &format!("meta skuid {relay} ip daddr . tcp dport"), "ct timeout set \"ended\" accept");
     format!(
         r#"    chain ours {{
         ct state established,related accept
-{routes}{relayed}{of_all}        meta skuid {{ {gateway}, {resolver} }} goto refuse
+{routes}{relayed}{of_all}        meta skuid {{ {edges} }} goto refuse
         fib daddr type local goto refuse
         ip6 daddr {{ {prefix}, fe80::/10 }} goto refuse
         ip daddr {{ {never}, {POOL}/{POOL_LENGTH} }} goto refuse
     }}
     chain users {{
         type filter hook output priority -110; policy accept;
-        meta skuid {{ {gateway}, {resolver}, {first}-{last} }} goto ours
+        meta skuid {{ {edges}, {first}-{last} }} goto ours
     }}
 "#,
         of_all = servers(&format!("meta skuid {{ {resolver}, {first}-{last} }}")),

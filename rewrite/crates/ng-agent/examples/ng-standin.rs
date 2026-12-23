@@ -18,8 +18,8 @@ use ng_model::{Gen, Hash};
 use ng_nodeproto::bounded::Secret;
 use ng_nodeproto::frame::{Decoder, Frame, MAX_FRAME, decode, encode};
 use ng_nodeproto::v1::{
-    BulkAnswer, BulkAsk, BulkOpen, Content, End, ExecId, Hello, Item, ItemId, Join, Opening, OutputFrom, Report, SessionNo, ToControl,
-    ToNode, Welcome, set_transcript,
+    BulkAnswer, BulkAsk, BulkOpen, Content, End, Exchanged, ExecId, Fault, Hello, Item, ItemId, Join, Opening, OutputFrom, Report,
+    SessionNo, ToControl, ToNode, Welcome, set_transcript,
 };
 use ng_nodeproto::{BULK, LINK};
 use serde::{Deserialize, Serialize};
@@ -169,6 +169,7 @@ impl Standin {
                     Some(payload) => match decode::<ToControl>(&payload)? {
                         ToControl::Report(r) => say(&Said::Report(Box::new(r))),
                         ToControl::Pong(_) => {}
+                        ToControl::Exchange(asked) => send(c, &ToNode::Exchanged { ask: asked.ask, said: Exchanged::No(Fault::not_built()) }).await?,
                         ToControl::Ends(ends) => {
                             let ends = ends.as_slice().to_vec();
                             send(c, &ToNode::EndsStored(ends.iter().map(|e| e.id).collect())).await?;

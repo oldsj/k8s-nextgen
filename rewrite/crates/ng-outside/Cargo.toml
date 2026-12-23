@@ -9,3 +9,6 @@ workspace = true
 
 # checks/deps.sh holds the edges between workspace crates and the bans on external ones.
 [dependencies]
+ng-control.workspace = true
+ng-nodeproto.workspace = true
+ng-secrets.workspace = true

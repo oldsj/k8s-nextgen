@@ -3,9 +3,9 @@
 mod samples;
 
 use ng_model::{Hash, Id};
-use ng_nodeproto::bounded::AtMost;
+use ng_nodeproto::bounded::{AtMost, Url};
 use ng_nodeproto::frame::{Decoder, FrameError, MAX_FRAME, MAX_UNPROVEN, decode, encode};
-use ng_nodeproto::v1::{self, Exit, Hello, Item, ToControl, ToNode, Who, record_may_go};
+use ng_nodeproto::v1::{self, Delivers, Exit, Hello, Item, ToControl, ToNode, Who, record_may_go};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
@@ -265,4 +265,29 @@ fn damaged_frames() {
         }
     }
     assert!(read > 1000 && refused > 1000 && unfinished > 100, "{read} read, {refused} refused, {unfinished} unfinished");
+}
+
+/// What a node delivers is a type here and a word in the store. Neither has one that the other lacks.
+#[test]
+fn the_seed_has_a_word_for_each_thing_a_node_delivers() {
+    let seed: serde_json::Value = serde_json::from_str(include_str!("../../../seed/kinds.json")).expect("the seed");
+    let named = |all: &serde_json::Value, name: &str| all.as_array().expect("a list").iter().find(|x| x["name"] == name).expect(name).clone();
+    let field = named(&named(&seed["kinds"], "node_facts")["fields"], "delivers");
+    let words: Vec<&str> = field["type"]["elem"]["values"].as_array().expect("words").iter().filter_map(|w| w.as_str()).collect();
+    assert_eq!(words, Delivers::ALL.iter().map(|d| d.word()).collect::<Vec<_>>());
+    for d in Delivers::ALL {
+        assert_eq!(Delivers::from_word(d.word()), Some(*d));
+    }
+    assert_eq!(Delivers::from_word("a later one"), None);
+}
+
+/// A gateway sends browsers to these, so none leads off TLS or hides where it goes.
+#[test]
+fn a_url_is_over_tls_and_names_a_host() {
+    let read = |s: &str| s.parse::<Url>().is_ok();
+    assert!(read("https://id.example.com/authorize?x=1") && read("https://id.example.com:8443"));
+    for bad in ["", "http://id.example.com/", "https://", "https:///x", "https://you@id.example.com/", "https://id.example.com/#x", "https://id.example.com/a b", "https://id.example.com\\x", "HTTPS://id.example.com/"] {
+        assert!(!read(bad), "{bad:?}");
+    }
+    assert!(!read(&format!("https://id.example.com/{}", "a".repeat(2048))));
 }

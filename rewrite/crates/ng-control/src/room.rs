@@ -67,20 +67,6 @@ fn tenths(allowed: &str) -> i64 {
     allowed.replace('.', "").parse().unwrap_or(10)
 }
 
-fn delivers(name: &str) -> Option<Delivers> {
-    Some(match name {
-        "scratch" => Delivers::Scratch,
-        "files" => Delivers::Files,
-        "secrets" => Delivers::Secrets,
-        "volumes" => Delivers::Volumes,
-        "calls" => Delivers::Calls,
-        "outside" => Delivers::Outside,
-        "ipv4-relay" => Delivers::Ipv4Relay,
-        // What a later release added is asked for by nothing here.
-        _ => return None,
-    })
-}
-
 impl Moved {
     /// `kind` is the row's. None: the figures do not rest on it.
     pub fn of(look: &Look<'_>, row: &Row, kind: &str) -> Result<Option<Moved>, String> {
@@ -97,7 +83,7 @@ impl Moved {
                     offered: figure("memory", "offered").unwrap_or(0),
                     kept: figure("memory", "kept").unwrap_or(0),
                     group: figure("group", "used").zip(figure("group", "free")),
-                    delivers: r.value("delivers").as_array().into_iter().flatten().filter_map(|d| delivers(d.as_str()?)).collect(),
+                    delivers: r.value("delivers").as_array().into_iter().flatten().filter_map(|d| Delivers::from_word(d.as_str()?)).collect(),
                 };
                 Moved::Facts(r.name.clone(), live.then(facts))
             }

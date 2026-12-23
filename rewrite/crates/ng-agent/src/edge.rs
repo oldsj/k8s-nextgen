@@ -6,45 +6,45 @@
 //! the program starts again waits. The program outlives the agent. One that starts finds it at
 //! work: it cannot open the ports a second time, sends what to serve without sockets, and the
 //! program goes on with those it has.
+//!
+//! It dials two sockets, one for the gateway and one for the relay, so that the relay can become a
+//! process of its own with no message changed.
 
-use crate::confined::{Confined, EDGE, folder, remove};
+use crate::confined::{self, Came, EDGE, Program};
 use crate::node::{Node, Relays};
 use crate::wake::Waker;
 use ng_model::Id;
-use ng_nodeproto::frame::{Decoder, MAX_FRAME, decode, encode};
-use ng_nodenet::RELAY;
-use ng_nodeproto::local::{EdgeItem, FromEdge, Relay, ToEdge};
-use ng_nodeproto::v1::{Fault, GatewayPhase, GatewayState, Item, ItemId};
+use ng_nodenet::RELAY as RELAY_PORT;
+use ng_nodeproto::frame::decode;
+use ng_nodeproto::local::{EdgeItem, FromEdge, FromRelay, Relay, Serves, ToEdge, ToRelay};
+use ng_nodeproto::v1::{Exchanged, Fault, GatewayPhase, GatewayState, Item, ItemId};
 use ng_sandbox::group;
-use rustix::event::PollFlags;
-use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, listen, sendmsg};
+use rustix::net::listen;
 use std::collections::BTreeMap;
-use std::fs;
-use std::io::{self, IoSlice, Read, Write};
-use std::mem::MaybeUninit;
+use std::io;
 use std::net::{IpAddr, Ipv6Addr, TcpListener};
 use std::num::NonZeroU32;
 use std::os::fd::{AsFd, BorrowedFd};
-use std::os::unix::fs::lchown;
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
-use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-const GROUP: &str = "edge";
-/// What 10,000 connections need, and as much again.
-const MEMORY: u64 = 256 << 20;
-const PROCESSES: u32 = 64;
-/// What `ng-edge` asks for, and some.
-const FILES: u32 = 32_768;
-const WEIGHT: NonZeroU32 = NonZeroU32::new(200).expect("not zero");
-const SOCKET: &str = "agent.sock";
-/// The program reads as it runs, so a write that waits longer has met one that does not.
-const WRITE_WITHIN: Duration = Duration::from_secs(5);
-/// Between two starts of a program that ends: doubling from the first to the second.
-const AGAIN_FIRST: Duration = Duration::from_secs(1);
-const AGAIN_LAST: Duration = Duration::from_secs(30);
+const PROGRAM: Program<2> = Program {
+    name: "the gateway",
+    group: "edge",
+    user: EDGE,
+    args: &["gateway", "--socket", "agent.sock", "--relay", "relay.sock"],
+    sockets: ["agent.sock", "relay.sock"],
+    // What 10,000 connections need, and as much again.
+    memory: 256 << 20,
+    processes: 64,
+    weight: NonZeroU32::new(200).expect("not zero"),
+    // What `ng-edge` asks for, and some.
+    files: 32_768,
+    again_first: Duration::from_secs(1),
+};
+/// The places of its sockets.
+const GATEWAY: usize = 0;
+const RELAY: usize = 1;
 /// Between two looks at a program that has not dialed yet, and two tries to open a port.
 const LOOK: Duration = Duration::from_secs(1);
 const PORTS: [u16; 2] = [443, 80];
@@ -75,19 +75,17 @@ impl Edge {
     pub fn start(node: Arc<Node>, waker: Waker) -> Result<Edge, String> {
         let wanted = Wanted::default();
         let mut keeper = Keeper {
+            program: confined::Keeper::new(PROGRAM, node.dirs.clone()),
             node,
             waker: waker.clone(),
             wanted: Arc::clone(&wanted),
-            listener: None,
-            child: None,
-            link: None,
+            told: Told::default(),
+            told_relay: ToldRelay::default(),
             sockets: BTreeMap::new(),
             closed: BTreeMap::new(),
             relay: None,
             no_relay: None,
             said: Vec::new(),
-            start_at: Instant::now(),
-            pause: AGAIN_FIRST,
         };
         std::thread::Builder::new()
             .name("gateway".to_owned())
@@ -96,7 +94,7 @@ impl Edge {
                 loop {
                     if let Err(e) = keeper.turn() {
                         eprintln!("ng-agent: the gateway: {e}");
-                        keeper.link = None;
+                        keeper.program.hang_up();
                         std::thread::sleep(LOOK);
                     }
                 }
@@ -116,31 +114,34 @@ impl Edge {
     /// Ends the program now, on a machine that is no node any more.
     pub fn end(&self) -> io::Result<()> {
         self.want(Vec::new());
-        group::end(GROUP)
+        group::end(PROGRAM.group)
     }
 }
 
-/// A connection of the program, and what it was told on it.
-struct Link {
-    stream: UnixStream,
-    decoder: Decoder,
+/// What the gateway was told on its connection.
+#[derive(Default)]
+struct Told {
     /// Each item as it was sent.
     sent: BTreeMap<ItemId, Vec<u8>>,
     ready: Option<Vec<Id>>,
-    relays: Option<Vec<Relay>>,
-    /// The relay's socket went with them.
-    has_relay: bool,
     acted: bool,
+}
+
+/// What the relay was told on its own.
+#[derive(Default)]
+struct ToldRelay {
+    relays: Option<Vec<Relay>>,
+    /// Its socket went with them.
+    has_socket: bool,
 }
 
 struct Keeper {
     node: Arc<Node>,
     waker: Waker,
     wanted: Wanted,
-    listener: Option<UnixListener>,
-    /// The program, if this agent started it.
-    child: Option<Child>,
-    link: Option<Link>,
+    program: confined::Keeper<2>,
+    told: Told,
+    told_relay: ToldRelay,
     /// The ports of each gateway, with its address.
     sockets: BTreeMap<Id, (IpAddr, [TcpListener; 2])>,
     /// Why the ports of a gateway could not be opened, and when that was tried.
@@ -149,17 +150,11 @@ struct Keeper {
     relay: Option<(Ipv6Addr, TcpListener)>,
     /// Why that could not be opened, and when it was tried.
     no_relay: Option<(Instant, String)>,
-    /// What the program last said of itself, as it came.
+    /// What the gateway last said of itself, as it came.
     said: Vec<u8>,
-    start_at: Instant,
-    pause: Duration,
 }
 
 impl Keeper {
-    fn folder(&self) -> PathBuf {
-        self.node.dirs.run.join("edge")
-    }
-
     /// Does what there is to do, and waits for the next.
     fn turn(&mut self) -> Result<(), String> {
         let wanted = self.wanted.lock().unwrap_or_else(PoisonError::into_inner).clone();
@@ -173,33 +168,37 @@ impl Keeper {
         }
         self.serve(wanted.as_deref(), relays)?;
 
-        let mut others: Vec<(&dyn AsFd, PollFlags)> = Vec::new();
-        others.extend(self.listener.as_ref().map(|l| (l as &dyn AsFd, PollFlags::IN)));
-        others.extend(self.link.as_ref().map(|l| (&l.stream as &dyn AsFd, PollFlags::IN)));
         // While it is connected, all that can happen wakes this thread.
-        let quiet = self.link.is_some() && self.closed.is_empty() && self.no_relay.is_none();
-        let ready = self.waker.wait(&others, (!quiet).then(|| Instant::now() + LOOK))?;
-        if ready.first().is_some_and(|f| !f.is_empty()) {
-            self.accept()?;
-        } else if ready.get(1).is_some_and(|f| !f.is_empty()) {
-            self.hear();
+        let connected = [GATEWAY, RELAY].iter().all(|n| self.program.is_connected(*n));
+        let quiet = connected && self.closed.is_empty() && self.no_relay.is_none();
+        let (_, came) = self.program.wait(&self.waker, None, (!quiet).then(|| Instant::now() + LOOK))?;
+        for one in came {
+            let (from, heard) = match one {
+                Came::Connected(GATEWAY) => {
+                    self.told = Told::default();
+                    continue;
+                }
+                Came::Connected(_) => {
+                    self.told_relay = ToldRelay::default();
+                    continue;
+                }
+                Came::Said(GATEWAY, payload) => (GATEWAY, self.hear(payload)),
+                Came::Said(other, payload) => (other, self.hear_relay(&payload)),
+            };
+            if let Err(e) = heard {
+                self.program.cut(from, &e);
+            }
         }
         Ok(())
     }
 
     /// With no gateway on this node and nothing to relay, no program runs and no port is open.
     fn end(&mut self) -> Result<(), String> {
-        let words = |e: io::Error| format!("ending it: {e}");
-        (self.link, self.listener) = (None, None);
         self.sockets.clear();
         self.closed.clear();
         (self.relay, self.no_relay) = (None, None);
         self.node.relay_is(true);
-        group::end(GROUP).map_err(words)?;
-        if let Some(mut child) = self.child.take() {
-            child.wait().map_err(words)?;
-        }
-        remove(&self.folder()).map_err(words)?;
+        self.program.end()?;
         if !std::mem::take(&mut self.said).is_empty() {
             self.node.gateway_says(Vec::new(), Vec::new());
         }
@@ -208,31 +207,7 @@ impl Keeper {
 
     /// `wanted`: none has come yet, so the gateways stay as they are.
     fn serve(&mut self, wanted: Option<&Items>, relays: Relays) -> Result<(), String> {
-        if self.listener.is_none() {
-            // One that an earlier agent started dials the same path in the same folder, so the folder
-            // stays as it is.
-            let at = self.folder();
-            if !group::is_populated(GROUP) || !at.exists() {
-                group::end(GROUP).map_err(|e| format!("ending an earlier one: {e}"))?;
-                folder(&at, EDGE).map_err(|e| format!("its folder: {e}"))?;
-            }
-            let path = at.join(SOCKET);
-            let _ = fs::remove_file(&path);
-            let listener = UnixListener::bind(&path).map_err(|e| format!("its socket: {e}"))?;
-            lchown(&path, Some(EDGE), Some(EDGE)).map_err(|e| format!("its socket's owner: {e}"))?;
-            self.listener = Some(listener);
-        }
-        if let Some(child) = &mut self.child
-            && let Ok(Some(status)) = child.try_wait()
-        {
-            self.child = None;
-            self.start_at = Instant::now() + self.pause;
-            eprintln!("ng-agent: the gateway ended: {status}; it starts again in {} ms", self.pause.as_millis());
-            self.pause = (self.pause * 2).min(AGAIN_LAST);
-        }
-        if self.link.is_none() && self.start_at <= Instant::now() && !group::is_populated(GROUP) {
-            self.start().map_err(|e| format!("starting it: {e}"))?;
-        }
+        self.program.run()?;
         if let Some(wanted) = wanted {
             self.open(wanted);
         }
@@ -240,35 +215,16 @@ impl Keeper {
             self.open_relay(address);
             relays
         });
-        let relay = self.relay.as_ref().map(|(_, socket)| socket);
-        if let Some(link) = &mut self.link
-            && let Err(e) = link.relay(relays, relay).and_then(|()| link.tell(wanted, &self.sockets, self.node.answering()))
+        if self.program.is_connected(RELAY)
+            && let Err(e) = self.tell_relay(relays)
         {
-            eprintln!("ng-agent: the gateway takes nothing: {e}");
-            self.link = None;
+            self.program.cut(RELAY, &e);
         }
-        Ok(())
-    }
-
-    fn start(&mut self) -> io::Result<()> {
-        group::end(GROUP)?;
-        let at = self.folder();
-        let how = Confined {
-            group: GROUP,
-            user: EDGE,
-            folder: &at,
-            memory: MEMORY,
-            processes: PROCESSES,
-            weight: WEIGHT,
-            files: FILES,
-            ends_first: false,
-            network: true,
-            apart: None,
-            stays: true,
-        };
-        // By a path in the folder it stands in: it can enter none above.
-        let mut command = how.command(&self.node.dirs.programs, "ng-edge", &["gateway", "--socket", SOCKET])?;
-        self.child = Some(command.stdin(Stdio::null()).stdout(Stdio::null()).spawn()?);
+        if self.program.is_connected(GATEWAY)
+            && let Err(e) = self.tell(wanted)
+        {
+            self.program.cut(GATEWAY, &e);
+        }
         Ok(())
     }
 
@@ -288,9 +244,7 @@ impl Keeper {
                     self.sockets.insert(id, (address, [https, http]));
                     self.closed.remove(&id);
                     // It is told of the gateway again, with them.
-                    if let Some(link) = &mut self.link {
-                        link.sent.remove(&ItemId::Gateway(id));
-                    }
+                    self.told.sent.remove(&ItemId::Gateway(id));
                 }
                 [Err(e), _] | [_, Err(e)] => {
                     self.closed.insert(id, (Instant::now(), e));
@@ -304,130 +258,103 @@ impl Keeper {
         if self.relay.as_ref().is_some_and(|(at, _)| *at == address) || self.no_relay.as_ref().is_some_and(|(then, _)| then.elapsed() < LOOK) {
             return;
         }
-        let socket = TcpListener::bind((address, RELAY)).and_then(|s| Ok(listen(&s, WAITING).map(|()| s)?));
+        let socket = TcpListener::bind((address, RELAY_PORT)).and_then(|s| Ok(listen(&s, WAITING).map(|()| s)?));
         match socket {
             Ok(socket) => {
                 (self.relay, self.no_relay) = (Some((address, socket)), None);
-                if let Some(link) = &mut self.link {
-                    link.has_relay = false;
-                }
+                self.told_relay.has_socket = false;
             }
-            Err(e) => self.no_relay = Some((Instant::now(), format!("port {RELAY} of {address}: {e}"))),
+            Err(e) => self.no_relay = Some((Instant::now(), format!("port {RELAY_PORT} of {address}: {e}"))),
         }
     }
 
-    fn accept(&mut self) -> Result<(), String> {
-        let Some(listener) = &self.listener else { return Ok(()) };
-        let (stream, _) = listener.accept().map_err(|e| format!("its connection: {e}"))?;
-        stream.set_write_timeout(Some(WRITE_WITHIN)).and_then(|()| stream.set_read_timeout(Some(WRITE_WITHIN))).map_err(|e| e.to_string())?;
-        self.link = Some(Link { stream, decoder: Decoder::new(MAX_FRAME), sent: BTreeMap::new(), ready: None, relays: None, has_relay: false, acted: false });
-        self.pause = AGAIN_FIRST;
-        Ok(())
-    }
-
-    /// Reads what the program says of itself.
-    fn hear(&mut self) {
-        let Some(link) = &mut self.link else { return };
-        let read = link.stream.read(link.decoder.space()).map_err(|e| e.to_string());
-        let frame = read.and_then(|n| if n == 0 { Err("it closed the connection".to_owned()) } else { link.decoder.filled(n).map_err(|e| e.to_string()) });
-        let said = match frame {
-            Ok(None) => return,
-            Ok(Some(payload)) if payload == self.said => return,
-            Ok(Some(payload)) => decode::<FromEdge>(&payload).map(|m| (m, payload)).map_err(|e| e.to_string()),
-            Err(e) => Err(e),
+    /// Reads what the gateway says of itself.
+    fn hear(&mut self, payload: Vec<u8>) -> Result<(), String> {
+        if payload == self.said {
+            return Ok(());
+        }
+        let Serves { gateways, signed_out } = match decode(&payload).map_err(|e| e.to_string())? {
+            FromEdge::Says(serves) => serves,
+            FromEdge::Exchange(asked) => {
+                let said = Exchanged::No(Fault::not_built());
+                return self.program.send(GATEWAY, &ToEdge::Exchanged { ask: asked.ask, said }, &[]).map_err(|e| e.to_string());
+            }
         };
-        match said {
-            Ok((FromEdge { gateways, signed_out, relays }, payload)) => {
-                self.said = payload;
-                let why = self.no_relay.as_ref().filter(|_| !relays);
-                if let Some((_, why)) = why {
-                    eprintln!("ng-agent: no port on IPv4 alone can be reached: {why}");
-                }
-                self.node.relay_is(why.is_none());
-                // Serving on what an earlier agent opened: there is nothing to try again.
-                for g in gateways.iter().filter(|g| matches!(g.phase, GatewayPhase::Serving)) {
-                    self.closed.remove(&g.gateway);
-                }
-                // It says that it has no sockets, and only the agent knows why.
-                let state = |g: GatewayState| match self.closed.get(&g.gateway) {
-                    Some((_, why)) if matches!(g.phase, GatewayPhase::Failed(_)) => {
-                        GatewayState { gateway: g.gateway, phase: GatewayPhase::Failed(Fault::internal(why)) }
-                    }
-                    Some(_) | None => g,
-                };
-                self.node.gateway_says(gateways.into_iter().map(state).collect(), signed_out);
-            }
-            Err(e) => {
-                eprintln!("ng-agent: the gateway's connection: {e}");
-                self.link = None;
-            }
+        self.said = payload;
+        // Serving on what an earlier agent opened: there is nothing to try again.
+        for g in gateways.iter().filter(|g| matches!(g.phase, GatewayPhase::Serving)) {
+            self.closed.remove(&g.gateway);
         }
+        // It says that it has no sockets, and only the agent knows why.
+        let state = |g: GatewayState| match self.closed.get(&g.gateway) {
+            Some((_, why)) if matches!(g.phase, GatewayPhase::Failed(_)) => {
+                GatewayState { gateway: g.gateway, phase: GatewayPhase::Failed(Fault::internal(why)) }
+            }
+            Some(_) | None => g,
+        };
+        self.node.gateway_says(gateways.into_iter().map(state).collect(), signed_out);
+        Ok(())
     }
-}
 
-impl Link {
-    /// Tells it what the relay takes, which holds at once.
-    fn relay(&mut self, relays: Vec<Relay>, socket: Option<&TcpListener>) -> io::Result<()> {
-        let with = socket.filter(|_| !self.has_relay);
-        if with.is_some() || self.relays.as_ref() != Some(&relays) {
+    /// Reads whether the relay has its socket.
+    fn hear_relay(&mut self, payload: &[u8]) -> Result<(), String> {
+        let FromRelay { serves } = decode(payload).map_err(|e| e.to_string())?;
+        let why = self.no_relay.as_ref().filter(|_| !serves);
+        if let Some((_, why)) = why {
+            eprintln!("ng-agent: no port on IPv4 alone can be reached: {why}");
+        }
+        self.node.relay_is(why.is_none());
+        Ok(())
+    }
+
+    /// Tells the relay what it takes, which holds at once.
+    fn tell_relay(&mut self, relays: Vec<Relay>) -> io::Result<()> {
+        let with = self.relay.as_ref().map(|(_, socket)| socket).filter(|_| !self.told_relay.has_socket);
+        if with.is_some() || self.told_relay.relays.as_ref() != Some(&relays) {
             let fds: Vec<_> = with.iter().map(|s| s.as_fd()).collect();
-            self.send(&ToEdge::Relays(relays.clone()), &fds)?;
-            self.has_relay |= with.is_some();
-            self.relays = Some(relays);
+            self.program.send(RELAY, &ToRelay::Relays(relays.clone()), &fds)?;
+            self.told_relay.has_socket |= with.is_some();
+            self.told_relay.relays = Some(relays);
         }
         Ok(())
     }
 
-    /// Tells it what is not on this connection yet. It holds from one message on, at once.
-    fn tell(&mut self, wanted: Option<&Items>, sockets: &BTreeMap<Id, (IpAddr, [TcpListener; 2])>, answering: Vec<Id>) -> io::Result<()> {
+    /// Tells the gateway what is not on this connection yet. It holds from one message on, at once.
+    fn tell(&mut self, wanted: Option<&Items>) -> io::Result<()> {
         if let Some(wanted) = wanted {
-            self.items(wanted, sockets)?;
+            self.items(wanted)?;
         }
-        if self.ready.as_ref() != Some(&answering) {
-            self.send(&ToEdge::Ready(answering.clone()), &[])?;
-            self.ready = Some(answering);
+        let answering = self.node.answering();
+        if self.told.ready.as_ref() != Some(&answering) {
+            self.program.send(GATEWAY, &ToEdge::Ready(answering.clone()), &[])?;
+            self.told.ready = Some(answering);
         }
         Ok(())
     }
 
-    fn items(&mut self, wanted: &Items, sockets: &BTreeMap<Id, (IpAddr, [TcpListener; 2])>) -> io::Result<()> {
-        let mut news = false;
-        for id in self.sent.keys().filter(|id| !wanted.contains_key(id)).copied().collect::<Vec<_>>() {
-            self.send(&ToEdge::Drop(id), &[])?;
-            self.sent.remove(&id);
+    fn items(&mut self, wanted: &Items) -> io::Result<()> {
+        let (told, mut news) = (&mut self.told, false);
+        for id in told.sent.keys().filter(|id| !wanted.contains_key(id)).copied().collect::<Vec<_>>() {
+            self.program.send(GATEWAY, &ToEdge::Drop(id), &[])?;
+            told.sent.remove(&id);
             news = true;
         }
         for (id, item) in wanted {
             let text = serde_json::to_vec(item)?;
-            if self.sent.get(id) == Some(&text) {
+            if told.sent.get(id) == Some(&text) {
                 continue;
             }
-            let with = if let ItemId::Gateway(g) = id { sockets.get(g).map(|(_, s)| s) } else { None };
-            let fds: Vec<_> = with.into_iter().flatten().map(AsFd::as_fd).collect();
-            self.send(&ToEdge::Put(item.clone()), &fds)?;
-            self.sent.insert(*id, text);
+            let with = if let ItemId::Gateway(g) = id { self.sockets.get(g).map(|(_, s)| s) } else { None };
+            let fds: Vec<BorrowedFd<'_>> = with.into_iter().flatten().map(AsFd::as_fd).collect();
+            self.program.send(GATEWAY, &ToEdge::Put(item.clone()), &fds)?;
+            told.sent.insert(*id, text);
             news = true;
         }
-        if news || !self.acted {
-            self.send(&ToEdge::Act, &[])?;
-            self.acted = true;
+        if news || !told.acted {
+            self.program.send(GATEWAY, &ToEdge::Act, &[])?;
+            told.acted = true;
         }
         Ok(())
-    }
-
-    /// `fds`: two at most.
-    fn send(&mut self, message: &ToEdge, fds: &[BorrowedFd<'_>]) -> io::Result<()> {
-        let frame = encode(message).map_err(io::Error::other)?;
-        let mut sent = 0;
-        if !fds.is_empty() {
-            let mut room = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
-            let mut control = SendAncillaryBuffer::new(&mut room);
-            if !control.push(SendAncillaryMessage::ScmRights(fds)) {
-                return Err(io::Error::other("no room for its sockets"));
-            }
-            sent = sendmsg(&self.stream, &[IoSlice::new(&frame)], &mut control, SendFlags::NOSIGNAL)?;
-        }
-        self.stream.write_all(&frame[sent..])
     }
 }
 

@@ -6,7 +6,7 @@ use ng_control::{LeftOut, Seen, meant, parse_id, user};
 use ng_kinds::image::{self, By};
 use ng_model::{Hash, Id};
 use ng_nodeproto::bounded::UpTo;
-use ng_nodeproto::v1::{At, FileAt, Image, Instance, Isolation, Item, ItemId, Lifecycle, MountAt, Outside, Port, Reach, RegistryLogin, SecretAt, Variable};
+use ng_nodeproto::v1::{At, Delivers, FileAt, Image, Instance, Isolation, Item, ItemId, Lifecycle, MountAt, Outside, Port, Reach, RegistryLogin, SecretAt, Variable};
 use serde_json::Value as Json;
 use std::net::Ipv4Addr;
 use std::num::NonZeroU16;
@@ -38,15 +38,15 @@ impl Area for Instances {
         let mut may = Vec::new();
         for o in workload.value("outside").as_array().into_iter().flatten() {
             match reach(o) {
-                _ if !on.delivers("outside") => leave(format!("what it may reach outside the cluster: its node does not deliver that, for {}", o["destination"])),
+                _ if !on.delivers(Delivers::Outside) => leave(format!("what it may reach outside the cluster: its node does not deliver that, for {}", o["destination"])),
                 None => leave(format!("one destination outside the cluster: {o}")),
                 Some(o) => may.push(o),
             }
         }
-        if login.is_some() && !on.delivers("secrets") {
+        if login.is_some() && !on.delivers(Delivers::Secrets) {
             leave("the login of its registry: its node does not deliver secrets".to_owned());
         }
-        match item(p, &instance, &workload, may, login.filter(|_| on.delivers("secrets")), secrets) {
+        match item(p, &instance, &workload, may, login.filter(|_| on.delivers(Delivers::Secrets)), secrets) {
             Ok(i) => made.items.push(Item::Instance(i)),
             Err(what) => leave(format!("the placement {} has no {what} that can be sent", p.name)),
         }

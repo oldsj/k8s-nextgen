@@ -5,13 +5,12 @@
 //! had, asks for the socket again each second, and changes at the first `Act` of the new
 //! connection. That one it can make of nothing old: a connection starts from nothing.
 
-use super::relay::Taking;
-use super::{Shared, relay};
+use super::Shared;
 use super::state::Wanted;
-use crate::agent::receive;
+use crate::agent::{dial, next};
 use ng_model::Id;
 use ng_nodeproto::frame::{Decoder, MAX_FRAME, decode, encode};
-use ng_nodeproto::local::{EdgeItem, FromEdge, ToEdge};
+use ng_nodeproto::local::{EdgeItem, FromEdge, Serves, ToEdge};
 use ng_nodeproto::v1::{Fault, Gateway, GatewayPhase, GatewayState, ItemId};
 use rustix::net::sockopt;
 use std::collections::HashMap;
@@ -20,12 +19,8 @@ use std::net::IpAddr;
 use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::io::Interest;
 use tokio::net::{TcpListener, UnixStream};
 use tokio::task::JoinHandle;
-
-const AGAIN: Duration = Duration::from_secs(1);
 
 /// The sockets a gateway is served on: 443, then 80.
 struct Listening {
@@ -45,22 +40,12 @@ struct Sockets(HashMap<Id, Result<Listening, String>>);
 
 /// Never returns: it is dropped when the gateway stops, and its sockets with it.
 pub async fn feed(shared: Arc<Shared>, path: &Path) {
-    let (mut sockets, mut relay, mut last) = (Sockets::default(), None, String::new());
-    loop {
-        let why = match UnixStream::connect(path).await {
-            Ok(agent) => talk(&shared, &agent, &mut sockets, &mut relay).await,
-            Err(e) => e.to_string(),
-        };
-        if why != last {
-            eprintln!("ng-edge: the agent's socket: {why}; what is served stays, and it is dialed each second");
-            last = why;
-        }
-        tokio::time::sleep(AGAIN).await;
-    }
+    let mut sockets = Sockets::default();
+    dial(path, "what is served stays", async |agent| talk(&shared, &agent, &mut sockets).await).await;
 }
 
 /// Follows one connection until it ends, and says why it did.
-async fn talk(shared: &Arc<Shared>, agent: &UnixStream, sockets: &mut Sockets, relay: &mut Option<Taking>) -> String {
+async fn talk(shared: &Arc<Shared>, agent: &UnixStream, sockets: &mut Sockets) -> String {
     let mut decoder = Decoder::new(MAX_FRAME);
     let mut wanted = Wanted::default();
     let (mut came, mut given) = (Vec::new(), HashMap::new());
@@ -68,7 +53,7 @@ async fn talk(shared: &Arc<Shared>, agent: &UnixStream, sockets: &mut Sockets, r
     let (mut told, mut said, mut left) = (false, Vec::new(), 0);
     loop {
         if told && left == 0 {
-            match encode(&say(shared, &wanted, sockets, relay.is_some())) {
+            match encode(&say(shared, &wanted, sockets)) {
                 Ok(now) if now != said => (left, said) = (now.len(), now),
                 Ok(_) => {}
                 Err(e) => return format!("could not say how it is: {e}"),
@@ -81,36 +66,18 @@ async fn talk(shared: &Arc<Shared>, agent: &UnixStream, sockets: &mut Sockets, r
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                 Err(e) => return e.to_string(),
             },
-            ready = agent.readable() => {
-                let read = ready.and_then(|()| agent.try_io(Interest::READABLE, || receive(agent, decoder.space(), &mut came)));
-                let frame = match read {
-                    Ok(0) => return "the agent closed it".into(),
-                    Ok(n) => match decoder.filled(n) {
-                        Ok(Some(frame)) => frame,
-                        Ok(None) => continue,
-                        Err(e) => return e.to_string(),
-                    },
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
-                    Err(e) => return e.to_string(),
+            // It gives up nothing that it has read when another arm is first.
+            frame = next(agent, &mut decoder, &mut came) => {
+                let (frame, fds) = match frame {
+                    Ok(came) => came,
+                    Err(e) => return e,
                 };
-                let fds = std::mem::take(&mut came);
                 match decode::<ToEdge>(&frame) {
                     Ok(ToEdge::Put(EdgeItem::Gateway(g))) => {
                         if !fds.is_empty() {
                             given.insert(g.id, fds);
                         }
                         wanted.put(EdgeItem::Gateway(g));
-                    }
-                    Ok(ToEdge::Relays(all)) => {
-                        shared.relays.put(all);
-                        // Of the socket the agent had already, another copy.
-                        for fd in fds {
-                            match relay::take(shared, fd) {
-                                Ok(new) => *relay = Some(new),
-                                Err(e) => return format!("the relay's listening socket: {e}"),
-                            }
-                        }
-                        told = true;
                     }
                     Ok(_) if !fds.is_empty() => return "descriptors came with a message that has none".into(),
                     Ok(ToEdge::Put(item)) => wanted.put(item),
@@ -126,6 +93,8 @@ async fn talk(shared: &Arc<Shared>, agent: &UnixStream, sockets: &mut Sockets, r
                         told = true;
                     }
                     Ok(ToEdge::Ready(ids)) => shared.now.answers(ids),
+                    // This gateway asks for none yet.
+                    Ok(ToEdge::Exchanged { .. }) => {}
                     Err(e) => return e.to_string(),
                 }
             }
@@ -133,7 +102,7 @@ async fn talk(shared: &Arc<Shared>, agent: &UnixStream, sockets: &mut Sockets, r
     }
 }
 
-fn say(shared: &Shared, wanted: &Wanted, sockets: &Sockets, relays: bool) -> FromEdge {
+fn say(shared: &Shared, wanted: &Wanted, sockets: &Sockets) -> FromEdge {
     let phase = |g: &Gateway| match sockets.0.get(&g.id) {
         Some(Ok(_)) => GatewayPhase::Serving,
         Some(Err(why)) => GatewayPhase::Failed(Fault::internal(why)),
@@ -143,7 +112,7 @@ fn say(shared: &Shared, wanted: &Wanted, sockets: &Sockets, relays: bool) -> Fro
     let table = shared.now.table();
     let mut signed_out: Vec<Id> = table.live.values().filter(|l| *l.fate.over.borrow()).map(|l| l.item.id).collect();
     signed_out.sort();
-    FromEdge { gateways, signed_out, relays }
+    FromEdge::Says(Serves { gateways, signed_out })
 }
 
 impl Sockets {

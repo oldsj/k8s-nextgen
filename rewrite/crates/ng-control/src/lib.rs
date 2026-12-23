@@ -39,6 +39,7 @@ use ng_model::{Id, Index, Read, State};
 use ng_nodeproto::v1::{End, ExecId, ExecState};
 use serde_json::{Map, Value as Json};
 use std::collections::BTreeMap;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// The controllers this crate holds.
@@ -54,6 +55,15 @@ pub trait Controller: Send + Sync {
     fn name(&self) -> &'static str;
     /// The answer for the view's object, from what the view holds and nothing else.
     fn decide(&self, view: &View<'_>, now: Now) -> Answer;
+}
+
+/// A system outside the cluster, as a controller's declaration names it in `checks`. The crate that
+/// speaks with it holds this; the runtime asks it, and does not yet.
+pub trait System: Send + Sync {
+    fn name(&self) -> &'static str;
+    /// Takes one step for an object, and gives what the system said. It is safe to repeat and has its
+    /// own time limit. No secret's value is in either: the system reads a credential itself.
+    fn take(&self, object: Id, step: Json) -> Pin<Box<dyn Future<Output = Json> + Send + '_>>;
 }
 
 /// Whether a node is heard, on the running clock.

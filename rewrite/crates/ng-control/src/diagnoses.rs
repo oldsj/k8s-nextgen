@@ -66,6 +66,10 @@ pub fn volume_reason(of: &Reason) -> &'static str {
         | Reason::SecretMissing { .. }
         | Reason::FileDigest { .. }
         | Reason::PathToPeer { .. }
+        | Reason::AddressMissing { .. }
+        | Reason::PortTaken { .. }
+        | Reason::ProviderRefused
+        | Reason::ProviderUnreachable
         | Reason::Internal => "internal",
     }
 }
@@ -112,7 +116,8 @@ fn failed(v: &View<'_>, node: &str, fault: &Fault) -> Said {
                 Tool::Ip | Tool::Nft | Tool::Lvm | Tool::MkfsErofs | Tool::MkfsExt4 | Tool::Mount => nodes("tool-failed", ended),
             }
         }
-        Reason::Internal => nodes("internal", none()),
+        // Of a gateway or a sign-in, and never of an instance.
+        Reason::AddressMissing { .. } | Reason::PortTaken { .. } | Reason::ProviderRefused | Reason::ProviderUnreachable | Reason::Internal => nodes("internal", none()),
     };
     Said::Failed { code, facts }
 }

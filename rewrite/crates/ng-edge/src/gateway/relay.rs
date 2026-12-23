@@ -8,17 +8,20 @@
 //! What holds for one caller is counted by its address, which the rules let no other use.
 
 use super::limits::{RELAYED, RELAYED_FROM, RELAYED_FROM_NODE, RELAYED_TO, locked};
-use super::{Shared, onward};
-use ng_nodeproto::local::Relay;
+use super::onward;
+use crate::agent::{dial, next, write_all};
+use ng_nodeproto::frame::{Decoder, MAX_FRAME, decode, encode};
+use ng_nodeproto::local::{FromRelay, Relay, ToRelay};
 use rustix::net::sockopt;
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV6};
 use std::os::fd::OwnedFd;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::copy_bidirectional;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream, UnixStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, sleep_until, timeout};
@@ -70,8 +73,46 @@ impl Drop for Place {
     }
 }
 
+/// Follows the agent's socket for the relay: which instances' connections it takes, and the socket to
+/// take them from. While the agent is away it goes on with what it had. It never returns.
+pub async fn feed(relays: Arc<Relays>, path: &Path) {
+    let mut taking = None;
+    dial(path, "what is relayed goes on", async |agent| talk(&relays, &agent, &mut taking).await).await;
+}
+
+async fn talk(relays: &Arc<Relays>, agent: &UnixStream, taking: &mut Option<Taking>) -> String {
+    let (mut decoder, mut came, mut said) = (Decoder::new(MAX_FRAME), Vec::new(), None);
+    loop {
+        let (frame, fds) = match next(agent, &mut decoder, &mut came).await {
+            Ok(came) => came,
+            Err(e) => return e,
+        };
+        match decode(&frame) {
+            Ok(ToRelay::Relays(all)) => relays.put(all),
+            Err(e) => return e.to_string(),
+        }
+        // Of the socket the agent had already, another copy.
+        for fd in fds {
+            match take(relays, fd) {
+                Ok(new) => *taking = Some(new),
+                Err(e) => return format!("the relay's listening socket: {e}"),
+            }
+        }
+        let serves = taking.is_some();
+        if said.replace(serves) != Some(serves) {
+            let sent = match encode(&FromRelay { serves }) {
+                Ok(frame) => write_all(agent, &frame).await,
+                Err(e) => return format!("could not say how it is: {e}"),
+            };
+            if let Err(e) = sent {
+                return e.to_string();
+            }
+        }
+    }
+}
+
 /// While it is held, connections are taken.
-pub struct Taking(JoinHandle<()>);
+struct Taking(JoinHandle<()>);
 
 impl Drop for Taking {
     fn drop(&mut self) {
@@ -80,12 +121,12 @@ impl Drop for Taking {
 }
 
 /// Takes connections from the socket that the agent gave.
-pub fn take(shared: &Arc<Shared>, fd: OwnedFd) -> io::Result<Taking> {
+fn take(relays: &Arc<Relays>, fd: OwnedFd) -> io::Result<Taking> {
     let listener = std::net::TcpListener::from(fd);
     listener.set_nonblocking(true)?;
     let listener = TcpListener::from_std(listener)?;
     let node = listener.local_addr()?.ip();
-    let relays = shared.relays.clone();
+    let relays = relays.clone();
     Ok(Taking(tokio::spawn(async move {
         loop {
             match listener.accept().await {
@@ -120,7 +161,7 @@ impl Relays {
     }
 
     /// These are all there are from now on.
-    pub fn put(&self, all: Vec<Relay>) {
+    fn put(&self, all: Vec<Relay>) {
         self.now.send_replace(all);
     }
 

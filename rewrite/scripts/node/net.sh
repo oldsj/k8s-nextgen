@@ -21,7 +21,8 @@
 #   4. names: declared, not declared, private, of many addresses, one asked for without end;
 #   5. a taken gVisor process: false sources, what passes without a connection, false neighbors, and
 #      connections without end; the socket that a taken resolver has;
-#   6. the resolver killed, and the agent, in every tool that it changes the machine with;
+#   6. the resolver killed, and the agent, in every tool that it changes the machine with; the resolver and
+#      the gateway's program killed in turn, under requests;
 #   7. rules that fail to load;
 #   8. a connection opened while our rules were gone; another program's rules that drop what is
 #      forwarded; an answer that has run out;

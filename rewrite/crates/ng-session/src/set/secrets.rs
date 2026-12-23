@@ -6,7 +6,7 @@ use ng_control::{LeftOut, Seen, meant};
 use ng_kinds::image;
 use ng_model::Id;
 use ng_nodeproto::bounded::{Secret, UpTo};
-use ng_nodeproto::v1::{Item, ItemId, RegistryLogin, SecretAt, SecretField, SecretTo, SecretVersion};
+use ng_nodeproto::v1::{Delivers, Item, ItemId, RegistryLogin, SecretAt, SecretField, SecretTo, SecretVersion};
 use ng_secrets::{NoValue, Secrets};
 use serde_json::Value as Json;
 use std::collections::BTreeSet;
@@ -25,7 +25,7 @@ impl Area for Values {
     fn items(&self, on: &On<'_, '_>, p: &Seen) -> Result<Made, String> {
         let mut made = Made::default();
         made.from.extend(p.target);
-        let Some(workload) = p.target.map(|id| on.object(id)).transpose()?.flatten().filter(|_| on.delivers("secrets")) else { return Ok(made) };
+        let Some(workload) = p.target.map(|id| on.object(id)).transpose()?.flatten().filter(|_| on.delivers(Delivers::Secrets)) else { return Ok(made) };
         let mut read: BTreeSet<(Id, u64)> = list(p).filter_map(|s| version(p, s["secret"].as_str()?)).collect();
         read.extend(login(on, p, &workload, &mut made)?.map(|l| (l.secret, l.version)));
         for (secret, version) in read {

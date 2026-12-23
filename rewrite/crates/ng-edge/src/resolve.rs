@@ -11,7 +11,7 @@
 //!
 //! With no agent, what is known is answered, and what is new waits for the next one.
 
-use crate::agent::receive;
+use crate::agent::{next, write_all};
 use crate::confine::{Asks, confine};
 use hickory_proto::op::{Edns, Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::rdata::A;
@@ -28,7 +28,7 @@ use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt, Interest};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket, UnixStream};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -165,19 +165,11 @@ async fn talk(shared: &Arc<Shared>, agent: &UnixStream, asked: &mut mpsc::Receiv
                     return e.to_string();
                 }
             }
-            ready = agent.readable() => {
-                let read = ready.and_then(|()| agent.try_io(Interest::READABLE, || receive(agent, decoder.space(), &mut came)));
-                let frame = match read {
-                    Ok(0) => return "the agent closed it".into(),
-                    Ok(n) => match decoder.filled(n) {
-                        Ok(Some(frame)) => frame,
-                        Ok(None) => continue,
-                        Err(e) => return e.to_string(),
-                    },
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
-                    Err(e) => return e.to_string(),
+            frame = next(agent, &mut decoder, &mut came) => {
+                let (frame, fds) = match frame {
+                    Ok(came) => came,
+                    Err(e) => return e,
                 };
-                let fds: Vec<OwnedFd> = std::mem::take(&mut came);
                 match decode::<ToResolver>(&frame) {
                     Ok(ToResolver::Servers(all)) => {
                         servers = all;
@@ -208,18 +200,6 @@ async fn talk(shared: &Arc<Shared>, agent: &UnixStream, asked: &mut mpsc::Receiv
             }
         }
     }
-}
-
-async fn write_all(agent: &UnixStream, mut bytes: &[u8]) -> io::Result<()> {
-    while !bytes.is_empty() {
-        agent.writable().await?;
-        match agent.try_write(bytes) {
-            Ok(n) => bytes = &bytes[n..],
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(())
 }
 
 /// Answers on the two sockets: datagrams, then connections.

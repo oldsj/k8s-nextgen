@@ -38,6 +38,13 @@ pub fn parse_index(s: &str) -> Option<Index> {
     n.parse().ok().map(Index)
 }
 
+/// Whether a fault, which is passed up as its text, is that the reader was at its end: the store
+/// ends one whose time is up, and any when its write-ahead log cannot be cut for the readers that
+/// hold it. Asking the reader again would not do, since for a moment it may still answer.
+pub fn ended(fault: &str) -> bool {
+    fault.ends_with(&format!("{:?}", ReadError::Expired))
+}
+
 fn rd<T>(r: Result<T, ReadError>) -> Result<T, String> {
     r.map_err(|e| format!("the store's read failed: {e:?}"))
 }

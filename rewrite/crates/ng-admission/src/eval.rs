@@ -25,6 +25,11 @@ const MAX_REFS: usize = 10_000;
 /// The most the objects of one changeset come to, encoded: what is put, with its defaults, and
 /// what it replaces (P0603). An entry of the store holds 8 MiB.
 const MAX_HELD: usize = 8 << 20;
+/// The most lookups deleting the tenants of one changeset takes (P0602): one for each tenant and
+/// each kind it may hold objects of.
+const MAX_LOOKS: usize = 20_000;
+/// The most kinds of what a tenant holds that a refusal to delete it names.
+const MAX_NAMED: usize = 8;
 /// The least an entry holds for a row beside its values: its identities, its name and its revisions.
 const ROW: usize = 200;
 /// The most rejections an answer lists, and the most bytes of one's message. A changeset with one
@@ -673,6 +678,7 @@ pub(crate) fn evaluate(
         }
     }
 
+    holding(&mut cx, &items, who.sight)?;
     overcommit(&mut cx, &items);
     // Memory quotas and the write budget's tree, over the puts and deletes that pass.
     if cx.rejections.is_empty() {
@@ -922,6 +928,51 @@ fn overcommit(cx: &mut Ctx<'_, '_>, items: &[Item]) {
 /// of at most 1 MiB, beside the rest of the workload (ADR 0033).
 const MAX_START: usize = 256 << 10;
 const START_SIZE: &str = "P0111";
+
+/// Refuses to delete a tenant that holds anything, live or retiring, a tenant below it too
+/// (P0410, ADR 0008): nothing would delete it later, or say whose it was. The changeset writes in
+/// the tenant above, so nothing it deletes can be what the tenant holds. One object of a kind is
+/// read and no more, so what this costs is by the kinds and not by the objects.
+fn holding(cx: &mut Ctx<'_, '_>, items: &[Item], sight: &Sight) -> Result<(), String> {
+    let c = cx.c;
+    let gone: Vec<&Item> = items.iter().filter(|it| it.krow.id == c.tenant_kind && it.action.is_delete()).collect();
+    if gone.is_empty() {
+        return Ok(());
+    }
+    let mut kinds = Vec::new();
+    for t in c.chain(cx.tenant)? {
+        each(c, t, c.kind_kind, |k| {
+            if !c.def(&k)?.root_only {
+                kinds.push((k.id, k.name));
+            }
+            Ok(true)
+        })?;
+    }
+    if gone.len() * kinds.len() > MAX_LOOKS {
+        let msg = format!("it deletes {} tenants that may each hold objects of {} kinds, and one changeset may ask about {MAX_LOOKS}: delete fewer in one", gone.len(), kinds.len());
+        cx.reject("P0602", "tenant", "", None, msg);
+        return Ok(());
+    }
+    for it in gone {
+        let mut found = Vec::new();
+        // The kinds of its own are among what it holds, so their objects are not looked for.
+        for (kind, name) in &kinds {
+            let first = c.reader().list(it.id, *kind, Page { after: None, limit: 1 }).map_err(|e| format!("the store's read failed: {e:?}"))?;
+            let Some(row) = first.items.first() else { continue };
+            if found.len() == MAX_NAMED {
+                found.push("objects of more kinds".to_owned());
+                break;
+            }
+            let retiring = if row.state == State::Retiring { ", retiring" } else { "" };
+            found.push(if sight.sees_kind(c, *kind)? { format!("1 {name} ({}{retiring})", row.name) } else { "1 object this token may not read".into() });
+        }
+        if !found.is_empty() {
+            let msg = format!("it holds at least {}. Delete what it holds first; what a controller wrote there goes with what it was written for", found.join(", "));
+            cx.reject("P0410", &it.kind, &it.name, None, msg);
+        }
+    }
+    Ok(())
+}
 
 fn too_large(def: &KindDef, values: &Values) -> Option<files::Refusal> {
     let size = |name: &str| {

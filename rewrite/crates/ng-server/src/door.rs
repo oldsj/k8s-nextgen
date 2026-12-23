@@ -120,7 +120,7 @@ impl House {
     async fn client(&self, stream: impl AsyncRead + AsyncWrite + Unpin, peer: SocketAddr) {
         let Some(place) = self.clients.enter(peer) else { return };
         let pace = Arc::new(Pace { place, at: Mutex::new(At::Between) });
-        let io = Paced { stream, pace: Arc::clone(&pace), until: Box::pin(tokio::time::sleep(IDLE)) };
+        let io = Paced { stream, pace: Arc::clone(&pace), until: Box::pin(tokio::time::sleep(IDLE)), heads: false };
         let api = TowerToHyperService::new(self.api.clone());
         let service = service_fn(|request| {
             pace.goes_to(At::Answering);
@@ -179,6 +179,8 @@ struct Paced<S> {
     stream: S,
     pace: Arc<Pace>,
     until: Pin<Box<Sleep>>,
+    /// Whether `until` is the time a head has.
+    heads: bool,
 }
 
 impl<S> Paced<S> {
@@ -190,10 +192,12 @@ impl<S> Paced<S> {
             At::Head => {}
             At::Between if came => {
                 self.pace.goes_to(At::Head);
+                self.heads = true;
                 self.until.as_mut().reset(Instant::now() + WITHIN);
             }
             At::Between | At::Answering => {
                 self.pace.place.heard(None);
+                self.heads = false;
                 self.until.as_mut().reset(Instant::now() + IDLE);
             }
         }
@@ -201,6 +205,12 @@ impl<S> Paced<S> {
 
     fn waits<T>(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<T>> {
         ready!(self.until.as_mut().poll(cx));
+        // The head came in time, and nothing moved since: the answer may wait for its turn.
+        if self.heads && *self.pace.at() == At::Answering {
+            self.heads = false;
+            self.until.as_mut().reset(Instant::now() + IDLE);
+            ready!(self.until.as_mut().poll(cx));
+        }
         Poll::Ready(Err(io::ErrorKind::TimedOut.into()))
     }
 }

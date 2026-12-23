@@ -1,0 +1,20 @@
+{
+  "case": "tenant-that-holds-an-object-kept",
+  "invariant": "Deleting a tenant that holds an object is refused (P0410) and nothing is written: nothing is deleted with its tenant. Once what it holds is gone the tenant is deleted, and one made again under its name is another and holds nothing.",
+  "tags": ["core", "adr"],
+  "follows": "ADR 0008: 'Deleting a tenant that holds anything is refused (P0410).'",
+  "known_failure": "the first build deletes no tenant, empty or not (P0504)",
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "save": "made", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "tenant", "name": "x", "fields": {}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}/x", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "w", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "delete", "kind": "tenant", "name": "x"}]}}},
+  "after": [
+    {"method": "GET", "path": "/v1/object", "save": "kept", "query": {"tenant": "{t:a}/x", "kind": "workload", "name": "w"}},
+    {"method": "POST", "path": "/v1/apply", "outcome": "accepted", "body": {"tenant": "{t:a}/x", "changeset": {"changes": [{"op": "delete", "kind": "workload", "name": "w"}]}}},
+    {"method": "POST", "path": "/v1/apply", "outcome": "accepted", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "delete", "kind": "tenant", "name": "x"}]}}},
+    {"method": "GET", "path": "/v1/objects", "outcome": "refused", "status": 404, "query": {"tenant": "{t:a}/x", "kind": "workload"}},
+    {"method": "POST", "path": "/v1/apply", "outcome": "accepted", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "tenant", "name": "x", "fields": {}}]}}},
+    {"method": "GET", "path": "/v1/objects", "save": "again", "query": {"tenant": "{t:a}/x", "kind": "workload"}}],
+  "expect": {"outcome": "refused", "status": 409, "codes": ["P0410"], "objects": [{"tenant": "{t:a}", "kind": "tenant", "name": "x", "id": "$made.objects.0.id", "state": "live"}], "indexes": [{"figure": "store.last", "moves": false}], "figures": [{"figure": "test.rejections", "contains": {"code": "P0410", "object": "x", "kind": "tenant"}}, {"figure": "kept.state", "equals": "live"}, {"figure": "again", "equals": []}]}
+}

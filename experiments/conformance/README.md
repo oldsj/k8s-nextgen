@@ -24,18 +24,18 @@ Every case carries `tags`. `-tags` runs only the cases whose every tag is in the
 
 | Tag | Cases | Needs or covers |
 |-----|-------|-----------------|
-| core | 38 | the API and the root token alone; declared files and `cut_off`; what a node cannot take |
+| core | 40 | the API and the root token alone; declared files and `cut_off`; what a node cannot take |
 | tenants | 38 | a token maker (`-token-cmd`); tokens scoped to a tenant |
 | writers | 15 | a token maker; a second actor, or an agent acting for a person |
 | kinds | 20 | kinds declared and changed at run time |
 | quota | 19 | memory quota, files quota, quota of tenants, write budgets and usage |
 | history | 11 | as-of reads, history and diff |
-| plan | 12 | plan as an apply that writes nothing |
+| plan | 13 | plan as an apply that writes nothing |
 | requests | 5 | request IDs |
 | secrets | 1 | a server that holds secrets (`run.sh` starts one with a key) |
-| adr | 20 | written to an ADR line the first build does not meet (`follows`, `known_failure`); left out of a run that lists the other tags |
+| adr | 22 | written to an ADR line the first build does not meet (`follows`, `known_failure`); left out of a run that lists the other tags |
 
-There are 132 cases; one with several tags counts under each. Every case that makes a token carries `tenants` or `writers`, so `-tags core,kinds,quota,history,plan,requests` runs the 72 cases that need no token maker and that the first build meets.
+There are 134 cases; one with several tags counts under each. Every case that makes a token carries `tenants` or `writers`, so `-tags core,kinds,quota,history,plan,requests` runs the 72 cases that need no token maker and that the first build meets.
 
 ## Tokens
 
@@ -67,7 +67,7 @@ A case is one JSON object. Unknown keys are refused, so a typo fails to load rat
 ```
 
 - **`tags`**: required, at least one (above).
-- **`follows`** and **`known_failure`**: given together, for a case written to an ADR line that the first build does not meet. `follows` names the line; `known_failure` says what the first build does. The case still counts as failed, and its failure prints both. Twenty cases carry them now: 86, 108 to 116, 118, 123 to 128 and 140 to 142.
+- **`follows`** and **`known_failure`**: given together, for a case written to an ADR line that the first build does not meet. `follows` names the line; `known_failure` says what the first build does. The case still counts as failed, and its failure prints both. Twenty-two cases carry them now: 86, 108 to 116, 118, 123 to 128, 130, 131 and 140 to 142.
 - **`tenants`**: names of fresh tenants. The runner makes each under the root before the setup, with one apply of a `tenant` object. In the file, `{t:a}` stands for tenant `a`'s path and `{run}` for a token unique to this case in this run (for names in the root tenant, and for persons). Each tenant's creation reply is saved as `tenant_a`.
 - **A step** is one HTTP request: `method`, `path`, `query` (a map), `body` (any JSON). `save` keeps the reply's JSON under a name. `as` sends it with a token the case made; without it the root token is used. A setup or after step must be accepted unless its `outcome` says `refused` or `any`; `status` and `codes`, when given, must match too.
 - **Steps that send no request**, each alone in its step: `token` (`{name, person, tenant, role, expires, agent}`, default expiry 1h; with `agent`, the token is that agent's acting for the person) makes a token; `remove_token` (a name) removes one; `wait_ms` waits, for an expiry.
@@ -322,11 +322,20 @@ The first build passes 129; the platform accepted a name, which then cost the no
 | 141 secret-delivery-forms-refused | A secret's file that is not plainly below `/run/secrets/`, or could be written or run, and a variable that the loader or a runtime acts on, are refused P0104 naming the sub-field. |
 | 142 outside-destination-forms-refused | A destination that is no DNS name of two labels, no IPv4 address or prefix and not `internet`, that is twice there, or that no instance reaches, is refused P0104. |
 
+### A tenant is deleted empty: cases 130 and 131 (ADR 0008)
+
+The first build deletes no tenant (P0504), so it fails both (tag `adr`).
+
+| Case | Invariant |
+|------|-----------|
+| 130 tenant-that-holds-an-object-kept | Deleting a tenant that holds an object is refused (P0410) and nothing is written. Emptied, it is deleted, and a tenant made again under its name holds nothing. |
+| 131 tenant-that-holds-a-tenant-kept | Deleting a tenant with an empty tenant below it is refused (P0410), in a plan too; they go from the lowest up. |
+
 A controller's decisions, a node's capacity and a release's finalize are not reached by a request. `ng-server`'s test `core` tests them (`rewrite/crates/ng-server/tests/core`).
 
 ### Against the ADRs
 
-Seventeen cases are written against an ADR line the first build fails, and carry `follows`, `known_failure` and the tag `adr`, so a run that lists the other tags leaves them out. Cases 108 to 116, 118 and 123 to 128 are in the tables above. The first was:
+Twenty-two cases are written against an ADR line the first build fails, and carry `follows`, `known_failure` and the tag `adr`, so a run that lists the other tags leaves them out. Cases 108 to 116, 118, 123 to 128, 130, 131 and 140 to 142 are in the tables above. The first was:
 
 - **Case 86.** ADR 0002: "A source behind a migration is told, not overridden. The kind revision names the oldest shape it accepts. Input in an accepted older shape is converted forward through the stored migrations, with a warning". The first build names no oldest shape and refuses old-shape input (P0101, P0103). Case 111 checks the warning.
 
@@ -346,7 +355,7 @@ Each item is left out for the reason given. None is a case written and dropped.
 
 **Needs a node, a clock, or something out of scope:** a reference to a retiring object and a retiring referrer listed as retiring (a workload with no node retires in its delete's entry, so nothing holds it in retiring); a delete and recreate with a late report from the old instance's node (ADR 0008); outcomes and the facts decisions copy (ADR 0003: decisions need controllers acting on nodes); explain, what-if, the workload view and logs; routes, gateways being served, sign-in, certificates, DNS, images, and backups but for a volume's declared fields (case 106); a route's host refused as "a route in another tenant" (R0203: a route object with a domain, close to the gateway's scope, not built).
 
-**Needs a step the format lacks:** two writers racing for the last quota slot, a retry while the original is in flight, a reply lost after commit, a leader change between proposal and commit (ADR 0027): the runner sends one request at a time. A subscription checked change by change, and the fifth subscription of one actor refused: the runner reads no stream. A token removed while its write waits in the queue (`POST /v1/test/hold`, test hooks and two requests at once). The fair queue's bound and Q0101 (over its share): timing under load.
+**Needs a step the format lacks:** two writers racing for the last quota slot, a retry while the original is in flight, a reply lost after commit, a leader change between proposal and commit (ADR 0027): the runner sends one request at a time. A subscription checked change by change, and the fifth subscription of one actor refused: the runner reads no stream. A token removed while its write waits in the queue (`POST /v1/test/hold`, test hooks and two requests at once). The fair queue's bound and Q0101 (over its share): timing under load. For the platform, `ng-server`'s test `core` removes a token while its write waits, and `rewrite/scripts/fair.sh` tries the queue under load.
 
 **Possible, not built in the time:** a referrer list longer than the default page of 500 (case 81 pages seven referrers by a limit); a person adding a field to a seed kind, which is allowed and would make that person the seed kind's writer on a server every later case shares; an agent's request IDs, scoped to the agent and not its person; usage's exact charge (the entry's size plus 1,024 bytes; the API shows the total, not the entry's size); the seed itself (`GET /v1/kinds` at revision 1: release-specific); `GET /v1/check/outcomes`; a crash during a kind change (an ADR 0002 scenario). A kind change racing an apply is covered only in sequence, as an approval made before the change and applied after it (case 85).
 

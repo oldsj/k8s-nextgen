@@ -61,6 +61,11 @@ pub const LOG_BOUND: u64 = 64 << 20;
 /// the log stays within 256 MiB. A copy cannot be ended instead: a store whose copies never
 /// finish never cuts its log. A program that opens the database on its own is not bounded.
 pub const HOLDS_END: u64 = 240 << 20;
+/// Once the log passes this and no copy holds it, tenants' readers do, one opened before another
+/// ends: they are ended, and no reader opens until the log is copied, after which none holds it.
+pub const TENANTS_END: u64 = 192 << 20;
+/// How long the system's readers have to finish by themselves then.
+const FINISH: Duration = Duration::from_millis(100);
 /// The checkpointer runs a step at least this often while any frame is not copied.
 const STEP_AT_LEAST: Duration = Duration::from_secs(1);
 /// How long the applier waits before it goes on and says so.
@@ -106,13 +111,15 @@ pub(crate) struct Wal {
     page: u64,
     /// The readers that may be holding the log.
     pub(crate) readers: OpenReaders,
+    /// Held while a reader opens, and by the applier while it copies a log that readers held.
+    pub(crate) gate: Mutex<()>,
     /// Snapshot copies reading the database now.
     copies: AtomicU64,
 }
 
 impl Wal {
     pub(crate) fn new(page: u64) -> Arc<Wal> {
-        Arc::new(Wal { counts: Mutex::new(Counts::default()), grew: Condvar::new(), page: page.max(512), readers: OpenReaders::default(), copies: AtomicU64::new(0) })
+        Arc::new(Wal { counts: Mutex::new(Counts::default()), grew: Condvar::new(), page: page.max(512), readers: OpenReaders::default(), gate: Mutex::new(()), copies: AtomicU64::new(0) })
     }
 
     /// Called by the hook after each commit with the frames now in the log.
@@ -192,12 +199,14 @@ fn sync_file(path: &Path) -> io::Result<()> {
 
 /// The applier's own checkpoints, after its commit, on its own connection: past 48 MiB of log
 /// or of frames not copied, a passive checkpoint once the checkpointer's step is done (waiting
-/// at most 10 s), and past 240 MiB of log what holds it let go first; past 16 MiB of log with at
+/// at most 10 s), past 192 MiB of log tenants' readers ended first, and past
+/// 240 MiB whatever holds it let go; past 16 MiB of log with at
 /// most 1 MiB not copied, a passive checkpoint that copies the rest, so that the next write
 /// restarts the log.
 pub(crate) fn after_commit(wal: &Wal, conn: &Connection) -> Result<(), String> {
     let (log, pending) = wal.sizes();
     if log >= APPLIER_WAITS || pending >= APPLIER_WAITS {
+        let mut _gate = None;
         if log >= HOLDS_END {
             let started = Instant::now();
             while wal.copies.load(Ordering::Acquire) > 0 {
@@ -207,9 +216,18 @@ pub(crate) fn after_commit(wal: &Wal, conn: &Connection) -> Result<(), String> {
             if waited > 0 {
                 eprintln!("ng-sqlstate: the write-ahead log is {log} bytes: writes waited {waited} ms for a snapshot's copy to end");
             }
-            let ended = wal.readers.end();
+        }
+        if log >= TENANTS_END && wal.copies.load(Ordering::Acquire) == 0 {
+            _gate = Some(wal.gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+            let all = log >= HOLDS_END;
+            let ended = wal.readers.end(all);
             if ended > 0 {
-                eprintln!("ng-sqlstate: the write-ahead log is {log} bytes and readers hold it: ended {ended} of them, which answer Expired");
+                let whose = if all { "readers" } else { "tenants' readers" };
+                eprintln!("ng-sqlstate: the write-ahead log is {log} bytes and {whose} hold it: ended {ended} of them, which answer Expired");
+            }
+            let started = Instant::now();
+            while !wal.readers.none() && started.elapsed() < FINISH {
+                std::thread::sleep(Duration::from_millis(1));
             }
         }
         let started = Instant::now();

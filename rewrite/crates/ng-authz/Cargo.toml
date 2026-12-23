@@ -19,3 +19,5 @@ serde_json.workspace = true
 [features]
 # C2's one break: `prove` gives the proof without the scope test.
 break-proof = []
+# A7's one break: the fair queue is one line, first come, first served.
+break-fair = []

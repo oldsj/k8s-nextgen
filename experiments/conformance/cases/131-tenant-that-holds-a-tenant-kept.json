@@ -1,0 +1,17 @@
+{
+  "case": "tenant-that-holds-a-tenant-kept",
+  "invariant": "Deleting a tenant with a tenant below it is refused (P0410), in a plan too, however empty the one below is: a changeset writes one tenant, so it cannot take both. They go from the lowest up.",
+  "tags": ["core", "plan", "adr"],
+  "follows": "ADR 0008: 'Deleting a tenant that holds anything is refused (P0410).'",
+  "known_failure": "the first build deletes no tenant, empty or not (P0504)",
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "tenant", "name": "x", "fields": {}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}/x", "changeset": {"changes": [{"op": "put", "kind": "tenant", "name": "y", "fields": {}}]}}},
+    {"method": "POST", "path": "/v1/plan", "save": "plan", "outcome": "refused", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "delete", "kind": "tenant", "name": "x"}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "delete", "kind": "tenant", "name": "x"}]}}},
+  "after": [
+    {"method": "POST", "path": "/v1/apply", "outcome": "accepted", "body": {"tenant": "{t:a}/x", "changeset": {"changes": [{"op": "delete", "kind": "tenant", "name": "y"}]}}},
+    {"method": "POST", "path": "/v1/apply", "outcome": "accepted", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "delete", "kind": "tenant", "name": "x"}]}}}],
+  "expect": {"outcome": "refused", "status": 409, "codes": ["P0410"], "objects": [{"tenant": "{t:a}/x", "kind": "tenant", "name": "y", "state": "live"}], "indexes": [{"figure": "store.last", "moves": false}], "figures": [{"figure": "plan.rejections", "contains": {"code": "P0410", "object": "x", "kind": "tenant"}}]}
+}

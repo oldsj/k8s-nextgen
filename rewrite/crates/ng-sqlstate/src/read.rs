@@ -4,9 +4,9 @@
 //! reads, a list and the references come from the current rows alone, so what they cost does not
 //! grow with revisions long replaced. A page starts at its position by an index search, never by
 //! reading the pages before it. A reader ends, and every later call returns
-//! `Expired`, when its budget is found spent at a call; when the write-ahead log has passed its
-//! bound with readers open (`HOLDS_END`), so a reader that holds still cannot hold the log for
-//! ever; and at the member's clean stop. A wait for a connection fails after 1.5 s.
+//! `Expired`, when its budget is found spent at a call; when the write-ahead log has passed a
+//! line with readers open, a tenant's at `TENANTS_END` and the system's at `HOLDS_END`, so neither
+//! a reader that holds still nor many that follow one another can hold the log for ever; and at the member's clean stop. A wait for a connection fails after 1.5 s.
 
 use crate::start::{Wal, WalView};
 use crate::{
@@ -76,6 +76,7 @@ struct Held {
     /// reader never reaches the connection's next one.
     interrupt: Mutex<Option<InterruptHandle>>,
     pool: Arc<Pool>,
+    tenant: bool,
 }
 
 impl Held {
@@ -132,9 +133,14 @@ impl OpenReaders {
         lock(&self.0).held.iter().filter_map(Weak::upgrade).filter(open).collect()
     }
 
-    /// Ends every open reader; returns how many.
-    pub(crate) fn end(&self) -> usize {
-        let held = self.list();
+    pub(crate) fn none(&self) -> bool {
+        self.list().is_empty()
+    }
+
+    /// Ends every open reader, or the tenants' alone; returns how many.
+    pub(crate) fn end(&self, system: bool) -> usize {
+        let mut held = self.list();
+        held.retain(|h| system || h.tenant);
         for h in &held {
             h.end();
         }
@@ -181,7 +187,9 @@ impl Readers {
             Caller::Tenant(_) => self.tenant.clone(),
         };
         let conn = pool.take(WAIT).ok_or(OpenReadError::Busy)?;
-        let r = begin(conn, pool, at, Duration::from_millis(u64::from(budget.millis)))?;
+        let tenant = matches!(budget.caller, Caller::Tenant(_));
+        let _gate = lock(&self.wal.gate);
+        let r = begin(conn, pool, tenant, at, Duration::from_millis(u64::from(budget.millis)))?;
         if self.wal.readers.add(&r.held) { Ok(r) } else { Err(OpenReadError::Closed) }
     }
 
@@ -195,14 +203,14 @@ impl Readers {
         while !open.list().is_empty() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
-        open.end()
+        open.end(true)
     }
 }
 
-fn begin(conn: Connection, pool: Arc<Pool>, at: Option<u64>, budget: Duration) -> Result<SqlReader, OpenReadError> {
+fn begin(conn: Connection, pool: Arc<Pool>, tenant: bool, at: Option<u64>, budget: Duration) -> Result<SqlReader, OpenReadError> {
     let interrupt = Mutex::new(Some(conn.get_interrupt_handle()));
     let mut reader = SqlReader {
-        held: Arc::new(Held { conn: Mutex::new(Some(conn)), interrupt, pool }),
+        held: Arc::new(Held { conn: Mutex::new(Some(conn)), interrupt, pool, tenant }),
         point: Point { generation: Gen(1), index: Index(0), change: Index(0), time: 0, running: 0, cluster_version: 0 },
         at: 0,
         newest: false,
@@ -249,7 +257,7 @@ pub fn file_reader(path: &Path) -> Result<SqlReader, String> {
     }
     let conn = open_ro(path).map_err(|e| e.to_string())?;
     let pool = Arc::new(Pool { conns: Mutex::new(Vec::new()), cv: Condvar::new() });
-    begin(conn, pool, None, Duration::from_secs(3600)).map_err(|e| format!("{e:?}"))
+    begin(conn, pool, false, None, Duration::from_secs(3600)).map_err(|e| format!("{e:?}"))
 }
 
 /// The store at one read point.

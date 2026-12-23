@@ -10,7 +10,9 @@
 //! against the token's line and the actor's grants (A0101, 403, the same for a tenant that does
 //! not exist), then the changeset's own rules (P0402, P0401, P0704), quotas and budgets.
 //!
-//! One turn runs at a time. A turn reads the store at its latest point, evaluates off the async
+//! One turn runs at a time, and a fair queue says whose is next (ADR 0022, `ng_authz::Queue`):
+//! controllers and nodes' sessions wait beside the root's tenants, and a person in the tenant
+//! they write to. A turn reads the store at its latest point, evaluates off the async
 //! threads, and commits with that point's `change` as its base, so a proposal evaluated against
 //! a store that moved is refused by the applier (`FailedStale`) and evaluated again. Admission
 //! reaches the store only through the trait, boxed by `Admission::open`, the one public item
@@ -22,16 +24,19 @@ mod decide;
 mod enrol;
 mod eval;
 mod files;
+mod hands;
 mod ledger;
 mod quota;
 mod release;
 mod shapes;
 
 pub use decide::{Decision, DecisionRow, Refused};
+pub use hands::Hand;
 use enrol::tombstone;
 use eval::{Changeset, Evaluation, Ids, Who};
 use ledger::{Ledger, Seen, always_admitted, budget_field};
-use ng_authz::{Actor, Auth, Catalog, Reads, Reply, Sight, hidden, id_text, ix, parse_id, refusal};
+use hands::Hands;
+use ng_authz::{Actor, Auth, Catalog, MAX_TENANT_DEPTH, Place, Queue, Reads, Reply, Sight, ended, hidden, id_text, ix, parse_id, refusal};
 use ng_kinds::{Seed, Value, insert_fields};
 use ng_model::{Body, Budget, Caller as ReadCaller, Committed, Fields, Gen, Hash, Id, Index, Op, Page, Proposal, Request, RowOp, State, Verdict};
 use ng_storeapi::{Reader, Store, StoreError};
@@ -44,12 +49,19 @@ use std::future::Future;
 use std::io::Read;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 type Fut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 const BUDGET: Budget = Budget { caller: ReadCaller::System, millis: 5000 };
 /// How many times a turn evaluates again after the store moved under it.
 const TRIES: usize = 5;
+/// How many writes of one actor wait for a turn. One more is refused at once. A controller and
+/// enrolment have no such limit: they are the platform's own, and each waits in its own place.
+const WAITING: usize = 4;
+/// How many writes of one actor are in hand, from its token's check to its answer: those that
+/// wait and the one in its turn. Each may hold a body of 8 MiB.
+const IN_HAND: usize = WAITING + 1;
 
 trait Engine: Send + Sync + 'static {
     fn latest(&self) -> Fut<'_, Result<Box<dyn Reader>, StoreError>>;
@@ -154,9 +166,12 @@ struct Inner {
     seed: Seed,
     auth: Arc<Auth>,
     reads: Reads,
-    turn: tokio::sync::Mutex<()>,
+    writes: Queue,
+    hands: Hands,
     ledger: std::sync::Mutex<Ledger>,
     enrolled: std::sync::Mutex<Enrolled>,
+    /// Held by the one request that enrols; those that find it held wait, and then find it done.
+    enrolling: tokio::sync::Mutex<()>,
     requests: Requests,
 }
 
@@ -193,6 +208,21 @@ impl Requests {
 #[derive(Clone)]
 pub struct Admission {
     inner: Arc<Inner>,
+}
+
+/// The place of what the platform writes for itself: beside the root's tenants, not in one.
+fn own(name: &str) -> Place {
+    Place { path: "root".into(), actor: name.to_owned() }
+}
+
+/// Where a person's or an agent's write waits, told with no read of the store: in the tenant it
+/// names when the token's lines may let it write there, else in the tenant the token is for,
+/// where its turn refuses it. Below its own tenant it waits no deeper than a turn has found a
+/// tenant, so a token gains nothing by naming tenants that are not there.
+fn place(writes: &Queue, who: &Actor, tenant: &str) -> Place {
+    let own = who.line();
+    let path = if who.may_reach(tenant) { writes.known(own, tenant) } else { own };
+    Place { path: path.to_owned(), actor: id_text(who.id()) }
 }
 
 fn unknown_token() -> Reply {
@@ -250,21 +280,24 @@ impl Admission {
 
     /// `open` with a seed given: another release's, for a test of what a release may bring.
     pub async fn open_with<S: Store>(store: Arc<S>, auth: Arc<Auth>, seed: Seed) -> Result<Admission, String> {
-        let reads = Reads::new(Arc::clone(&store), Arc::clone(&auth));
+        let writes = Queue::new(1, 1);
+        let reads = Reads::new(Arc::clone(&store), Arc::clone(&auth), writes.clone());
         let a = Admission {
             inner: Arc::new(Inner {
                 engine: Box::new(Boxed(store)),
                 seed,
                 auth,
                 reads,
-                turn: tokio::sync::Mutex::new(()),
+                writes,
+                hands: Hands::default(),
                 ledger: std::sync::Mutex::new(Ledger::default()),
                 enrolled: std::sync::Mutex::new(Enrolled::default()),
+                enrolling: tokio::sync::Mutex::new(()),
                 requests: Requests::default(),
             }),
         };
         a.carry_forward().await?;
-        a.enrol_now().await.map_err(|(_, j)| format!("enrolment: {j}"))?;
+        a.enrol().await.map_err(|(_, j)| format!("enrolment: {j}"))?;
         Ok(a)
     }
 
@@ -302,23 +335,40 @@ impl Admission {
         Err("the store kept moving under the release's entry".into())
     }
 
+    /// Evaluates at the store's newest point, given a reader there and the time. The reader is let
+    /// go before the commit that may follow, which the store tests by `base`: one held across the
+    /// commit keeps SQLite's write-ahead log from restarting, and past 16 MiB of log the applier
+    /// then checkpoints after every commit. None: the store ended the reader before its time was
+    /// up, as it does when others' readers keep its log from being cut, and it is to be done again.
+    async fn evaluate<T>(&self, f: impl FnOnce(&dyn Reader, (i64, i64)) -> Result<T, String>) -> Result<Option<Result<T, String>>, StoreError> {
+        let r = self.inner.engine.latest().await?;
+        let since = Instant::now();
+        let now = self.inner.engine.now();
+        Ok(tokio::task::block_in_place(|| {
+            let made = f(&*r, now);
+            let early = since.elapsed() < Duration::from_millis(BUDGET.millis.into());
+            let again = early && made.as_ref().is_err_and(|e| ended(e));
+            (!again).then_some(made)
+        }))
+    }
+
     /// Writes a controller's decision, checked in the turn against its declaration, the objects it
     /// was decided from and the memory of the nodes it places on, or refuses it with a code and
     /// writes nothing. Gives the index it was applied at.
     pub async fn decide(&self, d: &Decision) -> Result<Index, Refused> {
         let fault = |e: String| Refused { code: "S0500", message: e };
         let busy = |e: StoreError| Refused { code: "S0503", message: format!("the store: {e:?}") };
-        let _turn = self.inner.turn.lock().await;
+        let place = own(&format!("controller:{}", d.controller));
+        let over = |o: ng_authz::OverShare| Refused { code: "Q0101", message: format!("{} decisions wait", o.waiting) };
+        let _turn = self.inner.writes.turn(&place, None).await.map_err(over)?;
         for _ in 0..TRIES {
-            let r = self.inner.engine.latest().await.map_err(busy)?;
-            let ms = self.inner.engine.now().0;
-            let made = tokio::task::block_in_place(|| decide::evaluate(&Catalog::open(&*r)?, d, ms));
-            drop(r);
-            let entry = match made {
-                Ok(p) => p,
-                Err(decide::Refusal::Rule(r)) => return Err(r),
-                Err(decide::Refusal::Fault(e)) => return Err(fault(e)),
-            };
+            let made = self.evaluate(|r, (ms, _)| match decide::evaluate(&Catalog::open(r)?, d, ms) {
+                Ok(p) => Ok(Ok(p)),
+                Err(decide::Refusal::Rule(r)) => Ok(Err(r)),
+                Err(decide::Refusal::Fault(e)) => Err(e),
+            });
+            let Some(made) = made.await.map_err(busy)? else { continue };
+            let entry = made.map_err(fault)??;
             let c = self.inner.engine.commit(entry).await.map_err(busy)?;
             match c.verdict {
                 Verdict::Applied => return Ok(c.index),
@@ -348,38 +398,28 @@ impl Admission {
     /// Enrols the credential file's lines when the file changed since the last enrolment, or
     /// when a line waited for its tenant and the store has moved since. Cheap when neither: the
     /// API calls it at every request, before the request's own read or turn.
+    ///
+    /// One request enrols for all that wait. It looks first without a turn, and takes one only
+    /// when there is something to write: a line that waits for its tenant while others write
+    /// would else cost each request a turn.
     pub async fn enrol(&self) -> Result<(), Reply> {
-        let (generation, _) = self.inner.auth.lines();
-        let waiting = {
-            let st = self.inner.enrolled.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if st.generation == generation && st.waiting.is_none() {
-                return Ok(());
-            }
-            if st.generation == generation { st.waiting } else { None }
-        };
-        if let Some(at) = waiting {
-            let now = self.inner.engine.latest().await.map_err(|e| store_fault(&e))?.point().index;
-            if now == at {
-                return Ok(());
-            }
+        if self.settled(None) {
+            return Ok(());
         }
-        self.enrol_now().await
-    }
-
-    async fn enrol_now(&self) -> Result<(), Reply> {
-        let _turn = self.inner.turn.lock().await;
-        let (generation, lines) = self.inner.auth.lines();
-        for _ in 0..2 * TRIES {
-            let r = self.inner.engine.latest().await.map_err(|e| store_fault(&e))?;
-            let ms = self.inner.engine.now().0;
-            let at = r.point().index;
-            let next = tokio::task::block_in_place(|| {
-                let c = Catalog::open(&*r)?;
-                enrol::next(&c, &lines, ms)
-            })
-            .map_err(|e| fault(&e))?;
-            // Let go of the read point before the commit, as a turn does.
-            drop(r);
+        let _alone = self.inner.enrolling.lock().await;
+        let mut turn = None;
+        for _ in 0..=2 * TRIES {
+            let looks = turn.is_none();
+            let found = self.evaluate(|r, (ms, _)| {
+                let at = r.point().index;
+                if looks && self.settled(Some(at)) {
+                    return Ok(None);
+                }
+                let (generation, lines) = self.inner.auth.lines();
+                Ok(Some((at, generation, enrol::next(&Catalog::open(r)?, &lines, ms)?)))
+            });
+            let Some(found) = found.await.map_err(|e| store_fault(&e))? else { continue };
+            let Some((at, generation, next)) = found.map_err(|e| fault(&e))? else { return Ok(()) };
             let Some(p) = next.proposal else {
                 // Said once a pass settles, so each enrolment says it once.
                 for n in &next.notes {
@@ -390,6 +430,11 @@ impl Admission {
                 st.waiting = next.waiting.then_some(at);
                 return Ok(());
             };
+            if turn.is_none() {
+                // What it writes is found again in the turn, at the turn's read point.
+                turn = Some(self.inner.writes.turn(&own("enroll"), None).await.map_err(|_| fault("enrolment has no turn"))?);
+                continue;
+            }
             let c = self.inner.engine.commit(p).await.map_err(|e| store_fault(&e))?;
             match c.verdict {
                 Verdict::Applied | Verdict::FailedStale | Verdict::FailedName => continue,
@@ -399,6 +444,21 @@ impl Admission {
             }
         }
         Err(fault("enrolment did not settle"))
+    }
+
+    /// Whether every line of the credential file as it is now is enrolled, or waits for a tenant
+    /// that the last enrolment did not find at the index given.
+    fn settled(&self, at: Option<Index>) -> bool {
+        let (generation, _) = self.inner.auth.lines();
+        let st = self.inner.enrolled.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        st.generation == generation && (st.waiting.is_none() || st.waiting == at)
+    }
+
+    /// Takes one of an actor's places for a write in hand, before the request's body is read.
+    /// The place is given back when the hand is dropped, once the request is answered.
+    pub fn hold(&self, token: &str) -> Result<Hand, Reply> {
+        let Some(who) = self.inner.auth.check(token) else { return Err(unknown_token()) };
+        self.inner.hands.take(who.id(), IN_HAND).map_err(|has| self.inner.writes.refuse(has).reply(&who, "writes in hand"))
     }
 
     /// Each write takes the request's bearer token, checked against the server's credentials,
@@ -442,26 +502,25 @@ impl Admission {
             Ok(i) => i,
             Err(e) => return bad(&format!("the request body: {e}")),
         };
-        let _turn = self.inner.turn.lock().await;
+        if input.tenant.split('/').count() > MAX_TENANT_DEPTH + 1 {
+            return bad(&format!("the tenant's path has more than {MAX_TENANT_DEPTH} names below the root"));
+        }
+        let given = match self.inner.writes.turn(&place(&self.inner.writes, who, &input.tenant), Some(WAITING)).await {
+            Ok(t) => t,
+            Err(over) => return over.reply(who, "writes waiting"),
+        };
         // The token again, inside the turn: one removed while its request waited writes nothing.
         let Some(who) = self.inner.auth.again(who) else { return unknown_token() };
         for _ in 0..TRIES {
-            let r = match self.inner.engine.latest().await {
-                Ok(r) => r,
-                Err(e) => return store_fault(&e),
-            };
-            let (ms, run) = self.inner.engine.now();
-            let step = tokio::task::block_in_place(|| {
-                let at = Turn { mode, input: &input, secret: secret.as_ref(), actor: &who, auth: &self.inner.auth, seed: &self.inner.seed, ms, run, requests: &self.inner.requests };
-                evaluate_turn(&at, &*r, &self.inner.ledger)
+            let step = self.evaluate(|r, (ms, run)| {
+                let at = Turn { mode, given: &given, input: &input, secret: secret.as_ref(), actor: &who, auth: &self.inner.auth, seed: &self.inner.seed, ms, run, requests: &self.inner.requests };
+                evaluate_turn(&at, r, &self.inner.ledger)
             });
-            // The read point is let go before the commit, which the store tests by `base`. A
-            // reader held across the commit keeps SQLite's write-ahead log from restarting, and
-            // past 16 MiB of log the applier then checkpoints after every commit.
-            drop(r);
-            let step = match step {
-                Ok(s) => s,
-                Err(e) => return fault(&e),
+            let step = match step.await {
+                Ok(Some(Ok(s))) => s,
+                Ok(Some(Err(e))) => return fault(&e),
+                Ok(None) => continue,
+                Err(e) => return store_fault(&e),
             };
             let (proposal, mut reply) = match step {
                 Step::Answer(r) => return r,
@@ -498,6 +557,8 @@ impl Admission {
 /// What one turn evaluates.
 struct Turn<'t> {
     mode: Mode,
+    /// Its turn in the queue, which it tells of the tenant it finds.
+    given: &'t ng_authz::Turn,
     input: &'t Input,
     secret: Option<&'t SecretSet>,
     actor: &'t Actor,
@@ -574,6 +635,7 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
         Ok(t) => t,
         Err(reply) => return Ok(Step::Answer(reply)),
     };
+    t.given.found(&input.tenant);
     // The actor the token holds by (its agent's, for an agent's token), and the person it
     // writes as: the writer of the rows and of the entry, an agent's token too (ADR 0004).
     let actor = t.actor.id();
@@ -788,5 +850,39 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
             Ok(Step::Commit { proposal: Box::new(proposal), reply })
         }
         Mode::Plan => Err("a plan is not committed".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A write takes its turn from the tenant it names only when its token's lines may let it
+    /// write there, and from one that is there; every other takes it from its own tenant.
+    #[tokio::test]
+    async fn a_write_waits_where_its_token_may_write() {
+        let dir = std::env::temp_dir().join(format!("ng-admission-place-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let file = dir.join("tokens");
+        let add = |person: &str, role: &str, tenant: &str, agent| ng_authz::add_token(&file, person, role, tenant, "never", agent).expect("a token");
+        let (ann, eve) = (add("ann", "admin", "root/a", None), add("eve", "reader", "root/a", None));
+        let bot = add("ann", "admin", "root", Some("bot"));
+        let auth = Auth::open(&file).expect("the token file");
+        let writes = Queue::new(1, 1);
+        let at = |token: &str, tenant: &str| place(&writes, &auth.check(token).expect("an actor"), tenant).path;
+
+        assert_eq!(at(&ann, "root/a/x/y"), "root/a", "a tenant nobody has found");
+        writes.turn(&own("test"), None).await.expect("a turn").found("root/a/x");
+        writes.turn(&own("test"), None).await.expect("a turn").found("root/b");
+        assert_eq!(at(&ann, "root/a/x/y"), "root/a/x");
+        for elsewhere in ["root/b", "root", "root/ab", "", "root/a/../b"] {
+            assert_eq!(at(&ann, elsewhere), "root/a", "{elsewhere:?}");
+        }
+        assert_eq!(at(&eve, "root/a/x"), "root/a", "it only reads there");
+        assert_eq!(at(&bot, "root/a/x"), "root/a/x");
+        assert_eq!(at(&bot, "root/b"), "root", "its person writes nothing there");
+        let actor = |token: &str| place(&writes, &auth.check(token).expect("an actor"), "root/a").actor;
+        assert_ne!(actor(&ann), actor(&bot), "an agent waits as itself");
+        std::fs::remove_dir_all(&dir).expect("removed");
     }
 }

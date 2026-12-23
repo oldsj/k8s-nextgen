@@ -123,7 +123,6 @@ mod tests {
                 old: Fields::new(),
             }],
             refs: vec![],
-            resolves: vec![],
         }
     }
 

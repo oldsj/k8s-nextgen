@@ -5,8 +5,8 @@
 //! applier checks a proposal whole before it writes anything: a request seen before, a stale
 //! base, then each row operation in order (`FailedPrev`, `FailedIdentity`, `FailedName`), then
 //! the references, then `FailedHeld`. A failed entry is recorded and takes an index; an entry
-//! that does not fit the format (a revision that does not follow, a resolve of a reference
-//! that is not waiting) halts the store, and every call after it answers `Stopped`.
+//! that does not fit the format (a revision that does not follow) halts the store, and every
+//! call after it answers `Stopped`.
 //!
 //! It is the reference the core is built against, and what `ngd --store memory` runs on. It
 //! keeps everything; nothing is written to disk.
@@ -40,6 +40,18 @@ struct RefVersion {
     until: u64,
 }
 
+/// What an insert resolved: the references that waited for its object's name, written after the
+/// entry `after` and up to `idx`.
+#[derive(Clone)]
+struct Resolved {
+    after: u64,
+    idx: u64,
+    target: Id,
+}
+
+/// A name in a tenant and kind.
+type Name = (Id, Id, String);
+
 #[derive(Default)]
 struct Inner {
     halted: Option<String>,
@@ -55,7 +67,10 @@ struct Inner {
     refs: Vec<RefVersion>,
     refs_from: HashMap<Id, Vec<usize>>,
     refs_to: HashMap<Id, Vec<usize>>,
-    refs_named: HashMap<(Id, Id, String), Vec<usize>>,
+    refs_named: HashMap<Name, Vec<usize>>,
+    /// By name, in order, and the name each object resolved, if it did.
+    resolved: HashMap<Name, Vec<Resolved>>,
+    resolved_name: HashMap<Id, Name>,
     requests: HashMap<(Id, Id), RequestRow>,
     entries: Vec<EntryRow>,
     /// The read point after each index; `points[0]` is the empty store.
@@ -167,7 +182,6 @@ fn size(p: &Proposal) -> u32 {
     for s in &p.refs {
         n += 24 + s.refs.iter().map(|r| 48 + r.name.len()).sum::<usize>();
     }
-    n += p.resolves.len() * 40;
     n += p.request.as_ref().map_or(0, |r| 64 + r.reply.len());
     u32::try_from(n).unwrap_or(u32::MAX)
 }
@@ -276,35 +290,58 @@ impl Inner {
             }
             replaced.insert((s.from, s.field));
         }
-        for r in &p.resolves {
-            let waiting = self.refs_from.get(&r.from).is_some_and(|ix| {
-                ix.iter().map(|i| &self.refs[*i]).any(|v| {
-                    v.until == OPEN && v.row.field == r.field && v.row.r.pos == r.pos && v.row.r.target.is_none()
-                })
-            });
-            if !waiting || replaced.contains(&(r.from, r.field)) {
-                return Err(format!("a resolve of {:?} field {} position {}, which is not waiting", r.from, r.field.0, r.pos));
-            }
-        }
         // A tombstone of an object still the target of a dependency, as the entry leaves it.
         for t in &tombstoned {
-            let kept = self.refs_to.get(t).is_some_and(|ix| {
-                ix.iter().map(|i| &self.refs[*i]).any(|v| {
-                    v.until == OPEN
-                        && v.row.r.obligation == Obligation::Dependency
-                        && !tombstoned.contains(&v.row.from)
-                        && !replaced.contains(&(v.row.from, v.row.field))
-                })
+            let kept = self.referrers(*t).any(|v| {
+                v.until == OPEN
+                    && self.as_of(&v.row, OPEN).r.target == Some(*t)
+                    && v.row.r.obligation == Obligation::Dependency
+                    && !tombstoned.contains(&v.row.from)
+                    && !replaced.contains(&(v.row.from, v.row.field))
             });
             let added = p.refs.iter().filter(|s| !tombstoned.contains(&s.from)).any(|s| {
                 s.refs.iter().any(|r| r.target == Some(*t) && r.obligation == Obligation::Dependency)
             });
-            let resolved = p.resolves.iter().any(|r| r.target == *t && !tombstoned.contains(&r.from));
-            if kept || added || resolved {
+            if kept || added {
                 return Ok(Verdict::FailedHeld);
             }
         }
         Ok(Verdict::Applied)
+    }
+
+    /// A reference as of an index: one written waiting has the first object that took its name
+    /// since.
+    fn as_of(&self, row: &RefRow, at: u64) -> RefRow {
+        let mut row = row.clone();
+        if row.r.target.is_none()
+            && let Some(by) = self.resolved.get(&(row.r.tenant, row.r.kind, row.r.name.clone()))
+            && let Some(r) = by.iter().find(|r| r.after < row.since.0 && row.since.0 <= r.idx && r.idx <= at)
+        {
+            (row.r.target, row.since) = (Some(r.target), Index(r.idx));
+        }
+        row
+    }
+
+    /// The references that may have an object as their target: those written with it, and those
+    /// that wait or waited for its name.
+    fn referrers(&self, target: Id) -> impl Iterator<Item = &RefVersion> {
+        let named = self.resolved_name.get(&target).and_then(|n| self.refs_named.get(n));
+        let direct = self.refs_to.get(&target);
+        let waited = named.into_iter().flatten().filter(|i| self.refs[**i].row.r.target.is_none());
+        direct.into_iter().flatten().chain(waited).map(|i| &self.refs[*i])
+    }
+
+    /// The references that wait for the name an insert took are now its object's. They stay as
+    /// they were written.
+    fn resolve(&mut self, op: &ng_model::RowOp, index: u64) {
+        let name = (op.tenant, op.kind, op.name.clone());
+        let live = self.current(op.id).is_some_and(|v| v.row.state == State::Live);
+        let waits = self.refs_named.get(&name).is_some_and(|ix| ix.iter().map(|i| &self.refs[*i]).any(|v| v.until == OPEN && v.row.r.target.is_none()));
+        if live && waits {
+            let by = self.resolved.entry(name.clone()).or_default();
+            by.push(Resolved { after: by.last().map_or(0, |r| r.idx), idx: index, target: op.id });
+            self.resolved_name.insert(op.id, name);
+        }
     }
 
     fn push_ref(&mut self, row: RefRow) {
@@ -393,19 +430,8 @@ impl Inner {
                 self.push_ref(RefRow { from: s.from, field: s.field, r: r.clone(), since: Index(index) });
             }
         }
-        for res in &p.resolves {
-            let ix = self.refs_from.get(&res.from).cloned().unwrap_or_default();
-            let found = ix.into_iter().find(|i| {
-                let v = &self.refs[*i];
-                v.until == OPEN && v.row.field == res.field && v.row.r.pos == res.pos && v.row.r.target.is_none()
-            });
-            if let Some(i) = found {
-                self.refs[i].until = index;
-                let mut row = self.refs[i].row.clone();
-                row.r.target = Some(res.target);
-                row.since = Index(index);
-                self.push_ref(row);
-            }
+        for op in p.rows.iter().filter(|op| op.op == Op::Insert) {
+            self.resolve(op, index);
         }
         if let Some(r) = &p.request {
             self.requests.insert((r.actor, r.id), RequestRow { content: r.content, index: Index(index), reply: r.reply.clone() });
@@ -476,18 +502,8 @@ impl MemReader {
         st.objects.get(&id)?.iter().find(|v| v.from <= self.at && self.at < v.to)
     }
 
-    fn refs_where(&self, st: &Inner, ix: Option<&Vec<usize>>, keep: impl Fn(&RefRow) -> bool) -> Vec<RefRow> {
-        let mut out: Vec<RefRow> = ix
-            .map(|ix| {
-                ix.iter()
-                    .map(|i| &st.refs[*i])
-                    .filter(|v| v.row.since.0 <= self.at && self.at < v.until && keep(&v.row))
-                    .map(|v| v.row.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        out.sort_by_key(|a| (a.from, a.field, a.r.pos));
-        out
+    fn held<'a>(&self, st: &'a Inner, refs: impl Iterator<Item = &'a RefVersion>) -> impl Iterator<Item = RefRow> {
+        refs.filter(|v| v.row.since.0 <= self.at && self.at < v.until).map(|v| st.as_of(&v.row, self.at))
     }
 }
 
@@ -551,24 +567,24 @@ impl Reader for MemReader {
 
     fn refs_from(&self, from: Id) -> Result<Vec<RefRow>, ReadError> {
         let st = self.st();
-        Ok(self.refs_where(&st, st.refs_from.get(&from), |_| true))
+        let ix = st.refs_from.get(&from).into_iter().flatten();
+        let mut out: Vec<RefRow> = self.held(&st, ix.map(|i| &st.refs[*i])).collect();
+        out.sort_by_key(|a| (a.field, a.r.pos));
+        Ok(out)
     }
 
     fn refs_to(&self, target: Id, page: Page) -> Result<Paged<RefRow>, ReadError> {
         let st = self.st();
-        let rows = self.refs_where(&st, st.refs_to.get(&target), |r| r.r.target == Some(target));
-        let items: Vec<((Id, u32, u32), RefRow)> = rows.into_iter().map(|r| ((r.from, r.field.0, r.r.pos), r)).collect();
+        let rows = self.held(&st, st.referrers(target)).filter(|r| r.r.target == Some(target));
+        let items: Vec<((u8, Id, u32, u32), RefRow)> =
+            rows.map(|r| ((obligation_byte(r.r.obligation), r.from, r.field.0, r.r.pos), r)).collect();
         Ok(paged(items, &page, |k| {
-            let mut v = k.0.0.to_vec();
-            v.extend_from_slice(&k.1.to_be_bytes());
+            let mut v = vec![k.0];
+            v.extend_from_slice(&k.1.0);
             v.extend_from_slice(&k.2.to_be_bytes());
+            v.extend_from_slice(&k.3.to_be_bytes());
             v
         }))
-    }
-
-    fn refs_waiting(&self, tenant: Id, kind: Id, name: &str) -> Result<Vec<RefRow>, ReadError> {
-        let st = self.st();
-        Ok(self.refs_where(&st, st.refs_named.get(&(tenant, kind, name.to_owned())), |r| r.r.target.is_none()))
     }
 
     fn request(&self, actor: Id, id: Id) -> Result<Option<RequestRow>, ReadError> {
@@ -645,6 +661,19 @@ impl Reader for MemReader {
             h.update(r.r.target.map_or([0u8; 16], |t| t.0));
             h.update([obligation_byte(r.r.obligation)]);
             h.update(r.since.0.to_be_bytes());
+        }
+        let names: BTreeMap<&Name, &Vec<Resolved>> = st.resolved.iter().collect();
+        for ((tenant, kind, name), by) in names {
+            for r in by.iter().filter(|r| r.idx <= self.at) {
+                h.update(b"n");
+                h.update(tenant.0);
+                h.update(kind.0);
+                h.update((name.len() as u64).to_be_bytes());
+                h.update(name.as_bytes());
+                h.update(r.after.to_be_bytes());
+                h.update(r.idx.to_be_bytes());
+                h.update(r.target.0);
+            }
         }
         let requests: BTreeMap<(Id, Id), &RequestRow> =
             st.requests.iter().filter(|(_, r)| r.index.0 <= self.at).map(|(k, r)| (*k, r)).collect();

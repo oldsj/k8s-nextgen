@@ -7,7 +7,8 @@
       {"id": 3, "name": "write_budget", "type": {"base": "int", "min": 0, "max": 1099511627776}, "default": 0},
       {"id": 4, "name": "hostnames", "type": {"base": "list", "elem": {"base": "string", "max_len": 253}}, "default": []},
       {"id": 5, "name": "memory", "type": {"base": "quantity", "unit": "bytes", "min": 0, "max": 17592186044416}, "default": 0},
-      {"id": 6, "name": "files", "type": {"base": "quantity", "unit": "bytes", "min": 0, "max": 1073741824}, "default": "64Mi"}], "diagnoses": [
+      {"id": 6, "name": "files", "type": {"base": "quantity", "unit": "bytes", "min": 0, "max": 1073741824}, "default": "64Mi"},
+      {"id": 7, "name": "tenants", "type": {"base": "int", "min": 0, "max": 20000}, "default": 0}], "diagnoses": [
       {"code": "R0219", "title": "the tenant's name is not inside a name given to its parent", "facts": [{"name": "suffix", "required": true, "type": {"base": "string"}}, {"name": "tenant", "required": true, "type": {"base": "string"}}, {"name": "parent", "required": true, "type": {"base": "string"}}, {"name": "given", "type": {"base": "list", "elem": {"base": "string"}}}], "message": "{suffix} is not under a name given to tenant {parent}, the parent of tenant {tenant}\nthe names given to {parent}: {given}", "help": "give tenant {tenant} a name under one given to {parent}, or give {parent} the name first"},
       {"code": "R0220", "title": "another tenant's route is under the name", "facts": [{"name": "suffix", "required": true, "type": {"base": "string"}}, {"name": "route", "required": true, "type": {"base": "string"}}, {"name": "tenant", "required": true, "type": {"base": "string"}}], "message": "route {route} of tenant {tenant} is live under {suffix}", "help": "move or delete route {route} first, or give a narrower name"}]},
     {"name": "actor", "class": "declared", "root_only": true, "fields": [
@@ -332,7 +333,9 @@
       {"id": 1, "name": "input", "type": {"base": "string"}, "required": true},
       {"id": 2, "name": "diff", "type": {"base": "string", "max_len": 71}, "required": true},
       {"id": 3, "name": "proposer", "type": {"base": "string", "max_len": 36}, "required": true},
-      {"id": 4, "name": "for", "type": {"base": "string", "max_len": 63}, "default": ""}]}
+      {"id": 4, "name": "for", "type": {"base": "string", "max_len": 63}, "default": ""},
+      {"id": 5, "name": "agent", "type": {"base": "string", "max_len": 63}, "default": ""},
+      {"id": 6, "name": "agent_id", "type": {"base": "string", "max_len": 36}, "default": ""}]}
   ],
   "controllers": [
     {"name": "sessions", "runs": "session", "writes": ["node_session", "node_facts"], "budget": 20, "refill_ms": 30000},

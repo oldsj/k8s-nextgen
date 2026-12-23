@@ -4,17 +4,21 @@
 //! v2 <sha256 hex> <actor id> <person> <role> <tenant path> <expires unix seconds | never> [<agent> <agent actor id>]
 //! ```
 //!
-//! `ngd token add` appends a line and prints the token; `ngd token remove` drops its line. A
-//! line for a person who already has one, expired or not, takes that line's actor: the same
-//! person is the same writer while any of their lines is in the file. A person whose last line
-//! went is a new actor when added again.
+//! `ngd token add` adds a line and prints the token; `ngd token remove` drops its line. A line
+//! for a person who already has one of their own, expired or not, takes that line's actor: the
+//! same person is the same writer while any of their own lines is in the file. A person whose
+//! last own line went is a new actor when added again, though an agent's line still names them.
 //!
 //! A line with an agent is a token of that agent acting for the person (ADR 0004). The person
 //! is the writer of what it writes; the agent is an actor of its own, the one the line's role
-//! is granted to, so it holds what its own line gives and not all the person holds. A line for
-//! an agent that already has one for the same person takes that line's agent actor. The server reads the file again whenever it changes,
-//! so a token added or removed while it runs takes effect at its next request; enrolment
-//! (`ng-admission`) makes the actors and grants the lines describe.
+//! is granted to. In a tenant it holds the lower of what its own line gives and what the
+//! person's own lines give there now (ADR 0022), so a line for an agent is made only for a
+//! person who has one, and gives nothing once they have none. A line for an agent that already
+//! has one for the same person takes that line's agent actor.
+//!
+//! The server reads the file again whenever it changes, so a token added or removed while it
+//! runs takes effect at its next request; enrolment (`ng-admission`) makes the actors and
+//! grants the lines describe.
 //!
 //! A file that is missing or does not parse admits no token until it reads again, and the
 //! server prints why when it finds it so: when the file goes, and at each changed file that
@@ -26,7 +30,7 @@
 //! reaches only the tenant its line is bound to: a line whose tenant was deleted is dead, even
 //! when a new tenant is made at the same path.
 
-use crate::proof::Actor;
+use crate::proof::{Actor, Held};
 use crate::{Role, id_text, parse_id};
 use ng_model::Id;
 use sha2::{Digest, Sha256};
@@ -59,6 +63,14 @@ impl Credential {
     /// The actor the line's role is granted to: its agent, if it has one, else its person.
     fn grantee(&self) -> Id {
         self.agent.as_ref().map_or(self.actor, |a| a.actor)
+    }
+
+    fn in_force(&self) -> bool {
+        !self.expires.is_some_and(|e| e <= now_secs())
+    }
+
+    fn held(&self) -> Held {
+        Held { key: line_key(&self.hash), role: self.role, path: self.tenant.clone() }
     }
 }
 
@@ -115,9 +127,12 @@ fn parse_line(line: &str) -> Result<Credential, String> {
     Ok(Credential { hash: (*hash).to_owned(), actor, person: (*person).to_owned(), role, tenant: (*tenant).to_owned(), expires, agent })
 }
 
-/// Reads every credential in the file.
-fn read_file(path: &Path) -> Result<Vec<Credential>, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+fn read_text(path: &Path) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Every credential in the file's text.
+fn parse(text: &str) -> Result<Vec<Credential>, String> {
     text.lines().filter(|l| !l.trim().is_empty()).map(parse_line).collect()
 }
 
@@ -156,8 +171,8 @@ fn expiry(s: &str) -> Result<Option<i64>, String> {
     Ok(Some(now_secs() + secs))
 }
 
-/// Makes a token for a person, or for an agent acting for them, and appends its line to the
-/// file. Returns the token.
+/// Makes a token for a person, or for an agent acting for them, and adds its line to the file.
+/// Returns the token.
 pub fn add_token(path: &Path, person: &str, role: &str, tenant: &str, expires: &str, agent: Option<&str>) -> Result<String, String> {
     if !ng_kinds::valid_name(person) {
         return Err(format!("person {person:?} is not a valid name"));
@@ -172,15 +187,21 @@ pub fn add_token(path: &Path, person: &str, role: &str, tenant: &str, expires: &
         return Err(format!("tenant {tenant:?}: a path from root"));
     }
     let expires = expiry(expires)?;
-    let existing = if path.exists() { read_file(path)? } else { Vec::new() };
-    let actor = match existing.iter().find(|c| c.person == person) {
-        Some(c) => c.actor,
-        None => random_actor()?,
+    let _alone = alone(path)?;
+    let mut text = if path.exists() { read_text(path)? } else { String::new() };
+    let existing = parse(&text)?;
+    let own = existing.iter().find(|c| c.person == person && c.agent.is_none()).map(|c| c.actor);
+    let actor = match (own, agent) {
+        (Some(id), _) => id,
+        (None, None) => random_actor()?,
+        (None, Some(a)) => {
+            return Err(format!("{person} has no token of their own in the file, and agent {a} would hold nothing: an agent holds no more than its person does. Add theirs first"));
+        }
     };
     let agent = match agent {
         None => String::new(),
         Some(name) => {
-            let same = existing.iter().find_map(|c| c.agent.as_ref().filter(|a| c.person == person && a.name == name));
+            let same = existing.iter().find_map(|c| c.agent.as_ref().filter(|a| c.actor == actor && a.name == name));
             let id = match same {
                 Some(a) => a.actor,
                 None => random_actor()?,
@@ -196,29 +217,62 @@ pub fn add_token(path: &Path, person: &str, role: &str, tenant: &str, expires: &
         role.name(),
         expires.map_or("never".to_owned(), |e| e.to_string())
     );
-    let mut opts = std::fs::OpenOptions::new();
-    opts.create(true).append(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-    let mut f = opts.open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    f.write_all(line.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    replace(path, &(text + &line))?;
     Ok(token)
 }
 
 /// Drops a token's line from the file.
 pub fn remove_token(path: &Path, token: &str) -> Result<(), String> {
     let h = hash(token.trim());
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let kept: Vec<&str> = text.lines().filter(|l| l.split_whitespace().nth(1) != Some(h.as_str())).collect();
-    if kept.len() == text.lines().count() {
+    let _alone = alone(path)?;
+    let text = read_text(path)?;
+    let kept: String = text.lines().filter(|l| l.split_whitespace().nth(1) != Some(h.as_str())).map(|l| format!("{l}\n")).collect();
+    if kept.lines().count() == text.lines().count() {
         return Err("no such token in the file".into());
     }
-    let mut out = kept.join("\n");
-    if !out.is_empty() {
-        out.push('\n');
-    }
+    replace(path, &kept)
+}
+
+fn folder(path: &Path) -> &Path {
+    path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
+}
+
+/// Holds the file's folder until dropped, so two commands that change the file take turns and
+/// neither loses the other's line.
+fn alone(path: &Path) -> Result<std::fs::File, String> {
+    let dir = folder(path);
+    std::fs::File::open(dir).and_then(|f| f.lock().map(|()| f)).map_err(|e| format!("{}: {e}", dir.display()))
+}
+
+/// Puts a new text in the file's place, whole or not at all. The new file is its owner's alone
+/// from the moment it is made, has no permission the old one had not, and stays with the old
+/// one's owner, so the server still reads it when root ran the command.
+fn replace(path: &Path, text: &str) -> Result<(), String> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, fchown};
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, out).and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| format!("{}: {e}", path.display()))
+    let write = || -> std::io::Result<()> {
+        // One left by a command that was cut off: this one holds the folder.
+        match std::fs::remove_file(&tmp) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            Ok(()) | Err(_) => {}
+        }
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        if let Ok(old) = std::fs::metadata(path) {
+            let new = f.metadata()?;
+            if (old.uid(), old.gid()) != (new.uid(), new.gid()) {
+                fchown(&f, Some(old.uid()), Some(old.gid()))?;
+            }
+            f.set_permissions(std::fs::Permissions::from_mode(old.mode() & 0o600))?;
+        }
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)?;
+        std::fs::File::open(folder(path))?.sync_all()
+    };
+    write().map_err(|e| format!("{}: {e}", path.display()))
 }
 
 type Stamp = (SystemTime, u64);
@@ -268,7 +322,7 @@ impl Auth {
             return st.trouble.clone().map_or(Ok(()), Err);
         }
         st.seen = Some(stamp);
-        match read_file(&self.path) {
+        match read_text(&self.path).and_then(|t| parse(&t)) {
             Ok(creds) => {
                 if let Some(old) = st.trouble.take() {
                     eprintln!("tokens: the credential file {} reads again (it did not: {old}); its tokens are admitted", self.path.display());
@@ -291,7 +345,6 @@ impl Auth {
     pub fn lines(&self) -> (u64, Vec<Line>) {
         let _ = self.reload();
         let st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let now = now_secs();
         let mut out: Vec<Line> = st
             .by_hash
             .values()
@@ -301,7 +354,7 @@ impl Auth {
                 person: c.person.clone(),
                 role: c.role,
                 tenant: c.tenant.clone(),
-                expired: c.expires.is_some_and(|e| e <= now),
+                expired: !c.in_force(),
                 agent: c.agent.clone(),
             })
             .collect();
@@ -312,24 +365,34 @@ impl Auth {
     /// The actor a bearer token is, or None for a token that is unknown or has expired, and
     /// for every token while the file does not read.
     pub fn check(&self, token: &str) -> Option<Actor> {
-        self.reload().ok()?;
-        let st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let h = hash(token);
-        let c = st.by_hash.get(&h)?;
-        if c.expires.is_some_and(|e| e <= now_secs()) {
-            return None;
-        }
-        Some(Actor::new(c.grantee(), c.person.clone(), c.role, c.tenant.clone(), h, c.actor, c.agent.as_ref().map(|a| a.name.clone())))
+        self.actor(&hash(token))
     }
 
-    /// Whether an actor's token is still in the file and unexpired: checked again inside a
-    /// write's turn, so a token removed while its request waited writes nothing. False while
-    /// the file does not read.
-    pub fn still(&self, a: &Actor) -> bool {
-        if self.reload().is_err() {
-            return false;
-        }
-        let st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        st.by_hash.get(a.hash()).is_some_and(|c| c.grantee() == a.id() && c.actor == a.writer() && !c.expires.is_some_and(|e| e <= now_secs()))
+    /// The same token's actor as the file has it now, or None once its line is gone, has expired
+    /// or names another: asked again inside a write's turn, so a token removed while its request
+    /// waited writes nothing, nor does an agent whose person lost the role meanwhile.
+    pub fn again(&self, a: &Actor) -> Option<Actor> {
+        self.actor(a.hash()).filter(|now| now.id() == a.id() && now.writer() == a.writer())
     }
+
+    fn actor(&self, hash: &str) -> Option<Actor> {
+        self.reload().ok()?;
+        let st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let c = st.by_hash.get(hash).filter(|c| c.in_force())?;
+        let person = c.agent.as_ref().map(|_| in_force(&st, c.actor));
+        Some(Actor::new(c.grantee(), c.person.clone(), c.held(), hash.to_owned(), c.actor, c.agent.as_ref().map(|a| a.name.clone()), person))
+    }
+
+    /// The lines in force that give a role to this person or this agent, now: none
+    /// while the file does not read.
+    pub(crate) fn held(&self, actor: Id) -> Vec<Held> {
+        if self.reload().is_err() {
+            return Vec::new();
+        }
+        in_force(&self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner), actor)
+    }
+}
+
+fn in_force(st: &Loaded, actor: Id) -> Vec<Held> {
+    st.by_hash.values().filter(|c| c.grantee() == actor && c.in_force()).map(Credential::held).collect()
 }

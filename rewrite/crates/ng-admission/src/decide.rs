@@ -175,7 +175,6 @@ pub(crate) fn evaluate(c: &Catalog<'_>, d: &Decision, ms: i64) -> Result<Proposa
         request: None,
         rows: made.into_iter().map(|m| m.op).collect(),
         refs,
-        resolves: Vec::new(),
     })
 }
 

@@ -239,6 +239,8 @@ pub struct Ref {
     pub kind: Id,
     pub tenant: Id,
     pub name: String,
+    /// None when no live object had the name: the reference waits, and the insert that makes one
+    /// resolves it.
     pub target: Option<Id>,
     pub obligation: Obligation,
 }
@@ -250,16 +252,6 @@ pub struct RefSet {
     pub from: Id,
     pub field: FieldId,
     pub refs: Vec<Ref>,
-}
-
-/// A waiting reference resolved to its target.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Resolve {
-    pub from: Id,
-    pub field: FieldId,
-    pub pos: u32,
-    pub target: Id,
 }
 
 /// A request ID with its content and reply, stored by the applier in the entry's transaction.
@@ -329,7 +321,6 @@ pub struct Proposal {
     pub request: Option<Request>,
     pub rows: Vec<RowOp>,
     pub refs: Vec<RefSet>,
-    pub resolves: Vec<Resolve>,
 }
 
 /// An entry's verdict, the same on every member.

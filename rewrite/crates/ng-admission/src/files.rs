@@ -173,6 +173,31 @@ pub(crate) fn check(def: &KindDef, values: &Values) -> Vec<Refusal> {
     out
 }
 
+/// Checks the users a workload names besides its declared files': the one its process runs as, and
+/// the owner of each secret's file. A node takes numbers only, and one placement it cannot read
+/// costs it its whole set. A placement copies both from its workload, so they are checked here.
+pub(crate) fn users(def: &KindDef, values: &Values) -> Vec<Refusal> {
+    let mut out: Vec<Refusal> = Vec::new();
+    let number = |s: &str| s.len() <= 10 && s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<i64>().is_ok_and(|n| n <= MAX_USER);
+    if let Some(Value::Str(u)) = value(def, values, "user")
+        && !u.is_empty()
+        && !u.split_once(':').map_or(number(u), |(uid, gid)| number(uid) && number(gid))
+    {
+        out.push((codes::RANGE, "user".into(), format!(
+            "user {u:?} is not a user the node takes: write UID or UID:GID, as numbers up to {MAX_USER}, such as 1000 or 1000:1000. A name is resolved only from the image's own config: leave user out to run as the user the image names"
+        )));
+    }
+    let (subs, secrets) = records(def, values, "secrets");
+    for (i, s) in secrets.iter().enumerate() {
+        if let Some(Value::Int(u)) = sub(subs, s, "user")
+            && *u > MAX_USER
+        {
+            out.push((codes::RANGE, format!("secrets[{i}].user"), format!("user {u} is not a user the node takes (0 to {MAX_USER}); leave it out for the process's own")));
+        }
+    }
+    out
+}
+
 /// Puts a reference and a size in each checked file in place of its bytes, and gives the
 /// contents, one for each file.
 pub(crate) fn refer(def: &KindDef, values: &mut Values) -> Result<Vec<Content>, String> {

@@ -339,7 +339,7 @@ impl Reads {
         };
         let admin = tokio::task::block_in_place(|| -> Result<bool, String> {
             let c = Catalog::open(&*r)?;
-            Ok(actor.line() == "root" && Sight::of(&c, actor)?.root_admin())
+            Ok(actor.line() == "root" && Sight::of(&c, actor)?.root_admin(&c))
         });
         match admin {
             Ok(true) => refusal(501, "A0501", "this operation is not built in this release"),

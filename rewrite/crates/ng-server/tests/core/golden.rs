@@ -17,7 +17,8 @@ use std::time::Duration;
 const IMAGE: &str = "docker.io/library/busybox:1.37";
 
 /// One of each thing an entry can hold: a tenant's own kind through a migration, a default nobody
-/// chose, references that hold and one that waits, a deleted object, an approval applied.
+/// chose, references that hold, one that waits and one that waited, a deleted object, an approval
+/// applied.
 async fn fill(r: &Rig<Member>) {
     let actor = "00000000-0000-7000-8000-000000000001";
     r.apply("root", json!([put("tenant", "a", json!({"memory": "1Gi"})), put("node", "n1", json!({"actor": actor}))])).await;
@@ -25,7 +26,9 @@ async fn fill(r: &Rig<Member>) {
     r.apply("root/a", json!([put("volume", "data", json!({"class": "pinned", "size": "1Gi"}))])).await;
     let api = json!({"image": IMAGE, "ports": [{"port": 8080}], "calls": ["db", "later"], "files": [{"path": "/etc/app.conf", "text": "a = 1\n"}]});
     r.apply("root/a", json!([put("workload", "db", json!({"image": IMAGE, "mounts": [{"volume": "data", "path": "/data"}]})), put("workload", "api", api)])).await;
-    r.apply("root/a", json!([put("workload", "gone", json!({"image": IMAGE}))])).await;
+    r.apply("root/a", json!([put("workload", "gone", json!({"image": IMAGE, "calls": ["soon"]}))])).await;
+    r.apply("root/a", json!([put("workload", "web", json!({"image": IMAGE, "calls": ["soon"]}))])).await;
+    r.apply("root/a", json!([put("workload", "soon", json!({"image": IMAGE}))])).await;
     r.apply("root/a", json!([{"op": "delete", "kind": "workload", "name": "gone"}])).await;
     let note = |field: &str, more: Json| {
         let mut f = json!({"class": "declared", "fields": [{"id": 1, "name": field, "type": {"base": "string", "max_len": 16}, "required": true}]});

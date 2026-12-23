@@ -107,7 +107,7 @@ A key and value attached to an object for grouping and selection, never for conn
 _Avoid_: Tag, annotation, selector
 
 **Actor**:
-A person, an agent, a source, a node or a controller that makes a change. Each is an object in the store, with an identity. A person removed and added again is a new actor.
+A person, an agent, a source, a node or a controller that makes a change. Each is an object in the store, with an identity. A person removed and added again is a new actor. An agent acts for one person, holds no more than that person holds, and ends with them.
 _Avoid_: User, principal, subject, client
 
 **Grant**:
@@ -157,7 +157,7 @@ _Avoid_: Attestation, approval, sign-off, health report
 ### Tenancy
 
 **Tenant**:
-A point in a tree of tenants that owns objects, quota and policy. Names are unique within a tenant. In the first build its quotas are `memory`, a quota in bytes, where 0 is none, and `files`, the bytes of the file contents it holds, 64 MiB unless set and at most 1 GiB, each set by whoever writes the tenant's object.
+A point in a tree of tenants that owns objects, quota and policy. Names are unique within a tenant. In the first build its quotas are `memory`, a quota in bytes, where 0 is none, and `files`, the bytes of the file contents it holds, 64 MiB unless set and at most 1 GiB, each set by whoever writes the tenant's object. The platform adds `tenants`, the most tenants there may be below it, where 0 is none.
 _Avoid_: Namespace, project, account, organization
 
 **Control-plane quota**:
@@ -606,7 +606,7 @@ The file and line a declaration was read from, kept on its revision.
 _Avoid_: Location
 
 **Approval**:
-An actor's recorded consent to a changeset, for a named proposer: only that actor applies it, and is the writer of what it creates. It is for the person who had the name when it was made, not for another added under it later. A changeset needs one only where policy requires it. It binds to the plan's canonical diff.
+An actor's recorded consent to a changeset, for a named proposer: only that actor applies it, and is the writer of what it creates. It is for the person who had the name when it was made, not for another added under it later. One an agent gave names the agent and its person. A changeset needs one only where policy requires it. It binds to the plan's canonical diff, and is applied once.
 _Avoid_: Review, sign-off
 
 **Canonical diff**:

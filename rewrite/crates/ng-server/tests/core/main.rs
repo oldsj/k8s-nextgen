@@ -320,6 +320,131 @@ async fn a_store_holds_so_many_tenants() {
     r.apply("root/a", one).await;
 }
 
+/// A tenant with a quota of tenants holds that many, and what it was given is there: the tenants
+/// of others never use it up, and it never meets the store's own limit.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quota_of_tenants_is_kept_for_its_tenant() {
+    let r = new("quota-of-tenants", seed_file()).await;
+    let with = |name: &str, n: u32| put("tenant", name, json!({"tenants": n}));
+    let some = |name: &str, n: usize| Json::Array((0..n).map(|i| put("tenant", &format!("{name}{i}"), json!({}))).collect());
+    // The root, a and what it may hold, and b.
+    r.apply("root", json!([with("a", 1_000), put("tenant", "b", json!({}))])).await;
+    let bob = ng_authz::add_token(&r.tokens, "bob", "admin", "root/a", "never", None).expect("a token");
+    r.admission.enrol().await.expect("bob enrolled");
+    for i in 0..18 {
+        r.apply("root/b", some(&format!("t{i}-"), 1_000)).await;
+    }
+    r.apply("root/b", some("last", 997)).await;
+    let (codes, said) = r.refused(&r.token, "root/b", some("more", 1)).await;
+    assert_eq!(codes, ["P0604"]);
+    assert!(said.contains("holds 20000 of a budget of 20000"), "{said}");
+
+    // A tenant below counts as itself and its quota, and an orphan of a deleted one still counts.
+    r.apply("root/a", json!([with("x", 500)])).await;
+    r.apply("root/a/x", some("t", 500)).await;
+    let (codes, said) = r.refused(&bob, "root/a/x", some("more", 1)).await;
+    assert_eq!(codes, ["Q0204"]);
+    assert!(said.contains("root/a/x has a quota of 500 tenants and holds 500"), "{said}");
+    r.apply("root/a", json!([{"op": "delete", "kind": "tenant", "name": "x"}])).await;
+    let (codes, said) = r.refused(&bob, "root/a", some("t", 501)).await;
+    assert_eq!(codes, ["Q0204"]);
+    assert!(said.contains("holds 500, and this changeset asks 501 more"), "{said}");
+    r.apply("root/a", some("t", 500)).await;
+
+    // A quota set on a tenant that has some, one below what it holds, and one taken away.
+    let set = async |n: u32| r.refused(&r.token, "root", json!([with("b", n)])).await.0;
+    assert_eq!(set(18_996).await, ["Q0204"]);
+    assert_eq!(set(18_998).await, ["P0604"]);
+    r.apply("root", json!([with("b", 18_997)])).await;
+    assert_eq!(r.refused(&r.token, "root/b", some("more", 1)).await.0, ["Q0204"]);
+    r.apply("root", json!([with("b", 0), with("a", 0)])).await;
+    assert_eq!(r.refused(&bob, "root/a", some("more", 1)).await.0, ["P0604"]);
+}
+
+/// An agent writes where its own line and a line of its person both reach, wherever each holds,
+/// and an agent ends with its person: one added again under the name is another person.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_holds_no_more_than_its_person() {
+    let r = new("agents", seed_file()).await;
+    r.apply("root", json!([put("tenant", "a", json!({})), put("tenant", "b", json!({}))])).await;
+    r.apply("root/a", json!([put("tenant", "x", json!({})), put("tenant", "y", json!({}))])).await;
+    let add = |person: &str, role: &str, tenant: &str, agent: Option<&str>| ng_authz::add_token(&r.tokens, person, role, tenant, "never", agent);
+    let writes = async |token: &str, tenant: &str| {
+        r.admission.enrol().await.expect("enrolled");
+        let one = json!({"tenant": tenant, "changeset": {"changes": [put("workload", "w", json!({"image": "docker.io/library/busybox:1.37"}))]}});
+        let (status, answer) = r.admission.plan(token, one.to_string().as_bytes()).await;
+        assert!(status == 200 || answer["code"] == "A0101", "{answer}");
+        status == 200
+    };
+    assert!(add("bob", "admin", "root", Some("bot")).is_err(), "an agent of a person with no line");
+    let person = add("bob", "admin", "root/a/x", None).expect("a token");
+    let wide = add("bob", "admin", "root", Some("wide")).expect("a token");
+    let deep = add("bob", "admin", "root/a/y", Some("deep")).expect("a token");
+    let mut seen = Vec::new();
+    for t in ["root", "root/a", "root/a/x", "root/a/y", "root/b"] {
+        seen.push((writes(&wide, t).await, writes(&deep, t).await));
+    }
+    assert_eq!(seen, [(false, false), (false, false), (true, false), (false, false), (false, false)]);
+    let reader = add("bob", "reader", "root", None).expect("a token");
+    assert!(!writes(&wide, "root/b").await && !writes(&deep, "root/a/y").await, "its person only reads there");
+    let above = add("bob", "admin", "root/a", None).expect("a token");
+    assert!(writes(&wide, "root/a").await && writes(&deep, "root/a/y").await && !writes(&deep, "root/a").await);
+
+    for t in [&person, &reader, &above] {
+        ng_authz::remove_token(&r.tokens, t).expect("removed");
+    }
+    assert!(!writes(&wide, "root/a/x").await, "its person has no line left");
+    let again = add("bob", "admin", "root", None).expect("a token");
+    assert!(writes(&again, "root/a/x").await && !writes(&wide, "root/a/x").await, "another person has the name");
+    let new = add("bob", "admin", "root", Some("wide")).expect("a token");
+    assert!(writes(&new, "root/a/x").await && !writes(&wide, "root/a/x").await);
+}
+
+/// A node takes a user by its number, up to a signed 32-bit reader's. One it cannot read would cost
+/// it every workload it has.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_user_is_a_number_a_node_takes() {
+    let r = new("users", seed_file()).await;
+    let with = |more: Json| {
+        let mut f = json!({"image": "docker.io/library/busybox:1.37"});
+        f.as_object_mut().expect("fields").extend(more.as_object().expect("fields").clone());
+        json!([put("workload", "w", f)])
+    };
+    for bad in ["postgres", "1000:postgres", "1000:", ":1000", "+1", "-1", " 1", "1:2:3", "2147483648", "0x10"] {
+        let (codes, said) = r.refused(&r.token, "root", with(json!({"user": bad}))).await;
+        assert_eq!(codes, ["P0104"], "{bad}: {said}");
+    }
+    let secret = |user: i64| with(json!({"secrets": [{"secret": "s", "path": "/run/secrets/s", "user": user}]}));
+    assert_eq!(r.refused(&r.token, "root", secret(2_147_483_648)).await.0, ["P0104"]);
+    assert_eq!(r.refused(&r.token, "root", secret(2_147_483_647)).await.0, ["P0501"]);
+    for good in ["0", "1000", "1000:0", "2147483647:2147483647", ""] {
+        r.apply("root", with(json!({"user": good}))).await;
+    }
+}
+
+/// The token file is its owner's alone after every change, whatever it was before.
+#[test]
+fn the_token_file_is_never_wider() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = rig::folder("token-file");
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let file = dir.join("tokens");
+    let mode = || std::fs::metadata(&file).expect("the file").permissions().mode() & 0o777;
+    let token = ng_authz::add_token(&file, "ann", "admin", "root", "never", None).expect("a token");
+    let mut modes = vec![mode()];
+    for before in [0o644, 0o400] {
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(before)).expect("a mode");
+        let bob = ng_authz::add_token(&file, "bob", "reader", "root", "never", None).expect("a token");
+        modes.push(mode());
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(before)).expect("a mode");
+        ng_authz::remove_token(&file, &bob).expect("removed");
+        modes.push(mode());
+    }
+    assert_eq!(modes, [0o600, 0o600, 0o600, 0o400, 0o400]);
+    assert_eq!(std::fs::read_dir(&dir).expect("the folder").count(), 1, "nothing is left beside it");
+    ng_authz::remove_token(&file, &token).expect("removed");
+}
+
 /// The seed and the applier are one release.
 #[test]
 fn the_seed_is_the_release() {

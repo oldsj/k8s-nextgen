@@ -1,0 +1,20 @@
+{
+  "case": "agent-bounded-in-each-tenant",
+  "invariant": "What bounds an agent is what its person holds in the tenant asked for, by any of their lines that cover it: the agent writes while the person has an admin line there beside a reader line, and is refused (403, A0101) once the admin line is removed, though the person is still an admin of another tenant.",
+  "tags": ["writers", "tenants", "adr"],
+  "follows": "ADR 0022, 'Delegation': 'In a tenant an agent holds the lower of what its own token line gives and what its person's own lines in force give there, the person known by identity.'",
+  "known_failure": "the first build bounds an agent by its own line alone, so it writes on after its person's admin line there is removed",
+  "tenants": ["a", "b"],
+  "setup": [
+    {"token": {"name": "reads", "person": "owner", "tenant": "{t:a}", "role": "reader"}},
+    {"token": {"name": "writes", "person": "owner", "tenant": "{t:a}", "role": "admin"}},
+    {"token": {"name": "elsewhere", "person": "owner", "tenant": "{t:b}", "role": "admin"}},
+    {"token": {"name": "bot", "person": "owner", "agent": "bot", "tenant": "{t:a}", "role": "admin"}},
+    {"as": "bot", "method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "before", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"remove_token": "writes"},
+    {"wait_ms": 2500}],
+  "test": {"as": "bot", "method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+  "after": [
+    {"as": "bot", "method": "GET", "path": "/v1/objects", "outcome": "accepted", "query": {"tenant": "{t:a}", "kind": "workload"}}],
+  "expect": {"outcome": "refused", "status": 403, "codes": ["A0101"], "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "api", "exists": false}]}
+}

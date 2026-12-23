@@ -1,0 +1,15 @@
+{
+  "case": "agent-of-a-reader",
+  "invariant": "An agent holds no more than its person: the agent of a person who is a reader in the tenant cannot write there (403, A0101), though the agent's own line says admin; it reads there, as its person does.",
+  "tags": ["writers", "tenants", "adr"],
+  "follows": "ADR 0022, 'Delegation': 'In a tenant an agent holds the lower of what its own token line gives and what its person's own lines in force give there, the person known by identity.'",
+  "known_failure": "the first build bounds an agent by its own line alone, so it writes where its person only reads",
+  "tenants": ["a"],
+  "setup": [
+    {"token": {"name": "viewer", "tenant": "{t:a}", "role": "reader"}},
+    {"token": {"name": "bot", "person": "viewer", "agent": "bot", "tenant": "{t:a}", "role": "admin"}}],
+  "test": {"as": "bot", "method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+  "after": [
+    {"as": "bot", "method": "GET", "path": "/v1/objects", "outcome": "accepted", "query": {"tenant": "{t:a}", "kind": "workload"}}],
+  "expect": {"outcome": "refused", "status": 403, "codes": ["A0101"], "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "api", "exists": false}]}
+}

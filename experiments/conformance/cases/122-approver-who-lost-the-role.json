@@ -1,0 +1,22 @@
+{
+  "case": "approver-who-lost-the-role",
+  "invariant": "An approval counts only while the one who gave it still holds a role that allows approve in the tenant: after an agent's token is removed, what the agent approved is refused (A0101) and nothing is written, though its person is still an admin there. What the person approved commits until the person's own token is removed, and is then refused the same way.",
+  "tags": ["writers", "tenants"],
+  "tenants": ["a"],
+  "setup": [
+    {"token": {"name": "lead", "tenant": "{t:a}", "role": "admin"}},
+    {"token": {"name": "bot", "person": "lead", "agent": "bot", "tenant": "{t:a}", "role": "admin"}},
+    {"token": {"name": "maker", "tenant": "{t:a}", "role": "admin"}},
+    {"as": "bot", "method": "POST", "path": "/v1/approve", "save": "bots", "body": {"tenant": "{t:a}", "for": "{run}-maker", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "one", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"as": "lead", "method": "POST", "path": "/v1/approve", "save": "leads", "body": {"tenant": "{t:a}", "for": "{run}-maker", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "two", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"as": "lead", "method": "POST", "path": "/v1/approve", "save": "late", "body": {"tenant": "{t:a}", "for": "{run}-maker", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "three", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"remove_token": "bot"},
+    {"wait_ms": 2500}],
+  "test": {"as": "maker", "method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "approval": "$bots.approval"}},
+  "after": [
+    {"as": "maker", "method": "POST", "path": "/v1/apply", "outcome": "accepted", "body": {"tenant": "{t:a}", "approval": "$leads.approval"}},
+    {"remove_token": "lead"},
+    {"wait_ms": 2500},
+    {"as": "maker", "method": "POST", "path": "/v1/apply", "outcome": "refused", "status": 403, "codes": ["A0101"], "body": {"tenant": "{t:a}", "approval": "$late.approval"}}],
+  "expect": {"outcome": "refused", "status": 403, "codes": ["A0101"], "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "one", "exists": false}]}
+}

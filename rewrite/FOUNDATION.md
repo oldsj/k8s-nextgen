@@ -70,7 +70,6 @@ pub struct RowOp {
 }
 pub struct Ref { pub pos: u32, pub kind: Id, pub tenant: Id, pub name: String, pub target: Option<Id>, pub obligation: Obligation }
 pub struct RefSet { pub from: Id, pub field: FieldId, pub refs: Vec<Ref> }   // replaces the field's whole set
-pub struct Resolve { pub from: Id, pub field: FieldId, pub pos: u32, pub target: Id }
 pub struct Request { pub actor: Id, pub id: Id, pub content: Hash, pub reply: Vec<u8> }
 pub enum Body {
     Bootstrap { cluster_version: u32 },
@@ -84,7 +83,7 @@ pub struct Proposal {
     pub base: Option<Index>,  // the read point's `change` it was evaluated at; None only for the bootstrap and the store's tools
     pub generation: Gen, pub tenant: Id, pub actor: Id,   // the tenant is the one charged
     pub body: Body, pub request: Option<Request>,
-    pub rows: Vec<RowOp>, pub refs: Vec<RefSet>, pub resolves: Vec<Resolve>,
+    pub rows: Vec<RowOp>, pub refs: Vec<RefSet>,   // an insert also resolves the references that wait for its name
 }
 pub enum Verdict { Applied, Replayed, FailedStale, FailedRequest, FailedPrev, FailedIdentity, FailedName, FailedHeld }
 pub struct Committed { pub index: Index, pub time: i64, pub running: i64, pub verdict: Verdict, pub reply: Option<Vec<u8>> }
@@ -128,8 +127,7 @@ pub trait Reader: Send + 'static {
     fn history(&self, id: Id, page: Page) -> Result<Paged<Row>, ReadError>;             // newest first
     fn about(&self, target: Id, page: Page) -> Result<Paged<Row>, ReadError>;           // decisions that belong to it
     fn refs_from(&self, from: Id) -> Result<Vec<RefRow>, ReadError>;
-    fn refs_to(&self, target: Id, page: Page) -> Result<Paged<RefRow>, ReadError>;
-    fn refs_waiting(&self, tenant: Id, kind: Id, name: &str) -> Result<Vec<RefRow>, ReadError>;
+    fn refs_to(&self, target: Id, page: Page) -> Result<Paged<RefRow>, ReadError>;      // by obligation, holder, field and position
     fn request(&self, actor: Id, id: Id) -> Result<Option<RequestRow>, ReadError>;
     fn entry(&self, at: Index) -> Result<Option<EntryRow>, ReadError>;
     fn count(&self, tenant: Id, changesets_only: bool) -> Result<u64, ReadError>;      // entries Applied for a tenant
@@ -163,7 +161,7 @@ New, format 1. **Kept from the Go format's ideas:** append-only segments, CRC-32
 
 ## The entry, and who evaluates
 
-**The leader evaluates once and every member applies rows.** That carries over from the Go build (ADR 0009, ADR 0020): members never run a changeset again, so two releases cannot compute two answers from one log. An entry holds the proposal above: who and for which tenant, the body (a changeset's identity and canonical diff hash, a decision's target and reason), the request, the row operations with every changed field's new and old value keyed by field identity, the reference sets and resolves, the recovery generation, and the commit time and running time the leader's store stamps (never decreasing; the applier halts if either goes back).
+**The leader evaluates once and every member applies rows.** That carries over from the Go build (ADR 0009, ADR 0020): members never run a changeset again, so two releases cannot compute two answers from one log. An entry holds the proposal above: who and for which tenant, the body (a changeset's identity and canonical diff hash, a decision's target and reason), the request, the row operations with every changed field's new and old value keyed by field identity, the reference sets, the recovery generation, and the commit time and running time the leader's store stamps (never decreasing; the applier halts if either goes back).
 
 **The applier checks only what it can decide from rows it reads in the entry's own transaction,** in this order, and the verdict is the same on every member:
 
@@ -182,13 +180,16 @@ A failed entry is rolled back to its savepoint and recorded. **Any other error h
 **The layout is generic for the foundation:** fields are one encoded column, not a table per kind revision with typed columns as ADR 0012 lays out. Reason: the store then knows no kind, the trait above stays small, and no entry changes the database's schema. Cost: no SQL over typed columns, and the measurements are not like for like on reads. Not closed off: every row names its kind revision and every value is keyed by field identity, so a typed layout can be built from the same entries.
 
 - `meta`: one row each for the store id, format, applied index and term, the last entry Applied, the chain at the applied index, the membership, the commit time and running time, the cluster version, and the stamp (release and index).
-- `objects`: the current revision of every live and retiring object, by identity; a unique index on tenant, kind and name where live. `history`: every revision, with the index it was written at and the index it was replaced at, so a read as of an index is a range test; tombstones stay. Indexes by identity and by tenant, kind and name.
+- `objects`: the current revision of every live and retiring object, by identity; a unique index on tenant, kind and name where live, and one with the identity for a turn's lists. `history`: every revision, with the index it was written at and the index it was replaced at, so a read as of an index is a range test; tombstones stay. Indexes by identity and by tenant, kind and name.
 - `refs`: current references by holder, field and position, indexed by target and by waiting name. `ref_history`: a row at each change, indexed by holder and by target, so "what referred to this then" is a read.
+- `resolved`: a row for each insert that references waited for: its tenant, kind and name, its index, its object, and the index of the name's row before. A reference written waiting stays as it was written. It reads as resolved to the first object that took its name since, at any read point from that index on. The insert writes this one row after two index searches, so other tenants' references cost the applier nothing by their number, and a replay or a snapshot carries the same row. The hold (`FailedHeld`) and `refs_to` count these references by the row's range of indexes.
 - `requests`: by actor and ID: content hash, index, reply. `entries`: one row per normal entry: index, times, tenant, actor, body, bytes, verdict. It serves commit time to index, a tenant's counts and usage, and the failed entries.
 
 **One transaction for a group.** The applier thread takes every committed entry `openraft` hands it, opens one `BEGIN IMMEDIATE`, applies each under a savepoint, writes `meta` once, commits, then answers. The applier's connection is the only writer. WAL mode, `synchronous=NORMAL`, never `OFF`.
 
 **Checkpoints stay off the commit** as the Go build measured: SQLite's automatic checkpoint is off; a thread on its own connection runs a passive checkpoint each time the write-ahead log has grown 1 MiB and then syncs the database file itself, because SQLite syncs it only after a whole copy; past 16 MiB the applier checkpoints after its commit, and past 48 MiB it waits, which keeps the log within 64 MiB while neither a reader nor a snapshot's copy holds it, and within 256 MiB beside one. The other figures are the Go build's and are not tuned here.
+
+**A turn reads the current rows.** At the newest index a list, an object's references and its referrers come from `objects` and `refs`, so revisions long replaced cost a turn nothing. Each page is found by an index search on its position. A read as of an earlier index uses the history tables, and sorts an object's referrers for each page.
 
 **Readers** are four connections for the system and four for tenants, read-only, small page caches and a memory map. A reader past its budget is rolled back by the store and every later call returns `Expired`, so no reader holds the write-ahead log without bound. A wait for a reader fails after 1.5 s with `Busy`. One read at a time is a rule and not a type.
 
@@ -222,7 +223,7 @@ An independent check of the store with one member found that the rules above, as
 - **The marks a log must reach are five:** the four above and the head. The newest snapshot's index counts only from a snapshot that passed its test, not from a file's name; a snapshot that fails is set aside before the snapshots are counted, so a stray file no longer decides which are kept or how far the log is cut. A trusted database below the log's first entry or below the newest good snapshot is rebuilt from that snapshot, not refused.
 - **A start has two phases.** Everything that can refuse runs before the first write: the log's read pass and its head, the evidence, the database's test, each snapshot's test, and the release of the log's last normal entry. A refused start has written nothing and exits 3. What fails after the store is accepted is not a refusal: it says what the start had changed, and exits 1 when the applier halted and 4 otherwise. Committed entries are applied before `openraft` starts, so an entry the applier cannot take halts the start before anything new is written.
 - **The marker finds damage, not forgery.** It has no key, so a marker rewritten to match a damaged database is believed. The same holds for a whole log folder, head included, put back from an older copy.
-- **Left open:** the digest covers objects, references and requests, not the entries table; a store-only figure beside it is proposed and not built.
+- **Left open:** the digest covers objects, references, what resolved them and requests, not the entries table; a store-only figure beside it is proposed and not built.
 
 ### The store's rules with three members
 

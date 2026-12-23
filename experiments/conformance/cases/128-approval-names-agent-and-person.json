@@ -1,0 +1,18 @@
+{
+  "case": "approval-names-agent-and-person",
+  "invariant": "An approval made with an agent's token names both: its writer is the person the agent acts for, and it holds the agent's name and identity. One the person made names no agent.",
+  "tags": ["writers", "adr"],
+  "follows": "ADR 0022, 'Delegation': 'the log entry and any approval record the delegation'",
+  "known_failure": "the first build's approval holds no agent",
+  "tenants": ["a"],
+  "setup": [
+    {"token": {"name": "owner", "tenant": "{t:a}", "role": "admin"}},
+    {"token": {"name": "bot", "person": "owner", "agent": "bot", "tenant": "{t:a}", "role": "admin"}},
+    {"as": "owner", "method": "POST", "path": "/v1/approve", "save": "own", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "one", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "test": {"as": "bot", "method": "POST", "path": "/v1/approve", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "two", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+  "after": [
+    {"method": "GET", "path": "/v1/object", "save": "bots", "query": {"tenant": "{t:a}", "kind": "approval", "name": "$test.approval"}},
+    {"method": "GET", "path": "/v1/object", "save": "owners", "query": {"tenant": "{t:a}", "kind": "approval", "name": "$own.approval"}},
+    {"method": "GET", "path": "/v1/object", "save": "actor", "query": {"tenant": "root", "id": "$bots.fields.name=agent_id.value"}}],
+  "expect": {"outcome": "accepted", "figures": [{"figure": "bots.writer", "equals": "{run}-owner"}, {"figure": "bots.fields.name=agent.value", "equals": "bot"}, {"figure": "bots.writer_id", "equals": "$owners.writer_id"}, {"figure": "actor.fields.name=for.value", "equals": "$owners.writer_id"}, {"figure": "owners.fields.name=agent.value", "equals": ""}]}
+}

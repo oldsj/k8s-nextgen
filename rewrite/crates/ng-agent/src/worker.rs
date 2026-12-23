@@ -13,9 +13,13 @@
 //! with no session for 30 s does it itself: the same generation, as a new execution, after the wait
 //! the control plane would have made (ADR 0033).
 //!
+//! **Before one stops for the next**, all is judged that can be: the image, the files, the secrets and
+//! the volumes are here and can be put in place. A start that is sure to fail takes nothing down.
+//!
 //! **What cannot be given back.** Something of an execution may stay after it: a mount that is in use,
-//! a process the kernel cannot end. The execution keeps its user range, and nothing of its instance
-//! starts, until a later try has removed all of it. The node's other instances go on.
+//! a process the kernel cannot end. The execution keeps its user range and its volumes, and nothing of
+//! its instance starts, until a later try has removed all of it. The node's other instances go on,
+//! but for one that waits for such a volume.
 
 use crate::identity::fresh;
 use crate::images::{Ask, Hold, Ready};
@@ -24,10 +28,11 @@ use crate::secrets::owned;
 use crate::wake::Waker;
 use ng_model::{Hash, Id};
 use ng_nodeproto::bounded::{Bytes, UpTo};
-use ng_nodeproto::v1::{Answers, At, End, ExecId, Exit, Fault, Image, Instance, Lifecycle, PortState, Reason, Room, SecretField, User};
+use ng_nodeproto::v1::{Answers, At, End, ExecId, Exit, Fault, Image, Instance, Lifecycle, MountAt, PortState, Reason, Room, SecretField, User};
 use ng_sandbox::{Cpu, EndRecord, Execution, Found, Limits, Mount, UserRange};
 use rustix::event::PollFlags;
 use rustix::process::{Pid, PidfdFlags, pidfd_open};
+use std::collections::BTreeMap;
 use std::num::{NonZeroU16, NonZeroU32};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
@@ -201,22 +206,43 @@ struct Coming {
     image: Need<Ready>,
     /// The declared files, in their order.
     files: Vec<Need<PathBuf>>,
-    /// All of it is here.
-    whole: bool,
+    /// Its volumes, asked for once the others are here, so that they were looked at just before.
+    volumes: Option<Need<()>>,
+    /// Its secrets, once all is here and it was judged that it can be put in place. None: not yet.
+    whole: Option<(Vec<Mount>, Vec<SecretField>)>,
     /// The wait before the next try, if this one fails.
     pause: Duration,
 }
 
 impl Coming {
-    /// Looks whether all of it is here now.
-    fn look(&mut self) -> Result<(), Fault> {
-        let mut whole = self.image.is_here()?;
+    /// Looks whether all of it is here now, and whether it can be put in place then.
+    fn look(&mut self, node: &Node, stores: &Stores, waker: &Waker) -> Result<(), Fault> {
+        let mut here = self.image.is_here()?;
         for f in &mut self.files {
-            whole &= f.is_here()?;
+            here &= f.is_here()?;
         }
-        self.whole = whole;
+        if !here || self.whole.is_some() || !self.volumes.get_or_insert_with(|| Need::Waiting(stores.volumes.ask(&self.asked, waker))).is_here()? {
+            return Ok(());
+        }
+        let Need::Here(image) = &self.image else { return Ok(()) };
+        let user = user(&self.asked, image);
+        let secrets = stores.secrets.of(&self.asked, user)?;
+        ng_sandbox::possible(user, &secrets.0, &secrets.1)?;
+        let volumes: Vec<Mount> = self.asked.mounts.iter().map(|m| volume(m, PathBuf::new())).collect();
+        ng_sandbox::possible(user, &volumes, &[])?;
+        node.knows_ranges()?;
+        self.whole = Some(secrets);
         Ok(())
     }
+}
+
+/// The user an instance starts as.
+fn user(w: &Instance, image: &Ready) -> User {
+    w.user.unwrap_or(image.built.config.user)
+}
+
+fn volume(at: &MountAt, from: PathBuf) -> Mount {
+    Mount::Volume { from, to: at.path.clone(), read_only: false }
 }
 
 enum Next {
@@ -435,7 +461,7 @@ impl Worker {
             self.prepare(want.as_ref(), told, &mut next);
         }
 
-        let whole = self.left.is_empty() && matches!(&self.next, Next::Coming(c) if c.whole);
+        let whole = self.left.is_empty() && matches!(&self.next, Next::Coming(c) if c.whole.is_some());
         let answers = |g: u64| self.running.iter().any(|r| r.asked.generation == g && r.ready && r.receives);
         let gives_way = match &want {
             None => told,
@@ -564,16 +590,16 @@ impl Worker {
         let ask = Ask { image, login: w.login.clone() };
         let image = Need::Waiting(self.stores.images.get(&ask, |l| self.stores.secrets.login(l), &self.waker));
         let files = w.files.iter().map(|f| Need::Waiting(self.stores.bulk.file(f, &self.waker))).collect();
-        self.next = Next::Coming(Box::new(Coming { id, asked: Arc::clone(w), image, files, whole: false, pause }));
+        self.next = Next::Coming(Box::new(Coming { id, asked: Arc::clone(w), image, files, volumes: None, whole: None, pause }));
     }
 
     /// Runs what is about to, once it has all it needs and the one before is out of its way.
     fn go_on(&mut self, w: &Arc<Instance>) {
         let Next::Coming(c) = &mut self.next else { return };
-        if let Err(fault) = c.look() {
+        if let Err(fault) = c.look(&self.node, &self.stores, &self.waker) {
             let (id, pause) = (c.id, c.pause);
             self.failed(id, w.generation, pause, fault);
-        } else if c.whole
+        } else if c.whole.is_some()
             && matches!(self.beside(w), Beside::Now)
             && let Next::Coming(mut c) = std::mem::replace(&mut self.next, Next::Nothing)
         {
@@ -627,14 +653,15 @@ impl Worker {
         let (id, w) = (c.id, c.asked);
         let image = c.image.here()?;
         let files = c.files.into_iter().map(Need::here).collect::<Result<Vec<_>, _>>()?;
-        let user = w.user.unwrap_or(image.built.config.user);
-        let secrets = self.stores.secrets.of(&w, user)?;
+        let user = user(&w, &image);
+        let secrets = c.whole.ok_or_else(|| Fault::internal("it is not here yet"))?;
         let receives = self.running.is_empty();
         let range = self.node.take_range(id)?;
         let netns = self.node.attach(id, &w, range, receives)?;
+        let volumes = self.stores.volumes.take(id, &w, user)?;
         let (hosts, resolver) = self.node.names_for(self.instance);
         let (manifest, stop_signal) = (image.built.manifest, image.built.config.stop_signal);
-        let e = execution(id, &w, &image, user, files, secrets, range, netns, (hosts.clone(), resolver))?;
+        let e = execution(id, &w, &image, user, files, secrets, &volumes, range, netns, (hosts.clone(), resolver))?;
         let mut started = ng_sandbox::start(&e, &self.node.dirs, &self.node.lock);
         if let Err(Fault { reason: Reason::NoRoom { of: Room::Disk, need, .. }, .. }) = &started
             && self.stores.images.make_room(*need).is_ok_and(|(_, removed)| removed)
@@ -772,6 +799,7 @@ impl Worker {
 
     /// Keeps an execution of which something is left, for another try after this time.
     fn leave(&mut self, id: ExecId, ran: Option<Running>, pause: Duration) {
+        self.stores.volumes.is_left(id);
         self.left.push(Left { id, ran, at: Instant::now() + pause, pause });
     }
 
@@ -790,12 +818,12 @@ impl Worker {
         }
     }
 
-    /// Removes one that did not start or cannot be read, and gives back its network and its range. What
-    /// was to be a start stays on the board as the failure it is, until the next one. Its network goes
+    /// Removes one that did not start or cannot be read, and gives back its network, its volumes and its
+    /// range. What was to be a start stays on the board as the failure it is, until the next one. Its network goes
     /// first, as in [`Worker::take_end`], and each is tried whether or not the other can be given back.
     fn discard(&mut self, id: ExecId, pause: Duration) {
         let apart = self.node.detach(id);
-        let gone = ng_sandbox::discard(id, &self.node.dirs).and(apart);
+        let gone = ng_sandbox::discard(id, &self.node.dirs).and_then(|()| self.stores.volumes.release(id)).and(apart);
         if let Err(e) = gone {
             self.say(&format!("something of an execution that is over is left: {e:?}"));
             self.leave(id, None, pause);
@@ -812,8 +840,8 @@ impl Worker {
         self.take_end(r, AGAIN_FIRST);
     }
 
-    /// Takes the end of an execution whose supervisor has gone, and gives back its network and its
-    /// range. The network goes first: the end may not be to be had for a while, and nothing is open to
+    /// Takes the end of an execution whose supervisor has gone, and gives back its network, its volumes
+    /// and its range. The network goes first: the end may not be to be had for a while, and nothing is open to
     /// the execution meanwhile, nor does anything reach it.
     fn take_end(&mut self, r: Running, pause: Duration) {
         while let Err(e) = self.node.detach(r.id) {
@@ -831,21 +859,28 @@ impl Worker {
         }
         let end = loop {
             match ng_sandbox::ended(r.id, &self.node.dirs) {
-                Ok(Some(end)) => break Some(end),
                 // Its process is over, and the lock goes with it.
                 Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+                Ok(Some(end)) => break self.stores.volumes.release(r.id).map(|()| end),
                 Err(fault) if matches!(fault.reason, Reason::Tool { .. }) => {
                     self.say(&format!("generation {} never started: {fault:?}", r.asked.generation));
-                    break None;
-                }
-                Err(fault) => {
-                    self.say(&format!("its end cannot be taken: {fault:?}"));
-                    if pause == AGAIN_FIRST {
-                        self.node.show(r.id, self.instance, r.asked.generation, r.image, Now::Stopping);
+                    if let Some(supervisor) = &r.supervisor {
+                        ng_sandbox::reap(supervisor);
                     }
-                    self.leave(r.id, Some(r), pause);
-                    return;
+                    // It has no record any more, but may have its volumes.
+                    return self.discard(r.id, pause);
                 }
+                Err(fault) => break Err(fault),
+            }
+        };
+        let end = match end {
+            Ok(end) => end,
+            Err(fault) => {
+                self.say(&format!("its end cannot be taken: {fault:?}"));
+                if pause == AGAIN_FIRST {
+                    self.node.show(r.id, self.instance, r.asked.generation, r.image, Now::Stopping);
+                }
+                return self.leave(r.id, Some(r), pause);
             }
         };
         if let Some(supervisor) = &r.supervisor {
@@ -853,10 +888,6 @@ impl Worker {
         }
         self.node.free_range(r.id);
         let generation = r.asked.generation;
-        let Some(end) = end else {
-            self.node.unshow(r.id);
-            return;
-        };
         self.say(&format!("generation {generation} ended: {:?} after {} ms", end.exit, end.ran.as_millis()));
         let lasted = r.was_ready && end.ran >= RESET_AFTER;
         self.over.push(Over { id: r.id, generation, exit: end.exit, ended_at_ms: end.ended_at_ms, lasted });
@@ -939,14 +970,11 @@ fn execution(
     user: User,
     files: Vec<PathBuf>,
     (secrets, secret_env): (Vec<Mount>, Vec<SecretField>),
+    volumes: &BTreeMap<Id, PathBuf>,
     range: UserRange,
     netns: PathBuf,
     (hosts, resolver): (String, String),
 ) -> Result<Execution, Fault> {
-    if !w.mounts.is_empty() {
-        // `Facts.delivers` has no volumes, so none is sent here.
-        return Err(Fault::not_built());
-    }
     let config = &image.built.config;
     let root = User { uid: UpTo::new(0).expect("0 is a user"), gid: UpTo::new(0).expect("0 is a group") };
     let folder = |to: &str, owner, mode| Mount::Memory { to: to.to_owned(), most: w.memory / FOLDER_PART, owner, mode };
@@ -957,6 +985,9 @@ fn execution(
     let files = w.files.iter().zip(files);
     mounts.extend(files.map(|(f, from)| Mount::File { from, to: f.path.clone(), owner: owned(f.owner, user), mode: f.mode.get() }));
     mounts.extend(secrets);
+    for m in &w.mounts {
+        mounts.push(volume(m, volumes.get(&m.volume).cloned().ok_or_else(|| Fault::internal("a volume of it is not mounted"))?));
+    }
     // What is put inside another comes after it.
     mounts.sort_by(|a, b| a.to().cmp(b.to()));
     // The image's own variables, less those the instance sets.

@@ -450,8 +450,16 @@ _Avoid_: Image identity, image ID, checkpoint ID
 A volume that is a raw disk on one node and keeps its instance there. One live workload mounts it.
 
 **Volume label**:
-The node's record, written on a volume it made ready, of the tenant path and name it was made for and its filesystem. A node makes nothing beside a labelled volume of the same name, and adopts it only with the owner's leave. Not a Label, which is a key and value on an object.
+The node's record, written on a volume as it is made, of the volume's identity, its cluster, the tenant path and name it was made for and its filesystem. A node touches only what carries its own cluster's label. It makes nothing beside another store's volume of the same name, and adopts one only with the owner's leave. Not a Label, which is a key and value on an object.
 _Avoid_: Tag, except when quoting LVM; label on its own
+
+**Held volume**:
+A volume whose device somebody has open still, when the execution it was mounted for is over. Nothing mounts, renames or removes it until the kernel counts nobody, and every workload that mounts it waits. Not a workload's Hold, which a person asks for.
+_Avoid_: Locked, busy, stuck volume
+
+**Set aside**:
+What becomes of a volume that is deleted or that a restore replaces: it stays on its node under another name, with all it holds, until its end, which the control plane decides.
+_Avoid_: Trash, soft delete, archived, retained volume
 
 **Backup target**:
 Where the cluster sends volumes' backups and the store's own. A cluster has one, named `default`, in the root tenant: a restic REST server, written by a credential that cannot delete. Each volume has its own repository there, under its own key. Each backup, the store's own included, is tagged with the store that ordered it, and one store writes a repository.

@@ -123,15 +123,15 @@ fn same(a: &ExecState, b: &ExecState) -> bool {
 fn same_fault(a: &Fault, b: &Fault) -> bool {
     match (&a.reason, &b.reason) {
         (Reason::NoRoom { of: a, need: x, free: _ }, Reason::NoRoom { of: b, need: y, free: _ }) => a == b && x == y,
+        (Reason::VolumeNoRoom { volume: a, need: x, free: _ }, Reason::VolumeNoRoom { volume: b, need: y, free: _ }) => a == b && x == y,
         (a, b) => a == b,
     }
 }
 
 fn same_volume(a: &VolumeState, b: &VolumeState) -> bool {
     match (&a.phase, &b.phase) {
-        (VolumePhase::Made, VolumePhase::Made) | (VolumePhase::Mounted, VolumePhase::Mounted) | (VolumePhase::Aside, VolumePhase::Aside) => true,
         (VolumePhase::Failed(a), VolumePhase::Failed(b)) => same_fault(a, b),
-        (VolumePhase::Made | VolumePhase::Mounted | VolumePhase::Aside | VolumePhase::Failed(_), _) => false,
+        (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
     }
 }
 
@@ -182,7 +182,7 @@ impl Told {
     /// A whole report. The first of a session is what everything decided for the node waits for.
     /// One of an older session than the newest is of a connection that is ending, and says what
     /// was so before.
-    pub fn heard(&mut self, node: Id, report: Report, came: i64) {
+    pub fn heard(&mut self, node: Id, mut report: Report, came: i64) {
         let session = Some(report.session);
         let nodes = Arc::make_mut(&mut self.says.nodes);
         let before = nodes.get(&node);
@@ -190,9 +190,17 @@ impl Told {
             return;
         }
         let old = before.and_then(|n| n.heard.as_ref()).map(|h| Arc::clone(&h.report));
+        // A report without them says that they are what an earlier one of its session said.
+        let facts = old.as_ref().filter(|_| before.is_some_and(|n| n.session == session)).and_then(|r| r.facts.clone());
+        report.facts = report.facts.or(facts);
         let (executions, volumes) = old.as_deref().map_or((&[][..], &[][..]), |r| (&r.executions, &r.volumes));
         self.news.instances.extend(news(executions, &report.executions, |e| e.id, same, |e| e.instance));
         self.news.volumes.extend(news(volumes, &report.volumes, |v| v.volume, same_volume, |v| v.volume));
+        // The room of its volume group decides whether a copy that is set aside there goes early.
+        let group = |r: &Report| r.facts.as_ref().and_then(|f| f.group.clone());
+        if old.as_deref().and_then(group) != group(&report) {
+            self.news.volumes.extend(report.volumes.iter().filter(|v| matches!(v.phase, VolumePhase::Aside)).map(|v| v.volume));
+        }
         let state = match before.map(|n| n.state) {
             Some(heard @ NodeState::Heard { .. }) => heard,
             Some(NodeState::NotYet | NodeState::Silent { .. }) | None => {
@@ -358,8 +366,8 @@ impl Heardsay {
 mod tests {
     use super::*;
     use ng_model::Gen;
-    use ng_nodeproto::v1::{Answers, MemoryUse, PortState, Room};
-    use std::num::NonZeroU16;
+    use ng_nodeproto::v1::{Answers, Arch, Facts, Memory, MemoryUse, PortState, Room, Space};
+    use std::num::{NonZeroU16, NonZeroU32};
 
     fn end(id: ExecId, instance: Id) -> End {
         let last_output = Bytes::new(Vec::new()).expect("none is within the limit");
@@ -389,6 +397,25 @@ mod tests {
         assert!(t.gone(node, session(2), 9));
         t.heard(node, report(1), 10);
         assert_eq!((t.says.state(node), t.stored.len()), (NodeState::Silent { since: 9 }, 0));
+    }
+
+    /// The room of a volume group is news for what is set aside there, and for nothing else.
+    #[test]
+    fn a_groups_room_is_news_for_what_is_set_aside() {
+        let space = |free| Space { used: 10, free };
+        let facts = |free| Facts { arch: Arch::Arm64, kernel: String::new(), runtime: String::new(), classes: Vec::new(), delivers: Vec::new(), cpus: NonZeroU32::MIN, memory: Memory { offered: 1, kept: 0 }, group: Some(space(free)), disk: space(1) };
+        let (made, aside) = (Id([4; 16]), Id([5; 16]));
+        let mut t = Told::default();
+        let mut tell = |facts| {
+            let volumes = vec![VolumeState { volume: made, phase: VolumePhase::Made }, VolumeState { volume: aside, phase: VolumePhase::Aside }];
+            let session = SessionNo { generation: Gen(1), term: 1, count: 1 };
+            t.heard(Id([1; 16]), Report { session, seq: 1, applied: None, executions: Vec::new(), volumes, gateways: Vec::new(), signed_out: Vec::new(), facts }, 1);
+            std::mem::take(&mut t.news).volumes.into_iter().collect::<Vec<_>>()
+        };
+        assert_eq!(tell(Some(facts(5))), [made, aside]);
+        assert_eq!(tell(None), [], "what was said before still is so");
+        assert_eq!(tell(Some(facts(5))), []);
+        assert_eq!(tell(Some(facts(1))), [aside]);
     }
 
     /// What a controller decides by is news once, and what it does not is none.

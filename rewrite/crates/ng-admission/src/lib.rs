@@ -31,6 +31,7 @@ mod registry;
 mod release;
 mod secrets;
 mod shapes;
+mod volumes;
 
 pub use decide::{Decision, DecisionRow, Refused};
 pub use hands::Hand;

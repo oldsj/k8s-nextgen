@@ -2,7 +2,7 @@
 {"SetBegin":{"version":8,"from":7}}
 {"Put":{"Instance":{"id":"0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b","workload":"1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c","generation":3,"image":{"Oci":{"repository":"registry.example/page","at":{"Tag":"1"}}},"login":null,"command":["sh","-c","echo café 😀"],"env":[{"name":"A","value":"tab\there"}],"user":null,"ports":[{"port":8080,"ipv4":false}],"memory":268435456,"root_bytes":268435456,"scratch":[],"mounts":[],"files":[],"secrets":[],"outside":[],"address":"fd00:6e67:1::b","isolation":"Sandbox","lifecycle":"Service","stop_grace_ms":10000}}}
 {"Put":{"Instance":{"id":"1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a","workload":"1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c","generation":3,"image":{"Oci":{"repository":"registry.example/page","at":{"Digest":"0303030303030303030303030303030303030303030303030303030303030303"}}},"login":null,"command":["sh","-c","echo café 😀"],"env":[{"name":"A","value":"tab\there"}],"user":{"uid":1000,"gid":2147483647},"ports":[{"port":8080,"ipv4":false}],"memory":268435456,"root_bytes":268435456,"scratch":[],"mounts":[],"files":[],"secrets":[],"outside":[],"address":"fd00:6e67:1::b","isolation":"Sandbox","lifecycle":"Job","stop_grace_ms":10000}}}
-{"Put":{"Volume":{"id":"05050505050505050505050505050505","class":"Pinned","bytes":1073741824,"existing":true}}}
+{"Put":{"Volume":{"id":"05050505050505050505050505050505","name":"root/home/db","class":"Pinned","bytes":1073741824,"existing":true,"want":"Here"}}}
 {"Put":{"SecretVersion":{"secret":"06060606060606060606060606060606","version":2,"fields":[{"name":"password","value":"68756e74657232"}]}}}
 {"Put":{"Gateway":{"id":"08080808080808080808080808080808","address":"192.0.2.7"}}}
 {"Put":{"Route":{"id":"09090909090909090909090909090909","gateway":"08080808080808080808080808080808","host":"page.example.com","who":"Public","certificate":null,"port":8080,"backends":[{"instance":"0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b","address":"fd00:6e67:1::b"}]}}}
@@ -15,6 +15,8 @@
 {"Put":{"Instance":{"id":"1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b","workload":"1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c","generation":3,"image":{"Oci":{"repository":"registry.example/page","at":{"Tag":"1"}}},"login":{"user":"robot","secret":"06060606060606060606060606060606","version":2,"field":"password"},"command":["sh","-c","echo café 😀"],"env":[{"name":"A","value":"tab\there"}],"user":null,"ports":[{"port":5432,"ipv4":true}],"memory":268435456,"root_bytes":268435456,"scratch":["/var/cache/page"],"mounts":[{"volume":"05050505050505050505050505050505","path":"/data"}],"files":[{"path":"/etc/app.conf","mode":420,"owner":null,"sha256":"0101010101010101010101010101010101010101010101010101010101010101","bytes":3},{"path":"/etc/app.key","mode":256,"owner":1000,"sha256":"0202020202020202020202020202020202020202020202020202020202020202","bytes":0}],"secrets":[{"secret":"06060606060606060606060606060606","version":2,"field":null,"to":{"File":{"path":"/run/secrets/db","mode":256,"owner":1000}}},{"secret":"06060606060606060606060606060606","version":2,"field":"password","to":{"Variable":"DB_PASSWORD"}}],"outside":[{"to":{"Name":"api.example.com"},"port":443},{"to":{"Ipv4":{"address":"192.0.2.0","length":24}},"port":25},{"to":"Internet","port":443}],"address":"fd00:6e67:1::b","isolation":"Sandbox","lifecycle":"Service","stop_grace_ms":10000}}}
 {"Put":{"Call":{"caller":"0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b","callee":"1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d","name":"db","ports":[5432],"at":[{"instance":"1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e","address":"fd00:6e67:1::1e"}]}}}
 {"Put":{"Call":{"caller":"0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b","callee":"1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f","name":"later","ports":[5432],"at":[]}}}
+{"Put":{"Volume":{"id":"1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b","name":"root/home/db","class":"Pinned","bytes":1073741824,"existing":true,"want":"Aside"}}}
+{"Put":{"Volume":{"id":"1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c","name":"root/home/db","class":"Pinned","bytes":1073741824,"existing":true,"want":"Gone"}}}
 {"Drop":{"Instance":"0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"}}
 {"Drop":{"Instance":"1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"}}
 {"Drop":{"Volume":"05050505050505050505050505050505"}}
@@ -30,6 +32,8 @@
 {"Drop":{"Instance":"1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"}}
 {"Drop":{"Call":{"caller":"0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b","callee":"1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d"}}}
 {"Drop":{"Call":{"caller":"0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b","callee":"1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"}}}
+{"Drop":{"Volume":"1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"}}
+{"Drop":{"Volume":"1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c"}}
 {"SetEnd":{"version":8,"digest":"0909090909090909090909090909090909090909090909090909090909090909"}}
 {"EndsStored":["0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"]}
 {"Ping":17}

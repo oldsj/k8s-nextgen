@@ -1,41 +1,79 @@
 //! controller:instances for a volume: what its node says of the data becomes a decision, since a
 //! report is held in memory alone. Where a volume is, is decided with the instance that mounts it.
+//!
+//! **Only a word of the node ends what the store knows of a volume.** A node that is not heard, that
+//! leaves the volume out of its report, that is not ready to say, or that failed, has said nothing
+//! of the data, and nothing is decided from it.
+//!
+//! **The end of a copy that is set aside is decided here,** by the control plane's own clock, and is
+//! written before its node is asked: a wrong clock on a node removes nothing.
 
+use crate::times::Times;
 use alloc::format;
 use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
 
 /// A volume that is fixed on a node.
 #[derive(Clone, Debug)]
 pub struct View {
     pub name: String,
-    /// False once it is deleted.
+    /// False once it is deleted, which it stays.
     pub live: bool,
     pub node: String,
     /// The store holds that its data is there.
     pub existing: bool,
-    /// The store holds that its node set it aside.
-    pub aside: bool,
+    pub state: State,
+    /// Set aside: when that is over, on the running clock.
+    pub due_ms: i64,
+    /// How often its data was given up for lost: as it declares now, and as was acted on.
+    pub declared: i64,
+    pub replaced: i64,
     /// What the node says of it. None: the node is not heard.
     pub said: Option<Said>,
-    /// The node has applied what the store asked of it when the volume was last written.
-    pub current: bool,
+    /// Its volume group has little free ([`scarce`]).
+    pub scarce: bool,
+    /// Of what is set aside in that group, this is what goes first.
+    pub first: bool,
+}
+
+/// What the store holds of where the data is, as the row's `state` has it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Fixed,
+    /// Its node has set it aside, for a while and for no one.
+    Aside,
+    /// That is over, and its node is asked to remove it.
+    Removing,
+    /// Its data was there, and its node says that it is not.
+    Lost,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Said {
-    /// Nothing, or that it could not be made.
+    /// Nothing of the data.
     Nothing,
     /// Its data is there.
     Made,
+    /// It should be there, and is not.
+    Missing,
     Aside,
+    /// It is not to be there, and nothing of it is.
+    Gone,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
     /// Its data is there: if it is not later, the node makes no empty one in its place.
     Exists,
-    /// Its node keeps it for a while, for no one.
-    Aside,
+    Lost,
+    /// Its data is there, after it was not or after it was given up: nothing is given up.
+    Found,
+    /// Its data is given up, and the node makes an empty one.
+    Anew,
+    /// Its node keeps it until then, for no one.
+    Aside { due_ms: i64 },
+    Remove,
     /// It is deleted, and nothing of it is on its node.
     Forget,
 }
@@ -44,31 +82,64 @@ pub enum Act {
 pub enum Until {
     /// The node is heard, or no longer is.
     Node,
-    /// The node has applied that the volume is deleted.
-    Applied,
+    Time(i64),
+    /// What goes first of what is set aside in the group has gone.
+    First,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
     Nothing(String),
-    Wait(Until, String),
+    /// Ask again when the first of these comes.
+    Wait(Vec<Until>, String),
     Do(Act, String),
 }
 
-pub fn decide(v: &View) -> Answer {
-    let Some(said) = v.said else {
-        return Answer::Wait(Until::Node, format!("volume {}: node {} is not heard", v.name, v.node));
-    };
-    match said {
-        Said::Nothing if v.aside => Answer::Do(Act::Forget, format!("volume {} is deleted, and {} keeps it no longer", v.name, v.node)),
-        Said::Made | Said::Aside if v.aside => Answer::Nothing(format!("volume {} is deleted, and {} keeps it for a while", v.name, v.node)),
-        // Of a deleted one too: if it is not later, nobody is told that it was made and is gone.
-        Said::Made if !v.existing => Answer::Do(Act::Exists, format!("volume {} is made on {}", v.name, v.node)),
-        Said::Nothing | Said::Made if v.live => Answer::Nothing(format!("volume {} is on {}", v.name, v.node)),
-        Said::Aside if v.live => Answer::Nothing(format!("volume {}: {} has set it aside, and it is not deleted", v.name, v.node)),
-        Said::Aside => Answer::Do(Act::Aside, format!("volume {} is deleted, and {} has set it aside", v.name, v.node)),
-        Said::Nothing if !v.current => Answer::Wait(Until::Applied, format!("volume {} is deleted, and {} is not told yet", v.name, v.node)),
-        Said::Nothing => Answer::Do(Act::Forget, format!("volume {} is deleted, and {} has none of it", v.name, v.node)),
-        Said::Made => Answer::Nothing(format!("volume {} is deleted, and {} still has it", v.name, v.node)),
+/// Whether a volume group has so little free that copies which are set aside go before their time:
+/// under a tenth.
+pub fn scarce(used: i64, free: i64) -> bool {
+    free < used.saturating_add(free) / 10
+}
+
+pub fn decide(v: &View, running: i64, times: &Times) -> Answer {
+    match v.said {
+        None => Answer::Wait(vec![Until::Node], format!("volume {}: node {} is not heard", v.name, v.node)),
+        Some(said) if v.live => live(v, said),
+        Some(said) => deleted(v, said, running, times),
+    }
+}
+
+fn live(v: &View, said: Said) -> Answer {
+    let (name, node) = (&v.name, &v.node);
+    match (v.state, said) {
+        (State::Lost, Said::Made) => Answer::Do(Act::Found, format!("volume {name}: its data is on {node} again")),
+        (State::Lost, Said::Missing) if v.declared > v.replaced => Answer::Do(Act::Anew, format!("volume {name}: its data on {node} was given up for lost")),
+        (State::Lost, _) => Answer::Nothing(format!("volume {name}: its data is not on {node}, which should have it")),
+        // A number that was acted on once, or that came while the data was there, gives up nothing later.
+        (State::Fixed, Said::Made) if v.declared != v.replaced && v.existing => Answer::Do(Act::Found, format!("volume {name}: its data is on {node}, and is not given up")),
+        (State::Fixed, Said::Made) if !v.existing => Answer::Do(Act::Exists, format!("volume {name} is made on {node}")),
+        (State::Fixed, Said::Missing) if v.existing => Answer::Do(Act::Lost, format!("volume {name}: {node} does not have its data any more")),
+        (State::Fixed | State::Aside | State::Removing, _) => Answer::Nothing(format!("volume {name} is on {node}")),
+    }
+}
+
+fn deleted(v: &View, said: Said, running: i64, times: &Times) -> Answer {
+    let (name, node) = (&v.name, &v.node);
+    match (v.state, said) {
+        (_, Said::Gone) => Answer::Do(Act::Forget, format!("volume {name} is deleted, and {node} has none of it")),
+        (State::Aside, Said::Aside) if v.due_ms <= running => Answer::Do(Act::Remove, format!("volume {name} is deleted, and the time {node} kept it for is over")),
+        (State::Aside, Said::Aside) if v.scarce && v.first => {
+            Answer::Do(Act::Remove, format!("volume {name} is deleted, and {node} needs its room before that time"))
+        }
+        (State::Aside, Said::Aside) => {
+            let first = v.scarce.then_some(Until::First);
+            Answer::Wait(first.into_iter().chain([Until::Time(v.due_ms)]).collect(), format!("volume {name} is deleted, and {node} keeps it for a while"))
+        }
+        // One that is to be removed and is not aside was taken back there, and its time begins again.
+        (State::Fixed | State::Lost, Said::Aside) | (State::Removing, Said::Made) => {
+            Answer::Do(Act::Aside { due_ms: running.saturating_add(times.aside) }, format!("volume {name} is deleted, and {node} sets it aside for a while"))
+        }
+        (State::Removing, Said::Aside) => Answer::Nothing(format!("volume {name} is deleted, and {node} is to remove it")),
+        (_, Said::Nothing | Said::Made | Said::Missing) => Answer::Nothing(format!("volume {name} is deleted, and {node} has not said that it is set aside or gone")),
     }
 }

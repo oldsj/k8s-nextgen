@@ -11,9 +11,10 @@
 #   ONLY    "page" stops once the page answers and leaves all of it running, for a look by hand;
 #           "clean" removes what that left
 #
-# It needs mkfs.erofs, mkfs.ext4, nft, ip, jq, curl, file and a static busybox, and a machine that is no
-# node: it stops at once where it finds anything of one. What it makes is under one folder, and it
-# removes all of it, also after a failure.
+# It needs mkfs.erofs, mkfs.ext4, lvm2, nft, ip, jq, curl, file and a static busybox, and a virtual
+# machine that is no node: it stops at once where it finds anything of one. What it makes is under one
+# folder, and it removes all of it, also after a failure. The node's volume group is on a loop device,
+# whose file is there too, and LVM is told of no other disk.
 #
 #   1. enroll: a join file from the API, an agent that joins with it;
 #   2. apply a page; `curl` to its address answers;
@@ -31,7 +32,11 @@
 #      starts nothing;
 #  10. a second workload fetches the page by its name once it declares the call, and no longer once the
 #      call is taken away; neither starts it again. It listens on IPv4 alone, and is relayed;
-#  11. delete: nothing is left of it on the machine.
+#  11. a workload with a volume and a secret: what it wrote is there after each of ngd and the agent was
+#      stopped and killed, and for each next generation. To give the data up while it is there is
+#      refused. The volume is deleted: it is set aside, with an end and with what it holds, and a new one
+#      of its name starts empty;
+#  12. delete: nothing is left of any of them on the machine.
 #
 # All the while the controllers are asked about everything again every 10 s, and what that finds to
 # write is a cause they missed: there is none.
@@ -50,6 +55,9 @@ W=/var/lib/nextgen-skeleton
 RUN=/run/nextgen-skeleton
 SLICE=/sys/fs/cgroup/nextgen.slice
 PORT=27800
+GROUP=ngskel$(od -An -N3 -tx1 /dev/urandom | tr -d ' ')
+DISK=''
+export LVM_SYSTEM_DIR=$W/lvm
 NGD='' AGENT='' WATCHER='' CROWD=''
 
 say() { echo "skeleton: $*"; }
@@ -72,13 +80,20 @@ left() {
     # The node's own mount, for secrets, stays while it is a node. What is in it is counted below.
     { grep -F -e "$W" -e "$RUN" /proc/self/mounts || true; } | { grep -v "^nextgen $RUN/s tmpfs " || true; } | sed 's/^/mount /'
     losetup -a | grep -F "$W" | sed 's/^/loop /' || true
+    find /dev/mapper -name 'ngskel*' -printf 'device %f\n'
     ip netns list | grep '^ng-' | sed 's/^/netns /' || true
     ip -o link | grep -oE ' (ngv|ngp|nextgen0)[^ :@]*' | sed 's/^/link/' || true
     nft list tables | grep nextgen | sed 's/^/nft /' || true
     ip -6 rule show | grep '^7000:' | sed 's/^/routing rule /' || true
     { diff <(echo "$SETTINGS") <(settings) || true; } | sed 's/^/setting /'
     if [ -d "$SLICE" ]; then find "$SLICE" -mindepth 1 -type d | sed 's/^/cgroup /'; fi
-    for f in "$W/state/x" "$RUN/s/x" "$RUN/s/b" "$RUN/s/v"; do [ ! -d "$f" ] || find "$f" -mindepth 1 -maxdepth 1 | sed 's/^/folder /'; done
+    for f in "$W/state/x" "$RUN/s/x" "$RUN/s/b" "$RUN/s/v" "$RUN/volumes"; do [ ! -d "$f" ] || find "$f" -mindepth 1 -maxdepth 1 | sed 's/^/folder /'; done
+}
+
+# Takes the node's volume group away: its volumes' devices, and the loop device on the file here.
+no_group() {
+    [ ! -s "$W/group" ] || vgchange -q -an "$(cat "$W/group")" >/dev/null || return
+    losetup -n -O NAME -j "$W/disk" | while read -r d; do losetup -d "$d"; done
 }
 
 # Every step may have nothing to do.
@@ -94,6 +109,7 @@ clean() {
         find "$SLICE" -depth -type d -exec rmdir {} + 2>/dev/null
     fi
     grep -oE " ($W|$RUN)[^ ]*" /proc/self/mounts | sort -r | while read -r m; do umount "$m"; done
+    [ ! -e "$W/disk" ] || no_group
     ip netns list | grep -oE '^ng-[^ ]*' | while read -r n; do ip netns del "$n"; done
     ip link del nextgen0 2>/dev/null
     nft delete table inet nextgen 2>/dev/null
@@ -124,15 +140,15 @@ start_ngd() {
 }
 
 start_agent() {
-    "$BIN/ng-agent" --state "$W/state" --run "$RUN" --programs "$W/programs" --join "$W/join" >>"$W/agent.log" 2>&1 &
+    "$BIN/ng-agent" --state "$W/state" --run "$RUN" --programs "$W/programs" --group "$GROUP" --join "$W/join" >>"$W/agent.log" 2>&1 &
     AGENT=$!
 }
 
-# Kills one of them as it is, and starts it again.
+# kill_one PROGRAM [SIGNAL]: ends one of them, as it is unless a signal is given, and starts it again.
 kill_one() {
     case $1 in
-    ngd) { kill -9 "$NGD" && wait "$NGD"; } 2>/dev/null || true; start_ngd ;;
-    agent) { kill -9 "$AGENT" && wait "$AGENT"; } 2>/dev/null || true; start_agent ;;
+    ngd) { kill "-${2:-KILL}" "$NGD" && wait "$NGD"; } 2>/dev/null || true; start_ngd ;;
+    agent) { kill "-${2:-KILL}" "$AGENT" && wait "$AGENT"; } 2>/dev/null || true; start_agent ;;
     esac
 }
 
@@ -167,6 +183,13 @@ until_so() {
 
 apply() { call POST /v1/apply "{\"tenant\":\"root\",\"request_id\":\"$(cat /proc/sys/kernel/random/uuid)\",\"changeset\":{\"changes\":[$1]}}"; }
 
+# refused CODE CHANGE: the change is refused, with this code.
+refused() {
+    local out
+    out=$(apply "$2" 2>&1) && die "it is taken, and not refused $1: $2"
+    grep -qF "\"$1\"" <<<"$out" || die "it is not refused $1: $out"
+}
+
 field() { jq -r --arg f "$1" '.fields[] | select(.name == $f) | .value'; }
 
 # ---- The page. ----
@@ -194,7 +217,7 @@ ends_told() { [ -z "$(find "$W/state/x" -mindepth 1 -maxdepth 1 | sed 1d)" ]; }
 # ---- The run. ----
 
 [ "$(id -u)" = 0 ] || die "it needs root"
-for tool in mkfs.erofs mkfs.ext4 nft ip jq curl busybox losetup file; do command -v "$tool" >/dev/null || die "there is no $tool"; done
+for tool in mkfs.erofs mkfs.ext4 debugfs vgchange lvs nft ip jq curl busybox losetup file; do command -v "$tool" >/dev/null || die "there is no $tool"; done
 [ -x "$RUNSC" ] || die "there is no runsc at $RUNSC"
 for p in ngd ng-agent ng-super ng-fetch ng-edge ng-fakenode; do [ -x "$BIN/$p" ] || die "there is no $BIN/$p"; done
 if [ "${ONLY:-}" = clean ]; then
@@ -203,6 +226,7 @@ if [ "${ONLY:-}" = clean ]; then
     clean
     exit 0
 fi
+systemd-detect-virt -q --vm || die "this is no virtual machine: a volume group is made here"
 [ ! -e "$W" ] && [ ! -e "$RUN" ] && [ -z "$(left)" ] || die "this machine has a node, or what is left of one: $(left)"
 file -L "$(command -v busybox)" | grep -q 'statically linked' || die "busybox is not static"
 trap finish EXIT
@@ -237,6 +261,14 @@ jq -cn --arg d "$DIGEST" --argjson bytes "$(stat -c %s "$W/state/images/$DIGEST.
     >"$W/state/images/$DIGEST.json"
 # Who may run it is asked of the registry, and there is none: these words say that it was.
 echo '[{"repository":"example.test/page","login":null}]' >"$W/state/images/$DIGEST.rights"
+
+mkdir -m 700 "$W/lvm"
+truncate -s 1G "$W/disk"
+DISK=$(losetup --show -f "$W/disk")
+[ "$(losetup -n -O BACK-FILE "$DISK")" = "$W/disk" ] || die "$DISK is no disk of this script"
+echo "devices { global_filter = [ \"a|^$DISK\$|\", \"r|.*|\" ] use_devicesfile = 0 }" >"$W/lvm/lvm.conf"
+echo "$GROUP" >"$W/group"
+"$BIN/ng-agent" volume-group --state "$W/state" --group "$GROUP" --on "$DISK" >"$W/group.log" 2>&1 || die "no volume group: $(cat "$W/group.log")"
 
 (umask 077 && head -c 32 /dev/urandom | od -An -vtx1 | tr -d ' \n' >"$W/root-key" && : >"$W/tokens")
 TOKEN=$("$BIN/ngd" token add "$W/tokens" ann admin root never | tail -1)
@@ -429,10 +461,73 @@ T2=$(now)
 [ "$(starts | wc -l)" = $((BEFORE + 1)) ] || die "a changed call started something: $(starts | tail -3)"
 say "10. another workload fetches the page by name $((T1 - T0)) ms after its call was applied, and no longer $((T2 - T1)) ms after that was taken away; it was started once"
 
+# Each start of it adds a line to its volume, with the secret that it was given, and it serves both.
+WORD=$(od -An -N8 -tx1 /dev/urandom | tr -d ' ')
+keeper() {
+    local start="echo \"$1 \$(busybox cat /run/secrets/word)\" >>/data/log && exec busybox httpd -f -p [::]:8080 -h /data"
+    jq -cn --arg image "example.test/page@sha256:$DIGEST" --arg start "$start" \
+        '{op: "put", kind: "workload", name: "keeper", fields: {image: $image, command: ["/bin/busybox", "sh", "-c", $start], ports: [{port: 8080}], mounts: [{volume: "data", path: "/data"}], secrets: [{secret: "word", field: "word", path: "/run/secrets/word"}], memory: "64Mi", stop_grace: "1s"}}'
+}
+volume() { jq -cn --argjson more "${1:-{\}}" '{op: "put", kind: "volume", name: "data", fields: ({class: "pinned", size: "64Mi"} + $more)}'; }
+# The row that a controller wrote about the object of this name.
+row_of() { call GET "/v1/objects?tenant=root&kind=$1" | jq --arg n "$2/" '.[] | select(.name | startswith($n))'; }
+keeper_is() { KEEPER=$(row_of instance keeper | field address) && [ -n "$KEEPER" ]; }
+log_is() { keeper_is && [ "$(curl -s -g -m 2 "http://[$KEEPER]:8080/log" | tr '\n' ',')" = "$1" ]; }
+identity() { call GET "/v1/object?tenant=root&kind=volume&name=data" | jq -r .id | tr -d -; }
+volume_is() { [ "$(row_of volume_node data | field "$1")" = "$2" ]; }
+on_disk() { lvs --noheadings -o lv_name "$GROUP" | tr -d ' ' | sort | tr '\n' ','; }
+
+call POST /v1/secret/apply "{\"tenant\":\"root\",\"name\":\"word\",\"request_id\":\"$(cat /proc/sys/kernel/random/uuid)\",\"set\":{\"word\":\"$(echo -n "$WORD" | base64)\"}}" >/dev/null
+BEFORE=$(starts | wc -l)
+T0=$(now)
+apply "$(volume),$(keeper first)" >/dev/null
+LOG="first $WORD,"
+until_so 30 "a workload with a volume and a secret does not run" log_is "$LOG"
+T1=$(now)
+ID=$(identity)
+until_so 20 "the store does not have that the volume is made" volume_is contents existing
+[ "$(on_disk)" = "ngv-$ID," ] || die "the node has other volumes than ngv-$ID: $(on_disk)"
+for how in TERM KILL; do
+    for program in ngd agent; do
+        STARTS=$(starts | wc -l)
+        SESSIONS=$(grep -c 'ng-agent: session' "$W/agent.log")
+        kill_one "$program" "$how"
+        until_so 20 "no session after SIG$how of $program" new_session
+        log_is "$LOG" || die "after SIG$how of $program the volume has not what was written"
+        [ "$(starts | wc -l)" = "$STARTS" ] || die "SIG$how of $program started something"
+        apply "$(keeper "$program-$how")" >/dev/null
+        LOG+="$program-$how $WORD,"
+        until_so 30 "the generation after SIG$how of $program does not have what was written" log_is "$LOG"
+    done
+done
+refused P0104 "$(volume '{"replacements": 1}')"
+[ "$(on_disk)" = "ngv-$ID," ] && log_is "$LOG" || die "a refused change did something to the volume"
+
+apply '{"op":"delete","kind":"workload","name":"keeper"}' >/dev/null
+no_keeper() { [ -z "$(row_of instance keeper)" ]; }
+until_so 45 "the instance is still in the store" no_keeper
+[ "$(on_disk)" = "ngv-$ID," ] || die "the volume went with its workload: $(on_disk)"
+apply '{"op":"delete","kind":"volume","name":"data"}' >/dev/null
+until_so 20 "the store does not have the volume as set aside" volume_is state aside
+[ "$(on_disk)" = "ngv-aside-$ID," ] || die "the node has not set it aside: $(on_disk)"
+DUE=$(row_of volume_node data | field due_ms)
+WEEK=$((7 * 86400000))
+[ "$DUE" -gt "$WEEK" ] && [ "$DUE" -lt $((WEEK + 86400000)) ] || die "its end is not 7 days from now: $DUE"
+# The program that reads a file system with no mount.
+held() { debugfs -R 'cat data/log' "/dev/$GROUP/ngv-aside-$ID" 2>/dev/null | tr '\n' ','; }
+[ "$(held)" = "$LOG" ] || die "what was set aside does not hold what was written: $(held)"
+apply "$(volume),$(keeper again)" >/dev/null
+until_so 30 "a new volume of the name is not empty, or its workload does not run" log_is "again $WORD,"
+[ "$(on_disk)" = "$(printf '%s\n' "ngv-aside-$ID" "ngv-$(identity)" | sort | tr '\n' ',')" ] || die "beside the one that was set aside there is not one new volume: $(on_disk)"
+[ "$(held)" = "$LOG" ] || die "the new volume did something to the one that was set aside"
+[ "$(starts | wc -l)" = $((BEFORE + 6)) ] || die "6 generations had $(($(starts | wc -l) - BEFORE)) starts"
+say "11. a workload with a volume and a secret answers after $((T1 - T0)) ms; its data stood SIGTERM and SIGKILL of each program and 4 new generations, was not given up, and is set aside; a new volume of its name is empty"
+
+apply '{"op":"delete","kind":"workload","name":"keeper"}' >/dev/null
 apply '{"op":"delete","kind":"workload","name":"caller"}' >/dev/null
 apply '{"op":"delete","kind":"workload","name":"page"}' >/dev/null
-gone() { [ -z "$(left | grep -v -F -e "$BIN/" -e "process $NGD " -e "process $AGENT ")" ]; }
-until_so 30 "something of the page is left" gone
+gone() { [ -z "$(left | grep -v -F -e "$BIN/" -e "process $NGD " -e "process $AGENT " -e "($W/disk)" -e "device $GROUP-")" ]; }
+until_so 30 "something of the workloads is left" gone
 ! look >/dev/null || die "the page still answers"
 audits() { grep 'causes missed since the start' "$W/ngd.log"; }
 until_so 60 "no audit ran" audits >/dev/null
@@ -443,5 +538,6 @@ until_so 45 "the instance is still in the store" found_none
 kill "$AGENT" "$NGD"
 wait "$AGENT" "$NGD" 2>/dev/null || true
 AGENT='' NGD=''
+no_group || die "the volume group is in use"
 [ -z "$(left)" ] || die "something is left on the machine"
-say "11. deleted: no process, mount, loop device, namespace, link, rule, cgroup or folder of it is left"
+say "12. deleted: no process, mount, loop device, namespace, link, rule, cgroup or folder of it is left"

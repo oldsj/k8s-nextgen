@@ -1,15 +1,21 @@
 //! The program `ng-agent`, a node's agent (ADR 0032): makes the node match its assignment set. It
 //! runs as root and has no async runtime: one thread owns the link, one the connection for contents,
-//! one the gateway, one the resolver, one worker each instance, and `poll` watches file descriptors.
-//! It opens the ports of the gateway and the resolver and hands them on, and reads nothing from them.
+//! one the gateway, one the resolver, one the volumes, one worker each instance, and `poll` watches
+//! file descriptors. It opens the ports of the gateway and the resolver, hands them on, and reads
+//! nothing that comes in there. What the two programs themselves say it reads, as typed messages: the
+//! gateway's change what it reports, and the resolver's can have it open an address that a declared
+//! name came to (T13 in the plan).
 //!
 //! ```text
-//! ng-agent --state DIR --run DIR --programs DIR [--join FILE]
+//! ng-agent --state DIR --run DIR --programs DIR [--group NAME] [--join FILE]
+//! ng-agent volume-group --state DIR --group NAME --on DISK|file:SIZE [--read-whole]
 //! ```
 //!
 //! `--state` is kept over a restart of the machine and `--run` is not. `--programs` holds `runsc`,
 //! its helpers, `ng-super`, `ng-fetch`, `mkfs.erofs` and `ng-edge`, where every user may start them.
-//! `--join` is read once, on a machine that is no node yet.
+//! `--join` is read once, on a machine that is no node yet. `--group` names the volume group that this
+//! node keeps volumes in; with none it keeps none. The second form makes that group, on a disk where
+//! nothing is found, or on a file in `--state` that the agent attaches itself.
 //!
 //! What runs is taken back before anything else: the executions of an agent before this one go on
 //! as they are, and are watched, stopped and reported as if this one had started them.
@@ -26,6 +32,7 @@ mod node;
 mod reach;
 mod resolver;
 mod secrets;
+mod volumes;
 mod wake;
 mod worker;
 
@@ -35,9 +42,7 @@ use identity::Identity;
 use images::Images;
 use ng_model::Id;
 use ng_nodeproto::v1::ExecId;
-use ng_sandbox::{Aside, Dirs, Found, Machine};
-// Its first call comes with volumes (B9).
-use ng_volume as _;
+use ng_sandbox::{Aside, Dirs, Disk, Found, Machine};
 use node::{Node, Stores};
 use rustix::fs::{FlockOperation, flock};
 use rustix::io::Errno;
@@ -45,30 +50,69 @@ use rustix::process::{DumpableBehavior, set_dumpable_behavior};
 use resolver::Resolver;
 use secrets::Secrets;
 use std::collections::BTreeMap;
-use std::fs::File;
+use std::ffi::OsString;
+use std::fs::{DirBuilder, File};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use volumes::{Holds, Volumes};
 use wake::Waker;
 
-const USAGE: &str = "usage: ng-agent --state DIR --run DIR --programs DIR [--join FILE]";
+const USAGE: &str = "usage: ng-agent --state DIR --run DIR --programs DIR [--group NAME] [--join FILE]
+       ng-agent volume-group --state DIR --group NAME --on DISK|file:SIZE [--read-whole]";
+/// The word that has this program make a volume group, and nothing else.
+const MAKE_GROUP: &str = "volume-group";
 
-fn parse() -> Result<(Dirs, Option<PathBuf>), String> {
-    let (mut state, mut run, mut programs, mut join) = (None, None, None, None);
-    let mut args = std::env::args_os().skip(1);
+/// The values of the options named, in that order. Any other argument is refused.
+fn parse<const N: usize>(names: [&str; N], args: impl Iterator<Item = OsString>) -> Result<[Option<OsString>; N], String> {
+    let mut values = [const { None }; N];
+    let mut args = args;
     while let Some(a) = args.next() {
-        let to = match a.to_str() {
-            Some("--state") => &mut state,
-            Some("--run") => &mut run,
-            Some("--programs") => &mut programs,
-            Some("--join") => &mut join,
-            Some(_) | None => return Err(format!("unknown argument {a:?}\n{USAGE}")),
-        };
-        *to = Some(PathBuf::from(args.next().ok_or_else(|| format!("{a:?} needs a value\n{USAGE}"))?));
+        let n = names.iter().position(|n| a == *n).ok_or_else(|| format!("unknown argument {a:?}\n{USAGE}"))?;
+        values[n] = Some(args.next().ok_or_else(|| format!("{a:?} needs a value\n{USAGE}"))?);
     }
-    let need = |v: Option<PathBuf>, name| v.ok_or_else(|| format!("{name} is required\n{USAGE}"));
-    Ok((Dirs { state: need(state, "--state")?, run: need(run, "--run")?, programs: need(programs, "--programs")? }, join))
+    Ok(values)
+}
+
+fn need(value: Option<OsString>, name: &str) -> Result<PathBuf, String> {
+    value.map(PathBuf::from).ok_or_else(|| format!("{name} is required\n{USAGE}"))
+}
+
+/// A volume group's name, as LVM takes one.
+fn group(name: OsString) -> Result<String, String> {
+    let plain = |n: &String| !n.starts_with(['-', '.']) && (1..=64).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"+_.-".contains(&b));
+    name.into_string().ok().filter(plain).ok_or_else(|| "--group is a name of letters, digits, `+`, `_`, `.` and `-`".to_owned())
+}
+
+/// Makes the volume group, and says in words what was read of the disk before.
+fn make_group(mut args: Vec<OsString>) -> Result<String, String> {
+    let whole = args.iter().position(|a| a == "--read-whole").map(|n| args.remove(n)).is_some();
+    let [state, name, on] = parse(["--state", "--group", "--on"], args.into_iter())?;
+    let (state, name) = (need(state, "--state")?, group(need(name, "--group")?.into())?);
+    let on = need(on, "--on")?;
+    // No agent may have made it yet.
+    DirBuilder::new().recursive(true).mode(0o700).create(&state).map_err(|e| format!("{}: {e}", state.display()))?;
+    let Some(size) = on.to_str().and_then(|on| on.strip_prefix("file:")) else { return ng_volume::make_group(&name, &on, whole, &state) };
+    let bytes = bytes(size).ok_or_else(|| format!("{size:?} is no size: a number with MiB, GiB or TiB\n{USAGE}"))?;
+    let file = ng_volume::file(&state);
+    let not = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
+    if !file.exists() {
+        // As for all else that takes room there: what the node itself needs stays free.
+        let disk = Disk::of(&state).map_err(|e| not(&e))?;
+        disk.has(bytes).map_err(|f| not(&format!("{:?}; {}", f.reason, f.detail.map(|d| d.to_string()).unwrap_or_default())))?;
+    }
+    ng_volume::reserve(&state, bytes).map_err(|e| not(&e))?;
+    let device = ng_volume::attach(&state)?.ok_or_else(|| not(&"it is gone"))?;
+    // The file is new, or was made by a run of this that was cut off: it is read as any disk is.
+    ng_volume::make_group(&name, &device, whole, &state)
+}
+
+fn bytes(size: &str) -> Option<u64> {
+    let units = [("MiB", 20), ("GiB", 30), ("TiB", 40)];
+    let (number, shift) = units.iter().find_map(|(unit, shift)| Some((size.strip_suffix(unit)?, shift)))?;
+    number.trim().parse::<u64>().ok()?.checked_mul(1 << shift)
 }
 
 /// How long an agent waits for the state's lock before it says so, and then each time.
@@ -120,13 +164,14 @@ struct Here {
     aside: Vec<(ExecId, u64, String)>,
 }
 
-/// What the machine runs already, by instance.
-fn found(node: &Node) -> Result<BTreeMap<Id, Here>, String> {
+/// What the machine runs already, by instance, and which execution has which volume.
+fn found(node: &Node) -> Result<(BTreeMap<Id, Here>, Holds), String> {
     let mut by_instance: BTreeMap<Id, Here> = BTreeMap::new();
     if cfg!(feature = "break-adopt") {
-        return Ok(by_instance);
+        return Ok((by_instance, Holds::new()));
     }
     let Machine { executions, unread, aside, strange } = ng_sandbox::found(&node.dirs).map_err(|e| format!("{e:?}"))?;
+    let holds = volumes::holds(&executions, &aside);
     let hex = |id: ExecId| id.0.0.iter().map(|b| format!("{b:02x}")).collect::<String>();
     for (id, why) in unread {
         eprintln!("ng-agent: execution {} was stopped and its record removed, since this release cannot read it: {why}", hex(id));
@@ -140,12 +185,12 @@ fn found(node: &Node) -> Result<BTreeMap<Id, Here>, String> {
     }
     for Aside { id, of, why } in aside {
         eprintln!("ng-agent: execution {} is set aside: {why}", hex(id));
-        node.hold_range(id, of.map(|(_, _, range)| range));
+        node.hold_range(id, of.as_ref().map(|w| w.range));
         // One that may be any instance's has a worker of its own, which removes it.
-        let (instance, generation, _) = of.map_or((id.0, 0, None), |(i, g, r)| (i, g, Some(r)));
+        let (instance, generation) = of.map_or((id.0, 0), |w| (w.instance, w.generation));
         by_instance.entry(instance).or_default().aside.push((id, generation, why));
     }
-    Ok(by_instance)
+    Ok((by_instance, holds))
 }
 
 fn run() -> Result<ExitCode, String> {
@@ -153,13 +198,26 @@ fn run() -> Result<ExitCode, String> {
         let Err(why) = confined::enter(std::env::args_os().skip(2));
         return Err(why);
     }
-    let (dirs, join) = parse()?;
+    let mut args = std::env::args_os().skip(1).peekable();
+    if args.next_if(|a| a == MAKE_GROUP).is_some() {
+        println!("ng-agent: {}", make_group(args.collect())?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    let [state, run, programs, kept, join] = parse(["--state", "--run", "--programs", "--group", "--join"], args)?;
+    let dirs = Dirs { state: need(state, "--state")?, run: need(run, "--run")?, programs: need(programs, "--programs")? };
+    let (kept, join) = (kept.map(group).transpose()?, join.map(PathBuf::from));
     // It holds secrets and the node's key: no core file, and no other process reads its memory.
     set_dumpable_behavior(DumpableBehavior::NotDumpable).map_err(|e| format!("closing its memory to others: {e}"))?;
     let fault = |e| format!("{e:?}");
     ng_sandbox::make_folders(&dirs, facts::memory()?.offered).map_err(fault)?;
     let only = only_one(&dirs.state)?;
-    let features: Vec<&str> = [("break-adopt", cfg!(feature = "break-adopt")), ("break-right", cfg!(feature = "break-right"))]
+    let features = [
+        ("break-adopt", cfg!(feature = "break-adopt")),
+        ("break-right", cfg!(feature = "break-right")),
+        ("break-label", cfg!(feature = "break-label")),
+        ("break-witness", cfg!(feature = "break-witness")),
+    ];
+    let features: Vec<&str> = features
         .into_iter()
         .filter_map(|(name, on)| on.then_some(name))
         .collect();
@@ -170,12 +228,14 @@ fn run() -> Result<ExitCode, String> {
 
     let (waker, edge_waker, names_waker) = (Waker::new()?, Waker::new()?, Waker::new()?);
     let node = Arc::new(Node::new(dirs, only, identity.network(), waker.clone(), edge_waker.clone(), names_waker.clone()));
-    let found = found(&node)?;
+    let (found, holds) = found(&node)?;
     let stores = Arc::new(Stores {
         images: Arc::new(Images::new(&node.dirs).map_err(|e| format!("the images: {e}"))?),
         bulk: Bulk::new(&node.dirs)?,
         secrets: Secrets::new(&node.dirs).map_err(|e| format!("the secrets: {e}"))?,
+        volumes: Arc::new(Volumes::new(Arc::clone(&node), kept, holds)?),
     });
+    stores.volumes.start()?;
     // Until a set comes, the node goes by the records.
     node.asks(found.iter().filter_map(|(id, here)| Some((*id, worker::recorded(&here.found)?.generation))).collect());
     let live = found.values().flat_map(|here| {

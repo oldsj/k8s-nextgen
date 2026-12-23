@@ -340,6 +340,14 @@ Reason one of
     volume: 16 bytes in hex
   VolumeForeign
     volume: 16 bytes in hex
+  VolumeNoRoom
+    volume: 16 bytes in hex
+    need: u64
+    free: u64
+  VolumeHeld
+    volume: 16 bytes in hex
+  VolumeFailed
+    volume: 16 bytes in hex
   SecretMissing
     secret: 16 bytes in hex
     version: u64
@@ -387,7 +395,6 @@ Report {
 
 Room one of
   Memory
-  VolumeGroup
   Disk
 
 Route {
@@ -496,24 +503,33 @@ Variable {
 
 Volume {
   id: 16 bytes in hex
+  name: text
   class: VolumeClass
   bytes: u64
   existing: bool
+  want: Want
 }
 
 VolumeClass one of
   Pinned
 
 VolumePhase one of
+  NotReady
   Made
   Mounted
   Aside
+  Gone
   Failed Fault
 
 VolumeState {
   volume: 16 bytes in hex
   phase: VolumePhase
 }
+
+Want one of
+  Here
+  Aside
+  Gone
 
 Welcome {
   session: SessionNo

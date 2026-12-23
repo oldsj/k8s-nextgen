@@ -87,40 +87,43 @@ def left():
 
 
 class Node:
-    def __init__(self, programs, runsc=None, images=None, disk=None):
+    def __init__(self, programs, runsc=None, images=None, disk=None, arguments=(), env=None, again=False):
         """`programs` holds ng-agent, ng-standin, ng-super and, for a script that needs them, ng-fetch,
         ng-edge and mkfs.erofs. `images`: a folder to keep fetched images in between runs. `disk`: the
-        MiB of a filesystem of its own for the state."""
+        MiB of a filesystem of its own for the state. `arguments` and `env`: the agent's besides its own.
+        `again`: the machine has started anew, and this is the node that it was."""
         if os.geteuid() != 0:
             sys.exit("it needs root")
-        if os.path.exists(W) or os.path.exists(RUN) or left():
+        if os.path.exists(W) != again or os.path.exists(RUN) or [l for l in left() if not again or STATE not in l]:
             sys.exit(f"this machine has a node, or what is left of one: {W} {RUN} {left()}")
         atexit.register(self.clean)
         # A hosted runner has Docker, whose rules drop what others forward. The script makes room and
         # takes it back: the agent changes no table but its own.
         self.docker = [t for t in ("iptables", "ip6tables") if shutil.which(t) and run(t, "-I", "DOCKER-USER", "-j", "ACCEPT").returncode == 0]
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
-        os.makedirs(W, 0o711)
+        os.makedirs(W, 0o711, exist_ok=again)
         os.makedirs(RUN, 0o700)
         for folder in (STATE, W + "/files"):
-            os.mkdir(folder, 0o700)
+            os.makedirs(folder, 0o700, exist_ok=again)
         if disk:
             with open(W + "/disk", "wb") as f:
                 f.truncate(disk * MB)
             # Nothing is kept for root, as on a filesystem that knows no such thing.
             subprocess.run(["mkfs.ext4", "-q", "-m0", W + "/disk"], check=True)
             subprocess.run(["mount", "-o", "loop", W + "/disk", STATE], check=True)
-        os.mkdir(PROGRAMS, 0o755)
-        if images:
+        os.makedirs(PROGRAMS, 0o755, exist_ok=again)
+        if images and not again:
             os.makedirs(images, 0o700, exist_ok=True)
             os.symlink(images, STATE + "/images")
         for name in ("ng-super", "ng-fetch", "ng-edge", "mkfs.erofs"):
             if os.path.exists(f"{programs}/{name}"):
                 shutil.copy(f"{programs}/{name}", PROGRAMS)
         self.programs, self.agent, self.items = programs, None, {}
+        self.more, self.env = list(arguments), env or {}
         self.held = []  # open folders and processes of the script that keep something from being given back
         self.reports, self.ends, self.outputs, self.said = 0, [], {}, collections.Counter()
-        self.report = {"executions": [], "applied": None, "gateways": [], "signed_out": []}
+        self.report = {"executions": [], "volumes": [], "applied": None, "gateways": [], "signed_out": []}
+        self.facts = None  # the last that a report had
         self.changed = threading.Condition()
         self.arguments = W + "/arguments"
         # Every call of runsc, with its arguments and its environment: no secret may be in either.
@@ -147,8 +150,8 @@ class Node:
     def start_agent(self, tools=""):
         """`tools`: a folder with programs it finds before the system's."""
         log = open(W + "/agent.log", "a")
-        env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}") if tools else None
-        self.agent = subprocess.Popen([self.programs + "/ng-agent", "--state", STATE, "--run", RUN, "--programs", PROGRAMS, "--join", W + "/join"],
+        env = os.environ | self.env | ({"PATH": f"{tools}:{os.environ['PATH']}"} if tools else {})
+        self.agent = subprocess.Popen([self.programs + "/ng-agent", "--state", STATE, "--run", RUN, "--programs", PROGRAMS, "--join", W + "/join", *self.more],
                                       stdout=log, stderr=log, stdin=subprocess.DEVNULL, env=env)
 
     def kill_agent(self):
@@ -218,7 +221,7 @@ class Node:
             with self.changed:
                 self.said[what] += 1
                 if what == "Report":
-                    self.report, self.reports = value, self.reports + 1
+                    self.report, self.reports, self.facts = value, self.reports + 1, value["facts"] or self.facts
                 elif what == "Ends":
                     self.ends += value
                 elif what == "Output":

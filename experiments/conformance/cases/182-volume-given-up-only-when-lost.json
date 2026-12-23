@@ -1,0 +1,22 @@
+{
+  "case": "volume-given-up-only-when-lost",
+  "invariant": "`replacements` gives up a volume's data, and is raised only for one whose node said that the data is not there: for any other it is refused P0104, in a plan too, and nothing is written.",
+  "tags": ["core"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "64Mi"}}]}}},
+    {"method": "POST", "path": "/v1/plan", "save": "plan", "outcome": "refused", "codes": ["P0104"], "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "64Mi", "replacements": 1}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "64Mi", "replacements": 1}}]}}},
+  "expect": {
+    "outcome": "refused",
+    "status": 409,
+    "codes": ["P0104"],
+    "objects": [{"tenant": "{t:a}", "kind": "volume", "name": "data", "fields": {"replacements": 0}}],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}],
+    "figures": [
+      {"figure": "test.rejections", "contains": {"code": "P0104", "object": "data", "field": "replacements"}}]
+  }
+}

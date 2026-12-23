@@ -14,22 +14,27 @@ and a node is silent after 0.3 s. The minute between changed facts stays one.
    4. an outcome of each state, over a kill between a change and its outcome, and of a delete;
    5. two changes in one hold: only the newer starts;
    6. a node that was cut off comes back with a later execution, and nothing starts;
-   7. a volume keeps its workload on its node;
+   7. a volume keeps its workload on its node; a deleted one is set aside with an end, one made under
+      its name starts empty, and nothing is decided from a node that says nothing of one;
    8. ngd killed after each decision comes to the same rows as without;
    9. what a node says of itself is written once a minute, the newest, and is what a workload waits for;
   10. at rest for a minute nothing is asked and nothing is written;
   11. no text, fact or evidence tells a tenant of another tenant, or of a node it is not on;
-  12. no decided outcome was written again, and an audit finds nothing that was missed.
+  12. no decided outcome was written again, and an audit finds nothing that was missed;
+  13. a copy that is set aside is removed when its time is over, over a restart of ngd too, and an older
+      copy of the store takes nothing from a node.
 
 Ends CONTROLLERS PASS or CONTROLLERS FAIL.
 """
 
 import json
+import os
 import re
+import shutil
 import threading
 import time
 
-from fakes import Ngd, changeset, check, main, soon, workload
+from fakes import Ngd, changeset, check, main, path, soon, workload
 from machine import DOES, GIB, Machine
 
 MIB = 1 << 20
@@ -398,6 +403,134 @@ def volumes(a, nodes):
     print(f"7. a volume keeps its workload on its node{', which had the least room' if filled == home else ''}")
 
 
+def volume_ends(a, nodes):
+    volume = lambda name, **fields: {"op": "put", "kind": "volume", "name": name, "fields": {"class": "pinned", "size": "1Gi", **fields}}
+    delete = lambda kind, name: {"op": "delete", "kind": kind, "name": name}
+    mounts = lambda name: [{"volume": name, "path": "/data"}]
+    # A row's name ends with a part of its volume's identity: two volumes have had this name.
+    where = lambda i: next((r for r in a.rows("volume_node").values() if r["name"].endswith(i[-8:])), {})
+    of = lambda name: next(o["id"] for o in a.ngd.call("GET", f"/v1/objects?tenant={a.name}&kind=volume") if o["name"] == name)
+    bare = lambda i: i.replace("-", "")
+    warned = lambda *changes: [w["code"] for w in a.ngd.call("POST", "/v1/plan", changeset(changes, a.name)).get("warnings", [])]
+
+    def refused(code, *changes):
+        done = a.ngd.asked("POST", "/v1/apply", changeset(changes, a.name))
+        check(f"refused with {code}", done.returncode != 0 and code in done.stdout, done.stdout)
+
+    def has(name):
+        i = soon(f"{name} is placed", lambda: a.instance(name))
+        return i, nodes[i["node"]], lambda: [m for r in nodes[i["node"]].runs.values() if r["instance"] == bare(i["id"]) and r["ready"] for m in r["mounts"]]
+
+    a.apply(volume("deed"))
+    a.put("keeps", {}, mounts=mounts("deed"))
+    i, node, mounted = has("keeps")
+    first = of("deed")
+    soon("it is made", lambda: where(first).get("contents") == "existing" and mounted() == [bare(first)])
+    refused("P0525", volume("deed", size="2Gi"))
+    refused("P0104", volume("deed", replacements=1))
+    other = workload("keeps", memory="64Mi", command=["keeps", "other"], mounts=mounts("deed"))
+    check("the plan of a change says that there is a gap", "W0304" in warned(other), warned(other))
+
+    # Deleted and declared again under its name while its node hears of neither.
+    node.cut()
+    leaves = [workload("keeps", memory="64Mi", command=["keeps"]), delete("volume", "deed")]
+    check("the plan of the delete says what becomes of the data", "W0301" in warned(*leaves), warned(*leaves))
+    a.apply(*leaves)
+    comes = [volume("deed"), workload("keeps", memory="64Mi", command=["keeps"], mounts=mounts("deed"))]
+    check("the plan says that the data does not come along", "W0302" in warned(*comes), warned(*comes))
+    a.apply(*comes)
+    second = of("deed")
+    node.back()
+    soon("a new generation has the new volume", lambda: mounted() == [bare(second)] and a.instance("keeps")["generation"] > i["generation"])
+    soon("the old one is set aside, with an end", lambda: (w := where(first)).get("state") == "aside" and int(w["due_ms"]) > 0)
+    soon("the new one is made", lambda: where(second).get("contents") == "existing")
+    check("the node has both", node.disk == {**node.disk, bare(first): "Aside", bare(second): "Made"}, node.disk)
+    check("no two had one at once", not node.twice, node.twice)
+
+    # A node that comes back and has nothing to say of them yet.
+    before = [where(first), where(second)]
+    node.cut()
+    node.late = True
+    node.back()
+    time.sleep(1.5)
+    check("its silence decides nothing", [where(first), where(second)] == before, (before, where(first), where(second)))
+    node.late = False
+    soon("it runs again", mounted)
+
+    # Two are aside, and the group has little free until the older one has gone.
+    a.apply(delete("workload", "keeps"), delete("volume", "deed"))
+    soon("the second is set aside", lambda: where(second).get("state") == "aside")
+    node.room = lambda disk: (95 * GIB, 5 * GIB) if bare(first) in disk else (50 * GIB, 50 * GIB)
+    soon("the older one goes before its time", lambda: not where(first) and bare(first) not in node.disk, 70)
+    time.sleep(1)
+    check("and no other", where(second).get("state") == "aside" and node.disk[bare(second)] == "Aside", (where(second), node.disk))
+
+    # One whose data is not there any more.
+    a.apply(volume("loss"))
+    a.put("loses", {}, mounts=mounts("loss"))
+    i, node, mounted = has("loses")
+    lost = of("loss")
+    soon("it is made", lambda: where(lost).get("contents") == "existing" and mounted())
+    with node.lock:
+        node.end(bare(i["id"]), {"signal": 9})
+        del node.disk[bare(lost)]
+    a.opens("loses", "R0112", volume="loss", node=node.name, reason="missing")
+    soon("the store has that it is lost", lambda: where(lost).get("state") == "lost")
+    check("the plan says that the data is given up", "W0303" in warned(volume("loss", replacements=1)), "")
+    a.apply(volume("loss", replacements=1))
+    a.ends("loses", "R0112", "ready", "replaced")
+    now = soon("an empty one is made", lambda: (w := where(lost)).get("contents") == "existing" and w)
+    check("once", (now["state"], now["replacement"]) == ("fixed", 1) and node.disk[bare(lost)] == "Made", now)
+    a.delete("loses")
+    print("   one made again under a name is empty, what is set aside has an end, and silence ends nothing")
+
+
+def ends_over_restarts(ngd, nodes):
+    # 7 days are 20 s from here on.
+    ngd.options[-1] = "30240"
+    ngd.kill()
+    a = Tenant(ngd, A)
+    put = lambda name: a.apply({"op": "put", "kind": "volume", "name": name, "fields": {"class": "pinned", "size": "1Gi"}}, workload(f"uses-{name}", memory="64Mi", command=[name], mounts=[{"volume": name, "path": "/data"}]))
+    delete = lambda name: a.apply({"op": "delete", "kind": "workload", "name": f"uses-{name}"}, {"op": "delete", "kind": "volume", "name": name})
+    row = lambda name: next((r for r in a.rows("volume_node").values() if r["name"].startswith(name + "/")), {})
+
+    def made(name):
+        put(name)
+        soon(f"{name} is made", lambda: row(name).get("contents") == "existing", 20)
+        i = next(o["id"] for o in ngd.call("GET", f"/v1/objects?tenant={A}&kind=volume") if o["name"] == name)
+        return nodes[row(name)["node"]], i.replace("-", "")
+
+    node, i = made("brief")
+    delete("brief")
+    soon("it is set aside", lambda: row("brief").get("state") == "aside")
+    began, due = time.monotonic(), row("brief")["due_ms"]
+    time.sleep(6)
+    ngd.kill()
+    check("a restart moves no end", row("brief")["due_ms"] == due and node.disk[i] == "Aside", row("brief"))
+    soon("it goes when its time is over", lambda: not row("brief") and i not in node.disk, 40)
+    check("and not before", time.monotonic() - began > 19, time.monotonic() - began)
+
+    ngd.options[-1] = "100"
+    ngd.kill()
+    node, first = made("earlier")
+    stop = lambda: (ngd.process.kill(), ngd.process.wait())
+    stop()
+    shutil.copytree(path("store"), path("older"))
+    ngd.start()
+    other, second = made("later")
+    delete("earlier")
+    soon("it is set aside", lambda: node.disk[first] == "Aside")
+    stop()
+    shutil.rmtree(path("store"))
+    os.rename(path("older"), path("store"))
+    ngd.start()
+    soon("what the older store holds is there, with its data", lambda: node.disk[first] == "Made", 20)
+    soon("the node has a set of the older store", lambda: other.connected.is_set() and other.version is not None and second not in other.volumes)
+    time.sleep(2)
+    check("what it knows nothing of stays", other.disk[second] == "Made", other.disk)
+    print("13. a copy went when its time was over, counted over a restart; an older copy of the store took nothing from a node")
+
+
 def scenario(t, each):
     """Changes that come to several decisions each; `each` waits until all is decided."""
     port = {"ports": [{"port": 8080}]}
@@ -492,7 +625,7 @@ class Facts(threading.Thread):
             if until is None or time.monotonic() < until:
                 self.sent += 1
                 with self.machine.lock:
-                    self.machine.facts = {"arch": "Amd64", "kernel": "none", "runtime": "none", "classes": ["Sandbox"], "delivers": ["Calls", "Outside"] if until else ["Calls"], "cpus": 4, "memory": {"offered": self.machine.memory * GIB, "kept": GIB}, "group": None, "disk": {"used": self.sent * STEP, "free": 100 * GIB}}
+                    self.machine.facts = self.machine.says(["Calls", "Outside"] if until else ["Calls"], disk=self.sent * STEP)
             time.sleep(1)
 
     def judge(self, waits):
@@ -565,6 +698,7 @@ def run():
     holds(a)
     cut_off(a, nodes)
     volumes(a, nodes)
+    volume_ends(a, nodes)
     facts.judge(b)
     # A kill is followed by a grace, a node by its connection: longer ones than the rest needs.
     ngd.options = [*ngd.options[:-1], "20"]
@@ -589,6 +723,7 @@ def run():
     check("an outcome is decided once", not rewritten, rewritten)
     ngd.audited()
     print("12. each outcome was decided once, and an audit finds nothing that was missed")
+    ends_over_restarts(ngd, nodes)
 
 
 main("CONTROLLERS", run)

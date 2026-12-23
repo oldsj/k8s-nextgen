@@ -16,7 +16,7 @@ use ng_model::{Hash, Id};
 use ng_nodeproto::LINK;
 use ng_nodeproto::bounded::{AtMost, Bytes};
 use ng_nodeproto::frame::{Decoder, Frame, MAX_FRAME, decode, encode};
-use ng_nodeproto::v1::{Hello, HelloBody, Item, ItemId, Opening, PROTOCOL, Refusal, Report, SessionNo, ToControl, ToNode, record_may_go, set_transcript, transcript};
+use ng_nodeproto::v1::{Delivers, Hello, HelloBody, Item, ItemId, Opening, PROTOCOL, Refusal, Report, SessionNo, Space, ToControl, ToNode, record_may_go, set_transcript, transcript};
 use rustix::event::PollFlags;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Read, Write};
@@ -36,7 +36,8 @@ const REPORT_EACH: Duration = Duration::from_millis(200);
 const ENDS_AT_ONCE: usize = 100;
 /// Between two tries to put a set's rules in place.
 const SETTLE_AGAIN: Duration = Duration::from_secs(1);
-/// How long the workers have to look at what they took back, before the node reports without them.
+/// How long the workers have to look at what they took back, and the volumes' thread at its group,
+/// before the node reports without them.
 const LOOK_WITHIN: Duration = Duration::from_secs(3);
 
 type Set = BTreeMap<ItemId, Item>;
@@ -73,6 +74,8 @@ pub struct Link {
     unsettled: Option<Instant>,
     /// The last set that was whole, with each item's hash. None: none since the agent started.
     set: Option<(u64, Set, BTreeMap<ItemId, Hash>)>,
+    /// What the control plane was told last of the facts that change.
+    told: Option<(Vec<Delivers>, Option<Space>)>,
     /// Whether output is kept of an instance that is not here any more.
     output_left: bool,
 }
@@ -90,14 +93,14 @@ impl Link {
         boot: Id,
         workers: BTreeMap<Id, Handle>,
     ) -> Link {
-        Link { identity, node, stores, edge, resolver, waker, run, boot, workers, applied: None, unsettled: None, set: None, output_left: true }
+        Link { identity, node, stores, edge, resolver, waker, run, boot, workers, applied: None, unsettled: None, set: None, told: None, output_left: true }
     }
 
     /// Has a session for as long as this machine is a node. Returns the refusal that ends that,
     /// once nothing runs here.
     pub fn run(mut self) -> Result<Refusal, String> {
         let until = Instant::now() + LOOK_WITHIN;
-        while !self.node.all_looked() && Instant::now() < until {
+        while !(self.node.all_looked() && self.stores.volumes.looked()) && Instant::now() < until {
             self.waker.wait(&[], Some(until))?;
         }
         let mut pause = AGAIN_FIRST;
@@ -188,8 +191,10 @@ impl Link {
         Ok((Wire { stream, decoder, out: Vec::new() }, welcome.session, Duration::from_millis(welcome.expires_ms.get().into())))
     }
 
-    fn hello(&self, stream: &ClientStream) -> Result<Vec<u8>, String> {
+    fn hello(&mut self, stream: &ClientStream) -> Result<Vec<u8>, String> {
         let text = |e: &dyn std::fmt::Display| e.to_string();
+        let changing = facts::changing(&self.stores);
+        self.told = Some(changing.clone());
         let body = HelloBody {
             protocol: PROTOCOL,
             release: RELEASE,
@@ -199,7 +204,7 @@ impl Link {
             run: self.run,
             key: Bytes::new(self.identity.key.public()).ok_or("the node's key has another length")?,
             enroll: self.identity.token().cloned(),
-            facts: facts::now(&self.node.dirs)?,
+            facts: facts::now(&self.node.dirs, changing)?,
         };
         let exporter = stream.exporter().map_err(|e| text(&e))?;
         let signed = transcript(&exporter, &body).map_err(|e| text(&e))?;
@@ -222,15 +227,21 @@ impl Link {
                 let applied = self.applied;
                 seq += 1;
                 let (gateways, signed_out) = self.node.gateways();
+                // Before the group's room, so that a report which says that a volume is gone has the
+                // room it left.
+                let volumes = self.stores.volumes.states();
+                let changing = Some(facts::changing(&self.stores));
+                let facts = if changing == self.told { None } else { changing.clone().map(|c| facts::now(&self.node.dirs, c)).transpose()? };
+                self.told = changing;
                 let report = Report {
                     session,
                     seq,
                     applied,
                     executions: self.node.states(),
-                    volumes: Vec::new(),
+                    volumes,
                     gateways,
                     signed_out,
-                    facts: None,
+                    facts,
                 };
                 wire.queue(&ToControl::Report(report))?;
                 reported = Some((now, applied));
@@ -334,9 +345,7 @@ impl Link {
                     self.workers[&i.id].tell(Order::Want(Some(Arc::new(i.clone()))));
                 }
                 // `give` and the network have these.
-                Item::Call(_) | Item::SecretVersion(_) | Item::Gateway(_) | Item::Route(_) | Item::Certificate(_) | Item::SignIn(_) | Item::LiveSignIn(_) => {}
-                // The slice that builds them brings their workers.
-                Item::Volume(_) => {}
+                Item::Volume(_) | Item::Call(_) | Item::SecretVersion(_) | Item::Gateway(_) | Item::Route(_) | Item::Certificate(_) | Item::SignIn(_) | Item::LiveSignIn(_) => {}
             }
         }
         for (id, worker) in &self.workers {
@@ -351,12 +360,14 @@ impl Link {
     fn give(&mut self, set: &Set) {
         let secrets = set.values().filter_map(|item| if let Item::SecretVersion(s) = item { Some(s) } else { None });
         self.stores.secrets.set(secrets);
+        let volumes = set.values().filter_map(|item| if let Item::Volume(v) = item { Some(v) } else { None });
         let instances = || set.values().filter_map(|item| if let Item::Instance(i) = item { Some(i) } else { None });
         self.stores.images.name(instances().map(|i| Ask { image: i.image.clone(), login: i.login.clone() }).collect());
         let files: BTreeSet<Hash> = instances().flat_map(|i| i.files.iter().map(|f| f.sha256)).collect();
         if let Err(e) = self.stores.bulk.keep(&files) {
             eprintln!("ng-agent: the declared files: {e}");
         }
+        self.stores.volumes.set(volumes, &instances().map(|i| i.id).collect());
         self.edge.want(set.values().filter_map(served).collect());
     }
 

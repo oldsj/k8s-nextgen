@@ -24,18 +24,18 @@ Every case carries `tags`. `-tags` runs only the cases whose every tag is in the
 
 | Tag | Cases | Needs or covers |
 |-----|-------|-----------------|
-| core | 42 | the API and the root token alone; declared files and `cut_off`; what a node cannot take |
-| tenants | 38 | a token maker (`-token-cmd`); tokens scoped to a tenant |
-| writers | 16 | a token maker; a second actor, or an agent acting for a person |
+| core | 47 | the API and the root token alone; declared files and `cut_off`; what a node cannot take |
+| tenants | 39 | a token maker (`-token-cmd`); tokens scoped to a tenant |
+| writers | 17 | a token maker; a second actor, or an agent acting for a person |
 | kinds | 20 | kinds declared and changed at run time |
 | quota | 19 | memory quota, files quota, quota of tenants, write budgets and usage |
-| history | 11 | as-of reads, history and diff |
+| history | 12 | as-of reads, history and diff |
 | plan | 14 | plan as an apply that writes nothing |
 | requests | 6 | request IDs |
-| secrets | 10 | a server that holds secrets (`run.sh` starts one with a key) |
-| adr | 33 | written to an ADR line the first build does not meet (`follows`, `known_failure`); left out of a run that lists the other tags |
+| secrets | 11 | a server that holds secrets (`run.sh` starts one with a key) |
+| adr | 34 | written to an ADR line the first build does not meet (`follows`, `known_failure`); left out of a run that lists the other tags |
 
-There are 147 cases; one with several tags counts under each. Every case that makes a token carries `tenants` or `writers`, so `-tags core,kinds,quota,history,plan,requests` runs the 74 cases that need no token maker and that the first build meets.
+There are 151 cases; one with several tags counts under each. Every case that makes a token carries `tenants` or `writers`, so `-tags core,kinds,quota,history,plan,requests` runs the 77 cases that need no token maker and that the first build meets.
 
 ## Tokens
 
@@ -67,7 +67,7 @@ A case is one JSON object. Unknown keys are refused, so a typo fails to load rat
 ```
 
 - **`tags`**: required, at least one (above).
-- **`follows`** and **`known_failure`**: given together, for a case written to an ADR line that the first build does not meet. `follows` names the line; `known_failure` says what the first build does. The case still counts as failed, and its failure prints both. Thirty-three cases carry them now: 86, 108 to 116, 118, 123 to 128, 130, 131, 140 to 142, 150 and 170 to 179.
+- **`follows`** and **`known_failure`**: given together, for a case written to an ADR line that the first build does not meet. `follows` names the line; `known_failure` says what the first build does. The case still counts as failed, and its failure prints both. Thirty-four cases carry them now: 86, 108 to 116, 118, 123 to 128, 130, 131, 140 to 142, 150, 170 to 179 and 181.
 - **`tenants`**: names of fresh tenants. The runner makes each under the root before the setup, with one apply of a `tenant` object. In the file, `{t:a}` stands for tenant `a`'s path and `{run}` for a token unique to this case in this run (for names in the root tenant, and for persons). Each tenant's creation reply is saved as `tenant_a`.
 - **A step** is one HTTP request: `method`, `path`, `query` (a map), `body` (any JSON). `save` keeps the reply's JSON under a name. `as` sends it with a token the case made; without it the root token is used. A setup or after step must be accepted unless its `outcome` says `refused` or `any`; `status` and `codes`, when given, must match too.
 - **Steps that send no request**, each alone in its step: `token` (`{name, person, tenant, role, expires, agent}`, default expiry 1h; with `agent`, the token is that agent's acting for the person) makes a token; `remove_token` (a name) removes one; `wait_ms` waits, for an expiry.
@@ -364,11 +364,22 @@ Written with the platform's sealed values. The first build takes a change of a s
 | 178 secret-plan-writes-nothing | A plan says which version it would make and what would move, or why it is refused, and writes nothing. A name of the control plane's own secrets is refused in the root (P0507). |
 | 179 registry-login-for-its-own-images | A workload names a registry only for an image at or below its address (P0108), which never changes (P0104). Another writer's workload may name it, but it reads only a secret of its own writer (P0407). A new password moves the registry and no workload. |
 
+### What a declaration may change of a volume: cases 180 to 183 (ADR 0006)
+
+| Case | Invariant |
+|------|-----------|
+| 180 volume-class-not-built-refused | A volume of a class that this release does not build is refused R0301, in a plan too, and nothing beside it is written. |
+| 181 volume-size-free-until-made | While no node has made a volume its size may change, and the plan of its delete says nothing of data. |
+| 182 volume-given-up-only-when-lost | `replacements` is raised only for a volume whose node said that its data is not there: for any other it is refused P0104, in a plan too. |
+| 183 volume-made-again-is-another | A volume deleted and declared again under its name is another one, and what mounts the name refers to the new identity. One that is mounted is not deleted (P0301). |
+
+The rest needs a node that has made the volume: that its size and class stay (P0525), that its data is set aside with an end, what the plans say of the data, and a delete and a new declaration under one name while the node is silent. `rewrite/scripts/node/controllers.py` shows them with a node that is no machine, and `rewrite/scripts/node/volumes.sh` with a real one.
+
 A controller's decisions, a node's capacity and a release's finalize are not reached by a request. `ng-server`'s test `core` tests them (`rewrite/crates/ng-server/tests/core`).
 
 ### Against the ADRs
 
-Thirty-three cases are written against an ADR line the first build fails, and carry `follows`, `known_failure` and the tag `adr`, so a run that lists the other tags leaves them out. Cases 108 to 116, 118, 123 to 128, 130, 131, 140 to 142, 150 and 170 to 179 are in the tables above. The first was:
+Thirty-four cases are written against an ADR line the first build fails, and carry `follows`, `known_failure` and the tag `adr`, so a run that lists the other tags leaves them out. Cases 108 to 116, 118, 123 to 128, 130, 131, 140 to 142, 150, 170 to 179 and 181 are in the tables above. The first was:
 
 - **Case 86.** ADR 0002: "A source behind a migration is told, not overridden. The kind revision names the oldest shape it accepts. Input in an accepted older shape is converted forward through the stored migrations, with a warning". The first build names no oldest shape and refuses old-shape input (P0101, P0103). Case 111 checks the warning.
 

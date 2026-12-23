@@ -4,10 +4,10 @@
 use crate::{Answer, Clock, Controller, Decision, DecisionRow, Now, Said, Seen, Until, View, VolumeNow, address, fit, id_text};
 use ng_decide::copies::IDENTITIES;
 use ng_decide::instances::{self, Act, Answer as Decided, Exit, Instance, Phase, Reason, Seen as Told, Until as Ends, counts};
-use ng_decide::volumes::{self, Act as Kept, Answer as Settled, Said as Holds, Until as Comes};
+use ng_decide::volumes::{self, Act as Kept, Answer as Settled, Said as Tells, State as Holds, Until as Comes};
 use ng_model::{Id, Read};
 use ng_nodeproto::bounded::UpTo;
-use ng_nodeproto::v1::{End, ExecState, Exit as Ended, Phase as Doing, Readiness, User, VolumePhase};
+use ng_nodeproto::v1::{End, ExecState, Exit as Ended, Phase as Doing, Readiness, Reason as Why, User, VolumePhase};
 use serde_json::{Map, Value as Json, json};
 
 pub(crate) struct Instances;
@@ -188,7 +188,7 @@ fn fixed(v: &View<'_>, node: &str) -> impl Iterator<Item = DecisionRow> {
         kind: "volume_node".to_owned(),
         name: format!("{}/{}", x.name, short(x.id)),
         about: Some(x.id),
-        fields: map(json!({"volume": x.name, "node": node})),
+        fields: map(json!({"volume": x.name, "node": node, "replacement": x.value("replacements")})),
     })
 }
 
@@ -266,37 +266,57 @@ fn rows(v: &View<'_>, act: Act) -> Vec<DecisionRow> {
 }
 
 /// What a volume's node says of it, for the row that fixes it there.
-fn volume(v: &View<'_>) -> Answer {
+fn volume(v: &View<'_>, now: Now) -> Answer {
     let x = v.object();
     let Some(row) = v.its("volume_node").next() else { return Answer::Nothing { why: format!("volume {} is on no node", x.name) } };
     let name = row.text("node");
     let on = v.volume_on(x, name);
-    let answer = volumes::decide(&volumes::View {
-        name: x.name.clone(),
-        live: x.live(),
-        node: name.to_owned(),
-        existing: row.text("contents") == "existing",
-        aside: row.text("state") == "aside",
-        said: on.map(|on| match on.phase {
-            Some(VolumePhase::Made | VolumePhase::Mounted) => Holds::Made,
-            Some(VolumePhase::Aside) => Holds::Aside,
-            // One that is there to be set aside, and could not be.
-            Some(VolumePhase::Failed(_)) if !x.live() => Holds::Made,
-            Some(VolumePhase::Failed(_)) | None => Holds::Nothing,
-        }),
-        current: on.is_some_and(|on| on.current),
-    });
+    let first = on.and_then(|on| on.first_aside);
+    let answer = volumes::decide(
+        &volumes::View {
+            name: x.name.clone(),
+            live: x.live(),
+            node: name.to_owned(),
+            existing: row.text("contents") == "existing",
+            state: match row.text("state") {
+                "aside" => Holds::Aside,
+                "removing" => Holds::Removing,
+                "lost" => Holds::Lost,
+                _ => Holds::Fixed,
+            },
+            due_ms: row.int("due_ms"),
+            declared: x.int("replacements"),
+            replaced: row.int("replacement"),
+            said: on.map(|on| match on.phase {
+                Some(VolumePhase::Made | VolumePhase::Mounted) => Tells::Made,
+                Some(VolumePhase::Aside) => Tells::Aside,
+                Some(VolumePhase::Gone) => Tells::Gone,
+                Some(VolumePhase::Failed(f)) if matches!(f.reason, Why::VolumeMissing { .. }) => Tells::Missing,
+                Some(VolumePhase::NotReady | VolumePhase::Failed(_)) | None => Tells::Nothing,
+            }),
+            scarce: on.and_then(|on| on.group).is_some_and(|(used, free)| volumes::scarce(used, free)),
+            first: first == Some(row.id),
+        },
+        now.running,
+        v.times(),
+    );
+    let known = |end| match end {
+        Comes::Node => v.node(name).map(|n| Until::Node(n.row.id)),
+        Comes::Time(at) => Some(Until::Time { at, clock: Clock::Running }),
+        Comes::First => first.map(Until::Row),
+    };
     let update = |fields: Json| DecisionRow::Update { id: row.id, prev: row.rev, fields: map(fields) };
     match answer {
         Settled::Nothing(why) => Answer::Nothing { why },
-        Settled::Wait(end, why) => match v.node(name).map(|n| n.row.id) {
-            Some(node) => Answer::Wait { until: vec![match end { Comes::Node => Until::Node(node), Comes::Applied => Until::Applied { node, at: x.index } }], why },
-            None => Answer::Nothing { why },
-        },
+        Settled::Wait(ends, why) => Answer::Wait { until: ends.into_iter().filter_map(known).collect(), why },
         Settled::Do(act, reason) => {
             let row = match act {
                 Kept::Exists => update(json!({"contents": "existing"})),
-                Kept::Aside => update(json!({"state": "aside"})),
+                Kept::Lost => update(json!({"state": "lost"})),
+                Kept::Found => update(json!({"state": "fixed", "replacement": x.value("replacements")})),
+                Kept::Anew => update(json!({"state": "fixed", "contents": "new", "replacement": x.value("replacements")})),
+                Kept::Aside { due_ms } => update(json!({"state": "aside", "due_ms": due_ms})),
+                Kept::Remove => update(json!({"state": "removing"})),
                 Kept::Forget => DecisionRow::End { id: row.id, prev: row.rev },
             };
             Answer::Write(Decision { reason, reads: vec![Read { id: x.id, rev: x.rev }], rows: vec![row] })
@@ -312,7 +332,7 @@ impl Controller for Instances {
     fn decide(&self, v: &View<'_>, now: Now) -> Answer {
         let w = v.object();
         if w.kind == "volume" {
-            return volume(v);
+            return volume(v, now);
         }
         match instances::decide(&view(v, now), now.running, v.times()) {
             Decided::Nothing(why) => Answer::Nothing { why },

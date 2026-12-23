@@ -47,9 +47,11 @@ pub struct NodeNow<'a> {
 pub struct VolumeNow<'a> {
     /// None: it says nothing of it.
     pub phase: Option<&'a VolumePhase>,
-    /// The set the node has applied is what the store asked of it when the volume was last
-    /// written, or later.
-    pub current: bool,
+    /// Used and free of the node's volume group, no older than the phase. None: it did not say, and
+    /// then nothing goes before its time.
+    pub group: Option<(i64, i64)>,
+    /// The row of the volume that goes first of those set aside there.
+    pub first_aside: Option<Id>,
 }
 
 impl View<'_> {
@@ -159,9 +161,12 @@ impl View<'_> {
             self.undeclared.note(|| "what nodes say of volumes".into());
             return None;
         }
-        let h = self.world.says.heard(self.world.room.named(node)?)?;
+        let room = self.world.room;
+        let h = self.world.says.heard(room.named(node)?)?;
         let phase = h.report.volumes.iter().find(|x| x.volume == volume.id).map(|x| &x.phase);
-        Some(VolumeNow { phase, current: h.applied >= volume.index })
+        let bytes = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+        let group = h.report.facts.as_ref().and_then(|f| f.group.as_ref()).map(|g| (bytes(g.used), bytes(g.free)));
+        Some(VolumeNow { phase, group, first_aside: room.first_aside(node) })
     }
 
     /// What the last check of an outside system said about the object. None: there was none since

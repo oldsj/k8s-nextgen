@@ -1,0 +1,32 @@
+{
+  "case": "volume-made-again-is-another",
+  "invariant": "A volume that is deleted and declared again under its name is another one: the workload that mounts the name refers to the new identity, and the old one still reads as retired. A volume that a workload mounts is not deleted (P0301).",
+  "tags": ["core", "history"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "save": "old", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "64Mi"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "db", "fields": {"image": "docker.io/library/busybox:1.37", "mounts": [{"volume": "data", "path": "/data"}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "outcome": "refused", "codes": ["P0301"], "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "delete", "kind": "volume", "name": "data"}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "db", "fields": {"image": "docker.io/library/busybox:1.37"}},
+      {"op": "delete", "kind": "volume", "name": "data"}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "new", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "64Mi"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "db", "fields": {"image": "docker.io/library/busybox:1.37", "mounts": [{"volume": "data", "path": "/data"}]}}]}}},
+  "after": [
+    {"method": "GET", "path": "/v1/object", "save": "oldnow", "query": {"id": "$old.objects.0.id"}},
+    {"method": "GET", "path": "/v1/referrers", "save": "refs", "query": {"id": "$new.objects.0.id"}}],
+  "expect": {
+    "outcome": "accepted",
+    "objects": [
+      {"tenant": "{t:a}", "kind": "volume", "name": "data", "id": "$new.objects.0.id"}],
+    "figures": [
+      {"figure": "new.objects.0.op", "equals": "insert"},
+      {"figure": "oldnow.state", "equals": "retired"},
+      {"figure": "refs.referrers", "contains": {"kind": "workload", "name": "db", "id": "$test.objects.0.id"}}]
+  }
+}

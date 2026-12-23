@@ -65,6 +65,9 @@ pub struct Credential {
     /// The pins of the authorities to trust, `sha384:` and hex. At least one.
     pub authority: Vec<String>,
     pub token: String,
+    /// The tenant a command is about when it names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
 }
 
 /// The token stays out of a log.

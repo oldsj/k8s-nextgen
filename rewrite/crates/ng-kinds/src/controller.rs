@@ -269,15 +269,22 @@ pub(crate) fn check_declarations(ds: &[Declaration], kind: &dyn Fn(&str) -> Opti
             }
         }
     }
-    // A controller that writes a kind runs before one that reads it; its own rows order nothing.
-    let before = |w: &Declaration, r: &Declaration| w.name != r.name && r.reads.iter().any(|x| !x.own && w.writes.contains(&x.kind));
-    let mut left: BTreeSet<&str> = ds.iter().map(|d| d.name.as_str()).collect();
-    while let Some(next) = ds.iter().find(|r| left.contains(r.name.as_str()) && !ds.iter().any(|w| left.contains(w.name.as_str()) && before(w, r))) {
-        left.remove(next.name.as_str());
-    }
-    if !left.is_empty() {
-        let names: Vec<&str> = left.into_iter().collect();
-        out.push(format!("{}: the declarations of {} form a cycle, so no order can be derived", codes::DECL_CYCLE, names.join(", ")));
+    if let Err(left) = order(ds) {
+        out.push(format!("{}: the declarations of {} form a cycle, so no order can be derived", codes::DECL_CYCLE, left.join(", ")));
     }
     if out.is_empty() { Ok(()) } else { Err(out) }
+}
+
+/// The controllers' names in the order they are asked about one object: one that writes a kind
+/// before one that reads it. A controller's own rows order nothing. Err: the names of those that
+/// have no order.
+pub fn order(ds: &[Declaration]) -> Result<Vec<&str>, Vec<&str>> {
+    let before = |w: &Declaration, r: &Declaration| w.name != r.name && r.reads.iter().any(|x| !x.own && w.writes.contains(&x.kind));
+    let mut left: BTreeSet<&str> = ds.iter().map(|d| d.name.as_str()).collect();
+    let mut out = Vec::new();
+    while let Some(next) = ds.iter().find(|r| left.contains(r.name.as_str()) && !ds.iter().any(|w| left.contains(w.name.as_str()) && before(w, r))) {
+        left.remove(next.name.as_str());
+        out.push(next.name.as_str());
+    }
+    if left.is_empty() { Ok(out) } else { Err(left.into_iter().collect()) }
 }

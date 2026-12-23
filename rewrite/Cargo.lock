@@ -1508,6 +1508,7 @@ dependencies = [
  "ng-kinds",
  "ng-model",
  "ng-session",
+ "ng-view",
  "serde",
  "serde_json",
  "tokio",
@@ -1566,8 +1567,10 @@ name = "ng-control"
 version = "0.0.0"
 dependencies = [
  "ng-admission",
+ "ng-authz",
  "ng-decide",
  "ng-kinds",
+ "ng-memstore",
  "ng-model",
  "ng-nodeproto",
  "ng-storeapi",
@@ -1756,6 +1759,7 @@ dependencies = [
  "ng-session",
  "ng-sqlstate",
  "ng-storeapi",
+ "ng-view",
  "serde",
  "serde_json",
  "tokio",
@@ -1765,8 +1769,11 @@ dependencies = [
 name = "ng-session"
 version = "0.0.0"
 dependencies = [
+ "ng-admission",
+ "ng-authz",
  "ng-control",
  "ng-crypto",
+ "ng-memstore",
  "ng-model",
  "ng-nodeproto",
  "serde_json",
@@ -1824,7 +1831,11 @@ dependencies = [
 name = "ng-view"
 version = "0.0.0"
 dependencies = [
+ "ng-apitypes",
  "ng-authz",
+ "ng-control",
+ "ng-kinds",
+ "serde_json",
 ]
 
 [[package]]

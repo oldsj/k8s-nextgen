@@ -2,7 +2,7 @@
 //! the bundle. It decides nothing: a script says what the node says, and reads what it hears.
 //!
 //! ```text
-//! ng-fakenode node JOIN KEY [wrong-proof] [no-token] [run HEX] [boot HEX] [release N]
+//! ng-fakenode node JOIN KEY [wrong-proof] [no-token] [run HEX] [boot HEX] [release N] [delivers LIST] [memory GIB]
 //! ng-fakenode bulk SERVER PIN SESSION HEX-KEY
 //! ng-fakenode call SERVER PIN TOKEN METHOD PATH
 //! ng-fakenode silent SERVER PIN tcp|node|api COUNT
@@ -11,6 +11,8 @@
 //! - `node` opens a session as the node of a join file, with the key in the file KEY, made when it is
 //!   not there. It prints each message it gets as a line of JSON, `Welcome` or `Refused` first, and
 //!   sends each line of its input, the JSON of a `ToControl`. Its boot is its run unless named.
+//!   `delivers` names what it gives, as `Calls,Outside`; unless named it gives nothing.
+//!   `memory` is what it has to give in GiB, 7 unless named.
 //! - `bulk` opens a bulk connection for a session and asks for a file nobody declared.
 //! - `call` sends one request to the API, its body from the input, and prints the answer's.
 //! - `silent` opens that many connections, says nothing on any, prints `open` and holds them until
@@ -22,7 +24,7 @@ use ng_model::{Hash, Id};
 use ng_nodeproto::bounded::Bytes;
 use ng_nodeproto::frame::{Decoder, Frame, MAX_FRAME, decode, encode};
 use ng_nodeproto::v1::{
-    Arch, BulkAnswer, BulkAsk, BulkOpen, Facts, Hello, HelloBody, Isolation, Join, Memory, Opening, PROTOCOL, SessionNo, Space, ToControl, ToNode,
+    Arch, BulkAnswer, BulkAsk, BulkOpen, Delivers, Facts, Hello, HelloBody, Isolation, Join, Memory, Opening, PROTOCOL, SessionNo, Space, ToControl, ToNode,
     transcript,
 };
 use ng_nodeproto::{BULK, LINK};
@@ -103,16 +105,16 @@ fn say(message: &impl Frame) -> Done<()> {
     Ok(out.flush()?)
 }
 
-/// What a node with no machine says it is: 8 GiB, of which 1 GiB is kept.
-fn facts() -> Done<Facts> {
+/// What a node with no machine says it is, with this much memory and 1 GiB more that it keeps.
+fn facts(delivers: Vec<Delivers>, offered: u64) -> Done<Facts> {
     Ok(Facts {
         arch: Arch::Amd64,
         kernel: "none".into(),
         runtime: "none".into(),
         classes: vec![Isolation::Sandbox],
-        delivers: Vec::new(),
+        delivers,
         cpus: NonZeroU32::new(4).ok_or("no CPU")?,
-        memory: Memory { offered: 7 << 30, kept: 1 << 30 },
+        memory: Memory { offered, kept: 1 << 30 },
         group: None,
         disk: Space { used: 0, free: 100 << 30 },
     })
@@ -126,6 +128,9 @@ fn node(join: &str, key_file: &str, how: &[String]) -> Done<()> {
         Some(text) => id(text)?,
         None => Id(ng_crypto::random()?),
     };
+    let names = named("delivers").map(|list| list.split(',').collect::<Vec<_>>()).unwrap_or_default();
+    let delivers = serde_json::from_value(names.into())?;
+    let gib: u32 = named("memory").map_or(Ok(7), |n| n.parse())?;
     let key = key(key_file)?;
     let mut stream = connect(&j.server, j.authority.first().ok_or("no authority")?.as_str(), LINK)?;
     let public = key.public();
@@ -139,7 +144,7 @@ fn node(join: &str, key_file: &str, how: &[String]) -> Done<()> {
         run,
         key: Bytes::new(public).ok_or("the key has another length")?,
         enroll: (!is("no-token")).then_some(j.token),
-        facts: facts()?,
+        facts: facts(delivers, u64::from(gib) << 30)?,
     };
     let mut exporter = stream.exporter()?;
     if is("wrong-proof") {

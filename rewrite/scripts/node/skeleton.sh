@@ -309,7 +309,7 @@ say "6. 15 s at rest: no entry was written"
 # without the workload comes, so it reads it from a connection whose ngd is gone.
 apply "$(jq -cn --arg image "example.test/page@sha256:$(printf '%064d' 0)" '{op: "put", kind: "workload", name: "missing", fields: {image: $image}}')" >/dev/null
 until_so 20 "the missing image is not tried" grep -q 'did not start: ImageNotFound' "$W/agent.log"
-missing() { call GET "/v1/objects?tenant=root&kind=instance" | jq -r '.[] | select(.name == "missing/0")' | field state; }
+missing() { call GET "/v1/objects?tenant=root&kind=instance" | jq -r '.[] | select(.name | startswith("missing/0-"))' | field state; }
 is() { [ "$(missing)" = "$1" ]; }
 kill -STOP "$AGENT"
 apply '{"op":"delete","kind":"workload","name":"missing"}' >/dev/null

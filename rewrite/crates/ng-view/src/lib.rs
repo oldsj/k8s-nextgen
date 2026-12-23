@@ -2,16 +2,52 @@
 //! else (ADR 0017).
 //!
 //! Each function takes the caller's token and the request's query, and gives a reply with what this
-//! caller may see. This is the seam: each answers "declared, not built" (P0525) until B7.
+//! caller may see. All but [`Views::controllers`] answer "declared, not built" (P0525) until B7.
 #![forbid(unsafe_code)]
 
+use ng_apitypes::{ControllerNow, Controllers, Index};
 use ng_authz::{Reads, Reply, refusal};
+use ng_control::{Control, Standing};
+use ng_kinds::Runs;
 use std::collections::HashMap;
 
 type Query = HashMap<String, String>;
 
 fn not_built() -> Reply {
     refusal(501, "P0525", "declared, not built: this release has the route and no answer for it")
+}
+
+/// What the runtime holds in memory, for the answers that rest on it. Cheap to clone.
+#[derive(Clone)]
+pub struct Views(Control);
+
+impl Views {
+    pub fn new(control: Control) -> Views {
+        Views(control)
+    }
+
+    /// The controllers and what each has done. The caller is known to be a root admin.
+    pub async fn controllers(&self) -> Reply {
+        let one = |s: Standing| ControllerNow {
+            name: s.name,
+            runs: match s.runs {
+                Runs::Runtime => "runtime",
+                Runs::Timed => "timed",
+                Runs::Session => "session",
+            }
+            .to_owned(),
+            built: s.built,
+            asked: s.asked,
+            written: s.written,
+            refused: s.refused,
+            waiting: s.waiting,
+        };
+        let answer = match self.0.standing().await {
+            Ok((generation, at, all, left_out)) => serde_json::to_value(Controllers { index: Index { generation: generation.0, n: at.0 }, controllers: all.into_iter().map(one).collect(), left_out }),
+            Err(e) => return refusal(500, "S0500", &e),
+        };
+        answer.map_or_else(|e| refusal(500, "S0500", &e.to_string()), |json| (200, json))
+    }
 }
 
 /// One object: what became of it, what of it runs, and what each controller says of it now.

@@ -18,3 +18,8 @@ ng-nodeproto.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+# The runtime's own tests are over the store in memory, with a token to declare objects by.
+ng-authz.workspace = true
+ng-memstore.workspace = true

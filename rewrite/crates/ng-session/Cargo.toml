@@ -15,3 +15,9 @@ ng-nodeproto.workspace = true
 ng-crypto = { workspace = true, features = ["server"] }
 serde_json.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+# A node's set is made from the store in memory in a test.
+ng-admission.workspace = true
+ng-authz.workspace = true
+ng-memstore.workspace = true

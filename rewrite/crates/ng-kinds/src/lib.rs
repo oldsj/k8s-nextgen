@@ -12,7 +12,7 @@ mod types;
 mod value;
 mod written;
 
-pub use controller::{ANY_KIND, CONTROLLER, Check, Clock, Declaration, Due, DueForm, FieldRead, Observation, PathStep, ReadField, Runs};
+pub use controller::{ANY_KIND, CONTROLLER, Check, Clock, Declaration, Due, DueForm, FieldRead, Observation, PathStep, ReadField, Runs, order};
 pub use kind::{Converges, KIND_KIND, KindBad, KindDef, PERSON_FIELDS, Writer, check_kind, kind_kind};
 pub use migrate::{FieldBad, Step, convert_value, describe_steps, forward, stated};
 use ng_model::Class;

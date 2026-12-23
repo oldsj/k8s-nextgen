@@ -253,7 +253,8 @@ async fn serve_on<S: Store>(listen: &str, advertise: Option<String>, door: Door,
     // Admission writes through the store the controllers are woken by.
     let store = Arc::new(Watched::new(store));
     let admission = ng_admission::Admission::open(Arc::clone(&store), auth).await?;
-    let control = Control::new(store, admission.clone());
+    // The controllers of every crate that holds some, each crate's own list.
+    let control = Control::new(store, admission.clone(), ng_control::controllers()).await?;
     let listener = tokio::net::TcpListener::bind(listen).await.map_err(|e| format!("listen {listen}: {e}"))?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     let (tls, sessions, how) = match door {
@@ -261,15 +262,15 @@ async fn serve_on<S: Store>(listen: &str, advertise: Option<String>, door: Door,
             let (authority, join) = door::authority(&key)?;
             let pin = authority.pin().to_string();
             let tls = ServerTls::new(authority, &[door::HTTP, ng_session::LINK, ng_session::BULK]).map_err(|e| e.to_string())?;
-            let sessions = Sessions::new(control.clone(), join, advertise.unwrap_or_else(|| addr.to_string()), &pin)?;
+            let sessions = Sessions::new(control.clone(), ng_session::areas(), join, advertise.unwrap_or_else(|| addr.to_string()), &pin)?;
             (Some(tls), Some(sessions), format!("authority {pin}"))
         }
         #[cfg(feature = "plain-listener")]
         Door::Plain => (None, None, "plain".to_owned()),
     };
     println!("ngd: listening on {addr}, {how}, store {what}, features {:?}", features());
+    let api = ng_api::router(ng_api::Api::new(admission, sessions.clone(), ng_view::Views::new(control.clone())));
     tokio::spawn(control.run());
-    let api = ng_api::router(ng_api::Api::new(admission, sessions.clone()));
     House::new(api, sessions).open(listener, tls).await;
     Ok(())
 }

@@ -9,4 +9,8 @@ workspace = true
 
 # checks/deps.sh holds the edges between workspace crates and the bans on external ones.
 [dependencies]
+ng-apitypes.workspace = true
 ng-authz.workspace = true
+ng-control.workspace = true
+ng-kinds.workspace = true
+serde_json.workspace = true

@@ -1246,54 +1246,29 @@ mod tests {
     #[test]
     fn readers_that_follow_one_another_let_the_log_go() {
         use ng_storeapi::Reader;
-        use std::sync::atomic::{AtomicBool, Ordering};
         let dir = std::env::temp_dir().join(format!("ng-sqlstate-follow-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("state.db");
+        // No checkpointer: a reader that opens when all of the log is copied does not hold it, and
+        // these open when none of the last write is.
         let db = Db::open(&path, [9; 16]).unwrap();
-        let cp = db.start_checkpointer().unwrap();
-        let readers = Readers::open(&path, 4, &db.wal_view()).unwrap();
-        let budget = |caller| ng_model::Budget { caller, millis: 600_000 };
-        let stop = AtomicBool::new(false);
-        let (mut most, mut ended) = (0, 0);
-        std::thread::scope(|s| {
-            let tenants: Vec<_> = (0..2)
-                .map(|n| {
-                    let (readers, stop) = (&readers, &stop);
-                    s.spawn(move || {
-                        let open = || readers.reader(None, &budget(ng_model::Caller::Tenant(id(9)))).unwrap();
-                        let (mut ended, mut held) = (0, open());
-                        while !stop.load(Ordering::Acquire) {
-                            std::thread::sleep(std::time::Duration::from_millis(20 + 7 * n));
-                            // The next is open before this one goes, so there is never none.
-                            let next = open();
-                            ended += usize::from(held.get(id(1)).is_err());
-                            held = next;
-                        }
-                        ended
-                    })
-                })
-                .collect();
-            let system = s.spawn(|| {
-                while !stop.load(Ordering::Acquire) {
-                    let r = readers.reader(None, &budget(ng_model::Caller::System)).unwrap();
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                    r.get(id(1)).expect("the system's reader goes on");
-                }
-            });
-            for _ in 0..150 {
-                db.conn.execute("UPDATE meta SET membership = randomblob(4194304)", []).unwrap();
-                db.after_commit().unwrap();
-                most = most.max(db.wal_view().read().log);
-            }
-            stop.store(true, Ordering::Release);
-            ended = tenants.into_iter().map(|t| t.join().unwrap()).sum();
-            system.join().unwrap();
-        });
-        assert!(most < start::HOLDS_END, "the write-ahead log reached {most} bytes");
-        assert!(ended > 0, "no tenant's reader held the log, so this showed nothing");
-        cp.stop();
+        let readers = Readers::open(&path, 2, &db.wal_view()).unwrap();
+        let open = |caller| readers.reader(None, &ng_model::Budget { caller, millis: 600_000 }).unwrap();
+        let tenant = || open(ng_model::Caller::Tenant(id(9)));
+        let (mut most, mut ended, mut held) = (0, 0, tenant());
+        for _ in 0..150 {
+            db.conn.execute("UPDATE meta SET membership = randomblob(4194304)", []).unwrap();
+            let next = tenant();
+            ended += usize::from(held.get(id(1)).is_err());
+            held = next;
+            let system = open(ng_model::Caller::System);
+            db.after_commit().unwrap();
+            system.get(id(1)).expect("the system's reader goes on");
+            most = most.max(db.wal_view().read().log);
+        }
+        assert!((start::TENANTS_END..start::HOLDS_END).contains(&most), "the write-ahead log reached {most} bytes");
+        assert!(ended > 0 && db.wal_view().read().restarts > 0, "{ended} readers ended");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

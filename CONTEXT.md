@@ -62,6 +62,10 @@ _Avoid_: Watch, informer, dependencies, permissions
 What invoked a controller for one object: a change to a declared read at a log index, a report that changed an observation it read or went stale, a due time that passed, the start of the control plane, a reset of its change feed, or the audit scan. Every decision of a controller on the runtime records its trigger.
 _Avoid_: Event, edge, resync, evaluation
 
+**Wait**:
+A controller's answer that there is nothing to do yet, which names what ends it: a due time, a node that is heard or no longer is, a node that has applied what the store asked of it at an index, a change of a row, or room of a stated size on some node. The first to come ends it, and nothing else but a change to what the controller declares.
+_Avoid_: Requeue, blocked, retry, subscription
+
 **Due time**:
 A time at which a controller looks at an object again, such as the end of a restart's backoff, a progress deadline or a certificate's renewal. It takes one of four forms: a field of a decision, an entry's running time plus a declared duration, a record's last entry plus whole periods, or a time computed from a report. The first three are recorded in the store; the last is computed again from the next report or at a start. A check of an outside system on a declared period is a due time counted from the object's last entry.
 _Avoid_: Timer, requeue, resync period, timeout
@@ -255,7 +259,7 @@ A waiting line of jobs that the scheduler admits as capacity allows.
 _Avoid_: Queue on its own, which also means a message queue
 
 **Instance**:
-One running copy of a workload. It keeps its identity when it moves to another node.
+One running copy of a workload. It keeps its identity when it moves to another node. Its name is its workload's, `/0-` and the end of the workload's identity, so that of a workload made again under its name meets no other.
 _Avoid_: Pod, replica, task
 
 **Container**:

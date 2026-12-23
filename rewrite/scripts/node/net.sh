@@ -20,7 +20,8 @@
 #      that opens connections without end, its program killed; the agent replaced, in 6;
 #   4. names: declared, not declared, private, of many addresses, one asked for without end;
 #   5. a taken gVisor process: false sources, what passes without a connection, false neighbors, and
-#      connections without end, also of a tenant of 16 executions; the socket that a taken resolver has;
+#      connections without end, also of a tenant of 16 executions, to many destinations and to one; the
+#      socket that a taken resolver has;
 #   6. the resolver killed, and the agent, in every tool that it changes the machine with; the resolver and
 #      the gateway's program killed in turn, under requests; another name server on the resolver's port;
 #   7. rules that fail to load;
@@ -28,7 +29,7 @@
 #      forwarded; an answer that has run out;
 #   9. nothing is left, and the machine's settings are as before.
 #
-# Ends NET PASS or NET FAIL. The breaks: the source check taken out of the rules; and who may call taken
-# out for what is relayed.
+# Ends NET PASS or NET FAIL. The breaks: a tenant's part of the ports toward one destination
+# taken out of the rules; the source check taken out; and who may call taken out for what is relayed.
 set -euo pipefail
 exec python3 -I "$(cd "$(dirname "$0")" && pwd)/agent/net.py" "$@"

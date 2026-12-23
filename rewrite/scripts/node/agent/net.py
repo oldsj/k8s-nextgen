@@ -11,6 +11,9 @@ PREFIX, NODE = "fd00:6e67:b5", "fd00:6e67:b5::1"
 # one that nobody announces.
 OUTSIDE, HOME, BESIDE, HOME6 = "outside-of-ng", "192.0.2.10", "192.0.2.1", "2001:db8:77::10"
 PUBLIC, FIRST, THEN = "11.22.33.44", "11.22.33.45", "11.22.33.46"
+WIDE = "11.22.41."
+# The machine outside answers no first packet with this window: its connection stays open for the kernel.
+MUTE = 4321
 OPEN, CONTROL, DNS, RELAY = 27805, 9000, "127.0.0.77", 1021
 GATEWAY_USER, RESOLVER_USER, FETCHER_USER = FIRST_USER - 100, FIRST_USER - 50, FIRST_USER - 99
 AT_ONCE = 250  # ms, with a machine that does much else
@@ -37,6 +40,10 @@ class World:
         ip("-n", OUTSIDE, "link", "set", "eth0", "up")
         for a in (PUBLIC, FIRST, THEN):
             ip("route", "add", a + "/32", "via", HOME)
+        ip("netns", "exec", OUTSIDE, "nft", f"add table inet mute; add chain inet mute in {{ type filter hook input priority 0; }}; add rule inet mute in tcp window {MUTE} drop")
+        # It has all of these addresses.
+        ip("-n", OUTSIDE, "route", "add", "local", WIDE + "0/24", "dev", "lo")
+        ip("route", "add", WIDE + "0/24", "via", HOME)
         # It knows the way to the node's instances, as any machine of the same network may.
         ip("-n", OUTSIDE, "route", "add", "198.18.128.0/17", "via", BESIDE)
         ip("-n", OUTSIDE, "route", "add", PREFIX + "::/48", "via", "2001:db8:77::1")
@@ -148,11 +155,11 @@ def checksum(data):
     return ~total & 0xffff
 
 
-def packet(source, to, sport, dport):
+def packet(source, to, sport, dport, window=65535):
     """The first packet of a connection, as a taken gVisor process can write any."""
     six = ":" in to
     pack = lambda a: socket.inet_pton(socket.AF_INET6 if six else socket.AF_INET, a)
-    tcp = struct.pack(">2H2I2B3H", sport, dport, 7, 0, 5 << 4, 2, 65535, 0, 0)
+    tcp = struct.pack(">2H2I2B3H", sport, dport, 7, 0, 5 << 4, 2, window, 0, 0)
     pseudo = pack(source) + pack(to) + (struct.pack(">2I", 20, 6) if six else struct.pack(">2H", 6, 20))
     tcp = tcp[:16] + struct.pack(">H", checksum(pseudo + tcp)) + tcp[18:]
     if six:
@@ -174,13 +181,18 @@ def icmp(source, to, kind, code, rest):
 
 
 SEND = """
-import json, socket, sys
+import json, socket, sys, time
 s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
 s.bind(("eth0", 0))
-to, all_, times = json.load(sys.stdin)
+to, all_, times, pause = json.load(sys.stdin)
+until = time.monotonic() + 60  # with no port left the kernel looks long for one, for each packet
 for n in range(times):
     for kind, data in all_:
+        if time.monotonic() > until:
+            sys.exit()
         s.send(bytes.fromhex(to) + s.getsockname()[4] + kind.to_bytes(2, "big") + bytes.fromhex(data))
+        if pause:
+            time.sleep(pause)
 """
 HEAR = """
 import socket, sys
@@ -198,10 +210,10 @@ def link_of(execution):
     return socket.if_indextoname(int(shown.split("eth0@if")[1].split(":")[0]))
 
 
-def send(execution, packets, times=1):
+def send(execution, packets, times=1, pause=0):
     """Puts packets on an execution's link from its own side, past gVisor."""
     mac = read(f"/sys/class/net/{link_of(execution)}/address").strip()
-    done = run("ip", "netns", "exec", "ng-" + execution, "python3", "-Ic", SEND, input=json.dumps([mac.replace(":", ""), [(k, d.hex()) for k, d in packets], times]))
+    done = run("ip", "netns", "exec", "ng-" + execution, "python3", "-Ic", SEND, input=json.dumps([mac.replace(":", ""), [(k, d.hex()) for k, d in packets], times, pause]))
     if done.returncode:
         sys.exit(f"no packet was sent: {done.stderr}")
 
@@ -284,12 +296,12 @@ def main():
     ok = Checks("NET")
     if left():
         sys.exit(f"this machine has a node, or what is left of one: {left()}")
-    # The parts are of the kernel's table, whose size differs between machines, and this script opens a
-    # fixed number of connections: no more room than it can fill a tenant's part of.
+    # The parts are of the kernel's table, whose size differs between machines. With this one a tenant's
+    # part is more than all the ports toward one destination, and this script can still fill it.
     room = read(ROOM).strip()
-    if int(room) > 262144:
-        atexit.register(lambda: write(ROOM, room))
-        write(ROOM, "262144")
+    atexit.register(lambda: write(ROOM, room))
+    write(ROOM, "262144")
+    earlier = set(tracked())  # what the machine follows of what it did before
     world = World()
     always = lambda *addresses, ttl=3, alias=None: lambda _: (ttl, addresses, alias)
     world.names |= {
@@ -533,7 +545,7 @@ def main():
     got = one.ask("loop ends", **{"as": "relay"})["it"]
     ok.is_so(f"its program is killed: those open end, and those that come wait for the next: {got}", got.get("old sees 198.18.255.254", 0) > 20 and sum(got.values()) - got["old sees 198.18.255.254"] <= 1
              and read(f"{SLICE}/edge/cgroup.procs").split() not in ([], edge), got)
-    long = [s for s, state in tracked().values() if state in (7, 8) and s > 10]
+    long = [s for port, (s, state) in tracked().items() if state in (7, 8) and s > 10 and port not in earlier]
     ok.is_so(f"of what is over, {len(long)} are followed for longer than 10 s, beside the {churn} that were opened", len(long) < churn // 3, len(long))
     one.ask("hold", **{"as": "relayed", "to": to_old})
     ended = node.ready("old")
@@ -650,7 +662,7 @@ def main():
     # First packets without end, to where it may connect: the kernel's table has room for the others.
     size = int(read(ROOM))
     start = int(read("/proc/sys/net/netfilter/nf_conntrack_count"))
-    many = [packet(pool["two"], PUBLIC, port, 8000) for port in range(20000, 60000)]
+    many = [packet(pool["two"], f"{WIDE}{port % 16}", port, 8000) for port in range(20000, 60000)]
     most = 0
     flood = threading.Thread(target=send, args=(node.ready("two"), many, 25))
     flood.start()
@@ -660,7 +672,7 @@ def main():
     ok.is_so(f"of 1,000,000 first packets that one sends, at most {most} connections are followed at a time, of the {size} there is room for", size // 32 < most < size // 5, most)
     ok.is_so("and another connects as before", says(one, to_two).startswith("two") and says(one, to_home).startswith("outside"))
     time.sleep(1)
-    over = [s for p, (s, state) in tracked().items() if state in (7, 8) and p in range(20000, 32768)]
+    over = [s for p, (s, state) in tracked().items() if state in (7, 8) and p in range(20000, 32768) and p not in earlier]
     ok.is_so(f"{len(over)} that are over are still followed, none for longer than 10 s", over and max(over) <= 10, sorted(over)[-20:])
 
     node.set()
@@ -670,17 +682,34 @@ def main():
         node.put(n, image, ["/bin/sh", "-c", "exec sleep 1000000"], tenant="9d" * 16, memory=32 << 20, outside=[internet])
     node.set()
     from_ = dict(zip(greedy, ready(*greedy)))
-    source = lambda e: next(w for w in run("ip", "-4", "route", "show", "table", "all", "dev", link_of(e)).stdout.split() if w.startswith("198.18.") and w != "198.18.255.254")
-    floods = [threading.Thread(target=send, args=(e, [packet(source(e), PUBLIC, port, 8000) for port in range(20000, 28000)], 25)) for e in from_.values()]
-    start, most, took = int(read("/proc/sys/net/netfilter/nf_conntrack_count")), 0, []
-    [f.start() for f in floods]
-    while any(f.is_alive() for f in floods):
-        most = max(most, int(read("/proc/sys/net/netfilter/nf_conntrack_count")) - start)
-        if most > size // 5:
-            got = one.ask("try", what={"two": to_two, "outside": to_home})
-            took.append((got["two"][0].startswith("two") and got["outside"][0].startswith("outside"), max(ms for _, ms in got.values())))
-        time.sleep(0.05)
-    ok.is_so(f"16 executions of one tenant, whose own parts are the whole table, hold {most} of {size} together", size // 5 < most < size * 3 // 10, most)
+    sources = {e: next(w for w in run("ip", "-4", "route", "show", "table", "all", "dev", link_of(e)).stdout.split() if w.startswith("198.18.") and w != "198.18.255.254") for e in from_.values()}
+    followed = lambda: int(read("/proc/sys/net/netfilter/nf_conntrack_count"))
+
+    def flooded(to, enough, tries, window=65535, times=25, each=8000, pause=0):
+        """All of them open connections to these addresses. The most that are followed, and once that is
+        `enough`, what comes of these tries of others meanwhile, each with its time."""
+        floods = [threading.Thread(target=send, args=(e, [packet(source, to[port % len(to)], port, 8000, window) for port in range(20000, 20000 + each)], times, pause)) for e, source in sources.items()]
+        start, most, took = followed(), 0, []
+        [f.start() for f in floods]
+        while any(f.is_alive() for f in floods):
+            most = max(most, followed() - start)
+            if most > enough:
+                got = [who.ask("try", what={"it": where})["it"] for who, where, _ in tries]
+                took.append((all(said.startswith(name) for (said, _), (*_, name) in zip(got, tries)), max(ms for _, ms in got)))
+            time.sleep(0.05)
+        return most, took
+
+    # `two` is another tenant's, and asks for the same address and port. What is over makes room for it, so
+    # theirs stay open: each is begun once, since one that is refused a second time is over. They come over
+    # 30 s, for a tenant begins half of what it may have open at once, and the rest in ten; and slowly, since
+    # a machine of two processors that is flooded faster lets a tenant begin less than its part.
+    time.sleep(11)  # what is over of the flood before is followed no more, and is not in the count
+    most, took = flooded([PUBLIC], 7000, [(two, [PUBLIC, 8000, 1], "outside")], MUTE, 1, 10000, 0.003)
+    ok.is_so(f"16 executions of one tenant hold {most} of the 64512 ports toward one destination", 7000 < most <= 64512 // 4, most)
+    ok.is_so(f"and another tenant's new connection to it opens each of {len(took)} times meanwhile, in {max((ms for _, ms in took), default=0)} ms at most", took and all(good for good, _ in took), collections.Counter(good for good, _ in took))
+    time.sleep(11)  # what a tenant may begin at once comes back whole in 10 s
+    most, took = flooded([f"{WIDE}{n}" for n in range(16)], size // 12, [(one, to_two, "two"), (one, to_home, "outside")])
+    ok.is_so(f"16 executions of one tenant, whose own parts are the whole table, hold {most} of {size} together", size // 12 < most <= size // 4, most)
     ok.is_so(f"and another tenant's new connection opens each of {len(took)} times meanwhile, in {max((ms for _, ms in took), default=0)} ms at most", took and all(good for good, _ in took), took)
     node.drop(*greedy)
     node.set()

@@ -7,7 +7,8 @@
 //! ng-standin ADDRESS:PORT JOIN FILES
 //! ```
 //!
-//! It writes the join file JOIN, listens, and serves each file in FILES to the agent under its
+//! It writes the join file JOIN, and its key beside it: one that finds a key there is the same
+//! control plane, to which a node may come back. It listens, and serves each file in FILES to the agent under its
 //! name, a SHA-256, whatever the bytes are. Its standard input has one [`Order`] a line and its
 //! output one [`Said`]. It ends with its input.
 #![forbid(unsafe_code)]
@@ -232,7 +233,12 @@ fn obey(standin: &Standin) {
 fn main() -> Done<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [listen, join, files] = args.as_slice() else { return Err("usage: ng-standin ADDRESS:PORT JOIN FILES".into()) };
-    let key: String = random::<32>()?.iter().map(|b| format!("{b:02x}")).collect();
+    let kept = format!("{join}.key");
+    let key = match std::fs::read_to_string(&kept) {
+        Ok(key) => key,
+        Err(_) => random::<32>()?.iter().map(|b| format!("{b:02x}")).collect(),
+    };
+    std::fs::write(&kept, &key)?;
     let authority = Arc::new(Authority::new(&RootKey::parse(&key)?)?);
     let file = Join {
         server: listen.clone(),

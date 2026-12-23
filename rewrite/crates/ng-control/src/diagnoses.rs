@@ -48,9 +48,14 @@ fn digest(h: &Hash) -> String {
 
 /// The code of a start that failed, and its facts. Of what a node has free nothing is said: the
 /// others on it make that figure.
-fn failed(w: &Seen, node: &str, fault: &Fault) -> Said {
+fn failed(v: &View<'_>, node: &str, fault: &Fault) -> Said {
+    let w = v.object();
     let image = |reason: &str, more: Facts| ("R0101", [("image", w.text("image").to_owned()), ("reason", reason.to_owned())].into_iter().chain(more).collect::<Facts>());
     let start = |reason: &str, more: Facts| ("R0109", [("reason", reason.to_owned())].into_iter().chain(more).collect::<Facts>());
+    let volume = |reason: &str, id: Id, more: Facts| {
+        let name = v.all("volume").iter().find(|x| x.id == id).map_or_else(|| id_text(id), |x| x.name.clone());
+        ("R0112", [("reason", reason.to_owned()), ("volume", name), ("node", node.to_owned())].into_iter().chain(more).collect::<Facts>())
+    };
     let none = Vec::new;
     let (code, mut facts) = match &fault.reason {
         Reason::ImageNotFound => image("not-found", none()),
@@ -61,15 +66,17 @@ fn failed(w: &Seen, node: &str, fault: &Fault) -> Said {
         Reason::NoRoom { of, need, free: _ } => {
             let of = match of {
                 Room::Memory => "no-room-in-memory",
-                Room::VolumeGroup => "no-room-for-volumes",
                 Room::Disk => "no-room-on-disk",
             };
             start(of, vec![("need", need.to_string())])
         }
         Reason::UserRange { uid } => start("user-past-range", vec![("uid", uid.to_string())]),
         Reason::UserUnknown => start("user-not-in-image", none()),
-        Reason::VolumeMissing { .. } => start("volume-missing", none()),
-        Reason::VolumeForeign { .. } => start("volume-is-another", none()),
+        Reason::VolumeMissing { volume: id } => volume("missing", *id, none()),
+        Reason::VolumeForeign { volume: id } => volume("foreign", *id, none()),
+        Reason::VolumeNoRoom { volume: id, need, free: _ } => volume("no-room", *id, vec![("size", need.to_string())]),
+        Reason::VolumeHeld { volume: id } => volume("held", *id, none()),
+        Reason::VolumeFailed { volume: id } => volume("failed", *id, none()),
         Reason::SecretMissing { .. } => start("secret-missing", none()),
         Reason::FileDigest { path } => ("R0114", vec![("path", path.clone()), ("node", node.to_owned()), ("reason", "other-digest".to_owned())]),
         Reason::PathToPeer { .. } => start("no-path-to-a-node", none()),
@@ -90,7 +97,7 @@ fn said(v: &View<'_>, i: &Seen, now: Now) -> Said {
     let Some(e) = execution(v, i) else { return Said::Nothing };
     let ago = |ms: u64| now.running.saturating_sub(i64::try_from(ms).unwrap_or(i64::MAX));
     match &e.phase {
-        Doing::Failed(fault) => failed(v.object(), i.text("node"), fault),
+        Doing::Failed(fault) => failed(v, i.text("node"), fault),
         Doing::Running { readiness, memory } => {
             let kept = v.said(i.id).and_then(|s| s.kept.get(&e.id));
             let (ready, ports) = match readiness {

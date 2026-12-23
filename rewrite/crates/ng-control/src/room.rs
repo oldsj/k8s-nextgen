@@ -34,7 +34,12 @@ pub(crate) struct Taken {
     memory: i64,
     /// The volume that is fixed there, and its size.
     volume: Option<(Id, i64)>,
+    /// Of a volume that is set aside there: its place among those that go before their time.
+    aside: Option<Turn>,
 }
+
+/// What is being removed comes before all that is not, and then what was set aside first.
+type Turn = (bool, i64);
 
 /// What a node may still be given.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -104,9 +109,10 @@ impl Moved {
             "volume" => Moved::Size(r.id, r.int("size")),
             "volume_node" => {
                 let volume = r.target.map(|id| look.object(id)).transpose()?.flatten().map(|x| (x.id, x.int("size")));
-                Moved::Taken(r.id, live.then(|| Taken { node: r.text("node").to_owned(), memory: 0, volume }))
+                let aside = matches!(r.text("state"), "aside" | "removing").then(|| (r.text("state") == "aside", r.int("due_ms")));
+                Moved::Taken(r.id, live.then(|| Taken { node: r.text("node").to_owned(), memory: 0, volume, aside }))
             }
-            _ => Moved::Taken(r.id, live.then(|| Taken { node: r.text("node").to_owned(), memory: charge(&r), volume: None })),
+            _ => Moved::Taken(r.id, live.then(|| Taken { node: r.text("node").to_owned(), memory: charge(&r), volume: None, aside: None })),
         }))
     }
 }
@@ -140,6 +146,12 @@ impl Room {
         let (memory, volumes) = self.sums.get(name).copied().unwrap_or_default();
         let volumes = f.group.map_or(0, |(used, free)| group_free(used, free, volumes));
         (Given { memory: free(f.offered, f.kept, tenths, memory), volumes }, &f.delivers)
+    }
+
+    /// The row of the volume that goes first of those set aside on a node.
+    pub fn first_aside(&self, node: &str) -> Option<Id> {
+        let aside = self.taken.iter().filter(|(_, t)| t.node == node).filter_map(|(id, t)| Some((t.aside?, *id)));
+        aside.min().map(|(_, id)| id)
     }
 
     /// The live node with a name.

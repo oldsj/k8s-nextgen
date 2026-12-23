@@ -1,7 +1,7 @@
 //! Where one execution is on the machine, and what can be read there.
 
 use crate::group;
-use crate::{Aside, Dirs, EndRecord, Execution, Found, Limits, Machine, Started, UserRange, hex};
+use crate::{Aside, Dirs, EndRecord, Execution, Found, Limits, Machine, Started, UserRange, Whose, hex};
 use ng_model::{Hash, Id};
 use ng_nodeproto::v1::{ExecId, Exit, Instance, OutputFrom};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -59,10 +59,10 @@ impl Record {
         Ok((record, range))
     }
 
-    /// Whose execution it is and its range, from a record of any form that has them as this one does.
-    fn whose(text: &[u8]) -> Option<(Id, u64, UserRange)> {
+    /// Whose execution it is and what it had, from a record of any form that has them as this one does.
+    fn whose(text: &[u8]) -> Option<Whose> {
         #[derive(Deserialize)]
-        struct Whose {
+        struct Known {
             asked: Asked,
             slot: u32,
         }
@@ -70,9 +70,15 @@ impl Record {
         struct Asked {
             id: Id,
             generation: u64,
+            mounts: Vec<At>,
         }
-        let Whose { asked, slot } = serde_json::from_slice(text).ok()?;
-        Some((asked.id, asked.generation, UserRange::at(slot)?))
+        #[derive(Deserialize)]
+        struct At {
+            volume: Id,
+        }
+        let Known { asked, slot } = serde_json::from_slice(text).ok()?;
+        let volumes = asked.mounts.into_iter().map(|m| m.volume).collect();
+        Some(Whose { instance: asked.id, generation: asked.generation, range: UserRange::at(slot)?, volumes })
     }
 }
 

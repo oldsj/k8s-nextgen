@@ -18,6 +18,8 @@ pub struct Times {
     pub silent_after: i64,
     /// How long after its last child was ended for memory a workload has that problem.
     pub child_oom: i64,
+    /// How long the node of a deleted volume keeps its data.
+    pub aside: i64,
     /// After this long a workload's diagnoses may change once more.
     pub damp_refill: i64,
     shorter: i64,
@@ -35,6 +37,7 @@ impl Times {
             progress_deadline: of(600_000),
             silent_after: of(30_000),
             child_oom: of(600_000),
+            aside: of(7 * 86_400_000),
             damp_refill: of(100_000),
             shorter: n,
         }

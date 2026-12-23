@@ -1,0 +1,27 @@
+{
+  "case": "volume-class-not-built-refused",
+  "invariant": "A volume of a class that this release does not build is refused R0301, in a plan too, and nothing beside it is written: it is never made as another class. A pinned one is taken.",
+  "tags": ["core"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/plan", "save": "plan", "outcome": "refused", "codes": ["R0301"], "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "volume", "name": "media", "fields": {"class": "shared", "size": "64Mi"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "volume", "name": "data", "fields": {"class": "portable", "size": "64Mi"}},
+    {"op": "put", "kind": "workload", "name": "db", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+  "after": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "64Mi"}}]}}}],
+  "expect": {
+    "outcome": "refused",
+    "status": 409,
+    "codes": ["R0301"],
+    "objects": [
+      {"tenant": "{t:a}", "kind": "volume", "name": "data", "exists": false},
+      {"tenant": "{t:a}", "kind": "workload", "name": "db", "exists": false}],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}],
+    "figures": [
+      {"figure": "plan.rejections", "contains": {"code": "R0301", "object": "media", "field": "class"}},
+      {"figure": "test.rejections", "contains": {"code": "R0301", "object": "data", "field": "class"}}]
+  }
+}

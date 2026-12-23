@@ -32,3 +32,6 @@ tokio.workspace = true
 break-adopt = []
 # B8's break on the node: an image that is here starts for whoever names it.
 break-right = []
+# B9's two, in ng-volume.
+break-label = ["ng-volume/break-label"]
+break-witness = ["ng-volume/break-witness"]

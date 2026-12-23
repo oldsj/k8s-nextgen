@@ -505,6 +505,19 @@ impl<'a> Look<'a> {
         Ok(self.find(row.tenant, row.kind, name)?.map(|r| r.id))
     }
 
+    /// A tenant's path from the root, `root/home`, whatever its state.
+    pub fn path(&self, tenant: Id) -> Result<String, String> {
+        let (mut names, mut at) = (Vec::new(), tenant);
+        while at != self.root {
+            let t = self.get(at)?.ok_or("a tenant above is missing")?;
+            names.push(t.name);
+            at = t.tenant;
+        }
+        names.push("root".to_owned());
+        names.reverse();
+        Ok(names.join("/"))
+    }
+
     /// Whether a tenant and all those above it are there. In one that is not, nothing is written.
     pub(crate) fn lives(&self, tenant: Id) -> Result<bool, String> {
         let mut at = tenant;

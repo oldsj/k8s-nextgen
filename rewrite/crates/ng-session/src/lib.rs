@@ -21,7 +21,7 @@ use ng_crypto::{Exporter, JoinKey};
 use ng_model::Id;
 use ng_nodeproto::bounded::{AuthorityPin, Name};
 use ng_nodeproto::frame::{Decoder, Frame, MAX_UNPROVEN, decode, encode};
-use ng_nodeproto::v1::{EnrollToken, ExecId, Fault, Join, Opening, OutputFrom, SessionNo};
+use ng_nodeproto::v1::{EnrollToken, ExecId, Facts, Fault, Join, Opening, OutputFrom, SessionNo};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -113,6 +113,8 @@ pub struct Session<S> {
     seat: Seat,
     stream: S,
     name: Name,
+    /// What its hello said of itself.
+    facts: Facts,
     over: Arc<Notify>,
 }
 
@@ -175,8 +177,8 @@ impl Sessions {
     pub async fn open<S: Wire>(&self, mut stream: S, exporter: &Exporter) -> Option<Session<S>> {
         let hello = Self::first(&mut stream).await.ok()?;
         match self.admit(&hello, exporter).await {
-            Ok(Admitted { seat, name, over, welcome }) => match send(&mut stream, &Opening::Welcome(welcome)).await {
-                Ok(()) => Some(Session { seat, stream, name, over }),
+            Ok(Admitted { seat, name, facts, over, welcome }) => match send(&mut stream, &Opening::Welcome(welcome)).await {
+                Ok(()) => Some(Session { seat, stream, name, facts, over }),
                 Err(e) => {
                     eprintln!("ngd: the welcome of node {name}: {e}");
                     None

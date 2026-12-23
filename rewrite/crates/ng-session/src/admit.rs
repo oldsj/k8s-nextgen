@@ -36,6 +36,8 @@ struct Known {
 pub(crate) struct Admitted {
     pub seat: Seat,
     pub name: Name,
+    /// What its hello said of itself.
+    pub facts: Facts,
     pub welcome: Welcome,
     pub over: Arc<Notify>,
 }
@@ -92,7 +94,7 @@ impl Sessions {
             expires_ms: millis(EXPIRES),
             bulk_key: BulkKey::new(bulk_key.to_vec()).ok_or(AGAIN)?,
         };
-        Ok(Admitted { seat, name: body.node, welcome, over })
+        Ok(Admitted { seat, name: body.node, facts: body.facts, welcome, over })
     }
 
     async fn known(&self, body: &HelloBody) -> Result<Known, Refusal> {

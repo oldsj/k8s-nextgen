@@ -409,11 +409,22 @@ wire! {
 }
 
 wire! {
+    /// What the node knows of a volume's data. A report has a line for each volume that the set
+    /// names, and for each that is here with this cluster's label. No line, like no item, says
+    /// nothing: only `Gone` says that the data is not here any more.
     pub enum VolumePhase {
+        /// Nothing can be said yet: its volume group is not here, as after a boot, or the node is
+        /// not done with what the set asks for.
+        NotReady,
+        /// Its data is here.
         Made,
+        /// And an instance has it.
         Mounted,
-        /// Deleted, and kept for a while.
+        /// Set aside, with all it holds.
         Aside,
+        /// Its volume group is here, and nothing of the volume is in it. Only of one that is asked
+        /// for as `Aside` or `Gone`: one that should be here is `VolumeMissing`.
+        Gone,
         Failed(Fault),
     }
 }
@@ -467,9 +478,19 @@ wire! {
         UserRange { uid: u32 },
         /// A name the image does not hold.
         UserUnknown,
+        /// It was made here, and is not here.
         VolumeMissing { volume: Id },
-        /// What is there under the volume's name is not the volume.
+        /// What is there under the volume's name is not the volume, or is another store's volume of
+        /// that name. Nothing is made beside it.
         VolumeForeign { volume: Id },
+        /// The volume group has not that much free, so it was not made.
+        VolumeNoRoom { volume: Id, need: u64, free: u64 },
+        /// Something still has it open: what cannot be given back of an execution that is over. No
+        /// other gets it until that has gone. A restart of the machine ends it.
+        VolumeHeld { volume: Id },
+        /// Its file system has recorded an error or cannot be mounted. Nothing repairs it unasked,
+        /// since a repair can throw data away.
+        VolumeFailed { volume: Id },
         SecretMissing { secret: Id, version: u64 },
         /// The declared file at this path inside the instance has other bytes than declared.
         FileDigest { path: String },
@@ -497,7 +518,6 @@ wire! {
     #[derive(Copy, PartialEq, Eq)]
     pub enum Room {
         Memory,
-        VolumeGroup,
         Disk,
     }
 }
@@ -813,13 +833,32 @@ wire! {
 }
 
 wire! {
+    /// A volume that is, or was, fixed on this node. Of one that no item names, nothing is asked:
+    /// what is here of it stays as it is.
     pub struct Volume {
         pub id: Id,
+        /// Its tenant's path and its name, `root/home/db`, for its label on the node: by that a store
+        /// that starts anew knows it, and a person.
+        pub name: String,
         pub class: VolumeClass,
         pub bytes: u64,
         /// This node has reported the volume made. If its data is not there, that is
         /// `VolumeMissing`, and the node makes no empty one in its place.
         pub existing: bool,
+        pub want: Want,
+    }
+}
+
+wire! {
+    /// What the store asks of a volume's data.
+    #[derive(Copy, PartialEq, Eq)]
+    pub enum Want {
+        /// Ready for an instance: made if it never was, and taken back if it was set aside.
+        Here,
+        /// The volume is deleted: set aside, with all it holds.
+        Aside,
+        /// The time of what was set aside is over: removed. Nothing but a copy that was set aside is.
+        Gone,
     }
 }
 

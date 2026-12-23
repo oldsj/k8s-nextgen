@@ -73,12 +73,14 @@ fn faults() -> Vec<Fault> {
         Reason::ImageForm { what: ImageForm::Platform },
         Reason::ImageForm { what: ImageForm::Size },
         Reason::NoRoom { of: Room::Memory, need: 9, free: 8 },
-        Reason::NoRoom { of: Room::VolumeGroup, need: 9, free: 8 },
+        Reason::VolumeNoRoom { volume: id(3), need: 9, free: 8 },
         Reason::NoRoom { of: Room::Disk, need: 9, free: 8 },
         Reason::UserRange { uid: 70000 },
         Reason::UserUnknown,
         Reason::VolumeMissing { volume: id(5) },
         Reason::VolumeForeign { volume: id(5) },
+        Reason::VolumeHeld { volume: id(5) },
+        Reason::VolumeFailed { volume: id(5) },
         Reason::SecretMissing { secret: id(6), version: 2 },
         Reason::FileDigest { path: "/etc/app.conf".into() },
         Reason::PathToPeer { node: id(7) },
@@ -169,7 +171,7 @@ fn to_control() -> Vec<ToControl> {
         state(22, Phase::Ended),
     ];
     executions.extend(faults().into_iter().map(|f| state(30, Phase::Failed(f))));
-    let volumes = [VolumePhase::Made, VolumePhase::Mounted, VolumePhase::Aside, VolumePhase::Failed(Fault::not_built())];
+    let volumes = [VolumePhase::NotReady, VolumePhase::Made, VolumePhase::Mounted, VolumePhase::Aside, VolumePhase::Gone, VolumePhase::Failed(Fault::not_built())];
     let gateways = [GatewayPhase::Serving, GatewayPhase::Failed(Fault::not_built())];
     let ends = [Exit::Code(0), Exit::Signal(9), Exit::Lost].map(|exit| end(exit, b"bye\n", 0));
     vec![
@@ -257,6 +259,7 @@ pub fn items() -> Vec<Item> {
         Item::Call(Call { caller: id(11), callee: id(callee), name: name.parse().expect("a host"), ports: vec![port(5432)], at })
     };
     let user = |n| UpTo::new(n).expect("in bounds");
+    let volume = |n, existing, want| Item::Volume(Volume { id: id(n), name: "root/home/db".into(), class: VolumeClass::Pinned, bytes: 1 << 30, existing, want });
     let route = |n, who, certificate| {
         Item::Route(Route {
             id: id(n),
@@ -276,7 +279,7 @@ pub fn items() -> Vec<Item> {
             Some(User { uid: user(1000), gid: user(MAX_USER) }),
             Lifecycle::Job,
         )),
-        Item::Volume(Volume { id: id(5), class: VolumeClass::Pinned, bytes: 1 << 30, existing: true }),
+        volume(5, true, Want::Here),
         Item::SecretVersion(SecretVersion {
             secret: id(6),
             version: 2,
@@ -306,6 +309,8 @@ pub fn items() -> Vec<Item> {
         Item::Instance(asks_for_all(plain(27, page(), None, Lifecycle::Service))),
         call(29, "db", vec![Callee { instance: id(30), address: address(30) }]),
         call(31, "later", Vec::new()),
+        volume(27, true, Want::Aside),
+        volume(28, true, Want::Gone),
     ]
 }
 

@@ -6,6 +6,7 @@ use crate::identity::Network;
 use crate::images::Images;
 use crate::reach::{self, Answers, Reaches};
 use crate::secrets::Secrets;
+use crate::volumes::Volumes;
 use crate::wake::Waker;
 use ng_model::{Hash, Id};
 use ng_nodenet::{Attached, NetPlan};
@@ -106,11 +107,12 @@ pub fn attached(exec: ExecId, of: &Instance, range: UserRange, receives: bool) -
 /// The node's address, and the executions with a port that is relayed.
 pub type Relays = Option<(Ipv6Addr, Vec<Relay>)>;
 
-/// What this node keeps for its instances: images, declared files and secrets.
+/// What this node keeps for its instances: images, declared files, secrets and volumes.
 pub struct Stores {
     pub images: Arc<Images>,
     pub bulk: Bulk,
     pub secrets: Secrets,
+    pub volumes: Arc<Volumes>,
 }
 
 pub struct Node {
@@ -263,6 +265,12 @@ impl Node {
         lock(&self.board).looking.is_empty()
     }
 
+    /// Something that a report says and that is not on the board is another than it was.
+    pub fn changed(&self) {
+        lock(&self.board).changed = true;
+        self.link.wake();
+    }
+
     pub fn report_due(&self) -> bool {
         lock(&self.board).changed
     }
@@ -349,6 +357,10 @@ impl Node {
     }
 
     // ---- The network. ----
+
+    pub fn network(&self) -> Option<Network> {
+        lock(&self.net).network
+    }
 
     pub fn set_network(&self, network: Network) -> Result<(), Fault> {
         let mut net = lock(&self.net);
@@ -535,19 +547,27 @@ impl Node {
         lock(&self.ranges).remove(&exec);
     }
 
+    /// Whether every range that an execution has is known, as [`Node::take_range`] needs it.
+    pub fn knows_ranges(&self) -> Result<(), Fault> {
+        known(&lock(&self.ranges))
+    }
+
     /// The first range that no execution has, for this one. No execution starts without it, so none
     /// starts beside one that may be of any instance and have any range.
     pub fn take_range(&self, exec: ExecId) -> Result<UserRange, Fault> {
         let mut held = lock(&self.ranges);
-        if let Some((ExecId(id), _)) = held.iter().find(|(_, slot)| slot.is_none()) {
-            let id: String = id.0.iter().map(|b| format!("{b:02x}")).collect();
-            return Err(Fault::internal(&format!("execution {id} can be neither read nor removed, so its user range and its instance are not known")));
-        }
+        known(&held)?;
         let slot = (0..).find(|s| held.values().all(|h| *h != Some(*s))).unwrap_or(u32::MAX);
         let range = UserRange::at(slot).ok_or_else(|| Fault::internal("every user range is taken"))?;
         held.insert(exec, Some(slot));
         Ok(range)
     }
+}
+
+fn known(ranges: &BTreeMap<ExecId, Option<u32>>) -> Result<(), Fault> {
+    let Some((ExecId(id), _)) = ranges.iter().find(|(_, slot)| slot.is_none()) else { return Ok(()) };
+    let id: String = id.0.iter().map(|b| format!("{b:02x}")).collect();
+    Err(Fault::internal(&format!("execution {id} can be neither read nor removed, so its user range and its instance are not known")))
 }
 
 #[cfg(test)]

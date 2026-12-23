@@ -335,7 +335,7 @@ pub fn start(e: &Execution, d: &Dirs, lock: &File) -> Result<Started, Fault> {
             Life::Over(_) => Err(Fault::internal("this execution was started, and has ended")),
         };
     }
-    possible(e)?;
+    possible(e.user, &e.mounts, &e.secret_env)?;
     at.make(e).map_err(|e| failed("making an execution's folder", &e))?;
     let started = prepare(e, &at, lock).and_then(|()| supervise(&at));
     if started.is_err() {
@@ -351,17 +351,18 @@ pub fn discard(id: ExecId, d: &Dirs) -> Result<(), Fault> {
     Place::of(id, d).discard().map_err(|e| failed("removing an execution", &e))
 }
 
-/// Whether what is asked for can be put in place at all.
-fn possible(e: &Execution) -> Result<(), Fault> {
+/// Whether an execution of this user can be started with these at all. `start` asks it too: a caller
+/// asks before it takes down what runs.
+pub fn possible(user: User, mounts: &[Mount], secret_env: &[SecretField]) -> Result<(), Fault> {
     let owned = |by: User| match [by.uid.get(), by.gid.get()].into_iter().find(|n| *n >= UserRange::SIZE) {
         Some(past) => Err(Fault { reason: Reason::UserRange { uid: past }, detail: None }),
         None => Ok(()),
     };
     let plain = |path: &str| path.split('/').all(|part| !matches!(part, "" | "." | "..")) && !path.contains('\0');
     let no_path = |to: &str| Fault::internal(&format!("{to:?} is no path that something can be put at"));
-    for m in &e.mounts {
+    for m in mounts {
         match m {
-            Mount::Volume { .. } => owned(e.user)?,
+            Mount::Volume { .. } => owned(user)?,
             Mount::Secrets(all) => {
                 for s in all {
                     owned(s.owner)?;
@@ -379,7 +380,7 @@ fn possible(e: &Execution) -> Result<(), Fault> {
             return Err(no_path(m.to()));
         }
     }
-    for v in &e.secret_env {
+    for v in secret_env {
         if v.name.is_empty() || v.name.contains(['=', '\0']) || text(&v.value).is_none() {
             return Err(Fault::internal(&format!("a secret's value cannot be the variable {:?}: it is no text, or has a zero byte", v.name)));
         }
@@ -681,10 +682,19 @@ pub struct Machine {
 #[derive(Clone, Debug)]
 pub struct Aside {
     pub id: ExecId,
-    /// Its instance, its generation and its range. None: its record does not say, so it may be any
-    /// instance's, with any range.
-    pub of: Option<(Id, u64, UserRange)>,
+    /// None: its record does not say, so it may be any instance's, with any range and any volume.
+    pub of: Option<Whose>,
     pub why: String,
+}
+
+/// What a record that this release cannot act on still says.
+#[derive(Clone, Debug)]
+pub struct Whose {
+    pub instance: Id,
+    pub generation: u64,
+    pub range: UserRange,
+    /// The volumes that it had mounted.
+    pub volumes: BTreeSet<Id>,
 }
 
 /// Every execution of this machine: what an agent that starts goes on from. What never ran, or was

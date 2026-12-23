@@ -24,6 +24,10 @@ class Machine:
         self.how = ["run", fresh(), "memory", str(memory), *how]
         self.runs, self.ended, self.ends = {}, {}, []
         self.items, self.volumes, self.version = {}, {}, None
+        # What its disk has of each volume, `Made` or `Aside`. Its group may come late, as after a boot.
+        self.disk, self.late, self.lacks = {}, False, {}
+        # Used and free of its volume group, by what its disk has, once that is another than its hello said.
+        self.room, self.told_room = None, None
         # What was started on a volume that another one had still.
         self.twice, self.away = [], False
         self.token, self.facts, self.count = [], None, {}
@@ -128,15 +132,50 @@ class Machine:
             self.forget()
 
     def forget(self):
+        self.lacks = {i: e for i, e in self.lacks.items() if self.asks(i)}
         asks = lambda e: self.asks(e["instance"]).get("generation") == e["generation"]
         self.ended = {x: e for x, e in self.ended.items() if not e["stored"] or asks(e)}
 
     def asks(self, instance):
         return self.items.get(("Instance", instance), {})
 
+    def mounted(self):
+        return {v for r in self.runs.values() for v in r["mounts"]}
+
+    def keep(self):
+        """Does what is asked of each volume that nothing here has."""
+        for i, v in self.volumes.items():
+            was = self.disk.get(i)
+            if self.late or i in self.mounted():
+                continue
+            if v["want"] == "Here" and (was or not v["existing"]):
+                self.disk[i] = "Made"
+            elif v["want"] == "Aside" and was:
+                self.disk[i] = "Aside"
+            elif v["want"] == "Gone" and was == "Aside":
+                del self.disk[i]
+
+    def phases(self):
+        def phase(i):
+            asked = self.volumes.get(i, {"want": "Here", "existing": False})
+            if self.late:
+                return "NotReady"
+            if i in self.mounted():
+                return "Mounted"
+            missing = {"Failed": {"reason": {"VolumeMissing": {"volume": i}}, "detail": None}} if asked["existing"] else "NotReady"
+            return self.disk.get(i) or (missing if asked["want"] == "Here" else "Gone")
+
+        return {i: phase(i) for i in [*self.volumes, *(i for i in self.disk if i not in self.volumes)]}
+
     def start(self, instance):
         asked, now = self.asks(instance), time.monotonic()
         mounts = {m["volume"] for m in asked["mounts"]}
+        self.lacks.pop(instance, None)
+        phases = self.phases()
+        if lacks := [phases[v] for v in mounts if phases.get(v) not in ("Made", "Mounted") or self.volumes[v]["want"] != "Here"]:
+            if fault := next((p for p in lacks if isinstance(p, dict)), None):
+                self.lacks[instance] = {"id": instance, "instance": instance, "generation": asked["generation"], "phase": fault}
+            return
         self.twice += [asked for r in self.runs.values() if mounts & r["mounts"]]
         self.runs[instance] = {"id": fresh(), "instance": instance, "generation": asked["generation"], "command": asked["command"], "mounts": mounts, "since": now, "ready": None, "stops": float("inf")}
         self.count[instance] = self.count.get(instance, 0) + 1
@@ -156,6 +195,7 @@ class Machine:
     def tick(self):
         """What its processes came to since the last time."""
         now = time.monotonic()
+        self.keep()
         for i, r in list(self.runs.items()):
             does = self.does(r)
             if now >= r["stops"]:
@@ -177,7 +217,7 @@ class Machine:
     def said(self):
         """What a report says beside lengths of time: one is sent when it changes."""
         runs = [(r["id"], r["ready"], r["stops"], json.dumps(self.does(r))) for r in self.runs.values()]
-        return (self.version, runs, list(self.ended), [e["id"] for e in self.ends], list(self.volumes), self.facts)
+        return (self.version, runs, list(self.ended), [e["id"] for e in self.ends], self.phases(), list(self.lacks), self.facts, self.room and self.room(self.disk))
 
     def report(self):
         now = time.monotonic()
@@ -194,16 +234,21 @@ class Machine:
             return {"Running": {"readiness": ready, "memory": {"used": 1, "peak": 1, "killed": does.get("killed", 0)}}}
 
         state = lambda r, for_ms, phase: {"id": r["id"], "instance": r["instance"], "generation": r["generation"], "image": None, "for_ms": for_ms, "phase": phase}
-        executions = [state(r, ms(r["since"]), phase(r)) for r in self.runs.values()] + [state(e, 1, "Ended") for e in self.ended.values()]
+        executions = [state(r, ms(r["since"]), phase(r)) for r in self.runs.values()] + [state(e, 1, "Ended") for e in self.ended.values()] + [state(e, 1, e["phase"]) for e in self.lacks.values()]
         self.seq += 1
-        mounted = {v for r in self.runs.values() for v in r["mounts"]}
-        volumes = [{"volume": i, "phase": "Mounted" if i in mounted else "Made"} for i in self.volumes]
+        volumes = [{"volume": i, "phase": p} for i, p in self.phases().items()]
         facts, self.facts = self.facts, None
+        if self.room and self.told_room != (room := self.room(self.disk)):
+            self.told_room, facts = room, self.says(["Calls", "Volumes"], dict(zip(("used", "free"), room)))
         report = {"Report": {"session": self.session, "seq": self.seq, "applied": self.version, "executions": executions, "volumes": volumes, "gateways": [], "signed_out": [], "facts": facts}}
         ends = [{"Ends": self.ends[:100]}] if self.ends else []
         # A session begins with a report. After that an end may be told before the report that has it.
         for message in [report, *ends] if self.seq == 1 else [*ends, report]:
             self.send(message)
+
+    def says(self, delivers, group=None, disk=0):
+        """The node's facts."""
+        return {"arch": "Amd64", "kernel": "none", "runtime": "none", "classes": ["Sandbox"], "delivers": delivers, "cpus": 4, "memory": {"offered": self.memory * GIB, "kept": GIB}, "group": group, "disk": {"used": disk, "free": 100 * GIB}}
 
     def send(self, message):
         self.process.stdin.write(json.dumps(message, separators=(",", ":")) + "\n")

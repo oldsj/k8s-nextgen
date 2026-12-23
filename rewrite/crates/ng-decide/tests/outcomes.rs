@@ -106,25 +106,59 @@ fn a_budget_holds_a_loop_and_nothing_else() {
 
 #[test]
 fn a_volume_is_what_its_node_says_of_it() {
-    use volumes::{Act, Answer, Said, Until, View};
-    let v = View { name: "data".into(), live: true, node: "one".into(), existing: false, aside: false, said: None, current: true };
-    let of = |f: fn(&mut View)| {
+    use volumes::{Act, Answer, Said, State, Until, View};
+    let v = View {
+        name: "data".into(),
+        live: true,
+        node: "one".into(),
+        existing: true,
+        state: State::Fixed,
+        due_ms: 0,
+        declared: 0,
+        replaced: 0,
+        said: None,
+        scarce: false,
+        first: false,
+    };
+    let times = Times::shorter_by(1);
+    let of = |f: &dyn Fn(&mut View)| {
         let mut v = v.clone();
         f(&mut v);
-        match volumes::decide(&v) {
+        match volumes::decide(&v, 1000, &times) {
             Answer::Do(act, _) => Ok(act),
-            Answer::Wait(until, _) => Err(Some(until)),
-            Answer::Nothing(_) => Err(None),
+            Answer::Wait(until, _) => Err(until),
+            Answer::Nothing(_) => Err(Vec::new()),
         }
     };
-    assert_eq!(of(|_| ()), Err(Some(Until::Node)));
-    assert_eq!(of(|v| v.said = Some(Said::Nothing)), Err(None));
-    assert_eq!(of(|v| v.said = Some(Said::Made)), Ok(Act::Exists));
-    assert_eq!(of(|v| (v.said, v.existing) = (Some(Said::Made), true)), Err(None));
-    assert_eq!(of(|v| (v.live, v.said, v.existing) = (false, Some(Said::Made), true)), Err(None));
-    assert_eq!(of(|v| (v.live, v.said, v.existing) = (false, Some(Said::Aside), true)), Ok(Act::Aside));
-    assert_eq!(of(|v| (v.live, v.said, v.current) = (false, Some(Said::Nothing), false)), Err(Some(Until::Applied)));
-    assert_eq!(of(|v| (v.live, v.said) = (false, Some(Said::Nothing))), Ok(Act::Forget));
-    assert_eq!(of(|v| (v.live, v.aside, v.said) = (false, true, Some(Said::Aside))), Err(None));
-    assert_eq!(of(|v| (v.live, v.aside, v.said) = (false, true, Some(Said::Nothing))), Ok(Act::Forget));
+    let nothing = || Err(Vec::new());
+    assert_eq!(of(&|_| ()), Err(vec![Until::Node]));
+    assert_eq!(of(&|v| (v.said, v.existing) = (Some(Said::Made), false)), Ok(Act::Exists));
+
+    // Whatever the store holds, and whatever the time, silence decides nothing.
+    for state in [State::Fixed, State::Aside, State::Removing, State::Lost] {
+        for (live, existing) in [(true, true), (true, false), (false, true), (false, false)] {
+            let silent = |v: &mut View| (v.live, v.existing, v.state, v.said, v.scarce, v.first, v.declared) = (live, existing, state, Some(Said::Nothing), true, true, 1);
+            assert_eq!(of(&silent), nothing(), "{state:?} {live} {existing}");
+        }
+    }
+
+    // A deleted one: aside for 7 days, or until the group has under a tenth free and it is its turn.
+    let week = 7 * 86_400_000;
+    assert_eq!(of(&|v| (v.live, v.said) = (false, Some(Said::Made))), nothing());
+    assert_eq!(of(&|v| (v.live, v.said) = (false, Some(Said::Aside))), Ok(Act::Aside { due_ms: 1000 + week }));
+    let aside = |due_ms, scarce, first| of(&|v| (v.live, v.state, v.said, v.due_ms, v.scarce, v.first) = (false, State::Aside, Some(Said::Aside), due_ms, scarce, first));
+    assert_eq!(aside(1001, false, true), Err(vec![Until::Time(1001)]));
+    assert_eq!(aside(1000, false, false), Ok(Act::Remove));
+    assert_eq!(aside(1001, true, true), Ok(Act::Remove));
+    assert_eq!(aside(1001, true, false), Err(vec![Until::First, Until::Time(1001)]));
+    assert_eq!(of(&|v| (v.live, v.state, v.said) = (false, State::Aside, Some(Said::Gone))), Ok(Act::Forget));
+    assert_eq!(of(&|v| (v.live, v.state, v.said) = (false, State::Removing, Some(Said::Aside))), nothing());
+    assert_eq!(of(&|v| (v.live, v.state, v.said) = (false, State::Removing, Some(Said::Made))), Ok(Act::Aside { due_ms: 1000 + week }));
+    assert_eq!((volumes::scarce(90, 10), volumes::scarce(91, 9)), (false, true));
+
+    // One that is lost is made anew only once that is acknowledged, and only that once.
+    let lost = |said, declared| of(&|v| (v.state, v.said, v.declared) = (State::Lost, Some(said), declared));
+    assert_eq!(of(&|v| v.said = Some(Said::Missing)), Ok(Act::Lost));
+    assert_eq!((lost(Said::Missing, 0), lost(Said::Missing, 1), lost(Said::Made, 1)), (nothing(), Ok(Act::Anew), Ok(Act::Found)));
+    assert_eq!(of(&|v| (v.said, v.declared) = (Some(Said::Made), 1)), Ok(Act::Found));
 }

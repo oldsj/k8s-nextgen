@@ -10,7 +10,7 @@
 use crate::decide::SAID;
 use crate::ledger::Ledger;
 use crate::shapes::{self, Shapes};
-use crate::{canon, files, quota, registry, secrets};
+use crate::{canon, files, quota, registry, secrets, volumes};
 use ng_authz::{Catalog, MAX_TENANT_DEPTH, Sight, id_text, rev_text};
 use ng_kinds::{CONTROLLER, KIND_KIND, KindDef, Room, Seed, Step, Value, Writer, Written, check_kind, codes, convert_value, display, encode, refs as ref_uses, valid_name};
 use ng_model::{Class, FieldId, Fields, Hash, Id, Obligation, Op, Page, Ref, RefSet, Row, RowOp, State};
@@ -94,7 +94,7 @@ impl Rejection {
 /// A put's values: each field's value, and whether its default filled it.
 pub(crate) type Values = BTreeMap<FieldId, (Value, bool)>;
 
-enum Action {
+pub(crate) enum Action {
     Insert { values: Values },
     Update { cur: Row, values: Values, old: BTreeMap<FieldId, Value>, changed: Vec<FieldId> },
     Unchanged,
@@ -117,13 +117,13 @@ impl Action {
     }
 }
 
-struct Item {
+pub(crate) struct Item {
     kind: String,
-    krow: Row,
-    def: Rc<KindDef>,
-    name: String,
+    pub krow: Row,
+    pub def: Rc<KindDef>,
+    pub name: String,
     id: Id,
-    action: Action,
+    pub action: Action,
     /// What a put leaves on the object of how it was written (ADR 0002).
     written: Written,
     /// For a kind object changed with convert steps: its definition before and after.
@@ -157,10 +157,10 @@ pub(crate) trait Ids {
     fn fresh(&mut self) -> Id;
 }
 
-struct Ctx<'c, 'r> {
-    c: &'c Catalog<'r>,
+pub(crate) struct Ctx<'c, 'r> {
+    pub c: &'c Catalog<'r>,
     seed: &'c Seed,
-    tenant: Id,
+    pub tenant: Id,
     rejections: Vec<Rejection>,
     warnings: Vec<Rejection>,
     /// The older shapes of each kind an input or an object needed them of.
@@ -183,7 +183,7 @@ fn weight(f: &Fields) -> usize {
 }
 
 impl Ctx<'_, '_> {
-    fn reject(&mut self, code: &'static str, kind: &str, object: &str, field: Option<&str>, message: String) {
+    pub fn reject(&mut self, code: &'static str, kind: &str, object: &str, field: Option<&str>, message: String) {
         if self.full() {
             return;
         }
@@ -195,7 +195,7 @@ impl Ctx<'_, '_> {
         self.rejections.len() >= MAX_REJECTIONS
     }
 
-    fn warn(&mut self, code: &'static str, kind: &str, object: &str, field: Option<&str>, message: String) {
+    pub fn warn(&mut self, code: &'static str, kind: &str, object: &str, field: Option<&str>, message: String) {
         let message = clipped(message);
         self.warnings.push(Rejection { code, object: object.to_owned(), kind: kind.to_owned(), field: field.map(str::to_owned), message });
     }
@@ -713,6 +713,7 @@ pub(crate) fn evaluate(
     holding(&mut cx, &items, who.sight)?;
     overcommit(&mut cx, &items);
     alone(&mut cx, &items, &refsets, &deleted)?;
+    volumes::judge(&mut cx, &items)?;
     // Memory quotas and the write budget's tree, over the puts and deletes that pass.
     if cx.rejections.is_empty() {
         limits(&mut cx, &items, ledger, who.sight)?;

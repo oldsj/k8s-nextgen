@@ -1,0 +1,23 @@
+{
+  "case": "volume-size-free-until-made",
+  "invariant": "While no node has made a volume its size may change, and the plan of its delete says nothing of data, since there is none.",
+  "tags": ["core", "adr"],
+  "follows": "ADR 0006: until a node has made a volume, its class and its size may change",
+  "known_failure": "the first build refuses a change of size of every declared volume, R0305",
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "64Mi"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "128Mi"}}]}}},
+  "after": [
+    {"method": "POST", "path": "/v1/plan", "save": "leaves", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "delete", "kind": "volume", "name": "data"}]}}}],
+  "expect": {
+    "outcome": "accepted",
+    "objects": [{"tenant": "{t:a}", "kind": "volume", "name": "data", "fields": {"size": 134217728}}],
+    "figures": [
+      {"figure": "test.objects.0.op", "equals": "update"},
+      {"figure": "leaves.warnings", "absent": true}]
+  }
+}

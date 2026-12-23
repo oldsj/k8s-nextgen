@@ -63,7 +63,10 @@ impl<S: Wire> Session<S> {
         // What the node had before is not known to be this store's: its first set is whole.
         let mut reported: Option<u64> = None;
         // What it last said of itself that is not in the store yet, and when it may be written.
-        let (mut facts, mut may_write) = (first.facts.take(), tokio::time::Instant::now() + FACTS_EVERY);
+        let (mut facts, mut may_write) = (first.facts.clone(), tokio::time::Instant::now() + FACTS_EVERY);
+        // Whether a volume group has little free is judged by what the node itself said in this
+        // session: the store has it up to a minute later.
+        first.facts.get_or_insert_with(|| self.facts.clone());
         control.heard(node, first);
         self.just_heard();
         applied.borrow_and_update();
@@ -84,9 +87,9 @@ impl<S: Wire> Session<S> {
                     self.just_heard();
                     match message(&frame)? {
                         ToControl::Report(r) if r.session != number => return Err("it reports for another session".to_owned()),
-                        ToControl::Report(mut r) => {
+                        ToControl::Report(r) => {
                             reported = r.applied;
-                            facts = r.facts.take().or(facts);
+                            facts = r.facts.clone().or(facts);
                             control.heard(node, r);
                         }
                         ToControl::Ends(ends) => control.ended(node, ends.as_slice()),

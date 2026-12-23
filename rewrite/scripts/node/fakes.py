@@ -100,7 +100,8 @@ class Ngd:
         # One that is under way began earlier.
         now = soon("an audit", lambda: (f := figures())["audits"] >= before + 2 and f, 60)
         check("no cause was missed", not any(c["missed"] for c in now["controllers"]) and "stopped" not in now, now)
-        check("nor before a kill", "the audit found" not in open(path("ngd.log")).read(), "ngd.log")
+        found = [line.strip() for line in open(path("ngd.log")) if "the audit found" in line]
+        check("nor before a kill", not found, found)
 
     def last(self):
         return next(f["value"] for f in self.call("GET", "/v1/status") if f["name"] == "last")

@@ -12,3 +12,12 @@ workspace = true
 [dependencies]
 ng-model.workspace = true
 ng-nodeproto.workspace = true
+rustix = { workspace = true, features = ["fs", "mount"] }
+serde.workspace = true
+serde_json.workspace = true
+
+[features]
+# B9's first break: a volume that is made is made again when it is asked for as new.
+break-label = []
+# B9's second: nobody looks whether a device is still open.
+break-witness = []

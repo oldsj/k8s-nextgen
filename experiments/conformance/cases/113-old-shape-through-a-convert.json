@@ -1,0 +1,22 @@
+{
+  "case": "old-shape-through-a-convert",
+  "invariant": "Input in the shape before a type change takes the same convert step as the stored objects did: a text of digits becomes the number, any other text the step's fallback. Input that fits the current shape is not converted.",
+  "tags": ["kinds", "adr"],
+  "follows": "ADR 0002, decision 'A source behind a migration is told, not overridden': 'Input in an accepted older shape is converted forward through the stored migrations, with a warning.'",
+  "known_failure": "the first build refuses a value of the old type (P0102)",
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [{"id": 1, "name": "count", "type": {"base": "string", "max_len": 16}, "required": true, "effect": "live"}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "note", "name": "n0", "fields": {"count": "7"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [{"id": 1, "name": "count", "type": {"base": "int"}, "required": true, "effect": "live"}], "migration": [{"step": "convert", "field": "count", "fallback": -1}]}}]}}}],
+  "test": {
+    "method": "POST",
+    "path": "/v1/apply",
+    "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "note", "name": "n1", "fields": {"count": "12"}}, {"op": "put", "kind": "note", "name": "n2", "fields": {"count": "many"}}, {"op": "put", "kind": "note", "name": "n3", "fields": {"count": 3}}]}}
+  },
+  "expect": {
+    "outcome": "accepted",
+    "objects": [{"tenant": "{t:a}", "kind": "note", "name": "n0", "fields": {"count": 7}}, {"tenant": "{t:a}", "kind": "note", "name": "n1", "fields": {"count": 12}}, {"tenant": "{t:a}", "kind": "note", "name": "n2", "fields": {"count": -1}}, {"tenant": "{t:a}", "kind": "note", "name": "n3", "fields": {"count": 3}}],
+    "figures": [{"figure": "test.warnings", "contains": {"code": "W0802", "object": "n1"}}, {"figure": "test.warnings", "contains": {"code": "W0802", "object": "n2"}}, {"figure": "test.warnings", "lacks": {"object": "n3"}}]
+  }
+}

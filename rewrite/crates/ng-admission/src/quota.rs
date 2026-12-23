@@ -5,9 +5,10 @@
 //! or a quota set below what its tenant already holds (Q0201). The rule follows the Go build's
 //! `admission/quota.go`. The root has no quota.
 
+use crate::eval::each;
 use ng_authz::Catalog;
 use ng_kinds::Value;
-use ng_model::{Id, Page, Row, State};
+use ng_model::{Id, Row};
 
 /// A workload the changeset puts or retires in its tenant, with the memory it would hold.
 pub(crate) struct Workload {
@@ -48,77 +49,62 @@ struct Tree<'c, 'r> {
     quotas: &'c [Quota],
 }
 
-fn int_field(c: &Catalog<'_>, row: &Row, name: &str) -> Result<i64, String> {
+fn memory_of(c: &Catalog<'_>, row: &Row) -> Result<i64, String> {
     let (_, def) = c.kind_of(row)?;
-    Ok(Catalog::values(&def, row)
-        .into_iter()
-        .find(|(_, n, _)| n == name)
-        .map_or(0, |(_, _, v)| match v {
-            Value::Int(n) => n,
-            Value::Absent | Value::Str(_) | Value::Bool(_) | Value::List(_) | Value::Map(_) | Value::Record(_) => 0,
-        }))
-}
-
-fn all(c: &Catalog<'_>, tenant: Id, kind: Id) -> Result<Vec<Row>, String> {
-    let mut out = Vec::new();
-    let mut after = None;
-    loop {
-        let p = c.reader().list(tenant, kind, Page { after: after.take(), limit: 0 }).map_err(|e| format!("the store's read failed: {e:?}"))?;
-        out.extend(p.items);
-        match p.next {
-            Some(n) => after = Some(n),
-            None => return Ok(out),
-        }
-    }
+    let stored = |f: &ng_kinds::SubField| def.read(f, row.fields.get(&f.id));
+    Ok(if let Some(Value::Int(n)) = def.field("memory").map(stored) { n } else { 0 })
 }
 
 impl Tree<'_, '_> {
-    fn quota_of(&self, row: &Row, tenants: bool) -> Result<i64, String> {
-        if tenants && let Some(q) = self.quotas.iter().find(|q| q.id == row.id) {
-            return Ok(q.quota);
-        }
-        int_field(self.c, row, "memory")
-    }
-
     /// What a tenant holds: its workloads' memory and, below it, each child's quota or, for a
     /// child without one, what the child holds. `workloads` and `tenants` lay the changeset's
-    /// changes over the store.
+    /// changes over the store. A loop, and no call for each level: how deep tenants nest is
+    /// theirs to choose, and a worker's stack is everyone's.
     fn held(&self, y: Id, workloads: bool, tenants: bool) -> Result<Held, String> {
+        let c = self.c;
         let mut h = Held::default();
-        for o in all(self.c, y, self.wk)? {
-            if o.state != State::Live || y == self.t && workloads && self.wls.iter().any(|w| w.id == o.id) {
-                continue;
-            }
-            h.workloads = h.workloads.saturating_add(int_field(self.c, &o, "memory")?);
-        }
-        if y == self.t && workloads {
-            for w in self.wls.iter().filter(|w| !w.retire) {
+        let mut todo = vec![y];
+        while let Some(at) = todo.pop() {
+            let laid = at == self.t && workloads;
+            each(c, at, self.wk, |o| {
+                if !(laid && self.wls.iter().any(|w| w.id == o.id)) {
+                    h.workloads = h.workloads.saturating_add(memory_of(c, &o)?);
+                }
+                Ok(true)
+            })?;
+            for w in self.wls.iter().filter(|w| laid && !w.retire) {
                 h.workloads = h.workloads.saturating_add(w.memory);
             }
-        }
-        let mut kids: Vec<(Id, i64, bool)> = Vec::new();
-        for k in all(self.c, y, self.c.tenant_kind)? {
-            if k.id == y || k.id == self.c.root || k.state != State::Live {
-                continue;
-            }
-            kids.push((k.id, self.quota_of(&k, tenants)?, true));
-        }
-        if y == self.t && tenants {
-            for q in self.quotas.iter().filter(|q| q.insert) {
-                kids.push((q.id, q.quota, false));
-            }
-        }
-        for (id, q, stored) in kids {
-            if q > 0 {
-                h.quotas = h.quotas.saturating_add(q);
-            } else if stored {
-                let below = self.held(id, workloads, tenants)?;
-                h.workloads = h.workloads.saturating_add(below.workloads);
-                h.quotas = h.quotas.saturating_add(below.quotas);
+            each(c, at, c.tenant_kind, |k| {
+                if k.id == c.root {
+                    return Ok(true);
+                }
+                let set = self.quotas.iter().find(|q| tenants && q.id == k.id);
+                let quota = set.map_or_else(|| memory_of(c, &k), |q| Ok(q.quota))?;
+                if quota > 0 {
+                    h.quotas = h.quotas.saturating_add(quota);
+                } else {
+                    todo.push(k.id);
+                }
+                Ok(true)
+            })?;
+            for q in self.quotas.iter().filter(|q| at == self.t && tenants && q.insert) {
+                h.quotas = h.quotas.saturating_add(q.quota.max(0));
             }
         }
         Ok(h)
     }
+}
+
+/// The nearest tenant at or above `t` with a memory quota, and the quota.
+pub(crate) fn nearest(c: &Catalog<'_>, t: Id) -> Result<Option<(Id, i64)>, String> {
+    for y in c.chain(t)?.into_iter().take_while(|y| *y != c.root) {
+        let q = memory_of(c, &c.get(y)?.ok_or("a tenant above is missing")?)?;
+        if q > 0 {
+            return Ok(Some((y, q)));
+        }
+    }
+    Ok(None)
 }
 
 /// Checks a changeset's memory in tenant `t`. A refusal gives the figures of the tenant whose
@@ -136,18 +122,7 @@ pub(crate) fn check(
         return Ok(out);
     }
     let tree = Tree { c, t, wk, wls, quotas };
-    let mut top = None;
-    for y in c.chain(t)? {
-        if y == c.root {
-            break;
-        }
-        let row = c.get(y)?.ok_or("a tenant above is missing")?;
-        let q = int_field(c, &row, "memory")?;
-        if q > 0 {
-            top = Some((y, q));
-            break;
-        }
-    }
+    let top = nearest(c, t)?;
     let mut refused = false;
     for q in quotas.iter().filter(|q| q.quota > 0) {
         let h = if q.insert { Held::default() } else { tree.held(q.id, false, false)? };

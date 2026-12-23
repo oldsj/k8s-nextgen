@@ -390,7 +390,7 @@ One message of the node protocol, at most 1 MiB. What is larger, a declared file
 _Avoid_: Packet, chunk, page (that is a list's)
 
 **Withheld**:
-Said of an item the control plane leaves out of a node's assignment set because it rests on a fact the node did not publish; the object that was left out says why. A list's answer also says withheld, of rows the asking token may not read.
+Said of an item the control plane leaves out of a node's assignment set because it rests on a fact the node did not publish; the object that was left out says why. A list's answer also says withheld, of rows the asking token may not read, and a plan says it of a reference to a name in a tenant that token may not read, whether or not the name exists.
 _Avoid_: Dropped, skipped, throttled
 
 **Placement generation**:
@@ -606,7 +606,7 @@ The file and line a declaration was read from, kept on its revision.
 _Avoid_: Location
 
 **Approval**:
-An actor's recorded consent to a changeset, for a named proposer: only that actor applies it, and is the writer of what it creates. A changeset needs one only where policy requires it. It binds to the plan's canonical diff.
+An actor's recorded consent to a changeset, for a named proposer: only that actor applies it, and is the writer of what it creates. It is for the person who had the name when it was made, not for another added under it later. A changeset needs one only where policy requires it. It binds to the plan's canonical diff.
 _Avoid_: Review, sign-off
 
 **Canonical diff**:

@@ -244,18 +244,22 @@ pub(crate) fn settle(c: &Catalog<'_>, tenant: Id, declared: Vec<(String, Content
     let def = c.def(&kind)?;
     let mut new: Vec<Content> = Vec::new();
     let mut first = None;
+    let mut looked: HashSet<String> = HashSet::new();
     for (workload, content) in declared {
-        if new.iter().any(|n| n.name == content.name) || c.find(tenant, kind.id, &content.name)?.is_some() {
+        if !looked.insert(content.name.clone()) || c.find(tenant, kind.id, &content.name)?.is_some() {
             continue;
         }
         first.get_or_insert(workload);
         new.push(content);
     }
     let mut remove: Vec<Row> = Vec::new();
+    // Each content is judged once: a thousand workloads may each use one 64 times, and whether
+    // another still does is a read of all its uses.
+    let mut judged: HashSet<Id> = HashSet::new();
     for from in moved {
         for r in c.reader().refs_from(*from).map_err(rd)? {
             let Some(id) = r.r.target.filter(|_| r.r.kind == kind.id) else { continue };
-            if used.contains(&r.r.name) || remove.iter().any(|x| x.id == id) || held(c, id, moved)? {
+            if !judged.insert(id) || used.contains(&r.r.name) || held(c, id, moved)? {
                 continue;
             }
             remove.extend(c.get(id)?.filter(|x| x.state == State::Live));

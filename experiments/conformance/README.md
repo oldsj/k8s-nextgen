@@ -24,18 +24,18 @@ Every case carries `tags`. `-tags` runs only the cases whose every tag is in the
 
 | Tag | Cases | Needs or covers |
 |-----|-------|-----------------|
-| core | 29 | the API and the root token alone; declared files and `cut_off` |
-| tenants | 32 | a token maker (`-token-cmd`); tokens scoped to a tenant |
-| writers | 8 | a token maker; a second actor, or an agent acting for a person |
-| kinds | 14 | kinds declared and changed at run time |
-| quota | 16 | memory quota, files quota, write budgets and usage |
+| core | 33 | the API and the root token alone; declared files and `cut_off` |
+| tenants | 34 | a token maker (`-token-cmd`); tokens scoped to a tenant |
+| writers | 10 | a token maker; a second actor, or an agent acting for a person |
+| kinds | 20 | kinds declared and changed at run time |
+| quota | 18 | memory quota, files quota, write budgets and usage |
 | history | 11 | as-of reads, history and diff |
-| plan | 9 | plan as an apply that writes nothing |
+| plan | 12 | plan as an apply that writes nothing |
 | requests | 5 | request IDs |
 | secrets | 1 | a server that holds secrets (`run.sh` starts one with a key) |
-| adr | 1 | written to an ADR line the first build does not meet (`follows`, `known_failure`); left out of a run that lists the other tags |
+| adr | 11 | written to an ADR line the first build does not meet (`follows`, `known_failure`); left out of a run that lists the other tags |
 
-There are 107 cases; one with several tags counts under each. Every case that makes a token carries `tenants` or `writers`, so `-tags core,kinds,quota,history,plan,requests` runs the 69 cases that need no token maker.
+There are 121 cases; one with several tags counts under each. Every case that makes a token carries `tenants` or `writers`, so `-tags core,kinds,quota,history,plan,requests` runs the 71 cases that need no token maker and that the first build meets.
 
 ## Tokens
 
@@ -67,7 +67,7 @@ A case is one JSON object. Unknown keys are refused, so a typo fails to load rat
 ```
 
 - **`tags`**: required, at least one (above).
-- **`follows`** and **`known_failure`**: given together, for a case written to an ADR line that the first build does not meet. `follows` names the line; `known_failure` says what the first build does. The case still counts as failed, and its failure prints both. One case carries them now, case 86.
+- **`follows`** and **`known_failure`**: given together, for a case written to an ADR line that the first build does not meet. `follows` names the line; `known_failure` says what the first build does. The case still counts as failed, and its failure prints both. Eleven cases carry them now: 86, 108 to 116 and 118.
 - **`tenants`**: names of fresh tenants. The runner makes each under the root before the setup, with one apply of a `tenant` object. In the file, `{t:a}` stands for tenant `a`'s path and `{run}` for a token unique to this case in this run (for names in the root tenant, and for persons). Each tenant's creation reply is saved as `tenant_a`.
 - **A step** is one HTTP request: `method`, `path`, `query` (a map), `body` (any JSON). `save` keeps the reply's JSON under a name. `as` sends it with a token the case made; without it the root token is used. A setup or after step must be accepted unless its `outcome` says `refused` or `any`; `status` and `codes`, when given, must match too.
 - **Steps that send no request**, each alone in its step: `token` (`{name, person, tenant, role, expires, agent}`, default expiry 1h; with `agent`, the token is that agent's acting for the person) makes a token; `remove_token` (a name) removes one; `wait_ms` waits, for an expiry.
@@ -269,11 +269,41 @@ Every control-plane change of the three releases, and where it is checked. "Else
 | 13 | `backup now` and P0526 | waits for the node half: without a node every ask is refused, so a case would pass on a control plane that always refuses |
 | 13 | R0119, a removed call diagnosed | waits for the node half: the workload has to fail on a node |
 
+### The platform's decided rules: cases 108 to 118 (ADR 0002, ADR 0014, ADR 0022, ADR 0033)
+
+What the platform in `rewrite/` decides beyond the first build. The first build passes case 117 and fails the others, which carry the tag `adr` and say what it does instead.
+
+| Case | Invariant |
+|------|-----------|
+| 108 default-stays-the-writes | A field nobody set keeps the default it was given after the kind's default changes and through a put that leaves it out; the object marks it and shows the default of today; a new object gets today's. |
+| 109 default-stated-is-the-writers | A put that states a default's value is one write and makes the value the writer's own, though the value is the same; leaving it out after that gives today's default. |
+| 110 default-of-an-added-field-kept | An object written before a field was added reads the default the field came with, also after that default changes. |
+| 111 old-shape-warned-and-recorded | Input in an older shape is warned of (W0802), records the kind revision it was written in, writes nothing when repeated, and is not taken by an approval. |
+| 112 old-shape-as-far-back-as-accepted | One incompatible change back is accepted, two are not until the kind says `accepts: 2`. |
+| 113 old-shape-through-a-convert | Input before a type change takes the migration's convert step, its fallback included. |
+| 114 plan-tells-nothing-of-a-name-outside | A tenant's plan of a reference to a root object has the same references, objects and hash before and after the root makes it. |
+| 115 quota-of-a-parent-warned | A plan that makes a tenant draw on the memory quota above it warns (W0204). |
+| 116 overcommit-said-in-the-plan | A node's `memory_overcommit` goes from 1.0 to 2.0, and the plan that raises it warns (W0120). |
+| 117 declarations-and-sign-ins-not-written | A person's put of a `controller` is refused P0803 and of a `sign_in` P0408. |
+| 118 command-and-environment-bounded | A workload's `command` and `env` take at most 256 KiB together as JSON; one byte past is refused P0111. |
+
+### Found by the independent pass over the core: cases 119 to 121 (ADR 0004, ADR 0022, ADR 0027)
+
+The first build passes all three; the platform's core did not, and no case said so.
+
+| Case | Invariant |
+|------|-----------|
+| 119 tenants-nest-64-deep | A tenant 64 levels below the root is made, one 65 below is refused P0208, and a memory quota at the top counts a workload at the bottom (Q0201). |
+| 120 approval-not-inherited | An approval made for a person who is then removed is refused to another added under the same name (P0704). |
+| 121 approval-that-names-nobody | An approval that names nobody is its approver's: another admin is refused it (P0704). |
+
+A controller's decisions, a node's capacity and a release's finalize are not reached by a request. `ng-server`'s test `core` tests them (`rewrite/crates/ng-server/tests/core`).
+
 ### Against the ADRs
 
-One case is written against an ADR line the first build fails, and carries `follows`, `known_failure` and the tag `adr`, so a run that lists the other tags leaves it out:
+Eleven cases are written against an ADR line the first build fails, and carry `follows`, `known_failure` and the tag `adr`, so a run that lists the other tags leaves them out. Cases 108 to 116 and 118 are in the table above. The first was:
 
-- **Case 86.** ADR 0002: "A source behind a migration is told, not overridden. The kind revision names the oldest shape it accepts. Input in an accepted older shape is converted forward through the stored migrations, with a warning". The first build names no oldest shape and refuses old-shape input (P0101, P0103). The case does not check the warning: the design does not fix its form.
+- **Case 86.** ADR 0002: "A source behind a migration is told, not overridden. The kind revision names the oldest shape it accepts. Input in an accepted older shape is converted forward through the stored migrations, with a warning". The first build names no oldest shape and refuses old-shape input (P0101, P0103). Case 111 checks the warning.
 
 Every other case passes against the first build. Where the design is silent, a case records what the first build does, and a rewrite may choose otherwise:
 
@@ -307,7 +337,7 @@ Each item is a finding for the rewrite. The API was not changed to fix any of th
 6. **Crashes, restarts and the log.** Stage 1's crash points, kill -9, the rebuild from a snapshot, a damaged page found at start, sealed log segments, `log verify`, `log read`, retention and the refusal of an old format need the server process, its directory or its standard error. `POST /v1/test/crash` arms a crash point through the API, but the restart that shows the replay is outside it.
 7. **A client that leaves mid-request.** Stage 1 step 4 (`apply --abandon-after`) needs a client that drops its connection; the format has no step for it.
 8. **Tokens are made outside the API.** A second actor, a scoped token, a reader, an expiry and a removal all need a line in the server's token file, by design (ADR 0022: only enrolment writes actors and grants). The runner calls a token maker for them (above); everything else a case does is a request.
-9. **The server's configuration.** The schema budget (P0601), the tenant budget (P0604), log segment size and retention are server flags at start; a case cannot set them.
+9. **The server's configuration.** The schema budget (P0601), the tenant budget (P0604), log segment size and retention are server flags at start; a case cannot set them. The platform's tenant budget is not set at all, and a case that filled a store with 20,000 tenants would refuse every case after it. `ng-server`'s test `core` checks it, with the limits of one changeset (P0602, P0603), whose cases would be a thousand changes long.
 10. **The store's own checks.** `nextgen debug conformance` crafts commits that admission never proposes (a wrong previous revision, a reused identity or name) and checks reader pools, nested reads and rebuild after an unclean exit, in process. The status figures `failed_prev`, `failed_identity` and `failed_name` are visible, but no API request makes them move.
 11. **Timing under load.** Stage 1 step 10 (a runaway writer must not delay another) needs a load generator and a timing bound; the format checks values, not times.
 

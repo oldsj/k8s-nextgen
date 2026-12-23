@@ -2,7 +2,7 @@
 //! history included), take a database's digest, verify a log, and open a reader over a
 //! database file. Also the replay a start runs for entries at or below the floor.
 
-use crate::{Source, choose, db_path, log_dir, look, snap_dir};
+use crate::{RELEASE, Source, StartRefusal, choose, db_path, io, last_stamp, log_dir, look, marker_path, snap_dir, take_folder};
 use ng_seglog::EntryKind;
 use ng_sqlstate::{ApplyEntry, Db, Item, snap};
 use ng_storeapi::Reader;
@@ -66,6 +66,26 @@ pub fn rebuild(dir: &Path, out: &Path, through: Option<u64>) -> Result<Rebuilt, 
         snapshot,
         torn: l.torn.as_ref().map(|t| format!("{} bytes at offset {}", t.bytes, t.offset)),
     })
+}
+
+/// Whether the store in `dir` may be at a cluster version below this release, so that a start
+/// would bring it forward: a server then judges its release on a `rebuild` first, since a start
+/// writes. False for a new folder. Two marks are read, and either says so: the version the log's
+/// last entry names, and the one in the database's main file, which a kill can leave behind the
+/// log. The refusals are those a start gives for the same log. Writes nothing.
+pub fn may_be_older(dir: &Path) -> Result<bool, StartRefusal> {
+    let _held = take_folder(dir)?;
+    let log = match ng_seglog::read(&log_dir(dir)) {
+        Ok(Some(l)) => l,
+        Ok(None) => return Ok(false),
+        Err(ng_seglog::OpenError::Damage(d)) => return Err(StartRefusal::Damage { segment: d.segment, offset: d.offset, why: d.why }),
+        Err(ng_seglog::OpenError::Io(e)) => return Err(io(e)),
+    };
+    // A store at version 0, such as `golden/store-0`, names this release in its entries (0 is a
+    // store with no bootstrap to the commit path): only its database says it is older.
+    let database = ng_sqlstate::probe(&db_path(dir), &marker_path(dir)).meta;
+    let at = database.and_then(Result::ok).map_or(RELEASE, |m| m.cluster_version).min(last_stamp(&log)?.version);
+    Ok(at < RELEASE)
 }
 
 /// Applies the log's entries from `from` to before `end` to `db`, with the same applier a member

@@ -29,9 +29,9 @@ impl Drop for Ngd {
     }
 }
 
-fn start() -> Ngd {
+fn start(name: &str) -> Ngd {
     let ngd = env!("CARGO_BIN_EXE_ngd");
-    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("answers-{}", std::process::id()));
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("answers-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&folder).expect("a folder");
     let (tokens, key) = (folder.join("tokens"), folder.join("root-key"));
     std::fs::write(&key, "5a".repeat(32)).expect("a key");
@@ -58,6 +58,13 @@ fn start() -> Ngd {
 }
 
 impl Ngd {
+    /// From here on asks with a new admin token of one tenant.
+    fn act_in(&mut self, tenant: &str) {
+        let mut add = Command::new(env!("CARGO_BIN_EXE_ngd"));
+        add.args(["token", "add"]).arg(self.folder.join("tokens")).args(["below", "admin", tenant, "never"]);
+        self.token = String::from_utf8(add.output().expect("ngd").stdout).expect("text").lines().last().expect("a token").to_owned();
+    }
+
     fn ask(&self, method: &str, path: &str, body: &[u8]) -> (u16, Json) {
         let socket = TcpStream::connect(&self.address).expect("connected");
         let mut stream = ClientStream::connect(socket, &self.tls).expect("TLS");
@@ -116,7 +123,7 @@ fn web(port: u16) -> api::Changes {
 
 #[test]
 fn every_answer_is_its_type() {
-    let ngd = start();
+    let ngd = start("each");
 
     let plan: api::Plan = ngd.post(path::PLAN, 200, &api::PlanRequest { tenant: "root".into(), changeset: web(8080) });
     assert!(plan.rejections.is_empty() && !plan.references.is_empty() && plan.objects.iter().all(|o| o.id.is_none()), "{plan:?}");
@@ -163,4 +170,71 @@ fn every_answer_is_its_type() {
     assert!(gone.objects.iter().all(|o| o.op == api::WrittenOp::Retired), "{gone:?}");
     let (status, body) = ngd.ask("GET", path::OUTCOMES, b"");
     assert_eq!((status, same::<api::Refused>("outcomes", body).code.as_deref()), (501, Some("P0525")));
+}
+
+fn asked(tenant: &str, changeset: api::Changes) -> api::PlanRequest {
+    api::PlanRequest { tenant: tenant.into(), changeset }
+}
+
+/// The answers of A4's rules: a value nobody gave, a warning on each kind of write, and a
+/// reference into a tenant the reader may not see.
+#[test]
+fn a_default_a_warning_and_a_withheld_reference_are_their_types() {
+    let mut ngd = start("rules");
+    let field = |o: &api::Object, name: &str| o.fields.iter().find(|f| f.name == name).expect("the field").clone();
+
+    ngd.post::<api::Applied>(path::APPLY, 200, &apply(1, web(8080)));
+    let one: api::Object = ngd.get("/v1/object?tenant=root&kind=workload&name=web");
+    assert_eq!(one.written_in, one.kind_rev);
+    assert!(field(&one, "memory").default && !field(&one, "image").default, "{one:?}");
+    let mut same_value = web(8080);
+    let api::Change::Put { fields, .. } = &mut same_value.changes[0] else { panic!("a put") };
+    fields.insert("memory".into(), field(&one, "memory").value);
+    let plan: api::Plan = ngd.post(path::PLAN, 200, &asked("root", same_value));
+    let memory = plan.objects[0].fields.iter().find(|f| f.name == "memory").expect("the memory");
+    assert_eq!((memory.default, memory.old.as_ref()), (Some(false), Some(&memory.new)), "a default the writer now states");
+
+    // A default the kind has since given up, for another and then for none.
+    let note = |more: Json| {
+        let mut size = json!({"id": 1, "name": "size", "type": {"base": "int"}});
+        size.as_object_mut().expect("a field").extend(more.as_object().expect("a field").clone());
+        put("kind", "note", json!({"class": "declared", "fields": [size]}))
+    };
+    ngd.post::<api::Applied>(path::APPLY, 200, &apply(2, note(json!({"default": 1}))));
+    ngd.post::<api::Applied>(path::APPLY, 200, &apply(3, put("note", "n", json!({}))));
+    for (n, now, today) in [(4, json!({"default": 2}), json!(2)), (5, json!({}), Json::Null)] {
+        ngd.post::<api::Applied>(path::APPLY, 200, &apply(n, note(now)));
+        let n: api::Object = ngd.get("/v1/object?tenant=root&kind=note&name=n");
+        let size = field(&n, "size");
+        assert_eq!((size.value, size.default, size.default_today), (json!(1), true, Some(today)));
+    }
+    let renamed = json!({"class": "declared", "fields": [{"id": 1, "name": "bytes", "type": {"base": "int"}}],
+        "migration": [{"step": "rename", "field": "size", "to": "bytes"}]});
+    ngd.post::<api::Applied>(path::APPLY, 200, &apply(11, put("kind", "note", renamed)));
+    let note = |extra: i64| put("kind", "note", json!({"class": "declared", "fields": [{"name": "bytes", "type": {"base": "int"}},
+        {"name": "extra", "type": {"base": "int"}, "default": extra}]}));
+    let kinds = ngd.get::<api::Kinds>("/v1/kinds?tenant=root").kinds;
+    let has = |what: &dyn Fn(&api::Kind) -> bool| kinds.iter().any(what);
+    assert!(has(&|k| !k.migration.is_empty()) && has(&|k| !k.copies.is_empty()) && has(&|k| !k.diagnoses.is_empty()), "{kinds:?}");
+    // An object written before the field was there reads the default the field came with.
+    ngd.post::<api::Applied>(path::APPLY, 200, &apply(12, note(5)));
+    ngd.post::<api::Applied>(path::APPLY, 200, &apply(13, note(6)));
+    let kinds = ngd.get::<api::Kinds>("/v1/kinds?tenant=root").kinds;
+    assert_eq!(kinds.iter().find(|k| k.name == "note").expect("the kind").unset["2"], json!(5));
+
+    let node = |name: &str| put("node", name, json!({"actor": id(9), "memory_overcommit": "1.7"}));
+    let warned = |w: &[api::Rejection]| assert!(w.len() == 1 && w[0].code == "W0120" && w[0].message.starts_with("warning[W0120]"), "{w:?}");
+    warned(&ngd.post::<api::Plan>(path::PLAN, 200, &asked("root", node("n1"))).warnings);
+    warned(&ngd.post::<api::Applied>(path::APPLY, 200, &apply(6, node("n1"))).warnings);
+    let ask = api::ApproveRequest { tenant: "root".into(), request_id: id(7), changeset: node("n2"), for_person: None };
+    warned(&ngd.post::<api::Approved>(path::APPROVE, 200, &ask).warnings);
+
+    ngd.post::<api::Applied>(path::APPLY, 200, &apply(8, put("tenant", "a", json!({}))));
+    ngd.act_in("root/a");
+    ngd.post::<api::Applied>(path::APPLY, 200, &api::ChangesetRequest { tenant: "root/a".into(), ..apply(10, web(8080)) });
+    let route = put("route", "web", json!({"host": "web.example.com", "to": "web", "port": 8080, "who": "public", "gateway": "edge"}));
+    let plan: api::Plan = ngd.post(path::PLAN, 200, &asked("root/a", route));
+    let gateway = plan.references.iter().find(|r| r.field == "gateway").expect("the gateway");
+    assert_eq!((gateway.state, gateway.withheld, gateway.id, gateway.tenant.as_deref()), (api::RefState::Withheld, true, None, Some("root")));
+    assert!(gateway.message.is_some());
 }

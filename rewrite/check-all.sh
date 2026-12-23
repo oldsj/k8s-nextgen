@@ -40,7 +40,7 @@ tail -1 "$BIN/tls.out"
 
 export RUNNER=$BIN/conformance HARNESS=$BIN/harness NGD=$BIN/ngd-plain
 export CASES=$REPO/experiments/conformance/cases
-TAGS=core,history,kinds,plan,quota,requests,secrets,tenants,writers
+TAGS=adr,core,history,kinds,plan,quota,requests,secrets,tenants,writers
 for mode in "" --disk --kill; do
     echo "check-all: cases ${mode:---memory}"
     # shellcheck disable=SC2086 # an empty mode is no argument

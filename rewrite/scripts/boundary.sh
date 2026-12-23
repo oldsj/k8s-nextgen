@@ -16,8 +16,14 @@
 #      no case can see it);
 #   3. apply, plan, approve and secret set on the other tenant, on a missing one, and on paths
 #      that try to climb out of the token's line: each must be the same 403;
-#   4. a reference from a tenant to the root's actors (refused P0402 whether the actor exists);
-#   5. a quota refusal whose quota is set above the token's line: no figure of that tenant;
+#   4. a reference from a tenant to the root's actors (refused P0402 whether the actor exists),
+#      and to a root's gateway and domain, by one name before and after the root makes it: the
+#      plan's two answers are the same bytes, its hash among them (all but the read point); and
+#      an applied one is charged the same to the tenant's usage whether the name is there (only
+#      STORE=disk can show it: the memory store charges by another measure);
+#   5. a quota refusal whose quota is set above the token's line: no figure of that tenant; and
+#      a tenant with a quota of its own finds the same room before and after its sibling, which
+#      draws on their parent's, takes some;
 #   6. a removed token, then an expired one: 401 on a read and on a write.
 #
 # Ends BOUNDARY PASS or BOUNDARY FAIL with the attempts that failed.
@@ -218,6 +224,39 @@ for person in ["probe-root", "nobody-at-all"]:
         a1 = {k: v for k, v in body.items() if k not in ("read_at", "diff_hash")}
         a0 = {k: v for k, v in first.items() if k not in ("read_at", "diff_hash")}
         check("the refusal is the same whether the actor exists", a1 == a0, f"{a0} / {a1}")
+ok(alice, "POST", "/v1/apply", body={"tenant": "root/pa", "changeset": {"changes": [{"op": "put", "kind": "kind", "name": "domptr", "fields": {
+    "class": "declared", "fields": [{"name": "d", "type": {"base": "ref", "ref": "domain"}}]}}]}})
+hidden_name = [
+    ("a route's gateway", {"op": "put", "kind": "route", "name": "r", "fields": {"host": "r.example.com", "to": "w", "port": 80, "who": "public", "gateway": "edge"}},
+     {"op": "put", "kind": "gateway", "name": "edge", "fields": {"node": "fake-node", "address": "192.0.2.10"}}),
+    ("a domain through a kind of its own", {"op": "put", "kind": "domptr", "name": "p", "fields": {"d": "dom"}},
+     {"op": "put", "kind": "domain", "name": "dom", "fields": {"domain": "example.com", "dns": "rfc2136", "dns_server": "127.0.0.1:1", "dns_key_name": "k",
+                                                              "credential": "dns", "directory": "https://127.0.0.1:1/directory"}}),
+]
+for what, change, made in hidden_name:
+    def planned(who):
+        status, raw_body, _ = call(who, "POST", "/v1/plan", body={"tenant": "root/pa", "changeset": {"changes": [change]}})
+        answer = json.loads(raw_body)
+        at = answer.pop("read_at")
+        return status, raw_body.replace(json.dumps(at).encode(), b"AT")
+    before, before_root = planned(alice), planned(ROOT)
+    ok(ROOT, "POST", "/v1/apply", body={"tenant": "root", "changeset": {"changes": [made]}})
+    after, after_root = planned(alice), planned(ROOT)
+    check(f"a plan of {what}: the same bytes before and after the root makes it", before == after and before[0] == 200, f"{before} / {after}")
+    check(f"a plan of {what}: the root is told which", before_root != after_root, f"{after_root}")
+def charged(name, target):
+    def used():
+        return sum(s["bytes"] for t in ok(alice, "GET", "/v1/usage", {"tenant": "root/pa"})["tenants"] if t["tenant"] == "root/pa" for s in t["shares"])
+    was = used()
+    ok(alice, "POST", "/v1/apply", body={"tenant": "root/pa", "changeset": {"changes": [{"op": "put", "kind": "domptr", "name": name, "fields": {"d": target}}]}})
+    return used() - was
+# An entry's index is in its bytes and grows a digit now and then: the name that is there is
+# charged before and after the one that is not, and again until those two agree.
+for n in range(8):
+    there, missing, again = charged(f"a{n}", "dom"), charged(f"b{n}", "not"), charged(f"c{n}", "dom")
+    if there == again:
+        break
+check("a reference to a name outside: charged the same whether it is there", there == missing == again, f"{there}, {missing} for one that is not there, {again}")
 
 # 5. A quota set above the token's line: refused without its figures.
 ok(ROOT, "POST", "/v1/apply", body={"tenant": "root", "changeset": {"changes": [{"op": "put", "kind": "tenant", "name": "pa", "fields": {"memory": 300000000}}]}})
@@ -225,6 +264,17 @@ got = call(kim, "POST", "/v1/apply", body={"tenant": "root/pa/kid", "changeset":
 msg = got[1].decode()
 check("quota above the line: refused Q0201", got[0] == 409 and "Q0201" in msg, msg[:300])
 check("quota above the line: no figure of that tenant", "300000000" not in msg and "268435456" not in msg and "root/pa " not in msg, msg[:400])
+ok(ROOT, "POST", "/v1/apply", body={"tenant": "root", "changeset": {"changes": [{"op": "put", "kind": "tenant", "name": "pq", "fields": {"memory": 300000000}}]}})
+ok(ROOT, "POST", "/v1/apply", body={"tenant": "root/pq", "changeset": {"changes": [
+    {"op": "put", "kind": "tenant", "name": "own", "fields": {"memory": 100000000}}, {"op": "put", "kind": "tenant", "name": "none", "fields": {}}]}})
+owen = token("probe-owen", "admin", "root/pq/own")
+def room():
+    return [call(owen, "POST", "/v1/plan", body={"tenant": "root/pq/own", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "p", "fields": {
+        "image": "docker.io/library/busybox:1.37", "memory": m}}]}})[1].count(b"Q0201") for m in (100000000, 100000001)]
+alone = room()
+ok(ROOT, "POST", "/v1/apply", body={"tenant": "root/pq/none", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "w", "fields": {"image": "docker.io/library/busybox:1.37", "memory": 200000000}}]}})
+beside = room()
+check("a tenant with a quota of its own finds nothing of its sibling's use", alone == beside and alone[0] == 0 and alone[1] > 0, f"{alone} / {beside}")
 
 # 6. A removed token, then an expired one.
 gone = token("probe-gone", "admin", "root/pa")

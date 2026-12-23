@@ -1,0 +1,26 @@
+{
+  "case": "default-stated-is-the-writers",
+  "invariant": "Whether a value is a default or somebody's is part of the object: a put that states the value a default gave is one write, the same put again is none, and the value is then the writer's own; leaving the field out after that gives the default of today.",
+  "tags": ["kinds", "adr"],
+  "follows": "ADR 0002, decision 'A compatible change rewrites nothing': 'the object keeps the list of the fields that were filled', and 'a write that leaves out a field somebody had set gives it today's default'",
+  "known_failure": "the first build does not keep which values are defaults: a put that states the default's value writes nothing, and the object marks no field",
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [{"id": 1, "name": "text", "type": {"base": "string", "max_len": 16}, "required": true, "effect": "live"}, {"id": 2, "name": "size", "type": {"base": "int"}, "default": 3, "effect": "live"}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "note", "name": "n1", "fields": {"text": "a"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "stated", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "note", "name": "n1", "fields": {"text": "a", "size": 3}}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "again", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "note", "name": "n1", "fields": {"text": "a", "size": 3}}]}}},
+    {"method": "GET", "path": "/v1/object", "save": "mine", "query": {"tenant": "{t:a}", "kind": "note", "name": "n1"}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [{"id": 1, "name": "text", "type": {"base": "string", "max_len": 16}, "required": true, "effect": "live"}, {"id": 2, "name": "size", "type": {"base": "int"}, "default": 5, "effect": "live"}]}}]}}}],
+  "test": {
+    "method": "POST",
+    "path": "/v1/apply",
+    "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "note", "name": "n1", "fields": {"text": "a"}}]}}
+  },
+  "after": [{"method": "GET", "path": "/v1/object", "save": "n1", "query": {"tenant": "{t:a}", "kind": "note", "name": "n1"}}],
+  "expect": {
+    "outcome": "accepted",
+    "objects": [{"tenant": "{t:a}", "kind": "note", "name": "n1", "fields": {"size": 5}}],
+    "figures": [{"figure": "stated.objects", "contains": {"op": "update", "name": "n1"}}, {"figure": "again.unchanged", "equals": true}, {"figure": "mine.fields.name=size.default", "absent": true}, {"figure": "n1.fields", "contains": {"name": "size", "value": 5, "default": true}}]
+  }
+}

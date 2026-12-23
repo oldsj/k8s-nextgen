@@ -19,7 +19,7 @@ use ng_kinds::{KindDef, Value, decode, display};
 use ng_model::{Body, Id, Index, Page, Paged, Row, State, Verdict};
 use ng_storeapi::{ReadError, Reader, Store, StoreError};
 use serde_json::{Map, Value as Json, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, PoisonError};
 
 type Query = HashMap<String, String>;
@@ -86,11 +86,12 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// Whether an entry is a person's write: a changeset or an approval.
+/// Whether an entry is a person's write: a changeset or an approval, which is a decision no
+/// controller's declaration stands behind.
 fn written(body: &Body) -> bool {
     match body {
         Body::Changeset { .. } => true,
-        Body::Decision { reason, .. } => reason == "approval",
+        Body::Decision { reason, declared, .. } => reason == "approval" && *declared == 0,
         Body::Bootstrap { .. } | Body::Finalize { .. } => false,
     }
 }
@@ -449,7 +450,7 @@ impl Reads {
                     }
                     let def = c.def(&k)?;
                     let mut m = def.to_json();
-                    m.insert("id".into(), json!(c.kind_rev_text(&k)));
+                    m.insert("id".into(), json!(Catalog::kind_rev_text(k.id, k.rev)));
                     m.insert("kind_id".into(), json!(id_text(k.id)));
                     m.insert("name".into(), json!(k.name));
                     m.insert("tenant".into(), json!(c.tenant_path(tenant)?));
@@ -550,6 +551,7 @@ impl Reads {
             // that ends inside an entry is read again from that entry; one entry larger than a
             // page is read with a larger page.
             let mut ids: Vec<Id> = Vec::new();
+            let mut listed: HashSet<Id> = HashSet::new();
             let mut after = from;
             let mut limit = 1000u32;
             loop {
@@ -561,7 +563,7 @@ impl Reads {
                     continue;
                 }
                 for ch in batch.iter().filter(|ch| ch.index <= to && ch.tenant == t) {
-                    if !ids.contains(&ch.id) {
+                    if listed.insert(ch.id) {
                         ids.push(ch.id);
                     }
                 }
@@ -608,11 +610,12 @@ impl Reads {
         run(p, |c, _v| {
             let t = tenant_of(p)?;
             let tenants = subtree(c, t)?;
+            let within: HashSet<Id> = tenants.iter().copied().collect();
             type Tally = (u64, u64, HashMap<Id, (u64, u64)>);
             let mut by: HashMap<Id, Tally> = HashMap::new();
             for i in 1..=c.r.point().index.0 {
                 let Some(e) = rd(c.r.entry(Index(i)))? else { continue };
-                if e.verdict != Verdict::Applied || !written(&e.body) || !tenants.contains(&e.tenant) {
+                if e.verdict != Verdict::Applied || !written(&e.body) || !within.contains(&e.tenant) {
                     continue;
                 }
                 let tally = by.entry(e.tenant).or_default();

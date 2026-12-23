@@ -1,0 +1,20 @@
+{
+  "case": "overcommit-said-in-the-plan",
+  "invariant": "A node is given no more declared memory than it has unless its object says so, from 1.0, the default, to 2.0: the plan that raises it warns of what a full node does, one that leaves it does not, and a value past the range is refused.",
+  "tags": ["core", "plan", "adr"],
+  "follows": "ADR 0014, decision 'A node is never given more than it has': 'A node's object may set memory_overcommit, from 1.0, the default, to 2.0; the plan that raises it says what a full node then does.'",
+  "known_failure": "the first build's node has no field memory_overcommit, weighs no node's memory, and lets nobody write a node (P0402)",
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/plan", "save": "plain", "body": {"tenant": "root", "changeset": {"changes": [{"op": "put", "kind": "node", "name": "n-{run}", "fields": {"actor": "00000000-0000-7000-8000-000000000001"}}]}}},
+    {"method": "POST", "path": "/v1/plan", "outcome": "refused", "codes": ["P0105"], "body": {"tenant": "root", "changeset": {"changes": [{"op": "put", "kind": "node", "name": "n-{run}", "fields": {"actor": "00000000-0000-7000-8000-000000000001", "memory_overcommit": "2.1"}}]}}}],
+  "test": {
+    "method": "POST",
+    "path": "/v1/plan",
+    "body": {"tenant": "root", "changeset": {"changes": [{"op": "put", "kind": "node", "name": "n-{run}", "fields": {"actor": "00000000-0000-7000-8000-000000000001", "memory_overcommit": "1.7"}}]}}
+  },
+  "expect": {
+    "outcome": "accepted",
+    "figures": [{"figure": "test.warnings", "contains": {"code": "W0120", "kind": "node", "field": "memory_overcommit"}}, {"figure": "plain.warnings", "absent": true}, {"figure": "plain.objects.0.fields", "contains": {"name": "memory_overcommit", "new": "1.0", "default": true}}]
+  }
+}

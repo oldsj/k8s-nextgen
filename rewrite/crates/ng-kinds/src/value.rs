@@ -24,8 +24,9 @@ pub enum Value {
     Record(BTreeMap<FieldId, Value>),
 }
 
-/// Nesting deeper than this is refused when decoding: no kind nests that far.
-const MAX_DEPTH: u32 = 32;
+/// Nesting deeper than this is refused when decoding. A kind's type may nest as many levels
+/// (`check_kind`), so every value one takes is read back.
+pub(crate) const MAX_DEPTH: u32 = 32;
 
 /// Encodes a value. Lengths are u32: a value longer than that cannot reach here, since a
 /// proposal is capped at 8 MiB.

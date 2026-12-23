@@ -13,9 +13,10 @@
 //! the turn, decision budgets, the levels in `/v1/usage`.
 
 use ng_authz::Catalog;
-use ng_kinds::{Value, decode};
+use ng_kinds::{Value, WRITTEN, decode};
 use ng_model::{Body, Change, FieldId, Id, Index, Op, Page, Verdict};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Units a byte is worth: a rate of R bytes a minute refills R units a millisecond.
 const UNIT: i64 = 60_000;
@@ -86,16 +87,23 @@ pub(crate) fn always_admitted(tenant: Id, tenant_kind: Id, budget_field: Option<
     !rows.is_empty()
         && rows.iter().all(|r| match r.op {
             Op::Retire | Op::Tombstone => true,
-            Op::Update => r.kind == tenant_kind && r.id != tenant && !r.fields.is_empty() && r.fields.iter().all(|f| Some(*f) == budget_field),
+            // A budget set for the first time also leaves the object's list of defaulted fields.
+            Op::Update => {
+                r.kind == tenant_kind
+                    && r.id != tenant
+                    && r.fields.iter().any(|f| Some(*f) == budget_field)
+                    && r.fields.iter().all(|f| Some(*f) == budget_field || *f == WRITTEN)
+            }
             Op::Insert => false,
         })
 }
 
-/// Whether an entry is charged: a person's changeset or approval.
+/// Whether an entry is charged: a person's changeset or approval, which is a decision no
+/// controller's declaration stands behind.
 fn charged(body: &Body) -> bool {
     match body {
         Body::Changeset { .. } => true,
-        Body::Decision { reason, .. } => reason == "approval",
+        Body::Decision { reason, declared, .. } => reason == "approval" && *declared == 0,
         Body::Bootstrap { .. } | Body::Finalize { .. } => false,
     }
 }
@@ -105,37 +113,47 @@ pub(crate) fn budget_field(c: &Catalog<'_>) -> Result<Option<FieldId>, String> {
     Ok(c.def(&tk)?.field("write_budget").map(|f| f.id))
 }
 
+/// The levels, and the tree they are on. A tenant never moves, so its parent is kept from the
+/// entry that made it: a budget's change walks up from every other budget, and a read of the
+/// store for each step would hold the turn for seconds in a store of many tenants.
 pub(crate) struct Ledger {
     folded: Index,
     budgets: HashMap<Id, Budget>,
+    /// The tenant each tenant is in, a deleted one's too: its budget stays where it was.
+    parents: HashMap<Id, Id>,
+    live: HashSet<Id>,
 }
 
 impl Default for Ledger {
     fn default() -> Ledger {
-        Ledger { folded: Index(0), budgets: HashMap::new() }
+        Ledger { folded: Index(0), budgets: HashMap::new(), parents: HashMap::new(), live: HashSet::new() }
     }
 }
 
 impl Ledger {
+    /// A tenant and those above it, nearest first. The root is in itself.
+    fn up(&self, t: Id) -> impl Iterator<Item = Id> {
+        std::iter::successors(Some(t), |at| self.parents.get(at).copied().filter(|p| p != at))
+    }
+
     /// The nearest tenant at or above `t` with a budget.
-    pub fn nearest(&self, c: &Catalog<'_>, t: Id) -> Result<Option<Id>, String> {
-        Ok(c.chain(t)?.into_iter().find(|y| self.budgets.contains_key(y)))
+    pub fn nearest(&self, t: Id) -> Option<Id> {
+        self.up(t).find(|y| self.budgets.contains_key(y))
     }
 
     /// The nearest tenant strictly above `y` with a budget.
-    fn above(&self, c: &Catalog<'_>, y: Id) -> Result<Option<Id>, String> {
-        Ok(c.chain(y)?.into_iter().skip(1).find(|a| self.budgets.contains_key(a)))
+    fn above(&self, y: Id) -> Option<Id> {
+        self.up(y).skip(1).find(|a| self.budgets.contains_key(a))
     }
 
     /// What the budgets of `y`'s nearest budgeted descendants hold.
-    pub fn held_below(&self, c: &Catalog<'_>, y: Id) -> Result<i64, String> {
-        let mut sum = 0i64;
-        for (z, b) in &self.budgets {
-            if *z != y && self.above(c, *z)? == Some(y) {
-                sum = sum.saturating_add(b.allowance.rate);
-            }
-        }
-        Ok(sum)
+    pub fn held_below(&self, y: Id) -> i64 {
+        self.budgets.iter().filter(|(z, _)| **z != y && self.above(**z) == Some(y)).fold(0, |sum, (_, b)| sum.saturating_add(b.allowance.rate))
+    }
+
+    /// How many tenants are live, the root among them.
+    pub fn tenants(&self) -> usize {
+        self.live.len()
     }
 
     pub fn get(&self, t: Id) -> Option<Budget> {
@@ -176,6 +194,7 @@ impl Ledger {
             }
             after = Index(last.0 - 1);
         }
+        let mut set: HashMap<Id, HashMap<u64, i64>> = HashMap::new();
         for i in self.folded.0 + 1..=to.0 {
             let Some(e) = c.reader().entry(Index(i)).map_err(rd)? else { continue };
             if e.verdict != Verdict::Applied {
@@ -185,7 +204,7 @@ impl Ledger {
             let run = e.running;
             if charged(&e.body)
                 && e.actor != release
-                && let Some(h) = self.nearest(c, e.tenant)?
+                && let Some(h) = self.nearest(e.tenant)
             {
                 let seen: Vec<Seen<'_>> = rs.iter().map(|ch| Seen { op: ch.op, id: ch.id, kind: ch.kind, fields: &ch.fields }).collect();
                 let always = match &e.body {
@@ -194,21 +213,35 @@ impl Ledger {
                 };
                 self.charge(h, i64::from(e.bytes), always, run);
             }
-            for ch in rs {
+            for ch in rs.iter().filter(|ch| ch.kind == c.tenant_kind) {
+                match ch.op {
+                    Op::Insert => {
+                        self.parents.insert(ch.id, ch.tenant);
+                        self.live.insert(ch.id);
+                    }
+                    Op::Retire | Op::Tombstone => {
+                        self.live.remove(&ch.id);
+                    }
+                    Op::Update => {}
+                }
                 let budget_set = wb.is_some_and(|f| ch.fields.contains(&f));
                 let put = match ch.op {
                     Op::Insert | Op::Update => true,
                     Op::Retire | Op::Tombstone => false,
                 };
-                if ch.kind != c.tenant_kind || !put || !budget_set || ch.id == c.root {
+                if !put || !budget_set || ch.id == c.root {
                     continue;
                 }
-                let b = budget_at(c, ch.id, Index(i), wb)?.max(0);
+                let revs = match set.entry(ch.id) {
+                    Entry::Occupied(e) => e.into_mut(),
+                    Entry::Vacant(e) => e.insert(budgets_since(c, ch.id, self.folded, wb)?),
+                };
+                let b = revs.get(&i).copied().unwrap_or(0).max(0);
                 let inserted = match ch.op {
                     Op::Insert => true,
                     Op::Update | Op::Retire | Op::Tombstone => false,
                 };
-                self.budget(c, ch.id, b, run, inserted)?;
+                self.budget(ch.id, b, run, inserted);
             }
         }
         self.folded = to;
@@ -231,14 +264,14 @@ impl Ledger {
     }
 
     /// Moves the levels for tenant `y`'s write budget set to `b` at running time `run`.
-    fn budget(&mut self, c: &Catalog<'_>, y: Id, b: i64, run: i64, inserted: bool) -> Result<(), String> {
+    fn budget(&mut self, y: Id, b: i64, run: i64, inserted: bool) {
         let had = self.budgets.get(&y).copied();
         match had {
-            None if b == 0 => return Ok(()),
-            Some(h) if h.allowance.rate == b => return Ok(()),
+            None if b == 0 => return,
+            Some(h) if h.allowance.rate == b => return,
             None | Some(_) => {}
         }
-        let above = self.above(c, y)?;
+        let above = self.above(y);
         let a_now = above.and_then(|a| self.budgets.get(&a).copied());
         let own_old = had.map_or(0, |h| h.changes.rate);
         let mut own_new = 0;
@@ -246,7 +279,7 @@ impl Ledger {
             let held = match had {
                 Some(h) => h.allowance.rate - h.changes.rate,
                 None if inserted => 0,
-                None => self.held_below(c, y)?,
+                None => self.held_below(y),
             };
             own_new = b - held;
         }
@@ -307,27 +340,27 @@ impl Ledger {
                 }
             }
         }
-        Ok(())
     }
 }
 
-/// A tenant's write budget as the revision written at index `i` holds it.
-fn budget_at(c: &Catalog<'_>, id: Id, i: Index, wb: Option<FieldId>) -> Result<i64, String> {
-    let Some(f) = wb else { return Ok(0) };
+/// The write budget in each revision of a tenant written after an index, by the revision's own
+/// index. A fold reads a tenant's history once: read again for each change, a budget changed n
+/// times would cost the next start n² revisions.
+fn budgets_since(c: &Catalog<'_>, id: Id, folded: Index, wb: Option<FieldId>) -> Result<HashMap<u64, i64>, String> {
+    let mut out = HashMap::new();
     let mut after = None;
     loop {
         let p = c.reader().history(id, Page { after: after.take(), limit: 0 }).map_err(|e| format!("the store's read failed: {e:?}"))?;
         for row in &p.items {
-            if row.index == i {
-                return Ok(match row.fields.get(&f).map(decode) {
-                    Some(Ok(Value::Int(n))) => n,
-                    Some(Ok(Value::Absent | Value::Str(_) | Value::Bool(_) | Value::List(_) | Value::Map(_) | Value::Record(_))) | Some(Err(_)) | None => 0,
-                });
+            if row.index <= folded {
+                return Ok(out);
             }
+            let raw = wb.and_then(|f| row.fields.get(&f));
+            out.insert(row.index.0, if let Some(Ok(Value::Int(n))) = raw.map(decode) { n } else { 0 });
         }
         match p.next {
             Some(n) => after = Some(n),
-            None => return Ok(0),
+            None => return Ok(out),
         }
     }
 }

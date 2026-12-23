@@ -1,0 +1,24 @@
+{
+  "case": "quota-of-a-parent-warned",
+  "invariant": "A tenant with no memory quota under one that has a quota draws on it, and its members can learn how full it is: the plan that makes such a tenant, or takes its quota away, warns. One with a quota of its own is not warned of, nor one with no quota above it.",
+  "tags": ["quota", "plan", "adr"],
+  "follows": "ADR 0022, decision 'How full a quota above is': 'the plan that makes a tenant with no quota under one that has a quota warns that its members can learn how full the parent is.'",
+  "known_failure": "the first build's plan has no such warning",
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/plan", "save": "free", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "tenant", "name": "kid", "fields": {}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "tenant", "name": "mid", "fields": {"memory": "1Gi"}}]}}},
+    {"method": "POST", "path": "/v1/plan", "save": "own", "body": {"tenant": "{t:a}/mid", "changeset": {"changes": [{"op": "put", "kind": "tenant", "name": "kid", "fields": {"memory": "64Mi"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}/mid", "changeset": {"changes": [{"op": "put", "kind": "tenant", "name": "kid", "fields": {"memory": "64Mi"}}]}}}],
+  "test": {
+    "method": "POST",
+    "path": "/v1/plan",
+    "body": {"tenant": "{t:a}/mid", "changeset": {"changes": [{"op": "put", "kind": "tenant", "name": "other", "fields": {}}]}}
+  },
+  "after": [
+    {"method": "POST", "path": "/v1/plan", "save": "taken", "body": {"tenant": "{t:a}/mid", "changeset": {"changes": [{"op": "put", "kind": "tenant", "name": "kid", "fields": {"memory": 0}}]}}}],
+  "expect": {
+    "outcome": "accepted",
+    "figures": [{"figure": "test.warnings", "contains": {"code": "W0204", "kind": "tenant", "object": "other", "field": "memory"}}, {"figure": "taken.warnings", "contains": {"code": "W0204", "object": "kid"}}, {"figure": "free.warnings", "absent": true}, {"figure": "own.warnings", "absent": true}]
+  }
+}

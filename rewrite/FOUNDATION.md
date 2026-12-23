@@ -75,9 +75,11 @@ pub struct Request { pub actor: Id, pub id: Id, pub content: Hash, pub reply: Ve
 pub enum Body {
     Bootstrap { cluster_version: u32 },
     Changeset { id: Id, agent: Option<Id>, diff: Hash, changes: u32 },
-    Decision { id: Id, target: Option<Id>, reason: String, read_at: Index },
+    // reads: what it was decided from; declared: the revision of its controller's declaration
+    Decision { id: Id, target: Option<Id>, reason: String, read_at: Index, reads: Vec<Read>, declared: u64 },
     Finalize { from: u32, to: u32 },
 }
+pub struct Read { pub id: Id, pub rev: u64 }   // rev 0: it was not there
 pub struct Proposal {
     pub base: Option<Index>,  // the read point's `change` it was evaluated at; None only for the bootstrap and the store's tools
     pub generation: Gen, pub tenant: Id, pub actor: Id,   // the tenant is the one charged
@@ -94,7 +96,7 @@ pub struct Row {
 pub struct RefRow { pub from: Id, pub field: FieldId, pub r: Ref, pub since: Index }
 pub struct RequestRow { pub content: Hash, pub index: Index, pub reply: Vec<u8> }
 pub struct EntryRow { pub index: Index, pub time: i64, pub running: i64, pub tenant: Id, pub actor: Id, pub body: Body, pub verdict: Verdict, pub bytes: u32, pub request: Option<Id> }
-pub struct Point { pub index: Index, pub change: Index, pub time: i64, pub running: i64 }  // change: the last entry Applied
+pub struct Point { pub index: Index, pub change: Index, pub time: i64, pub running: i64, pub cluster_version: u32 }  // change: the last entry Applied
 pub struct Page { pub after: Option<Vec<u8>>, pub limit: u32 }   // an opaque position on name and identity
 pub struct Paged<T> { pub items: Vec<T>, pub next: Option<Vec<u8>> }
 pub struct Change { pub index: Index, pub op: Op, pub id: Id, pub tenant: Id, pub kind: Id, pub fields: Vec<FieldId> }
@@ -204,6 +206,7 @@ A failed entry is rolled back to its savepoint and recorded. **Any other error h
 | The log is kept and chained | Kept, simpler | The chain as above; history by size only, no age rule, no separate retention record (the base record does that job). |
 | A damaged newest snapshot refuses the start | Replaced | Two snapshots are kept and the log reaches back to the older, so the start falls back to it and sets the damaged one aside. Reason: the rebuild after every unclean stop makes one bad file fatal on one member. With both damaged, and a log that starts above index 0, the start is still refused and writes nothing. |
 | A later release's store is refused | Kept | A finalize or bootstrap above the release halts the applier with P0506, and nothing of its transaction is applied. A start is refused with P0506, and writes nothing, when the database, a whole snapshot or the log's last write is at a later cluster version. |
+| A release that cannot bring the store forward is refused | Kept, stricter | When the log's last entry or the database's main file names a cluster version below this release, `ngd` rebuilds the store into a folder of its own in `TMPDIR` and judges its seed on that copy before it opens the member. A refusal leaves every byte of the store's folder; the Go build had by then removed the clean-stop marker and written an election entry. It costs one rebuild from the log, and the room for one more database, at the first start of a release. A store at this release that another build of it made (P0507) is judged only after the member is open: it writes what any start writes, and no entry of a seed. |
 | One member on a folder | Kept | The start locks the folder itself before it reads anything, so a refused second start writes nothing. The kernel drops the lock with the process. |
 | An entry that fails for any other reason is recorded | Replaced | The member halts (above). |
 | A member that lost entries does not vote until caught up | Not built | A design note in ADR 0009 that waits on a model. See PLAN.md, M3. |
@@ -233,7 +236,7 @@ Three members run under faults on one machine added these rules. Each came from 
 - **A voter that lost its log is not caught up under its old id.** `openraft` 0.10.2 keeps what the leader knew that member held and does not send older entries again unless `allow_log_reversion` is set, which adds no safety check: with three voters, a voter that lost its log and votes again can lose a committed entry. The setting stays off. The member applies nothing and says so in its status and log after 3 s; the way back is a replace under a new id (a learner added, the voters replaced). A build with debug assertions would panic the leader at this point; the binaries are release builds.
 - **Reads through the check.** `GET /latest` answers only after the member has confirmed it still leads; a member that does not lead answers 421, naming the leader and the address the members reach it at.
 - **Written, never run:** `fault-three.sh --hosts A,B,C`, the same steps on three machines over ssh, for PLAN.md's M3.
-- **Left open:** a start does not yet refuse a store more than one release behind (ADR 0020). A follower one release behind refuses a snapshot a later release stamped before the finalize, so it cannot catch up through one (by reading; M3). A member that installs a snapshot the later release made, before the finalize, has nothing the release before can start from: its log begins above any older snapshot. Its status then names no `rollback_from`, and going back means a new member (by reading; M3).
+- **Left open:** a start refuses a store more than one release behind (P0527, ADR 0020), read from its database, its snapshots and its log's last entry; with one release so far, only a unit test and admission's own check have met it. A follower one release behind refuses a snapshot a later release stamped before the finalize, so it cannot catch up through one (by reading; M3). A member that installs a snapshot the later release made, before the finalize, has nothing the release before can start from: its log begins above any older snapshot. Its status then names no `rollback_from`, and going back means a new member (by reading; M3).
 
 ## openraft
 
@@ -247,6 +250,6 @@ Three members run under faults on one machine added these rules. Each came from 
 
 - **The node protocol.** Nothing in the store or the core assumes who proposes: a node's session and its reports enter as decisions through the same admission, and `Reader::changed` is the change feed a controller runtime and a node's assignment will read.
 - **More than one tenant tree.** No crate holds a root tenant as a constant: the root is the tenant whose parent is itself in the bootstrap entry, and every read and proof takes a tenant identity. The log names its store, and identities do not carry it.
-- **Kind migrations.** Every row names its kind revision, history keeps the revision each row was written under, and values are keyed by field identity, so a migration is an entry of row operations like any other. The 8 MiB cap on a proposal is the store's, named in `TooLarge`.
+- **Kind migrations.** Every row names its kind revision, history keeps the revision each row was written under, and values are keyed by field identity, so a migration is an entry of row operations like any other. The 8 MiB cap on a proposal is the store's, named in `TooLarge`, which admission answers as P0603. It and an entry's `bytes` count a reference's target at one size, resolved or not (`ng_sqlstate::payload::counted`): a writer reads their own usage, and may not learn from it whether a name outside their tenant is there.
 - **SQL reads.** The state database is behind `ng-sqlstate` alone, so a typed layout or a second database fed by the same entries changes no other crate. The read budget already names its caller.
 - **Upgrades.** Each entry names the store's cluster version when it was written, the format byte comes first, decoding is strict, and the stamp is there from the first entry.

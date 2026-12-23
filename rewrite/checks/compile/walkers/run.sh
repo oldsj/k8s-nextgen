@@ -8,7 +8,7 @@
 # the construct and be missing from the list, so the check would fail naming it.
 set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
-WALKERS="assign carry_ids convert describe display ref_paths refs same_type type_json"
+WALKERS="assign carry_ids convert_filling describe display ref_paths refs same_type type_json"
 cd "$ROOT" || exit 1
 
 out=$(cargo check -q -p ng-kinds --features mistake-new-construct --message-format=json 2>/dev/null)

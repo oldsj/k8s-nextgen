@@ -6,13 +6,17 @@
 //! them is compiled in but their names.
 
 use crate::id_text;
-use ng_kinds::{KindDef, Value, decode, display, kind_kind, ref_paths};
+use ng_kinds::{KindDef, Value, Written, display, kind_kind, ref_paths};
 use ng_model::{Body, FieldId, Id, Index, Row, State};
 use ng_storeapi::{ReadError, Reader};
 use serde_json::{Map, Value as Json, json};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+
+/// How many tenants deep below the root a tenant may be. Every walk up the tree reads once for
+/// each level, and nearly every request makes one.
+pub const MAX_TENANT_DEPTH: usize = 64;
 
 /// An index as the API shows it: generation 1, then the index.
 pub fn ix(i: Index) -> String {
@@ -102,8 +106,8 @@ impl<'a> Catalog<'a> {
             let row = self.get(at)?.ok_or_else(|| format!("tenant {} is missing", id_text(at)))?;
             names.push(row.name);
             at = row.tenant;
-            if names.len() > 64 {
-                return Err("a tenant path deeper than 64".into());
+            if names.len() > MAX_TENANT_DEPTH {
+                return Err(format!("a tenant deeper than {MAX_TENANT_DEPTH}"));
             }
         }
         names.push("root".into());
@@ -156,8 +160,8 @@ impl<'a> Catalog<'a> {
     }
 
     /// A kind revision as the API names it: the kind object's identity and revision.
-    pub(crate) fn kind_rev_text(&self, kind_row: &Row) -> String {
-        format!("{}/{}", id_text(kind_row.id), kind_row.rev)
+    pub fn kind_rev_text(kind: Id, rev: u64) -> String {
+        format!("{}/{rev}", id_text(kind))
     }
 
     /// Where a reference to a kind is looked for from a tenant: the root for a kind whose
@@ -186,17 +190,11 @@ impl<'a> Catalog<'a> {
     }
 
     /// A row's field values in a definition: every field the definition has, a value the row
-    /// lacks taking the field's default (a kind change that adds a field rewrites nothing).
+    /// lacks being what the field reads unset (a kind change that adds a field rewrites nothing).
     pub fn values(def: &KindDef, row: &Row) -> Vec<(FieldId, String, Value)> {
         def.fields
             .iter()
-            .map(|f| {
-                let v = match row.fields.get(&f.id) {
-                    Some(raw) => decode(raw).unwrap_or(Value::Absent),
-                    None => f.default.clone().unwrap_or(Value::Absent),
-                };
-                (f.id, f.name.clone(), v)
-            })
+            .map(|f| (f.id, f.name.clone(), def.read(f, row.fields.get(&f.id))))
             .collect()
     }
 
@@ -220,16 +218,29 @@ impl<'a> Catalog<'a> {
         }))
     }
 
-    /// An object as the API shows it, in its kind's revision at the read point. A reference
+    /// An object as the API shows it, in its kind's revision at the read point. A field nobody
+    /// set is marked `default`, with the default a new object gets today where that is another
+    /// (ADR 0002); `written_in` is the kind revision whose shape its writer used. A reference
     /// whose target the reader may not see (`sees`, given the target's tenant and kind) is shown
     /// by name and tenant, its identity withheld.
     pub(crate) fn render(&self, row: &Row, sees: &dyn Fn(Id, Id) -> Result<bool, String>) -> Result<Json, String> {
         let (krow, def) = self.kind_of(row)?;
-        let fields: Vec<Json> = Self::values(&def, row)
-            .into_iter()
-            .map(|(id, name, v)| {
-                let f = def.by_id(id).map(|f| display(&f.ty, &v)).unwrap_or(Json::Null);
-                json!({"id": id.0, "name": name, "value": f})
+        let written = Written::of(&row.fields);
+        let fields: Vec<Json> = def
+            .fields
+            .iter()
+            .map(|f| {
+                let stored = row.fields.get(&f.id);
+                let v = def.read(f, stored);
+                let mut m = json!({"id": f.id.0, "name": f.name, "value": display(&f.ty, &v)});
+                if written.defaulted.contains(&f.id) || stored.is_none() && v != Value::Absent {
+                    m["default"] = json!(true);
+                    let today = f.default.clone().unwrap_or(Value::Absent);
+                    if today != v {
+                        m["default_today"] = display(&f.ty, &today);
+                    }
+                }
+                m
             })
             .collect();
         let mut refs = Vec::new();
@@ -255,7 +266,8 @@ impl<'a> Catalog<'a> {
         m.insert("tenant_id".into(), json!(id_text(row.tenant)));
         m.insert("kind".into(), json!(krow.name));
         m.insert("kind_id".into(), json!(id_text(krow.id)));
-        m.insert("kind_rev".into(), json!(self.kind_rev_text(&krow)));
+        m.insert("kind_rev".into(), json!(Self::kind_rev_text(krow.id, krow.rev)));
+        m.insert("written_in".into(), json!(Self::kind_rev_text(krow.id, written.shape.unwrap_or(row.kind_rev))));
         m.insert("name".into(), json!(row.name));
         m.insert("rev".into(), json!(rev_text(row.rev)));
         m.insert("index".into(), json!(ix(row.index)));

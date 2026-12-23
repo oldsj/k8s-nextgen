@@ -31,6 +31,7 @@ pub const CHECKS: &[&str] = &[
     "tombstone-of-depended-held",
     "entries-counts-and-changes",
     "digest-and-times",
+    "finalize-moves-up-once",
 ];
 
 /// Runs every check against the store and returns each one's result, in `CHECKS` order.
@@ -48,6 +49,7 @@ pub async fn run_all<S: Store>(s: &S) -> Vec<(&'static str, Result<(), String>)>
         (CHECKS[9], tombstone_of_depended_held(s).await),
         (CHECKS[10], entries_counts_and_changes(s).await),
         (CHECKS[11], digest_and_times(s).await),
+        (CHECKS[12], finalize_moves_up_once(s).await),
     ]
 }
 
@@ -357,6 +359,34 @@ async fn entries_counts_and_changes<S: Store>(s: &S) -> Result<(), String> {
     ensure(changes.windows(2).all(|w| w[0].index <= w[1].index), || "the change feed is not in commit order".into())?;
     let at = rd(r.index_at(done.time))?.ok_or("index_at finds nothing at the commit's time")?;
     ensure(at >= done.index, || "index_at is before the entry".into())
+}
+
+/// A finalize takes the store from the version it is at to a later one, and one from any other
+/// version is stale and writes nothing. The store is taken to version 1 when it is at 0: a
+/// later version may be above the release the store runs, which then halts.
+async fn finalize_moves_up_once<S: Store>(s: &S) -> Result<(), String> {
+    let c = Ctx::new();
+    let mut n = 0;
+    let mut finalize = async |from: u32, to: u32, want: Verdict| -> Result<(), String> {
+        n += 1;
+        let id = fresh();
+        let mut p = c.proposal(base(s).await?, vec![c.insert(id, &format!("finalize-{n}"))]);
+        p.body = Body::Finalize { from, to };
+        let got = commit(s, p).await?;
+        ensure(got.verdict == want, || format!("finalize {from} to {to}: verdict {:?}, want {want:?}", got.verdict))?;
+        let r = latest(s).await?;
+        let there = rd(r.get(id))?.is_some();
+        ensure(there == (want == Verdict::Applied), || format!("finalize {from} to {to}: its row is there: {there}"))?;
+        let v = r.point().cluster_version;
+        ensure(want != Verdict::Applied || v == to, || format!("the store is at version {v} after a finalize to {to}"))
+    };
+    if latest(s).await?.point().cluster_version == 0 {
+        finalize(0, 1, Verdict::Applied).await?;
+    }
+    let v = latest(s).await?.point().cluster_version;
+    finalize(v - 1, v, Verdict::FailedStale).await?;
+    finalize(v, v, Verdict::FailedStale).await?;
+    ensure(latest(s).await?.point().cluster_version == v, || "a stale finalize moved the version".into())
 }
 
 async fn digest_and_times<S: Store>(s: &S) -> Result<(), String> {

@@ -47,6 +47,7 @@ struct Inner {
     change: u64,
     time: i64,
     running: i64,
+    cluster_version: u32,
     objects: HashMap<Id, Vec<Version>>,
     by_name: HashMap<(Id, Id, String), Vec<Id>>,
     by_kind: HashMap<(Id, Id), BTreeSet<Id>>,
@@ -77,7 +78,7 @@ impl Default for MemStore {
 
 impl MemStore {
     pub fn new() -> MemStore {
-        let inner = Inner { points: vec![Point { index: Index(0), change: Index(0), time: 0, running: 0 }], ..Inner::default() };
+        let inner = Inner { points: vec![Point { index: Index(0), change: Index(0), time: 0, running: 0, cluster_version: 0 }], ..Inner::default() };
         MemStore { inner: Arc::new(RwLock::new(inner)), start: Instant::now() }
     }
 
@@ -119,15 +120,21 @@ impl MemStore {
             | Verdict::FailedHeld => {}
         }
         let bytes = size(&p);
+        let moves = match &p.body {
+            Body::Bootstrap { cluster_version } => Some(*cluster_version),
+            Body::Finalize { to, .. } => Some(*to),
+            Body::Changeset { .. } | Body::Decision { .. } => None,
+        };
         let request = p.request.as_ref().map(|r| r.id);
         st.entries.push(EntryRow { index: Index(index), time, running, tenant: p.tenant, actor: p.actor, request, body: p.body, verdict, bytes });
         st.applied = index;
         if verdict == Verdict::Applied {
             st.change = index;
+            st.cluster_version = moves.unwrap_or(st.cluster_version);
         }
         st.time = time;
         st.running = running;
-        let point = Point { index: Index(index), change: Index(st.change), time, running };
+        let point = Point { index: Index(index), change: Index(st.change), time, running, cluster_version: st.cluster_version };
         st.points.push(point);
         Ok(Committed { index: Index(index), time, running, verdict, reply })
     }
@@ -140,7 +147,7 @@ impl MemStore {
         if at > st.applied {
             return Err(StoreError::NotYet);
         }
-        let point = st.points[at as usize].clone();
+        let point = Point { cluster_version: st.cluster_version, ..st.points[at as usize].clone() };
         Ok(MemReader { inner: self.inner.clone(), at, point })
     }
 
@@ -194,6 +201,12 @@ impl Inner {
         }
         if let Some(b) = p.base
             && b.0 != self.change
+        {
+            return Ok(Verdict::FailedStale);
+        }
+        // A finalize goes up, from the version the store is at.
+        if let Body::Finalize { from, to } = &p.body
+            && (*from != self.cluster_version || to <= from)
         {
             return Ok(Verdict::FailedStale);
         }

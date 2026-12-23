@@ -35,6 +35,9 @@ pub const RELEASE: u32 = if cfg!(feature = "next-release") { 2 } else { 1 };
 /// at a cluster version above `RELEASE`, or its log holds an entry that brings it to one or was
 /// written at one. A start is refused with it, and the applier halts with it.
 pub const STORE_NEWER: &str = "P0506";
+/// The code of a store too old for this release: a release carries the store of the one before it,
+/// and of no earlier one (ADR 0020).
+pub const STORE_OLDER: &str = "P0527";
 /// The layout of the state database.
 pub const FORMAT: i64 = 1;
 /// `replaced_at` and `until` of a row that is still current.
@@ -615,6 +618,7 @@ fn apply_normal(tx: &Connection, index: u64, p: &[u8], meta: &mut Meta) -> Resul
     meta.time = st.time;
     meta.running = st.running;
     let prop = &st.proposal;
+    let bytes = payload::counted(p.len(), prop);
     let answer = |verdict: Verdict, reply: Option<Vec<u8>>| Committed {
         index: Index(index),
         time: st.time,
@@ -630,10 +634,10 @@ fn apply_normal(tx: &Connection, index: u64, p: &[u8], meta: &mut Meta) -> Resul
             .and_then(|mut q| q.query_row(params![&r.actor.0[..], &r.id.0[..]], |row| Ok((row.get(0)?, row.get(1)?))).optional()))?;
         if let Some((content, reply)) = found {
             if content == r.content.0 {
-                record_entry(tx, index, &st, prop, Verdict::Replayed, p.len())?;
+                record_entry(tx, index, &st, prop, Verdict::Replayed, bytes)?;
                 return Ok(answer(Verdict::Replayed, Some(reply)));
             }
-            record_entry(tx, index, &st, prop, Verdict::FailedRequest, p.len())?;
+            record_entry(tx, index, &st, prop, Verdict::FailedRequest, bytes)?;
             return Ok(answer(Verdict::FailedRequest, None));
         }
     }
@@ -642,7 +646,7 @@ fn apply_normal(tx: &Connection, index: u64, p: &[u8], meta: &mut Meta) -> Resul
     if let Some(base) = prop.base
         && base.0 != meta.change
     {
-        record_entry(tx, index, &st, prop, Verdict::FailedStale, p.len())?;
+        record_entry(tx, index, &st, prop, Verdict::FailedStale, bytes)?;
         return Ok(answer(Verdict::FailedStale, None));
     }
 
@@ -651,7 +655,7 @@ fn apply_normal(tx: &Connection, index: u64, p: &[u8], meta: &mut Meta) -> Resul
     if let Body::Finalize { from, to } = &prop.body
         && (*from != meta.cluster_version || to <= from)
     {
-        record_entry(tx, index, &st, prop, Verdict::FailedStale, p.len())?;
+        record_entry(tx, index, &st, prop, Verdict::FailedStale, bytes)?;
         return Ok(answer(Verdict::FailedStale, None));
     }
 
@@ -660,7 +664,7 @@ fn apply_normal(tx: &Connection, index: u64, p: &[u8], meta: &mut Meta) -> Resul
     match apply_changes(tx, index, prop)? {
         Some(failed) => {
             s(tx.execute_batch("ROLLBACK TO entry; RELEASE entry"))?;
-            record_entry(tx, index, &st, prop, failed, p.len())?;
+            record_entry(tx, index, &st, prop, failed, bytes)?;
             Ok(answer(failed, None))
         }
         None => {
@@ -675,7 +679,7 @@ fn apply_normal(tx: &Connection, index: u64, p: &[u8], meta: &mut Meta) -> Resul
                 meta.cluster_version = to;
             }
             meta.change = index;
-            record_entry(tx, index, &st, prop, Verdict::Applied, p.len())?;
+            record_entry(tx, index, &st, prop, Verdict::Applied, bytes)?;
             Ok(answer(Verdict::Applied, reply))
         }
     }

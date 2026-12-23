@@ -606,7 +606,7 @@ The file and line a declaration was read from, kept on its revision.
 _Avoid_: Location
 
 **Approval**:
-An actor's recorded consent to a changeset, for a named proposer: only that actor applies it, and is the writer of what it creates. A changeset needs one only where policy requires it. It binds to the plan's canonical diff.
+An actor's recorded consent to a changeset, for a named proposer: only that actor applies it, and is the writer of what it creates. It is for the person who had the name when it was made, not for another added under it later. A changeset needs one only where policy requires it. It binds to the plan's canonical diff.
 _Avoid_: Review, sign-off
 
 **Canonical diff**:

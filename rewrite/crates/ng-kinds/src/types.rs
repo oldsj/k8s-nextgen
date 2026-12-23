@@ -4,11 +4,11 @@
 //! field of an object is a Rust type. What is a Rust type is the set of constructs a
 //! definition may use. Every walker below matches on `Type` with no wildcard arm, so a new
 //! construct is a compile error in each of them until it is handled; the compile check
-//! `checks/compile/walkers` holds the list: convert, display, ref_paths, refs, describe,
+//! `checks/compile/walkers` holds the list: convert_filling, display, ref_paths, refs, describe,
 //! type_json, same_type, carry_ids, assign.
 
 use crate::codes;
-use crate::value::Value;
+use crate::value::{Value, encode};
 use ng_model::FieldId;
 use serde_json::{Map, Value as Json, json};
 use std::collections::BTreeMap;
@@ -101,9 +101,41 @@ fn valid_key(s: &str) -> bool {
 
 // ---- Walker 1: convert an authored value to its stored form, or refuse it. ----
 
+/// The most the records of one object's values are filled with that nobody wrote, encoded. A list
+/// of empty records takes three bytes for each and may be given a default in every sub-field of
+/// each, so what an object comes to is not bounded by what was sent.
+const MAX_FILLED: usize = 8 << 20;
+
+/// What is left of `MAX_FILLED` for the values converted together: an object's, or a kind's
+/// defaults. None once they asked for more.
+pub struct Room(Option<usize>);
+
+impl Default for Room {
+    fn default() -> Room {
+        Room(Some(MAX_FILLED))
+    }
+}
+
+impl Room {
+    fn take(&mut self, n: usize) -> Result<(), Bad> {
+        self.0 = self.0.and_then(|left| left.checked_sub(n));
+        self.0.map(|_| ()).ok_or_else(|| bad(codes::RANGE, format!("comes to more than {MAX_FILLED} bytes with its records' defaults filled in")))
+    }
+
+    /// Whether they asked for more, so what was converted is not whole.
+    pub fn over(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
 /// Converts an authored JSON value to the stored value of type `t`, or names why it does not
 /// fit. A record's missing sub-field takes its default.
 pub fn convert(t: &Type, raw: &Json) -> Result<Value, Bad> {
+    convert_filling(t, raw, &mut Room::default())
+}
+
+/// `convert`, for one of several values that share their room.
+pub fn convert_filling(t: &Type, raw: &Json, room: &mut Room) -> Result<Value, Bad> {
     let not = || bad(codes::TYPE, format!("must be {}, got {raw}", describe(t)));
     match t {
         Type::Str { max_len } => {
@@ -151,7 +183,7 @@ pub fn convert(t: &Type, raw: &Json) -> Result<Value, Bad> {
             let xs = raw.as_array().ok_or_else(not)?;
             let mut out = Vec::with_capacity(xs.len());
             for (i, x) in xs.iter().enumerate() {
-                out.push(convert(elem, x).map_err(|b| bad(b.code, format!("[{i}] {}", b.msg)))?);
+                out.push(convert_filling(elem, x, room).map_err(|b| bad(b.code, format!("[{i}] {}", b.msg)))?);
             }
             Ok(Value::List(out))
         }
@@ -162,7 +194,7 @@ pub fn convert(t: &Type, raw: &Json) -> Result<Value, Bad> {
                 if !valid_key(k) {
                     return Err(bad(codes::NAME, format!("has the key {k:?}, which is not a valid key")));
                 }
-                out.insert(k.clone(), convert(elem, x).map_err(|b| bad(b.code, format!("[{k:?}] {}", b.msg)))?);
+                out.insert(k.clone(), convert_filling(elem, x, room).map_err(|b| bad(b.code, format!("[{k:?}] {}", b.msg)))?);
             }
             Ok(Value::Map(out))
         }
@@ -178,10 +210,12 @@ pub fn convert(t: &Type, raw: &Json) -> Result<Value, Bad> {
                         if s.required {
                             return Err(bad(codes::REQUIRED, format!(".{} is required", s.name)));
                         }
-                        out.insert(s.id, s.default.clone().unwrap_or(Value::Absent));
+                        let v = s.default.clone().unwrap_or(Value::Absent);
+                        room.take(4 + encode(&v).0.len())?;
+                        out.insert(s.id, v);
                     }
                     Some(x) => {
-                        out.insert(s.id, convert(&s.ty, x).map_err(|b| bad(b.code, format!(".{} {}", s.name, b.msg)))?);
+                        out.insert(s.id, convert_filling(&s.ty, x, room).map_err(|b| bad(b.code, format!(".{} {}", s.name, b.msg)))?);
                     }
                 }
             }
@@ -524,7 +558,7 @@ pub fn assign(t: &mut Type, next: &mut u32) {
 
 /// Reads a type from its definition form. A construct the kind that describes kinds names and
 /// this release does not build is refused with P0505; anything else unknown with P0102.
-pub fn parse_type(j: &Json) -> Result<Type, Bad> {
+pub fn parse_type(j: &Json, room: &mut Room) -> Result<Type, Bad> {
     let m = j.as_object().ok_or_else(|| bad(codes::TYPE, format!("a type must be an object, got {j}")))?;
     let base = m.get("base").and_then(Json::as_str).ok_or_else(|| bad(codes::TYPE, "a type needs a base".into()))?;
     let allowed: &[&str] = match base {
@@ -590,14 +624,14 @@ pub fn parse_type(j: &Json) -> Result<Type, Bad> {
         }
         "list" | "map" => {
             let elem = m.get("elem").ok_or_else(|| bad(codes::REQUIRED, format!("a {base} needs elem")))?;
-            let elem = Box::new(parse_type(elem)?);
+            let elem = Box::new(parse_type(elem, room)?);
             if base == "list" { Type::List { elem } } else { Type::Map { elem } }
         }
         _ => {
             let fs = m.get("fields").and_then(Json::as_array).ok_or_else(|| bad(codes::TYPE, "a record needs fields".into()))?;
             let mut fields = Vec::new();
             for f in fs {
-                let (_, s) = parse_field(f, false)?;
+                let (_, s) = parse_field(f, false, room)?;
                 if fields.iter().any(|x: &SubField| x.name == s.name) {
                     return Err(bad(codes::TWICE, format!("the sub-field {} is named twice", s.name)));
                 }
@@ -611,7 +645,7 @@ pub fn parse_type(j: &Json) -> Result<Type, Bad> {
 
 /// Reads one field from its definition form: its identity if given, and the field with
 /// identity 0 when not. `top` allows the keys only a kind's own fields take.
-pub fn parse_field(j: &Json, top: bool) -> Result<(Option<u32>, SubField), Bad> {
+pub fn parse_field(j: &Json, top: bool, room: &mut Room) -> Result<(Option<u32>, SubField), Bad> {
     let m = j.as_object().ok_or_else(|| bad(codes::TYPE, format!("a field must be an object, got {j}")))?;
     // A sub-field takes the same keys; its effect and index are the field's own and unused.
     let _ = top;
@@ -632,7 +666,7 @@ pub fn parse_field(j: &Json, top: bool) -> Result<(Option<u32>, SubField), Bad> 
                 .ok_or_else(|| bad(codes::TYPE, format!("field {name}: id must be a positive integer, got {x}")))?,
         ),
     };
-    let ty = parse_type(m.get("type").ok_or_else(|| bad(codes::REQUIRED, format!("field {name} needs a type")))?)
+    let ty = parse_type(m.get("type").ok_or_else(|| bad(codes::REQUIRED, format!("field {name} needs a type")))?, room)
         .map_err(|b| bad(b.code, format!("field {name}: {}", b.msg)))?;
     let flag = |k: &str| -> Result<bool, Bad> {
         match m.get(k) {
@@ -650,7 +684,7 @@ pub fn parse_field(j: &Json, top: bool) -> Result<(Option<u32>, SubField), Bad> 
     };
     let default = match m.get("default") {
         None | Some(Json::Null) => None,
-        Some(d) => Some(convert(&ty, d).map_err(|b| bad(b.code, format!("field {name}: the default {}", b.msg)))?),
+        Some(d) => Some(convert_filling(&ty, d, room).map_err(|b| bad(b.code, format!("field {name}: the default {}", b.msg)))?),
     };
     Ok((id, SubField { id: FieldId(id.unwrap_or(0)), name: name.to_owned(), ty, required, default, effect, indexed }))
 }
@@ -660,7 +694,7 @@ mod tests {
     use super::*;
 
     fn t(j: Json) -> Type {
-        parse_type(&j).expect("type")
+        parse_type(&j, &mut Room::default()).expect("type")
     }
 
     #[test]
@@ -678,6 +712,16 @@ mod tests {
         assert_eq!(convert(&i, &json!(1.5)).map_err(|b| b.code), Err(codes::TYPE));
         let m = t(json!({"base": "map", "elem": {"base": "string"}}));
         assert_eq!(convert(&m, &json!({"Not A Key": "v"})).map_err(|b| b.code), Err(codes::NAME));
+    }
+
+    /// Two sub-fields of 5 bytes each left out: the room holds 838,860 such records.
+    #[test]
+    fn what_defaults_fill_in_is_bounded() {
+        let subs = json!([{"name": "a", "type": {"base": "int"}}, {"name": "b", "type": {"base": "int"}}]);
+        let list = t(json!({"base": "list", "elem": {"base": "record", "fields": subs}}));
+        let of = |n: usize| convert(&list, &Json::Array(vec![json!({}); n])).map(|_| n).map_err(|b| b.code);
+        let most = MAX_FILLED / 10;
+        assert_eq!((of(most), of(most + 1)), (Ok(most), Err(codes::RANGE)));
     }
 
     #[test]

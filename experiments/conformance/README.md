@@ -24,18 +24,18 @@ Every case carries `tags`. `-tags` runs only the cases whose every tag is in the
 
 | Tag | Cases | Needs or covers |
 |-----|-------|-----------------|
-| core | 32 | the API and the root token alone; declared files and `cut_off` |
-| tenants | 33 | a token maker (`-token-cmd`); tokens scoped to a tenant |
-| writers | 8 | a token maker; a second actor, or an agent acting for a person |
+| core | 33 | the API and the root token alone; declared files and `cut_off` |
+| tenants | 34 | a token maker (`-token-cmd`); tokens scoped to a tenant |
+| writers | 10 | a token maker; a second actor, or an agent acting for a person |
 | kinds | 20 | kinds declared and changed at run time |
-| quota | 17 | memory quota, files quota, write budgets and usage |
+| quota | 18 | memory quota, files quota, write budgets and usage |
 | history | 11 | as-of reads, history and diff |
 | plan | 12 | plan as an apply that writes nothing |
 | requests | 5 | request IDs |
 | secrets | 1 | a server that holds secrets (`run.sh` starts one with a key) |
 | adr | 11 | written to an ADR line the first build does not meet (`follows`, `known_failure`); left out of a run that lists the other tags |
 
-There are 118 cases; one with several tags counts under each. Every case that makes a token carries `tenants` or `writers`, so `-tags core,kinds,quota,history,plan,requests` runs the 70 cases that need no token maker and that the first build meets.
+There are 121 cases; one with several tags counts under each. Every case that makes a token carries `tenants` or `writers`, so `-tags core,kinds,quota,history,plan,requests` runs the 71 cases that need no token maker and that the first build meets.
 
 ## Tokens
 
@@ -287,6 +287,16 @@ What the platform in `rewrite/` decides beyond the first build. The first build 
 | 117 declarations-and-sign-ins-not-written | A person's put of a `controller` is refused P0803 and of a `sign_in` P0408. |
 | 118 command-and-environment-bounded | A workload's `command` and `env` take at most 256 KiB together as JSON; one byte past is refused P0111. |
 
+### Found by the independent pass over the core: cases 119 to 121 (ADR 0004, ADR 0022, ADR 0027)
+
+The first build passes all three; the platform's core did not, and no case said so.
+
+| Case | Invariant |
+|------|-----------|
+| 119 tenants-nest-64-deep | A tenant 64 levels below the root is made, one 65 below is refused P0208, and a memory quota at the top counts a workload at the bottom (Q0201). |
+| 120 approval-not-inherited | An approval made for a person who is then removed is refused to another added under the same name (P0704). |
+| 121 approval-that-names-nobody | An approval that names nobody is its approver's: another admin is refused it (P0704). |
+
 A controller's decisions, a node's capacity and a release's finalize are not reached by a request. `ng-server`'s test `core` tests them (`rewrite/crates/ng-server/tests/core`).
 
 ### Against the ADRs
@@ -327,7 +337,7 @@ Each item is a finding for the rewrite. The API was not changed to fix any of th
 6. **Crashes, restarts and the log.** Stage 1's crash points, kill -9, the rebuild from a snapshot, a damaged page found at start, sealed log segments, `log verify`, `log read`, retention and the refusal of an old format need the server process, its directory or its standard error. `POST /v1/test/crash` arms a crash point through the API, but the restart that shows the replay is outside it.
 7. **A client that leaves mid-request.** Stage 1 step 4 (`apply --abandon-after`) needs a client that drops its connection; the format has no step for it.
 8. **Tokens are made outside the API.** A second actor, a scoped token, a reader, an expiry and a removal all need a line in the server's token file, by design (ADR 0022: only enrolment writes actors and grants). The runner calls a token maker for them (above); everything else a case does is a request.
-9. **The server's configuration.** The schema budget (P0601), the tenant budget (P0604), log segment size and retention are server flags at start; a case cannot set them.
+9. **The server's configuration.** The schema budget (P0601), the tenant budget (P0604), log segment size and retention are server flags at start; a case cannot set them. The platform's tenant budget is not set at all, and a case that filled a store with 20,000 tenants would refuse every case after it. `ng-server`'s test `core` checks it, with the limits of one changeset (P0602, P0603), whose cases would be a thousand changes long.
 10. **The store's own checks.** `nextgen debug conformance` crafts commits that admission never proposes (a wrong previous revision, a reused identity or name) and checks reader pools, nested reads and rebuild after an unclean exit, in process. The status figures `failed_prev`, `failed_identity` and `failed_name` are visible, but no API request makes them move.
 11. **Timing under load.** Stage 1 step 10 (a runaway writer must not delay another) needs a load generator and a timing bound; the format checks values, not times.
 

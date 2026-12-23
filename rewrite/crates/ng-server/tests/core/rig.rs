@@ -65,6 +65,7 @@ pub struct Rig<S> {
     pub store: Arc<S>,
     pub auth: Arc<Auth>,
     pub token: String,
+    pub tokens: PathBuf,
     pub admission: Admission,
 }
 
@@ -74,7 +75,7 @@ pub async fn rig<S: Store>(store: Arc<S>, dir: &Path, seed: Seed) -> Rig<S> {
     let token = add_token(&file, "ann", "admin", "root", "never", None).expect("a token");
     let auth = Arc::new(Auth::open(&file).expect("the token file"));
     let admission = Admission::open_with(Arc::clone(&store), Arc::clone(&auth), seed).await.expect("admission");
-    Rig { store, auth, token, admission }
+    Rig { store, auth, token, tokens: file, admission }
 }
 
 impl<S: Store> Rig<S> {
@@ -84,6 +85,15 @@ impl<S: Store> Rig<S> {
         let (status, answer) = self.admission.apply(&self.token, body.as_bytes()).await;
         assert_eq!(status, 200, "{body}: {answer}");
         answer
+    }
+
+    /// The codes a changeset is refused with, and its error in words.
+    pub async fn refused(&self, token: &str, tenant: &str, changes: Json) -> (Vec<String>, String) {
+        let body = json!({"tenant": tenant, "changeset": {"changes": changes}}).to_string();
+        let (status, answer) = self.admission.apply(token, body.as_bytes()).await;
+        assert_eq!(status, 409, "{answer}");
+        let codes = answer["rejections"].as_array().expect("rejections").iter();
+        (codes.map(|r| r["code"].as_str().expect("a code").into()).collect(), answer["error"].to_string())
     }
 
     pub async fn reader(&self) -> S::Reader {

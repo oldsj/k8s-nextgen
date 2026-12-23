@@ -32,7 +32,7 @@ use eval::{Changeset, Evaluation, Ids, Who};
 use ledger::{Ledger, Seen, always_admitted, budget_field};
 use ng_authz::{Actor, Auth, Catalog, Reads, Reply, Sight, hidden, id_text, ix, parse_id, refusal};
 use ng_kinds::{Seed, Value, insert_fields};
-use ng_model::{Body, Budget, Caller as ReadCaller, Committed, Fields, Gen, Hash, Id, Index, Op, Proposal, Request, RowOp, State, Verdict};
+use ng_model::{Body, Budget, Caller as ReadCaller, Committed, Fields, Gen, Hash, Id, Index, Op, Page, Proposal, Request, RowOp, State, Verdict};
 use ng_storeapi::{Reader, Store, StoreError};
 use serde::Deserialize;
 use serde_json::{Map, Value as Json, json};
@@ -472,6 +472,7 @@ impl Admission {
             let req = proposal.request.clone();
             let committed = match self.inner.engine.commit(*proposal).await {
                 Ok(c) => c,
+                Err(StoreError::TooLarge) => return one_refusal("P0603", "", "its entry would be larger than one may be: write it in parts".into()),
                 Err(e) => return store_fault(&e),
             };
             match committed.verdict {
@@ -516,6 +517,22 @@ fn text_of(def: &ng_kinds::KindDef, row: &ng_model::Row, name: &str) -> Option<S
     match ng_kinds::decode(row.fields.get(&f.id)?).ok()? {
         Value::Str(s) => Some(s),
         Value::Absent | Value::Int(_) | Value::Bool(_) | Value::List(_) | Value::Map(_) | Value::Record(_) => None,
+    }
+}
+
+/// Whether an object was in the store at an index. A live person's was theirs then too: an actor
+/// that is retired is not brought back, and one added again under its name is another.
+fn was_there(c: &Catalog<'_>, id: Id, at: Index) -> Result<bool, String> {
+    let mut after = None;
+    loop {
+        let p = c.reader().history(id, Page { after: after.take(), limit: 0 }).map_err(|e| format!("the store's read failed: {e:?}"))?;
+        if p.items.iter().any(|r| r.index <= at) {
+            return Ok(true);
+        }
+        match p.next {
+            Some(n) => after = Some(n),
+            None => return Ok(false),
+        }
     }
 }
 
@@ -605,10 +622,17 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
             let (Some(input_text), Some(diff)) = (text_of(&def, &ap, "input"), text_of(&def, &ap, "diff")) else {
                 return Err("an approval without its input".into());
             };
-            if let Some(named) = text_of(&def, &ap, "for").filter(|f| !f.is_empty())
-                && named != t.actor.person()
-            {
-                return Ok(Step::Answer(one_refusal("P0704", &id_text(ap.id), format!("the approval is for {named}, who alone may apply it"))));
+            // Whom it is for, by identity: the person of that name when it was made, or its
+            // approver when it names nobody. A name nobody had then is not refused when the
+            // approval is made, since that would tell a tenant who has a token.
+            let named = text_of(&def, &ap, "for").filter(|f| !f.is_empty());
+            let theirs = match &named {
+                Some(n) => n == t.actor.person() && was_there(&c, writer, ap.index)?,
+                None => ap.writer == writer,
+            };
+            if !theirs {
+                let whom = named.map_or("the person who made it".into(), |n| format!("{n} as enrolled when it was made"));
+                return Ok(Step::Answer(one_refusal("P0704", &id_text(ap.id), format!("the approval is for {whom}, and only they may apply it"))));
             }
             approved = Some(diff);
             serde_json::from_str::<Json>(&input_text).map_err(|e| format!("an approval's input: {e}"))?
@@ -654,7 +678,7 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
     // The write budget, at the turn's running time: a refusable write is refused while the
     // changes level is spent, one never refused for that while the allowance is.
     if actor != release
-        && let Some(h) = ledger.nearest(&c, tenant)?
+        && let Some(h) = ledger.nearest(tenant)
         && let Some(b) = ledger.get(h)
     {
         let wb = budget_field(&c)?;

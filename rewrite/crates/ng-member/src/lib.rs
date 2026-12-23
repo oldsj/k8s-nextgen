@@ -49,7 +49,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use types::{Payload, TC};
 
-/// The largest normal entry's payload: 8 MiB.
+/// The largest normal entry, as it is counted (`ng_sqlstate::payload::counted`): 8 MiB.
 pub const MAX_PAYLOAD: usize = 8 << 20;
 
 /// How long the clean stop lets open readers finish before it ends them.
@@ -1158,7 +1158,7 @@ impl Store for Member {
             eprintln!("ng-member: a proposal did not encode: {e}");
             StoreError::Engine(format!("a proposal did not encode: {e}"))
         })?;
-        if bytes.len() > MAX_PAYLOAD {
+        if ng_sqlstate::payload::counted(bytes.len(), &p) > MAX_PAYLOAD {
             return Err(StoreError::TooLarge);
         }
         if cfg!(feature = "break-ack-early") {

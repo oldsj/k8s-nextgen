@@ -14,6 +14,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+/// How many tenants deep below the root a tenant may be. Every walk up the tree reads once for
+/// each level, and nearly every request makes one.
+pub const MAX_TENANT_DEPTH: usize = 64;
+
 /// An index as the API shows it: generation 1, then the index.
 pub fn ix(i: Index) -> String {
     format!("1.{}", i.0)
@@ -102,8 +106,8 @@ impl<'a> Catalog<'a> {
             let row = self.get(at)?.ok_or_else(|| format!("tenant {} is missing", id_text(at)))?;
             names.push(row.name);
             at = row.tenant;
-            if names.len() > 64 {
-                return Err("a tenant path deeper than 64".into());
+            if names.len() > MAX_TENANT_DEPTH {
+                return Err(format!("a tenant deeper than {MAX_TENANT_DEPTH}"));
             }
         }
         names.push("root".into());

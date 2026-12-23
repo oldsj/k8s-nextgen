@@ -1,0 +1,18 @@
+{
+  "case": "approval-not-inherited",
+  "invariant": "An approval is for a person, not for a name: after the person it was made for is removed, another added under the same name is refused it (P0704) and nothing is written. An approval made for the name after that is theirs.",
+  "tags": ["writers", "tenants"],
+  "tenants": ["a"],
+  "setup": [
+    {"token": {"name": "old", "person": "bob", "tenant": "{t:a}", "role": "admin"}},
+    {"method": "POST", "path": "/v1/approve", "save": "ap", "body": {"tenant": "{t:a}", "for": "{run}-bob", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"remove_token": "old"},
+    {"wait_ms": 2500},
+    {"as": "old", "method": "GET", "path": "/v1/objects", "outcome": "refused", "status": 401, "codes": ["A0100"], "query": {"tenant": "{t:a}", "kind": "workload"}},
+    {"token": {"name": "new", "person": "bob", "tenant": "{t:a}", "role": "admin"}}],
+  "test": {"as": "new", "method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "approval": "$ap.approval"}},
+  "after": [
+    {"method": "POST", "path": "/v1/approve", "save": "ap", "body": {"tenant": "{t:a}", "for": "{run}-bob", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"as": "new", "method": "POST", "path": "/v1/apply", "outcome": "accepted", "body": {"tenant": "{t:a}", "approval": "$ap.approval"}}],
+  "expect": {"outcome": "refused", "codes": ["P0704"], "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "api", "exists": false}]}
+}

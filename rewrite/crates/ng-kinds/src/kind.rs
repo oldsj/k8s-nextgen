@@ -8,8 +8,8 @@
 
 use crate::codes;
 use crate::migrate::{Step, parse_steps, steps_json};
-use crate::types::{Bad, Effect, SubField, Type, assign, carry_ids, display, field_json, parse_field, same_type};
-use crate::value::{Value, decode, encode};
+use crate::types::{Bad, Effect, Room, SubField, Type, assign, carry_ids, display, field_json, parse_field, same_type};
+use crate::value::{MAX_DEPTH, Value, decode, encode};
 use ng_model::{Class, FieldId, Fields, Raw};
 use serde_json::{Map, Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -57,6 +57,9 @@ pub const PERSON_FIELDS: u32 = 10_001;
 const MAX_FIELD: u32 = 1_000_000;
 /// The most incompatible changes back a kind may accept.
 const MAX_ACCEPTS: i64 = 16;
+/// The most fields, sub-fields and enum values a definition has in all, and the most steps. A
+/// turn compares them with each other and with what an object states, and everyone waits for it.
+const MAX_PARTS: usize = 1000;
 
 // The kind kind's field identities.
 const F_CLASS: FieldId = FieldId(1);
@@ -198,8 +201,9 @@ impl KindDef {
         let list = json_of(F_FIELDS, "fields")?;
         let items = list.as_array().ok_or("fields is not a list")?;
         let mut fields = Vec::new();
+        let mut room = Room::default();
         for j in items {
-            let (id, s) = parse_field(j, true).map_err(|b| format!("fields: {}", b.msg))?;
+            let (id, s) = parse_field(j, true, &mut room).map_err(|b| format!("fields: {}", b.msg))?;
             if id.is_none() {
                 return Err(format!("stored field {} has no identity", s.name));
             }
@@ -293,6 +297,24 @@ impl Writer<'_> {
             Writer::Person { .. } => true,
         }
     }
+}
+
+/// How many levels a field list's types nest, and how many fields, sub-fields and enum values it
+/// has. On the definition as written, before it is read: its own nesting is bounded by the JSON
+/// reader's 128 levels.
+fn extent(fields: &[Json]) -> (u32, usize) {
+    let (mut deepest, mut parts) = (0, 0);
+    let mut todo: Vec<(&Json, u32)> = fields.iter().map(|f| (&f["type"], 1)).collect();
+    parts += todo.len();
+    while let Some((t, depth)) = todo.pop() {
+        deepest = deepest.max(depth);
+        parts += t["values"].as_array().map_or(0, Vec::len);
+        todo.extend(t.get("elem").map(|e| (e, depth + 1)));
+        let subs = t["fields"].as_array().map_or(&[][..], Vec::as_slice);
+        parts += subs.len();
+        todo.extend(subs.iter().map(|f| (&f["type"], depth + 1)));
+    }
+    (deepest, parts)
 }
 
 /// Every identity a definition's fields and their records' sub-fields hold.
@@ -399,6 +421,9 @@ pub fn check_kind(name: &str, authored: &Map<String, Json>, prev: Option<&KindDe
             Vec::new()
         }
     };
+    if steps.len() > MAX_PARTS {
+        return Err(vec![kb(codes::RANGE, "migration", format!("{} steps; a kind's change has at most {MAX_PARTS}", steps.len()))]);
+    }
     if prev.is_none() && !steps.is_empty() {
         out.push(kb(codes::STEP, "migration", "a new kind has no objects to migrate: declare it without steps".into()));
     }
@@ -406,9 +431,17 @@ pub fn check_kind(name: &str, authored: &Map<String, Json>, prev: Option<&KindDe
         out.push(kb(codes::REQUIRED, "fields", "fields must be a list of fields".into()));
         return Err(out);
     };
+    let (deep, parts) = extent(list);
+    if deep > MAX_DEPTH {
+        return Err(vec![kb(codes::RANGE, "fields", format!("a type nests {deep} levels; one nests at most {MAX_DEPTH}"))]);
+    }
+    if parts > MAX_PARTS {
+        return Err(vec![kb(codes::RANGE, "fields", format!("{parts} fields, sub-fields and enum values; a kind has at most {MAX_PARTS} in all"))]);
+    }
     let mut fields: Vec<(Option<u32>, SubField)> = Vec::new();
+    let mut room = Room::default();
     for j in list {
-        match parse_field(j, true) {
+        match parse_field(j, true, &mut room) {
             Ok((id, f)) => {
                 if fields.iter().any(|(_, x)| x.name == f.name) {
                     out.push(kb(codes::TWICE, "fields", format!("the field {} is named twice", f.name)));
@@ -579,6 +612,22 @@ mod tests {
     fn kind_object_round_trips() {
         let k = kind_kind();
         assert_eq!(KindDef::from_fields(&k.to_fields()), Ok(k));
+    }
+
+    /// The deepest type a kind may have takes a value that is read back, and one level more is
+    /// refused; so is a definition of more parts than a turn compares.
+    #[test]
+    fn a_definition_has_limits() {
+        let of = |ty: Json| check_kind("k", &obj(json!({"class": "declared", "fields": [{"name": "f", "type": ty}]})), None, Writer::Person { seed: None });
+        let nested = |levels: u32| (1..levels).fold((json!({"base": "int"}), json!(7)), |(t, v), _| (json!({"base": "list", "elem": t}), json!([v])));
+        let (ty, v) = nested(MAX_DEPTH);
+        let def = of(ty).expect("a kind");
+        let stored = crate::types::convert(&def.fields[0].ty, &v).expect("a value");
+        assert_eq!(decode(&encode(&stored)), Ok(stored));
+        let code = |ty: Json| of(ty).map(|_| ()).map_err(|b| b[0].code);
+        assert_eq!(code(nested(MAX_DEPTH + 1).0), Err(codes::RANGE));
+        let values = |n: usize| json!({"base": "enum", "values": (0..n).map(|i| i.to_string()).collect::<Vec<_>>()});
+        assert_eq!((code(values(MAX_PARTS - 1)), code(values(MAX_PARTS))), (Ok(()), Err(codes::RANGE)));
     }
 
     #[test]

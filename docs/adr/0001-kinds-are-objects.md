@@ -25,6 +25,7 @@ The decision:
 ## Consequences
 
 - The store needs a small type system of its own (references, unions, constraints, defaults) before it can hold a single workload.
+- A kind's definition has limits, since every write of its objects and every change of the kind is checked against all of it while others wait. In the platform a type nests at most 32 levels, which is as deep as a stored value is read back, and a definition has at most 1,000 fields, sub-fields and enum values in all, and as many migration steps (P0104).
 - Changing a kind is a changeset, with a plan and a history like any other.
 - The control plane's own Go code cannot assume a kind's shape at compile time without code generated from the seed. The kinds and fields it reads are a contract between a release and the store, checked at admission, so a core kind that the server reads changes only through releases.
 - Scenarios it must survive: a changeset that renames a field the server reads; a changeset that changes a decision kind; a changeset that tries to change the kind that describes kinds.

@@ -1,0 +1,12 @@
+{
+  "case": "approval-that-names-nobody",
+  "invariant": "An approval that names nobody is for the person who made it: another admin of the tenant is refused it (P0704) and nothing is written, and its approver's apply commits.",
+  "tags": ["writers"],
+  "tenants": ["a"],
+  "setup": [
+    {"token": {"name": "second", "person": "second", "tenant": "root", "role": "admin"}},
+    {"method": "POST", "path": "/v1/approve", "save": "ap", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "test": {"as": "second", "method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "approval": "$ap.approval"}},
+  "after": [{"method": "POST", "path": "/v1/apply", "outcome": "accepted", "body": {"tenant": "{t:a}", "approval": "$ap.approval"}}],
+  "expect": {"outcome": "refused", "codes": ["P0704"], "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "api", "exists": false}]}
+}

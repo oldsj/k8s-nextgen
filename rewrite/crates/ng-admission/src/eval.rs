@@ -2,17 +2,37 @@
 //! references it holds, what deleting depends on, and the row operations, reference sets and
 //! resolves the store would apply. It writes nothing. A changeset with any rejection is not
 //! proposed; every rejection is found, not only the first.
+//!
+//! One turn runs at a time, in the process everyone uses, so what a changeset may ask of it is
+//! bounded here and not by what the request's size allows: a kind's default, or its list of
+//! values, may be far larger than the change that brings it in.
 
 use crate::ledger::Ledger;
 use crate::shapes::{self, Shapes};
 use crate::{canon, files, quota};
-use ng_authz::{Catalog, Sight, id_text, rev_text};
-use ng_kinds::{CONTROLLER, KIND_KIND, KindDef, Seed, Step, Value, Writer, Written, check_kind, codes, convert_value, display, encode, refs as ref_uses, valid_name};
+use ng_authz::{Catalog, MAX_TENANT_DEPTH, Sight, id_text, rev_text};
+use ng_kinds::{CONTROLLER, KIND_KIND, KindDef, Room, Seed, Step, Value, Writer, Written, check_kind, codes, convert_value, display, encode, refs as ref_uses, valid_name};
 use ng_model::{Class, FieldId, Fields, Hash, Id, Obligation, Op, Page, Ref, RefSet, Resolve, Row, RowOp, State};
 use serde::Deserialize;
 use serde_json::{Map, Value as Json, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
+
+/// The most changes a changeset has, and the most rows a decision writes (P0602).
+pub(crate) const MAX_CHANGES: usize = 1000;
+/// The most references the objects of one changeset make (P0602). An entry holds about 40,000.
+const MAX_REFS: usize = 10_000;
+/// The most live tenants, in the whole store (P0604): what walks them all is sized to it.
+const MAX_TENANTS: usize = 20_000;
+/// The most the objects of one changeset come to, encoded: what is put, with its defaults, and
+/// what it replaces (P0603). An entry of the store holds 8 MiB.
+const MAX_HELD: usize = 8 << 20;
+/// The least an entry holds for a row beside its values: its identities, its name and its revisions.
+const ROW: usize = 200;
+/// The most rejections an answer lists, and the most bytes of one's message. A changeset with one
+/// is refused, so leaving the rest out changes nothing else.
+const MAX_REJECTIONS: usize = 1000;
+const MAX_MESSAGE: usize = 2000;
 
 /// One change as a person writes it.
 #[derive(Clone, Debug, Deserialize)]
@@ -142,14 +162,38 @@ struct Ctx<'c, 'r> {
     warnings: Vec<Rejection>,
     /// The older shapes of each kind an input or an object needed them of.
     shapes: HashMap<Id, Rc<Shapes>>,
+    /// The names of the kinds the tenants below declare, once a new kind asked for them.
+    kinds_below: Option<HashSet<String>>,
+}
+
+/// A message no longer than an answer gives one.
+fn clipped(mut m: String) -> String {
+    if m.len() > MAX_MESSAGE {
+        m.truncate(m.floor_char_boundary(MAX_MESSAGE));
+        m.push_str(" ...");
+    }
+    m
+}
+
+fn weight(f: &Fields) -> usize {
+    f.values().map(|v| v.0.len()).sum()
 }
 
 impl Ctx<'_, '_> {
     fn reject(&mut self, code: &'static str, kind: &str, object: &str, field: Option<&str>, message: String) {
+        if self.full() {
+            return;
+        }
+        let message = clipped(message);
         self.rejections.push(Rejection { code, object: object.to_owned(), kind: kind.to_owned(), field: field.map(str::to_owned), message });
     }
 
+    fn full(&self) -> bool {
+        self.rejections.len() >= MAX_REJECTIONS
+    }
+
     fn warn(&mut self, code: &'static str, kind: &str, object: &str, field: Option<&str>, message: String) {
+        let message = clipped(message);
         self.warnings.push(Rejection { code, object: object.to_owned(), kind: kind.to_owned(), field: field.map(str::to_owned), message });
     }
 
@@ -161,6 +205,25 @@ impl Ctx<'_, '_> {
         self.shapes.insert(krow.id, s.clone());
         Ok(s)
     }
+
+    /// Whether a tenant below declares a kind of this name. The tenants below are read once for
+    /// a changeset, not again for each kind it declares.
+    fn declared_below(&mut self, name: &str) -> Result<bool, String> {
+        let names = match self.kinds_below.take() {
+            Some(names) => names,
+            None => {
+                let mut names = HashSet::new();
+                for t in below(self.c, self.tenant)? {
+                    each(self.c, t, self.c.kind_kind, |k| {
+                        names.insert(k.name);
+                        Ok(true)
+                    })?;
+                }
+                names
+            }
+        };
+        Ok(self.kinds_below.insert(names).contains(name))
+    }
 }
 
 /// The tenants below a tenant, all the way down.
@@ -168,12 +231,13 @@ pub(crate) fn below(c: &Catalog<'_>, t: Id) -> Result<Vec<Id>, String> {
     let mut out = Vec::new();
     let mut todo = vec![t];
     while let Some(at) = todo.pop() {
-        for row in listed(c, at, c.tenant_kind)? {
+        each(c, at, c.tenant_kind, |row| {
             if row.id != c.root {
                 out.push(row.id);
                 todo.push(row.id);
             }
-        }
+            Ok(true)
+        })?;
     }
     Ok(out)
 }
@@ -181,13 +245,27 @@ pub(crate) fn below(c: &Catalog<'_>, t: Id) -> Result<Vec<Id>, String> {
 /// The live objects of a kind in a tenant.
 pub(crate) fn listed(c: &Catalog<'_>, tenant: Id, kind: Id) -> Result<Vec<Row>, String> {
     let mut out = Vec::new();
+    each(c, tenant, kind, |row| {
+        out.push(row);
+        Ok(true)
+    })?;
+    Ok(out)
+}
+
+/// Gives `f` each live object of a kind in a tenant, until it answers false. They are read a few
+/// at a time, since one may hold megabytes, and only what `f` keeps is kept.
+pub(crate) fn each(c: &Catalog<'_>, tenant: Id, kind: Id, mut f: impl FnMut(Row) -> Result<bool, String>) -> Result<(), String> {
     let mut after = None;
     loop {
-        let p = c.reader().list(tenant, kind, Page { after: after.take(), limit: 0 }).map_err(|e| format!("the store's read failed: {e:?}"))?;
-        out.extend(p.items.into_iter().filter(|r| r.state == State::Live));
+        let p = c.reader().list(tenant, kind, Page { after: after.take(), limit: 32 }).map_err(|e| format!("the store's read failed: {e:?}"))?;
+        for row in p.items.into_iter().filter(|r| r.state == State::Live) {
+            if !f(row)? {
+                return Ok(());
+            }
+        }
         match p.next {
             Some(n) => after = Some(n),
-            None => return Ok(out),
+            None => return Ok(()),
         }
     }
 }
@@ -221,13 +299,21 @@ pub(crate) fn evaluate(
     ids: &mut dyn Ids,
 ) -> Result<Evaluation, String> {
     let actor = who.actor;
-    let mut cx = Ctx { c, seed, tenant, rejections: Vec::new(), warnings: Vec::new(), shapes: HashMap::new() };
+    let mut cx = Ctx { c, seed, tenant, rejections: Vec::new(), warnings: Vec::new(), shapes: HashMap::new(), kinds_below: None };
+    let mut changes: &[Change] = &cs.changes;
+    if changes.len() > MAX_CHANGES {
+        cx.reject("P0602", "", "", None, format!("{} changes, over the limit of {MAX_CHANGES}", changes.len()));
+        changes = &[];
+    }
+    // What the objects read and written come to, and the tenants made.
+    let mut held = 0;
+    let mut tenants: Vec<&str> = Vec::new();
     let mut items: Vec<Item> = Vec::new();
     let mut seen: HashSet<(String, String)> = HashSet::new();
     // A changeset that changes a kind writes no object of it (P0518, ADR 0002): the change
     // rewrites every object of the kind as it stands at the read point.
     let mut changing: HashSet<Id> = HashSet::new();
-    for ch in cs.changes.iter().filter(|ch| ch.kind == KIND_KIND && ch.op == "put") {
+    for ch in changes.iter().filter(|ch| ch.kind == KIND_KIND && ch.op == "put") {
         let Some(cur) = c.find(tenant, c.kind_kind, &ch.name)? else { continue };
         let prev = c.def(&cur)?;
         let empty = Map::new();
@@ -238,7 +324,10 @@ pub(crate) fn evaluate(
     }
     // The contents of the files the workloads put declare, each with its workload.
     let mut declared: Vec<(String, files::Content)> = Vec::new();
-    for ch in &cs.changes {
+    for ch in changes {
+        if held > MAX_HELD || cx.full() {
+            break;
+        }
         let (kind, name) = (ch.kind.as_str(), ch.name.as_str());
         if !seen.insert((ch.kind.clone(), ch.name.clone())) {
             cx.reject(codes::TWICE, kind, name, None, "the changeset names this object twice".into());
@@ -301,10 +390,12 @@ pub(crate) fn evaluate(
         }
         match ch.op.as_str() {
             "delete" => {
-                let Some(cur) = cur else {
+                let Some(mut cur) = cur else {
                     cx.reject("P0205", kind, name, None, "there is no such object to delete".into());
                     continue;
                 };
+                // Its fields are not needed again, and a thousand objects may hold much.
+                cur.fields = Fields::new();
                 if kind == KIND_KIND {
                     cx.reject(codes::KIND_DELETE, kind, name, None, "a kind is not deleted in this release".into());
                     continue;
@@ -314,6 +405,15 @@ pub(crate) fn evaluate(
             "put" => {
                 let empty = Map::new();
                 let authored = ch.fields.as_ref().unwrap_or(&empty);
+                if krow.id == c.tenant_kind && cur.is_none() {
+                    let deep = c.chain(tenant)?.len();
+                    if deep > MAX_TENANT_DEPTH {
+                        let at = c.tenant_path(tenant)?;
+                        cx.reject("P0208", kind, name, None, format!("tenant {at}/{name} would be {deep} deep below the root; tenants nest at most {MAX_TENANT_DEPTH} deep"));
+                        continue;
+                    }
+                    tenants.push(name);
+                }
                 let mut converts = None;
                 let mut older = None;
                 let mut values = if kind == KIND_KIND {
@@ -353,6 +453,7 @@ pub(crate) fn evaluate(
                     }
                     shapes::fill(&def, cur.as_ref(), input.stated)
                 };
+                held += cur.as_ref().map_or(0, |r| weight(&r.fields)) + values.values().map(|(v, _)| encode(v).0.len()).sum::<usize>();
                 if krow.tenant == c.root && kind == "workload" {
                     let mut bad = files::check(&def, &values);
                     bad.extend(cut_off(&def, &values));
@@ -393,9 +494,26 @@ pub(crate) fn evaluate(
         }
     }
 
+    if held > MAX_HELD {
+        cx.reject("P0603", "", "", None, format!("its objects come to more than {MAX_HELD} bytes, with their defaults and what they replace: write it in parts"));
+    }
+    let have = ledger.tenants();
+    if let Some(first) = tenants.first().filter(|_| have + tenants.len() > MAX_TENANTS) {
+        let n = tenants.len();
+        // The store's count is the cluster's: it is the root's to read.
+        let msg = who.sight.tell(
+            c,
+            c.root,
+            |_| format!("it adds {n} tenants; the store holds {have} of a budget of {MAX_TENANTS}"),
+            &format!("it adds {n} tenants, more than the cluster has room for"),
+        )?;
+        cx.reject("P0604", "tenant", first, None, msg);
+    }
+
     // Declared files stored once, and the contents the changeset leaves with no use removed.
     let mut used = HashSet::new();
     let mut moved = HashSet::new();
+    let mut uses_made = 0;
     for it in &items {
         let values = match &it.action {
             Action::Insert { values } => values,
@@ -414,8 +532,18 @@ pub(crate) fn evaluate(
             if let Some((v, _)) = values.get(&f.id) {
                 ref_uses(&f.ty, v, 0, &mut uses);
             }
+            uses_made += uses.len();
             used.extend(uses.into_iter().filter(|u| u.kind == files::KIND).map(|u| u.name));
         }
+    }
+    if uses_made > MAX_REFS {
+        cx.reject("P0602", "", "", None, format!("its objects make {uses_made} references, over the limit of {MAX_REFS}"));
+    }
+    // The rest would judge the changeset by a part of it, or do what the limit is there to stop.
+    if held > MAX_HELD || uses_made > MAX_REFS || cx.full() {
+        items.clear();
+        declared.clear();
+        moved.clear();
     }
     let settled = files::settle(c, tenant, declared, &used, &moved)?;
     // Counted only for a changeset with nothing else refused, as the memory quota is.
@@ -461,55 +589,55 @@ pub(crate) fn evaluate(
             }
             let mut list = Vec::new();
             let mut bad = false;
-            for u in uses {
-                let Some(tk) = c.kind_row(tenant, &u.kind)? else {
-                    cx.reject("P0202", &it.kind, &it.name, Some(&f.name), format!("refers to the kind {:?}, which does not exist here", u.kind));
-                    bad = true;
+            // A field has one reference in its type, so all it holds are of one kind.
+            if let Some(kind) = uses.first().map(|u| u.kind.clone()) {
+                let Some(tk) = c.kind_row(tenant, &kind)? else {
+                    cx.reject("P0202", &it.kind, &it.name, Some(&f.name), format!("refers to the kind {kind:?}, which does not exist here"));
                     continue;
                 };
                 let scope = c.ref_scope(tenant, &tk)?;
                 // The root's actors and grants are its own: a reference to one from a tenant
                 // below is refused whether it exists or not, so it cannot probe who has a token.
-                if scope == c.root && tenant != c.root && tk.tenant == c.root && (u.kind == "actor" || u.kind == "grant") {
-                    cx.reject("P0402", &it.kind, &it.name, Some(&f.name), format!("refers to the root's {} objects, which a tenant does not reference", u.kind));
-                    bad = true;
+                if scope == c.root && tenant != c.root && tk.tenant == c.root && (kind == "actor" || kind == "grant") {
+                    cx.reject("P0402", &it.kind, &it.name, Some(&f.name), format!("refers to the root's {kind} objects, which a tenant does not reference"));
                     continue;
                 }
-                let target = match made.get(&(scope, tk.id, u.name.clone())) {
-                    Some(id) => Some(*id),
-                    None => c.find(scope, tk.id, &u.name)?.map(|r| r.id),
-                };
                 // A name in a tenant the caller may not read: the plan says the same of one that
                 // is missing, one that exists and one that is not offered (ADR 0022).
                 let hidden = scope != tenant && !(who.sight.sees(c, scope)? && who.sight.sees_kind(c, tk.id)?);
-                let state = match (target, made.contains_key(&(scope, tk.id, u.name.clone()))) {
-                    _ if hidden => "withheld",
-                    (Some(_), true) => "new",
-                    (Some(_), false) => "resolved",
-                    (None, true | false) => "unresolved",
+                let outside = if hidden { Some(c.tenant_path(scope)?) } else { None };
+                let rule = seed.must_resolve.iter().find(|m| m.kind == it.kind && m.field == field_name);
+                let must = match rule {
+                    Some(m) if c.kind_row(c.root, &it.kind)?.is_some_and(|k| k.id == it.krow.id) => Some(if m.code == "P0502" { "P0502" } else { "P0501" }),
+                    Some(_) | None => None,
                 };
-                if target.is_none()
-                    && let Some(rule) = seed.must_resolve.iter().find(|m| m.kind == it.kind && m.field == field_name)
-                    && c.kind_row(c.root, &it.kind)?.is_some_and(|k| k.id == it.krow.id)
-                {
-                    let code = match rule.code.as_str() {
-                        "P0501" => "P0501",
-                        "P0502" => "P0502",
-                        _ => "P0501",
+                for u in uses {
+                    let new = made.get(&(scope, tk.id, u.name.clone())).copied();
+                    let target = match new {
+                        Some(id) => Some(id),
+                        None => c.find(scope, tk.id, &u.name)?.map(|r| r.id),
                     };
-                    cx.reject(code, &it.kind, &it.name, Some(&f.name), format!("refers to {} {:?}, which must exist when the object is written", u.kind, u.name));
-                    bad = true;
+                    let state = match (target, new) {
+                        _ if hidden => "withheld",
+                        (Some(_), Some(_)) => "new",
+                        (Some(_), None) => "resolved",
+                        (None, Some(_) | None) => "unresolved",
+                    };
+                    if let (None, Some(code)) = (target, must) {
+                        cx.reject(code, &it.kind, &it.name, Some(&f.name), format!("refers to {kind} {:?}, which must exist when the object is written", u.name));
+                        bad = true;
+                    }
+                    let mut r = json!({"object": it.name, "field": field_name, "pos": u.pos, "target": u.name, "state": state});
+                    if let Some(path) = &outside {
+                        r["tenant"] = json!(path);
+                        r["withheld"] = json!(true);
+                        r["message"] = json!("resolves if it exists and is offered to you");
+                    } else if let (Some(t), None) = (target, new) {
+                        r["id"] = json!(id_text(t));
+                    }
+                    references.push(r);
+                    list.push(Ref { pos: u.pos, kind: tk.id, tenant: scope, name: u.name, target, obligation: Obligation::Dependency });
                 }
-                let mut r = json!({"object": it.name, "field": field_name, "pos": u.pos, "target": u.name, "state": state});
-                if hidden {
-                    r["tenant"] = json!(c.tenant_path(scope)?);
-                    r["withheld"] = json!(true);
-                    r["message"] = json!("resolves if it exists and is offered to you");
-                } else if let (Some(t), "resolved") = (target, state) {
-                    r["id"] = json!(id_text(t));
-                }
-                references.push(r);
-                list.push(Ref { pos: u.pos, kind: tk.id, tenant: scope, name: u.name, target, obligation: Obligation::Dependency });
             }
             if bad {
                 continue;
@@ -533,7 +661,7 @@ pub(crate) fn evaluate(
             continue;
         }
         let mut after = None;
-        loop {
+        while !cx.full() {
             let p = c.reader().refs_to(it.id, Page { after: after.take(), limit: 0 }).map_err(|e| format!("the store's read failed: {e:?}"))?;
             for rr in p.items {
                 if rr.r.obligation != Obligation::Dependency || deleted.contains(&rr.from) || replaced.contains(&(rr.from, rr.field)) {
@@ -679,17 +807,18 @@ pub(crate) fn evaluate(
             if c.kind_row(t, &it.name)?.is_none_or(|k| k.id != it.id) {
                 continue;
             }
-            for obj in listed(c, t, it.id)? {
+            each(c, t, it.id, |obj| {
                 let mut set = Fields::new();
                 let mut olds = Fields::new();
                 let mut written = Written::of(&obj.fields);
+                let mut room = Room::default();
                 for step in &new_def.migration {
                     let Step::Convert { field, fallback } = step else { continue };
                     let Some(nf) = new_def.field(field) else { continue };
                     let Some(of) = old_def.by_id(nf.id) else { continue };
                     let stored = obj.fields.get(&of.id);
                     let old = old_def.read(of, stored);
-                    let new = convert_value(&of.ty, &nf.ty, &old, fallback);
+                    let new = convert_value(&of.ty, &nf.ty, &old, fallback, &mut room);
                     // A default the object only read is stored now: the field reads nothing
                     // after a convert.
                     if new != old || stored.is_none() && new != Value::Absent {
@@ -700,9 +829,14 @@ pub(crate) fn evaluate(
                         written.defaulted.insert(nf.id);
                     }
                 }
-                if set.is_empty() {
-                    continue;
+                if room.over() {
+                    held = MAX_HELD + 1;
+                    return Ok(false);
                 }
+                if set.is_empty() {
+                    return Ok(true);
+                }
+                held += ROW + weight(&set) + weight(&olds);
                 written.shape.get_or_insert(obj.kind_rev);
                 shapes::set_record(&written, &obj.fields, &mut set, &mut olds);
                 canon_objs.push(canon::Obj {
@@ -729,7 +863,12 @@ pub(crate) fn evaluate(
                     old: olds,
                 });
                 rewritten += 1;
-            }
+                Ok(held <= MAX_HELD)
+            })?;
+        }
+        if held > MAX_HELD {
+            cx.reject("P0603", KIND_KIND, &it.name, Some("migration"), format!("the objects it converts come to more than {MAX_HELD} bytes, before and after"));
+            break;
         }
     }
     let canon_refs: Vec<canon::RefSet> = refsets
@@ -872,15 +1011,7 @@ fn kind_values(cx: &mut Ctx<'_, '_>, name: &str, authored: &Map<String, Json>, c
                 break;
             }
         }
-        if !shadow {
-            for t in below(c, cx.tenant)? {
-                if c.find(t, c.kind_kind, name)?.is_some() {
-                    shadow = true;
-                    break;
-                }
-            }
-        }
-        if shadow {
+        if shadow || cx.declared_below(name)? {
             cx.reject("P0207", KIND_KIND, name, None, format!("a tenant above or below already has a kind named {name}"));
             return Ok(None);
         }
@@ -990,7 +1121,7 @@ fn limits(cx: &mut Ctx<'_, '_>, items: &[Item], ledger: &Ledger, sight: &Sight<'
                     own_old = bg.changes.rate;
                     held = bg.allowance.rate - own_old;
                 }
-                None if *b > 0 => held = ledger.held_below(c, *y)?,
+                None if *b > 0 => held = ledger.held_below(*y),
                 None => {}
             }
         }
@@ -1006,7 +1137,7 @@ fn limits(cx: &mut Ctx<'_, '_>, items: &[Item], ledger: &Ledger, sight: &Sight<'
     }
     if moved
         && delta > 0
-        && let Some(h) = ledger.nearest(c, tenant)?
+        && let Some(h) = ledger.nearest(tenant)
         && let Some(bg) = ledger.get(h)
     {
         let (budget, own) = (bg.allowance.rate, bg.changes.rate);

@@ -39,6 +39,17 @@ pub fn encode(release: u32, time: i64, running: i64, proposal: &Proposal) -> Res
     Ok(out)
 }
 
+/// What an entry counts for, in bytes: its payload, with every reference's target counted as if it
+/// were resolved. A writer reads its own usage, and may not learn from it whether a name in a
+/// tenant above is there (ADR 0022).
+pub fn counted(payload: usize, p: &Proposal) -> usize {
+    let open = p.refs.iter().flat_map(|s| &s.refs).filter(|r| r.target.is_none()).count();
+    payload + open * TARGET
+}
+
+/// An identity's 32 hex digits in quotes, less the `null` in its place.
+const TARGET: usize = 34 - 4;
+
 /// Reads the format byte and the release, before the rest.
 pub fn release_of(payload: &[u8]) -> Result<u32, String> {
     if payload.len() < PREFIX {
@@ -86,7 +97,7 @@ pub fn stamp_fast(payload: &[u8]) -> Result<(i64, i64), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ng_model::{Body, Class, FieldId, Fields, Gen, Hash, Id, Op, Raw, RowOp};
+    use ng_model::{Body, Class, FieldId, Fields, Gen, Hash, Id, Obligation, Op, Raw, Ref, RefSet, RowOp};
 
     fn proposal() -> Proposal {
         Proposal {
@@ -126,6 +137,21 @@ mod tests {
             assert_eq!(stamp_fast(&enc).unwrap(), (t, r));
             assert_eq!(stamp_fast(&enc).unwrap(), stamp_of(&enc).unwrap());
         }
+    }
+
+    #[test]
+    fn an_entry_counts_the_same_whether_its_reference_resolved() {
+        let of = |target: Option<Id>| {
+            let mut p = proposal();
+            let r = Ref { pos: 0, kind: Id([4; 16]), tenant: Id([5; 16]), name: "edge".into(), target, obligation: Obligation::Dependency };
+            p.refs = vec![RefSet { from: Id([2; 16]), field: FieldId(1), refs: vec![r] }];
+            let len = encode(1, 7, 8, &p).unwrap().len();
+            (len, counted(len, &p))
+        };
+        let (there, missing) = (of(Some(Id([6; 16]))), of(None));
+        assert_eq!(there.1, missing.1);
+        assert_eq!(there, (there.0, there.0));
+        assert_ne!(there.0, missing.0);
     }
 
     #[test]

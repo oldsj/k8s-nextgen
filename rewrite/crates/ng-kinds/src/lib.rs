@@ -19,7 +19,7 @@ use ng_model::Class;
 pub use release::carry;
 pub use seed::{MustResolve, NotBuilt, Seed, SeedController, SeedKind, parse_seed, seed};
 pub use types::{
-    Bad, Effect, RefUse, SubField, Type, Unit, convert, describe, display, field_json, parse_field, parse_type, ref_paths, refs,
+    Bad, Effect, RefUse, Room, SubField, Type, Unit, convert, describe, display, field_json, parse_field, parse_type, ref_paths, refs,
     same_type, type_json, valid_field_name, valid_name,
 };
 pub use value::{DecodeError, Value, decode, encode};

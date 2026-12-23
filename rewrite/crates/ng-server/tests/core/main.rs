@@ -274,6 +274,52 @@ async fn a_refused_finalize_writes_nothing() {
     refuse(&r, &j, "P0527").await;
 }
 
+/// What one changeset may ask of the turn everyone waits for: so many changes, so many
+/// references, and objects of so many bytes, of which a default brings most here.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changeset_has_limits() {
+    let r = new("limits", seed_file()).await;
+    let list = json!({"base": "list", "elem": {"base": "ref", "ref": "k"}});
+    let more = json!({"class": "declared", "fields": [
+        {"name": "text", "type": {"base": "string"}, "default": "x".repeat(16 << 10)}, {"name": "to", "type": list}]});
+    r.apply("root", json!([put("tenant", "a", json!({})), put("tenant", "b", json!({}))])).await;
+    r.apply("root/a", json!([put("kind", "k", more)])).await;
+    let many = |n: usize| Json::Array((0..n).map(|i| put("tenant", &format!("t{i}"), json!({}))).collect());
+    assert_eq!(r.refused(&r.token, "root/b", many(1001)).await.0, ["P0602"]);
+    r.apply("root/b", many(1000)).await;
+    // 511 defaults of 16 KiB and their length come to less than 8 MiB, 512 to more.
+    let given = |n: usize| Json::Array((0..n).map(|i| put("k", &format!("o{i}"), json!({}))).collect());
+    assert_eq!(r.refused(&r.token, "root/a", given(512)).await.0, ["P0603"]);
+    r.apply("root/a", given(500)).await;
+    let refs = |n: usize| json!([put("k", "o0", json!({"to": vec!["o1"; n]}))]);
+    assert_eq!(r.refused(&r.token, "root/a", refs(10_001)).await.0, ["P0602"]);
+    r.apply("root/a", refs(10_000)).await;
+}
+
+/// A store holds 20,000 live tenants, the root among them. Who may not read the root is not told
+/// how many there are.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_holds_so_many_tenants() {
+    let r = new("tenants", seed_file()).await;
+    r.apply("root", json!([put("tenant", "a", json!({}))])).await;
+    let bob = ng_authz::add_token(&r.tokens, "bob", "admin", "root/a", "never", None).expect("a token");
+    r.admission.enrol().await.expect("bob enrolled");
+    let some = |from: usize, to: usize| Json::Array((from..to).map(|i| put("tenant", &format!("t{i}"), json!({}))).collect());
+    for i in 0..19 {
+        r.apply("root/a", some(i * 1000, (i + 1) * 1000)).await;
+    }
+    let (codes, said) = r.refused(&r.token, "root/a", some(19_000, 19_999)).await;
+    assert_eq!(codes, ["P0604"]);
+    assert!(said.contains("holds 19002 of a budget of 20000"), "{said}");
+    r.apply("root/a", some(19_000, 19_998)).await;
+    let one = json!([put("tenant", "one-more", json!({}))]);
+    let (codes, said) = r.refused(&bob, "root/a", one.clone()).await;
+    assert_eq!(codes, ["P0604"]);
+    assert!(!said.contains("20000"), "{said}");
+    r.apply("root/a", json!([{"op": "delete", "kind": "tenant", "name": "t0"}])).await;
+    r.apply("root/a", one).await;
+}
+
 /// The seed and the applier are one release.
 #[test]
 fn the_seed_is_the_release() {

@@ -6,6 +6,7 @@
 //! (D0101), its target and rows (D0102, D0103, D0101 for a row that moved), and the memory of
 //! every node a placement is on (D0101). A decision with a refusal writes nothing.
 
+use crate::eval::MAX_CHANGES;
 use crate::release::actor_name;
 use crate::{Fresh, Ids};
 use ng_authz::{Catalog, id_text};
@@ -32,8 +33,6 @@ const NO_OBJECT: &str = "P0205";
 const TOO_MANY: &str = "P0602";
 
 const MAX_REASON: usize = 1024;
-/// The most rows a decision writes, and the most objects it names as read.
-const MAX_ROWS: usize = 1000;
 
 /// What an instance is charged beside its declared memory: its sandbox and supervisor.
 const PER_INSTANCE: i64 = 32 << 20;
@@ -121,8 +120,8 @@ pub(crate) fn evaluate(c: &Catalog<'_>, d: &Decision, ms: i64) -> Result<Proposa
     if d.rows.is_empty() || d.reason.is_empty() || d.reason.len() > MAX_REASON {
         return no(FORM, format!("a decision writes at least one row and gives a reason of 1 to {MAX_REASON} bytes"));
     }
-    if d.rows.len() > MAX_ROWS || d.reads.len() > MAX_ROWS {
-        return no(TOO_MANY, format!("a decision writes at most {MAX_ROWS} rows and names at most {MAX_ROWS} objects read"));
+    if d.rows.len() > MAX_CHANGES || d.reads.len() > MAX_CHANGES {
+        return no(TOO_MANY, format!("a decision writes at most {MAX_CHANGES} rows and names at most {MAX_CHANGES} objects read"));
     }
     let point = c.reader().point();
     let (actor, writes) = declared(c, d, point.index)?;

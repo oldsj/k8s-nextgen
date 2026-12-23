@@ -18,7 +18,9 @@
 #      that try to climb out of the token's line: each must be the same 403;
 #   4. a reference from a tenant to the root's actors (refused P0402 whether the actor exists),
 #      and to a root's gateway and domain, by one name before and after the root makes it: the
-#      plan's two answers are the same bytes, its hash among them (all but the read point);
+#      plan's two answers are the same bytes, its hash among them (all but the read point); and
+#      an applied one is charged the same to the tenant's usage whether the name is there (only
+#      STORE=disk can show it: the memory store charges by another measure);
 #   5. a quota refusal whose quota is set above the token's line: no figure of that tenant; and
 #      a tenant with a quota of its own finds the same room before and after its sibling, which
 #      draws on their parent's, takes some;
@@ -242,6 +244,19 @@ for what, change, made in hidden_name:
     after, after_root = planned(alice), planned(ROOT)
     check(f"a plan of {what}: the same bytes before and after the root makes it", before == after and before[0] == 200, f"{before} / {after}")
     check(f"a plan of {what}: the root is told which", before_root != after_root, f"{after_root}")
+def charged(name, target):
+    def used():
+        return sum(s["bytes"] for t in ok(alice, "GET", "/v1/usage", {"tenant": "root/pa"})["tenants"] if t["tenant"] == "root/pa" for s in t["shares"])
+    was = used()
+    ok(alice, "POST", "/v1/apply", body={"tenant": "root/pa", "changeset": {"changes": [{"op": "put", "kind": "domptr", "name": name, "fields": {"d": target}}]}})
+    return used() - was
+# An entry's index is in its bytes and grows a digit now and then: the name that is there is
+# charged before and after the one that is not, and again until those two agree.
+for n in range(8):
+    there, missing, again = charged(f"a{n}", "dom"), charged(f"b{n}", "not"), charged(f"c{n}", "dom")
+    if there == again:
+        break
+check("a reference to a name outside: charged the same whether it is there", there == missing == again, f"{there}, {missing} for one that is not there, {again}")
 
 # 5. A quota set above the token's line: refused without its figures.
 ok(ROOT, "POST", "/v1/apply", body={"tenant": "root", "changeset": {"changes": [{"op": "put", "kind": "tenant", "name": "pa", "fields": {"memory": 300000000}}]}})

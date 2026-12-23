@@ -7,7 +7,7 @@
 
 use crate::codes;
 use crate::kind::{KindBad, KindDef, kb};
-use crate::types::{SubField, Type, convert, display, ref_paths, type_json};
+use crate::types::{Room, SubField, Type, convert, convert_filling, display, ref_paths, type_json};
 use crate::value::Value;
 use ng_model::FieldId;
 use serde_json::{Map, Value as Json, json};
@@ -119,24 +119,26 @@ pub(crate) fn check_steps(steps: &[Step], old: &KindDef, new: &[SubField], out: 
 }
 
 /// A value converted to a field's new type by a convert step: a number or boolean to its text,
-/// a text to a number, else the JSON form converted as written, else the step's fallback.
-pub fn convert_value(old_ty: &Type, new_ty: &Type, old: &Value, fallback: &Json) -> Value {
+/// a text to a number, else the JSON form converted as written, else the step's fallback. The
+/// caller looks at `room` after: with none left the answer may be no more than an absent value.
+pub fn convert_value(old_ty: &Type, new_ty: &Type, old: &Value, fallback: &Json, room: &mut Room) -> Value {
     if *old == Value::Absent {
         return Value::Absent;
     }
     let shown = display(old_ty, old);
     let base = type_json(new_ty);
     let (to_text, to_int) = (base["base"] == "string", base["base"] == "int");
+    let mut fit = |raw: &Json| convert_filling(new_ty, raw, room).ok();
     let attempt = if let (Json::Number(n), true) = (&shown, to_text) {
-        convert(new_ty, &Json::String(n.to_string())).ok()
+        fit(&Json::String(n.to_string()))
     } else if let (Json::Bool(b), true) = (&shown, to_text) {
-        convert(new_ty, &Json::String(b.to_string())).ok()
+        fit(&Json::String(b.to_string()))
     } else if let (Json::String(s), true) = (&shown, to_int) {
-        s.trim().parse::<i64>().ok().and_then(|n| convert(new_ty, &json!(n)).ok())
+        s.trim().parse::<i64>().ok().and_then(|n| fit(&json!(n)))
     } else {
         None
     };
-    attempt.or_else(|| convert(new_ty, &shown).ok()).or_else(|| convert(new_ty, fallback).ok()).unwrap_or(Value::Absent)
+    attempt.or_else(|| fit(&shown)).or_else(|| fit(fallback)).unwrap_or(Value::Absent)
 }
 
 /// A refusal of one field of an input: the code, the field, and the rest of a sentence.
@@ -150,11 +152,12 @@ pub fn stated(kind: &str, def: &KindDef, authored: &Map<String, Json>) -> Result
         bad.push((codes::UNKNOWN, k.clone(), format!("the kind {kind} has no field {k:?}")));
     }
     let mut out = BTreeMap::new();
+    let mut room = Room::default();
     for f in &def.fields {
         match authored.get(&f.name) {
             None | Some(Json::Null) if f.required => bad.push((codes::REQUIRED, f.name.clone(), "the field is required".into())),
             None | Some(Json::Null) => {}
-            Some(x) => match convert(&f.ty, x) {
+            Some(x) => match convert_filling(&f.ty, x, &mut room) {
                 Ok(v) => {
                     out.insert(f.id, v);
                 }
@@ -171,14 +174,18 @@ pub fn stated(kind: &str, def: &KindDef, authored: &Map<String, Json>) -> Result
 /// not fit the older shape whole.
 pub fn forward(kind: &str, older: &KindDef, changes: &[(&KindDef, &KindDef)], now: &KindDef, authored: &Map<String, Json>) -> Option<Map<String, Json>> {
     let mut values = stated(kind, older, authored).ok()?;
+    let mut room = Room::default();
     for (before, after) in changes {
         for s in &after.migration {
             let Step::Convert { field, fallback } = s else { continue };
             let Some(n) = after.field(field) else { continue };
             if let (Some(o), Some(v)) = (before.by_id(n.id), values.get_mut(&n.id)) {
-                *v = convert_value(&o.ty, &n.ty, v, fallback);
+                *v = convert_value(&o.ty, &n.ty, v, fallback, &mut room);
             }
         }
+    }
+    if room.over() {
+        return None;
     }
     Some(values.iter().filter_map(|(id, v)| now.by_id(*id).map(|f| (f.name.clone(), display(&f.ty, v)))).collect())
 }

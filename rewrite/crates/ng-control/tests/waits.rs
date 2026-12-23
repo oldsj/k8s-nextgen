@@ -4,26 +4,27 @@
 
 use ng_admission::Admission;
 use ng_authz::{Auth, Catalog, add_token};
-use ng_control::{Answer, Asked, Clock, Clocks, Control, Controller, Decision, DecisionRow, NodeForm, Now, Says, Side, Suppose, Until, View, Watched, id_text};
+use ng_control::{Answer, Asked, Clock, Clocks, Control, Controller, Decision, DecisionRow, NodeForm, Now, Says, Side, Standing, Suppose, System, Until, View, Watched, id_text};
 use ng_kinds::{Seed, parse_seed};
 use ng_memstore::MemStore;
 use ng_model::{Budget, Caller, Committed, Gen, Id, Index, Page, Proposal, Row};
 use ng_nodeproto::bounded::Bytes;
-use ng_nodeproto::v1::{Answers, End, ExecId, ExecState, Exit, MemoryUse, Phase, PortState, Readiness, Report, SessionNo};
+use ng_nodeproto::v1::{Answers, End, ExecId, ExecState, Exit, Fault, GatewayPhase, GatewayState, MemoryUse, Phase, PortState, Readiness, Reason, Report, SessionNo};
 use ng_storeapi::{Reader, Store, StoreError};
 use serde_json::{Map, Value as Json, json};
 use std::collections::{BTreeMap, VecDeque};
 use std::num::NonZeroU16;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
 const MIB: u64 = 1 << 20;
 
 type Rule = Box<dyn FnOnce(&View<'_>, Now) -> Answer + Send>;
-type Fault = fn(&View<'_>, Now) -> Answer;
+type Wrong = fn(&View<'_>, Now) -> Answer;
 
 /// What the test's controller answers for each object, one for each time it is asked and then
 /// nothing, and how often it was asked.
@@ -49,6 +50,30 @@ impl Controller for Probe {
         };
         rule.map_or(Answer::Nothing { why: "nothing is left to do".into() }, |rule| rule(v, now))
     }
+}
+
+/// An outside system of the test's own, with every step that it was asked for and when. It answers
+/// "open" after the time that the step names, or never.
+#[derive(Default)]
+struct Door(Mutex<Vec<(Json, Instant)>>);
+
+impl System for Door {
+    fn name(&self) -> &'static str {
+        "door"
+    }
+
+    fn take(&self, _: Id, step: Json) -> Pin<Box<dyn Future<Output = Json> + Send + '_>> {
+        self.0.lock().expect("the steps").push((step.clone(), Instant::now()));
+        Box::pin(async move {
+            let Some(ms) = step["ms"].as_u64() else { return std::future::pending().await };
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            json!("open")
+        })
+    }
+}
+
+fn knock(step: Json) -> Answer {
+    Answer::Step { system: "door", step, why: "a test".into() }
 }
 
 /// The store in memory, with what a real one may do.
@@ -112,6 +137,7 @@ struct Rig {
     token: String,
     control: Control,
     script: Arc<Mutex<Script>>,
+    door: Arc<Door>,
 }
 
 fn fields(j: Json) -> Map<String, Json> {
@@ -152,9 +178,10 @@ async fn rig_by(name: &str, more: Json, clocks: Clocks) -> Rig {
     let store = Arc::new(Watched::new(Arc::clone(&real)));
     let admission = Admission::open_with(Arc::clone(&store), auth, seed).await.expect("admission");
     let script = Arc::new(Mutex::new(Script::default()));
+    let door = Arc::new(Door::default());
     let probe: Vec<Box<dyn Controller>> = vec![Box::new(Probe(Arc::clone(&script)))];
-    let control = Control::new(Arc::clone(&store), admission.clone(), probe, clocks).await.expect("the runtime");
-    let r = Rig { real, store, admission, tokens: file, token, control, script };
+    let control = Control::new(Arc::clone(&store), admission.clone(), probe, vec![door.clone()], clocks).await.expect("the runtime");
+    let r = Rig { real, store, admission, tokens: file, token, control, script, door };
     r.apply(json!([put("node", "one", json!({"actor": "one"}))])).await;
     r.offers(1024 * MIB).await;
     r
@@ -196,7 +223,7 @@ impl Rig {
             }
         };
         let at = self.control.read(|look| Ok(look.point)).await.expect("a read");
-        let d = Decision { reason: "a test".into(), reads: Vec::new(), rows: vec![row] };
+        let d = Decision { reason: "a test".into(), reads: Vec::new(), rows: vec![row], own: Vec::new() };
         self.control.decide("sessions", at, d).await.expect("the node's facts");
     }
 
@@ -225,6 +252,22 @@ impl Rig {
         let more: BTreeMap<_, _> = now.iter().filter(|(name, n)| before.get(*name) != Some(n)).map(|(name, n)| (name.as_str(), n - before.get(name).unwrap_or(&0))).collect();
         assert_eq!(more, objects.iter().map(|name| (*name, 1)).collect(), "{cause}");
         *before = now;
+    }
+
+    /// The runtime on the same store after a kill, not running yet.
+    async fn again(&self, clocks: Clocks) -> Rig {
+        let probe: Vec<Box<dyn Controller>> = vec![Box::new(Probe(Arc::clone(&self.script)))];
+        let control = Control::new(Arc::clone(&self.store), self.admission.clone(), probe, vec![self.door.clone()], clocks).await.expect("the runtime");
+        Rig { control, ..self.clone() }
+    }
+
+    /// How many steps the outside system was asked for.
+    fn steps(&self) -> usize {
+        self.door.0.lock().expect("the steps").len()
+    }
+
+    async fn figures(&self) -> Standing {
+        self.control.standing().await.expect("the figures").controllers.into_iter().find(|s| s.name == "probe").expect("the controller")
     }
 
     /// What a controller says of an object, now or if this were so.
@@ -258,7 +301,7 @@ fn write(v: &View<'_>) -> Answer {
         about: None,
         fields: fields(json!({"volume": v.object().name, "node": "one"})),
     };
-    Answer::Write(Decision { reason: "a test".into(), reads: Vec::new(), rows: vec![row] })
+    Answer::Write(Decision { reason: "a test".into(), reads: Vec::new(), rows: vec![row], own: Vec::new() })
 }
 
 fn volumes() -> Json {
@@ -310,13 +353,6 @@ async fn each_wait_ends_by_its_own_cause_and_by_no_other() {
     r.asks("a field it does not read", &mut n, &[]).await;
     r.apply(json!([put("volume", "time", json!({"class": "pinned", "size": "1Gi", "backup_keep": 3}))])).await;
     r.asks("a field it reads", &mut n, &["time"]).await;
-    let id = r.row("volume", "none").await.id;
-    r.control.checked("door", id, json!("open"));
-    r.asks("a check it declares", &mut n, &["none"]).await;
-    r.control.checked("door", id, json!("open"));
-    r.asks("the same again", &mut n, &[]).await;
-    r.control.checked("window", id, json!("open"));
-    r.asks("a check it does not declare", &mut n, &[]).await;
 }
 
 /// A cause may come while the controller is asked, after what it was given was read. Each is still
@@ -324,10 +360,10 @@ async fn each_wait_ends_by_its_own_cause_and_by_no_other() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cause_between_the_read_and_the_wait_is_not_lost() {
     let r = rig("race", volumes()).await;
-    let all = ["applied", "check", "itself", "node", "room", "row", "time"];
+    let all = ["applied", "itself", "node", "room", "row", "time"];
     r.volumes(&all).await;
     r.apply(json!([put("workload", "w", json!({"image": "a.example/w:1"}))])).await;
-    let (one, w, check) = (r.row("node", "one").await.id, r.row("workload", "w").await.id, r.row("volume", "check").await.id);
+    let (one, w) = (r.row("node", "one").await.id, r.row("workload", "w").await.id);
     let r1 = r.clone();
     let rule = move |cause: Box<dyn FnOnce(&Rig) + Send>, answer: Answer| -> Vec<Rule> {
         let r = r1.clone();
@@ -350,7 +386,6 @@ async fn a_cause_between_the_read_and_the_wait_is_not_lost() {
     r.answers("room", rule(Box::new(room), waits(Until::Room { memory: 2048 * MIB, volumes: 0 })));
     let itself = |r: &Rig| r.meanwhile(r.apply(json!([put("volume", "itself", json!({"class": "pinned", "size": "1Gi", "backup_keep": 3}))])));
     r.answers("itself", rule(Box::new(itself), Answer::Nothing { why: "a test".into() }));
-    r.answers("check", rule(Box::new(move |r| r.control.checked("door", check, json!("open"))), Answer::Nothing { why: "a test".into() }));
     let late: Rule = Box::new(|_, now| {
         std::thread::sleep(Duration::from_millis(20));
         Answer::Wait { until: vec![Until::Time { at: now.running + 10, clock: Clock::Running }], why: "a test".into() }
@@ -406,32 +441,29 @@ async fn a_loop_is_held_by_its_budget_over_a_restart() {
         let Some(n) = v.its("volume_node").next() else { return write(v) };
         let other = if n.text("contents") == "new" { "existing" } else { "new" };
         let row = DecisionRow::Update { id: n.id, prev: n.rev, fields: fields(json!({"contents": other})) };
-        Answer::Write(Decision { reason: "round and round".into(), reads: Vec::new(), rows: vec![row] })
+        Answer::Write(Decision { reason: "round and round".into(), reads: Vec::new(), rows: vec![row], own: Vec::new() })
     };
     let turns = || (0..100).map(|_| Box::new(turn) as Rule).collect();
     r.answers("a", turns());
     let running = tokio::spawn(r.control.clone().run());
     r.asked().await;
     let a = r.row("volume", "a").await.id;
-    let figures = async |c: &Control| c.standing().await.expect("the figures").controllers.into_iter().find(|s| s.name == "probe").expect("the controller");
     let held = async |r: &Rig| match r.says("probe", a, None).await.says {
         Says::Held { until, budget: 3, refill_ms: 3000, decision } if decision.reason == "round and round" => until,
         says @ (Says::Answer(_) | Says::Held { .. } | Says::Failed(_) | Says::NotBuilt) => panic!("{says:?}"),
     };
-    let s = figures(&r.control).await;
+    let s = r.figures().await;
     assert_eq!((s.written, s.held, s.waiting), (3, 1, 1), "{s:?}");
     let until = held(&r).await;
     running.abort();
 
-    let script = Arc::clone(&r.script);
-    let again = Control::new(Arc::clone(&r.store), r.admission.clone(), vec![Box::new(Probe(script))], Clocks::default()).await.expect("the runtime");
-    let again = Rig { control: again, ..r.clone() };
+    let again = r.again(Clocks::default()).await;
     tokio::spawn(again.control.clone().run());
     again.asked().await;
     assert!((held(&again).await - until).abs() < 100, "another end of the hold");
-    assert_eq!(figures(&again.control).await.written, 0);
+    assert_eq!(again.figures().await.written, 0);
     tokio::time::sleep(Duration::from_millis(3000)).await;
-    assert_eq!(figures(&again.control).await.written, 1);
+    assert_eq!(again.figures().await.written, 1);
 }
 
 /// What an audit finds to write is a cause that asked nothing. It is written, and counted.
@@ -450,6 +482,193 @@ async fn an_audit_finds_what_was_missed() {
     assert_eq!(r.rows("volume_node").await.len(), 1);
 }
 
+/// A step goes on beside the questions. One that never answers keeps one place of eight, and is ended
+/// after its time, which is told as what was said.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_step_that_never_answers_holds_up_no_other_object() {
+    let r = rig_by("never", volumes(), Clocks { shorter_by: 10, ..Clocks::default() }).await;
+    let others: Vec<String> = (0..50).map(|n| format!("v{n}")).collect();
+    r.volumes(&["never"]).await;
+    r.volumes(&others.iter().map(String::as_str).collect::<Vec<_>>()).await;
+    let said = Arc::new(Mutex::new(None));
+    let ended = Arc::clone(&said);
+    let told: Rule = Box::new(move |v, _| {
+        *ended.lock().expect("a lock") = v.took("door").and_then(|t| t.unanswered()).map(str::to_owned);
+        Answer::Nothing { why: "a test".into() }
+    });
+    r.answers("never", vec![Box::new(|_, _| knock(json!({}))), told]);
+    for name in &others {
+        let opened: Rule = Box::new(|v, _| {
+            assert_eq!(v.took("door").expect("a step").said, "open");
+            write(v)
+        });
+        r.answers(name, vec![Box::new(|v, _| {
+            assert!(v.took("door").is_none());
+            knock(json!({"ms": 10}))
+        }), opened]);
+    }
+    let begun = Instant::now();
+    tokio::spawn(r.control.clone().run());
+    while r.figures().await.written < 50 {
+        assert!(begun.elapsed() < Duration::from_millis(5500), "{:?}", r.figures().await);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(*said.lock().expect("a lock"), None, "it was ended before its time");
+    tokio::time::sleep(Duration::from_millis(6500).saturating_sub(begun.elapsed())).await;
+    assert_eq!(said.lock().expect("a lock").as_deref(), Some("no answer came within 6 s"));
+    assert_eq!((r.rows("volume_node").await.len(), r.figures().await.waiting), (50, 0));
+}
+
+/// A step that was lost with the control plane is taken again by the next, and what came of it is
+/// written once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_step_that_is_lost_is_taken_again() {
+    let more = json!({"acts_on": ["volume"], "checks": [{"system": "door", "period_ms": 1000}], "reads": [{"kind": "volume_node", "path": "field:volume", "own": "yes"}]});
+    let r = rig("lost", more).await;
+    r.volumes(&["a"]).await;
+    let turn: fn(&View<'_>, Now) -> Answer = |v, _| match (v.took("door"), v.its("volume_node").next()) {
+        (_, Some(_)) => Answer::Nothing { why: "it is written".into() },
+        (Some(t), None) if t.said == "open" => write(v),
+        (_, None) => knock(json!({"ms": 300})),
+    };
+    r.answers("a", (0..20).map(|_| Box::new(turn) as Rule).collect());
+    let running = tokio::spawn(r.control.clone().run());
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    running.abort();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!((r.steps(), r.rows("volume_node").await.len()), (1, 0), "a step outlived its runtime");
+
+    let again = r.again(Clocks::default()).await;
+    tokio::spawn(again.control.clone().run());
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert_eq!((r.steps(), r.rows("volume_node").await.len()), (2, 1));
+}
+
+/// A controller that polls is asked again also when the same was said, and cannot hammer: the pause
+/// before the same step is twice as long each time, up to its last. Another step has none.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_step_again_waits_longer_each_time() {
+    let more = json!({"acts_on": ["volume"], "checks": [{"system": "door", "period_ms": 600_000}]});
+    let r = rig_by("pauses", more, Clocks { shorter_by: 200, ..Clocks::default() }).await;
+    r.volumes(&["a"]).await;
+    let rules = (0..40).map(|_| {
+        let door = Arc::clone(&r.door);
+        Box::new(move |_: &View<'_>, _| match door.0.lock().expect("the steps").len() {
+            0..10 => knock(json!({"ms": 0})),
+            10 => knock(json!({"ms": 0, "another": true})),
+            _ => Answer::Nothing { why: "a test".into() },
+        }) as Rule
+    });
+    r.answers("a", rules.collect());
+    tokio::spawn(r.control.clone().run());
+    let taken = || r.door.0.lock().expect("the steps").clone();
+    while taken().len() < 11 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let all = taken();
+    let gaps: Vec<u128> = all.windows(2).map(|w| w[1].1.duration_since(w[0].1).as_millis()).collect();
+    // 5 s and 5 min, divided by 200.
+    let least = [25, 50, 100, 200, 400, 800, 1500, 1500, 1500];
+    let paused = gaps[..9].iter().zip(least).all(|(gap, least)| (least - 2..2 * least + 200).contains(gap));
+    assert!(paused && gaps[9] < 1000 && all[10].0["another"] == true, "{gaps:?}");
+}
+
+/// What an audit finds to be done outside is a cause that asked nothing. The audit takes no step: the
+/// object is asked about again in its turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_audit_takes_no_step() {
+    let r = rig_by("audit-step", volumes(), Clocks { audit_every: Duration::from_millis(700), ..Clocks::default() }).await;
+    r.volumes(&["a"]).await;
+    let nothing = || Box::new(|_: &View<'_>, _| Answer::Nothing { why: "a test".into() }) as Rule;
+    r.answers("a", vec![nothing(), Box::new(|_, _| knock(json!({"by": "the audit", "ms": 0}))), Box::new(|_, _| knock(json!({"by": "its turn", "ms": 0}))), nothing()]);
+    let asked = r.says("probe", r.row("volume", "a").await.id, None).await;
+    assert!(matches!(asked.says, Says::Answer(Answer::Nothing { .. })), "{asked:?}");
+    let asked = r.says("probe", r.row("volume", "a").await.id, None).await;
+    assert!(matches!(asked.says, Says::Answer(Answer::Step { .. })) && r.steps() == 0, "explain took one: {asked:?}");
+    r.answers("a", vec![nothing(), Box::new(|_, _| knock(json!({"by": "the audit", "ms": 0}))), Box::new(|_, _| knock(json!({"by": "its turn", "ms": 0}))), nothing()]);
+    tokio::spawn(r.control.clone().run());
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let steps: Vec<Json> = r.door.0.lock().expect("the steps").iter().map(|(step, _)| step["by"].clone()).collect();
+    assert_eq!((steps, r.figures().await.missed), (vec![json!("its turn")], 1));
+}
+
+/// What a gateway says of itself asks when it is another thing than before, and so does a sign-in
+/// that ended there. At rest neither asks, nor is anything written.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gateway_that_repeats_itself_asks_nothing() {
+    let r = rig("gateway", json!({"acts_on": ["gateway", "volume"], "observes": ["node.session", "gateway.state", "gateway.signed_out"], "reads": [{"kind": "gateway", "field": "node", "path": "self"}]})).await;
+    let one = r.row("node", "one").await.id;
+    r.apply(json!([put("gateway", "edge", json!({"node": "one", "address": "192.0.2.7"})), put("gateway", "other", json!({"node": "one", "address": "192.0.2.8"}))])).await;
+    // It stands for a sign-in, which no route makes yet.
+    r.volumes(&["signed-in"]).await;
+    let (edge, out) = (r.row("gateway", "edge").await.id, r.row("volume", "signed-in").await.id);
+    let says = |gateways: Vec<(Id, GatewayPhase)>, signed_out: Vec<Id>| {
+        let gateways = gateways.into_iter().map(|(gateway, phase)| GatewayState { gateway, phase }).collect();
+        r.control.heard(one, Report { session: SESSION, seq: 1, applied: None, executions: Vec::new(), volumes: Vec::new(), gateways, signed_out, facts: None });
+    };
+    let failed = || GatewayPhase::Failed(Fault { reason: Reason::AddressMissing { addresses: Vec::new() }, detail: None });
+    let saw = Arc::new(Mutex::new(Vec::new()));
+    let look = |name: &str| {
+        let rules = (0..5).map(|_| {
+            let saw = Arc::clone(&saw);
+            Box::new(move |v: &View<'_>, _| {
+                let what = if v.object().kind == "volume" {
+                    if v.signed_out() { "ended" } else { "goes on" }
+                } else {
+                    match v.gateway() {
+                        None => "not known",
+                        Some(GatewayPhase::Serving) => "serves",
+                        Some(GatewayPhase::Failed(_)) => "failed",
+                    }
+                };
+                saw.lock().expect("a list").push(what);
+                Answer::Nothing { why: "a test".into() }
+            }) as Rule
+        });
+        r.answers(name, rules.collect());
+    };
+    look("edge");
+    look("signed-in");
+    let seen = || std::mem::take(&mut *saw.lock().expect("a list"));
+    tokio::spawn(r.control.clone().run());
+    let mut n = BTreeMap::new();
+    r.asks("the start", &mut n, &["edge", "other", "signed-in"]).await;
+    says(vec![(edge, GatewayPhase::Serving)], vec![]);
+    r.asks("its node is heard", &mut n, &["edge", "other"]).await;
+    seen();
+    let at = r.control.read(|look| Ok(look.point)).await.expect("a read");
+
+    for _ in 0..60 {
+        says(vec![(edge, failed())], vec![]);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    r.asks("it fails, and says so sixty times", &mut n, &["edge"]).await;
+    says(vec![(edge, GatewayPhase::Serving)], vec![out]);
+    r.asks("it serves again, and someone signed out there", &mut n, &["edge", "signed-in"]).await;
+    let mut both = seen();
+    both.sort_unstable();
+    assert_eq!(both, ["ended", "failed", "serves"]);
+    for _ in 0..60 {
+        says(vec![(edge, GatewayPhase::Serving)], vec![out]);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    r.asks("both are said again", &mut n, &[]).await;
+    says(vec![], vec![]);
+    r.asks("nothing is said of the gateway, and the sign-in is gone there", &mut n, &["edge"]).await;
+    assert_eq!(seen(), ["not known"]);
+    assert_eq!(r.control.read(|look| Ok(look.point)).await.expect("a read"), at, "something was written");
+}
+
+/// A controller that checks an outside system is refused where none gives that system.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_system_that_nobody_gives_is_refused_at_the_start() {
+    let r = rig("no-door", volumes()).await;
+    let probe = || -> Vec<Box<dyn Controller>> { vec![Box::new(Probe(Arc::clone(&r.script)))] };
+    let start = async |systems: Vec<Arc<dyn System>>| Control::new(Arc::clone(&r.store), r.admission.clone(), probe(), systems, Clocks::default()).await.err();
+    assert!(start(Vec::new()).await.is_some_and(|e| e.contains("the outside system door, which was not given")));
+    assert!(start(vec![r.door.clone(), r.door.clone()]).await.is_some_and(|e| e.contains("given twice")));
+}
+
 /// A change that cannot be followed stops every controller, and that is told: here a later release
 /// declares a path that this one does not know.
 #[tokio::test(flavor = "multi_thread")]
@@ -458,7 +677,7 @@ async fn a_feed_that_stops_is_told() {
     tokio::spawn(r.control.clone().run());
     r.asked().await;
     let mut later = declared(volumes());
-    later["reads"] = json!([{"kind": "volume", "path": "fn:routes"}]);
+    later["reads"] = json!([{"kind": "volume", "path": "self/all"}]);
     let before = r.control.read(|look| Ok(look.point)).await.expect("a read");
     let auth = Arc::new(Auth::open(&r.tokens).expect("the token file"));
     Admission::open_with(Arc::clone(&r.store), auth, seed_with(2, &later)).await.expect("the later release");
@@ -474,7 +693,7 @@ async fn a_feed_that_stops_is_told() {
 #[tokio::test(flavor = "multi_thread")]
 async fn what_is_not_declared_writes_nothing() {
     let r = rig("undeclared", volumes()).await;
-    let faults: [(&str, &str, Fault); 9] = [
+    let faults: [(&str, &str, Wrong); 10] = [
         ("field", "volume.class", |v, _| {
             assert!(v.object().value("class").is_null() && !v.object().fields().contains_key("class"));
             write(v)
@@ -492,15 +711,16 @@ async fn what_is_not_declared_writes_nothing() {
             write(v)
         }),
         ("system", "the outside system window", |v, _| {
-            assert!(v.checked("window").is_none());
+            assert!(v.took("window").is_none());
             write(v)
         }),
+        ("step", "a step at window", |_, _| Answer::Step { system: "window", step: Json::Null, why: String::new() }),
         ("fault", "a fault in its code", |_, _| panic!("a fault of the test's own")),
         ("over", "has come already", |_, now| Answer::Wait { until: vec![Until::Time { at: now.running, clock: Clock::Running }], why: String::new() }),
         ("endless", "names nothing", |_, _| Answer::Wait { until: Vec::new(), why: String::new() }),
         ("refused", "D0102", |v, _| {
             let row = DecisionRow::Insert { id: v.fresh(0), kind: "volume_node".into(), name: "x".into(), about: None, fields: fields(json!({"volume": "another", "node": "one"})) };
-            Answer::Write(Decision { reason: "a test".into(), reads: Vec::new(), rows: vec![row] })
+            Answer::Write(Decision { reason: "a test".into(), reads: Vec::new(), rows: vec![row], own: Vec::new() })
         }),
     ];
     r.volumes(&faults.map(|(name, ..)| name)).await;
@@ -513,9 +733,8 @@ async fn what_is_not_declared_writes_nothing() {
     let asked = r.asked().await;
     assert!(asked.values().all(|n| *n == 1), "{asked:?}");
     assert_eq!(r.rows("volume_node").await.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), ["good"]);
-    let figures = || async { r.control.standing().await.expect("the figures").controllers.into_iter().find(|s| s.name == "probe").expect("the controller") };
-    let s = figures().await;
-    assert_eq!((s.asked, s.written, s.refused, s.waiting), (10, 1, 9, 9), "{s:?}");
+    let s = r.figures().await;
+    assert_eq!((s.asked, s.written, s.refused, s.waiting), (11, 1, 10, 10), "{s:?}");
     for (name, why, _) in faults {
         let said = r.says("probe", r.row("volume", name).await.id, None).await;
         assert!(matches!(&said.says, Says::Failed(e) if e.contains(why)), "{name}: {said:?}");
@@ -523,8 +742,8 @@ async fn what_is_not_declared_writes_nothing() {
 
     tokio::time::sleep(Duration::from_secs(5)).await;
     let asked = r.asked().await;
-    assert_eq!((asked["good"], asked.values().filter(|n| **n > 1).count()), (1, 9), "{asked:?}");
-    assert_eq!(figures().await.waiting, 0);
+    assert_eq!((asked["good"], asked.values().filter(|n| **n > 1).count()), (1, 10), "{asked:?}");
+    assert_eq!(r.figures().await.waiting, 0);
 }
 
 /// A changed row leads by the declared path to the objects it concerns, and their views hold it.
@@ -566,7 +785,7 @@ async fn a_path_is_followed_whole_and_back() {
     let mut given = fields(json!({"workload": "callee", "generation": 1, "placement": "0", "state": "placed", "node": "one", "address": "fd00::1"}));
     let id = r.control.fresh().expect("an identity");
     let rev = r.row("controller", "instances").await.rev;
-    let decide = |rows| ng_admission::Decision { controller: "instances".into(), declared: rev, tenant: callee.tenant, target: Some(callee.id), reason: "a test".into(), read_at: Index(1), reads: Vec::new(), rows };
+    let decide = |rows| ng_admission::Decision { controller: "instances".into(), declared: rev, tenant: callee.tenant, target: Some(callee.id), reason: "a test".into(), read_at: Index(1), reads: Vec::new(), rows, own: Vec::new() };
     r.admission.decide(&decide(vec![DecisionRow::Insert { id, kind: "instance".into(), name: "callee/0".into(), about: None, fields: given.clone() }])).await.expect("an instance");
     r.asks("an instance of what it calls", &mut n, &["caller"]).await;
     assert_eq!(seen(), ["callee/0 \"placed\""]);
@@ -595,7 +814,7 @@ async fn not_heard_yet_and_silent_are_two_answers() {
     r.apply(json!([put("workload", "w", json!({"image": "a.example/w:1"}))])).await;
     let (one, w) = (r.row("node", "one").await.id, r.row("workload", "w").await.id);
     let start = async || {
-        let control = Control::new(Arc::clone(&r.store), r.admission.clone(), ng_control::controllers(), Clocks::default()).await.expect("the runtime");
+        let control = Control::new(Arc::clone(&r.store), r.admission.clone(), ng_control::controllers(), Vec::new(), Clocks::default()).await.expect("the runtime");
         Rig { control, ..r.clone() }
     };
     let says = async |r: &Rig, suppose| match r.says("instances", w, suppose).await.says {
@@ -653,7 +872,7 @@ async fn a_later_report_dates_nothing_earlier(controller: &str, shorter_by: u32,
     r.apply(json!([put("workload", "w", json!({"image": "a.example/w:1", "ports": [{"port": 80}]}))])).await;
     let one = r.row("node", "one").await.id;
     let clocks = Clocks { shorter_by, audit_every: Duration::from_millis(2500) };
-    let control = Control::new(Arc::clone(&r.store), r.admission.clone(), ng_control::controllers(), clocks).await.expect("the runtime");
+    let control = Control::new(Arc::clone(&r.store), r.admission.clone(), ng_control::controllers(), Vec::new(), clocks).await.expect("the runtime");
     let r = Rig { control, ..r };
     let running = tokio::spawn(r.control.clone().run());
     r.hears(one, Vec::new());

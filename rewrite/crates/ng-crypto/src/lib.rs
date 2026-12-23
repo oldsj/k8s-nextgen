@@ -35,7 +35,7 @@ mod tls;
 #[cfg(feature = "server")]
 pub use authority::Authority;
 pub use client::{ClientStream, ClientTls, ConnectError};
-pub use keys::{NodeKey, Sha256, hmac_sha384, hmac_sha384_holds, node_signed, random, sha256};
+pub use keys::{NodeKey, Sha256, hmac_sha384, hmac_sha384_holds, node_signed, random, sha256, signing_key};
 pub use pin::{Pin, Pins};
 #[cfg(feature = "public")]
 pub use public::{PublicTls, RouteCertificate, websocket_accept};

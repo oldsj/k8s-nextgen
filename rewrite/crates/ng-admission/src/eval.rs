@@ -630,8 +630,9 @@ pub(crate) fn evaluate(
                         Some(id) => Some(id),
                         None => {
                             let row = c.find(scope, tk.id, &u.name)?;
-                            if let Some(row) = row.as_ref().filter(|_| tk.tenant == c.root && kind == secrets::KIND)
-                                && let Some((code, msg)) = secrets::may_read(c, scope, &u.name, row, actor)?
+                            if tk.tenant == c.root
+                                && kind == secrets::KIND
+                                && let Some((code, msg)) = secrets::may_read(c, scope, &u.name, row.as_ref(), actor)?
                             {
                                 cx.reject(code, &it.kind, &it.name, Some(&f.name), msg);
                             }

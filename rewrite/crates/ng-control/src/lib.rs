@@ -16,6 +16,7 @@ mod outcomes;
 mod paths;
 mod room;
 mod runtime;
+mod steps;
 mod store;
 mod told;
 mod turns;
@@ -23,7 +24,7 @@ mod view;
 mod waits;
 
 // A crate that holds a controller names this crate for them: it may not name admission.
-pub use ng_admission::{Admission, DecisionRow, Refused, content_bytes};
+pub use ng_admission::{Admission, DecisionRow, Make, Own, Refused, content_bytes};
 pub use ng_decide::times::Times;
 pub use diagnoses::volume_reason;
 pub use fit::meant;
@@ -37,7 +38,7 @@ pub use view::{NodeNow, View, VolumeNow};
 
 use ng_model::{Id, Index, Read, State};
 use ng_nodeproto::v1::{End, ExecId, ExecState};
-use serde_json::{Map, Value as Json};
+use serde_json::{Map, Value as Json, json};
 use std::collections::BTreeMap;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -58,12 +59,38 @@ pub trait Controller: Send + Sync {
 }
 
 /// A system outside the cluster, as a controller's declaration names it in `checks`. The crate that
-/// speaks with it holds this; the runtime asks it, and does not yet.
+/// speaks with it holds this and hands it to [`Control::new`]; the runtime alone asks it, for a
+/// controller that answered [`Answer::Step`].
 pub trait System: Send + Sync {
     fn name(&self) -> &'static str;
-    /// Takes one step for an object, and gives what the system said. It is safe to repeat and has its
-    /// own time limit. No secret's value is in either: the system reads a credential itself.
+    /// Takes one step for an object, and gives what the system said. It is safe to repeat, since one
+    /// that was lost is taken again, and the runtime ends it when it takes too long. No secret's
+    /// value is in either: the system reads a credential itself.
     fn take(&self, object: Id, step: Json) -> Pin<Box<dyn Future<Output = Json> + Send + '_>>;
+}
+
+/// The last step of an object with an outside system, and what came of it. It is in memory alone:
+/// what has to outlive the control plane, and cannot be seen again outside, is written by a decision
+/// before the next step.
+#[derive(Clone, Debug)]
+pub struct Took {
+    pub step: Json,
+    /// What the system said, or why it said nothing ([`Took::unanswered`]).
+    pub said: Json,
+    /// When, on the running clock.
+    pub at: i64,
+}
+
+impl Took {
+    /// Why nothing was said. What came of the step is then not known.
+    pub fn unanswered(&self) -> Option<&str> {
+        self.said["unanswered"].as_str()
+    }
+}
+
+/// What stands for the answer of a system that gave none.
+pub fn unanswered(why: &str) -> Json {
+    json!({ "unanswered": why })
 }
 
 /// Whether a node is heard, on the running clock.
@@ -220,6 +247,10 @@ pub enum Answer {
     /// Ask it again when the first of these comes, and for nothing else.
     Wait { until: Vec<Until>, why: String },
     Write(Decision),
+    /// The one next step with an outside system that its declaration checks. The runtime takes it
+    /// beside its questions, and then asks again whatever was said ([`View::took`]). The same step
+    /// again is taken after a pause, which grows; another one at once.
+    Step { system: &'static str, step: Json, why: String },
 }
 
 /// What a controller itself knows of an `ng_admission::Decision`, by the same names and types.
@@ -233,4 +264,7 @@ pub struct Decision {
     /// Admission refuses the decision when one is at another by then (D0101).
     pub reads: Vec<Read>,
     pub rows: Vec<DecisionRow>,
+    /// The controller's own secrets that this makes a version of. A row names the version as
+    /// `{"own": NAME}` where its number goes.
+    pub own: Vec<Own>,
 }

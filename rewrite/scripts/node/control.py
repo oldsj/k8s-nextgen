@@ -12,7 +12,8 @@ Usage: control.py BIN      BIN holds ngd and ng-fakenode. It needs no root.
   4. a workload deleted and made again while its node is away is placed on another node, and the
      first instance is stopped when its node comes back;
   5. a workload goes only to a node that delivers what it asks for, and what it calls is sent
-     there, declared before it or after; a node that has joined is not deleted;
+     there, declared before it or after; a node that has joined is not deleted; a gateway is sent
+     to its own node, again when its address changes, and dropped there when it moves to another;
   6. 1,000 changes in one tenant do not hold up one in another;
   7. at rest for a minute nothing is asked, however often the nodes report;
   8. an audit finds nothing that was missed.
@@ -35,7 +36,7 @@ class Living(Node):
         self.join, self.key = join, key
         super().__init__(join, key, *how)
         check(f"node {key}", "Welcome" in self.opening, self.opening)
-        self.has, self.calls, self.version = {}, {}, None
+        self.has, self.calls, self.gateways, self.version = {}, {}, {}, None
 
     def lives(self, applied=None):
         self.report([running(i, e, g) for i, (e, g) in self.has.items()], applied or self.version)
@@ -49,11 +50,17 @@ class Living(Node):
                 return
             check(f"node {self.key}", m is not None, "the connection was closed")
             if "SetBegin" in m:
-                asked = {} if m["SetBegin"]["from"] is None else {i: g for i, (_, g) in self.has.items()}
+                whole = m["SetBegin"]["from"] is None
+                asked = {} if whole else {i: g for i, (_, g) in self.has.items()}
+                self.gateways = {} if whole else self.gateways
             elif "Put" in m and "Instance" in m["Put"]:
                 asked[m["Put"]["Instance"]["id"]] = m["Put"]["Instance"]["generation"]
             elif "Put" in m and "Call" in m["Put"]:
                 self.calls[m["Put"]["Call"]["name"]] = m["Put"]["Call"]
+            elif "Put" in m and "Gateway" in m["Put"]:
+                self.gateways[m["Put"]["Gateway"]["id"]] = m["Put"]["Gateway"]["address"]
+            elif "Drop" in m and "Gateway" in m["Drop"]:
+                self.gateways.pop(m["Drop"]["Gateway"], None)
             elif "Drop" in m and "Instance" in m["Drop"]:
                 asked.pop(m["Drop"]["Instance"], None)
             elif "SetEnd" in m:
@@ -213,6 +220,20 @@ def run():
     check("and where it is", [a["address"] for a in one.calls["late"]["at"]] == [late["address"]], one.calls["late"])
     ngd.refused("P0525", {"op": "delete", "kind": "node", "name": "one"})
     print("5. a workload that calls another is placed where calls are delivered, and its node is told whom it may reach")
+
+    def sent(node, address):
+        ngd.apply({"op": "put", "kind": "gateway", "name": "edge", "fields": {"node": node, "address": address}})
+        for n in (one, two):
+            n.settle()
+        return ident(ngd.rows("gateway")["edge"]), one.gateways, two.gateways
+
+    edge, at_one, at_two = sent("one", "192.0.2.10")
+    check("a gateway is sent to its own node", (at_one, at_two) == ({edge: "192.0.2.10"}, {}), (at_one, at_two))
+    _, at_one, at_two = sent("one", "192.0.2.11")
+    check("and its new address", (at_one, at_two) == ({edge: "192.0.2.11"}, {}), (at_one, at_two))
+    _, at_one, at_two = sent("two", "192.0.2.11")
+    check("and to the node it moves to", (at_one, at_two) == ({}, {edge: "192.0.2.11"}), (at_one, at_two))
+    print("   and a gateway is sent to its own node alone")
 
     three = Living(ngd.join("three"), "k3", "memory", "120")
     three.lives()

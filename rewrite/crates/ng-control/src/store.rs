@@ -541,6 +541,19 @@ impl<'a> Look<'a> {
         Ok(out)
     }
 
+    /// The live secrets of the root whose names are kept for a controller.
+    pub(crate) fn own_secrets(&self, controller: &str) -> Result<Vec<Row>, String> {
+        let Some((krow, _)) = self.kind("secret")? else { return Ok(Vec::new()) };
+        let all = self.all(|p| self.r.list(self.root, krow.id, p))?;
+        Ok(all.into_iter().filter(|row| row.state == State::Live && ng_admission::own_secret(&row.name) == Some(controller)).collect())
+    }
+
+    /// The gateway that serves a route, or the routes of a tenant that name none
+    /// ([`ng_admission::gateway_of`]).
+    pub fn gateway_of(&self, of: Id) -> Result<Option<Id>, String> {
+        ng_admission::gateway_of(self.r, of)
+    }
+
     /// The live object with a name, of an object's kind and in its tenant.
     pub(crate) fn sibling(&self, of: Id, name: &str) -> Result<Option<Id>, String> {
         let Some(row) = self.get(of)? else { return Ok(None) };

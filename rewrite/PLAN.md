@@ -101,7 +101,7 @@ impl Group { look, make, check, mount, unmount, set_aside, take_back, remove }  
 // The declaration is the store's object of the kind `controller` (ng-kinds), and no second one in code.
 pub trait Controller: Send + Sync {
     fn name(&self) -> &'static str;                                 // of its declaration: acts on, reads, observes, writes, due times, budget
-    fn decide(&self, view: &View<'_>, now: Now) -> Answer;          // Nothing(why) | Wait(until, why) | Write(Decision); from W4 also Step(system, step, why)
+    fn decide(&self, view: &View<'_>, now: Now) -> Answer;          // Nothing(why) | Wait(until, why) | Write(Decision) | Step(system, step, why)
 }
 // The view holds the fields the declaration reads and the observations it observes, of the object and of what its
 // reads lead to, and nothing else. A wait names what ends it, one of five: a time, a node heard or no longer, a set
@@ -247,7 +247,7 @@ Rust must be no worse than Go, or this page says why. Go's figures are from [rew
 | m5 | `ng-edge gateway` idle; for each open TLS connection; 60 s after 10,000 close | 24 to 29 MiB; 40 KiB; 158 MiB | 10 MiB; 32 KiB; 60 MiB | the spike's load client. The spike's proxy kept 232 MiB until its allocator was set |
 | m6 | `ng-super`, each | 22 MiB resident, 7 to 9 by share | 2 MiB resident. B5: 0.3, 0.1 by share (arm64) | `VmRSS`; linked statically against musl |
 | m7 | An idle instance's cost beyond its application | about 12 MiB in its cgroup, and supervisor, by share | 16 MiB, all of it. A5 measured 7 to 8, good to about 3, with neither network nor `ng-super`. B5: 7.2 to 11.0 in four runs with both (arm64). B6: 12.7 in one run, a tenth of the resolver's process in it. All on kernel 6.8. **Missed on kernel 7.0**, amd64 and arm64: up to 51 MiB in the cgroup of one that started with five others, for a cause that is not known. The 64 MiB beside the declared memory are for that (ADR 0013) | the machine's available memory before and after 10 instances of `sleep`: `scripts/node/figures.sh` |
-| c1 | `ngd` CPU at rest, 1 node, then 26 instances | 0.42% of a core, 1.3% | 0.3%, 0.6%. B7c: 0.17%, 0.18% | `/proc/PID/stat` over 10 minutes, with the tools it ran |
+| c1 | `ngd` CPU at rest, 1 node, then 26 instances | 0.42% of a core, 1.3% | 0.3%, 0.6%. B7c: 0.17%, 0.18%. W4: the looks at the values of 1,000 secrets add 0.07%, worked out from a run with every time 100 times shorter | `/proc/PID/stat` over 10 minutes, with the tools it ran |
 | c2 | `ng-agent` CPU at rest, 26 instances | 10.4% of a core | 2%. B7c: 0.04%, with 24 of the 26 asleep and no port to ask | the same |
 | s1 | `ngd`, first good answer: empty store; after `kill -9` at 5,000 entries | 507 to 752 ms; 3.0 to 3.3 s | 150 ms; 500 ms | `measure.sh` |
 | s2 | From commit to ready, image on the node, `sleep` with one port | not measured on its own | 0.9 s, at most 0.7 s of it ours outside `runsc`. A5 measured 18 ms (arm64) and 35 ms (amd64) for `/bin/true` from start to end, with no network and a warm cache. B5, and again with B6's network: 0.20 s, median of 20 on arm64, from the set's arrival to the report, so without `ngd`'s part | the outcome's times and the agent's spans; `figures.sh` for the node's part |

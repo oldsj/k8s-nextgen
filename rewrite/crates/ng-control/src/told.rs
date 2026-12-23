@@ -1,11 +1,11 @@
 //! What nodes said, and what is new in it since the runtime last looked. All of it can be lost: a
 //! node says it again in its next session.
 
-use crate::{Kept, NodeState};
+use crate::steps::With;
+use crate::{Kept, NodeState, Took};
 use ng_model::{Id, Index};
 use ng_nodeproto::bounded::Bytes;
-use ng_nodeproto::v1::{End, ExecId, ExecState, Exit, Fault, ItemId, Phase, Readiness, Reason, Report, SessionNo, VolumePhase, VolumeState};
-use serde_json::Value as Json;
+use ng_nodeproto::v1::{End, ExecId, ExecState, Exit, Fault, GatewayPhase, GatewayState, ItemId, Phase, Readiness, Reason, Report, SessionNo, VolumePhase, VolumeState};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -62,8 +62,15 @@ impl Heard {
 #[derive(Clone, Default)]
 pub(crate) struct Heardsay {
     pub nodes: Arc<BTreeMap<Id, Node>>,
-    /// What a crate's own check of an outside system said last about an object.
-    pub checks: Arc<BTreeMap<(&'static str, Id), Json>>,
+    /// The last step of each object with each outside system.
+    pub steps: Arc<BTreeMap<Id, BTreeMap<&'static str, Arc<Taken>>>>,
+}
+
+/// A step that was taken.
+pub(crate) struct Taken {
+    pub took: Took,
+    /// How often in a row it was this one.
+    pub times: u32,
 }
 
 /// What came since the runtime last took it.
@@ -76,7 +83,11 @@ pub(crate) struct News {
     pub nodes: BTreeSet<Id>,
     /// The nodes that applied a newer set, each with the index it is the store's at.
     pub applied: BTreeMap<Id, Index>,
-    pub checks: BTreeSet<(&'static str, Id)>,
+    pub gateways: BTreeSet<Id>,
+    /// The sign-ins that a gateway says were ended there.
+    pub signed_out: BTreeSet<Id>,
+    /// The steps that came to an end.
+    pub steps: BTreeSet<With>,
 }
 
 impl News {
@@ -85,7 +96,9 @@ impl News {
         self.volumes.extend(more.volumes);
         self.nodes.extend(more.nodes);
         self.applied.extend(more.applied);
-        self.checks.extend(more.checks);
+        self.gateways.extend(more.gateways);
+        self.signed_out.extend(more.signed_out);
+        self.steps.extend(more.steps);
     }
 }
 
@@ -139,6 +152,14 @@ fn same_volume(a: &VolumeState, b: &VolumeState) -> bool {
     match (&a.phase, &b.phase) {
         (VolumePhase::Failed(a), VolumePhase::Failed(b)) => same_fault(a, b),
         (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
+    }
+}
+
+fn same_gateway(a: &GatewayState, b: &GatewayState) -> bool {
+    match (&a.phase, &b.phase) {
+        (GatewayPhase::Serving, GatewayPhase::Serving) => true,
+        (GatewayPhase::Failed(a), GatewayPhase::Failed(b)) => same_fault(a, b),
+        (GatewayPhase::Serving | GatewayPhase::Failed(_), _) => false,
     }
 }
 
@@ -208,9 +229,12 @@ impl Told {
         // A report without them says that they are what an earlier one of its session said.
         let facts = old.as_ref().filter(|_| before.is_some_and(|n| n.session == session)).and_then(|r| r.facts.clone());
         report.facts = report.facts.or(facts);
-        let (executions, volumes) = old.as_deref().map_or((&[][..], &[][..]), |r| (&r.executions, &r.volumes));
+        let (executions, volumes, gateways, signed_out) = old.as_deref().map_or((&[][..], &[][..], &[][..], &[][..]), |r| (&r.executions, &r.volumes, &r.gateways, &r.signed_out));
         self.news.instances.extend(news(executions, &report.executions, |e| e.id, same, |e| e.instance));
         self.news.volumes.extend(news(volumes, &report.volumes, |v| v.volume, same_volume, |v| v.volume));
+        self.news.gateways.extend(news(gateways, &report.gateways, |g| g.gateway, same_gateway, |g| g.gateway));
+        // Each is told until the node's set holds it no more, and that it is told no more is no news.
+        self.news.signed_out.extend(report.signed_out.iter().filter(|id| !signed_out.contains(id)));
         // The room of its volume group decides whether a copy that is set aside there goes early.
         let group = |r: &Report| r.facts.as_ref().and_then(|f| f.group.clone());
         if old.as_deref().and_then(group) != group(&report) {
@@ -300,20 +324,19 @@ impl Told {
         true
     }
 
-    /// What was checked. False: it is what the last check said.
-    pub fn checked(&mut self, system: &'static str, object: Id, said: Json) -> bool {
-        if self.says.checks.get(&(system, object)) == Some(&said) {
-            return false;
-        }
-        Arc::make_mut(&mut self.says.checks).insert((system, object), said);
-        self.news.checks.insert((system, object));
-        true
+    /// A step came to an end. That is news also when the same was said the last time: whoever asked
+    /// for it waits for nothing else.
+    pub fn took(&mut self, with: With, took: Took) {
+        let of = Arc::make_mut(&mut self.says.steps).entry(with.0).or_default();
+        let times = of.get(with.1).filter(|last| last.took.step == took.step).map_or(0, |last| last.times).saturating_add(1);
+        of.insert(with.1, Arc::new(Taken { took, times }));
+        self.news.steps.insert(with);
     }
 
     /// Objects that are no more, so nothing said about them is kept.
     pub fn retired(&mut self, objects: &BTreeSet<Id>) {
-        if self.says.checks.keys().any(|(_, o)| objects.contains(o)) {
-            Arc::make_mut(&mut self.says.checks).retain(|(_, o), _| !objects.contains(o));
+        if objects.iter().any(|o| self.says.steps.contains_key(o)) {
+            Arc::make_mut(&mut self.says.steps).retain(|o, _| !objects.contains(o));
         }
         if self.says.nodes.values().any(|n| objects.iter().any(|o| n.past.contains_key(o))) {
             for n in Arc::make_mut(&mut self.says.nodes).values_mut() {
@@ -345,6 +368,10 @@ impl Heardsay {
 
     pub fn heard(&self, node: Id) -> Option<&Heard> {
         self.nodes.get(&node)?.heard.as_ref()
+    }
+
+    pub fn taken(&self, object: Id, system: &str) -> Option<&Taken> {
+        self.steps.get(&object)?.get(system).map(|t| &**t)
     }
 
     /// The generations of an instance that ended last on a node, the newest last.

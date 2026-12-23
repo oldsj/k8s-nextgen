@@ -11,7 +11,7 @@ mod watch;
 
 use folder::Folder;
 pub use folder::check;
-pub use watch::controllers;
+pub use watch::{controllers, systems};
 use ng_admission::{Admission, Field, Made, Sealer, Sealing, SecretAsk, Vault};
 use ng_apitypes::{SecretChange, SecretValue};
 use ng_crypto::SealKey;

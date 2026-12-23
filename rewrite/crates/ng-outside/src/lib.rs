@@ -5,10 +5,11 @@
 use ng_control::{Control, Controller, System};
 use ng_nodeproto::v1::{Exchange, Exchanged, Fault};
 use ng_secrets::Secrets;
+use std::sync::Arc;
 
 /// The systems that this crate speaks with: a certificate authority, DNS hosts, identity providers.
 /// Each reads its credential from `secrets`, and no step holds one. None is built.
-pub fn systems(_secrets: &Secrets) -> Vec<Box<dyn System>> {
+pub fn systems(_secrets: &Secrets) -> Vec<Arc<dyn System>> {
     Vec::new()
 }
 

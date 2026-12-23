@@ -692,7 +692,10 @@ def main():
              and int(status["CapEff"], 16) == 0 == int(status["CapBnd"], 16) and status["NoNewPrivs"] == "1" and status["Seccomp"] == "2", status)
     os.mkdir(W + "/disk")
     run("mount", "-t", "tmpfs", "disk", W + "/disk")
-    kept = answers_on(resolver[0])
+    # Only its number is kept: a socket held here would stay open after the kill, and the kernel would
+    # give it a part of the questions, which nobody reads there.
+    with answers_on(resolver[0]) as first:
+        had = os.fstat(first.fileno()).st_ino
     os.kill(resolver[0], 9)
     got = dns(named, "pub.test")
     again = "timed out" in got.get("error", "")  # lost with the socket of the one that ended, as below
@@ -701,8 +704,8 @@ def main():
     ok.is_so(f"it was killed: a question meanwhile is answered in {got['ms']} ms{', asked again' if again else ''}", got.get("addresses") == [PUBLIC], got)
     pid = read(f"{SLICE}/resolver/cgroup.procs").split()[0]
     anew = answers_on(int(pid))
-    ok.is_so("the next has another socket, not the one that the first had", os.fstat(anew.fileno()).st_ino != os.fstat(kept.fileno()).st_ino)
-    anew.close(), kept.close()
+    ok.is_so("the next has another socket, not the one that the first had", os.fstat(anew.fileno()).st_ino != had)
+    anew.close()
     mounted = lambda: {l.split()[4]: l.split()[5].split(",")[0] for l in read(f"/proc/{pid}/mountinfo").splitlines()}
     before = mounted()
     run("umount", W + "/disk")

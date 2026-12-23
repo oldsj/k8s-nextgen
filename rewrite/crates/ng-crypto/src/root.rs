@@ -15,6 +15,7 @@ pub(crate) enum Purpose {
     JoinFiles,
     Secrets,
     SecretRequests,
+    SecretMarks,
 }
 
 impl RootKey {
@@ -42,6 +43,7 @@ impl RootKey {
             Purpose::JoinFiles => b"nextgen join files, HMAC-SHA-384, 1",
             Purpose::Secrets => b"nextgen secrets, AES-256-GCM, 1",
             Purpose::SecretRequests => b"nextgen secret requests, HMAC-SHA-384, 1",
+            Purpose::SecretMarks => b"nextgen secret marks, HMAC-SHA-384, 1",
         };
         let mut out = [0; 48];
         hkdf::Salt::none(hkdf::HKDF_SHA384)
@@ -85,17 +87,19 @@ impl JoinKey {
     }
 }
 
-/// What the values of secrets are sealed under, and what the store keeps of a request that has one.
+/// What the values of secrets are sealed under, what the store keeps of a request that has one, and
+/// what tells that a controller made one.
 pub struct SealKey {
     values: RandomizedNonceKey,
     requests: [u8; 48],
+    marks: [u8; 48],
 }
 
 impl SealKey {
     pub fn new(root: &RootKey) -> Result<SealKey, CryptoError> {
         let key = root.derive(&Purpose::Secrets)?;
         let values = RandomizedNonceKey::new(&AES_256_GCM, &key[..32]).map_err(|e| CryptoError::new("the sealing key", e))?;
-        Ok(SealKey { values, requests: root.derive(&Purpose::SecretRequests)? })
+        Ok(SealKey { values, requests: root.derive(&Purpose::SecretRequests)?, marks: root.derive(&Purpose::SecretMarks)? })
     }
 
     /// The nonce, which is random, then the value encrypted, then its tag. It opens under the same
@@ -117,6 +121,11 @@ impl SealKey {
     /// Tells one request from another, and lets nobody without the key try guesses of its values.
     pub fn request(&self, content: &[u8]) -> [u8; 48] {
         crate::hmac_sha384(&self.requests, content)
+    }
+
+    /// The mark of a secret that a controller made (ADR 0029), over whose it is and what it has.
+    pub fn mark(&self, content: &[u8]) -> [u8; 48] {
+        crate::hmac_sha384(&self.marks, content)
     }
 }
 

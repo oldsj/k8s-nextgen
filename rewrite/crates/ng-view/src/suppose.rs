@@ -20,7 +20,7 @@ fn rows(a: &Asked) -> &[DecisionRow] {
     match &a.says {
         Says::Answer(Answer::Write(d)) => &d.rows,
         Says::Held { decision, .. } => &decision.rows,
-        Says::Answer(Answer::Nothing { .. } | Answer::Wait { .. }) | Says::Failed(_) | Says::NotBuilt => &[],
+        Says::Answer(Answer::Nothing { .. } | Answer::Wait { .. } | Answer::Step { .. }) | Says::Failed(_) | Says::NotBuilt => &[],
     }
 }
 

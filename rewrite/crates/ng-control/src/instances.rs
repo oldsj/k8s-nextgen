@@ -321,7 +321,7 @@ fn volume(v: &View<'_>, now: Now) -> Answer {
                 Kept::Remove => update(json!({"state": "removing"})),
                 Kept::Forget => DecisionRow::End { id: row.id, prev: row.rev },
             };
-            Answer::Write(Decision { reason, reads: vec![Read { id: x.id, rev: x.rev }], rows: vec![row] })
+            Answer::Write(Decision { reason, reads: vec![Read { id: x.id, rev: x.rev }], rows: vec![row], own: Vec::new() })
         }
     }
 }
@@ -342,7 +342,7 @@ impl Controller for Instances {
             Decided::Do(act, reason) => {
                 let read = |r: &Seen| Read { id: r.id, rev: r.rev };
                 let on = [w].into_iter().chain(v.its("instance")).chain(v.its("placement")).chain(v.all("volume")).chain(v.all("volume_node"));
-                Answer::Write(Decision { reason, reads: on.map(read).collect(), rows: rows(v, act) })
+                Answer::Write(Decision { reason, reads: on.map(read).collect(), rows: rows(v, act), own: Vec::new() })
             }
         }
     }

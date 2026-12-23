@@ -321,7 +321,7 @@ async fn serve_on<S: Store>(
     admission.keep_values(secrets.vault()).await?;
     // The controllers of every crate that holds some, each crate's own list.
     let controllers = [ng_control::controllers(), ng_secrets::controllers()].into_iter().flatten().collect();
-    let control = Control::new(store, admission.clone(), controllers, clocks).await?;
+    let control = Control::new(store, admission.clone(), controllers, ng_secrets::systems(&secrets), clocks).await?;
     let listener = tokio::net::TcpListener::bind(listen).await.map_err(|e| format!("listen {listen}: {e}"))?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     let (tls, sessions, how) = match door {
@@ -345,7 +345,6 @@ async fn serve_on<S: Store>(
     }
     tokio::spawn(admission.clone().keep_enrolled());
     let api = ng_api::router(ng_api::Api::new(admission, secrets.clone(), sessions.clone(), ng_view::Views::new(control.clone())));
-    tokio::spawn(secrets.watch(control.clone()));
     tokio::spawn(control.run());
     House::new(api, sessions).open(listener, tls).await;
     Ok(())

@@ -27,7 +27,8 @@
 #   8. an agent that finds a record of a form it cannot read ends that execution, says so, and
 #      starts the page as the set has it;
 #   9. ngd is gone: for 30 s nothing is started, then the node starts again itself what ended, also
-#      with an agent that was started with no ngd to ask; when ngd is back, it is told of each end;
+#      with an agent that was started with no ngd to ask; when ngd is back, it counts each end and
+#      starts nothing;
 #  10. a second workload fetches the page by its name once it declares the call, and no longer once the
 #      call is taken away; neither starts it again;
 #  11. delete: nothing is left of it on the machine.
@@ -386,10 +387,23 @@ until_so 60 "the page is not started again by an agent that has never had a sess
 [ "$(starts | wc -l)" = $((BEFORE + 2)) ] || die "two ends without ngd made $(($(starts | wc -l) - BEFORE)) starts"
 [ "$(starts | tail -3 | cut -d' ' -f1,2 | sort -u | wc -l)" = 1 ] || die "a node on its own started another generation"
 [ "$(find "$W/state/x" -mindepth 1 -maxdepth 1 | wc -l)" = 3 ] || die "a node on its own does not keep the ends it has to tell"
+AFTER=$(look)
+ENDED=$(starts | tail -3 | head -2 | cut -d' ' -f3)
 start_ngd
-until_so 60 "the ends of the time without ngd are not told" ends_told
-until_so 60 "the page does not answer" says "n$KILLS"
-say "9. without ngd: the page started again after $WAITED ms, and again by a new agent; both ends were told after"
+# Both are counted in the instance's row, whose generation stays. The node keeps their records for as
+# long as it is asked for that generation.
+counted() {
+    found_instance || return 1
+    local ends
+    ends=$(jq '.[0]' "$W/instances" | field last_end | jq -r '.ends' | tr -d -)
+    for x in $ENDED; do grep -qw "$x" <<<"$ends" || return 1; done
+}
+until_so 60 "the ends of the time without ngd are not told" counted
+sleep 5
+found_instance
+[ "$(jq '.[0]' "$W/instances" | field generation)" = "$GENERATION" ] || die "the ends that were told made another generation"
+[ "$(starts | wc -l)" = $((BEFORE + 2)) ] && [ "$(look)" = "$AFTER" ] || die "the ends that were told started something"
+say "9. without ngd: the page started again after $WAITED ms, and again by a new agent; both ends were counted after, and started nothing"
 
 # It serves what it fetched last.
 caller() {
@@ -397,9 +411,6 @@ caller() {
     jq -cn --arg image "example.test/page@sha256:$DIGEST" --arg start "$start" --argjson calls "$1" \
         '{op: "put", kind: "workload", name: "caller", fields: {image: $image, command: ["/bin/busybox", "sh", "-c", $start], calls: $calls, ports: [{port: 8080}], memory: "64Mi", stop_grace: "1s"}}'
 }
-# The end that was told makes another generation, once its wait is over. That comes first.
-settled() { found_instance && [ "$(jq '.[0]' "$W/instances" | field generation)" = $((KILLS + 2)) ] && says "n$KILLS" && [ "$(find "$W/state/x" -mindepth 1 -maxdepth 1 | wc -l)" = 1 ]; }
-until_so 60 "the page does not run again at the next generation" settled
 fetched() { [ "$(curl -s -g -m 2 "http://[$CALLER]:8080/")" = "$1" ]; }
 BEFORE=$(starts | wc -l)
 apply "$(caller '[]')" >/dev/null

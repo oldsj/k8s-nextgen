@@ -1,0 +1,23 @@
+# Twenty images a home cluster runs. After each: `digest` also by the digests of its index or list
+# and of its manifest; `zstd` also with its layers packed again in zstd; `direct` also from its own
+# registry; `other` the one for the processor this machine does not have.
+public.ecr.aws/docker/library/alpine:3.23 digest zstd
+public.ecr.aws/docker/library/busybox:stable digest
+public.ecr.aws/docker/library/nginx:stable digest zstd
+public.ecr.aws/docker/library/postgres:18
+public.ecr.aws/docker/library/redis:8-alpine zstd
+public.ecr.aws/docker/library/mariadb:11 other
+public.ecr.aws/docker/library/nextcloud:stable-apache
+public.ecr.aws/docker/library/traefik:v3 other
+public.ecr.aws/docker/library/eclipse-mosquitto:2
+public.ecr.aws/docker/library/node:lts-slim other
+public.ecr.aws/docker/library/python:3-slim zstd
+docker.io/vaultwarden/server:latest direct
+docker.io/grafana/grafana:latest
+quay.io/prometheus/prometheus:latest digest direct
+quay.io/prometheus/node-exporter:latest
+quay.io/jetstack/cert-manager-controller:v1.22.0 digest
+gcr.io/distroless/static-debian12:nonroot digest direct
+lscr.io/linuxserver/sonarr:latest direct
+ghcr.io/home-assistant/home-assistant:stable
+ghcr.io/immich-app/immich-server:release

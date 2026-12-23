@@ -114,6 +114,12 @@ hyper-util = { version = "=0.1.22", default-features = false }
 http-body-util = "=0.1.5"
 oci-client = { version = "=0.20.0", default-features = false }
 tar = { version = "=0.4.47", default-features = false }
+# ng-fetch's: the client oci-client itself sends with, so that ng-fetch decides on redirects and
+# addresses, and the two decompressors, in Rust and not C, since every byte they read is a stranger's.
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "stream"] }
+tower = { version = "=0.5.3", default-features = false, features = ["util"] }
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+ruzstd = { version = "=0.9.1", default-features = false, features = ["std"] }
 instant-acme = { version = "=0.8.6", default-features = false }
 hickory-proto = { version = "=0.26.4", default-features = false }
 jsonwebtoken = { version = "=12.0.0", default-features = false, features = ["aws_lc_rs"] }

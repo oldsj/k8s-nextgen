@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The gate of FOUNDATION.md, run at every hand-back on a Linux machine: prints the count of local
 # allows of the wildcard lint, builds the workspace with --locked, runs Clippy with the denied
-# lints, checks/deps.sh, cargo deny (deny.toml), checks/compile.sh and cargo test. Stops at the
-# first step that fails. Ends GATE PASS or GATE FAIL. cargo-deny reads the advisories from the
+# lints, checks/deps.sh, checks/jobs.py, cargo deny (deny.toml), checks/compile.sh and cargo test.
+# Stops at the first step that fails. Ends GATE PASS or GATE FAIL. cargo-deny reads the advisories from the
 # network.
 #
 # Usage: CARGO_TARGET_DIR=/a/folder/outside/the/tree ./gate.sh   (no arguments)
@@ -60,6 +60,7 @@ step() {
 step build 3600 cargo build --workspace --all-targets --locked
 step clippy 3600 cargo clippy --workspace --all-targets --locked
 step deps 600 bash checks/deps.sh
+step jobs 60 python3 -I checks/jobs.py
 step deny 600 cargo deny --locked check
 step compile 3600 bash checks/compile.sh
 step test 3600 cargo test --workspace --locked

@@ -56,6 +56,7 @@ The platform is new and has no users yet, so tests stay few until v0.1.0.
 - What guards data, authentication, authorization or isolation is tested, and such a test is never dropped or weakened. The contract cases and the store's fault scripts are among them.
 - Each slice ends with one script that tests from outside, through the API, the command line and the machine, so it outlives the code. The builder shows one break of the slice's main claim: remove the thing, show the script fails, put it back. It lists what it did not verify and does not chase each item.
 - An independent security pass, by someone who did not build it, comes where `rewrite/PLAN.md` section 6 places one: after the core's decided rules, and P1 to P4 in M1. It is one short pass aimed at the claims it names. Tools, command wording and read-only features merge on the builder's own script.
+- A merge waits for the gate, the contract cases, and the scripts that guard data, sign-in and isolation, on amd64. The long runs and arm64 run once a day on `main`, and a failure there is mended before the next slice merges. A builder runs `gate.sh` and the slice's own script, and leaves the rest to CI. A change of text alone runs no check.
 - Scenarios listed in an ADR are what the design must survive, not a list of tests to build now. Broader suites come as the code nears v0.1.0.
 
 ## The Go build is frozen

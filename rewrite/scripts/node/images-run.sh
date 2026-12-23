@@ -5,8 +5,8 @@
 #
 # Usage, as root: CACHE=FOLDER images-run.sh BIN [WORD...]
 #
-#   BIN     holds ng-agent, ng-standin (an example of ng-agent), ng-super, ng-fetch and the bundle's
-#           mkfs.erofs (bundle/mkfs-erofs.sh), built for this machine
+#   BIN     holds ng-agent, ng-standin (an example of ng-agent), ng-super, ng-edge, ng-fetch and the
+#           bundle's mkfs.erofs (bundle/mkfs-erofs.sh), built for this machine
 #   WORD    only the images whose name holds one of these
 #   CACHE   a folder that keeps the images: a registry is asked for each once
 #   RUNSC   the pinned runsc, with its helpers beside it (default /usr/local/bin/runsc)

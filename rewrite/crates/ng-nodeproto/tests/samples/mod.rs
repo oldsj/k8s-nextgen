@@ -149,6 +149,7 @@ pub fn end(exit: Exit, output: &[u8], not_kept: u32) -> End {
         ran_ms: 98,
         was_ready: true,
         out_of_memory: false,
+        process_limit: false,
         memory_peak: 3 << 20,
         last_output: bytes(output),
         not_kept,

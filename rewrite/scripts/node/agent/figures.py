@@ -37,6 +37,33 @@ node.drop("page")
 node.set()
 node.until("it does not go", lambda: not node.executions("page"))
 
+# 26 instances, each of which calls four others, and a call that comes and goes. The time is to the
+# report that the set is applied, which the agent sends once its rules are in place.
+names = [f"idle-{n}" for n in range(26)]
+for name in names:
+    node.put(name, image, ["/bin/sleep", "1000000"], memory=32 << 20)
+for n, name in enumerate(names):
+    for other in range(1, 5):
+        node.call(name, names[(n + other) % 26], 8080)
+node.set()
+node.until("not all 26 run", lambda: all(node.ready(n) for n in names), 90)
+time.sleep(2)
+took = []
+for n in range(40):
+    if n % 2:
+        node.drop("idle-0 calls idle-9")
+    else:
+        node.call("idle-0", "idle-9", 8080)
+    applied, t = node.report["applied"], time.monotonic()
+    node.set()
+    node.until("it is not applied", lambda: node.report["applied"] != applied)
+    took.append((time.monotonic() - t) * 1000)
+    time.sleep(0.25)
+print(f"s4  a changed call beside 26 instances and 104 calls, from the set to the report that it holds: median {statistics.median(took):.0f} ms, longest {max(took):.0f} ms")
+node.items.clear()
+node.set()
+node.until("they do not go", lambda: not node.report["executions"], 60)
+
 before = available()
 for n in range(MANY):
     node.put(f"idle {n}", image, ["/bin/sleep", "1000000"])

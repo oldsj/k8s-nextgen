@@ -372,6 +372,8 @@ wire! {
         pub was_ready: bool,
         /// The kernel ended a process of it for memory.
         pub out_of_memory: bool,
+        /// A process of it could not start, since it had as many as it may.
+        pub process_limit: bool,
         pub memory_peak: u64,
         pub last_output: Bytes<0, 4096>,
         /// How many ends of this instance just before this one the node did not keep.

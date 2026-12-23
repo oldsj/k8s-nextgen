@@ -4,7 +4,8 @@
 #
 # Usage, as root: limits.sh BIN
 #
-#   BIN     holds ng-agent, ng-standin (an example of ng-agent) and ng-super, built for this machine
+#   BIN     holds ng-agent, ng-standin (an example of ng-agent), ng-super and ng-edge, built for this
+#           machine
 #   RUNSC   the pinned runsc, with its helpers beside it (default /usr/local/bin/runsc)
 #
 # It needs python3, a static busybox, mkfs.erofs, mkfs.ext4, nft and ip, a machine that is no node, and

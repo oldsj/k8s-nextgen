@@ -250,6 +250,8 @@ pub struct EndRecord {
     pub ended_at_ms: i64,
     pub ran: Duration,
     pub out_of_memory: bool,
+    /// A process or a thread of it could not start, since it had as many as it may.
+    pub process_limit: bool,
     pub memory_peak: u64,
     /// At most 4 KiB.
     pub last_output: Vec<u8>,

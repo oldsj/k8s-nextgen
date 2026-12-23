@@ -1,15 +1,17 @@
 //! The program `ng-edge`: `gateway` serves routes on sockets it is given, `resolve` answers
-//! instances' lookups. Neither has a privilege; the agent gives them state as `local::ToEdge`.
+//! instances' lookups. Neither has a privilege; the agent gives them state as `local::ToEdge` and
+//! `local::ToResolver`.
 //!
 //! ```text
 //! ng-edge gateway --socket PATH     PATH: the agent's Unix socket, which it dials
+//! ng-edge resolve --socket PATH
 //! ```
-//!
-//! B6 fills the resolver.
 #![forbid(unsafe_code)]
 
+mod agent;
 mod confine;
 mod gateway;
+mod resolve;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -24,8 +26,8 @@ fn main() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let ended = match args[..] {
         ["gateway", "--socket", path] => gateway::run(Path::new(path)),
-        ["resolve", ..] => Err("resolve: declared, not built (P0525)".into()),
-        _ => Err("usage: ng-edge gateway --socket PATH".into()),
+        ["resolve", "--socket", path] => resolve::run(Path::new(path)),
+        _ => Err("usage: ng-edge gateway|resolve --socket PATH".into()),
     };
     match ended {
         Ok(()) => ExitCode::SUCCESS,

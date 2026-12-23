@@ -308,6 +308,8 @@ impl Place {
             ended_at_ms: number("at")?.cast_signed(),
             ran: Duration::from_millis(number("ran")?),
             out_of_memory: number("killed")? > 0,
+            // An end of the release before does not say.
+            process_limit: word("refused").is_some_and(|n| n != "0"),
             memory_peak: number("peak")?,
             last_output: Vec::new(),
             not_kept: 0,
@@ -321,7 +323,8 @@ impl Place {
         let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
         let new = self.folder.join("end.new");
         let mut f = File::create(&new)?;
-        write!(f, "lost 0\nat {at}\nran 0\nkilled {killed}\npeak {peak}\n")?;
+        let refused = self.refused();
+        write!(f, "lost 0\nat {at}\nran 0\nkilled {killed}\nrefused {refused}\npeak {peak}\n")?;
         f.sync_all()?;
         fs::rename(&new, self.folder.join("end"))?;
         sync(&self.folder)?;
@@ -412,6 +415,12 @@ impl Place {
         let number = |file: &str| read(file).trim().parse().unwrap_or(0);
         let killed = read("memory.events").lines().find_map(|l| l.strip_prefix("oom_kill ")?.parse().ok()).unwrap_or(0);
         (number("memory.current"), number("memory.peak"), killed)
+    }
+
+    /// How often a process or a thread of it could not start, since it had as many as it may.
+    fn refused(&self) -> u64 {
+        let events = fs::read_to_string(self.cgroup().join("pids.events")).unwrap_or_default();
+        events.lines().find_map(|l| l.strip_prefix("max ")?.parse().ok()).unwrap_or(0)
     }
 
     /// The last bytes it wrote, at most this many.

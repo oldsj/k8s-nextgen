@@ -34,7 +34,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// Images fetched at once, so that a slow registry holds up no other's image. All of them together
 /// may need more memory than the node keeps for itself: when it has none left, a fetch ends first.
-const AT_ONCE: usize = 4;
+pub const AT_ONCE: usize = 4;
 /// `ng-fetch build` holds its image's names, and `mkfs.erofs` beside it those and a file at a time.
 const MEMORY: u64 = 512 << 20;
 const PROCESSES: u32 = 64;
@@ -304,6 +304,7 @@ impl Images {
             ends_first: true,
             network: step == "pull",
             apart: Some(&self.dirs),
+            stays: false,
         };
         let order = encode(order).map_err(|e| failed("the order to ng-fetch", &e))?;
         let run = || {

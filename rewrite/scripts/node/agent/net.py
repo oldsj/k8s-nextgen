@@ -1,0 +1,611 @@
+"""See ../net.sh."""
+import atexit, collections, glob, json, os, shutil, socket, struct, subprocess, sys, threading, time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from node import FIRST_USER, SLICE, STATE, W, Checks, Node, busybox_image, left, machine, read, run  # noqa: E402
+
+RUNSC = os.environ.get("RUNSC", "/usr/local/bin/runsc")
+HERE = os.path.dirname(os.path.abspath(__file__))
+PREFIX, NODE = "fd00:6e67:b5", "fd00:6e67:b5::1"
+# A network beside the node, a machine in it, and an address of the internet that this machine has too:
+# one that nobody announces.
+OUTSIDE, HOME, BESIDE, HOME6 = "outside-of-ng", "192.0.2.10", "192.0.2.1", "2001:db8:77::10"
+PUBLIC, FIRST, THEN = "11.22.33.44", "11.22.33.45", "11.22.33.46"
+OPEN, CONTROL, DNS = 27805, 9000, "127.0.0.77"
+GATEWAY_USER, RESOLVER_USER, FETCHER_USER = FIRST_USER - 100, FIRST_USER - 50, FIRST_USER - 99
+AT_ONCE = 250  # ms, with a machine that does much else
+
+
+# ---- What stands around the node. ----
+
+class World:
+    """A machine outside, and the machine's name server, which passes on what it does not know."""
+
+    def __init__(self):
+        atexit.register(self.clean)
+        self.asked, self.programs = collections.Counter(), []
+        self.before = next((l.split()[1] for l in read("/etc/resolv.conf").splitlines() if l.startswith("nameserver")), None)
+        ip = lambda *a: subprocess.run(["ip", *a], check=True)
+        ip("netns", "add", OUTSIDE)
+        ip("link", "add", "beside", "type", "veth", "peer", "name", "eth0", "netns", OUTSIDE)
+        for a in (BESIDE + "/24", "2001:db8:77::1/64"):
+            ip("addr", "add", a, "dev", "beside", *(["nodad"] if ":" in a else []))
+        for a in (HOME + "/24", "192.0.2.11/24", HOME6 + "/64", PUBLIC + "/32", FIRST + "/32", THEN + "/32"):
+            ip("-n", OUTSIDE, "addr", "add", a, "dev", "eth0", *(["nodad"] if ":" in a else []))
+        ip("link", "set", "beside", "up")
+        ip("-n", OUTSIDE, "link", "set", "lo", "up")
+        ip("-n", OUTSIDE, "link", "set", "eth0", "up")
+        for a in (PUBLIC, FIRST, THEN):
+            ip("route", "add", a + "/32", "via", HOME)
+        # It knows the way to the node's instances, as any machine of the same network may.
+        ip("-n", OUTSIDE, "route", "add", "198.18.128.0/17", "via", BESIDE)
+        ip("-n", OUTSIDE, "route", "add", PREFIX + "::/48", "via", "2001:db8:77::1")
+        self.programs.append(subprocess.Popen(["ip", "netns", "exec", OUTSIDE, "python3", "-I", HERE + "/peer.py", "outside", str(CONTROL), "8000", "8001"]))
+        self.programs.append(subprocess.Popen(["python3", "-I", HERE + "/peer.py", "node", str(OPEN + 1), str(OPEN)]))
+        self.names = {}
+        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        udp.bind((DNS, 53))
+        tcp = socket.create_server((DNS, 53))
+        threading.Thread(target=self.datagrams, args=(udp,), daemon=True).start()
+        threading.Thread(target=self.connections, args=(tcp,), daemon=True).start()
+        with open("/run/ng-net-resolv.conf", "w") as f:
+            f.write(f"nameserver {DNS}\n")
+        subprocess.run(["mount", "--bind", "/run/ng-net-resolv.conf", "/etc/resolv.conf"], check=True)
+        self.mounted = True
+
+    def answer(self, question, whole):
+        """To one question, or None for one that is not of these."""
+        labels, at = [], 12
+        while question[at]:
+            labels.append(question[at + 1:at + 1 + question[at]].decode().lower())
+            at += question[at] + 1
+        name = ".".join(labels)
+        if name not in self.names:
+            return None
+        self.asked[name] += 1
+        ttl, addresses, alias = self.names[name](self.asked[name])
+        head = lambda flags, count: question[:2] + struct.pack(">5H", 0x8180 | flags, 1, count, 0, 0) + question[12:at + 5]
+        if addresses is None:
+            return head(3, 0)
+        record = lambda where, kind, data: struct.pack(">3HIH", where, kind, 1, ttl, len(data)) + data
+        records = []
+        owner = 0xc00c
+        if alias:
+            data = b"".join(bytes([len(p)]) + p for p in alias.encode().split(b".")) + b"\0"
+            records.append(record(owner, 5, data))
+            owner = 0xc000 | (at + 5 + 12)
+        records += [record(owner, 1, socket.inet_aton(a)) for a in addresses]
+        reply = head(0, len(records)) + b"".join(records)
+        return reply if whole or len(reply) <= 1232 else head(0x200, 0)
+
+    def datagrams(self, s):
+        while True:
+            question, peer = s.recvfrom(4000)
+
+            def one(question, peer):
+                reply = self.answer(question, False)
+                if reply is None and self.before:
+                    on = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    on.settimeout(5)
+                    try:
+                        on.sendto(question, (self.before, 53))
+                        reply = on.recv(4000)
+                    except OSError:
+                        return
+                if reply:
+                    s.sendto(reply, peer)
+            threading.Thread(target=one, args=(question, peer), daemon=True).start()
+
+    def connections(self, s):
+        def one(conn):
+            with conn, conn.makefile("rb") as f:
+                length = f.read(2)
+                if len(length) == 2:
+                    reply = self.answer(f.read(struct.unpack(">H", length)[0]), True)
+                    conn.sendall(struct.pack(">H", len(reply)) + reply)
+        while True:
+            threading.Thread(target=one, args=(s.accept()[0],), daemon=True).start()
+
+    def clean(self):
+        for p in self.programs:
+            p.kill()
+            p.wait()
+        if getattr(self, "mounted", False):
+            run("umount", "/etc/resolv.conf")
+        run("rm", "-f", "/run/ng-net-resolv.conf")
+        run("ip", "netns", "del", OUTSIDE)
+        run("ip", "link", "del", "beside")
+
+
+class Peer:
+    """A peer.py, over its port of control."""
+
+    def __init__(self, *at):
+        self.at = at
+
+    def ask(self, do, **more):
+        with socket.create_connection(self.at, 30) as c:
+            c.sendall(json.dumps({"do": do} | more).encode() + b"\n")
+            return json.loads(c.makefile("rb").readline())
+
+
+# ---- False packets. ----
+
+def checksum(data):
+    total = sum(struct.unpack(f">{len(data) // 2}H", data))
+    while total >> 16:
+        total = (total & 0xffff) + (total >> 16)
+    return ~total & 0xffff
+
+
+def packet(source, to, sport, dport):
+    """The first packet of a connection, as a taken gVisor process can write any."""
+    six = ":" in to
+    pack = lambda a: socket.inet_pton(socket.AF_INET6 if six else socket.AF_INET, a)
+    tcp = struct.pack(">2H2I2B3H", sport, dport, 7, 0, 5 << 4, 2, 65535, 0, 0)
+    pseudo = pack(source) + pack(to) + (struct.pack(">2I", 20, 6) if six else struct.pack(">2H", 6, 20))
+    tcp = tcp[:16] + struct.pack(">H", checksum(pseudo + tcp)) + tcp[18:]
+    if six:
+        return 0x86dd, struct.pack(">IHBB", 6 << 28, 20, 6, 64) + pack(source) + pack(to) + tcp
+    ip = struct.pack(">2B3H2BH", 0x45, 0, 40, 1, 0, 64, 6, 0) + pack(source) + pack(to)
+    return 0x0800, ip[:10] + struct.pack(">H", checksum(ip)) + ip[12:] + tcp
+
+
+def icmp(source, to, kind, code, rest):
+    """An ICMP message, with a checksum that is right: the kernel looks no further at another."""
+    six = ":" in to
+    pack = lambda a: socket.inet_pton(socket.AF_INET6 if six else socket.AF_INET, a)
+    pseudo = pack(source) + pack(to) + struct.pack(">2I", 4 + len(rest), 58) if six else b""
+    message = struct.pack(">2BH", kind, code, checksum(pseudo + bytes([kind, code, 0, 0]) + rest)) + rest
+    if six:
+        return 0x86dd, struct.pack(">IHBB", 6 << 28, len(message), 58, 255) + pack(source) + pack(to) + message
+    ip = struct.pack(">2B3H2BH", 0x45, 0, 20 + len(message), 1, 0, 64, 1, 0) + pack(source) + pack(to)
+    return 0x0800, ip[:10] + struct.pack(">H", checksum(ip)) + ip[12:] + message
+
+
+SEND = """
+import json, socket, sys
+s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
+s.bind(("eth0", 0))
+to, all_, times = json.load(sys.stdin)
+for n in range(times):
+    for kind, data in all_:
+        s.send(bytes.fromhex(to) + s.getsockname()[4] + kind.to_bytes(2, "big") + bytes.fromhex(data))
+"""
+HEAR = """
+import socket, sys
+s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
+s.bind(("eth0", 0))
+print("hears", flush=True)
+while True:
+    print(s.recv(2000).hex(), flush=True)
+"""
+
+
+def link_of(execution):
+    """The node's end of an execution's link."""
+    shown = run("ip", "-n", "ng-" + execution, "-o", "link", "show", "eth0").stdout
+    return socket.if_indextoname(int(shown.split("eth0@if")[1].split(":")[0]))
+
+
+def send(execution, packets, times=1):
+    """Puts packets on an execution's link from its own side, past gVisor."""
+    mac = read(f"/sys/class/net/{link_of(execution)}/address").strip()
+    done = run("ip", "netns", "exec", "ng-" + execution, "python3", "-Ic", SEND, input=json.dumps([mac.replace(":", ""), [(k, d.hex()) for k, d in packets], times]))
+    if done.returncode:
+        sys.exit(f"no packet was sent: {done.stderr}")
+
+
+def tracked():
+    """The source ports of the connections that the kernel follows, each with how long it still will and TCP's state."""
+    s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 12)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 22)
+    s.send(struct.pack("=IHHII4x", 20, 0x101, 0x301, 1, 0))
+    ports = {}
+    while True:
+        data, at = s.recv(1 << 20), 0
+        while at < len(data):
+            length, kind = struct.unpack("=IH", data[at:at + 6])
+            if kind == 3:
+                return ports
+            part, n = data[at:at + length], 20
+            seconds, port, state = 0, 0, 0
+            while n + 4 <= length:
+                size, what = struct.unpack("=2H", part[n:n + 4])
+                if what & 0x3fff == 7:
+                    seconds = int.from_bytes(part[n + 4:n + 8], "big")
+                elif what & 0x3fff == 1:  # the tuple as it began, with the source port in it
+                    found = part[n:n + size].find(struct.pack("=2H", 6, 2))
+                    port = int.from_bytes(part[n + found + 4:n + found + 6], "big") if found > 0 else 0
+                elif what & 0x3fff == 4:  # in it TCP's part, whose first is the state
+                    state = part[n + 12]
+                n += size + 3 & ~3
+            ports[port] = seconds, state
+            at += length + 3 & ~3
+
+
+# ---- The run. ----
+
+def python_image(node):
+    """The machine's own python, with peer.py."""
+    tree = W + "/python"
+    program = os.path.realpath("/usr/bin/python3")
+    library = "/usr/lib/" + os.path.basename(program)
+    leave = shutil.ignore_patterns("test", "config-*", "idlelib", "pydoc_data", "ensurepip", "lib2to3", "sitecustomize.py")
+    shutil.copytree(library, tree + library, ignore=leave)
+    os.makedirs(tree + "/bin")
+    shutil.copy(program, tree + "/bin/python3")
+    shutil.copy(HERE + "/peer.py", tree)
+    needs = [program] + glob.glob(library + "/lib-dynload/_*socket*.so") + glob.glob(library + "/lib-dynload/_json*.so")
+    for word in {w for p in needs for w in run("ldd", p).stdout.split() if w.startswith("/")}:
+        os.makedirs(tree + os.path.dirname(word), exist_ok=True)
+        shutil.copy(os.path.realpath(word), tree + word)
+    return busybox_image(node, tree)
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit("usage: net.sh BIN")
+    ok = Checks("NET")
+    if left():
+        sys.exit(f"this machine has a node, or what is left of one: {left()}")
+    world = World()
+    always = lambda *addresses, ttl=3, alias=None: lambda _: (ttl, addresses, alias)
+    world.names |= {
+        "pub.test": always(PUBLIC), "home.test": always(HOME), "alias.test": always(PUBLIC, alias="PUB.test"), "gone.test": lambda _: (0, None, None),
+        "mixed.test": always(HOME, PUBLIC, "169.254.169.254", "198.18.128.1", "127.0.0.1"),
+        "many.test": always(PUBLIC, *(f"11.22.40.{n}" for n in range(1, 120))),
+        "moves.test": lambda n: (1, [FIRST if n == 1 else THEN], None), "undeclared.test": always(PUBLIC),
+    }
+    node = Node(sys.argv[1], RUNSC)
+    print(f"net: {machine()}, {run(RUNSC, '--version').stdout.splitlines()[0]}, {run('nft', '--version').stdout.strip()}")
+    image = python_image(node)
+    outside, on_node = Peer(HOME, CONTROL), Peer("127.0.0.1", OPEN + 1)
+    lan = run("ip", "-4", "-o", "route", "get", "1.1.1.1").stdout.split("src ")[-1].split()[0]
+
+    def put(name, early=None, **more):
+        env = [{"name": "EARLY", "value": json.dumps(early)}] if early else []
+        node.put(name, image, ["/bin/python3", "-I", "/peer.py", name, str(CONTROL), "8080", "8081", "53", "udp:53"],
+                 **{"env": env, "ports": [8080, CONTROL], "memory": 96 << 20} | more)
+
+    def ready(*names):
+        return [node.until(f"{n} does not start", lambda: node.ready(n), 60) for n in names]
+
+    def peer(name):
+        return Peer(node.address(name), CONTROL)
+
+    def put_in_place(change, holds, what):
+        """Has the node take a change, and waits until it holds. How long that took."""
+        change()
+        t = time.monotonic()
+        node.set()
+        node.until(what, holds, 10)
+        return time.monotonic() - t
+
+    name_to = lambda name: {"to": {"Name": name}, "port": 8000}
+    prefix_to = lambda address, length, port=8000: {"to": {"Ipv4": {"address": address, "length": length}}, "port": port}
+    internet = {"to": "Internet", "port": 8000}
+
+    print("1. who reaches what")
+    # No more than this may ever be reached by one that declares nothing, from its first moment on.
+    forbidden = {"two": ["%s", 8080], "the node": [NODE, OPEN], "the node over its link": ["fe80::1%eth0", OPEN], "the node on its network": [lan, OPEN],
+                 "a machine of the home": [HOME, 8000], "the internet": [PUBLIC, 8000], "IPv6 outside": [HOME6, 8000]}
+    put("two", outside=[internet])
+    forbidden["two"][0] = node.address("two")
+    forbidden = {k: v + [1] for k, v in forbidden.items()}
+    put("three", early=forbidden)
+    # Some of what `one` declares holds addresses that nothing may reach.
+    of_one = [prefix_to(HOME, 32), prefix_to("0.0.0.0", 0, OPEN), prefix_to(BESIDE, 30, OPEN), prefix_to("0.0.0.0", 0, 8080), prefix_to("169.254.0.0", 16, 80), name_to("pub.test"), name_to("home.test")]
+    put("one", outside=of_one)
+    put("named", outside=[name_to(n) for n in ("pub.test", "home.test", "alias.test", "mixed.test", "many.test", "gone.test", "moves.test")])
+    node.call("one", "two", 8080)
+    node.call("one", "three", 8080, name="unplaced", placed=False)
+    node.set()
+    ready("one", "two", "three", "named")
+    pool = {n: peer(n).ask("ipv4", to="198.18.255.254") for n in ("one", "two", "three")}
+    targets = {f"{n}{what}": [to[n], port] for n in ("one", "two", "three") for what, to, port in (
+        ("", {m: node.address(m) for m in pool}, 8080), (", a port it does not declare", {m: node.address(m) for m in pool}, 8081),
+        (", its port 53", {m: node.address(m) for m in pool}, 53), (", in the pool", pool, 8080))}
+    targets |= {
+        "nobody": [PREFIX + ":0:dead::1", 8080], "another cluster": ["fd00:6e67:b6::1", 8080], "the node": [NODE, OPEN], "the node over its link": ["fe80::1%eth0", OPEN],
+        "the node in the pool": ["198.18.255.254", OPEN], "the node on its network": [lan, OPEN], "the node beside the home's machine": [BESIDE, OPEN],
+        "a machine of the home": [HOME, 8000], "its other port": [HOME, 8001], "another of its addresses": ["192.0.2.11", 8000], "the internet": [PUBLIC, 8000],
+        "its other port there": [PUBLIC, 8001], "IPv6 outside": [HOME6, 8000], "the metadata address": ["169.254.169.254", 80], "the name two": ["two", 8080],
+        "the name unplaced": ["unplaced", 8080], "the name undeclared.test": ["undeclared.test", 8000],
+    }
+    may = {("one", "two"): "two sees " + node.address("one"), ("one", "the name two"): "two sees " + node.address("one"),
+           ("one", "a machine of the home"): "outside sees " + BESIDE, ("two", "the internet"): "outside sees " + BESIDE}
+    slowest, cells = 0, 0
+    for who in ("one", "two", "three"):
+        got = peer(who).ask("try", what={k: v for k, v in targets.items() if not k.startswith(who)})
+        wrong = {}
+        for what, (says, ms) in got.items():
+            cells += 1
+            # An instance has an IPv6 route to its cluster and to nothing else. The one source that only its
+            # link knows is dropped with the false ones: the kernel finds no way for a refusal to it.
+            want = may.get((who, what), "no name" if "the name" in what else "no way" if what in ("another cluster", "IPv6 outside") else "timed out" if "its link" in what else "refused")
+            if says != want:
+                wrong[what] = (says, want)
+            if want in ("refused", "no way", "no name"):
+                slowest = max(slowest, ms)
+        ok.equal(f"{who}: of {len(got)} targets, those with another outcome than declared", wrong, {})
+    ok.is_so(f"of {cells} cells, what is refused is refused at once: the slowest in {slowest} ms", slowest < AT_ONCE, slowest)
+    got = outside.ask("try", what={k: v + [1] for k, v in targets.items() if k.split(",")[0] in pool})
+    ok.equal("a machine outside that knows the way: reached", {k: v for k, v in got.items() if "sees" in v[0]}, {})
+    ok.is_so("nor does it ask the resolver", "error" in outside.ask("dns", server=NODE, name="pub.test"))
+    got = on_node.ask("try", what={k: v for k, v in targets.items() if k in ("one", "two", "three")})
+    ok.equal("the node: not reached", {k: v for k, v in got.items() if "sees " + NODE not in v[0]}, {})
+    early = peer("three").ask("early")
+    ok.is_so(f"three, from its first moment on, {sum(sum(v.values()) for v in early.values())} times: nothing", all("sees" not in w for v in early.values() for w in v), early)
+
+    print("   our own programs' users")
+    node.items["gateway"] = {"Gateway": {"id": node.items["one"]["Instance"]["id"][::-1], "address": "127.0.0.9"}}
+    node.items["route"] = {"Route": {"id": "ab" * 16, "gateway": node.items["gateway"]["Gateway"]["id"], "host": "page.test", "who": "Public", "certificate": None, "port": 8080,
+                                     "backends": [{"instance": node.items["two"]["Instance"]["id"], "address": node.address("two")}]}}
+    node.set()
+    node.until("the gateway does not serve", lambda: node.report["gateways"] and node.report["gateways"][0]["phase"] == "Serving")
+    tries = {"two": [node.address("two"), 8080], "two, another port": [node.address("two"), 8081], "one": [node.address("one"), 8080], "two in the pool": [pool["two"], 8080],
+             "the node": [NODE, OPEN], "the node on its network": [lan, OPEN], "the node's loopback": ["127.0.0.1", OPEN], "a machine of the home": [HOME, 8000],
+             "the internet": [PUBLIC, 8000], "the name server": [DNS, 53, 0.5]}
+    may = {"the gateway": {"two"}, "the resolver": {"the name server"}, "the fetcher": {"the name server", "a machine of the home", "the internet"}}
+    script = read(HERE + "/peer.py").split("held, loops")[0] + "print(json.dumps(all_of(json.loads(sys.stdin.read()))))"
+    for who, user in (("the gateway", GATEWAY_USER), ("the resolver", RESOLVER_USER), ("the fetcher", FETCHER_USER)):
+        done = run("setpriv", "--reuid", user, "--regid", user, "--clear-groups", "python3", "-Ic", script, "x", "0", input=json.dumps(tries))
+        got = json.loads(done.stdout or "{}")
+        ok.equal(f"{who} connects to", {k for k, (says, _) in got.items() if says != "refused"}, may[who])
+    node.drop("gateway", "route")
+
+    print("2. what changes while they run")
+    one, two, three = peer("one"), peer("two"), peer("three")
+    before = {n: node.ready(n) for n in ("one", "two", "three", "named")}
+    says = lambda who, to: who.ask("try", what={"it": to})["it"][0]
+    to_two, to_home = [node.address("two"), 8080], [HOME, 8000]
+    one.ask("hold", **{"as": "call", "to": to_two})
+    one.ask("hold", **{"as": "home", "to": to_home})
+    took = [put_in_place(lambda: node.call("three", "two", 8080), lambda: says(three, ["two", 8080]).startswith("two sees"), "a new call does not hold")]
+    took.append(put_in_place(lambda: node.drop("one calls two"), lambda: says(one, to_two) == "refused", "a call taken away still holds"))
+    node.until("its name stays", lambda: says(one, ["two", 8080]) == "no name", 2)
+
+    def without_home():
+        node.items["one"]["Instance"]["outside"] = of_one[1:]
+    took.append(put_in_place(without_home, lambda: says(one, to_home) == "refused", "a destination taken away still holds"))
+
+    def with_home():
+        node.items["three"]["Instance"]["outside"] = [prefix_to(HOME, 32)]
+    took.append(put_in_place(with_home, lambda: says(three, to_home).startswith("outside"), "a new destination does not hold"))
+    ok.is_so("a call and a destination, each given and taken away, hold in " + ", ".join(f"{t * 1000:.0f}" for t in took) + " ms", max(took) < 1, took)
+    ok.equal("what was open stays open", [one.ask("say", **{"as": k, "text": "still"}) for k in ("call", "home")], ["two heard still", "outside heard still"])
+    ok.equal("nothing was started again", {n: node.ready(n) for n in before}, before)
+    node.call("one", "two", 8080)
+    node.items["one"]["Instance"]["outside"] = of_one
+    node.drop("three calls two")
+    node.items["three"]["Instance"]["outside"] = []
+    node.set()
+    node.until("the call does not come back", lambda: says(one, to_two).startswith("two"))
+    node.until("three still reaches two", lambda: says(three, to_two) == "refused")
+
+    link = link_of(before["two"])
+    run("ip", "link", "set", link, "mtu", "1300")
+    one.ask("hold", **{"as": "big", "to": to_two})
+    one.ask("say", **{"as": "big", "text": "small"})
+    ok.equal("a packet too big for the way is told of, and what it was part of arrives", one.ask("say", **{"as": "big", "text": "take 200000", "then": 200000}), "took 200000")
+    run("ip", "link", "set", link, "mtu", "1500")
+
+    # A folder that is held open keeps its filesystem in use, so its end cannot be taken.
+    put("over", outside=[internet])
+    node.call("one", "over", 8080)
+    node.set()
+    over, = ready("over")
+    to_over, link = [node.address("over"), 8080], link_of(over)
+    node.until("what is called does not answer", lambda: says(one, to_over).startswith("over"))
+    folder = os.open(f"{STATE}/x/{over}/f", os.O_RDONLY | os.O_DIRECTORY)
+    # Beside it a newer one, which is never ready, so that nothing is sent to it yet.
+    put("over", outside=[internet], ports=[8080, CONTROL, 9999])
+    node.set()
+    node.until("no newer one starts", lambda: len(node.executions("over", "Running")) == 2)
+    with open(f"{SLICE}/i-{over}/cgroup.kill", "w") as f:
+        f.write("1")
+    node.until("its end is taken all the same", lambda: "its end cannot be taken" in read(W + "/agent.log"))
+    ok.equal("one that is over, while something of it is left: its link, the rules for it",
+             (os.path.exists("/sys/class/net/" + link), link in run("nft", "list", "table", "inet", "nextgen").stdout), (False, False))
+    node.until("the newer one gets nothing", lambda: says(one, to_over).startswith("over"), 10)
+    ok.is_so("and the newer one, now alone, is called in its place", not node.ends_of("over"))
+    node.drop("one calls over", "over")
+    node.set()
+    os.close(folder)
+    node.until("its end is never taken", lambda: node.ends_of("over"))
+
+    print("3. names")
+    named = peer("named")
+    dns = lambda who, name, **more: who.ask("dns", server=NODE, name=name, **more)
+    ok.equal("the address of a name, before it is looked up", says(named, [PUBLIC, 8000]), "refused")
+    ok.equal("the name", says(named, ["pub.test", 8000]), "outside sees " + BESIDE)
+    ok.equal("its address then, and another port of it", [says(named, [PUBLIC, 8000]), says(named, [PUBLIC, 8001])], ["outside sees " + BESIDE, "refused"])
+    ok.is_so("for no other", says(three, [PUBLIC, 8000]) == "refused" == says(one, [PUBLIC, 8000]))
+    got = dns(named, "pub.test")
+    ok.is_so(f"an answer that holds 3 s is held 30 s, and says how long is left ({got['ttl']} s)", got["code"] == 0 and got["addresses"] == [PUBLIC] and 25 < got["ttl"] <= 30, got)
+    ok.equal("the machine's name server was asked", world.asked["pub.test"], 1)
+    ok.equal("over a connection", dns(named, "PUB.test", connected=True)["addresses"], [PUBLIC])
+    ok.equal("an IPv6 address of it: none, and it exists", {k: v for k, v in dns(named, "pub.test", kind=28).items() if k in ("code", "addresses")}, {"code": 0, "addresses": []})
+    got = [dns(who, name) for who, name in ((named, "undeclared.test"), (three, "pub.test"), (named, "gone.test"), (named, "two"))]
+    ok.is_so("undeclared, declared by another, unknown, a workload: no such name, and at once", all(g.get("code") == 3 and g["ms"] < AT_ONCE for g in got), got)
+    ok.equal("the undeclared one was asked of no server", world.asked["undeclared.test"], 0)
+    ok.equal("a private address, declared by its name alone", dns(named, "home.test")["addresses"], [])
+    ok.equal("and with the prefix it is in", dns(one, "home.test")["addresses"], [HOME])
+    ok.equal("public, private, metadata, pool and loopback behind one name", dns(named, "mixed.test")["addresses"], [PUBLIC])
+    ok.equal("one that stands for another", dns(named, "alias.test")["addresses"], [PUBLIC])
+    got = dns(named, "many.test")
+    ok.is_so("120 addresses, which no datagram holds: the first 16", len(got.get("addresses", [])) == 16 and got["addresses"][0] == PUBLIC, got)
+    flood = threading.Thread(target=dns, args=(three, "pub.test"), kwargs={"flood": 50000})
+    flood.start()
+    took = [dns(named, "pub.test") for _ in range(20)]
+    ok.is_so(f"beside one that sends 50,000 questions, another has its answers in {max(t['ms'] for t in took)} ms at most",
+             flood.is_alive() and all(t.get("addresses") == [PUBLIC] and t["ms"] < AT_ONCE for t in took), took)
+    flood.join()
+    ok.equal("a name whose address will change", says(named, ["moves.test", 8000]), "outside sees " + BESIDE)
+    opened = time.monotonic()
+    put_in_place(lambda: node.call("three", "two", 8081), lambda: says(three, ["two", 8081]).startswith("two"), "a new call does not hold")
+    ok.equal("its address stays open when the rules are filled anew", says(named, [FIRST, 8000]), "outside sees " + BESIDE)
+    node.drop("three calls two")
+    put_in_place(lambda: None, lambda: says(three, [node.address("two"), 8081]) == "refused", "a call that was taken away holds")
+
+    print("4. a taken gVisor process")
+    a, b = node.address("one"), node.address("two")
+    execution, callee = node.ready("one"), node.ready("two")
+    mac = run("ip", "-n", "ng-" + execution, "-o", "link", "show", "eth0").stdout.split("link/ether ")[1].split()[0]
+    octets = [int(x, 16) for x in mac.split(":")]
+    near = "fe80::" + ":".join(f"{x:x}" for x in struct.unpack(">4H", bytes([octets[0] ^ 2, *octets[1:3], 0xff, 0xfe, *octets[3:]])))
+    listens = {n: subprocess.Popen(["ip", "netns", "exec", n, "python3", "-Ic", HEAR], stdout=subprocess.PIPE, text=True) for n in ("ng-" + callee, "ng-" + execution, "ng-" + node.ready("three"), OUTSIDE)}
+    heard = collections.defaultdict(list)
+    for n, p in listens.items():
+        p.stdout.readline()
+        threading.Thread(target=lambda p=p, n=n: [heard[n].append(l.strip()) for l in p.stdout], daemon=True).start()
+    cases = [("its own, which is true", a, b), ("its own over IPv4, which is true", pool["one"], HOME), ("another instance's", node.address("three"), b), ("the callee's own", b, b), ("the node's", NODE, b),
+             ("nobody's", PREFIX + ":0:dead::1", b), ("one outside", HOME6, b), ("the node's on the link", "fe80::1", b), ("its own on the link", near, b), ("none", "::", b), ("loopback", "::1", b),
+             ("the node's, to the node", NODE, NODE), ("another's over IPv4", pool["three"], HOME), ("the node's over IPv4", lan, HOME), ("the node's in the pool", "198.18.255.254", HOME),
+             ("loopback over IPv4", "127.0.0.1", HOME), ("one of the home", "192.0.2.11", HOME), ("IPv4 in the pool, to the node", pool["three"], lan)]
+    counted = lambda: sum(int(l.split("packets ")[1].split()[0]) for l in run("nft", "list", "chain", "inet", "nextgen", "source").stdout.splitlines() if "packets" in l)
+    dropped = counted()
+    # Ports that no program here or there chooses by itself.
+    sent = [(case, 3000 + n, packet(source, to, 3000 + n, 8080 if ":" in to else 8000)) for n, (case, source, to) in enumerate(cases)]
+    send(execution, [p for _, _, p in sent])
+    time.sleep(0.5)
+    ports = tracked()
+    arrived = {port for n, lines in heard.items() if n != "ng-" + execution for l in list(lines) for port in (3000 + n for n in range(len(cases))) if f"{port:04x}{8080:04x}" in l or f"{port:04x}{8000:04x}" in l}
+    for case, port, _ in sent:
+        true = "which is true" in case
+        ok.equal(f"with a source that is {case}: arrives, is followed", (port in arrived, port in ports), (true, true))
+    # But for the two that are true, and loopback, which the kernel drops.
+    ok.equal("dropped before anything else reads them", counted() - dropped, len(cases) - 3)
+    # What the kernel lets pass without a connection of its own. Each carries words for whoever listens.
+    c, told = node.address("three"), []
+    for n, (what, who, message) in enumerate([
+            ("a neighbor's question to an instance it does not call", "one", lambda w: icmp(a, c, 135, 0, bytes(4) + socket.inet_pton(socket.AF_INET6, c) + b"\x0e\x03" + w)),
+            ("a neighbor's answer to it", "one", lambda w: icmp(a, c, 136, 0, bytes(4) + socket.inet_pton(socket.AF_INET6, a) + b"\x02\x03" + w)),
+            ("an error that quotes a connection of two others", "three", lambda w: icmp(c, a, 2, 0, struct.pack(">I", 1280) + packet(a, b, 3000, 8080)[1] + w)),
+            ("one that quotes another's to the outside", "three", lambda w: icmp(pool["three"], HOME, 3, 4, struct.pack(">2H", 0, 1280) + packet(HOME, pool["one"], 8000, 3001)[1] + w)),
+            ("one that quotes its own, which is right", "two", lambda w: icmp(b, a, 2, 0, struct.pack(">I", 1280) + packet(a, b, 3000, 8080)[1] + w)),
+            ("one that quotes its own to the outside, which is right", "one", lambda w: icmp(pool["one"], HOME, 3, 4, struct.pack(">2H", 0, 1280) + packet(HOME, pool["one"], 8000, 3001)[1] + w))]):
+        words = b"words for another %04d" % n
+        send(node.ready(who), [message(words)])
+        told.append((what, words.hex(), who))
+    time.sleep(0.5)
+    for what, words, who in told:
+        ok.equal(f"{what}: arrives", any(words in l for n, lines in heard.items() for l in list(lines) if n != "ng-" + node.ready(who)), "which is right" in what)
+    for p in listens.values():
+        p.kill()
+        p.wait()
+
+    # First packets without end, to where it may connect: the kernel's table has room for the others.
+    size = int(read("/proc/sys/net/netfilter/nf_conntrack_max"))
+    start = int(read("/proc/sys/net/netfilter/nf_conntrack_count"))
+    many = [packet(pool["two"], PUBLIC, port, 8000) for port in range(20000, 60000)]
+    most = 0
+    flood = threading.Thread(target=send, args=(node.ready("two"), many, 25))
+    flood.start()
+    while flood.is_alive():
+        most = max(most, int(read("/proc/sys/net/netfilter/nf_conntrack_count")) - start)
+        time.sleep(0.05)
+    ok.is_so(f"of 1,000,000 first packets that one sends, at most {most} connections are followed at a time, of the {size} there is room for", size // 32 < most < size // 5, most)
+    ok.is_so("and another connects as before", says(one, to_two).startswith("two") and says(one, to_home).startswith("outside"))
+    time.sleep(1)
+    over = [s for p, (s, state) in tracked().items() if state in (7, 8) and p in range(20000, 32768)]
+    ok.is_so(f"{len(over)} that are over are still followed, none for longer than 10 s", over and max(over) <= 10, sorted(over)[-20:])
+
+    print("5. the resolver ends, and the agent")
+    resolver = [int(p) for p in read(f"{SLICE}/resolver/cgroup.procs").split()]
+    status = dict(l.split(":\t", 1) for l in read(f"/proc/{resolver[0]}/status").splitlines() if ":\t" in l) if resolver else {}
+    ok.is_so("the resolver is one process, of a user of its own, with no capability and no way to gain one", len(resolver) == 1 and set(status["Uid"].split()) == {str(RESOLVER_USER)}
+             and int(status["CapEff"], 16) == 0 == int(status["CapBnd"], 16) and status["NoNewPrivs"] == "1" and status["Seccomp"] == "2", status)
+    os.mkdir(W + "/disk")
+    run("mount", "-t", "tmpfs", "disk", W + "/disk")
+    os.kill(resolver[0], 9)
+    got = dns(named, "pub.test")
+    ok.is_so(f"it was killed: a question meanwhile is answered in {got['ms']} ms", got.get("addresses") == [PUBLIC], got)
+    pid = read(f"{SLICE}/resolver/cgroup.procs").split()[0]
+    mounted = lambda: {l.split()[4]: l.split()[5].split(",")[0] for l in read(f"/proc/{pid}/mountinfo").splitlines()}
+    before = mounted()
+    run("umount", W + "/disk")
+    ok.equal("the machine's folders are read-only to it, and a disk that the machine lets go of it does too", (before["/"], before[W + "/disk"], W + "/disk" in mounted()), ("ro", "ro", False))
+    node.slow_tools("ip", "nft", "mount")
+    three.ask("loop", **{"as": "tries", "what": forbidden, "pause": 0.01})
+    one.ask("loop", **{"as": "calls", "what": {"it": to_two}, "pause": 0.01})
+    one.ask("hold", **{"as": "over it", "to": to_two})
+    node.kill_agent()
+    ok.equal("with no agent, what is known is answered", dns(named, "pub.test").get("addresses"), [PUBLIC])
+    node.start_agent(node.slow)
+    reports = node.reports
+    node.until("the next agent has no session", lambda: node.reports > reports)
+    time.sleep(1)
+    seen = read(node.calls)
+    took = [dns(named, "pub.test") for _ in range(100)]
+    ok.is_so("100 questions for a name whose address is open start no tool", read(node.calls) == seen and all(t.get("addresses") == [PUBLIC] for t in took), read(node.calls)[len(seen):])
+    kills = 0
+    for tool, times in [("nft", 1), ("ip", 1), ("ip", 2), ("ip", 3), ("ip", 4), ("ip", 5), ("ip", 6), ("mount", 1)]:
+        kills += 1
+        node.drop(f"late {kills - 1}")
+        put(f"late {kills}", early=forbidden, outside=[name_to("pub.test")])
+        (node.call if kills % 2 else lambda *_: node.drop("three calls one"))("three", "one", 8080)
+        node.killed_in(tool, times)
+        node.start_agent(node.slow)
+        ready(f"late {kills}")
+        early = peer(f"late {kills}").ask("early")
+        ok.is_so(f"killed in {tool} number {times} of a start: the one that starts reaches nothing at any time", all("sees" not in w for v in early.values() for w in v), early)
+    got = three.ask("loop ends", **{"as": "tries"})
+    ok.is_so(f"nor did three, over {kills} kills and {sum(sum(v.values()) for v in got.values())} tries", all("sees" not in w for v in got.values() for w in v), got)
+    got = one.ask("loop ends", **{"as": "calls"})["it"]
+    ok.equal(f"what one may call answered it each of {sum(got.values())} times", list(got), ["two sees " + a])
+    ok.equal("and a connection stayed open over all of it", one.ask("say", **{"as": "over it", "text": "still"}), "two heard still")
+    count, agents, crossed = node.crossed()
+    ok.equal(f"of {count} tools of {agents} agents, those that ran beside one of an agent before", crossed, [])
+
+    print("6. rules that fail to load")
+    node.until("an agent has no set", lambda: node.report["applied"])
+    open(W + "/broken", "w").close()
+    applied = node.report["applied"]
+    node.call("three", "two", 8080)
+    node.drop("one calls two", f"late {kills}")
+    put("new")
+    node.set()
+    fault = node.until("the new one is said to start", lambda: node.failure("new"))
+    time.sleep(2)
+    ok.is_so("the ones before stay", says(three, to_two) == "refused" and says(one, to_two).startswith("two"))
+    ok.is_so("nothing new starts, and why is said", "Tool" in str(fault["reason"]) and not node.executions("new", "Running"), fault)
+    ok.equal("the set is not reported as applied", node.report["applied"], applied)
+    os.unlink(W + "/broken")
+    node.until("the set is not applied after", lambda: node.report["applied"] != applied, 10)
+    ok.is_so("once they load, all of it holds", says(three, to_two).startswith("two") and says(one, to_two) == "refused")
+    ready("new")
+
+    print("7. rules of another program")
+    # As when a firewall is loaded again, which empties everyone's.
+    run("nft", "delete", "table", "inet", "nextgen")
+    t = time.monotonic()
+    node.until("the rules do not come back", lambda: "nextgen" in run("nft", "list", "tables").stdout, 5)
+    ok.is_so(f"that take ours away: they are back after {(time.monotonic() - t) * 1000:.0f} ms, 200 of them this script's", says(three, to_home) == "refused" and says(one, to_home).startswith("outside"))
+    open(W + "/broken", "w").close()
+    run("nft", "delete", "table", "inet", "nextgen")
+    time.sleep(1.5)
+    os.unlink(W + "/broken")
+    node.until("rules that could not be put back at once never are", lambda: "nextgen" in run("nft", "list", "tables").stdout, 5)
+    ok.is_so("and also when they do not load at first", says(three, to_home) == "refused" and says(one, to_home).startswith("outside"))
+    run("nft", "-f", "-", input="table inet other {\n chain in_its_way { type filter hook forward priority 10; policy drop; }\n}\n")
+    node.kill_agent()
+    node.start_agent()
+    node.until("nothing is said of them", lambda: "inet other in_its_way" in read(W + "/agent.log"), 20)
+    ok.is_so("that drop what is forwarded are named in the log, and stay", "in_its_way" in run("nft", "list", "table", "inet", "other").stdout)
+    run("nft", "delete", "table", "inet", "other")
+
+    time.sleep(max(0, opened + 37 - time.monotonic()))
+    ok.equal("the address of a name whose answer has run out", says(named, [FIRST, 8000]), "refused")
+    ok.equal("the name, now where it has moved to, and there alone", [says(named, ["moves.test", 8000]), says(named, [THEN, 8000]), says(named, [FIRST, 8000])], ["outside sees " + BESIDE] * 2 + ["refused"])
+
+    print("8. what is left")
+    node.items.clear()
+    node.set()
+    node.until("something is left: " + str(left()), lambda: not left(), 40)
+    ok.equal("on the machine, its settings included", left(), [])
+    ok.end()
+
+
+main()

@@ -14,14 +14,14 @@ The platform is several small programs, and what each may do is fixed by what it
 | Node agent | Root | Change its machine. It accepts no connection from any network |
 | Supervisor, one for each execution | Root with no additional group, in a cgroup beside the instance's | Start `runsc` and stay the parent of gVisor's processes, keep the instance's output, write how it ended |
 | Fetcher, one for each pull | A user of its own, with no capability | In one mode, reach a registry and write blobs; in the other, with no network, turn blobs into one image file |
-| Edge: gateway and resolver | Two users of their own, with no capability | Serve on sockets the agent opened and handed over |
+| Edge: gateway and resolver | Two users of their own, with no capability | Serve on sockets the agent opened and handed over; the gateway connects to the instances its routes name, the resolver to the machine's name servers, and the node's rules refuse either anything else |
 | Command-line tool | The person who runs it; root for install, join and raise | What that person may. Source files are evaluated in a child of its own with an empty environment |
 
 They are one release. One file is copied to a machine and one command makes a cluster; the programs are raised together, and two of different releases are never run together on one machine for longer than the raise takes. Where the design or a page says "one binary, one command", it now means one bundle and one command.
 
 The programs that run as root contain no web server, no store, no script engine, no DNS library, no registry client and no archive reader. That is checked on the whole tree of what they link and not only on what they name, because in Rust as in Go a linked library's code can run before the program's first line. The list of outside crates in them is kept by hand, with versions, and a build that differs from the list fails.
 
-What crosses from an unprivileged program to the agent is a typed message on a local socket or a file the agent checks, never a path, a command or a user name. The edge asks for its routes and certificates and says what it serves; it cannot ask for a change to the node.
+What crosses from an unprivileged program to the agent is a typed message on a local socket or a file the agent checks, never a path, a command or a user name. The edge asks for its routes and certificates and says what it serves. The resolver says what a declared name was looked up as, and the agent decides which of those addresses it opens; neither can ask for any other change to the node.
 
 ## Considered Options
 
@@ -37,7 +37,7 @@ What crosses from an unprivileged program to the agent is a typed message on a l
 - More on disk: about 60 MiB for a machine with every program and about 25 MiB for one that is only a node, against 35.8 MiB for the first build's one binary. These are estimates. gVisor's `runsc` and the three sidecars it needs add 68 MiB on arm64, measured.
 - The gateway needs its low ports opened by the agent, so a change of a gateway's address goes through the agent. A gateway process that crashes is started again with the same sockets, and connections wait in them.
 - Whoever takes the gateway process still has the keys of the names it serves and sees their traffic. Whoever takes the control plane can place any sandboxed workload and read every secret. Neither gets a shell on a node by it.
-- The fetcher and the edge run as user numbers that have no name on the node and own no file outside a folder of their own. Each fetch at a time has another number, so two fetchers cannot reach each other. The agent starts both, each in a cgroup with limits, and the edge goes on when the agent is replaced.
-- A fetcher can write in its folder and nowhere else on the node, `/tmp` and shared memory included: every other mount is read-only to it. Only root enters the folder that holds the images, so a fetcher that has been taken reads neither another tenant's image nor what its config says.
+- The fetcher and the edge run as user numbers that have no name on the node and own no file outside a folder of their own. Each fetch at a time has another number, so two fetchers cannot reach each other. The agent starts both, each in a cgroup with limits, and the edge goes on when the agent is replaced. The node's rules know these numbers: a fetcher reaches registries and the machine's name servers, and neither an instance nor the node itself, at any of its addresses.
+- A fetcher can write in its folder and nowhere else on the node, `/tmp` and shared memory included: every other mount is read-only to it. Only root enters the folder that holds the images, so a fetcher that has been taken reads neither another tenant's image nor what its config says. The resolver is held in the same way. It runs for as long as the node does, so what the machine unmounts goes from it too, or a disk would stay in use after it was let go of.
 - On the managed node, where the agent is the only userland, the same programs are in the image and the agent starts them in place of systemd ([ADR 0014](0014-node-modes-trust-tiers-and-lifecycles.md)).
 - The proxy for a tenant's calls ([ADR 0023](0023-networking.md)) is the edge program in a third role, inside the tenant's sandbox.

@@ -110,6 +110,7 @@ def main():
     node.drop("bomb")
     node.set()
     node.until("the bomb does not go", lambda: not node.executions("bomb"), 60)
+    ok.equal("its end says that it had as many as it may, and the hungry one's does not", [node.ends_of(n)[0]["process_limit"] for n in ("bomb", "hungry")], [True, False])
     neighbor.since(ok, "processes")
 
     print("4. the disk")

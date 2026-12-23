@@ -17,7 +17,7 @@ import uuid
 
 BIN = os.path.abspath(sys.argv[1])
 WORK = tempfile.mkdtemp(prefix="ngfake.")
-PORT = 27850
+PORT = int(os.environ.get("FIRST_PORT", 27850))
 SERVER = f"127.0.0.1:{PORT}"
 RUNNING = []
 
@@ -162,7 +162,7 @@ def running(instance, execution, generation=1):
 
 
 def end(instance, execution, generation=1, how={"Code": 3}):
-    return {"Ends": [{"id": execution, "instance": instance, "generation": generation, "exit": how, "ended_at_ms": 1, "ran_ms": 5, "was_ready": False, "out_of_memory": False, "memory_peak": 1, "last_output": "", "not_kept": 0}]}
+    return {"Ends": [{"id": execution, "instance": instance, "generation": generation, "exit": how, "ended_at_ms": 1, "ran_ms": 5, "was_ready": False, "out_of_memory": False, "process_limit": False, "memory_peak": 1, "last_output": "", "not_kept": 0}]}
 
 
 def fresh():

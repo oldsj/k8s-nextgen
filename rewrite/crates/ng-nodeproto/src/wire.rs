@@ -5,7 +5,7 @@
 //! definition cannot say another name than the one that is sent.
 
 use std::collections::BTreeMap;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::num::{NonZeroU16, NonZeroU32};
 
 /// A type that may be part of a message.
@@ -63,6 +63,7 @@ plain! {
     NonZeroU32 => "u32 from 1",
     String => "text",
     IpAddr => "IP address",
+    SocketAddr => "IP address and port",
     Ipv4Addr => "IPv4 address",
     Ipv6Addr => "IPv6 address",
     ng_model::Id => "16 bytes in hex",

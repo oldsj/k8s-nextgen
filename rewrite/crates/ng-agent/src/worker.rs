@@ -5,8 +5,9 @@
 //! Then the two run beside each other until the new one answers, where they can: both are services
 //! with a port, neither has a volume, which one instance alone may write, and the node has the
 //! memory for both now. Otherwise the one before stops first. One that never answers takes nothing
-//! from the one that does. A connection that is open at the moment the new one takes the address is cut:
-//! the rules that would keep it with the one before are B6's.
+//! from the one that does. The new one takes the address once it answers: what comes after that is its,
+//! and a connection that is open stays with the one before, which is asked to end [`LAST_WORDS`] later
+//! and has its grace from then on.
 //!
 //! **What ends** is started again as another generation, which the control plane decides. A node
 //! with no session for 30 s does it itself: the same generation, as a new execution, after the wait
@@ -18,7 +19,7 @@
 
 use crate::identity::fresh;
 use crate::images::{Hold, Ready};
-use crate::node::{Node, Now, Stores};
+use crate::node::{Node, Now, Stores, number};
 use crate::secrets::owned;
 use crate::wake::Waker;
 use ng_model::{Hash, Id};
@@ -27,7 +28,6 @@ use ng_nodeproto::v1::{Answers, At, End, ExecId, Exit, Fault, Image, Instance, L
 use ng_sandbox::{Cpu, EndRecord, Execution, Found, Limits, Mount, UserRange};
 use rustix::event::PollFlags;
 use rustix::process::{Pid, PidfdFlags, pidfd_open};
-use std::net::{SocketAddr, SocketAddrV6, TcpStream};
 use std::num::{NonZeroU16, NonZeroU32};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
@@ -43,6 +43,9 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(1);
 const LOOK_FIRST: Duration = Duration::from_millis(10);
 const LOOK_AT_LEAST: Duration = Duration::from_millis(500);
 const LOOK_WHEN_READY: Duration = Duration::from_secs(5);
+/// From when another execution takes the address until the one before is asked to end: a request that
+/// it has just been given is answered, whatever its application does with the signal.
+const LAST_WORDS: Duration = Duration::from_secs(1);
 /// Between two tries of a start that failed: doubling from the first to the second.
 const AGAIN_FIRST: Duration = Duration::from_secs(1);
 const AGAIN_LAST: Duration = Duration::from_secs(60);
@@ -112,8 +115,11 @@ struct Running {
     stop_signal: u8,
     /// Readable once its supervisor has ended. None: it has.
     supervisor: Option<OwnedFd>,
+    number: NonZeroU16,
     /// Whether what is sent to the instance comes to it.
     receives: bool,
+    /// When another took that over.
+    given_way: Option<Instant>,
     /// Whether the last look found every port answering.
     ready: bool,
     was_ready: bool,
@@ -124,8 +130,18 @@ struct Running {
     ending: Option<Ending>,
 }
 
+/// Whether a new execution may run beside the ones there are.
+enum Beside {
+    Now,
+    /// Once one that is ending has ended.
+    Later,
+    /// The one before has to stop first.
+    Never,
+}
+
 /// It is to end.
 struct Ending {
+    /// When its signal is due, and its grace begins.
     since: Instant,
     /// Its signal has been sent.
     asked: bool,
@@ -330,7 +346,9 @@ impl Worker {
                 image: f.image,
                 _hold: hold,
                 stop_signal: f.stop_signal,
+                number: number(f.range),
                 receives: receiver == Some(f.id),
+                given_way: None,
                 ready: false,
                 was_ready: f.was_ready,
                 named: false,
@@ -347,6 +365,7 @@ impl Worker {
             while let Some(n) = self.running.iter().position(|o| o.asked.generation == r.asked.generation) {
                 self.kill(n);
             }
+            self.node.follows(r.id, String::new());
             let now = if r.ending.is_some() { Now::Stopping } else { Now::NotReady(Vec::new()) };
             self.node.show(r.id, self.instance, r.asked.generation, r.image, now);
             self.running.push(r);
@@ -420,11 +439,13 @@ impl Worker {
         let answers = |g: u64| self.running.iter().any(|r| r.asked.generation == g && r.ready && r.receives);
         let gives_way = match &want {
             None => told,
-            Some(w) => answers(w.generation) || (whole && !self.beside(w)),
+            Some(w) => answers(w.generation) || (whole && matches!(self.beside(w), Beside::Never)),
         };
         for n in 0..self.running.len() {
             let r = &self.running[n];
-            if gives_way && r.ending.is_none() && want.as_ref().is_none_or(|w| w.generation != r.asked.generation) {
+            // One that never came to receive is of no use to anyone once another is wanted.
+            let of_use = r.receives && !gives_way || want.is_none() && !told;
+            if !of_use && r.ending.is_none() && want.as_ref().is_none_or(|w| w.generation != r.asked.generation) {
                 self.let_go(n);
             }
         }
@@ -552,7 +573,7 @@ impl Worker {
             let (id, pause) = (c.id, c.pause);
             self.failed(id, w.generation, pause, fault);
         } else if c.whole
-            && (self.running.is_empty() || self.beside(w))
+            && matches!(self.beside(w), Beside::Now)
             && let Next::Coming(mut c) = std::mem::replace(&mut self.next, Next::Nothing)
         {
             c.asked = Arc::clone(w);
@@ -567,11 +588,15 @@ impl Worker {
         self.next = Next::Failed { id, generation, at: Instant::now() + pause, pause };
     }
 
-    /// Whether another execution, of this generation, may run beside what runs.
-    fn beside(&self, w: &Instance) -> bool {
+    /// Whether an execution of this generation may run beside what runs.
+    fn beside(&self, w: &Instance) -> Beside {
         let can = |i: &Instance| i.lifecycle == Lifecycle::Service && !i.ports.is_empty() && i.mounts.is_empty();
-        let [r] = self.running.as_slice() else { return self.running.is_empty() };
-        r.ending.is_none() && can(&r.asked) && can(w) && memory_available() >= w.memory.saturating_add(MEMORY_FREE)
+        let (ending, stays): (Vec<_>, Vec<_>) = self.running.iter().partition(|r| r.ending.is_some());
+        if self.running.is_empty() || can(w) && self.running.iter().all(|r| can(&r.asked)) && memory_available() >= w.memory.saturating_add(MEMORY_FREE) {
+            return Beside::Now;
+        }
+        // What is ending gives back its memory, and leaves what the two may not have at once.
+        if ending.is_empty() || !stays.is_empty() && !(can(w) && stays.iter().all(|r| can(&r.asked))) { Beside::Never } else { Beside::Later }
     }
 
     fn launch(&mut self, c: Coming) {
@@ -605,9 +630,10 @@ impl Worker {
         let secrets = self.stores.secrets.of(&w, user)?;
         let receives = self.running.is_empty();
         let range = self.node.take_range(id)?;
-        let netns = self.node.attach(id, self.instance, w.address, receives)?;
+        let netns = self.node.attach(id, self.instance, w.address, range, receives)?;
+        let (hosts, resolver) = self.node.names_for(self.instance);
         let (manifest, stop_signal) = (image.built.manifest, image.built.config.stop_signal);
-        let e = execution(id, &w, &image, user, files, secrets, range, netns)?;
+        let e = execution(id, &w, &image, user, files, secrets, range, netns, (hosts.clone(), resolver))?;
         let mut started = ng_sandbox::start(&e, &self.node.dirs, &self.node.lock);
         if let Err(Fault { reason: Reason::NoRoom { of: Room::Disk, need, .. }, .. }) = &started
             && self.stores.images.make_room(*need).is_ok_and(|(_, removed)| removed)
@@ -615,6 +641,7 @@ impl Worker {
             started = ng_sandbox::start(&e, &self.node.dirs, &self.node.lock);
         }
         let started = started?;
+        self.node.follows(id, hosts);
         let hold = self.stores.images.hold(manifest);
         self.image = Some((w.generation, manifest, Arc::clone(&hold)));
         Ok(Running {
@@ -624,7 +651,9 @@ impl Worker {
             _hold: Some(hold),
             stop_signal,
             supervisor: watch(started.supervisor),
+            number: number(range),
             receives,
+            given_way: None,
             ready: false,
             was_ready: false,
             named: false,
@@ -636,19 +665,15 @@ impl Worker {
 
     // ---- What runs. ----
 
-    /// Looks whether every declared port answers, and says so when that changed. One that does not
-    /// receive yet is asked on its own link, and receives once it answers there.
+    /// Looks whether every declared port answers, and says so when that changed. Each execution is
+    /// asked over its own link, and one that does not receive yet does once it answers there.
     fn look(&mut self, n: usize) {
         let r = &mut self.running[n];
-        let to = if r.receives { Ok((r.asked.address, 0)) } else { ng_nodenet::apart(r.id) };
-        let answers = |port: NonZeroU16| {
-            to.as_ref().is_ok_and(|(address, link)| {
-                let at = SocketAddr::V6(SocketAddrV6::new(*address, port.get(), 0, *link));
-                TcpStream::connect_timeout(&at, ANSWER_WITHIN).is_ok()
-            })
-        };
-        let silent: Vec<PortState> =
-            r.asked.ports.iter().map(|p| p.port).filter(|p| !answers(*p)).map(|port| PortState { port, answers: Answers::Nowhere }).collect();
+        let silent = r.asked.ports.iter().map(|p| p.port).filter(|p| !ng_nodenet::answers(r.id, r.asked.address, *p, ANSWER_WITHIN));
+        let silent: Vec<PortState> = silent.map(|port| {
+            let ipv4 = ng_nodenet::answers_ipv4(r.number, port, ANSWER_WITHIN);
+            PortState { port, answers: if ipv4 { Answers::OnlyIpv4 } else { Answers::Nowhere } }
+        }).collect();
         let mut ready = silent.is_empty();
         if ready && !r.was_ready {
             // Written down before it receives: an agent that starts again gives it that by this.
@@ -662,6 +687,9 @@ impl Worker {
                 Ok(()) => {
                     let id = r.id;
                     for r in &mut self.running {
+                        if r.receives && r.id != id {
+                            r.given_way = Some(Instant::now());
+                        }
                         r.receives = r.id == id;
                     }
                 }
@@ -690,7 +718,8 @@ impl Worker {
     /// The set asks for this one no longer: it is to end.
     fn let_go(&mut self, n: usize) {
         let r = &mut self.running[n];
-        r.ending = Some(Ending { since: Instant::now(), asked: false });
+        let now = Instant::now();
+        r.ending = Some(Ending { since: r.given_way.map_or(now, |at| now.max(at + LAST_WORDS)), asked: false });
         if self.recorded.as_ref().is_some_and(|i| i.generation == r.asked.generation) {
             self.recorded = None;
         }
@@ -706,6 +735,10 @@ impl Worker {
     fn press(&mut self, n: usize, grace: Option<u32>, next: &mut Option<Instant>) {
         let r = &mut self.running[n];
         let Some(ending) = &mut r.ending else { return };
+        if ending.since > Instant::now() {
+            sooner(next, ending.since);
+            return;
+        }
         let end = ending.since + Duration::from_millis(grace.unwrap_or(r.asked.stop_grace_ms).into());
         if end <= Instant::now() {
             self.kill(n);
@@ -755,9 +788,11 @@ impl Worker {
     }
 
     /// Removes one that did not start or cannot be read, and gives back its network and its range. What
-    /// was to be a start stays on the board as the failure it is, until the next one.
+    /// was to be a start stays on the board as the failure it is, until the next one. Its network goes
+    /// first, as in [`Worker::take_end`], and each is tried whether or not the other can be given back.
     fn discard(&mut self, id: ExecId, pause: Duration) {
-        let gone = ng_sandbox::discard(id, &self.node.dirs).and_then(|()| self.node.detach(id));
+        let apart = self.node.detach(id);
+        let gone = ng_sandbox::discard(id, &self.node.dirs).and(apart);
         if let Err(e) = gone {
             self.say(&format!("something of an execution that is over is left: {e:?}"));
             self.leave(id, None, pause);
@@ -775,8 +810,22 @@ impl Worker {
     }
 
     /// Takes the end of an execution whose supervisor has gone, and gives back its network and its
-    /// range.
+    /// range. The network goes first: the end may not be to be had for a while, and nothing is open to
+    /// the execution meanwhile, nor does anything reach it.
     fn take_end(&mut self, r: Running, pause: Duration) {
+        while let Err(e) = self.node.detach(r.id) {
+            self.say(&format!("its network was not removed: {e:?}"));
+            std::thread::sleep(AGAIN_FIRST);
+        }
+        // What is left alone gets what is sent to the instance, ready or not.
+        if let [left] = self.running.as_mut_slice()
+            && !left.receives
+        {
+            match self.node.receive(left.id, self.instance) {
+                Ok(()) => left.receives = true,
+                Err(e) => eprintln!("ng-agent: {e:?}"),
+            }
+        }
         let end = loop {
             match ng_sandbox::ended(r.id, &self.node.dirs) {
                 Ok(Some(end)) => break Some(end),
@@ -799,20 +848,7 @@ impl Worker {
         if let Some(supervisor) = &r.supervisor {
             ng_sandbox::reap(supervisor);
         }
-        while let Err(e) = self.node.detach(r.id) {
-            self.say(&format!("its network was not removed: {e:?}"));
-            std::thread::sleep(AGAIN_FIRST);
-        }
         self.node.free_range(r.id);
-        // What is left alone gets what is sent to the instance, ready or not.
-        if let [left] = self.running.as_mut_slice()
-            && !left.receives
-        {
-            match self.node.receive(left.id, self.instance) {
-                Ok(()) => left.receives = true,
-                Err(e) => eprintln!("ng-agent: {e:?}"),
-            }
-        }
         let generation = r.asked.generation;
         let Some(end) = end else {
             self.node.unshow(r.id);
@@ -884,6 +920,7 @@ fn told(r: &Running, end: EndRecord) -> End {
         ran_ms: u64::try_from(end.ran.as_millis()).unwrap_or(u64::MAX),
         was_ready: r.was_ready,
         out_of_memory: end.out_of_memory,
+        process_limit: end.process_limit,
         memory_peak: end.memory_peak,
         last_output: Bytes::new(end.last_output).unwrap_or_else(|| Bytes::new(Vec::new()).expect("none is within the limit")),
         not_kept: end.not_kept,
@@ -901,6 +938,7 @@ fn execution(
     (secrets, secret_env): (Vec<Mount>, Vec<SecretField>),
     range: UserRange,
     netns: PathBuf,
+    (hosts, resolver): (String, String),
 ) -> Result<Execution, Fault> {
     if !w.mounts.is_empty() {
         // `Facts.delivers` has no volumes, so none is sent here.
@@ -938,9 +976,9 @@ fn execution(
         range,
         limits: Limits { memory: w.memory, processes: PROCESSES, cpu: Cpu { weight: WEIGHT, most: None }, overlay: w.root_bytes },
         mounts,
-        hosts: "127.0.0.1 localhost\n::1 localhost\n".to_owned(),
-        // No name outside is answered yet, and libraries that find no file ask loopback.
-        resolver: String::new(),
+        hosts,
+        // The resolver answers everyone, and at once: to one that declares no name, none exists.
+        resolver,
         netns,
     })
 }

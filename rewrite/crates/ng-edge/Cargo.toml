@@ -16,6 +16,8 @@ tokio.workspace = true
 hyper = { workspace = true, features = ["server", "client", "http1", "http2"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 http-body-util.workspace = true
+# The resolver's messages, read and written.
+hickory-proto = { workspace = true, features = ["std"] }
 rustix = { workspace = true, features = ["net", "process", "thread"] }
 # The system-call filter, and the numbers it is made of.
 seccompiler.workspace = true

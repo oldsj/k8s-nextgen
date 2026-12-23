@@ -51,15 +51,32 @@ class Checks:
         sys.exit(1 if self.failed else 0)
 
 
+def settings():
+    """What the agent may change of the machine's own, and gives back."""
+    names = ["/proc/sys/net/ipv4/ip_forward", "/proc/sys/net/ipv6/conf/all/forwarding"]
+    names += [n for n in glob.glob("/proc/sys/net/ipv6/conf/*/accept_ra") if "/ng" not in n and "/nextgen0/" not in n]
+    return {n: read(n).strip() for n in names}
+
+
+BEFORE = settings()
+
+
+def our_rules():
+    return [l for l in run("ip", "-6", "rule", "show").stdout.splitlines() if l.startswith("7000:")]
+
+
 def left():
     """What is on this machine of a node of ours."""
-    found = [l for l in run("losetup", "-a").stdout.splitlines() if W in l]
+    now = settings()
+    found = [f"setting {n}: {v} and not {BEFORE[n]}" for n, v in now.items() if n in BEFORE and v != BEFORE[n]]
+    found += [f"routing rule {l}" for l in our_rules()]
+    found += [l for l in run("losetup", "-a").stdout.splitlines() if W in l]
     found += [f"mount {l.split()[1]}" for l in open("/proc/self/mounts") if W in l or (RUN in l and l.split()[1] != PRIVATE)]
     found += [f"cgroup {g}" for g in glob.glob(SLICE + "/*/")]
     found += [f"namespace {n}" for n in glob.glob("/run/netns/ng-*")]
     found += [f"link {n}" for n in glob.glob("/sys/class/net/ng[vp]*") + glob.glob("/sys/class/net/nextgen0")]
     found += [f"rule {l}" for l in run("nft", "list", "tables").stdout.splitlines() if "nextgen" in l]
-    for folder in (STATE + "/x", PRIVATE + "/x", PRIVATE + "/b", PRIVATE + "/v", RUN + "/edge"):
+    for folder in (STATE + "/x", PRIVATE + "/x", PRIVATE + "/b", PRIVATE + "/v", RUN + "/edge", RUN + "/net", RUN + "/resolver"):
         found += [f"in {folder}: {n}" for n in (os.listdir(folder) if os.path.isdir(folder) else [])]
     return found
 
@@ -74,6 +91,9 @@ class Node:
         if os.path.exists(W) or os.path.exists(RUN) or left():
             sys.exit(f"this machine has a node, or what is left of one: {W} {RUN} {left()}")
         atexit.register(self.clean)
+        # A hosted runner has Docker, whose rules drop what others forward. The script makes room and
+        # takes it back: the agent changes no table but its own.
+        self.docker = [t for t in ("iptables", "ip6tables") if shutil.which(t) and run(t, "-I", "DOCKER-USER", "-j", "ACCEPT").returncode == 0]
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
         os.makedirs(W, 0o711)
         os.makedirs(RUN, 0o700)
@@ -133,6 +153,48 @@ class Node:
             f.write(text)
         os.chmod(path, 0o755)
 
+    def slow_tools(self, *names):
+        """Has every such tool of an agent that starts with them wait a little, and say when it begins and
+        when it has ended. With a file `W/broken` there, `nft` loads nothing."""
+        self.slow, self.calls = W + "/slow", W + "/calls"
+        os.mkdir(self.slow)
+        for tool in names:
+            broken = f'[ -e {W}/broken ] && [ "$1" = -f ] && {{ cat >/dev/null; echo "broken by the script" >&2; s=1; }} || ' if tool == "nft" else ""
+            with open(f"{self.slow}/{tool}", "w") as f:
+                # What only looks changes nothing, and may run beside anything.
+                f.write(f'#!/bin/sh\ncase "$*" in list*|*show*) exec {shutil.which(tool)} "$@";; esac\nof=$PPID\n'
+                        # `timeout` may stand between the agent and its tool.
+                        f'[ "$(cat /proc/$of/comm)" != timeout ] || of=$(cut -d" " -f4 /proc/$of/stat)\necho "$of in {tool}" >>{self.calls}\nsleep 0.2\ns=0\n{broken}{{ {shutil.which(tool)} "$@"; s=$?; }}\n'
+                        f'echo "$of out {tool}" >>{self.calls}\nexit $s\n')
+            os.chmod(f"{self.slow}/{tool}", 0o755)
+        open(self.calls, "w").close()
+
+    def killed_in(self, tool, times=1):
+        """Sends the set, and kills the agent while this tool runs that it started from now on: the
+        first such, or a later one."""
+        seen, agent = len(read(self.calls).splitlines()), self.agent.pid
+        self.set()
+
+        def runs():
+            new = read(self.calls).splitlines()[seen:]
+            begun = new.count(f"{agent} in {tool}")
+            return begun >= times and begun > new.count(f"{agent} out {tool}")
+        self.until(f"{tool} is not run", runs)
+        self.kill_agent()
+
+    def crossed(self):
+        """How many tools ran of how many agents, and those that ran beside one of another agent."""
+        runs, crossed, count = {}, [], 0
+        for line in read(self.calls).splitlines():
+            agent, what, _ = line.split()
+            if what == "in":
+                count += 1
+                runs[agent] = runs.get(agent, 0) + 1
+                crossed += [line for other, n in runs.items() if other != agent and n]
+            else:
+                runs[agent] -= 1
+        return count, len(runs), crossed
+
     def _hear(self):
         for line in self.standin.stdout:
             said = json.loads(line)
@@ -190,6 +252,11 @@ class Node:
         instance["ports"] = [{"port": p, "ipv4": False} for p in instance["ports"]]
         self.items[name] = {"Instance": instance}
         return instance
+
+    def call(self, caller, callee, *ports, name=None, placed=True):
+        """The one may reach the other on these ports, by this name. `placed`: the other is somewhere."""
+        at = [{"instance": identity(callee), "address": self.address(callee)}] if placed else []
+        self.items[f"{caller} calls {callee}"] = {"Call": {"caller": identity(caller), "callee": identity(callee), "name": name or callee, "ports": list(ports), "at": at}}
 
     def drop(self, *names):
         for name in names:
@@ -271,6 +338,8 @@ class Node:
 
     def clean(self):
         self.let_go()
+        for tables in self.docker:
+            run(tables, "-D", "DOCKER-USER", "-j", "ACCEPT")
         for p in (self.agent, getattr(self, "standin", None)):
             if p and p.poll() is None:
                 p.kill()
@@ -292,6 +361,13 @@ class Node:
         for n in glob.glob("/run/netns/ng-*"):
             run("ip", "netns", "del", os.path.basename(n))
         run("ip", "link", "del", "nextgen0")
+        for l in our_rules():
+            run("ip", "-6", "rule", "del", *l.split()[1:])
+        now = settings()
+        for n, v in BEFORE.items():
+            if n in now and now[n] != v:
+                with open(n, "w") as f:
+                    f.write(v)
         run("nft", "delete", "table", "inet", "nextgen")
         # Not by Python, which gives up on a folder some thousand levels deep.
         run("rm", "-rf", "--one-file-system", RUN, W)

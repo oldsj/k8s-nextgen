@@ -1,12 +1,14 @@
 //! What this process gives up before it takes a byte from anyone.
 //!
-//! It faces the internet and holds certificate keys. So it holds nothing else: it will not start
-//! as root or with a capability, it cannot get one later, and of the system's calls it keeps
-//! those a server on sockets it was given needs. It cannot open a file, start a program, take
-//! memory it could run, or make a socket but to an instance or to the agent.
+//! The gateway faces the internet and holds certificate keys, and the resolver reads what any
+//! instance and any name server writes. So each holds nothing else: it will not start as root or with
+//! a capability, it cannot get one later, and of the system's calls it keeps those a server on sockets
+//! it was given needs. It cannot open a file, start a program, take memory it could run, or make a
+//! socket but to the agent and to those it asks: the gateway an instance, the resolver a name server.
 //!
-//! The unit file adds what a process cannot do to itself or should not have to be trusted with:
-//! its user, an empty bounding set, no folder it can write, and bounds on memory and processes.
+//! The agent, which starts them, adds what a process cannot do to itself or should not have to be
+//! trusted with: its user, an empty bounding set, no folder it can write, and bounds on memory and
+//! processes.
 
 use rustix::process::{DumpableBehavior, Resource, getrlimit, set_dumpable_behavior, setrlimit};
 use rustix::thread::{capabilities, set_no_new_privs};
@@ -20,9 +22,18 @@ fn words(what: &'static str) -> impl Fn(rustix::io::Errno) -> String {
     move |e| format!("{what}: {e}")
 }
 
+/// Whom it asks, which is the sockets it may make beside those to the agent.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Asks {
+    /// Instances, over IPv6 streams.
+    Instances,
+    /// Name servers, over both families, with datagrams first.
+    Servers,
+}
+
 /// Confines the process, before it does anything else. `files`: how many it must be able to hold
 /// open. The error is in words for a person.
-pub fn confine(files: u64) -> Result<(), String> {
+pub fn confine(files: u64, asks: Asks) -> Result<(), String> {
     if rustix::process::getuid().is_root() || rustix::process::geteuid().is_root() {
         return Err("it does not run as root: start it as a user of its own".into());
     }
@@ -41,7 +52,7 @@ pub fn confine(files: u64) -> Result<(), String> {
     limit.current = limit.maximum;
     setrlimit(Resource::Nofile, limit).map_err(words("raising its limit on open files"))?;
 
-    let program = filter().map_err(|e| format!("the system-call filter: {e}"))?;
+    let program = filter(asks).map_err(|e| format!("the system-call filter: {e}"))?;
     // Every thread: the allocator started one of its own before this.
     apply_filter_all_threads(&program).map_err(|e| format!("the system-call filter: {e}"))
 }
@@ -49,7 +60,7 @@ pub fn confine(files: u64) -> Result<(), String> {
 /// The calls it keeps. Any other answers `ENOSYS`, as a kernel without it would, and the C
 /// library then takes the older way it has: for a new thread that is `clone`, whose flags a
 /// filter can read, where those of `clone3` are out of its sight.
-fn filter() -> Result<BpfProgram, seccompiler::BackendError> {
+fn filter(asks: Asks) -> Result<BpfProgram, seccompiler::BackendError> {
     let argument = |n: u8, op: Is, value: libc::c_int| Argument::new(n, Len::Dword, op, u64::from(value.cast_unsigned()));
     let one = |c: Vec<Argument>| SeccompRule::new(c).map(|r| vec![r]);
     let no_running = |n: u8| {
@@ -116,14 +127,14 @@ fn filter() -> Result<BpfProgram, seccompiler::BackendError> {
     .map(|call| (call, Vec::new()))
     .collect();
 
-    let stream = || argument(1, Is::MaskedEq(0xf), libc::SOCK_STREAM);
-    calls.insert(
-        libc::SYS_socket,
-        vec![
-            SeccompRule::new(vec![argument(0, Is::Eq, libc::AF_INET6)?, stream()?])?,
-            SeccompRule::new(vec![argument(0, Is::Eq, libc::AF_UNIX)?, stream()?])?,
-        ],
-    );
+    let socket = |family, kind| SeccompRule::new(vec![argument(0, Is::Eq, family)?, argument(1, Is::MaskedEq(0xf), kind)?]);
+    let mut sockets = vec![socket(libc::AF_INET6, libc::SOCK_STREAM)?, socket(libc::AF_UNIX, libc::SOCK_STREAM)?];
+    if asks == Asks::Servers {
+        sockets.extend([socket(libc::AF_INET, libc::SOCK_STREAM)?, socket(libc::AF_INET, libc::SOCK_DGRAM)?, socket(libc::AF_INET6, libc::SOCK_DGRAM)?]);
+        // A datagram socket is given its port by this.
+        calls.insert(libc::SYS_bind, Vec::new());
+    }
+    calls.insert(libc::SYS_socket, sockets);
     calls.insert(libc::SYS_socketpair, one(vec![argument(0, Is::Eq, libc::AF_UNIX)?])?);
     calls.insert(libc::SYS_clone, one(vec![argument(0, Is::MaskedEq(libc::CLONE_THREAD as u64), libc::CLONE_THREAD)?])?);
     calls.insert(libc::SYS_mmap, no_running(2)?);
@@ -151,7 +162,7 @@ mod tests {
         let at = listener.local_addr().expect("its address");
         let done = std::thread::spawn(move || {
             set_no_new_privs(true).expect("no new privileges");
-            apply_filter(&filter().expect("a filter")).expect("applied");
+            apply_filter(&filter(Asks::Instances).expect("a filter")).expect("applied");
 
             // What it does all day.
             let _to = TcpStream::connect(at).expect("connects");

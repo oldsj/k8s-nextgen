@@ -2,7 +2,7 @@
 import json, os, shutil, subprocess, sys, threading, time, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from node import PROGRAMS, SLICE, STATE, W, Checks, Node, busybox_image, identity, left, machine, read, run  # noqa: E402
+from node import PRIVATE, PROGRAMS, SLICE, STATE, W, Checks, Node, busybox_image, identity, left, machine, read, run  # noqa: E402
 
 RUNSC = os.environ.get("RUNSC", "/usr/local/bin/runsc")
 STUBBORN = "trap '' TERM; echo here; while :; do sleep 1; done"
@@ -68,6 +68,12 @@ def main():
 
     print("2. a new generation")
     start("page", page("one"), ports=[8080])
+    start("store", page("from the store"), ports=[8080])
+    node.call("caller", "page", 8080)
+    node.call("page", "store", 8080)
+    # It says when an answer differs from the one before, and each time that there is none.
+    caller = start("caller", "n=0; while :; do now=$(wget -q -T 3 -O- http://page:8080/ 2>&1 || echo LOST); n=$((n + 1)); "
+                   "[ \"$now\" = \"$was\" ] || echo \"$now\"; was=$now; echo $n >/tmp/asked; done")
     got, over = [], threading.Event()
 
     def ask():
@@ -82,13 +88,38 @@ def main():
 
     asker = threading.Thread(target=ask)
     asker.start()
-    start("page", page("two"), ports=[8080])
-    node.until("the new one does not answer", lambda: node.get("page") == "two\n")
+    # A request that lasts is answered by the one it was asked of, which is asked to end meanwhile.
+    slow = {}
+
+    def ask_slow():
+        t = time.monotonic()
+        try:
+            with urllib.request.urlopen(f"http://[{node.address('page')}]:8080/cgi-bin/slow", timeout=30) as r:
+                slow["says"] = r.read().decode()
+        except OSError as e:
+            slow["says"] = repr(e)
+        slow["took"] = time.monotonic() - t
+
+    start("page", ["/bin/sh", "-c", "mkdir -p /tmp/w/cgi-bin; echo slow >/tmp/w/index.html; printf '#!/bin/sh\necho; sleep 10; echo the older one' >/tmp/w/cgi-bin/slow; "
+                   "chmod 755 /tmp/w/cgi-bin/slow; trap 'echo asked to end; sleep 12; exit 0' TERM; httpd -f -p [::]:8080 -h /tmp/w & wait"], ports=[8080], stop_grace_ms=30000)
+    node.until("the slow one does not answer", lambda: node.get("page") == "slow\n")
+    older, slow_asker = node.ready("page"), threading.Thread(target=ask_slow)
+    slow_asker.start()
+    time.sleep(1)
+    # What it serves it has from another, which it asks once, before anything is sent to it. The
+    # grace is the one of the set as it is now.
+    start("page", ["/bin/sh", "-c", "mkdir /tmp/w; { echo two; wget -q -T 2 -O- http://store:8080/ 2>&1; } >/tmp/index; mv /tmp/index /tmp/w/index.html; "
+                   "exec httpd -f -p [::]:8080 -h /tmp/w"], ports=[8080], stop_grace_ms=30000)
+    node.until("the new one does not answer", lambda: (node.get("page") or "").startswith("two\n"))
+    ok.equal("the new one could call before it was called", node.get("page"), "two\nfrom the store\n")
     asked = len(got)
+    slow_asker.join()
+    ok.is_so(f"a request of 10 s that was open over the change is answered by the older one ({slow['took']:.1f} s)", slow["says"] == "the older one\n" and slow["took"] < 11, slow)
+    ok.is_so("which was asked to end meanwhile", b"asked to end" in node.output(older, {"Byte": 0})[1])
     second = node.ready("page")
     node.put("page", image, ["/bin/sh", "-c", "echo mute; exec sleep 1000000"], ports=[8080])
     node.set()
-    third = node.until("the third does not run", lambda: [e for e in node.executions("page", "Running") if e["generation"] == 3])[0]["id"]
+    third = node.until("the third does not run", lambda: [e for e in node.executions("page", "Running") if e["generation"] == 4])[0]["id"]
     time.sleep(1.5)
     ok.is_so("one that never answers takes nothing from the one before", [e["id"] for e in node.executions("page", "Running")] == [second, third], node.executions("page"))
     node.put("page", "00" * 32, page("nowhere"), ports=[8080])
@@ -99,13 +130,14 @@ def main():
     node.until("the fifth does not answer", lambda: node.get("page") == "five\n")
     over.set()
     asker.join()
-    # The connection that is open when the address moves is cut: its packets come to the new one,
-    # which knows nothing of it.
-    cut = [x for x in got if "Error" in x]
-    order = [x for x in got if x not in cut]
-    order = [x for n, x in enumerate(order) if n == 0 or order[n - 1] != x]
-    ok.equal(f"{len(got)} requests, {asked} of them over the first change: the answers", order, ["one\n", "two\n", "five\n"])
-    ok.is_so(f"at most one was cut at each of the two changes, and at once ({cut})", len(cut) <= 2 and all("ConnectionReset" in c for c in cut), cut)
+    order = [x for n, x in enumerate(got) if n == 0 or got[n - 1] != x]
+    answers = ["one\n", "slow\n", "two\nfrom the store\n", "five\n"]
+    ok.equal(f"{len(got)} requests from the node over three changes, {asked} over the first two: the answers, and none was lost", order, answers)
+    told = node.output(caller, {"Byte": 0})[1].decode()
+    count = run(RUNSC, "--root", f"{PRIVATE}/x/{caller}", "exec", caller, "/bin/cat", "/tmp/asked").stdout.strip()
+    ok.equal(f"{count} requests from another instance: the same", told, "".join(answers))
+    node.drop("caller", "caller calls page", "page calls store", "store")
+    node.set()
     node.until("the ones before stay", lambda: len(node.executions("page")) == 1)
 
     print("3. output")
@@ -170,57 +202,31 @@ def main():
     ok.is_so(f"{len(told)} ends are told, each once", len({e["id"] for e in told}) == len(told) and {service, done, failing, crashing} <= {e["id"] for e in told}, [(e["id"], e["exit"]) for e in told])
 
     print("5. killed at a bad moment")
-    # Each tool that changes the machine waits a little, and says when it begins and when it has ended.
-    slow, calls = W + "/slow", W + "/calls"
-    os.mkdir(slow)
     tools = ("ip", "nft", "mount", "mkfs.ext4")
-    for tool in tools:
-        with open(f"{slow}/{tool}", "w") as f:
-            # Its parent is `timeout`, and that one's the agent.
-            f.write(f'#!/bin/sh\nof=$(cut -d" " -f4 /proc/$PPID/stat)\necho "$of in {tool}" >>{calls}\nsleep 0.2\n{shutil.which(tool)} "$@"\ns=$?\necho "$of out {tool}" >>{calls}\nexit $s\n')
-        os.chmod(f"{slow}/{tool}", 0o755)
-    open(calls, "w").close()
+    node.slow_tools(*tools)
     node.drop("service", "done", "failing", "crashing", "secret")
     node.set()
     node.until("something else stays", lambda: len(node.report["executions"]) == 1)
     node.kill_agent()
-    node.start_agent(slow)
-
-    def killed_in(tool):
-        """Kills the agent while this tool runs that it started from now on."""
-        seen, agent = len(read(calls).splitlines()), node.agent.pid
-        node.set()
-        def runs():
-            new = read(calls).splitlines()[seen:]
-            return new.count(f"{agent} in {tool}") > new.count(f"{agent} out {tool}")
-        node.until(f"{tool} is not run", runs)
-        node.kill_agent()
+    node.start_agent(node.slow)
 
     for n, tool in enumerate(tools + ("ip", "mount")):
         node.put("page", image, page(f"after {n}"), ports=[8080])
-        killed_in(tool)
-        node.start_agent(slow)
+        node.killed_in(tool)
+        node.start_agent(node.slow)
         node.until(f"the page does not answer after a kill in {tool}", lambda: node.get("page") == f"after {n}\n", 60)
     node.until("the ones before stay", lambda: len(node.executions("page")) == 1)
     # The rules go with the last instance, and may not go once there is one again.
     node.drop("page")
-    killed_in("nft")
+    node.killed_in("nft")
     node.put("page", image, page("the last"), ports=[8080])
     node.set()
-    node.start_agent(slow)
+    node.start_agent(node.slow)
     node.until("the page does not answer after a kill while the rules went", lambda: node.get("page") == "the last\n", 60)
     time.sleep(0.5)
     ok.is_so("the node's rules are there", "nextgen" in run("nft", "list", "tables").stdout)
-    open_, crossed, count = {}, [], 0
-    for line in read(calls).splitlines():
-        agent, what, tool = line.split()
-        if what == "in":
-            count += 1
-            open_[agent] = open_.get(agent, 0) + 1
-            crossed += [line for other, n in open_.items() if other != agent and n]
-        else:
-            open_[agent] -= 1
-    ok.equal(f"of {count} tools of 8 agents, those that ran beside one of an agent before", crossed, [])
+    count, agents, crossed = node.crossed()
+    ok.equal(f"of {count} tools of {agents} agents, those that ran beside one of an agent before", crossed, [])
     node.kill_agent()
     node.start_agent()
 
@@ -257,6 +263,17 @@ def main():
     record = lambda e: read(f"{STATE}/x/{e}/record")
     slot = lambda e: json.loads(record(e))["slot"]
     of = lambda name: sorted(e for e in os.listdir(STATE + "/x") if identity(name) in record(e))
+
+    def network(when):
+        """Waits until neither has a namespace, a link, nor a word in the node's rules."""
+        def has():
+            rules = run("nft", "list", "table", "inet", "nextgen").stdout
+            return [e for e in (ended, failed) if e[-12:] in rules or os.path.exists("/sys/class/net/ngv" + e[-12:]) or os.path.exists("/run/netns/ng-" + e)]
+        end = time.monotonic() + 5
+        while has() and time.monotonic() < end:
+            time.sleep(0.05)
+        ok.is_so(f"nothing in the network is theirs {when}", after[-12:] in run("nft", "list", "table", "inet", "nextgen").stdout and not has(), has())
+
     ended = start("ended", "exec sleep 1000000")
     hold(ended)
     with open(f"{SLICE}/i-{ended}/cgroup.kill", "w") as f:
@@ -280,6 +297,7 @@ exec {RUNSC} "$@"
     node.program("runsc", runsc)
     after = start("after", "exec sleep 1000000")
     ok.is_so("another instance starts, with a range that neither of the two had", slot(after) not in (slot(ended), slot(failed)), [slot(e) for e in (ended, failed, after)])
+    network("while they are held")
 
     def next_agent():
         node.kill_agent()
@@ -293,6 +311,7 @@ exec {RUNSC} "$@"
     ok.is_so("the next agent goes on with the rest", node.get("page") == "the last\n" and node.ready("after") == after, node.report["executions"])
     ok.equal("nothing runs beside the two", (of("ended"), of("failed")), ([ended], [failed]))
     ok.is_so("and it says which", failed in read(W + "/agent.log") and node.executions("ended") and node.executions("failed"), node.report["executions"])
+    network("over the next agent")
     with open(f"{STATE}/x/{failed}/record", "w") as f:
         f.write("{}")
     next_agent()
@@ -300,6 +319,7 @@ exec {RUNSC} "$@"
     node.set()
     fault = node.until("one starts beside an execution that may be its own", lambda: node.failure("late"))
     ok.is_so("while one can be neither read nor removed, nothing new starts, and it says why", failed in str(fault["detail"]) and not of("late") and not of("failed"), fault)
+    network("nor when nobody knows whose one of them is")
     ok.equal("what runs goes on", node.get("page"), "the last\n")
     node.let_go()
     end_of(ended, 90)

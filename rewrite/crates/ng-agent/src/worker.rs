@@ -630,7 +630,7 @@ impl Worker {
         let secrets = self.stores.secrets.of(&w, user)?;
         let receives = self.running.is_empty();
         let range = self.node.take_range(id)?;
-        let netns = self.node.attach(id, self.instance, w.address, range, receives)?;
+        let netns = self.node.attach(id, &w, range, receives)?;
         let (hosts, resolver) = self.node.names_for(self.instance);
         let (manifest, stop_signal) = (image.built.manifest, image.built.config.stop_signal);
         let e = execution(id, &w, &image, user, files, secrets, range, netns, (hosts.clone(), resolver))?;
@@ -666,13 +666,15 @@ impl Worker {
     // ---- What runs. ----
 
     /// Looks whether every declared port answers, and says so when that changed. Each execution is
-    /// asked over its own link, and one that does not receive yet does once it answers there.
+    /// asked over its own link, and one that does not receive yet does once it answers there. A port that
+    /// is relayed is asked where the relay asks it, on IPv4.
     fn look(&mut self, n: usize) {
         let r = &mut self.running[n];
-        let silent = r.asked.ports.iter().map(|p| p.port).filter(|p| !ng_nodenet::answers(r.id, r.asked.address, *p, ANSWER_WITHIN));
-        let silent: Vec<PortState> = silent.map(|port| {
-            let ipv4 = ng_nodenet::answers_ipv4(r.number, port, ANSWER_WITHIN);
-            PortState { port, answers: if ipv4 { Answers::OnlyIpv4 } else { Answers::Nowhere } }
+        let on_ipv4 = |port| ng_nodenet::answers_ipv4(r.number, port, ANSWER_WITHIN);
+        let silent: Vec<PortState> = r.asked.ports.iter().filter_map(|p| {
+            let answers = if p.ipv4 { self.node.has_relay() && on_ipv4(p.port) } else { ng_nodenet::answers(r.id, r.asked.address, p.port, ANSWER_WITHIN) };
+            let instead = if !answers && !p.ipv4 && on_ipv4(p.port) { Answers::OnlyIpv4 } else { Answers::Nowhere };
+            (!answers).then_some(PortState { port: p.port, answers: instead })
         }).collect();
         let mut ready = silent.is_empty();
         if ready && !r.was_ready {

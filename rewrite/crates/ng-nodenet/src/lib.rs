@@ -103,6 +103,9 @@ pub struct Attached {
     pub address: Ipv6Addr,
     /// Whether a new connection to the address comes here. True for one of those that share it.
     pub receives: bool,
+    /// The ports on which its application listens on IPv4 alone. A connection to one goes to the
+    /// gateway's program, which relays it to the execution's IPv4 address.
+    pub relayed: Vec<NonZeroU16>,
 }
 
 /// What was put in place.
@@ -128,6 +131,9 @@ const GATEWAY: Ipv6Addr = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1);
 /// nor the internet uses it, and it holds more than a node has user ranges.
 const POOL: Ipv4Addr = Ipv4Addr::new(198, 18, 128, 0);
 const POOL_LENGTH: u32 = 17;
+/// Where the gateway's program takes the connections to relayed ports, at the node's cluster address.
+/// It is one that nothing has by default and that no program is given by chance.
+pub const RELAY: u16 = 1021;
 /// The IPv4 way out of every link.
 const GATEWAY4: Ipv4Addr = Ipv4Addr::new(198, 18, 255, 254);
 /// The routing table of the execution with number 0, which there is not. Each has one of its own,
@@ -244,7 +250,7 @@ fn names(folder: &str, prefix: &str) -> Result<BTreeSet<String>, Fault> {
 }
 
 /// An execution's address in the node's own pool.
-fn address4(number: NonZeroU16) -> Ipv4Addr {
+pub fn address4(number: NonZeroU16) -> Ipv4Addr {
     Ipv4Addr::from_bits(POOL.to_bits() + u32::from(number.get()))
 }
 

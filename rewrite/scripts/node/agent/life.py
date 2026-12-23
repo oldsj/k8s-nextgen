@@ -2,7 +2,7 @@
 import json, os, shutil, subprocess, sys, threading, time, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from node import PRIVATE, PROGRAMS, SLICE, STATE, W, Checks, Node, busybox_image, identity, left, machine, read, run  # noqa: E402
+from node import PRIVATE, PROGRAMS, SLICE, STATE, W, Checks, Node, busybox_image, identity, ipv4, left, machine, read, run  # noqa: E402
 
 RUNSC = os.environ.get("RUNSC", "/usr/local/bin/runsc")
 STUBBORN = "trap '' TERM; echo here; while :; do sleep 1; done"
@@ -139,6 +139,45 @@ def main():
     node.drop("caller", "caller calls page", "page calls store", "store")
     node.set()
     node.until("the ones before stay", lambda: len(node.executions("page")) == 1)
+
+    print("   on IPv4 alone")
+    # Its page, and a request that lasts, on this address. It ends a while after it is asked to.
+    lasting = lambda says, on: ["/bin/sh", "-c", f"mkdir -p /tmp/w/cgi-bin; echo {says} >/tmp/w/index.html; printf '#!/bin/sh\\necho; sleep 6; echo {says}' >/tmp/w/cgi-bin/slow; "
+                                f"chmod 755 /tmp/w/cgi-bin/slow; trap 'sleep 8; exit 0' TERM; httpd -f -p {on}:8080 -h /tmp/w & wait"]
+    start("relayed", lasting("one", "0.0.0.0"), ports=[ipv4(8080)], stop_grace_ms=30000)
+    node.call("caller", "relayed", 8080)
+    caller = start("caller", "n=0; while :; do now=$(wget -q -T 3 -O- http://relayed:8080/ 2>&1 || echo LOST); n=$((n + 1)); "
+                   "[ \"$now\" = \"$was\" ] || echo \"$now\"; was=$now; echo $n >/tmp/asked; done")
+    got, over = [], threading.Event()
+
+    def ask_relayed():
+        while not over.is_set():
+            got.append(node.get("relayed"))
+            time.sleep(0.005)
+
+    asker = threading.Thread(target=ask_relayed)
+    asker.start()
+    slow, askers, last = {}, [], "one"
+    for says, on, port in (("two", "0.0.0.0", ipv4(8080)), ("three", "[::]", 8080), ("four", "0.0.0.0", ipv4(8080))):
+        node.until("the one before does not answer", lambda: node.get("relayed") == last + "\n")
+        askers.append(threading.Thread(target=lambda last=last: slow.update({last: node.get("relayed", "/cgi-bin/slow", seconds=20)})))
+        askers[-1].start()
+        time.sleep(1)
+        start("relayed", lasting(says, on), ports=[port], stop_grace_ms=30000)
+        node.until("the new one does not answer", lambda: node.get("relayed") == says + "\n")
+        ok.is_so(f"{says} answers while a request that lasts is open to {last}", last not in slow, slow)
+        last = says
+    [t.join() for t in askers]
+    over.set()
+    asker.join()
+    ok.equal("each request that was open over a change is answered by the one it was asked of", slow, {n: n + "\n" for n in ("one", "two", "three")})
+    order = [x for n, x in enumerate(got) if n == 0 or got[n - 1] != x]
+    ok.equal(f"{len(got)} requests from the node over three changes, from IPv4 to IPv4, to IPv6 and back: the answers, and none was lost", order, ["one\n", "two\n", "three\n", "four\n"])
+    count = run(RUNSC, "--root", f"{PRIVATE}/x/{caller}", "exec", caller, "/bin/cat", "/tmp/asked").stdout.strip()
+    ok.equal(f"{count} requests from another instance: the same", node.output(caller, {"Byte": 0})[1].decode(), "one\ntwo\nthree\nfour\n")
+    node.drop("caller", "caller calls relayed", "relayed")
+    node.set()
+    node.until("the relayed one stays", lambda: not node.executions("relayed"), 40)
 
     print("3. output")
     ids = []

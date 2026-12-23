@@ -2,7 +2,7 @@
 import atexit, collections, glob, json, os, shutil, socket, struct, subprocess, sys, threading, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from node import FIRST_USER, SLICE, STATE, W, Checks, Node, busybox_image, left, machine, read, run  # noqa: E402
+from node import FIRST_USER, SLICE, STATE, W, Checks, Node, busybox_image, ipv4, left, machine, read, run  # noqa: E402
 
 RUNSC = os.environ.get("RUNSC", "/usr/local/bin/runsc")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -11,7 +11,7 @@ PREFIX, NODE = "fd00:6e67:b5", "fd00:6e67:b5::1"
 # one that nobody announces.
 OUTSIDE, HOME, BESIDE, HOME6 = "outside-of-ng", "192.0.2.10", "192.0.2.1", "2001:db8:77::10"
 PUBLIC, FIRST, THEN = "11.22.33.44", "11.22.33.45", "11.22.33.46"
-OPEN, CONTROL, DNS = 27805, 9000, "127.0.0.77"
+OPEN, CONTROL, DNS, RELAY = 27805, 9000, "127.0.0.77", 1021
 GATEWAY_USER, RESOLVER_USER, FETCHER_USER = FIRST_USER - 100, FIRST_USER - 50, FIRST_USER - 99
 AT_ONCE = 250  # ms, with a machine that does much else
 
@@ -349,10 +349,13 @@ def main():
              "the internet": [PUBLIC, 8000], "the name server": [DNS, 53, 0.5]}
     may = {"the gateway": {"two"}, "the resolver": {"the name server"}, "the fetcher": {"the name server", "a machine of the home", "the internet"}}
     script = read(HERE + "/peer.py").split("held, loops")[0] + "print(json.dumps(all_of(json.loads(sys.stdin.read()))))"
-    for who, user in (("the gateway", GATEWAY_USER), ("the resolver", RESOLVER_USER), ("the fetcher", FETCHER_USER)):
-        done = run("setpriv", "--reuid", user, "--regid", user, "--clear-groups", "python3", "-Ic", script, "x", "0", input=json.dumps(tries))
-        got = json.loads(done.stdout or "{}")
-        ok.equal(f"{who} connects to", {k for k, (says, _) in got.items() if says != "refused"}, may[who])
+
+    def users_reach(tries, may):
+        for who, user in (("the gateway", GATEWAY_USER), ("the resolver", RESOLVER_USER), ("the fetcher", FETCHER_USER)):
+            done = run("setpriv", "--reuid", user, "--regid", user, "--clear-groups", "python3", "-Ic", script, "x", "0", input=json.dumps(tries))
+            got = json.loads(done.stdout or "{}")
+            ok.equal(f"{who} connects to", {k for k, (says, _) in got.items() if says != "refused"}, may[who])
+    users_reach(tries, may)
     node.drop("gateway", "route")
 
     print("2. what changes while they run")
@@ -415,7 +418,93 @@ def main():
     os.close(folder)
     node.until("its end is never taken", lambda: node.ends_of("over"))
 
-    print("3. names")
+    print("3. an application on IPv4 alone")
+    on_ipv4 = ["/bin/python3", "-I", "/peer.py"]
+    node.put("mute", image, on_ipv4 + ["mute", str(CONTROL), "v4:8080"], ports=[8080], memory=96 << 20)
+    node.set()
+    silent = lambda: [e["phase"]["Running"]["readiness"].get("NotReady", {}).get("ports") for e in node.executions("mute", "Running")]
+    node.until("one with no relay is not told as that", lambda: silent() == [[{"port": 8080, "answers": "OnlyIpv4"}]])
+    ok.is_so("where no relay is declared, that is what is said of it, and no program runs for it", not os.path.exists(f"{SLICE}/edge"))
+    node.drop("mute")
+    for name in ("old", "older"):
+        node.put(name, image, on_ipv4 + [name, str(CONTROL), "v4:8080", "v4:8081", "v4:8082"], ports=[ipv4(8080), ipv4(8082), CONTROL], memory=96 << 20)
+    node.call("one", "old", 8080)
+    node.call("two", "old", 8080)
+    node.set()
+    ready("old", "older")
+    to_old, at_old = [node.address("old"), 8080], peer("old").ask("ipv4", to="198.18.255.254")
+    node.until("no relay", lambda: says(one, to_old).startswith("old"), 10)
+    ok.equal("with its relay, one that may call it: by address and by name", [says(one, to_old), says(one, ["old", 8080])], ["old sees 198.18.255.254"] * 2)
+    tries = {"it": to_old, "its port that no call names": [to_old[0], 8082], "its port that is not declared": [to_old[0], 8081], "it in the pool": [at_old, 8080],
+             "the relay itself": [NODE, RELAY], "the relay over the link": ["fe80::1%eth0", RELAY, 1], "the relay in the pool": ["198.18.255.254", RELAY]}
+    refused = lambda who, but=(): {k: v for k, v in peer(who).ask("try", what=tries).items() if k not in but and (v[0] != "refused" or v[1] >= AT_ONCE) and "over the link" not in k or "sees" in v[0] and k not in but}
+    ok.equal("one that may call another port of it, or none, as another tenant's: not refused at once", (refused("one", ["it"]), refused("three")), ({}, {}))
+    got = outside.ask("try", what={k: v + [1] for k, v in tries.items() if "%" not in str(v)})
+    ok.equal("a machine outside: reached", {k: v for k, v in got.items() if v[0] not in ("timed out", "refused")}, {})
+    ok.equal("the node itself", on_node.ask("try", what={"it": to_old})["it"][0], "old sees 198.18.255.254")
+    tries = {"it": to_old, "it in the pool": [at_old, 8080], "another relayed port there": [at_old, 8082], "one there that is not": [at_old, 8081], "the relay itself": [NODE, RELAY]}
+    may = {"the gateway": {"it in the pool", "another relayed port there"}, "the resolver": set(), "the fetcher": set()}
+    users_reach(tries, may)
+    node.items["gateway"] = {"Gateway": {"id": "cd" * 16, "address": "127.0.0.9"}}
+    node.items["route"] = {"Route": {"id": "ab" * 16, "gateway": "cd" * 16, "host": "page.test", "who": "Public", "certificate": None, "port": 8080,
+                                     "backends": [{"instance": node.items["old"]["Instance"]["id"], "address": to_old[0]}]}}
+    edge = read(f"{SLICE}/edge/cgroup.procs").split()
+    node.set()
+    node.until("the gateway does not serve", lambda: node.report["gateways"] and node.report["gateways"][0]["phase"] == "Serving")
+    print("   with a route to it")
+    users_reach(tries, may | {"the gateway": may["the gateway"] | {"it"}})
+    one.ask("hold", **{"as": "relayed", "to": to_old})
+    node.drop("gateway", "route")
+    node.set()
+    node.until("the gateway stays", lambda: not node.report["gateways"])
+    ok.equal("a gateway comes and goes, and the relay goes on in the same process", (one.ask("say", **{"as": "relayed", "text": "still"}), read(f"{SLICE}/edge/cgroup.procs").split()), ("old heard still", edge))
+    status = dict(l.split(":\t", 1) for l in read(f"/proc/{edge[0]}/status").splitlines() if ":\t" in l)
+    ok.is_so("a process of a user of its own, with no capability", len(edge) == 1 and set(status["Uid"].split()) == {str(GATEWAY_USER)} and int(status["CapEff"], 16) == 0 == int(status["CapBnd"], 16), status)
+    ok.equal("a large body passes whole", one.ask("say", **{"as": "relayed", "text": "take 3000000", "then": 3000000}), "took 3000000")
+
+    send(node.ready("three"), [packet(source, to_old[0], 3100 + n, 8080) for n, source in enumerate((node.address("one"), to_old[0], NODE, node.address("three")))])
+    send(node.ready("one"), [packet(node.address("one"), to_old[0], 3110, 8080)])
+    time.sleep(0.3)
+    ok.equal("first packets with the source of one that may call, the callee's, the node's, its own, and one that is right: those followed", [p for p in (3100, 3101, 3102, 3103, 3110) if p in tracked()], [3110])
+
+    node.call("one", "older", 8080)
+    put_in_place(lambda: None, lambda: says(one, [node.address("older"), 8080]).startswith("older"), "a second relay does not hold")
+    ok.equal("from one port of its own to two that are relayed", [one.ask("hold", **{"as": f"port {n}", "to": [node.address(n), 8080], "from": 23456}) for n in ("old", "older")], ["old sees 198.18.255.254", "older sees 198.18.255.254"])
+    put_in_place(lambda: node.drop("one calls old"), lambda: says(one, to_old) == "refused", "a call taken away still holds")
+    ok.equal("a call taken away: what is open stays", one.ask("say", **{"as": "relayed", "text": "still"}), "old heard still")
+    node.call("one", "old", 8080)
+    put_in_place(lambda: None, lambda: says(one, to_old).startswith("old"), "the call does not come back")
+
+    got = collections.Counter(two.ask("hold many", **{"as": "many", "to": to_old, "count": 400}))
+    ok.equal("400 connections that one holds: those relayed", got["old sees 198.18.255.254"], 250)
+    took = one.ask("try", what={str(n): to_old for n in range(50)})
+    ok.is_so(f"beside them, another's 50 are, in {max(ms for _, ms in took.values())} ms at most", all(w.startswith("old") for w, _ in took.values()), took)
+    two.ask("let go", **{"as": "many"})
+    two.ask("loop", **{"as": "churn", "what": {str(n): to_old for n in range(40)}, "pause": 0})
+    time.sleep(3)
+    took = [one.ask("try", what={"it": to_old})["it"] for _ in range(50)]
+    churn = sum(sum(v.values()) for v in two.ask("loop ends", **{"as": "churn"}).values())
+    ok.is_so(f"beside {churn} that one opens and closes, another's 50 are, in {max(ms for _, ms in took)} ms at most", all(w.startswith("old") for w, _ in took), took)
+
+    one.ask("loop", **{"as": "relay", "what": {"it": to_old}, "pause": 0.01})
+    os.kill(int(edge[0]), 9)
+    time.sleep(3)
+    got = one.ask("loop ends", **{"as": "relay"})["it"]
+    ok.is_so(f"its program is killed: those open end, and those that come wait for the next: {got}", got.get("old sees 198.18.255.254", 0) > 20 and sum(got.values()) - got["old sees 198.18.255.254"] <= 1
+             and read(f"{SLICE}/edge/cgroup.procs").split() not in ([], edge), got)
+    long = [s for s, state in tracked().values() if state in (7, 8) and s > 10]
+    ok.is_so(f"of what is over, {len(long)} are followed for longer than 10 s, beside the {churn} that were opened", len(long) < churn // 3, len(long))
+    one.ask("hold", **{"as": "relayed", "to": to_old})
+    ended = node.ready("old")
+    with open(f"{SLICE}/i-{ended}/cgroup.kill", "w") as f:
+        f.write("1")
+    node.until("its end is not told", lambda: node.ends_of("old"))
+    ok.is_so("the application is gone: so is what was open to it", "heard" not in (got := one.ask("say", **{"as": "relayed", "text": "still"})), got)
+    node.drop("old", "older", "one calls old", "two calls old", "one calls older")
+    node.set()
+    node.until("with nothing to relay its program stays", lambda: not os.path.exists(f"{SLICE}/edge"))
+
+    print("4. names")
     named = peer("named")
     dns = lambda who, name, **more: who.ask("dns", server=NODE, name=name, **more)
     ok.equal("the address of a name, before it is looked up", says(named, [PUBLIC, 8000]), "refused")
@@ -449,7 +538,7 @@ def main():
     node.drop("three calls two")
     put_in_place(lambda: None, lambda: says(three, [node.address("two"), 8081]) == "refused", "a call that was taken away holds")
 
-    print("4. a taken gVisor process")
+    print("5. a taken gVisor process")
     a, b = node.address("one"), node.address("two")
     execution, callee = node.ready("one"), node.ready("two")
     mac = run("ip", "-n", "ng-" + execution, "-o", "link", "show", "eth0").stdout.split("link/ether ")[1].split()[0]
@@ -512,7 +601,7 @@ def main():
     over = [s for p, (s, state) in tracked().items() if state in (7, 8) and p in range(20000, 32768)]
     ok.is_so(f"{len(over)} that are over are still followed, none for longer than 10 s", over and max(over) <= 10, sorted(over)[-20:])
 
-    print("5. the resolver ends, and the agent")
+    print("6. the resolver ends, and the agent")
     resolver = [int(p) for p in read(f"{SLICE}/resolver/cgroup.procs").split()]
     status = dict(l.split(":\t", 1) for l in read(f"/proc/{resolver[0]}/status").splitlines() if ":\t" in l) if resolver else {}
     ok.is_so("the resolver is one process, of a user of its own, with no capability and no way to gain one", len(resolver) == 1 and set(status["Uid"].split()) == {str(RESOLVER_USER)}
@@ -556,10 +645,31 @@ def main():
     got = one.ask("loop ends", **{"as": "calls"})["it"]
     ok.equal(f"what one may call answered it each of {sum(got.values())} times", list(got), ["two sees " + a])
     ok.equal("and a connection stayed open over all of it", one.ask("say", **{"as": "over it", "text": "still"}), "two heard still")
+    node.put("old", image, on_ipv4 + ["old", str(CONTROL), "v4:8080"], ports=[ipv4(8080), CONTROL], memory=96 << 20)
+    node.call("one", "old", 8080)
+    node.set()
+    ready("old")
+    node.until("no relay for a new one", lambda: says(one, to_old).startswith("old"), 10)
+    one.ask("hold", **{"as": "relayed", "to": to_old})
+    edge = read(f"{SLICE}/edge/cgroup.procs").split()
+    one.ask("loop", **{"as": "relay", "what": {"it": to_old}, "pause": 0.01})
+    node.kill_agent()
+    time.sleep(0.5)
+    reports = node.reports
+    node.start_agent(node.slow)
+    node.until("the next agent has no session", lambda: node.reports > reports)
+    time.sleep(1.5)
+    got = one.ask("loop ends", **{"as": "relay"})["it"]
+    ok.equal(f"the agent is replaced: each of {sum(got.values())} is answered, one that is open stays, and the process is the same",
+             (list(got), one.ask("say", **{"as": "relayed", "text": "still"}), read(f"{SLICE}/edge/cgroup.procs").split()), (["old sees 198.18.255.254"], "old heard still", edge))
+    ok.is_so("and it is ready all the while, for the next agent too", node.ready("old"))
+    node.drop("old", "one calls old")
+    node.set()
+    node.until("with nothing to relay its program stays", lambda: not os.path.exists(f"{SLICE}/edge"))
     count, agents, crossed = node.crossed()
     ok.equal(f"of {count} tools of {agents} agents, those that ran beside one of an agent before", crossed, [])
 
-    print("6. rules that fail to load")
+    print("7. rules that fail to load")
     node.until("an agent has no set", lambda: node.report["applied"])
     open(W + "/broken", "w").close()
     applied = node.report["applied"]
@@ -577,7 +687,7 @@ def main():
     ok.is_so("once they load, all of it holds", says(three, to_two).startswith("two") and says(one, to_two) == "refused")
     ready("new")
 
-    print("7. rules of another program")
+    print("8. rules of another program")
     # As when a firewall is loaded again, which empties everyone's.
     run("nft", "delete", "table", "inet", "nextgen")
     t = time.monotonic()
@@ -600,7 +710,7 @@ def main():
     ok.equal("the address of a name whose answer has run out", says(named, [FIRST, 8000]), "refused")
     ok.equal("the name, now where it has moved to, and there alone", [says(named, ["moves.test", 8000]), says(named, [THEN, 8000]), says(named, [FIRST, 8000])], ["outside sees " + BESIDE] * 2 + ["refused"])
 
-    print("8. what is left")
+    print("9. what is left")
     node.items.clear()
     node.set()
     node.until("something is left: " + str(left()), lambda: not left(), 40)

@@ -1,7 +1,7 @@
 """One end of the matrix in net.py: in an instance, in a machine outside, or on the node. It answers on
 its ports with who it is and whom it sees, and tries what it is told to on one more, CONTROL.
 
-Usage: peer.py NAME CONTROL PORT...   (udp:PORT for datagrams)
+Usage: peer.py NAME CONTROL PORT...   (udp:PORT for datagrams, v4:PORT on IPv4 alone)
 In EARLY, as JSON: what to try from its first moment on, again and again.
 """
 import errno, json, os, socket, struct, sys, threading, time
@@ -29,8 +29,8 @@ def answer(conn, peer):
     conn.close()
 
 
-def serve(port, what):
-    s = socket.create_server(("::", port), family=socket.AF_INET6, dualstack_ipv6=True, backlog=512)
+def serve(port, what, ipv4=False):
+    s = socket.create_server(("0.0.0.0", port), backlog=512) if ipv4 else socket.create_server(("::", port), family=socket.AF_INET6, dualstack_ipv6=True, backlog=512)
     while True:
         conn, peer = s.accept()
         threading.Thread(target=what, args=(conn, peer), daemon=True).start()
@@ -44,13 +44,16 @@ def datagrams(port):
         s.sendto(NAME.encode(), peer)
 
 
-def reach(to):
+def reach(to, source=0):
     """What comes of a connection there, how long that took, and the connection."""
     start, conn = time.monotonic(), None
     try:
         info = socket.getaddrinfo(to[0], to[1], type=socket.SOCK_STREAM)[0]
         conn = socket.socket(info[0])
         conn.settimeout(to[2] if len(to) > 2 else 3)
+        if source:
+            conn.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            conn.bind(("", source))
         conn.connect(info[4])
         got = conn.recv(200).decode().strip() or "closed"
     except socket.gaierror as e:
@@ -141,8 +144,15 @@ def control(conn, _):
         if do == "try":
             reply = all_of(order["what"])
         elif do == "hold":
-            what, _, held[order["as"]] = reach(order["to"])
+            what, _, held[order["as"]] = reach(order["to"], order.get("from", 0))
             reply = what
+        elif do == "hold many":
+            got = [reach(order["to"]) for _ in range(order["count"])]
+            held.update({(order["as"], n): conn for n, (_, _, conn) in enumerate(got)})
+            reply = [what for what, _, _ in got]
+        elif do == "let go":
+            for k in [k for k in held if k[0] == order["as"]]:
+                held.pop(k).close()
         elif do == "say":
             c = held[order["as"]]
             try:
@@ -171,5 +181,6 @@ def control(conn, _):
 
 
 for port in sys.argv[3:]:
-    threading.Thread(target=datagrams if port.startswith("udp:") else serve, args=(int(port[4:]),) if port.startswith("udp:") else (int(port), answer), daemon=True).start()
+    kind, _, number = port.rpartition(":")
+    threading.Thread(target=datagrams if kind == "udp" else serve, args=(int(number),) if kind == "udp" else (int(number), answer, kind == "v4"), daemon=True).start()
 serve(CONTROL, control)

@@ -16,14 +16,17 @@
 #      address and by name; one that tries from its first moment on; the users of our own programs;
 #   2. calls and destinations given and taken away while they run, and what is open then; an execution
 #      that is over and of which something is left;
-#   3. names: declared, not declared, private, of many addresses, one asked for without end;
-#   4. a taken gVisor process: false sources, what passes without a connection, and connections without
+#   3. an application on IPv4 alone, and its relay: who may call it, false sources, a call taken away, one
+#      that opens connections without end, its program killed; the agent replaced, in 6;
+#   4. names: declared, not declared, private, of many addresses, one asked for without end;
+#   5. a taken gVisor process: false sources, what passes without a connection, and connections without
 #      end;
-#   5. the resolver killed, and the agent, in every tool that it changes the machine with;
-#   6. rules that fail to load;
-#   7. another program's rules that drop what is forwarded; an answer that has run out;
-#   8. nothing is left, and the machine's settings are as before.
+#   6. the resolver killed, and the agent, in every tool that it changes the machine with;
+#   7. rules that fail to load;
+#   8. another program's rules that drop what is forwarded; an answer that has run out;
+#   9. nothing is left, and the machine's settings are as before.
 #
-# Ends NET PASS or NET FAIL. The one break: the source check taken out of the rules.
+# Ends NET PASS or NET FAIL. The breaks: the source check taken out of the rules; and who may call taken
+# out for what is relayed.
 set -euo pipefail
 exec python3 -I "$(cd "$(dirname "$0")" && pwd)/agent/net.py" "$@"

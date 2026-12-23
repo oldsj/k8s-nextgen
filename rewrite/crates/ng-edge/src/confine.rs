@@ -25,7 +25,7 @@ fn words(what: &'static str) -> impl Fn(rustix::io::Errno) -> String {
 /// Whom it asks, which is the sockets it may make beside those to the agent.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Asks {
-    /// Instances, over IPv6 streams.
+    /// Instances, over streams: IPv4 for a port that is relayed.
     Instances,
     /// Name servers, over both families, with datagrams first.
     Servers,
@@ -128,9 +128,9 @@ fn filter(asks: Asks) -> Result<BpfProgram, seccompiler::BackendError> {
     .collect();
 
     let socket = |family, kind| SeccompRule::new(vec![argument(0, Is::Eq, family)?, argument(1, Is::MaskedEq(0xf), kind)?]);
-    let mut sockets = vec![socket(libc::AF_INET6, libc::SOCK_STREAM)?, socket(libc::AF_UNIX, libc::SOCK_STREAM)?];
+    let mut sockets = vec![socket(libc::AF_INET6, libc::SOCK_STREAM)?, socket(libc::AF_INET, libc::SOCK_STREAM)?, socket(libc::AF_UNIX, libc::SOCK_STREAM)?];
     if asks == Asks::Servers {
-        sockets.extend([socket(libc::AF_INET, libc::SOCK_STREAM)?, socket(libc::AF_INET, libc::SOCK_DGRAM)?, socket(libc::AF_INET6, libc::SOCK_DGRAM)?]);
+        sockets.extend([socket(libc::AF_INET, libc::SOCK_DGRAM)?, socket(libc::AF_INET6, libc::SOCK_DGRAM)?]);
         // A datagram socket is given its port by this.
         calls.insert(libc::SYS_bind, Vec::new());
     }
@@ -176,7 +176,6 @@ mod tests {
             gone("makes a folder", std::fs::create_dir("/tmp/ng-edge-made").expect_err("made"));
             gone("starts a program", std::process::Command::new("/bin/true").spawn().expect_err("started"));
             gone("sends datagrams", UdpSocket::bind("[::1]:0").expect_err("bound"));
-            gone("dials IPv4", TcpStream::connect("127.0.0.1:9").expect_err("dialed"));
             gone("listens", TcpListener::bind("[::1]:0").expect_err("bound"));
         });
         done.join().expect("the confined thread");

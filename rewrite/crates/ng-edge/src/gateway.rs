@@ -7,6 +7,7 @@
 //!   [`signin`] says who the sender is. [`names`] takes out what the sender must not say.
 //! - [`onward`] asks an instance; the answer comes back through [`reply`], a part at a time, as
 //!   fast as the client takes it, and ends when what let the request in no longer does.
+//! - [`relay`] passes on, beside all of that, the connections to ports on IPv4 alone.
 //!
 //! HTTP/2 is for clients alone, and carries no WebSocket. Instances are asked over HTTP/1.1.
 //!
@@ -18,6 +19,7 @@
 //! - Four addresses can fill a public route: each may have 250 of its 1,000 requests at once.
 //! - Handshakes a second are not bounded, only how many connections there are and how long each
 //!   may take to shake hands.
+//! - Eight callers can fill the relay: each may have 250 of its 2,000 connections.
 
 mod door;
 mod feed;
@@ -25,6 +27,7 @@ mod head;
 mod limits;
 mod names;
 mod onward;
+mod relay;
 mod reply;
 mod signin;
 mod state;
@@ -42,6 +45,7 @@ use limits::{Place, Places, Rates, Running};
 use ng_crypto::{PublicTls, RouteCertificate, websocket_accept};
 use ng_model::Id;
 use onward::{Answered, Kept};
+use relay::Relays;
 use reply::{Down, Out, Part, Reply, say, say_later};
 use state::{Live, Now, Page, Served, Site, Table};
 use std::convert::Infallible;
@@ -81,6 +85,7 @@ pub struct Shared {
     places: Arc<Places>,
     rates: Rates,
     kept: Kept,
+    relays: Arc<Relays>,
     /// There is something new to say to the agent.
     news: Notify,
     stop: watch::Sender<bool>,
@@ -117,6 +122,7 @@ pub fn run(socket: &Path) -> Result<(), String> {
             places: Places::new(),
             rates: Rates::new(),
             kept: Kept::default(),
+            relays: Relays::new(),
             news: Notify::new(),
             stop: watch::Sender::new(false),
         });
@@ -124,6 +130,7 @@ pub fn run(socket: &Path) -> Result<(), String> {
             loop {
                 sleep(Duration::from_secs(10)).await;
                 shared.kept.sweep();
+                shared.relays.sweep();
             }
         };
         tokio::select! {

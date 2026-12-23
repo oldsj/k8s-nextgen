@@ -14,17 +14,23 @@
 //! **Marks.** A connection's mark (`ct mark`) is the number of the execution that opened it, in its
 //! low half, and of the one it was opened to, in its high half. Where two executions share an address,
 //! a packet of a connection is given the number it belongs to as its own mark, which routes it, and
-//! loses it once its way is chosen: other programs give such marks a meaning.
+//! loses it once its way is chosen: other programs give such marks a meaning. What is new is given the
+//! number of the one that receives, so that who receives and which ports are relayed change in one
+//! moment: an older execution on IPv4 alone and a newer one on IPv6 would else each miss some.
 //!
-//! **Our own sockets.** The agent, which is root, opens those that the gateway and the resolver answer
+//! **Our own sockets.** The agent, which is root, opens those that the gateway, its relay and the resolver answer
 //! on, so as senders these are root's. What they may do is answer: nothing is opened from their ports.
+//!
+//! **A port on IPv4 alone.** A new connection to one is judged as any other, and only then turned to the
+//! socket of the gateway's program, which reads from the kernel whom it was for. The caller sees the
+//! instance's address and port throughout. The look at a port has another source, and is never turned.
 //!
 //! **What stays when the table is filled again:** the sets `begun`, `open` and `asks`, which count. A
 //! release that gives a set or a chain here another type gives it another name as well; if one does
 //! not, the first try to load the table fails, and the second begins from none.
 
 use crate::forwarding::Guard;
-use crate::{Attached, GATEWAY, NODE_LINK, NetPlan, Out, POOL, POOL_LENGTH, Programs, address4, link_local, run, shown, tool};
+use crate::{Attached, GATEWAY, NODE_LINK, NetPlan, Out, POOL, POOL_LENGTH, Programs, RELAY, address4, link_local, run, shown, tool};
 use ng_nodeproto::v1::{ExecId, Fault, Reach, Tool};
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, RecvFlags, SocketFlags, SocketType, bind, netlink, recv, socket_with};
@@ -131,6 +137,9 @@ impl Sets {
         set("has", "type ifname . mark;", want.executions.iter().flat_map(halves).collect());
         set("shared", "type ipv6_addr;", want.sharing().map(|a| a.address.to_string()).collect());
 
+        let relayed = |a: &Attached| a.relayed.iter().map(|p| format!("{} . {p}", a.address)).collect::<Vec<_>>();
+        set("relayed", "type ipv6_addr . inet_service;", want.executions.iter().filter(|a| a.receives).flat_map(relayed).collect());
+
         // What an instance may reach, each of its executions may.
         let links = |of| want.executions.iter().filter(move |a| a.instance == of).map(|a| link(a.exec));
         let (mut calls, mut prefixes, mut internet, mut names) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
@@ -192,7 +201,8 @@ pub(crate) fn text(want: &NetPlan, guard: Guard, fresh: bool) -> String {
     for (name, (kind, _)) in &sets.0 {
         let _ = writeln!(all, "    set {name} {{ {kind} }}");
     }
-    all += "    map number { type ifname : mark; }\n}\nflush table inet nextgen\nflush map inet nextgen number\n";
+    all += "    map number { type ifname : mark; }\n    map receiver { type ipv6_addr : mark; }\n}\n\
+            flush table inet nextgen\nflush map inet nextgen number\nflush map inet nextgen receiver\n";
     for name in sets.0.keys() {
         let _ = writeln!(all, "flush set inet nextgen {name}");
     }
@@ -200,6 +210,10 @@ pub(crate) fn text(want: &NetPlan, guard: Guard, fresh: bool) -> String {
     if !want.executions.is_empty() {
         let numbers: Vec<_> = want.executions.iter().map(|a| format!("{} : {}", link(a.exec), a.number)).collect();
         let _ = writeln!(all, "    map number {{ type ifname : mark; elements = {{ {} }} }}", numbers.join(", "));
+    }
+    let receivers: Vec<_> = want.sharing().filter(|a| a.receives).map(|a| format!("{} : {}", a.address, a.number)).collect();
+    if !receivers.is_empty() {
+        let _ = writeln!(all, "    map receiver {{ type ipv6_addr : mark; elements = {{ {} }} }}", receivers.join(", "));
     }
     for (name, (kind, elements)) in &sets.0 {
         if !elements.is_empty() {
@@ -248,7 +262,8 @@ fn chains(want: &NetPlan, guard: Guard, most: u32) -> String {
         iifname "ngv*" ct state new ct mark set iifname map @number
         ip6 daddr @shared ct direction reply meta mark set ct mark and 0xffff
         ip6 daddr @shared ct direction original meta mark set ct mark >> 16
-        iifname != "ngv*" iifname != "lo" ip6 daddr {node} meta l4proto {{ tcp, udp }} th dport 53 counter drop
+        ct state new ip6 daddr . tcp dport != @relayed meta mark set ip6 daddr map @receiver
+        iifname != "ngv*" iifname != "lo" ip6 daddr {node} meta l4proto {{ tcp, udp }} th dport {{ 53, {RELAY} }} counter drop
         iifname != "ngv*" accept
         ip6 daddr {{ {node}, {GATEWAY}, ff02::/16 }} icmpv6 type {{ nd-neighbor-solicit, nd-neighbor-advert }} accept
         ip6 daddr {node} udp dport 53 update @asks {{ iifname limit rate over {ASKS}/second burst {ASKS_AT_ONCE} packets }} counter drop
@@ -282,12 +297,22 @@ fn chains(want: &NetPlan, guard: Guard, most: u32) -> String {
         type route hook output priority mangle; policy accept;
         ip6 daddr @shared ct direction reply meta mark set ct mark and 0xffff
         ip6 daddr @shared ct direction original ct mark and 0xffff0000 != 0 meta mark set ct mark >> 16
+        ct state new ip6 saddr {node} ip6 daddr . tcp dport != @relayed meta mark set ip6 daddr map @receiver
     }}
     chain sent {{
         type filter hook output priority filter; policy accept;
         oifname {NODE_LINK} ip6 daddr {prefix} goto refuse
         ip6 saddr {node} meta l4proto {{ tcp, udp }} th sport 53 ct direction original drop
+        ip6 saddr {node} tcp sport {RELAY} tcp flags & (syn | ack) == syn drop
         tcp sport {{ 80, 443 }} tcp flags & (syn | ack) == syn drop
+    }}
+    chain relay {{
+        type nat hook prerouting priority -100; policy accept;
+        iifname "ngv*" ip6 daddr . tcp dport @relayed dnat ip6 to [{node}]:{RELAY}
+    }}
+    chain relay_ours {{
+        type nat hook output priority -100; policy accept;
+        ip6 saddr {node} ip6 daddr . tcp dport @relayed dnat ip6 to [{node}]:{RELAY}
     }}
     chain number {{
         type filter hook postrouting priority mangle; policy accept;
@@ -304,7 +329,8 @@ fn chains(want: &NetPlan, guard: Guard, most: u32) -> String {
     )
 }
 
-/// What our own programs without privilege may connect to. Each is a user of its own.
+/// What our own programs without privilege may connect to. Each is a user of its own. It is judged by
+/// the address it asked for, so before a connection is turned to the relay.
 fn programs(want: &NetPlan, p: &Programs) -> String {
     let (gateway, resolver, first, last) = (p.gateway, p.resolver, p.fetchers.start(), p.fetchers.end());
     let set = |of: Vec<String>, before: &str, after: &str| if of.is_empty() { String::new() } else { format!("        {before} {{ {} }} {after}\n", of.join(", ")) };
@@ -314,16 +340,19 @@ fn programs(want: &NetPlan, p: &Programs) -> String {
         set(four, &format!("{who} meta l4proto {{ tcp, udp }} ip daddr . th dport"), "accept") + &set(six, &format!("{who} meta l4proto {{ tcp, udp }} ip6 daddr . th dport"), "accept")
     };
     let routes = set(p.routes.iter().map(|(a, port)| format!("{a} . {port}")).collect(), &format!("meta skuid {gateway} ip6 daddr . tcp dport"), "accept");
+    // What the relay closes is forgotten as soon as what its caller closes.
+    let relayed = want.executions.iter().flat_map(|a| a.relayed.iter().map(|port| format!("{} . {port}", address4(a.number)))).collect();
+    let relayed = set(relayed, &format!("meta skuid {gateway} ip daddr . tcp dport"), "ct timeout set \"ended\" accept");
     format!(
         r#"    chain ours {{
         ct state established,related accept
-{routes}{of_all}        meta skuid {{ {gateway}, {resolver} }} goto refuse
+{routes}{relayed}{of_all}        meta skuid {{ {gateway}, {resolver} }} goto refuse
         fib daddr type local goto refuse
         ip6 daddr {{ {prefix}, fe80::/10 }} goto refuse
         ip daddr {{ {never}, {POOL}/{POOL_LENGTH} }} goto refuse
     }}
-    chain programs {{
-        type filter hook output priority filter; policy accept;
+    chain users {{
+        type filter hook output priority -110; policy accept;
         meta skuid {{ {gateway}, {resolver}, {first}-{last} }} goto ours
     }}
 "#,

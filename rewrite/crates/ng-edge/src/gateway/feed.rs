@@ -5,7 +5,8 @@
 //! had, asks for the socket again each second, and changes at the first `Act` of the new
 //! connection. That one it can make of nothing old: a connection starts from nothing.
 
-use super::Shared;
+use super::relay::Taking;
+use super::{Shared, relay};
 use super::state::Wanted;
 use crate::agent::receive;
 use ng_model::Id;
@@ -44,10 +45,10 @@ struct Sockets(HashMap<Id, Result<Listening, String>>);
 
 /// Never returns: it is dropped when the gateway stops, and its sockets with it.
 pub async fn feed(shared: Arc<Shared>, path: &Path) {
-    let (mut sockets, mut last) = (Sockets::default(), String::new());
+    let (mut sockets, mut relay, mut last) = (Sockets::default(), None, String::new());
     loop {
         let why = match UnixStream::connect(path).await {
-            Ok(agent) => talk(&shared, &agent, &mut sockets).await,
+            Ok(agent) => talk(&shared, &agent, &mut sockets, &mut relay).await,
             Err(e) => e.to_string(),
         };
         if why != last {
@@ -59,15 +60,15 @@ pub async fn feed(shared: Arc<Shared>, path: &Path) {
 }
 
 /// Follows one connection until it ends, and says why it did.
-async fn talk(shared: &Arc<Shared>, agent: &UnixStream, sockets: &mut Sockets) -> String {
+async fn talk(shared: &Arc<Shared>, agent: &UnixStream, sockets: &mut Sockets, relay: &mut Option<Taking>) -> String {
     let mut decoder = Decoder::new(MAX_FRAME);
     let mut wanted = Wanted::default();
     let (mut came, mut given) = (Vec::new(), HashMap::new());
     // What was last said, and what of it is still to be written.
-    let (mut acted, mut said, mut left) = (false, Vec::new(), 0);
+    let (mut told, mut said, mut left) = (false, Vec::new(), 0);
     loop {
-        if acted && left == 0 {
-            match encode(&say(shared, &wanted, sockets)) {
+        if told && left == 0 {
+            match encode(&say(shared, &wanted, sockets, relay.is_some())) {
                 Ok(now) if now != said => (left, said) = (now.len(), now),
                 Ok(_) => {}
                 Err(e) => return format!("could not say how it is: {e}"),
@@ -100,6 +101,17 @@ async fn talk(shared: &Arc<Shared>, agent: &UnixStream, sockets: &mut Sockets) -
                         }
                         wanted.put(EdgeItem::Gateway(g));
                     }
+                    Ok(ToEdge::Relays(all)) => {
+                        shared.relays.put(all);
+                        // Of the socket the agent had already, another copy.
+                        for fd in fds {
+                            match relay::take(shared, fd) {
+                                Ok(new) => *relay = Some(new),
+                                Err(e) => return format!("the relay's listening socket: {e}"),
+                            }
+                        }
+                        told = true;
+                    }
                     Ok(_) if !fds.is_empty() => return "descriptors came with a message that has none".into(),
                     Ok(ToEdge::Put(item)) => wanted.put(item),
                     Ok(ToEdge::Drop(id)) => {
@@ -111,7 +123,7 @@ async fn talk(shared: &Arc<Shared>, agent: &UnixStream, sockets: &mut Sockets) -
                     Ok(ToEdge::Act) => {
                         shared.now.act(&wanted);
                         sockets.act(shared, &wanted, &mut given);
-                        acted = true;
+                        told = true;
                     }
                     Ok(ToEdge::Ready(ids)) => shared.now.answers(ids),
                     Err(e) => return e.to_string(),
@@ -121,7 +133,7 @@ async fn talk(shared: &Arc<Shared>, agent: &UnixStream, sockets: &mut Sockets) -
     }
 }
 
-fn say(shared: &Shared, wanted: &Wanted, sockets: &Sockets) -> FromEdge {
+fn say(shared: &Shared, wanted: &Wanted, sockets: &Sockets, relays: bool) -> FromEdge {
     let phase = |g: &Gateway| match sockets.0.get(&g.id) {
         Some(Ok(_)) => GatewayPhase::Serving,
         Some(Err(why)) => GatewayPhase::Failed(Fault::internal(why)),
@@ -131,7 +143,7 @@ fn say(shared: &Shared, wanted: &Wanted, sockets: &Sockets) -> FromEdge {
     let table = shared.now.table();
     let mut signed_out: Vec<Id> = table.live.values().filter(|l| *l.fate.over.borrow()).map(|l| l.item.id).collect();
     signed_out.sort();
-    FromEdge { gateways, signed_out }
+    FromEdge { gateways, signed_out, relays }
 }
 
 impl Sockets {

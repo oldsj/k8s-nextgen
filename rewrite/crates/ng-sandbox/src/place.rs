@@ -1,8 +1,8 @@
 //! Where one execution is on the machine, and what can be read there.
 
 use crate::group;
-use crate::{Dirs, EndRecord, Execution, Found, Limits, Machine, Started, UserRange, hex};
-use ng_model::Hash;
+use crate::{Aside, Dirs, EndRecord, Execution, Found, Limits, Machine, Started, UserRange, hex};
+use ng_model::{Hash, Id};
 use ng_nodeproto::v1::{ExecId, Exit, Instance, OutputFrom};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{CWD, FlockOperation, Mode, OFlags, ResolveFlags, flock, openat2};
@@ -57,6 +57,22 @@ impl Record {
         let record: Record = serde_json::from_slice(text).map_err(|e| e.to_string())?;
         let range = UserRange::at(record.slot).ok_or("it has no such user range")?;
         Ok((record, range))
+    }
+
+    /// Whose execution it is and its range, from a record of any form that has them as this one does.
+    fn whose(text: &[u8]) -> Option<(Id, u64, UserRange)> {
+        #[derive(Deserialize)]
+        struct Whose {
+            asked: Asked,
+            slot: u32,
+        }
+        #[derive(Deserialize)]
+        struct Asked {
+            id: Id,
+            generation: u64,
+        }
+        let Whose { asked, slot } = serde_json::from_slice(text).ok()?;
+        Some((asked.id, asked.generation, UserRange::at(slot)?))
     }
 }
 
@@ -232,17 +248,21 @@ impl Place {
         self.folder.parent().map_or(Ok(()), sync)
     }
 
-    /// Removes the folder: from the first step on, it is no execution any more.
+    /// Removes the folder: from the first step on, it is no execution any more. What cannot be
+    /// removed after that goes when an agent starts.
     pub fn remove(&self) -> io::Result<()> {
         fs::rename(&self.folder, self.part())?;
         self.folder.parent().map_or(Ok(()), sync)?;
-        fs::remove_dir_all(self.part())
+        let _ = fs::remove_dir_all(self.part());
+        Ok(())
     }
 
     /// Both cgroups, new.
     pub fn make_cgroups(&self, limits: &Limits) -> io::Result<()> {
         group::make_slice()?;
         fs::create_dir(self.own_cgroup())?;
+        // `runsc run` is in it, and holds the spec with its secrets.
+        fs::write(self.own_cgroup().join("memory.swap.max"), "0")?;
         group::make(&self.group(), limits.memory, limits.processes, limits.cpu)
     }
 
@@ -324,7 +344,10 @@ impl Place {
     }
 
     /// Ends it, its supervisor too, and removes all there is of it.
-    fn end_unread(&self) -> io::Result<()> {
+    pub fn discard(&self) -> io::Result<()> {
+        if let Ok(false) = fs::exists(&self.folder) {
+            return Ok(());
+        }
         self.clean()?;
         self.remove()
     }
@@ -401,6 +424,25 @@ impl Place {
     }
 }
 
+/// What this place holds, for an agent that starts. None: it never ran. An error: nobody could watch
+/// over it.
+fn look(id: ExecId, at: &Place, text: &[u8], life: &Life, boot: &str) -> Result<Option<Found>, String> {
+    let running = if let Life::Supervised(started) = life { Some(started.clone()) } else { None };
+    let (record, range) = Record::read(text)?;
+    let ran = running.is_some() || record.boot != boot || at.folder.join("begun").exists();
+    let started = running.is_some() || !matches!(at.over().map_err(|e| e.to_string())?, Over::NotStarted { .. });
+    Ok((ran && started).then(|| Found {
+        id,
+        asked: record.asked,
+        range,
+        image: record.image,
+        stop_signal: record.stop_signal,
+        was_ready: at.folder.join("ready").exists(),
+        let_go: at.folder.join("let-go").exists(),
+        running,
+    }))
+}
+
 pub(crate) fn found(d: &Dirs) -> io::Result<Machine> {
     let boot = boot()?;
     let mut all = Machine::default();
@@ -408,43 +450,39 @@ pub(crate) fn found(d: &Dirs) -> io::Result<Machine> {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.ends_with(PART) {
-            fs::remove_dir_all(entry.path())?;
+            if let Err(e) = fs::remove_dir_all(entry.path()) {
+                all.strange.push((name, e.to_string()));
+            }
             continue;
         }
-        let id = ExecId(serde_json::from_value(serde_json::Value::String(name))?);
+        let Ok(id) = serde_json::from_value(serde_json::Value::String(name.clone())).map(ExecId) else {
+            all.strange.push((name, "it is not named as an execution is".to_owned()));
+            continue;
+        };
         let at = Place::of(id, d);
-        let text = fs::read(at.folder.join("record"))?;
+        let text = fs::read(at.folder.join("record")).map_err(|e| format!("its record: {e}"));
         // The supervisor of an agent that was killed may be on its way. It finds the lock held here,
         // or the folder gone, and starts nothing.
-        let (running, _held) = match at.life()? {
-            Life::Supervised(started) => (Some(started), None),
-            Life::Over(lock) => (None, Some(lock)),
+        let life = at.life().map_err(|e| format!("its lock: {e}"));
+        let why = match (&text, &life) {
+            (Ok(text), Ok(life)) => match look(id, &at, text, life, &boot) {
+                Ok(Some(found)) => {
+                    all.executions.push(found);
+                    continue;
+                }
+                Ok(None) => None,
+                Err(why) => Some(why),
+            },
+            (Err(why), _) | (_, Err(why)) => Some(why.clone()),
         };
-        let (record, range) = match Record::read(&text) {
-            Ok(read) => read,
-            Err(why) => {
-                at.end_unread()?;
-                all.unread.push((id, why));
-                continue;
+        match (at.discard(), why) {
+            (Ok(()), None) => {}
+            (Ok(()), Some(why)) => all.unread.push((id, why)),
+            (Err(e), why) => {
+                let why = why.map_or_else(|| e.to_string(), |why| format!("{why}; {e}"));
+                all.aside.push(Aside { id, of: text.ok().and_then(|t| Record::whose(&t)), why });
             }
-        };
-        let ran = running.is_some() || record.boot != boot || at.folder.join("begun").exists();
-        let started = running.is_some() || !matches!(at.over()?, Over::NotStarted { .. });
-        if !ran || !started {
-            at.clean()?;
-            at.remove()?;
-            continue;
         }
-        all.executions.push(Found {
-            id,
-            asked: record.asked,
-            range,
-            image: record.image,
-            stop_signal: record.stop_signal,
-            was_ready: at.folder.join("ready").exists(),
-            let_go: at.folder.join("let-go").exists(),
-            running,
-        });
     }
     all.executions.sort_by_key(|f| f.id);
     Ok(all)

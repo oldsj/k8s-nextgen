@@ -53,16 +53,8 @@ pub fn build(order: &ToFetch) -> Result<Built, Fault> {
         .collect::<Result<Vec<_>, _>>()?;
 
     let (tree, merged) = merge(&blobs, &config)?;
-    let whole = merged.content + merged.rest;
-    if whole > order.most {
-        let detail = format!(
-            "the image file may take {whole} bytes; the most is {}",
-            order.most
-        );
-        return Err(form(ImageForm::Size, &detail));
-    }
     // `mkfs.erofs` keeps every file's bytes beside the image until it is done.
-    room(whole + merged.content)?;
+    room(merged.content + merged.rest + merged.content, order.most)?;
 
     let made = make(&tree, &merged, &blobs, &config, manifest.hash)
         .and_then(|a| user::find(&config.user, &a.passwd, &a.group));
@@ -305,7 +297,7 @@ fn make(
                 ));
             }
             // It says only that it failed when the disk is full, which another may have filled.
-            room(1 << 20)?;
+            room(1 << 20, u64::MAX)?;
             let exit = status
                 .code()
                 .or(status.signal().map(|s| 128 + s))

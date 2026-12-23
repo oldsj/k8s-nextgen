@@ -31,8 +31,8 @@ mod place;
 mod spec;
 
 use ng_model::Id;
-use ng_nodeproto::bounded::{Secret, UpTo};
-use ng_nodeproto::v1::{ExecId, Exit, Fault, Instance, MAX_USER, OutputFrom, Reason, SecretField, Tool, User, Variable};
+use ng_nodeproto::bounded::{Detail, Secret, UpTo};
+use ng_nodeproto::v1::{ExecId, Exit, Fault, Instance, MAX_USER, OutputFrom, Reason, Room, SecretField, Tool, User, Variable};
 use place::{Life, Over, Place};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::collections::BTreeSet;
@@ -43,10 +43,13 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt, PermissionsExt, chown, fchown};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 /// How long a start may take before it is given up.
 const START_WITHIN: Duration = Duration::from_secs(60);
+/// The seconds a tool has. `timeout` ends it then, also when the agent that started it is gone.
+const TOOL_WITHIN: &str = "60";
 /// How long what is told to end at once has for it, before the kernel ends it.
 const KILL_WITHIN: Duration = Duration::from_secs(5);
 /// The part of an execution's own filesystem past its overlay: an eighth, so that the
@@ -57,6 +60,9 @@ const BESIDE_OVERLAY: u64 = 8;
 const LEAST_BESIDE: u64 = 2 << 20;
 /// A block of it: what a small file takes.
 const BLOCK: u64 = 4096;
+/// One part in so many of the state's disk stays free: neither an image nor an execution takes it. On
+/// a full disk no end can be written down, and a server beside the agent halts.
+const FLOOR: u64 = 20;
 /// The most that all secrets and `runsc`'s states on a node may take of its memory.
 const PRIVATE: &str = "256m";
 
@@ -77,6 +83,37 @@ impl Dirs {
     /// has to fit in 107 bytes.
     pub fn private(&self) -> PathBuf {
         self.run.join("s")
+    }
+
+    /// The images. Only root enters: one instance's image is nothing to another's fetcher.
+    pub fn images(&self) -> PathBuf {
+        self.state.join("images")
+    }
+}
+
+/// The room on a disk.
+#[derive(Clone, Copy, Debug)]
+pub struct Disk {
+    pub free: u64,
+    /// What of it stays free ([`FLOOR`]).
+    pub floor: u64,
+    /// Whether it can hold so few more files that none may be made. Not every filesystem has a limit.
+    no_files: bool,
+}
+
+impl Disk {
+    pub fn of(folder: &Path) -> std::io::Result<Disk> {
+        let s = rustix::fs::statvfs(folder)?;
+        Ok(Disk { free: s.f_bavail * s.f_frsize, floor: s.f_blocks * s.f_frsize / FLOOR, no_files: s.f_favail < s.f_files / FLOOR })
+    }
+
+    /// Whether so much can be taken, and why not.
+    pub fn has(self, need: u64) -> Result<(), Fault> {
+        if need.saturating_add(self.floor) <= self.free && !self.no_files {
+            return Ok(());
+        }
+        let detail = Detail::new(if self.no_files { "it can hold few more files" } else { "a twentieth of it stays free" });
+        Err(Fault { reason: Reason::NoRoom { of: Room::Disk, need, free: self.free.saturating_sub(self.floor) }, detail: Some(detail) })
     }
 }
 
@@ -250,8 +287,10 @@ fn failed(what: &str, e: &dyn std::fmt::Display) -> Fault {
 }
 
 /// Runs a tool to its end. What it said goes with a failure. It reads nothing: its input is the lock.
-fn run(tool: Tool, command: &mut Command, lock: &File) -> Result<(), Fault> {
-    let out = lock.try_clone().and_then(|l| command.stdin(l).output()).map_err(|e| failed(&format!("{:?}", command.get_program()), &e))?;
+fn run(tool: Tool, name: &str, add: impl FnOnce(&mut Command) -> &mut Command, lock: &File) -> Result<(), Fault> {
+    let mut command = Command::new("timeout");
+    let command = add(command.args(["-s", "KILL", TOOL_WITHIN, name]));
+    let out = lock.try_clone().and_then(|l| command.stdin(l).output()).map_err(|e| failed(name, &e))?;
     if out.status.success() {
         return Ok(());
     }
@@ -260,10 +299,11 @@ fn run(tool: Tool, command: &mut Command, lock: &File) -> Result<(), Fault> {
 }
 
 fn tool_failed(tool: Tool, exit: i32, said: &str) -> Fault {
-    Fault { reason: Reason::Tool { tool, exit }, detail: Some(ng_nodeproto::bounded::Detail::new(said.trim())) }
+    Fault { reason: Reason::Tool { tool, exit }, detail: Some(Detail::new(said.trim())) }
 }
 
-/// Starts it, or finds it started. A failure leaves nothing: the next try is another execution.
+/// Starts it, or finds it started. The next try after a failure is another execution. Something of this
+/// one may be left until [`discard`] has succeeded, and it has its user range until then.
 ///
 /// `lock` is the agent's. Every tool that changes the machine holds it as long as it runs, and an
 /// agent that starts waits for it: so none of an agent that was killed acts beside the next one.
@@ -280,9 +320,16 @@ pub fn start(e: &Execution, d: &Dirs, lock: &File) -> Result<Started, Fault> {
     at.make(e).map_err(|e| failed("making an execution's folder", &e))?;
     let started = prepare(e, &at, lock).and_then(|()| supervise(&at));
     if started.is_err() {
-        at.clean().and_then(|()| at.remove()).map_err(|e| failed("removing what a start left", &e))?;
+        // The caller hears why it did not start. If this fails, `discard` says so.
+        let _ = at.clean().and_then(|()| at.remove());
     }
     started
+}
+
+/// Ends all there may be of an execution that did not start or cannot be read, its supervisor too,
+/// and removes it with its record. Safe to repeat until it succeeds: then nothing of it is left.
+pub fn discard(id: ExecId, d: &Dirs) -> Result<(), Fault> {
+    Place::of(id, d).discard().map_err(|e| failed("removing an execution", &e))
 }
 
 /// Whether what is asked for can be put in place at all.
@@ -330,9 +377,9 @@ fn prepare(e: &Execution, at: &Place, lock: &File) -> Result<(), Fault> {
     let beside = (e.limits.overlay / BESIDE_OVERLAY).max(LEAST_BESIDE);
     reserve(&disk, e.limits.overlay + beside + files)?;
     // `nodiscard`: it would give the blocks just taken back to the node's disk.
-    run(Tool::MkfsExt4, Command::new("mkfs.ext4").args(["-q", "-F", "-m0", "-E", "nodiscard", "-O", "^has_journal"]).arg(&disk), lock)?;
+    run(Tool::MkfsExt4, "mkfs.ext4", |c| c.args(["-q", "-F", "-m0", "-E", "nodiscard", "-O", "^has_journal"]).arg(&disk), lock)?;
     fs::create_dir(at.own()).map_err(io("its filesystem's folder"))?;
-    run(Tool::Mount, Command::new("mount").args(["-o", "loop,nosuid,nodev"]).arg(&disk).arg(at.own()), lock)?;
+    run(Tool::Mount, "mount", |c| c.args(["-o", "loop,nosuid,nodev"]).arg(&disk).arg(at.own()), lock)?;
     fs::create_dir(at.root()).and_then(|()| fs::create_dir(at.files())).map_err(io("its folders"))?;
     fs::DirBuilder::new().recursive(true).mode(0o700).create(&at.bundle).map_err(io("its folder in memory"))?;
 
@@ -384,15 +431,18 @@ fn put(to: &Path, bytes: &[u8], (uid, gid): (u32, u32), mode: u32) -> std::io::R
 
 /// A file whose blocks are taken now, so that the node's disk cannot run out beneath an instance.
 fn reserve(path: &Path, bytes: u64) -> Result<(), Fault> {
-    let made = File::create_new(path)
-        .and_then(|f| rustix::fs::fallocate(&f, rustix::fs::FallocateFlags::empty(), 0, bytes).map_err(Into::into));
-    match made {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::StorageFull => {
-            let free = path.parent().and_then(|p| rustix::fs::statvfs(p).ok()).map_or(0, |s| s.f_bavail * s.f_frsize);
-            Err(Fault { reason: Reason::NoRoom { of: ng_nodeproto::v1::Room::Disk, need: bytes, free }, detail: None })
-        }
-        Err(e) => Err(failed("reserving its disk", &e)),
+    // One at a time: two that look at once would both find room for one.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let io = |e: std::io::Error| failed("reserving its disk", &e);
+    let folder = path.parent().ok_or_else(|| Fault::internal("a disk in no folder"))?;
+    let disk = Disk::of(folder).map_err(io)?;
+    disk.has(bytes)?;
+    let file = File::create_new(path).map_err(io)?;
+    match rustix::fs::fallocate(&file, rustix::fs::FallocateFlags::empty(), 0, bytes) {
+        // Something else has taken the room meanwhile.
+        Err(rustix::io::Errno::NOSPC) => Disk { free: 0, ..disk }.has(bytes),
+        done => done.map_err(|e| io(e.into())),
     }
 }
 
@@ -464,6 +514,11 @@ pub fn kill(id: ExecId, d: &Dirs) -> Result<(), Fault> {
         return Ok(());
     }
     at.kill_all();
+    if at.gone_within(supervisor, KILL_WITHIN) {
+        return Ok(());
+    }
+    // The supervisor itself does not get to its end: it may wait for a `runsc delete`.
+    at.kill_left();
     if at.gone_within(supervisor, KILL_WITHIN) { Ok(()) } else { Err(Fault::internal("its supervisor does not end")) }
 }
 
@@ -567,10 +622,24 @@ pub struct Machine {
     pub executions: Vec<Found>,
     /// Those whose record this release cannot read, with why. They were ended, and are gone.
     pub unread: Vec<(ExecId, String)>,
+    pub aside: Vec<Aside>,
+    /// Names in the folder of executions that are none, with why they are still there.
+    pub strange: Vec<(String, String)>,
+}
+
+/// An execution that can be neither gone on with nor removed yet: something of it may still run.
+/// [`discard`] removes it once that is possible.
+#[derive(Clone, Debug)]
+pub struct Aside {
+    pub id: ExecId,
+    /// Its instance, its generation and its range. None: its record does not say, so it may be any
+    /// instance's, with any range.
+    pub of: Option<(Id, u64, UserRange)>,
+    pub why: String,
 }
 
 /// Every execution of this machine: what an agent that starts goes on from. What never ran, or was
-/// half removed, is not one, and goes here.
+/// half removed, is not one, and goes here. One that fails keeps none of the others from being found.
 pub fn found(d: &Dirs) -> Result<Machine, Fault> {
     place::found(d).map_err(|e| failed("finding this machine's executions", &e))
 }
@@ -578,7 +647,7 @@ pub fn found(d: &Dirs) -> Result<Machine, Fault> {
 /// Makes the folders that hold secrets and records, which only root enters, and mounts the one in
 /// memory.
 pub fn make_folders(d: &Dirs) -> Result<(), Fault> {
-    for folder in [&d.state, &d.run, &d.private(), &d.state.join(place::EXECUTIONS), &d.state.join(output::KEPT)] {
+    for folder in [&d.state, &d.run, &d.private(), &d.images(), &d.state.join(place::EXECUTIONS), &d.state.join(output::KEPT)] {
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)

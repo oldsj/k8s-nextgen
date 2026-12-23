@@ -297,7 +297,7 @@ impl Link {
             match item {
                 Item::Instance(i) => {
                     if !self.workers.contains_key(&i.id) {
-                        match worker::start(i.id, Arc::clone(&self.node), Arc::clone(&self.stores), Vec::new()) {
+                        match worker::start(i.id, Arc::clone(&self.node), Arc::clone(&self.stores), Vec::new(), Vec::new()) {
                             Ok(w) => {
                                 self.workers.insert(i.id, w);
                             }

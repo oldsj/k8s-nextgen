@@ -95,7 +95,7 @@ def hostile_layers():
     yield "a sparse map of 200,000 pieces", [end(pax_sparse(b"s", 1 << 30, [(i, 1) for i in range(200_000)], b"", b"1.0"))], "Layer"
     yield "a sparse map with a line of 1 MiB", [end(raw_sparse(1 << 20) + b"1" * (1 << 20))], "Layer"
     yield "a sparse file of 1 TiB", [end(gnu_sparse(b"s", 1 << 40, [(0, 512)], bytes(512)))], "Size"
-    yield "200 sparse files of 2 GiB", [end(*[pax_sparse(b"s%d" % i, (1 << 31) - 1, [], b"", b"0.1") for i in range(200)])], "Size"
+    yield "200 sparse files of 2 GiB", [end(*[pax_sparse(b"s%d" % i, (1 << 31) - 1, [], b"", b"0.1") for i in range(200)])], "NoRoom"
     yield "a file whose bytes hold an entry", [end(pax_sparse(b"big", big, [(512, len(smuggled))], smuggled, b"1.0"))], "Size"
     yield "500,001 entries", [end(*[raw(b"%d/%d" % (i % 100, i)) for i in range(500_001)])], "Size"
     yield "40,001 names in one folder", [end(*[raw(b"%d" % i) for i in range(40_001)])], "Size"

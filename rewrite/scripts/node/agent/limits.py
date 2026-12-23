@@ -1,5 +1,5 @@
 """See ../limits.sh."""
-import glob, os, subprocess, sys, threading, time
+import glob, hashlib, os, subprocess, sys, threading, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from node import MB, PRIVATE, SLICE, STATE, W, Checks, Node, busybox_image, machine, read, run  # noqa: E402
@@ -57,7 +57,7 @@ def inside(execution, script):
 
 
 def free():
-    s = os.statvfs(W)
+    s = os.statvfs(STATE)
     return s.f_bavail * s.f_frsize // MB
 
 
@@ -65,7 +65,7 @@ def main():
     if len(sys.argv) != 2:
         sys.exit("usage: limits.sh BIN")
     ok = Checks("LIMITS")
-    node = Node(sys.argv[1], RUNSC)
+    node = Node(sys.argv[1], RUNSC, disk=1024)
     print(f"limits: {machine()}, {run(RUNSC, '--version').stdout.splitlines()[0]}")
     image = busybox_image(node)
 
@@ -157,6 +157,64 @@ def main():
     start("busy", "for i in $(seq 64); do (while :; do :; done) & done; wait", memory=128 * MB)
     time.sleep(5)
     neighbor.since(ok, "every CPU")
+
+    print("8. the node's own disk, of 1 GiB: a twentieth stays free")
+    node.drop("busy", "one")
+    node.set()
+    node.until("they stay", lambda: len(node.report["executions"]) == 1, 30)
+    full = os.statvfs(STATE)
+    floor, before = full.f_blocks * full.f_frsize // MB // 20, free()
+    no_room = lambda name: next(iter(f["reason"].items()))[1] if (f := node.failure(name)) and "NoRoom" in f["reason"] else None
+    # An eighth is beside what the application may write.
+    node.put("too much", image, ["/bin/sh", "-c", "exec sleep 1000000"], root_bytes=(before - floor // 2) * MB * 8 // 9)
+    node.set()
+    node.until("neither", lambda: node.ready("too much") or node.failure("too much"))
+    ok.is_so("an instance that would leave less does not start", no_room("too much") and free() >= before - 1, (node.failure("too much"), free(), before))
+    node.put("too much", image, ["/bin/sh", "-c", "exec sleep 1000000"], root_bytes=(before - floor * 2) * MB * 8 // 9)
+    node.set()
+    node.until("one that leaves enough does not start", lambda: node.ready("too much"))
+    ok.is_so(f"one that leaves {free()} MiB does", free() >= floor, free())
+    node.drop("too much")
+    node.set()
+    node.until("it stays", lambda: len(node.report["executions"]) == 1, 30)
+    for what, takes in (("bytes", "os.posix_fallocate(f, 0, 4 << 20)"), ("files", "os.close(f)")):
+        node.program("ng-fetch", f"""#!/usr/bin/python3 -I
+import itertools, os, time
+for n in itertools.count():
+    try:
+        f = os.open(str(n), os.O_CREAT | os.O_WRONLY)
+        {takes}
+    except OSError:
+        time.sleep(0.01)
+""")
+        node.put(what, hashlib.sha256(what.encode()).hexdigest(), [])
+        node.set()
+        since, short, least = time.monotonic(), 0, 1.0
+        while not node.failure(what) and time.monotonic() - since < 20:
+            s = os.statvfs(STATE)
+            part = min(s.f_bavail / s.f_blocks, s.f_favail / s.f_files)
+            short, least = short + (part < 0.05) * 0.005, min(least, part)
+            time.sleep(0.005)
+        node.drop(what)
+        node.set()
+        ok.is_so(f"a taken ng-fetch that takes {what} without end is ended: {least:.1%} was left at the least, and under a twentieth for {short:.2f} s", no_room(what) and short < 2, node.failure(what))
+        node.until("what it took is not given back", lambda: free() >= before - 1, 20)
+    # What an image needs is the word of whoever made it.
+    spare = f"{STATE}/images/{busybox_image(node, stop_signal=9)}.erofs"
+    for what, need, stays in (("more than there can be", 1 << 60, True), ("what there is without it", (free() - 2 * floor + 2) * MB, False)):
+        answer = '{"Failed":{"reason":{"NoRoom":{"of":"Disk","need":%d,"free":0}},"detail":null}}' % need
+        node.program("ng-fetch", f'''#!/usr/bin/python3 -I
+import os, sys
+sys.stdin.buffer.read()
+os.write(1, len({answer!r}).to_bytes(4, "big") + {answer!r}.encode())
+''')
+        node.put(what, hashlib.sha256(what.encode()).hexdigest(), [])
+        node.set()
+        fault = node.until("no answer of it", lambda: node.failure(what))
+        node.drop(what)
+        node.set()
+        ok.is_so(f"an unused image {'stays' if stays else 'goes'} for one that needs {what}", "NoRoom" in fault["reason"] and os.path.exists(spare) == stays, (fault, os.listdir(STATE + "/images")))
+    neighbor.since(ok, "the node's disk")
 
     neighbor.over = True
     neighbor.thread.join()

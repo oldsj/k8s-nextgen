@@ -89,6 +89,8 @@ pub struct NetState {
 }
 
 const NAMESPACES: &str = "/run/netns";
+/// The seconds a tool has. `timeout` ends it then, also when the agent that started it is gone.
+const TOOL_WITHIN: &str = "60";
 /// How often [`apply`] tries, and how long it waits between.
 const PASSES: u32 = 5;
 const BETWEEN: std::time::Duration = std::time::Duration::from_millis(50);
@@ -160,12 +162,19 @@ fn run(tool: Tool, command: &mut Command, orders: &str, lock: &File) -> Result<(
     Err(Fault { reason: Reason::Tool { tool, exit: out.status.code().unwrap_or(-1) }, detail })
 }
 
+/// A tool that cannot hang: one that does would hold up every change of the network.
+fn tool(name: &str) -> Command {
+    let mut command = Command::new("timeout");
+    command.args(["-s", "KILL", TOOL_WITHIN, name]);
+    command
+}
+
 /// `ip`'s orders, one a line, here or inside a namespace.
 fn ip(inside: Option<&str>, orders: &str, lock: &File) -> Result<(), Fault> {
     if orders.is_empty() {
         return Ok(());
     }
-    let mut command = Command::new("ip");
+    let mut command = tool("ip");
     if let Some(namespace) = inside {
         command.args(["-n", namespace]);
     }
@@ -247,12 +256,12 @@ fn pass(want: &NetPlan, lock: &File) -> Result<NetState, Fault> {
             orders += &format!("link del {NODE_LINK}\n");
         }
         ip(None, &orders, lock)?;
-        run(Tool::Nft, Command::new("nft").args(["-f", "-"]), NO_RULES, lock)?;
+        run(Tool::Nft, tool("nft").args(["-f", "-"]), NO_RULES, lock)?;
         return Ok(NetState { netns: BTreeMap::new() });
     }
 
     // The rules before the first link they are for.
-    run(Tool::Nft, Command::new("nft").args(["-f", "-"]), RULES, lock)?;
+    run(Tool::Nft, tool("nft").args(["-f", "-"]), RULES, lock)?;
     if !has_address {
         orders += &format!("link add {NODE_LINK} type dummy\n");
     }

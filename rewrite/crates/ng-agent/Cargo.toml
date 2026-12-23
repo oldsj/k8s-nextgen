@@ -16,7 +16,7 @@ ng-crypto.workspace = true
 ng-sandbox.workspace = true
 ng-nodenet.workspace = true
 ng-volume.workspace = true
-rustix = { workspace = true, features = ["event", "fs", "net", "process", "system", "thread"] }
+rustix = { workspace = true, features = ["event", "fs", "mount", "net", "process", "system", "thread"] }
 serde.workspace = true
 serde_json.workspace = true
 

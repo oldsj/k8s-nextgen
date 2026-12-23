@@ -175,8 +175,7 @@ def main():
     ok.equal("as root", attempts(one, 0, tries), "done")
     ok.equal("as user 1000", attempts(one, 1000, tries + not_root), "done")
     try:
-        listener.accept()
-        ok.is_so("no connection came to the node", False)
+        ok.is_so("no connection came to the node", False, listener.accept()[1])
     except TimeoutError:
         ok.is_so("no connection came to the node", True)
 
@@ -279,14 +278,16 @@ def main():
     asked, other = secrets.token_hex(32), secrets.token_hex(32)
     with open(W + "/other", "w") as f:
         f.write(f"{other} {page_of_it}")
-    open(W + "/said", "w").close()
+    os.mkfifo(W + "/said")
     os.chmod(W + "/said", 0o666)
-    shutil.copy(HERE + "/taken_fetch.py", PROGRAMS + "/ng-fetch")
-    os.chmod(PROGRAMS + "/ng-fetch", 0o755)
+    pipe = os.open(W + "/said", os.O_RDWR | os.O_NONBLOCK)
+    os.mkdir(W + "/anyone")
+    os.chmod(W + "/anyone", 0o1777)
+    node.program("ng-fetch", read(HERE + "/taken_fetch.py"))
     node.put("of a taken fetch", asked, page, ports=[8080])
     node.set()
     node.until("what a taken ng-fetch made of its own image does not run", lambda: node.ready("of a taken fetch"))
-    said = [json.loads(l) for l in open(W + "/said")]
+    said = [json.loads(l) for l in os.read(pipe, 1 << 20).splitlines()]
     for s in (x for x in said if "uid" in x):
         ok.is_so(f"{s['step']}: a user of its own, no group, no capability, no way to gain one, no core file",
                  len(set(s["uid"])) == 1 and FIRST_USER - 100 <= int(s["uid"][0]) < FIRST_USER and not s["groups"] and {int(c, 16) for c in s["caps"]} == {0}
@@ -295,13 +296,38 @@ def main():
                  and s["path"] == PROGRAMS and s["environment"] in (["LC_CTYPE", "PATH"], ["PATH"]) and not any(STATE in f or RUN in f for f in s["fds"]), s)
     ok.equal("build has no network but a loopback of its own", next(s["links"] for s in said if s["step"] == "build" and "links" in s), ["lo"])
     ok.equal("got", [f"{x['step']}: {x['got']}" for x in said if "got" in x], [])
+    ok.equal("shared memory that stays after it", [l for l in read("/proc/sysvipc/shm").splitlines()[1:] if FIRST_USER - 100 <= int(l.split()[7]) < FIRST_USER], [])
+    modes = {f: oct(os.stat(f"{STATE}/images{f}").st_mode & 0o777) for f in ("", f"/{asked}.erofs", f"/{asked}.json")}
+    ok.equal("only root reads the images and what they are", list(modes.values()), ["0o700", "0o400", "0o600"])
     ok.is_so("it made nothing of the image it named", not glob.glob(f"{STATE}/images/{other}*") and os.path.exists(f"{STATE}/images/{asked}.erofs"), os.listdir(STATE + "/images"))
-    ok.equal("nothing of it stays", glob.glob(SLICE + "/fetch-*") + glob.glob(STATE + "/images/part-*"), [])
+    parts = lambda: glob.glob(SLICE + "/fetch-*") + glob.glob(STATE + "/images/part-*")
+    ok.equal("nothing of it stays", parts(), [])
+    # More folders, one in the other, than a process may have files open.
+    deep = "#!/usr/bin/python3 -I\nimport os, signal\ntop = os.open('.', os.O_RDONLY)\nfor n in range(3000):\n    os.mkdir('d')\n    os.chdir('d')\n"
+    node.program("ng-fetch", deep)
+    agent = node.agent
+    node.put("deep", secrets.token_hex(32), page)
+    node.set()
+    node.until("a fetch that ends with no answer is no failure", lambda: agent.poll() is not None or node.failure("deep"))
+    ok.is_so("one that leaves 3000 folders, one in the other, ends no agent", agent.poll() is None, agent.poll())
+    node.until("its folder is not looked at", lambda: not glob.glob(SLICE + "/fetch-*"))
+    ok.equal("and they go", [p for p in parts() if os.path.isdir(p + "/d/d/d")], [])
+    if agent.poll() is None:
+        node.program("ng-fetch", deep + "os.mkdir('whole', dir_fd=top)\nsignal.pause()\n")
+        node.until("the next one makes no folders", lambda: any(os.path.isdir(p + "/whole") for p in parts()))
+        node.kill_agent()
+    node.drop("deep")
+    node.set()
+    node.start_agent()
+    reports = node.reports
+    node.until("no agent starts after it", lambda: node.reports > reports or node.agent.poll() is not None, 40)
+    ok.is_so("nor keeps the next agent from starting", node.agent.poll() is None, read(W + "/agent.log").splitlines()[-1:])
+    ok.equal("nothing of them stays", parts(), [])
     # One that an agent had just started when it was killed: the next agent has made the cgroup anew.
     late = SLICE + "/late"
     for number, comes in ((os.stat(SLICE).st_ino, False), (None, True)):
         os.mkdir(late)
-        got = run(sys.argv[1] + "/ng-agent", "confined", late, number or os.stat(late).st_ino, FIRST_USER - 50, 64, 0, "/", "/bin/echo", "it runs")
+        got = run(sys.argv[1] + "/ng-agent", "confined", late, number or os.stat(late).st_ino, FIRST_USER - 50, 64, 0, "", "", "/", "/bin/echo", "it runs")
         ok.is_so("a program runs in the cgroup made for it" if comes else "and in no later one of that name", ("it runs" in got.stdout) == comes and (comes or "is gone" in got.stderr), got)
         os.rmdir(late)
 

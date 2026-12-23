@@ -93,7 +93,7 @@ wire! {
         pub image: Image,
         pub arch: Arch,
         pub login: Option<Login>,
-        /// The most bytes the image file may have.
+        /// The most bytes this step may take of the disk.
         pub most: u64,
     }
 }

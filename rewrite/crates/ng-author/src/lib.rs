@@ -20,10 +20,10 @@
 //! # What the child can still reach after a fault of the engine
 //!
 //! The limits are no sandbox against a fault of QuickJS itself. A file that takes the engine
-//! over runs as the person, with what needs no file descriptor: it may name, move and remove
+//! over runs as the person, with its three pipes and what needs no file descriptor: it may name, move and remove
 //! the person's files, change their modes, signal their processes, and start a program that
 //! needs no descriptor either. It cannot open, read or write a file, or connect, and it holds no
-//! token and no environment. For root the limits hold too, but root may raise them again. On a
+//! token, no environment and no descriptor that was open around the command. For root the limits hold too, but root may raise them again. On a
 //! system other than Linux there is also no limit on address space, no bar on new rights and no
 //! guard of its memory. Landlock would close the file part; it needs `unsafe` code or one more
 //! crate, and is not there.

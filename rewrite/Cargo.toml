@@ -119,6 +119,9 @@ hickory-proto = { version = "=0.26.4", default-features = false }
 jsonwebtoken = { version = "=12.0.0", default-features = false, features = ["aws_lc_rs"] }
 rquickjs = { version = "=0.15.0", default-features = false }
 swc_ts_fast_strip = "=62.0.0"
+# Marks every descriptor above a number close-on-exec, by a safe call: rustix has the system call
+# for one descriptor that it knows, and std has none.
+close_fds = "=0.3.2"
 # The stripper's own source map and error types, which its one function takes, and its parser,
 # which says where an import and an `await` stand. Both are in the lock as its dependencies.
 swc_common = "=28.0.0"

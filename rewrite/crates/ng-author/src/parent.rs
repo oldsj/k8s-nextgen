@@ -169,6 +169,9 @@ pub fn evaluate(file: &Path, kinds: &[Kind]) -> Result<Source, Vec<Refusal>> {
 
 /// This program again, with no environment, in no folder of the person's.
 fn spawn() -> std::io::Result<Child> {
+    // What started this command may have left descriptors open for its children: a file, or the
+    // pipe of a secret. None passes to the evaluator, which looks for itself (`child.rs`).
+    close_fds::set_fds_cloexec(3, &[]);
     Command::new(std::env::current_exe()?)
         .arg(CHILD)
         .env_clear()

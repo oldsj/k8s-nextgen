@@ -19,3 +19,5 @@ swc_common.workspace = true
 swc_ecma_parser.workspace = true
 # What the evaluating process gives up before it reads a file (src/child.rs).
 rustix = { workspace = true, features = ["process", "thread"] }
+# What it is never given (src/parent.rs).
+close_fds.workspace = true

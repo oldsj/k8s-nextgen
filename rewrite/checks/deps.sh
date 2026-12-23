@@ -117,7 +117,7 @@ ONLY_NAMED_BY = {
     "aws-lc-rs": "ng-crypto", "rcgen": "ng-crypto",
     "oci-client": "ng-fetch", "tar": "ng-fetch", "instant-acme": "ng-outside",
     "rquickjs": "ng-author", "swc_ts_fast_strip": "ng-author",
-    "swc_common": "ng-author", "swc_ecma_parser": "ng-author",
+    "swc_common": "ng-author", "swc_ecma_parser": "ng-author", "close_fds": "ng-author",
 }
 BANNED = {"ng-seglog": {"tokio", "openraft", "rusqlite"}}
 # What a program that runs as root never links: servers, databases, script engines, parsers of

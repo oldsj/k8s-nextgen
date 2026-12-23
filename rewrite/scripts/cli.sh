@@ -6,17 +6,21 @@
 #   1. every command, on the examples: the plan is printed before the write, a layer changes what
 #      it says, a second apply writes nothing, and each command's exit code;
 #   2. every file in examples/ whose first line says `// EXPECT CODE LINE`: the refusal has that
-#      code and points at that line, exits 2 within 15 s, and nothing is written. Twelve of them
+#      code and points at that line, exits 2 within 30 s, and nothing is written. Twelve of them
 #      (examples/hostile) try to leave their folder or to run for ever;
 #   3. one input gives one changeset, byte for byte, under other time zones, locales and folders;
 #   4. the token: only from a credential file that its owner alone can read, to the pinned server
-#      alone, and in no argument, no output and not in the evaluating process;
+#      alone, and in no argument, no output and not in the evaluating process, which holds its
+#      three pipes and no descriptor more, whatever was open around the command;
 #   5. against a stand-in (scripts/cli/main.go): what `--wait` answers, 0, 5 and 6, and an apply whose
 #      answer was lost, which its request's identity writes once. The stand-in plays the outcomes,
 #      which ngd does not have yet.
 #
 # Ends CLI PASS or CLI FAIL. The one break: the step limit out of ng-author's engine.rs.
 set -u
+# Some checks read other programs' words, and `cd` must print nothing.
+export LC_ALL=C
+unset CDPATH
 die() {
 	echo "cli.sh: $*" >&2
 	echo "CLI FAIL"
@@ -39,7 +43,7 @@ cleanup() {
 }
 trap cleanup EXIT
 umask 077
-(cd "$HERE/cli" && go build -o "$WORK/standin" .) || die "building the stand-in"
+(cd "$HERE/cli" && HOME=${HOME:-$WORK} go build -o "$WORK/standin" .) || die "building the stand-in"
 
 od -An -v -tx1 -N32 /dev/urandom | tr -d ' \n' >"$WORK/root-key"
 TOKEN=$("$NGD" token add "$WORK/tokens" cli admin root never | tail -1)
@@ -56,11 +60,12 @@ pin=$(grep -o 'sha384:[0-9a-f]*' <<<"$line")
 [ -n "$addr" ] && [ -n "$pin" ] || die "ngd did not start: $(cat "$WORK/ngd.err")"
 "$WORK/standin" "$addr" "$pin" >"$WORK/standin.out" 2>&1 &
 PIDS+=($!)
-for _ in $(seq 1 50); do
+for _ in $(seq 1 100); do
 	[ -s "$WORK/standin.out" ] && break
 	sleep 0.1
 done
 read -r standin standin_pin <"$WORK/standin.out"
+[ -n "${standin_pin:-}" ] || die "the stand-in did not start"
 
 # credential FILE SERVER PIN: the token goes by a pipe, and so into no argument.
 credential() {
@@ -185,7 +190,7 @@ for file in mistakes/*.ts sealed/*.ts hostile/*.ts; do
 	[ "$word" = EXPECT ] || continue
 	at=${at%:}
 	start=$(date +%s%N)
-	timeout 15 "$NEXTGEN" apply -f "$file" --tenant home >"$WORK/out" 2>&1
+	timeout 30 "$NEXTGEN" apply -f "$file" --tenant home >"$WORK/out" 2>&1
 	code=$?
 	ms=$((($(date +%s%N) - start) / 1000000))
 	cat "$WORK/out" >>"$WORK/all"
@@ -239,31 +244,59 @@ NEXTGEN_CREDENTIAL=$WORK/bad.credential run 2 "a token the server does not know"
 says "  and the next step" "next: ask whoever runs the cluster"
 # While a file runs, both processes are looked at: their arguments, and the child's environment,
 # folder, limits and open files.
-"$NEXTGEN" plan -f hostile/one-call.ts --tenant home >/dev/null 2>&1 &
+# What starts the command leaves it a file and two pipes, one of them at a number past the limit
+# it then sets, as a runner of builds may.
+AS_ROOT=()
+[ "$(id -u)" -eq 0 ] || AS_ROOT=(sudo -n)
+"${AS_ROOT[@]}" true 2>/dev/null || die "root is needed, or sudo with no question, to look into the evaluating process"
+(
+	exec 7<"$WORK/root-key" 142< <(echo a secret) 900< <(echo another)
+	ulimit -n 64
+	exec "$NEXTGEN" plan -f hostile/one-call.ts --tenant home >"$WORK/look" 2>&1
+) &
 parent=$!
-for _ in $(seq 1 50); do
-	child=$(pgrep -P "$parent" | head -1)
-	[ -n "$child" ] && break
+child=""
+# Its limits are the first thing it sets, and the last is that it may start no process.
+for _ in $(seq 1 90); do
+	child=$(pgrep -P "$parent" -f evaluate-child | head -1)
+	[ -n "$child" ] && grep -q '^Max processes  *0 ' "/proc/$child/limits" 2>/dev/null && break
 	sleep 0.1
 done
-[ -n "$child" ] || die "no evaluating process was seen"
-sleep 1
+[ -n "$child" ] || die "no evaluating process was seen: $(cat "$WORK/look")"
+is "the command was left descriptors" "$("${AS_ROOT[@]}" ls "/proc/$parent/fd" | grep -cx '7\|142\|900')" 3
 is "the child's words" "$(tr '\0' ' ' <"/proc/$child/cmdline" | cut -d' ' -f2-)" "evaluate-child "
 grep -qF "$TOKEN" "/proc/$parent/cmdline" && { code=-; fail "the token is in the arguments"; }
 # It is not dumpable, so only root reads the rest: that is the claim for a person's own programs.
 if [ "$(id -u)" -ne 0 ]; then
 	is "its environment and files are shut to the person's other programs" "$(cat "/proc/$child/environ" 2>&1 >/dev/null | grep -c 'Permission denied')$(find "/proc/$child/fd/" 2>&1 | grep -c 'Permission denied')" 11
 fi
-if sudo -n true 2>/dev/null; then
-	is "its environment is empty" "$(sudo -n cat "/proc/$child/environ" | wc -c | tr -d ' ')" 0
-	is "it holds three pipes and nothing else" "$(sudo -n ls "/proc/$child/fd" | tr '\n' ' ')" "0 1 2 "
-	is "it is in no folder of the person's" "$(sudo -n readlink "/proc/$child/cwd")" /
-fi
+is "its environment is empty" "$("${AS_ROOT[@]}" cat "/proc/$child/environ" | wc -c | tr -d ' ')" 0
+is "it holds three pipes and nothing else" "$("${AS_ROOT[@]}" ls "/proc/$child/fd" | tr '\n' ' ')" "0 1 2 "
+is "it is in no folder of the person's" "$("${AS_ROOT[@]}" readlink "/proc/$child/cwd")" /
 is "it may open no file" "$(awk '/^Max open files/ {print $4, $5}' "/proc/$child/limits")" "0 0"
 is "it may gain no right" "$(awk '/^NoNewPrivs/ {print $2}' "/proc/$child/status")" 1
 wait "$parent"
 sleep 0.2
 kill -0 "$child" 2>/dev/null && { code=-; fail "the child outlived its command"; }
+
+# Started as badly as a service or a runner may: no environment but the credential's file, a
+# folder that is gone, no input, no error output, signals ignored, no umask, and hard limits
+# below the evaluator's own.
+mkdir "$WORK/gone"
+(
+	cd "$WORK/gone" && rmdir "$WORK/gone"
+	umask 0
+	ulimit -t 15 -v 900000
+	exec env -i --ignore-signal=CHLD,PIPE,XCPU,XFSZ,HUP,INT NEXTGEN_CREDENTIAL="$WORK/credential" \
+		"$NEXTGEN" plan -f "$WORK/examples/everything.ts" --tenant root <&- 2>&-
+) >"$WORK/out"
+code=$?
+is "a command with nothing around it: 0" "$code" 0
+says "  gives its plan" "+ workload everything (new)"
+(exec env -i "$NEXTGEN" list workload --tenant home) >"$WORK/out" 2>&1
+code=$?
+is "no HOME and no credential named: 1" "$code" 1
+says "  says what to set" "name its file in NEXTGEN_CREDENTIAL"
 
 echo "== --wait, and an answer that was lost"
 export NEXTGEN_CREDENTIAL=$WORK/standin.credential

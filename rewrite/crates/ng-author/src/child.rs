@@ -8,7 +8,7 @@ use crate::folder::No;
 use crate::limits::TIME;
 use crate::refusal::{Code, Position, Refusal};
 use crate::strip::{Script, json, typescript};
-use rustix::process::{Resource, Rlimit, setrlimit};
+use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 use std::collections::BTreeMap;
@@ -39,18 +39,38 @@ pub struct Object {
     pub over: BTreeMap<String, Position>,
 }
 
+/// Sets a limit to `n`, or leaves it where the person's own is lower.
 fn limit(r: Resource, n: u64) -> io::Result<()> {
-    setrlimit(
-        r,
-        Rlimit {
-            current: Some(n),
-            maximum: Some(n),
-        },
-    )?;
+    let n = getrlimit(r).maximum.map_or(n, |most| most.min(n));
+    let limit = Rlimit {
+        current: Some(n),
+        maximum: Some(n),
+    };
+    Ok(setrlimit(r, limit)?)
+}
+
+/// Fails if a descriptor came with the process beside the three pipes. The parent let none
+/// pass; this is for a system where that did not work.
+fn alone() -> io::Result<()> {
+    let open = if cfg!(target_os = "linux") {
+        "/proc/self/fd"
+    } else {
+        "/dev/fd"
+    };
+    for entry in std::fs::read_dir(open)? {
+        // The folder being read is itself open, at the lowest number that was free.
+        let ours = ["0", "1", "2", "3"]
+            .iter()
+            .any(|n| entry.as_ref().is_ok_and(|e| e.file_name() == *n));
+        if !ours {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+    }
     Ok(())
 }
 
 fn confine() -> io::Result<()> {
+    alone()?;
     // No new descriptor: no file and no socket. The three pipes stay.
     limit(Resource::Nofile, 0)?;
     limit(Resource::Fsize, 0)?;

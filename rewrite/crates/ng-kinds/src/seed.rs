@@ -2,11 +2,13 @@
 //! finalize entry: its kinds and its controllers' declarations. It is read from the data file
 //! `rewrite/seed/kinds.json` and checked at start. The kinds are data, not Rust types. The file
 //! states the identity of every field and sub-field, so that a new store and one carried here by
-//! releases hold the same definitions (ADR 0020).
+//! releases hold the same definitions (ADR 0020). An identity that a field had is not given again:
+//! 13 and 14 of `secret` are such.
 
 use crate::controller::{CONTROLLER, Declaration, check_declarations};
 use crate::kind::{KIND_KIND, KindDef, PERSON_FIELDS, Writer, check_kind};
 use crate::migrate::stated;
+use crate::types::Type;
 use crate::value::Value;
 use crate::written::insert_fields;
 use ng_model::Fields;
@@ -39,13 +41,15 @@ pub struct MustResolve {
     pub code: String,
 }
 
-/// A kind, or one field of one, that a person may not write yet: the seed declares its shape and
-/// this release has nothing that acts on it, or the field is the turn's to record. A put is
-/// refused rather than kept with no effect.
+/// A kind, one field of one, or some values of a field, that a person may not write yet: the seed
+/// declares its shape and this release has nothing that acts on it, or the field is the turn's to
+/// record. A put is refused rather than kept with no effect.
 #[derive(Clone, Debug)]
 pub struct NotBuilt {
     pub kind: String,
     pub field: Option<String>,
+    /// The values of the field that are refused. None is named: every one but the default.
+    pub values: Vec<String>,
     pub what: String,
 }
 
@@ -163,7 +167,12 @@ pub fn parse_seed(json: &str) -> Result<Seed, String> {
         if let Some(f) = field.as_ref().filter(|f| def.field(f).is_none()) {
             return Err(format!("seed: not_built names {kind}.{f}, which does not exist"));
         }
-        not_built.push(NotBuilt { kind, field, what: text(m, "what", "a not_built")?.to_owned() });
+        let values: Vec<String> = m.get("values").and_then(Json::as_array).into_iter().flatten().map(|v| v.as_str().unwrap_or_default().to_owned()).collect();
+        let of = field.as_ref().and_then(|f| def.field(f)).map(|f| &f.ty);
+        if let Some(v) = values.iter().find(|v| !matches!(of, Some(Type::Enum { values }) if values.contains(v))) {
+            return Err(format!("seed: not_built names the value {v:?} of {kind}, which is none of a field it names"));
+        }
+        not_built.push(NotBuilt { kind, field, values, what: text(m, "what", "a not_built")?.to_owned() });
     }
     Ok(Seed { cluster_version, kinds, controllers, must_resolve, not_built })
 }

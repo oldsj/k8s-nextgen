@@ -159,7 +159,7 @@ It writes and removes no DNS record, runs no certificate order or challenge, and
 The gateway's part exists: it serves routes over TLS by name, signs a browser in by a code, lets in the members a route lists, refuses another origin's requests, and ends a sign-in it is no longer sent. The kinds are in the seed. A person's sign-ins end with their right, a reference that P0402 forbids is refused, and admission lets the controller `sign-in` end a sign-in and make or change none. Not built, in the order of [rewrite/PLAN.md](../../rewrite/PLAN.md):
 
 - **The control plane's part of all of it:** what a gateway is sent, the admit, which sets a sign-in's end, the commands `sign-in admit` and `sign-in end`, what has the controller `sign-in` end one, and that no read gives a sign-in's code.
-- **What plan checks of a route, a domain and a tenant's hostnames,** each rule above, unique hostnames among them. `hostnames`, `groups` and `certificate` are taken as written, and nothing enforces them.
+- **What plan checks of a route, a domain and a tenant's hostnames,** each rule above, unique hostnames among them. A tenant's `hostnames`, and a route's `groups`, `where: internet` and `certificate: own` or `supplied`, are refused (P0525) until they are enforced.
 - **The cluster's own authority for routes,** ACME, DNS records, `domain check` and sign-in by a provider, with groups.
 - **A supplied certificate, a port or a range of ports as a route's name, and `internet` on a gateway:** the kinds have no field or value for them yet, beyond the word `supplied`.
 - **Passkeys,** the hold of a restored control plane, and domains outside the root tenant.

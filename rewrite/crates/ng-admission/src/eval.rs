@@ -12,7 +12,7 @@ use crate::ledger::Ledger;
 use crate::shapes::{self, Shapes};
 use crate::{canon, files, quota, registry, secrets, volumes};
 use ng_authz::{Catalog, MAX_TENANT_DEPTH, Sight, id_text, rev_text};
-use ng_kinds::{CONTROLLER, KIND_KIND, KindDef, Room, Seed, Step, SubField, Value, Writer, Written, check_kind, codes, convert_value, display, encode, refs as ref_uses, valid_name};
+use ng_kinds::{CONTROLLER, KIND_KIND, KindDef, NotBuilt, Room, Seed, Step, SubField, Value, Writer, Written, check_kind, codes, convert_value, display, encode, refs as ref_uses, valid_name};
 use ng_model::{Class, FieldId, Fields, Hash, Id, Obligation, Op, Page, Ref, RefSet, Row, RowOp, State};
 use serde::Deserialize;
 use serde_json::{Map, Value as Json, json};
@@ -437,8 +437,11 @@ pub(crate) fn evaluate(
                     v
                 } else {
                     let whole = krow.tenant == c.root;
-                    if whole && let Some(what) = not_built(seed, kind, &def, authored) {
-                        cx.reject("P0525", kind, name, what.0, format!("{}: this release does not build it", what.1));
+                    let missing: Vec<&NotBuilt> = if whole { not_built(seed, kind, &def, authored).collect() } else { Vec::new() };
+                    if !missing.is_empty() {
+                        for n in missing {
+                            cx.reject("P0525", kind, name, n.field.as_deref(), format!("{}: this release does not build it", n.what));
+                        }
                         continue;
                     }
                     let input = match shapes::read(kind, &def, authored, who.older, || cx.shapes(&krow))? {
@@ -714,6 +717,7 @@ pub(crate) fn evaluate(
     logins(&mut cx, &items)?;
     holding(&mut cx, &items, who.sight)?;
     overcommit(&mut cx, &items);
+    waits_for_its_node(&mut cx, &items);
     relayed(&mut cx, &items)?;
     alone(&mut cx, &items, &refsets, &deleted)?;
     volumes::judge(&mut cx, &items)?;
@@ -928,6 +932,8 @@ pub(crate) fn evaluate(
 const OLDER: &str = "W0802";
 /// A node that may be given more memory than it has.
 const OVERCOMMIT: &str = "W0120";
+/// A field is taken, and this release does not act on it.
+const NO_EFFECT: &str = "W0525";
 /// A route that signs people in to a workload that sees every caller as its node.
 const RELAYED: &str = "W0110";
 /// A tenant that draws on a quota of memory or of tenants above it.
@@ -937,14 +943,13 @@ fn changes_text(n: u32) -> String {
     if n == 1 { "one incompatible change".into() } else { format!("{n} incompatible changes") }
 }
 
-/// The first thing a put states that the seed declares and this release does not build: the
-/// field, if it is one, and what it is.
-fn not_built<'s>(seed: &'s Seed, kind: &str, def: &KindDef, authored: &Map<String, Json>) -> Option<(Option<&'s str>, &'s str)> {
-    seed.not_built.iter().filter(|n| n.kind == kind).find_map(|n| {
-        let Some(name) = n.field.as_deref() else { return Some((None, n.what.as_str())) };
+/// What a put states that the seed declares and this release does not build.
+fn not_built<'s>(seed: &'s Seed, kind: &str, def: &KindDef, authored: &Map<String, Json>) -> impl Iterator<Item = &'s NotBuilt> {
+    seed.not_built.iter().filter(move |n| n.kind == kind).filter(|n| {
+        let Some(name) = n.field.as_deref() else { return true };
+        let Some(given) = authored.get(name).filter(|v| !v.is_null()) else { return false };
         let default = def.field(name).and_then(|f| f.default.as_ref().map(|d| display(&f.ty, d)));
-        let given = authored.get(name).filter(|v| !v.is_null() && Some(*v) != default.as_ref());
-        given.map(|_| (Some(name), n.what.as_str()))
+        if n.values.is_empty() { Some(given) != default.as_ref() } else { n.values.iter().any(|v| given == v.as_str()) }
     })
 }
 
@@ -976,6 +981,22 @@ fn overcommit(cx: &mut Ctx<'_, '_>, items: &[Item]) {
                 "the node may be given instances that declare {new} times the memory it offers; when they use more than it has, its kernel ends a process of one of them, whichever it picks"
             );
             cx.warn(OVERCOMMIT, "node", &it.name, Some("memory_overcommit"), msg);
+        }
+    }
+}
+
+/// The plan that writes `cut_off: replace-now` says that nothing comes of it yet (ADR 0019).
+fn waits_for_its_node(cx: &mut Ctx<'_, '_>, items: &[Item]) {
+    for it in items.iter().filter(|i| i.krow.tenant == cx.c.root && i.kind == "workload") {
+        let Some(id) = it.def.field("cut_off").map(|f| f.id) else { continue };
+        let written = match &it.action {
+            Action::Insert { values } => values.get(&id),
+            Action::Update { values, changed, .. } => values.get(&id).filter(|_| changed.contains(&id)),
+            Action::Unchanged | Action::Delete { .. } => None,
+        };
+        if written.is_some_and(|(v, _)| *v == Value::Str("replace-now".into())) {
+            let msg = "this release does not act on it: while the workload's node is silent the workload waits for that node, and is started on no other";
+            cx.warn(NO_EFFECT, "workload", &it.name, Some("cut_off"), msg.into());
         }
     }
 }

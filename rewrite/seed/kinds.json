@@ -27,7 +27,7 @@
       {"id": 1, "name": "version", "type": {"base": "int", "min": 1}, "required": true},
       {"id": 2, "name": "provider", "type": {"base": "enum", "values": ["file"]}, "default": "file"},
       {"id": 3, "name": "keys", "type": {"base": "list", "elem": {"base": "string", "max_len": 63}}, "default": []},
-      {"id": 4, "name": "versions", "type": {"base": "list", "elem": {"base": "record", "fields": [{"id": 5, "name": "n", "type": {"base": "int", "min": 1}, "required": true}, {"id": 6, "name": "by", "type": {"base": "string", "max_len": 64}, "default": ""}, {"id": 7, "name": "agent", "type": {"base": "string", "max_len": 64}, "default": ""}, {"id": 8, "name": "at", "type": {"base": "string", "max_len": 40}, "default": ""}, {"id": 9, "name": "how", "type": {"base": "enum", "values": ["set", "generated", "imported"]}, "default": "set"}, {"id": 10, "name": "fields", "type": {"base": "string", "max_len": 8192}, "default": ""}, {"id": 11, "name": "destroyed_at", "type": {"base": "string", "max_len": 40}, "default": ""}, {"id": 12, "name": "destroyed_by", "type": {"base": "string", "max_len": 64}, "default": ""}, {"id": 13, "name": "revealed_at", "type": {"base": "string", "max_len": 40}, "default": ""}, {"id": 14, "name": "revealed_by", "type": {"base": "string", "max_len": 64}, "default": ""}]}}, "default": []}], "diagnoses": [
+      {"id": 4, "name": "versions", "type": {"base": "list", "elem": {"base": "record", "fields": [{"id": 5, "name": "n", "type": {"base": "int", "min": 1}, "required": true}, {"id": 6, "name": "by", "type": {"base": "string", "max_len": 64}, "default": ""}, {"id": 7, "name": "agent", "type": {"base": "string", "max_len": 64}, "default": ""}, {"id": 8, "name": "at", "type": {"base": "string", "max_len": 40}, "default": ""}, {"id": 9, "name": "how", "type": {"base": "enum", "values": ["set", "generated", "imported"]}, "default": "set"}, {"id": 10, "name": "fields", "type": {"base": "string", "max_len": 8192}, "default": ""}, {"id": 11, "name": "destroyed_at", "type": {"base": "string", "max_len": 40}, "default": ""}, {"id": 12, "name": "destroyed_by", "type": {"base": "string", "max_len": 64}, "default": ""}]}}, "default": []}], "diagnoses": [
       {"code": "R0501", "title": "the value of a version that the store names is not here", "facts": [{"name": "secret", "required": true, "type": {"base": "string"}}, {"name": "versions", "required": true, "type": {"base": "string"}}, {"name": "error", "required": true, "type": {"base": "string"}}], "message": "secret {secret} has no value for version {versions}: {error}", "help": "what runs goes on, and an instance that starts with such a version fails: the value has to be on its node by then. Set the secret again with every field, which moves what reads it to a new version; or put back the version's file, from a copy of the folder beside the store that was made under the same root key: it is looked for every 10 minutes. A version that nothing needs is destroyed"}]},
     {"name": "registry", "class": "declared", "root_only": false, "fields": [
       {"id": 1, "name": "address", "type": {"base": "string", "max_len": 255}, "required": true},
@@ -502,6 +502,10 @@
     {"kind": "volume", "field": "from_backup", "what": "a volume made from a backup"},
     {"kind": "domain", "field": "remove_records", "what": "removing records no route wants"},
     {"kind": "identity_provider", "what": "sign-in by an identity provider"},
-    {"kind": "backup_target", "what": "the backups of volumes"}
+    {"kind": "backup_target", "what": "the backups of volumes"},
+    {"kind": "tenant", "field": "hostnames", "what": "holding a tenant's routes to the names given to it"},
+    {"kind": "route", "field": "groups", "what": "a route for the members of a group alone"},
+    {"kind": "route", "field": "where", "values": ["internet"], "what": "a route that the internet reaches"},
+    {"kind": "route", "field": "certificate", "values": ["own", "supplied"], "what": "a route's own certificate, or one that is supplied"}
   ]
 }

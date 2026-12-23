@@ -32,7 +32,7 @@ const LIFE: Duration = Duration::from_secs(7 * 24 * 3600);
 const START: (i32, u8, u8) = (2026, 1, 1);
 
 /// The authority's private key, as `rcgen` signs with it.
-struct AuthorityKey(EcdsaKeyPair);
+pub(crate) struct AuthorityKey(EcdsaKeyPair);
 
 impl PublicKeyData for AuthorityKey {
     fn der_bytes(&self) -> &[u8] {
@@ -66,7 +66,7 @@ impl Authority {
     /// The authority of the cluster whose root key this is, with a certificate for its control
     /// plane ready.
     pub fn new(root: &RootKey) -> Result<Authority, CryptoError> {
-        let key = derived_key(root)?;
+        let key = signing(&root.derive(&Purpose::ClusterAuthority)?)?;
         let mut name = DistinguishedName::new();
         name.push(DnType::CommonName, "nextgen cluster authority");
         let mut params = CertificateParams::default();
@@ -112,15 +112,14 @@ impl Authority {
     }
 }
 
-/// The authority's P-384 key, whose number is the derived 48 bytes themselves.
-fn derived_key(root: &RootKey) -> Result<AuthorityKey, CryptoError> {
-    let secret = root.derive(&Purpose::ClusterAuthority)?;
+/// An authority's P-384 key, whose number is the derived 48 bytes themselves.
+pub(crate) fn signing(secret: &[u8; 48]) -> Result<AuthorityKey, CryptoError> {
     // 48 bytes at or past the curve's order are no key: one root key in 2^190.
     let bad = |e: &dyn fmt::Display| CryptoError::new("this root key gives no authority; make another", e);
-    let private = agreement::PrivateKey::from_private_key(&agreement::ECDH_P384, &secret).map_err(|e| bad(&e))?;
+    let private = agreement::PrivateKey::from_private_key(&agreement::ECDH_P384, secret).map_err(|e| bad(&e))?;
     let public = private.compute_public_key().map_err(|e| bad(&e))?;
     let point: EcPublicKeyUncompressedBin<'_> = public.as_be_bytes().map_err(|e| bad(&e))?;
-    EcdsaKeyPair::from_private_key_and_public_key(&ECDSA_P384_SHA384_ASN1_SIGNING, &secret, point.as_ref())
+    EcdsaKeyPair::from_private_key_and_public_key(&ECDSA_P384_SHA384_ASN1_SIGNING, secret, point.as_ref())
         .map(AuthorityKey)
         .map_err(|e| bad(&e))
 }

@@ -20,6 +20,7 @@ use axum::routing::{MethodFilter, get, on, post};
 use ng_admission::Admission;
 use ng_apitypes::{Applied, NodeAdd, NodeAdded, path};
 use ng_authz::{Answer, Read, Reads, Reply, come_again, refusal};
+use ng_outside::Trust;
 use ng_secrets::Secrets;
 use ng_session::{NoOutput, Output, Sessions};
 use ng_view::{Printed, Views, Wanted};
@@ -44,12 +45,13 @@ pub struct Api {
     /// None where nodes have nothing to trust: behind a listener with no TLS, in a test build.
     sessions: Option<Sessions>,
     views: Views,
+    trust: Trust,
 }
 
 impl Api {
     /// The routes over admission and its reads, which share the server's credentials.
-    pub fn new(admission: Admission, secrets: Secrets, sessions: Option<Sessions>, views: Views) -> Api {
-        Api { reads: admission.reads(), admission, secrets, sessions, views }
+    pub fn new(admission: Admission, secrets: Secrets, sessions: Option<Sessions>, views: Views, trust: Trust) -> Api {
+        Api { reads: admission.reads(), admission, secrets, sessions, views, trust }
     }
 }
 
@@ -273,6 +275,16 @@ async fn logs(State(api): State<Api>, h: HeaderMap, Query(q): Q) -> Response {
     }
 }
 
+/// What a device needs to trust the cluster, for whoever has a token: a gateway gives the same root to
+/// anyone.
+async fn authority(State(api): State<Api>, h: HeaderMap) -> Response {
+    if let Err(r) = token(&api, &h).await {
+        return r;
+    }
+    let found = api.trust.authority().await.and_then(|a| serde_json::to_value(a).map_err(|e| e.to_string()));
+    send(found.map_or_else(|e| refusal(500, "S0500", &e), |a| (200, a)))
+}
+
 /// The cluster's own operations: refused to all but a root admin, and not built.
 async fn cluster_op(State(api): State<Api>, h: HeaderMap) -> Response {
     match token(&api, &h).await {
@@ -292,13 +304,12 @@ pub enum Whom {
 
 /// The routes whose types are in `ng-apitypes` and whose answers are not built. Each says so
 /// (P0525), and only to whom it will answer.
-pub const NOT_BUILT: [(Method, &str, Whom); 9] = [
+pub const NOT_BUILT: [(Method, &str, Whom); 8] = [
     (Method::POST, path::SECRET_ADOPT_PLAN, Whom::RootAdmin),
     (Method::POST, path::SECRET_ADOPT_APPLY, Whom::RootAdmin),
     (Method::POST, path::SIGN_IN_ADMIT, Whom::Known),
     (Method::POST, path::SIGN_IN_END, Whom::Known),
     (Method::GET, path::SIGN_INS, Whom::Known),
-    (Method::GET, path::AUTHORITY, Whom::Known),
     (Method::POST, path::DOMAIN_CHECK, Whom::RootAdmin),
     (Method::POST, path::PROVIDER_CHECK, Whom::RootAdmin),
     (Method::POST, path::NODE_REMOVE, Whom::RootAdmin),
@@ -374,6 +385,7 @@ routes! {
     get path::WHAT_IF => what_if;
     get path::VIEW => view;
     get path::LOGS => logs;
+    get path::AUTHORITY => authority;
     post "/v1/snapshot" => cluster_op;
     post "/v1/restore/live" => cluster_op;
     post "/v1/volume/replace" => cluster_op;

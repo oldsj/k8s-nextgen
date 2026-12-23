@@ -37,7 +37,7 @@ fn runtime(dirs: &Dirs) -> Result<&'static (bool, String), String> {
 /// the time, and goes along.
 pub fn changing(stores: &Stores) -> (Vec<Delivers>, Option<Space>) {
     // Each part of the agent adds what it delivers, once it does.
-    let mut delivers = vec![Delivers::Scratch, Delivers::Files, Delivers::Secrets, Delivers::Calls, Delivers::Outside, Delivers::Ipv4Relay];
+    let mut delivers = vec![Delivers::Scratch, Delivers::Files, Delivers::Secrets, Delivers::Calls, Delivers::Outside, Delivers::Ipv4Relay, Delivers::SignIn];
     // Also while its group is not here: nothing that rests on a volume here is called back for that.
     if stores.volumes.kept() {
         delivers.push(Delivers::Volumes);

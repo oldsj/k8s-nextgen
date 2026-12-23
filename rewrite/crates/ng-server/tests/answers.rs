@@ -188,7 +188,7 @@ fn every_answer_is_its_type() {
     assert!(!digest(path::STATUS) && digest("/v1/status?digest=1"));
     let controllers = ngd.get::<api::Controllers>(path::CONTROLLERS).controllers;
     let of = |built| controllers.iter().filter(|c| c.built == built).map(|c| c.name.as_str()).collect::<Vec<_>>();
-    assert_eq!(of(true), ["secrets", "sessions", "instances", "diagnoses", "outcomes"]);
+    assert_eq!(of(true), ["certificates", "secrets", "sessions", "instances", "diagnoses", "sign-in", "outcomes"]);
     assert!(of(false).contains(&"records"), "{controllers:?}");
 
     // The workload is of the newest revision, and the first was replaced before it ran.

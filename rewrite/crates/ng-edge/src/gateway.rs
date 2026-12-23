@@ -72,6 +72,9 @@ const DRAIN: Duration = Duration::from_secs(5);
 const STREAMS: u32 = 100;
 /// Header lines of an HTTP/2 request are bounded as those of HTTP/1.1 are.
 const HEAD: u32 = head::MAX_HEAD as u32;
+/// Where port 80 gives the root of the cluster's own authority, which vouches for the cluster's domain
+/// and nothing else. A device asks for it by the gateway's address, before it trusts any name here.
+const ROOT: &str = "/.nextgen/root.pem";
 /// What the HTTP library may hold of one connection beyond the head that must fit there.
 const BUFFER: usize = head::MAX_HEAD + (16 << 10);
 
@@ -260,7 +263,8 @@ impl Shared {
         let _ = connection.await;
     }
 
-    /// Port 80: sends whoever asks for a name that is served to 443, and answers nothing else.
+    /// Port 80: sends whoever asks for a name that is served to 443, gives the root, and answers nothing
+    /// else.
     async fn http(self: Arc<Shared>, socket: TcpStream, peer: IpAddr, place: Place, gateway: Id) {
         let (asked, stuck) = (AtomicU64::new(0), Notify::new());
         let client = Arc::new(Client { gateway, name: String::new(), peer, place, asked, stuck });
@@ -292,10 +296,22 @@ impl Shared {
         if let Err(refused) = plain(&req) {
             return refused;
         }
+        let table = self.now.table();
+        if client.name.is_empty() && req.uri().path() == ROOT {
+            return match table.gateways.get(&client.gateway).and_then(|site| site.root.as_deref()) {
+                Some(_) if !matches!(*req.method(), Method::GET | Method::HEAD) => say(StatusCode::METHOD_NOT_ALLOWED, "method not allowed"),
+                // The type by which a phone or a browser offers to install it.
+                Some(root) => {
+                    let mut reply = say(StatusCode::OK, root.trim_end());
+                    reply.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/x-x509-ca-cert"));
+                    reply
+                }
+                None => not_found(),
+            };
+        }
         let Some((host, asked_for)) = host(&req) else {
             return say(StatusCode::BAD_REQUEST, "a request names one host");
         };
-        let table = self.now.table();
         let served = table.gateways.get(&client.gateway).and_then(|site| Some((site, site.at(&host)?)));
         if client.name.is_empty() {
             let path = req.uri().path_and_query().map_or("/", |p| p.as_str());

@@ -8,10 +8,10 @@ use crate::{about, fields};
 use ng_admission::{Admission, DecisionRow, Make, Own, Refused};
 use ng_authz::Catalog;
 use ng_control::{Answer, Clocks, Control, Controller, Now, System, View, Watched, id_text};
-use ng_crypto::{RootKey, SealKey};
+use ng_crypto::{RootKey, RouteKey, SealKey, from_pem};
 use ng_kinds::display;
 use ng_memstore::MemStore;
-use ng_model::{Budget, Committed, Id, Index, Page, Proposal, Read, Row, State};
+use ng_model::{Budget, Committed, Id, Index, Page, Proposal, Row, State};
 use ng_secrets::Secrets;
 use ng_storeapi::{Reader, Store, StoreError};
 use serde_json::{Map, Value as Json, json};
@@ -112,8 +112,12 @@ async fn values(name: &str) -> Values {
 }
 
 fn opened(dir: &Path) -> Secrets {
-    let key = SealKey::new(&RootKey::parse(&"5a".repeat(32)).expect("a root key")).expect("a key");
+    let key = SealKey::new(&root_key()).expect("a key");
     Secrets::open(Some(dir), key).expect("the folder of values")
+}
+
+fn root_key() -> RootKey {
+    RootKey::parse(&"5a".repeat(32)).expect("a root key")
 }
 
 impl Values {
@@ -184,6 +188,11 @@ impl Values {
     /// Has the controller of certificates make a version of a key of its own, in the entry that writes
     /// the certificate which names it, with the commits going so.
     async fn certificate(&self, key: &str, names: &str, goes: impl IntoIterator<Item = Goes>) -> Result<Index, Refused> {
+        self.next_certificate(key, names, &[1], goes).await
+    }
+
+    /// The same, with these versions before it still used.
+    async fn next_certificate(&self, key: &str, names: &str, used: &[u64], goes: impl IntoIterator<Item = Goes>) -> Result<Index, Refused> {
         let domain = self.rig.row("root", "domain", "own").await;
         let version = json!({"own": names});
         let row = match self.all("certificate").await.pop() {
@@ -191,7 +200,7 @@ impl Values {
             None => DecisionRow::Insert { id: Id([5; 16]), kind: "certificate".into(), name: "own".into(), about: None, fields: fields(json!({"domain": "own", "key_secret": key, "key_version": version})) },
         };
         let mut d = about(&self.rig, "certificates", &domain, vec![row]).await;
-        d.own = vec![Own { name: key.into(), field: "key".into(), make: Make::SigningKey }];
+        d.own = vec![Own { name: key.into(), field: "key".into(), make: Make::SigningKey, used: used.to_vec() }];
         self.told.next.lock().expect("a lock").extend(goes);
         self.rig.admission.decide(&d).await
     }
@@ -284,6 +293,13 @@ async fn a_controllers_own_key_and_its_row_are_written_together() {
     assert_eq!((names(&v, 3).await, v.of(KEY).await), (secret, (vec![1, 3], vec![])));
     let keys = [1, 3].map(|n| v.secrets.delivered(secret, n).expect("a value").into_iter().find(|f| f.name == "key").expect("the key").value.expose().to_vec());
     assert!(keys[0] != keys[1] && keys.iter().all(|k| k.len() > 100), "{:?}", keys.map(|k| k.len()));
+    // What nothing uses goes with the entry that makes the next, or renewals would stop at the most
+    // that a secret may have. An entry that is not written takes none.
+    v.next_certificate(KEY, KEY, &[3], [Goes::Refused(StoreError::TooLarge)]).await.expect_err("it is not written");
+    assert_eq!(v.of(KEY).await.0, [1, 3]);
+    v.next_certificate(KEY, KEY, &[3], []).await.expect("a new key");
+    assert_eq!((names(&v, 5).await, v.of(KEY).await.0), (secret, vec![3, 5]));
+    assert!(v.secrets.delivered(secret, 1).is_err());
 
     // A name is made only by the controller it is kept for, and what a row names is made here.
     let was = (v.rig.digest().await, v.there().await);
@@ -299,52 +315,29 @@ async fn a_controllers_own_key_and_its_row_are_written_together() {
     assert!(was == (v.rig.digest().await, v.there().await));
 }
 
-/// A controller of certificates as the platform's will be: a decision makes the key and the row, a
-/// step with the authority gives the chain, and a decision writes it.
-struct Certificates;
-
-impl Controller for Certificates {
-    fn name(&self) -> &'static str {
-        "certificates"
-    }
-
-    fn decide(&self, v: &View<'_>, _: Now) -> Answer {
-        let d = v.object();
-        let key = format!("tls-{}", d.name);
-        let write = |own, row| Answer::Write(ng_control::Decision { reason: "a test".into(), reads: vec![Read { id: d.id, rev: d.rev }], rows: vec![row], own });
-        let Some(c) = v.its("certificate").next() else {
-            let own = vec![Own { name: key.clone(), field: "key".into(), make: Make::SigningKey }];
-            return write(own, DecisionRow::Insert { id: v.fresh(0), kind: "certificate".into(), name: d.name.clone(), about: None, fields: fields(json!({"domain": d.name, "key_secret": key, "key_version": {"own": key}})) });
-        };
-        if !c.text("chain").is_empty() {
-            return Answer::Nothing { why: "it has its chain".into() };
-        }
-        match v.took("acme").and_then(|t| t.said["chain"].as_str()) {
-            Some(chain) => write(Vec::new(), DecisionRow::Update { id: c.id, prev: c.rev, fields: fields(json!({"chain": chain})) }),
-            None => Answer::Step { system: "acme", step: json!({"key": c.int("key_version")}), why: "it has no chain".into() },
-        }
-    }
-}
-
-/// An authority that takes a while, and reads the key where it is kept.
-struct Acme {
-    secrets: Secrets,
-    key: Id,
+/// The cluster's authority, which takes a while.
+struct Slow {
+    authority: Arc<dyn System>,
     asked: Mutex<Vec<Json>>,
 }
 
-impl System for Acme {
+impl System for Slow {
     fn name(&self) -> &'static str {
-        "acme"
+        self.authority.name()
     }
 
-    fn take(&self, _: Id, step: Json) -> Pin<Box<dyn Future<Output = Json> + Send + '_>> {
+    fn take(&self, of: Id, step: Json) -> Pin<Box<dyn Future<Output = Json> + Send + '_>> {
         self.asked.lock().expect("a lock").push(step.clone());
         Box::pin(async move {
             tokio::time::sleep(Duration::from_millis(300)).await;
-            let fields = self.secrets.delivered(self.key, step["key"].as_u64().expect("a version")).expect("the key");
-            json!({"chain": format!("for a key of {} bytes", fields.iter().find(|f| f.name == "key").expect("the key").value.expose().len())})
+            self.authority.take(of, step).await
         })
+    }
+}
+
+impl Values {
+    fn authority(&self) -> Arc<dyn System> {
+        ng_outside::systems(&self.secrets, RouteKey::new(&root_key()).expect("a key")).pop().expect("the cluster's authority")
     }
 }
 
@@ -371,21 +364,20 @@ impl Controller for SignIn {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_certificate_has_one_key_whenever_it_stops() {
     let v = values("flow").await;
-    v.rig.apply("root", json!([put("domain", "own", json!({"domain": "example.test"}))])).await;
+    v.rig.apply("root", json!([put("domain", "own", json!({"domain": "home.internal", "certificates": "cluster"}))])).await;
     let mut asked = Vec::new();
-    // The key's identity is known once the first decision is written.
     for start in 0..3 {
-        let key = v.all("secret").await.pop().map_or(Id([0; 16]), |(row, _)| row.id);
-        let acme = Arc::new(Acme { secrets: v.secrets.clone(), key, asked: Mutex::default() });
-        let control = Control::new(Arc::clone(&v.rig.store), v.rig.admission.clone(), vec![Box::new(Certificates)], vec![acme.clone()], Clocks::default()).await.expect("the runtime");
+        let slow = Arc::new(Slow { authority: v.authority(), asked: Mutex::default() });
+        let control = Control::new(Arc::clone(&v.rig.store), v.rig.admission.clone(), ng_outside::controllers(), vec![slow.clone()], Clocks::default()).await.expect("the runtime");
         let running = tokio::spawn(control.run());
         tokio::time::sleep(Duration::from_millis(if start < 2 { 200 } else { 1500 })).await;
         running.abort();
-        asked.append(&mut acme.asked.lock().expect("a lock"));
+        asked.append(&mut slow.asked.lock().expect("a lock"));
     }
-    assert_eq!(asked, [json!({"key": 1}), json!({"key": 1}), json!({"key": 1})]);
+    assert!(asked.len() == 3 && asked.iter().all(|step| *step == asked[0] && step["version"] == 1), "{asked:?}");
     let [(certificate, fields)] = &v.all("certificate").await[..] else { panic!("there is one certificate") };
-    assert!(fields["chain"].as_str().is_some_and(|c| c.starts_with("for a key of 1")), "{fields:?}");
+    assert_eq!(from_pem(fields["chain"].as_str().expect("a chain")).expect("its text").len(), 2);
+    assert_eq!((&fields["names"], &fields["key_version"]), (&json!(["home.internal", "*.home.internal"]), &json!(1)));
     assert_eq!((certificate.rev, v.of("tls-own").await), (2, (vec![1], vec![])));
 }
 
@@ -397,8 +389,7 @@ async fn a_controllers_own_secret_leads_to_all_it_acts_on() {
     let gateway = |name: &str| put("gateway", name, json!({"node": "one", "address": "192.0.2.7"}));
     v.rig.apply("root", json!([put("node", "one", json!({"actor": "one"})), gateway("a"), gateway("b")])).await;
     let saw = Arc::new(Mutex::new(Vec::new()));
-    let issuer = Arc::new(Issuer);
-    let control = Control::new(Arc::clone(&v.rig.store), v.rig.admission.clone(), vec![Box::new(SignIn(Arc::clone(&saw)))], vec![issuer], Clocks::default()).await.expect("the runtime");
+    let control = Control::new(Arc::clone(&v.rig.store), v.rig.admission.clone(), vec![Box::new(SignIn(Arc::clone(&saw)))], vec![v.authority()], Clocks::default()).await.expect("the runtime");
     tokio::spawn(control.run());
     let seen = async || {
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -414,18 +405,6 @@ async fn a_controllers_own_secret_leads_to_all_it_acts_on() {
     assert_eq!(seen().await, both(&["sign-in-key"]));
     v.rig.apply("root", json!([{"op": "delete", "kind": "secret", "name": "sign-in-key"}])).await;
     assert_eq!(seen().await, both(&[]));
-}
-
-struct Issuer;
-
-impl System for Issuer {
-    fn name(&self) -> &'static str {
-        "issuer"
-    }
-
-    fn take(&self, _: Id, _: Json) -> Pin<Box<dyn Future<Output = Json> + Send + '_>> {
-        Box::pin(async { Json::Null })
-    }
 }
 
 /// Contract case 174 has the same of a secret that another person wrote.

@@ -80,6 +80,7 @@ Delivers one of
   Calls
   Outside
   Ipv4Relay
+  SignIn
 
 Detail = text of at most 512 bytes, shown to a person and never read by code
 

@@ -136,6 +136,8 @@ pub(crate) struct Evaluation {
     pub refs: Vec<RefSet>,
     pub rejections: Vec<Rejection>,
     pub warnings: Vec<Rejection>,
+    /// What its writer should know and that warns of nothing, as an answer has it.
+    pub notes: Vec<Json>,
     /// The plan's objects, the apply reply's objects, and the plan's references.
     pub plan_objects: Vec<Json>,
     pub reply_objects: Vec<Json>,
@@ -163,6 +165,7 @@ pub(crate) struct Ctx<'c, 'r> {
     pub tenant: Id,
     rejections: Vec<Rejection>,
     warnings: Vec<Rejection>,
+    pub notes: Vec<Json>,
     /// The older shapes of each kind an input or an object needed them of.
     shapes: HashMap<Id, Rc<Shapes>>,
     /// The names of the kinds the tenants below declare, once a new kind asked for them.
@@ -305,7 +308,7 @@ pub(crate) fn evaluate(
 ) -> Result<Evaluation, String> {
     let actor = who.actor;
     let refused = who.secret.map(|p| p.rejections.clone()).unwrap_or_default();
-    let mut cx = Ctx { c, seed, tenant, rejections: refused, warnings: Vec::new(), shapes: HashMap::new(), kinds_below: None };
+    let mut cx = Ctx { c, seed, tenant, rejections: refused, warnings: Vec::new(), notes: Vec::new(), shapes: HashMap::new(), kinds_below: None };
     let mut changes: &[Change] = &cs.changes;
     if changes.len() > MAX_CHANGES {
         cx.reject("P0602", "", "", None, format!("{} changes, over the limit of {MAX_CHANGES}", changes.len()));
@@ -916,11 +919,14 @@ pub(crate) fn evaluate(
     let (_, diff) = canon::canonical(tenant, &canon_objs, &canon_refs, &new_names);
     // The objects the changeset changes, the contents it stores and removes among them.
     let changes = u32::try_from(rows.len() - rewritten).unwrap_or(u32::MAX);
+    // What is refused is served nowhere.
+    let notes = if cx.rejections.is_empty() { cx.notes } else { Vec::new() };
     Ok(Evaluation {
         rows,
         refs: refsets,
         rejections: cx.rejections,
         warnings: cx.warnings,
+        notes,
         plan_objects,
         reply_objects,
         references,

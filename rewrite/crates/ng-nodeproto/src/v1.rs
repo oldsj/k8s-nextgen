@@ -156,12 +156,14 @@ wire! {
         Outside,
         /// A port that the application answers on IPv4 alone, reached from other instances.
         Ipv4Relay,
+        /// A gateway that signs people in, and lets nobody else through a route that asks for it.
+        SignIn,
     }
 }
 
 impl Delivers {
     pub const ALL: &[Delivers] =
-        &[Delivers::Scratch, Delivers::Files, Delivers::Secrets, Delivers::Volumes, Delivers::Calls, Delivers::Outside, Delivers::Ipv4Relay];
+        &[Delivers::Scratch, Delivers::Files, Delivers::Secrets, Delivers::Volumes, Delivers::Calls, Delivers::Outside, Delivers::Ipv4Relay, Delivers::SignIn];
 
     /// As the store's `node_facts` has it.
     pub fn word(self) -> &'static str {
@@ -173,6 +175,7 @@ impl Delivers {
             Delivers::Calls => "calls",
             Delivers::Outside => "outside",
             Delivers::Ipv4Relay => "ipv4-relay",
+            Delivers::SignIn => "sign-in",
         }
     }
 

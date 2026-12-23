@@ -1533,6 +1533,7 @@ dependencies = [
  "ng-authz",
  "ng-kinds",
  "ng-model",
+ "ng-outside",
  "ng-secrets",
  "ng-session",
  "ng-view",
@@ -1764,9 +1765,15 @@ dependencies = [
 name = "ng-outside"
 version = "0.0.0"
 dependencies = [
+ "ng-apitypes",
  "ng-control",
+ "ng-crypto",
+ "ng-decide",
+ "ng-model",
  "ng-nodeproto",
  "ng-secrets",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -1819,6 +1826,7 @@ dependencies = [
  "ng-memstore",
  "ng-model",
  "ng-nodeproto",
+ "ng-outside",
  "ng-secrets",
  "ng-session",
  "ng-sqlstate",

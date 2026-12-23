@@ -21,12 +21,14 @@
 mod authority;
 mod client;
 mod keys;
+#[cfg(any(test, feature = "server", feature = "public"))]
+mod pem;
 mod pin;
 #[cfg(feature = "public")]
 mod public;
 #[cfg(any(test, feature = "server"))]
 mod root;
-#[cfg(feature = "server")]
+#[cfg(any(test, feature = "server"))]
 mod route;
 #[cfg(feature = "server")]
 mod server;
@@ -36,13 +38,15 @@ mod tls;
 pub use authority::Authority;
 pub use client::{ClientStream, ClientTls, ConnectError};
 pub use keys::{NodeKey, Sha256, hmac_sha384, hmac_sha384_holds, node_signed, random, sha256, signing_key};
+#[cfg(any(feature = "server", feature = "public"))]
+pub use pem::{from_pem, pem};
 pub use pin::{Pin, Pins};
 #[cfg(feature = "public")]
 pub use public::{PublicTls, RouteCertificate, websocket_accept};
 #[cfg(feature = "server")]
 pub use root::{JoinKey, RootKey, SealKey};
 #[cfg(feature = "server")]
-pub use route::{Issued, RouteAuthority};
+pub use route::{Issued, RouteAuthority, RouteKey, public_half};
 #[cfg(feature = "server")]
 pub use server::{Accepted, ServerTls};
 #[cfg(any(feature = "server", feature = "public"))]

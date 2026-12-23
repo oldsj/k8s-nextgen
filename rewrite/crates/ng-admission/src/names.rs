@@ -7,13 +7,17 @@
 //! and nothing of who has it. A gateway that they may not read is not judged at all, because the
 //! answer would say whether it is there (ADR 0022).
 
+mod notes;
+
 use crate::eval::{Action, Ctx, Item, each, left};
+use crate::gateway::nearest;
 use crate::ledger::Ledger;
 use ng_authz::{Catalog, Sight};
 use ng_kinds::{KindDef, SubField, Value, codes, display};
 use ng_model::{Change, Id, Page, RefRow, Row, State};
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::net::IpAddr;
 
 /// The most routes a refusal names. It counts the rest of those that the writer may read.
 const MAX_SAID: usize = 8;
@@ -27,6 +31,7 @@ struct Route {
     /// Empty: the one of the nearest tenant above that names one.
     gateway: String,
     certificate: String,
+    signs_in: bool,
 }
 
 /// Every live route of the cluster, kept in step with the store by the ledger's fold. The store has
@@ -74,7 +79,7 @@ impl Routes {
 /// A field of an object, in the form a person writes.
 type Read<'a> = dyn Fn(&str) -> Json + 'a;
 
-fn of_row<'a>(def: &'a KindDef, row: &'a Row) -> impl Fn(&str) -> Json + 'a {
+pub(crate) fn of_row<'a>(def: &'a KindDef, row: &'a Row) -> impl Fn(&str) -> Json + 'a {
     let read = |f: &SubField| display(&f.ty, &def.read(f, row.fields.get(&f.id)));
     move |name| def.field(name).map_or(Json::Null, read)
 }
@@ -92,7 +97,7 @@ fn text(j: &Json) -> String {
 
 fn route(tenant: Id, name: &str, read: &Read<'_>) -> Route {
     let of = |field: &str| text(&read(field));
-    Route { tenant, name: name.to_owned(), host: of("host"), port: read("port").as_i64().unwrap_or(0), gateway: of("gateway"), certificate: of("certificate") }
+    Route { tenant, name: name.to_owned(), host: of("host"), port: read("port").as_i64().unwrap_or(0), gateway: of("gateway"), certificate: of("certificate"), signs_in: of("who") != "public" }
 }
 
 struct Domain {
@@ -105,6 +110,7 @@ struct Domain {
 struct Gateway {
     id: Id,
     name: String,
+    address: String,
     sign_in_host: String,
 }
 
@@ -113,7 +119,7 @@ fn domain(id: Id, name: &str, read: &Read<'_>) -> Domain {
 }
 
 fn gateway(id: Id, name: &str, read: &Read<'_>) -> Gateway {
-    Gateway { id, name: name.to_owned(), sign_in_host: text(&read("sign_in_host")) }
+    Gateway { id, name: name.to_owned(), address: text(&read("address")), sign_in_host: text(&read("sign_in_host")) }
 }
 
 /// The objects of a kind of the root before the changeset, and as it leaves them.
@@ -259,7 +265,10 @@ pub(crate) fn judge(cx: &mut Ctx<'_, '_>, items: &[Item], ledger: &Ledger, sight
     for it in of(workloads) {
         n.ports_left(it)?;
     }
-    if [routes, domains, gateways, c.tenant_kind].iter().any(|k| of(*k).next().is_some()) {
+    // One that is asked for as it is already is told of too.
+    let put: Vec<&Item> = items.iter().filter(|it| it.krow.id == routes && !matches!(it.action, Action::Delete { .. })).collect();
+    let mut told = Vec::new();
+    if !put.is_empty() || [routes, domains, gateways, c.tenant_kind].iter().any(|k| of(*k).next().is_some()) {
         let (domains_before, domains_after) = both(c, domains, items, domain)?;
         let (gateways_before, gateways_after) = both(c, gateways, items, gateway)?;
         let (before, after) = (by_name(&domains_before), by_name(&domains_after));
@@ -275,13 +284,18 @@ pub(crate) fn judge(cx: &mut Ctx<'_, '_>, items: &[Item], ledger: &Ledger, sight
             n.domains_left(&before, &after, &gateways_before)?;
         }
         for it in of(gateways) {
+            n.gateway(it, &gateways_before, &gateways_after)?;
             n.sign_in_host(it, &after, &gateways_after)?;
         }
         n.defaults_left(of(c.tenant_kind), &gateways_after)?;
+        if n.out.is_empty() && !put.is_empty() {
+            told = n.notes(&put, &after, &gateways_after)?;
+        }
     }
     for r in n.out {
         cx.reject(r.code, r.kind, &r.object, r.field, r.message);
     }
+    cx.notes.extend(told);
     Ok(())
 }
 
@@ -340,7 +354,7 @@ impl Names<'_, '_> {
                 let msg = format!("no gateway serves it in tenant {}: {named} is not a gateway in the root tenant", c.tenant_path(r.tenant)?);
                 self.refuse("R0206", "route", &r.name, Some("gateway"), msg);
             }
-            Some(g) if g.sign_in_host.is_empty() && text(&read("who")) != "public" => {
+            Some(g) if g.sign_in_host.is_empty() && r.signs_in => {
                 let such = covering(domains, host).map(|d| format!(", such as sign-in.{}", d.domain)).unwrap_or_default();
                 self.refuse("R0211", "route", &r.name, Some("who"), format!("it signs people in, and gateway {named} has no sign-in host: set sign_in_host on the gateway{such}"));
             }
@@ -401,18 +415,13 @@ impl Names<'_, '_> {
         Ok(hidden)
     }
 
-    /// The gateway that serves a tenant's route: its own, else that of the nearest tenant at or
-    /// above it that names one. None: nothing names any.
+    /// The gateway that serves a tenant's route, as the changeset leaves it: its own, else that of the
+    /// nearest tenant at or above it that names one. None: nothing names any.
     fn gateway_of(&self, tenant: Id, own: &str) -> Result<Option<String>, String> {
         if !own.is_empty() {
             return Ok(Some(own.to_owned()));
         }
-        for t in self.ledger.up(tenant) {
-            if let Some(Json::String(name)) = left(self.c, self.items, t, "gateway")? {
-                return Ok(Some(name));
-            }
-        }
-        Ok(None)
+        nearest(self.ledger.up(tenant), |t| Ok(left(self.c, self.items, t, "gateway")?.and_then(|name| name.as_str().map(str::to_owned))))
     }
 
     fn domain(&mut self, it: &Item, all: &[Domain]) {
@@ -476,6 +485,38 @@ impl Names<'_, '_> {
         Ok(())
     }
 
+    /// The address, and the routes that sign people in at a gateway whose sign-in host goes.
+    fn gateway(&mut self, it: &Item, before: &[Gateway], after: &[Gateway]) -> Result<(), String> {
+        let Some(g) = after.iter().find(|g| g.id == it.id) else { return Ok(()) };
+        if !g.address.parse::<IpAddr>().is_ok_and(|a| !a.is_unspecified() && !a.is_multicast()) {
+            let msg = format!("{:?} is not an address that a node can hold: write one as 192.0.2.10 or 2001:db8::10, with no port", g.address);
+            self.refuse(codes::RANGE, "gateway", &g.name, Some("address"), msg);
+        }
+        if g.sign_in_host.is_empty() && before.iter().any(|b| b.id == g.id && !b.sign_in_host.is_empty()) {
+            let mut lost = Lost::default();
+            for r in self.ledger.routes.all.iter().filter(|(id, r)| r.signs_in && !self.changed.contains(id)).map(|(_, r)| r) {
+                if self.gateway_of(r.tenant, &r.gateway)?.as_ref() == Some(&g.name) {
+                    self.lose(&mut lost, r)?;
+                }
+            }
+            if let Some(those) = lost.said() {
+                let msg = format!("{those}: people are signed in there, and a gateway with no sign-in host signs nobody in. Keep the sign-in host, or change or delete that first");
+                self.refuse("R0211", "gateway", &g.name, Some("sign_in_host"), msg);
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds a route to those that a change leaves without what they had.
+    fn lose(&self, lost: &mut Lost, r: &Route) -> Result<(), String> {
+        if self.sees(r.tenant) {
+            lost.seen.push(format!("route {} of tenant {}", r.name, self.c.tenant_path(r.tenant)?));
+        } else {
+            lost.hidden = true;
+        }
+        Ok(())
+    }
+
     fn sign_in_host(&mut self, it: &Item, domains: &Domains<'_>, gateways: &[Gateway]) -> Result<(), String> {
         let Some(g) = gateways.iter().find(|g| g.id == it.id && !g.sign_in_host.is_empty()) else { return Ok(()) };
         let (host, field) = (&g.sign_in_host, Some("sign_in_host"));
@@ -497,41 +538,39 @@ impl Names<'_, '_> {
         Ok(())
     }
 
-    /// The routes that relied on a tenant's default gateway and are left with none.
+    /// The routes that rely on a tenant's default gateway, and that no gateway would serve after its
+    /// change, or one that cannot sign their people in.
     fn defaults_left<'i>(&mut self, tenants: impl Iterator<Item = &'i Item>, gateways: &[Gateway]) -> Result<(), String> {
         for it in tenants {
             let Action::Update { changed, .. } = &it.action else { continue };
             if !it.def.field("gateway").is_some_and(|f| changed.contains(&f.id)) {
                 continue;
             }
-            let (mut seen, mut hidden) = (Vec::new(), false);
-            let mut served: HashMap<Id, bool> = HashMap::new();
+            let (mut unserved, mut no_sign_in) = (Lost::default(), Lost::default());
+            let mut named: HashMap<Id, Option<String>> = HashMap::new();
             for (id, r) in &self.ledger.routes.all {
                 if !r.gateway.is_empty() || self.changed.contains(id) || !self.ledger.up(r.tenant).any(|t| t == it.id) {
                     continue;
                 }
-                let ok = match served.get(&r.tenant) {
-                    Some(ok) => *ok,
-                    None => {
-                        let named = self.gateway_of(r.tenant, "")?;
-                        // As for a route: one that the writer may not read is not judged.
-                        let ok = named.is_some_and(|n| !self.root || gateways.iter().any(|g| g.name == n));
-                        served.insert(r.tenant, ok);
-                        ok
-                    }
+                let name = match named.get(&r.tenant) {
+                    Some(name) => name.clone(),
+                    None => named.entry(r.tenant).or_insert(self.gateway_of(r.tenant, "")?).clone(),
                 };
-                if ok {
-                    continue;
-                }
-                if self.sees(r.tenant) {
-                    seen.push(format!("route {} of tenant {}", r.name, self.c.tenant_path(r.tenant)?));
-                } else {
-                    hidden = true;
+                match name.map(|name| gateways.iter().find(|g| g.name == name)) {
+                    // As for a route: one that the writer may not read is not judged.
+                    Some(_) if !self.root => {}
+                    Some(Some(g)) if r.signs_in && g.sign_in_host.is_empty() => self.lose(&mut no_sign_in, r)?,
+                    Some(Some(_)) => {}
+                    Some(None) | None => self.lose(&mut unserved, r)?,
                 }
             }
-            if hidden || !seen.is_empty() {
-                let msg = format!("no gateway would serve {}, which names none and relies on this one: set gateway to one in the root tenant, or name one there first", those(seen, hidden));
+            if let Some(those) = unserved.said() {
+                let msg = format!("no gateway would serve {those}, which names none and relies on this one: set gateway to one in the root tenant, or name one there first");
                 self.refuse("R0206", "tenant", &it.name, Some("gateway"), msg);
+            }
+            if let Some(those) = no_sign_in.said() {
+                let msg = format!("{those}: people are signed in there, which names no gateway and relies on this one, and this one has no sign-in host: set sign_in_host on the gateway first");
+                self.refuse("R0211", "tenant", &it.name, Some("gateway"), msg);
             }
         }
         Ok(())
@@ -585,6 +624,20 @@ fn some(mut all: Vec<String>) -> String {
     all.truncate(MAX_SAID);
     let list = all.join(", ");
     if more > 0 { format!("{list} and {more} more") } else { list }
+}
+
+/// The routes that a change leaves without what they had: those that the writer may read, and whether
+/// there are others.
+#[derive(Default)]
+struct Lost {
+    seen: Vec<String>,
+    hidden: bool,
+}
+
+impl Lost {
+    fn said(self) -> Option<String> {
+        (self.hidden || !self.seen.is_empty()).then(|| those(self.seen, self.hidden))
+    }
 }
 
 /// The routes that the writer may read, by name. That there are others is said, and not how many.

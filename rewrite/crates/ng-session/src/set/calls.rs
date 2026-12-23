@@ -4,9 +4,18 @@
 use super::instances::port;
 use super::{Area, Made, On};
 use ng_control::{LeftOut, Seen, parse_id};
+use ng_model::Id;
 use ng_nodeproto::v1::{Call, Callee, Delivers, Item, ItemId};
+use std::collections::BTreeSet;
 
 pub(super) struct Calls;
+
+/// The instances of a workload that are on a node, for who reaches them. All of them are in `from`.
+pub(super) fn instances(on: &On<'_, '_>, workload: Id, from: &mut BTreeSet<Id>) -> Result<Vec<Seen>, String> {
+    let all = on.look.referring(workload, "instance", "workload")?;
+    from.extend(all.iter().map(|i| i.id));
+    Ok(all.into_iter().filter(|i| !matches!(i.text("state"), "stopped" | "held")).collect())
+}
 
 impl Area for Calls {
     fn root(&self) -> &'static str {
@@ -33,12 +42,7 @@ impl Area for Calls {
                 continue;
             }
             let mut at = Vec::new();
-            for i in on.look.referring(callee, "instance", "workload")? {
-                made.from.insert(i.id);
-                // Neither is on a node.
-                if matches!(i.text("state"), "stopped" | "held") {
-                    continue;
-                }
+            for i in instances(on, callee, &mut made.from)? {
                 match i.text("address").parse() {
                     Ok(address) => at.push(Callee { instance: i.id, address }),
                     Err(_) => leave(format!("the call to {name}: its instance {} has no address that can be sent", i.name)),

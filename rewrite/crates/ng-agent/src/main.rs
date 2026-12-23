@@ -8,16 +8,17 @@
 //!
 //! ```text
 //! ng-agent --state DIR --run DIR --programs DIR [--group NAME] [--join FILE]
-//! ng-agent volume-group --state DIR --group NAME --on DISK|file:SIZE [--read-whole]
-//! ng-agent drain --state DIR --run DIR
+//! ng-agent volume-group --state DIR --group NAME --on DISK|file:SIZE [--read-whole] [--look]
+//! ng-agent drain --state DIR --run DIR --programs DIR [--group NAME]
 //! ```
 //!
 //! `--state` is kept over a restart of the machine and `--run` is not. `--programs` holds `runsc`,
 //! its helpers, `ng-super`, `ng-fetch`, `mkfs.erofs` and `ng-edge`, where every user may start them.
 //! `--join` is read once, on a machine that is no node yet. `--group` names the volume group that this
 //! node keeps volumes in; with none it keeps none. The second form makes that group, on a disk where
-//! nothing is found, or on a file in `--state` that the agent attaches itself. The third ends what
-//! this node runs, within each one's time to stop, once its agent has gone. It is declared and not built.
+//! nothing is found, or on a file in `--state` that the agent attaches itself; with `--look` it says
+//! whether it would, and changes nothing. The third ends what
+//! this node runs, within each one's time to stop, once its agent has gone.
 //!
 //! What runs is taken back before anything else: the executions of an agent before this one go on
 //! as they are, and are watched, stopped and reported as if this one had started them.
@@ -25,6 +26,7 @@
 
 mod bulk;
 mod confined;
+mod drain;
 mod edge;
 mod facts;
 mod identity;
@@ -63,8 +65,8 @@ use volumes::{Holds, Volumes};
 use wake::Waker;
 
 const USAGE: &str = "usage: ng-agent --state DIR --run DIR --programs DIR [--group NAME] [--join FILE]
-       ng-agent volume-group --state DIR --group NAME --on DISK|file:SIZE [--read-whole]
-       ng-agent drain --state DIR --run DIR";
+       ng-agent volume-group --state DIR --group NAME --on DISK|file:SIZE [--read-whole] [--look]
+       ng-agent drain --state DIR --run DIR --programs DIR [--group NAME]";
 /// The word that has this program make a volume group, and nothing else.
 const MAKE_GROUP: &str = "volume-group";
 /// The word that has it end what the node runs, with no agent.
@@ -91,22 +93,33 @@ fn group(name: OsString) -> Result<String, String> {
     name.into_string().ok().filter(plain).ok_or_else(|| "--group is a name of letters, digits, `+`, `_`, `.` and `-`".to_owned())
 }
 
-/// Makes the volume group, and says in words what was read of the disk before.
+/// Makes the volume group, and says in words what was read of the disk before. With `--look` it says
+/// whether it would, and makes nothing.
 fn make_group(mut args: Vec<OsString>) -> Result<String, String> {
-    let whole = args.iter().position(|a| a == "--read-whole").map(|n| args.remove(n)).is_some();
+    let mut word = |word: &str| args.iter().position(|a| a == word).map(|n| args.remove(n)).is_some();
+    let (whole, only_look) = (word("--read-whole"), word("--look"));
     let [state, name, on] = parse(["--state", "--group", "--on"], args.into_iter())?;
     let (state, name) = (need(state, "--state")?, group(need(name, "--group")?.into())?);
     let on = need(on, "--on")?;
-    // No agent may have made it yet.
-    DirBuilder::new().recursive(true).mode(0o700).create(&state).map_err(|e| format!("{}: {e}", state.display()))?;
-    let Some(size) = on.to_str().and_then(|on| on.strip_prefix("file:")) else { return ng_volume::make_group(&name, &on, whole, &state) };
+    if !only_look {
+        // No agent may have made it yet.
+        DirBuilder::new().recursive(true).mode(0o700).create(&state).map_err(|e| format!("{}: {e}", state.display()))?;
+    }
+    let Some(size) = on.to_str().and_then(|on| on.strip_prefix("file:")) else {
+        return if only_look { ng_volume::try_group(&name, &on, whole) } else { ng_volume::make_group(&name, &on, whole, &state) };
+    };
     let bytes = bytes(size).ok_or_else(|| format!("{size:?} is no size: a number with MiB, GiB or TiB\n{USAGE}"))?;
     let file = ng_volume::file(&state);
     let not = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
     if !file.exists() {
         // As for all else that takes room there: what the node itself needs stays free.
-        let disk = Disk::of(&state).map_err(|e| not(&e))?;
+        let there = state.ancestors().find(|f| f.exists()).unwrap_or(Path::new("/"));
+        let disk = Disk::of(there).map_err(|e| not(&e))?;
         disk.has(bytes).map_err(|f| not(&format!("{:?}; {}", f.reason, f.detail.map(|d| d.to_string()).unwrap_or_default())))?;
+    }
+    if only_look {
+        let has = file.metadata().map_or(bytes, |m| m.len());
+        return if has == bytes { Ok(format!("{size} for volumes in {}", file.display())) } else { Err(not(&format!("it is there already, with {has} bytes and not {bytes}"))) };
     }
     ng_volume::reserve(&state, bytes).map_err(|e| not(&e))?;
     let device = ng_volume::attach(&state)?.ok_or_else(|| not(&"it is gone"))?;
@@ -122,15 +135,27 @@ fn bytes(size: &str) -> Option<u64> {
 
 /// Ends what this node runs. While an agent has the state's lock it is refused, and changes nothing.
 fn drain(args: impl Iterator<Item = OsString>) -> Result<(), String> {
-    let [state, run] = parse(["--state", "--run"], args)?;
-    let (state, _run) = (need(state, "--state")?, need(run, "--run")?);
-    let path = state.join("lock");
+    let [state, run, programs, kept] = parse(["--state", "--run", "--programs", "--group"], args)?;
+    let dirs = Dirs { state: need(state, "--state")?, run: need(run, "--run")?, programs: need(programs, "--programs")? };
+    let path = dirs.state.join("lock");
     let lock = File::open(&path).map_err(|e| format!("{}: {e}: no agent has run here", path.display()))?;
-    match flock(&lock, FlockOperation::NonBlockingLockExclusive) {
-        Ok(()) => Err("drain is declared, not built (P0525)".to_owned()),
-        Err(Errno::WOULDBLOCK) => Err(format!("an agent runs here, and would start again what is ended: {} is open in {}", path.display(), open_in(&path))),
-        Err(e) => Err(format!("the state's lock: {e}")),
+    // It reads the node's key, as the agent does.
+    closed()?;
+    let began = Instant::now();
+    while let Err(e) = flock(&lock, FlockOperation::NonBlockingLockExclusive) {
+        let who = open_in(&path);
+        // A tool of an agent that has gone may have it still, and has a minute, as in `only_one`.
+        if e != Errno::WOULDBLOCK || (who.contains("ng-agent") && began.elapsed() > SAID_AFTER) {
+            return Err(format!("nothing is ended: {}: {e}: it is open in {who}. An agent that runs would start again what is ended", path.display()));
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
+    drain::drain(&dirs, kept.map(group).transpose()?, &lock)
+}
+
+/// No core file, and no other process reads its memory.
+fn closed() -> Result<(), String> {
+    set_dumpable_behavior(DumpableBehavior::NotDumpable).map_err(|e| format!("closing its memory to others: {e}"))
 }
 
 /// How long an agent waits for the state's lock before it says so, and then each time.
@@ -227,8 +252,8 @@ fn run() -> Result<ExitCode, String> {
     let [state, run, programs, kept, join] = parse(["--state", "--run", "--programs", "--group", "--join"], args)?;
     let dirs = Dirs { state: need(state, "--state")?, run: need(run, "--run")?, programs: need(programs, "--programs")? };
     let (kept, join) = (kept.map(group).transpose()?, join.map(PathBuf::from));
-    // It holds secrets and the node's key: no core file, and no other process reads its memory.
-    set_dumpable_behavior(DumpableBehavior::NotDumpable).map_err(|e| format!("closing its memory to others: {e}"))?;
+    // It holds secrets and the node's key.
+    closed()?;
     let fault = |e| format!("{e:?}");
     ng_sandbox::make_folders(&dirs, facts::memory()?.offered).map_err(fault)?;
     let only = only_one(&dirs.state)?;

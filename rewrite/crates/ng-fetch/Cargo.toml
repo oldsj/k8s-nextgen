@@ -14,6 +14,9 @@ ng-model.workspace = true
 ng-nodeproto.workspace = true
 # SHA-256 only.
 ng-crypto.workspace = true
+ng-confine.workspace = true
+# The numbers of the calls it keeps.
+libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rustix = { workspace = true, features = ["fs", "process", "thread"] }
@@ -26,6 +29,8 @@ tower.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+# Puts the filter on one thread, where the program puts it on all.
+seccompiler.workspace = true
 # Reads the merged stream in a test: another reader than ours.
 tar.workspace = true
 # Which images a login is given for: the control plane decides, and this program asks the registry.

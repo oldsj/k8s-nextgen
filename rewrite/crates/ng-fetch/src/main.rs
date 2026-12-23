@@ -1,5 +1,5 @@
 //! The program `ng-fetch`: everything that reads a registry's or an image author's bytes. It holds
-//! no privilege, and is started once for each step:
+//! no privilege, has the system calls of its step alone (`confine`), and is started once for each step:
 //!
 //! - `ng-fetch pull` has the network. From a reference to the manifests, the config and the layers,
 //!   each a file named by its SHA-256 in hex.
@@ -35,6 +35,7 @@
 #![forbid(unsafe_code)]
 
 mod build;
+mod confine;
 mod fault;
 mod layer;
 mod limits;
@@ -45,29 +46,37 @@ mod tar;
 mod tree;
 mod user;
 
+use ng_confine::Calls;
 use ng_nodeproto::frame::{Decoder, MAX_FRAME, decode, encode};
 use ng_nodeproto::local::{FromFetch, ToFetch};
 use ng_nodeproto::v1::Fault;
-use rustix::process::{DumpableBehavior, geteuid, set_dumpable_behavior};
-use rustix::thread::set_no_new_privs;
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let step: fn(&ToFetch) -> Result<FromFetch, Fault> = match args.first().and_then(|a| a.to_str())
-    {
-        Some("pull") if args.len() == 1 => {
-            |order| pull::pull(order).map(|manifest| FromFetch::Pulled { manifest })
-        }
-        Some("show") if args.len() == 1 => |order| pull::show(order).map(|()| FromFetch::Shown),
-        Some("build") if args.len() == 1 => |order| build::build(order).map(FromFetch::Built),
+    type Step = fn(&ToFetch) -> Result<FromFetch, Fault>;
+    let (calls, step): (fn() -> Calls, Step) = match args.first().and_then(|a| a.to_str()) {
+        Some("pull") if args.len() == 1 => (confine::network, |order| {
+            pull::pull(order).map(|manifest| FromFetch::Pulled { manifest })
+        }),
+        Some("show") if args.len() == 1 => (confine::network, |order| {
+            pull::show(order).map(|()| FromFetch::Shown)
+        }),
+        Some("build") if args.len() == 1 => (confine::build, |order| {
+            build::build(order).map(FromFetch::Built)
+        }),
         Some(_) | None => {
             eprintln!("usage: ng-fetch pull | show | build   (the order on standard input)");
             return ExitCode::from(2);
         }
     };
-    let answer = prepare()
+    // Other fetchers run as the same user. They cannot look into this one, which may hold a registry's
+    // password, and nothing it starts can gain what it does not have.
+    let answer = ng_confine::unprivileged()
+        .and_then(|()| calls().keep())
+        .map_err(|e| Fault::internal(&e))
+        .and_then(|()| order())
         .and_then(|order| step(&order))
         .unwrap_or_else(FromFetch::Failed);
     // An answer fits a frame: its one part of any size is held to limits::SETTINGS.
@@ -83,16 +92,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn prepare() -> Result<ToFetch, Fault> {
-    if geteuid().is_root() {
-        return Err(Fault::internal("ng-fetch does not run as root"));
-    }
-    // Other fetchers run as the same user. With this they cannot look into this one, which may hold
-    // a registry's password, and it leaves no core file.
-    set_dumpable_behavior(DumpableBehavior::NotDumpable)
-        .map_err(|e| fault::local("closing this process to others", &e.into()))?;
-    // Nothing it starts can gain what it does not have.
-    set_no_new_privs(true).map_err(|e| fault::local("giving up new privileges", &e.into()))?;
+fn order() -> Result<ToFetch, Fault> {
     let mut decoder = Decoder::new(MAX_FRAME);
     let mut input = io::stdin().lock();
     loop {

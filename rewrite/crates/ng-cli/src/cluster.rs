@@ -14,6 +14,7 @@ use serde_json::json;
 use std::fs::File;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 
 /// A new file that only its owner reads. One that is there is left as it is.
 pub fn private(name: &str) -> Result<File, Fail> {
@@ -79,8 +80,10 @@ pub fn node_add(args: &Args, out: &mut Out) -> Result<u8, Fail> {
         "node {name} may join until {}, with the file {to}. Whoever has the file can be that node",
         show::time(added.value.until)
     )));
+    let name = Path::new(&to).file_name().unwrap_or_default();
     out.line(printable(&format!(
-        "next: copy it to the machine, and there: sudo nextgen join {to}"
+        "next: copy it to the machine, into the folder of the unpacked bundle, and there: sudo ./nextgen join {}",
+        name.display()
     )));
     let mut json = added.json;
     if let Json::Object(json) = &mut json {

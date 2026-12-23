@@ -19,11 +19,15 @@ http-body-util.workspace = true
 # The resolver's messages, read and written.
 hickory-proto = { workspace = true, features = ["std"] }
 rustix = { workspace = true, features = ["net", "process", "thread"] }
-# The system-call filter, and the numbers it is made of.
-seccompiler.workspace = true
+ng-confine.workspace = true
+# The numbers of the calls it keeps.
 libc.workspace = true
 # Row m5 of PLAN.md. Its own thread gives memory back with no request to wake it.
 tikv-jemallocator = { workspace = true, features = ["background_threads"] }
+
+[dev-dependencies]
+# Puts the filter on one thread, where the program puts it on all.
+seccompiler.workspace = true
 
 [features]
 # B4's one break: the sender's own sign-in headers are let through, so scripts/edge.sh fails.

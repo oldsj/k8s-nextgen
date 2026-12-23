@@ -52,7 +52,11 @@ fn escaped(s: &str) -> String {
 
 impl Api {
     pub fn open(args: &Args) -> Result<Api, Fail> {
-        let trusted = credential::load()?;
+        Api::by(args, credential::load()?)
+    }
+
+    /// By this credential, whichever the person has.
+    pub fn by(args: &Args, trusted: Trusted) -> Result<Api, Fail> {
         let tls = ClientTls::new(trusted.pins.clone(), b"http/1.1").map_err(Fail::usage)?;
         Ok(Api {
             trusted,

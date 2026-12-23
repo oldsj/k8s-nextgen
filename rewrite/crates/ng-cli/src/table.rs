@@ -540,7 +540,7 @@ pub const COMMANDS: &[Command] = &[
         words: "FILE",
         flags: &[],
         route: "",
-        help: "makes this machine the node that a join file is for, as root",
+        help: "makes this machine the node that a join file is for, as root, from the unpacked bundle",
         run: machine::join,
     },
     Command {
@@ -602,7 +602,8 @@ pub fn usage() -> String {
 
   nextgen help COMMAND   its flags
   --json                 one JSON document in place of text, on every command
-  NEXTGEN_CREDENTIAL     the credential file, else ~/.config/nextgen/credential
+  NEXTGEN_CREDENTIAL     the credential file, else ~/.config/nextgen/credential, else what an
+                         install left on this machine for root, /etc/nextgen/credential
 
   Exit codes: 0 done, 1 an error, 2 refused, 3 over the tenant's share of writes,
   4 no connection, 5 an object failed or was replaced, or something is wrong or did not

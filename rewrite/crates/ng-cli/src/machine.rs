@@ -125,12 +125,15 @@ pub fn token_list(args: &Args, out: &mut Out) -> Result<u8, Fail> {
     Ok(0)
 }
 
-/// The API of the cluster that an install makes, by the credential it leaves.
+/// The API of the cluster that an install makes, by the credential it leaves and by no other: the
+/// person's own may be of another cluster, which would get the changeset and the node.
 struct Way<'a>(&'a Args);
 
 impl Way<'_> {
     fn api(&self) -> Result<Api, String> {
-        Api::open(self.0).map_err(|e| e.to_string())
+        let left = credential::read(ng_install::CREDENTIAL.into());
+        left.and_then(|left| Api::by(self.0, left))
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -187,12 +190,21 @@ pub fn install(args: &Args, out: &mut Out) -> Result<u8, Fail> {
     let done =
         ng_install::install(&ask, &Way(args), &mut |s| say(out, s)).map_err(Fail::Stopped)?;
     out.line(printable(&format!(
-        "cluster {} runs here. {}'s credential is {}",
+        "cluster {} runs here. {}'s credential is {}, which root alone reads",
         ask.cluster,
         ask.person,
         done.credential.display()
     )));
-    out.line("next: nextgen node list");
+    // Whoever has another one in use must name this one.
+    let name = match credential::path() {
+        Ok(used) if used == done.credential => String::new(),
+        Ok(_) | Err(_) => format!("NEXTGEN_CREDENTIAL={} ", done.credential.display()),
+    };
+    out.line(format!("next: sudo {name}nextgen node list"));
+    out.line(format!(
+        "or without sudo, with a copy of your own, which replaces the one you may have:\n  {}",
+        credential::COPY
+    ));
     out.whole(json!({
         "credential": done.credential,
         "authority": done.authority,

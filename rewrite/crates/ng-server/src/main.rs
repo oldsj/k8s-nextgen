@@ -30,6 +30,8 @@
 //! is not given. `--shorter-times` divides every length of time they decide by, for a script that
 //! cannot wait for hours. Both are printed when they are given.
 //!
+//! It does not run as root. `ngd token` may, and the file stays its owner's.
+//!
 //! Every token, the root token and any other, is made by `ngd token add`; the server reads the
 //! file again when it changes, and looks once a second whether it has or a line of it ran out.
 #![forbid(unsafe_code)]
@@ -43,7 +45,7 @@ use ng_crypto::{SealKey, ServerTls};
 use ng_secrets::Secrets;
 use ng_session::Sessions;
 use ng_storeapi::Store;
-use rustix::process::{DumpableBehavior, set_dumpable_behavior};
+use rustix::process::{DumpableBehavior, geteuid, getuid, set_dumpable_behavior};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -359,6 +361,10 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("token") {
         return token(&args[1..]);
+    }
+    if getuid().is_root() || geteuid().is_root() {
+        eprintln!("ngd: it does not run as root: start it as a user of its own, who owns its store and its files");
+        return ExitCode::FAILURE;
     }
     // It holds the root key and values of secrets: no core file, and no other process reads its memory.
     if let Err(e) = set_dumpable_behavior(DumpableBehavior::NotDumpable) {

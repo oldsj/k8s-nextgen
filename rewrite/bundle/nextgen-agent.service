@@ -1,0 +1,32 @@
+# This machine's node: the agent, which runs as root. Stopping or restarting it ends no instance: each
+# goes on under its own supervisor, in a cgroup outside this unit, and the next agent takes it back.
+# At a shutdown nextgen-drain ends them.
+[Unit]
+Description=nextgen: this machine's node
+After=nextgen-server.service network-online.target lvm2-monitor.service
+Wants=network-online.target
+# Each start of the agent arms the drain, also after one that was run by hand. This starts it and no
+# more: no stop or restart of the agent reaches it.
+Wants=nextgen-drain.service
+
+[Service]
+# NEXTGEN_VOLUMES: `--group NAME` on a node that keeps volumes, and else nothing.
+EnvironmentFile=/etc/nextgen/agent
+ExecStart=/usr/local/lib/nextgen/ng-agent --state /var/lib/nextgen/node --run /run/nextgen --programs /usr/local/lib/nextgen --join /etc/nextgen/join $NEXTGEN_VOLUMES
+Delegate=yes
+KillMode=process
+# It holds the values of secrets. gVisor's processes keep the session keyring of whoever started the
+# agent, so it has one of its own.
+MemorySwapMax=0
+KeyringMode=private
+LimitCORE=0
+LimitNOFILE=65536
+Restart=always
+RestartSec=1
+RestartSteps=5
+RestartMaxDelaySec=30
+# The control plane has removed this node: nothing runs here, and nothing is to start again.
+RestartPreventExitStatus=3
+
+[Install]
+WantedBy=multi-user.target

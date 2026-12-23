@@ -20,6 +20,8 @@ WORK = tempfile.mkdtemp(prefix="ngfake.")
 PORT = int(os.environ.get("FIRST_PORT", 27850))
 SERVER = f"127.0.0.1:{PORT}"
 RUNNING = []
+# ngd does not run as root. A script that does, for its node, has it run as nobody.
+USER = 65534 if os.geteuid() == 0 else None
 # The threads that start more of them, and what tells those to end.
 LIVING, OVER = [], threading.Event()
 
@@ -44,6 +46,14 @@ class Ngd:
         with open(os.open(key, os.O_CREAT | os.O_WRONLY, 0o600), "w") as f:
             f.write(secrets.token_hex(32))
         open(os.open(path("tokens"), os.O_CREAT | os.O_WRONLY, 0o600), "w").close()
+        self.program = f"{BIN}/ngd"
+        if USER:
+            os.chmod(WORK, 0o755)
+            self.program = shutil.copy(self.program, path("ngd"))
+            for folder in ("store", "store.secrets"):
+                os.mkdir(path(folder), 0o700)
+            for name in ("root-key", "tokens", "store", "store.secrets"):
+                os.chown(path(name), USER, USER)
         self.token = self.person("ann")
         self.start()
 
@@ -55,7 +65,7 @@ class Ngd:
     def start(self):
         log = open(path("ngd.log"), "a")
         args = ["--store", path("store"), "--listen", SERVER, "--tokens", path("tokens"), "--root-key", path("root-key"), *self.options]
-        self.process = subprocess.Popen([f"{BIN}/ngd", *args], stdout=subprocess.PIPE, stderr=log, text=True)
+        self.process = subprocess.Popen([self.program, *args], stdout=subprocess.PIPE, stderr=log, text=True, user=USER, group=USER, extra_groups=[] if USER else None)
         RUNNING.append(self.process)
         line = self.process.stdout.readline()
         self.pin = line.split("authority ")[1].split(",")[0]

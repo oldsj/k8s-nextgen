@@ -91,7 +91,6 @@ The central promise is an answer to "what did I approve, which parts took effect
 Outcomes, damped diagnoses, sessions, ends and the output of an instance work on one control-plane member. Not built:
 
 - **Watches,** with their snapshots, cursors and resets.
-- **Apply's wait by default.** Today it waits only with `--wait`.
 - **A pause of a running control plane found by the two clocks.** The running time goes on from the last entry after a restart, and the grace counts from the start. A process that was stopped or suspended and goes on is not told apart yet.
 - **`cut_off: replace-now`,** and with it any decision on silence but R0117.
 - **A change of leader,** and with it reports sent again to another member ([rewrite/PLAN.md](../../rewrite/PLAN.md), M3).

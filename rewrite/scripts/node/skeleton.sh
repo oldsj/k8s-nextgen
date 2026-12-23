@@ -138,8 +138,9 @@ finish() {
 
 # ---- The two programs. ----
 
+# It does not run as root.
 start_ngd() {
-    "$BIN/ngd" --store "$W/store" --listen "127.0.0.1:$PORT" --tokens "$W/tokens" --root-key "$W/root-key" --audit-every 10 >>"$W/ngd.log" 2>&1 &
+    setpriv --reuid 65534 --regid 65534 --clear-groups "$W/programs/ngd" --store "$W/control/store" --listen "127.0.0.1:$PORT" --tokens "$W/tokens" --root-key "$W/root-key" --audit-every 10 >>"$W/ngd.log" 2>&1 &
     NGD=$!
 }
 
@@ -242,7 +243,7 @@ echo "$SETTINGS" >"$W/settings"
 say "$(uname -m), $(nproc) CPUs, kernel $(uname -r), $("$RUNSC" --version | head -1)"
 
 mkdir "$W/programs" "$W/image" "$W/image/bin" "$W/image/www" "$W/image/tmp"
-cp "$BIN/ng-super" "$BIN/ng-fetch" "$BIN/ng-edge" "$W/programs/"
+cp "$BIN/ngd" "$BIN/ng-super" "$BIN/ng-fetch" "$BIN/ng-edge" "$W/programs/"
 cat >"$W/programs/runsc" <<S
 #!/bin/sh
 # Writes down each start before it makes it.
@@ -274,7 +275,8 @@ echo "devices { global_filter = [ \"a|^$DISK\$|\", \"r|.*|\" ] use_devicesfile =
 echo "$GROUP" >"$W/group"
 "$BIN/ng-agent" volume-group --state "$W/state" --group "$GROUP" --on "$DISK" >"$W/group.log" 2>&1 || die "no volume group: $(cat "$W/group.log")"
 
-(umask 077 && head -c 32 /dev/urandom | od -An -vtx1 | tr -d ' \n' >"$W/root-key" && : >"$W/tokens")
+(umask 077 && head -c 32 /dev/urandom | od -An -vtx1 | tr -d ' \n' >"$W/root-key" && : >"$W/tokens" && mkdir "$W/control")
+chown 65534:65534 "$W/root-key" "$W/tokens" "$W/control"
 TOKEN=$("$BIN/ngd" token add "$W/tokens" ann admin root never | tail -1)
 start_ngd
 until_so 20 "ngd does not listen: $(cat "$W/ngd.log")" grep -q listening "$W/ngd.log"

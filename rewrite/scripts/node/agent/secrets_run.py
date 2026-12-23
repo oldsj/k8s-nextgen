@@ -162,11 +162,23 @@ def main():
     fits = offered // (64 * MB)
     ok.is_so(f"{fits} instances, twice each while they are replaced, take {fits * 4} MiB at most", fits * 4 * MB <= size, size)
     count = min(int(os.environ.get("MOST", fits)), fits) - 1
+    # The sandbox's own memory is in an instance's limit too, and how much that is depends on the
+    # machine: told here, since the least that a workload may declare is 32 MiB. What is tried below
+    # is the memory for secrets, so those have more.
+    secret("own least", 1, a="l" * (64 * KIB))
+    full = lambda name: {"env": env, "secrets": [variable(name, f"V{n}", "a") for n in range(4)] + [file("small", str(n), f"f{n}") for n in range(28)]}
+    for name, more in ("least", {}), ("least, and full", full("own least")):
+        node.put(name, image, ["/bin/sh", "-c", "exec sleep 1000000"], memory=32 * MB, **more)
+        node.set()
+        node.until(f"{name}: neither runs nor ends", lambda: node.ready(name) or node.ends_of(name), 60)
+        time.sleep(2)
+        end = (node.ends_of(name) or [None])[0]
+        print(f"        {name}, with 32 MiB: " + (f"it ended, {end['exit']}, out of memory: {end['out_of_memory']}, at most {end['memory_peak'] / MB:.1f} MiB" if end else "it runs"))
+    node.drop("least", "least, and full", "secret own least 1")
     for i in range(count):
         # Each with a secret of its own, as another tenant's has.
         secret(f"own {i}", 1, a=f"{i:04}" * (16 * KIB))
-        node.put(f"full {i}", image, ["/bin/sh", "-c", "exec sleep 1000000"], memory=32 * MB, root_bytes=16 * MB, env=env,
-                 secrets=[variable(f"own {i}", f"V{n}", "a") for n in range(4)] + [file("small", str(n), f"f{n}") for n in range(28)])
+        node.put(f"full {i}", image, ["/bin/sh", "-c", "exec sleep 1000000"], memory=128 * MB, root_bytes=16 * MB, **full(f"own {i}"))
     node.drop(*forms)
     node.set()
     node.until("they do not all start", lambda: all(node.ready(f"full {i}") for i in range(count)), 60 + 10 * count)

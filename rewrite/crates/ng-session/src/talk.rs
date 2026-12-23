@@ -37,7 +37,7 @@ impl<S: Wire> Session<S> {
     }
 
     fn just_heard(&self) {
-        let Seat { sessions, node, number } = &self.seat;
+        let Seat { sessions, node, number, .. } = &self.seat;
         if let Some(o) = sessions.open_ones().get_mut(node).filter(|o| o.session == *number) {
             o.heard = Instant::now();
         }
@@ -123,6 +123,7 @@ impl<S: Wire> Session<S> {
                         facts = Some(now);
                     }
                 }
+                Some(ask) = self.asked.recv() => send(&mut self.stream, &ask).await?,
                 _ = ping.tick() => {
                     pings += 1;
                     send(&mut self.stream, &ToNode::Ping(pings)).await?;

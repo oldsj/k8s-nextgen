@@ -119,7 +119,7 @@ type figures struct {
 func (f figures) String() string { return fmt.Sprintf("last %s digest %.16s", f.last, f.digest) }
 
 func status(c *http.Client, base, token string) (figures, error) {
-	req, _ := http.NewRequest("GET", base+"/v1/status", nil)
+	req, _ := http.NewRequest("GET", base+"/v1/status?digest=1", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
 	rep, err := c.Do(req)
 	if err != nil {

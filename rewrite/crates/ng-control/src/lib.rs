@@ -11,6 +11,7 @@ pub mod address;
 mod diagnoses;
 mod instances;
 mod fit;
+mod inquiry;
 mod outcomes;
 mod paths;
 mod room;
@@ -22,11 +23,13 @@ mod view;
 mod waits;
 
 // A crate that holds a controller names this crate for them: it may not name admission.
-pub use ng_admission::{Admission, DecisionRow, Refused};
+pub use ng_admission::{Admission, DecisionRow, Refused, content_bytes};
 pub use ng_decide::times::Times;
+pub use diagnoses::volume_reason;
 pub use fit::meant;
 pub use instances::user;
 pub use ng_kinds::Clock;
+pub use inquiry::{Inquiry, Last, Side};
 pub use runtime::{Asked, Clocks, Control, STALE, Says, Standing, Standings, Stopped};
 pub use store::{Look, Named, Refs, Watched, Written};
 pub use told::{LeftOut, NodeForm, Suppose};

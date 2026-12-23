@@ -65,7 +65,7 @@ pub struct Decision {
 
 /// One row of a decision. `fields` are by name, in the form a person writes; a field copied from
 /// the target is filled here, from the target as it is, and never given.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum DecisionRow {
     /// `about` is what the row is about, when that is not the decision's target but an object the
     /// target refers to, such as a volume of the workload that is placed.

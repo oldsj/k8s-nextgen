@@ -20,7 +20,14 @@ pub(crate) struct Node {
     pub heard: Option<Heard>,
     /// What is kept of its executions from one report to the next, and over its sessions.
     kept: Arc<BTreeMap<ExecId, Kept>>,
+    /// The generations that ended last of each instance, the newest last, each with its last
+    /// execution. The node keeps what they wrote, and the store does not have the execution of one
+    /// that another revision replaced.
+    past: Arc<BTreeMap<Id, Vec<(u64, ExecId)>>>,
 }
+
+/// The ended generations of an instance whose output a node keeps (ADR 0028).
+const GENERATIONS: usize = 3;
 
 /// What a node said in its session.
 #[derive(Clone)]
@@ -209,7 +216,7 @@ impl Told {
             }
         };
         let same = before.is_some_and(|n| n.session == session);
-        let kept = before.map(|n| Arc::clone(&n.kept)).unwrap_or_default();
+        let (kept, past) = before.map(|n| (Arc::clone(&n.kept), Arc::clone(&n.past))).unwrap_or_default();
         let report = Arc::new(report);
         let heard = match before.and_then(|n| n.heard.clone()) {
             Some(h) if same => Heard { report, came, ..h },
@@ -218,7 +225,7 @@ impl Told {
             older => Heard { report, came, applied: Index(0), ends: older.map(|h| h.ends).unwrap_or_default() },
         };
         let kept = Arc::new(keeps(&kept, &heard.report, &heard.ends, same, came));
-        nodes.insert(node, Node { state, session, heard: Some(heard), kept });
+        nodes.insert(node, Node { state, session, heard: Some(heard), kept, past });
     }
 
     /// The set the node has applied is what the store asked of it at this index. False: that is no
@@ -238,10 +245,18 @@ impl Told {
     pub fn ended(&mut self, node: Id, ends: &[End]) {
         let Some(n) = Arc::make_mut(&mut self.says.nodes).get_mut(&node) else { return };
         let Some(h) = n.heard.as_mut() else { return };
-        let (held, kept) = (Arc::make_mut(&mut h.ends), Arc::make_mut(&mut n.kept));
+        let (held, kept, past) = (Arc::make_mut(&mut h.ends), Arc::make_mut(&mut n.kept), Arc::make_mut(&mut n.past));
         for e in ends {
             // One told again may be stored by now, so it is looked at again.
             self.news.instances.insert(e.instance);
+            // Before its node hears that the end is stored, and has the execution in no report more.
+            let of = past.entry(e.instance).or_default();
+            match of.iter_mut().find(|(generation, _)| *generation == e.generation) {
+                Some((_, last)) => *last = e.id.max(*last),
+                None => of.push((e.generation, e.id)),
+            }
+            of.sort_unstable();
+            of.drain(..of.len().saturating_sub(GENERATIONS));
             if !held.iter().any(|x| x.id == e.id) {
                 held.push(e.clone());
                 let k = kept.entry(e.id).or_insert(Kept { ready_ms: None, killed: 0, killed_at: None, first: h.came });
@@ -292,6 +307,11 @@ impl Told {
         if self.says.checks.keys().any(|(_, o)| objects.contains(o)) {
             Arc::make_mut(&mut self.says.checks).retain(|(_, o), _| !objects.contains(o));
         }
+        if self.says.nodes.values().any(|n| objects.iter().any(|o| n.past.contains_key(o))) {
+            for n in Arc::make_mut(&mut self.says.nodes).values_mut() {
+                Arc::make_mut(&mut n.past).retain(|instance, _| !objects.contains(instance));
+            }
+        }
     }
 }
 
@@ -319,6 +339,11 @@ impl Heardsay {
         self.nodes.get(&node)?.heard.as_ref()
     }
 
+    /// The generations of an instance that ended last on a node, the newest last.
+    pub fn past(&self, node: Id, instance: Id) -> &[(u64, ExecId)] {
+        self.nodes.get(&node).and_then(|n| n.past.get(&instance)).map_or(&[], Vec::as_slice)
+    }
+
     /// What is kept of the executions of an instance on a node.
     pub fn kept(&self, node: Id, of: impl Fn(ExecId) -> bool) -> BTreeMap<ExecId, Kept> {
         self.nodes.get(&node).map(|n| n.kept.iter().filter(|(id, _)| of(**id)).map(|(id, k)| (*id, *k)).collect()).unwrap_or_default()
@@ -330,7 +355,7 @@ impl Heardsay {
         let nodes = Arc::make_mut(&mut self.nodes);
         match form {
             NodeForm::Silent => {
-                nodes.insert(node, Node { state: NodeState::Silent { since: running.saturating_sub(grace) }, session: None, heard: None, kept: Arc::default() });
+                nodes.insert(node, Node { state: NodeState::Silent { since: running.saturating_sub(grace) }, session: None, heard: None, kept: Arc::default(), past: Arc::default() });
             }
             NodeForm::Rebooted => {
                 let Some(h) = nodes.get_mut(&node).and_then(|n| n.heard.as_mut()) else { return };
@@ -397,6 +422,25 @@ mod tests {
         assert!(t.gone(node, session(2), 9));
         t.heard(node, report(1), 10);
         assert_eq!((t.says.state(node), t.stored.len()), (NodeState::Silent { since: 9 }, 0));
+    }
+
+    /// What a node keeps the output of is known after its end is stored, and as long as the instance
+    /// is there.
+    #[test]
+    fn the_generations_that_ended_last_are_known() {
+        let (node, instance) = (Id([1; 16]), Id([3; 16]));
+        let exec = |n| ExecId(Id([n; 16]));
+        let session = SessionNo { generation: Gen(1), term: 1, count: 1 };
+        let mut t = Told::default();
+        t.heard(node, Report { session, seq: 1, applied: None, executions: Vec::new(), volumes: Vec::new(), gateways: Vec::new(), signed_out: Vec::new(), facts: None }, 1);
+        // The second generation ran twice.
+        for (n, generation) in [(1, 1), (2, 2), (3, 2), (4, 3), (5, 4)] {
+            t.ended(node, &[End { generation, ..end(exec(n), instance) }]);
+            t.settled(&[(node, exec(n))]);
+        }
+        assert_eq!(t.says.past(node, instance), [(2, exec(3)), (3, exec(4)), (4, exec(5))]);
+        t.retired(&BTreeSet::from([instance]));
+        assert_eq!(t.says.past(node, instance), []);
     }
 
     /// The room of a volume group is news for what is set aside there, and for nothing else.

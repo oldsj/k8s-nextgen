@@ -12,4 +12,5 @@ workspace = true
 ng-model.workspace = true
 ng-nodeproto.workspace = true
 ng-crypto.workspace = true
+serde.workspace = true
 serde_json.workspace = true

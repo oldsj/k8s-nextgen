@@ -1,0 +1,30 @@
+{
+  "case": "what-if-is-the-roots",
+  "invariant": "What would come of a node's loss is told to whoever reads the root alone (A0101, 403), the same for a node that is there and one that is not. To the root a node that is not there is H0101, and a form that is none A0400.",
+  "tags": ["tenants", "adr"],
+  "follows": "ADR 0030: 'In the platform a what-if is about a node, silent or rebooted, and is answered to who reads the root'",
+  "known_failure": "the first build lets nobody write a node (P0402), and answers a tenant's what-if about the tenant's own",
+  "tenants": ["a"],
+  "setup": [
+    {"token": {"name": "alice", "tenant": "{t:a}", "role": "admin"}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [{"op": "put", "kind": "node", "name": "n-{run}", "fields": {"actor": "00000000-0000-7000-8000-000000000001"}}]}}}],
+  "test": {"as": "alice", "method": "GET", "path": "/v1/what-if", "query": {"node": "n-{run}", "form": "silent"}},
+  "after": [
+    {"as": "alice", "method": "GET", "path": "/v1/what-if", "outcome": "refused", "save": "none", "query": {"node": "nosuch", "form": "silent"}},
+    {"method": "GET", "path": "/v1/what-if", "outcome": "refused", "save": "missing", "query": {"node": "nosuch-{run}", "form": "silent"}},
+    {"method": "GET", "path": "/v1/what-if", "outcome": "refused", "save": "form", "query": {"node": "n-{run}", "form": "nosuch"}},
+    {"method": "GET", "path": "/v1/what-if", "save": "silent", "query": {"node": "n-{run}", "form": "silent"}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [{"op": "delete", "kind": "node", "name": "n-{run}"}]}}}],
+  "expect": {
+    "outcome": "refused",
+    "status": 403,
+    "codes": ["A0101"],
+    "figures": [
+      {"figure": "none", "equals": "$test"},
+      {"figure": "missing.code", "equals": "H0101"},
+      {"figure": "form.code", "equals": "A0400"},
+      {"figure": "silent.node", "equals": "n-{run}"},
+      {"figure": "silent.objects", "equals": []},
+      {"figure": "silent.opens", "equals": []}]
+  }
+}

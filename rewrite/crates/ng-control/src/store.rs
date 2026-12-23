@@ -16,7 +16,11 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 use tokio::sync::watch;
 
-const BUDGET: Budget = Budget { caller: Caller::System, millis: 5000 };
+/// How long one read may take. `caller` is whose connections of the store it takes.
+fn budget(caller: Caller) -> Budget {
+    Budget { caller, millis: 5000 }
+}
+
 /// When whoever waits looks a second time after a write that may still commit.
 const DOUBT: Duration = Duration::from_secs(5);
 
@@ -94,19 +98,19 @@ type Latest<'a> = Pin<Box<dyn Future<Output = Result<Box<dyn Reader>, StoreError
 
 /// The store behind a box, as `ng-authz` and `ng-admission` have it.
 trait Engine: Send + Sync + 'static {
-    fn latest(&self) -> Latest<'_>;
+    fn latest(&self, caller: Caller) -> Latest<'_>;
     fn at(&self, at: Index) -> Latest<'_>;
     fn now(&self) -> (i64, i64);
     fn term(&self) -> Result<u64, StoreError>;
 }
 
 impl<S: Store> Engine for Watched<S> {
-    fn latest(&self) -> Latest<'_> {
-        Box::pin(async { self.read_latest(BUDGET).await.map(|r| Box::new(r) as Box<dyn Reader>) })
+    fn latest(&self, caller: Caller) -> Latest<'_> {
+        Box::pin(async move { self.read_latest(budget(caller)).await.map(|r| Box::new(r) as Box<dyn Reader>) })
     }
 
     fn at(&self, at: Index) -> Latest<'_> {
-        Box::pin(async move { self.read_at(at, BUDGET).await.map(|r| Box::new(r) as Box<dyn Reader>) })
+        Box::pin(async move { self.read_at(at, budget(Caller::System)).await.map(|r| Box::new(r) as Box<dyn Reader>) })
     }
 
     fn now(&self) -> (i64, i64) {
@@ -170,7 +174,13 @@ impl Stored {
 
     /// Reads the store at its latest point. The reader ends with the call.
     pub async fn read<T>(&self, f: impl FnOnce(&Look<'_>) -> Result<T, String>) -> Result<T, String> {
-        self.look(self.engine.latest(), f).await
+        self.look(self.engine.latest(Caller::System), f).await
+    }
+
+    /// The same for a person, on the connections that people's reads take: however many ask, the
+    /// controllers and the nodes' sessions have theirs.
+    pub async fn read_for<T>(&self, who: Id, f: impl FnOnce(&Look<'_>) -> Result<T, String>) -> Result<T, String> {
+        self.look(self.engine.latest(Caller::Tenant(who)), f).await
     }
 
     /// Reads the store as it was at an index.
@@ -207,6 +217,8 @@ pub struct Refs {
 pub struct Written {
     /// None: it is no changeset.
     pub changeset: Option<Id>,
+    /// Why, of a decision.
+    pub reason: Option<String>,
     /// The name of its actor.
     pub by: String,
     pub wall: i64,
@@ -353,6 +365,21 @@ impl<'a> Look<'a> {
         }
     }
 
+    /// The live decisions about an object, with every field.
+    pub fn decisions(&self, about: Id) -> Result<Vec<Seen>, String> {
+        self.about(about)?.iter().map(|row| self.seen(row)).collect()
+    }
+
+    /// Those that have ended, as each was last.
+    pub fn past_decisions(&self, about: Id) -> Result<Vec<Seen>, String> {
+        self.all(|p| self.r.about(about, p))?.iter().filter(|r| r.state != State::Live).map(|row| self.seen(row)).collect()
+    }
+
+    /// An object at its revisions, the newest first, until this says that no more are asked for.
+    pub fn revisions(&self, id: Id, mut more: impl FnMut(Seen) -> bool) -> Result<(), String> {
+        self.history(id, |row| Ok(more(self.seen(&row)?)))
+    }
+
     /// The live decisions about an object.
     pub(crate) fn about(&self, target: Id) -> Result<Vec<Row>, String> {
         Ok(self.all(|p| self.r.about(target, p))?.into_iter().filter(|r| r.state == State::Live).collect())
@@ -477,10 +504,19 @@ impl<'a> Look<'a> {
 
     /// The live objects of a root kind in every tenant, or of every declared kind.
     pub(crate) fn everywhere(&self, kind: &str) -> Result<Vec<Row>, String> {
+        self.from(self.root, kind)
+    }
+
+    /// The live objects of a root kind in a tenant and in those below it.
+    pub fn below(&self, top: Id, kind: &str) -> Result<Vec<Seen>, String> {
+        self.from(top, kind)?.iter().map(|row| self.seen(row)).collect()
+    }
+
+    fn from(&self, top: Id, kind: &str) -> Result<Vec<Row>, String> {
         let any = kind == ANY_KIND;
         let named = if any { Vec::new() } else { self.kind(kind)?.iter().map(|(krow, _)| krow.id).collect() };
         // Each tenant with the kinds it may have objects of: those of the tenants above are its too.
-        let (mut out, mut tenants) = (Vec::new(), vec![(self.root, named)]);
+        let (mut out, mut tenants) = (Vec::new(), vec![(top, named)]);
         while let Some((t, mut kinds)) = tenants.pop() {
             if any {
                 for k in self.all(|p| self.r.list(t, self.kind_kind, p))?.iter().filter(|k| k.state == State::Live) {
@@ -505,17 +541,44 @@ impl<'a> Look<'a> {
         Ok(self.find(row.tenant, row.kind, name)?.map(|r| r.id))
     }
 
-    /// A tenant's path from the root, `root/home`, whatever its state.
-    pub fn path(&self, tenant: Id) -> Result<String, String> {
-        let (mut names, mut at) = (Vec::new(), tenant);
-        while at != self.root {
-            let t = self.get(at)?.ok_or("a tenant above is missing")?;
-            names.push(t.name);
-            at = t.tenant;
+    /// A tenant and those above it, the nearest first.
+    pub fn above(&self, tenant: Id) -> Result<Vec<Id>, String> {
+        let mut out = vec![tenant];
+        while let Some(at) = out.last().copied().filter(|at| *at != self.root) {
+            out.push(self.get(at)?.ok_or("a tenant is missing")?.tenant);
         }
-        names.push("root".to_owned());
-        names.reverse();
+        Ok(out)
+    }
+
+    /// A tenant as people write it, `root/a/b`, whatever its state.
+    pub fn path(&self, tenant: Id) -> Result<String, String> {
+        let mut names = vec!["root".to_owned()];
+        let above = self.above(tenant)?;
+        for id in above.iter().rev().skip(1) {
+            names.extend(self.get(*id)?.map(|t| t.name));
+        }
         Ok(names.join("/"))
+    }
+
+    /// The definition of an object's kind.
+    pub fn defined(&self, of: Id) -> Result<Option<Arc<KindDef>>, String> {
+        self.get(of)?.map(|row| Ok(self.kind_of(&row)?.1)).transpose()
+    }
+
+    /// The objects that one entry wrote, each as the entry left it.
+    pub fn wrote(&self, at: Index) -> Result<Vec<Seen>, String> {
+        let Some((changes, _)) = self.part(Index(at.0.saturating_sub(1)))? else { return Err(format!("the changes of index {} are not held any more", at.0)) };
+        let mut out = Vec::new();
+        for c in changes.iter().filter(|c| c.index == at) {
+            self.history(c.id, |row| {
+                let its = row.index == at;
+                if its {
+                    out.push(self.seen(&row)?);
+                }
+                Ok(!its)
+            })?;
+        }
+        Ok(out)
     }
 
     /// Whether a tenant and all those above it are there. In one that is not, nothing is written.
@@ -548,14 +611,15 @@ impl<'a> Look<'a> {
     }
 
     /// Who wrote an entry, and when.
-    pub(crate) fn written(&self, at: Index) -> Result<Option<Written>, String> {
+    pub fn written(&self, at: Index) -> Result<Option<Written>, String> {
         let Some(e) = rd(self.r.entry(at))? else { return Ok(None) };
-        let changeset = match e.body {
-            Body::Changeset { id, .. } => Some(id),
-            Body::Bootstrap { .. } | Body::Decision { .. } | Body::Finalize { .. } => None,
+        let (changeset, reason) = match e.body {
+            Body::Changeset { id, .. } => (Some(id), None),
+            Body::Decision { reason, .. } => (None, Some(reason)),
+            Body::Bootstrap { .. } | Body::Finalize { .. } => (None, None),
         };
         let by = self.get(e.actor)?.map(|a| a.name).unwrap_or_default();
-        Ok(Some(Written { changeset, by, wall: e.time, running: e.running }))
+        Ok(Some(Written { changeset, reason, by, wall: e.time, running: e.running }))
     }
 
     /// The decisions stored since a time on the running clock, the oldest first, each with the

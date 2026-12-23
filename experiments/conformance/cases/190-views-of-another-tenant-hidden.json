@@ -1,0 +1,35 @@
+{
+  "case": "views-of-another-tenant-hidden",
+  "invariant": "Explain, problems, a workload's page, its output and a changeset's outcomes are hidden as every read is: of another tenant each gets the bytes that a missing one gets (H0101, 404), by name and by identity.",
+  "tags": ["tenants", "adr"],
+  "follows": "ADR 0022: 'An object that is another tenant's and one that is not there give the same bytes', in every view",
+  "known_failure": "the first build has no /v1/problems and no /v1/outcomes, and answers them with a 404 that is no JSON",
+  "tenants": ["a", "b"],
+  "setup": [
+    {"token": {"name": "alice", "tenant": "{t:a}", "role": "admin"}},
+    {"method": "POST", "path": "/v1/apply", "save": "b", "body": {"tenant": "{t:b}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "test": {"as": "alice", "method": "GET", "path": "/v1/explain", "query": {"tenant": "{t:b}", "kind": "workload", "name": "api"}},
+  "after": [
+    {"as": "alice", "method": "GET", "path": "/v1/explain", "outcome": "refused", "save": "missing", "query": {"tenant": "{t:b}", "kind": "workload", "name": "nosuch"}},
+    {"as": "alice", "method": "GET", "path": "/v1/explain", "outcome": "refused", "save": "byid", "query": {"id": "$b.objects.0.id"}},
+    {"as": "alice", "method": "GET", "path": "/v1/view", "outcome": "refused", "save": "view", "query": {"tenant": "{t:b}", "kind": "workload", "name": "api"}},
+    {"as": "alice", "method": "GET", "path": "/v1/logs", "outcome": "refused", "save": "logs", "query": {"tenant": "{t:b}", "kind": "workload", "name": "api"}},
+    {"as": "alice", "method": "GET", "path": "/v1/problems", "outcome": "refused", "save": "problems", "query": {"tenant": "{t:b}"}},
+    {"as": "alice", "method": "GET", "path": "/v1/problems", "outcome": "refused", "save": "notenant", "query": {"tenant": "{t:b}-nosuch"}},
+    {"as": "alice", "method": "GET", "path": "/v1/outcomes", "outcome": "refused", "save": "outcomes", "query": {"changeset": "$b.changeset"}},
+    {"as": "alice", "method": "GET", "path": "/v1/outcomes", "outcome": "refused", "save": "nochangeset", "query": {"changeset": "$new:unknown"}}],
+  "expect": {
+    "outcome": "refused",
+    "status": 404,
+    "codes": ["H0101"],
+    "figures": [
+      {"figure": "test", "equals": "$missing"},
+      {"figure": "byid", "equals": "$missing"},
+      {"figure": "view", "equals": "$missing"},
+      {"figure": "logs", "equals": "$missing"},
+      {"figure": "problems", "equals": "$missing"},
+      {"figure": "notenant", "equals": "$missing"},
+      {"figure": "outcomes", "equals": "$missing"},
+      {"figure": "nochangeset", "equals": "$missing"}]
+  }
+}

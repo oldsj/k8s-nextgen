@@ -44,6 +44,11 @@ impl From<String> for Fail {
     }
 }
 
+/// The answer to a read whose reader came to a fault, which is passed up as its text.
+pub fn faulted(fault: &str) -> Reply {
+    fail_reply(Fail::from(fault.to_owned()))
+}
+
 fn fail_reply(f: Fail) -> Reply {
     match f {
         Fail::Hidden => hidden(),
@@ -139,6 +144,67 @@ pub enum Read {
     Secrets,
 }
 
+/// What a person asks the controllers about, as a route names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Of {
+    /// The object with an `id`, or with a `kind` and a `name` in a `tenant`.
+    Object,
+    /// As that, of the kind `workload`.
+    Workload,
+    /// A `tenant`, with those below it.
+    Tenant,
+    /// A `changeset`, by its identity.
+    Changeset,
+    /// Every tenant and every node: for whoever reads the root.
+    Cluster,
+}
+
+/// What it was found to be, at the point where the asker's reach was judged.
+#[derive(Clone, Debug)]
+pub enum About {
+    /// As every read shows it.
+    Object { id: Id, shown: Json },
+    Tenant { id: Id, path: String },
+    Changeset { id: Id, index: Index },
+    Cluster,
+}
+
+/// Who asks, and about what they may. It keeps their turn until it is dropped, so the reads that
+/// make the answer are counted as theirs; it holds no reader, and is good for one answer.
+pub struct Asker {
+    actor: Id,
+    about: About,
+    tops: Vec<Id>,
+    root: bool,
+    _turn: Turn,
+}
+
+impl Asker {
+    pub fn actor(&self) -> Id {
+        self.actor
+    }
+
+    pub fn about(&self) -> &About {
+        &self.about
+    }
+
+    /// Whether they read the root, and so every tenant and node.
+    pub fn root(&self) -> bool {
+        self.root
+    }
+
+    /// Whether they may read a tenant, given it and those above it.
+    pub fn sees(&self, above: &[Id]) -> bool {
+        self.root || self.tops.iter().any(|top| above.contains(top))
+    }
+
+    /// Whether they may read objects of a kind, by its name: a secret only through the root. No
+    /// tenant declares a kind by a name that the root's kinds have.
+    pub fn sees_kind(&self, kind: &str) -> bool {
+        self.root || kind != "secret"
+    }
+}
+
 fn unknown_token() -> Reply {
     refusal(401, "A0100", "the token is unknown or has expired")
 }
@@ -166,12 +232,34 @@ impl View<'_> {
 
 /// Runs a read at the proof's read point.
 fn run(p: &ReadProof<'_>, f: impl FnOnce(&Catalog<'_>, &View<'_>) -> Result<Json, Fail>) -> Reply {
+    reply(within(p, f))
+}
+
+fn within<T>(p: &ReadProof<'_>, f: impl FnOnce(&Catalog<'_>, &View<'_>) -> Result<T, Fail>) -> Result<T, Fail> {
     let guard = p.reader.lock().unwrap_or_else(PoisonError::into_inner);
     let view = View { reach: &p.reach };
-    reply(tokio::task::block_in_place(|| {
+    tokio::task::block_in_place(|| {
         let c = Catalog::open(&**guard)?;
         f(&c, &view)
-    }))
+    })
+}
+
+/// The entry of a changeset, and its tenant. Its identity has the time it was made at, and it was
+/// written with no other turn between, so its entry is among the first since.
+fn entry_of(c: &Catalog<'_>, changeset: Id) -> Result<Option<(Index, Id)>, Fail> {
+    const NEAR: u64 = 100;
+    let mut ms = [0; 8];
+    ms[2..].copy_from_slice(&changeset.0[..6]);
+    let from = rd(c.r.index_at(i64::from_be_bytes(ms) - 1))?.map_or(1, |i| i.0 + 1);
+    for i in from..=c.r.point().index.0.min(from + NEAR) {
+        if let Some(e) = rd(c.r.entry(Index(i)))?
+            && matches!(e.body, Body::Changeset { id, .. } if id == changeset)
+            && e.verdict == Verdict::Applied
+        {
+            return Ok(Some((e.index, e.tenant)));
+        }
+    }
+    Ok(None)
 }
 
 /// The tenant a proof is of, when it is of a tenant and not of an object.
@@ -274,6 +362,57 @@ impl Reads {
         }
     }
 
+    /// Judges who asks about what, for an answer that another crate makes from the controllers and
+    /// from what nodes say. What that crate reads after this is at a later point: a right that was
+    /// taken away between the two is as if the question had come a moment earlier. What is not
+    /// theirs to read is `hidden`, as in every read.
+    pub async fn ask(&self, token: &str, of: Of, q: &Query) -> Result<Asker, Reply> {
+        let (turn, actor) = self.turn(token).await?;
+        if q.contains_key("at") || q.contains_key("to") {
+            return Err(refusal(400, "A0400", "this is answered as of now, and at no other index"));
+        }
+        let (about, reach) = match of {
+            Of::Object | Of::Workload | Of::Tenant => {
+                let mut q = q.clone();
+                if of == Of::Workload {
+                    q.insert("kind".into(), "workload".into());
+                }
+                let p = self.prove(&actor, &q).await?;
+                let about = within(&p, |c, v| {
+                    if of == Of::Tenant {
+                        return Ok(About::Tenant { id: tenant_of(&p)?, path: p.path().to_owned() });
+                    }
+                    let row = object_of(c, v, &p, &q)?;
+                    let (kind, _) = c.kind_of(&row)?;
+                    if of == Of::Workload && (kind.name != "workload" || kind.tenant != c.root) {
+                        return Err(Fail::Bad(format!("{} is a {} and not a workload", row.name, kind.name)));
+                    }
+                    Ok(About::Object { id: row.id, shown: v.render(c, &row)? })
+                });
+                (about.map_err(fail_reply)?, p.reach)
+            }
+            Of::Changeset | Of::Cluster => {
+                let r = self.reader(&actor, None).await.map_err(fail_reply)?;
+                let judged = tokio::task::block_in_place(|| -> Result<(About, Reach), Fail> {
+                    let c = Catalog::open(&*r)?;
+                    let reach = reach(&c, &actor)?.ok_or(Fail::Hidden)?;
+                    if of == Of::Cluster {
+                        return Ok((About::Cluster, reach));
+                    }
+                    let id = need(q, "changeset")?;
+                    let id = parse_id(id).ok_or_else(|| Fail::Bad(format!("changeset {id:?} is not an identity")))?;
+                    let (index, tenant) = entry_of(&c, id)?.ok_or(Fail::Hidden)?;
+                    if covers(&c, &reach, tenant)? { Ok((About::Changeset { id, index }, reach)) } else { Err(Fail::Hidden) }
+                });
+                judged.map_err(fail_reply)?
+            }
+        };
+        if of == Of::Cluster && !reach.root {
+            return Err(refusal(403, "A0101", "this is about every tenant and every node, and needs a token that reads the root"));
+        }
+        Ok(Asker { actor: actor.id(), about, tops: reach.tops().collect(), root: reach.root, _turn: turn })
+    }
+
     async fn reader(&self, actor: &Actor, at: Option<&String>) -> Result<Box<dyn Reader>, Fail> {
         let r = match at {
             Some(s) => {
@@ -344,8 +483,9 @@ impl Reads {
         Ok(ReadProof::new(actor, reach, target, reader))
     }
 
-    /// The figures of the store and of the two queues: for a root token only.
-    pub async fn status(&self, token: &str) -> Reply {
+    /// The figures of the store and of the two queues: for a root token only. The digest of the
+    /// store reads all of it, so it is among them only when the query asks for it: `digest=1`.
+    pub async fn status(&self, token: &str, q: &Query) -> Reply {
         let (_turn, actor) = match self.turn(token).await {
             Ok(t) => t,
             Err(r) => return r,
@@ -365,9 +505,10 @@ impl Reads {
             // `digest` the store's digest at the read point (objects, references and requests).
             let p = c.r.point();
             let last = crate::catalog::last_entry(c.r)?;
-            let digest = c.r.digest().map_err(|e| format!("the store's read failed: {e:?}"))?;
-            let hex: String = digest.0.iter().map(|b| format!("{b:02x}")).collect();
-            let mut figures = vec![("last".to_owned(), ix(last)), ("change".into(), ix(p.change)), ("digest".into(), hex)];
+            let mut figures = vec![("last".to_owned(), ix(last)), ("change".into(), ix(p.change))];
+            if q.get("digest").is_some_and(|d| d == "1") {
+                figures.push(("digest".into(), hex(&rd(c.r.digest())?.0)));
+            }
             for (name, queue) in [("write", &self.writes), ("read", &self.turns)] {
                 let f = queue.figures();
                 figures.extend([

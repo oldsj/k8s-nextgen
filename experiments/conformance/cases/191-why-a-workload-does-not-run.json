@@ -1,0 +1,31 @@
+{
+  "case": "why-a-workload-does-not-run",
+  "invariant": "A workload that no node can take has one open problem, R0120, with its needs as values, the 64 GiB that it declares and 72 MiB for its sandbox, supervisor and secrets: problems, explain and the outcome of its changeset say the same, and explain names what each controller waits for.",
+  "tags": ["core", "adr"],
+  "follows": "ADR 0017: a diagnosis's facts are values, told the same by the list of problems, by explain and by the outcome",
+  "known_failure": "the first build has no /v1/problems and no /v1/outcomes; its explain and its view are the text of one object",
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "save": "made", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "wide", "fields": {"image": "docker.io/library/busybox:1.37", "memory": "64Gi"}}]}}},
+    {"wait_ms": 2000}],
+  "test": {"method": "GET", "path": "/v1/problems", "query": {"tenant": "{t:a}"}},
+  "after": [
+    {"method": "GET", "path": "/v1/explain", "save": "explain", "query": {"tenant": "{t:a}", "kind": "workload", "name": "wide"}},
+    {"method": "GET", "path": "/v1/outcomes", "save": "outcomes", "query": {"changeset": "$made.changeset"}}],
+  "expect": {
+    "outcome": "accepted",
+    "figures": [
+      {"figure": "test.problems.0.code", "equals": "R0120"},
+      {"figure": "test.problems.0.name", "equals": "wide"},
+      {"figure": "test.problems.1", "absent": true},
+      {"figure": "test.problems.0.facts.need", "equals": "68794974208"},
+      {"figure": "test.problems.0.facts.memory", "equals": "68719476736"},
+      {"figure": "test.problems.0.cause", "absent": true},
+      {"figure": "explain.problems.0", "equals": "$test.problems.0"},
+      {"figure": "explain.instances", "equals": []},
+      {"figure": "explain.controllers.controller=instances.now.waits.until.0.room.memory", "equals": 68794974208},
+      {"figure": "outcomes.outcomes.0.state", "equals": "progressing"},
+      {"figure": "outcomes.outcomes.0.diagnosis", "equals": "R0120"},
+      {"figure": "outcomes.outcomes.0.id", "equals": "$made.objects.0.id"}]
+  }
+}

@@ -61,7 +61,12 @@ impl Secrets {
         let why = |n| match self.0.opens(secret.tenant, secret.id, n) {
             Ok(()) => None,
             Err(NoValue::Missing) => Some((n, "its file is not there".to_owned())),
-            Err(NoValue::Failed(why)) => Some((n, why)),
+            Err(NoValue::Failed(why)) => {
+                // Whoever reads the secret's tenant reads the diagnosis, and this may name a folder
+                // of the control plane's machine.
+                eprintln!("ngd: version {n} of the secret {} has no value (R0501): {why}", id_text(secret.id));
+                Some((n, "its file cannot be read, or does not open".to_owned()))
+            }
         };
         named(secret).filter_map(why).collect()
     }

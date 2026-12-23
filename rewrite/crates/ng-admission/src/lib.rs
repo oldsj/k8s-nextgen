@@ -34,16 +34,17 @@ mod shapes;
 mod volumes;
 
 pub use decide::{Decision, DecisionRow, Refused};
+pub use files::content_bytes;
 pub use hands::Hand;
 // A crate that holds a controller may not name the crate that has it.
-pub use ng_authz::rev_text;
+pub use ng_authz::{ended, rev_text};
 pub use release::actor_name;
 pub use secrets::{Field, Made, Sealer, Sealing, SecretAsk, Vault};
 use enrol::tombstone;
 use eval::{Changeset, Evaluation, Ids, Who};
-use ledger::{Ledger, Seen, always_admitted, budget_field};
+use ledger::{Ledger, Seen, always_admitted, budget_field, spent};
 use hands::Hands;
-use ng_authz::{Actor, Auth, Catalog, MAX_TENANT_DEPTH, Place, Queue, Reads, Reply, Sight, ended, hidden, id_text, ix, parse_id, refusal};
+use ng_authz::{Actor, Auth, Catalog, MAX_TENANT_DEPTH, Place, Queue, Reads, Reply, Sight, hidden, id_text, ix, parse_id, refusal};
 use ng_kinds::{Seed, Value, insert_fields};
 use ng_model::{Body, Budget, Caller as ReadCaller, Committed, Fields, Gen, Hash, Id, Index, Op, Page, Proposal, Request, RowOp, State, Verdict};
 use ng_storeapi::{Reader, Store, StoreError};
@@ -550,7 +551,10 @@ impl Admission {
             if let (Some(made), Some(ask)) = (&values.made, secret)
                 && let Err(e) = ask.sealer.seal(made).await
             {
-                return fault(&format!("the version could not be sealed, and nothing was changed: {e}"));
+                // Whoever may write the secret reads the answer, and this may name a folder of the
+                // control plane's machine.
+                eprintln!("ngd: a version of a secret could not be sealed: {e}");
+                return fault("the version could not be sealed, and nothing was changed; the control plane's log says why");
             }
             #[cfg(feature = "break-requests")]
             let req = proposal.request.clone();
@@ -584,7 +588,8 @@ impl Admission {
                     }
                     let gone = |(id, n): &(Id, Option<u64>)| vault.remove(*id, *n).err();
                     if let Some(e) = tokio::task::block_in_place(|| values.gone.iter().find_map(gone)) {
-                        return fault(&format!("the store has recorded it at index {}, and a value is still there: {e}. The next start tries again", ix(committed.index)));
+                        eprintln!("ngd: a value that is to go is still there, at index {}: {e}", ix(committed.index));
+                        return fault(&format!("the store has recorded it at index {}, and a value is still there; the control plane's log says why. The next start tries again", ix(committed.index)));
                     }
                     return (200, reply);
                 }
@@ -802,19 +807,11 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
         let keys: Vec<Vec<ng_model::FieldId>> = ev.rows.iter().map(|r| r.set.keys().copied().collect()).collect();
         let seen: Vec<Seen<'_>> = ev.rows.iter().zip(&keys).map(|(r, k)| Seen { op: r.op, id: r.id, kind: r.kind, fields: k }).collect();
         let always = mode == Mode::Apply && ev.refs.is_empty() && always_admitted(tenant, c.tenant_kind, wb, &seen);
-        // The tenant whose budget is spent is named only to an actor that may read it.
         if always && b.allowance.at(t.run) <= 0 {
-            let msg = sight.tell(
-                &c,
-                h,
-                |path| format!("the write budget of tenant {path} has spent its allowance; try again later"),
-                "the write budget of a tenant above this one has spent its allowance; try again later",
-            )?;
-            return Ok(Step::Answer(refusal(429, "Q0104", &msg)));
+            return Ok(Step::Answer(spent(&c, &sight, h, "Q0104", "has spent its allowance", b.allowance, t.run)?));
         }
         if !always && b.changes.at(t.run) <= 0 {
-            let msg = sight.tell(&c, h, |path| format!("the write budget of tenant {path} is spent; try again later"), "the write budget of a tenant above this one is spent; try again later")?;
-            return Ok(Step::Answer(refusal(429, "Q0102", &msg)));
+            return Ok(Step::Answer(spent(&c, &sight, h, "Q0102", "is spent", b.changes, t.run)?));
         }
     }
     drop(ledger);

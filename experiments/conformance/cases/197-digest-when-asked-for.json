@@ -1,0 +1,20 @@
+{
+  "case": "digest-when-asked-for",
+  "invariant": "The status has the store's figures without its digest, which reads the whole store, unless the question asks for it with digest=1.",
+  "tags": ["core", "adr"],
+  "follows": "ADR 0022: 'The store's digest reads all of it, so the status has it only when it is asked for'",
+  "known_failure": "the first build's status has no digest among its figures",
+  "tenants": ["a"],
+  "setup": [
+],
+  "test": {"method": "GET", "path": "/v1/status", "query": {"digest": "1"}},
+  "after": [
+    {"method": "GET", "path": "/v1/status", "save": "plain", "query": {}}],
+  "expect": {
+    "outcome": "accepted",
+    "figures": [
+      {"figure": "test", "contains": {"name": "digest"}},
+      {"figure": "plain", "lacks": {"name": "digest"}},
+      {"figure": "plain", "contains": {"name": "last"}}]
+  }
+}

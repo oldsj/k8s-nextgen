@@ -304,7 +304,7 @@ pub fn decide(v: &View, running: i64, times: &Times) -> Answer {
         }
         if !node.has(need) {
             let room = Until::Room(Need { memory: need.memory.saturating_sub(node.charged), ..need });
-            return Answer::Wait(vec![room, its_node()], format!("{}: {why}, and {} has no room for generation {}, which needs {}", v.name, i.node, g + 1, said(need)));
+            return Answer::Wait(vec![room, its_node()], format!("{}: {why}, and {} has no room for generation {}", v.name, i.node, g + 1));
         }
         Answer::Do(Act::Next { reason, failures }, format!("{}: {why}: generation {} on {}", v.name, g + 1, i.node))
     };
@@ -336,9 +336,13 @@ pub fn decide(v: &View, running: i64, times: &Times) -> Answer {
     }
 }
 
-fn said(need: Need) -> String {
-    let volumes = if need.volumes == 0 { String::new() } else { format!(" and {} for its volumes", need.volumes) };
-    format!("{} bytes of memory{volumes}", need.memory)
+/// How an execution ended, in words.
+fn how(end: Exit) -> String {
+    match end {
+        Exit::Code(code) => format!("with code {code}"),
+        Exit::Signal(signal) => format!("by signal {signal}"),
+        Exit::Lost => "with its node's machine".into(),
+    }
 }
 
 /// A workload that is on no node.
@@ -366,7 +370,7 @@ fn first(v: &View, need: Need) -> Answer {
     // A home that is not in the cluster has no room, and has some when it is again.
     let nodes = v.nodes.iter().filter(|n| homes.iter().all(|home| *home == n.name)).map(|n| Until::Node(n.name.clone()));
     let on = homes.first().map(|home| format!(" to be {home}, where its volumes are, and")).unwrap_or_default();
-    let why = format!("{} waits for a node{on} that is heard, runs its class, delivers what it asks for and has room for {}", v.name, said(need));
+    let why = format!("{} waits for a node{on} that is heard, runs its class, delivers what it asks for and has room for it", v.name);
     Answer::Wait([Until::Room(need)].into_iter().chain(nodes).collect(), why)
 }
 
@@ -376,13 +380,13 @@ fn ended(v: &View, i: &Instance, seen: &Seen, end: Exit, running: i64, times: &T
     let g = i.generation;
     let failures = i.failures.saturating_add(seen.ends.max(1));
     if seen.runs {
-        return Answer::Do(Act::Runs { failures }, format!("{}: generation {g} ended ({end:?}), and {} runs it again by itself", v.name, i.node));
+        return Answer::Do(Act::Runs { failures }, format!("{}: generation {g} ended {}, and {} runs it again by itself", v.name, how(end), i.node));
     }
     if i.job && end == Exit::Code(0) {
         return Answer::Do(Act::Done, format!("{}: generation {g} did its work", v.name));
     }
     let wait_ms = if failures == 1 && end == Exit::Lost { 0 } else { spread(backoff(failures, times), &i.id) };
-    let why = format!("{}: generation {g} ended ({end:?}); {failures} in a row, the next in {wait_ms} ms", v.name);
+    let why = format!("{}: generation {g} ended {}; {failures} in a row, the next in {wait_ms} ms", v.name, how(end));
     Answer::Do(Act::Backoff { failures, wait_ms, due_ms: running.saturating_add(wait_ms) }, why)
 }
 

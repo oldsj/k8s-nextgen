@@ -83,7 +83,7 @@ A pass every hour, and at the end of every test run, that invokes every controll
 _Avoid_: Resync, relist, periodic reconcile
 
 **What-if**:
-What the controllers would decide at once under a stated hypothesis, such as a node falling silent, answered with the node's session taken as expired, or rebooting, or the node a volume is fixed on reporting it missing, from their own functions evaluated twice, with the observations as they are and with the hypothesis laid over them, at one reading of the clock. Only the answers that differ are its consequences. It is never written and spends no decision budget, and what it cannot derive it calls not predicted. Asked with a token below the root, it answers about the token's tenants only.
+What the controllers would decide at once under a stated hypothesis, such as a node falling silent, answered with the node's session taken as expired, or rebooting, or the node a volume is fixed on reporting it missing, from their own functions evaluated twice, with the observations as they are and with the hypothesis laid over them, at one reading of the clock. Only the answers that differ are its consequences. It is never written and spends no decision budget, and what it cannot derive it calls not predicted. In the platform it is asked about a node, and by who reads the root alone.
 _Avoid_: Simulation, dry run, forecast, plan (that is a changeset's evaluation)
 
 **Quiescent**:

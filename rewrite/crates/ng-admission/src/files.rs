@@ -544,6 +544,12 @@ pub(crate) fn quota(c: &Catalog<'_>, tenant: Id) -> Result<i64, String> {
     Err("a tenant has no files quota".into())
 }
 
+/// The bytes of a stored content, from the one of its two fields that has them. None: its base64
+/// is none, which admission did not write.
+pub fn content_bytes(text: &str, base64: &str) -> Option<Vec<u8>> {
+    if base64.is_empty() { Some(text.as_bytes().to_vec()) } else { unbase64(base64) }
+}
+
 /// Lower-case base32 with no padding (RFC 4648): a SHA-256 is 52 characters, a valid name.
 fn base32(b: &[u8]) -> String {
     let mut out = String::new();

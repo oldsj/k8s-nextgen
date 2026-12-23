@@ -12,12 +12,14 @@
 #   2. a tenant that writes from 256 tenants below it in turn: 3 at most;
 #   3. 32 clients listing 1,000 objects of another tenant: a list of a third tenant answers within
 #      5 s every time (the apply's time is printed beside its time alone, and not judged);
-#   4. 32 writers with a token of another tenant that name `quiet` and are refused: 3 at most;
-#   5. with NODE, every load at once: a node keeps its session for a minute, and a new workload of
+#   4. 32 clients that ask without end why 1,000 workloads of another tenant do not run (explain,
+#      problems, outcomes, a page): a third tenant's problems are told within 5 s every time;
+#   5. 32 writers with a token of another tenant that name `quiet` and are refused: 3 at most;
+#   6. with NODE, every load at once: a node keeps its session for a minute, and a new workload of
 #      `quiet` is placed on it.
 #
 # It also has one actor hold five requests whose bodies never end: the sixth is refused, and
-# nobody else. It takes about two minutes. Ends FAIR PASS or FAIR FAIL. The one break: ngd built
+# nobody else. It takes about three minutes. Ends FAIR PASS or FAIR FAIL. The one break: ngd built
 # with `--features break-fair`, where the queue is first come, first served.
 set -u
 die() {
@@ -55,6 +57,7 @@ people quiet root/quiet admin 1
 people heavy root/heavy admin 8
 people wide root/wide admin 8
 people listed root/listed reader 4
+people asker root/asker reader 4
 people third root/third reader 1
 people stranger root/stranger admin 8
 

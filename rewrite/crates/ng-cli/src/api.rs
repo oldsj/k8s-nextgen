@@ -86,6 +86,7 @@ impl Api {
             error: format!("the control plane answered with status {status}"),
             code: None,
             rejections: Vec::new(),
+            retry_ms: None,
         });
         if status == 401 {
             let _ = write!(

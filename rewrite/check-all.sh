@@ -4,7 +4,8 @@
 # (scripts/cli.sh), its side of the node link against nodes that lie (scripts/node/link.py) and
 # what wakes its controllers (scripts/node/control.py, about two minutes), what they decide and say
 # (scripts/controllers.sh, over four minutes), the values of secrets (scripts/secrets.sh, killed at
-# each step of a change), then the contract cases against a test build of it with the plain listener,
+# each step of a change), what a person and another tenant read of it all (scripts/views.sh, two
+# minutes), then the contract cases against a test build of it with the plain listener,
 # in memory, on disk, and killed before every write.
 #
 # Usage: CARGO_TARGET_DIR=/a/folder/outside/the/tree ./check-all.sh   (no arguments)
@@ -52,7 +53,8 @@ fi
 tail -1 "$BIN/cli.out"
 
 (cd "$HERE" && cargo build --locked --release -p ng-fakenode) || fail "building the fake node"
-for script in node/link.py node/control.py controllers.sh secrets.sh; do
+(cd "$HERE" && cargo build --locked --release -p ng-api --example routes) || fail "building the table of routes"
+for script in node/link.py node/control.py controllers.sh secrets.sh views.sh; do
     echo "check-all: scripts/$script"
     case $script in *.py) with=python3 ;; *) with=bash ;; esac
     if ! "$with" "$HERE/scripts/$script" "$CARGO_TARGET_DIR/release" >"$BIN/script.out" 2>&1; then

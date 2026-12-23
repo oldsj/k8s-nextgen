@@ -219,7 +219,7 @@ def codes(a, nodes):
     a.put("second", {}, mounts=[{"volume": "files", "path": "/data"}])
     a.opens("second", "R0111", volume="files", node=home)
     nodes[home].back()
-    # Placed, and ready too if that came before the diagnosis was looked at again.
+    # As above: placed, and ready too if that came before the controller was asked again.
     a.ends("second", "R0111", "ready", "lifted")
     check("its volume's node takes it", at("second") == home, at("second"))
 
@@ -729,4 +729,5 @@ def run():
     ends_over_restarts(ngd, nodes)
 
 
-main("CONTROLLERS", run)
+if __name__ == "__main__":
+    main("CONTROLLERS", run)

@@ -36,9 +36,8 @@ fn runtime(dirs: &Dirs) -> Result<&'static (bool, String), String> {
 /// What of the facts can change while the agent runs, and is told then. The disk's room changes all
 /// the time, and goes along.
 pub fn changing(stores: &Stores) -> (Vec<Delivers>, Option<Space>) {
-    // Each part of the agent adds what it delivers, once it does. Declared files are fetched and
-    // checked here (`bulk`), and wait for a control plane that answers `BulkAsk::File`.
-    let mut delivers = vec![Delivers::Scratch, Delivers::Secrets, Delivers::Calls, Delivers::Outside, Delivers::Ipv4Relay];
+    // Each part of the agent adds what it delivers, once it does.
+    let mut delivers = vec![Delivers::Scratch, Delivers::Files, Delivers::Secrets, Delivers::Calls, Delivers::Outside, Delivers::Ipv4Relay];
     // Also while its group is not here: nothing that rests on a volume here is called back for that.
     if stores.volumes.kept() {
         delivers.push(Delivers::Volumes);

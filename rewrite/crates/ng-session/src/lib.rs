@@ -11,22 +11,23 @@ mod bulk;
 mod set;
 mod talk;
 
-pub use bulk::Bulk;
+pub use bulk::{Bulk, NoOutput, Output};
 pub use ng_nodeproto::{BULK, LINK};
 pub use set::{Area, Made, areas};
 
 use admit::Admitted;
+use bulk::Beside;
 use ng_control::Control;
 use ng_crypto::{Exporter, JoinKey};
 use ng_model::Id;
 use ng_nodeproto::bounded::{AuthorityPin, Name};
 use ng_nodeproto::frame::{Decoder, Frame, MAX_UNPROVEN, decode, encode};
-use ng_nodeproto::v1::{EnrollToken, ExecId, Facts, Fault, Join, Opening, OutputFrom, SessionNo};
+use ng_nodeproto::v1::{EnrollToken, Facts, Join, Opening, SessionNo, ToNode};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, mpsc};
 
 /// A ping this often, and a session ends when nothing was heard for this long.
 const PING: Duration = Duration::from_secs(10);
@@ -49,6 +50,7 @@ struct Open {
     bulk_key: [u8; 32],
     /// Another connection of the same process took over.
     over: Arc<Notify>,
+    beside: Arc<Beside>,
 }
 
 struct Inner {
@@ -69,32 +71,13 @@ struct Inner {
 #[derive(Clone)]
 pub struct Sessions(Arc<Inner>);
 
-/// A part of what an execution wrote.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Output {
-    /// The position of the first byte here, counted from the execution's first.
-    pub from: u64,
-    pub bytes: Vec<u8>,
-    /// The execution has ended, and nothing comes after these.
-    pub ended: bool,
-}
-
-/// Why there is no output to give.
-#[derive(Clone, Debug)]
-pub enum NoOutput {
-    /// The node has no session.
-    NodeAway,
-    /// The node has none of this execution any more.
-    NotKept,
-    Failed(Fault),
-}
-
 /// The place of one session among all, until it is dropped: then what the node said counts no
 /// longer, and its next session can open.
 struct Seat {
     sessions: Sessions,
     node: Id,
     number: SessionNo,
+    beside: Arc<Beside>,
 }
 
 impl Drop for Seat {
@@ -104,6 +87,7 @@ impl Drop for Seat {
             open.remove(&self.node);
         }
         drop(open);
+        self.beside.over();
         self.sessions.0.control.gone(self.node, self.number);
     }
 }
@@ -116,6 +100,8 @@ pub struct Session<S> {
     /// What its hello said of itself.
     facts: Facts,
     over: Arc<Notify>,
+    /// Asks for output, to be sent to the node.
+    asked: mpsc::Receiver<ToNode>,
 }
 
 /// A join file, and what is said beside it.
@@ -137,13 +123,6 @@ impl Sessions {
 
     fn open_ones(&self) -> MutexGuard<'_, BTreeMap<Id, Open>> {
         self.0.open.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// At most this many bytes of what an execution on this node wrote, from there on, asked of the
-    /// node. Declared, not built.
-    #[expect(clippy::unused_async, reason = "it asks the node once it is built")]
-    pub async fn output(&self, _node: Id, _exec: ExecId, _from: OutputFrom, _most: u32) -> Result<Output, NoOutput> {
-        Err(NoOutput::Failed(Fault::not_built()))
     }
 
     /// The file that lets one machine join as a node that is in the store. None: the node has
@@ -177,8 +156,8 @@ impl Sessions {
     pub async fn open<S: Wire>(&self, mut stream: S, exporter: &Exporter) -> Option<Session<S>> {
         let hello = Self::first(&mut stream).await.ok()?;
         match self.admit(&hello, exporter).await {
-            Ok(Admitted { seat, name, facts, over, welcome }) => match send(&mut stream, &Opening::Welcome(welcome)).await {
-                Ok(()) => Some(Session { seat, stream, name, facts, over }),
+            Ok(Admitted { seat, name, facts, over, asked, welcome }) => match send(&mut stream, &Opening::Welcome(welcome)).await {
+                Ok(()) => Some(Session { seat, stream, name, facts, over, asked }),
                 Err(e) => {
                     eprintln!("ngd: the welcome of node {name}: {e}");
                     None
@@ -195,9 +174,12 @@ impl Sessions {
 
 /// Sends one message, to a peer that takes it in time.
 async fn send<S: AsyncWrite + Unpin>(stream: &mut S, message: &impl Frame) -> Result<(), String> {
-    let frame = encode(message).map_err(|e| e.to_string())?;
+    write(stream, &encode(message).map_err(|e| e.to_string())?).await
+}
+
+async fn write<S: AsyncWrite + Unpin>(stream: &mut S, bytes: &[u8]) -> Result<(), String> {
     let write = async {
-        stream.write_all(&frame).await?;
+        stream.write_all(bytes).await?;
         stream.flush().await
     };
     match tokio::time::timeout(ANSWERS_WITHIN, write).await {

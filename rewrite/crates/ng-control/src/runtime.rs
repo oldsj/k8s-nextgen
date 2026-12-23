@@ -11,6 +11,7 @@
 //! to ask, and once in a while, it asks about every object again: that is the audit, and whatever
 //! it finds to write is a cause that was missed.
 
+use crate::inquiry::Inquiry;
 use crate::paths::{Changed, Declared, lead, node_of, walk};
 use crate::room::{self, Moved, Room};
 use crate::store::{Decided, Stored};
@@ -141,7 +142,7 @@ pub enum Says {
     Answer(Answer),
     /// It decides, and its budget holds the decision until this time on the running clock: it made
     /// as many about this object as it may, of `budget` and one more for each `refill_ms`.
-    Held { until: i64, budget: u32, refill_ms: i64, reason: String },
+    Held { until: i64, budget: u32, refill_ms: i64, decision: Decision },
     /// Why there is no answer.
     Failed(String),
     /// Its code is not in this release.
@@ -165,6 +166,8 @@ struct Inner {
     /// clock. The store has them; they are read from it once.
     past: Mutex<BTreeMap<Ask, Vec<i64>>>,
     audits: Mutex<u64>,
+    /// For what people ask: the runtime follows its own from change to change.
+    room: Mutex<Option<(Index, Arc<Room>)>>,
     failing: Mutex<Option<Failing>>,
     /// Something was told.
     wake: Notify,
@@ -212,6 +215,7 @@ impl Control {
             failed: Mutex::default(),
             past: Mutex::default(),
             audits: Mutex::default(),
+            room: Mutex::default(),
             failing: Mutex::default(),
             wake: Notify::new(),
             stored: watch::Sender::new(()),
@@ -381,7 +385,7 @@ impl Control {
     }
 
     /// Until when a decision is held, with the budget that holds it.
-    fn held(&self, ask: Ask, d: &Declared, running: i64) -> Option<(i64, u32, i64)> {
+    pub(crate) fn held(&self, ask: Ask, d: &Declared, running: i64) -> Option<(i64, u32, i64)> {
         let (budget, refill) = self.budget(d);
         let until = held_until(locked(&self.0.past).get(&ask)?, budget, refill, running)?;
         Some((until, budget, refill))
@@ -405,46 +409,49 @@ impl Control {
         }
     }
 
-    /// What every controller that acts on an object says of it now, or would if something were so.
-    /// Nothing is written. The identities in an answer are the same for every such question.
-    pub async fn asked(&self, object: Id, suppose: Option<Suppose>) -> Result<Vec<Asked>, String> {
+    /// Reads for an answer to a person, on the connections of people's reads.
+    pub async fn read_for<T>(&self, who: Id, f: impl FnOnce(&Look<'_>) -> Result<T, String>) -> Result<T, String> {
+        self.0.store.read_for(who, f).await
+    }
+
+    /// Asks the controllers for a person: as things are, and as they would be if something were so.
+    pub async fn inquire<T>(&self, who: Id, suppose: Option<Suppose>, f: impl FnOnce(&Inquiry<'_>) -> Result<T, String>) -> Result<T, String> {
+        let (says, left_out) = {
+            let told = self.told();
+            (told.says.clone(), told.left_out.clone())
+        };
         let now = self.now();
-        let mut says = self.told().says.clone();
-        let (times, started) = (&self.0.times, self.0.started);
-        if let Some(s) = suppose {
-            says.suppose(s, now.wall, now.running, times.silent_after);
+        self.read_for(who, |look| f(&Inquiry::new(self, look, now, says, left_out, suppose)?)).await
+    }
+
+    pub(crate) fn times(&self) -> &Times {
+        &self.0.times
+    }
+
+    /// When this began, on the running clock.
+    pub(crate) fn started(&self) -> i64 {
+        self.0.started
+    }
+
+    /// A controller that the runtime runs, as it is asked about an object, and why that failed
+    /// last if it did.
+    pub(crate) fn of(&self, object: Id, controller: &str) -> Option<(Ask, &dyn Controller, Option<String>)> {
+        let place = self.0.controllers.iter().position(|c| c.name() == controller)?;
+        let ask = Ask { object, controller: place };
+        let failed = locked(&self.0.failed).get(&ask).cloned();
+        Some((ask, &*self.0.controllers[place], failed))
+    }
+
+    /// What nodes may still be given at a point of the store. It is read from every placement, so
+    /// it is kept until the store has moved.
+    pub(crate) fn room(&self, look: &Look<'_>) -> Result<Arc<Room>, String> {
+        let kept = locked(&self.0.room).as_ref().filter(|(at, _)| *at == look.point).map(|(_, room)| Arc::clone(room));
+        if let Some(room) = kept {
+            return Ok(room);
         }
-        let mut seed = object;
-        seed.0[14] ^= 0xff;
-        self.read(|look| {
-            let Some(row) = look.get(object)? else { return Ok(Vec::new()) };
-            // No declaration names a tenant's own kind, but by naming all.
-            let kind = look.kind_named(row.kind)?.unwrap_or_default();
-            let room = Room::read(look)?;
-            let world = World { says: &says, room: &room, now, times, started };
-            let mut out = Vec::new();
-            for d in look.declarations()?.iter().filter(|d| d.of.acts_on_kind(&kind, row.class)) {
-                let place = self.0.controllers.iter().position(|c| c.name() == d.of.name);
-                let says = match place.map(|controller| Ask { object, controller }) {
-                    None => Says::NotBuilt,
-                    // What failed is told until it is asked again and does not.
-                    Some(ask) => match locked(&self.0.failed).get(&ask).cloned() {
-                        Some(why) if suppose.is_none() => Says::Failed(why),
-                        Some(_) | None => match invoke(look, &*self.0.controllers[ask.controller], d, &row, &world, &mut Shared::default(), seed) {
-                            Ok(Answer::Write(w)) => match self.held(ask, d, now.running) {
-                                Some((until, budget, refill_ms)) => Says::Held { until, budget, refill_ms, reason: w.reason },
-                                None => Says::Answer(Answer::Write(w)),
-                            },
-                            Ok(answer) => Says::Answer(answer),
-                            Err(why) => Says::Failed(why),
-                        },
-                    },
-                };
-                out.push(Asked { controller: d.of.name.clone(), says });
-            }
-            Ok(out)
-        })
-        .await
+        let room = Arc::new(Room::read(look)?);
+        *locked(&self.0.room) = Some((look.point, Arc::clone(&room)));
+        Ok(room)
     }
 
     // ---- The runtime. ----
@@ -826,20 +833,22 @@ impl Run {
     fn everyone(&self, look: &Look<'_>) -> Result<Vec<(Id, Ask)>, String> {
         let (mut out, mut seen) = (Vec::new(), BTreeSet::new());
         for (controller, d) in self.declared.iter().enumerate() {
-            let mut add = |object, tenant| {
-                let ask = Ask { object, controller };
-                if seen.insert(ask) {
-                    out.push((look.lane(tenant)?, ask));
-                }
-                Ok::<_, String>(())
-            };
             for kind in &d.of.acts_on {
-                look.everywhere(kind)?.iter().try_for_each(|row| add(row.id, row.tenant))?;
+                for row in look.everywhere(kind)? {
+                    let ask = Ask { object: row.id, controller };
+                    if seen.insert(ask) {
+                        out.push((look.lane(row.tenant)?, ask));
+                    }
+                }
             }
-            // A deleted object is in no list. What is left of it is about it.
+            // A deleted object is in no list. What is left of it is about it, or about an object of
+            // another controller that writes the same kind.
+            let mut left = BTreeSet::new();
             for kind in &d.of.writes {
-                look.everywhere(kind)?.iter().try_for_each(|row| row.target.map_or(Ok(()), |id| add(id, row.tenant)))?;
+                let about = look.everywhere(kind)?.into_iter().filter_map(|row| row.target);
+                self.ask(look, controller, about.filter(|id| !seen.contains(&Ask { object: *id, controller })), &mut left)?;
             }
+            out.extend(left);
         }
         Ok(out)
     }
@@ -980,13 +989,16 @@ impl Run {
                 self.ask(look, controller, [*object], &mut asks)?;
             }
         }
-        let settled = settled(look, says, &(&instances | &self.changed))?;
+        let (settled, no_more) = settled(look, says, &(&instances | &self.changed))?;
 
         self.asks(asks);
         self.news = News::default();
         self.changed.clear();
         if !settled.is_empty() {
-            self.control.told().settled(&settled);
+            let mut told = self.control.told();
+            told.settled(&settled);
+            told.retired(&no_more);
+            drop(told);
             self.control.0.stored.send_replace(());
         }
         Ok(())
@@ -1117,12 +1129,19 @@ impl Run {
     }
 }
 
+/// Ends, each with the node that told it, and the instances among theirs that are no more: a node
+/// that was away can tell of one after its row has gone.
+type Settled = (Vec<(Id, ExecId)>, BTreeSet<Id>);
+
 /// The ends told of these instances that the store holds by now, or never will.
-fn settled(look: &Look<'_>, says: &Heardsay, instances: &BTreeSet<Id>) -> Result<Vec<(Id, ExecId)>, String> {
-    let mut out = Vec::new();
+fn settled(look: &Look<'_>, says: &Heardsay, instances: &BTreeSet<Id>) -> Result<Settled, String> {
+    let (mut out, mut no_more) = (Vec::new(), BTreeSet::new());
     for (from, h) in says.nodes.iter().filter_map(|(id, n)| Some((*id, n.heard.as_ref()?))) {
         for end in h.ends.iter().filter(|e| instances.contains(&e.instance)) {
             let row = look.object(end.instance)?.filter(|r| r.live() && r.kind == "instance");
+            if row.is_none() {
+                no_more.insert(end.instance);
+            }
             let node = row.as_ref().map(|r| look.named("node", r.text("node"))).transpose()?.flatten();
             let holder = row.as_ref().map(|r| EndHolder {
                 on_this_node: node.is_some_and(|n| n.id == from),
@@ -1135,5 +1154,5 @@ fn settled(look: &Look<'_>, says: &Heardsay, instances: &BTreeSet<Id>) -> Result
             }
         }
     }
-    Ok(out)
+    Ok((out, no_more))
 }

@@ -469,7 +469,7 @@ async fn a_user_is_a_number_a_node_takes() {
 
 /// One of the cluster's own figures.
 async fn figure(r: &Rig<MemStore>, name: &str) -> u64 {
-    let (status, all) = r.admission.reads().status(&r.token).await;
+    let (status, all) = r.admission.reads().status(&r.token, &std::collections::HashMap::new()).await;
     assert_eq!(status, 200, "{all}");
     let one = all.as_array().expect("figures").iter().find(|f| f["name"] == name).expect("the figure");
     one["value"].as_str().expect("text").parse().expect("a number")

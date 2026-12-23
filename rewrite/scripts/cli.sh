@@ -13,8 +13,8 @@
 #      alone, and in no argument, no output and not in the evaluating process, which holds its
 #      three pipes and no descriptor more, whatever was open around the command;
 #   5. against a stand-in (scripts/cli/main.go): what `--wait` answers, 0, 5 and 6, and an apply whose
-#      answer was lost, which its request's identity writes once. The stand-in plays the outcomes,
-#      which ngd does not have yet.
+#      answer was lost, which its request's identity writes once. The stand-in plays outcomes
+#      that take a node; ngd itself has none here.
 #
 # Ends CLI PASS or CLI FAIL. The one break: the step limit out of ng-author's engine.rs.
 set -u
@@ -325,8 +325,8 @@ is "  written once" "$("$NEXTGEN" history workload cut --tenant home --json | jq
 run 0 "a line the control plane writes on a reference" plan -f waits.ts --tenant home
 says "  is printed as it is" "elsewhere: the control plane's own words"
 export NEXTGEN_CREDENTIAL=$WORK/credential
-run 1 "ngd has no outcomes yet: 1" apply -f slow.ts --tenant root --wait
-says "  and says that the changeset stays" "is written and stays"
+run 5 "ngd itself, with no node to run it: 5" apply -f slow.ts --tenant root --wait --timeout 3s
+says "  and says why it does not run" "R0120"
 
 if grep -qF "$TOKEN" "$WORK/all" "$WORK/ngd.out" "$WORK/ngd.err"; then
 	code=-

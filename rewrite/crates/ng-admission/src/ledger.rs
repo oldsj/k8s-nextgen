@@ -12,7 +12,7 @@
 //! follow the Go build's `store/levels.go`. Not built: a refusal before the turn,
 //! decision budgets, the levels in `/v1/usage`.
 
-use ng_authz::Catalog;
+use ng_authz::{Catalog, Reply, Sight, come_again};
 use ng_kinds::{Value, WRITTEN, decode};
 use ng_model::{Body, Change, Changes, FieldId, Id, Index, Op, Page, State, Verdict};
 use std::collections::hash_map::Entry;
@@ -24,6 +24,9 @@ const UNIT: i64 = 60_000;
 const MINUTES: i64 = 10;
 /// What every charged entry costs on top of its bytes.
 const FIXED: i64 = 1024;
+/// When whoever may not read the tenant of a spent budget is told to come again: a minute, since
+/// how deep it is spent is a figure of that tenant.
+const LOOK_AGAIN: u64 = 60_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Level {
@@ -51,12 +54,27 @@ impl Level {
         let v = i128::from(self.level) + i128::from(self.rate) * i128::from(dt);
         i64::try_from(v.min(i128::from(c))).unwrap_or(c)
     }
+
+    /// How many milliseconds after `run` a level that is spent is above zero again, with nothing
+    /// more charged. None: it does not refill.
+    pub fn back_in(&self, run: i64) -> Option<u64> {
+        let debt = self.at(run).min(0).unsigned_abs();
+        u64::try_from(self.rate).ok().filter(|rate| *rate > 0).map(|rate| debt / rate + 1)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Budget {
     pub changes: Level,
     pub allowance: Level,
+}
+
+/// The refusal of a write for the spent level of tenant `of`. The tenant is named, and when it has
+/// some again is said, only to an actor that may read it.
+pub(crate) fn spent(c: &Catalog<'_>, sight: &Sight, of: Id, code: &str, what: &str, level: Level, run: i64) -> Result<Reply, String> {
+    let msg = sight.tell(c, of, |path| format!("the write budget of tenant {path} {what}"), &format!("the write budget of a tenant above this one {what}"))?;
+    let retry = if sight.sees(c, of)? { level.back_in(run) } else { None };
+    Ok(come_again(code, &msg, retry.unwrap_or(LOOK_AGAIN)))
 }
 
 /// The share of a debt a part of a rate takes, rounded toward more debt.

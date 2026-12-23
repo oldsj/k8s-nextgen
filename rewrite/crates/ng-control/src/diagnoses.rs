@@ -2,7 +2,7 @@
 //! workload has one row for each code, which opens and ends; its history has each time.
 //!
 //! The words that facts are made of are here, each a closed list: what a node reports comes to one
-//! of them, with its figures, and what a tool said is in a fact of its own.
+//! of them, with its figures. What a tool said of the workload is in a fact of its own.
 
 use crate::instances::{current, phase};
 use crate::{Answer, Clock, Controller, Decision, DecisionRow, NodeState, Now, Seen, Until, View, fit, id_text};
@@ -46,18 +46,46 @@ fn digest(h: &Hash) -> String {
     format!("sha256:{hex}")
 }
 
+/// Why a node cannot give a volume to an instance, in the words that R0112 has for it.
+pub fn volume_reason(of: &Reason) -> &'static str {
+    match of {
+        Reason::VolumeMissing { .. } => "missing",
+        Reason::VolumeForeign { .. } => "foreign",
+        Reason::VolumeNoRoom { .. } => "no-room",
+        Reason::VolumeHeld { .. } => "held",
+        Reason::VolumeFailed { .. } => "failed",
+        Reason::Tool { .. } => "tool-failed",
+        Reason::ImageNotFound
+        | Reason::ImageAuth
+        | Reason::ImageUnreachable
+        | Reason::ImageDigest { .. }
+        | Reason::ImageForm { .. }
+        | Reason::NoRoom { .. }
+        | Reason::UserRange { .. }
+        | Reason::UserUnknown
+        | Reason::SecretMissing { .. }
+        | Reason::FileDigest { .. }
+        | Reason::PathToPeer { .. }
+        | Reason::Internal => "internal",
+    }
+}
+
 /// The code of a start that failed, and its facts. Of what a node has free nothing is said: the
-/// others on it make that figure.
+/// others on it make that figure. Whoever reads the tenant reads the row. So the words that came
+/// beside the reason are in it only where they are about what the workload declares, or are what its
+/// sandbox printed. All others name what is the node's, such as its volume group and its folders:
+/// they are in the agent's log, and in what the root is told of the instance.
 fn failed(v: &View<'_>, node: &str, fault: &Fault) -> Said {
     let w = v.object();
-    let image = |reason: &str, more: Facts| ("R0101", [("image", w.text("image").to_owned()), ("reason", reason.to_owned())].into_iter().chain(more).collect::<Facts>());
-    let start = |reason: &str, more: Facts| ("R0109", [("reason", reason.to_owned())].into_iter().chain(more).collect::<Facts>());
-    let volume = |reason: &str, id: Id, more: Facts| {
+    let (none, words) = (Vec::new, || fault.detail.as_ref().map(|d| ("error", d.to_string())));
+    let image = |reason: &str, more: Facts| ("R0101", [("image", w.text("image").to_owned()), ("reason", reason.to_owned())].into_iter().chain(more).chain(words()).collect::<Facts>());
+    let nodes = |reason: &str, more: Facts| ("R0109", [("reason", reason.to_owned())].into_iter().chain(more).collect::<Facts>());
+    let start = |reason: &str, more: Facts| nodes(reason, more.into_iter().chain(words()).collect());
+    let volume = |id: Id, more: Facts| {
         let name = v.all("volume").iter().find(|x| x.id == id).map_or_else(|| id_text(id), |x| x.name.clone());
-        ("R0112", [("reason", reason.to_owned()), ("volume", name), ("node", node.to_owned())].into_iter().chain(more).collect::<Facts>())
+        ("R0112", [("reason", volume_reason(&fault.reason).to_owned()), ("volume", name), ("node", node.to_owned())].into_iter().chain(more).collect::<Facts>())
     };
-    let none = Vec::new;
-    let (code, mut facts) = match &fault.reason {
+    let (code, facts) = match &fault.reason {
         Reason::ImageNotFound => image("not-found", none()),
         Reason::ImageAuth => image("not-allowed", none()),
         Reason::ImageUnreachable => image("unreachable", none()),
@@ -68,22 +96,24 @@ fn failed(v: &View<'_>, node: &str, fault: &Fault) -> Said {
                 Room::Memory => "no-room-in-memory",
                 Room::Disk => "no-room-on-disk",
             };
-            start(of, vec![("need", need.to_string())])
+            nodes(of, vec![("need", need.to_string())])
         }
-        Reason::UserRange { uid } => start("user-past-range", vec![("uid", uid.to_string())]),
+        Reason::UserRange { uid } => nodes("user-past-range", vec![("uid", uid.to_string())]),
         Reason::UserUnknown => start("user-not-in-image", none()),
-        Reason::VolumeMissing { volume: id } => volume("missing", *id, none()),
-        Reason::VolumeForeign { volume: id } => volume("foreign", *id, none()),
-        Reason::VolumeNoRoom { volume: id, need, free: _ } => volume("no-room", *id, vec![("size", need.to_string())]),
-        Reason::VolumeHeld { volume: id } => volume("held", *id, none()),
-        Reason::VolumeFailed { volume: id } => volume("failed", *id, none()),
+        Reason::VolumeNoRoom { volume: id, need, free: _ } => volume(*id, vec![("size", need.to_string())]),
+        Reason::VolumeMissing { volume: id } | Reason::VolumeForeign { volume: id } | Reason::VolumeHeld { volume: id } | Reason::VolumeFailed { volume: id } => volume(*id, none()),
         Reason::SecretMissing { .. } => start("secret-missing", none()),
-        Reason::FileDigest { path } => ("R0114", vec![("path", path.clone()), ("node", node.to_owned()), ("reason", "other-digest".to_owned())]),
-        Reason::PathToPeer { .. } => start("no-path-to-a-node", none()),
-        Reason::Tool { tool, exit } => start("tool-failed", vec![("tool", tool_name(*tool).to_owned()), ("exit", exit.to_string())]),
-        Reason::Internal => start("internal", none()),
+        Reason::FileDigest { path } => ("R0114", [("path", path.clone()), ("node", node.to_owned()), ("reason", "other-digest".to_owned())].into_iter().chain(words()).collect()),
+        Reason::PathToPeer { .. } => nodes("no-path-to-a-node", none()),
+        Reason::Tool { tool, exit } => {
+            let ended = vec![("tool", tool_name(*tool).to_owned()), ("exit", exit.to_string())];
+            match tool {
+                Tool::Runsc => start("tool-failed", ended),
+                Tool::Ip | Tool::Nft | Tool::Lvm | Tool::MkfsErofs | Tool::MkfsExt4 | Tool::Mount => nodes("tool-failed", ended),
+            }
+        }
+        Reason::Internal => nodes("internal", none()),
     };
-    facts.extend(fault.detail.as_ref().map(|d| ("error", d.to_string())));
     Said::Failed { code, facts }
 }
 

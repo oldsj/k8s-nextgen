@@ -42,7 +42,7 @@ What crosses from an unprivileged program to the agent is a typed message on a l
 - Whoever takes the gateway process still has the keys of the names it serves and sees their traffic. Whoever takes the control plane can place any sandboxed workload and read every secret. Neither gets a shell on a node by it.
 - The relay carries connections between instances of every tenant on its node, and the gateway holds the certificates' keys and reads what strangers send. So they are two processes: whoever takes the relay reads, changes and cuts what it carries and has no key, and whoever takes the gateway reaches the instances its routes name and no others. Cost: one more process on a node with such a port.
 - The fetcher and the edge run as user numbers that have no name on the node and own no file outside a folder of their own. Each fetch at a time has another number, so two fetchers cannot reach each other. The agent starts both, each in a cgroup with limits, and the edge goes on when the agent is replaced. The node's rules know these numbers: a fetcher reaches registries and the machine's name servers, and neither an instance nor the node itself, at any of its addresses.
-- The edge puts a system-call filter on itself. The fetcher does the same, and the control plane refuses to start as root, whatever its unit says.
+- The edge puts a system-call filter on itself, and so does the fetcher: the step that reads what strangers packed can open no connection. The control plane refuses to start as root, whatever its unit says.
 - A fetcher can write in its folder and nowhere else on the node, `/tmp` and shared memory included: every other mount is read-only to it. Only root enters the folder that holds the images, so a fetcher that has been taken reads neither another tenant's image nor what its config says. The resolver is held in the same way. It runs for as long as the node does, so what the machine unmounts goes from it too, or a disk would stay in use after it was let go of.
 - On the managed node, where the agent is the only userland, the same programs are in the image and the agent starts them in place of systemd ([ADR 0014](0014-node-modes-trust-tiers-and-lifecycles.md)).
 - The proxy for a tenant's calls ([ADR 0023](0023-networking.md)) is the edge program in a fourth role, inside the tenant's sandbox.
@@ -52,6 +52,5 @@ What crosses from an unprivileged program to the agent is a typed message on a l
 The programs exist and the gate checks what links into the root ones. Not built ([rewrite/PLAN.md](../../rewrite/PLAN.md)):
 
 - **The relay as a process of its own.** It runs in the gateway's process until B10a.
-- **The fetcher's system-call filter,** and the control plane's refusal to start as root (B11).
-- **The bundle,** its install, join and raise by one command.
+- **A raise of an install to a newer bundle** by one command.
 - **The proxy for a tenant's calls,** and the managed node.

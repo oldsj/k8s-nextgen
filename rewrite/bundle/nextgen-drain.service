@@ -1,0 +1,25 @@
+# Ends every instance of this node when the machine shuts down: each gets the signal it asks for, then
+# its own time to stop, and only then its volumes go (ADR 0014). Without it systemd's last step would
+# signal all processes at once, with the volumes gone from under them.
+#
+# Started, it does nothing and stays active. Stopped, it drains. The agent's unit starts it, and
+# nothing but a shutdown or a person stops it. While an agent runs the drain refuses: a person who
+# stops this unit then has no drain at a shutdown until the agent starts next.
+#
+# At a shutdown the order is the reverse of this one. It stops after the agent, which would start again
+# what is ended, and before these: blk-availability, which takes volume groups off; local-fs.target,
+# after which the volumes are unmounted; lvm2-monitor; and network.target, so that callers see their
+# connections end.
+[Unit]
+Description=nextgen: ends this node's instances at a shutdown
+Before=nextgen-agent.service
+After=blk-availability.service local-fs.target lvm2-monitor.service network.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/nextgen/agent
+ExecStart=/bin/true
+ExecStop=/usr/local/lib/nextgen/ng-agent drain --state /var/lib/nextgen/node --run /run/nextgen --programs /usr/local/lib/nextgen $NEXTGEN_VOLUMES
+# The longest time to stop that a workload may ask for is 300 s.
+TimeoutStopSec=360

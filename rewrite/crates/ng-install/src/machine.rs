@@ -1,0 +1,287 @@
+//! What a machine must have before anything is changed on it. Everything is asked, and every answer
+//! that is no is given at once.
+
+use crate::bundle::Bundle;
+use crate::files::{self, AGENT, CLUSTER, GROUP, NODE, PROGRAMS, ROOT_KEY, STATE, STORE, USER, VALUES, run, setting};
+use crate::{CREDENTIAL, Install, Missing, Said};
+use ng_apitypes::Credential;
+use ng_nodeproto::v1::Join;
+use serde_json::Value as Json;
+use std::fs;
+use std::io::ErrorKind;
+use std::net::{IpAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+/// The API and the nodes; the gateway, and its redirect.
+pub const API: u16 = 7643;
+const GATEWAY: [u16; 2] = [443, 80];
+/// What must be free on the disk of our folders: the programs, a store and the first images.
+const ROOM: u64 = 2 << 30;
+/// 1 December 2026. No machine that has this release is older.
+const RELEASED: Duration = Duration::from_secs(1_796_083_200);
+/// The programs of the system that ours start, each with the package it is in on Ubuntu.
+const TOOLS: [(&str, &str); 3] = [("nft", "nftables"), ("vgcreate", "lvm2"), ("mkfs.ext4", "e2fsprogs")];
+
+struct Look<'a> {
+    missing: Vec<Missing>,
+    say: &'a mut dyn FnMut(Said),
+}
+
+impl Look<'_> {
+    /// `has` is what the machine has, or what it has not and what to do about it.
+    fn at(&mut self, has: Result<String, (String, String)>) {
+        match has {
+            Ok(what) => (self.say)(Said::Met(what)),
+            Err((what, fix)) => self.missing.push(Missing { what, fix }),
+        }
+    }
+}
+
+type Met = Result<String, (String, String)>;
+
+fn no(what: impl Into<String>, fix: impl Into<String>) -> Met {
+    Err((what.into(), fix.into()))
+}
+
+/// The name of an object of the store, which a cluster, a person and a node have too.
+fn is_name(s: &str) -> bool {
+    let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+    (1..=63).contains(&s.len()) && s.bytes().all(plain) && !s.starts_with('-') && !s.ends_with('-')
+}
+
+/// What the machine already is to a cluster, by its node's own file.
+pub struct Joined {
+    pub node: String,
+    authority: Json,
+    /// Its network, which is on each of its volumes. None: no control plane has taken it yet.
+    pub network: Option<String>,
+}
+
+pub fn joined() -> Option<Joined> {
+    let file: Json = serde_json::from_slice(&fs::read(files::IDENTITY).ok()?).ok()?;
+    let network = file["network"]["prefix"].as_str().map(str::to_owned).filter(|_| file["token"].is_null());
+    Some(Joined { node: file["node"].as_str()?.to_owned(), authority: file["authority"].clone(), network })
+}
+
+/// Whether nothing is there, or a folder with nothing in it.
+pub fn is_empty(path: &str) -> bool {
+    fs::read_dir(path).map_or_else(|_| !Path::new(path).exists(), |mut f| f.next().is_none())
+}
+
+fn system() -> Met {
+    let release = Path::new("/etc/os-release");
+    let of = |name: &str| setting("/etc/os-release", name).unwrap_or_default().trim_matches('"').to_owned();
+    if !release.exists() || of("ID") != "ubuntu" || of("VERSION_ID") != "24.04" {
+        return no(format!("the system is {}, and this release runs on Ubuntu 24.04", of("PRETTY_NAME")), "use a machine with Ubuntu 24.04");
+    }
+    if !Path::new("/run/systemd/system").exists() {
+        return no("systemd does not run this machine", "use a machine, or a virtual one, and no container");
+    }
+    Ok(of("PRETTY_NAME"))
+}
+
+fn kernel() -> Met {
+    let version = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    let mut parts = version.trim().split(['.', '-']).map(|p| p.parse::<u32>().unwrap_or(0));
+    if (parts.next(), parts.next()) < (Some(6), Some(8)) {
+        return no(format!("the kernel is {}, and 6.8 is the oldest that will do", version.trim()), "apt-get install linux-generic, and restart the machine");
+    }
+    let controllers = fs::read_to_string("/sys/fs/cgroup/cgroup.controllers").unwrap_or_default();
+    if let Some(gone) = ["cpu", "memory", "pids"].iter().find(|c| !controllers.split_whitespace().any(|has| has == **c)) {
+        return no(format!("the kernel gives no limits on {gone} by cgroup v2"), "start the kernel with none of its cgroup options changed");
+    }
+    Ok(format!("kernel {}", version.trim()))
+}
+
+fn packages() -> Met {
+    let there = |tool: &str| ["/usr/sbin", "/usr/bin", "/sbin", "/bin"].iter().any(|f| Path::new(f).join(tool).exists());
+    let (has, gone): (Vec<_>, Vec<_>) = TOOLS.iter().partition(|(tool, _)| there(tool));
+    let names = |of: &[&(&str, &str)]| of.iter().map(|(_, package)| *package).collect::<Vec<_>>().join(" ");
+    if gone.is_empty() { Ok(format!("packages: {}", names(&has))) } else { no(format!("packages: {}", names(&gone)), format!("apt-get install --yes {}", names(&gone))) }
+}
+
+fn room() -> Met {
+    for folder in [STATE, PROGRAMS] {
+        let there = Path::new(folder).ancestors().find(|f| f.exists()).unwrap_or(Path::new("/"));
+        let free = rustix::fs::statvfs(there).map_or(0, |s| s.f_bavail * s.f_frsize);
+        // The programs are there, and so is some of the rest.
+        if free < ROOM && is_empty(PROGRAMS) {
+            return no(format!("{folder} would have {} MiB free, and {} are needed", free >> 20, ROOM >> 20), format!("free room on the disk of {}", there.display()));
+        }
+    }
+    Ok("room on the disk".to_owned())
+}
+
+fn clock() -> Met {
+    if SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default() < RELEASED {
+        return no("the clock is before this release was made: certificates and join files would not hold", "timedatectl set-ntp true, or timedatectl set-time 'YYYY-MM-DD HH:MM:SS'");
+    }
+    Ok("the clock".to_owned())
+}
+
+/// The programs that hold a port, in the words of `ss`, unless one of them is ours.
+fn port(address: IpAddr, port: u16) -> Met {
+    // Whoever is not root may not try some, and is told of that once.
+    if !TcpListener::bind((address, port)).is_err_and(|e| e.kind() == ErrorKind::AddrInUse) {
+        return Ok(format!("port {port}"));
+    }
+    let who = run("ss", &["-Hltnp", &format!("sport = :{port}")]).unwrap_or_default();
+    let pids = who.split("pid=").skip(1).filter_map(|p| p.split([',', ')']).next());
+    if pids.filter_map(|p| fs::read_link(format!("/proc/{p}/exe")).ok()).any(|exe| exe.starts_with(PROGRAMS)) {
+        return Ok(format!("port {port}, which is ours already"));
+    }
+    let who = who.split("((").nth(1).and_then(|w| w.split('"').nth(1)).unwrap_or("another program");
+    no(format!("port {port} of {address} is taken by {who}"), format!("stop it, or have it listen on another port or address (`ss -ltnp 'sport = :{port}'` shows it)"))
+}
+
+/// The address that the machine's own traffic leaves by.
+fn own_address() -> Option<IpAddr> {
+    let from = |any: &str, far: &str| UdpSocket::bind(any).and_then(|s| s.connect(far).and_then(|()| s.local_addr())).ok();
+    // Of networks for examples: nothing is sent.
+    let found = from("0.0.0.0:0", "192.0.2.1:9").or_else(|| from("[::]:0", "[2001:db8::1]:9"))?;
+    Some(found.ip()).filter(|a| !a.is_loopback() && !a.is_unspecified())
+}
+
+fn address(asked: Option<IpAddr>, kept: Option<IpAddr>) -> Result<IpAddr, (String, String)> {
+    match (asked, kept) {
+        (Some(a), Some(k)) if a != k => Err((format!("this machine's cluster listens on {k}, and {a} was given"), format!("leave the address out, or give {k}"))),
+        (Some(a), _) | (None, Some(a)) => {
+            let can = !a.is_loopback() && !a.is_unspecified() && !a.is_multicast() && UdpSocket::bind((a, 0)).is_ok();
+            let fix = if kept.is_some() { "give the machine that address again: its cluster was made with it" } else { "give one that `ip address` shows" };
+            if can { Ok(a) } else { Err((format!("{a} is no address of this machine that others reach"), fix.to_owned())) }
+        }
+        (None, None) => own_address().ok_or_else(|| ("the machine has no address: there is no route out of it".to_owned(), "connect it to its network, or give the address that others reach it by".to_owned())),
+    }
+}
+
+/// What every machine must have, a node of a cluster that is elsewhere too.
+fn every(look: &mut Look<'_>, bundle: Option<&Bundle>) {
+    let root = rustix::process::geteuid().is_root();
+    look.at(if root { Ok("root".to_owned()) } else { no("this was not started by root", "run it again with sudo") });
+    for has in [system(), kernel(), packages(), room(), clock()] {
+        look.at(has);
+    }
+    for other in bundle.map(Bundle::others).unwrap_or_default() {
+        look.at(no(format!("{} is there, and is not this bundle's", other.display()), "`nextgen remove` takes an install off and leaves the cluster's data; then install again"));
+    }
+}
+
+/// What an install goes on with.
+pub struct Machine {
+    pub node: String,
+    pub address: IpAddr,
+}
+
+/// Whether what is here of a store and its keys can be gone on with.
+fn kept(cluster: &str) -> Met {
+    let has = |path: &str| Path::new(path).exists();
+    let store = !is_empty(STORE) || !is_empty(VALUES);
+    if let Some(name) = setting(CLUSTER, "NEXTGEN_CLUSTER") {
+        if name != cluster {
+            return no(format!("this machine has the cluster {name}, and {cluster} was given"), format!("give {name}, or take it off with `nextgen remove --purge`, which deletes all it holds"));
+        }
+        if store && !has(ROOT_KEY) {
+            return no(format!("{STORE} holds the store of {name}, and its root key, {ROOT_KEY}, is gone"), "put the key back: without it no secret of that store can be read");
+        }
+    } else if let Some(left) = [(store, STORE), (has(ROOT_KEY), ROOT_KEY), (has(CREDENTIAL), CREDENTIAL)].into_iter().find_map(|(is, what)| is.then_some(what)) {
+        return no(format!("{left} is there, and {CLUSTER}, which says whose it is, is gone"), format!("put {CLUSTER} back, or move {left} away if nobody needs it"));
+    } else if let Some(j) = joined() {
+        return no(format!("this machine is {}, a node of another cluster", j.node), "take it off with `nextgen remove --purge`, or use another machine");
+    }
+    if has(ROOT_KEY) && rustix::process::geteuid().is_root() {
+        let pin = match crate::pin() {
+            Ok(pin) => pin,
+            Err(e) => return no(format!("{e}: it is no root key"), "put back the one that this cluster was made with"),
+        };
+        // The first changeset and the node go to the cluster that this file names.
+        let ours = |text: Vec<u8>| serde_json::from_slice::<Credential>(&text).is_ok_and(|c| c.authority == [pin]);
+        if has(CREDENTIAL) && !fs::read(CREDENTIAL).is_ok_and(ours) {
+            return no(format!("{CREDENTIAL} is not of the cluster {cluster}"), "move it away: an install without it makes another");
+        }
+    }
+    Ok(if store { format!("the store of {cluster}, which stays as it is") } else { "no store of another cluster".to_owned() })
+}
+
+/// The disk for volumes, in the words of `ng-agent volume-group`, which changes nothing here.
+fn volumes(on: &str, agent: &Path) -> Met {
+    let said = run(&agent.display().to_string(), &["volume-group", "--state", NODE, "--group", GROUP, "--on", on, "--look"]);
+    // Its own words, without how it was called.
+    let words = |s: &str| s.rsplit("ng-agent: ").next().and_then(|s| s.split("\nusage: ").next()).unwrap_or_default().to_owned();
+    said.map_or_else(|why| no(format!("volumes: {}", words(&why)), "name an empty disk, or `file:SIZE` for a file on this one"), |s| Ok(format!("volumes: {}", words(&s))))
+}
+
+pub fn for_cluster(ask: &Install, say: &mut dyn FnMut(Said)) -> Result<(Bundle, Machine), Vec<Missing>> {
+    let mut look = Look { missing: Vec::new(), say };
+    let bundle = Bundle::open(&ask.bundle).map_err(|wrong| look.missing.extend(wrong)).ok();
+    if bundle.is_some() {
+        look.at(Ok("the bundle, by its sums".to_owned()));
+    }
+    every(&mut look, bundle.as_ref());
+    for (what, name) in [("cluster", &ask.cluster), ("person", &ask.person)] {
+        if !is_name(name) {
+            look.at(no(format!("{name:?} is no name for a {what}"), "a name is 1 to 63 lowercase letters, digits and hyphens, with no hyphen at either end"));
+        }
+    }
+    if files::user().is_some_and(|(uid, _)| uid >= 1000) {
+        look.at(no(format!("the user {USER} is a person's account, and the control plane runs as a user of that name"), "rename that account"));
+    }
+    look.at(kept(&ask.cluster));
+    let host = fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    let host = host.split('.').next().unwrap_or_default().trim().to_lowercase();
+    let node = setting(CLUSTER, "NEXTGEN_NODE").unwrap_or(host);
+    if !is_name(&node) {
+        look.at(no(format!("the machine's name, {node:?}, is no name for a node"), "hostnamectl set-hostname NAME, with lowercase letters, digits and hyphens"));
+    }
+    let at = address(ask.address, setting(CLUSTER, "NEXTGEN_ADDRESS").and_then(|a| a.parse().ok()));
+    look.at(at.clone().map(|a| format!("address {a}")));
+    if let Ok(a) = &at {
+        for p in [API].into_iter().chain(GATEWAY) {
+            look.at(port(*a, p));
+        }
+    }
+    // A program of a bundle that is not whole is not started.
+    if let (Some(on), true) = (&ask.volumes, bundle.is_some()) {
+        look.at(volumes(on, &ask.bundle.join("ng-agent")));
+    }
+    match (bundle, at) {
+        (Some(bundle), Ok(address)) if look.missing.is_empty() => Ok((bundle, Machine { node, address })),
+        _ => Err(look.missing),
+    }
+}
+
+/// The bundle and the join file's own bytes.
+pub fn for_node(folder: Option<PathBuf>, file: &Path, say: &mut dyn FnMut(Said)) -> Result<(Bundle, Vec<u8>), Vec<Missing>> {
+    let mut look = Look { missing: Vec::new(), say };
+    let bundle = Bundle::open(&folder.unwrap_or_default()).map_err(|wrong| look.missing.extend(wrong)).ok();
+    every(&mut look, bundle.as_ref());
+    let bytes = fs::read(file).map_err(|e| e.to_string());
+    let join = bytes.and_then(|b| serde_json::from_slice::<Join>(b.trim_ascii()).map_err(|_| "it is no join file".to_owned()).map(|j| (j, b)));
+    let read = match join {
+        Err(why) => {
+            look.at(no(format!("{}: {why}", file.display()), "`nextgen node add NAME` on the cluster writes one"));
+            None
+        }
+        Ok((join, bytes)) => {
+            let here = setting(CLUSTER, "NEXTGEN_CLUSTER").map(|name| format!("this machine has the control plane of {name}"));
+            let node = joined().filter(|j| j.node != join.node.as_str() || Some(&j.authority) != serde_json::to_value(&join.authority).ok().as_ref());
+            if let Some(what) = here.or_else(|| node.map(|j| format!("this machine is a node already, {}", j.node))) {
+                look.at(no(what, "take it off with `nextgen remove --purge`, or use another machine"));
+            }
+            let reached = join.server.to_socket_addrs().ok().into_iter().flatten().any(|a| TcpStream::connect_timeout(&a, Duration::from_secs(5)).is_ok());
+            let away = || no(format!("nothing answers at {}, the control plane", join.server), "see that it runs, and that this machine may reach it there");
+            look.at(if reached { Ok(format!("the control plane at {}", join.server)) } else { away() });
+            Some(bytes)
+        }
+    };
+    match (bundle, read) {
+        (Some(bundle), Some(bytes)) if look.missing.is_empty() => Ok((bundle, bytes)),
+        _ => Err(look.missing),
+    }
+}
+
+/// The volume group that this node was told to keep volumes in.
+pub fn group() -> Option<String> {
+    let words = setting(AGENT, "NEXTGEN_VOLUMES")?;
+    words.strip_prefix("--group ").map(|name| name.trim().to_owned())
+}

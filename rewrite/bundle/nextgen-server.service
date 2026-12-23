@@ -1,0 +1,57 @@
+# The control plane: the store, admission, the controllers and the API. A user of its own, with no
+# capability, who can write in the store's two folders and nowhere else on the machine.
+[Unit]
+Description=nextgen: the control plane
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=nextgen
+Group=nextgen
+EnvironmentFile=/etc/nextgen/cluster
+ExecStart=/usr/local/lib/nextgen/ngd --store /var/lib/nextgen/store --listen ${NEXTGEN_LISTEN} --tokens /etc/nextgen/tokens --root-key /etc/nextgen/root-key
+# The folders are made for it, and are all it can write in.
+StateDirectory=nextgen/store nextgen/store.secrets
+StateDirectoryMode=0700
+UMask=0077
+Restart=always
+RestartSec=1
+RestartSteps=5
+RestartMaxDelaySec=30
+TimeoutStopSec=30
+LimitNOFILE=65536
+# It holds the root key and the values of secrets.
+LimitCORE=0
+MemorySwapMax=0
+
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+# Which leaves these two.
+ReadOnlyPaths=/run /sys
+ProtectHome=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+PrivateDevices=yes
+PrivateTmp=yes
+RemoveIPC=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

@@ -22,8 +22,12 @@ pub struct Trusted {
     pub file: PathBuf,
 }
 
-/// The file this command reads.
-fn path() -> Result<PathBuf, Fail> {
+/// How a person gets a file of their own from the one that an install left, to type as it is.
+pub const COPY: &str = "mkdir -p ~/.config/nextgen && sudo install -m 600 -o $(id -u) /etc/nextgen/credential ~/.config/nextgen/credential";
+
+/// The file this command reads: the one that is named, else the person's own, else the one that
+/// an install left on this machine. An own file wins also when it is of no use.
+pub fn path() -> Result<PathBuf, Fail> {
     if let Some(file) = std::env::var_os("NEXTGEN_CREDENTIAL").filter(|f| !f.is_empty()) {
         return Ok(PathBuf::from(file));
     }
@@ -33,19 +37,41 @@ fn path() -> Result<PathBuf, Fail> {
             .filter(|p| p.is_absolute())
     };
     let config = set("XDG_CONFIG_HOME").or_else(|| set("HOME").map(|home| home.join(".config")));
-    config
-        .map(|c| c.join("nextgen/credential"))
-        .ok_or_else(|| Fail::usage("no credential: name its file in NEXTGEN_CREDENTIAL"))
+    let own = config.map(|c| c.join("nextgen/credential"));
+    let gone = |file: &Path| {
+        file.symlink_metadata()
+            .is_err_and(|e| e.kind() == ErrorKind::NotFound)
+    };
+    let left = Path::new(ng_install::CREDENTIAL);
+    match own {
+        Some(own) if !gone(&own) || gone(left) => Ok(own),
+        None if gone(left) => Err(Fail::usage(
+            "no credential: name its file in NEXTGEN_CREDENTIAL",
+        )),
+        Some(_) | None => Ok(left.to_owned()),
+    }
 }
 
 pub fn load() -> Result<Trusted, Fail> {
-    let file = path()?;
+    read(path()?)
+}
+
+pub fn read(file: PathBuf) -> Result<Trusted, Fail> {
     let shown = file.display().to_string();
     let bad = |why: String| Fail::usage(format!("the credential file {shown} {why}"));
     let mut open = match File::open(&file) {
         Ok(open) => open,
         Err(e) if e.kind() == ErrorKind::NotFound => {
             return Err(bad("is not there. Ask whoever runs the cluster for one, save it there with mode 0600, or name it in NEXTGEN_CREDENTIAL".into()));
+        }
+        Err(e)
+            if e.kind() == ErrorKind::PermissionDenied
+                && file == Path::new(ng_install::CREDENTIAL) =>
+        {
+            return Err(bad(format!(
+                "is what an install left here, and root alone reads it\n\
+                 next: the same command with sudo, or have root copy it for you:\n  {COPY}"
+            )));
         }
         Err(e) => return Err(bad(format!("cannot be read: {e}"))),
     };

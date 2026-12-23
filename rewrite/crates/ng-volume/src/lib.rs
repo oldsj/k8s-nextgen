@@ -21,7 +21,7 @@ mod disk;
 mod fs;
 mod lvm;
 
-pub use disk::{attach, file, make_group, reserve};
+pub use disk::{attach, file, make_group, reserve, try_group};
 pub use lvm::is_active;
 
 use lvm::{Label, Lv, Mark};
@@ -306,6 +306,10 @@ impl Group {
     /// The witness: the kernel's own count of who has the device open, in any namespace.
     fn nobody_has(&self, lv: &Lv, id: Id, lock: &File) -> Result<(), Fault> {
         if cfg!(feature = "break-witness") {
+            return Ok(());
+        }
+        // One that is not active has no device to open, and LVM has no answer for it.
+        if !is_active(id) {
             return Ok(());
         }
         let until = Instant::now() + CLOSED_WITHIN;

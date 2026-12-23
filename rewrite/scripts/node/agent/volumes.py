@@ -820,7 +820,8 @@ while True:
         self.cut(first=0, times=2)
 
 
-if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ["cut"], ["after"]):
-    sys.exit("usage: volumes.sh BIN [cut|after]")
-MODE = sys.argv[2] if len(sys.argv) == 3 else ""
-Case(sys.argv[1], MODE).main(MODE)
+if __name__ == "__main__":
+    if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ["cut"], ["after"]):
+        sys.exit("usage: volumes.sh BIN [cut|after]")
+    MODE = sys.argv[2] if len(sys.argv) == 3 else ""
+    Case(sys.argv[1], MODE).main(MODE)

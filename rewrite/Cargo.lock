@@ -1593,6 +1593,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ng-confine"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "rustix",
+ "seccompiler",
+]
+
+[[package]]
 name = "ng-control"
 version = "0.0.0"
 dependencies = [
@@ -1634,6 +1643,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
+ "ng-confine",
  "ng-crypto",
  "ng-model",
  "ng-nodeproto",
@@ -1659,6 +1669,8 @@ name = "ng-fetch"
 version = "0.0.0"
 dependencies = [
  "flate2",
+ "libc",
+ "ng-confine",
  "ng-crypto",
  "ng-kinds",
  "ng-model",
@@ -1667,6 +1679,7 @@ dependencies = [
  "reqwest",
  "rustix",
  "ruzstd",
+ "seccompiler",
  "serde",
  "serde_json",
  "tar",
@@ -1679,6 +1692,10 @@ name = "ng-install"
 version = "0.0.0"
 dependencies = [
  "ng-apitypes",
+ "ng-crypto",
+ "ng-nodeproto",
+ "rustix",
+ "serde_json",
 ]
 
 [[package]]

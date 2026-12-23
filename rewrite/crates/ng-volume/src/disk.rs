@@ -4,7 +4,7 @@
 
 use crate::lvm::{self, GROUP};
 use crate::{end_of, text};
-use ng_nodeproto::v1::Fault;
+use ng_nodeproto::v1::{Fault, Reason};
 use rustix::fs::{CWD, FallocateFlags, FlockOperation, Mode, OFlags, fallocate, flock, openat};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Seek, SeekFrom};
@@ -100,29 +100,59 @@ pub fn attach(state: &Path) -> Result<Option<PathBuf>, String> {
 /// Makes the group on a disk where nothing is found, and says what was read of it. Again: it finds
 /// the group there. An error says why nothing was written. `whole`: every byte is read first,
 /// whatever the size.
-pub fn make_group(name: &str, disk: &Path, whole: bool, state: &Path) -> Result<String, String> {
-    let given = disk.display();
-    let disk = fs::canonicalize(disk).map_err(|e| format!("{given}: {e}"))?;
+pub fn make_group(name: &str, given: &Path, whole: bool, state: &Path) -> Result<String, String> {
     let lock = lock_file(state).map_err(|e| format!("the lock of the volumes' file: {e}"))?;
-    let on = lvm::disks(name, &lock).map_err(|f| said(&f))?;
+    let (disk, first) = match free(name, given, whole, &lock)? {
+        Free::Has(said) => return Ok(said),
+        Free::Empty(disk, first) => (disk, first),
+    };
+    // Once more just before the one write, for what was made there meanwhile. That can be hours.
+    flock(&lock, FlockOperation::LockExclusive).map_err(|e| format!("the lock of the volumes' file: {e}"))?;
+    look(&disk, false, &lock).map_err(|why| refused(given, &why))?;
+    let device = text(&disk).map_err(|f| said(&f))?;
+    match end_of("vgcreate", &["-q", "--addtag", GROUP, name, device], &lock) {
+        Ok((0, ..)) => Ok(format!("the volume group {name} is on {}, on which nothing was found: {first}", given.display())),
+        Ok((exit, _, said)) => Err(format!("vgcreate ended with {exit}: {said}")),
+        Err(e) => Err(format!("vgcreate: {e}")),
+    }
+}
+
+/// Whether [`make_group`] would do it, in the same words. Nothing is made, a lock neither.
+pub fn try_group(name: &str, disk: &Path, whole: bool) -> Result<String, String> {
+    let none = File::open("/dev/null").map_err(|e| format!("/dev/null: {e}"))?;
+    Ok(match free(name, disk, whole, &none)? {
+        Free::Has(said) => said,
+        Free::Empty(_, first) => format!("nothing was found on {}: {first}", disk.display()),
+    })
+}
+
+enum Free {
+    /// The group is there.
+    Has(String),
+    /// The disk by its own name, and what was read of it.
+    Empty(PathBuf, String),
+}
+
+fn refused(disk: &Path, why: &[String]) -> String {
+    format!("{} is not used, and nothing was written to it: {}", disk.display(), why.join("; "))
+}
+
+fn free(name: &str, given: &Path, whole: bool, lock: &File) -> Result<Free, String> {
+    let disk = fs::canonicalize(given).map_err(|e| format!("{}: {e}", given.display()))?;
+    let on = match lvm::disks(name, lock) {
+        // A machine without LVM has no group.
+        Err(Fault { reason: Reason::Tool { exit: 127, .. }, .. }) => Vec::new(),
+        on => on.map_err(|f| said(&f))?,
+    };
     if on == [(disk.clone(), true)] {
-        return Ok(format!("the volume group {name} is on {given} already"));
+        return Ok(Free::Has(format!("the volume group {name} is on {} already", given.display())));
     }
     if !on.is_empty() {
         let on: Vec<String> = on.iter().map(|(d, _)| d.display().to_string()).collect();
         return Err(format!("a volume group called {name} is on {} already; if it is meant for this node, `vgchange --addtag {GROUP} {name}` gives it", on.join(", ")));
     }
-    let refused = |why: Vec<String>| format!("{given} is not used, and nothing was written to it: {}", why.join("; "));
-    let first = look(&disk, whole, &lock).map_err(refused)?;
-    // Once more just before the one write, for what was made there meanwhile. That can be hours.
-    flock(&lock, FlockOperation::LockExclusive).map_err(|e| format!("the lock of the volumes' file: {e}"))?;
-    look(&disk, false, &lock).map_err(refused)?;
-    let device = text(&disk).map_err(|f| said(&f))?;
-    match end_of("vgcreate", &["-q", "--addtag", GROUP, name, device], &lock) {
-        Ok((0, ..)) => Ok(format!("the volume group {name} is on {given}, on which nothing was found: {first}")),
-        Ok((exit, _, said)) => Err(format!("vgcreate ended with {exit}: {said}")),
-        Err(e) => Err(format!("vgcreate: {e}")),
-    }
+    let first = look(&disk, whole, lock).map_err(|why| refused(given, &why))?;
+    Ok(Free::Empty(disk, first))
 }
 
 /// What was read of a disk that seems empty, or everything that says it is not.

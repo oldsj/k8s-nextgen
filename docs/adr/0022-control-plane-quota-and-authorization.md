@@ -27,7 +27,7 @@ Kubernetes added fairness to its API server late, after a few clients could crow
 - **What a role allows is fixed by the release:** `admin` reads, plans, applies and approves, `reader` reads. A node has no role and no line: it proves its key ([ADR 0014](0014-node-modes-trust-tiers-and-lifecycles.md)).
 - **A line is bound to the identity of the tenant its path named when it was first enrolled.** A line whose tenant is gone is dead: it gets no grant, and a tenant made again under the same path does not admit it. A line for a tenant that does not exist yet waits for it.
 - **A token is a bearer token.** Whoever holds it can use it from anywhere that reaches the API, until it ends or is removed. The API speaks TLS 1.3 alone, on loopback too, and the client checks the authority's pin.
-- **A client never takes a token on its command line.** The command-line tool finds it in one order: a credential file named by `NEXTGEN_CREDENTIAL`, then the person's own credential file under their configuration folder. One that is there but wrong, such as a file that group or others may read, is an error and never a reason to try the next. A credential file holds one server, the authority's pin and one token, mode 0600, and its token goes to that server alone. Cost: a file is for one server.
+- **A client never takes a token on its command line.** The command-line tool finds it in one order: a credential file named by `NEXTGEN_CREDENTIAL`, then the person's own credential file under their configuration folder, then the one that an install left on this machine, `/etc/nextgen/credential`, which root alone reads. `nextgen install` itself uses that last one and no other, since the person's own may be of another cluster. One that is there but wrong, such as a file that group or others may read, is an error and never a reason to try the next. A credential file holds one server, the authority's pin and one token, mode 0600, and its token goes to that server alone. Cost: a file is for one server.
 - **A token expires,** 90 days after it is made unless set otherwise; `never` must be asked for. A grant goes when no line of its actor carries it: from a line's end its token is refused (A0100), and what was open with it ends. An expired line keeps its actor, so a new token for the same person is the same writer. A person whose every own line is removed is retired, and a person added again under the name is another person.
 
 ### When a right changes
@@ -237,7 +237,7 @@ A query engine cannot be its own limit. Inside one process, one call to a built-
 ## Not built yet
 
 - **Pages for lists.** Only `referrers` has them.
-- **Tokens:** a list of the lines, a removal by a line's hash, the default end of 90 days (`ngd token add` must be given one), an end in the credential file that the tool refuses by itself, and a refusal that says when a token ended.
+- **Tokens:** an end in the credential file that the tool refuses by itself, and a refusal that says when a token ended.
 - **Usage:** the 1,024 bytes and the decisions share in the answer of `GET /v1/usage`, which has the changes share's payload bytes alone.
 - **The write budget:** the check before the queue, and a check of the bounds from the kept log.
 - **Query workers,** SQL itself ([ADR 0012](0012-sql-over-a-logical-schema.md)), subscriptions and their counts, budgets on evaluation, on history and on observations, weights in the queue, and offers between tenants.

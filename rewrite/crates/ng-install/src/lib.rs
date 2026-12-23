@@ -1,14 +1,33 @@
-//! Install, join and remove: check everything, then change. Declared, not built (P0525).
+//! Install, join and remove: check everything, then change.
 //!
 //! The caller runs as root and shows what is said. Each of the three may be given again after it
-//! stopped, and does only what is left to do.
+//! stopped, and does only what is left to do. There is no journal of the steps: each looks whether
+//! what it makes is there. So what is there is never made anew: a store, a root key, a volume group or
+//! a file that a person changed is gone on with, or refused by name.
 #![forbid(unsafe_code)]
 
-use ng_apitypes::{Applied, Changes, NodeAdded};
-use std::net::IpAddr;
-use std::path::{Path, PathBuf};
+mod bundle;
+mod files;
+mod machine;
+mod remove;
 
-/// The way to the API of the cluster that is being made, which the command line has.
+pub use remove::remove;
+
+use bundle::{AGENT, Bundle, DRAIN, SERVER};
+use files::{ETC, GROUP, USER, run};
+use machine::Machine;
+use ng_apitypes::{Applied, Change, Changes, Credential, NodeAdded};
+use ng_crypto::{Authority, RootKey};
+use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+/// Where an install writes the first person's credential, before it asks the [`Cluster`] for anything.
+pub const CREDENTIAL: &str = "/etc/nextgen/credential";
+
+/// The way to the API of the cluster that is being made, which the command line has. It is asked once
+/// [`CREDENTIAL`] is there.
 pub trait Cluster {
     fn apply(&self, changes: &Changes) -> Result<Applied, String>;
     fn node_add(&self, name: &str) -> Result<NodeAdded, String>;
@@ -78,20 +97,184 @@ pub enum Stopped {
     Failed { step: String, why: String, again: bool },
 }
 
-fn not_built(step: &str) -> Stopped {
-    Stopped::Failed { step: step.to_owned(), why: "declared, not built (P0525)".to_owned(), again: false }
+/// A step, and what of it was done, in words. A step that was done before does nothing.
+fn step(say: &mut dyn FnMut(Said), name: &str, work: impl FnOnce() -> Result<String, String>) -> Result<(), Stopped> {
+    say(Said::Begins(name.to_owned()));
+    let done = work().map_err(|why| Stopped::Failed { step: name.to_owned(), why, again: true })?;
+    say(Said::Done(done));
+    Ok(())
 }
 
-pub fn install(_ask: &Install, _api: &dyn Cluster, _say: &mut dyn FnMut(Said)) -> Result<Installed, Stopped> {
-    Err(not_built("install"))
+const THERE: &str = "there already";
+
+pub fn install(ask: &Install, api: &dyn Cluster, say: &mut dyn FnMut(Said)) -> Result<Installed, Stopped> {
+    let (bundle, Machine { node, address }) = machine::for_cluster(ask, say).map_err(Stopped::Missing)?;
+    let (cluster, person) = (&ask.cluster, &ask.person);
+    let server = SocketAddr::new(address, machine::API).to_string();
+    let mut authority = String::new();
+
+    step(say, "the programs", || programs(&bundle, true))?;
+    step(say, "the control plane's user", || {
+        // The group first, and by itself: a `useradd` that is killed can leave its user with none.
+        if !files::has_group() {
+            run("groupadd", &["--system", USER])?;
+        }
+        if files::user().is_some() {
+            return Ok(THERE.to_owned());
+        }
+        run("useradd", &["--system", "--gid", USER, "--no-create-home", "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", USER])?;
+        Ok(format!("the user {USER}"))
+    })?;
+    step(say, "the cluster's root key", || {
+        let owner = files::user().ok_or("the user is gone again")?;
+        files::folder(ETC)?;
+        // First of all, so that whatever is here later says whose it is.
+        let of = format!("# Written by `nextgen install`. nextgen-server starts with these.\nNEXTGEN_CLUSTER={cluster}\nNEXTGEN_NODE={node}\nNEXTGEN_ADDRESS={address}\nNEXTGEN_LISTEN={server}\n");
+        unless_there(files::CLUSTER, 0o644, None, || Ok(of.into_bytes()))?;
+        let made = unless_there(files::ROOT_KEY, 0o400, Some(owner), || Ok(hex(&ng_crypto::random::<32>().map_err(|e| e.to_string())?).into_bytes()))?;
+        unless_there(files::TOKENS, 0o600, Some(owner), || Ok(Vec::new()))?;
+        authority = pin()?;
+        Ok(if made { format!("{}: a copy of it kept elsewhere is what opens a backup", files::ROOT_KEY) } else { THERE.to_owned() })
+    })?;
+    step(say, "the first token", || {
+        // A run that was cut off here left a token that nobody has: only its hash is on the disk.
+        let made = unless_there(CREDENTIAL, 0o600, None, || {
+            let ngd = Path::new(files::PROGRAMS).join("ngd").display().to_string();
+            let token = run(&ngd, &["token", "add", files::TOKENS, person, "admin", "root", "90d"])?;
+            let credential = Credential { server: server.clone(), authority: vec![authority.clone()], token, tenant: Some(format!("root/{cluster}")) };
+            serde_json::to_vec(&credential).map_err(|e| e.to_string())
+        })?;
+        Ok(if made { format!("{person} is an admin of the root for 90 days, by {CREDENTIAL}") } else { THERE.to_owned() })
+    })?;
+    step(say, "the control plane", || {
+        let kept = units(&bundle, &[SERVER, DRAIN, AGENT])?;
+        run("systemctl", &["enable", "--now", SERVER])?;
+        within(SERVER, || api.ready()).map_err(|why| format!("{why}\nOr the token of {CREDENTIAL} is over: without that file the next install makes another"))?;
+        Ok(format!("it answers at {server}{kept}"))
+    })?;
+    if let Some(on) = &ask.volumes {
+        step(say, "the volume group", || {
+            let agent = Path::new(files::PROGRAMS).join("ng-agent").display().to_string();
+            let said = run(&agent, &["volume-group", "--state", files::NODE, "--group", GROUP, "--on", on])?;
+            if machine::group().is_none() {
+                run("systemctl", &["stop", AGENT])?;
+                files::put(files::AGENT, agent_settings(true).as_bytes(), 0o644, None)?;
+            }
+            Ok(said.trim_start_matches("ng-agent: ").to_owned())
+        })?;
+    }
+    step(say, "this machine's node", || {
+        if machine::joined().is_none() {
+            files::put(files::JOIN, api.node_add(&node)?.join.as_bytes(), 0o600, None)?;
+        }
+        start_node()?;
+        Ok(format!("{node} has joined"))
+    })?;
+    let mut applied = None;
+    step(say, "the first changeset", || {
+        let made = unless_there(files::FIRST, 0o644, None, || {
+            let changes = first(cluster, &node, address);
+            let done = api.apply(&changes)?;
+            let text = serde_json::to_vec_pretty(&serde_json::json!({"changeset": done.changeset, "index": done.index, "changes": changes.changes})).map_err(|e| e.to_string())?;
+            applied = Some(done);
+            Ok(text)
+        })?;
+        Ok(if made { format!("the domain {cluster}.internal, a gateway at {address} and the tenant {cluster}") } else { THERE.to_owned() })
+    })?;
+    Ok(Installed { credential: CREDENTIAL.into(), authority, applied })
 }
 
-/// Makes this machine the node that the join file is for.
-pub fn join(_file: &Path, _say: &mut dyn FnMut(Said)) -> Result<(), Stopped> {
-    Err(not_built("join"))
+/// Makes this machine the node that the join file is for. The bundle is where this program is.
+pub fn join(file: &Path, say: &mut dyn FnMut(Said)) -> Result<(), Stopped> {
+    let folder = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_owned));
+    let (bundle, join) = machine::for_node(folder, file, say).map_err(Stopped::Missing)?;
+    step(say, "the programs", || programs(&bundle, false))?;
+    step(say, "this machine's node", || {
+        files::folder(ETC)?;
+        let kept = units(&bundle, &[DRAIN, AGENT])?;
+        if machine::joined().is_none() {
+            files::put(files::JOIN, &join, 0o600, None)?;
+        }
+        start_node()?;
+        let node = machine::joined().map(|j| j.node).unwrap_or_default();
+        Ok(format!("{node} has joined{kept}"))
+    })
 }
 
-/// Takes from this machine what an install or a join put there.
-pub fn remove(_ask: &Remove, _say: &mut dyn FnMut(Said)) -> Result<(), Stopped> {
-    Err(not_built("remove"))
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Makes a file with what `make` gives, unless it is there. Whether it was made.
+fn unless_there(path: &str, mode: u32, owner: Option<(u32, u32)>, make: impl FnOnce() -> Result<Vec<u8>, String>) -> Result<bool, String> {
+    if Path::new(path).exists() {
+        return Ok(false);
+    }
+    files::put(path, &make()?, mode, owner).map(|()| true)
+}
+
+fn programs(bundle: &Bundle, server: bool) -> Result<String, String> {
+    [files::PROGRAMS, "/usr/local/lib/nextgen/gvisor-bin", "/usr/local/bin"].into_iter().try_for_each(files::folder)?;
+    let new = bundle.put_programs(server)?;
+    Ok(if new == 0 { THERE.to_owned() } else { format!("{new} in {} and {}", files::PROGRAMS, files::COMMAND) })
+}
+
+/// The units and what the agent starts with. The answer names what a person changed, which stays.
+fn units(bundle: &Bundle, names: &[&str]) -> Result<String, String> {
+    unless_there(files::AGENT, 0o644, None, || Ok(agent_settings(false).into_bytes()))?;
+    let kept = bundle.put_units(names)?;
+    run("systemctl", &["daemon-reload"])?;
+    Ok(if kept.is_empty() { String::new() } else { format!("; {} is not as the bundle has it, and stays", kept.join(", ")) })
+}
+
+fn agent_settings(volumes: bool) -> String {
+    let group = if volumes { format!("--group {GROUP}") } else { String::new() };
+    format!("# Written by `nextgen install`. nextgen-agent and nextgen-drain start with this.\nNEXTGEN_VOLUMES={group}\n")
+}
+
+/// The pin of the authority that comes of the root key.
+fn pin() -> Result<String, String> {
+    let text = std::fs::read_to_string(files::ROOT_KEY).map_err(files::named(Path::new(files::ROOT_KEY)))?;
+    let authority = RootKey::parse(&text).and_then(|key| Authority::new(&key));
+    authority.map(|a| a.pin().to_string()).map_err(|e| format!("{}: {e}", files::ROOT_KEY))
+}
+
+/// Starts the agent, and waits for the control plane to have taken this machine as its node.
+fn start_node() -> Result<(), String> {
+    run("systemctl", &["enable", "--now", AGENT])?;
+    within(AGENT, || machine::joined().is_some_and(|j| j.network.is_some()))?;
+    // It is used up.
+    match std::fs::remove_file(files::JOIN) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(files::named(Path::new(files::JOIN))(e)),
+        Ok(()) | Err(_) => Ok(()),
+    }
+}
+
+/// Waits for what a unit is to bring about. The error has the last that it said.
+fn within(unit: &str, done: impl Fn() -> bool) -> Result<(), String> {
+    let until = Instant::now() + Duration::from_secs(60);
+    while !done() {
+        if Instant::now() > until {
+            let said = run("journalctl", &["-u", unit, "-n", "3", "-o", "cat", "--no-pager"]).unwrap_or_default();
+            return Err(format!("after a minute it is not there; `journalctl -u {unit}` says why. It ends:\n{said}"));
+        }
+        sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+
+/// The cluster's own domain, a gateway on this machine, and the tenant whose routes go through it.
+fn first(cluster: &str, node: &str, address: IpAddr) -> Changes {
+    let put = |kind: &str, fields: serde_json::Value| Change::Put {
+        kind: kind.to_owned(),
+        name: cluster.to_owned(),
+        fields: fields.as_object().cloned().unwrap_or_default(),
+    };
+    Changes {
+        changes: vec![
+            put("domain", serde_json::json!({"domain": format!("{cluster}.internal"), "certificates": "cluster"})),
+            put("gateway", serde_json::json!({"node": node, "address": address, "sign_in_host": format!("sign-in.{cluster}.internal")})),
+            put("tenant", serde_json::json!({"description": "The cluster's first tenant. Its routes go through the gateway that install declared.", "gateway": cluster})),
+        ],
+    }
 }

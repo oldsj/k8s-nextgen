@@ -37,6 +37,7 @@ pub fn build(order: &ToFetch) -> Result<Built, Fault> {
     // `mkfs.erofs` inherits both. The first holds each file it writes to the most the order allows.
     limit(Resource::Fsize, order.most)?;
     limit(Resource::Cpu, limits::PROCESSOR)?;
+    new_enough()?;
 
     let (manifest, _) = manifest::chain(Some(*top), order.arch, |want| match want {
         Some(hash) => read(hash, limits::DOCUMENT),
@@ -63,7 +64,7 @@ pub fn build(order: &ToFetch) -> Result<Built, Fault> {
     // `mkfs.erofs` keeps every file's bytes beside the image until it is done.
     room(whole + merged.content)?;
 
-    let made = make(&tree, &merged, &blobs, &config)
+    let made = make(&tree, &merged, &blobs, &config, manifest.hash)
         .and_then(|a| user::find(&config.user, &a.passwd, &a.group));
     let user = made.inspect_err(|_| {
         // An image that cannot run is of no use, nor is half of one. If this fails, the agent
@@ -200,8 +201,57 @@ struct Accounts {
     group: Vec<u8>,
 }
 
-/// Runs `mkfs.erofs` over the merged stream.
-fn make(tree: &Tree, merged: &Merged, blobs: &[File], config: &Config) -> Result<Accounts, Fault> {
+/// A program to start, with nothing of this one's environment but where programs are.
+fn program(name: &str) -> Command {
+    let mut command = Command::new(name);
+    command
+        .env_clear()
+        // The agent's word for which `mkfs.erofs`: the bundle's.
+        .envs(std::env::var_os("PATH").map(|path| ("PATH", path)))
+        .env("TMPDIR", ".");
+    command
+}
+
+/// Refuses a `mkfs.erofs` older than the bundle's, such as a distribution's own. 1.7.1 gives each
+/// file a time some seconds off, and takes what follows the first 4 GiB of a file for further
+/// entries, so that a file's contents could put into the image what no layer has.
+fn new_enough() -> Result<(), Fault> {
+    let said = program("mkfs.erofs")
+        .arg("-V")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| local("starting mkfs.erofs", &e))?
+        .stdout;
+    // "mkfs.erofs (erofs-utils) 1.9.4", or "mkfs.erofs 1.7.1" and an exit status of 1.
+    let line = said.split(|b| *b == b'\n').next().unwrap_or_default();
+    if version(line).is_some_and(|v| v >= limits::MKFS_EROFS) {
+        return Ok(());
+    }
+    let (a, b, c) = limits::MKFS_EROFS;
+    Err(Fault::internal(&format!(
+        "mkfs.erofs {a}.{b}.{c} or later is needed; the one found answers {}",
+        shown(line)
+    )))
+}
+
+/// The version at the end of a line. What follows the numbers, as in `1.10-rc1`, does not count.
+fn version(line: &[u8]) -> Option<(u32, u32, u32)> {
+    let word = std::str::from_utf8(line).ok()?.split_whitespace().last()?;
+    let end = word.find(|c: char| c != '.' && !c.is_ascii_digit());
+    let mut parts = word[..end.unwrap_or(word.len())].split('.');
+    let mut part = || parts.next().map_or(Some(0), |p| p.parse().ok());
+    Some((part()?, part()?, part()?))
+}
+
+/// Runs `mkfs.erofs` over the merged stream. The file it makes has nothing in it of when, where or
+/// by whom it was made: the same image gives the same bytes.
+fn make(
+    tree: &Tree,
+    merged: &Merged,
+    blobs: &[File],
+    config: &Config,
+    manifest: Hash,
+) -> Result<Accounts, Fault> {
     // Each of these replaces itself by the next:
     //
     // - `env` has the limit on a file's size come back as an error and not as a signal. It first
@@ -209,14 +259,15 @@ fn make(tree: &Tree, merged: &Merged, blobs: &[File], config: &Config) -> Result
     //   that, it holds them in TMPDIR, which is /tmp unless it is told.
     // - `setpriv` has the kernel end it with this process: its reader of a stream that stops short
     //   never ends by itself.
-    // - The options are PLAN.md's: no extended attributes, and times kept.
-    let mut child = Command::new("env")
+    // - The options are PLAN.md's, section 4, rule 10: no extended attributes; each file's own time;
+    //   1970 for the time the file system was made; and as its UUID the start of the manifest's
+    //   digest, where `mkfs.erofs` would take a random one.
+    let id = hex(manifest);
+    let id = [&id[..8], &id[8..12], &id[12..16], &id[16..20], &id[20..32]].join("-");
+    let mut child = program("env")
         .args(["--ignore-signal=XFSZ", "setpriv", "--pdeathsig", "KILL"])
-        .args(["mkfs.erofs", "--quiet", "-x-1", "--tar=f", IMAGE])
-        .env_clear()
-        // The agent's word for which `mkfs.erofs`: the bundle may carry its own.
-        .envs(std::env::var_os("PATH").map(|path| ("PATH", path)))
-        .env("TMPDIR", ".")
+        .args(["mkfs.erofs", "--quiet", "-x-1", "-T0", "--mkfs-time"])
+        .args(["-U", &id, "--tar=f", IMAGE])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -506,6 +557,21 @@ mod tests {
             assert!(seen.insert(name, kind).is_none());
         }
         seen.len()
+    }
+
+    #[test]
+    fn versions() {
+        for (line, want) in [
+            ("mkfs.erofs (erofs-utils) 1.9.4", Some((1, 9, 4))),
+            ("mkfs.erofs 1.7.1", Some((1, 7, 1))),
+            ("mkfs.erofs (erofs-utils) 1.10", Some((1, 10, 0))),
+            ("mkfs.erofs (erofs-utils) 2.0-rc1", Some((2, 0, 0))),
+            ("mkfs.erofs", None),
+            ("", None),
+        ] {
+            assert_eq!(version(line.as_bytes()), want, "{line}");
+        }
+        assert!((1, 9, 3) < limits::MKFS_EROFS && limits::MKFS_EROFS < (1, 10, 0));
     }
 
     #[test]

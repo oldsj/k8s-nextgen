@@ -7,6 +7,9 @@ pub const DOCUMENT: u64 = 4 << 20;
 /// Documents from the declared digest to the manifest: an index, an index inside it, the manifest.
 pub const DOCUMENTS: usize = 3;
 
+/// The oldest `mkfs.erofs` that `build` takes: the bundle's own (PLAN.md, section 4, the pins).
+pub const MKFS_EROFS: (u32, u32, u32) = (1, 9, 4);
+
 /// An image's config. Docker's own limit; most are under 30 KiB.
 pub const CONFIG: u64 = 4 << 20;
 
@@ -31,12 +34,11 @@ pub const WINDOW: u64 = 128 << 20;
 pub const ENTRIES: usize = 500_000;
 
 /// Entries of one folder. `mkfs.erofs` looks through a whole folder for each new name: 40,000 take
-/// version 1.7.1 22 s and version 1.9.4 15 s, and twice as many more than four times that.
+/// it 15 s, and twice as many more than four times that.
 pub const FOLDER: usize = 40_000;
 
-/// One file of the merged image. `mkfs.erofs` 1.7.1 counts a file's bytes in 32 bits: one more than
-/// this and it crashes, and from 4 GiB up it takes the rest of the file for further tar entries, so
-/// that a file's contents could put into the image what no layer has.
+/// One file of the merged image. It was set for `mkfs.erofs` 1.7.1, which crashes on one byte more.
+/// 1.9.4 takes a file of 5 GB whole; the limit can go up once gVisor is shown to read one.
 pub const FILE: u64 = (1 << 31) - 1;
 
 /// The bytes of all names and link targets held in memory.
@@ -48,7 +50,8 @@ pub const PATHS: usize = 256 << 20;
 /// One path, and one link's target: what Linux takes, with its closing zero.
 pub const PATH: usize = 4095;
 
-/// One name in a path. Linux takes 255 bytes; `mkfs.erofs` 1.7.1 cuts that to 254 and says nothing.
+/// One name in a path. Linux takes 255 bytes. This too was set for `mkfs.erofs` 1.7.1, which cuts
+/// that to 254 and says nothing; 1.9.4 keeps it.
 pub const NAME: usize = 254;
 
 /// Folders above a path. Linux has no limit but the path's; a merge walks each of them.

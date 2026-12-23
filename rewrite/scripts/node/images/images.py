@@ -142,6 +142,40 @@ def odd():
         check(not differ, name, "; ".join(differ[:6]))
 
 
+def equal():
+    section("two makings of one image are one file, and another image's is not")
+    made = [layers.end(layers.entry(b"a", body=b"1" * 5000), layers.entry(b"b"), layers.entry(b"c/d", body=b"2"))]
+    first, again, other = layers.Image(made, HERE), layers.Image(made, HERE), layers.Image([*made, layers.end()], HERE)
+    files = []
+    for image, name in (first, "a.test/x"), (again, "b.test/other/name"), (other, "a.test/x"):
+        path = folder("equal")
+        image.write(path)
+        answer = step("build", path, order(f"{name}@sha256:{image.digest}", HERE))
+        if not check("Built" in answer, name, answer):
+            return
+        with open(f"{path}/image.erofs", "rb") as f:
+            files.append(f.read())
+        check(hashlib.sha256(files[-1]).hexdigest() == answer["Built"]["sha256"], f"{name}: the hash it answers is the file's")
+        time.sleep(1.1)  # a file system says to the second when it was made
+    check(files[0] == files[1], "one image, made twice, a second apart and under two names")
+    check(files[0] != files[2], "two images with the same files")
+
+    section("a mkfs.erofs that is too old is refused by its version, and does nothing")
+    for said, status in ("mkfs.erofs 1.7.1", 1), ("mkfs.erofs (erofs-utils) 1.9.3", 0), ("something else", 0), ("", 0):
+        tools = f"{WORK}/old"
+        os.makedirs(tools, exist_ok=True)
+        with open(f"{tools}/mkfs.erofs", "w") as f:
+            f.write(f'#!/bin/sh\n[ "$1" = -V ] || {{ : >used; exit 0; }}\necho "{said}"\nexit {status}\n')
+        os.chmod(f"{tools}/mkfs.erofs", 0o755)
+        path = folder("equal")
+        first.write(path)
+        before = sorted(os.listdir(path))
+        answer = step("build", path, order(f"a.test/x@sha256:{first.digest}", HERE), tools=f"{tools}:{os.environ['TOOLS']}")
+        detail = answer.get("Failed", {}).get("detail") or ""
+        check(reason(answer) == "Internal" and "1.9.4 or later" in detail and said in detail, repr(said), json.dumps(answer))
+        check(sorted(os.listdir(path)) == before, f"{said!r}: nothing is made", os.listdir(path))
+
+
 def randoms():
     section("random images, against umoci")
     n = collections.Counter()
@@ -384,13 +418,14 @@ def public(reg):
         kind = "a Docker list" if "manifest.list" in kind else "an OCI index" if "index" in kind else "a manifest"
         done = one(image, f"{here}:{image.rsplit(':', 1)[1]}", arch, rootfs)
         if done:
-            n, took, made = done
-            check(made["manifest"] == digest, f"{image}: the manifest that ran")
-            print(f"      {image} ({layers.ARCH[arch]}, {len(json.loads(reg.body(digest))['layers'])} layers, by the tag of {kind}): {n} entries equal, {made['bytes'] >> 20} MiB, {took:.1f} s")
+            n, took, first = done
+            check(first["manifest"] == digest, f"{image}: the manifest that ran")
+            print(f"      {image} ({layers.ARCH[arch]}, {len(json.loads(reg.body(digest))['layers'])} layers, by the tag of {kind}): {n} entries equal, {first['bytes'] >> 20} MiB, {took:.1f} s")
         if "digest" in ways:
             for what, d in ("its index or list", top), ("its manifest", digest):
                 again = one(f"{image} by {what}'s digest", f"{here}@sha256:{d}", arch, rootfs)
                 check(again and again[2]["manifest"] == digest, f"{image} by {what}'s digest: the manifest that ran")
+                check(done and again and again[2]["sha256"] == first["sha256"], f"{image} by {what}'s digest: the same file as by its tag")
         if "zstd" in ways:
             where = f"{WORK}/zstd"
             shutil.rmtree(where, ignore_errors=True)
@@ -425,7 +460,7 @@ def outside():
 
 
 def main():
-    parts = os.environ.get("PARTS", "hostile odd random lies public").split()
+    parts = os.environ.get("PARTS", "hostile odd equal random lies public").split()
     reg = registry.Registry(ADDRESS, PORT, f"{WORK}/tls/cert.pem", f"{WORK}/tls/key.pem")
     away = registry.Registry(ADDRESS, OTHER, f"{WORK}/tls/cert.pem", f"{WORK}/tls/key.pem")
     away.blobs = reg.blobs
@@ -433,6 +468,8 @@ def main():
         hostile()
     if "odd" in parts:
         odd()
+    if "equal" in parts:
+        equal()
     if "random" in parts:
         randoms()
     if "lies" in parts:

@@ -3,14 +3,11 @@
 # against the declared digest, and hostile input ends in a Reason and touches nothing else.
 #
 # Usage: sudo NG_FETCH=path/to/ng-fetch scripts/node/images.sh   (no arguments)
-#   MKFS_EROFS   the mkfs.erofs to use (the one in $PATH); 1.7.1 fails here, see below
+#   MKFS_EROFS   the mkfs.erofs to use (the one in $PATH): the bundle's, from bundle/mkfs-erofs.sh.
+#           An older one is refused, and a distribution's may be: Ubuntu 24.04 has 1.7.1
 #   CACHE   a folder to keep the public images in between runs (about 4 GB; removed if not given)
-#   PARTS   some of "hostile odd random lies public" (all)
+#   PARTS   some of "hostile odd equal random lies public" (all). All but `public` need no network
 #   RANDOM_IMAGES   how many random images (300)
-#
-# With mkfs.erofs 1.7.1, which Ubuntu 24.04 has, every file's time is wrong by up to four seconds:
-# it writes bytes it never set as the nanoseconds. 1.9.4 passes. So the comparison of times fails
-# there, as it should: Python takes a cached module whose source's time differs for out of date.
 #
 # Needs mkfs.erofs, skopeo, umoci, zstd, openssl, systemd and python3. It runs as root for the loop
 # mounts and the reference; `ng-fetch` runs as a user of its own that this makes and removes. The
@@ -18,10 +15,12 @@
 #
 #   1. hostile layers and documents, made here: each ends in the Reason expected;
 #   2. what the format allows and few images have, and random images: equal to umoci's, entry by entry;
-#   3. a registry that lies about each blob, and a folder changed between `pull` and `build`;
-#   4. a password: where it goes, and that no answer and no log has it; redirects;
-#   5. twenty public images (images/public.txt) by tag and by digest, in gzip and zstd, equal to umoci's;
-#   6. no file and no process of its user is left anywhere but in its folder.
+#   3. PLAN.md section 4, rule 10: each file's time is kept, which 2 and 6 compare; two makings of one
+#      image are the same file; and an older mkfs.erofs, which does neither, is refused;
+#   4. a registry that lies about each blob, and a folder changed between `pull` and `build`;
+#   5. a password: where it goes, and that no answer and no log has it; redirects;
+#   6. twenty public images (images/public.txt) by tag and by digest, in gzip and zstd, equal to umoci's;
+#   7. no file and no process of its user is left anywhere but in its folder.
 #
 # Ends IMAGES PASS or IMAGES FAIL. The one break: `fault::compare` in ng-fetch made to agree.
 set -u
@@ -33,7 +32,7 @@ die() {
 [ "$#" -eq 0 ] || die "unknown argument: $1 (it takes none)"
 [ "$(id -u)" -eq 0 ] || die "needs root"
 [ -n "${NG_FETCH:-}" ] && [ -x "$NG_FETCH" ] || die "NG_FETCH must name the built ng-fetch"
-for tool in mkfs.erofs skopeo umoci zstd openssl systemd-run python3 setpriv; do
+for tool in "${MKFS_EROFS:-mkfs.erofs}" skopeo umoci zstd openssl systemd-run python3 setpriv; do
 	command -v "$tool" >/dev/null || die "$tool is needed"
 done
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -54,7 +53,7 @@ mkdir "$WORK/folders" "$WORK/tls" "$WORK/tools"
 useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$FETCH_USER" || die "useradd"
 install -m 755 "$NG_FETCH" "$WORK/ng-fetch" || die "copying ng-fetch"
 install -m 755 "$(command -v "${MKFS_EROFS:-mkfs.erofs}")" "$WORK/tools/mkfs.erofs" || die "copying mkfs.erofs"
-echo "      $("$WORK/tools/mkfs.erofs" -V 2>&1 | head -1)"
+echo "      $("$WORK/tools/mkfs.erofs" -V 2>/dev/null | head -1)"
 export TOOLS="$WORK/tools:/usr/sbin:/usr/bin:/sbin:/bin"
 
 ADDRESS=$(ip -4 route get 192.0.2.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')

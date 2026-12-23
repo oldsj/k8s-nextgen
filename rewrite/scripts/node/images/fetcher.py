@@ -32,7 +32,7 @@ def folder(name):
     return path
 
 
-def step(mode, path, what, certificates=None, hosts=None, memory="1G"):
+def step(mode, path, what, certificates=None, hosts=None, memory="1G", tools=os.environ["TOOLS"]):
     """One run of `ng-fetch pull` or `build`. Gives its answer, or {"none": how it ended}."""
     body = json.dumps(what, separators=(",", ":"), ensure_ascii=False).encode()
     run = ["systemd-run", "--quiet", "--pipe", "--wait", "--collect", f"--working-directory={path}"]
@@ -41,7 +41,7 @@ def step(mode, path, what, certificates=None, hosts=None, memory="1G"):
         f"ReadWritePaths={path}", f"MemoryMax={memory}", "MemorySwapMax=0", "TasksMax=64", "RuntimeMaxSec=3600",
     ]:
         run += ["-p", p]
-    run += ["-E", f"PATH={os.environ['TOOLS']}"]
+    run += ["-E", f"PATH={tools}"]
     if mode == "build":
         run += ["-p", "PrivateNetwork=yes"]
     if certificates:

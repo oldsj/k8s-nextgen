@@ -11,6 +11,25 @@
 //! one `local::ToFetch` on standard input; its answer, one `local::FromFetch` on standard output.
 //! It exits with 0 when it has answered, whatever the answer. All that it was started with ends when
 //! it does, but whoever starts it should end its cgroup.
+//!
+//! What it leaves to whoever starts it:
+//!
+//! - A folder of mode 0700 for each image, below one that others cannot enter: fetchers that share a
+//!   user can reach each other's folders.
+//! - `PATH`, with the bundle's `mkfs.erofs` before any other (an older one is refused), and `env` and
+//!   `setpriv` on it.
+//! - A limit on its time. It has one of its own on processor time, which ends it with no answer: no
+//!   answer is a failure.
+//!
+//! What it does not do:
+//!
+//! - **Ask a token server on another host with a login.** The login goes to the registry's own host
+//!   and nowhere else, so a private registry whose token server has another name, as GitLab's has,
+//!   answers `ImageAuth`. A person would have to name that server beside the login.
+//! - Keep extended attributes: gVisor's EROFS has none, so file capabilities in an image are lost.
+//! - Say which additional groups the image's user has: `ImageConfig` has no field for them.
+//! - Take an image past [`limits`]. The nearest to real ones: 500,000 entries, of which Home
+//!   Assistant's image has 182,789, and a file of 2 GiB.
 #![forbid(unsafe_code)]
 
 mod build;

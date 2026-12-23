@@ -1243,6 +1243,19 @@ impl Store for Member {
     fn now(&self) -> (i64, i64) {
         self.inner.clock.lock().map(|c| c.peek()).unwrap_or((0, 0))
     }
+
+    fn term(&self) -> Result<u64, StoreError> {
+        let i = &self.inner;
+        if i.sm.halted().is_some() || i.stopping.load(Ordering::Acquire) {
+            return Err(StoreError::Stopped);
+        }
+        let m = i.raft.metrics();
+        let m = m.borrow_watched();
+        if m.state != ServerState::Leader {
+            return Err(StoreError::NotLeader { leader: m.current_leader });
+        }
+        Ok(m.current_term)
+    }
 }
 
 #[cfg(test)]

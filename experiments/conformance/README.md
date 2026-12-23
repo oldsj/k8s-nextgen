@@ -24,7 +24,7 @@ Every case carries `tags`. `-tags` runs only the cases whose every tag is in the
 
 | Tag | Cases | Needs or covers |
 |-----|-------|-----------------|
-| core | 35 | the API and the root token alone; declared files and `cut_off` |
+| core | 38 | the API and the root token alone; declared files and `cut_off`; what a node cannot take |
 | tenants | 38 | a token maker (`-token-cmd`); tokens scoped to a tenant |
 | writers | 15 | a token maker; a second actor, or an agent acting for a person |
 | kinds | 20 | kinds declared and changed at run time |
@@ -33,9 +33,9 @@ Every case carries `tags`. `-tags` runs only the cases whose every tag is in the
 | plan | 12 | plan as an apply that writes nothing |
 | requests | 5 | request IDs |
 | secrets | 1 | a server that holds secrets (`run.sh` starts one with a key) |
-| adr | 17 | written to an ADR line the first build does not meet (`follows`, `known_failure`); left out of a run that lists the other tags |
+| adr | 20 | written to an ADR line the first build does not meet (`follows`, `known_failure`); left out of a run that lists the other tags |
 
-There are 129 cases; one with several tags counts under each. Every case that makes a token carries `tenants` or `writers`, so `-tags core,kinds,quota,history,plan,requests` runs the 72 cases that need no token maker and that the first build meets.
+There are 132 cases; one with several tags counts under each. Every case that makes a token carries `tenants` or `writers`, so `-tags core,kinds,quota,history,plan,requests` runs the 72 cases that need no token maker and that the first build meets.
 
 ## Tokens
 
@@ -67,7 +67,7 @@ A case is one JSON object. Unknown keys are refused, so a typo fails to load rat
 ```
 
 - **`tags`**: required, at least one (above).
-- **`follows`** and **`known_failure`**: given together, for a case written to an ADR line that the first build does not meet. `follows` names the line; `known_failure` says what the first build does. The case still counts as failed, and its failure prints both. Seventeen cases carry them now: 86, 108 to 116, 118 and 123 to 128.
+- **`follows`** and **`known_failure`**: given together, for a case written to an ADR line that the first build does not meet. `follows` names the line; `known_failure` says what the first build does. The case still counts as failed, and its failure prints both. Twenty cases carry them now: 86, 108 to 116, 118, 123 to 128 and 140 to 142.
 - **`tenants`**: names of fresh tenants. The runner makes each under the root before the setup, with one apply of a `tenant` object. In the file, `{t:a}` stands for tenant `a`'s path and `{run}` for a token unique to this case in this run (for names in the root tenant, and for persons). Each tenant's creation reply is saved as `tenant_a`.
 - **A step** is one HTTP request: `method`, `path`, `query` (a map), `body` (any JSON). `save` keeps the reply's JSON under a name. `as` sends it with a token the case made; without it the root token is used. A setup or after step must be accepted unless its `outcome` says `refused` or `any`; `status` and `codes`, when given, must match too.
 - **Steps that send no request**, each alone in its step: `token` (`{name, person, tenant, role, expires, agent}`, default expiry 1h; with `agent`, the token is that agent's acting for the person) makes a token; `remove_token` (a name) removes one; `wait_ms` waits, for an expiry.
@@ -311,13 +311,16 @@ Decided after the same pass. The first build fails them, and each says what it d
 | 127 approval-used-once | An approval applied, and its object deleted: applied again it is refused (P0702). |
 | 128 approval-names-agent-and-person | An approval an agent made has the person as its writer and holds the agent's name and identity. |
 
-### A user the node can read: case 129 (ADR 0013)
+### What a node can take: cases 129 and 140 to 142 (ADR 0013, ADR 0029, ADR 0033)
 
-The first build passes it; the platform accepted a name, which then cost the node its whole set.
+The first build passes 129; the platform accepted a name, which then cost the node its whole set. It fails the others by their codes or fields, and each says how (tag `adr`).
 
 | Case | Invariant |
 |------|-----------|
 | 129 user-by-number | A workload's `user` that is not UID or UID:GID, such as `postgres`, is refused (P0104); numbers, and no user, are accepted. |
+| 140 mount-and-scratch-paths-refused | A volume or a scratch folder where a node could not put it, or that meets another, is refused P0104 naming the entry; a scratch folder at `/run` is taken. |
+| 141 secret-delivery-forms-refused | A secret's file that is not plainly below `/run/secrets/`, or could be written or run, and a variable that the loader or a runtime acts on, are refused P0104 naming the sub-field. |
+| 142 outside-destination-forms-refused | A destination that is no DNS name of two labels, no IPv4 address or prefix and not `internet`, that is twice there, or that no instance reaches, is refused P0104. |
 
 A controller's decisions, a node's capacity and a release's finalize are not reached by a request. `ng-server`'s test `core` tests them (`rewrite/crates/ng-server/tests/core`).
 

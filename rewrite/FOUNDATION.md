@@ -95,7 +95,7 @@ pub struct Row {
 pub struct RefRow { pub from: Id, pub field: FieldId, pub r: Ref, pub since: Index }
 pub struct RequestRow { pub content: Hash, pub index: Index, pub reply: Vec<u8> }
 pub struct EntryRow { pub index: Index, pub time: i64, pub running: i64, pub tenant: Id, pub actor: Id, pub body: Body, pub verdict: Verdict, pub bytes: u32, pub request: Option<Id> }
-pub struct Point { pub index: Index, pub change: Index, pub time: i64, pub running: i64, pub cluster_version: u32 }  // change: the last entry Applied
+pub struct Point { pub index: Index, pub generation: Gen, pub change: Index, pub time: i64, pub running: i64, pub cluster_version: u32 }  // change: the last entry Applied
 pub struct Page { pub after: Option<Vec<u8>>, pub limit: u32 }   // an opaque position on name and identity
 pub struct Paged<T> { pub items: Vec<T>, pub next: Option<Vec<u8>> }
 pub struct Change { pub index: Index, pub op: Op, pub id: Id, pub tenant: Id, pub kind: Id, pub fields: Vec<FieldId> }
@@ -116,6 +116,8 @@ pub trait Store: Send + Sync + 'static {
     fn read_at(&self, at: Index, b: Budget) -> impl Future<Output = Result<Self::Reader, StoreError>> + Send;
     /// The commit time and running time the next entry would get. Admission takes identities' time bits here.
     fn now(&self) -> (i64, i64);
+    /// The term this member leads in, in which no other member ever leads and this one in no other process. `NotLeader` when it does not lead. Asked after `read_latest`.
+    fn term(&self) -> Result<u64, StoreError>;
 }
 
 /// The store at one read point. Calls block; hold one at a time and drop it before the next.

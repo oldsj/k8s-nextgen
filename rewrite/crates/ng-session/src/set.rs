@@ -3,10 +3,13 @@
 use ng_control::{Look, Seen, parse_id, user};
 use ng_crypto::sha256;
 use ng_model::{Hash, Id, Index};
-use ng_nodeproto::v1::{At, Image, Instance, Isolation, Item, ItemId, Lifecycle, Variable};
+use ng_nodeproto::v1::{At, Image, Instance, Isolation, Item, ItemId, Lifecycle, Port, Variable};
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU16;
+
+/// The root's size of an instance placed before a placement held one.
+const ROOT: u64 = 256 << 20;
 
 /// A node's whole set at one index.
 pub(crate) struct Set {
@@ -46,10 +49,14 @@ pub(crate) fn read(look: &Look<'_>, node: Id) -> Result<Set, String> {
 fn item(p: &Seen, instance: &Seen, workload: &Seen) -> Result<Instance, String> {
     let bad = |what: &str| format!("the placement {} has no {what} that can be sent", p.name);
     let texts = |field: &str| p.value(field).as_array().into_iter().flatten().filter_map(Json::as_str).map(str::to_owned).collect();
-    let port = |x: &Json| x["port"].as_u64().and_then(|n| u16::try_from(n).ok()).and_then(NonZeroU16::new);
+    let port = |x: &Json| {
+        let port = x["port"].as_u64().and_then(|n| u16::try_from(n).ok()).and_then(NonZeroU16::new)?;
+        Some(Port { port, ipv4: x["ipv4"] == Json::Bool(true) })
+    };
     let variable = |(name, v): (&String, &Json)| Variable { name: name.clone(), value: v.as_str().unwrap_or_default().to_owned() };
     Ok(Instance {
         id: instance.id,
+        workload: workload.id,
         generation: u64::try_from(p.int("generation")).map_err(|_| bad("generation"))?,
         image: image(p.text("image")),
         command: texts("command"),
@@ -60,6 +67,13 @@ fn item(p: &Seen, instance: &Seen, workload: &Seen) -> Result<Instance, String> 
         },
         ports: p.value("ports").as_array().into_iter().flatten().filter_map(port).collect(),
         memory: u64::try_from(p.int("memory")).map_err(|_| bad("memory"))?,
+        root_bytes: p.value("root_size").as_u64().unwrap_or(ROOT),
+        // What asks for any of these is placed on no node yet.
+        scratch: Vec::new(),
+        mounts: Vec::new(),
+        files: Vec::new(),
+        secrets: Vec::new(),
+        outside: Vec::new(),
         address: instance.text("address").parse().map_err(|_| bad("address"))?,
         isolation: Isolation::Sandbox,
         lifecycle: if p.text("lifecycle") == "job" { Lifecycle::Job } else { Lifecycle::Service },

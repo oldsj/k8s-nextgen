@@ -423,6 +423,72 @@ async fn a_user_is_a_number_a_node_takes() {
 }
 
 /// The token file is its owner's alone after every change, whatever it was before.
+/// The largest workload admission takes is an instance that one frame to its node holds, and one
+/// more of anything counted is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_largest_instance_fits_a_frame() {
+    const TEXT: usize = 256 << 10;
+    let r = new("largest", seed_file()).await;
+    // A quotation mark takes two bytes in JSON, and nothing a path may hold takes more.
+    let path = |under: &str, n: usize| format!("{under}/{n:03}{}", "\"".repeat(251 - under.len()));
+    let host = |n: usize| format!("{n:03}.{}", ["a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(57)].join("."));
+    let (field, wide) = ("\"".repeat(63), u32::try_from(i32::MAX).expect("a user"));
+    let some = |n: usize, one: &dyn Fn(usize) -> Json| (0..n).map(one).collect::<Vec<_>>();
+    let env: Map<String, Json> = (0..4096).map(|n| (format!("V{n:04}"), json!(""))).collect();
+    let command = "c".repeat(TEXT - json!(env).to_string().len() - 4);
+    let image = "i".repeat(505);
+    let asked = json!({
+        "image": format!("{image}:latest"), "command": [command], "env": env, "user": format!("{wide}"),
+        "ports": some(256, &|n| json!({"port": 65535 - n, "ipv4": true})),
+        "memory": "64Gi", "root_size": "64Gi", "stop_grace": "300s",
+        "scratch": some(8, &|n| json!(path("/s", n))),
+        "mounts": some(64, &|n| json!({"volume": "v", "path": path("/m", n)})),
+        "files": some(64, &|n| json!({"path": path("/f", n), "text": "", "user": wide})),
+        "secrets": some(256, &|n| json!({"secret": "s", "field": field, "path": path("/run/secrets", n), "version": i64::MAX, "user": wide})),
+        "outside": some(256, &|n| json!({"destination": host(n), "port": 65535})),
+        "calls": some(256, &|n| json!(format!("w{n}"))),
+    });
+    let refused = async |fields: &Json| {
+        let body = json!({"tenant": "root", "changeset": {"changes": [put("workload", "web", fields.clone())]}}).to_string();
+        let (status, answer) = r.admission.plan(&r.token, body.as_bytes()).await;
+        assert_eq!(status, 200, "{answer}");
+        answer["rejections"].as_array().expect("rejections").iter().map(|x| format!("{} {}", x["code"], x["field"]).replace('"', "")).collect::<Vec<_>>()
+    };
+    // What it names is not there, which is all that is wrong with it.
+    let mut why = refused(&asked).await;
+    why.sort();
+    why.dedup();
+    assert_eq!(why, ["P0501 secrets", "P0502 mounts"]);
+    for counted in ["ports", "calls", "outside", "secrets", "mounts", "scratch"] {
+        let mut more = asked.clone();
+        let list = more[counted].as_array_mut().expect("a list");
+        list.push(list[0].clone());
+        assert_eq!(refused(&more).await, [format!("P0104 {counted}")]);
+    }
+    let mut more = asked.clone();
+    more["command"] = json!([]);
+    more["env"]["ONE_MORE"] = json!("");
+    assert_eq!(refused(&more).await, ["P0104 env"]);
+
+    let id = "ab".repeat(16);
+    let user = json!({"uid": wide, "gid": wide});
+    let file = |under: &str, n| json!({"File": {"path": path(under, n), "mode": 0o444, "owner": wide}});
+    let item = json!({"Instance": {
+        "id": id, "workload": id, "generation": u64::MAX, "image": {"Oci": {"repository": image, "at": {"Tag": "latest"}}},
+        "command": asked["command"], "env": some(4096, &|n| json!({"name": format!("V{n:04}"), "value": ""})), "user": user,
+        "ports": asked["ports"], "memory": u64::MAX, "root_bytes": u64::MAX, "scratch": asked["scratch"],
+        "mounts": some(64, &|n| json!({"volume": id, "path": path("/m", n)})),
+        "files": some(64, &|n| json!({"path": path("/f", n), "mode": 0o444, "owner": wide, "sha256": "ab".repeat(32), "bytes": 512 << 10})),
+        "secrets": some(256, &|n| json!({"secret": id, "version": i64::MAX, "field": field, "to": file("/run/secrets", n)})),
+        "outside": some(256, &|n| json!({"to": {"Name": host(n)}, "port": 65535})),
+        "address": "fdaa:bbbb:cccc:dddd:aaaa:bbbb:cccc:dddd", "isolation": "Sandbox", "lifecycle": "Service", "stop_grace_ms": 300_000,
+    }});
+    let item: ng_nodeproto::v1::Item = serde_json::from_value(item).expect("an instance");
+    let frame = ng_nodeproto::frame::encode(&ng_nodeproto::v1::ToNode::Put(item)).expect("it fits a frame");
+    // Were most of the frame free, the limits would be tighter than they have to be.
+    assert!(frame.len() > 600 << 10, "{} bytes", frame.len());
+}
+
 #[test]
 fn the_token_file_is_never_wider() {
     use std::os::unix::fs::PermissionsExt;

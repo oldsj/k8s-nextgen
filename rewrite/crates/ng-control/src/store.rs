@@ -3,7 +3,7 @@
 
 use crate::Seen;
 use ng_kinds::{CONTROLLER, Declaration, KindDef, SubField, display, kind_kind};
-use ng_model::{Budget, Caller, Changes, Committed, Id, Index, Page, Paged, Proposal, Row, State, Verdict};
+use ng_model::{Budget, Caller, Changes, Committed, Gen, Id, Index, Page, Paged, Proposal, Row, State, Verdict};
 use ng_storeapi::{ReadError, Reader, Store, StoreError};
 use serde_json::{Map, Value as Json};
 use std::collections::HashMap;
@@ -58,6 +58,10 @@ impl<S: Store> Store for Watched<S> {
     fn now(&self) -> (i64, i64) {
         self.store.now()
     }
+
+    fn term(&self) -> Result<u64, StoreError> {
+        self.store.term()
+    }
 }
 
 type Latest<'a> = Pin<Box<dyn Future<Output = Result<Box<dyn Reader>, StoreError>> + Send + 'a>>;
@@ -66,6 +70,7 @@ type Latest<'a> = Pin<Box<dyn Future<Output = Result<Box<dyn Reader>, StoreError
 trait Engine: Send + Sync + 'static {
     fn latest(&self) -> Latest<'_>;
     fn now(&self) -> (i64, i64);
+    fn term(&self) -> Result<u64, StoreError>;
 }
 
 impl<S: Store> Engine for Watched<S> {
@@ -75,6 +80,10 @@ impl<S: Store> Engine for Watched<S> {
 
     fn now(&self) -> (i64, i64) {
         Store::now(self)
+    }
+
+    fn term(&self) -> Result<u64, StoreError> {
+        Store::term(self)
     }
 }
 
@@ -113,6 +122,11 @@ impl Stored {
         self.engine.now()
     }
 
+    /// The term the store's member leads in.
+    pub fn term(&self) -> Result<u64, String> {
+        self.engine.term().map_err(|e| format!("the store: {e:?}"))
+    }
+
     /// Reads the store at its latest point. The reader ends with the call.
     pub async fn read<T>(&self, f: impl FnOnce(&Look<'_>) -> Result<T, String>) -> Result<T, String> {
         let r = self.engine.latest().await.map_err(|e| format!("the store: {e:?}"))?;
@@ -128,6 +142,7 @@ pub struct Look<'a> {
     tenant_kind: Id,
     kind_kind: Id,
     pub point: Index,
+    pub generation: Gen,
     pub cluster_version: u32,
 }
 
@@ -147,7 +162,7 @@ impl<'a> Look<'a> {
         };
         let tenant_kind = rd(r.get(root))?.ok_or(missing)?.kind;
         let kind_kind = rd(r.get(tenant_kind))?.ok_or(missing)?.kind;
-        Ok(Look { r, known, root, tenant_kind, kind_kind, point: point.index, cluster_version: point.cluster_version })
+        Ok(Look { r, known, root, tenant_kind, kind_kind, point: point.index, generation: point.generation, cluster_version: point.cluster_version })
     }
 
     pub(crate) fn get(&self, id: Id) -> Result<Option<Row>, String> {

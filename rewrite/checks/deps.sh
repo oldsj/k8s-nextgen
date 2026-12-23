@@ -102,11 +102,12 @@ ALLOWED = {
     "ng-fakenode":   {"ng-model", "ng-nodeproto", "ng-crypto"},
 }
 # Test dependencies beyond the table: each store runs the store's checks in its own tests, and
-# ngd's tests hold the API's types to its answers and the seed's version to the applier's.
+# ngd's tests hold the API's types to its answers, the seed's version to the applier's, and
+# admission's limits to what one message to a node holds.
 DEV_ALSO = {
     "ng-member":   {"ng-storecheck"},
     "ng-memstore": {"ng-storecheck"},
-    "ng-server":   {"ng-apitypes", "ng-sqlstate"},
+    "ng-server":   {"ng-apitypes", "ng-sqlstate", "ng-nodeproto"},
 }
 # ng-api never names these directly, so a handler cannot name an unscoped read.
 API_NEVER = {"ng-storeapi", "ng-memstore", "ng-member", "ng-sqlstate", "ng-seglog",

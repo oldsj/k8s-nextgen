@@ -5,11 +5,13 @@
 //! a command or a user name (ADR 0032).
 
 use crate::frame::{MAX_FRAME, frames};
+use crate::bounded::Host;
 use crate::v1::{Arch, Certificate, Fault, Gateway, GatewayState, Image, ItemId, LiveSignIn, Route, SignIn, User, Variable};
 use crate::wire;
 use ng_model::{Hash, Id};
+use std::net::{Ipv4Addr, Ipv6Addr};
 
-frames!(MAX_FRAME; ToEdge, FromEdge, ToFetch, FromFetch);
+frames!(MAX_FRAME; ToEdge, FromEdge, ToFetch, FromFetch, ToResolver, FromResolver);
 
 wire! {
     /// What the gateway serves, in parts, so that no frame grows with the node. A connection
@@ -50,6 +52,38 @@ wire! {
         pub gateways: Vec<GatewayState>,
         /// As in [`Report::signed_out`](crate::v1::Report).
         pub signed_out: Vec<Id>,
+    }
+}
+
+wire! {
+    /// What the resolver answers, in parts, as [`ToEdge`] has what a gateway serves. It answers
+    /// the names outside the cluster that an instance declared and no other name: a workload that
+    /// an instance calls is in its hosts file.
+    pub enum ToResolver {
+        Put(Lookups),
+        /// This instance's names are answered no more.
+        Drop(Id),
+        /// All that came since the last `Act` holds from here on, at once, and none of it before.
+        Act,
+        /// The addresses of the `Open` with this number can be reached now.
+        Opened { ask: u64 },
+    }
+}
+
+wire! {
+    /// The names one instance may look up. It is known by the address it asks from.
+    pub struct Lookups {
+        pub instance: Id,
+        pub address: Ipv6Addr,
+        pub names: Vec<Host>,
+    }
+}
+
+wire! {
+    pub enum FromResolver {
+        /// The addresses it is about to answer with, and for how long the answer holds. It
+        /// answers after `Opened`, so that the first connection is let through.
+        Open { ask: u64, instance: Id, name: Host, addresses: Vec<Ipv4Addr>, for_ms: u32 },
     }
 }
 

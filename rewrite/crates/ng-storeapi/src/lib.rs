@@ -48,6 +48,9 @@ pub trait Store: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Self::Reader, StoreError>> + Send;
     /// The commit time and running time the next entry would get. Admission takes identities' time bits here.
     fn now(&self) -> (i64, i64);
+    /// The term this member leads in, in which no other member ever leads and this one in no
+    /// other process. `NotLeader` when it does not lead. Asked after `read_latest`.
+    fn term(&self) -> Result<u64, StoreError>;
 }
 
 /// The store at one read point. Calls block; hold one at a time and drop it before the next.

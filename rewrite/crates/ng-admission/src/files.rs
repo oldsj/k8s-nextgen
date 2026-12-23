@@ -7,6 +7,8 @@
 //!
 //! A content is looked for, counted and referred to in the changeset's own tenant only: nothing
 //! here reads another tenant's, so no reply can tell that one holds the same bytes.
+//!
+//! Also what else a workload says that its node must be able to take ([`users`]).
 
 use crate::eval::Values;
 use ng_authz::Catalog;
@@ -14,6 +16,7 @@ use ng_kinds::{KindDef, SubField, Type, Value, codes, decode, encode};
 use ng_model::{FieldId, Fields, Id, Page, Row, State};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 /// The kind that holds a content. Only the turn writes one.
 pub(crate) const KIND: &str = "file_content";
@@ -27,6 +30,29 @@ const MAX_USER: i64 = 2_147_483_647;
 /// for every instance.
 const CLUSTER_PLACES: [&str; 5] = ["/proc", "/sys", "/dev", "/etc/hosts", "/etc/resolv.conf"];
 const SECRETS_PLACE: &str = "/run/secrets";
+/// The most of each a workload declares. An instance goes to its node in one frame of at most
+/// 1 MiB (ADR 0033), and with the limits of `command` with `env` (`eval.rs`), of its files and of
+/// each text (the seed), these keep every instance within it.
+const MOST: [(&str, usize); 7] =
+    [("ports", 256), ("calls", 256), ("outside", 256), ("secrets", 256), ("mounts", 64), ("scratch", 8), ("env", 4096)];
+/// Variables a secret's value is never put in, in capitals: the loader, the shell or a language's
+/// runtime acts on them, so a value there changes what the process loads or runs. Then whole
+/// families of them by how they begin.
+const ACTED_ON: [&str; 42] = [
+    "PATH", "IFS", "ENV", "BASH_ENV", "SHELLOPTS", "BASHOPTS", "PS4", "PROMPT_COMMAND", "CDPATH", "GLOBIGNORE", "HOME", "SHELL", "USER",
+    "LOGNAME", "PWD", "OLDPWD", "TMPDIR", "HOSTNAME", "TERM", "GLIBC_TUNABLES", "GCONV_PATH", "LOCPATH", "NLSPATH", "HOSTALIASES",
+    "RESOLV_HOST_CONF", "TZDIR", "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONINSPECT", "NODE_OPTIONS", "NODE_PATH", "PERL5LIB",
+    "PERL5OPT", "PERLLIB", "RUBYOPT", "RUBYLIB", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "CLASSPATH", "GODEBUG",
+];
+const ACTED_ON_FAMILIES: [&str; 4] = ["LD_", "DYLD_", "BASH_FUNC_", "MALLOC_"];
+/// Where no instance connects by an address, and why.
+const NOWHERE: [(Ipv4Addr, u32, &str); 5] = [
+    (Ipv4Addr::new(0, 0, 0, 0), 8, "this network"),
+    (Ipv4Addr::new(127, 0, 0, 0), 8, "loopback"),
+    (Ipv4Addr::new(169, 254, 0, 0), 16, "link-local, where cloud metadata services listen"),
+    (Ipv4Addr::new(224, 0, 0, 0), 4, "multicast"),
+    (Ipv4Addr::new(240, 0, 0, 0), 4, "reserved and broadcast"),
+];
 /// A content is up to 700 KB, so the tenant's are read a few at a time to be counted.
 const COUNT_PAGE: u32 = 32;
 
@@ -99,19 +125,64 @@ fn within(p: &str, dir: &str) -> bool {
     p.strip_prefix(dir).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-/// Why a file cannot land at a path, whatever else the workload declares.
-fn path_fault(p: &str) -> Option<String> {
+/// Why a path is not one inside an instance, below its root.
+fn form_fault(p: &str) -> Option<String> {
     if p.chars().any(|c| c.is_ascii_control()) {
         return Some("the path holds a control character".into());
     }
     let plain = p.strip_prefix('/').is_some_and(|rest| rest.split('/').all(|c| !matches!(c, "" | "." | "..")));
-    if !plain {
-        return Some(format!("path {p:?} is not an absolute path in its plain form, naming a file"));
+    (!plain).then(|| format!("path {p:?} is not an absolute path in its plain form, below /"))
+}
+
+/// Why nothing a workload declares can be at a path.
+fn place_fault(p: &str) -> Option<String> {
+    let filled = || CLUSTER_PLACES.iter().find(|c| within(p, c)).map(|c| format!("path {p} is at or below {c}, which the node fills for every instance"));
+    form_fault(p).or_else(filled)
+}
+
+/// Why a file or a volume cannot land at a path, whatever else the workload declares.
+fn path_fault(p: &str) -> Option<String> {
+    let secrets = || (within(p, SECRETS_PLACE) || within(SECRETS_PLACE, p)).then(|| format!("path {p} is at, below or above {SECRETS_PLACE}, the secrets' place"));
+    place_fault(p).or_else(secrets)
+}
+
+/// Why a secret's value cannot be put in a variable.
+fn variable_fault(name: &str) -> Option<String> {
+    let begins = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
+    if !begins || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return Some(format!("{name:?} is not a variable's name: a letter or underscore, then letters, digits and underscores"));
     }
-    if let Some(c) = CLUSTER_PLACES.iter().find(|c| within(p, c)) {
-        return Some(format!("path {p} is at or below {c}, which the node fills for every instance"));
+    let up = name.to_ascii_uppercase();
+    let acted_on = ACTED_ON.contains(&up.as_str()) || ACTED_ON_FAMILIES.iter().any(|f| up.starts_with(f));
+    acted_on.then(|| format!("variable {name} is one the loader, the shell or a language's runtime acts on, and a secret's value is not put in it"))
+}
+
+/// Why a destination is none a node can let an instance reach: a name of two labels or more, an
+/// IPv4 address or prefix, or `internet`, each in its one form.
+fn destination_fault(d: &str) -> Option<String> {
+    if d == "internet" {
+        return None;
     }
-    (within(p, SECRETS_PLACE) || within(SECRETS_PLACE, p)).then(|| format!("path {p} is at, below or above {SECRETS_PLACE}, the secrets' place"))
+    let (address, length) = d.split_once('/').map_or((d, None), |(a, l)| (a, Some(l)));
+    if address.parse::<Ipv6Addr>().is_ok() {
+        return Some(format!("{d}: only IPv4 is reached outside the cluster"));
+    }
+    if let Ok(a) = address.parse::<Ipv4Addr>() {
+        let bits = length.map_or(Some(32), |l| l.parse::<u32>().ok().filter(|n| *n <= 32 && n.to_string() == l));
+        let Some(bits) = bits else { return Some(format!("{d}: a prefix's length is 0 to 32")) };
+        let mask = |bits: u32| u32::MAX.checked_shl(32 - bits).unwrap_or(0);
+        if bits == 0 {
+            return Some(format!("{d}: for any public address write internet; a length of 0 would reach private networks too"));
+        }
+        if a.to_bits() & !mask(bits) != 0 {
+            return Some(format!("{d}: the address has bits set past its length; write {}/{bits}", Ipv4Addr::from_bits(a.to_bits() & mask(bits))));
+        }
+        let of = NOWHERE.iter().find(|(n, l, _)| (a.to_bits() ^ n.to_bits()) & mask(bits.min(*l)) == 0);
+        return of.map(|(n, l, why)| format!("{d} meets {n}/{l} ({why}), which no instance reaches"));
+    }
+    let label = |l: &str| (1..=63).contains(&l.len()) && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !l.starts_with('-') && !l.ends_with('-');
+    let name = length.is_none() && d.len() <= 253 && d.contains('.') && d.split('.').all(label);
+    (!name).then(|| format!("{d:?} is not a DNS name of two labels or more in lowercase, an IPv4 address or prefix, or internet"))
 }
 
 /// Checks a workload's declared files as the person wrote them: everything the node would
@@ -173,11 +244,28 @@ pub(crate) fn check(def: &KindDef, values: &Values) -> Vec<Refusal> {
     out
 }
 
-/// Checks the users a workload names besides its declared files': the one its process runs as, and
-/// the owner of each secret's file. A node takes numbers only, and one placement it cannot read
-/// costs it its whole set. A placement copies both from its workload, so they are checked here.
+/// Checks what a workload says beside its declared files that its node must be able to take: how
+/// much of it there is, the users it names, and where its volumes, its secrets and its scratch
+/// folders go and what it reaches. A placement copies these from its workload, and one that
+/// cannot be sent to a node runs nothing, so they are refused here.
 pub(crate) fn users(def: &KindDef, values: &Values) -> Vec<Refusal> {
+    let held = |name| match value(def, values, name) {
+        Some(Value::List(l)) => l.len(),
+        Some(Value::Map(m)) => m.len(),
+        Some(Value::Absent | Value::Int(_) | Value::Bool(_) | Value::Str(_) | Value::Record(_)) | None => 0,
+    };
     let mut out: Vec<Refusal> = Vec::new();
+    for (name, most) in MOST {
+        if held(name) > most {
+            out.push((codes::RANGE, name.into(), format!("{} of them; a workload declares at most {most}", held(name))));
+        }
+    }
+    // What follows compares each with every other.
+    if out.is_empty() {
+        out.extend(places(def, values));
+        out.extend(secrets_to(def, values));
+        out.extend(outside(def, values));
+    }
     let number = |s: &str| s.len() <= 10 && s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<i64>().is_ok_and(|n| n <= MAX_USER);
     if let Some(Value::Str(u)) = value(def, values, "user")
         && !u.is_empty()
@@ -194,6 +282,105 @@ pub(crate) fn users(def: &KindDef, values: &Values) -> Vec<Refusal> {
         {
             out.push((codes::RANGE, format!("secrets[{i}].user"), format!("user {u} is not a user the node takes (0 to {MAX_USER}); leave it out for the process's own")));
         }
+    }
+    out
+}
+
+/// Where the volumes and the scratch folders go: no two of either at or below one another, and no
+/// scratch folder in a volume. A volume may be inside a scratch folder, and so may the secrets,
+/// as with `scratch: ["/run"]`. A path that is refused is compared with none after it.
+fn places(def: &KindDef, values: &Values) -> Vec<Refusal> {
+    let mut out: Vec<Refusal> = Vec::new();
+    let (subs, mounts) = records(def, values, "mounts");
+    let mut volumes: Vec<&str> = Vec::new();
+    for (i, m) in mounts.iter().enumerate() {
+        let p = text(subs, m, "path").unwrap_or_default();
+        let met = || volumes.iter().find(|o| within(p, o) || within(o, p)).map(|o| format!("path {p} is at, beneath or above another volume's at {o}"));
+        match path_fault(p).or_else(met) {
+            Some(why) => out.push((codes::RANGE, format!("mounts[{i}].path"), why)),
+            None => volumes.push(p),
+        }
+    }
+    let mut folders: Vec<&str> = Vec::new();
+    let scratch = if let Some(Value::List(l)) = value(def, values, "scratch") { l.as_slice() } else { &[] };
+    for (i, s) in scratch.iter().enumerate() {
+        let Value::Str(p) = s else { continue };
+        let secrets = || within(p, SECRETS_PLACE).then(|| format!("path {p} is at or below {SECRETS_PLACE}, the secrets' place"));
+        let volume = || volumes.iter().find(|v| within(p, v)).map(|v| format!("path {p} is in the volume at {v}"));
+        let met = || folders.iter().find(|o| within(p, o) || within(o, p)).map(|o| format!("path {p} is at, beneath or above another scratch folder at {o}"));
+        match place_fault(p).or_else(secrets).or_else(volume).or_else(met) {
+            Some(why) => out.push((codes::RANGE, format!("scratch[{i}]"), why)),
+            None => folders.push(p),
+        }
+    }
+    out
+}
+
+/// How a workload's secrets reach it: a file below the secrets' place that nobody writes, or a
+/// variable that nothing but the application reads.
+fn secrets_to(def: &KindDef, values: &Values) -> Vec<Refusal> {
+    let mut out: Vec<Refusal> = Vec::new();
+    let (subs, secrets) = records(def, values, "secrets");
+    let (mut paths, mut variables): (Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new());
+    let mut versions: BTreeMap<&str, Option<&Value>> = BTreeMap::new();
+    for (i, s) in secrets.iter().enumerate() {
+        let given = |name: &str| text(subs, s, name).filter(|t| !t.is_empty());
+        let mut bad = |field: &str, why: String| out.push((codes::RANGE, format!("secrets[{i}].{field}"), why));
+        let secret = given("secret").unwrap_or_default();
+        let version = sub(subs, s, "version");
+        if *versions.entry(secret).or_insert(version) != version {
+            bad("version", format!("secret {secret} is named twice with different versions; a workload runs one version of a secret"));
+        }
+        // In a whole secret's folder a field is a file's name.
+        if given("field").is_some_and(|f| f == "." || f == ".." || f.chars().any(|c| c == '/' || c.is_ascii_control())) {
+            bad("field", "a field's name is a file's name: no slash or control character is in it".into());
+        }
+        if given("deliver") == Some("environment") {
+            if given("path").is_some() {
+                bad("path", "a secret delivered to the environment has no path".into());
+            }
+            let name = match (given("field"), given("variable")) {
+                (None, Some(_)) => {
+                    bad("variable", "a whole secret becomes a variable for each field, named as the field: name a field, or leave variable out".into());
+                    continue;
+                }
+                (None, None) => continue,
+                (Some(field), variable) => variable.unwrap_or(field),
+            };
+            let twice = || variables.contains(&name).then(|| format!("variable {name} is set from two secrets' fields"));
+            match variable_fault(name).or_else(twice) {
+                Some(why) => bad("variable", why),
+                None => variables.push(name),
+            }
+            continue;
+        }
+        if given("variable").is_some() {
+            bad("variable", "a secret delivered as a file has no variable".into());
+        }
+        if !matches!(given("mode"), Some("0400" | "0440" | "0444")) {
+            bad("mode", "a secret's file is never written or run: its mode is 0400, 0440 or 0444".into());
+        }
+        let p = given("path").unwrap_or_default();
+        let below = || (!within(p, SECRETS_PLACE) || p == SECRETS_PLACE).then(|| format!("path {p} is not below {SECRETS_PLACE}/, the one place secrets are put"));
+        let met = || paths.iter().find(|o| within(p, o) || within(o, p)).map(|o| format!("path {p} is at, beneath or above another secret's at {o}"));
+        match form_fault(p).or_else(below).or_else(met) {
+            Some(why) => bad("path", why),
+            None => paths.push(p),
+        }
+    }
+    out
+}
+
+/// What a workload reaches outside the cluster: each destination once for a port.
+fn outside(def: &KindDef, values: &Values) -> Vec<Refusal> {
+    let mut out: Vec<Refusal> = Vec::new();
+    let (subs, all) = records(def, values, "outside");
+    let mut seen = HashSet::new();
+    for (i, o) in all.iter().enumerate() {
+        let d = text(subs, o, "destination").unwrap_or_default();
+        let port = if let Some(Value::Int(n)) = sub(subs, o, "port") { *n } else { 0 };
+        let twice = || (!seen.insert((d.strip_suffix("/32").unwrap_or(d), port))).then(|| format!("{d} port {port} is named twice"));
+        out.extend(destination_fault(d).or_else(twice).map(|why| (codes::RANGE, format!("outside[{i}].destination"), why)));
     }
     out
 }

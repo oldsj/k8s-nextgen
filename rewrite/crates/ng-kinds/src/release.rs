@@ -16,7 +16,7 @@ pub fn carry(want: &KindDef, wrote: &KindDef, have: &KindDef) -> Result<Option<K
     for (what, differs) in [
         ("class", want.class != wrote.class),
         ("converges", want.converges != wrote.converges),
-        ("copies", want.copies != wrote.copies),
+        ("copies", !copies_grow(want, wrote)),
         ("root_only", want.root_only != wrote.root_only),
     ] {
         if differs {
@@ -47,6 +47,14 @@ pub fn carry(want: &KindDef, wrote: &KindDef, have: &KindDef) -> Result<Option<K
     still_reads(&mut def, have, &BTreeSet::new());
     let same = KindDef { migration: have.migration.clone(), ..def.clone() } == *have;
     Ok((!same).then_some(def))
+}
+
+/// Whether the copied facts are those of before, with none after them but of fields that are new
+/// in this definition. A new field may be one a node must act on, so its copy arrives with it. The
+/// decisions made before hold none, and what compares them says what that counts as.
+fn copies_grow(want: &KindDef, wrote: &KindDef) -> bool {
+    let new = |copy: &String| copy.split_once('.').is_some_and(|(_, f)| want.field(f).is_some() && wrote.field(f).is_none());
+    want.copies.strip_prefix(wrote.copies.as_slice()).is_some_and(|more| more.iter().all(new))
 }
 
 /// The changes between two field lists in their definition form: a kind's own fields when `top`,
@@ -145,6 +153,21 @@ mod tests {
         assert_eq!(with("/0/effect", json!("live")), Err(codes::NOT_COMPATIBLE));
         assert_eq!(with("/2/type/elem/fields/0/type", json!({"base": "string"})), Err(codes::FIELD_TYPE));
         assert_eq!(with("/0/id", json!(9)), Err(codes::FIELD_REMOVED));
+    }
+
+    /// The kind `placement` with a copy added, one taken away, and one of a field there was.
+    #[test]
+    fn copies_grow_by_new_fields_alone() {
+        let kind = |fields: &[&str], copies: &[&str]| {
+            let fields: Vec<Json> = (1..).zip(fields).map(|(i, name)| json!({"id": i, "name": name, "type": {"base": "int"}})).collect();
+            KindDef { copies: copies.iter().map(|c| (*c).to_owned()).collect(), ..def(json!(fields)) }
+        };
+        let old = kind(&["a", "b"], &["w.a"]);
+        let to = |want: KindDef| carry(&want, &old, &old).map(|d| d.is_some()).map_err(|b| b[0].code);
+        assert_eq!(to(kind(&["a", "b", "c"], &["w.a", "w.c"])), Ok(true));
+        assert_eq!(to(kind(&["a", "b", "c"], &["w.a", "w.b"])), Err(codes::KIND_SHAPE));
+        assert_eq!(to(kind(&["a", "b", "c"], &["w.c"])), Err(codes::KIND_SHAPE));
+        assert_eq!(to(kind(&["a", "b"], &["w.a", "w.d"])), Err(codes::KIND_SHAPE));
     }
 
     #[test]

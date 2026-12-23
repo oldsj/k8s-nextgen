@@ -24,7 +24,9 @@
 #      each command ends up running, as one generation;
 #   6. at rest: no entry is written;
 #   7. a delete that a kill of ngd cuts off, when the node has it done, is finished by the next;
-#   8. delete: nothing is left of it on the machine.
+#   8. an agent that finds a record of a form it cannot read ends that execution, says so, and
+#      starts the page as the set has it;
+#   9. delete: nothing is left of it on the machine.
 #
 # "Nothing twice" is read from outside: `runsc` is called through a wrapper that writes down every
 # start, and no generation of an instance may be started a second time.
@@ -324,6 +326,18 @@ until_so 40 "a delete that a kill cut off is never finished" is ""
 says "n$KILLS" || die "the page does not answer"
 say "7. a delete that a kill of ngd cut off is finished"
 
+OLD=$(look)
+X=$(find "$W/state/x" -mindepth 1 -maxdepth 1)
+{ kill -9 "$AGENT" && wait "$AGENT"; } 2>/dev/null || true
+jq -c '.form = 999' "$X/record" >"$W/record"
+mv "$W/record" "$X/record"
+start_agent
+another() { [ "$(look | cut -d' ' -f1)" = "${OLD% *}" ] && [ "$(look)" != "$OLD" ]; }
+until_so 30 "the page is not started again" another
+grep -q "${X##*/}.*its form is 999" "$W/agent.log" || die "the agent does not say that it ended $X"
+[ ! -e "$X" ] && [ ! -e "$SLICE/i-${X##*/}" ] && [ ! -e "$SLICE/s-${X##*/}" ] || die "something is left of $X"
+say "8. an execution whose record cannot be read was ended, and the page runs again"
+
 apply '{"op":"delete","kind":"workload","name":"page"}' >/dev/null
 gone() { [ -z "$(left | grep -v -F -e "$BIN/" -e "process $NGD " -e "process $AGENT ")" ]; }
 until_so 30 "something of the page is left" gone
@@ -334,4 +348,4 @@ kill "$AGENT" "$NGD"
 wait "$AGENT" "$NGD" 2>/dev/null || true
 AGENT='' NGD=''
 [ -z "$(left)" ] || die "something is left on the machine"
-say "8. deleted: no process, mount, loop device, namespace, link, rule, cgroup or folder of it is left"
+say "9. deleted: no process, mount, loop device, namespace, link, rule, cgroup or folder of it is left"

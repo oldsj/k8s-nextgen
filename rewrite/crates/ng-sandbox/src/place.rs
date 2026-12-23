@@ -1,6 +1,6 @@
 //! Where one execution is on the machine, and what can be read there.
 
-use crate::{Dirs, EndRecord, Execution, Found, Limits, Started, UserRange, hex};
+use crate::{Dirs, EndRecord, Execution, Found, Limits, Machine, Started, UserRange, hex};
 use ng_model::Hash;
 use ng_nodeproto::v1::{ExecId, Exit, Instance};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -24,15 +24,39 @@ const SLICE: &str = "nextgen.slice";
 /// The ending of a folder that is not an execution's: not whole yet, or being removed.
 const PART: &str = ".part";
 
+/// The form of [`Record`], with the instance in it: another number whenever a record of the release
+/// before is read otherwise. A release that changes it reads the form before too, or an upgrade
+/// ends what runs.
+const FORM: u32 = 1;
+
 /// Written and synced before anything runs.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
+    form: u32,
     asked: Instance,
     slot: u32,
     image: Option<Hash>,
     /// The machine's boot. In another one nothing of it runs, whatever the other files say.
     boot: String,
+}
+
+impl Record {
+    /// The record in this text, or why there is none that this release can act on.
+    fn read(text: &[u8]) -> Result<(Record, UserRange), String> {
+        #[derive(Deserialize)]
+        struct Form {
+            form: u32,
+        }
+        match serde_json::from_slice::<Form>(text) {
+            Ok(Form { form: FORM }) => {}
+            Ok(Form { form }) => return Err(format!("its form is {form}, and this release reads {FORM}")),
+            Err(e) => return Err(format!("it has no form: {e}")),
+        }
+        let record: Record = serde_json::from_slice(text).map_err(|e| e.to_string())?;
+        let range = UserRange::at(record.slot).ok_or("it has no such user range")?;
+        Ok((record, range))
+    }
 }
 
 /// Whether anyone watches over it.
@@ -73,6 +97,16 @@ fn patiently(mut op: impl FnMut() -> io::Result<()>) -> io::Result<()> {
         }
     }
     op()
+}
+
+fn kill(cgroup: &Path) {
+    let _ = fs::write(cgroup.join("cgroup.kill"), "1");
+    for _ in 0..200 {
+        match fs::read_to_string(cgroup.join("cgroup.events")) {
+            Ok(t) if t.contains("populated 1") => sleep(Duration::from_millis(10)),
+            Ok(_) | Err(_) => return,
+        }
+    }
 }
 
 fn sync(folder: &Path) -> io::Result<()> {
@@ -123,7 +157,7 @@ impl Place {
     /// Makes the folder with its record and its lock, whole or not at all.
     pub fn make(&self, e: &Execution) -> io::Result<()> {
         let part = self.part();
-        let record = Record { asked: e.asked.clone(), slot: e.range.slot(), image: e.manifest, boot: boot()? };
+        let record = Record { form: FORM, asked: e.asked.clone(), slot: e.range.slot(), image: e.manifest, boot: boot()? };
         DirBuilder::new().mode(0o700).create(&part)?;
         File::create(part.join("lock"))?;
         let mut f = File::create(part.join("record"))?;
@@ -231,13 +265,15 @@ impl Place {
 
     /// The kernel ends every process in its cgroup, and the wait is for them to have gone.
     pub fn kill_all(&self) {
-        let _ = fs::write(self.cgroup.join("cgroup.kill"), "1");
-        for _ in 0..200 {
-            match fs::read_to_string(self.cgroup.join("cgroup.events")) {
-                Ok(t) if t.contains("populated 1") => sleep(Duration::from_millis(10)),
-                Ok(_) | Err(_) => return,
-            }
-        }
+        kill(&self.cgroup);
+    }
+
+    /// Ends it with its supervisor, which goes first so that it starts nothing after this, and
+    /// removes all there is of it.
+    fn end_unread(&self) -> io::Result<()> {
+        kill(&self.own_cgroup);
+        self.clean()?;
+        self.remove()
     }
 
     /// Gives back all it had on the machine but its record and its output. Safe to repeat.
@@ -321,9 +357,9 @@ impl Place {
     }
 }
 
-pub(crate) fn found(d: &Dirs) -> io::Result<Vec<Found>> {
+pub(crate) fn found(d: &Dirs) -> io::Result<Machine> {
     let boot = boot()?;
-    let mut all = Vec::new();
+    let mut all = Machine::default();
     for entry in fs::read_dir(d.state.join(EXECUTIONS))? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -333,12 +369,20 @@ pub(crate) fn found(d: &Dirs) -> io::Result<Vec<Found>> {
         }
         let id = ExecId(serde_json::from_value(serde_json::Value::String(name))?);
         let at = Place::of(id, d);
-        let record: Record = serde_json::from_slice(&fs::read(at.folder.join("record"))?)?;
+        let text = fs::read(at.folder.join("record"))?;
         // The supervisor of an agent that was killed may be on its way. It finds the lock held here,
         // or the folder gone, and starts nothing.
         let (running, _held) = match at.life()? {
             Life::Supervised(started) => (Some(started), None),
             Life::Over(lock) => (None, Some(lock)),
+        };
+        let (record, range) = match Record::read(&text) {
+            Ok(read) => read,
+            Err(why) => {
+                at.end_unread()?;
+                all.unread.push((id, why));
+                continue;
+            }
         };
         let ran = running.is_some() || record.boot != boot || at.folder.join("begun").exists();
         let started = running.is_some() || !matches!(at.over()?, Over::NotStarted { .. });
@@ -347,8 +391,7 @@ pub(crate) fn found(d: &Dirs) -> io::Result<Vec<Found>> {
             at.remove()?;
             continue;
         }
-        let range = UserRange::at(record.slot).ok_or_else(|| io::Error::other("a record with no such range"))?;
-        all.push(Found {
+        all.executions.push(Found {
             id,
             asked: record.asked,
             range,
@@ -357,6 +400,6 @@ pub(crate) fn found(d: &Dirs) -> io::Result<Vec<Found>> {
             running,
         });
     }
-    all.sort_by_key(|f| f.id);
+    all.executions.sort_by_key(|f| f.id);
     Ok(all)
 }

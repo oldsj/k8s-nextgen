@@ -29,8 +29,8 @@ fn facts(of: &Seen, and: &Seen) -> Vec<(String, Fact)> {
     both.map(|(name, v)| (name.clone(), if v.is_null() { Fact::Absent } else { Fact::Json(v.to_string()) })).collect()
 }
 
-/// What a workload may ask for that B1's nodes do not deliver.
-const BEYOND: [&str; 4] = ["mounts", "secrets", "secret_versions", "files"];
+/// What a workload may ask for that no node delivers yet.
+const BEYOND: [&str; 7] = ["mounts", "secrets", "secret_versions", "files", "scratch", "calls", "outside"];
 
 /// A workload's or a placement's `user`: `UID` or `UID:GID`. A user alone is in the group of its
 /// own number. None: it is a name, which only the image could tell the number of.
@@ -46,7 +46,9 @@ fn beyond(w: &Seen) -> Option<String> {
         Json::Null | Json::Bool(_) | Json::Number(_) | Json::String(_) => false,
     };
     let named = Some(w.text("user")).filter(|u| !u.is_empty() && user(u).is_none());
-    BEYOND.iter().find(|f| asks(w.value(f))).map(|f| (*f).to_owned()).or_else(|| named.map(|u| format!("the user {u}")))
+    let ipv4 = || w.value("ports").as_array().is_some_and(|ports| ports.iter().any(|p| p["ipv4"] == Json::Bool(true)));
+    let field = BEYOND.iter().find(|f| asks(w.value(f))).map(|f| (*f).to_owned());
+    field.or_else(|| ipv4().then(|| "a port on IPv4 alone".to_owned())).or_else(|| named.map(|u| format!("the user {u}")))
 }
 
 fn tenths(allowed: &str) -> i64 {
@@ -217,6 +219,27 @@ impl Controller for Instances {
                 let reads = [v.object].into_iter().chain(v.its("instance")).chain(v.its("placement")).map(read).collect();
                 Answer::Write(Decision { reason, reads, rows: rows(v, act) })
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ng_decide::outcomes::{ADDED, COPIES};
+    use ng_kinds::{display, seed};
+
+    /// A copy the comparison does not know would change what a node is sent and restart nothing.
+    /// Once a default here moves, its line in `ADDED` keeps the older one, and is no longer
+    /// compared.
+    #[test]
+    fn every_copied_fact_is_compared() {
+        let seed = seed().expect("the seed");
+        let kind = |name: &str| seed.kinds.iter().find(|k| k.name == name).map(|k| &k.def).expect("a kind");
+        let known: Vec<String> = COPIES.iter().chain(ADDED.iter().map(|(name, _)| name)).map(|name| format!("workload.{name}")).collect();
+        assert_eq!(kind("placement").copies, known);
+        for (name, before) in ADDED {
+            let f = kind("workload").field(name).expect("a field");
+            assert_eq!(display(&f.ty, f.default.as_ref().expect("a default")).to_string(), before);
         }
     }
 }

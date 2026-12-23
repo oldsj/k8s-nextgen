@@ -2,7 +2,7 @@
 //! (the test `golden` checks that). The recorded frames in `golden/node-1` are these.
 #![allow(dead_code, reason = "each test file uses a part")]
 
-use ng_model::{Gen, Hash, Id, Index};
+use ng_model::{Gen, Hash, Id};
 use ng_nodeproto::bounded::{AtMost, Bytes, Detail, Prefix, Secret, UpTo};
 use ng_nodeproto::frame::{Frame, encode};
 use ng_nodeproto::v1::*;
@@ -37,7 +37,10 @@ fn address(n: u16) -> Ipv6Addr {
     Ipv6Addr::new(0xfd00, 0x6e67, 1, 0, 0, 0, 0, n)
 }
 
-const SESSION: SessionNo = SessionNo { generation: Gen(1), opened: Index(42) };
+const SESSION: SessionNo = SessionNo { generation: Gen(1), term: 7, count: 12 };
+
+const DELIVERS: [Delivers; 7] =
+    [Delivers::Scratch, Delivers::Files, Delivers::Secrets, Delivers::Volumes, Delivers::Calls, Delivers::Outside, Delivers::Ipv4Relay];
 
 fn facts(group: Option<Space>, arch: Arch) -> Facts {
     Facts {
@@ -45,6 +48,7 @@ fn facts(group: Option<Space>, arch: Arch) -> Facts {
         kernel: "6.8.0-79-generic".into(),
         runtime: "runsc release-20261221.0".into(),
         classes: vec![Isolation::Sandbox],
+        delivers: if group.is_some() { DELIVERS.into() } else { Vec::new() },
         cpus: some_u32(2),
         memory: Memory { offered: 1 << 30, kept: 1 << 29 },
         group,
@@ -193,22 +197,61 @@ fn to_control() -> Vec<ToControl> {
     ]
 }
 
+/// An instance with one of everything it may ask for.
+fn asks_for_all(plain: Instance) -> Instance {
+    let user = |n| UpTo::new(n).expect("in bounds");
+    let mode = |n| UpTo::new(n).expect("in bounds");
+    let length = UpTo::new(24).expect("in bounds");
+    let secret = |field: Option<&str>, to| SecretAt { secret: id(6), version: 2, field: field.map(Into::into), to };
+    Instance {
+        id: id(27),
+        ports: vec![Port { port: port(5432), ipv4: true }],
+        scratch: vec!["/var/cache/page".into()],
+        mounts: vec![MountAt { volume: id(5), path: "/data".into() }],
+        files: vec![
+            FileAt { path: "/etc/app.conf".into(), mode: mode(0o644), owner: None, sha256: Hash([1; 32]), bytes: 3 },
+            FileAt { path: "/etc/app.key".into(), mode: mode(0o400), owner: Some(user(1000)), sha256: Hash([2; 32]), bytes: 0 },
+        ],
+        secrets: vec![
+            secret(None, SecretTo::File { path: "/run/secrets/db".into(), mode: mode(0o400), owner: Some(user(1000)) }),
+            secret(Some("password"), SecretTo::Variable("DB_PASSWORD".into())),
+        ],
+        outside: vec![
+            Outside { to: Reach::Name("api.example.com".parse().expect("a host")), port: port(443) },
+            Outside { to: Reach::Ipv4 { address: Ipv4Addr::new(192, 0, 2, 0), length }, port: port(25) },
+            Outside { to: Reach::Internet, port: port(443) },
+        ],
+        ..plain
+    }
+}
+
 pub fn items() -> Vec<Item> {
-    let instance = |n, image, user, lifecycle| {
-        Item::Instance(Instance {
+    let plain = |n, image, user, lifecycle| {
+        Instance {
             id: id(n),
+            workload: id(28),
             generation: 3,
             image,
             command: vec!["sh".into(), "-c".into(), "echo caf\u{e9} \u{1f600}".into()],
             env: vec![Variable { name: "A".into(), value: "tab\there".into() }],
             user,
-            ports: vec![port(8080)],
+            ports: vec![Port { port: port(8080), ipv4: false }],
             memory: 256 << 20,
+            root_bytes: 256 << 20,
+            scratch: Vec::new(),
+            mounts: Vec::new(),
+            files: Vec::new(),
+            secrets: Vec::new(),
+            outside: Vec::new(),
             address: address(11),
             isolation: Isolation::Sandbox,
             lifecycle,
             stop_grace_ms: 10_000,
-        })
+        }
+    };
+    let page = || Image::Oci { repository: "registry.example/page".into(), at: At::Tag("1".into()) };
+    let call = |callee, name: &str, at| {
+        Item::Call(Call { caller: id(11), callee: id(callee), name: name.parse().expect("a host"), ports: vec![port(5432)], at })
     };
     let user = |n| UpTo::new(n).expect("in bounds");
     let route = |n, who, certificate| {
@@ -223,18 +266,13 @@ pub fn items() -> Vec<Item> {
         })
     };
     vec![
-        instance(
-            11,
-            Image::Oci { repository: "registry.example/page".into(), at: At::Tag("1".into()) },
-            None,
-            Lifecycle::Service,
-        ),
-        instance(
+        Item::Instance(plain(11, page(), None, Lifecycle::Service)),
+        Item::Instance(plain(
             26,
             Image::Oci { repository: "registry.example/page".into(), at: At::Digest(Hash([3; 32])) },
             Some(User { uid: user(1000), gid: user(MAX_USER) }),
             Lifecycle::Job,
-        ),
+        )),
         Item::Volume(Volume { id: id(5), class: VolumeClass::Pinned, bytes: 1 << 30, existing: true }),
         Item::SecretVersion(SecretVersion {
             secret: id(6),
@@ -262,6 +300,9 @@ pub fn items() -> Vec<Item> {
             code: secret(b"ABCD2345"),
             code_ends_ms: 1_799_957_100_000,
         }),
+        Item::Instance(asks_for_all(plain(27, page(), None, Lifecycle::Service))),
+        call(29, "db", vec![Callee { instance: id(30), address: address(30) }]),
+        call(31, "later", Vec::new()),
     ]
 }
 

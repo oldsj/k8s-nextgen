@@ -93,6 +93,12 @@ impl Control {
         self.0.store.read(f).await
     }
 
+    /// The term this control plane leads in, which orders nodes' sessions. Asked before and after
+    /// the read that judges a node: that read then holds what every earlier term wrote.
+    pub fn term(&self) -> Result<u64, String> {
+        self.0.store.term()
+    }
+
     /// Writes a decision of a controller that runs in a node's session, about no declared object.
     pub async fn decide(&self, controller: &str, read_at: Index, d: Decision) -> Result<Index, Refused> {
         let fault = |message| Refused { code: "S0500", message };
@@ -479,7 +485,7 @@ mod tests {
     #[test]
     fn the_end_of_an_older_session_leaves_what_the_newer_one_said() {
         let (node, exec) = (Id([1; 16]), ExecId(Id([2; 16])));
-        let session = |n| SessionNo { generation: Gen(1), opened: Index(n) };
+        let session = |count| SessionNo { generation: Gen(1), term: 1, count };
         let report = Report { session: session(2), seq: 1, applied: None, executions: Vec::new(), volumes: Vec::new(), gateways: Vec::new(), signed_out: Vec::new(), facts: None };
         let last_output = Bytes::new(Vec::new()).expect("none is within the limit");
         let end = End { id: exec, instance: node, generation: 1, exit: Exit::Code(0), ended_at_ms: 0, ran_ms: 0, was_ready: false, out_of_memory: false, memory_peak: 0, last_output, not_kept: 0 };

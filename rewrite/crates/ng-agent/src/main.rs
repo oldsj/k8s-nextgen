@@ -23,7 +23,7 @@ mod worker;
 use identity::Identity;
 use ng_model::Id;
 use ng_nodenet::Attached;
-use ng_sandbox::{Dirs, Found};
+use ng_sandbox::{Dirs, Found, Machine};
 // Its first call comes with volumes (B9).
 use ng_volume as _;
 use node::Node;
@@ -59,7 +59,12 @@ fn found(dirs: &Dirs) -> Result<BTreeMap<Id, Vec<Found>>, String> {
     if cfg!(feature = "break-adopt") {
         return Ok(by_instance);
     }
-    for f in ng_sandbox::found(dirs).map_err(|e| format!("{e:?}"))? {
+    let Machine { executions, unread } = ng_sandbox::found(dirs).map_err(|e| format!("{e:?}"))?;
+    for (id, why) in unread {
+        let id: String = id.0.0.iter().map(|b| format!("{b:02x}")).collect();
+        eprintln!("ng-agent: execution {id} was stopped and its record removed, since this release cannot read it: {why}");
+    }
+    for f in executions {
         by_instance.entry(f.asked.id).or_default().push(f);
     }
     Ok(by_instance)

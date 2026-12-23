@@ -19,7 +19,10 @@ What it shows, each against a running ngd on a disk store:
      which only the first in a row waits for nothing;
  11. a workload that no node can run is not placed, and cuts its node off for no other;
  12. more changes than the store gives at once hide none of them from a node;
- 13. a deleted workload is there until its node names a set without it, after a kill of ngd too.
+ 13. a deleted workload is there until its node names a set without it, after a kill of ngd too;
+ 14. a session writes nothing: 100 of them leave the store where it was, and the number of each
+     sorts after every one before, over a kill -9 of ngd too. A machine that started again, and an
+     agent of another release, are one decision each.
 
 Ends LINK PASS or LINK FAIL.
 """
@@ -317,7 +320,7 @@ def run():
     print("8. a workload with no room waits, and nothing is written for it")
 
     s = one.session
-    number = f"{s['generation']}.{s['opened']}"
+    number = f"{s['generation']}.{s['term']}.{s['count']}"
     bulk = lambda key: subprocess.run([f"{BIN}/ng-fakenode", "bulk", SERVER, ngd.pin, number, key], capture_output=True, text=True).stdout.strip()
     check("the session's key", bulk(one.opening["Welcome"]["bulk_key"]) == '"NotYours"')
     check("another key", bulk("00" * 32) == "")
@@ -373,6 +376,36 @@ def run():
     one.report([], version)
     soon("nothing of it is left", lambda: "late/0" not in ngd.rows("instance"))
     print("13. a deleted workload goes once its node names a set without it")
+
+    time.sleep(1)
+    last = ngd.last()
+    numbers = [one.session]
+    # The machine's boot stays as the row has it, which is the process for a node that names none.
+    connect = lambda *how: Node(join, "k1", "no-token", "run", run_a, *how)
+    for n in range(100):
+        old, one = one, connect()
+        check("a session again", "Welcome" in one.opening, one.opening)
+        numbers.append(one.session)
+        old.close()
+        if n == 49:
+            one.report([], version)
+            ngd.kill()
+    check("100 sessions wrote nothing", ngd.last() == last, f"{last}, then {ngd.last()}")
+    order = [(s["generation"], s["term"], s["count"]) for s in numbers]
+    check("each number sorts after those before", order == sorted(set(order)), order)
+    check("the kill began another term", order[-1][1] > order[0][1], order)
+    one.report(session=numbers[0])
+    check("a report with an old number", one.next() is None)
+    boot = fresh()
+    for what, how in (("a machine that started again", ["boot", boot]), ("an agent of another release", ["boot", boot, "release", "2"])):
+        decided = lambda: [d["reason"] for d in ngd.call("GET", "/v1/decisions?tenant=root")["decisions"]]
+        before = decided()
+        for _ in range(2):
+            one = connect(*how)
+            check(what, "Welcome" in one.opening, one.opening)
+        new = decided()[len(before):]
+        check(f"{what} is one decision", len(new) == 1 and "opens session" in new[0], new)
+    print("14. 100 sessions wrote nothing, over a kill of ngd too, and a new boot and a new release one decision each")
 
 
 def main():

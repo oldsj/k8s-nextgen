@@ -2,7 +2,7 @@
 //! the bundle. It decides nothing: a script says what the node says, and reads what it hears.
 //!
 //! ```text
-//! ng-fakenode node JOIN KEY [wrong-proof] [no-token] [run HEX]
+//! ng-fakenode node JOIN KEY [wrong-proof] [no-token] [run HEX] [boot HEX] [release N]
 //! ng-fakenode bulk SERVER PIN SESSION HEX-KEY
 //! ng-fakenode call SERVER PIN TOKEN METHOD PATH
 //! ng-fakenode silent SERVER PIN tcp|node|api COUNT
@@ -10,7 +10,7 @@
 //!
 //! - `node` opens a session as the node of a join file, with the key in the file KEY, made when it is
 //!   not there. It prints each message it gets as a line of JSON, `Welcome` or `Refused` first, and
-//!   sends each line of its input, the JSON of a `ToControl`.
+//!   sends each line of its input, the JSON of a `ToControl`. Its boot is its run unless named.
 //! - `bulk` opens a bulk connection for a session and asks for a file nobody declared.
 //! - `call` sends one request to the API, its body from the input, and prints the answer's.
 //! - `silent` opens that many connections, says nothing on any, prints `open` and holds them until
@@ -18,7 +18,7 @@
 #![forbid(unsafe_code)]
 
 use ng_crypto::{ClientStream, ClientTls, NodeKey, Pin, Pins, hmac_sha384};
-use ng_model::{Gen, Hash, Id, Index};
+use ng_model::{Hash, Id};
 use ng_nodeproto::bounded::Bytes;
 use ng_nodeproto::frame::{Decoder, Frame, MAX_FRAME, decode, encode};
 use ng_nodeproto::v1::{
@@ -110,6 +110,7 @@ fn facts() -> Done<Facts> {
         kernel: "none".into(),
         runtime: "none".into(),
         classes: vec![Isolation::Sandbox],
+        delivers: Vec::new(),
         cpus: NonZeroU32::new(4).ok_or("no CPU")?,
         memory: Memory { offered: 7 << 30, kept: 1 << 30 },
         group: None,
@@ -120,7 +121,8 @@ fn facts() -> Done<Facts> {
 fn node(join: &str, key_file: &str, how: &[String]) -> Done<()> {
     let j: Join = serde_json::from_slice(std::fs::read(join)?.trim_ascii())?;
     let is = |what: &str| how.iter().any(|h| h == what);
-    let run = match how.iter().position(|h| h == "run").and_then(|n| how.get(n + 1)) {
+    let named = |what: &str| how.iter().position(|h| h == what).and_then(|n| how.get(n + 1));
+    let run = match named("run") {
         Some(text) => id(text)?,
         None => Id(ng_crypto::random()?),
     };
@@ -129,11 +131,11 @@ fn node(join: &str, key_file: &str, how: &[String]) -> Done<()> {
     let public = key.public();
     let body = HelloBody {
         protocol: PROTOCOL,
-        release: 1,
+        release: named("release").map_or(Ok(1), |n| n.parse())?,
         node: j.node,
         // Of its key, so that the same key is the same node over runs.
         incarnation: Id(*ng_crypto::sha256(&public).first_chunk().ok_or("no hash")?),
-        boot: run,
+        boot: named("boot").map_or(Ok(run), |text| id(text))?,
         run,
         key: Bytes::new(public).ok_or("the key has another length")?,
         enroll: (!is("no-token")).then_some(j.token),
@@ -184,8 +186,7 @@ fn node(join: &str, key_file: &str, how: &[String]) -> Done<()> {
 }
 
 fn bulk(server: &str, pin: &str, session: &str, key: &str) -> Done<()> {
-    let (generation, opened) = session.split_once('.').ok_or("a session is GENERATION.INDEX")?;
-    let session = SessionNo { generation: Gen(generation.parse()?), opened: Index(opened.parse()?) };
+    let session: SessionNo = session.parse()?;
     let mut stream = connect(server, pin, BULK)?;
     let mac = hmac_sha384(&unhex(key)?, &stream.exporter()?);
     stream.write_all(&encode(&BulkOpen { session, mac: Bytes::new(mac.to_vec()).ok_or("the mac has another length")? })?)?;

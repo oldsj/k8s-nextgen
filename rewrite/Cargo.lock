@@ -1721,6 +1721,11 @@ dependencies = [
 [[package]]
 name = "ng-secrets"
 version = "0.0.0"
+dependencies = [
+ "ng-apitypes",
+ "ng-crypto",
+ "ng-model",
+]
 
 [[package]]
 name = "ng-seglog"
@@ -1747,6 +1752,7 @@ dependencies = [
  "ng-member",
  "ng-memstore",
  "ng-model",
+ "ng-nodeproto",
  "ng-session",
  "ng-sqlstate",
  "ng-storeapi",
@@ -1817,11 +1823,15 @@ dependencies = [
 [[package]]
 name = "ng-view"
 version = "0.0.0"
+dependencies = [
+ "ng-authz",
+]
 
 [[package]]
 name = "ng-volume"
 version = "0.0.0"
 dependencies = [
+ "ng-model",
  "ng-nodeproto",
 ]
 

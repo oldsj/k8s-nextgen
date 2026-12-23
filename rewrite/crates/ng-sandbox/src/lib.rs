@@ -10,12 +10,15 @@
 //! - no supervisor, no `end`, and `begun`: the supervisor was lost, and the status with it. What it
 //!   left running is ended here;
 //! - none of the three: nothing of it ever ran, and the folder is removed as if it never was.
+//!
+//! A record that this release cannot read says of nothing how it may run, so the execution is
+//! ended and its folder removed: none is left with nobody watching it.
 #![forbid(unsafe_code)]
 
 mod place;
 mod spec;
 
-use ng_nodeproto::v1::{ExecId, Exit, Fault, Instance, Reason, Tool, User, Variable};
+use ng_nodeproto::v1::{ExecId, Exit, Fault, Instance, OutputFrom, Reason, Tool, User, Variable};
 use place::{Life, Over, Place};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::fs;
@@ -375,9 +378,37 @@ pub fn forget(id: ExecId, d: &Dirs) -> Result<(), Fault> {
     at.remove().map_err(|e| failed("removing a record", &e))
 }
 
+/// Puts another text in its `/etc/hosts`, in place, while it runs. Declared, not built.
+pub fn set_hosts(_id: ExecId, _text: &str, _d: &Dirs) -> Result<(), Fault> {
+    Err(Fault::not_built())
+}
+
+/// A part of what an execution wrote.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Output {
+    /// The position of the first byte here, counted from the execution's first.
+    pub from: u64,
+    pub bytes: Vec<u8>,
+    /// The execution has ended, and nothing comes after these.
+    pub ended: bool,
+}
+
+/// At most this many bytes of what it wrote, from there on. Declared, not built.
+pub fn output(_id: ExecId, _from: OutputFrom, _most: u32, _d: &Dirs) -> Result<Output, Fault> {
+    Err(Fault::not_built())
+}
+
+/// What [`found`] finds.
+#[derive(Clone, Debug, Default)]
+pub struct Machine {
+    pub executions: Vec<Found>,
+    /// Those whose record this release cannot read, with why. They were ended, and are gone.
+    pub unread: Vec<(ExecId, String)>,
+}
+
 /// Every execution of this machine: what an agent that starts goes on from. What never ran, or was
 /// half removed, is not one, and goes here.
-pub fn found(d: &Dirs) -> Result<Vec<Found>, Fault> {
+pub fn found(d: &Dirs) -> Result<Machine, Fault> {
     place::found(d).map_err(|e| failed("finding this machine's executions", &e))
 }
 

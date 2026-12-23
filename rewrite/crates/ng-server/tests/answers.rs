@@ -168,8 +168,31 @@ fn every_answer_is_its_type() {
     let delete = api::Changes { changes: vec![api::Change::Delete { kind: "workload".into(), name: "web".into() }] };
     let gone: api::Applied = ngd.post(path::APPLY, 200, &apply(6, delete));
     assert!(gone.objects.iter().all(|o| o.op == api::WrittenOp::Retired), "{gone:?}");
-    let (status, body) = ngd.ask("GET", path::OUTCOMES, b"");
-    assert_eq!((status, same::<api::Refused>("outcomes", body).code.as_deref()), (501, Some("P0525")));
+}
+
+/// Every route that is declared and not built says so to whom it will answer, and to no one else.
+#[test]
+fn a_route_that_is_not_built_says_so() {
+    let mut ngd = start("declared");
+    ngd.post::<api::Applied>(path::APPLY, 200, &apply(1, put("tenant", "a", json!({}))));
+    let all = |ngd: &Ngd| {
+        ng_api::NOT_BUILT.map(|(method, path, whom)| {
+            let (status, body) = ngd.ask(method.as_str(), path, b"");
+            (path, whom, status, same::<api::Refused>(path, body).code.expect("a code"))
+        })
+    };
+    for (path, _, status, code) in all(&ngd) {
+        assert_eq!((status, code.as_str()), (501, "P0525"), "{path}");
+    }
+    ngd.act_in("root/a");
+    for (path, whom, status, code) in all(&ngd) {
+        let want = if whom == ng_api::Whom::RootAdmin { (403, "A0101") } else { (501, "P0525") };
+        assert_eq!((status, code.as_str()), want, "{path}");
+    }
+    ngd.token = "nobody".into();
+    for (path, _, status, code) in all(&ngd) {
+        assert_eq!((status, code.as_str()), (401, "A0100"), "{path}");
+    }
 }
 
 fn asked(tenant: &str, changeset: api::Changes) -> api::PlanRequest {

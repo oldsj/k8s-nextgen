@@ -11,8 +11,7 @@ pub(crate) struct Diagnoses;
 
 /// What the instance's node says of the current generation.
 fn said(v: &View<'_>, i: &Seen) -> Option<Said> {
-    let (_, heard) = v.heard(i.text("node"))?;
-    let mut current = heard.report.executions.iter().filter(|e| e.instance == i.id && i64::try_from(e.generation) == Ok(i.int("generation")));
+    let mut current = v.said(i.id)?.executions.iter().filter(|e| i64::try_from(e.generation) == Ok(i.int("generation")));
     Some(current.next_back().map_or(Said::NotReady, |e| match &e.phase {
         Phase::Running { readiness: Readiness::Ready { .. }, .. } => Said::Ready,
         Phase::Failed(fault) => match fault.reason {
@@ -51,7 +50,7 @@ impl Controller for Diagnoses {
     }
 
     fn decide(&self, v: &View<'_>, _: Now) -> Answer {
-        let w = v.object;
+        let w = v.object();
         let (i, p) = (v.its("instance").next(), v.its("placement").next());
         let open = v.its("diagnosis").find(|d| d.text("state") == "open");
         let answer = diagnoses::decide(&diagnoses::View {
@@ -82,7 +81,7 @@ impl Controller for Diagnoses {
                         fields.insert("target".into(), id_text(w.id).into());
                         fields.insert("instance".into(), id_text(i.id).into());
                         fields.insert("code".into(), code.into());
-                        DecisionRow::Insert { id: v.fresh[0], kind: "diagnosis".to_owned(), name: format!("{}/{}", w.name, code.to_lowercase()), fields }
+                        DecisionRow::Insert { id: v.fresh(0), kind: "diagnosis".to_owned(), name: format!("{}/{}", w.name, code.to_lowercase()), fields }
                     }
                 };
                 (vec![row], why)
@@ -98,7 +97,7 @@ impl Controller for Diagnoses {
         if rows.is_empty() {
             return Answer::Nothing { why: reason };
         }
-        let reads = [w].into_iter().chain(i).chain(v.all("diagnosis")).map(|r| Read { id: r.id, rev: r.rev }).collect();
+        let reads = [w].into_iter().chain(i).chain(v.its("diagnosis")).map(|r| Read { id: r.id, rev: r.rev }).collect();
         Answer::Write(Decision { reason, reads, rows })
     }
 }

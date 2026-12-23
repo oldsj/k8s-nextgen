@@ -802,6 +802,8 @@ pub struct Then {
 pub struct Controllers {
     pub index: Index,
     pub controllers: Vec<ControllerNow>,
+    /// The items of nodes' sets that could not be made, now. Each is told in `ngd`'s log.
+    pub left_out: u64,
 }
 
 /// One controller the store declares. The counts are since the control plane started.

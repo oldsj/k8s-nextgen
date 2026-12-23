@@ -21,6 +21,7 @@ ng-admission.workspace = true
 ng-api.workspace = true
 ng-control.workspace = true
 ng-session.workspace = true
+ng-view.workspace = true
 ng-model.workspace = true
 ng-storeapi.workspace = true
 ng-crypto = { workspace = true, features = ["server"] }

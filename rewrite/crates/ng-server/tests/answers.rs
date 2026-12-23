@@ -164,6 +164,10 @@ fn every_answer_is_its_type() {
     assert!(!ngd.get::<api::Usage>("/v1/usage?tenant=root").tenants[0].shares.is_empty());
     ngd.get::<Vec<api::Secret>>("/v1/secret/list?tenant=root");
     assert!(!ngd.get::<Vec<api::Figure>>(path::STATUS).is_empty());
+    let controllers = ngd.get::<api::Controllers>(path::CONTROLLERS).controllers;
+    let of = |built| controllers.iter().filter(|c| c.built == built).map(|c| c.name.as_str()).collect::<Vec<_>>();
+    assert_eq!(of(true), ["sessions", "instances", "diagnoses"]);
+    assert!(of(false).contains(&"outcomes"), "{controllers:?}");
 
     let delete = api::Changes { changes: vec![api::Change::Delete { kind: "workload".into(), name: "web".into() }] };
     let gone: api::Applied = ngd.post(path::APPLY, 200, &apply(6, delete));
@@ -189,6 +193,9 @@ fn a_route_that_is_not_built_says_so() {
         let want = if whom == ng_api::Whom::RootAdmin { (403, "A0101") } else { (501, "P0525") };
         assert_eq!((status, code.as_str()), want, "{path}");
     }
+    // One that is built, and tells of every tenant's work.
+    let (status, body) = ngd.ask("GET", path::CONTROLLERS, b"");
+    assert_eq!((status, same::<api::Refused>(path::CONTROLLERS, body).code.as_deref()), (403, Some("A0101")));
     ngd.token = "nobody".into();
     for (path, _, status, code) in all(&ngd) {
         assert_eq!((status, code.as_str()), (401, "A0100"), "{path}");

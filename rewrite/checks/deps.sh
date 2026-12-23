@@ -103,11 +103,14 @@ ALLOWED = {
 }
 # Test dependencies beyond the table: each store runs the store's checks in its own tests, and
 # ngd's tests hold the API's types to its answers, the seed's version to the applier's, and
-# admission's limits to what one message to a node holds.
+# admission's limits to what one message to a node holds. The runtime and a node's set are tried
+# over the store in memory.
 DEV_ALSO = {
     "ng-member":   {"ng-storecheck"},
     "ng-memstore": {"ng-storecheck"},
     "ng-server":   {"ng-apitypes", "ng-sqlstate", "ng-nodeproto"},
+    "ng-control":  {"ng-authz", "ng-memstore"},
+    "ng-session":  {"ng-admission", "ng-authz", "ng-memstore"},
 }
 # ng-api never names these directly, so a handler cannot name an unscoped read.
 API_NEVER = {"ng-storeapi", "ng-memstore", "ng-member", "ng-sqlstate", "ng-seglog",

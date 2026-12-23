@@ -1,12 +1,12 @@
 //! An open session: the node's reports and ends in, its set and what is stored of its ends out.
 
-use crate::set::{self, Set};
+use crate::set::Set;
 use crate::{ANSWERS_WITHIN, EXPIRES, PING, Seat, Session, Wire, message, next, send};
 use ng_crypto::sha256;
 use ng_model::{Hash, Index};
 use ng_nodeproto::frame::{Decoder, MAX_FRAME};
 use ng_nodeproto::v1::{Item, ItemId, ToControl, ToNode, set_transcript};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::time::Instant;
 use tokio::io::AsyncWrite;
 use tokio::time::MissedTickBehavior;
@@ -45,7 +45,6 @@ impl<S: Wire> Session<S> {
         let (node, number, over) = (self.seat.node, self.seat.number, self.over.clone());
         let (mut applied, mut stored) = (control.applied(), control.stored());
         let mut decoder = Decoder::new(MAX_FRAME);
-        let mut left_out = BTreeSet::new();
 
         // Nothing is decided for the node, and nothing sent to it, before it says what it runs.
         let first = tokio::select! {
@@ -60,14 +59,12 @@ impl<S: Wire> Session<S> {
         }
         // What the node had before is not known to be this store's: its first set is whole.
         let mut reported: Option<u64> = None;
-        control.heard(node, self.name.as_str(), first);
+        control.heard(node, first);
         self.just_heard();
         applied.borrow_and_update();
-        let mut sent = {
-            let set = control.read(|look| set::read(look, node)).await?;
-            say_left_out(&mut left_out, &set);
-            send_set(&mut self.stream, None, set).await?
-        };
+        let mut set = control.read(|look| Set::read(look, node)).await?;
+        control.left_out(node, set.left_out());
+        let mut sent = send_set(&mut self.stream, None, &mut set).await?;
 
         let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING, PING);
         ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -83,7 +80,7 @@ impl<S: Wire> Session<S> {
                         ToControl::Report(r) if r.session != number => return Err("it reports for another session".to_owned()),
                         ToControl::Report(r) => {
                             reported = r.applied;
-                            control.heard(node, self.name.as_str(), r);
+                            control.heard(node, r);
                         }
                         ToControl::Ends(ends) => control.ended(node, ends.as_slice()),
                         ToControl::Pong(_) => {}
@@ -91,17 +88,14 @@ impl<S: Wire> Session<S> {
                 }
                 Ok(()) = applied.changed() => {
                     applied.borrow_and_update();
-                    let read = control.read(|look| {
-                        let set = if set::changed(look, sent.checked)? { Some(set::read(look, node)?) } else { None };
-                        Ok((look.point, set))
-                    });
-                    let (at, set) = read.await?;
-                    if let Some(set) = &set {
-                        say_left_out(&mut left_out, set);
+                    let read_again = control.read(|look| set.follow(look)).await?;
+                    if read_again {
+                        control.left_out(node, set.left_out());
                     }
-                    match set.filter(|s| s.hashes != sent.hashes) {
-                        Some(set) => sent = send_set(&mut self.stream, Some(&sent), set).await?,
-                        None => sent.checked = at,
+                    if read_again && set.hashes() != sent.hashes {
+                        sent = send_set(&mut self.stream, Some(&sent), &mut set).await?;
+                    } else {
+                        sent.checked = set.at;
                     }
                 }
                 Ok(()) = stored.changed() => {
@@ -124,29 +118,21 @@ impl<S: Wire> Session<S> {
     }
 }
 
-/// Says what a node is not sent, once.
-fn say_left_out(said: &mut BTreeSet<String>, set: &Set) {
-    for why in set.left_out.difference(said) {
-        eprintln!("ngd: left out of a node's set: {why}");
-    }
-    said.clone_from(&set.left_out);
-}
-
 /// Sends a set as the change from the last one, or whole.
-async fn send_set<S: AsyncWrite + Unpin>(stream: &mut S, before: Option<&Sent>, set: Set) -> Result<Sent, String> {
-    let version = set.at.0;
+async fn send_set<S: AsyncWrite + Unpin>(stream: &mut S, before: Option<&Sent>, set: &mut Set) -> Result<Sent, String> {
+    let (version, hashes) = (set.at.0, set.hashes());
     send(stream, &ToNode::SetBegin { version, from: before.map(|b| b.version.0) }).await?;
     let old = before.map(|b| &b.hashes);
-    for id in old.into_iter().flat_map(BTreeMap::keys).filter(|id| !set.hashes.contains_key(id)) {
+    for id in old.into_iter().flat_map(BTreeMap::keys).filter(|id| !hashes.contains_key(id)) {
         send(stream, &ToNode::Drop(*id)).await?;
     }
-    let same = |i: &Item| old.is_some_and(|o| o.get(&i.id()) == set.hashes.get(&i.id()));
-    for item in set.items.into_values() {
+    let same = |i: &Item| old.is_some_and(|o| o.get(&i.id()) == hashes.get(&i.id()));
+    for item in set.take_items() {
         if !same(&item) {
             send(stream, &ToNode::Put(item)).await?;
         }
     }
-    let digest = Hash(sha256(&set_transcript(&set.hashes).map_err(|e| e.to_string())?));
+    let digest = Hash(sha256(&set_transcript(&hashes).map_err(|e| e.to_string())?));
     send(stream, &ToNode::SetEnd { version, digest }).await?;
-    Ok(Sent { version: set.at, hashes: set.hashes, checked: set.at })
+    Ok(Sent { version: set.at, hashes, checked: set.at })
 }

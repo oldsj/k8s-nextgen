@@ -21,6 +21,7 @@ use ng_admission::Admission;
 use ng_apitypes::{Applied, NodeAdd, NodeAdded, path};
 use ng_authz::{Read, Reads, Reply, refusal};
 use ng_session::Sessions;
+use ng_view::Views;
 use serde_json::json;
 use std::collections::HashMap;
 
@@ -40,12 +41,13 @@ pub struct Api {
     admission: Admission,
     /// None where nodes have nothing to trust: behind a listener with no TLS, in a test build.
     sessions: Option<Sessions>,
+    views: Views,
 }
 
 impl Api {
     /// The routes over admission and its reads, which share the server's credentials.
-    pub fn new(admission: Admission, sessions: Option<Sessions>) -> Api {
-        Api { reads: admission.reads(), admission, sessions }
+    pub fn new(admission: Admission, sessions: Option<Sessions>, views: Views) -> Api {
+        Api { reads: admission.reads(), admission, sessions, views }
     }
 }
 
@@ -204,29 +206,47 @@ pub enum Whom {
 
 /// The routes whose types are in `ng-apitypes` and whose answers are not built. Each says so
 /// (P0525), and only to whom it will answer.
-pub const NOT_BUILT: [(Method, &str, Whom); 10] = [
+pub const NOT_BUILT: [(Method, &str, Whom); 9] = [
     (Method::GET, path::OUTCOMES, Whom::Known),
     (Method::GET, path::EXPLAIN, Whom::Known),
     (Method::GET, path::PROBLEMS, Whom::Known),
     (Method::GET, path::WHAT_IF, Whom::Known),
     (Method::GET, path::VIEW, Whom::Known),
     (Method::GET, path::LOGS, Whom::Known),
-    (Method::GET, path::CONTROLLERS, Whom::RootAdmin),
     (Method::POST, path::SECRET_PLAN, Whom::Known),
     (Method::POST, path::SECRET_ADOPT_PLAN, Whom::RootAdmin),
     (Method::POST, path::SECRET_ADOPT_APPLY, Whom::RootAdmin),
 ];
+
+/// Err: the reply for whoever is no admin of the root with a root token. One who is gets 501 from
+/// `ng-authz`, which has no answer of its own for an operation.
+async fn root_admin(api: &Api, token: &str) -> Result<(), Response> {
+    match api.reads.cluster_op(token).await {
+        (501, _) => Ok(()),
+        reply => Err(send(reply)),
+    }
+}
+
+async fn controllers(State(api): State<Api>, h: HeaderMap) -> Response {
+    let t = match token(&api, &h).await {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    match root_admin(&api, &t).await {
+        Ok(()) => send(api.views.controllers().await),
+        Err(r) => r,
+    }
+}
 
 async fn not_built(api: Api, h: HeaderMap, whom: Whom) -> Response {
     let t = match token(&api, &h).await {
         Ok(t) => t,
         Err(r) => return r,
     };
-    if whom == Whom::RootAdmin {
-        let (status, answer) = api.reads.cluster_op(&t).await;
-        if status != 501 {
-            return send((status, answer));
-        }
+    if whom == Whom::RootAdmin
+        && let Err(r) = root_admin(&api, &t).await
+    {
+        return r;
     }
     send(refusal(501, "P0525", "declared, not built: this release has the route and no answer for it"))
 }
@@ -255,6 +275,7 @@ pub fn router(api: Api) -> Router {
         .route("/v1/secret/list", get(secret_list))
         .route("/v1/secret/apply", post(secret_apply))
         .route("/v1/status", get(status))
+        .route(path::CONTROLLERS, get(controllers))
         .route("/v1/snapshot", post(cluster_op))
         .route("/v1/restore/live", post(cluster_op))
         .route("/v1/node/remove", post(cluster_op))

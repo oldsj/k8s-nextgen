@@ -1,15 +1,17 @@
 //! controller:instances: one instance for each workload, on a node that has room for it, a new
 //! generation when the workload needs one or the last ended, and its end when the workload goes.
 //!
-//! Nothing is decided about an instance while its node has not been heard: after a start of the
-//! control plane that is until the node's first whole report, which says what runs there. A
+//! Nothing is decided about an instance while its node is not heard. That is not yet, after a start
+//! of the control plane, until the node's first whole report, which says what runs there; or no
+//! longer, once the node went silent. Both wait for the node, and neither starts anything: a
 //! decision made without it would start a second copy, or count a failure that was none.
 //!
-//! B1's part. A hold, a node that is removed or silent, volumes and `cut_off` are later slices'.
+//! B1's part. A hold, a node that is removed, volumes and `cut_off` are later slices'.
 
 use crate::outcomes::{Fact, runs};
 use alloc::format;
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 
 /// What an instance is charged beside its declared memory: its sandbox and supervisor.
@@ -32,13 +34,9 @@ pub struct View {
     /// The facts a placement copies, as the workload has them now.
     pub facts: Vec<(String, Fact)>,
     pub memory: i64,
-    /// What it asks for that no node of this release delivers: it is not run without it.
-    pub beyond: Option<String>,
     pub instance: Option<Instance>,
-    /// The nodes that have been heard.
+    /// Every node of the cluster.
     pub nodes: Vec<Node>,
-    /// What the instance's node says of it. None: that node has not been heard.
-    pub seen: Option<Seen>,
 }
 
 #[derive(Clone, Debug)]
@@ -67,10 +65,37 @@ pub enum Phase {
 #[derive(Clone, Debug)]
 pub struct Node {
     pub name: String,
+    pub state: NodeState,
     /// Whether it runs the class the workload asks for.
     pub runs_class: bool,
-    /// The memory it may still be given ([`free`]), without what this workload has there.
+    /// What the workload asks for that the node does not deliver.
+    pub lacks: Vec<String>,
+    /// The memory it may still be given ([`free`]).
     pub free: i64,
+    /// What of that memory this workload's placement there is charged.
+    pub held: i64,
+}
+
+impl Node {
+    /// Whether the workload could run there if the node had the memory.
+    fn suits(&self) -> bool {
+        self.runs_class && self.lacks.is_empty()
+    }
+
+    /// Whether it has this much, once this workload's placement there has ended.
+    fn has(&self, need: i64) -> bool {
+        self.free.saturating_add(self.held) >= need
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum NodeState {
+    /// Not since the control plane started.
+    NotYet,
+    /// With what it says of this workload's instance. None: the instance is not on this node.
+    Heard(Option<Seen>),
+    /// It was heard, and its session is over.
+    Silent,
 }
 
 /// What a node says of one instance in its current session.
@@ -122,13 +147,25 @@ pub enum Act {
     Remove,
 }
 
+/// What ends a wait. What a controller declares that it reads ends every wait too, when it changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Until {
+    /// A time on the running clock.
+    Time(i64),
+    /// The node with this name is heard, or no longer is.
+    Node(String),
+    /// The instance's node has applied what the store asked of it when the instance's row was last
+    /// written.
+    Applied,
+    /// Some node may be given this much memory, and could not before.
+    Room(i64),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
     Nothing(String),
-    /// Ask again when a node says something new or has more room.
-    Blocked(String),
-    /// Ask again at this running time, or when something it was decided from changes.
-    Wait(i64, String),
+    /// Ask again when the first of these comes.
+    Wait(Vec<Until>, String),
     Do(Act, String),
 }
 
@@ -141,46 +178,48 @@ pub fn free(offered: i64, kept: i64, allowed_tenths: i64, charged: i64) -> i64 {
 
 pub fn decide(v: &View, running: i64) -> Answer {
     let need = v.memory.saturating_add(PER_INSTANCE);
-    // An end is stored before anything else is asked: its node tells it until it is.
-    if let (true, Some(i), Some(end)) = (v.live, &v.instance, v.seen.as_ref().and_then(|s| s.end))
-        && i.phase == Phase::Placed
-    {
+    let Some(i) = &v.instance else { return first(v, need) };
+    let g = i.generation;
+    let Some(node) = v.nodes.iter().find(|n| n.name == i.node) else {
+        return Answer::Nothing(format!("{}: node {} is not in the cluster, and nothing is decided for generation {g}", v.name, i.node));
+    };
+    let its_node = || Until::Node(i.node.clone());
+    let seen = match &node.state {
+        NodeState::Heard(Some(seen)) => seen,
+        NodeState::NotYet | NodeState::Heard(None) => {
+            return Answer::Wait(vec![its_node()], format!("{}: node {} has not been heard yet, and nothing is decided for it until it is", v.name, i.node));
+        }
+        NodeState::Silent => {
+            return Answer::Wait(vec![its_node()], format!("{}: node {} is silent, and nothing is decided for it until it is heard again", v.name, i.node));
+        }
+    };
+    // An end is stored before anything else is asked, of a deleted workload too: its node tells it
+    // until it is.
+    if let (Phase::Placed, Some(end)) = (i.phase, seen.end) {
         return ended(v, i, end, running);
     }
-    if let (true, Some(what)) = (v.live, &v.beyond) {
-        return Answer::Nothing(format!("{} asks for {what}, which nodes of this release do not deliver", v.name));
-    }
-    let Some(i) = &v.instance else {
-        if !v.live {
-            return Answer::Nothing(format!("{} is deleted, and nothing of it is left", v.name));
-        }
-        let room = v.nodes.iter().filter(|n| n.runs_class && n.free >= need);
-        // The node with the most room, the first by name among equals.
-        return match room.max_by(|a, b| a.free.cmp(&b.free).then_with(|| b.name.cmp(&a.name))) {
-            Some(n) => Answer::Do(Act::Place { node: n.name.clone() }, format!("{}: first placement, on {}", v.name, n.name)),
-            None => Answer::Blocked(format!("{} waits for a node that has been heard, runs its class and has {need} bytes of memory free", v.name)),
-        };
-    };
-    let Some(seen) = &v.seen else {
-        return Answer::Blocked(format!("{}: node {} has not been heard, and nothing is decided for it until it is", v.name, i.node));
-    };
-    let g = i.generation;
     if !v.live {
         return if i.phase != Phase::Stopped {
             Answer::Do(Act::Withdraw, format!("{} is deleted: generation {g} is taken off {}", v.name, i.node))
         } else if seen.current && !seen.here {
             Answer::Do(Act::Remove, format!("{} is deleted, and nothing of it is left on {}", v.name, i.node))
         } else {
-            Answer::Blocked(format!("{} is deleted, and {} is stopping generation {g}", v.name, i.node))
+            // Once the set is applied, what is left to come is that the node has none of it.
+            let applied = (!seen.current).then_some(Until::Applied);
+            Answer::Wait(applied.into_iter().chain([its_node()]).collect(), format!("{} is deleted, and {} is stopping generation {g}", v.name, i.node))
         };
     }
 
     let next = |reason, failures, why: &str| {
-        if v.nodes.iter().any(|n| n.name == i.node && n.free >= need) {
-            Answer::Do(Act::Next { reason, failures }, format!("{}: {why}: generation {} on {}", v.name, g + 1, i.node))
-        } else {
-            Answer::Blocked(format!("{}: {why}, and {} has no room for generation {} of {need} bytes", v.name, i.node, g + 1))
+        if !node.suits() {
+            let lacks = if node.runs_class { node.lacks.join(", ") } else { "its class".into() };
+            return Answer::Wait(vec![its_node()], format!("{}: {why}, and {} does not deliver {lacks}", v.name, i.node));
         }
+        if !node.has(need) {
+            let room = Until::Room(need.saturating_sub(node.held));
+            return Answer::Wait(vec![room, its_node()], format!("{}: {why}, and {} has no room for generation {} of {need} bytes", v.name, i.node, g + 1));
+        }
+        Answer::Do(Act::Next { reason, failures }, format!("{}: {why}: generation {} on {}", v.name, g + 1, i.node))
     };
     if !i.placement.as_ref().is_some_and(|p| runs(p, &v.facts)) {
         return next(Reason::Revision, 0, "its revision needs a new generation");
@@ -191,13 +230,28 @@ pub fn decide(v: &View, running: i64) -> Answer {
             Some(at) if at <= running => {
                 Answer::Do(Act::Reset, format!("{}: generation {g} has been ready long enough to forget {} failures", v.name, i.failures))
             }
-            Some(at) => Answer::Wait(at, format!("{}: its failures are forgotten once it has been ready for {RESET_AFTER} ms", v.name)),
+            Some(at) => Answer::Wait(vec![Until::Time(at)], format!("{}: its failures are forgotten once it has been ready for {RESET_AFTER} ms", v.name)),
             None => Answer::Nothing(format!("{}: generation {g} is not ready, after {} failures in a row", v.name, i.failures)),
         },
-        Phase::Backoff if i.due_ms > running => Answer::Wait(i.due_ms, format!("{}: the next generation waits for its backoff", v.name)),
+        Phase::Backoff if i.due_ms > running => Answer::Wait(vec![Until::Time(i.due_ms)], format!("{}: the next generation waits for its backoff", v.name)),
         Phase::Backoff => next(Reason::Failure, i.failures, "its backoff is over"),
         Phase::Done | Phase::Stopped => Answer::Nothing(format!("{}: its work is done, and runs again when a revision needs a new generation", v.name)),
     }
+}
+
+/// A workload that is on no node.
+fn first(v: &View, need: i64) -> Answer {
+    if !v.live {
+        return Answer::Nothing(format!("{} is deleted, and nothing of it is left", v.name));
+    }
+    let fits = v.nodes.iter().filter(|n| matches!(n.state, NodeState::Heard(_)) && n.suits() && n.has(need));
+    // The node with the most room, the first by name among equals.
+    if let Some(n) = fits.max_by(|a, b| a.free.cmp(&b.free).then_with(|| b.name.cmp(&a.name))) {
+        return Answer::Do(Act::Place { node: n.name.clone() }, format!("{}: first placement, on {}", v.name, n.name));
+    }
+    let nodes = v.nodes.iter().map(|n| Until::Node(n.name.clone()));
+    let why = format!("{} waits for a node that is heard, runs its class, delivers what it asks for and has {need} bytes of memory free", v.name);
+    Answer::Wait([Until::Room(need)].into_iter().chain(nodes).collect(), why)
 }
 
 /// What the end of a placed generation comes to: a job that is done, or a failure and its wait. A

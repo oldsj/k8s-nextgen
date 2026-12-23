@@ -1,28 +1,41 @@
 //! The controller runtime (ADR 0030). A function in `ng-decide` answers; the shell here reads for
-//! it, writes for it and keeps its due times. What nodes report is held in memory here.
+//! it, writes for it and keeps what it waits for. What nodes report is held in memory here.
 //!
 //! This file is the types a controller is written against, and [`Control`] is the runtime. What a
 //! controller may read, and when it runs, is its `ng_kinds::Declaration`; what it writes goes
-//! through `ng_admission::Admission::decide` and no other way.
+//! through `ng_admission::Admission::decide` and no other way. The crate that holds a controller
+//! hands it to [`Control::new`], so the runtime knows none by name.
 #![forbid(unsafe_code)]
 
 pub mod address;
 mod diagnoses;
 mod instances;
+mod paths;
+mod room;
 mod runtime;
 mod store;
+mod told;
+mod turns;
+mod view;
 
 // A crate that holds a controller names this crate for them: it may not name admission.
 pub use ng_admission::{DecisionRow, Refused};
 pub use instances::user;
 pub use ng_kinds::Clock;
-pub use runtime::{Control, STALE};
+pub use runtime::{Asked, Control, STALE, Standing};
 pub use store::{Look, Watched};
+pub use told::{LeftOut, NodeForm, Suppose};
+pub use view::{NodeNow, View};
 
 use ng_model::{Id, Index, Read, State};
-use ng_nodeproto::v1::{End, ExecId, Report};
+use ng_nodeproto::v1::{End, ExecState};
 use serde_json::{Map, Value as Json};
-use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+/// The controllers this crate holds.
+pub fn controllers() -> Vec<Box<dyn Controller>> {
+    vec![Box::new(instances::Instances), Box::new(diagnoses::Diagnoses)]
+}
 
 /// A controller's code. It holds no state.
 pub trait Controller: Send + Sync {
@@ -30,57 +43,45 @@ pub trait Controller: Send + Sync {
     /// what it acts on, reads, observes and writes, its due times and its budget. The runtime
     /// invokes it by that and gives it nothing more. There is no second declaration in code.
     fn name(&self) -> &'static str;
-    /// The answer for `view.object`, from what the view holds and nothing else.
+    /// The answer for the view's object, from what the view holds and nothing else.
     fn decide(&self, view: &View<'_>, now: Now) -> Answer;
 }
 
-/// What the shell read at one index: what the declaration's `reads` and `observes` name, and
-/// nothing else.
-pub struct View<'a> {
-    pub read_at: Index,
-    pub object: &'a Seen,
-    /// The other objects its reads lead to, by the name of their kind.
-    pub rows: &'a BTreeMap<String, Vec<Seen>>,
-    /// What each node said last in its current session. A node that is not here has not been heard
-    /// since the control plane started, or has been silent past its session's end.
-    pub nodes: &'a BTreeMap<Id, Heard>,
-    /// The ends nodes told that the store does not hold yet, each with the node that told it.
-    pub ends: &'a BTreeMap<ExecId, (Id, End)>,
-    /// Identities for the rows it inserts: the code itself makes nothing up.
-    pub fresh: [Id; 2],
+/// Whether a node is heard, on the running clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NodeState {
+    /// Not since the control plane started. What runs there is not known.
+    NotYet,
+    /// Its session is open, and it has said what it runs.
+    Heard { since: i64 },
+    /// It was heard, and its session is over.
+    Silent { since: i64 },
 }
 
-impl View<'_> {
-    pub fn all(&self, kind: &str) -> &[Seen] {
-        self.rows.get(kind).map_or(&[], Vec::as_slice)
-    }
-
-    /// The rows of a kind that are decisions about the object.
-    pub fn its(&self, kind: &str) -> impl Iterator<Item = &Seen> {
-        self.all(kind).iter().filter(|r| r.target == Some(self.object.id))
-    }
-
-    /// The node with a name.
-    pub fn node(&self, name: &str) -> Option<&Seen> {
-        self.all("node").iter().find(|n| n.name == name)
-    }
-
-    /// What the node with a name said last. An observation: the reads need not lead to the node.
-    pub fn heard(&self, name: &str) -> Option<(Id, &Heard)> {
-        self.nodes.iter().find(|(_, h)| h.name == name).map(|(id, h)| (*id, h))
-    }
-}
-
-/// What a node said last.
+/// What a node that is heard says of one instance.
 #[derive(Clone, Debug)]
-pub struct Heard {
-    /// The node's.
-    pub name: String,
-    pub report: Report,
-    /// When it came, on the running clock.
-    pub came: i64,
-    /// The set the node has applied is what the store asked of it at this index.
-    pub matches: Index,
+pub struct Said {
+    /// Of any generation, in any phase.
+    pub executions: Vec<ExecState>,
+    /// Those the store does not hold yet, the oldest first.
+    pub ends: Vec<End>,
+    /// The set the node has applied is what the store asked of it when the instance's row was last
+    /// written, or later.
+    pub current: bool,
+}
+
+/// What a controller read that it does not declare. It fails the invocation.
+#[derive(Debug, Default)]
+pub(crate) struct Undeclared(Mutex<Option<String>>);
+
+impl Undeclared {
+    pub fn note(&self, what: impl FnOnce() -> String) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(what);
+    }
+
+    pub fn take(&self) -> Option<String> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
 }
 
 /// One object, as much of it as the controller declared.
@@ -98,9 +99,10 @@ pub struct Seen {
     /// The declared object it is a decision about.
     pub target: Option<Id>,
     /// Every declared field by its name, in its kind's shape at the read point and in the form
-    /// `DecisionRow` takes; `null` where the object has no value of it. A name that is not here
-    /// was not declared.
-    pub fields: Map<String, Json>,
+    /// `DecisionRow` takes; `null` where the object has no value of it.
+    fields: Map<String, Json>,
+    /// Where a read of any other is noted. None: this is no controller's, and shows every field.
+    undeclared: Option<Arc<Undeclared>>,
 }
 
 impl Seen {
@@ -108,7 +110,17 @@ impl Seen {
         self.state == State::Live
     }
 
+    /// The fields that were declared, by name.
+    pub fn fields(&self) -> &Map<String, Json> {
+        &self.fields
+    }
+
+    /// A field's value, `null` where the object has none. In a controller's view a read of a field
+    /// it does not declare gives `null` too, and fails the invocation.
     pub fn value(&self, field: &str) -> &Json {
+        if let (None, Some(u)) = (self.fields.get(field), &self.undeclared) {
+            u.note(|| format!("{}.{field}", self.kind));
+        }
         self.fields.get(field).unwrap_or(&Json::Null)
     }
 
@@ -138,29 +150,34 @@ pub struct Now {
     pub running: i64,
 }
 
-/// What a controller says for an object. Each comes with why, for `explain`.
+/// What ends a wait. It is something still to come: an answer that waits for what has come already
+/// is a fault of the controller, and fails.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Until {
+    Time { at: i64, clock: Clock },
+    /// The node's state changes: it is heard, or no longer is.
+    Node(Id),
+    /// What the node has applied is what the store asked of it at this index, or later.
+    Applied { node: Id, at: Index },
+    /// The object changes in any way.
+    Row(Id),
+    /// What some node may still be given rises to this much memory, from less.
+    Room { need: u64 },
+}
+
+/// What a controller says for an object. Each comes with why, for `explain`. After any of them a
+/// change of what the controller declares that it reads or observes asks it again.
 #[derive(Debug)]
 pub enum Answer {
-    Nothing {
-        why: String,
-    },
-    /// Invoke it again when a node says something new, or when a row changes that it reads by the
-    /// path `all`. After any other answer such a change does not concern the object.
-    Blocked {
-        why: String,
-    },
-    /// Invoke it again at this time, or sooner when something it reads changes.
-    Wait {
-        until: i64,
-        clock: Clock,
-        why: String,
-    },
+    Nothing { why: String },
+    /// Ask it again when the first of these comes, and for nothing else.
+    Wait { until: Vec<Until>, why: String },
     Write(Decision),
 }
 
 /// What a controller itself knows of an `ng_admission::Decision`, by the same names and types.
 /// The shell adds the rest: the controller's name, the revision of the declaration it ran under,
-/// the view's object as the target, that object's tenant, and the view's `read_at`.
+/// the view's object as the target, that object's tenant, and the view's read point.
 #[derive(Clone, Debug)]
 pub struct Decision {
     /// Why, for `explain` and the store's record of the decision.

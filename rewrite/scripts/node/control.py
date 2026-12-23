@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""What wakes a controller and what does not, seen from outside: fake nodes against a running ngd on
+a disk store, and what GET /v1/controllers counts.
+
+Usage: control.py BIN      BIN holds ngd and ng-fakenode. It needs no root.
+
+  1. a workload that no node has room for is placed when another is deleted, and 200 reports of
+     another instance in between ask about that one alone;
+  2. a node that is not heard yet, after a kill of ngd, and one that went silent start nothing;
+  3. a workload deleted and made again while its node is away is placed on another node, and the
+     first instance is stopped when its node comes back;
+  4. a workload goes only to a node that delivers what it asks for, and what it calls is sent there;
+  5. 1,000 changes in one tenant do not hold up one in another;
+  6. at rest for a minute nothing is asked, however often the nodes report.
+
+Ends CONTROL PASS or CONTROL FAIL.
+"""
+
+import queue
+import time
+
+from fakes import Ngd, Node, check, fresh, main, running, soon, workload
+
+
+class Living(Node):
+    """A node that runs what it is asked to."""
+
+    def __init__(self, join, key, *how):
+        self.join, self.key = join, key
+        super().__init__(join, key, *how)
+        check(f"node {key}", "Welcome" in self.opening, self.opening)
+        self.has, self.calls, self.version = {}, {}, None
+
+    def lives(self, applied=None):
+        self.report([running(i, e, g) for i, (e, g) in self.has.items()], applied or self.version)
+
+    def settle(self, still=0.5):
+        """Takes every set that comes, until none has for a while."""
+        while True:
+            try:
+                m = self.heard.get(timeout=still)
+            except queue.Empty:
+                return
+            check(f"node {self.key}", m is not None, "the connection was closed")
+            if "SetBegin" in m:
+                asked = {} if m["SetBegin"]["from"] is None else {i: g for i, (_, g) in self.has.items()}
+            elif "Put" in m and "Instance" in m["Put"]:
+                asked[m["Put"]["Instance"]["id"]] = m["Put"]["Instance"]["generation"]
+            elif "Put" in m and "Call" in m["Put"]:
+                self.calls[m["Put"]["Call"]["name"]] = m["Put"]["Call"]
+            elif "Drop" in m and "Instance" in m["Drop"]:
+                asked.pop(m["Drop"]["Instance"], None)
+            elif "SetEnd" in m:
+                self.version = m["SetEnd"]["version"]
+                kept = {i: x for i, x in self.has.items() if asked.get(i) == x[1]}
+                self.has = {**{i: (fresh(), g) for i, g in asked.items()}, **kept}
+                self.lives()
+
+
+def run():
+    ngd = Ngd()
+    one = Living(ngd.join("one"), "k1")
+    one.lives()
+    one.settle()
+    instance = lambda name: ngd.rows("instance").get(f"{name}/0")
+    ident = lambda row: row["id"].replace("-", "")
+    figures = lambda name="instances": ngd.controllers()[name]
+
+    def still(what=lambda: figures()["asked"], seconds=0.5):
+        """What it is, once it has not moved for a while."""
+        while True:
+            before = what()
+            time.sleep(seconds)
+            if what() == before:
+                return before
+
+    ngd.apply(workload("big", memory="5Gi"))
+    ngd.apply(workload("small", memory="64Mi"))
+    soon("both are placed", lambda: instance("big") and instance("small"))
+    one.settle()
+    ngd.apply(workload("next", memory="4Gi"))
+    before = still()
+    check("it waits", instance("next") is None and figures()["waiting"] == 1, figures())
+    small = ident(instance("small"))
+    for n in range(200):
+        # It is ready, or it is not: news each time, of this instance alone.
+        states = [running(i, e, g) for i, (e, g) in one.has.items()]
+        for s in states:
+            if s["instance"] == small and n % 2 == 0:
+                s["phase"]["Running"]["readiness"] = {"NotReady": {"ports": []}}
+        one.report(states, one.version)
+        soon("the report is news", lambda: figures()["asked"] > before + n)
+    asked = still()
+    check("200 reports asked about one instance", asked == before + 200, (before, asked))
+    check("it still waits", instance("next") is None, instance("next"))
+    ngd.apply({"op": "delete", "kind": "workload", "name": "big"})
+    soon("it is placed", lambda: instance("next"), 3)
+    one.settle()
+    soon("the other one is gone", lambda: instance("big") is None)
+    print("1. room made by a delete places what waits for it, and nothing else asks about it")
+
+    two = Living(ngd.join("two"), "k2")
+    two.lives()
+    two.settle()
+    ngd.apply(workload("away", memory="4Gi"))
+    soon("it is on the second node", lambda: (r := instance("away")) and r["node"] == "two")
+    two.settle()
+    rows = lambda: (ngd.rows("instance"), ngd.rows("placement"))
+    was = rows()
+    two.close()
+    ngd.apply(workload("away", memory="4Gi", command=["/new"]))
+    still()
+    check("nothing is started for a node that went silent", rows() == was, rows())
+    ngd.kill()
+    one = Living(one.join, "k1", "no-token")
+    still()
+    check("nothing is started for a node that is not heard yet", rows() == was, rows())
+    one.has = {ident(r): (fresh(), r["generation"]) for r in was[0].values() if r["node"] == "one"}
+    one.lives()
+    one.settle()
+    still()
+    check("nor for the second node, now that the first is heard", rows() == was, rows())
+    print("2. a node that is silent, and one that is not heard yet, start nothing")
+
+    first = instance("away")
+    ngd.apply({"op": "delete", "kind": "workload", "name": "away"})
+    ngd.apply(workload("away", memory="64Mi"))
+    # By their whole names, which rows() cuts to one.
+    on = lambda row: next(f["value"] for f in row["fields"] if f["name"] == "node")
+    named = lambda: {r["name"]: on(r) for r in ngd.call("GET", "/v1/objects?tenant=root&kind=instance") if r["name"].startswith("away/")}
+    soon("the new one is placed beside the first", lambda: len(named()) == 2)
+    (new, node), = ((n, on) for n, on in named().items() if n != first["name"])
+    check("on the node that is heard", (named()[first["name"]], node) == ("two", "one"), named())
+    two = Living(two.join, "k2", "no-token")
+    two.has = {ident(first): (fresh(), 1)}
+    two.lives()
+    two.settle()
+    check("the first is stopped", two.has == {}, two.has)
+    soon("and gone", lambda: list(named()) == [new])
+    print("3. a workload made again under its name is placed at once, and the first stops when its node is back")
+
+    ngd.apply(workload("callee", memory="64Mi", ports=[{"port": 8080}]), workload("caller", memory="64Mi", calls=["callee"]))
+    soon("what is called is placed", lambda: instance("callee"))
+    still()
+    check("no node delivers calls", instance("caller") is None, instance("caller"))
+    one.close()
+    one = Living(one.join, "k1", "no-token", "delivers", "Calls")
+    one.has = {ident(r): (fresh(), r["generation"]) for r in ngd.rows("instance").values() if r["node"] == "one"}
+    one.lives()
+    soon("it goes to the node that does", lambda: (r := instance("caller")) and r["node"] == "one")
+    one.settle()
+    callee = instance("callee")
+    call = one.calls.get("callee", {})
+    seen = (call.get("ports"), [a["instance"] for a in call.get("at", [])], [a["address"] for a in call.get("at", [])])
+    check("what it may reach is sent", seen == ([8080], [ident(callee)], [callee["address"]]), call)
+    check("nothing is left out", ngd.call("GET", "/v1/controllers")["left_out"] == 0)
+    print("4. a workload that calls another is placed where calls are delivered, and its node is told whom it may reach")
+
+    three = Living(ngd.join("three"), "k3", "memory", "80")
+    three.lives()
+    ngd.apply(*[{"op": "put", "kind": "tenant", "name": t, "fields": {"memory": "70Gi"}} for t in ("a", "b")])
+    still()
+    for part in range(4):
+        ngd.apply(*[workload(f"w{part}-{n}", memory="32Mi") for n in range(250)], tenant="root/a")
+    applied = ngd.apply(workload("w", memory="32Mi"), tenant="root/b")["index"]
+    number = lambda index: int(index.split(".")[1])
+    soon("the other tenant's is placed", lambda: ngd.rows("instance", "root/b"), 20)
+    placed = number(ngd.call("GET", "/v1/decisions?tenant=root/b")["decisions"][0]["index"])
+    left = 1000 - len(ngd.rows("instance", "root/a"))
+    check("the first tenant's are not all placed", left > 0, left)
+    check("it waited for two of them at most", placed - number(applied) <= 3, (applied, placed))
+    print(f"5. one change was decided {placed - number(applied)} entries after it, with {left} of another tenant's still to do")
+
+    soon("all are placed", lambda: len(ngd.rows("instance", "root/a")) == 1000, 60)
+    for n in (one, two, three):
+        n.settle(1)
+    still(seconds=2)
+    before = ngd.controllers()
+    for _ in range(60):
+        for n in (one, two, three):
+            n.lives()
+        time.sleep(1)
+    check("nothing was asked", ngd.controllers() == before, (before, ngd.controllers()))
+    check("hardly a decision was refused", all(c["refused"] < 10 for c in before.values()), before)
+    print("6. at rest for a minute nothing was asked, over 180 reports of 1,000 instances")
+
+
+main("CONTROL", run)

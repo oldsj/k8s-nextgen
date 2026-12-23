@@ -1,17 +1,23 @@
 //! The store as this crate has it: what changed, and its objects by name at one read point. It
 //! only reads; a decision is written by `ng-admission`.
 
-use crate::Seen;
+use crate::paths::Declared;
+use crate::{Seen, Undeclared};
 use ng_kinds::{CONTROLLER, Declaration, KindDef, SubField, display, kind_kind};
-use ng_model::{Budget, Caller, Changes, Committed, Gen, Id, Index, Page, Paged, Proposal, Row, State, Verdict};
+use ng_model::{Budget, Caller, Change, Changes, Class, Committed, FieldId, Gen, Id, Index, Page, Paged, Proposal, Row, State, Verdict};
 use ng_storeapi::{ReadError, Reader, Store, StoreError};
 use serde_json::{Map, Value as Json};
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
 use tokio::sync::watch;
 
 const BUDGET: Budget = Budget { caller: Caller::System, millis: 5000 };
+/// When whoever waits looks a second time after a write that may still commit.
+const DOUBT: Duration = Duration::from_secs(5);
 
 /// A store that says when an entry was applied through it. Admission and this crate share one, so
 /// a controller is woken by a write and never looks for one.
@@ -41,8 +47,15 @@ impl<S: Store> Store for Watched<S> {
                     newer
                 });
             }
-            // It may still commit, so whoever waits looks.
-            Err(_) => self.applied.send_modify(|_| ()),
+            // It may still commit, so whoever waits looks, and looks again.
+            Err(_) => {
+                self.applied.send_modify(|_| ());
+                let applied = self.applied.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(DOUBT).await;
+                    applied.send_modify(|_| ());
+                });
+            }
         }
         out
     }
@@ -69,6 +82,7 @@ type Latest<'a> = Pin<Box<dyn Future<Output = Result<Box<dyn Reader>, StoreError
 /// The store behind a box, as `ng-authz` and `ng-admission` have it.
 trait Engine: Send + Sync + 'static {
     fn latest(&self) -> Latest<'_>;
+    fn at(&self, at: Index) -> Latest<'_>;
     fn now(&self) -> (i64, i64);
     fn term(&self) -> Result<u64, StoreError>;
 }
@@ -76,6 +90,10 @@ trait Engine: Send + Sync + 'static {
 impl<S: Store> Engine for Watched<S> {
     fn latest(&self) -> Latest<'_> {
         Box::pin(async { self.read_latest(BUDGET).await.map(|r| Box::new(r) as Box<dyn Reader>) })
+    }
+
+    fn at(&self, at: Index) -> Latest<'_> {
+        Box::pin(async move { self.read_at(at, BUDGET).await.map(|r| Box::new(r) as Box<dyn Reader>) })
     }
 
     fn now(&self) -> (i64, i64) {
@@ -90,11 +108,21 @@ impl<S: Store> Engine for Watched<S> {
 /// What was made of a row at one of its revisions.
 type Made<T> = Mutex<HashMap<(Id, u64), Arc<T>>>;
 
+/// The objects every read starts from, which never change.
+#[derive(Clone, Copy)]
+struct Base {
+    root: Id,
+    tenant_kind: Id,
+    kind_kind: Id,
+}
+
 #[derive(Default)]
 struct Known {
+    base: OnceLock<Base>,
     kinds: Made<KindDef>,
-    /// With the revision each is of.
-    declarations: Made<(u64, Declaration)>,
+    declarations: Made<Declared>,
+    /// The tenant below the root that each tenant is in.
+    lanes: Mutex<HashMap<Id, Id>>,
 }
 
 pub(crate) struct Stored {
@@ -129,7 +157,16 @@ impl Stored {
 
     /// Reads the store at its latest point. The reader ends with the call.
     pub async fn read<T>(&self, f: impl FnOnce(&Look<'_>) -> Result<T, String>) -> Result<T, String> {
-        let r = self.engine.latest().await.map_err(|e| format!("the store: {e:?}"))?;
+        self.look(self.engine.latest(), f).await
+    }
+
+    /// Reads the store as it was at an index.
+    pub async fn read_at<T>(&self, at: Index, f: impl FnOnce(&Look<'_>) -> Result<T, String>) -> Result<T, String> {
+        self.look(self.engine.at(at), f).await
+    }
+
+    async fn look<T>(&self, reader: Latest<'_>, f: impl FnOnce(&Look<'_>) -> Result<T, String>) -> Result<T, String> {
+        let r = reader.await.map_err(|e| format!("the store: {e:?}"))?;
         tokio::task::block_in_place(|| f(&Look::open(&*r, &self.known)?))
     }
 }
@@ -144,25 +181,39 @@ pub struct Look<'a> {
     pub point: Index,
     pub generation: Gen,
     pub cluster_version: u32,
+    /// The kinds' rows it has read. Every object asks for its kind, and none changes at one point.
+    kinds: RefCell<HashMap<Id, Rc<Row>>>,
 }
 
 impl<'a> Look<'a> {
     fn open(r: &'a dyn Reader, known: &'a Known) -> Result<Look<'a>, String> {
+        let point = r.point();
+        let Base { root, tenant_kind, kind_kind } = match known.base.get() {
+            Some(b) => *b,
+            None => {
+                let b = Look::base(r, point.index)?;
+                *known.base.get_or_init(|| b)
+            }
+        };
+        let kinds = RefCell::default();
+        Ok(Look { r, known, root, tenant_kind, kind_kind, point: point.index, generation: point.generation, cluster_version: point.cluster_version, kinds })
+    }
+
+    fn base(r: &dyn Reader, point: Index) -> Result<Base, String> {
         let missing = "the store has no bootstrap entry";
         // The root's kind is the tenant kind, whose kind is the kind of kinds. The root is found by
         // the bootstrap entry, which is the first that holds a proposal.
         let mut at = 1;
-        let point = r.point();
         let root = loop {
             match rd(r.entry(Index(at)))? {
                 Some(e) => break e.tenant,
-                None if at < point.index.0 => at += 1,
+                None if at < point.0 => at += 1,
                 None => return Err(missing.to_owned()),
             }
         };
         let tenant_kind = rd(r.get(root))?.ok_or(missing)?.kind;
         let kind_kind = rd(r.get(tenant_kind))?.ok_or(missing)?.kind;
-        Ok(Look { r, known, root, tenant_kind, kind_kind, point: point.index, generation: point.generation, cluster_version: point.cluster_version })
+        Ok(Base { root, tenant_kind, kind_kind })
     }
 
     pub(crate) fn get(&self, id: Id) -> Result<Option<Row>, String> {
@@ -191,32 +242,43 @@ impl<'a> Look<'a> {
         Ok(d)
     }
 
-    pub(crate) fn kind_of(&self, row: &Row) -> Result<(Row, Arc<KindDef>), String> {
-        let krow = self.get(row.kind)?.ok_or_else(|| format!("the kind of {} is missing", row.name))?;
+    fn kind_row(&self, id: Id) -> Result<Option<Rc<Row>>, String> {
+        if let Some(k) = self.kinds.borrow().get(&id) {
+            return Ok(Some(Rc::clone(k)));
+        }
+        let Some(row) = self.get(id)?.map(Rc::new) else { return Ok(None) };
+        self.kinds.borrow_mut().insert(id, Rc::clone(&row));
+        Ok(Some(row))
+    }
+
+    pub(crate) fn kind_of(&self, row: &Row) -> Result<(Rc<Row>, Arc<KindDef>), String> {
+        let krow = self.kind_row(row.kind)?.ok_or_else(|| format!("the kind of {} is missing", row.name))?;
         let def = self.def(&krow)?;
         Ok((krow, def))
     }
 
     /// An object with every field its kind has.
     pub fn seen(&self, row: &Row) -> Result<Seen, String> {
-        self.with(row, |_| true)
+        self.with(row, |_| true, None)
     }
 
-    /// An object with those of its kind's fields that a controller declared.
-    pub(crate) fn with(&self, row: &Row, declared: impl Fn(&str) -> bool) -> Result<Seen, String> {
+    /// An object with those of its kind's fields that a controller declared, and where a read of
+    /// another is noted.
+    pub(crate) fn with(&self, row: &Row, declared: impl Fn(&str) -> bool, undeclared: Option<&Arc<Undeclared>>) -> Result<Seen, String> {
         let (krow, def) = self.kind_of(row)?;
         let shown = |f: &SubField| display(&f.ty, &def.read(f, row.fields.get(&f.id)));
         let fields: Map<String, Json> = def.fields.iter().filter(|f| declared(&f.name)).map(|f| (f.name.clone(), shown(f))).collect();
         Ok(Seen {
             id: row.id,
             tenant: row.tenant,
-            kind: krow.name,
+            kind: krow.name.clone(),
             name: row.name.clone(),
             state: row.state,
             rev: row.rev,
             index: row.index,
             target: row.target,
             fields,
+            undeclared: undeclared.cloned(),
         })
     }
 
@@ -247,30 +309,109 @@ impl<'a> Look<'a> {
         Ok(self.all(|p| self.r.about(target, p))?.into_iter().filter(|r| r.state == State::Live).collect())
     }
 
-    /// A controller's declaration as the store holds it, with its revision.
-    pub(crate) fn declaration(&self, name: &str) -> Result<Arc<(u64, Declaration)>, String> {
-        let missing = || format!("there is no controller {name}");
-        let (krow, def) = self.kind(CONTROLLER)?.ok_or_else(missing)?;
-        let row = self.find(self.root, krow.id, name)?.ok_or_else(missing)?;
+    /// The objects that an object's references lead to, now: of one field, or of every one.
+    pub(crate) fn refers_to(&self, from: Id, field: Option<&str>) -> Result<Vec<Id>, String> {
+        let of = match (field, self.get(from)?) {
+            (None, _) => None,
+            (Some(_), None) => return Ok(Vec::new()),
+            (Some(name), Some(row)) => match self.field_of(&row, name)? {
+                Some(f) => Some(f),
+                None => return Ok(Vec::new()),
+            },
+        };
+        let refs = rd(self.r.refs_from(from))?;
+        Ok(refs.into_iter().filter(|r| of.is_none_or(|f| f == r.field)).filter_map(|r| r.r.target).collect())
+    }
+
+    /// What an object's references in one field lead to now, by the name each is written with. One
+    /// that waits for its object is not among them.
+    pub fn refs(&self, from: &Seen, field: &str) -> Result<BTreeMap<String, Id>, String> {
+        let row = self.get(from.id)?.ok_or("an object that was read is not there")?;
+        let Some(of) = self.field_of(&row, field)? else { return Ok(BTreeMap::new()) };
+        let refs = rd(self.r.refs_from(from.id))?;
+        Ok(refs.into_iter().filter(|r| r.field == of).filter_map(|r| Some((r.r.name, r.r.target?))).collect())
+    }
+
+    fn field_of(&self, row: &Row, name: &str) -> Result<Option<FieldId>, String> {
+        Ok(self.kind_of(row)?.1.field(name).map(|f| f.id))
+    }
+
+    /// The objects of a root kind that refer to an object, by one field or by any.
+    pub(crate) fn referrers(&self, to: Id, kind: &str, field: Option<&str>) -> Result<Vec<Row>, String> {
+        let Some((krow, def)) = self.kind(kind)? else { return Ok(Vec::new()) };
+        let of = field.map(|name| def.field(name).map(|f| f.id));
+        let (mut out, mut seen) = (Vec::new(), HashSet::new());
+        for r in self.all(|p| self.r.refs_to(to, p))? {
+            // A field's identity is its kind's own, so the kind is asked too.
+            if of.is_none_or(|f| f == Some(r.field)) && seen.insert(r.from) {
+                out.extend(self.get(r.from)?.filter(|row| row.kind == krow.id && row.state != State::Retired));
+            }
+        }
+        Ok(out)
+    }
+
+    /// The name of a kind of the root. None: it is a tenant's own, and another tenant may have one
+    /// of the same name.
+    pub(crate) fn kind_named(&self, kind: Id) -> Result<Option<String>, String> {
+        Ok(self.kind_row(kind)?.filter(|k| k.tenant == self.root).map(|k| k.name.clone()))
+    }
+
+    /// The tenant below the root that a tenant is in, or the root for the root itself.
+    pub(crate) fn lane(&self, tenant: Id) -> Result<Id, String> {
+        let mut lanes = self.known.lanes.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(top) = lanes.get(&tenant) {
+            return Ok(*top);
+        }
+        let mut top = tenant;
+        while top != self.root {
+            let above = self.get(top)?.ok_or("a tenant is missing")?.tenant;
+            if above == self.root {
+                break;
+            }
+            top = above;
+        }
+        lanes.insert(tenant, top);
+        Ok(top)
+    }
+
+    /// A controller's declaration as the store holds it. None: the store has none by this name.
+    pub(crate) fn declaration(&self, name: &str) -> Result<Option<Arc<Declared>>, String> {
+        let Some((krow, def)) = self.kind(CONTROLLER)? else { return Ok(None) };
+        self.find(self.root, krow.id, name)?.map(|row| self.declared(&def, &row)).transpose()
+    }
+
+    fn declared(&self, def: &KindDef, row: &Row) -> Result<Arc<Declared>, String> {
         let mut known = self.known.declarations.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(d) = known.get(&(row.id, row.rev)) {
             return Ok(Arc::clone(d));
         }
-        let d = Arc::new((row.rev, Declaration::of(name, &def, &row.fields)?));
+        let d = Arc::new(Declared::new(row.rev, Declaration::of(&row.name, def, &row.fields)?));
         known.insert((row.id, row.rev), Arc::clone(&d));
         Ok(d)
     }
 
+    /// Every controller's declaration, in the order their reads and writes give.
+    pub(crate) fn declarations(&self) -> Result<Vec<Arc<Declared>>, String> {
+        let Some((_, def)) = self.kind(CONTROLLER)? else { return Ok(Vec::new()) };
+        let all = self.everywhere(CONTROLLER)?.iter().map(|row| self.declared(&def, row)).collect::<Result<Vec<_>, _>>()?;
+        let of: Vec<Declaration> = all.iter().map(|d| d.of.clone()).collect();
+        let order = ng_kinds::order(&of).map_err(|names| format!("the controllers {} have no order", names.join(", ")))?;
+        Ok(order.iter().filter_map(|name| all.iter().find(|d| d.of.name == **name).cloned()).collect())
+    }
+
+    /// Whether a kind of the root holds decisions, which are about the object they name.
+    pub(crate) fn is_decision(&self, kind: &str) -> Result<bool, String> {
+        Ok(self.kind(kind)?.is_some_and(|(_, def)| def.class == Class::Decision))
+    }
+
+    /// The live objects of a root kind that refer to an object by this field.
+    pub fn referring(&self, to: Id, kind: &str, field: &str) -> Result<Vec<Seen>, String> {
+        self.referrers(to, kind, Some(field))?.iter().filter(|row| row.state == State::Live).map(|row| self.seen(row)).collect()
+    }
+
     /// The live placements on a node.
     pub fn placed_on(&self, node: Id) -> Result<Vec<Seen>, String> {
-        let Some((krow, _)) = self.kind("placement")? else { return Ok(Vec::new()) };
-        let mut out = Vec::new();
-        for from in self.all(|p| self.r.refs_to(node, p))? {
-            if let Some(row) = self.get(from.from)?.filter(|r| r.kind == krow.id && r.state == State::Live) {
-                out.push(self.seen(&row)?);
-            }
-        }
-        Ok(out)
+        self.referring(node, "placement", "node")
     }
 
     /// The live objects of a root kind in every tenant.
@@ -286,16 +427,32 @@ impl<'a> Look<'a> {
         Ok(out)
     }
 
-    /// The objects that changed after an index, with their kinds' names. `None`: too many to follow
-    /// one by one, or not held any more, so anything may have.
-    pub fn changed(&self, after: Index) -> Result<Option<Vec<(Id, String)>>, String> {
+    /// The first changes after an index, and whether they are all of them. None: they are not held
+    /// any more, so anything may have changed.
+    pub(crate) fn part(&self, after: Index) -> Result<Option<(Vec<Change>, bool)>, String> {
         const MOST: u32 = 1_000;
-        let changes = match self.r.changed(after, MOST) {
-            Ok(Changes::All(c)) => c,
-            Ok(Changes::Part(_)) | Err(ReadError::Reset) => return Ok(None),
-            Err(e @ (ReadError::Expired | ReadError::Engine(_))) => return rd(Err(e)),
-        };
-        let named = |c: &ng_model::Change| Ok((c.id, self.get(c.kind)?.map(|k| k.name).unwrap_or_default()));
-        changes.iter().map(named).collect::<Result<_, String>>().map(Some)
+        match self.r.changed(after, MOST) {
+            Ok(Changes::All(c)) => Ok(Some((c, true))),
+            Ok(Changes::Part(c)) if c.is_empty() => Err("the store gave an empty part of its changes".into()),
+            Ok(Changes::Part(c)) => Ok(Some((c, false))),
+            Err(ReadError::Reset) => Ok(None),
+            Err(e @ (ReadError::Expired | ReadError::Engine(_))) => rd(Err(e)),
+        }
+    }
+
+    /// The objects that changed after an index, each with its kind's name. None: they are not held
+    /// any more, so anything may have.
+    pub fn changed(&self, after: Index) -> Result<Option<Vec<(Id, String)>>, String> {
+        let (mut out, mut after) = (Vec::new(), after);
+        loop {
+            let Some((changes, all)) = self.part(after)? else { return Ok(None) };
+            for c in &changes {
+                out.push((c.id, self.kind_named(c.kind)?.unwrap_or_default()));
+                after = c.index;
+            }
+            if all {
+                return Ok(Some(out));
+            }
+        }
     }
 }

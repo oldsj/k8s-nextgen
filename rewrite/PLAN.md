@@ -101,7 +101,8 @@ pub trait Controller: Send + Sync {
     fn decide(&self, view: &View<'_>, now: Now) -> Answer;          // Nothing(why) | Wait(until, why) | Write(Decision)
 }
 // The view holds the fields the declaration reads and the observations it observes, of the object and of what its
-// reads lead to, and nothing else. A wait names what ends it: a time, a node heard, a row, or room of a size.
+// reads lead to, and nothing else. A wait names what ends it, one of five: a time, a node heard or no longer, a set
+// that a node has applied, a row, or room of a size.
 // The crate that holds a controller hands it to the runtime, which knows none by name.
 ```
 
@@ -252,7 +253,7 @@ Rust must be no worse than Go, or this page says why. Go's figures are from [rew
 | b3 | Adopted, in the bundle: `runsc` and its three sidecars, `mkfs.erofs` | not counted | 76 MiB; 68.9 on arm64 (17.6, 50.3 and 1.0), 73.4 on amd64 (18.7, 53.7 and about 1) | `ls` |
 | b2 | A clean release build; the gate; `cargo check` of one crate after one line | 41 s; none; none | 6 minutes; 10 minutes; 5 s, on 4 CPUs | `gate.sh` prints each step's time |
 | i1 | Install on a clean machine; second node's join | 19 to 25 s; 24 s | 25 s; 25 s, most of it packages | `scripts/one-machine.sh` |
-| n1 | `ngd` CPU with 500 instances on 5 fake nodes: place all; one new command; a start until all nodes are heard | not measured | 3 s; 20 ms; 2 s. B1: 14.3 s; 90 ms; 9 s | `scripts/controllers.sh` |
+| n1 | `ngd` CPU with 500 instances on 5 fake nodes: place all; one new command; a start until all nodes are heard | not measured | 3 s; 20 ms; 2 s. B1: 14.3 s; 90 ms; 9 s. W2: 3.5 s; 19 ms; 0.5 s | `scripts/controllers.sh` |
 
 **Rules that keep them.** Nothing wakes on a timer unless a declared due time or a peer's silence needs it. The agent reads a cgroup's events and a process's end by file descriptor and does not scan. A readiness check runs often until the first pass, then every 5 s. Release builds use thin LTO and one codegen unit; if b2 is missed, LTO goes to the bundle's build only.
 
@@ -296,7 +297,7 @@ Two seam slices first. B5 and B6 need W1 alone; B7 and B8 need both.
 | Slice | Claim | Owns | Demonstration | The one break |
 |---|---|---|---|---|
 | **W1** The types of wave 2 | Every field, item, message, API type, route and signature that B5 to B9 fill in compiles and answers "declared, not built": `root_size`, `scratch`, secrets, declared files, calls, destinations, mounts, output, explain, problems, what-if. The session's number is by term. So the protocol's description and frames are written again once. | `ng-nodeproto`, `ng-apitypes`, `ng-api`, `ng-kinds`, the seed, `pins/`, `golden/node-1`, `term()` in the store's crates, `ng-session`; signatures in the crates of B5 to B9 | `link.py` grows: 100 reconnects of one node leave the log's index where it was, and session numbers still sort after a `kill -9` of `ngd` | A decision written for each session: the index moves |
-| **W2** The control seam **X** | A controller's view holds declared observations only; a wait names what ends it, and nothing else wakes it; controllers are registered by their crates; a node is not heard yet, heard, or silent since a time; a node's set is made area by area, and an item that cannot be made is left out and told; one tenant's changes do not hold up another's. | `ng-control`, `ng-decide`, `ng-session`, `ng-fakenode`, `ng-server`'s wiring | `scripts/node/control.py` on fake nodes: each of the four waits ends by its own cause and by no other; `skeleton.sh` and `link.py` as before | The wake for room out: a workload that waits for room stays unplaced after another is deleted |
+| **W2** The control seam **X** | A controller's view holds declared observations only; a wait names what ends it, and nothing else wakes it; controllers are registered by their crates; a node is not heard yet, heard, or silent since a time; a node's set is made area by area, and an item that cannot be made is left out and told; one tenant's changes do not hold up another's. | `ng-control`, `ng-decide`, `ng-session`, `ng-fakenode`, `ng-server`'s wiring | `scripts/node/control.py` on fake nodes: each of the five waits ends by its own cause and by no other; `skeleton.sh` and `link.py` as before | The wake for room out: a workload that waits for room stays unplaced after another is deleted |
 
 | Slice | Claim | Owns | Demonstration | The one break |
 |---|---|---|---|---|

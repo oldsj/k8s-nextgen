@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Everything a change must pass before it is merged, on a Linux machine: the gate, then ADR 0018
 # from outside against `ngd` as it ships (scripts/tls.sh), the command line against the same
-# (scripts/cli.sh) and its side of the node link against nodes that lie (scripts/node/link.py),
-# then the contract cases against a test build of it with the plain listener, in memory, on disk,
-# and killed before every write.
+# (scripts/cli.sh), its side of the node link against nodes that lie (scripts/node/link.py) and
+# what wakes its controllers (scripts/node/control.py, about two minutes), then the contract cases
+# against a test build of it with the plain listener, in memory, on disk, and killed before every
+# write.
 #
 # Usage: CARGO_TARGET_DIR=/a/folder/outside/the/tree ./check-all.sh   (no arguments)
 # Needs cargo, cargo-deny, go, python3, jq and curl. Ends CHECK PASS or CHECK FAIL.
@@ -49,13 +50,15 @@ if ! NGD=$CARGO_TARGET_DIR/release/ngd NEXTGEN=$CARGO_TARGET_DIR/release/nextgen
 fi
 tail -1 "$BIN/cli.out"
 
-echo "check-all: the node link"
 (cd "$HERE" && cargo build --locked --release -p ng-fakenode) || fail "building the fake node"
-if ! python3 "$HERE/scripts/node/link.py" "$CARGO_TARGET_DIR/release" >"$BIN/link.out" 2>&1; then
-    cat "$BIN/link.out"
-    fail "scripts/node/link.py"
-fi
-tail -1 "$BIN/link.out"
+for script in link control; do
+    echo "check-all: scripts/node/$script.py"
+    if ! python3 "$HERE/scripts/node/$script.py" "$CARGO_TARGET_DIR/release" >"$BIN/$script.out" 2>&1; then
+        cat "$BIN/$script.out"
+        fail "scripts/node/$script.py"
+    fi
+    tail -1 "$BIN/$script.out"
+done
 
 export RUNNER=$BIN/conformance HARNESS=$BIN/harness NGD=$BIN/ngd-plain
 export CASES=$REPO/experiments/conformance/cases

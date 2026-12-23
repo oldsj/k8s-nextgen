@@ -130,18 +130,17 @@ fn execution<'a>(v: &'a View<'_>, i: &'a Seen) -> Option<&'a ExecState> {
 
 fn said(v: &View<'_>, i: &Seen, now: Now) -> Said {
     let Some(e) = execution(v, i) else { return Said::Nothing };
-    let ago = |ms: u64| now.running.saturating_sub(i64::try_from(ms).unwrap_or(i64::MAX));
     match &e.phase {
         Doing::Failed(fault) => failed(v, i.text("node"), fault),
         Doing::Running { readiness, memory } => {
             let kept = v.said(i.id).and_then(|s| s.kept.get(&e.id));
-            let (ready, ports) = match readiness {
-                Readiness::Ready { for_ms } => (Some(ago(*for_ms)), &[][..]),
-                Readiness::NotReady { ports } => (None, ports.as_slice()),
+            let ports = match readiness {
+                Readiness::Ready { .. } => &[][..],
+                Readiness::NotReady { ports } => ports.as_slice(),
             };
             Said::Running(Running {
-                since: ago(e.for_ms),
-                ready,
+                since: kept.and_then(|k| k.runs_since).unwrap_or(now.running),
+                ready: kept.and_then(|k| k.ready_since),
                 silent: ports.iter().map(|p| i64::from(p.port.get())).collect(),
                 ipv4_only: ports.iter().filter(|p| p.answers == Answers::OnlyIpv4).map(|p| i64::from(p.port.get())).collect(),
                 killed: i64::from(memory.killed),

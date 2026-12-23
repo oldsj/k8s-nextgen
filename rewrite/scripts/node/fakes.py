@@ -44,9 +44,13 @@ class Ngd:
         with open(os.open(key, os.O_CREAT | os.O_WRONLY, 0o600), "w") as f:
             f.write(secrets.token_hex(32))
         open(os.open(path("tokens"), os.O_CREAT | os.O_WRONLY, 0o600), "w").close()
-        made = subprocess.run([f"{BIN}/ngd", "token", "add", path("tokens"), "ann", "admin", "root", "never"], capture_output=True, text=True, check=True)
-        self.token = made.stdout.split()[-1]
+        self.token = self.person("ann")
         self.start()
+
+    def person(self, name, expires="never"):
+        """A token of a new line of the credential file, which ngd is not told of."""
+        made = subprocess.run([f"{BIN}/ngd", "token", "add", path("tokens"), name, "admin", "root", expires], capture_output=True, text=True, check=True)
+        return made.stdout.split()[-1]
 
     def start(self):
         log = open(path("ngd.log"), "a")
@@ -100,7 +104,8 @@ class Ngd:
         # One that is under way began earlier.
         now = soon("an audit", lambda: (f := figures())["audits"] >= before + 2 and f, 60)
         check("no cause was missed", not any(c["missed"] for c in now["controllers"]) and "stopped" not in now, now)
-        found = [line.strip() for line in open(path("ngd.log")) if "the audit found" in line]
+        # With what the audit then wrote, which tells what the cause was.
+        found = [line.strip() for line in open(path("ngd.log")) if "the audit found" in line or ": audit: " in line]
         check("nor before a kill", not found, found)
 
     def last(self):

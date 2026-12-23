@@ -10,7 +10,7 @@ use crate::eval::MAX_CHANGES;
 use crate::release::actor_name;
 use crate::{Fresh, Ids};
 use ng_authz::{Catalog, id_text};
-use ng_kinds::{CONTROLLER, Declaration, KindDef, Value, Written, codes, convert, display, encode, ref_paths, refs as ref_uses, stated};
+use ng_kinds::{CONTROLLER, Declaration, ENDS, KindDef, Value, Written, codes, convert, display, encode, ref_paths, refs as ref_uses, stated};
 use ng_model::{Body, Class, FieldId, Fields, Gen, Id, Index, Obligation, Op, Page, Proposal, Read, Ref, RefSet, Row, RowOp, State};
 use serde_json::{Map, Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -289,7 +289,7 @@ fn one(c: &Catalog<'_>, d: &Decision, row: &DecisionRow, target: Option<&Row>, a
             Ok(Made { krow, def, cur: None, op })
         }
         DecisionRow::Update { id, prev, fields } => {
-            let (krow, def, cur) = held(c, d, *id, *prev, actor)?;
+            let (krow, def, cur) = held(c, d, *id, *prev, actor, false)?;
             let changed = own(&def, &krow.name, fields, &copied_ids(&def))?;
             let mut set = Fields::new();
             let mut old = Fields::new();
@@ -314,8 +314,8 @@ fn one(c: &Catalog<'_>, d: &Decision, row: &DecisionRow, target: Option<&Row>, a
             Ok(Made { krow, def, cur: Some(cur), op })
         }
         DecisionRow::End { id, prev } => {
-            let (krow, def, cur) = held(c, d, *id, *prev, actor)?;
-            let op = RowOp { op: Op::Tombstone, rev: cur.rev + 1, prev: cur.rev, ..like(&cur) };
+            let (krow, def, cur) = held(c, d, *id, *prev, actor, true)?;
+            let op = RowOp { op: Op::Tombstone, rev: cur.rev + 1, prev: cur.rev, writer: actor, ..like(&cur) };
             Ok(Made { krow, def, cur: Some(cur), op })
         }
     }
@@ -349,13 +349,15 @@ fn first(kind: &str, name: &str, bad: Vec<ng_kinds::FieldBad>) -> Refusal {
 }
 
 /// The row an update or an end names: live, of the decision's tenant and controller, and at the
-/// revision it was decided from.
-fn held(c: &Catalog<'_>, d: &Decision, id: Id, prev: u64, actor: Id) -> Result<(Row, Rc<KindDef>, Row), Refusal> {
-    let Some(cur) = c.get(id)?.filter(|r| r.class == Class::Decision && r.tenant == d.tenant) else {
+/// revision it was decided from. One declared kind may be ended by a controller that wrote none of
+/// it, and not changed ([`ENDS`]).
+fn held(c: &Catalog<'_>, d: &Decision, id: Id, prev: u64, actor: Id, ends: bool) -> Result<(Row, Rc<KindDef>, Row), Refusal> {
+    let found = c.get(id)?.filter(|r| r.tenant == d.tenant).map(|r| c.kind_of(&r).map(|(k, def)| (k, def, r))).transpose()?;
+    let excepted = |k: &Row| ends && k.tenant == c.root && (d.controller.as_str(), k.name.as_str()) == ENDS;
+    let Some((krow, def, cur)) = found.filter(|(k, _, r)| r.class == Class::Decision || excepted(k)) else {
         return no(NO_OBJECT, format!("there is no decision row {} in the decision's tenant", id_text(id)));
     };
-    let (krow, def) = c.kind_of(&cur)?;
-    if cur.writer != actor {
+    if cur.writer != actor && !excepted(&krow) {
         let by = c.get(cur.writer)?.map(|w| w.name).unwrap_or_default();
         return no(WRITER, format!("the writer of {} {} is {by}", krow.name, cur.name));
     }

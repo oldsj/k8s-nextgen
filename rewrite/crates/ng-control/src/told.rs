@@ -150,6 +150,10 @@ fn news<K: Ord, T>(old: &[T], new: &[T], key: impl Fn(&T) -> K, same: impl Fn(&T
     [in_one(&old, &new), in_one(&new, &old)].concat()
 }
 
+fn first_heard(came: i64) -> Kept {
+    Kept { ready_ms: None, killed: 0, killed_at: None, first: came, runs_since: None, ready_since: None }
+}
+
 /// What is kept of each execution, after a report that says these. What is not in the report any
 /// more is kept while its end is still to be stored. Whether a child was ended for memory just now
 /// is known only of an execution that was heard of before, or that this session did not have.
@@ -157,14 +161,18 @@ fn keeps(before: &BTreeMap<ExecId, Kept>, report: &Report, ends: &[End], same_se
     let mut out: BTreeMap<ExecId, Kept> = ends.iter().filter_map(|e| Some((e.id, *before.get(&e.id)?))).collect();
     for e in &report.executions {
         let was = before.get(&e.id);
-        let mut k = was.copied().unwrap_or(Kept { ready_ms: None, killed: 0, killed_at: None, first: came });
+        let mut k = was.copied().unwrap_or(first_heard(came));
+        let since = |ms: u64, before| Some(came.saturating_sub(i64::try_from(ms).unwrap_or(i64::MAX))).max(before);
+        let (runs, ready) = (k.runs_since.take(), k.ready_since.take());
         if let Phase::Running { readiness, memory } = &e.phase {
+            k.runs_since = since(e.for_ms, runs);
             if memory.killed > k.killed {
                 k.killed_at = (was.is_some() || same_session).then_some(came);
                 k.killed = memory.killed;
             }
             if let Readiness::Ready { for_ms } = readiness {
                 k.ready_ms = k.ready_ms.max(Some(i64::try_from(*for_ms).unwrap_or(i64::MAX)));
+                k.ready_since = since(*for_ms, ready);
             }
         }
         out.insert(e.id, k);
@@ -259,7 +267,7 @@ impl Told {
             of.drain(..of.len().saturating_sub(GENERATIONS));
             if !held.iter().any(|x| x.id == e.id) {
                 held.push(e.clone());
-                let k = kept.entry(e.id).or_insert(Kept { ready_ms: None, killed: 0, killed_at: None, first: h.came });
+                let k = kept.entry(e.id).or_insert(first_heard(h.came));
                 k.ready_ms = k.ready_ms.max(ready_until(e, &h.report));
             }
         }
@@ -460,6 +468,29 @@ mod tests {
         assert_eq!(tell(None), [], "what was said before still is so");
         assert_eq!(tell(Some(facts(5))), []);
         assert_eq!(tell(Some(facts(1))), [aside]);
+    }
+
+    /// What a controller waits from does not move earlier, since that is no news. It moves later, for
+    /// a break in what was so that no report told of, as over two sessions.
+    #[test]
+    fn since_when_something_is_so_moves_only_later() {
+        let (node, id) = (Id([1; 16]), ExecId(Id([2; 16])));
+        let mut t = Told::default();
+        let mut tell = |came, for_ms, ready: Option<u64>| {
+            let readiness = ready.map_or(Readiness::NotReady { ports: Vec::new() }, |for_ms| Readiness::Ready { for_ms });
+            let phase = Phase::Running { readiness, memory: MemoryUse { used: 1, peak: 1, killed: 0 } };
+            let exec = ExecState { id, instance: Id([3; 16]), generation: 1, image: None, for_ms, phase };
+            let session = SessionNo { generation: Gen(1), term: 1, count: 1 };
+            t.heard(node, Report { session, seq: 1, applied: None, executions: vec![exec], volumes: Vec::new(), gateways: Vec::new(), signed_out: Vec::new(), facts: None }, came);
+            let kept = t.says.kept(node, |_| true).into_values().next().expect("the execution");
+            (kept.runs_since, kept.ready_since)
+        };
+        assert_eq!(tell(1000, 100, None), (Some(900), None));
+        assert_eq!(tell(1100, 250, Some(50)), (Some(900), Some(1050)));
+        assert_eq!(tell(1200, 350, Some(250)), (Some(900), Some(1050)), "it came sooner than the one before");
+        assert_eq!(tell(9000, 8100, Some(5)), (Some(900), Some(8995)), "it was not ready in between");
+        assert_eq!(tell(9100, 8200, None), (Some(900), None));
+        assert_eq!(tell(9200, 8300, Some(150)), (Some(900), Some(9050)));
     }
 
     /// What a controller decides by is news once, and what it does not is none.

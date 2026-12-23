@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 mod golden;
+mod people;
 mod rig;
 mod sealed;
 
@@ -15,7 +16,7 @@ use ng_admission::{Admission, Decision, DecisionRow, Refused};
 use ng_authz::Catalog;
 use ng_memstore::MemStore;
 use ng_model::{Id, Index, Read, Row};
-use ng_storeapi::Reader;
+use ng_storeapi::{Reader, Store};
 use rig::{Rig, folder, named, put, rig, seed_before, seed_file, seed_of};
 use serde_json::{Map, Value as Json, json};
 use std::sync::Arc;
@@ -39,7 +40,7 @@ fn read(r: &Row) -> Read {
 }
 
 /// A decision of a controller about an object, that names it as read.
-async fn about(r: &Rig<MemStore>, controller: &str, target: &Row, rows: Vec<DecisionRow>) -> Decision {
+async fn about<S: Store>(r: &Rig<S>, controller: &str, target: &Row, rows: Vec<DecisionRow>) -> Decision {
     Decision {
         controller: controller.into(),
         declared: r.row("root", "controller", controller).await.rev,

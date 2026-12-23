@@ -27,7 +27,6 @@
 //!   and nowhere else, so a private registry whose token server has another name, as GitLab's has,
 //!   answers `ImageAuth`. A person would have to name that server beside the login.
 //! - Keep extended attributes: gVisor's EROFS has none, so file capabilities in an image are lost.
-//! - Say which additional groups the image's user has: `ImageConfig` has no field for them.
 //! - Take an image past [`limits`]. The nearest to real ones: 500,000 entries, of which Home
 //!   Assistant's image has 182,789, and a file of 2 GiB.
 #![forbid(unsafe_code)]

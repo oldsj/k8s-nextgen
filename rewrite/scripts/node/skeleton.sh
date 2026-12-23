@@ -5,7 +5,7 @@
 #
 # Usage, as root: skeleton.sh BIN
 #
-#   BIN     holds ngd, ng-agent, ng-super and ng-fakenode, built for this machine
+#   BIN     holds ngd, ng-agent, ng-super, ng-fetch and ng-fakenode, built for this machine
 #   RUNSC   the pinned runsc, with its helpers beside it (default /usr/local/bin/runsc)
 #   KILLS   how often each of the two programs is killed (default 20)
 #   ONLY    "page" stops once the page answers and leaves all of it running, for a look by hand;
@@ -26,10 +26,12 @@
 #   7. a delete that a kill of ngd cuts off, when the node has it done, is finished by the next;
 #   8. an agent that finds a record of a form it cannot read ends that execution, says so, and
 #      starts the page as the set has it;
-#   9. delete: nothing is left of it on the machine.
+#   9. ngd is gone: for 30 s nothing is started, then the node starts again itself what ended, also
+#      with an agent that was started with no ngd to ask; when ngd is back, it is told of each end;
+#  10. delete: nothing is left of it on the machine.
 #
 # "Nothing twice" is read from outside: `runsc` is called through a wrapper that writes down every
-# start, and no generation of an instance may be started a second time.
+# start, and no generation of an instance may be started a second time while there is an ngd.
 #
 # Ends SKELETON PASS or SKELETON FAIL.
 set -euo pipefail
@@ -54,13 +56,14 @@ die() {
 
 left() {
     { pgrep -af "$W|$RUN" || true; } | { grep -v -e skeleton.sh -e pgrep || true; } | sed 's/^/process /'
-    grep -F -e "$W" -e "$RUN" /proc/self/mounts | sed 's/^/mount /' || true
+    # The node's own mount, for secrets, stays while it is a node. What is in it is counted below.
+    { grep -F -e "$W" -e "$RUN" /proc/self/mounts || true; } | { grep -v "^nextgen $RUN/s tmpfs " || true; } | sed 's/^/mount /'
     losetup -a | grep -F "$W" | sed 's/^/loop /' || true
     ip netns list | grep '^ng-' | sed 's/^/netns /' || true
     ip -o link | grep -oE ' (ngv|ngp|nextgen0)[^ :@]*' | sed 's/^/link/' || true
     nft list tables | grep nextgen | sed 's/^/nft /' || true
     if [ -d "$SLICE" ]; then find "$SLICE" -mindepth 1 -type d | sed 's/^/cgroup /'; fi
-    if [ -d "$W/state/x" ]; then find "$W/state/x" "$RUN/runsc" -mindepth 1 -maxdepth 1 2>/dev/null | sed 's/^/folder /' || true; fi
+    for f in "$W/state/x" "$RUN/s/x" "$RUN/s/b" "$RUN/s/v"; do [ ! -d "$f" ] || find "$f" -mindepth 1 -maxdepth 1 | sed 's/^/folder /'; done
 }
 
 # Every step may have nothing to do.
@@ -175,7 +178,7 @@ ends_told() { [ -z "$(find "$W/state/x" -mindepth 1 -maxdepth 1 | sed 1d)" ]; }
 [ "$(id -u)" = 0 ] || die "it needs root"
 for tool in mkfs.erofs mkfs.ext4 nft ip jq curl busybox losetup file; do command -v "$tool" >/dev/null || die "there is no $tool"; done
 [ -x "$RUNSC" ] || die "there is no runsc at $RUNSC"
-for p in ngd ng-agent ng-super ng-fakenode; do [ -x "$BIN/$p" ] || die "there is no $BIN/$p"; done
+for p in ngd ng-agent ng-super ng-fetch ng-fakenode; do [ -x "$BIN/$p" ] || die "there is no $BIN/$p"; done
 if [ "${ONLY:-}" = clean ]; then
     # Never on a machine this script did not make a node of: what it removes is any node's.
     [ -d "$W" ] || die "there is no $W here"
@@ -186,17 +189,18 @@ fi
 file -L "$(command -v busybox)" | grep -q 'statically linked' || die "busybox is not static"
 trap finish EXIT
 trap 'exit 1' INT TERM
-mkdir -m 700 "$W" "$RUN"
+# The programs in it are started by users of their own, who may enter and see no name.
+mkdir -m 711 "$W" && mkdir -m 700 "$RUN"
 say "$(uname -m), $(nproc) CPUs, kernel $(uname -r), $("$RUNSC" --version | head -1)"
 
 mkdir "$W/programs" "$W/image" "$W/image/bin" "$W/image/www" "$W/image/tmp"
-cp "$BIN/ng-super" "$W/programs/"
+cp "$BIN/ng-super" "$BIN/ng-fetch" "$W/programs/"
 cat >"$W/programs/runsc" <<S
 #!/bin/sh
 # Writes down each start before it makes it.
 case " \$* " in *" run "*)
     for bundle; do [ "\$before" = --bundle ] && break; before=\$bundle; done
-    jq -r --arg x "\${bundle##*/}" '"\(.asked.id) \(.asked.generation) \(\$x)"' "\$bundle/record" >>"$W/starts" ;;
+    jq -r --arg x "\${bundle##*/}" '"\(.asked.id) \(.asked.generation) \(\$x)"' "$W/state/x/\${bundle##*/}/record" >>"$W/starts" ;;
 esac
 exec "$RUNSC" "\$@"
 S
@@ -209,7 +213,7 @@ mkfs.erofs --quiet "$W/page.erofs" "$W/image" >/dev/null
 DIGEST=$(sha256sum "$W/page.erofs" | cut -d' ' -f1)
 mv "$W/page.erofs" "$W/state/images/$DIGEST.erofs"
 jq -cn --arg d "$DIGEST" --argjson bytes "$(stat -c %s "$W/state/images/$DIGEST.erofs")" \
-    '{manifest: $d, sha256: $d, bytes: $bytes, config: {command: [], env: [{name: "PATH", value: "/bin"}], user: {uid: 0, gid: 0}, folder: "/", tmp_is_empty: true}}' \
+    '{manifest: $d, sha256: $d, bytes: $bytes, config: {command: [], env: [{name: "PATH", value: "/bin"}], user: {uid: 0, gid: 0}, groups: [], stop_signal: 15, folder: "/", tmp_is_empty: true}}' \
     >"$W/state/images/$DIGEST.json"
 
 (umask 077 && head -c 32 /dev/urandom | od -An -vtx1 | tr -d ' \n' >"$W/root-key" && : >"$W/tokens")
@@ -305,10 +309,10 @@ sleep 15
 [ "$(last)" = "$LAST" ] || die "at rest the store went from $LAST to $(last)"
 say "6. 15 s at rest: no entry was written"
 
-# An image that is not here is tried and leaves no end to tell. The agent is held while the set
+# An image that is nowhere is tried and leaves no end to tell. The agent is held while the set
 # without the workload comes, so it reads it from a connection whose ngd is gone.
 apply "$(jq -cn --arg image "example.test/page@sha256:$(printf '%064d' 0)" '{op: "put", kind: "workload", name: "missing", fields: {image: $image}}')" >/dev/null
-until_so 20 "the missing image is not tried" grep -q 'did not start: ImageNotFound' "$W/agent.log"
+until_so 20 "the missing image is not tried" grep -q 'did not start: ImageUnreachable' "$W/agent.log"
 missing() { call GET "/v1/objects?tenant=root&kind=instance" | jq -r '.[] | select(.name | startswith("missing/0-"))' | field state; }
 is() { [ "$(missing)" = "$1" ]; }
 kill -STOP "$AGENT"
@@ -338,6 +342,34 @@ grep -q "${X##*/}.*its form is 999" "$W/agent.log" || die "the agent does not sa
 [ ! -e "$X" ] && [ ! -e "$SLICE/i-${X##*/}" ] && [ ! -e "$SLICE/s-${X##*/}" ] || die "something is left of $X"
 say "8. an execution whose record cannot be read was ended, and the page runs again"
 
+# Ends the page as a fault of its own would. What answers after that is another process.
+end_page() {
+    OLD=$(look)
+    echo 1 >"$SLICE/i-$(starts | tail -1 | cut -d' ' -f3)/cgroup.kill"
+    until_so 5 "the page does not end" bash -c "! curl -s -g -m 1 'http://[$ADDRESS]:8080/' >/dev/null"
+}
+BEFORE=$(starts | wc -l)
+T0=$(now)
+{ kill -9 "$NGD" && wait "$NGD"; } 2>/dev/null || true
+sleep 1
+end_page
+until_so 60 "the page is not started again by a node on its own" another
+WAITED=$(($(now) - T0))
+[ "$WAITED" -ge 30000 ] || die "a node without ngd started the page after $WAITED ms"
+{ kill -9 "$AGENT" && wait "$AGENT"; } 2>/dev/null || true
+end_page
+T0=$(now)
+start_agent
+until_so 60 "the page is not started again by an agent that has never had a session" another
+[ $(($(now) - T0)) -ge 30000 ] || die "an agent with no session started the page after $(($(now) - T0)) ms"
+[ "$(starts | wc -l)" = $((BEFORE + 2)) ] || die "two ends without ngd made $(($(starts | wc -l) - BEFORE)) starts"
+[ "$(starts | tail -3 | cut -d' ' -f1,2 | sort -u | wc -l)" = 1 ] || die "a node on its own started another generation"
+[ "$(find "$W/state/x" -mindepth 1 -maxdepth 1 | wc -l)" = 3 ] || die "a node on its own does not keep the ends it has to tell"
+start_ngd
+until_so 60 "the ends of the time without ngd are not told" ends_told
+until_so 60 "the page does not answer" says "n$KILLS"
+say "9. without ngd: the page started again after $WAITED ms, and again by a new agent; both ends were told after"
+
 apply '{"op":"delete","kind":"workload","name":"page"}' >/dev/null
 gone() { [ -z "$(left | grep -v -F -e "$BIN/" -e "process $NGD " -e "process $AGENT ")" ]; }
 until_so 30 "something of the page is left" gone
@@ -348,4 +380,4 @@ kill "$AGENT" "$NGD"
 wait "$AGENT" "$NGD" 2>/dev/null || true
 AGENT='' NGD=''
 [ -z "$(left)" ] || die "something is left on the machine"
-say "9. deleted: no process, mount, loop device, namespace, link, rule, cgroup or folder of it is left"
+say "10. deleted: no process, mount, loop device, namespace, link, rule, cgroup or folder of it is left"

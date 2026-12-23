@@ -110,7 +110,8 @@ jobs:
         run: cargo build --locked --release -p ng-edge
       - run: sudo env "PATH=$PATH" "EDGE=$CARGO_TARGET_DIR/release/ng-edge" rewrite/scripts/edge.sh
 
-  # The platform on a real machine, as root: scripts/node/skeleton.sh on both architectures.
+  # The platform on a real machine, as root, on both architectures: the skeleton, and the sandbox's
+  # attempts from inside, limits and life. The twenty public images and the figures are runs by hand.
   node:
     strategy:
       fail-fast: false
@@ -121,7 +122,7 @@ jobs:
           - os: ubuntu-24.04-arm
             gvisor: a4b84d18a5908a9aecf9fc4267d0832d8232a7cb199bd0b29a71c7f08aace9935a2fc98f543b29ac1479524a59a2837ba5e1716d2cf81cf1d0714cb83d07c617
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/../rewrite-target
       CARGO_INCREMENTAL: "0"
@@ -136,7 +137,7 @@ jobs:
         with:
           workspaces: "rewrite -> ../../rewrite-target"
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: What the script needs on the machine
+      - name: What the scripts need on the machine
         run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends busybox-static erofs-utils nftables jq file
       - name: gVisor, the release PLAN.md pins
         env:
@@ -149,9 +150,20 @@ jobs:
       - name: The programs, ng-super linked statically against musl
         working-directory: rewrite
         run: |
-          cargo build --locked --release -p ng-server -p ng-agent -p ng-fakenode
+          cargo build --locked --release -p ng-server -p ng-agent -p ng-fakenode -p ng-fetch -p ng-edge
           MUSL="$(uname -m)-unknown-linux-musl"
           rustup target add "$MUSL"
           cargo build --locked --release --target "$MUSL" -p ng-super
           cp "$CARGO_TARGET_DIR/$MUSL/release/ng-super" "$CARGO_TARGET_DIR/release/"
-      - run: uname -r && sudo rewrite/scripts/node/skeleton.sh "$CARGO_TARGET_DIR/release"
+          mkdir "$RUNNER_TEMP/bin"
+          for p in ngd ng-agent ng-super ng-fakenode ng-fetch ng-edge; do cp "$CARGO_TARGET_DIR/release/$p" "$RUNNER_TEMP/bin/"; done
+      # After the agent is copied: built together, it would get what only the example needs.
+      - name: The control plane that the sandbox's scripts play
+        working-directory: rewrite
+        run: |
+          cargo build --locked --release --example ng-standin -p ng-agent
+          cp "$CARGO_TARGET_DIR/release/examples/ng-standin" "$RUNNER_TEMP/bin/"
+      - run: uname -r && sudo rewrite/scripts/node/skeleton.sh "$RUNNER_TEMP/bin"
+      - run: sudo rewrite/scripts/node/isolate.sh "$RUNNER_TEMP/bin"
+      - run: sudo rewrite/scripts/node/limits.sh "$RUNNER_TEMP/bin"
+      - run: sudo rewrite/scripts/node/life.sh "$RUNNER_TEMP/bin"

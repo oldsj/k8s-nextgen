@@ -5,8 +5,8 @@
 //! a command or a user name (ADR 0032).
 
 use crate::frame::{MAX_FRAME, frames};
-use crate::bounded::Host;
-use crate::v1::{Arch, Certificate, Fault, Gateway, GatewayState, Image, ItemId, LiveSignIn, Route, SignIn, User, Variable};
+use crate::bounded::{Host, UpTo};
+use crate::v1::{Arch, Certificate, Fault, Gateway, GatewayState, Image, ItemId, LiveSignIn, MAX_USER, Route, SignIn, User, Variable};
 use crate::wire;
 use ng_model::{Hash, Id};
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -134,8 +134,12 @@ wire! {
         pub command: Vec<String>,
         pub env: Vec<Variable>,
         pub user: User,
+        /// The groups that user is in beside its own.
+        pub groups: Vec<UpTo<MAX_USER>>,
         /// The folder inside the image it starts in.
         pub folder: String,
+        /// The number of the signal that asks it to end.
+        pub stop_signal: u8,
         /// Whether the image's `/tmp` is empty or not there: the instance then gets one in
         /// memory, with a size. Another is left as the image has it.
         pub tmp_is_empty: bool,

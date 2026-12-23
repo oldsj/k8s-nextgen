@@ -13,21 +13,37 @@
 //!
 //! A record that this release cannot read says of nothing how it may run, so the execution is
 //! ended and its folder removed: none is left with nobody watching it.
+//!
+//! What a gVisor process can write, were it taken, is on the execution's own filesystem, mounted at
+//! `f` in its folder: the overlay's file, `runsc`'s log and no more. Only root makes names there. All
+//! else in the folder is written and read by root alone. So of what root opens once the application
+//! runs, one file is within its reach, `f/hosts`, and that is opened beneath the folder and
+//! through no symbolic link.
+//!
+//! A secret's value is never on a disk. It is in [`Dirs::private`], a filesystem in memory that is
+//! never swapped: the spec, which names the variables, for as long as `runsc` reads it; `runsc`'s own
+//! state, which repeats the spec; and the files of secrets.
 #![forbid(unsafe_code)]
 
+pub mod group;
+mod output;
 mod place;
 mod spec;
 
-use ng_nodeproto::v1::{ExecId, Exit, Fault, Instance, OutputFrom, Reason, Tool, User, Variable};
+use ng_model::Id;
+use ng_nodeproto::bounded::{Secret, UpTo};
+use ng_nodeproto::v1::{ExecId, Exit, Fault, Instance, MAX_USER, OutputFrom, Reason, SecretField, Tool, User, Variable};
 use place::{Life, Over, Place};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use std::fs;
-use std::io::Read;
+use std::collections::BTreeSet;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::num::NonZeroU32;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt, chown};
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt, PermissionsExt, chown, fchown};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// How long a start may take before it is given up.
 const START_WITHIN: Duration = Duration::from_secs(60);
@@ -36,16 +52,32 @@ const KILL_WITHIN: Duration = Duration::from_secs(5);
 /// The part of an execution's own filesystem past its overlay: an eighth, so that the
 /// application meets gVisor's limit first.
 const BESIDE_OVERLAY: u64 = 8;
+/// The least such a filesystem has beside the overlay and the declared files: what ext4 keeps for
+/// itself on a small one.
+const LEAST_BESIDE: u64 = 2 << 20;
+/// A block of it: what a small file takes.
+const BLOCK: u64 = 4096;
+/// The most that all secrets and `runsc`'s states on a node may take of its memory.
+const PRIVATE: &str = "256m";
 
 /// Where this node keeps things. The same folders in every call.
 #[derive(Clone, Debug)]
 pub struct Dirs {
     /// Kept over a restart: records, output, overlays.
     pub state: PathBuf,
-    /// Gone at a restart: sockets, and files that hold secrets.
+    /// Gone at a restart: sockets, and [`Dirs::private`].
     pub run: PathBuf,
     /// The bundle's programs, `runsc` and `ng-super` among them.
     pub programs: PathBuf,
+}
+
+impl Dirs {
+    /// The only place for a secret's value: memory that is never swapped, which only root enters.
+    /// [`make_folders`] mounts it. The name is short, since the path of `runsc`'s socket below it
+    /// has to fit in 107 bytes.
+    pub fn private(&self) -> PathBuf {
+        self.run.join("s")
+    }
 }
 
 /// Everything one execution is started with. The image's own command, environment and user have
@@ -61,17 +93,25 @@ pub struct Execution {
     pub manifest: Option<ng_model::Hash>,
     pub argv: Vec<String>,
     pub env: Vec<Variable>,
+    /// Variables whose values are secrets, by the variables' names.
+    pub secret_env: Vec<SecretField>,
     /// The folder inside it starts in.
     pub folder: String,
     /// As the application sees it. Past the range's end only where no mount is a volume or a
     /// secret's file: `start` answers `UserRange` otherwise.
     pub user: User,
+    /// Other groups it is in.
+    pub groups: Vec<UpTo<MAX_USER>>,
+    /// The signal that asks it to end.
+    pub stop_signal: u8,
     pub range: UserRange,
     pub limits: Limits,
     pub mounts: Vec<Mount>,
-    /// The text of its `/etc/hosts`. Every execution has one: with no mount at all that goes
-    /// through gVisor's gofer, a start fails (rule 4).
+    /// The text of its `/etc/hosts`, which [`set_hosts`] changes. Every execution has one: with no
+    /// mount at all that goes through gVisor's gofer, a start fails (rule 4).
     pub hosts: String,
+    /// The text of its `/etc/resolv.conf`.
+    pub resolver: String,
     /// Its network namespace, made by `ng-nodenet`.
     pub netns: PathBuf,
 }
@@ -127,12 +167,33 @@ pub enum Mount {
     /// A volume `ng-volume` has mounted. The only one gVisor's kernel opens itself, with the
     /// range's users mapped, so the numbers on the disk are the image's own.
     Volume { from: PathBuf, to: String, read_only: bool },
-    /// A declared file or a secret's. It belongs to a user of the range, and no one inside can
-    /// write it.
-    File { from: PathBuf, to: String },
+    /// A declared file: the execution gets a copy of `from`. No one inside can write it. One whose
+    /// owner is past the range belongs to root inside, and what its owner might do, everyone may: it
+    /// is no secret.
+    File { from: PathBuf, to: String, owner: User, mode: u32 },
+    /// A secret, kept in memory. No one inside can write it.
+    Secret { what: Sealed, to: String, owner: User, mode: u32 },
     /// An empty folder in memory, counted in the instance's: a scratch folder, or `/tmp` where the
     /// image's is empty. It always has a size, since without one a full folder ends the instance.
     Memory { to: String, most: u64, owner: User, mode: u16 },
+}
+
+impl Mount {
+    /// Where it is inside.
+    pub fn to(&self) -> &str {
+        match self {
+            Mount::Volume { to, .. } | Mount::File { to, .. } | Mount::Secret { to, .. } | Mount::Memory { to, .. } => to,
+        }
+    }
+}
+
+/// What of a secret is shown at one path.
+#[derive(Clone, Debug)]
+pub enum Sealed {
+    /// One field, as a file.
+    Field(Secret<0, 65536>),
+    /// All of them, as a folder with a file for each.
+    Whole(Vec<SecretField>),
 }
 
 /// An execution whose supervisor runs.
@@ -169,8 +230,12 @@ pub struct Found {
     pub range: UserRange,
     /// The hash of the image it was started from, as `start` was given it.
     pub image: Option<ng_model::Hash>,
+    /// The signal that asks it to end.
+    pub stop_signal: u8,
     /// Whether [`note_ready`] was called for it.
     pub was_ready: bool,
+    /// Whether [`note_let_go`] was called for it.
+    pub let_go: bool,
     /// None: it has ended, and [`ended`] says how.
     pub running: Option<Started>,
 }
@@ -184,9 +249,9 @@ fn failed(what: &str, e: &dyn std::fmt::Display) -> Fault {
     Fault::internal(&format!("{what}: {e}"))
 }
 
-/// Runs a tool to its end. What it said goes with a failure.
-fn run(tool: Tool, command: &mut Command) -> Result<(), Fault> {
-    let out = command.stdin(Stdio::null()).output().map_err(|e| failed(&format!("{:?}", command.get_program()), &e))?;
+/// Runs a tool to its end. What it said goes with a failure. It reads nothing: its input is the lock.
+fn run(tool: Tool, command: &mut Command, lock: &File) -> Result<(), Fault> {
+    let out = lock.try_clone().and_then(|l| command.stdin(l).output()).map_err(|e| failed(&format!("{:?}", command.get_program()), &e))?;
     if out.status.success() {
         return Ok(());
     }
@@ -199,7 +264,11 @@ fn tool_failed(tool: Tool, exit: i32, said: &str) -> Fault {
 }
 
 /// Starts it, or finds it started. A failure leaves nothing: the next try is another execution.
-pub fn start(e: &Execution, d: &Dirs) -> Result<Started, Fault> {
+///
+/// `lock` is the agent's. Every tool that changes the machine holds it as long as it runs, and an
+/// agent that starts waits for it: so none of an agent that was killed acts beside the next one.
+/// What an execution starts for itself, and `runsc kill`, hold it not: they act on nothing else.
+pub fn start(e: &Execution, d: &Dirs, lock: &File) -> Result<Started, Fault> {
     let at = Place::of(e.id, d);
     if at.folder.exists() {
         return match at.life().map_err(|e| failed("finding an execution", &e))? {
@@ -207,47 +276,115 @@ pub fn start(e: &Execution, d: &Dirs) -> Result<Started, Fault> {
             Life::Over(_) => Err(Fault::internal("this execution was started, and has ended")),
         };
     }
-    if e.user.uid.get() >= UserRange::SIZE && e.mounts.iter().any(|m| matches!(m, Mount::Volume { .. })) {
-        return Err(Fault { reason: Reason::UserRange { uid: e.user.uid.get() }, detail: None });
-    }
+    possible(e)?;
     at.make(e).map_err(|e| failed("making an execution's folder", &e))?;
-    let started = prepare(e, &at).and_then(|()| supervise(&at));
+    let started = prepare(e, &at, lock).and_then(|()| supervise(&at));
     if started.is_err() {
         at.clean().and_then(|()| at.remove()).map_err(|e| failed("removing what a start left", &e))?;
     }
     started
 }
 
-/// Everything the supervisor finds in place: the execution's own filesystem, its spec, its
-/// cgroups with their limits.
-fn prepare(e: &Execution, at: &Place) -> Result<(), Fault> {
-    let disk = at.folder.join("disk");
-    let size = e.limits.overlay + e.limits.overlay / BESIDE_OVERLAY;
-    reserve(&disk, size)?;
-    run(Tool::MkfsExt4, Command::new("mkfs.ext4").args(["-q", "-F", "-m0", "-O", "^has_journal"]).arg(&disk))?;
-    let io = |what: &'static str| move |e: std::io::Error| failed(what, &e);
-    fs::create_dir(at.own()).map_err(io("its filesystem's folder"))?;
-    run(Tool::Mount, Command::new("mount").args(["-o", "loop,nosuid,nodev"]).arg(&disk).arg(at.own()))?;
-    fs::create_dir(at.root()).map_err(io("its root folder"))?;
+/// Whether what is asked for can be put in place at all.
+fn possible(e: &Execution) -> Result<(), Fault> {
+    for m in &e.mounts {
+        let (to, owner) = match m {
+            Mount::Volume { .. } => (m.to(), Some(e.user)),
+            Mount::Secret { owner, .. } => (m.to(), Some(*owner)),
+            Mount::File { .. } | Mount::Memory { .. } => (m.to(), None),
+        };
+        if let Some(past) = owner.and_then(|o| [o.uid.get(), o.gid.get()].into_iter().find(|n| *n >= UserRange::SIZE)) {
+            return Err(Fault { reason: Reason::UserRange { uid: past }, detail: None });
+        }
+        // `runsc` makes these paths as root, below a folder of the execution's own.
+        let plain = |part: &str| !part.is_empty() && part != "." && part != "..";
+        if !to.strip_prefix('/').is_some_and(|rest| rest.split('/').all(plain)) || to.contains('\0') {
+            return Err(Fault::internal(&format!("{to:?} is no path that something can be put at")));
+        }
+    }
+    for v in &e.secret_env {
+        if v.name.is_empty() || v.name.contains(['=', '\0']) || text(&v.value).is_none() {
+            return Err(Fault::internal(&format!("a secret's value cannot be the variable {:?}: it is no text, or has a zero byte", v.name)));
+        }
+    }
+    Ok(())
+}
 
-    fs::write(at.hosts(), &e.hosts).map_err(io("its /etc/hosts"))?;
-    let files = e.mounts.iter().filter_map(|m| match m {
-        Mount::File { from, .. } => Some(from.clone()),
-        Mount::Volume { .. } | Mount::Memory { .. } => None,
-    });
-    for file in files.chain([at.hosts()]) {
-        // It belongs to its own root: one of the node's root would be no one's inside.
-        chown(file, Some(e.range.start()), Some(e.range.start())).map_err(io("the owner of a file for it"))?;
+/// A secret's value as a variable can hold it.
+fn text<const N: usize>(value: &Secret<0, N>) -> Option<&str> {
+    std::str::from_utf8(value.expose()).ok().filter(|t| !t.contains('\0'))
+}
+
+/// The room a file takes on the execution's own filesystem.
+fn room(file: &Path) -> std::io::Result<u64> {
+    Ok((fs::metadata(file)?.len() / BLOCK + 2) * BLOCK)
+}
+
+/// Everything the supervisor finds in place: the execution's own filesystem, its files, its spec,
+/// its cgroups with their limits.
+fn prepare(e: &Execution, at: &Place, lock: &File) -> Result<(), Fault> {
+    let io = |what: &'static str| move |e: std::io::Error| failed(what, &e);
+    let disk = at.folder.join("disk");
+    let files = e.mounts.iter().filter_map(|m| if let Mount::File { from, .. } = m { Some(room(from)) } else { None });
+    let files: u64 = files.sum::<std::io::Result<_>>().map_err(io("a declared file"))?;
+    let beside = (e.limits.overlay / BESIDE_OVERLAY).max(LEAST_BESIDE);
+    reserve(&disk, e.limits.overlay + beside + files)?;
+    // `nodiscard`: it would give the blocks just taken back to the node's disk.
+    run(Tool::MkfsExt4, Command::new("mkfs.ext4").args(["-q", "-F", "-m0", "-E", "nodiscard", "-O", "^has_journal"]).arg(&disk), lock)?;
+    fs::create_dir(at.own()).map_err(io("its filesystem's folder"))?;
+    run(Tool::Mount, Command::new("mount").args(["-o", "loop,nosuid,nodev"]).arg(&disk).arg(at.own()), lock)?;
+    fs::create_dir(at.root()).and_then(|()| fs::create_dir(at.files())).map_err(io("its folders"))?;
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(&at.bundle).map_err(io("its folder in memory"))?;
+
+    let root = e.range.start();
+    // Each belongs to a number of the range (rule 9): one of the node's root is no one's inside.
+    for (to, text) in [(at.hosts(), &e.hosts), (at.resolver(), &e.resolver), (at.hostname(), &format!("{}\n", at.host()))] {
+        put(&to, text.as_bytes(), (root, root), 0o644).map_err(io("a file of its network"))?;
+    }
+    let mine = |owner: User| (root + owner.uid.get(), root + owner.gid.get());
+    for (n, m) in e.mounts.iter().enumerate() {
+        match m {
+            Mount::Volume { .. } | Mount::Memory { .. } => {}
+            Mount::File { from, owner, mode, .. } => {
+                let past = owner.uid.get() >= UserRange::SIZE || owner.gid.get() >= UserRange::SIZE;
+                let (owner, mode) = if past { ((root, root), mode | mode >> 6) } else { (mine(*owner), *mode) };
+                fs::read(from).and_then(|bytes| put(&at.file(n), &bytes, owner, mode)).map_err(io("a declared file"))?;
+            }
+            Mount::Secret { what: Sealed::Field(value), owner, mode, .. } => {
+                put(&at.secret(n), value.expose(), mine(*owner), *mode).map_err(io("a secret's file"))?;
+            }
+            Mount::Secret { what: Sealed::Whole(fields), owner, mode, .. } => {
+                let (folder, (uid, gid)) = (at.secret(n), mine(*owner));
+                fs::create_dir(&folder).map_err(io("a secret's folder"))?;
+                for f in fields {
+                    if f.name.is_empty() || f.name == "." || f.name == ".." || f.name.contains(['/', '\0']) {
+                        return Err(Fault::internal(&format!("the field {:?} of a secret can be no file", f.name)));
+                    }
+                    put(&folder.join(&f.name), f.value.expose(), (uid, gid), *mode).map_err(io("a secret's file"))?;
+                }
+                // Who may read a file in it may enter it.
+                let enter = fs::Permissions::from_mode(mode | (mode & 0o444) >> 2);
+                chown(&folder, Some(uid), Some(gid)).and_then(|()| fs::set_permissions(&folder, enter)).map_err(io("a secret's folder"))?;
+            }
+        }
     }
     let spec = serde_json::to_vec(&spec::spec(e, at)).map_err(|e| failed("its spec", &e))?;
-    fs::write(at.folder.join("config.json"), spec).map_err(io("its spec"))?;
+    put(&at.bundle.join("config.json"), &spec, (0, 0), 0o400).map_err(io("its spec"))?;
     fs::DirBuilder::new().recursive(true).mode(0o700).create(&at.runsc_root).map_err(io("runsc's folder"))?;
     at.make_cgroups(&e.limits).map_err(io("its cgroup"))
 }
 
+/// Makes a file whole, and then its owner's.
+fn put(to: &Path, bytes: &[u8], (uid, gid): (u32, u32), mode: u32) -> std::io::Result<()> {
+    let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(to)?;
+    f.write_all(bytes)?;
+    fchown(&f, Some(uid), Some(gid))?;
+    f.set_permissions(fs::Permissions::from_mode(mode & 0o777))
+}
+
 /// A file whose blocks are taken now, so that the node's disk cannot run out beneath an instance.
 fn reserve(path: &Path, bytes: u64) -> Result<(), Fault> {
-    let made = fs::File::create_new(path)
+    let made = File::create_new(path)
         .and_then(|f| rustix::fs::fallocate(&f, rustix::fs::FallocateFlags::empty(), 0, bytes).map_err(Into::into));
     match made {
         Ok(()) => Ok(()),
@@ -261,14 +398,15 @@ fn reserve(path: &Path, bytes: u64) -> Result<(), Fault> {
 
 /// Starts the supervisor and waits until it says that the application runs.
 fn supervise(at: &Place) -> Result<Started, Fault> {
-    let log = fs::File::create(at.folder.join("super.log")).map_err(|e| failed("the supervisor's log", &e))?;
+    let log = File::create(at.folder.join("super.log")).map_err(|e| failed("the supervisor's log", &e))?;
     let mut child = Command::new(&at.supervisor)
         .arg(&at.folder)
         .arg(&at.name)
         .arg(&at.runsc)
         .arg(&at.runsc_root)
-        .arg(&at.cgroup)
-        .arg(&at.own_cgroup)
+        .arg(&at.bundle)
+        .arg(at.cgroup())
+        .arg(at.own_cgroup())
         // Nothing of the agent's environment, but where programs are.
         .env_clear()
         .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
@@ -285,16 +423,18 @@ fn supervise(at: &Place) -> Result<Started, Fault> {
     };
     let mut byte = [0; 1];
     if ready && matches!(says.read(&mut byte), Ok(1)) {
-        return Ok(Started { supervisor: child.id(), cgroup: at.cgroup.clone() });
+        return Ok(Started { supervisor: child.id(), cgroup: at.cgroup() });
     }
     if !ready {
-        at.kill_all();
         let _ = child.kill();
     }
     let _ = child.wait();
+    // Before it is judged whether the application ran: were the supervisor killed, its `runsc run`
+    // could go on and start it after that.
+    at.kill_left();
     match at.over().map_err(|e| failed("reading its end", &e))? {
         // The application may have run, so this is an end and not a start that failed.
-        Over::Ended(_) | Over::Lost { ran: true } => Ok(Started { supervisor: child.id(), cgroup: at.cgroup.clone() }),
+        Over::Ended(_) | Over::Lost { ran: true } => Ok(Started { supervisor: child.id(), cgroup: at.cgroup() }),
         Over::NotStarted { exit } => Err(tool_failed(Tool::Runsc, exit, &String::from_utf8_lossy(&at.last_output(4096)))),
         Over::Lost { ran: false } => {
             let said = fs::read_to_string(at.folder.join("super.log")).unwrap_or_default();
@@ -304,26 +444,23 @@ fn supervise(at: &Place) -> Result<Started, Fault> {
     }
 }
 
-/// Asks it to end, and ends it when `grace` has passed. Returns when nothing of it runs.
-pub fn stop(id: ExecId, grace: Duration, d: &Dirs) -> Result<(), Fault> {
+/// Asks it to end, by the signal of its image. False: there is nothing yet, or no longer, that can
+/// be asked.
+pub fn ask(id: ExecId, signal: u8, d: &Dirs) -> bool {
+    Place::of(id, d).signal(signal)
+}
+
+/// Ends it now. Returns when nothing of it runs.
+pub fn kill(id: ExecId, d: &Dirs) -> Result<(), Fault> {
+    const KILL: u8 = 9;
     let at = Place::of(id, d);
     let supervisor = match at.life() {
         Ok(Life::Supervised(started)) => started.supervisor,
         Ok(Life::Over(_)) => return Ok(()),
         Err(e) => return Err(failed("finding an execution", &e)),
     };
-    let until = Instant::now() + grace;
-    // One that is being started cannot be asked yet.
-    while !at.signal("TERM") && Instant::now() < until {
-        if at.gone_within(supervisor, Duration::from_millis(20)) {
-            return Ok(());
-        }
-    }
-    if at.gone_within(supervisor, until.saturating_duration_since(Instant::now())) {
-        return Ok(());
-    }
     // Through gVisor first: its kernel then ends on its own, with the status of a killed process.
-    if at.signal("KILL") && at.gone_within(supervisor, KILL_WITHIN) {
+    if at.signal(KILL) && at.gone_within(supervisor, KILL_WITHIN) {
         return Ok(());
     }
     at.kill_all();
@@ -353,6 +490,12 @@ pub fn ended(id: ExecId, d: &Dirs) -> Result<Option<EndRecord>, Fault> {
     Ok(Some(EndRecord { last_output: at.last_output(4096), not_kept: at.not_kept(), ..end }))
 }
 
+/// Takes the status of a supervisor that has ended, by the descriptor of its process: until then the
+/// kernel keeps the process.
+pub fn reap(supervisor: &OwnedFd) {
+    place::reap(supervisor);
+}
+
 /// Its cgroup's memory, for a report: used now, the peak, and how many processes were ended for it.
 pub fn memory(id: ExecId, d: &Dirs) -> (u64, u64, u32) {
     Place::of(id, d).memory()
@@ -368,34 +511,54 @@ pub fn note_not_kept(id: ExecId, count: u32, d: &Dirs) -> Result<(), Fault> {
     fs::write(Place::of(id, d).folder.join("not-kept"), count.to_string()).map_err(|e| failed("noting lost ends", &e))
 }
 
-/// Deletes the record of an execution, once `ng_nodeproto::v1::record_may_go` says so, and its
-/// output with it. (B5 keeps the output of an instance's last three ended generations, ADR 0028.)
-pub fn forget(id: ExecId, d: &Dirs) -> Result<(), Fault> {
+/// Notes that the control plane asks no longer for this generation of its instance, before it is
+/// stopped for that. An agent that starts with no control plane then does not start it again.
+pub fn note_let_go(id: ExecId, d: &Dirs) -> Result<(), Fault> {
+    fs::write(Place::of(id, d).folder.join("let-go"), "").map_err(|e| failed("noting that it is not asked for", &e))
+}
+
+/// Deletes the record of an execution of this instance, once `ng_nodeproto::v1::record_may_go`
+/// says so. Its output stays, as that of one of the instance's last three ended generations
+/// (ADR 0028).
+pub fn forget(id: ExecId, instance: Id, generation: u64, d: &Dirs) -> Result<(), Fault> {
     let at = Place::of(id, d);
     if !at.folder.exists() {
         return Ok(());
     }
-    at.remove().map_err(|e| failed("removing a record", &e))
+    output::keep(&at, instance, generation, d).and_then(|()| at.remove()).map_err(|e| failed("removing a record", &e))
 }
 
-/// Puts another text in its `/etc/hosts`, in place, while it runs. Declared, not built.
-pub fn set_hosts(_id: ExecId, _text: &str, _d: &Dirs) -> Result<(), Fault> {
-    Err(Fault::not_built())
+/// Removes the output kept of every instance but these.
+pub fn keep_output_of(instances: &BTreeSet<Id>, d: &Dirs) -> Result<(), Fault> {
+    output::keep_of(instances, d).map_err(|e| failed("removing output", &e))
+}
+
+/// Puts another text in its `/etc/hosts` while it runs, in the same file: the application's is
+/// that file. For a moment a reader may find the end of the text before after the new one.
+pub fn set_hosts(id: ExecId, text: &str, d: &Dirs) -> Result<(), Fault> {
+    let write = || {
+        let f = Place::of(id, d).open_hosts()?;
+        f.write_all_at(text.as_bytes(), 0)?;
+        f.set_len(text.len() as u64)
+    };
+    write().map_err(|e| failed("its /etc/hosts", &e))
 }
 
 /// A part of what an execution wrote.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Output {
-    /// The position of the first byte here, counted from the execution's first.
+    /// The position of the first byte here, counted from the execution's first. One after the
+    /// position asked for: the bytes between are lost.
     pub from: u64,
     pub bytes: Vec<u8>,
     /// The execution has ended, and nothing comes after these.
     pub ended: bool,
 }
 
-/// At most this many bytes of what it wrote, from there on. Declared, not built.
-pub fn output(_id: ExecId, _from: OutputFrom, _most: u32, _d: &Dirs) -> Result<Output, Fault> {
-    Err(Fault::not_built())
+/// At most this many bytes of what it wrote, from there on: fewer where bytes were lost, or where
+/// there are no more yet.
+pub fn output(id: ExecId, from: OutputFrom, most: u32, d: &Dirs) -> Result<Output, Fault> {
+    output::read(id, from, most, d).map_err(|e| failed("its output", &e))
 }
 
 /// What [`found`] finds.
@@ -412,9 +575,10 @@ pub fn found(d: &Dirs) -> Result<Machine, Fault> {
     place::found(d).map_err(|e| failed("finding this machine's executions", &e))
 }
 
-/// Makes the folders that hold secrets and records, which only root enters.
+/// Makes the folders that hold secrets and records, which only root enters, and mounts the one in
+/// memory.
 pub fn make_folders(d: &Dirs) -> Result<(), Fault> {
-    for folder in [&d.state, &d.run, &d.state.join(place::EXECUTIONS)] {
+    for folder in [&d.state, &d.run, &d.private(), &d.state.join(place::EXECUTIONS), &d.state.join(output::KEPT)] {
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -422,7 +586,7 @@ pub fn make_folders(d: &Dirs) -> Result<(), Fault> {
             .and_then(|()| fs::set_permissions(folder, fs::Permissions::from_mode(0o700)))
             .map_err(|e| failed(&folder.display().to_string(), &e))?;
     }
-    Ok(())
+    place::mount_private(d).map_err(|e| failed("the filesystem for secrets", &e))
 }
 
 #[cfg(test)]

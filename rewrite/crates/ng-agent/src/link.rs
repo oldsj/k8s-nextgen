@@ -1,9 +1,11 @@
 //! The node's end of the link (ADR 0033): one thread that owns the connection, keeps the set and
 //! hands it to the workers. A lost connection changes nothing on the node.
 
+use crate::bulk::{Session, Wanted};
+use crate::edge::{Edge, served};
 use crate::facts;
 use crate::identity::{Identity, Network, sha256};
-use crate::node::Node;
+use crate::node::{Node, Stores};
 use crate::wake::Waker;
 use crate::worker::{self, Handle, Order};
 use ng_crypto::{ClientStream, ClientTls};
@@ -11,9 +13,9 @@ use ng_model::{Hash, Id};
 use ng_nodeproto::LINK;
 use ng_nodeproto::bounded::{AtMost, Bytes};
 use ng_nodeproto::frame::{Decoder, Frame, MAX_FRAME, decode, encode};
-use ng_nodeproto::v1::{Hello, HelloBody, Item, ItemId, Opening, PROTOCOL, Refusal, Report, SessionNo, ToControl, ToNode, record_may_go, set_transcript, transcript};
+use ng_nodeproto::v1::{At, Hello, HelloBody, Image, Item, ItemId, Opening, PROTOCOL, Refusal, Report, SessionNo, ToControl, ToNode, record_may_go, set_transcript, transcript};
 use rustix::event::PollFlags;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
@@ -53,17 +55,31 @@ struct Coming {
 pub struct Link {
     identity: Identity,
     node: Arc<Node>,
+    stores: Arc<Stores>,
+    edge: Edge,
     waker: Waker,
     run: Id,
     boot: Id,
     workers: BTreeMap<Id, Handle>,
     /// The last set that was whole, with each item's hash. None: none since the agent started.
     set: Option<(u64, Set, BTreeMap<ItemId, Hash>)>,
+    /// Whether output is kept of an instance that is not here any more.
+    output_left: bool,
 }
 
 impl Link {
-    pub fn new(identity: Identity, node: Arc<Node>, waker: Waker, run: Id, boot: Id, workers: BTreeMap<Id, Handle>) -> Link {
-        Link { identity, node, waker, run, boot, workers, set: None }
+    #[expect(clippy::too_many_arguments, reason = "each is one part of the node, and it is called once")]
+    pub fn new(
+        identity: Identity,
+        node: Arc<Node>,
+        stores: Arc<Stores>,
+        edge: Edge,
+        waker: Waker,
+        run: Id,
+        boot: Id,
+        workers: BTreeMap<Id, Handle>,
+    ) -> Link {
+        Link { identity, node, stores, edge, waker, run, boot, workers, set: None, output_left: true }
     }
 
     /// Has a session for as long as this machine is a node. Returns the refusal that ends that,
@@ -71,7 +87,7 @@ impl Link {
     pub fn run(mut self) -> Result<Refusal, String> {
         let until = Instant::now() + LOOK_WITHIN;
         while !self.node.all_looked() && Instant::now() < until {
-            self.waker.wait(None, Some(until))?;
+            self.waker.wait(&[], Some(until))?;
         }
         let mut pause = AGAIN_FIRST;
         loop {
@@ -90,15 +106,17 @@ impl Link {
                     self.act(Set::new());
                     while !self.node.is_empty() {
                         self.forget();
-                        self.waker.wait(None, Some(Instant::now() + Duration::from_secs(1)))?;
+                        self.waker.wait(&[], Some(Instant::now() + Duration::from_secs(1)))?;
                     }
+                    // Nothing else of ours may stay either.
+                    self.edge.end().and_then(|()| self.stores.images.end()).map_err(|e| format!("ending the gateway and the fetchers: {e}"))?;
                     return Ok(refusal);
                 }
             };
             eprintln!("ng-agent: no session: {why}; the next try in {} ms", after.as_millis());
             let next = Instant::now() + after;
             while Instant::now() < next {
-                self.waker.wait(None, Some(next))?;
+                self.waker.wait(&[], Some(next))?;
                 self.forget();
             }
         }
@@ -111,7 +129,13 @@ impl Link {
             Err(over) => return over,
         };
         eprintln!("ng-agent: session {session}");
-        match self.talk(&mut wire, session, expires) {
+        self.node.in_session(true);
+        let over = self.talk(&mut wire, session, expires);
+        self.stores.bulk.session(None);
+        self.node.in_session(false);
+        // Each of them counts from now when it may start again itself what ends.
+        self.workers.values().for_each(Handle::wake);
+        match over {
             Ok(refusal) => refused(refusal),
             Err(why) => Over::Lost { why, most: None },
         }
@@ -147,6 +171,8 @@ impl Link {
         self.identity.welcomed(network).map_err(lost)?;
         self.node.set_network(network).map_err(|e| lost(format!("the node's network: {e:?}")))?;
         stream.socket().set_nonblocking(true).map_err(|e| lost(e.to_string()))?;
+        let bulk = Session { server: self.identity.server().to_owned(), pins: self.identity.pins.clone(), no: welcome.session, key: welcome.bulk_key };
+        self.stores.bulk.session(Some(bulk));
         Ok((Wire { stream, decoder, out: Vec::new() }, welcome.session, Duration::from_millis(welcome.expires_ms.get().into())))
     }
 
@@ -183,14 +209,15 @@ impl Link {
             if due.is_some_and(|at| at <= now) {
                 let applied = self.applied();
                 seq += 1;
+                let (gateways, signed_out) = self.node.gateways();
                 let report = Report {
                     session,
                     seq,
                     applied,
                     executions: self.node.states(),
                     volumes: Vec::new(),
-                    gateways: Vec::new(),
-                    signed_out: Vec::new(),
+                    gateways,
+                    signed_out,
                     facts: None,
                 };
                 wire.queue(&ToControl::Report(report))?;
@@ -224,8 +251,7 @@ impl Link {
                         self.act(c.items.clone());
                         self.set = Some((version, c.items, c.hashes));
                     }
-                    // B5 opens the bulk connection for it.
-                    ToNode::OutputWanted { .. } => {}
+                    ToNode::OutputWanted { ask, exec, from, most } => self.stores.bulk.output(Wanted { ask, exec, from, most: most.get() }),
                 }
             }
             self.forget();
@@ -237,7 +263,7 @@ impl Link {
             }
             let next = self.report_at(reported).map_or(expiry, |at| expiry.min(at));
             let watch = if wire.waits() { PollFlags::IN | PollFlags::OUT } else { PollFlags::IN };
-            self.waker.wait(Some((wire.stream.socket(), watch)), Some(next))?;
+            self.waker.wait(&[(wire.stream.socket(), watch)], Some(next))?;
         }
     }
 
@@ -266,11 +292,12 @@ impl Link {
     fn act(&mut self, set: Set) {
         let wanted = set.values().filter_map(|item| if let Item::Instance(i) = item { Some((i.id, i.generation)) } else { None });
         self.node.asks(wanted.collect());
+        self.give(&set);
         for item in set.values() {
             match item {
                 Item::Instance(i) => {
                     if !self.workers.contains_key(&i.id) {
-                        match worker::start(i.id, Arc::clone(&self.node), Vec::new()) {
+                        match worker::start(i.id, Arc::clone(&self.node), Arc::clone(&self.stores), Vec::new()) {
                             Ok(w) => {
                                 self.workers.insert(i.id, w);
                             }
@@ -282,8 +309,10 @@ impl Link {
                     }
                     self.workers[&i.id].tell(Order::Want(Some(Arc::new(i.clone()))));
                 }
+                // `give` has these.
+                Item::SecretVersion(_) | Item::Gateway(_) | Item::Route(_) | Item::Certificate(_) | Item::SignIn(_) | Item::LiveSignIn(_) => {}
                 // The slices that build them bring their workers.
-                Item::Call(_) | Item::Volume(_) | Item::SecretVersion(_) | Item::Gateway(_) | Item::Route(_) | Item::Certificate(_) | Item::SignIn(_) | Item::LiveSignIn(_) => {}
+                Item::Call(_) | Item::Volume(_) => {}
             }
         }
         for (id, worker) in &self.workers {
@@ -291,6 +320,25 @@ impl Link {
                 worker.tell(Order::Want(None));
             }
         }
+    }
+
+    /// Hands on what is not an instance, and what the stores keep for the instances, before any
+    /// worker acts on the set.
+    fn give(&mut self, set: &Set) {
+        let secrets = set.values().filter_map(|item| if let Item::SecretVersion(s) = item { Some(s) } else { None });
+        if let Err(e) = self.stores.secrets.set(secrets) {
+            eprintln!("ng-agent: the secrets: {e}");
+        }
+        let instances = || set.values().filter_map(|item| if let Item::Instance(i) = item { Some(i) } else { None });
+        self.stores.images.name(instances().filter_map(|i| match &i.image {
+            Image::Oci { at: At::Digest(d), .. } => Some(*d),
+            Image::Oci { at: At::Tag(_), .. } => None,
+        }).collect());
+        let files: BTreeSet<Hash> = instances().flat_map(|i| i.files.iter().map(|f| f.sha256)).collect();
+        if let Err(e) = self.stores.bulk.keep(&files) {
+            eprintln!("ng-agent: the declared files: {e}");
+        }
+        self.edge.want(set.values().filter_map(served).collect());
     }
 
     /// Lets the records go that may, and the workers that have nothing left.
@@ -311,6 +359,16 @@ impl Link {
         for id in done {
             if let Some(w) = self.workers.remove(&id) {
                 w.end();
+                self.output_left = true;
+            }
+        }
+        if self.output_left {
+            // What an instance wrote goes with it. The first time, that is of those that went while no
+            // agent was here.
+            let here = self.workers.keys().copied().collect();
+            match ng_sandbox::keep_output_of(&here, &self.node.dirs) {
+                Ok(()) => self.output_left = false,
+                Err(e) => eprintln!("ng-agent: {e:?}"),
             }
         }
     }

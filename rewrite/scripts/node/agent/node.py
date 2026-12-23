@@ -1,0 +1,298 @@
+"""One node under a control plane that a script plays: `ng-standin` and `ng-agent` on this machine,
+in folders of their own, and what `isolate.py`, `limits.py` and `images_run.py` ask of both.
+
+The machine must be no node: `Node` stops where it finds anything of one, and removes all it made.
+"""
+import atexit, collections, glob, hashlib, json, os, platform, shutil, signal, subprocess, sys, threading, time, urllib.request
+
+W = "/var/lib/nextgen-standin"
+STATE = W + "/state"
+RUN = "/run/nextgen-standin"
+PRIVATE = RUN + "/s"
+PROGRAMS = W + "/programs"
+SLICE = "/sys/fs/cgroup/nextgen.slice"
+MB = 1 << 20
+FIRST_USER = 1_000_000_000
+RANGE = 65_536
+
+
+def identity(name):
+    return hashlib.sha256(name.encode()).hexdigest()[:32]
+
+
+def run(*command, **how):
+    return subprocess.run([str(c) for c in command], capture_output=True, text=True, **how)
+
+
+def read(path):
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+class Checks:
+    """What a script found, one line each."""
+
+    def __init__(self, name):
+        self.name, self.failed = name, 0
+
+    def is_so(self, what, holds, seen=""):
+        print(f"  {'ok  ' if holds else 'FAIL'}  {what}" + ("" if holds or seen == "" else f": {seen}"), flush=True)
+        self.failed += not holds
+        return holds
+
+    def equal(self, what, got, want):
+        return self.is_so(what, got == want, f"{got!r} and not {want!r}")
+
+    def end(self):
+        print(f"{self.name} {'FAIL' if self.failed else 'PASS'}")
+        sys.exit(1 if self.failed else 0)
+
+
+def left():
+    """What is on this machine of a node of ours."""
+    found = [l for l in run("losetup", "-a").stdout.splitlines() if W in l]
+    found += [f"mount {l.split()[1]}" for l in open("/proc/self/mounts") if W in l or (RUN in l and l.split()[1] != PRIVATE)]
+    found += [f"cgroup {g}" for g in glob.glob(SLICE + "/*/")]
+    found += [f"namespace {n}" for n in glob.glob("/run/netns/ng-*")]
+    found += [f"link {n}" for n in glob.glob("/sys/class/net/ng[vp]*") + glob.glob("/sys/class/net/nextgen0")]
+    found += [f"rule {l}" for l in run("nft", "list", "tables").stdout.splitlines() if "nextgen" in l]
+    for folder in (STATE + "/x", PRIVATE + "/x", PRIVATE + "/b", PRIVATE + "/v", RUN + "/edge"):
+        found += [f"in {folder}: {n}" for n in (os.listdir(folder) if os.path.isdir(folder) else [])]
+    return found
+
+
+class Node:
+    def __init__(self, programs, runsc=None, images=None):
+        """`programs` holds ng-agent, ng-standin, ng-super and, for a script that needs them, ng-fetch,
+        ng-edge and mkfs.erofs. `images`: a folder to keep fetched images in between runs."""
+        if os.geteuid() != 0:
+            sys.exit("it needs root")
+        if os.path.exists(W) or os.path.exists(RUN) or left():
+            sys.exit(f"this machine has a node, or what is left of one: {W} {RUN} {left()}")
+        atexit.register(self.clean)
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+        os.makedirs(W, 0o711)
+        os.makedirs(RUN, 0o700)
+        for folder in (STATE, W + "/files"):
+            os.mkdir(folder, 0o700)
+        os.mkdir(PROGRAMS, 0o755)
+        if images:
+            os.makedirs(images, 0o700, exist_ok=True)
+            os.symlink(images, STATE + "/images")
+        else:
+            os.mkdir(STATE + "/images", 0o700)
+        for name in ("ng-super", "ng-fetch", "ng-edge", "mkfs.erofs"):
+            if os.path.exists(f"{programs}/{name}"):
+                shutil.copy(f"{programs}/{name}", PROGRAMS)
+        self.programs, self.agent, self.items = programs, None, {}
+        self.reports, self.ends, self.outputs, self.said = 0, [], {}, collections.Counter()
+        self.report = {"executions": [], "applied": None, "gateways": [], "signed_out": []}
+        self.changed = threading.Condition()
+        self.arguments = W + "/arguments"
+        # Every call of runsc, with its arguments and its environment: no secret may be in either.
+        runsc = runsc or "/usr/local/bin/runsc"
+        with open(PROGRAMS + "/runsc", "w") as f:
+            f.write(f'#!/bin/sh\n{{ echo "$@"; env; }} >>{self.arguments}\nexec {runsc} "$@"\n')
+        os.chmod(PROGRAMS + "/runsc", 0o755)
+        self.log = open(W + "/standin.log", "w")
+        self.standin = subprocess.Popen([programs + "/ng-standin", "127.0.0.1:27801", W + "/join", W + "/files"],
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, text=True)
+        threading.Thread(target=self._hear, daemon=True).start()
+        self.until("the stand-in does not listen", lambda: self.said["Listening"], 10)
+        self.start_agent()
+        self.until("the agent has no session", lambda: self.reports, 20)
+
+    # ---- The two programs. ----
+
+    def start_agent(self, tools=""):
+        """`tools`: a folder with programs it finds before the system's."""
+        log = open(W + "/agent.log", "a")
+        env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}") if tools else None
+        self.agent = subprocess.Popen([self.programs + "/ng-agent", "--state", STATE, "--run", RUN, "--programs", PROGRAMS, "--join", W + "/join"],
+                                      stdout=log, stderr=log, stdin=subprocess.DEVNULL, env=env)
+
+    def kill_agent(self):
+        self.agent.kill()
+        self.agent.wait()
+
+    def _hear(self):
+        for line in self.standin.stdout:
+            said = json.loads(line)
+            if isinstance(said, str):
+                said = {said: True}
+            (what, value), = said.items()
+            with self.changed:
+                self.said[what] += 1
+                if what == "Report":
+                    self.report, self.reports = value, self.reports + 1
+                elif what == "Ends":
+                    self.ends += value
+                elif what == "Output":
+                    self.outputs[value["ask"]] = value
+                self.changed.notify_all()
+
+    def _order(self, order):
+        self.standin.stdin.write(json.dumps(order) + "\n")
+        self.standin.stdin.flush()
+
+    def until(self, what, holds, seconds=30):
+        """Waits until it holds, and gives what it was."""
+        end = time.monotonic() + seconds
+        while True:
+            got = holds()
+            if got:
+                return got
+            if time.monotonic() > end:
+                print(f"--- {W}/agent.log\n" + "\n".join(read(W + "/agent.log").splitlines()[-25:]), file=sys.stderr)
+                sys.exit(f"after {seconds} s: {what}")
+            with self.changed:
+                self.changed.wait(0.02)
+
+    # ---- What the node should have. ----
+
+    def set(self):
+        """Sends the set as `items` has it."""
+        self._order({"Set": list(self.items.values())})
+
+    def sessions(self, may):
+        self._order({"Sessions": may})
+
+    def put(self, name, image, command=(), **more):
+        """An instance of this name, at another generation if there was one."""
+        i = identity(name)
+        before = self.items.get(name)
+        at = image if isinstance(image, dict) else {"Oci": {"repository": "example.test/image", "at": {"Digest": image}}}
+        instance = {
+            "id": i, "workload": i, "generation": before["Instance"]["generation"] + 1 if before else 1, "image": at,
+            "command": list(command), "env": [], "user": None, "ports": [], "memory": 128 * MB, "root_bytes": 64 * MB,
+            "scratch": [], "mounts": [], "files": [], "secrets": [], "outside": [],
+            "address": f"fd00:6e67:b5:0:{i[:4]}:{i[4:8]}:{i[8:12]}:{i[12:16]}", "isolation": "Sandbox", "lifecycle": "Service",
+            "stop_grace_ms": 1000,
+        } | more
+        instance["ports"] = [{"port": p, "ipv4": False} for p in instance["ports"]]
+        self.items[name] = {"Instance": instance}
+        return instance
+
+    def drop(self, *names):
+        for name in names:
+            self.items.pop(name, None)
+
+    def file(self, path, content, mode=0o644, owner=None, served=None):
+        """A declared file, as an instance names it. `served`: what the control plane sends for it."""
+        name = hashlib.sha256(content).hexdigest()
+        with open(f"{W}/files/{name}", "wb") as f:
+            f.write(content if served is None else served)
+        return {"path": path, "mode": mode, "owner": owner, "sha256": name, "bytes": len(content)}
+
+    # ---- What it says and what is on the machine. ----
+
+    def executions(self, name, phase=None):
+        i = identity(name)
+        phases = lambda e: e["phase"] if isinstance(e["phase"], str) else next(iter(e["phase"]))
+        return [e for e in self.report["executions"] if e["instance"] == i and (phase is None or phases(e) == phase)]
+
+    def ready(self, name):
+        """The execution of its newest generation, if that answers, or has started and has no port."""
+        want = self.items[name]["Instance"]["generation"]
+        for e in self.executions(name, "Running"):
+            if e["generation"] == want and "Ready" in e["phase"]["Running"]["readiness"]:
+                return e["id"]
+        return None
+
+    def ends_of(self, name):
+        return [e for e in self.ends if e["instance"] == identity(name)]
+
+    def failure(self, name):
+        for e in self.executions(name, "Failed"):
+            return e["phase"]["Failed"]
+        return None
+
+    def address(self, name):
+        return self.items[name]["Instance"]["address"]
+
+    def get(self, name, path="/", port=8080, seconds=3):
+        """What it answers, or None."""
+        try:
+            with urllib.request.urlopen(f"http://[{self.address(name)}]:{port}{path}", timeout=seconds) as r:
+                return r.read().decode()
+        except OSError:
+            return None
+
+    def output(self, execution, start="End", most=65536):
+        ask = len(self.outputs) + 1000
+        self._order({"Output": {"ask": ask, "exec": execution, "from": start, "most": most}})
+        got = self.until("no output came", lambda: self.outputs.get(ask), 10)
+        return got["from"], bytes.fromhex(got["hex"]), got["ended"]
+
+    def processes(self, execution):
+        return [int(p) for p in read(f"{SLICE}/i-{execution}/cgroup.procs").split()]
+
+    def image(self, folder, **config):
+        """Puts an image that is this folder on the node, as if it had been fetched. Its digest."""
+        name = f"{W}/new.erofs"
+        subprocess.run(["mkfs.erofs", "--quiet", "--all-root", name, folder], check=True, stdout=subprocess.DEVNULL)
+        with open(name, "rb") as f:
+            digest = hashlib.sha256(f.read()).hexdigest()
+        words = {"manifest": digest, "sha256": digest, "bytes": os.path.getsize(name), "config": {
+            "command": [], "env": [{"name": "PATH", "value": "/bin"}], "user": {"uid": 0, "gid": 0}, "groups": [], "folder": "/",
+            "stop_signal": 15, "tmp_is_empty": True} | config}
+        os.rename(name, f"{STATE}/images/{digest}.erofs")
+        with open(f"{STATE}/images/{digest}.json", "w") as f:
+            json.dump(words, f, separators=(",", ":"))
+        return digest
+
+    def clean(self):
+        for p in (self.agent, getattr(self, "standin", None)):
+            if p and p.poll() is None:
+                p.kill()
+                p.wait()
+        for g in glob.glob(SLICE + "/*/"):
+            try:
+                with open(g + "cgroup.kill", "w") as f:
+                    f.write("1")
+            except OSError:
+                pass
+        time.sleep(0.5)
+        for g in glob.glob(SLICE + "/*/"):
+            try:
+                os.rmdir(g)
+            except OSError as e:
+                print(f"left: {e}", file=sys.stderr)
+        for m in sorted((l.split()[1] for l in open("/proc/self/mounts") if W in l or RUN in l), reverse=True):
+            run("umount", m)
+        for n in glob.glob("/run/netns/ng-*"):
+            run("ip", "netns", "del", os.path.basename(n))
+        run("ip", "link", "del", "nextgen0")
+        run("nft", "delete", "table", "inet", "nextgen")
+        shutil.rmtree(RUN, ignore_errors=True)
+        shutil.rmtree(W, ignore_errors=True)
+        try:
+            os.rmdir(SLICE)
+        except OSError:
+            pass
+
+
+def busybox_image(node, folder=None, **config):
+    """An image of a static busybox, with whatever `folder` holds beside it."""
+    tree = W + "/tree"
+    shutil.rmtree(tree, ignore_errors=True)
+    if folder:
+        shutil.copytree(folder, tree, symlinks=True)
+    for f in ("bin", "www", "tmp", "etc", "data"):
+        os.makedirs(f"{tree}/{f}", exist_ok=True)
+    os.chmod(tree + "/tmp", 0o1777)
+    os.chmod(tree + "/data", 0o777)
+    shutil.copy(shutil.which("busybox"), tree + "/bin/busybox")
+    for applet in run(tree + "/bin/busybox", "--list").stdout.split():
+        if applet != "busybox":
+            os.symlink("busybox", f"{tree}/bin/{applet}")
+    with open(tree + "/www/index.html", "w") as f:
+        f.write("a page\n")
+    return node.image(tree, **config)
+
+
+def machine():
+    return f"{platform.machine()}, {os.cpu_count()} CPUs, {os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE') // MB} MiB, kernel {platform.release()}"

@@ -14,7 +14,7 @@ use ng_model::Id;
 use ng_nodeproto::bounded::{Detail, Prefix};
 use ng_nodeproto::v1::{ExecId, Fault, Reach, Reason, Tool};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroU16;
@@ -64,8 +64,21 @@ pub struct Attached {
     pub exec: ExecId,
     pub instance: Id,
     pub address: Ipv6Addr,
-    /// Whether what is sent to the address comes here. True for one of those that share it.
+    /// Whether what is sent to the address comes here. True for one of those that share it. That
+    /// holds for answers too: one that does not receive can reach nothing itself, so once instances
+    /// may call (B6), an answer has to go back over the link its question came from.
     pub receives: bool,
+}
+
+/// Where the node reaches one execution and no other of its instance, whether it receives or not:
+/// the address on its own link, and that link's number. gVisor makes that address from the link's
+/// hardware address, which [`apply`] makes from the execution's identity. An application that
+/// listens on one address of its own does not answer there.
+pub fn apart(exec: ExecId) -> io::Result<(Ipv6Addr, u32)> {
+    let index = fs::read_to_string(Path::new(LINKS).join(link(exec)).join("ifindex"))?;
+    let index = index.trim().parse().map_err(io::Error::other)?;
+    let [a, b, c, d, e] = own(exec);
+    Ok((Ipv6Addr::from([0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, a, b, 0xff, 0xfe, c, d, e]), index))
 }
 
 /// What was put in place.
@@ -116,14 +129,20 @@ fn link(exec: ExecId) -> String {
     format!("ngv{}", hex(&exec.0.0[10..]))
 }
 
+/// The end of its identity, which is random.
+fn own(exec: ExecId) -> [u8; 5] {
+    let [.., a, b, c, d, e] = exec.0.0;
+    [a, b, c, d, e]
+}
+
 fn failed(what: &str, e: &io::Error) -> Fault {
     Fault::internal(&format!("{what}: {e}"))
 }
 
-/// Gives a tool its orders on its standard input.
-fn run(tool: Tool, command: &mut Command, orders: &str) -> Result<(), Fault> {
+/// Gives a tool its orders on its standard input. Its output, which says nothing, is the lock.
+fn run(tool: Tool, command: &mut Command, orders: &str, lock: &File) -> Result<(), Fault> {
     let go = |command: &mut Command| {
-        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
+        let mut child = command.stdin(Stdio::piped()).stdout(lock.try_clone()?).stderr(Stdio::piped()).spawn()?;
         if let Some(mut to) = child.stdin.take() {
             // One that ends before it has read all says why.
             match to.write_all(orders.as_bytes()) {
@@ -142,7 +161,7 @@ fn run(tool: Tool, command: &mut Command, orders: &str) -> Result<(), Fault> {
 }
 
 /// `ip`'s orders, one a line, here or inside a namespace.
-fn ip(inside: Option<&str>, orders: &str) -> Result<(), Fault> {
+fn ip(inside: Option<&str>, orders: &str, lock: &File) -> Result<(), Fault> {
     if orders.is_empty() {
         return Ok(());
     }
@@ -150,7 +169,7 @@ fn ip(inside: Option<&str>, orders: &str) -> Result<(), Fault> {
     if let Some(namespace) = inside {
         command.args(["-n", namespace]);
     }
-    run(Tool::Ip, command.args(["-batch", "-"]), orders)
+    run(Tool::Ip, command.args(["-batch", "-"]), orders, lock)
 }
 
 /// The names in a folder that begin with `prefix`. A folder that is not there holds none.
@@ -171,10 +190,12 @@ fn names(folder: &str, prefix: &str) -> Result<BTreeSet<String>, Fault> {
 }
 
 /// Makes one execution's namespace and its link, which has its name when all of it is whole.
-fn make(a: &Attached, prefix: Prefix) -> Result<(), Fault> {
+fn make(a: &Attached, prefix: Prefix, lock: &File) -> Result<(), Fault> {
     let (ns, link) = (namespace(a.exec), link(a.exec));
     let part = format!("ngp{}", &link[3..]);
-    ip(None, &format!("netns add {ns}\nlink add {part} type veth peer name eth0 netns {ns}\n"))?;
+    let [b, c, d, e, f] = own(a.exec);
+    let hardware = format!("02:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}");
+    ip(None, &format!("netns add {ns}\nlink add {part} type veth peer name eth0 address {hardware} netns {ns}\n"), lock)?;
     let inside = format!(
         "link set lo up\n\
          link set eth0 up\n\
@@ -183,23 +204,27 @@ fn make(a: &Attached, prefix: Prefix) -> Result<(), Fault> {
          route add {prefix} via {GATEWAY} dev eth0\n",
         address = a.address,
     );
-    ip(Some(&ns), &inside)?;
-    ip(None, &format!("addr add {GATEWAY}/64 dev {part} nodad\nlink set {part} name {link}\n"))
+    ip(Some(&ns), &inside, lock)?;
+    ip(None, &format!("addr add {GATEWAY}/64 dev {part} nodad\nlink set {part} name {link}\n"), lock)
 }
 
-pub fn apply(want: &NetPlan) -> Result<NetState, Fault> {
-    // A tool that an agent killed a moment ago had started goes on without it, and may take away
-    // or make what this pass has just listed. Each pass begins with what is there, so it looks again.
+/// Makes the node's network what is wanted. `lock` is the agent's, which every tool holds as long as
+/// it runs: an agent that starts waits for it, so no tool of one before puts an older plan in place
+/// after this one, or takes away the rules.
+pub fn apply(want: &NetPlan, lock: &File) -> Result<NetState, Fault> {
+    // What a pass has listed can go beneath it: the kernel takes away the link of a namespace some
+    // time after the namespace, and a tool may run that holds no lock. Each pass begins with what
+    // is there, so it looks again.
     for _ in 1..PASSES {
-        match pass(want) {
+        match pass(want, lock) {
             Err(Fault { reason: Reason::Tool { .. }, .. }) => std::thread::sleep(BETWEEN),
             done => return done,
         }
     }
-    pass(want)
+    pass(want, lock)
 }
 
-fn pass(want: &NetPlan) -> Result<NetState, Fault> {
+fn pass(want: &NetPlan, lock: &File) -> Result<NetState, Fault> {
     let links = names(LINKS, "ngv")?;
     let spaces = names(NAMESPACES, "ng-")?;
     // Whole ones that are wanted stay as they are.
@@ -221,22 +246,22 @@ fn pass(want: &NetPlan) -> Result<NetState, Fault> {
         if has_address {
             orders += &format!("link del {NODE_LINK}\n");
         }
-        ip(None, &orders)?;
-        run(Tool::Nft, Command::new("nft").args(["-f", "-"]), NO_RULES)?;
+        ip(None, &orders, lock)?;
+        run(Tool::Nft, Command::new("nft").args(["-f", "-"]), NO_RULES, lock)?;
         return Ok(NetState { netns: BTreeMap::new() });
     }
 
     // The rules before the first link they are for.
-    run(Tool::Nft, Command::new("nft").args(["-f", "-"]), RULES)?;
+    run(Tool::Nft, Command::new("nft").args(["-f", "-"]), RULES, lock)?;
     if !has_address {
         orders += &format!("link add {NODE_LINK} type dummy\n");
     }
     orders += &format!("link set {NODE_LINK} up\naddr replace {}/128 dev {NODE_LINK} nodad\n", want.address);
-    ip(None, &orders)?;
+    ip(None, &orders, lock)?;
     let mut orders = String::new();
     for a in &want.executions {
         if !keep.contains(&a.exec) {
-            make(a, want.prefix)?;
+            make(a, want.prefix, lock)?;
         }
         let link = link(a.exec);
         orders += &format!("link set {link} up\n");
@@ -245,7 +270,7 @@ fn pass(want: &NetPlan) -> Result<NetState, Fault> {
             orders += &format!("route replace {}/128 dev {link} src {}\n", a.address, want.address);
         }
     }
-    ip(None, &orders)?;
+    ip(None, &orders, lock)?;
     let netns = want.executions.iter().map(|a| (a.exec, Path::new(NAMESPACES).join(namespace(a.exec)))).collect();
     Ok(NetState { netns })
 }

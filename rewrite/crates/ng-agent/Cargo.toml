@@ -16,9 +16,15 @@ ng-crypto.workspace = true
 ng-sandbox.workspace = true
 ng-nodenet.workspace = true
 ng-volume.workspace = true
-rustix = { workspace = true, features = ["event", "fs", "process", "system"] }
+rustix = { workspace = true, features = ["event", "fs", "net", "process", "system", "thread"] }
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+# examples/ng-standin.rs, a control plane for the scripts. Build it in a step of its own: together
+# with it, cargo gives the agent these crates' other features too.
+ng-crypto = { workspace = true, features = ["server"] }
+tokio.workspace = true
 
 [features]
 # B1's one break: what runs on the machine is not taken back when the agent starts, so the set

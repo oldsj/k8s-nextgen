@@ -242,6 +242,7 @@ pub struct Config {
     pub env: Vec<Variable>,
     pub user: String,
     pub folder: String,
+    pub stop_signal: u8,
 }
 
 #[derive(Deserialize)]
@@ -265,6 +266,24 @@ struct Settings {
     entrypoint: Option<Vec<String>>,
     cmd: Option<Vec<String>>,
     working_dir: Option<String>,
+    stop_signal: Option<String>,
+}
+
+/// The signal of a name, with or without its `SIG`, or of a number, as Linux has them on both
+/// processors. What is none of them is `SIGTERM`, as for Docker.
+fn signal(text: &str) -> u8 {
+    const NAMES: [&str; 31] = [
+        "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV", "USR2",
+        "PIPE", "ALRM", "TERM", "STKFLT", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG",
+        "XCPU", "XFSZ", "VTALRM", "PROF", "WINCH", "IO", "PWR", "SYS",
+    ];
+    const FIRST_REAL: u8 = 34;
+    const LAST: u8 = 64;
+    let name = text.strip_prefix("SIG").unwrap_or(text);
+    let real = || name.strip_prefix("RTMIN+")?.parse::<u8>().ok()?.checked_add(FIRST_REAL);
+    let number = name.parse().ok().or_else(real).filter(|n| (1..=LAST).contains(n));
+    let named = || NAMES.iter().position(|n| *n == name).and_then(|n| u8::try_from(n + 1).ok());
+    number.or_else(named).unwrap_or(15)
 }
 
 pub fn config(bytes: &[u8], of: &Manifest, arch: Arch) -> Result<Config, Fault> {
@@ -323,6 +342,7 @@ pub fn config(bytes: &[u8], of: &Manifest, arch: Arch) -> Result<Config, Fault> 
             "/{}",
             set.working_dir.unwrap_or_default().trim_start_matches('/')
         ),
+        stop_signal: set.stop_signal.as_deref().map_or(15, signal),
     };
     let bytes = serde_json::to_vec(&(&config.command, &config.env, &config.user, &config.folder))
         .map_err(|_| refuse("its command and environment"))?
@@ -344,4 +364,27 @@ pub fn config(bytes: &[u8], of: &Manifest, arch: Arch) -> Result<Config, Fault> 
         ));
     }
     Ok(config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::signal;
+
+    #[test]
+    fn signals_by_name_and_by_number() {
+        for (text, want) in [
+            ("SIGQUIT", 3),
+            ("QUIT", 3),
+            ("SIGSYS", 31),
+            ("SIGRTMIN+3", 37),
+            ("9", 9),
+            ("", 15),
+            ("0", 15),
+            ("65", 15),
+            ("SIGRTMIN+31", 15),
+            ("SIGNONE", 15),
+        ] {
+            assert_eq!(signal(text), want, "{text:?}");
+        }
+    }
 }

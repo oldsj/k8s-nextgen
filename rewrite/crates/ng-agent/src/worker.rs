@@ -1,26 +1,36 @@
 //! One instance on this node: a thread that makes what runs what the set asks for. It alone starts
-//! and stops the instance's executions, one after another, so no two starts of an instance can
-//! cross.
+//! and stops the instance's executions, so no two starts of one generation can cross.
+//!
+//! **A new generation.** Its image and its files are fetched while the generation before goes on.
+//! Then the two run beside each other until the new one answers, where they can: both are services
+//! with a port, neither has a volume, which one instance alone may write, and the node has the
+//! memory for both now. Otherwise the one before stops first. One that never answers takes nothing
+//! from the one that does. A connection that is open at the moment the new one takes the address is cut:
+//! the rules that would keep it with the one before are B6's.
+//!
+//! **What ends** is started again as another generation, which the control plane decides. A node
+//! with no session for 30 s does it itself: the same generation, as a new execution, after the wait
+//! the control plane would have made (ADR 0033).
 
 use crate::identity::fresh;
-use crate::node::{Node, Now};
+use crate::images::{Hold, Ready};
+use crate::node::{Node, Now, Stores};
+use crate::secrets::owned;
 use crate::wake::Waker;
-use ng_model::Id;
+use ng_model::{Hash, Id};
 use ng_nodeproto::bounded::{Bytes, UpTo};
-use ng_nodeproto::local::Built;
-use ng_nodeproto::v1::{Answers, At, End, ExecId, Fault, Image, Instance, PortState, Reason, User};
+use ng_nodeproto::v1::{Answers, At, End, ExecId, Exit, Fault, Image, Instance, Lifecycle, PortState, Reason, Room, SecretField, User};
 use ng_sandbox::{Cpu, EndRecord, Execution, Found, Limits, Mount, UserRange};
 use rustix::event::PollFlags;
 use rustix::process::{Pid, PidfdFlags, pidfd_open};
-use std::fs;
-use std::net::{SocketAddr, TcpStream};
+use std::net::{SocketAddr, SocketAddrV6, TcpStream};
 use std::num::{NonZeroU16, NonZeroU32};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How long a port has to accept a connection.
 const ANSWER_WITHIN: Duration = Duration::from_secs(1);
@@ -32,11 +42,21 @@ const LOOK_WHEN_READY: Duration = Duration::from_secs(5);
 /// Between two tries of a start that failed: doubling from the first to the second.
 const AGAIN_FIRST: Duration = Duration::from_secs(1);
 const AGAIN_LAST: Duration = Duration::from_secs(60);
+/// Between two tries to ask one to end that is only being started.
+const ASK_EACH: Duration = Duration::from_millis(20);
+/// The waits after ends in a row, and how long one must have been ready to begin a new row: those of
+/// `ng_decide::instances`, which decides while there is a session. The agent does not link it.
+const BACKOFF_FIRST: Duration = Duration::from_secs(5);
+const BACKOFF_LAST: Duration = Duration::from_secs(300);
+const RESET_AFTER: Duration = Duration::from_secs(600);
 
 const PROCESSES: u32 = 1024;
 const WEIGHT: NonZeroU32 = NonZeroU32::new(100).expect("not zero");
 /// Of an instance's memory, the part a folder in memory may have.
 const FOLDER_PART: u64 = 4;
+/// The memory that stays free on the node when a second execution of an instance starts beside the
+/// first.
+const MEMORY_FREE: u64 = 128 << 20;
 /// The ends of one instance that a node keeps until they are stored.
 const ENDS_KEPT: usize = 20;
 
@@ -61,6 +81,11 @@ impl Handle {
         self.waker.wake();
     }
 
+    /// Has it look again at what holds for the whole node: whether there is a session.
+    pub fn wake(&self) {
+        self.waker.wake();
+    }
+
     /// Ends a worker that has nothing left to do.
     pub fn end(self) {
         let Handle { orders, waker, thread } = self;
@@ -70,12 +95,19 @@ impl Handle {
     }
 }
 
-/// The execution that runs.
+/// An execution that runs.
 struct Running {
     id: ExecId,
+    /// The instance as last told, at the generation this one was started for.
     asked: Arc<Instance>,
+    image: Option<Hash>,
+    /// Never read: that it is there keeps the image.
+    _hold: Option<Hold>,
+    stop_signal: u8,
     /// Readable once its supervisor has ended. None: it has.
     supervisor: Option<OwnedFd>,
+    /// Whether what is sent to the instance comes to it.
+    receives: bool,
     /// Whether the last look found every port answering.
     ready: bool,
     was_ready: bool,
@@ -83,38 +115,132 @@ struct Running {
     named: bool,
     look_at: Instant,
     pause: Duration,
+    ending: Option<Ending>,
 }
 
-enum State {
-    /// Nothing runs, and nothing was tried.
-    Idle,
-    Running(Box<Running>),
-    /// Its generation has ended here. It is not started again: the control plane decides that, by
-    /// asking for the next.
-    Ended { generation: u64 },
+/// It is to end.
+struct Ending {
+    since: Instant,
+    /// Its signal has been sent.
+    asked: bool,
+}
+
+/// An execution that has ended and has a record.
+struct Over {
+    id: ExecId,
+    generation: u64,
+    exit: Exit,
+    ended_at_ms: i64,
+    /// It was ready for so long that the ends before it count no more.
+    lasted: bool,
+}
+
+/// Something that an execution needs and that may still be on its way.
+enum Need<T> {
+    Waiting(Receiver<Result<T, Fault>>),
+    Here(T),
+}
+
+impl<T> Need<T> {
+    /// Whether it is here now.
+    fn is_here(&mut self) -> Result<bool, Fault> {
+        if let Need::Waiting(answer) = self {
+            match answer.try_recv() {
+                Ok(got) => *self = Need::Here(got?),
+                Err(TryRecvError::Empty) => return Ok(false),
+                Err(TryRecvError::Disconnected) => return Err(Fault::internal("nobody fetches it any more")),
+            }
+        }
+        Ok(true)
+    }
+
+    fn here(self) -> Result<T, Fault> {
+        match self {
+            Need::Here(t) => Ok(t),
+            Need::Waiting(_) => Err(Fault::internal("it is not here yet")),
+        }
+    }
+}
+
+/// An execution that is about to run.
+struct Coming {
+    id: ExecId,
+    asked: Arc<Instance>,
+    image: Need<Ready>,
+    /// The declared files, in their order.
+    files: Vec<Need<PathBuf>>,
+    /// All of it is here.
+    whole: bool,
+    /// The wait before the next try, if this one fails.
+    pause: Duration,
+}
+
+impl Coming {
+    /// Looks whether all of it is here now.
+    fn look(&mut self) -> Result<(), Fault> {
+        let mut whole = self.image.is_here()?;
+        for f in &mut self.files {
+            whole &= f.is_here()?;
+        }
+        self.whole = whole;
+        Ok(())
+    }
+}
+
+enum Next {
+    Nothing,
+    Coming(Box<Coming>),
     /// A start failed before the application ran, and is tried again.
     Failed { id: ExecId, generation: u64, at: Instant, pause: Duration },
+}
+
+/// When a generation may be started.
+enum May {
+    Now,
+    At(Instant),
+    /// Not before something else happens, which wakes the worker.
+    NotYet,
 }
 
 struct Worker {
     instance: Id,
     node: Arc<Node>,
+    stores: Arc<Stores>,
     waker: Waker,
     /// None: not told yet, since the agent has started and had no set.
     want: Option<Option<Arc<Instance>>>,
-    state: State,
+    /// What the newest execution here was started for, unless the set had let it go: what the node
+    /// goes by until it is told.
+    recorded: Option<Arc<Instance>>,
+    /// At most two, the older generation first.
+    running: Vec<Running>,
+    next: Next,
     /// Every execution of this instance that has a record and has ended, oldest first.
-    ended: Vec<ExecId>,
+    over: Vec<Over>,
+    /// The manifest of the newest generation here. One whose image is a tag is started again from the
+    /// same, whatever the tag has come to mean.
+    image: Option<(u64, Hash, Hold)>,
 }
 
 /// Starts the worker of an instance, with what was found on the machine of it.
-pub fn start(instance: Id, node: Arc<Node>, found: Vec<Found>) -> Result<Handle, String> {
+pub fn start(instance: Id, node: Arc<Node>, stores: Arc<Stores>, found: Vec<Found>) -> Result<Handle, String> {
     let (orders, inbox) = channel();
     let waker = Waker::new()?;
     if !found.is_empty() {
         node.will_look(instance);
     }
-    let mut w = Worker { instance, node, waker: waker.clone(), want: None, state: State::Idle, ended: Vec::new() };
+    let mut w = Worker {
+        instance,
+        node,
+        stores,
+        waker: waker.clone(),
+        want: None,
+        recorded: None,
+        running: Vec::new(),
+        next: Next::Nothing,
+        over: Vec::new(),
+        image: None,
+    };
     let run = move || {
         w.take_back(found);
         w.run(&inbox);
@@ -127,6 +253,26 @@ fn watch(supervisor: u32) -> Option<OwnedFd> {
     pidfd_open(Pid::from_raw(supervisor.cast_signed())?, PidfdFlags::empty()).ok()
 }
 
+/// Of the executions of one instance that run, the one that gets what is sent to it: the newest that
+/// was ready, or the oldest. The newer one of two was ready before it was given that.
+pub fn receiver(found: &[Found]) -> Option<ExecId> {
+    let mut live: Vec<&Found> = found.iter().filter(|f| f.running.is_some()).collect();
+    live.sort_by_key(|f| (f.asked.generation, f.id));
+    live.iter().rev().find(|f| f.was_ready).or(live.first()).map(|f| f.id)
+}
+
+/// The generation of an instance that this node goes by until it is told: that of its newest
+/// execution, unless the set had let it go.
+pub fn recorded(found: &[Found]) -> Option<&Instance> {
+    let newest = found.iter().max_by_key(|f| (f.asked.generation, f.id))?;
+    (!newest.let_go).then_some(&newest.asked)
+}
+
+/// The earliest of the times given.
+fn sooner(at: &mut Option<Instant>, than: Instant) {
+    *at = Some(at.map_or(than, |a| a.min(than)));
+}
+
 impl Worker {
     fn say(&self, what: &str) {
         eprintln!("ng-agent: instance {}: {what}", self.instance.0.iter().map(|b| format!("{b:02x}")).collect::<String>());
@@ -134,41 +280,53 @@ impl Worker {
 
     /// Goes on from what the machine has of this instance: what runs is watched as if this agent had
     /// started it, and what ended while no agent was there is told.
-    fn take_back(&mut self, found: Vec<Found>) {
-        let taken = found.into_iter().map(|f| {
-            let running = Running {
+    fn take_back(&mut self, mut found: Vec<Found>) {
+        let receiver = receiver(&found);
+        self.recorded = recorded(&found).cloned().map(Arc::new);
+        // The generation goes before the identity, whose time is the machine's clock, which may have
+        // been set back.
+        found.sort_by_key(|f| (f.asked.generation, f.id));
+        for f in found {
+            let runs = if f.running.is_some() { "running" } else { "ended" };
+            self.say(&format!("generation {} is here, {runs}", f.asked.generation));
+            let hold = f.image.map(|m| self.stores.images.hold(m));
+            if let (Some(manifest), Some(hold)) = (f.image, &hold) {
+                self.image = Some((f.asked.generation, manifest, Arc::clone(hold)));
+            }
+            let r = Running {
                 id: f.id,
                 supervisor: f.running.as_ref().and_then(|s| watch(s.supervisor)),
                 asked: Arc::new(f.asked),
+                image: f.image,
+                _hold: hold,
+                stop_signal: f.stop_signal,
+                receives: receiver == Some(f.id),
                 ready: false,
                 was_ready: f.was_ready,
                 named: false,
                 look_at: Instant::now(),
                 pause: LOOK_FIRST,
+                // The agent before this one was stopping it.
+                ending: f.let_go.then(|| Ending { since: Instant::now(), asked: false }),
             };
-            (running, f.image)
-        });
-        let mut taken: Vec<_> = taken.collect();
-        // What runs comes last, so that no record of an ended one takes its place. The generation
-        // goes before the identity, whose time is the machine's clock, which may have been set back.
-        taken.sort_by_key(|(r, _)| (r.supervisor.is_some(), r.asked.generation, r.id));
-        for (r, image) in taken {
-            self.say(&format!("generation {} is here, {}", r.asked.generation, if r.supervisor.is_some() { "running" } else { "ended" }));
-            if let State::Running(older) = std::mem::replace(&mut self.state, State::Idle) {
-                // No agent of ours leaves two running. The older one goes.
-                self.finish(*older, Duration::ZERO);
+            if r.supervisor.is_none() {
+                self.has_ended(r);
+                continue;
             }
-            if r.supervisor.is_some() {
-                self.node.show(r.id, self.instance, r.asked.generation, image, Now::NotReady(Vec::new()));
-                self.state = State::Running(Box::new(r));
-            } else {
-                self.has_ended(&r);
+            // No agent of ours leaves two of one generation. The older one goes.
+            while let Some(n) = self.running.iter().position(|o| o.asked.generation == r.asked.generation) {
+                self.kill(n);
             }
+            let now = if r.ending.is_some() { Now::Stopping } else { Now::NotReady(Vec::new()) };
+            self.node.show(r.id, self.instance, r.asked.generation, r.image, now);
+            self.running.push(r);
         }
         // The first look is made before the node reports, so that an agent that starts again never
         // says of a page that answers that it does not.
-        if let State::Running(_) = self.state {
-            self.look();
+        for n in 0..self.running.len() {
+            if self.running[n].ending.is_none() {
+                self.look(n);
+            }
         }
         self.node.looked(self.instance);
     }
@@ -178,26 +336,26 @@ impl Worker {
             loop {
                 match inbox.try_recv() {
                     Ok(Order::Want(w)) => self.want = Some(w),
-                    Ok(Order::Forget(id)) => self.forget(id),
+                    Ok(Order::Forget(id)) => {
+                        self.forget(id);
+                    }
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => return,
                 }
             }
             let until = self.step();
-            let waited = match &self.state {
-                State::Running(r) => {
-                    let process = r.supervisor.as_ref().map(|p| (p as &dyn AsFd, PollFlags::IN));
-                    self.waker.wait(process, until)
-                }
-                State::Idle | State::Ended { .. } | State::Failed { .. } => self.waker.wait(None, until),
-            };
-            match waited {
-                Ok(flags) if !flags.is_empty() => {
-                    if let State::Running(r) = std::mem::replace(&mut self.state, State::Idle) {
-                        self.has_ended(&r);
+            let watched: Vec<_> = self.running.iter().filter_map(|r| Some((r.id, r.supervisor.as_ref()?))).collect();
+            let others: Vec<_> = watched.iter().map(|(_, s)| (*s as &dyn AsFd, PollFlags::IN)).collect();
+            match self.waker.wait(&others, until) {
+                Ok(flags) => {
+                    let over: Vec<ExecId> = watched.iter().zip(flags).filter(|(_, f)| !f.is_empty()).map(|((id, _), _)| *id).collect();
+                    for id in over {
+                        if let Some(n) = self.running.iter().position(|r| r.id == id) {
+                            let r = self.running.remove(n);
+                            self.has_ended(r);
+                        }
                     }
                 }
-                Ok(_) => {}
                 Err(e) => {
                     self.say(&e);
                     std::thread::sleep(AGAIN_FIRST);
@@ -208,61 +366,119 @@ impl Worker {
 
     /// One step toward what is wanted. When to take the next, if nothing wakes the worker first.
     fn step(&mut self) -> Option<Instant> {
-        let want = self.want.clone();
-        let same = |generation: u64| match &want {
-            None => true,
-            Some(None) => false,
-            Some(Some(w)) => w.generation == generation,
+        let mut next = None;
+        // One that ended before it could be watched.
+        while let Some(n) = self.running.iter().position(|r| r.supervisor.is_none()) {
+            let r = self.running.remove(n);
+            self.has_ended(r);
+        }
+        let told = self.want.is_some();
+        let want = self.want.clone().unwrap_or_else(|| self.recorded.clone());
+        if let (true, Some(w)) = (told, &want) {
+            // The generation is the same, so what differs is what holds at once: the grace.
+            for r in self.running.iter_mut().filter(|r| r.asked.generation == w.generation) {
+                r.asked = Arc::clone(w);
+            }
+        }
+
+        self.prepare(want.as_ref(), told, &mut next);
+
+        let whole = matches!(&self.next, Next::Coming(c) if c.whole);
+        let answers = |g: u64| self.running.iter().any(|r| r.asked.generation == g && r.ready && r.receives);
+        let gives_way = match &want {
+            None => told,
+            Some(w) => answers(w.generation) || (whole && !self.beside(w)),
         };
-        match &mut self.state {
-            State::Running(r) if r.supervisor.is_none() => {
-                // It ended before it could be watched.
-                if let State::Running(r) = std::mem::replace(&mut self.state, State::Idle) {
-                    self.has_ended(&r);
-                }
-                Some(Instant::now())
+        for n in 0..self.running.len() {
+            let r = &self.running[n];
+            if gives_way && r.ending.is_none() && want.as_ref().is_none_or(|w| w.generation != r.asked.generation) {
+                self.let_go(n);
             }
-            State::Running(r) if same(r.asked.generation) => {
-                if r.look_at <= Instant::now() {
-                    self.look();
-                }
-                match &self.state {
-                    State::Running(r) => return Some(r.look_at),
-                    State::Idle | State::Ended { .. } | State::Failed { .. } => {}
-                }
-                None
+        }
+
+        let grace = want.as_ref().map(|w| w.stop_grace_ms);
+        for id in self.running.iter().map(|r| r.id).collect::<Vec<_>>() {
+            let Some(n) = self.running.iter().position(|r| r.id == id) else { continue };
+            if self.running[n].ending.is_some() {
+                self.press(n, grace, &mut next);
+                continue;
             }
-            State::Running(_) => {
-                if let State::Running(r) = std::mem::replace(&mut self.state, State::Idle) {
-                    let grace = Duration::from_millis(r.asked.stop_grace_ms.into());
-                    self.finish(*r, grace);
+            if self.running[n].look_at <= Instant::now() {
+                let was = self.running[n].ready;
+                self.look(n);
+                if self.running[n].ready != was {
+                    // The one before may go now.
+                    sooner(&mut next, Instant::now());
                 }
-                Some(Instant::now())
             }
-            State::Ended { generation } if same(*generation) => None,
-            State::Failed { generation, at, .. } if same(*generation) && *at > Instant::now() => Some(*at),
-            State::Ended { .. } | State::Idle | State::Failed { .. } => match want {
-                Some(Some(w)) => {
-                    self.begin(&w);
-                    Some(Instant::now())
-                }
-                Some(None) | None => {
-                    if let State::Failed { id, .. } = self.state {
-                        self.node.unshow(id);
+            sooner(&mut next, self.running[n].look_at);
+        }
+        next
+    }
+
+    // ---- What is to run. ----
+
+    /// Brings the wanted generation one step nearer to running.
+    fn prepare(&mut self, want: Option<&Arc<Instance>>, told: bool, next: &mut Option<Instant>) {
+        let of = match &self.next {
+            Next::Nothing => None,
+            Next::Coming(c) => Some((c.id, c.asked.generation)),
+            Next::Failed { id, generation, .. } => Some((*id, *generation)),
+        };
+        if let Some((id, generation)) = of
+            && want.is_none_or(|w| w.generation != generation)
+        {
+            self.node.unshow(id);
+            self.next = Next::Nothing;
+        }
+        let Some(w) = want else { return };
+        match &self.next {
+            Next::Coming(_) => self.go_on(w),
+            Next::Failed { at, .. } if *at > Instant::now() => sooner(next, *at),
+            Next::Failed { .. } | Next::Nothing => {
+                if self.running.iter().all(|r| r.asked.generation != w.generation) {
+                    match self.may_start(w, told) {
+                        May::Now => {
+                            self.begin(w);
+                            sooner(next, Instant::now());
+                        }
+                        May::At(at) => sooner(next, at),
+                        May::NotYet => {}
                     }
-                    self.state = State::Idle;
-                    None
                 }
-            },
+            }
         }
     }
 
-    /// Starts a new execution of the instance.
+    /// Whether this generation may be started now. One that has ended here is started again only by a
+    /// node on its own, and never a job that did its work.
+    fn may_start(&self, w: &Instance, told: bool) -> May {
+        let ends: Vec<&Over> = self.over.iter().rev().filter(|o| o.generation == w.generation).collect();
+        let on_its_own = self.node.on_its_own();
+        let Some(last) = ends.first() else {
+            return match on_its_own {
+                _ if told => May::Now,
+                Some(at) if at <= Instant::now() => May::Now,
+                Some(at) => May::At(at),
+                None => May::NotYet,
+            };
+        };
+        let Some(at) = on_its_own else { return May::NotYet };
+        if w.lifecycle == Lifecycle::Job && last.exit == Exit::Code(0) {
+            return May::NotYet;
+        }
+        let failures = ends.iter().position(|o| o.lasted).map_or(ends.len(), |n| n + 1);
+        let wait = if failures == 1 && last.exit == Exit::Lost { Duration::ZERO } else { backoff(failures) };
+        let since = Duration::from_millis(u64::try_from(now_ms().saturating_sub(last.ended_at_ms)).unwrap_or(0));
+        let at = at.max(Instant::now() + wait.saturating_sub(since));
+        if at <= Instant::now() { May::Now } else { May::At(at) }
+    }
+
+    /// Begins a new execution of the instance: asks for all it needs.
     fn begin(&mut self, w: &Arc<Instance>) {
-        let (failed, pause) = match self.state {
-            State::Failed { id, generation, pause, .. } if generation == w.generation => (Some(id), (pause * 2).min(AGAIN_LAST)),
-            State::Failed { id, .. } => (Some(id), AGAIN_FIRST),
-            State::Idle | State::Running(_) | State::Ended { .. } => (None, AGAIN_FIRST),
+        let (failed, pause) = match self.next {
+            Next::Failed { id, pause, .. } => (Some(id), (pause * 2).min(AGAIN_LAST)),
+            Next::Nothing | Next::Coming(_) => (None, AGAIN_FIRST),
         };
         let id = match fresh() {
             Ok(id) => ExecId(id),
@@ -277,77 +493,158 @@ impl Worker {
             self.want = None;
             return;
         }
-        self.state = State::Idle;
-        self.make_room();
+        let mut image = w.image.clone();
+        if let Some((generation, manifest, _)) = &self.image
+            && *generation == w.generation
+        {
+            let Image::Oci { at, .. } = &mut image;
+            if matches!(at, At::Tag(_)) {
+                *at = At::Digest(*manifest);
+            }
+        }
+        let image = Need::Waiting(self.stores.images.get(&image, &self.waker));
+        let files = w.files.iter().map(|f| Need::Waiting(self.stores.bulk.file(f, &self.waker))).collect();
+        self.next = Next::Coming(Box::new(Coming { id, asked: Arc::clone(w), image, files, whole: false, pause }));
+    }
+
+    /// Runs what is about to, once it has all it needs and the one before is out of its way.
+    fn go_on(&mut self, w: &Arc<Instance>) {
+        let Next::Coming(c) = &mut self.next else { return };
+        if let Err(fault) = c.look() {
+            let (id, pause) = (c.id, c.pause);
+            self.failed(id, w.generation, pause, fault);
+        } else if c.whole
+            && (self.running.is_empty() || self.beside(w))
+            && let Next::Coming(mut c) = std::mem::replace(&mut self.next, Next::Nothing)
+        {
+            c.asked = Arc::clone(w);
+            self.launch(*c);
+        }
+    }
+
+    fn failed(&mut self, id: ExecId, generation: u64, pause: Duration, fault: Fault) {
+        let detail = fault.detail.as_ref().map(ToString::to_string).unwrap_or_default();
+        self.say(&format!("generation {generation} did not start: {:?} {detail}", fault.reason));
+        self.node.show(id, self.instance, generation, None, Now::Failed(fault));
+        self.next = Next::Failed { id, generation, at: Instant::now() + pause, pause };
+    }
+
+    /// Whether another execution, of this generation, may run beside what runs.
+    fn beside(&self, w: &Instance) -> bool {
+        let can = |i: &Instance| i.lifecycle == Lifecycle::Service && !i.ports.is_empty() && i.mounts.is_empty();
+        let [r] = self.running.as_slice() else { return self.running.is_empty() };
+        r.ending.is_none() && can(&r.asked) && can(w) && memory_available() >= w.memory.saturating_add(MEMORY_FREE)
+    }
+
+    fn launch(&mut self, c: Coming) {
+        let (id, w, pause) = (c.id, Arc::clone(&c.asked), c.pause);
+        if !self.node.launches(id, self.instance, w.generation) {
+            self.node.unshow(id);
+            self.want = None;
+            return;
+        }
+        self.keep_newest_ends();
         let since = Instant::now();
-        match self.launch(id, w) {
-            Ok((running, image)) => {
+        match self.run_it(c) {
+            Ok(running) => {
                 self.say(&format!("generation {} started in {} ms", w.generation, since.elapsed().as_millis()));
-                self.node.show(id, self.instance, w.generation, image, Now::NotReady(Vec::new()));
-                self.state = State::Running(Box::new(running));
+                self.node.show(id, self.instance, w.generation, running.image, Now::NotReady(Vec::new()));
+                self.running.push(running);
+                self.recorded = Some(w);
             }
             Err(fault) => {
-                let detail = fault.detail.as_ref().map(ToString::to_string).unwrap_or_default();
-                self.say(&format!("generation {} did not start: {:?} {detail}", w.generation, fault.reason));
                 if let Err(e) = self.node.detach(id) {
                     self.say(&format!("its network was not removed: {e:?}"));
                 }
-                self.node.show(id, self.instance, w.generation, None, Now::Failed(fault));
-                self.state = State::Failed { id, generation: w.generation, at: Instant::now() + pause, pause };
-            }
-        }
-    }
-
-    fn launch(&self, id: ExecId, w: &Arc<Instance>) -> Result<(Running, Option<ng_model::Hash>), Fault> {
-        let built = image(&self.node, &w.image)?;
-        let manifest = Some(built.1.manifest);
-        let range = self.node.take_range(id)?;
-        let started = self
-            .node
-            .attach(id, self.instance, w.address)
-            .and_then(|netns| ng_sandbox::start(&execution(id, w, built, range, netns), &self.node.dirs));
-        match started {
-            Ok(s) => Ok((
-                Running {
-                    id,
-                    asked: Arc::clone(w),
-                    supervisor: watch(s.supervisor),
-                    ready: false,
-                    was_ready: false,
-                    named: false,
-                    look_at: Instant::now(),
-                    pause: LOOK_FIRST,
-                },
-                manifest,
-            )),
-            Err(fault) => {
                 self.node.free_range(id);
-                Err(fault)
+                self.failed(id, w.generation, pause, fault);
             }
         }
     }
 
-    /// Looks whether every declared port answers, and says so when that changed.
-    fn look(&mut self) {
-        let State::Running(r) = &mut self.state else { return };
-        let answers = |port: NonZeroU16| TcpStream::connect_timeout(&SocketAddr::new(r.asked.address.into(), port.get()), ANSWER_WITHIN).is_ok();
+    fn run_it(&mut self, c: Coming) -> Result<Running, Fault> {
+        let (id, w) = (c.id, c.asked);
+        let image = c.image.here()?;
+        let files = c.files.into_iter().map(Need::here).collect::<Result<Vec<_>, _>>()?;
+        let user = w.user.unwrap_or(image.built.config.user);
+        let secrets = self.stores.secrets.of(&w, user)?;
+        let receives = self.running.is_empty();
+        let range = self.node.take_range(id)?;
+        let netns = self.node.attach(id, self.instance, w.address, receives)?;
+        let (manifest, stop_signal) = (image.built.manifest, image.built.config.stop_signal);
+        let e = execution(id, &w, &image, user, files, secrets, range, netns)?;
+        let mut started = ng_sandbox::start(&e, &self.node.dirs, &self.node.lock);
+        if let Err(Fault { reason: Reason::NoRoom { of: Room::Disk, need, .. }, .. }) = &started
+            && self.stores.images.make_room(*need).is_ok_and(|(_, removed)| removed)
+        {
+            started = ng_sandbox::start(&e, &self.node.dirs, &self.node.lock);
+        }
+        let started = started?;
+        let hold = self.stores.images.hold(manifest);
+        self.image = Some((w.generation, manifest, Arc::clone(&hold)));
+        Ok(Running {
+            id,
+            asked: w,
+            image: Some(manifest),
+            _hold: Some(hold),
+            stop_signal,
+            supervisor: watch(started.supervisor),
+            receives,
+            ready: false,
+            was_ready: false,
+            named: false,
+            look_at: Instant::now(),
+            pause: LOOK_FIRST,
+            ending: None,
+        })
+    }
+
+    // ---- What runs. ----
+
+    /// Looks whether every declared port answers, and says so when that changed. One that does not
+    /// receive yet is asked on its own link, and receives once it answers there.
+    fn look(&mut self, n: usize) {
+        let r = &mut self.running[n];
+        let to = if r.receives { Ok((r.asked.address, 0)) } else { ng_nodenet::apart(r.id) };
+        let answers = |port: NonZeroU16| {
+            to.as_ref().is_ok_and(|(address, link)| {
+                let at = SocketAddr::V6(SocketAddrV6::new(*address, port.get(), 0, *link));
+                TcpStream::connect_timeout(&at, ANSWER_WITHIN).is_ok()
+            })
+        };
         let silent: Vec<PortState> =
             r.asked.ports.iter().map(|p| p.port).filter(|p| !answers(*p)).map(|port| PortState { port, answers: Answers::Nowhere }).collect();
-        let ready = silent.is_empty();
-        if ready != r.ready {
-            r.pause = LOOK_FIRST;
-        }
+        let mut ready = silent.is_empty();
         if ready && !r.was_ready {
+            // Written down before it receives: an agent that starts again gives it that by this.
             r.was_ready = true;
             if let Err(e) = ng_sandbox::note_ready(r.id, &self.node.dirs) {
                 eprintln!("ng-agent: {e:?}");
             }
         }
+        if ready && !r.receives {
+            match self.node.receive(r.id, self.instance) {
+                Ok(()) => {
+                    let id = r.id;
+                    for r in &mut self.running {
+                        r.receives = r.id == id;
+                    }
+                }
+                Err(e) => {
+                    eprintln!("ng-agent: {e:?}");
+                    ready = false;
+                }
+            }
+        }
+        let r = &mut self.running[n];
+        if ready != r.ready {
+            r.pause = LOOK_FIRST;
+        }
         // An application that has just started is given a moment before its ports are named.
         let slow = !ready && !r.named && r.pause == LOOK_AT_LEAST;
         if ready != r.ready || slow {
             let now = if ready { Now::Ready(Instant::now()) } else { Now::NotReady(silent) };
-            self.node.show(r.id, self.instance, r.asked.generation, manifest(&r.asked.image), now);
+            self.node.show(r.id, self.instance, r.asked.generation, r.image, now);
             r.named = !ready;
         }
         r.ready = ready;
@@ -355,20 +652,56 @@ impl Worker {
         r.pause = (r.pause * 2).min(LOOK_AT_LEAST);
     }
 
-    /// Stops an execution and takes its end.
-    fn finish(&mut self, r: Running, grace: Duration) {
-        self.node.show(r.id, self.instance, r.asked.generation, manifest(&r.asked.image), Now::Stopping);
-        while let Err(e) = ng_sandbox::stop(r.id, grace, &self.node.dirs) {
+    /// The set asks for this one no longer: it is to end.
+    fn let_go(&mut self, n: usize) {
+        let r = &mut self.running[n];
+        r.ending = Some(Ending { since: Instant::now(), asked: false });
+        if self.recorded.as_ref().is_some_and(|i| i.generation == r.asked.generation) {
+            self.recorded = None;
+        }
+        // Before it is asked: an agent that starts later with no control plane goes by this.
+        if let Err(e) = ng_sandbox::note_let_go(r.id, &self.node.dirs) {
+            eprintln!("ng-agent: {e:?}");
+        }
+        self.node.show(r.id, self.instance, r.asked.generation, r.image, Now::Stopping);
+    }
+
+    /// Asks one that is to end to do so, and ends it when its grace has passed: the grace as it is
+    /// declared now, which may have changed since it was asked.
+    fn press(&mut self, n: usize, grace: Option<u32>, next: &mut Option<Instant>) {
+        let r = &mut self.running[n];
+        let Some(ending) = &mut r.ending else { return };
+        let end = ending.since + Duration::from_millis(grace.unwrap_or(r.asked.stop_grace_ms).into());
+        if end <= Instant::now() {
+            self.kill(n);
+            sooner(next, Instant::now());
+            return;
+        }
+        sooner(next, end);
+        if !ending.asked {
+            ending.asked = ng_sandbox::ask(r.id, r.stop_signal, &self.node.dirs);
+            if !ending.asked {
+                sooner(next, Instant::now() + ASK_EACH);
+            }
+        }
+    }
+
+    /// Ends one now, and takes its end.
+    fn kill(&mut self, n: usize) {
+        let r = self.running.remove(n);
+        while let Err(e) = ng_sandbox::kill(r.id, &self.node.dirs) {
             // Nothing else may start while this may still run.
             self.say(&format!("does not stop: {e:?}"));
             std::thread::sleep(AGAIN_FIRST);
         }
-        self.has_ended(&r);
+        self.has_ended(r);
     }
+
+    // ---- What has ended. ----
 
     /// Takes the end of an execution whose supervisor has gone, and gives back its network and its
     /// range.
-    fn has_ended(&mut self, r: &Running) {
+    fn has_ended(&mut self, r: Running) {
         let end = loop {
             match ng_sandbox::ended(r.id, &self.node.dirs) {
                 Ok(Some(end)) => break Some(end),
@@ -384,50 +717,82 @@ impl Worker {
                 }
             }
         };
+        if let Some(supervisor) = &r.supervisor {
+            ng_sandbox::reap(supervisor);
+        }
         while let Err(e) = self.node.detach(r.id) {
             self.say(&format!("its network was not removed: {e:?}"));
             std::thread::sleep(AGAIN_FIRST);
         }
         self.node.free_range(r.id);
+        // What is left alone gets what is sent to the instance, ready or not.
+        if let [left] = self.running.as_mut_slice()
+            && !left.receives
+        {
+            match self.node.receive(left.id, self.instance) {
+                Ok(()) => left.receives = true,
+                Err(e) => eprintln!("ng-agent: {e:?}"),
+            }
+        }
         let generation = r.asked.generation;
         let Some(end) = end else {
             self.node.unshow(r.id);
-            self.state = State::Idle;
             return;
         };
         self.say(&format!("generation {generation} ended: {:?} after {} ms", end.exit, end.ran.as_millis()));
-        self.node.has_ended(told(r, end));
-        self.node.show(r.id, self.instance, generation, manifest(&r.asked.image), Now::Ended);
-        self.ended.push(r.id);
-        self.state = State::Ended { generation };
+        let lasted = r.was_ready && end.ran >= RESET_AFTER;
+        self.over.push(Over { id: r.id, generation, exit: end.exit, ended_at_ms: end.ended_at_ms, lasted });
+        self.node.has_ended(told(&r, end));
+        self.node.show(r.id, self.instance, generation, r.image, Now::Ended);
     }
 
     /// Keeps the newest ends of the instance. The one after those that go says how many went.
-    fn make_room(&mut self) {
-        while self.ended.len() >= ENDS_KEPT {
-            let oldest = self.ended.remove(0);
+    fn keep_newest_ends(&mut self) {
+        while self.over.len() >= ENDS_KEPT {
             let dirs = &self.node.dirs;
+            let oldest = self.over[0].id;
             let before = ng_sandbox::ended(oldest, dirs).ok().flatten().map_or(0, |e| e.not_kept) + 1;
-            if let Some(next) = self.ended.first() {
-                let already = ng_sandbox::ended(*next, dirs).ok().flatten().map_or(0, |e| e.not_kept);
-                let noted = ng_sandbox::note_not_kept(*next, before + already, dirs);
-                self.node.not_kept(*next, before + already);
+            if let Some(next) = self.over.get(1).map(|o| o.id) {
+                let already = ng_sandbox::ended(next, dirs).ok().flatten().map_or(0, |e| e.not_kept);
+                let noted = ng_sandbox::note_not_kept(next, before + already, dirs);
+                self.node.not_kept(next, before + already);
                 if let Err(e) = noted {
                     self.say(&format!("{e:?}"));
                 }
             }
-            self.forget(oldest);
+            if !self.forget(oldest) {
+                return;
+            }
         }
     }
 
-    fn forget(&mut self, id: ExecId) {
-        if let Err(e) = ng_sandbox::forget(id, &self.node.dirs) {
+    fn forget(&mut self, id: ExecId) -> bool {
+        let Some(n) = self.over.iter().position(|o| o.id == id) else { return true };
+        if let Err(e) = ng_sandbox::forget(id, self.instance, self.over[n].generation, &self.node.dirs) {
             self.say(&format!("a record was not removed: {e:?}"));
-            return;
+            return false;
         }
-        self.ended.retain(|e| *e != id);
+        self.over.remove(n);
         self.node.unshow(id);
+        true
     }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// The wait after so many ends in a row.
+fn backoff(failures: usize) -> Duration {
+    let doubled = u32::try_from(failures - 1).ok().and_then(|n| 2u32.checked_pow(n)).and_then(|n| BACKOFF_FIRST.checked_mul(n));
+    doubled.map_or(BACKOFF_LAST, |d| d.min(BACKOFF_LAST))
+}
+
+/// The memory a new program could have on the node now.
+fn memory_available() -> u64 {
+    let text = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let kib = text.lines().find_map(|l| l.strip_prefix("MemAvailable:")?.trim().strip_suffix("kB")?.trim().parse::<u64>().ok());
+    kib.unwrap_or(0) << 10
 }
 
 fn told(r: &Running, end: EndRecord) -> End {
@@ -446,50 +811,71 @@ fn told(r: &Running, end: EndRecord) -> End {
     }
 }
 
-fn manifest(image: &Image) -> Option<ng_model::Hash> {
-    let Image::Oci { at, .. } = image;
-    match at {
-        At::Digest(d) => Some(*d),
-        At::Tag(_) => None,
-    }
-}
-
-/// The image's file on this node and what it says about running it: `images/DIGEST.erofs` and
-/// `.json`, the `Built` of `ng-fetch`. Until B2 joins it here, whoever sets up the machine puts
-/// them there, and a tag is found nowhere.
-fn image(node: &Node, image: &Image) -> Result<(PathBuf, Built), Fault> {
-    let missing = || Fault { reason: Reason::ImageNotFound, detail: None };
-    let digest = manifest(image).ok_or_else(missing)?;
-    let name: String = digest.0.iter().map(|b| format!("{b:02x}")).collect();
-    let folder = node.dirs.state.join("images");
-    let text = fs::read(folder.join(format!("{name}.json"))).map_err(|_| missing())?;
-    let built = serde_json::from_slice(&text).map_err(|e| Fault::internal(&format!("what the image says cannot be read: {e}")))?;
-    let file = folder.join(format!("{name}.erofs"));
-    if file.exists() { Ok((file, built)) } else { Err(missing()) }
-}
-
 /// What the instance asks for and what its image says, as one start.
-fn execution(id: ExecId, w: &Arc<Instance>, (image, built): (PathBuf, Built), range: UserRange, netns: PathBuf) -> Execution {
-    let root = User { uid: UpTo::new(0).expect("0 is a user"), gid: UpTo::new(0).expect("0 is a group") };
-    let mut mounts = Vec::new();
-    if built.config.tmp_is_empty {
-        mounts.push(Mount::Memory { to: "/tmp".to_owned(), most: w.memory / FOLDER_PART, owner: root, mode: 0o1777 });
+#[expect(clippy::too_many_arguments, reason = "each is one part of a start, and it is called once")]
+fn execution(
+    id: ExecId,
+    w: &Instance,
+    image: &Ready,
+    user: User,
+    files: Vec<PathBuf>,
+    (secrets, secret_env): (Vec<Mount>, Vec<SecretField>),
+    range: UserRange,
+    netns: PathBuf,
+) -> Result<Execution, Fault> {
+    if !w.mounts.is_empty() {
+        // `Facts.delivers` has no volumes, so none is sent here.
+        return Err(Fault::not_built());
     }
+    let config = &image.built.config;
+    let root = User { uid: UpTo::new(0).expect("0 is a user"), gid: UpTo::new(0).expect("0 is a group") };
+    let folder = |to: &str, owner, mode| Mount::Memory { to: to.to_owned(), most: w.memory / FOLDER_PART, owner, mode };
+    let mut mounts: Vec<Mount> = w.scratch.iter().map(|to| folder(to, user, 0o755)).collect();
+    if config.tmp_is_empty && w.scratch.iter().all(|to| to != "/tmp") {
+        mounts.push(folder("/tmp", root, 0o1777));
+    }
+    let files = w.files.iter().zip(files);
+    mounts.extend(files.map(|(f, from)| Mount::File { from, to: f.path.clone(), owner: owned(f.owner, user), mode: f.mode.get() }));
+    mounts.extend(secrets);
+    // What is put inside another comes after it.
+    mounts.sort_by(|a, b| a.to().cmp(b.to()));
     // The image's own variables, less those the instance sets.
-    let own = built.config.env.into_iter().filter(|v| w.env.iter().all(|w| w.name != v.name));
-    Execution {
+    let set = |name: &str| w.env.iter().any(|v| v.name == name) || secret_env.iter().any(|v| v.name == name);
+    let own = config.env.iter().filter(|v| !set(&v.name)).cloned();
+    let env = own.chain(w.env.iter().cloned()).collect();
+    Ok(Execution {
         id,
-        asked: Instance::clone(w),
-        image,
-        manifest: Some(built.manifest),
-        argv: if w.command.is_empty() { built.config.command } else { w.command.clone() },
-        env: own.chain(w.env.iter().cloned()).collect(),
-        folder: built.config.folder,
-        user: w.user.unwrap_or(built.config.user),
+        asked: w.clone(),
+        image: image.file.clone(),
+        manifest: Some(image.built.manifest),
+        argv: if w.command.is_empty() { config.command.clone() } else { w.command.clone() },
+        env,
+        secret_env,
+        folder: config.folder.clone(),
+        user,
+        // The image's groups are those of the image's user.
+        groups: if w.user.is_none() { config.groups.clone() } else { Vec::new() },
+        stop_signal: config.stop_signal,
         range,
         limits: Limits { memory: w.memory, processes: PROCESSES, cpu: Cpu { weight: WEIGHT, most: None }, overlay: w.root_bytes },
         mounts,
         hosts: "127.0.0.1 localhost\n::1 localhost\n".to_owned(),
+        // No name outside is answered yet, and libraries that find no file ask loopback.
+        resolver: String::new(),
         netns,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The waits are the control plane's own, so that a node on its own is neither more eager nor
+    /// slower.
+    #[test]
+    fn the_waits_double_to_the_last() {
+        let waits: Vec<u64> = (1..=9).map(|n| backoff(n).as_secs()).collect();
+        assert_eq!(waits, [5, 10, 20, 40, 80, 160, 300, 300, 300]);
+        assert_eq!(backoff(1000), BACKOFF_LAST);
     }
 }

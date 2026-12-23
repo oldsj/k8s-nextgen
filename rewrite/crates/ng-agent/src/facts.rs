@@ -1,6 +1,6 @@
 //! What this machine has and can do, for the hello.
 
-use ng_nodeproto::v1::{Arch, Facts, Isolation, Memory, Space};
+use ng_nodeproto::v1::{Delivers, Facts, Isolation, Memory, Space};
 use ng_sandbox::Dirs;
 use std::num::NonZeroU32;
 use std::process::Command;
@@ -10,11 +10,7 @@ use std::process::Command;
 const KEPT: u64 = (512 + 128) << 20;
 
 pub fn now(dirs: &Dirs) -> Result<Facts, String> {
-    let arch = match std::env::consts::ARCH {
-        "x86_64" => Arch::Amd64,
-        "aarch64" => Arch::Arm64,
-        other => return Err(format!("no release is made for {other}")),
-    };
+    let arch = crate::images::arch().ok_or("no release is made for this processor")?;
     let total = std::fs::read_to_string("/proc/meminfo")
         .ok()
         .and_then(|t| t.lines().find_map(|l| l.strip_prefix("MemTotal:")?.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()))
@@ -28,8 +24,9 @@ pub fn now(dirs: &Dirs) -> Result<Facts, String> {
         arch,
         kernel: rustix::system::uname().release().to_string_lossy().into_owned(),
         classes: if version.status.success() { vec![Isolation::Sandbox] } else { Vec::new() },
-        // Each part of the agent adds what it delivers, once it does.
-        delivers: Vec::new(),
+        // Each part of the agent adds what it delivers, once it does. Declared files are fetched and
+        // checked here (`bulk`), and wait for a control plane that answers `BulkAsk::File`.
+        delivers: vec![Delivers::Scratch, Delivers::Secrets],
         runtime,
         cpus: std::thread::available_parallelism().ok().and_then(|n| u32::try_from(n.get()).ok()).and_then(NonZeroU32::new).unwrap_or(NonZeroU32::MIN),
         memory: Memory { offered: total - kept, kept },

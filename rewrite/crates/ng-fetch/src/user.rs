@@ -1,12 +1,20 @@
 //! The user an image names, as numbers, by the image's own `/etc/passwd` and `/etc/group`. The
 //! rules are `runc`'s: a name that is a number is always the number; a user with no group of its
-//! own gets the one in its line, or 0.
+//! own gets the one in its line, or 0, and is in every group that lists it.
 
 use crate::fault::{fault, form, shown};
 use ng_nodeproto::bounded::UpTo;
-use ng_nodeproto::v1::{Fault, ImageForm, Reason, User};
+use ng_nodeproto::v1::{Fault, ImageForm, MAX_USER, Reason, User};
 
-pub fn find(spec: &str, passwd: &[u8], group: &[u8]) -> Result<User, Fault> {
+/// The most groups a user can be in beside its own. An image that lists more gets the first of them.
+const GROUPS: usize = 64;
+
+/// The user, and the groups it is in beside its own.
+pub fn find(
+    spec: &str,
+    passwd: &[u8],
+    group: &[u8],
+) -> Result<(User, Vec<UpTo<MAX_USER>>), Fault> {
     let (user, wanted) = spec.split_once(':').unwrap_or((spec, ""));
     let user = if user.is_empty() { "0" } else { user };
     // name:password:uid:gid:... A line that is not that is passed over.
@@ -22,7 +30,7 @@ pub fn find(spec: &str, passwd: &[u8], group: &[u8]) -> Result<User, Fault> {
         } else {
             name == user.as_bytes()
         };
-        this.then_some((uid, gid))
+        this.then_some((name, uid, gid))
     });
     let unknown = |what: &str, name: &str| {
         fault(
@@ -30,9 +38,9 @@ pub fn find(spec: &str, passwd: &[u8], group: &[u8]) -> Result<User, Fault> {
             &format!("the image has no {what} {}", shown(name.as_bytes())),
         )
     };
-    let (uid, own) = match line {
-        Some(found) => found,
-        None => (user.parse().map_err(|_| unknown("user", user))?, 0),
+    let (name, uid, own) = match line {
+        Some((name, uid, own)) => (Some(name), uid, own),
+        None => (None, user.parse().map_err(|_| unknown("user", user))?, 0),
     };
     let gid = if wanted.is_empty() {
         own
@@ -49,10 +57,24 @@ pub fn find(spec: &str, passwd: &[u8], group: &[u8]) -> Result<User, Fault> {
     let within = |n: u32| {
         UpTo::new(n).ok_or_else(|| form(ImageForm::Config, &format!("its user is number {n}")))
     };
-    Ok(User {
+    let user = User {
         uid: within(uid)?,
         gid: within(gid)?,
-    })
+    };
+    let mut groups = Vec::new();
+    // One that is given a group is in that one alone.
+    if let (Some(name), true) = (name, wanted.is_empty()) {
+        for line in group.split(|b| *b == b'\n') {
+            let mut fields = line.split(|b| *b == b':');
+            let (Some(gid), Some(members)) = (fields.nth(2).and_then(number), fields.next()) else {
+                continue;
+            };
+            if groups.len() < GROUPS && members.split(|b| *b == b',').any(|m| m == name) {
+                groups.push(within(gid)?);
+            }
+        }
+    }
+    Ok((user, groups))
 }
 
 fn number(field: &[u8]) -> Option<u32> {
@@ -66,12 +88,26 @@ mod tests {
     const PASSWD: &[u8] =
         b"root:x:0:0:root:/root:/bin/sh\nbroken\nbad:x:one:2::\npostgres:x:70:71::/:/bin/sh\n\
         1000:x:5:6::/:\nbig:x:70000:1::/:";
-    const GROUP: &[u8] = b"root:x:0:\n\nwheel:x:10:root\npostgres:x:72:";
+    const GROUP: &[u8] = b"root:x:0:\n\nwheel:x:10:root\npostgres:x:72:\nssl:x:73:root,postgres";
 
     fn ids(spec: &str) -> Option<(u32, u32)> {
         find(spec, PASSWD, GROUP)
             .ok()
-            .map(|u| (u.uid.get(), u.gid.get()))
+            .map(|(u, _)| (u.uid.get(), u.gid.get()))
+    }
+
+    #[test]
+    fn a_user_is_in_the_groups_that_list_it() {
+        for (spec, want) in [
+            ("", &[10, 73][..]),
+            ("postgres", &[73]),
+            ("70", &[73]),
+            ("postgres:postgres", &[]),
+            ("1000", &[]),
+        ] {
+            let (_, groups) = find(spec, PASSWD, GROUP).expect("found");
+            assert!(groups.iter().map(|g| g.get()).eq(want.iter().copied()), "{spec:?}");
+        }
     }
 
     #[test]

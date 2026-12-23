@@ -91,7 +91,7 @@ An object for which no controller has an invocation pending or running. Explain 
 _Avoid_: Idle, settled, stable, reconciled
 
 **Registry**:
-An object that is a tenant's right to a private image registry: an address, a user, and the secret that holds the password. A workload names it, and only then does its node get the login, for images at or below the address, which never changes. The right to an image that a node already has is shown for each repository and login, and not taken from another's.
+An object that is a tenant's right to a private image registry: an address, a user, and the secret that holds the password. A workload names it, and only then does its node get the login, for images at or below the address, which never changes. The right to an image that a node already has is shown for each repository and login, and not taken from another's. One in the root also says that this cluster may ask a registry at a private address, with a login or without (decided, not built yet).
 _Avoid_: Image pull secret, credential helper
 
 **Secret**:

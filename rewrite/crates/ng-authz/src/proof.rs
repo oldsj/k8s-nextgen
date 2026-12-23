@@ -129,6 +129,13 @@ pub(crate) struct Reach {
     pub root: bool,
 }
 
+impl Reach {
+    /// The tenants it covers with all that is below them.
+    pub fn tops(&self) -> impl Iterator<Item = Id> {
+        self.parts.iter().map(|p| p.top)
+    }
+}
+
 pub(crate) fn text_field(c: &Catalog<'_>, kind: &Row, row: &Row, name: &str) -> Result<Option<String>, String> {
     let def = c.def(kind)?;
     let Some(f) = def.field(name) else { return Ok(None) };

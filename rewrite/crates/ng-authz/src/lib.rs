@@ -9,6 +9,9 @@
 //! may not make gets the same reply as a read of something that does not exist, made in one
 //! place, `hidden`.
 //!
+//! What a person asks of the controllers (`ng-view`) is judged here too (`Reads::ask`): the answer
+//! is made elsewhere, from what `Asker` says of who asks, and in the turn that it holds.
+//!
 //! The catalog (tenant paths, kinds up the tenant tree, an object as the API shows it) is here
 //! too, because both the reads and admission need it; admission calls it with its own reader,
 //! and asks `Sight` before it names another tenant's object in an answer.
@@ -25,7 +28,7 @@ pub use catalog::{Catalog, MAX_TENANT_DEPTH, ended, ix, parse_index, rev_text};
 pub use creds::{Agent, Auth, Line, add_token, remove_token};
 pub use fair::{Figures, OverShare, Place, Queue, Turn};
 pub use proof::{Actor, Sight, grant_name, may_approve, no_write};
-pub use reads::{Read, Reads};
+pub use reads::{About, Asker, Of, Read, Reads, faulted};
 
 use ng_model::Id;
 use serde_json::{Value as Json, json};
@@ -66,6 +69,12 @@ pub fn hidden() -> Reply {
 /// A refusal outside admission's rejections: a status, a code and a sentence.
 pub fn refusal(status: u16, code: &str, msg: &str) -> Reply {
     (status, json!({"error": format!("error[{code}] {msg}"), "code": code}))
+}
+
+/// A refusal for now. When to come again is in its words, and as `retry_ms` for a program: the
+/// server's `Retry-After` is made from that.
+pub fn come_again(code: &str, msg: &str, retry_ms: u64) -> Reply {
+    (429, json!({"error": format!("error[{code}] {msg}; try again in {retry_ms} ms"), "code": code, "retry_ms": retry_ms}))
 }
 
 /// An identity as text: 8-4-4-4-12 lowercase hexadecimal.

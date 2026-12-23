@@ -1,0 +1,22 @@
+{
+  "case": "views-as-of-now-alone",
+  "invariant": "Explain, problems and a page are answered as of now: a question for an earlier index is refused (A0400) and not answered with another one's.",
+  "tags": ["core", "adr"],
+  "follows": "ADR 0022: explain, problems and a page answer as of now, from the running control plane's memory beside the store",
+  "known_failure": "the first build has no /v1/problems",
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "save": "made", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "test": {"method": "GET", "path": "/v1/explain", "query": {"tenant": "{t:a}", "kind": "workload", "name": "api", "at": "$made.index"}},
+  "after": [
+    {"method": "GET", "path": "/v1/problems", "outcome": "refused", "save": "problems", "query": {"tenant": "{t:a}", "at": "$made.index"}},
+    {"method": "GET", "path": "/v1/view", "outcome": "refused", "save": "view", "query": {"tenant": "{t:a}", "name": "api", "at": "$made.index"}}],
+  "expect": {
+    "outcome": "refused",
+    "status": 400,
+    "codes": ["A0400"],
+    "figures": [
+      {"figure": "problems.code", "equals": "A0400"},
+      {"figure": "view.code", "equals": "A0400"}]
+  }
+}

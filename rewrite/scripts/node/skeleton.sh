@@ -29,14 +29,17 @@
 #      starts the page as the set has it;
 #   9. ngd is gone: for 30 s nothing is started, then the node starts again itself what ended, also
 #      with an agent that was started with no ngd to ask; when ngd is back, it counts each end and
-#      starts nothing;
+#      starts nothing, and explain counts them as what they are;
 #  10. a second workload fetches the page by its name once it declares the call, and no longer once the
 #      call is taken away; neither starts it again. It listens on IPv4 alone, and is relayed;
 #  11. a workload with a volume and a secret: what it wrote is there after each of ngd and the agent was
 #      stopped and killed, and for each next generation. To give the data up while it is there is
 #      refused. The volume is deleted: it is set aside, with an end and with what it holds, and a new one
 #      of its name starts empty;
-#  12. delete: nothing is left of any of them on the machine.
+#  12. a workload is given its declared file and prints it; what it writes is followed over a change of
+#      its command, every byte of both generations once. A second node, which is no machine, gets the
+#      same file refused;
+#  13. delete: nothing is left of any of them on the machine.
 #
 # All the while the controllers are asked about everything again every 10 s, and what that finds to
 # write is a cause they missed: there is none.
@@ -440,6 +443,8 @@ sleep 5
 found_instance
 [ "$(jq '.[0]' "$W/instances" | field generation)" = "$GENERATION" ] || die "the ends that were told made another generation"
 [ "$(starts | wc -l)" = $((BEFORE + 2)) ] && [ "$(look)" = "$AFTER" ] || die "the ends that were told started something"
+EXPLAINED=$(call GET "/v1/explain?tenant=root&kind=workload&name=page" | jq -c '.instances[0]')
+jq -e --argjson g "$GENERATION" '.state == "placed" and .doing == "ready" and .generation == $g and .last_end.generation == $g and .last_end.ends == 2 and (.last_end.words | test("generation \($g)\\b.* 2 times"))' <<<"$EXPLAINED" >/dev/null || die "explain does not say what the node started by itself: $EXPLAINED"
 say "9. without ngd: the page started again after $WAITED ms, and again by a new agent; both ends were counted after, and started nothing"
 
 # It serves what it fetched last, on IPv4 alone, so the node relays to it.
@@ -527,6 +532,58 @@ until_so 30 "a new volume of the name is not empty, or its workload does not run
 say "11. a workload with a volume and a secret answers after $((T1 - T0)) ms; its data stood SIGTERM and SIGKILL of each program and 4 new generations, was not given up, and is set aside; a new volume of its name is empty"
 
 apply '{"op":"delete","kind":"workload","name":"keeper"}' >/dev/null
+
+# A generation's output from its first byte on, into a file, until it has ended.
+follow() {
+    local from=0 head
+    : >"$2"
+    while :; do
+        "$BIN/ng-fakenode" call "127.0.0.1:$PORT" "$PIN" "$TOKEN" GET "/v1/logs?tenant=root&name=prints&generation=$1&from=$from&wait_ms=5000" >"$W/part-$1" || { cat "$W/part-$1" >&2; return 1; }
+        head=$(head -1 "$W/part-$1")
+        [ "$(jq -r '"\(.from) \(.missing) \(.generation)"' <<<"$head")" = "$from 0 $1" ] || { echo "$head" >&2; return 1; }
+        # A line of JSON, the bytes, and the newline that ng-fakenode adds.
+        tail -n +2 "$W/part-$1" | head -c -1 >>"$2"
+        from=$(stat -c %s "$2")
+        [ "$(jq .ended <<<"$head")" = false ] || return 0
+    done
+}
+# Its file, and then each number once.
+whole() { diff <(echo "$FILE"; seq -f "$1 %g" 0 $(($(wc -l <"$2") - 2))) "$2" >&2; }
+prints() {
+    local start="busybox cat /etc/page.conf; n=0; while [ \$n -lt $2 ]; do echo $1 \$n; n=\$((n + 1)); busybox sleep 0.05; done; exec busybox sleep 1000"
+    jq -cn --arg image "example.test/page@sha256:$DIGEST" --arg start "$start" --arg file "$FILE
+" '{op: "put", kind: "workload", name: "prints", fields: {image: $image, command: ["/bin/busybox", "sh", "-c", $start], files: [{path: "/etc/page.conf", text: $file}], memory: "64Mi", stop_grace: "1s"}}'
+}
+FILE="a file declared at $(now)"
+apply "$(prints one 100000)" >/dev/null
+printing() { "$BIN/ng-fakenode" call "127.0.0.1:$PORT" "$PIN" "$TOKEN" GET "/v1/logs?tenant=root&name=prints&from=0&wait_ms=2000" 2>/dev/null | grep -q '^one 5$'; }
+until_so 30 "no output of a workload that prints" printing
+follow 1 "$W/one.out" &
+FOLLOWS=$!
+sleep 1
+apply "$(prints two 100)" >/dev/null
+wait "$FOLLOWS" || die "the output of the first generation could not be followed to its end"
+whole one "$W/one.out" || die "the first generation's output is not whole"
+second() { "$BIN/ng-fakenode" call "127.0.0.1:$PORT" "$PIN" "$TOKEN" GET "/v1/logs?tenant=root&name=prints&most=8" 2>/dev/null | grep -q '^two 99$'; }
+until_so 30 "the second generation does not come to its end" second
+"$BIN/ng-fakenode" call "127.0.0.1:$PORT" "$PIN" "$TOKEN" GET "/v1/logs?tenant=root&name=prints&from=0" >"$W/part"
+[ "$(head -1 "$W/part" | jq -r '"\(.generation) \(.newest) \(.missing)"')" = "2 2 0" ] || die "the second generation's output is told as another's: $(head -1 "$W/part")"
+tail -n +2 "$W/part" | head -c -1 >"$W/two.out"
+whole two "$W/two.out" || die "the second generation's output is not whole"
+
+(umask 077 && call POST /v1/node/add "{\"name\":\"two\",\"request_id\":\"$(cat /proc/sys/kernel/random/uuid)\"}" | jq -r .join >"$W/join-two")
+"$BIN/ng-fakenode" node "$W/join-two" "$W/key-two" <>"$W/hold" >"$W/two" &
+CROWD=$!
+until_so 10 "a second node cannot join" grep -q Welcome "$W/two"
+NUMBER=$(head -1 "$W/two" | jq -r '.Welcome.session | "\(.generation).\(.term).\(.count)"')
+ANSWER=$("$BIN/ng-fakenode" bulk "127.0.0.1:$PORT" "$PIN" "$NUMBER" "$(head -1 "$W/two" | jq -r .Welcome.bulk_key)" <<<"{\"file\":\"$(echo "$FILE" | sha256sum | cut -d' ' -f1)\"}")
+[ "$ANSWER" = '"NotYours"' ] || die "a node that does not run it is given its file: $ANSWER"
+kill "$CROWD"
+wait "$CROWD" 2>/dev/null || true
+CROWD=''
+say "12. a workload printed its declared file, and $(($(wc -l <"$W/one.out") + $(wc -l <"$W/two.out"))) lines of two generations were followed, each once; another node was refused the file"
+
+apply '{"op":"delete","kind":"workload","name":"prints"}' >/dev/null
 apply '{"op":"delete","kind":"workload","name":"caller"}' >/dev/null
 apply '{"op":"delete","kind":"workload","name":"page"}' >/dev/null
 gone() { [ -z "$(left | grep -v -F -e "$BIN/" -e "process $NGD " -e "process $AGENT " -e "($W/disk)" -e "device $GROUP-")" ]; }
@@ -543,4 +600,4 @@ wait "$AGENT" "$NGD" 2>/dev/null || true
 AGENT='' NGD=''
 no_group || die "the volume group is in use"
 [ -z "$(left)" ] || die "something is left on the machine"
-say "12. deleted: no process, mount, loop device, namespace, link, rule, cgroup or folder of it is left"
+say "13. deleted: no process, mount, loop device, namespace, link, rule, cgroup or folder of it is left"

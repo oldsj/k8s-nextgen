@@ -14,15 +14,15 @@
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, Method, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodFilter, get, on, post};
 use ng_admission::Admission;
 use ng_apitypes::{Applied, NodeAdd, NodeAdded, path};
-use ng_authz::{Read, Reads, Reply, refusal};
+use ng_authz::{Read, Reads, Reply, come_again, refusal};
 use ng_secrets::Secrets;
-use ng_session::Sessions;
-use ng_view::Views;
+use ng_session::{NoOutput, Output, Sessions};
+use ng_view::{Printed, Views, Wanted};
 use serde_json::json;
 use std::collections::HashMap;
 
@@ -60,14 +60,16 @@ type Q = Query<HashMap<String, String>>;
 
 fn send((status, body): Reply) -> Response {
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    (status, axum::Json(body)).into_response()
+    // A refusal for now says when to come again, in whole seconds and never too early.
+    let again = body["retry_ms"].as_u64().filter(|_| status == StatusCode::TOO_MANY_REQUESTS).map(|ms| [(header::RETRY_AFTER, ms.div_ceil(1000).max(1))]);
+    (status, again, axum::Json(body)).into_response()
 }
 
 /// The request's bearer token, or the reply for no token or an unknown one. A changed
 /// credential file is enrolled first, so a token added a moment ago works at once.
 async fn token(api: &Api, h: &HeaderMap) -> Result<String, Response> {
     let token = h
-        .get(axum::http::header::AUTHORIZATION)
+        .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .map(str::trim)
@@ -198,16 +200,66 @@ async fn node_add(State(api): State<Api>, h: HeaderMap, body: Body) -> Response 
     send(added.map_or_else(|e| refusal(500, "S0500", &e), |a| (200, a)))
 }
 
-async fn status(State(api): State<Api>, h: HeaderMap) -> Response {
+async fn status(State(api): State<Api>, h: HeaderMap, Query(q): Q) -> Response {
     let t = match token(&api, &h).await {
         Ok(t) => t,
         Err(r) => return r,
     };
-    let (status, mut answer) = api.reads.status(&t).await;
+    let (status, mut answer) = api.reads.status(&t, &q).await;
     if let (200, Some(figures)) = (status, answer.as_array_mut()) {
         figures.extend(api.secrets.figures().map(|(name, value)| json!({"name": name, "value": value.to_string()})));
     }
     send((status, answer))
+}
+
+macro_rules! view_route {
+    ($name:ident) => {
+        async fn $name(State(api): State<Api>, h: HeaderMap, Query(q): Q) -> Response {
+            match token(&api, &h).await {
+                Ok(t) => send(api.views.$name(&api.reads, &t, &q).await),
+                Err(r) => r,
+            }
+        }
+    };
+}
+
+view_route!(outcomes);
+view_route!(explain);
+view_route!(problems);
+view_route!(what_if);
+view_route!(view);
+
+/// One line of JSON, which says what follows, and then an execution's output as it wrote it.
+async fn logs(State(api): State<Api>, h: HeaderMap, Query(q): Q) -> Response {
+    let t = match token(&api, &h).await {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    let sessions = api.sessions.as_ref();
+    let ask = |w: Wanted| async move {
+        // Without sessions no node is ever heard.
+        let of = async { sessions.ok_or(NoOutput::NodeAway)?.output(w.node, w.exec, w.from, w.most).await };
+        match of.await {
+            Ok(Output { from, bytes, ended }) => Ok(Printed { from, ended, bytes }),
+            Err(NoOutput::NodeAway) => Err(refusal(503, "S0504", "the node that has the output is not heard now")),
+            Err(NoOutput::Busy) => Err(come_again("Q0103", "the node is asked for as much output at once as it gives", 1000)),
+            Err(NoOutput::NoAnswer) => Err(refusal(504, "S0505", "the node that has the output did not send it in time")),
+        }
+    };
+    let (head, bytes) = match api.views.logs(&api.reads, &t, &q, ask).await {
+        Ok(got) => got,
+        Err(reply) => return send(reply),
+    };
+    match serde_json::to_vec(&head) {
+        Ok(mut out) => {
+            out.push(b'\n');
+            out.extend(bytes);
+            // The bytes are a tenant's own program's, and no browser is to take them for a page.
+            let kind = [(header::CONTENT_TYPE, "application/octet-stream"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff")];
+            (kind, out).into_response()
+        }
+        Err(e) => send(refusal(500, "S0500", &e.to_string())),
+    }
 }
 
 /// The cluster's own operations: refused to all but a root admin, and not built.
@@ -229,13 +281,7 @@ pub enum Whom {
 
 /// The routes whose types are in `ng-apitypes` and whose answers are not built. Each says so
 /// (P0525), and only to whom it will answer.
-pub const NOT_BUILT: [(Method, &str, Whom); 8] = [
-    (Method::GET, path::OUTCOMES, Whom::Known),
-    (Method::GET, path::EXPLAIN, Whom::Known),
-    (Method::GET, path::PROBLEMS, Whom::Known),
-    (Method::GET, path::WHAT_IF, Whom::Known),
-    (Method::GET, path::VIEW, Whom::Known),
-    (Method::GET, path::LOGS, Whom::Known),
+pub const NOT_BUILT: [(Method, &str, Whom); 2] = [
     (Method::POST, path::SECRET_ADOPT_PLAN, Whom::RootAdmin),
     (Method::POST, path::SECRET_ADOPT_APPLY, Whom::RootAdmin),
 ];
@@ -273,6 +319,50 @@ async fn not_built(api: Api, h: HeaderMap, whom: Whom) -> Response {
     send(refusal(501, "P0525", "declared, not built: this release has the route and no answer for it"))
 }
 
+/// Makes the router and [`ROUTES`] from one list, so what goes over every route misses none.
+macro_rules! routes {
+    ($($method:ident $path:expr => $handler:ident;)*) => {
+        /// Every route that is built, by its method and its path.
+        pub const ROUTES: &[(&str, &str)] = &[$((stringify!($method), $path)),*];
+
+        fn built(routes: Router<Api>) -> Router<Api> {
+            routes$(.route($path, $method($handler)))*
+        }
+    };
+}
+
+routes! {
+    post "/v1/apply" => apply;
+    post "/v1/plan" => plan;
+    post "/v1/approve" => approve;
+    get "/v1/object" => object;
+    get "/v1/objects" => objects;
+    get "/v1/history" => history;
+    get "/v1/referrers" => referrers;
+    get "/v1/kinds" => kinds;
+    get "/v1/changesets" => changesets;
+    get "/v1/decisions" => decisions;
+    get "/v1/diff" => diff;
+    get "/v1/usage" => usage;
+    get "/v1/files" => files;
+    get "/v1/secret/list" => secret_list;
+    post path::SECRET_APPLY => secret_apply;
+    post path::SECRET_PLAN => secret_plan;
+    get "/v1/status" => status;
+    get path::CONTROLLERS => controllers;
+    get path::OUTCOMES => outcomes;
+    get path::EXPLAIN => explain;
+    get path::PROBLEMS => problems;
+    get path::WHAT_IF => what_if;
+    get path::VIEW => view;
+    get path::LOGS => logs;
+    post "/v1/snapshot" => cluster_op;
+    post "/v1/restore/live" => cluster_op;
+    post "/v1/node/remove" => cluster_op;
+    post "/v1/volume/replace" => cluster_op;
+    post "/v1/node/add" => node_add;
+}
+
 /// Every route.
 pub fn router(api: Api) -> Router {
     let mut routes = Router::new();
@@ -280,29 +370,5 @@ pub fn router(api: Api) -> Router {
         let filter = if method == Method::GET { MethodFilter::GET } else { MethodFilter::POST };
         routes = routes.route(path, on(filter, move |State(api): State<Api>, h: HeaderMap| not_built(api, h, whom)));
     }
-    routes
-        .route("/v1/apply", post(apply))
-        .route("/v1/plan", post(plan))
-        .route("/v1/approve", post(approve))
-        .route("/v1/object", get(object))
-        .route("/v1/objects", get(objects))
-        .route("/v1/history", get(history))
-        .route("/v1/referrers", get(referrers))
-        .route("/v1/kinds", get(kinds))
-        .route("/v1/changesets", get(changesets))
-        .route("/v1/decisions", get(decisions))
-        .route("/v1/diff", get(diff))
-        .route("/v1/usage", get(usage))
-        .route("/v1/files", get(files))
-        .route("/v1/secret/list", get(secret_list))
-        .route(path::SECRET_APPLY, post(secret_apply))
-        .route(path::SECRET_PLAN, post(secret_plan))
-        .route("/v1/status", get(status))
-        .route(path::CONTROLLERS, get(controllers))
-        .route("/v1/snapshot", post(cluster_op))
-        .route("/v1/restore/live", post(cluster_op))
-        .route("/v1/node/remove", post(cluster_op))
-        .route("/v1/volume/replace", post(cluster_op))
-        .route("/v1/node/add", post(node_add))
-        .with_state(api)
+    built(routes).with_state(api)
 }

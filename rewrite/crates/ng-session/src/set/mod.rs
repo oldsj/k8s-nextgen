@@ -8,6 +8,8 @@ mod instances;
 mod secrets;
 mod volumes;
 
+pub(crate) use instances::hash_of;
+
 use ng_control::{LeftOut, Look, Named, Seen};
 use ng_crypto::sha256;
 use ng_model::{Hash, Id, Index};

@@ -4,7 +4,7 @@
 
 use ng_admission::Admission;
 use ng_authz::{Auth, Catalog, add_token};
-use ng_control::{Answer, Asked, Clock, Clocks, Control, Controller, Decision, DecisionRow, NodeForm, Now, Says, Suppose, Until, View, Watched, id_text};
+use ng_control::{Answer, Asked, Clock, Clocks, Control, Controller, Decision, DecisionRow, NodeForm, Now, Says, Side, Suppose, Until, View, Watched, id_text};
 use ng_kinds::{Seed, parse_seed};
 use ng_memstore::MemStore;
 use ng_model::{Budget, Caller, Committed, Gen, Id, Index, Page, Proposal, Row};
@@ -227,7 +227,8 @@ impl Rig {
 
     /// What a controller says of an object, now or if this were so.
     async fn says(&self, controller: &str, object: Id, suppose: Option<Suppose>) -> Asked {
-        self.control.asked(object, suppose).await.expect("an answer").into_iter().find(|a| a.controller == controller).expect("the controller")
+        let side = if suppose.is_some() { Side::Then } else { Side::Now };
+        self.control.inquire(object, suppose, |q| q.asked(object, side)).await.expect("an answer").into_iter().find(|a| a.controller == controller).expect("the controller")
     }
 
     fn hears(&self, node: Id, executions: Vec<ExecState>) {
@@ -412,7 +413,7 @@ async fn a_loop_is_held_by_its_budget_over_a_restart() {
     let a = r.row("volume", "a").await.id;
     let figures = async |c: &Control| c.standing().await.expect("the figures").controllers.into_iter().find(|s| s.name == "probe").expect("the controller");
     let held = async |r: &Rig| match r.says("probe", a, None).await.says {
-        Says::Held { until, budget: 3, refill_ms: 3000, reason } if reason == "round and round" => until,
+        Says::Held { until, budget: 3, refill_ms: 3000, decision } if decision.reason == "round and round" => until,
         says @ (Says::Answer(_) | Says::Held { .. } | Says::Failed(_) | Says::NotBuilt) => panic!("{says:?}"),
     };
     let s = figures(&r.control).await;

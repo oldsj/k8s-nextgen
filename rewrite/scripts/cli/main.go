@@ -1,8 +1,8 @@
 // Command standin stands between `nextgen` and `ngd` for scripts/cli.sh. It passes every
-// request on as it came, but for what no `ngd` does yet or on demand:
+// request on as it came, but for what no `ngd` does on demand:
 //
-//   - it answers GET /v1/outcomes, which ngd does not have yet. What becomes of an object goes
-//     by its name: `fails` fails, `stuck` has a diagnosis that waiting does not mend, `mends`
+//   - it answers GET /v1/outcomes, since what ngd says there takes a node. What becomes of an
+//     object goes by its name: `fails` fails, `stuck` has a diagnosis that waiting does not mend, `mends`
 //     has one that does, `slow` is never decided, and any other converges at the second question;
 //   - it passes on the first apply that holds an object named `cut`, and closes the connection
 //     in place of the answer;

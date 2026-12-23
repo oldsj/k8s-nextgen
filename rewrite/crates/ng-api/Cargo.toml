@@ -29,3 +29,6 @@ mistake-proof-default = []
 mistake-proof-kept = []
 mistake-own-auth = []
 mistake-raw-read = []
+
+[[example]]
+name = "routes"

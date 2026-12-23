@@ -7,12 +7,29 @@ import subprocess
 import threading
 import time
 
-from fakes import BIN, LIVING, OVER, RUNNING, check, fresh, path, soon
+from fakes import BIN, LIVING, OVER, RUNNING, SERVER, check, fresh, path, soon
 
 GIB = 1 << 30
+
+
+def named(item):
+    """What tells an item from the others of its kind: its identity, a call's two ends, or a
+    secret and its version."""
+    return item if isinstance(item, str) else item.get("id") or json.dumps([item[k] for k in ("caller", "callee", "secret", "version") if k in item])
+
+
 # What each workload's process does, by the word its command begins with. One that is not here is
 # ready at once.
 DOES = {}
+# What each has written by now, by the same word. One that is not here has written nothing, and of
+# one that has None its node never says.
+PRINTS = {}
+# The volume group of every node, which its own words beside a volume's fault name.
+GROUP = "feldspar"
+
+
+def failed(reason):
+    return {"Failed": {"reason": reason, "detail": f"volume group {GROUP}: it is not on /dev/{GROUP}"}}
 
 
 class Machine:
@@ -20,17 +37,22 @@ class Machine:
     new, and what it reported before after so many seconds."""
 
     def __init__(self, ngd, name, memory, *how, every=1):
-        self.name, self.memory, self.every, self.join = name, memory, every, ngd.join(name)
+        self.ngd, self.name, self.memory, self.every, self.join = ngd, name, memory, every, ngd.join(name)
         self.how = ["run", fresh(), "memory", str(memory), *how]
         self.runs, self.ended, self.ends = {}, {}, []
         self.items, self.volumes, self.version = {}, {}, None
         # What its disk has of each volume, `Made` or `Aside`. Its group may come late, as after a boot.
         self.disk, self.late, self.lacks = {}, False, {}
+        # Why it cannot give a volume, by the volume, and those that it does not remove when asked.
+        self.faults, self.stuck = {}, set()
         # Used and free of its volume group, by what its disk has, once that is another than its hello said.
         self.room, self.told_room = None, None
+        self.delivers = how[how.index("delivers") + 1].split(",") if "delivers" in how else ["Calls", "Volumes"]
         # What was started on a volume that another one had still.
         self.twice, self.away = [], False
         self.token, self.facts, self.count = [], None, {}
+        # What each execution's command was, and the connection that its output goes out on.
+        self.commands, self.bulk = {}, None
         self.lock = threading.RLock()
         self.connected = threading.Event()
         LIVING.append(threading.Thread(target=self.live, daemon=True))
@@ -41,6 +63,15 @@ class Machine:
         self.away = True
         self.process.kill()
         soon(f"{self.name} is cut off", lambda: not self.connected.is_set())
+
+    def reboot(self):
+        """Its machine starts again: what it ran is lost, and it says so when it is back."""
+        self.cut()
+        with self.lock:
+            for i in list(self.runs):
+                self.end(i, {"lost": True})
+            self.version, self.how[1] = None, fresh()
+        self.back()
 
     def back(self):
         self.away = False
@@ -66,7 +97,8 @@ class Machine:
         self.token = ["no-token"]
         heard = queue.Queue()
         threading.Thread(target=self.hear, args=(self.process.stdout, heard), daemon=True).start()
-        self.session, self.seq, self.version, told, at = json.loads(first)["Welcome"]["session"], 0, None, None, 0
+        self.welcome = json.loads(first)["Welcome"]
+        self.session, self.seq, self.version, told, at = self.welcome["session"], 0, None, None, 0
         try:
             while True:
                 try:
@@ -88,8 +120,36 @@ class Machine:
             return True
         finally:
             self.connected.clear()
+            if self.bulk:
+                self.bulk.kill()
+                self.bulk.wait()
+                self.bulk = None
             self.process.kill()
             self.gone()
+
+    def beside(self, server, pin):
+        """A connection for contents and output, for its session."""
+        s = self.session
+        number = f"{s['generation']}.{s['term']}.{s['count']}"
+        return subprocess.Popen([f"{BIN}/ng-fakenode", "bulk", server, pin, number, self.welcome["bulk_key"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+    def file(self, sha256):
+        """What the control plane answers it for a content: the content, or None."""
+        with self.beside(SERVER, self.ngd.pin) as bulk:
+            answer, _, text = bulk.communicate(json.dumps({"file": sha256}))[0].partition("\n")
+        return None if json.loads(answer) == "NotYours" else text[:-1]
+
+    def tell(self, wanted):
+        """What an execution has written, from where it is asked for. It keeps the last 100 bytes."""
+        text = PRINTS.get(self.commands.get(wanted["exec"]), "")
+        if text is None:
+            return
+        kept = max(0, len(text) - 100)
+        start = min(len(text), max(kept, wanted["from"]["Byte"] if wanted["from"] != "End" else len(text) - wanted["most"]))
+        self.bulk = self.bulk or self.beside(SERVER, self.ngd.pin)
+        ended = wanted["exec"] not in [r["id"] for r in self.runs.values()]
+        self.bulk.stdin.write(json.dumps({"output": [wanted["ask"], start, ended, text[start : start + wanted["most"]]]}) + "\n")
+        self.bulk.stdin.flush()
 
     def hear(self, stdout, heard):
         with stdout:
@@ -112,10 +172,10 @@ class Machine:
             self.asked = {} if m["SetBegin"]["from"] is None else dict(self.items)
         elif "Put" in m:
             (kind, item), = m["Put"].items()
-            self.asked[(kind, item["id"]) if "id" in item else (kind, json.dumps([item["caller"], item["callee"]]))] = item
+            self.asked[(kind, named(item))] = item
         elif "Drop" in m:
             (kind, item), = m["Drop"].items()
-            self.asked.pop((kind, item if isinstance(item, str) else json.dumps([item["caller"], item["callee"]])), None)
+            self.asked.pop((kind, named(item)), None)
         elif "SetEnd" in m:
             self.items, self.version = self.asked, m["SetEnd"]["version"]
             asks = {i: item for (kind, i), item in self.items.items() if kind == "Instance"}
@@ -130,6 +190,8 @@ class Machine:
                     self.ended[e]["stored"] = True
             self.ends = [e for e in self.ends if e["id"] not in m["EndsStored"]]
             self.forget()
+        elif "OutputWanted" in m:
+            self.tell(m["OutputWanted"])
 
     def forget(self):
         self.lacks = {i: e for i, e in self.lacks.items() if self.asks(i)}
@@ -146,13 +208,13 @@ class Machine:
         """Does what is asked of each volume that nothing here has."""
         for i, v in self.volumes.items():
             was = self.disk.get(i)
-            if self.late or i in self.mounted():
+            if self.late or i in self.mounted() or i in self.faults:
                 continue
             if v["want"] == "Here" and (was or not v["existing"]):
                 self.disk[i] = "Made"
             elif v["want"] == "Aside" and was:
                 self.disk[i] = "Aside"
-            elif v["want"] == "Gone" and was == "Aside":
+            elif v["want"] == "Gone" and was == "Aside" and i not in self.stuck:
                 del self.disk[i]
 
     def phases(self):
@@ -162,7 +224,9 @@ class Machine:
                 return "NotReady"
             if i in self.mounted():
                 return "Mounted"
-            missing = {"Failed": {"reason": {"VolumeMissing": {"volume": i}}, "detail": None}} if asked["existing"] else "NotReady"
+            if i in self.faults:
+                return failed(self.faults[i])
+            missing = failed({"VolumeMissing": {"volume": i}}) if asked["existing"] else "NotReady"
             return self.disk.get(i) or (missing if asked["want"] == "Here" else "Gone")
 
         return {i: phase(i) for i in [*self.volumes, *(i for i in self.disk if i not in self.volumes)]}
@@ -179,6 +243,7 @@ class Machine:
         self.twice += [asked for r in self.runs.values() if mounts & r["mounts"]]
         self.runs[instance] = {"id": fresh(), "instance": instance, "generation": asked["generation"], "command": asked["command"], "mounts": mounts, "since": now, "ready": None, "stops": float("inf")}
         self.count[instance] = self.count.get(instance, 0) + 1
+        self.commands[self.runs[instance]["id"]] = (asked["command"] or [""])[0]
 
     def does(self, r):
         does = DOES.get(r["command"][0] if r["command"] else "", {})
@@ -186,7 +251,7 @@ class Machine:
 
     def end(self, instance, does):
         r, now = self.runs.pop(instance), time.monotonic()
-        how = {"Signal": does["signal"]} if "signal" in does else {"Code": does["exit"]}
+        how = "Lost" if "lost" in does else {"Signal": does["signal"]} if "signal" in does else {"Code": does["exit"]}
         ran = int((now - r["since"]) * 1000)
         self.ended[r["id"]] = {"id": r["id"], "instance": instance, "generation": r["generation"], "stored": False}
         self.ends.append({"id": r["id"], "instance": instance, "generation": r["generation"], "exit": how, "ended_at_ms": int(time.time() * 1000), "ran_ms": ran, "was_ready": r["ready"] is not None, "out_of_memory": does.get("oom", False), "process_limit": does.get("processes", False), "memory_peak": 1, "last_output": "", "not_kept": 0})
@@ -239,7 +304,7 @@ class Machine:
         volumes = [{"volume": i, "phase": p} for i, p in self.phases().items()]
         facts, self.facts = self.facts, None
         if self.room and self.told_room != (room := self.room(self.disk)):
-            self.told_room, facts = room, self.says(["Calls", "Volumes"], dict(zip(("used", "free"), room)))
+            self.told_room, facts = room, self.says(self.delivers, dict(zip(("used", "free"), room)))
         report = {"Report": {"session": self.session, "seq": self.seq, "applied": self.version, "executions": executions, "volumes": volumes, "gateways": [], "signed_out": [], "facts": facts}}
         ends = [{"Ends": self.ends[:100]}] if self.ends else []
         # A session begins with a report. After that an end may be told before the report that has it.

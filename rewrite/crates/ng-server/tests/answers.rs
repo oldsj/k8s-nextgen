@@ -163,11 +163,29 @@ fn every_answer_is_its_type() {
     assert!(diff.objects.iter().any(ports), "{diff:?}");
     assert!(!ngd.get::<api::Usage>("/v1/usage?tenant=root").tenants[0].shares.is_empty());
     ngd.get::<Vec<api::Secret>>("/v1/secret/list?tenant=root");
-    assert!(!ngd.get::<Vec<api::Figure>>(path::STATUS).is_empty());
+    let digest = |of: &str| ngd.get::<Vec<api::Figure>>(of).iter().any(|f| f.name == "digest");
+    assert!(!digest(path::STATUS) && digest("/v1/status?digest=1"));
     let controllers = ngd.get::<api::Controllers>(path::CONTROLLERS).controllers;
     let of = |built| controllers.iter().filter(|c| c.built == built).map(|c| c.name.as_str()).collect::<Vec<_>>();
     assert_eq!(of(true), ["secrets", "sessions", "instances", "diagnoses", "outcomes"]);
     assert!(of(false).contains(&"records"), "{controllers:?}");
+
+    // The workload is of the newest revision, and the first was replaced before it ran.
+    let outcomes = |of: &api::Applied| ngd.get::<api::Outcomes>(&format!("/v1/outcomes?changeset={}&wait_ms=200", of.changeset.expect("a changeset"))).outcomes;
+    let of = |all: &[api::Outcome], kind: &str| all.iter().find(|o| o.kind == kind).map(|o| (o.name.clone(), o.state)).expect("an outcome");
+    assert_eq!(of(&outcomes(&made), "file_content").1, api::OutcomeState::Converged);
+    assert_eq!(of(&outcomes(&changed), "workload"), ("web".into(), api::OutcomeState::Progressing));
+    let explained: api::Explained = ngd.get("/v1/explain?tenant=root&kind=workload&name=web");
+    assert_eq!(explained.outcome.map(|o| o.rev), Some(changed.objects[0].rev));
+    assert!(explained.controllers.iter().any(|c| c.controller == "instances" && matches!(c.now, api::Says::Waits { .. })), "{:?}", explained.controllers);
+    assert!(ngd.get::<api::Page>("/v1/view?tenant=root&name=web").object.fields.iter().any(|f| f.default));
+    ngd.get::<api::Problems>("/v1/problems?tenant=root");
+    ngd.post::<api::Applied>(path::APPLY, 200, &apply(7, put("node", "n1", json!({"actor": id(9)}))));
+    assert!(!ngd.get::<api::WhatIf>("/v1/what-if?node=n1&form=silent").limits.is_empty());
+    for (what, want) in [("logs?tenant=root&name=web", "H0102"), ("what-if?node=n1&form=rebooted", "A0409"), ("what-if?node=n2&form=silent", "H0101")] {
+        let (_, body) = ngd.ask("GET", &format!("/v1/{what}"), b"");
+        assert_eq!(same::<api::Refused>(what, body).code.as_deref(), Some(want), "{what}");
+    }
 
     let delete = api::Changes { changes: vec![api::Change::Delete { kind: "workload".into(), name: "web".into() }] };
     let gone: api::Applied = ngd.post(path::APPLY, 200, &apply(6, delete));

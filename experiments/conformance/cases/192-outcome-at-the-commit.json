@@ -1,0 +1,24 @@
+{
+  "case": "outcome-at-the-commit",
+  "invariant": "A changeset has an outcome for each object it wrote. A kind that nothing acts on has converged at its commit, so a wait for it ends at once; a changeset that nobody made has none.",
+  "tags": ["core", "adr"],
+  "follows": "ADR 0028: an outcome is opened for each revision a changeset wrote, and a client that lost the wait reads it later by changeset",
+  "known_failure": "the first build has no /v1/outcomes; its tool follows a changeset by other routes",
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "save": "kind", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [{"id": 1, "name": "text", "type": {"base": "string"}}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "made", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "note", "name": "one", "fields": {"text": "1"}}, {"op": "put", "kind": "note", "name": "two", "fields": {"text": "2"}}]}}}],
+  "test": {"method": "GET", "path": "/v1/outcomes", "query": {"changeset": "$made.changeset", "wait_ms": "20000"}},
+  "after": [
+    {"method": "GET", "path": "/v1/outcomes", "outcome": "refused", "save": "none", "query": {"changeset": "$new:unknown"}}],
+  "expect": {
+    "outcome": "accepted",
+    "figures": [
+      {"figure": "test.changeset", "equals": "$made.changeset"},
+      {"figure": "test.outcomes.name=one.state", "equals": "converged"},
+      {"figure": "test.outcomes.name=two.state", "equals": "converged"},
+      {"figure": "test.outcomes.name=one.rev", "equals": "$made.objects.name=one.rev"},
+      {"figure": "test.outcomes.2", "absent": true},
+      {"figure": "none.code", "equals": "H0101"}]
+  }
+}

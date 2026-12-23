@@ -1,18 +1,19 @@
 //! From a hello to a session: who the node is, whether it may have one, and its number. What the
 //! store says of the node is written when it changed and not for each session.
 
+use crate::bulk::Beside;
 use crate::{EXPIRES, Open, PING, Seat, Sessions, message};
 use ng_control::{Decision, DecisionRow, STALE, Seen, address, id_text};
 use ng_crypto::{Exporter, node_signed, random, sha256};
 use ng_model::{Gen, Id, Index, Read};
 use ng_nodeproto::bounded::Name;
 use ng_nodeproto::hello_protocol;
-use ng_nodeproto::v1::{Arch, BulkKey, Delivers, Facts, Hello, HelloBody, Isolation, PROTOCOL, Refusal, SessionNo, Welcome, transcript};
+use ng_nodeproto::v1::{Arch, BulkKey, Delivers, Facts, Hello, HelloBody, Isolation, PROTOCOL, Refusal, SessionNo, ToNode, Welcome, transcript};
 use serde_json::{Map, Value as Json, json};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, mpsc};
 
 /// The oldest release of a node this control plane takes.
 const OLDEST: u32 = 1;
@@ -40,6 +41,7 @@ pub(crate) struct Admitted {
     pub facts: Facts,
     pub welcome: Welcome,
     pub over: Arc<Notify>,
+    pub asked: mpsc::Receiver<ToNode>,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -80,11 +82,12 @@ impl Sessions {
         self.write(&known, &body, number).await?;
         let bulk_key: [u8; 32] = random().map_err(|_| AGAIN)?;
         let over = Arc::new(Notify::new());
-        let open = Open { session: number, run: body.run, heard: Instant::now(), bulk_key, over: Arc::clone(&over) };
+        let (beside, asked) = Beside::new();
+        let open = Open { session: number, run: body.run, heard: Instant::now(), bulk_key, over: Arc::clone(&over), beside: Arc::clone(&beside) };
         if let Some(older) = self.open_ones().insert(known.node.id, open) {
             older.over.notify_one();
         }
-        let seat = Seat { sessions: self.clone(), node: known.node.id, number };
+        let seat = Seat { sessions: self.clone(), node: known.node.id, number, beside };
         let welcome = Welcome {
             session: number,
             cluster_version: known.cluster_version,
@@ -94,7 +97,7 @@ impl Sessions {
             expires_ms: millis(EXPIRES),
             bulk_key: BulkKey::new(bulk_key.to_vec()).ok_or(AGAIN)?,
         };
-        Ok(Admitted { seat, name: body.node, facts: body.facts, welcome, over })
+        Ok(Admitted { seat, name: body.node, facts: body.facts, welcome, over, asked })
     }
 
     async fn known(&self, body: &HelloBody) -> Result<Known, Refusal> {

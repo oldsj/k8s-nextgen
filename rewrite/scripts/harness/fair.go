@@ -51,8 +51,9 @@ type fair struct {
 	failed  bool
 	seconds time.Duration
 	last    int           // the newest index seen
-	ended   atomic.Int64  // the lists of a load that the store ended, to cut its own log
+	ended   atomic.Int64  // the reads of a load that the store ended, to cut its own log
 	alone   time.Duration // the small apply's median with nothing beside it
+	asked   string        // the changeset of the workloads that are asked about
 }
 
 func (f *fair) judge(ok bool, what string, args ...any) {
@@ -109,7 +110,7 @@ func (f *fair) figure(name string) int {
 	return 0
 }
 
-// index is the newest index now. The status gives it too, but reads the whole store for its digest.
+// index is the newest index now.
 func (f *fair) index() int {
 	b, _ := f.ask(f.root(), "GET", fmt.Sprintf("/v1/decisions?tenant=root&from=%d", f.last), "")
 	var answer struct{ Index string }
@@ -160,6 +161,25 @@ func (f *fair) setUp() {
 	send("root/wide", children)
 	for _, t := range []string{"listed", "third"} {
 		f.ask(f.root(), "POST", "/v1/apply", notes(t, "n", many, 0))
+	}
+	// Workloads that no node takes: each has a problem, an outcome that is not decided, and
+	// controllers that wait.
+	var wide []string
+	for i := range many {
+		wide = append(wide, fmt.Sprintf(`{"op":"put","kind":"workload","name":"w%d","fields":{"image":"example.test/wide:1","memory":"64Gi"}}`, i))
+	}
+	b, _ := f.ask(f.root(), "POST", "/v1/apply", fmt.Sprintf(`{"tenant":"root/asker","changeset":{"changes":[%s]}}`, strings.Join(wide, ",")))
+	var made struct{ Changeset string }
+	fatal(json.Unmarshal(b, &made))
+	f.asked = made.Changeset
+	for began := time.Now(); ; time.Sleep(200 * time.Millisecond) {
+		b, took := f.ask(f.people["asker"][0], "GET", "/v1/problems?tenant=root/asker", "")
+		if n := bytes.Count(b, []byte(`"code":"R0120"`)); n == many {
+			fmt.Printf("      %d workloads were decided about in %.1f s; one page of their problems takes %.1f ms\n", many, time.Since(began).Seconds(), ms(took))
+			break
+		} else if time.Since(began) > time.Minute {
+			fatal(fmt.Errorf("%d of %d workloads have a problem after a minute", n, many))
+		}
 	}
 }
 
@@ -245,6 +265,15 @@ func (f *fair) lists(n int) load {
 	return load{f.people["listed"], n, 200, func(int, int) (string, string, string) { return "GET", "/v1/objects?tenant=root/listed&kind=note", "" }}
 }
 
+// questions asks what is wrong with a workload, with all of the tenant's, what became of the
+// changeset that made them, and for a page of one.
+func (f *fair) questions(n int) load {
+	return load{f.people["asker"], n, 200, func(k, i int) (string, string, string) {
+		of := fmt.Sprintf("tenant=root/asker&name=w%d", (k*31+i)%many)
+		return "GET", []string{"/v1/explain?kind=workload&" + of, "/v1/problems?tenant=root/asker", "/v1/outcomes?changeset=" + f.asked, "/v1/view?" + of}[i%4], ""
+	}}
+}
+
 func (f *fair) stranger(n int) load {
 	return load{f.people["stranger"], n, 403, func(k, i int) (string, string, string) { return apply(notes("quiet", fmt.Sprintf("n%d", k), many, i)) }}
 }
@@ -284,29 +313,34 @@ func runFair(args []string) {
 	judged(fmt.Sprintf("%d writers of %d objects", clients, many), f.heavy(clients))
 	judged(fmt.Sprintf("a tenant writing from %d below it", spread), f.wide(clients))
 
-	var listed []time.Duration
-	third := f.people["third"][0]
-	n, _ := f.beside([]load{f.lists(clients)}, func() {
-		done := make(chan struct{})
-		go func() {
-			times, _ = f.small(fmt.Sprintf("%d clients listing %d objects", clients, many))
-			close(done)
-		}()
-		for {
-			select {
-			case <-done:
-				return
-			default:
-				_, took := f.ask(third, "GET", "/v1/objects?tenant=root/third&kind=note", "")
-				listed = append(listed, took)
+	// Readers beside readers: what another tenant's question waits for, and the small apply's time,
+	// which is not judged: this program runs on the same processors, which reading takes too.
+	readers := func(name string, l load, what, where string) {
+		var took []time.Duration
+		third := f.people["third"][0]
+		n, _ := f.beside([]load{l}, func() {
+			done := make(chan struct{})
+			go func() {
+				times, _ = f.small(name)
+				close(done)
+			}()
+			for {
+				select {
+				case <-done:
+					return
+				default:
+					_, t := f.ask(third, "GET", where, "")
+					took = append(took, t)
+				}
 			}
-		}
-	})
-	slices.Sort(listed)
-	f.judge(listed[len(listed)-1] < 5*time.Second, "beside %d lists of another tenant: %d lists of a third, each of %d objects, median %.1f ms, longest %.1f ms, of 5000",
-		n, len(listed), many, ms(pct(listed, 50)), ms(listed[len(listed)-1]))
-	// Not judged: this program runs on the same processors, which reading a list takes too.
-	fmt.Printf("      the small apply beside them: median %.1f ms, and alone %.1f, which is %.1f times\n", ms(pct(times, 50)), ms(f.alone), float64(pct(times, 50))/float64(f.alone))
+		})
+		slices.Sort(took)
+		f.judge(took[len(took)-1] < 5*time.Second, "beside %d answers to another tenant: %d %s of a third, median %.1f ms, longest %.1f ms, of 5000",
+			n, len(took), what, ms(pct(took, 50)), ms(took[len(took)-1]))
+		fmt.Printf("      the small apply beside them: median %.1f ms, and alone %.1f, which is %.1f times\n", ms(pct(times, 50)), ms(f.alone), float64(pct(times, 50))/float64(f.alone))
+	}
+	readers(fmt.Sprintf("%d clients listing %d objects", clients, many), f.lists(clients), fmt.Sprintf("lists of %d objects", many), "/v1/objects?tenant=root/third&kind=note")
+	readers(fmt.Sprintf("%d clients asking of %d workloads", clients, many), f.questions(clients), "pages of problems", "/v1/problems?tenant=root/third")
 
 	judged(fmt.Sprintf("%d writers refused in its tenant", clients), f.stranger(clients))
 	f.slowBodies()
@@ -430,12 +464,13 @@ func (f *fair) session(fakenode string) {
 	}
 	first := sessions()
 	place("before", "with no load", 20*time.Second)
-	f.beside([]load{f.heavy(16), f.wide(12), f.lists(20)}, func() {
+	// ngd lets one address have 64 connections, and all of these come from one.
+	f.beside([]load{f.heavy(16), f.wide(12), f.lists(10), f.questions(10)}, func() {
 		start := time.Now()
 		f.small("every load at once")
 		place("new", "beside every load", 20*time.Second)
 		time.Sleep(time.Until(start.Add(time.Minute)))
 		f.judge(!ended.Load() && len(first) > 4 && sessions() == first, "beside every load, the node kept its session for a minute: %s", first)
-		fmt.Printf("      lists of the load that the store ended to cut its log: %d\n", f.ended.Load())
+		fmt.Printf("      reads of the load that the store ended to cut its log: %d\n", f.ended.Load())
 	})
 }

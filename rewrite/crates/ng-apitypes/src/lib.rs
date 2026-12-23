@@ -48,9 +48,9 @@ pub mod path {
     pub const FILES: &str = "/v1/files";
     /// `?tenant`: to a list of `Secret`.
     pub const SECRETS: &str = "/v1/secret/list";
-    /// To a list of `Figure`. A root token's.
+    /// To a list of `Figure`. A root token's. The digest of the store is among them with `digest=1`.
     pub const STATUS: &str = "/v1/status";
-    /// `?changeset`, and `wait_ms`: to `Outcomes`. Declared, not built (P0525).
+    /// `?changeset`, and `wait_ms`: to `Outcomes`.
     pub const OUTCOMES: &str = "/v1/outcomes";
     /// `NodeAdd` to `NodeAdded`. A root admin's.
     pub const NODE_ADD: &str = "/v1/node/add";
@@ -60,20 +60,24 @@ pub mod path {
     /// `SecretChange` to `SecretChanged`.
     pub const SECRET_APPLY: &str = "/v1/secret/apply";
 
-    // Each of these is declared, not built (P0525).
+    // What the controllers say, as of now: none of these takes `at`.
 
     /// As `OBJECT`: to `Explained`.
     pub const EXPLAIN: &str = "/v1/explain";
     /// `?tenant`: to `Problems`, of the tenant and those below it.
     pub const PROBLEMS: &str = "/v1/problems";
-    /// `?node&form`, a `NodeForm`: to `WhatIf`.
+    /// `?node&form`, a `NodeForm`: to `WhatIf`. For who reads the root.
     pub const WHAT_IF: &str = "/v1/what-if";
-    /// `?tenant&name`, a workload's whole state on one page.
+    /// `?tenant&name` or `?id`, a workload: to `Page`.
     pub const VIEW: &str = "/v1/view";
-    /// `?tenant&name`, and `from`, `most`: to one line of JSON, `LogsHead`, and then the bytes.
+    /// As `VIEW`, and `generation`, `from`, `most`, `wait_ms`: to one line of JSON, `LogsHead`, and
+    /// then the bytes.
     pub const LOGS: &str = "/v1/logs";
     /// To `Controllers`. A root admin's.
     pub const CONTROLLERS: &str = "/v1/controllers";
+
+    // Each of these is declared, not built (P0525).
+
     /// What taking over the secrets of a first build's store would do. A root admin's.
     pub const SECRET_ADOPT_PLAN: &str = "/v1/secret/adopt/plan";
     /// Takes them over. A root admin's.
@@ -302,6 +306,9 @@ pub struct Refused {
     pub code: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rejections: Vec<Rejection>,
+    /// Of a refusal for now: when to ask again. `Retry-After` has the same in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_ms: Option<u64>,
 }
 
 /// Why one object is refused, or what its writer is warned of.
@@ -622,6 +629,9 @@ pub struct Outcome {
     /// The code of the diagnosis that is open about this revision, such as `R0101`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diagnosis: Option<String>,
+    /// As a problem's: what was decided is so, and what it says of a node may not be any more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_known: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -635,7 +645,7 @@ pub enum OutcomeState {
 }
 
 // ---- What is wrong, and why. Each sentence is for a person, and beside it is the figure a
-// script compares. ----
+// script compares. A time is in milliseconds since 1970, UTC. ----
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Problems {
@@ -652,16 +662,49 @@ pub struct Problem {
     pub id: Id,
     /// Such as `R0101`.
     pub code: String,
-    /// Milliseconds since 1970, UTC.
+    pub title: String,
     pub since: i64,
     /// The values its kind declares for this code, by name.
     pub facts: BTreeMap<String, String>,
+    /// What its kind declares to be said of it, with the facts in their places.
     pub words: String,
-    /// The problem that this one comes from.
+    /// What to do about it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cause: Option<Box<Problem>>,
+    pub help: Option<String>,
+    /// Set while the node of its object has said nothing since the control plane started: it was so
+    /// before that, and whether it still is, is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_known: Option<String>,
+    /// What it comes from. None: it comes from nothing else that is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<Cause>,
     /// Commands to type next.
     pub next: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Cause {
+    pub is: CauseIs,
+    pub words: String,
+    /// The workloads on the way to it, the nearest first: the first ten of `steps`.
+    pub through: Vec<String>,
+    pub steps: u64,
+    /// The deepest one that is known, of `CauseIs::Problem`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<Box<Problem>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CauseIs {
+    /// Another problem, which comes from no other that is known.
+    Problem,
+    /// The way leads back to a workload on it: each of these waits for the next.
+    Cycle,
+    /// Something in a tenant that the reader may not read.
+    OtherTenant,
+    /// What it waits for has no open problem.
+    NotKnown,
 }
 
 /// One object: what became of it, what of it runs, and what each controller says of it now.
@@ -672,8 +715,31 @@ pub struct Explained {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<Outcome>,
     pub instances: Vec<InstanceNow>,
+    /// Of a workload those it mounts, and of a volume itself, as far as they are on a node. One that
+    /// is deleted has its data there for a while, and is asked for by its identity.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volumes: Vec<VolumeNow>,
     pub problems: Vec<Problem>,
+    /// What of it could not be sent to a node.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<LeftOut>,
     pub controllers: Vec<Asked>,
+}
+
+/// A workload on one page.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Page {
+    pub index: Index,
+    /// What is declared. A field with a default is marked, and has the default of today beside it
+    /// where that is another.
+    pub object: Object,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<Outcome>,
+    pub instances: Vec<InstanceNow>,
+    pub problems: Vec<Problem>,
+    /// The controllers whose budget holds a decision about it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<Asked>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -685,14 +751,82 @@ pub struct InstanceNow {
     /// As the store has it, such as `placed`.
     pub state: String,
     pub node_state: NodeState,
+    /// What its node says of this generation now. None: it says nothing of it, or is not heard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doing: Option<Doing>,
     /// None: it is not ready, or its node does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ready_for_ms: Option<u64>,
+    /// None: it does not run, or its node does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<Memory>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_end: Option<LastEnd>,
+    pub words: String,
 }
 
-/// Whether the control plane hears a node. `since` is in milliseconds since 1970, UTC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Doing {
+    Fetching,
+    Starting,
+    /// It runs, and not every declared port answers.
+    NotReady,
+    Ready,
+    Stopping,
+    Ended,
+    /// It could not be started, and is tried again.
+    Failed,
+}
+
+/// Where the data of a volume is.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct VolumeNow {
+    pub name: String,
+    pub id: Id,
+    pub node: String,
+    /// As the store has it: `fixed`, `lost`, `aside` or `removing`.
+    pub state: String,
+    pub node_state: NodeState,
+    /// What its node says of the data now. None: it says nothing of it, or is not heard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<DataIs>,
+    /// Of what is set aside: when it is removed at the latest, in milliseconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+    pub words: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DataIs {
+    /// It is not made yet, or its node has not found it yet.
+    NotReady,
+    /// It is there, and nothing has it in use.
+    Made,
+    /// An instance has it in use.
+    Mounted,
+    Aside,
+    /// There is nothing of it.
+    Gone,
+    /// It cannot be given to an instance.
+    Failed,
+}
+
+/// In bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Memory {
+    /// What its application may use.
+    pub declared: u64,
+    /// The most that its sandbox may take, with all that runs in it. The two cannot be told apart
+    /// from outside, so what is in use is to be read against this.
+    pub limit: u64,
+    pub used: u64,
+    /// The most it had in use since it started.
+    pub peak: u64,
+}
+
+/// Whether the control plane hears a node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeState {
@@ -700,18 +834,26 @@ pub enum NodeState {
     NotYet,
     Heard { since: i64 },
     Silent { since: i64 },
+    /// The cluster has no such node any more.
+    Gone,
 }
 
-/// How a generation of an instance ended.
+/// How an execution of an instance ended last.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LastEnd {
     pub generation: u64,
     pub how: Ended,
-    /// By the node's clock, in milliseconds since 1970, UTC.
+    /// By the node's clock.
     pub at: i64,
     pub ran_ms: u64,
     pub was_ready: bool,
     pub out_of_memory: bool,
+    /// It was at the most processes it may have.
+    pub process_limit: bool,
+    /// How many executions of this generation have ended, of which 20 are counted at most. A node
+    /// that does not hear the control plane starts one again by itself.
+    pub ends: u64,
+    pub words: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -723,16 +865,34 @@ pub enum Ended {
     Lost,
 }
 
+/// An item of a node's set that could not be made, or was made without a part of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOut {
+    /// None: whoever asks may not know it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// What it is, such as `call`.
+    pub item: String,
+    pub why: String,
+}
+
 /// One controller, asked about one object.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Asked {
     pub controller: String,
-    /// Whether this release has its code. One that has none decides nothing.
-    pub built: bool,
-    /// What it decided last for the object.
+    /// What it decided last for the object, where that still holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last: Option<Decision>,
+    pub last: Option<Last>,
     pub now: Says,
+    pub words: String,
+}
+
+/// A decision that was stored.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Last {
+    pub index: Index,
+    pub at: i64,
+    pub reason: String,
 }
 
 /// A controller's answer. Asking writes nothing.
@@ -743,10 +903,13 @@ pub enum Says {
     /// The first of `until` that comes ends the wait.
     Waits { why: String, until: Vec<WaitsFor> },
     Decides { reason: String },
-    /// It has decided as often as its budget lets it, until this time.
-    Held { until: i64 },
+    /// It would decide this, and has decided as often as it may: `budget` times, and once more for
+    /// each `refill_ms`. It does so at `until`.
+    Held { until: i64, budget: u32, refill_ms: i64, reason: String },
     /// It could not be asked, or its answer was not one.
     Failed { why: String },
+    /// This release does not have its code, so it decides nothing.
+    NotBuilt,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -754,11 +917,21 @@ pub enum Says {
 pub enum WaitsFor {
     /// In milliseconds on this clock.
     Time { at: i64, clock: Clock },
-    /// That the node is heard, falls silent, or has applied what it was sent.
-    Node { name: String },
-    Row { kind: String, name: String },
-    /// That some node has this much memory free.
-    Room { bytes: u64 },
+    /// That a node is heard, falls silent, or has applied what it was sent. None: some node, that
+    /// whoever asks has nothing on.
+    Node {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// That an object is there, or changes. None: whoever asks may not read it.
+    Row {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// That some node has room for this much memory and this much of volumes, in bytes.
+    Room { memory: u64, volumes: u64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -775,7 +948,7 @@ pub struct WhatIf {
     pub index: Index,
     pub node: String,
     pub form: NodeForm,
-    pub instances: Vec<Then>,
+    pub objects: Vec<Then>,
     /// The problems that would open, and those that would end.
     pub opens: Vec<Problem>,
     pub ends: Vec<Problem>,
@@ -791,12 +964,19 @@ pub enum NodeForm {
     Rebooted,
 }
 
-/// What is decided for one instance now, and what would be then.
+/// What one controller says of one object now, and what it would say then, where they differ.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Then {
-    pub instance: String,
+    pub tenant: String,
+    pub kind: String,
+    pub name: String,
+    /// Of a workload, the node its instance is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    pub controller: String,
     pub now: Says,
     pub then: Says,
+    pub words: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -846,6 +1026,8 @@ pub struct LogsHead {
     pub instance: String,
     pub node: String,
     pub generation: u64,
+    /// The instance's generation now. A later one than `generation`: nothing more comes of this.
+    pub newest: u64,
     pub execution: Id,
     /// The position of the first byte that follows, from the execution's first.
     pub from: u64,

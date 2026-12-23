@@ -26,7 +26,7 @@
 //! The one lock is never held across an `await`, nor while a turn is sent or dropped.
 
 use crate::proof::Actor;
-use crate::{Reply, refusal};
+use crate::{Reply, come_again};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -63,7 +63,7 @@ impl OverShare {
     /// The refusal's reply. It names the actor alone, and counts nobody else's.
     pub fn reply(&self, actor: &Actor, of: &str) -> Reply {
         let who = actor.shown();
-        refusal(429, "Q0101", &format!("{who} has {} {of}, its share; try again in {} ms", self.waiting, self.retry_ms))
+        come_again("Q0101", &format!("{who} has {} {of}, its share", self.waiting), self.retry_ms)
     }
 }
 

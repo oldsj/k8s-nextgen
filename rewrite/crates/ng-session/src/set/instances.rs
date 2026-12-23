@@ -107,14 +107,14 @@ fn file(f: &Json) -> Option<FileAt> {
         path: f["path"].as_str()?.to_owned(),
         mode: UpTo::new(u32::from_str_radix(f["mode"].as_str()?, 8).ok()?)?,
         owner,
-        sha256: Hash(unbase32(f["content"].as_str()?)?),
+        sha256: hash_of(f["content"].as_str()?)?,
         bytes: u32::try_from(f["size"].as_u64()?).ok()?,
     })
 }
 
-/// The 32 bytes of 52 characters of base32 (RFC 4648, in lowercase, with no padding), the name
-/// admission gives a content.
-fn unbase32(s: &str) -> Option<[u8; 32]> {
+/// The SHA-256 in the name that admission gives a content: 32 bytes in 52 characters of base32
+/// (RFC 4648, in lowercase, with no padding).
+pub(crate) fn hash_of(s: &str) -> Option<Hash> {
     let (mut out, mut acc, mut bits) = (Vec::with_capacity(32), 0u32, 0);
     for c in s.bytes() {
         let digit = b"abcdefghijklmnopqrstuvwxyz234567".iter().position(|d| *d == c)?;
@@ -125,7 +125,7 @@ fn unbase32(s: &str) -> Option<[u8; 32]> {
             out.push(u8::try_from(acc >> bits & 0xff).ok()?);
         }
     }
-    out.try_into().ok()
+    out.try_into().ok().map(Hash)
 }
 
 /// A destination as admission lets it be declared: `internet`, an IPv4 address or prefix, or a
@@ -175,8 +175,8 @@ mod tests {
     fn a_content_is_known_by_its_name() {
         // SHA-256 of nothing, as admission names it.
         let name = "4oymiquy7qobjgx36tejs35zeqt24qpemsnzgtfeswmrw6csxbkq";
-        let hex: String = unbase32(name).expect("32 bytes").iter().map(|b| format!("{b:02x}")).collect();
+        let hex: String = hash_of(name).expect("32 bytes").0.iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(hex, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
-        assert_eq!(unbase32("4oymiquy"), None);
+        assert_eq!(hash_of("4oymiquy"), None);
     }
 }

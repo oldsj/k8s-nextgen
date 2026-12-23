@@ -12,7 +12,7 @@ use crate::ledger::Ledger;
 use crate::shapes::{self, Shapes};
 use crate::{canon, files, quota, registry, secrets, volumes};
 use ng_authz::{Catalog, MAX_TENANT_DEPTH, Sight, id_text, rev_text};
-use ng_kinds::{CONTROLLER, KIND_KIND, KindDef, Room, Seed, Step, Value, Writer, Written, check_kind, codes, convert_value, display, encode, refs as ref_uses, valid_name};
+use ng_kinds::{CONTROLLER, KIND_KIND, KindDef, Room, Seed, Step, SubField, Value, Writer, Written, check_kind, codes, convert_value, display, encode, refs as ref_uses, valid_name};
 use ng_model::{Class, FieldId, Fields, Hash, Id, Obligation, Op, Page, Ref, RefSet, Row, RowOp, State};
 use serde::Deserialize;
 use serde_json::{Map, Value as Json, json};
@@ -712,6 +712,7 @@ pub(crate) fn evaluate(
     logins(&mut cx, &items)?;
     holding(&mut cx, &items, who.sight)?;
     overcommit(&mut cx, &items);
+    relayed(&mut cx, &items)?;
     alone(&mut cx, &items, &refsets, &deleted)?;
     volumes::judge(&mut cx, &items)?;
     // Memory quotas and the write budget's tree, over the puts and deletes that pass.
@@ -925,6 +926,8 @@ pub(crate) fn evaluate(
 const OLDER: &str = "W0802";
 /// A node that may be given more memory than it has.
 const OVERCOMMIT: &str = "W0120";
+/// A route that signs people in to a workload that sees every caller as its node.
+const RELAYED: &str = "W0110";
 /// A tenant that draws on a quota of memory or of tenants above it.
 const DRAWS: &str = "W0204";
 
@@ -973,6 +976,66 @@ fn overcommit(cx: &mut Ctx<'_, '_>, items: &[Item]) {
             cx.warn(OVERCOMMIT, "node", &it.name, Some("memory_overcommit"), msg);
         }
     }
+}
+
+/// A field of an object as this changeset leaves it, in the form a person writes. None: the object
+/// is not there then.
+fn left(c: &Catalog<'_>, items: &[Item], id: Id, name: &str) -> Result<Option<Json>, String> {
+    let of = |def: &KindDef, value: &dyn Fn(&SubField) -> Value| def.field(name).map(|f| display(&f.ty, &value(f)));
+    Ok(match items.iter().find(|x| x.id == id).map(|x| (&x.action, &x.def)) {
+        Some((Action::Insert { values } | Action::Update { values, .. }, def)) => of(def, &|f| values.get(&f.id).map_or(Value::Absent, |(v, _)| v.clone())),
+        Some((Action::Delete { .. }, _)) => None,
+        Some((Action::Unchanged, _)) | None => match c.get(id)?.filter(|r| r.state == State::Live) {
+            Some(row) => {
+                let def = c.kind_of(&row)?.1;
+                of(&def, &|f| def.read(f, row.fields.get(&f.id)))
+            }
+            None => None,
+        },
+    })
+}
+
+/// Warns of a workload that a relay reaches over IPv4 and that a route signs people in to: it sees
+/// every caller as its node, the gateway that signs in too (ADR 0023).
+fn relayed(cx: &mut Ctx<'_, '_>, items: &[Item]) -> Result<(), String> {
+    let c = cx.c;
+    let (Some(workload), Some(route)) = (c.kind_row(c.root, "workload")?, c.kind_row(c.root, "route")?) else { return Ok(()) };
+    let on_ipv4 = |id: Id| Ok::<_, String>(left(c, items, id, "ports")?.is_some_and(|ports| ports.as_array().into_iter().flatten().any(|p| p["ipv4"] == true)));
+    let signs_in = |id: Id| Ok::<_, String>(left(c, items, id, "who")?.is_some_and(|who| who != "public"));
+    let put = |x: &&Item| matches!(x.action, Action::Insert { .. } | Action::Update { .. });
+    let text = |route: &str, workload: &str| {
+        format!("route {route} signs people in, and {workload} has a port with ipv4: true, so it sees every caller as its node: it must not take a request for one that signed in by the address it comes from")
+    };
+    for x in items.iter().filter(put).filter(|x| x.krow.id == route.id) {
+        let Some(Json::String(to)) = left(c, items, x.id, "to")? else { continue };
+        let id = match items.iter().find(|w| w.krow.id == workload.id && w.name == to) {
+            Some(w) => Some(w.id),
+            None => c.find(cx.tenant, workload.id, &to)?.map(|w| w.id),
+        };
+        if let Some(id) = id
+            && signs_in(x.id)?
+            && on_ipv4(id)?
+        {
+            cx.warn(RELAYED, "route", &x.name, Some("who"), text(&x.name, &to));
+        }
+    }
+    for w in items.iter().filter(put).filter(|x| x.krow.id == workload.id) {
+        if !on_ipv4(w.id)? {
+            continue;
+        }
+        let p = c.reader().refs_to(w.id, Page { after: None, limit: 0 }).map_err(|e| format!("the store's read failed: {e:?}"))?;
+        // A warning, so the first page of what refers to it is enough to look at.
+        for r in p.items {
+            // One that this changeset writes is told of itself.
+            let its = c.get(r.from)?.filter(|r| r.kind == route.id && !items.iter().filter(put).any(|x| x.id == r.id));
+            if let Some(r) = its
+                && signs_in(r.id)?
+            {
+                cx.warn(RELAYED, "workload", &w.name, Some("ports"), text(&r.name, &w.name));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The most a workload's `command` and `env` take together as JSON: they go to a node in one frame

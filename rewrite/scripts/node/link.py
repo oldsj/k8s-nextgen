@@ -149,7 +149,7 @@ def run():
 
     s = one.session
     number = f"{s['generation']}.{s['term']}.{s['count']}"
-    bulk = lambda key: subprocess.run([f"{BIN}/ng-fakenode", "bulk", SERVER, ngd.pin, number, key], capture_output=True, text=True).stdout.strip()
+    bulk = lambda key: subprocess.run([f"{BIN}/ng-fakenode", "bulk", SERVER, ngd.pin, number, key], input=json.dumps({"file": "00" * 32}), capture_output=True, text=True).stdout.strip()
     check("the session's key", bulk(one.opening["Welcome"]["bulk_key"]) == '"NotYours"')
     check("another key", bulk("00" * 32) == "")
     print("9. the bulk connection opens to the session's key alone")

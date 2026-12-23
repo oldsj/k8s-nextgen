@@ -5,6 +5,7 @@
 //! ng-fakenode node JOIN KEY [wrong-proof] [no-token] [run HEX] [boot HEX] [release N] [delivers LIST] [memory GIB] [group GIB]
 //! ng-fakenode bulk SERVER PIN SESSION HEX-KEY
 //! ng-fakenode call SERVER PIN TOKEN METHOD PATH
+//! ng-fakenode calls SERVER PIN
 //! ng-fakenode silent SERVER PIN tcp|node|api COUNT
 //! ```
 //!
@@ -14,18 +15,22 @@
 //!   `delivers` names what it gives, as `Calls,Outside`; unless named it gives nothing.
 //!   `memory` is what it has to give in GiB, 7 unless named, and `group` an empty volume group of as
 //!   much, which it has none of unless named.
-//! - `bulk` opens a bulk connection for a session and asks for a file nobody declared.
+//! - `bulk` opens a bulk connection for a session and does what each line of its input says:
+//!   `{"file": HEX}` asks for a content by its SHA-256 and prints the answer, and then the content as
+//!   text; `{"output": [ASK, FROM, ENDED, TEXT]}` sends what an execution wrote.
 //! - `call` sends one request to the API, its body from the input, and prints the answer's.
+//! - `calls` sends one for each line of its input, `[TOKEN, METHOD, PATH, BODY]`, and prints a line
+//!   for each: its status, its head and its body, with a character for each byte.
 //! - `silent` opens that many connections, says nothing on any, prints `open` and holds them until
 //!   its input ends.
 #![forbid(unsafe_code)]
 
 use ng_crypto::{ClientStream, ClientTls, NodeKey, Pin, Pins, hmac_sha384};
 use ng_model::{Hash, Id};
-use ng_nodeproto::bounded::Bytes;
+use ng_nodeproto::bounded::{Bytes, UpTo};
 use ng_nodeproto::frame::{Decoder, Frame, MAX_FRAME, decode, encode};
 use ng_nodeproto::v1::{
-    Arch, BulkAnswer, BulkAsk, BulkOpen, Delivers, Facts, Hello, HelloBody, Isolation, Join, Memory, Opening, PROTOCOL, SessionNo, Space, ToControl, ToNode,
+    Arch, BulkAnswer, BulkAsk, BulkOpen, Content, Delivers, Facts, Hello, HelloBody, Isolation, Join, Memory, Opening, PROTOCOL, SessionNo, Space, ToControl, ToNode,
     transcript,
 };
 use ng_nodeproto::{BULK, LINK};
@@ -193,40 +198,88 @@ fn node(join: &str, key_file: &str, how: &[String]) -> Done<()> {
     }
 }
 
+/// What a line of the input of `bulk` says.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Line {
+    File(Hash),
+    Output(u64, u64, bool, String),
+}
+
 fn bulk(server: &str, pin: &str, session: &str, key: &str) -> Done<()> {
     let session: SessionNo = session.parse()?;
     let mut stream = connect(server, pin, BULK)?;
     let mac = hmac_sha384(&unhex(key)?, &stream.exporter()?);
     stream.write_all(&encode(&BulkOpen { session, mac: Bytes::new(mac.to_vec()).ok_or("the mac has another length")? })?)?;
-    stream.write_all(&encode(&BulkAsk::File { sha256: Hash([0; 32]) })?)?;
-    stream.flush()?;
     let mut decoder = Decoder::new(MAX_FRAME);
-    loop {
-        if let Some(payload) = next(&mut stream, &mut decoder)? {
-            return say(&decode::<BulkAnswer>(&payload)?);
+    for line in io::stdin().lock().lines() {
+        match serde_json::from_str(&line?)? {
+            Line::File(sha256) => {
+                stream.write_all(&encode(&BulkAsk::File { sha256 })?)?;
+                stream.flush()?;
+                let answer = loop {
+                    if let Some(payload) = next(&mut stream, &mut decoder)? {
+                        break decode::<BulkAnswer>(&payload)?;
+                    }
+                };
+                say(&answer)?;
+                if let BulkAnswer::Content(Content { bytes, sha256 }) = answer {
+                    let mut all = vec![0; bytes.get() as usize];
+                    stream.read_exact(&mut all)?;
+                    if Hash(ng_crypto::sha256(&all)) != sha256 {
+                        return Err("other bytes came than it said".into());
+                    }
+                    println!("{}", String::from_utf8(all)?);
+                }
+            }
+            Line::Output(ask, from, ended, text) => {
+                let bytes = UpTo::new(u32::try_from(text.len())?).ok_or("that is too much at once")?;
+                let content = Content { bytes, sha256: Hash(ng_crypto::sha256(text.as_bytes())) };
+                stream.write_all(&encode(&BulkAsk::Output { ask, from, ended, content })?)?;
+                stream.write_all(text.as_bytes())?;
+                stream.flush()?;
+            }
         }
     }
+    Ok(())
 }
 
-fn call(server: &str, pin: &str, token: &str, method: &str, path: &str) -> Done<bool> {
-    let mut body = Vec::new();
-    if method != "GET" {
-        io::stdin().read_to_end(&mut body)?;
-    }
+/// One request: the answer's head and its body.
+fn asked(server: &str, pin: &str, [token, method, path, body]: [&str; 4]) -> Done<(String, Vec<u8>)> {
     let mut stream = connect(server, pin, API)?;
     let head = format!(
         "{method} {path} HTTP/1.1\r\nHost: {server}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(head.as_bytes())?;
-    stream.write_all(&body)?;
+    stream.write_all(body.as_bytes())?;
     stream.flush()?;
     let mut answer = Vec::new();
     stream.read_to_end(&mut answer)?;
-    let text = String::from_utf8(answer)?;
-    let (head, body) = text.split_once("\r\n\r\n").ok_or("the answer has no end of its head")?;
-    println!("{body}");
+    let end = answer.windows(4).position(|w| w == b"\r\n\r\n").ok_or("the answer has no end of its head")?;
+    Ok((String::from_utf8(answer[..end].to_vec())?, answer.split_off(end + 4)))
+}
+
+fn call(server: &str, pin: &str, token: &str, method: &str, path: &str) -> Done<bool> {
+    let mut body = String::new();
+    if method != "GET" {
+        io::stdin().read_to_string(&mut body)?;
+    }
+    let (head, body) = asked(server, pin, [token, method, path, &body])?;
+    let mut out = io::stdout().lock();
+    out.write_all(&body)?;
+    out.write_all(b"\n")?;
     Ok(head.starts_with("HTTP/1.1 200 "))
+}
+
+fn calls(server: &str, pin: &str) -> Done<()> {
+    for line in io::stdin().lock().lines() {
+        let line: [String; 4] = serde_json::from_str(&line?)?;
+        let (head, body) = asked(server, pin, line.each_ref().map(String::as_str))?;
+        let status: u16 = head.split(' ').nth(1).ok_or("the answer has no status")?.parse()?;
+        println!("{}", serde_json::to_string(&(status, head, body.into_iter().map(char::from).collect::<String>()))?);
+    }
+    Ok(())
 }
 
 fn silent(server: &str, pin: &str, sort: &str, count: &str) -> Done<()> {
@@ -252,8 +305,9 @@ fn main() -> ExitCode {
         ["node", join, key, how @ ..] => node(join, key, &how.iter().map(|h| (*h).to_owned()).collect::<Vec<_>>()).map(|()| true),
         ["bulk", server, pin, session, key] => bulk(server, pin, session, key).map(|()| true),
         ["call", server, pin, token, method, path] => call(server, pin, token, method, path),
+        ["calls", server, pin] => calls(server, pin).map(|()| true),
         ["silent", server, pin, sort, count] => silent(server, pin, sort, count).map(|()| true),
-        _ => Err("usage: ng-fakenode node JOIN KEY [HOW...] | bulk SERVER PIN SESSION KEY | call SERVER PIN TOKEN METHOD PATH | silent SERVER PIN SORT COUNT".into()),
+        _ => Err("usage: ng-fakenode node JOIN KEY [HOW...] | bulk SERVER PIN SESSION KEY | call SERVER PIN TOKEN METHOD PATH | calls SERVER PIN | silent SERVER PIN SORT COUNT".into()),
     };
     match done {
         Ok(true) => ExitCode::SUCCESS,

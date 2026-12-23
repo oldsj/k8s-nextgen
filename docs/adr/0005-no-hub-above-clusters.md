@@ -14,3 +14,7 @@ The reasons that remain for running a second cluster are limiting the damage of 
 
 - No single place shows the state of every cluster. A fleet-wide view has to be assembled from each cluster, as a tool on top.
 - A change cannot be applied to several clusters atomically.
+
+## Not built yet
+
+Bundles, endorsements and promotion. A cluster stands alone today.

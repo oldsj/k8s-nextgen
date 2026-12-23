@@ -18,7 +18,7 @@ for f in files:
         if f not in e["docs"]: e["docs"].append(f)
 def best(ts):
     ts = [t for t in ts if not t.startswith('`')] or ts
-    return max(set(ts), key=lambda t: (len(t) > 6, ts.count(t), len(t)))
+    return max(sorted(set(ts)), key=lambda t: (len(t) > 6, ts.count(t), len(t)))
 def site(u):
     h = urlparse(u).netloc.lower()
     return h[4:] if h.startswith("www.") else h

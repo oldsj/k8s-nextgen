@@ -16,3 +16,7 @@ Kubernetes is pluggable in the middle (network plugin, storage plugin, container
 - Requirements on machines are stated up front, and some users are left out on purpose.
 - A user who wants a different network or runtime has no supported way to get one.
 - Every built-in part is maintained by this project for as long as it exists. Kubernetes moved its built-in cloud providers and volume drivers out at great cost, which is why the edges keep interfaces.
+
+## Not built yet
+
+The managed node image, the console, and every provider interface.

@@ -4,7 +4,11 @@ status: proposed
 
 # A tenant can run a nested cluster, joined by peering
 
-Kubernetes' experience is that a namespace is not a tenant, and that a virtual control plane per tenant on shared nodes is the pattern that works ([research/k8s-lessons.md](../research/k8s-lessons.md), lesson 9.1). Its main reason is that CRDs are cluster-global, so two tenants cannot run different versions of one type. Here kinds belong to tenants and are visible only in their subtree, which removes that reason, so tenant-scoped kinds stay the default. Some needs remain that only a separate control plane meets: developing and upgrading the platform itself, throwaway end-to-end environments, and tenants too heavy for a shared control plane's budgets ([ADR 0022](0022-control-plane-quota-and-authorization.md)). A tenant can therefore run a nested cluster: the same binary run as workloads on the parent's nodes, with its own store, version and controllers. It is joined to the parent through the existing peering and offers ([ADR 0005](0005-no-hub-above-clusters.md)), and it gets capacity from the parent the way a cluster gets machines from a machine provider.
+Kubernetes' experience is that a namespace is not a tenant, and that a virtual control plane per tenant on shared nodes is the pattern that works ([research/k8s-lessons.md](../research/k8s-lessons.md), lesson 9.1). Its main reason is that CRDs are cluster-global, so two tenants cannot run different versions of one type. Here kinds belong to tenants and are visible only in their subtree, which removes that reason, so tenant-scoped kinds stay the default. Some needs remain that only a separate control plane meets: developing and upgrading the platform itself, throwaway end-to-end environments, and tenants too heavy for a shared control plane's budgets ([ADR 0022](0022-control-plane-quota-and-authorization.md)).
+
+## Decision
+
+A tenant can run a nested cluster: the same programs run as workloads on the parent's nodes, with its own store, version and controllers. It is joined to the parent through the existing peering and offers ([ADR 0005](0005-no-hub-above-clusters.md)), and it gets capacity from the parent the way a cluster gets machines from a machine provider.
 
 ## Considered Options
 
@@ -20,3 +24,7 @@ Kubernetes' experience is that a namespace is not a tenant, and that a virtual c
 - Scheduling has two levels: the parent places the nested cluster's nodes, and the nested scheduler places instances on them. A nested node is a node agent running inside one of the parent's instances and starting its own sandboxes there, so it needs either the MicroVM class with nested virtualization or gVisor running inside a microVM. A nested cluster on Sandbox-only nodes can run its control plane but not nested nodes; its capacity then comes from separate machines.
 - Each nested cluster is another control plane to upgrade and back up. It may run a different version from its parent, so what joins them, capacity and peering, has to stay compatible across versions.
 - The parent is not a hub above the nested cluster. It supplies machines and holds no state of the nested cluster's.
+
+## Not built yet
+
+None of it: nested clusters, peering and offers come after a cluster of several machines.

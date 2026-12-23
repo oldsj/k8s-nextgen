@@ -4,7 +4,9 @@ status: proposed
 
 # The node link is one typed connection the node opens, versioned from the first release
 
-Everything the control plane knows of a node, and everything a node is told, crosses one connection. The first build's protocol reached version 17 in the days it was built. It taught what the link has to say, and it carries the marks of how it grew: a node's whole assignment travels in one frame, so files were left out when it was full; a report has room for one execution of an instance, so nothing can say that the old one still answers while the next is pulled; an end is dropped once a report has shown it, so two kills at the wrong time lose it; and reasons are sentences that the control plane reads back. It is designed again, with that meaning and none of its bytes. No node that speaks the first build's protocol will be kept.
+Everything the control plane knows of a node, and everything a node is told, crosses one connection. A link that grows a field at a time goes wrong in four ways. A whole assignment in one frame leaves files out when it is full. A report with room for one execution of an instance cannot say that the old one still answers while the next is pulled. An end dropped once a report has shown it is lost by two kills at the wrong time. And reasons told as sentences are read back by the control plane.
+
+## Decision
 
 - **The node opens it, over TLS 1.3 under the baseline** ([ADR 0018](0018-p384-and-ml-kem-1024-crypto-baseline.md)), on the control plane's one port, under a protocol name of its own, with no HTTP between. The port speaks TLS on loopback too: a plain one exists only in a test build. The control plane is known by its authority's key, pinned when the machine joined: the join file carries `sha384:` and the hash of the authority's public key. The node is known by a P-384 key that never leaves it: its first message signs a fixed text, the connection's exporter (RFC 9266) and the message itself. A join file's secret is sent once, to a server already checked, to bind that key. The first message is at most 16 KiB, since whoever sends it has proved nothing yet, and says who the node is and what it can do. What it runs comes in the first report.
 - **Messages are strict JSON in frames of at most 1 MiB.** An unknown field is refused. Whatever is larger, a declared file's content or an instance's output, goes on a second connection, by its digest or by its position, so that it never delays the first. The node opens it with a key that its session was given, and it ends with the session or when a newer one comes. A content is given only to a node that a workload is placed on which names it; for any other the answer is that it is not the node's, the same whether or not the content is there.
@@ -15,16 +17,16 @@ Everything the control plane knows of a node, and everything a node is told, cro
 - **A node publishes what it can enforce as facts**, and is sent nothing that rests on a fact it did not publish.
 - **No message names a path, a command or a user on the node.** The control plane can ask only for typed things that the agent knows how to make: an instance, a volume, a gateway, a peer, a backup run. Whoever takes the control plane gets every sandboxed workload and no shell; whoever takes a node cannot reach another through it.
 
-**It changes by whole versions.** Each version's messages are a module of their own, frozen when a release ships it. A description of each, with every message, field, type, refusal code, reason and the text the proof signs, is written by the build to a file kept in the repository, and the gate fails when they differ; the first build's pin left out the last three, and two of its versions differed only in those. A control plane speaks its own release's version and the one before. The first message names the one version it is written in; a control plane that does not speak it answers with those it does, in a form that never changes, and the node tries again. Frames recorded from each shipped version are decoded by every later release's gate, and a node one release behind is run against the new control plane before a release.
+**It changes by whole versions.** Each version's messages are a module of their own, frozen when a release ships it. A description of each, with every message, field, type, refusal code, reason and the text the proof signs, is written by the build to a file kept in the repository, and the gate fails when they differ. A control plane speaks its own release's version and the one before. The first message names the one version it is written in; a control plane that does not speak it answers with those it does, in a form that never changes, and the node tries again. Frames recorded from each shipped version are decoded by every later release's gate, and a node one release behind is run against the new control plane before a release.
 
 ## Considered Options
 
-- **Carry the first build's version 17.** It has run on real machines, and an install has been raised on it with its store kept. Rejected: each fault above is in its shape, so fixing them is a new protocol in any case, and it would bring the shapes of versions 10 to 16 with it.
+- **Carry the first build's version 17**, which has run on real machines. Rejected: each fault above is in its shape, so fixing them is a new protocol in any case.
 - **gRPC, or Protocol Buffers alone.** Rejected: it brings an HTTP/2 stack and generated code into the program that runs as root, and its rule that an unknown field is skipped is the wrong one here: a node that skips a restore order makes the volume empty.
 - **A compact binary form.** Not taken: a set of 26 instances is some tens of kilobytes, and a frame a person can read in a log has found faults. The codec is one function, so this can change with a version.
 - **The node polls.** Rejected: a change would wait for the poll, or the node would never rest.
 - **Trust on first use, for the control plane's key.** Rejected: it trusts whatever answers first, when an impostor is easiest.
-- **A plain port on loopback beside the TLS one**, as the first build has for the owner's commands. Rejected: a local user who takes it while the control plane is down receives the tokens clients send, and a forwarded port makes a remote machine look local.
+- **A plain port on loopback beside the TLS one**. Rejected: a local user who takes it while the control plane is down receives the tokens clients send, and a forwarded port makes a remote machine look local.
 - **The control plane connects to nodes.** Rejected: a node behind a home router could not join, and every node would listen on a port as root.
 - **Mutual TLS for the node.** Not taken: the port also serves people, who hold no certificate, and the proof bound to the connection gives the same.
 
@@ -40,3 +42,7 @@ Everything the control plane knows of a node, and everything a node is told, cro
 ## Open
 
 - **Live moves and memory images** need messages of their own between two nodes, beside this link. The set has room for an instance whose place changes while it runs, and nothing more is decided.
+
+## Not built yet
+
+The link and its one version work. Not built: a second version, so no control plane speaks two and no recorded frames of a shipped version are decoded; the messages for a peer and a backup run, which come with M3 and M2 ([rewrite/PLAN.md](../../rewrite/PLAN.md)); and the live moves above.

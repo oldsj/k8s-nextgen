@@ -26,6 +26,7 @@ mod eval;
 mod files;
 mod hands;
 mod ledger;
+mod names;
 mod quota;
 mod registry;
 mod release;

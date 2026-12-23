@@ -20,7 +20,9 @@
 #      and to a root's gateway and domain, by one name before and after the root makes it: the
 #      plan's two answers are the same bytes, its hash among them (all but the read point); and
 #      an applied one is charged the same to the tenant's usage whether the name is there (only
-#      STORE=disk can show it: the memory store charges by another measure);
+#      STORE=disk can show it: the memory store charges by another measure); and a host that
+#      another tenant routes: the same refusal whichever tenant it is, with nothing of it, and
+#      its timing, printed;
 #   5. a quota refusal whose quota is set above the token's line: no figure of that tenant; and
 #      a tenant with a quota of its own finds the same room before and after its sibling, which
 #      draws on their parent's, takes some;
@@ -131,7 +133,7 @@ ok(ROOT, "POST", "/v1/apply", body={"tenant": "root", "changeset": {"changes": [
     {"op": "put", "kind": "tenant", "name": "pa", "fields": {}},
     {"op": "put", "kind": "tenant", "name": "pb", "fields": {}}]}})
 ok(ROOT, "POST", "/v1/apply", body={"tenant": "root/pa", "changeset": {"changes": [{"op": "put", "kind": "tenant", "name": "kid", "fields": {}}]}})
-wa = ok(ROOT, "POST", "/v1/apply", body={"tenant": "root/pa", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "w", "fields": {"image": "docker.io/library/busybox:1.37"}}]}})
+wa = ok(ROOT, "POST", "/v1/apply", body={"tenant": "root/pa", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "w", "fields": {"image": "docker.io/library/busybox:1.37", "ports": [{"port": 80}]}}]}})
 wb = ok(ROOT, "POST", "/v1/apply", body={"tenant": "root/pb", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "w", "fields": {"image": "docker.io/library/busybox:1.37"}}]}})
 ok(ROOT, "POST", "/v1/secret/apply", body={"tenant": "root/pb", "name": "db", "request_id": str(uuid.uuid4()), "generate": ["password"]})
 ok(ROOT, "POST", "/v1/approve", body={"tenant": "root/pb", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "w2", "fields": {"image": "docker.io/library/busybox:1.37"}}]}})
@@ -229,12 +231,18 @@ for person in ["probe-root", "nobody-at-all"]:
         check("the refusal is the same whether the actor exists", a1 == a0, f"{a0} / {a1}")
 ok(alice, "POST", "/v1/apply", body={"tenant": "root/pa", "changeset": {"changes": [{"op": "put", "kind": "kind", "name": "domptr", "fields": {
     "class": "declared", "fields": [{"name": "d", "type": {"base": "ref", "ref": "domain"}}]}}]}})
+def declared(name, domain):
+    return {"op": "put", "kind": "domain", "name": name, "fields": {"domain": domain, "dns": "rfc2136", "dns_server": "127.0.0.1:1", "dns_key_name": "k",
+                                                                    "credential": "dns", "directory": "https://127.0.0.1:1/directory"}}
+def routed(name, host, gateway="edge"):
+    return {"op": "put", "kind": "route", "name": name, "fields": {"host": host, "to": "w", "port": 80, "who": "public", "gateway": gateway}}
+# A route is under a declared domain, on a port that its workload declares.
+ok(ROOT, "POST", "/v1/apply", body={"tenant": "root", "changeset": {"changes": [declared("routed", "example.org")]}})
 hidden_name = [
-    ("a route's gateway", {"op": "put", "kind": "route", "name": "r", "fields": {"host": "r.example.com", "to": "w", "port": 80, "who": "public", "gateway": "edge"}},
+    ("a route's gateway", routed("r", "r.example.org"),
      {"op": "put", "kind": "gateway", "name": "edge", "fields": {"node": "fake-node", "address": "192.0.2.10"}}),
     ("a domain through a kind of its own", {"op": "put", "kind": "domptr", "name": "p", "fields": {"d": "dom"}},
-     {"op": "put", "kind": "domain", "name": "dom", "fields": {"domain": "example.com", "dns": "rfc2136", "dns_server": "127.0.0.1:1", "dns_key_name": "k",
-                                                              "credential": "dns", "directory": "https://127.0.0.1:1/directory"}}),
+     declared("dom", "example.com")),
 ]
 for what, change, made in hidden_name:
     def planned(who):
@@ -247,6 +255,34 @@ for what, change, made in hidden_name:
     after, after_root = planned(alice), planned(ROOT)
     check(f"a plan of {what}: the same bytes before and after the root makes it", before == after and before[0] == 200, f"{before} / {after}")
     check(f"a plan of {what}: the root is told which", before_root != after_root, f"{after_root}")
+# A host has one route in the cluster: who has it is not said, nor whether their tenant is a sibling
+# or lies elsewhere, and the root's sign-in host is refused without its gateway's name.
+def plan_of(who, change):
+    status, raw_body, _ = call(who, "POST", "/v1/plan", body={"tenant": "root/pa", "changeset": {"changes": [change]}})
+    return status, {k: v for k, v in json.loads(raw_body).items() if k != "read_at"}
+def put_in(tenant, *changes):
+    ok(ROOT, "POST", "/v1/apply", body={"tenant": tenant, "changeset": {"changes": list(changes)}})
+put_in("root/pb", {"op": "put", "kind": "tenant", "name": "far", "fields": {}},
+       {"op": "put", "kind": "workload", "name": "w", "fields": {"image": "docker.io/library/busybox:1.37", "ports": [{"port": 80}]}})
+put_in("root/pb/far", {"op": "put", "kind": "workload", "name": "w", "fields": {"image": "docker.io/library/busybox:1.37", "ports": [{"port": 80}]}})
+taken, spent = [], {}
+for tenant in ["root/pb", "root/pb/far"]:
+    put_in(tenant, routed("theirs", "taken.example.org"))
+    taken.append(plan_of(alice, routed("r", "taken.example.org")))
+    check(f"a host that {tenant} routes: the root is told by whom", f"route theirs of tenant {tenant}" in json.dumps(plan_of(ROOT, routed("r", "taken.example.org"))))
+    got = []
+    for i in range(200):
+        s = time.perf_counter()
+        plan_of(alice, routed("r", "taken.example.org"))
+        got.append(time.perf_counter() - s)
+    spent[tenant] = statistics.median(got) * 1000
+    put_in(tenant, {"op": "delete", "kind": "route", "name": "theirs"})
+check("a host that another tenant routes: refused R0203, the same whichever tenant it is", taken[0] == taken[1] and [r["code"] for r in taken[0][1]["rejections"]] == ["R0203"], str(taken))
+check("a host that another tenant routes: nothing of that tenant", "pb" not in json.dumps(taken) and "theirs" not in json.dumps(taken), str(taken))
+print("timing: plan of a host that is taken, median of 200: " + ", ".join(f"by {t} {ms:.3f} ms" for t, ms in spent.items()))
+put_in("root", {"op": "put", "kind": "gateway", "name": "edge", "fields": {"node": "fake-node", "address": "192.0.2.10", "sign_in_host": "sign-in.example.org"}})
+kept = plan_of(alice, routed("r", "sign-in.example.org", "other"))
+check("a gateway's sign-in host: refused R0209 without the gateway's name", "R0209" in json.dumps(kept) and "edge" not in json.dumps(kept), str(kept))
 def charged(name, target):
     def used():
         return sum(s["bytes"] for t in ok(alice, "GET", "/v1/usage", {"tenant": "root/pa"})["tenants"] if t["tenant"] == "root/pa" for s in t["shares"])

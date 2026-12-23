@@ -1,0 +1,20 @@
+{
+  "case": "sign-in-host-not-routed",
+  "invariant": "A gateway's sign-in host is reserved: a route for it is refused R0209 in any tenant, and a sign-in host that a route has is refused R0702.",
+  "tags": ["core", "plan"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [{"op": "put", "kind": "domain", "name": "dom-{run}", "fields": {"domain": "{run}.example.com", "dns": "rfc2136", "dns_server": "127.0.0.1:1", "dns_key_name": "nextgen-update", "credential": "dns", "directory": "https://127.0.0.1:1/directory"}}, {"op": "put", "kind": "gateway", "name": "edge-{run}", "fields": {"node": "fake-{run}", "address": "192.0.2.10", "sign_in_host": "sign-in.{run}.example.com"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "ports": [{"port": 8080}]}}, {"op": "put", "kind": "route", "name": "web", "fields": {"host": "web.{run}.example.com", "to": "web", "port": 8080, "who": "public", "gateway": "edge-{run}"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "route", "name": "sign-in", "fields": {"host": "sign-in.{run}.example.com", "to": "web", "port": 8080, "who": "public", "gateway": "edge-{run}"}}]}}},
+  "after": [
+    {"method": "POST", "path": "/v1/plan", "outcome": "refused", "codes": ["R0702"], "body": {"tenant": "root", "changeset": {"changes": [{"op": "put", "kind": "gateway", "name": "edge-{run}", "fields": {"node": "fake-{run}", "address": "192.0.2.10", "sign_in_host": "web.{run}.example.com"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "delete", "kind": "route", "name": "web"}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [{"op": "delete", "kind": "gateway", "name": "edge-{run}"}, {"op": "delete", "kind": "domain", "name": "dom-{run}"}]}}}],
+  "expect": {
+    "outcome": "refused",
+    "status": 409,
+    "codes": ["R0209"],
+    "objects": [{"tenant": "{t:a}", "kind": "route", "name": "sign-in", "exists": false}]
+  }
+}

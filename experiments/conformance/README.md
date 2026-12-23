@@ -24,18 +24,18 @@ Every case carries `tags`. `-tags` runs only the cases whose every tag is in the
 
 | Tag | Cases | Needs or covers |
 |-----|-------|-----------------|
-| core | 53 | the API and the root token alone; declared files and `cut_off`; what a node cannot take |
-| tenants | 41 | a token maker (`-token-cmd`); tokens scoped to a tenant |
+| core | 55 | the API and the root token alone; declared files and `cut_off`; what a node cannot take |
+| tenants | 42 | a token maker (`-token-cmd`); tokens scoped to a tenant |
 | writers | 17 | a token maker; a second actor, or an agent acting for a person |
 | kinds | 20 | kinds declared and changed at run time |
 | quota | 19 | memory quota, files quota, quota of tenants, write budgets and usage |
 | history | 12 | as-of reads, history and diff |
-| plan | 15 | plan as an apply that writes nothing |
+| plan | 18 | plan as an apply that writes nothing |
 | requests | 6 | request IDs |
 | secrets | 11 | a server that holds secrets (`run.sh` starts one with a key) |
-| adr | 42 | written to an ADR line the first build does not meet (`follows`, `known_failure`); left out of a run that lists the other tags |
+| adr | 43 | written to an ADR line the first build does not meet (`follows`, `known_failure`); left out of a run that lists the other tags |
 
-There are 159 cases; one with several tags counts under each. Every case that makes a token carries `tenants` or `writers`, so `-tags core,kinds,quota,history,plan,requests` runs the 77 cases that need no token maker and that the first build meets.
+There are 162 cases; one with several tags counts under each. Every case that makes a token carries `tenants` or `writers`, so `-tags core,kinds,quota,history,plan,requests` runs the 78 cases that need no token maker and that the first build meets.
 
 ## Tokens
 
@@ -67,7 +67,7 @@ A case is one JSON object. Unknown keys are refused, so a typo fails to load rat
 ```
 
 - **`tags`**: required, at least one (above).
-- **`follows`** and **`known_failure`**: given together, for a case written to an ADR line that the first build does not meet. `follows` names the line; `known_failure` says what the first build does. The case still counts as failed, and its failure prints both. Forty-two cases carry them now: 86, 108 to 116, 118, 123 to 128, 130, 131, 140 to 142, 150, 170 to 179, 181 and 190 to 197.
+- **`follows`** and **`known_failure`**: given together, for a case written to an ADR line that the first build does not meet. `follows` names the line; `known_failure` says what the first build does. The case still counts as failed, and its failure prints both. Forty-three cases carry them now: 86, 108 to 116, 118, 123 to 128, 130, 131, 140 to 142, 150, 170 to 179, 181, 190 to 197 and 201.
 - **`tenants`**: names of fresh tenants. The runner makes each under the root before the setup, with one apply of a `tenant` object. In the file, `{t:a}` stands for tenant `a`'s path and `{run}` for a token unique to this case in this run (for names in the root tenant, and for persons). Each tenant's creation reply is saved as `tenant_a`.
 - **A step** is one HTTP request: `method`, `path`, `query` (a map), `body` (any JSON). `save` keeps the reply's JSON under a name. `as` sends it with a token the case made; without it the root token is used. A setup or after step must be accepted unless its `outcome` says `refused` or `any`; `status` and `codes`, when given, must match too.
 - **Steps that send no request**, each alone in its step: `token` (`{name, person, tenant, role, expires, agent}`, default expiry 1h; with `agent`, the token is that agent's acting for the person) makes a token; `remove_token` (a name) removes one; `wait_ms` waits, for an expiry.
@@ -390,6 +390,14 @@ What can be asked with no node. The first build answers the same questions by ot
 | 196 sign-in-before-a-relayed-port-warned | A route that signs people in to a port on IPv4 alone is warned of (W0110), whichever of the two is written last. |
 | 197 digest-when-asked-for | The status has the store's digest only when the question asks for it. |
 
+### A name belongs to one route: cases 200 to 202 (ADR 0025, ADR 0022)
+
+| Case | Invariant |
+|------|-----------|
+| 200 host-routed-once-in-the-cluster | A second route for a host is refused R0203 in any tenant. Who may not read the other tenant gets the same rejection whichever tenant it is, and once that route is gone the host is free. |
+| 201 apex-of-a-domain-is-the-roots | A tenant's route at the apex of a domain is refused R0214 whatever the domain's `records` say; the root's is accepted. |
+| 202 sign-in-host-not-routed | A route at a gateway's sign-in host is refused R0209, and a sign-in host that a route has R0702. |
+
 A controller's decisions, a node's capacity and a release's finalize are not reached by a request. `ng-server`'s test `core` tests them (`rewrite/crates/ng-server/tests/core`).
 
 ### Against the ADRs
@@ -398,7 +406,7 @@ Forty-two cases are written against an ADR line the first build fails, and carry
 
 - **Case 86.** ADR 0002: "A source behind a migration is told, not overridden. The kind revision names the oldest shape it accepts. Input in an accepted older shape is converted forward through the stored migrations, with a warning". The first build names no oldest shape and refuses old-shape input (P0101, P0103). Case 111 checks the warning.
 
-Every other case passes against the first build. Where the design is silent, a case records what the first build does, and a rewrite may choose otherwise:
+Every other case passes against the first build, but for 200 and 202, which were not run on it. Where the design is silent, a case records what the first build does, and a rewrite may choose otherwise:
 
 - **Case 54.** A kind and an object of it in one changeset are refused; ADR 0001 and ADR 0002 do not say whether a changeset may use a kind it declares.
 - **Cases 37 and 38.** An expired token gets 403 and a removed one 401, both A0100. ADR 0022 names the code, not the status, so case 37 does not check the status.

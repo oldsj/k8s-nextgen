@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 mod golden;
+mod names;
 mod people;
 mod rig;
 mod sealed;
@@ -362,7 +363,12 @@ async fn what_this_release_does_not_do_is_refused_or_said() {
         base
     };
 
-    let route = |more: Json| put("route", "web", with(json!({"host": "web.example.test", "to": "web", "port": 80}), more));
+    r.apply("root", json!([
+        put("domain", "own", json!({"domain": "example.test"})),
+        put("domain", "home", json!({"domain": "home.internal", "certificates": "cluster"})),
+        put("gateway", "edge", json!({"node": "n1", "address": "192.0.2.10", "sign_in_host": "sign-in.home.internal"})),
+    ])).await;
+    let route = |more: Json| put("route", "web", with(json!({"host": "web.example.test", "to": "web", "port": 80, "gateway": "edge"}), more));
     let tenant = |more: Json| put("tenant", "home", more);
     for (field, asks) in [
         ("hostnames", tenant(json!({"hostnames": ["home.example.test"]}))),
@@ -381,7 +387,7 @@ async fn what_this_release_does_not_do_is_refused_or_said() {
         tenant(json!({"hostnames": []})),
         route(json!({})),
         route(json!({"groups": [], "where": "private", "certificate": "shared"})),
-        route(json!({"certificate": "cluster"})),
+        route(json!({"host": "web.home.internal", "certificate": "cluster"})),
     ] {
         assert_eq!(plan("rejections", asks.clone()).await, [], "{asks}");
         r.apply("root", json!([asks])).await;

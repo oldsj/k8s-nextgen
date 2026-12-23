@@ -1,0 +1,21 @@
+{
+  "case": "apex-of-a-domain-is-the-roots",
+  "invariant": "Only a route in the root tenant may use the apex of a declared domain, whether or not the cluster writes the domain's records: a tenant's is refused R0214.",
+  "tags": ["core", "plan", "adr"],
+  "follows": "ADR 0025, 'A domain's apex is the root tenant's: only a route in the root tenant may use it.'",
+  "known_failure": "the first build refuses it only under a domain with records: dns",
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [{"op": "put", "kind": "domain", "name": "dom-{run}", "fields": {"domain": "{run}.example.com", "dns": "rfc2136", "dns_server": "127.0.0.1:1", "dns_key_name": "nextgen-update", "credential": "dns", "directory": "https://127.0.0.1:1/directory"}}, {"op": "put", "kind": "gateway", "name": "edge-{run}", "fields": {"node": "fake-{run}", "address": "192.0.2.10", "sign_in_host": "sign-in.{run}.example.com"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "ports": [{"port": 8080}]}}]}}},
+    {"method": "POST", "path": "/v1/plan", "body": {"tenant": "root", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "web-{run}", "fields": {"image": "docker.io/library/busybox:1.37", "ports": [{"port": 8080}]}}, {"op": "put", "kind": "route", "name": "apex-{run}", "fields": {"host": "{run}.example.com", "to": "web-{run}", "port": 8080, "who": "public", "gateway": "edge-{run}"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "route", "name": "apex", "fields": {"host": "{run}.example.com", "to": "web", "port": 8080, "who": "public", "gateway": "edge-{run}"}}]}}},
+  "after": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [{"op": "delete", "kind": "gateway", "name": "edge-{run}"}, {"op": "delete", "kind": "domain", "name": "dom-{run}"}]}}}],
+  "expect": {
+    "outcome": "refused",
+    "status": 409,
+    "codes": ["R0214"],
+    "objects": [{"tenant": "{t:a}", "kind": "route", "name": "apex", "exists": false}]
+  }
+}

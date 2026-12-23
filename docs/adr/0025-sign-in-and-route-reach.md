@@ -63,7 +63,8 @@ Costs: a front end on another host cannot call such an API, nor open a WebSocket
 
 ### Hostnames and domains
 
-- **Hostnames are unique across the cluster.** A route's hostname is checked against every tenant's routes when it is planned.
+- **Hostnames are unique across the cluster.** A route's hostname is checked against every tenant's routes when it is planned, and again in the turn that writes it, so of two changes at once one is refused (R0203). A writer who may not read the other tenant is told "a route in another tenant", in the same bytes whichever tenant it is. That the host is taken they do learn, since they may not have it.
+- **A hostname, a domain and a sign-in host have one spelling:** a DNS name of two labels or more in lowercase, 253 bytes at most and 63 a label, with no dot at its end, no `*`, and no address. Plan refuses any other (P0104). Otherwise two spellings of one name would be two names in the store and one at the gateway.
 - **A domain is declared once,** in the tenant it was granted to, and a cluster has any number. A tenant is granted a domain by the tenant above it, as quota and policy come down the tenant tree, and cannot claim a hostname under a domain granted to another tenant. How a grant of a domain is recorded is open (below).
 - **A tenant may be given hostnames,** DNS suffixes set where its object lives, so by the tenant above:
   - A host under a name given to a tenant is routed only from that tenant or below it, and a tenant given names, or below one, routes only under them. With no names given, any tenant routes any free host.
@@ -71,7 +72,8 @@ Costs: a front end on another host cannot call such an API, nor open a WebSocket
   - A tenant's names are not narrowed or taken back while a tenant below holds a name they would no longer cover, and a name is not given while another tenant's live route sits under it.
   - A refusal names nothing of a tenant outside the writer's ancestors and descendants, except that a host under another tenant's name names the outermost tenant beside them that holds it.
 - **A route belongs to the declared domain that covers its hostname,** the longest match. A route under no declared domain is refused at plan time, and the diagnosis names the fixes in order: declare the domain, choose the cluster's authority, or supply a certificate. After a domain is declared, a route under it needs nothing set: it gets its DNS record and its certificate unasked.
-- **A domain's apex is the root tenant's:** only a route in the root tenant may use it.
+- **A domain's apex is the root tenant's:** only a route in the root tenant may use it, whatever the domain's `records` say.
+- **What a route rests on is judged from both sides.** A route goes to a port its workload declares (R0204), and to a gateway that is there (R0206), which has a sign-in host if the route signs people in (R0211). A change of the workload's ports, of a tenant's default gateway or of a domain that would break a live route is refused and names the routes its writer may read. It says that there are others, without a count. A gateway its writer may not read is not judged, because the answer would say whether it is there: such a route waits. That no tenant at or above theirs names a gateway they are told, since nothing would ever serve the route.
 
 **A domain is one object with two optional, independent halves.** Its core, which tenant has the domain and so which routes it covers, is always there. **Certificates** say how the domain's certificates are obtained: by DNS challenge, or only the way a route reachable from the internet can be issued one without DNS. **Records** say whether the cluster writes DNS records for routes under the domain, and through which provider. Each half names its own DNS method and credential, or the two share one, so a narrow credential can serve certificates and a wider one records. One object gives "a domain is declared once" a single place, and lets the plan state a route's certificate and its record together.
 
@@ -156,10 +158,10 @@ It writes and removes no DNS record, runs no certificate order or challenge, and
 
 ## Not built yet
 
-The gateway's part exists: it serves routes over TLS by name, signs a browser in by a code, lets in the members a route lists, refuses another origin's requests, and ends a sign-in it is no longer sent. The kinds are in the seed. A person's sign-ins end with their right, a reference that P0402 forbids is refused, and admission lets the controller `sign-in` end a sign-in and make or change none. Not built, in the order of [rewrite/PLAN.md](../../rewrite/PLAN.md):
+The gateway's part exists: it serves routes over TLS by name, signs a browser in by a code, lets in the members a route lists, refuses another origin's requests, and ends a sign-in it is no longer sent. The kinds are in the seed. A person's sign-ins end with their right, a reference that P0402 forbids is refused, and admission lets the controller `sign-in` end a sign-in and make or change none. Plan holds a route, a domain and a gateway's sign-in host to the rules above: one route for a hostname, under a declared domain, at a gateway that serves it. Not built, in the order of [rewrite/PLAN.md](../../rewrite/PLAN.md):
 
 - **The control plane's part of all of it:** what a gateway is sent, the admit, which sets a sign-in's end, the commands `sign-in admit` and `sign-in end`, what has the controller `sign-in` end one, and that no read gives a sign-in's code.
-- **What plan checks of a route, a domain and a tenant's hostnames,** each rule above, unique hostnames among them. A tenant's `hostnames`, and a route's `groups`, `where: internet` and `certificate: own` or `supplied`, are refused (P0525) until they are enforced.
+- **What plan checks of a tenant's hostnames, of a domain's DNS methods and credentials,** and of a change that would have a route wait for a certificate not yet issued (R0409); and the lines a plan prints of a route or a domain. A tenant's `hostnames`, and a route's `groups`, `where: internet` and `certificate: own` or `supplied`, are refused (P0525) until they are enforced.
 - **The cluster's own authority for routes,** ACME, DNS records, `domain check` and sign-in by a provider, with groups.
 - **A supplied certificate, a port or a range of ports as a route's name, and `internet` on a gateway:** the kinds have no field or value for them yet, beyond the word `supplied`.
 - **Passkeys,** the hold of a restored control plane, and domains outside the root tenant.

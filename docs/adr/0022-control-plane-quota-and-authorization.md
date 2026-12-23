@@ -240,5 +240,4 @@ A query engine cannot be its own limit. Inside one process, one call to a built-
 - **Tokens:** a list of the lines, a removal by a line's hash, the default end of 90 days (`ngd token add` must be given one), an end in the credential file that the tool refuses by itself, and a refusal that says when a token ended.
 - **Usage:** the 1,024 bytes and the decisions share in the answer of `GET /v1/usage`, which has the changes share's payload bytes alone.
 - **The write budget:** the check before the queue, and a check of the bounds from the kept log.
-- **What plan says of routes:** R0201 and R0203.
 - **Query workers,** SQL itself ([ADR 0012](0012-sql-over-a-logical-schema.md)), subscriptions and their counts, budgets on evaluation, on history and on observations, weights in the queue, and offers between tenants.

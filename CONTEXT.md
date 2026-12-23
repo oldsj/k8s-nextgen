@@ -362,7 +362,7 @@ The program that turns a declared image into one read-only file on a node, with 
 _Avoid_: Puller, image service, runtime
 
 **Edge**:
-The program on a node that serves its gateways and its relay for IPv4-only ports, and in another process its name lookups, with no privilege. The relay takes a connection only after the node's rules have let its caller through. It is also the proxy for a tenant's calls.
+The program on a node that serves its gateways, its relay for IPv4-only ports and its name lookups, each in a process of its own, with no privilege. The relay takes a connection only after the node's rules have let its caller through. It is also the proxy for a tenant's calls.
 _Avoid_: Ingress, sidecar, load balancer
 
 **Node facts**:

@@ -1,0 +1,309 @@
+#!/usr/bin/env bash
+# The command line from outside, against `ngd` in memory over TLS.
+#
+# Usage: NGD=path/to/ngd NEXTGEN=path/to/nextgen scripts/cli.sh   (no arguments; needs go, jq)
+#
+#   1. every command, on the examples: the plan is printed before the write, a layer changes what
+#      it says, a second apply writes nothing, and each command's exit code;
+#   2. every file in examples/ whose first line says `// EXPECT CODE LINE`: the refusal has that
+#      code and points at that line, exits 2 within 15 s, and nothing is written. Twelve of them
+#      (examples/hostile) try to leave their folder or to run for ever;
+#   3. one input gives one changeset, byte for byte, under other time zones, locales and folders;
+#   4. the token: only from a credential file that its owner alone can read, to the pinned server
+#      alone, and in no argument, no output and not in the evaluating process;
+#   5. against a stand-in (scripts/cli/main.go): what `--wait` answers, 0, 5 and 6, and an apply whose
+#      answer was lost, which its request's identity writes once. The stand-in plays the outcomes,
+#      which ngd does not have yet.
+#
+# Ends CLI PASS or CLI FAIL. The one break: the step limit out of ng-author's engine.rs.
+set -u
+die() {
+	echo "cli.sh: $*" >&2
+	echo "CLI FAIL"
+	exit 1
+}
+[ "$#" -eq 0 ] || die "unknown argument: $1 (it takes none)"
+[ -n "${NGD:-}" ] && [ -x "$NGD" ] || die "NGD must name the built ngd"
+[ -n "${NEXTGEN:-}" ] && [ -x "$NEXTGEN" ] || die "NEXTGEN must name the built nextgen"
+for need in go jq; do command -v "$need" >/dev/null || die "$need is needed"; done
+HERE=$(cd "$(dirname "$0")" && pwd)
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/ngcli.XXXXXX")
+PIDS=()
+cleanup() {
+	for p in "${PIDS[@]}"; do
+		kill "$p" 2>/dev/null
+		wait "$p" 2>/dev/null
+	done
+	rm -rf "$WORK"
+}
+trap cleanup EXIT
+umask 077
+(cd "$HERE/cli" && go build -o "$WORK/standin" .) || die "building the stand-in"
+
+od -An -v -tx1 -N32 /dev/urandom | tr -d ' \n' >"$WORK/root-key"
+TOKEN=$("$NGD" token add "$WORK/tokens" cli admin root never | tail -1)
+[ -n "$TOKEN" ] || die "ngd token add"
+"$NGD" --store memory --listen 127.0.0.1:0 --tokens "$WORK/tokens" --root-key "$WORK/root-key" >"$WORK/ngd.out" 2>"$WORK/ngd.err" &
+PIDS+=($!)
+for _ in $(seq 1 100); do
+	grep -q listening "$WORK/ngd.out" 2>/dev/null && break
+	sleep 0.1
+done
+line=$(head -1 "$WORK/ngd.out")
+addr=$(sed -n 's/^ngd: listening on \([^,]*\),.*/\1/p' <<<"$line")
+pin=$(grep -o 'sha384:[0-9a-f]*' <<<"$line")
+[ -n "$addr" ] && [ -n "$pin" ] || die "ngd did not start: $(cat "$WORK/ngd.err")"
+"$WORK/standin" "$addr" "$pin" >"$WORK/standin.out" 2>&1 &
+PIDS+=($!)
+for _ in $(seq 1 50); do
+	[ -s "$WORK/standin.out" ] && break
+	sleep 0.1
+done
+read -r standin standin_pin <"$WORK/standin.out"
+
+# credential FILE SERVER PIN: the token goes by a pipe, and so into no argument.
+credential() {
+	printf '%s' "$TOKEN" | jq -R --arg s "$2" --arg p "$3" '{server: $s, authority: [$p], token: .}' >"$1"
+}
+credential "$WORK/credential" "$addr" "$pin"
+credential "$WORK/standin.credential" "$standin" "$standin_pin"
+credential "$WORK/wrong.credential" "$addr" "$standin_pin"
+export NEXTGEN_CREDENTIAL=$WORK/credential
+cp -R "$HERE/../examples" "$WORK/examples"
+cd "$WORK/examples" || die "no examples"
+
+failed=0
+fail() {
+	echo "FAIL  $1: exit $code"
+	head -12 "$WORK/out" | sed 's/^/      | /'
+	failed=1
+}
+# run WANT NAME ARGS...: nextgen with ARGS exits WANT. Its output, both streams, is in $WORK/out
+# and is kept for the look for the token at the end.
+run() {
+	local want=$1 name=$2
+	shift 2
+	timeout 60 "$NEXTGEN" "$@" >"$WORK/out" 2>&1
+	code=$?
+	cat "$WORK/out" >>"$WORK/all"
+	if [ "$code" -ne "$want" ]; then
+		fail "$name"
+		return 1
+	fi
+	[ -n "$name" ] && echo "ok    $name"
+	return 0
+}
+# says NAME WORDS: the last output holds WORDS.
+says() {
+	if grep -qF -- "$2" "$WORK/out"; then
+		echo "ok    $1"
+	else
+		fail "$1 (no \"$2\")"
+	fi
+}
+is() {
+	if [ "$2" = "$3" ]; then
+		echo "ok    $1"
+	else
+		code=-
+		echo "$2, and not $3" >"$WORK/out"
+		fail "$1"
+	fi
+}
+index() { "$NEXTGEN" get "$@" --tenant home --json | jq -r .index; }
+
+echo "== the commands"
+echo 'tenant("home", { description: "made by scripts/cli.sh" });' >tenant.ts
+run 0 "a tenant is applied in the root" apply -f tenant.ts --tenant root || die "nothing works without it"
+run 0 "plan" plan -f demo.ts --tenant home
+says "  what it would make" "+ workload web (new)"
+says "  and that nothing was written" "nothing was written"
+run 1 "  and nothing was" get workload web --tenant home
+run 0 "apply" apply -f demo.ts --tenant home
+says "  the plan comes with it" "+ workload web (new)"
+says "  what was written" "made workload web, revision 1"
+says "  and the next step" "next: nextgen get workload"
+sed 's/^/      | /' "$WORK/out"
+run 0 "apply again" apply -f demo.ts --tenant home
+says "  writes nothing" "nothing to write"
+run 0 "a layer, with --plan" apply -f prod.ts --tenant root/home --plan
+says "  old and new" 'memory: "128Mi" -> "512Mi"'
+first=$(index workload web)
+run 0 "the layer" apply -f prod.ts --tenant home
+run 0 "get" get workload web --tenant home
+says "  the value" '"512Mi"'
+run 0 "get --field" get workload web --tenant home --field memory
+is "  text alone" "$(cat "$WORK/out")" 512Mi
+run 0 "get --at" get workload web --tenant home --at "$first" --field memory
+is "  the value at that index" "$(cat "$WORK/out")" 128Mi
+run 0 "get --id" get --id "$("$NEXTGEN" get workload web --tenant home --json | jq -r .id)"
+run 0 "list" list workload --tenant home
+says "  both" "api  live"
+run 0 "history" history workload web --tenant home
+says "  what a revision changed" 'memory: "128Mi" -> "512Mi"'
+run 0 "diff" diff --from "$first" --tenant home
+says "  the change since" 'memory: "128Mi" -> "512Mi"'
+run 0 "delete --plan" delete workload web --tenant home --plan
+says "  what would go" "- workload web"
+run 0 "delete" delete workload web --tenant home
+says "  what went" "deleted workload web"
+run 0 "a reference that waits" plan -f waits.ts --tenant home
+says "  is said in the plan" "front, calls"
+for words in "plan -f demo.ts" "apply -f everything.ts" "delete workload api" "list workload" "history workload everything" "diff --from $first" \
+	"apply -f mistakes/bare-name.ts" "apply -f mistakes/port-out-of-range.ts" "get workload nobody"; do
+	# shellcheck disable=SC2086 # the words are arguments
+	timeout 60 "$NEXTGEN" $words --tenant home --json >"$WORK/out" 2>"$WORK/err"
+	code=$?
+	cat "$WORK/out" "$WORK/err" >>"$WORK/all"
+	if [ "$(jq -s length "$WORK/out" 2>/dev/null)" = 1 ] && [ ! -s "$WORK/err" ]; then
+		echo "ok    --json is one document: $words (exit $code)"
+	else
+		fail "--json is one document: $words"
+	fi
+done
+timeout 60 "$NEXTGEN" apply -f mistakes/port-out-of-range.ts --tenant home --json >"$WORK/out"
+is "a refusal in JSON has the place" "$(jq -r '.rejections[0].at | "\(.file):\(.line)"' "$WORK/out")" mistakes/port-out-of-range.ts:2
+run 1 "a flag it does not have" apply -f demo.ts --tenant home --frce
+run 1 "no tenant" apply -f demo.ts
+says "  says what it needs" "needs --tenant"
+jq '.tenant = "home"' "$WORK/credential" >"$WORK/home.credential"
+NEXTGEN_CREDENTIAL=$WORK/home.credential run 0 "the credential's tenant" plan -f demo.ts
+says "  is said in the first line" "plan for root/home (the credential's tenant)"
+NEXTGEN_CREDENTIAL=$WORK/home.credential run 0 "--tenant goes before it" plan -f demo.ts --tenant root
+says "  and is the one used" "plan for root, read at"
+run 1 "a tenant that is not there" plan -f demo.ts --tenant nowhere
+
+echo "== the refusals, each with its line"
+mkdir "$WORK/elsewhere"
+echo 'export const image = "stolen";' | tee "$WORK/elsewhere/image.ts" >"$WORK/examples/outside-image.ts"
+ln -s "$WORK/elsewhere" hostile/outside
+before=$("$NEXTGEN" list workload --tenant home --json | jq -c .)
+hostile=0
+for file in mistakes/*.ts sealed/*.ts hostile/*.ts; do
+	read -r _ word want at _ < <(head -1 "$file")
+	[ "$word" = EXPECT ] || continue
+	at=${at%:}
+	start=$(date +%s%N)
+	timeout 15 "$NEXTGEN" apply -f "$file" --tenant home >"$WORK/out" 2>&1
+	code=$?
+	ms=$((($(date +%s%N) - start) / 1000000))
+	cat "$WORK/out" >>"$WORK/all"
+	place="  --> $file:$at:"
+	[ "$at" = - ] && place="  --> $file"
+	[ "$want" = server ] && want="error[P" || want="error[$want]"
+	if [ "$code" -eq 2 ] && grep -qF -- "$want" "$WORK/out" && grep -qF -- "$place" "$WORK/out"; then
+		echo "ok    $file: $(grep -F -- "$want" "$WORK/out" | head -1 | cut -c1-150) ($ms ms)"
+	else
+		fail "$file ($want, $place)"
+	fi
+	[[ $file == hostile/* ]] && hostile=$((hostile + 1))
+done
+run 2 "both places of a key written twice" plan -f mistakes/key-twice.ts --tenant home
+says "  the first is said too" "first written at mistakes/key-twice.ts:4:"
+run 2 "a key written twice in a .json import" plan -f mistakes/key-twice-json.ts --tenant home
+says "  has its place in that file" "--> mistakes/twice.json:3:"
+is "files that try to escape or to run for ever" "$hostile" 12
+is "none of them wrote" "$("$NEXTGEN" list workload --tenant home --json | jq -c .)" "$before"
+grep -q stolen "$WORK/all" && { code=-; fail "something of a file outside was printed"; }
+
+echo "== one input, one changeset"
+hash() { jq -S 'del(.plan.read_at)' "$WORK/out" | sha256sum; }
+sum=""
+mkdir -p "$WORK/deeper/folder"
+cp everything.ts "$WORK/deeper/folder"
+for how in "TZ=UTC LANG=C" "TZ=Asia/Kolkata LANG=tr_TR.UTF-8 LC_ALL=tr_TR.UTF-8" "TZ=America/New_York NODE_OPTIONS=x"; do
+	# shellcheck disable=SC2086 # the words are settings
+	(cd "$WORK/deeper/folder" && env $how "$NEXTGEN" plan -f everything.ts --tenant root --json) >"$WORK/out" 2>&1
+	sum+="$(hash)"$'\n'
+done
+"$NEXTGEN" plan -f everything.ts --tenant root --json >"$WORK/out" 2>&1
+sum+=$(hash)
+is "four runs, four settings, two folders" "$(sort -u <<<"$sum" | wc -l | tr -d ' ')" 1
+is "  of a real plan" "$(jq '.plan.objects | length' "$WORK/out")" 1
+
+echo "== the token"
+run 1 "--token is refused" plan -f demo.ts --tenant home --token not-a-real-one
+grep -q not-a-real-one "$WORK/out" && fail "  and not repeated"
+cp "$WORK/credential" "$WORK/open.credential"
+chmod 644 "$WORK/open.credential"
+NEXTGEN_CREDENTIAL=$WORK/open.credential run 1 "a file that others can read is refused" list workload --tenant home
+says "  with the way to close it" "chmod 600"
+NEXTGEN_CREDENTIAL=$WORK/none run 1 "no file" list workload --tenant home
+NEXTGEN_CREDENTIAL=$WORK/wrong.credential run 4 "a server with another authority" list workload --tenant home
+says "  does not get the token" "the token was not sent"
+credential "$WORK/gone.credential" 127.0.0.1:1 "$pin"
+NEXTGEN_CREDENTIAL=$WORK/gone.credential run 4 "no server there" list workload --tenant home
+sed "s/\"token\": \".*\"/\"token\": \"unknown\"/" "$WORK/credential" >"$WORK/bad.credential"
+NEXTGEN_CREDENTIAL=$WORK/bad.credential run 2 "a token the server does not know" list workload --tenant home
+says "  and the next step" "next: ask whoever runs the cluster"
+# While a file runs, both processes are looked at: their arguments, and the child's environment,
+# folder, limits and open files.
+"$NEXTGEN" plan -f hostile/one-call.ts --tenant home >/dev/null 2>&1 &
+parent=$!
+for _ in $(seq 1 50); do
+	child=$(pgrep -P "$parent" | head -1)
+	[ -n "$child" ] && break
+	sleep 0.1
+done
+[ -n "$child" ] || die "no evaluating process was seen"
+sleep 1
+is "the child's words" "$(tr '\0' ' ' <"/proc/$child/cmdline" | cut -d' ' -f2-)" "evaluate-child "
+grep -qF "$TOKEN" "/proc/$parent/cmdline" && { code=-; fail "the token is in the arguments"; }
+# It is not dumpable, so only root reads the rest: that is the claim for a person's own programs.
+if [ "$(id -u)" -ne 0 ]; then
+	is "its environment and files are shut to the person's other programs" "$(cat "/proc/$child/environ" 2>&1 >/dev/null | grep -c 'Permission denied')$(find "/proc/$child/fd/" 2>&1 | grep -c 'Permission denied')" 11
+fi
+if sudo -n true 2>/dev/null; then
+	is "its environment is empty" "$(sudo -n cat "/proc/$child/environ" | wc -c | tr -d ' ')" 0
+	is "it holds three pipes and nothing else" "$(sudo -n ls "/proc/$child/fd" | tr '\n' ' ')" "0 1 2 "
+	is "it is in no folder of the person's" "$(sudo -n readlink "/proc/$child/cwd")" /
+fi
+is "it may open no file" "$(awk '/^Max open files/ {print $4, $5}' "/proc/$child/limits")" "0 0"
+is "it may gain no right" "$(awk '/^NoNewPrivs/ {print $2}' "/proc/$child/status")" 1
+wait "$parent"
+sleep 0.2
+kill -0 "$child" 2>/dev/null && { code=-; fail "the child outlived its command"; }
+
+echo "== --wait, and an answer that was lost"
+export NEXTGEN_CREDENTIAL=$WORK/standin.credential
+for name in fine mends fails stuck slow cut; do
+	echo "workload(\"$name\", { image: \"docker.io/library/busybox:1.37\" });" >"$name.ts"
+done
+run 0 "converged: 0" apply -f fine.ts --tenant home --wait
+says "  is said" "converged: 1 outcome"
+run 0 "a diagnosis that may mend is waited out: 0" apply -f mends.ts --tenant home --wait
+says "  and is shown on the way" "R0102"
+run 5 "failed: 5" apply -f fails.ts --tenant home --wait
+says "  with why" "its image does not exist"
+says "  and the next step" "next: correct the file"
+run 5 "a diagnosis that stays: 5" apply -f stuck.ts --tenant home --wait
+run 6 "undecided at the end: 6" apply -f slow.ts --tenant home --wait --timeout 3s
+again=$(sed -n 's/.*--request-id \([0-9a-f-]*\).*/\1/p' "$WORK/out")
+run 6 "  the same wait again, by its identity" apply -f slow.ts --tenant home --wait --timeout 1s --request-id "$again"
+says "  which wrote nothing new" "by the earlier request"
+run 0 "delete --wait" delete workload fine --tenant home --wait
+run 4 "an apply whose answer is lost: 4" apply -f cut.ts --tenant home
+says "  may be written" "may be written or not"
+again=$(sed -n 's/.*--request-id \([0-9a-f-]*\).*/\1/p' "$WORK/out")
+run 0 "  its identity gives the answer" apply -f cut.ts --tenant home --request-id "$again"
+says "  of the first" "by the earlier request"
+is "  written once" "$("$NEXTGEN" history workload cut --tenant home --json | jq length)" 1
+run 0 "a line the control plane writes on a reference" plan -f waits.ts --tenant home
+says "  is printed as it is" "elsewhere: the control plane's own words"
+export NEXTGEN_CREDENTIAL=$WORK/credential
+run 1 "ngd has no outcomes yet: 1" apply -f slow.ts --tenant root --wait
+says "  and says that the changeset stays" "is written and stays"
+
+if grep -qF "$TOKEN" "$WORK/all" "$WORK/ngd.out" "$WORK/ngd.err"; then
+	code=-
+	fail "the token is in some output"
+else
+	echo "ok    the token is in no output"
+fi
+if [ "$failed" -eq 0 ]; then
+	echo "CLI PASS"
+	exit 0
+fi
+echo "CLI FAIL"
+exit 1

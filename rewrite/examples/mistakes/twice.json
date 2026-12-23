@@ -1,0 +1,4 @@
+{
+  "image": "docker.io/library/busybox:1.37", "memory": "512Mi",
+  "memory": "128Mi"
+}

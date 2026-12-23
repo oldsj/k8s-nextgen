@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Everything a change must pass before it is merged, on a Linux machine: the gate, then ADR 0018
-# from outside against `ngd` as it ships (scripts/tls.sh), then the contract cases against a test
-# build of it with the plain listener, in memory, on disk, and killed before every write.
+# from outside against `ngd` as it ships (scripts/tls.sh), then the command line against the same
+# (scripts/cli.sh), then the contract cases against a test build of it with the plain listener, in
+# memory, on disk, and killed before every write.
 #
 # Usage: CARGO_TARGET_DIR=/a/folder/outside/the/tree ./check-all.sh   (no arguments)
 # Needs cargo, cargo-deny, go, python3, jq and curl. Ends CHECK PASS or CHECK FAIL.
@@ -27,6 +28,7 @@ bash "$HERE/gate.sh" || fail "the gate"
 cp "$CARGO_TARGET_DIR/release/ngd" "$BIN/ngd-plain" || fail "the test build of ngd"
 (cd "$HERE" && cargo build --locked --release -p ng-server) || fail "the release build of ngd"
 (cd "$HERE" && cargo build --locked --release -p ng-crypto --example tls-client) || fail "building our client"
+(cd "$HERE" && cargo build --locked --release -p ng-cli) || fail "the release build of nextgen"
 (cd "$REPO/experiments/conformance" && go build -o "$BIN/conformance" .) || fail "building the case runner"
 (cd "$HERE/scripts/harness" && go build -o "$BIN/harness" .) || fail "building the harness"
 
@@ -37,6 +39,14 @@ if ! NGD=$CARGO_TARGET_DIR/release/ngd CLIENT=$CARGO_TARGET_DIR/release/examples
     fail "scripts/tls.sh"
 fi
 tail -1 "$BIN/tls.out"
+
+echo "check-all: the command line"
+if ! NGD=$CARGO_TARGET_DIR/release/ngd NEXTGEN=$CARGO_TARGET_DIR/release/nextgen \
+    bash "$HERE/scripts/cli.sh" >"$BIN/cli.out" 2>&1; then
+    cat "$BIN/cli.out"
+    fail "scripts/cli.sh"
+fi
+tail -1 "$BIN/cli.out"
 
 export RUNNER=$BIN/conformance HARNESS=$BIN/harness NGD=$BIN/ngd-plain
 export CASES=$REPO/experiments/conformance/cases

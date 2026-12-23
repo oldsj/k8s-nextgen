@@ -17,3 +17,5 @@ ng-apitypes.workspace = true
 ng-crypto.workspace = true
 ng-author.workspace = true
 ng-install.workspace = true
+serde.workspace = true
+serde_json.workspace = true

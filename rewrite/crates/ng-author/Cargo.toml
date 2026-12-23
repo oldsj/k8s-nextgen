@@ -9,3 +9,13 @@ workspace = true
 
 # checks/deps.sh holds the edges between workspace crates and the bans on external ones.
 [dependencies]
+ng-apitypes.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# The engine, with the parts it is given named in src/engine.rs.
+rquickjs = { workspace = true, features = ["std", "loader"] }
+swc_ts_fast_strip.workspace = true
+swc_common.workspace = true
+swc_ecma_parser.workspace = true
+# What the evaluating process gives up before it reads a file (src/child.rs).
+rustix = { workspace = true, features = ["process", "thread"] }

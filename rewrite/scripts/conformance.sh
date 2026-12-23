@@ -71,10 +71,11 @@ exec "$NGD" token "\$op" "$TOKENS" "\$@"
 TOK
 chmod +x "$WORK/tokens.sh"
 
+# Two runs at once need another FIRST_PORT each: a killed ngd lets go of its port for a moment.
 # Free loopback ports from 27900 to 27999: the first for the runner, the second for ngd behind
 # the kill proxy.
 free_port() {
-	for p in $(seq 27900 27999); do
+	for p in $(seq "${FIRST_PORT:-27900}" 27999); do
 		[ "$p" = "${1:-}" ] && continue
 		if ! (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then
 			echo "$p"

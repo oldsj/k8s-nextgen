@@ -1,17 +1,19 @@
 //! Where one execution is on the machine, and what can be read there.
 
+use crate::group;
 use crate::{Dirs, EndRecord, Execution, Found, Limits, Machine, Started, UserRange, hex};
 use ng_model::Hash;
-use ng_nodeproto::v1::{ExecId, Exit, Instance};
+use ng_nodeproto::v1::{ExecId, Exit, Instance, OutputFrom};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::fs::{FlockOperation, flock};
+use rustix::fs::{CWD, FlockOperation, Mode, OFlags, ResolveFlags, flock, openat2};
 use rustix::io::Errno;
-use rustix::mount::{UnmountFlags, unmount};
-use rustix::process::{Pid, PidfdFlags, WaitOptions, pidfd_open, waitpid};
+use rustix::mount::{MountFlags, UnmountFlags, mount, unmount};
+use rustix::process::{Pid, PidfdFlags, WaitId, WaitIdOptions, pidfd_open, waitid};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, DirBuilder, File};
-use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::DirBuilderExt;
+use std::io::{self, ErrorKind, Write};
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread::sleep;
@@ -19,15 +21,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The folder of all executions, in the node's state.
 pub(crate) const EXECUTIONS: &str = "x";
-const CGROUPS: &str = "/sys/fs/cgroup";
-const SLICE: &str = "nextgen.slice";
 /// The ending of a folder that is not an execution's: not whole yet, or being removed.
 const PART: &str = ".part";
 
 /// The form of [`Record`], with the instance in it: another number whenever a record of the release
 /// before is read otherwise. A release that changes it reads the form before too, or an upgrade
 /// ends what runs.
-const FORM: u32 = 1;
+const FORM: u32 = 2;
 
 /// Written and synced before anything runs.
 #[derive(Serialize, Deserialize)]
@@ -37,6 +37,7 @@ struct Record {
     asked: Instance,
     slot: u32,
     image: Option<Hash>,
+    stop_signal: u8,
     /// The machine's boot. In another one nothing of it runs, whatever the other files say.
     boot: String,
 }
@@ -78,20 +79,21 @@ pub(crate) enum Over {
 pub(crate) struct Place {
     pub name: String,
     pub folder: PathBuf,
-    pub cgroup: PathBuf,
-    /// The supervisor's.
-    pub own_cgroup: PathBuf,
     pub runsc: PathBuf,
     /// `runsc`'s own state, a folder for each execution: it leaves a mount there, which goes with it.
+    /// In memory, since the state repeats the spec.
     pub runsc_root: PathBuf,
+    /// The folder in memory of its spec and of its secrets' files.
+    pub bundle: PathBuf,
     pub supervisor: PathBuf,
 }
 
-/// Tries again for a while what fails because a process has not quite gone.
-fn patiently(mut op: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+/// Tries again for a while what fails because a process has not quite gone, or has just made a file
+/// where all are being removed.
+pub(crate) fn patiently(mut op: impl FnMut() -> io::Result<()>) -> io::Result<()> {
     for _ in 0..200 {
         match op() {
-            Err(e) if e.kind() == ErrorKind::ResourceBusy => sleep(Duration::from_millis(10)),
+            Err(e) if matches!(e.kind(), ErrorKind::ResourceBusy | ErrorKind::DirectoryNotEmpty) => sleep(Duration::from_millis(10)),
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
             done => return done,
         }
@@ -99,18 +101,27 @@ fn patiently(mut op: impl FnMut() -> io::Result<()>) -> io::Result<()> {
     op()
 }
 
-fn kill(cgroup: &Path) {
-    let _ = fs::write(cgroup.join("cgroup.kill"), "1");
-    for _ in 0..200 {
-        match fs::read_to_string(cgroup.join("cgroup.events")) {
-            Ok(t) if t.contains("populated 1") => sleep(Duration::from_millis(10)),
-            Ok(_) | Err(_) => return,
-        }
-    }
+/// Takes the status of a process that has ended, which the kernel keeps for whoever started it. By
+/// its descriptor and not its number, which may be another's by now. For one that an earlier agent
+/// started there is nothing to take.
+pub(crate) fn reap(process: &OwnedFd) {
+    let _ = waitid(WaitId::PidFd(process.as_fd()), WaitIdOptions::EXITED);
 }
 
 fn sync(folder: &Path) -> io::Result<()> {
     File::open(folder)?.sync_all()
+}
+
+/// Mounts the filesystem for secrets, unless an agent before this one did.
+pub(crate) fn mount_private(d: &Dirs) -> io::Result<()> {
+    let at = d.private();
+    if fs::metadata(&at)?.dev() != fs::metadata(&d.run)?.dev() {
+        return Ok(());
+    }
+    // A kernel that cannot promise `noswap` refuses this.
+    let options = std::ffi::CString::new(format!("noswap,mode=0700,size={}", crate::PRIVATE))?;
+    mount("nextgen", &at, "tmpfs", MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC, options.as_c_str())?;
+    Ok(())
 }
 
 fn boot() -> io::Result<String> {
@@ -120,13 +131,11 @@ fn boot() -> io::Result<String> {
 impl Place {
     pub fn of(id: ExecId, d: &Dirs) -> Place {
         let name = hex(&id.0.0);
-        let slice = Path::new(CGROUPS).join(SLICE);
         Place {
             folder: d.state.join(EXECUTIONS).join(&name),
-            cgroup: slice.join(format!("i-{name}")),
-            own_cgroup: slice.join(format!("s-{name}")),
             runsc: d.programs.join("runsc"),
-            runsc_root: d.run.join("runsc").join(&name),
+            runsc_root: d.private().join("x").join(&name),
+            bundle: d.private().join("b").join(&name),
             supervisor: d.programs.join("ng-super"),
             name,
         }
@@ -137,17 +146,72 @@ impl Place {
         self.folder.join("f")
     }
 
-    pub fn hosts(&self) -> PathBuf {
-        self.folder.join("hosts")
-    }
-
     pub fn root(&self) -> PathBuf {
         self.folder.join("f/root")
     }
 
+    pub fn hosts(&self) -> PathBuf {
+        self.folder.join("f/hosts")
+    }
+
+    pub fn resolver(&self) -> PathBuf {
+        self.folder.join("f/resolver")
+    }
+
+    pub fn hostname(&self) -> PathBuf {
+        self.folder.join("f/hostname")
+    }
+
+    /// The folder of the declared files' copies.
+    pub fn files(&self) -> PathBuf {
+        self.folder.join("f/m")
+    }
+
+    /// The copy for the mount with this number.
+    pub fn file(&self, mount: usize) -> PathBuf {
+        self.folder.join(format!("f/m/{mount}"))
+    }
+
+    /// The secret of the mount with this number.
+    pub fn secret(&self, mount: usize) -> PathBuf {
+        self.bundle.join(mount.to_string())
+    }
+
+    /// Opens its hosts file to write it, while the application runs. On its filesystem a gVisor
+    /// process could write, so nothing there is trusted to be what root made.
+    pub fn open_hosts(&self) -> io::Result<File> {
+        let folder = openat2(CWD, &self.folder, OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty(), ResolveFlags::empty())?;
+        let how = ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS;
+        let f = File::from(openat2(&folder, "f/hosts", OFlags::WRONLY | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty(), how)?);
+        if f.metadata()?.is_file() { Ok(f) } else { Err(io::Error::other("it is no file")) }
+    }
+
+    /// What it is called inside: a part of its own name, so that two executions of one instance
+    /// are told apart.
+    pub fn host(&self) -> String {
+        format!("i-{}", &self.name[20..])
+    }
+
     /// Its cgroup as the OCI spec names it.
     pub fn cgroup_name(&self) -> String {
-        format!("/{SLICE}/i-{}", self.name)
+        format!("/{}/{}", group::SLICE, self.group())
+    }
+
+    fn group(&self) -> String {
+        format!("i-{}", self.name)
+    }
+
+    fn own_group(&self) -> String {
+        format!("s-{}", self.name)
+    }
+
+    pub fn cgroup(&self) -> PathBuf {
+        group::path(&self.group())
+    }
+
+    /// The supervisor's.
+    pub fn own_cgroup(&self) -> PathBuf {
+        group::path(&self.own_group())
     }
 
     fn part(&self) -> PathBuf {
@@ -157,7 +221,7 @@ impl Place {
     /// Makes the folder with its record and its lock, whole or not at all.
     pub fn make(&self, e: &Execution) -> io::Result<()> {
         let part = self.part();
-        let record = Record { form: FORM, asked: e.asked.clone(), slot: e.range.slot(), image: e.manifest, boot: boot()? };
+        let record = Record { form: FORM, asked: e.asked.clone(), slot: e.range.slot(), image: e.manifest, stop_signal: e.stop_signal, boot: boot()? };
         DirBuilder::new().mode(0o700).create(&part)?;
         File::create(part.join("lock"))?;
         let mut f = File::create(part.join("record"))?;
@@ -175,27 +239,11 @@ impl Place {
         fs::remove_dir_all(self.part())
     }
 
-    /// Both cgroups, new, the execution's with every limit written before anything is in it.
+    /// Both cgroups, new.
     pub fn make_cgroups(&self, limits: &Limits) -> io::Result<()> {
-        let (all, slice) = (Path::new(CGROUPS), Path::new(CGROUPS).join(SLICE));
-        fs::create_dir_all(&slice)?;
-        for folder in [all, &slice] {
-            fs::write(folder.join("cgroup.subtree_control"), "+memory +pids +cpu")?;
-        }
-        fs::create_dir(&self.own_cgroup)?;
-        fs::create_dir(&self.cgroup)?;
-        let set = |file: &str, value: String| fs::write(self.cgroup.join(file), value);
-        set("memory.max", limits.memory.to_string())?;
-        set("memory.swap.max", "0".to_owned())?;
-        // An application that is out of memory ends whole, and not one process of it.
-        set("memory.oom.group", "1".to_owned())?;
-        set("pids.max", limits.processes.to_string())?;
-        set("cpu.weight", limits.cpu.weight.to_string())?;
-        if let Some(most) = limits.cpu.most {
-            const PERIOD: u64 = 100_000;
-            set("cpu.max", format!("{} {PERIOD}", u64::from(most.get()) * PERIOD / 1000))?;
-        }
-        Ok(())
+        group::make_slice()?;
+        fs::create_dir(self.own_cgroup())?;
+        group::make(&self.group(), limits.memory, limits.processes, limits.cpu)
     }
 
     /// Whether its supervisor lives, which is whether someone holds the lock.
@@ -209,7 +257,7 @@ impl Place {
             }
             // It writes this right after it has taken the lock.
             if let Some(supervisor) = fs::read_to_string(self.folder.join("begun")).ok().and_then(|t| t.parse().ok()) {
-                return Ok(Life::Supervised(Started { supervisor, cgroup: self.cgroup.clone() }));
+                return Ok(Life::Supervised(Started { supervisor, cgroup: self.cgroup() }));
             }
             sleep(Duration::from_millis(5));
         }
@@ -248,7 +296,7 @@ impl Place {
 
     /// Writes the end of one whose supervisor was lost, once nothing of it runs any more.
     pub fn write_lost(&self) -> io::Result<EndRecord> {
-        self.kill_all();
+        self.kill_left();
         let (_, peak, killed) = self.memory();
         let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
         let new = self.folder.join("end.new");
@@ -265,22 +313,28 @@ impl Place {
 
     /// The kernel ends every process in its cgroup, and the wait is for them to have gone.
     pub fn kill_all(&self) {
-        kill(&self.cgroup);
+        group::kill(&self.group());
     }
 
-    /// Ends it with its supervisor, which goes first so that it starts nothing after this, and
-    /// removes all there is of it.
+    /// Ends all of one that nobody watches over. The supervisor's own cgroup goes first: it can
+    /// still hold a `runsc run`, which would start the application after this.
+    pub fn kill_left(&self) {
+        group::kill(&self.own_group());
+        self.kill_all();
+    }
+
+    /// Ends it, its supervisor too, and removes all there is of it.
     fn end_unread(&self) -> io::Result<()> {
-        kill(&self.own_cgroup);
         self.clean()?;
         self.remove()
     }
 
-    /// Gives back all it had on the machine but its record and its output. Safe to repeat.
+    /// Gives back all it had on the machine but its record and its output, and ends what of it still
+    /// runs. Safe to repeat.
     pub fn clean(&self) -> io::Result<()> {
-        self.kill_all();
-        patiently(|| fs::remove_dir(&self.cgroup))?;
-        patiently(|| fs::remove_dir(&self.own_cgroup))?;
+        // In this order, as in `kill_left`.
+        group::end(&self.own_group())?;
+        group::end(&self.group())?;
         for mount in [self.own(), self.runsc_root.join("null-netns")] {
             patiently(|| match unmount(&mount, UnmountFlags::empty()) {
                 // Not a mount, or not any more.
@@ -289,6 +343,7 @@ impl Place {
             })?;
         }
         patiently(|| fs::remove_dir_all(&self.runsc_root))?;
+        patiently(|| fs::remove_dir_all(&self.bundle))?;
         patiently(|| fs::remove_dir_all(self.own()))?;
         patiently(|| fs::remove_file(self.folder.join("disk")))
     }
@@ -299,9 +354,18 @@ impl Place {
         c
     }
 
-    /// Sends its first process a signal. False: there is none to take it.
-    pub fn signal(&self, signal: &str) -> bool {
-        self.runsc().args(["kill", &self.name, signal]).status().is_ok_and(|s| s.success())
+    /// Sends its first process a signal. False: there is none to take it, or gVisor does not answer.
+    pub fn signal(&self, signal: u8) -> bool {
+        // It asks gVisor, which would not answer were it taken, or stopped.
+        let Ok(mut asks) = self.runsc().args(["kill", &self.name, &signal.to_string()]).spawn() else { return false };
+        let limit = Timespec { tv_sec: crate::KILL_WITHIN.as_secs().cast_signed(), tv_nsec: 0 };
+        let done = Pid::from_raw(asks.id().cast_signed())
+            .and_then(|pid| pidfd_open(pid, PidfdFlags::empty()).ok())
+            .is_some_and(|process| poll(&mut [PollFd::new(&process, PollFlags::IN)], Some(&limit)).is_ok_and(|n| n > 0));
+        if !done {
+            let _ = asks.kill();
+        }
+        asks.wait().is_ok_and(|s| s.success())
     }
 
     /// Whether the supervisor has gone within this time.
@@ -315,41 +379,21 @@ impl Place {
         let limit = Timespec { tv_sec: time.as_secs().cast_signed(), tv_nsec: time.subsec_nanos().into() };
         let gone = poll(&mut [PollFd::new(&process, PollFlags::IN)], Some(&limit)).is_ok_and(|n| n > 0);
         if gone {
-            // This agent's own child, unless an earlier one started it.
-            let _ = waitpid(Some(pid), WaitOptions::NOHANG);
+            reap(&process);
         }
         gone
     }
 
     pub fn memory(&self) -> (u64, u64, u32) {
-        let read = |file: &str| fs::read_to_string(self.cgroup.join(file)).unwrap_or_default();
+        let read = |file: &str| fs::read_to_string(self.cgroup().join(file)).unwrap_or_default();
         let number = |file: &str| read(file).trim().parse().unwrap_or(0);
         let killed = read("memory.events").lines().find_map(|l| l.strip_prefix("oom_kill ")?.parse().ok()).unwrap_or(0);
         (number("memory.current"), number("memory.peak"), killed)
     }
 
     /// The last bytes it wrote, at most this many.
-    pub fn last_output(&self, most: u64) -> Vec<u8> {
-        let mut files: Vec<PathBuf> = fs::read_dir(&self.folder)
-            .map(|all| all.flatten().map(|f| f.path()).filter(|p| p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"out-"))).collect())
-            .unwrap_or_default();
-        files.sort();
-        let mut out = Vec::new();
-        for path in files.iter().rev() {
-            let want = most - out.len() as u64;
-            let tail = File::open(path).and_then(|mut f| {
-                let length = f.metadata()?.len();
-                f.seek(SeekFrom::Start(length.saturating_sub(want)))?;
-                let mut tail = Vec::new();
-                f.take(want).read_to_end(&mut tail)?;
-                Ok(tail)
-            });
-            out.splice(0..0, tail.unwrap_or_default());
-            if out.len() as u64 >= most {
-                break;
-            }
-        }
-        out
+    pub fn last_output(&self, most: u32) -> Vec<u8> {
+        crate::output::part(&self.folder, OutputFrom::End, most).map(|(_, bytes, _)| bytes).unwrap_or_default()
     }
 
     pub fn not_kept(&self) -> u32 {
@@ -396,10 +440,42 @@ pub(crate) fn found(d: &Dirs) -> io::Result<Machine> {
             asked: record.asked,
             range,
             image: record.image,
+            stop_signal: record.stop_signal,
             was_ready: at.folder.join("ready").exists(),
+            let_go: at.folder.join("let-go").exists(),
             running,
         });
     }
     all.executions.sort_by_key(|f| f.id);
     Ok(all)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    /// What a taken gVisor process might leave on the execution's own filesystem, were it ever able
+    /// to: root writes to none of it.
+    #[test]
+    fn the_hosts_file_is_reached_through_no_link() {
+        let folder = std::env::temp_dir().join(format!("ng-hosts-{}", std::process::id()));
+        let d = Dirs { state: folder.clone(), run: folder.clone(), programs: folder.clone() };
+        let at = Place::of(ExecId(ng_model::Id([7; 16])), &d);
+        fs::create_dir_all(at.own()).expect("a folder");
+        let node = folder.join("node");
+        fs::write(&node, "the node's").expect("a file");
+
+        fs::write(at.hosts(), "its own").expect("a file");
+        assert!(at.open_hosts().is_ok());
+        fs::remove_file(at.hosts()).expect("removed");
+        symlink(&node, at.hosts()).expect("a link");
+        assert!(at.open_hosts().is_err(), "a link in place of the file");
+        fs::remove_dir_all(at.own()).expect("removed");
+        fs::create_dir(folder.join("other")).expect("a folder");
+        fs::write(folder.join("other/hosts"), "the node's").expect("a file");
+        symlink(folder.join("other"), at.own()).expect("a link");
+        assert!(at.open_hosts().is_err(), "a link in place of the folder");
+        fs::remove_dir_all(&folder).expect("removed");
+    }
 }

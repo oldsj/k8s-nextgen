@@ -346,7 +346,7 @@ The cluster's own certificate authority. Its key is derived from the secrets roo
 _Avoid_: CA, cluster CA, root CA
 
 **Supervisor**:
-The process that runs one execution of an instance. It outlives the node agent, keeps the execution's output and records how it ended.
+The process that runs one execution of an instance. It outlives the node agent, keeps the execution's output and records how it ended. One that is lost takes its execution with it, whose end then reads as lost.
 _Avoid_: Shim, conmon, container monitor
 
 **Execution**:

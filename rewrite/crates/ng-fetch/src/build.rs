@@ -66,7 +66,7 @@ pub fn build(order: &ToFetch) -> Result<Built, Fault> {
 
     let made = make(&tree, &merged, &blobs, &config, manifest.hash)
         .and_then(|a| user::find(&config.user, &a.passwd, &a.group));
-    let user = made.inspect_err(|_| {
+    let (user, groups) = made.inspect_err(|_| {
         // An image that cannot run is of no use, nor is half of one. If this fails, the agent
         // removes the folder.
         let _ = fs::remove_file(IMAGE);
@@ -96,7 +96,9 @@ pub fn build(order: &ToFetch) -> Result<Built, Fault> {
             command: config.command,
             env: config.env,
             user,
+            groups,
             folder: config.folder,
+            stop_signal: config.stop_signal,
             tmp_is_empty: tree.tmp_is_empty(),
         },
     })
@@ -511,6 +513,7 @@ mod tests {
             env: Vec::new(),
             user: String::new(),
             folder: String::new(),
+            stop_signal: 15,
         };
         let (tree, merged) = merge(&blobs, &config)?;
         let mut out = Vec::new();

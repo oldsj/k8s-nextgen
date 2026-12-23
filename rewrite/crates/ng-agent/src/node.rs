@@ -1,17 +1,25 @@
-//! What the link's thread and the workers share: what each execution is doing, the ends not stored
-//! yet, the network and the user ranges.
+//! What the link's thread, the workers and the gateway's thread share: what each execution is
+//! doing, the ends not stored yet, the network, the user ranges, and since when there is no session.
 
+use crate::bulk::Bulk;
 use crate::identity::Network;
+use crate::images::Images;
+use crate::secrets::Secrets;
 use crate::wake::Waker;
 use ng_model::{Hash, Id};
 use ng_nodenet::{Attached, NetPlan};
-use ng_nodeproto::v1::{End, ExecId, ExecState, Fault, MemoryUse, Phase, PortState, Readiness};
+use ng_nodeproto::v1::{End, ExecId, ExecState, Fault, GatewayState, MemoryUse, Phase, PortState, Readiness};
 use ng_sandbox::{Dirs, UserRange};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
 use std::net::Ipv6Addr;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+/// How long the node has had no session when it starts again itself what ends. A restart of the
+/// control plane takes less, so by itself it starts nothing (ADR 0033).
+const CUT_OFF: Duration = Duration::from_secs(30);
 
 fn ms(since: Instant) -> u64 {
     u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
@@ -20,6 +28,8 @@ fn ms(since: Instant) -> u64 {
 /// An execution's phase, with moments where the report has lengths of time.
 #[derive(Clone, Debug)]
 pub enum Now {
+    /// Its image, or a file declared for it, is on its way.
+    Fetching,
     Starting,
     Ready(Instant),
     NotReady(Vec<PortState>),
@@ -51,6 +61,9 @@ struct Board {
     ends: BTreeMap<ExecId, Unstored>,
     /// Workers that took an execution back from the machine and have not looked at it yet.
     looking: BTreeSet<Id>,
+    /// What the gateway last said of itself.
+    gateways: Vec<GatewayState>,
+    signed_out: Vec<Id>,
     /// Something changed that a report says.
     changed: bool,
 }
@@ -61,15 +74,28 @@ struct Net {
     executions: BTreeMap<ExecId, Attached>,
 }
 
+/// What this node keeps for its instances: images, declared files and secrets.
+pub struct Stores {
+    pub images: Arc<Images>,
+    pub bulk: Bulk,
+    pub secrets: Secrets,
+}
+
 pub struct Node {
     pub dirs: Dirs,
+    /// The lock of the state, which every tool this agent starts holds with it.
+    pub lock: File,
     board: Mutex<Board>,
     net: Mutex<Net>,
     /// The slot of the range each execution has. After a restart of the agent an ended one and one
     /// that runs can have the same: the record keeps the slot, and the range was given out again.
     ranges: Mutex<BTreeMap<ExecId, u32>>,
+    /// Since when there is no session. None: there is one.
+    alone: Mutex<Option<Instant>>,
     /// Wakes the link's thread.
     link: Waker,
+    /// Wakes the gateway's thread.
+    edge: Waker,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -77,8 +103,23 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Node {
-    pub fn new(dirs: Dirs, network: Option<Network>, link: Waker) -> Node {
-        Node { dirs, board: Mutex::default(), net: Mutex::new(Net { network, executions: BTreeMap::new() }), ranges: Mutex::default(), link }
+    pub fn new(dirs: Dirs, lock: File, network: Option<Network>, link: Waker, edge: Waker) -> Node {
+        let net = Mutex::new(Net { network, executions: BTreeMap::new() });
+        Node { dirs, lock, board: Mutex::default(), net, ranges: Mutex::default(), alone: Mutex::new(Some(Instant::now())), link, edge }
+    }
+
+    // ---- The session. ----
+
+    /// There is a session from now on, or none.
+    pub fn in_session(&self, is: bool) {
+        let mut alone = lock(&self.alone);
+        *alone = if is { None } else { alone.or_else(|| Some(Instant::now())) };
+    }
+
+    /// From when on this node starts again itself what ends. None: it has a session, and the control
+    /// plane decides.
+    pub fn on_its_own(&self) -> Option<Instant> {
+        lock(&self.alone).map(|since| since + CUT_OFF)
     }
 
     // ---- What may start. Nothing starts that the set in force does not ask for, and that is judged
@@ -91,7 +132,7 @@ impl Node {
         lock(&self.board).wanted = wanted;
     }
 
-    /// Puts a new execution on the board as `Starting`, in place of the one that failed. False, and
+    /// Puts a new execution on the board as `Fetching`, in place of the one that failed. False, and
     /// nothing changes: the set in force does not ask for that generation.
     pub fn starts(&self, exec: ExecId, instance: Id, generation: u64, instead_of: Option<ExecId>) -> bool {
         let mut b = lock(&self.board);
@@ -100,6 +141,18 @@ impl Node {
         }
         if let Some(failed) = instead_of {
             b.executions.remove(&failed);
+        }
+        b.executions.insert(exec, Shown { instance, generation, image: None, since: Instant::now(), now: Now::Fetching });
+        b.changed = true;
+        self.link.wake();
+        true
+    }
+
+    /// The same for one that has all it needs, right before it runs: it is `Starting` from now on.
+    pub fn launches(&self, exec: ExecId, instance: Id, generation: u64) -> bool {
+        let mut b = lock(&self.board);
+        if b.wanted.get(&instance) != Some(&generation) {
+            return false;
         }
         b.executions.insert(exec, Shown { instance, generation, image: None, since: Instant::now(), now: Now::Starting });
         b.changed = true;
@@ -122,6 +175,7 @@ impl Node {
         b.executions.insert(exec, Shown { instance, generation, image, since: Instant::now(), now });
         b.changed = true;
         self.link.wake();
+        self.edge.wake();
     }
 
     /// It is not, or no longer, on the node.
@@ -176,6 +230,7 @@ impl Node {
                 Phase::Running { readiness, memory: MemoryUse { used, peak, killed } }
             };
             let phase = match &s.now {
+                Now::Fetching => Phase::Fetching,
                 Now::Starting => Phase::Starting,
                 Now::Ready(since) => running(Readiness::Ready { for_ms: ms(*since) }),
                 Now::NotReady(ports) => running(Readiness::NotReady { ports: ports.clone() }),
@@ -186,6 +241,26 @@ impl Node {
             ExecState { id: *id, instance: s.instance, generation: s.generation, image: s.image, for_ms: ms(s.since), phase }
         };
         b.executions.iter().map(one).collect()
+    }
+
+    /// The instances that have an execution which answers.
+    pub fn answering(&self) -> Vec<Id> {
+        let b = lock(&self.board);
+        let ready = b.executions.values().filter(|e| matches!(e.now, Now::Ready(_))).map(|e| e.instance);
+        ready.collect::<BTreeSet<Id>>().into_iter().collect()
+    }
+
+    /// What the gateway says of itself from now on.
+    pub fn gateway_says(&self, gateways: Vec<GatewayState>, signed_out: Vec<Id>) {
+        let mut b = lock(&self.board);
+        (b.gateways, b.signed_out) = (gateways, signed_out);
+        b.changed = true;
+        self.link.wake();
+    }
+
+    pub fn gateways(&self) -> (Vec<GatewayState>, Vec<Id>) {
+        let b = lock(&self.board);
+        (b.gateways.clone(), b.signed_out.clone())
     }
 
     pub fn new_session(&self) {
@@ -234,14 +309,14 @@ impl Node {
             return Ok(());
         }
         net.network = Some(network);
-        Self::put(&net).map(|_| ())
+        self.put(&net).map(|_| ())
     }
 
-    fn put(net: &Net) -> Result<BTreeMap<ExecId, PathBuf>, Fault> {
+    fn put(&self, net: &Net) -> Result<BTreeMap<ExecId, PathBuf>, Fault> {
         let Some(n) = net.network else { return Err(Fault::internal("the node has no address yet")) };
         let executions = net.executions.values().cloned().collect();
         let plan = NetPlan { address: n.address, prefix: n.prefix, executions, calls: Vec::new(), outside: Vec::new() };
-        ng_nodenet::apply(&plan).map(|state| state.netns)
+        ng_nodenet::apply(&plan, &self.lock).map(|state| state.netns)
     }
 
     /// What was on the machine when the agent started, and nothing else.
@@ -249,17 +324,24 @@ impl Node {
         let mut net = lock(&self.net);
         net.executions = executions.map(|a| (a.exec, a)).collect();
         // A node that never had an address never had an instance.
-        if net.network.is_some() { Self::put(&net).map(|_| ()) } else { Ok(()) }
+        if net.network.is_some() { self.put(&net).map(|_| ()) } else { Ok(()) }
     }
 
-    /// A place in the network for an execution, which then receives what is sent to its instance.
-    pub fn attach(&self, exec: ExecId, instance: Id, address: Ipv6Addr) -> Result<PathBuf, Fault> {
+    /// A place in the network for an execution. `receives`: what is sent to its instance comes to it
+    /// at once, and not to another execution before [`Node::receive`].
+    pub fn attach(&self, exec: ExecId, instance: Id, address: Ipv6Addr, receives: bool) -> Result<PathBuf, Fault> {
         let mut net = lock(&self.net);
-        for other in net.executions.values_mut().filter(|a| a.instance == instance) {
-            other.receives = false;
+        net.executions.insert(exec, Attached { exec, instance, address, receives });
+        self.put(&net)?.remove(&exec).ok_or_else(|| Fault::internal("no network namespace was made"))
+    }
+
+    /// From now on this one of its instance's executions gets what is sent to the instance.
+    pub fn receive(&self, exec: ExecId, instance: Id) -> Result<(), Fault> {
+        let mut net = lock(&self.net);
+        for a in net.executions.values_mut().filter(|a| a.instance == instance) {
+            a.receives = a.exec == exec;
         }
-        net.executions.insert(exec, Attached { exec, instance, address, receives: true });
-        Self::put(&net)?.remove(&exec).ok_or_else(|| Fault::internal("no network namespace was made"))
+        self.put(&net).map(|_| ())
     }
 
     pub fn detach(&self, exec: ExecId) -> Result<(), Fault> {
@@ -267,7 +349,7 @@ impl Node {
         if net.executions.remove(&exec).is_none() {
             return Ok(());
         }
-        Self::put(&net).map(|_| ())
+        self.put(&net).map(|_| ())
     }
 
     // ---- User ranges. ----
@@ -299,7 +381,8 @@ mod tests {
 
     fn node() -> Node {
         let dirs = Dirs { state: PathBuf::new(), run: PathBuf::new(), programs: PathBuf::new() };
-        Node::new(dirs, None, Waker::new().expect("a waker"))
+        let lock = File::open("/dev/null").expect("a file");
+        Node::new(dirs, lock, None, Waker::new().expect("a waker"), Waker::new().expect("a waker"))
     }
 
     fn exec(n: u8) -> ExecId {
@@ -335,6 +418,17 @@ mod tests {
         assert_eq!(node.states().iter().map(|e| e.id).collect::<Vec<_>>(), [exec(1)], "nothing changed");
         node.unshow(exec(1));
         assert!(node.is_done(instance) && !node.starts(exec(3), instance, 1, None));
+    }
+
+    /// The set goes on while the image is on its way.
+    #[test]
+    fn nothing_launches_once_the_set_has_gone_on() {
+        let (node, instance) = (node(), Id([7; 16]));
+        node.asks(BTreeMap::from([(instance, 1)]));
+        assert!(node.starts(exec(1), instance, 1, None) && node.launches(exec(1), instance, 1));
+        assert!(node.starts(exec(2), instance, 1, None));
+        node.asks(BTreeMap::from([(instance, 2)]));
+        assert!(!node.launches(exec(2), instance, 1));
     }
 
     /// The start comes first: the worker is kept, and the next report has the execution.

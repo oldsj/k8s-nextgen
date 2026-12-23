@@ -2,6 +2,7 @@
 
 use crate::{Execution, Mount, Place, UserRange};
 use serde_json::{Map, Value, json};
+use std::path::Path;
 
 /// What root inside has, over what is inside. No process of an instance has one on the node.
 const CAPABILITIES: [&str; 9] = [
@@ -29,22 +30,27 @@ pub(crate) fn spec(e: &Execution, at: &Place) -> Value {
         json!({"destination": "/sys", "type": "sysfs", "source": "sysfs", "options": ["nosuid", "noexec", "nodev", "ro"]}),
     ];
     let mut annotations = Map::new();
-    let hosts = Mount::File { from: at.hosts(), to: "/etc/hosts".to_owned() };
-    for (n, m) in e.mounts.iter().chain([&hosts]).enumerate() {
+    let mut to_read = |n: &str, from: &Path, to: &str| {
+        // Through the gofer, so that gVisor's kernel opens no file but a volume's (rule 2): the
+        // filter it runs under depends on it.
+        for (key, value) in [("source", json!(from)), ("type", json!("bind")), ("share", json!("shared")), ("directfs", json!("off"))] {
+            annotations.insert(format!("dev.gvisor.spec.mount.{n}.{key}"), value);
+        }
+        json!({"destination": to, "type": "bind", "source": from, "options": ["bind", "ro", "nosuid", "nodev"]})
+    };
+    // Before what is declared, which may be put over them.
+    mounts.push(to_read("hosts", &at.hosts(), "/etc/hosts"));
+    mounts.push(to_read("resolver", &at.resolver(), "/etc/resolv.conf"));
+    mounts.push(to_read("hostname", &at.hostname(), "/etc/hostname"));
+    for (n, m) in e.mounts.iter().enumerate() {
         mounts.push(match m {
             Mount::Volume { from, to, read_only } => {
                 let how = if *read_only { "ro" } else { "rw" };
                 json!({"destination": to, "type": "bind", "source": from, "options": ["bind", how, "nosuid", "nodev"],
                        "uidMappings": mapped, "gidMappings": mapped})
             }
-            Mount::File { from, to } => {
-                // Through the gofer, so that gVisor's kernel opens no file but a volume's
-                // (rule 2): the filter it runs under depends on it.
-                for (key, value) in [("source", json!(from)), ("type", json!("bind")), ("share", json!("shared")), ("directfs", json!("off"))] {
-                    annotations.insert(format!("dev.gvisor.spec.mount.m{n}.{key}"), value);
-                }
-                json!({"destination": to, "type": "bind", "source": from, "options": ["bind", "ro", "nosuid", "nodev"]})
-            }
+            Mount::File { to, .. } => to_read(&format!("m{n}"), &at.file(n), to),
+            Mount::Secret { to, .. } => to_read(&format!("m{n}"), &at.secret(n), to),
             Mount::Memory { to, most, owner, mode } => {
                 let options = [format!("mode={mode:04o}"), format!("size={most}"), format!("uid={}", owner.uid.get()), format!("gid={}", owner.gid.get())];
                 let options: Vec<&str> = ["nosuid", "nodev"].into_iter().chain(options.iter().map(String::as_str)).collect();
@@ -61,15 +67,18 @@ pub(crate) fn spec(e: &Execution, at: &Place) -> Value {
     ] {
         annotations.insert(format!("dev.gvisor.spec.rootfs.{key}"), value);
     }
+    let env = e.env.iter().map(|v| format!("{}={}", v.name, v.value));
+    // The spec is in memory only, and gone once `runsc` has read it.
+    let env = env.chain(e.secret_env.iter().map(|v| format!("{}={}", v.name, crate::text(&v.value).unwrap_or_default())));
     json!({
         "ociVersion": "1.2.0",
-        "hostname": format!("i-{}", &crate::hex(&e.asked.id.0)[..12]),
+        "hostname": at.host(),
         "root": {"path": at.root(), "readonly": false},
         "process": {
             "terminal": false,
-            "user": {"uid": e.user.uid.get(), "gid": e.user.gid.get()},
+            "user": {"uid": e.user.uid.get(), "gid": e.user.gid.get(), "additionalGids": e.groups.iter().map(|g| g.get()).collect::<Vec<_>>()},
             "args": e.argv,
-            "env": e.env.iter().map(|v| format!("{}={}", v.name, v.value)).collect::<Vec<_>>(),
+            "env": env.collect::<Vec<_>>(),
             "cwd": e.folder,
             "capabilities": {"bounding": CAPABILITIES, "effective": CAPABILITIES, "permitted": CAPABILITIES},
             "noNewPrivileges": true,

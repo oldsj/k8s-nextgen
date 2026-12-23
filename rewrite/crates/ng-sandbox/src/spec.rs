@@ -1,0 +1,96 @@
+//! The OCI spec of one execution, as `experiments/x8-sandbox-root` shows it to hold.
+
+use crate::{Execution, Mount, Place, UserRange};
+use serde_json::{Map, Value, json};
+
+/// What root inside has, over what is inside. No process of an instance has one on the node.
+const CAPABILITIES: [&str; 9] = [
+    "CAP_CHOWN",
+    "CAP_DAC_OVERRIDE",
+    "CAP_FOWNER",
+    "CAP_FSETID",
+    "CAP_KILL",
+    "CAP_SETGID",
+    "CAP_SETUID",
+    "CAP_SETPCAP",
+    "CAP_NET_BIND_SERVICE",
+];
+
+const OPEN_FILES: u32 = 65_536;
+
+pub(crate) fn spec(e: &Execution, at: &Place) -> Value {
+    let mapped = json!([{"containerID": 0, "hostID": e.range.start(), "size": UserRange::SIZE}]);
+    let mut mounts = vec![
+        json!({"destination": "/proc", "type": "proc", "source": "proc"}),
+        json!({"destination": "/dev", "type": "tmpfs", "source": "tmpfs", "options": ["nosuid", "strictatime", "mode=755", "size=65536k"]}),
+        json!({"destination": "/dev/pts", "type": "devpts", "source": "devpts",
+               "options": ["nosuid", "noexec", "newinstance", "ptmxmode=0666", "mode=0620", "gid=5"]}),
+        json!({"destination": "/dev/shm", "type": "tmpfs", "source": "shm", "options": ["nosuid", "noexec", "nodev", "mode=1777", "size=65536k"]}),
+        json!({"destination": "/sys", "type": "sysfs", "source": "sysfs", "options": ["nosuid", "noexec", "nodev", "ro"]}),
+    ];
+    let mut annotations = Map::new();
+    let hosts = Mount::File { from: at.hosts(), to: "/etc/hosts".to_owned() };
+    for (n, m) in e.mounts.iter().chain([&hosts]).enumerate() {
+        mounts.push(match m {
+            Mount::Volume { from, to, read_only } => {
+                let how = if *read_only { "ro" } else { "rw" };
+                json!({"destination": to, "type": "bind", "source": from, "options": ["bind", how, "nosuid", "nodev"],
+                       "uidMappings": mapped, "gidMappings": mapped})
+            }
+            Mount::File { from, to } => {
+                // Through the gofer, so that gVisor's kernel opens no file but a volume's
+                // (rule 2): the filter it runs under depends on it.
+                for (key, value) in [("source", json!(from)), ("type", json!("bind")), ("share", json!("shared")), ("directfs", json!("off"))] {
+                    annotations.insert(format!("dev.gvisor.spec.mount.m{n}.{key}"), value);
+                }
+                json!({"destination": to, "type": "bind", "source": from, "options": ["bind", "ro", "nosuid", "nodev"]})
+            }
+            Mount::Memory { to, most, owner, mode } => {
+                let options = [format!("mode={mode:04o}"), format!("size={most}"), format!("uid={}", owner.uid.get()), format!("gid={}", owner.gid.get())];
+                let options: Vec<&str> = ["nosuid", "nodev"].into_iter().chain(options.iter().map(String::as_str)).collect();
+                json!({"destination": to, "type": "tmpfs", "source": "memory", "options": options})
+            }
+        });
+    }
+    for (key, value) in [
+        ("source", json!(e.image)),
+        ("type", json!("erofs")),
+        // The overlay's file is made in the root folder, on the execution's own filesystem (rule 8).
+        ("overlay", json!("self")),
+        ("options", json!(format!("size={}", e.limits.overlay))),
+    ] {
+        annotations.insert(format!("dev.gvisor.spec.rootfs.{key}"), value);
+    }
+    json!({
+        "ociVersion": "1.2.0",
+        "hostname": format!("i-{}", &crate::hex(&e.asked.id.0)[..12]),
+        "root": {"path": at.root(), "readonly": false},
+        "process": {
+            "terminal": false,
+            "user": {"uid": e.user.uid.get(), "gid": e.user.gid.get()},
+            "args": e.argv,
+            "env": e.env.iter().map(|v| format!("{}={}", v.name, v.value)).collect::<Vec<_>>(),
+            "cwd": e.folder,
+            "capabilities": {"bounding": CAPABILITIES, "effective": CAPABILITIES, "permitted": CAPABILITIES},
+            "noNewPrivileges": true,
+            "rlimits": [{"type": "RLIMIT_NOFILE", "hard": OPEN_FILES, "soft": OPEN_FILES}],
+        },
+        "mounts": mounts,
+        "linux": {
+            "namespaces": [
+                {"type": "pid"}, {"type": "mount"}, {"type": "ipc"}, {"type": "uts"}, {"type": "user"},
+                {"type": "network", "path": e.netns},
+            ],
+            "uidMappings": mapped,
+            "gidMappings": mapped,
+            "cgroupsPath": at.cgroup_name(),
+            // The cgroup is made with its limits before this is read (rule 6). They are here too
+            // for gVisor, which shows them to the application.
+            "resources": {
+                "memory": {"limit": e.limits.memory, "swap": e.limits.memory},
+                "pids": {"limit": e.limits.processes},
+            },
+        },
+        "annotations": annotations,
+    })
+}

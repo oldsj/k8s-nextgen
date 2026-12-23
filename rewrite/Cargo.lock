@@ -1493,6 +1493,8 @@ dependencies = [
  "ng-sandbox",
  "ng-volume",
  "rustix",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1501,9 +1503,11 @@ version = "0.0.0"
 dependencies = [
  "axum",
  "ng-admission",
+ "ng-apitypes",
  "ng-authz",
  "ng-kinds",
  "ng-model",
+ "ng-session",
  "serde",
  "serde_json",
  "tokio",
@@ -1562,10 +1566,14 @@ name = "ng-control"
 version = "0.0.0"
 dependencies = [
  "ng-admission",
+ "ng-decide",
  "ng-kinds",
  "ng-model",
  "ng-nodeproto",
+ "ng-storeapi",
  "serde_json",
+ "sha2 0.11.3",
+ "tokio",
 ]
 
 [[package]]
@@ -1608,6 +1616,7 @@ dependencies = [
  "ng-crypto",
  "ng-model",
  "ng-nodeproto",
+ "serde_json",
 ]
 
 [[package]]
@@ -1704,6 +1713,9 @@ version = "0.0.0"
 dependencies = [
  "ng-model",
  "ng-nodeproto",
+ "rustix",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1723,16 +1735,19 @@ name = "ng-server"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "hyper",
+ "hyper-util",
  "ng-admission",
  "ng-api",
  "ng-apitypes",
  "ng-authz",
+ "ng-control",
  "ng-crypto",
- "ng-decide",
  "ng-kinds",
  "ng-member",
  "ng-memstore",
  "ng-model",
+ "ng-session",
  "ng-sqlstate",
  "ng-storeapi",
  "serde",
@@ -1743,6 +1758,14 @@ dependencies = [
 [[package]]
 name = "ng-session"
 version = "0.0.0"
+dependencies = [
+ "ng-control",
+ "ng-crypto",
+ "ng-model",
+ "ng-nodeproto",
+ "serde_json",
+ "tokio",
+]
 
 [[package]]
 name = "ng-sqlstate"

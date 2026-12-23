@@ -27,4 +27,11 @@ cargo build --workspace --locked
 ./gate.sh
 ```
 
+`ng-super` stays beside every instance, so a release has it linked statically against musl, which takes 0.5 MiB resident against 1.8 for a plain build (budget m6). Both work the same. On the machine it is for:
+
+```sh
+rustup target add "$(uname -m)-unknown-linux-musl"
+cargo build --release --locked --target "$(uname -m)-unknown-linux-musl" -p ng-super
+```
+
 `gate.sh` prints how many local allows of the wildcard lint the workspace holds, builds with `--locked`, runs Clippy with the denied lints, `checks/deps.sh`, `cargo deny` (`deny.toml`: known faults, licenses, sources), `checks/compile.sh` (the compile checks under `checks/compile/`), and `cargo test` (among it `ng-server`'s test `core`: a controller's decisions, a release's finalize, and `ngd` started on the store of an earlier release under `golden/`), and ends `GATE PASS` or `GATE FAIL`. It needs `cargo-deny` at the version it names; the workflow `rewrite.yml` shows the download and its checksum. `check-all.sh` runs the gate, `scripts/tls.sh`, `scripts/cli.sh` and the contract cases, and is what a change must pass.

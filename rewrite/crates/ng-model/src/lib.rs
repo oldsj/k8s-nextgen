@@ -447,6 +447,17 @@ pub struct Change {
     pub fields: Vec<FieldId>,
 }
 
+/// What changed after an index, in commit order. A part has another name than the whole, so that
+/// no caller takes one for the other.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Changes {
+    /// Every change up to the reader's point.
+    All(Vec<Change>),
+    /// The first of them, up to the end of an entry. What follows is asked for from the last one's
+    /// index.
+    Part(Vec<Change>),
+}
+
 /// Whose share of the readers a read draws on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

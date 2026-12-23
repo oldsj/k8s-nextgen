@@ -1,15 +1,24 @@
 //! A node's network: links, addresses and rules (ADR 0023). One blocking call that is safe to
 //! repeat: the whole network as it should be, put in place in one nftables transaction.
 //!
-//! This is the seam: the call answers "declared, not built" until B1.
+//! An execution has a network namespace `ng-EXECUTION` and a link into it, `ngv` and the last 12
+//! digits of its identity. `runsc` takes the address inside over from the kernel when it starts, so
+//! what is inside is made once, before anything runs there, and never touched again: the link gets
+//! its name as the last step, and one that has the name is whole.
+//!
+//! B1's rules, the same for every instance: the node reaches it, and it reaches nothing, neither the
+//! node nor another instance nor what is outside. Calls and destinations are B6's.
 #![forbid(unsafe_code)]
 
 use ng_model::Id;
-use ng_nodeproto::bounded::Prefix;
-use ng_nodeproto::v1::{ExecId, Fault};
-use std::collections::BTreeMap;
+use ng_nodeproto::bounded::{Detail, Prefix};
+use ng_nodeproto::v1::{ExecId, Fault, Reason, Tool};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::{self, ErrorKind, Write};
 use std::net::Ipv6Addr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 /// The node's whole network. What is on the machine under our names and not here is removed.
 #[derive(Clone, Debug)]
@@ -38,6 +47,162 @@ pub struct NetState {
     pub netns: BTreeMap<ExecId, PathBuf>,
 }
 
-pub fn apply(_want: &NetPlan) -> Result<NetState, Fault> {
-    Err(Fault::not_built())
+const NAMESPACES: &str = "/run/netns";
+const LINKS: &str = "/sys/class/net";
+/// The link that holds the node's address. It is there while an instance is.
+const NODE_LINK: &str = "nextgen0";
+/// The node's end of every link, an instance's way out.
+const GATEWAY: &str = "fe80::1";
+
+const RULES: &str = r#"
+table inet nextgen
+delete table inet nextgen
+table inet nextgen {
+    chain input {
+        type filter hook input priority filter; policy accept;
+        iifname "ngv*" ct state established,related accept
+        iifname "ngv*" icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept
+        iifname "ngv*" drop
+    }
+    chain forward {
+        type filter hook forward priority filter; policy accept;
+        iifname "ngv*" drop
+        oifname "ngv*" drop
+    }
+}
+"#;
+const NO_RULES: &str = "table inet nextgen\ndelete table inet nextgen\n";
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn namespace(exec: ExecId) -> String {
+    format!("ng-{}", hex(&exec.0.0))
+}
+
+fn link(exec: ExecId) -> String {
+    format!("ngv{}", hex(&exec.0.0[10..]))
+}
+
+fn failed(what: &str, e: &io::Error) -> Fault {
+    Fault::internal(&format!("{what}: {e}"))
+}
+
+/// Gives a tool its orders on its standard input.
+fn run(tool: Tool, command: &mut Command, orders: &str) -> Result<(), Fault> {
+    let go = |command: &mut Command| {
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
+        if let Some(mut to) = child.stdin.take() {
+            // One that ends before it has read all says why.
+            match to.write_all(orders.as_bytes()) {
+                Err(e) if e.kind() != ErrorKind::BrokenPipe => return Err(e),
+                Ok(()) | Err(_) => {}
+            }
+        }
+        child.wait_with_output()
+    };
+    let out = go(command).map_err(|e| failed(&format!("{:?}", command.get_program()), &e))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let detail = Some(Detail::new(String::from_utf8_lossy(&out.stderr).trim()));
+    Err(Fault { reason: Reason::Tool { tool, exit: out.status.code().unwrap_or(-1) }, detail })
+}
+
+/// `ip`'s orders, one a line, here or inside a namespace.
+fn ip(inside: Option<&str>, orders: &str) -> Result<(), Fault> {
+    if orders.is_empty() {
+        return Ok(());
+    }
+    let mut command = Command::new("ip");
+    if let Some(namespace) = inside {
+        command.args(["-n", namespace]);
+    }
+    run(Tool::Ip, command.args(["-batch", "-"]), orders)
+}
+
+/// The names in a folder that begin with `prefix`. A folder that is not there holds none.
+fn names(folder: &str, prefix: &str) -> Result<BTreeSet<String>, Fault> {
+    let all = match fs::read_dir(folder) {
+        Ok(all) => all,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(e) => return Err(failed(folder, &e)),
+    };
+    let mut out = BTreeSet::new();
+    for entry in all {
+        let name = entry.map_err(|e| failed(folder, &e))?.file_name().to_string_lossy().into_owned();
+        if name.starts_with(prefix) {
+            out.insert(name);
+        }
+    }
+    Ok(out)
+}
+
+/// Makes one execution's namespace and its link, which has its name when all of it is whole.
+fn make(a: &Attached, prefix: Prefix) -> Result<(), Fault> {
+    let (ns, link) = (namespace(a.exec), link(a.exec));
+    let part = format!("ngp{}", &link[3..]);
+    ip(None, &format!("netns add {ns}\nlink add {part} type veth peer name eth0 netns {ns}\n"))?;
+    let inside = format!(
+        "link set lo up\n\
+         link set eth0 up\n\
+         addr add {address}/128 dev eth0 nodad\n\
+         route add {GATEWAY}/128 dev eth0\n\
+         route add {prefix} via {GATEWAY} dev eth0\n",
+        address = a.address,
+    );
+    ip(Some(&ns), &inside)?;
+    ip(None, &format!("addr add {GATEWAY}/64 dev {part} nodad\nlink set {part} name {link}\n"))
+}
+
+pub fn apply(want: &NetPlan) -> Result<NetState, Fault> {
+    let links = names(LINKS, "ngv")?;
+    let spaces = names(NAMESPACES, "ng-")?;
+    // Whole ones that are wanted stay as they are.
+    let stays = |a: &&Attached| links.contains(&link(a.exec)) && spaces.contains(&namespace(a.exec));
+    let keep: BTreeSet<ExecId> = want.executions.iter().filter(stays).map(|a| a.exec).collect();
+    let mut orders = String::new();
+    for l in links.iter().chain(&names(LINKS, "ngp")?) {
+        if !keep.iter().any(|e| link(*e) == *l) {
+            orders += &format!("link del {l}\n");
+        }
+    }
+    for s in &spaces {
+        if !keep.iter().any(|e| namespace(*e) == *s) {
+            orders += &format!("netns del {s}\n");
+        }
+    }
+    let has_address = Path::new(LINKS).join(NODE_LINK).exists();
+    if want.executions.is_empty() {
+        if has_address {
+            orders += &format!("link del {NODE_LINK}\n");
+        }
+        ip(None, &orders)?;
+        run(Tool::Nft, Command::new("nft").args(["-f", "-"]), NO_RULES)?;
+        return Ok(NetState { netns: BTreeMap::new() });
+    }
+
+    // The rules before the first link they are for.
+    run(Tool::Nft, Command::new("nft").args(["-f", "-"]), RULES)?;
+    if !has_address {
+        orders += &format!("link add {NODE_LINK} type dummy\n");
+    }
+    orders += &format!("link set {NODE_LINK} up\naddr replace {}/128 dev {NODE_LINK} nodad\n", want.address);
+    ip(None, &orders)?;
+    let mut orders = String::new();
+    for a in &want.executions {
+        if !keep.contains(&a.exec) {
+            make(a, want.prefix)?;
+        }
+        let link = link(a.exec);
+        orders += &format!("link set {link} up\n");
+        if a.receives {
+            // From the node's address: the instance has no way back to another.
+            orders += &format!("route replace {}/128 dev {link} src {}\n", a.address, want.address);
+        }
+    }
+    ip(None, &orders)?;
+    let netns = want.executions.iter().map(|a| (a.exec, Path::new(NAMESPACES).join(namespace(a.exec)))).collect();
+    Ok(NetState { netns })
 }

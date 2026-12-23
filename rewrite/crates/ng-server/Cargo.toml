@@ -19,12 +19,16 @@ ng-kinds.workspace = true
 ng-authz.workspace = true
 ng-admission.workspace = true
 ng-api.workspace = true
-ng-decide.workspace = true
+ng-control.workspace = true
+ng-session.workspace = true
 ng-model.workspace = true
 ng-storeapi.workspace = true
 ng-crypto = { workspace = true, features = ["server"] }
 tokio.workspace = true
 axum.workspace = true
+# Both are in axum's tree. Named for a limit on each API connection, which axum::serve has none of.
+hyper = { workspace = true, features = ["http1", "server"] }
+hyper-util = { workspace = true, features = ["service", "tokio"] }
 
 [dev-dependencies]
 # The test `answers` holds the API's types to what this program answers, and the test `core` the

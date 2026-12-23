@@ -1,8 +1,8 @@
-//! The binary `ngd`: opens a store, hands it to `ng-authz` and `ng-admission`, serves `ng-api`.
-//! Wiring only.
+//! The binary `ngd`: opens a store, hands it to `ng-authz` and `ng-admission`, serves `ng-api` and
+//! the nodes' sessions, and runs the controllers. Wiring only.
 //!
 //! ```text
-//! ngd --store memory|DIR --listen ADDRESS:PORT --tokens FILE --root-key FILE
+//! ngd --store memory|DIR --listen ADDRESS:PORT --tokens FILE --root-key FILE [--advertise ADDRESS:PORT]
 //! ngd token add FILE PERSON ROLE TENANT EXPIRES [AGENT]   prints the token; AGENT acts for PERSON
 //! ngd token remove FILE TOKEN
 //! ```
@@ -15,7 +15,8 @@
 //!
 //! It speaks TLS and nothing else, on loopback too, with a certificate of the authority derived
 //! from the root key (64 hex digits in a file only its owner reads). The start's line prints the
-//! authority's pin, which every client checks. A test build (`--features plain-listener`) also
+//! authority's pin, which every client checks. A join file names `--advertise`, or the address it
+//! listens on. A test build (`--features plain-listener`) also
 //! takes `--plain` in place of `--root-key`, for the contract cases; the build that ships cannot.
 //!
 //! Every token, the root token and any other, is made by `ngd token add`; the server reads the
@@ -23,10 +24,12 @@
 #![forbid(unsafe_code)]
 
 mod door;
+mod room;
 
-use door::Door;
-// The controller crate is linked here and called from C4 on; until then nothing names it.
-use ng_decide as _;
+use door::{Door, House};
+use ng_control::{Control, Watched};
+use ng_crypto::ServerTls;
+use ng_session::Sessions;
 use ng_storeapi::Store;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -36,7 +39,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::signal::unix::{SignalKind, signal};
 
-const USAGE: &str = "usage: ngd --store memory|DIR --listen ADDRESS:PORT --tokens FILE --root-key FILE\n       ngd token add FILE PERSON ROLE TENANT EXPIRES [AGENT]\n       ngd token remove FILE TOKEN";
+const USAGE: &str = "usage: ngd --store memory|DIR --listen ADDRESS:PORT --tokens FILE --root-key FILE [--advertise ADDRESS:PORT]\n       ngd token add FILE PERSON ROLE TENANT EXPIRES [AGENT]\n       ngd token remove FILE TOKEN";
 
 /// How long a start waits for the member to lead and apply its whole log.
 const READY_WITHIN: Duration = Duration::from_secs(60);
@@ -89,21 +92,23 @@ enum StoreArg {
 struct Opts {
     store: StoreArg,
     listen: String,
+    advertise: Option<String>,
     tokens: PathBuf,
     door: Door,
 }
 
 fn parse(args: &[String]) -> Result<Opts, String> {
-    let (mut store, mut listen, mut tokens, mut door) = (None, None, None, None);
+    let (mut store, mut listen, mut advertise, mut tokens, mut door) = (None, None, None, None, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = || it.next().cloned().ok_or(format!("{a} needs a value"));
         match a.as_str() {
             "--store" => store = Some(val()?),
             "--listen" => listen = Some(val()?),
+            "--advertise" => advertise = Some(val()?),
             "--tokens" => tokens = Some(val()?),
             // Read here, before the store is opened: a wrong key starts nothing.
-            "--root-key" => door = Some(Door::Tls(door::authority(&PathBuf::from(val()?))?)),
+            "--root-key" => door = Some(Door::Tls(door::root_key(&PathBuf::from(val()?))?)),
             #[cfg(feature = "plain-listener")]
             "--plain" => door = Some(Door::Plain),
             other => return Err(format!("unknown argument {other:?}")),
@@ -118,6 +123,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
     Ok(Opts {
         store,
         listen: listen.ok_or("--listen is required")?,
+        advertise,
         tokens: PathBuf::from(tokens.ok_or("--tokens is required")?),
         door: door.ok_or("--root-key is required")?,
     })
@@ -193,10 +199,10 @@ async fn open_member(dir: &Path, listen: &str) -> Result<(ng_member::Member, Str
 }
 
 async fn serve(o: Opts) -> Result<(), String> {
-    let Opts { store, listen, tokens, door } = o;
+    let Opts { store, listen, advertise, tokens, door } = o;
     let auth = Arc::new(ng_authz::Auth::open(&tokens)?);
     match &store {
-        StoreArg::Memory => serve_on(&listen, door, auth, Arc::new(ng_memstore::MemStore::new()), "memory".into()).await,
+        StoreArg::Memory => serve_on(&listen, advertise, door, auth, Arc::new(ng_memstore::MemStore::new()), "memory".into()).await,
         StoreArg::Dir(dir) => {
             judge(dir)?;
             let (member, start) = open_member(dir, &listen).await?;
@@ -235,29 +241,34 @@ async fn serve(o: Opts) -> Result<(), String> {
                     }
                 }
             });
-            serve_on(&listen, door, auth, Arc::new(member), format!("{} ({start})", dir.display())).await
+            serve_on(&listen, advertise, door, auth, Arc::new(member), format!("{} ({start})", dir.display())).await
         }
     }
 }
 
-async fn serve_on<S: Store>(listen: &str, door: Door, auth: Arc<ng_authz::Auth>, store: Arc<S>, what: String) -> Result<(), String> {
-    let admission = ng_admission::Admission::open(store, auth).await?;
-    let app = ng_api::router(ng_api::Api::new(admission));
+async fn serve_on<S: Store>(listen: &str, advertise: Option<String>, door: Door, auth: Arc<ng_authz::Auth>, store: Arc<S>, what: String) -> Result<(), String> {
+    // Admission writes through the store the controllers are woken by.
+    let store = Arc::new(Watched::new(store));
+    let admission = ng_admission::Admission::open(Arc::clone(&store), auth).await?;
+    let control = Control::new(store, admission.clone());
     let listener = tokio::net::TcpListener::bind(listen).await.map_err(|e| format!("listen {listen}: {e}"))?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
-    let line = |how: &str| println!("ngd: listening on {addr}, {how}, store {what}, features {:?}", features());
-    match door {
-        Door::Tls(authority) => {
-            line(&format!("authority {}", authority.pin()));
-            axum::serve(door::open(listener, authority)?, app).await
+    let (tls, sessions, how) = match door {
+        Door::Tls(key) => {
+            let (authority, join) = door::authority(&key)?;
+            let pin = authority.pin().to_string();
+            let tls = ServerTls::new(authority, &[door::HTTP, ng_session::LINK, ng_session::BULK]).map_err(|e| e.to_string())?;
+            let sessions = Sessions::new(control.clone(), join, advertise.unwrap_or_else(|| addr.to_string()), &pin)?;
+            (Some(tls), Some(sessions), format!("authority {pin}"))
         }
         #[cfg(feature = "plain-listener")]
-        Door::Plain => {
-            line("plain");
-            axum::serve(listener, app).await
-        }
-    }
-    .map_err(|e| format!("serve: {e}"))
+        Door::Plain => (None, None, "plain".to_owned()),
+    };
+    println!("ngd: listening on {addr}, {how}, store {what}, features {:?}", features());
+    tokio::spawn(control.run());
+    let api = ng_api::router(ng_api::Api::new(admission, sessions.clone()));
+    House::new(api, sessions).open(listener, tls).await;
+    Ok(())
 }
 
 fn main() -> ExitCode {

@@ -11,6 +11,7 @@ pub struct RootKey([u8; 32]);
 /// another key. A label is never changed: that would change the key.
 pub(crate) enum Purpose {
     ClusterAuthority,
+    JoinFiles,
 }
 
 impl RootKey {
@@ -35,6 +36,7 @@ impl RootKey {
     pub(crate) fn derive(&self, purpose: &Purpose) -> Result<[u8; 48], CryptoError> {
         let label: &[u8] = match purpose {
             Purpose::ClusterAuthority => b"nextgen cluster authority, ECDSA P-384, 1",
+            Purpose::JoinFiles => b"nextgen join files, HMAC-SHA-384, 1",
         };
         let mut out = [0; 48];
         hkdf::Salt::none(hkdf::HKDF_SHA384)
@@ -46,9 +48,56 @@ impl RootKey {
     }
 }
 
+/// What a join file's token is made and known by. Nothing of a file is kept: the token holds its
+/// own end, and a MAC over it and the node's identity.
+pub struct JoinKey([u8; 48]);
+
+impl JoinKey {
+    pub fn new(root: &RootKey) -> Result<JoinKey, CryptoError> {
+        root.derive(&Purpose::JoinFiles).map(JoinKey)
+    }
+
+    fn mac(&self, node: [u8; 16], until: [u8; 8]) -> [u8; 48] {
+        crate::hmac_sha384(&self.0, &[&node[..], &until].concat())
+    }
+
+    /// A token for the node with this identity, good until a time in milliseconds since 1970.
+    pub fn token(&self, node: [u8; 16], until: i64) -> [u8; 32] {
+        let until = until.to_be_bytes();
+        let mut out = [0; 32];
+        out[..8].copy_from_slice(&until);
+        out[8..].copy_from_slice(&self.mac(node, until)[..24]);
+        out
+    }
+
+    /// Until when a token is good. None: it was not made here for this node.
+    pub fn until(&self, node: [u8; 16], token: &[u8]) -> Option<i64> {
+        let (until, mac) = token.split_first_chunk::<8>()?;
+        // The full MAC of each side's 24 bytes is compared, so the time says nothing of them.
+        let key = self.mac(node, *until);
+        let ours = crate::hmac_sha384(&key, &key[..24]);
+        (mac.len() == 24 && crate::hmac_sha384_holds(&key, mac, &ours)).then(|| i64::from_be_bytes(*until))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_token_is_for_one_node_until_one_time() {
+        let key = |digit: &str| JoinKey::new(&RootKey::parse(&digit.repeat(64)).expect("a key")).expect("derived");
+        let token = key("1").token([1; 16], 5000);
+        assert_eq!(key("1").until([1; 16], &token), Some(5000));
+        assert_eq!(key("1").until([2; 16], &token), None);
+        assert_eq!(key("2").until([1; 16], &token), None);
+        assert_eq!(key("1").until([1; 16], &token[..31]), None);
+        for i in 0..32 {
+            let mut other = token;
+            other[i] ^= 1;
+            assert_eq!(key("1").until([1; 16], &other), None, "byte {i}");
+        }
+    }
 
     #[test]
     fn a_root_key_has_one_form() {

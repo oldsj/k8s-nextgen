@@ -16,7 +16,7 @@ use crate::creds::Auth;
 use crate::proof::{Actor, ReadProof, Reach, Sight, Target, covers, is_secret_kind, reach, text_field};
 use crate::{Reply, hidden, id_text, parse_id, refusal};
 use ng_kinds::{KindDef, Value, decode, display};
-use ng_model::{Body, Id, Index, Page, Paged, Row, State, Verdict};
+use ng_model::{Body, Changes, Id, Index, Page, Paged, Row, State, Verdict};
 use ng_storeapi::{ReadError, Reader, Store, StoreError};
 use serde_json::{Map, Value as Json, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -547,30 +547,21 @@ impl Reads {
             if from > to {
                 return Err(Fail::Bad("from is after to".into()));
             }
-            // Every object of the tenant a change after `from` and up to `to` touched. A page
-            // that ends inside an entry is read again from that entry; one entry larger than a
-            // page is read with a larger page.
+            // Every object of the tenant that a change after `from` touched.
             let mut ids: Vec<Id> = Vec::new();
             let mut listed: HashSet<Id> = HashSet::new();
-            let mut after = from;
-            let mut limit = 1000u32;
-            loop {
-                let batch = rd(c.r.changed(after, limit))?;
-                let (Some(first), Some(last)) = (batch.first().map(|ch| ch.index), batch.last().map(|ch| ch.index)) else { break };
-                let full = batch.len() == limit as usize;
-                if full && first == last {
-                    limit = limit.saturating_mul(10);
-                    continue;
-                }
-                for ch in batch.iter().filter(|ch| ch.index <= to && ch.tenant == t) {
+            let mut after = Some(from);
+            while let Some(at) = after {
+                let (batch, more) = match rd(c.r.changed(at, 1000))? {
+                    Changes::All(batch) => (batch, false),
+                    Changes::Part(batch) => (batch, true),
+                };
+                after = batch.last().map(|ch| ch.index).filter(|_| more);
+                for ch in batch.iter().filter(|ch| ch.tenant == t) {
                     if listed.insert(ch.id) {
                         ids.push(ch.id);
                     }
                 }
-                if !full || last > to {
-                    break;
-                }
-                after = Index(last.0 - 1);
             }
             let mut objects = Vec::new();
             for id in ids {

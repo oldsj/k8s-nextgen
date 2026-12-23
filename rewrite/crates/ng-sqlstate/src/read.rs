@@ -13,7 +13,7 @@ use crate::{
     class_of, decode_changed, decode_fields, obligation_code, obligation_of, op_of, resolved_to, state_of, verdict_of,
 };
 use ng_model::{
-    Body, Budget, Caller, Change, EntryRow, FieldId, Hash, Id, Index, Page, Paged, Point, Ref,
+    Body, Budget, Caller, Change, Changes, EntryRow, FieldId, Hash, Id, Index, Page, Paged, Point, Ref,
     RefRow, RequestRow, Row,
 };
 use ng_storeapi::{ReadError, Reader};
@@ -408,6 +408,31 @@ fn find_sql() -> String {
 }
 
 impl SqlReader {
+    /// The first changes of the entries after one index and up to another.
+    fn changes(&self, after: i64, to: i64, most: u32) -> Result<Vec<Change>, ReadError> {
+        self.with(|c| {
+            let mut q = c
+                .prepare_cached(
+                    "SELECT written_at, op, id, tenant, kind, changed FROM history WHERE written_at > ?1 AND written_at <= ?2
+                     ORDER BY written_at, id LIMIT ?3",
+                )
+                .map_err(engine)?;
+            let it = q
+                .query_map(params![after, to, most], |r| {
+                    Ok(Change {
+                        index: Index(r.get::<_, i64>(0)? as u64),
+                        op: op_of(r.get(1)?)?,
+                        id: id_of(r.get(2)?)?,
+                        tenant: id_of(r.get(3)?)?,
+                        kind: id_of(r.get(4)?)?,
+                        fields: decode_changed(&r.get::<_, Vec<u8>>(5)?),
+                    })
+                })
+                .map_err(engine)?;
+            it.collect::<rusqlite::Result<Vec<_>>>().map_err(engine)
+        })
+    }
+
     /// Runs `f` on the reader's connection, or answers `Expired` once the reader has ended.
     fn with<T>(&self, f: impl FnOnce(&Connection) -> Result<T, ReadError>) -> Result<T, ReadError> {
         let g = lock(&self.held.conn);
@@ -619,32 +644,19 @@ impl Reader for SqlReader {
         Ok(v.map(|v| Index(v as u64)))
     }
 
-    fn changed(&self, after: Index, limit: u32) -> Result<Vec<Change>, ReadError> {
-        let lim = match limit {
+    fn changed(&self, after: Index, limit: u32) -> Result<Changes, ReadError> {
+        let most = match limit {
             0 => PAGE_DEFAULT,
             n => n.min(PAGE_MAX),
         };
-        self.with(|c| {
-            let mut q = c
-                .prepare_cached(
-                    "SELECT written_at, op, id, tenant, kind, changed FROM history WHERE written_at > ?1 AND written_at <= ?2
-                     ORDER BY written_at, id LIMIT ?3",
-                )
-                .map_err(engine)?;
-            let it = q
-                .query_map(params![after.0 as i64, self.at, lim], |r| {
-                    Ok(Change {
-                        index: Index(r.get::<_, i64>(0)? as u64),
-                        op: op_of(r.get(1)?)?,
-                        id: id_of(r.get(2)?)?,
-                        tenant: id_of(r.get(3)?)?,
-                        kind: id_of(r.get(4)?)?,
-                        fields: decode_changed(&r.get::<_, Vec<u8>>(5)?),
-                    })
-                })
-                .map_err(engine)?;
-            it.collect::<rusqlite::Result<Vec<_>>>().map_err(engine)
-        })
+        // One more than a part holds tells a part from the whole.
+        let mut found = self.changes(after.0 as i64, self.at, most + 1)?;
+        let Some(next) = found.get(most as usize).map(|c| c.index) else { return Ok(Changes::All(found)) };
+        found.retain(|c| c.index < next);
+        if found.is_empty() {
+            found = self.changes(next.0 as i64 - 1, next.0 as i64, u32::MAX)?;
+        }
+        Ok(Changes::Part(found))
     }
 
     /// SHA-256 over the objects, the references and the requests held at the read point, each

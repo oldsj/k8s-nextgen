@@ -87,7 +87,7 @@ ALLOWED = {
     "ng-control":    {"ng-model", "ng-storeapi", "ng-kinds", "ng-admission", "ng-decide", "ng-nodeproto"},
     "ng-session":    {"ng-model", "ng-kinds", "ng-control", "ng-secrets", "ng-nodeproto", "ng-crypto", "ng-apitypes"},
     "ng-secrets":    {"ng-model", "ng-kinds", "ng-admission", "ng-control", "ng-crypto", "ng-apitypes"},
-    "ng-outside":    {"ng-model", "ng-kinds", "ng-control", "ng-decide", "ng-secrets", "ng-crypto", "ng-apitypes"},
+    "ng-outside":    {"ng-model", "ng-kinds", "ng-control", "ng-decide", "ng-secrets", "ng-nodeproto", "ng-crypto", "ng-apitypes"},
     "ng-view":       {"ng-model", "ng-kinds", "ng-authz", "ng-control", "ng-decide", "ng-nodeproto", "ng-apitypes"},
     "ng-agent":      {"ng-model", "ng-nodeproto", "ng-crypto", "ng-sandbox", "ng-nodenet", "ng-volume"},
     "ng-sandbox":    {"ng-model", "ng-nodeproto"},

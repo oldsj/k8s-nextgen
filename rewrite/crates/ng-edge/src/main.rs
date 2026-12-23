@@ -1,9 +1,9 @@
 //! The program `ng-edge`: `gateway` serves routes on sockets it is given, `resolve` answers
-//! instances' lookups. Neither has a privilege; the agent gives them state as `local::ToEdge` and
-//! `local::ToResolver`.
+//! instances' lookups. Neither has a privilege; the agent gives them state as `local::ToEdge`,
+//! `local::ToRelay` and `local::ToResolver`.
 //!
 //! ```text
-//! ng-edge gateway --socket PATH     PATH: the agent's Unix socket, which it dials
+//! ng-edge gateway --socket PATH [--relay PATH]     PATH: the agent's Unix socket, which it dials
 //! ng-edge resolve --socket PATH
 //! ```
 #![forbid(unsafe_code)]
@@ -25,9 +25,11 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let ended = match args[..] {
-        ["gateway", "--socket", path] => gateway::run(Path::new(path)),
+        ["gateway", "--socket", path] => gateway::run(Path::new(path), None),
+        // The relay too, on a connection of its own, until it is a process of its own.
+        ["gateway", "--socket", path, "--relay", relay] => gateway::run(Path::new(path), Some(Path::new(relay))),
         ["resolve", "--socket", path] => resolve::run(Path::new(path)),
-        _ => Err("usage: ng-edge gateway|resolve --socket PATH".into()),
+        _ => Err("usage: ng-edge gateway --socket PATH [--relay PATH], or ng-edge resolve --socket PATH".into()),
     };
     match ended {
         Ok(()) => ExitCode::SUCCESS,

@@ -39,16 +39,13 @@ fn address(n: u16) -> Ipv6Addr {
 
 const SESSION: SessionNo = SessionNo { generation: Gen(1), term: 7, count: 12 };
 
-const DELIVERS: [Delivers; 7] =
-    [Delivers::Scratch, Delivers::Files, Delivers::Secrets, Delivers::Volumes, Delivers::Calls, Delivers::Outside, Delivers::Ipv4Relay];
-
 fn facts(group: Option<Space>, arch: Arch) -> Facts {
     Facts {
         arch,
         kernel: "6.8.0-79-generic".into(),
         runtime: "runsc release-20261221.0".into(),
         classes: vec![Isolation::Sandbox],
-        delivers: if group.is_some() { DELIVERS.into() } else { Vec::new() },
+        delivers: if group.is_some() { Delivers::ALL.into() } else { Vec::new() },
         cpus: some_u32(2),
         memory: Memory { offered: 1 << 30, kept: 1 << 29 },
         group,
@@ -84,6 +81,10 @@ fn faults() -> Vec<Fault> {
         Reason::SecretMissing { secret: id(6), version: 2 },
         Reason::FileDigest { path: "/etc/app.conf".into() },
         Reason::PathToPeer { node: id(7) },
+        Reason::AddressMissing { addresses: vec![IpAddr::V4(Ipv4Addr::new(192, 0, 2, 8)), IpAddr::V6(address(2))] },
+        Reason::PortTaken { port: port(443) },
+        Reason::ProviderRefused,
+        Reason::ProviderUnreachable,
         Reason::Internal,
     ];
     let tools = [Tool::Runsc, Tool::Ip, Tool::Nft, Tool::Lvm, Tool::MkfsErofs, Tool::MkfsExt4, Tool::Mount];
@@ -197,6 +198,14 @@ fn to_control() -> Vec<ToControl> {
         }),
         ToControl::Ends(AtMost::new(ends.into()).expect("few")),
         ToControl::Pong(17),
+        ToControl::Exchange(Exchange {
+            ask: 1,
+            gateway: id(8),
+            provider: id(32),
+            code: secret(b"code"),
+            verifier: secret(&[b'v'; 43]),
+            nonce: secret(&[9; 16]),
+        }),
     ]
 }
 
@@ -286,7 +295,8 @@ pub fn items() -> Vec<Item> {
             version: 2,
             fields: vec![SecretField { name: "password".into(), value: secret(b"hunter2") }],
         }),
-        Item::Gateway(Gateway { id: id(8), address: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7)) }),
+        Item::Gateway(Gateway { id: id(8), address: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7)), root: None }),
+        Item::Gateway(Gateway { id: id(33), address: IpAddr::V6(address(3)), root: Some(bytes(&[0x30, 0])) }),
         route(9, Who::Public, None),
         route(23, Who::SignedIn, Some(id(13))),
         route(24, Who::Groups(vec!["family".into()]), Some(id(13))),
@@ -298,6 +308,20 @@ pub fn items() -> Vec<Item> {
             certificate: Some(id(13)),
             keys: vec![SignInKey { version: 1, key: secret(&[8; 32]) }],
             by: SignInBy::Code,
+        }),
+        Item::SignIn(SignIn {
+            gateway: id(33),
+            host: "sign-in.example.net".parse().expect("a host"),
+            certificate: None,
+            keys: Vec::new(),
+            by: SignInBy::Provider(Provider {
+                id: id(32),
+                authorize: "https://id.example.com/authorize?tenant=1".parse().expect("a URL"),
+                client: "nextgen".into(),
+                scopes: vec!["openid".into(), "groups".into()],
+                pkce: true,
+                end_session: Some("https://id.example.com/end".parse().expect("a URL")),
+            }),
         }),
         Item::LiveSignIn(LiveSignIn {
             id: id(22),
@@ -327,6 +351,11 @@ fn to_node() -> Vec<ToNode> {
         ToNode::Ping(17),
         ToNode::OutputWanted { ask: 1, exec: exec(10), from: OutputFrom::End, most },
         ToNode::OutputWanted { ask: 2, exec: exec(10), from: OutputFrom::Byte(4096), most },
+        ToNode::Exchanged {
+            ask: 1,
+            said: Exchanged::In(SignedIn { person: Some(id(21)), name: "someone".into(), groups: vec!["family".into()], ends_ms: 1_800_000_000_000 }),
+        },
+        ToNode::Exchanged { ask: 2, said: Exchanged::No(Fault { reason: Reason::ProviderRefused, detail: None }) },
         ToNode::Refused(Refusal::Removed),
     ]);
     all

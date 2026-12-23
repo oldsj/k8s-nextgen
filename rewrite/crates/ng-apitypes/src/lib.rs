@@ -82,6 +82,20 @@ pub mod path {
     pub const SECRET_ADOPT_PLAN: &str = "/v1/secret/adopt/plan";
     /// Takes them over. A root admin's.
     pub const SECRET_ADOPT_APPLY: &str = "/v1/secret/adopt/apply";
+    /// `SignInAdmit` to `SignInAdmitted`: lets in the browser that shows this code, as the caller.
+    pub const SIGN_IN_ADMIT: &str = "/v1/sign-in/admit";
+    /// `SignInEnd` to `Applied`.
+    pub const SIGN_IN_END: &str = "/v1/sign-in/end";
+    /// To `SignIns`.
+    pub const SIGN_INS: &str = "/v1/sign-ins";
+    /// To `Authority`. For whoever has a token.
+    pub const AUTHORITY: &str = "/v1/authority";
+    /// `CheckRequest`, of a domain, to `Checked`. A root admin's.
+    pub const DOMAIN_CHECK: &str = "/v1/domain/check";
+    /// `CheckRequest`, of an identity provider, to `Checked`. A root admin's.
+    pub const PROVIDER_CHECK: &str = "/v1/identity-provider/check";
+    /// `NodeRemove` to `NodeRemoved`. A root admin's.
+    pub const NODE_REMOVE: &str = "/v1/node/remove";
 }
 
 /// The file a person's command line reads: where the control plane is, whom to trust there, and
@@ -186,6 +200,8 @@ pub struct Applied {
     /// What the writer should know and is not refused for: `warning[CODE] ...`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<Rejection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Note>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -229,6 +245,22 @@ pub struct Plan {
     /// What the writer should know and is not refused for: `warning[CODE] ...`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<Rejection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Note>,
+}
+
+/// What a person needs to know of a write and that warns of nothing: where a route is served, what
+/// its certificate is good for, who is let in today.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Note {
+    /// `KIND/NAME`.
+    pub object: String,
+    pub code: String,
+    /// For a person.
+    pub words: String,
+    /// The same, for a program.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub facts: Map<String, Json>,
 }
 
 /// One object's change, in a plan or between two points of history.
@@ -606,6 +638,139 @@ impl std::fmt::Debug for NodeAdded {
     }
 }
 
+/// Ends a node that has joined: its session, its facts and its key (ADR 0014).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeRemove {
+    pub name: String,
+    pub request_id: Id,
+    /// Say what it would do, and do nothing.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub plan: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NodeRemoved {
+    pub index: Index,
+    /// The instances that stop.
+    pub stops: Vec<OnNode>,
+    /// The volumes whose contents stay on the machine.
+    pub volumes: Vec<OnNode>,
+}
+
+/// What a node has of one workload or volume.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnNode {
+    pub tenant: String,
+    pub name: String,
+    pub id: Id,
+}
+
+// ---- Sign-in, the cluster's authority, and checks of outside systems (ADR 0025). ----
+
+/// The code is what a gateway's sign-in page shows.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignInAdmit {
+    pub code: String,
+    pub request_id: Id,
+    /// Say what it would do, and do nothing.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub plan: bool,
+}
+
+/// The code stays out of a log: until it is used it lets a browser in.
+impl std::fmt::Debug for SignInAdmit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SignInAdmit({}, plan: {})", self.request_id, self.plan)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SignInAdmitted {
+    /// None: a plan, which makes none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<Id>,
+    pub person: String,
+    /// In milliseconds since 1970, UTC.
+    pub ends: i64,
+    /// How many sign-ins the person has that have not ended, with this one.
+    pub live: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignInEnd {
+    pub id: Id,
+    pub request_id: Id,
+}
+
+/// The sign-ins that the caller may see. A code is in none of them.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SignIns {
+    pub index: Index,
+    pub sign_ins: Vec<SignIn>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SignIn {
+    pub id: Id,
+    pub person: String,
+    /// Both in milliseconds since 1970, UTC.
+    pub made: i64,
+    pub ends: i64,
+}
+
+/// What a device needs to trust this cluster.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Authority {
+    /// Of the authority that the API and the nodes are checked against: `sha384:` and hex.
+    pub pin: String,
+    /// The authority of the cluster's own domain. None: no domain here has its certificates from the
+    /// cluster.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<Root>,
+}
+
+/// A root certificate to install on a device.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Root {
+    pub pem: String,
+    /// Of the certificate as DER, for a person to compare.
+    pub sha256: Digest,
+    /// The domains it can sign for, and no other.
+    pub names: Vec<String>,
+    /// In milliseconds since 1970, UTC.
+    pub not_after: i64,
+}
+
+/// Tries what a domain or an identity provider declares, and changes nothing in the store.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckRequest {
+    pub name: String,
+}
+
+/// In the order they were tried. What follows one that did not hold was not tried.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Checked {
+    pub steps: Vec<Step>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Step {
+    pub what: String,
+    pub held: bool,
+    /// Of the diagnosis that it would open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// For a person: what was found.
+    pub words: String,
+    /// What to do about it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+}
+
 // ---- What became of a changeset (ADR 0028). ----
 
 /// Every outcome of one changeset. With `wait_ms` the answer comes when none progresses, or
@@ -906,6 +1071,8 @@ pub enum Says {
     /// It would decide this, and has decided as often as it may: `budget` times, and once more for
     /// each `refill_ms`. It does so at `until`.
     Held { until: i64, budget: u32, refill_ms: i64, reason: String },
+    /// It works at an outside system, step by step.
+    Steps { system: String, why: String },
     /// It could not be asked, or its answer was not one.
     Failed { why: String },
     /// This release does not have its code, so it decides nothing.

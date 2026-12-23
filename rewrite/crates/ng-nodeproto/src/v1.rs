@@ -8,7 +8,7 @@
 //! No message names a path, a command or a user of the node (ADR 0033). A path, a command or a
 //! user here is inside an instance's sandbox.
 
-use crate::bounded::{AtMost, AuthorityPin, Bytes, Detail, Host, Name, Prefix, Secret, UpTo};
+use crate::bounded::{AtMost, AuthorityPin, Bytes, Detail, Host, Name, Prefix, Secret, UpTo, Url};
 use crate::frame::{FrameError, MAX_FRAME, MAX_UNPROVEN, frames};
 use crate::wire;
 use crate::wire::{Definitions, Wire};
@@ -159,6 +159,29 @@ wire! {
     }
 }
 
+impl Delivers {
+    pub const ALL: &[Delivers] =
+        &[Delivers::Scratch, Delivers::Files, Delivers::Secrets, Delivers::Volumes, Delivers::Calls, Delivers::Outside, Delivers::Ipv4Relay];
+
+    /// As the store's `node_facts` has it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Delivers::Scratch => "scratch",
+            Delivers::Files => "files",
+            Delivers::Secrets => "secrets",
+            Delivers::Volumes => "volumes",
+            Delivers::Calls => "calls",
+            Delivers::Outside => "outside",
+            Delivers::Ipv4Relay => "ipv4-relay",
+        }
+    }
+
+    /// None: a later release wrote the word, and nothing here asks for what it means.
+    pub fn from_word(word: &str) -> Option<Delivers> {
+        Delivers::ALL.iter().copied().find(|d| d.word() == word)
+    }
+}
+
 wire! {
     /// The control plane's first frame.
     pub enum Opening {
@@ -260,6 +283,25 @@ wire! {
         /// then.
         Ends(AtMost<End, 100>),
         Pong(u64),
+        /// Has the control plane sign someone in by a provider. An `Exchanged` follows.
+        Exchange(Exchange),
+    }
+}
+
+wire! {
+    /// What a browser brought back from an identity provider. The control plane exchanges the code at
+    /// the provider, since a gateway holds no client secret. A node may ask for a gateway of its own set
+    /// and for no other, at most 64 at a time. What is not answered in 30 s is dropped at both ends.
+    pub struct Exchange {
+        /// The node's own number for it.
+        pub ask: u64,
+        pub gateway: Id,
+        pub provider: Id,
+        pub code: Secret<1, 4096>,
+        /// What the gateway made the browser's PKCE challenge from.
+        pub verifier: Secret<43, 128>,
+        /// What the provider's token must repeat.
+        pub nonce: Secret<16, 64>,
     }
 }
 
@@ -495,6 +537,13 @@ wire! {
         /// The declared file at this path inside the instance has other bytes than declared.
         FileDigest { path: String },
         PathToPeer { node: Id },
+        /// Of a gateway: the node does not hold its address. It holds these.
+        AddressMissing { addresses: Vec<IpAddr> },
+        /// Of a gateway: another program listens on this port of its address.
+        PortTaken { port: NonZeroU16 },
+        /// The identity provider was asked and said no.
+        ProviderRefused,
+        ProviderUnreachable,
         Tool { tool: Tool, exit: i32 },
         Internal,
     }
@@ -555,8 +604,31 @@ wire! {
         Ping(u64),
         /// Asks for part of an execution's output, sent on a bulk connection that names `ask`.
         OutputWanted { ask: u64, exec: ExecId, from: OutputFrom, most: UpTo<MAX_CONTENT> },
+        /// Answers the `Exchange` with this number.
+        Exchanged { ask: u64, said: Exchanged },
         /// The session is over, for this reason.
         Refused(Refusal),
+    }
+}
+
+wire! {
+    pub enum Exchanged {
+        In(SignedIn),
+        No(Fault),
+    }
+}
+
+wire! {
+    /// Whom a provider signed in.
+    pub struct SignedIn {
+        /// None: the store knows no such person. A route for members then stays shut.
+        pub person: Option<Id>,
+        /// For the header the gateway passes on.
+        pub name: String,
+        /// As the provider said them at this sign-in.
+        pub groups: Vec<String>,
+        /// Milliseconds since 1970, UTC.
+        pub ends_ms: i64,
     }
 }
 
@@ -894,6 +966,9 @@ wire! {
         pub id: Id,
         /// It listens here, on 443 and, to send people to 443, on 80.
         pub address: IpAddr,
+        /// The root of the cluster's own authority for routes, as DER, which it gives to anyone on port
+        /// 80. None: no domain here has its certificates from the cluster.
+        pub root: Option<Bytes<1, 8192>>,
     }
 }
 
@@ -980,6 +1055,23 @@ wire! {
         /// The gateway shows a code, and someone with a token admits it: then there is a
         /// `LiveSignIn` with that code.
         Code,
+        Provider(Provider),
+    }
+}
+
+wire! {
+    /// What a gateway needs to send a browser to an identity provider and take it back. No client
+    /// secret is in it: the control plane exchanges the code ([`Exchange`]).
+    pub struct Provider {
+        pub id: Id,
+        pub authorize: Url,
+        /// The client's ID at the provider.
+        pub client: String,
+        pub scopes: Vec<String>,
+        /// Whether the provider says that it checks a PKCE challenge. One is sent in any case.
+        pub pkce: bool,
+        /// Where a browser goes to end its sign-in at the provider too.
+        pub end_session: Option<Url>,
     }
 }
 

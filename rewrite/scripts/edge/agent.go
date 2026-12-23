@@ -21,6 +21,7 @@ import (
 type gateway struct {
 	ID      string `json:"id"`
 	Address string `json:"address"`
+	Root    *string `json:"root"` // no domain here has its certificates from the cluster
 }
 
 type backend struct {
@@ -144,12 +145,13 @@ func (a *agent) read(c *net.UnixConn) {
 		if _, err := io.ReadFull(c, b); err != nil {
 			return
 		}
-		var f fromEdge
-		if err := json.Unmarshal(b, &f); err != nil {
+		var m struct{ Says *fromEdge }
+		if err := json.Unmarshal(b, &m); err != nil || m.Says == nil {
 			fmt.Println("FAIL  the edge said what the agent cannot read:", err)
 			return
 		}
 		a.mu.Lock()
+		f := *m.Says
 		a.said = f
 		close(a.news)
 		a.news = make(chan struct{})

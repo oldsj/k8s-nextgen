@@ -14,6 +14,7 @@ ng-kinds.workspace = true
 ng-control.workspace = true
 ng-secrets.workspace = true
 ng-nodeproto.workspace = true
+ng-apitypes.workspace = true
 ng-crypto = { workspace = true, features = ["server"] }
 serde_json.workspace = true
 tokio.workspace = true

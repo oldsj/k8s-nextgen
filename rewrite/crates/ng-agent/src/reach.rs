@@ -161,6 +161,8 @@ impl Reaches {
         }
         plan.programs = self.serves().then(|| Programs {
             gateway: EDGE,
+            // Until it has a process of its own, whose user is `confined::RELAY`.
+            relay: EDGE,
             routes: self.routes.iter().copied().collect(),
             resolver: RESOLVER,
             fetchers: fetcher(0)..=fetcher(u32::try_from(AT_ONCE).unwrap_or(1) - 1),

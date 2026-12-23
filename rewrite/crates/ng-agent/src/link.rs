@@ -274,6 +274,8 @@ impl Link {
                         self.set = Some((version, c.items.clone(), c.hashes));
                         self.act(c.items);
                     }
+                    // This agent asks for none yet: its gateway hears at once that it is not built.
+                    ToNode::Exchanged { .. } => {}
                     ToNode::OutputWanted { ask, exec, from, most } => self.stores.bulk.output(Wanted { ask, exec, from, most: most.get() }),
                 }
             }

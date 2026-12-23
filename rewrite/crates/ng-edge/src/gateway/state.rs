@@ -9,7 +9,7 @@ use hyper::header::HeaderValue;
 use ng_crypto::RouteCertificate;
 use ng_model::Id;
 use ng_nodeproto::local::EdgeItem;
-use ng_nodeproto::v1::{Backend, Certificate, Gateway, ItemId, LiveSignIn, Route, SignIn, SignInKey, Who};
+use ng_nodeproto::v1::{Backend, Certificate, Gateway, ItemId, LiveSignIn, Route, SignIn, SignInBy, SignInKey, Who};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
@@ -203,6 +203,11 @@ impl Wanted {
             EdgeItem::Gateway(g) => drop(self.gateways.insert(g.id, g)),
             EdgeItem::Route(r) => drop(self.routes.insert(r.id, r)),
             EdgeItem::Certificate(c) => drop(self.certificates.insert(c.id, load(&c))),
+            // Declared, not built (P0525). With no way to sign in, what is not public lets no one in.
+            EdgeItem::SignIn(SignIn { gateway, by: SignInBy::Provider(_), .. }) => {
+                eprintln!("ng-edge: gateway {}: sign-in by a provider is not built; nobody signs in there", super::hex(&gateway.0));
+                self.sign_in.remove(&gateway);
+            }
             EdgeItem::SignIn(s) => drop(self.sign_in.insert(s.gateway, s)),
             EdgeItem::LiveSignIn(l) => drop(self.live.insert(l.id, l)),
         }

@@ -4,7 +4,7 @@
 
 use super::{Area, Made, On};
 use ng_control::{LeftOut, Seen};
-use ng_nodeproto::v1::{Item, ItemId, Volume, VolumeClass, Want};
+use ng_nodeproto::v1::{Delivers, Item, ItemId, Volume, VolumeClass, Want};
 
 pub(super) struct Volumes;
 
@@ -22,7 +22,7 @@ impl Area for Volumes {
         made.from.extend(fixed.target);
         let Some(v) = fixed.target.map(|id| on.object(id)).transpose()?.flatten() else { return Ok(made) };
         match u64::try_from(v.int("size")) {
-            Ok(bytes) if on.delivers("volumes") => made.items.push(Item::Volume(Volume {
+            Ok(bytes) if on.delivers(Delivers::Volumes) => made.items.push(Item::Volume(Volume {
                 id: v.id,
                 name: format!("{}/{}", on.look.path(v.tenant)?, v.name),
                 class: VolumeClass::Pinned,

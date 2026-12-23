@@ -7,7 +7,8 @@
 //! - [`sha256`], [`Sha256`], [`hmac_sha384`], [`random`].
 //! - Feature `server`: `RootKey`, the cluster's one stored secret; `SealKey`, which seals the values
 //!   of secrets under a key derived from it; `Authority`, which signs the control plane's
-//!   certificate with another; `ServerTls`, the end that accepts.
+//!   certificate with another; `RouteAuthority`, which signs those of the cluster's own domain;
+//!   `ServerTls`, the end that accepts.
 //! - Feature `public`: `PublicTls`, the gateway's offer to the public's clients, and
 //!   `websocket_accept`.
 //!
@@ -26,6 +27,8 @@ mod public;
 #[cfg(any(test, feature = "server"))]
 mod root;
 #[cfg(feature = "server")]
+mod route;
+#[cfg(feature = "server")]
 mod server;
 mod tls;
 
@@ -38,6 +41,8 @@ pub use pin::{Pin, Pins};
 pub use public::{PublicTls, RouteCertificate, websocket_accept};
 #[cfg(feature = "server")]
 pub use root::{JoinKey, RootKey, SealKey};
+#[cfg(feature = "server")]
+pub use route::{Issued, RouteAuthority};
 #[cfg(feature = "server")]
 pub use server::{Accepted, ServerTls};
 #[cfg(any(feature = "server", feature = "public"))]

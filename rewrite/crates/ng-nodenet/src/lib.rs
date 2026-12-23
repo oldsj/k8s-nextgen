@@ -83,6 +83,8 @@ pub struct Opened {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Programs {
     pub gateway: u32,
+    /// It may be the gateway's.
+    pub relay: u32,
     /// The instances' ports that the gateway's routes name.
     pub routes: Vec<(Ipv6Addr, NonZeroU16)>,
     pub resolver: u32,

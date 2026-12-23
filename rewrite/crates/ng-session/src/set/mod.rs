@@ -14,7 +14,7 @@ use ng_control::{LeftOut, Look, Named, Seen};
 use ng_crypto::sha256;
 use ng_model::{Hash, Id, Index};
 use ng_nodeproto::frame::encode;
-use ng_nodeproto::v1::{Item, ItemId, ToNode};
+use ng_nodeproto::v1::{Delivers, Item, ItemId, ToNode};
 use ng_secrets::Secrets;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,20 +41,21 @@ pub fn areas(values: Secrets) -> Vec<Box<dyn Area>> {
 /// is read once.
 pub struct On<'l, 'a> {
     pub look: &'l Look<'a>,
-    /// What the node delivers, as the row of its facts names it. What changes with no new
+    /// What the node delivers, as the row of its facts has it. What changes with no new
     /// generation can come to a node that was chosen before it was asked for.
-    delivers: Arc<BTreeSet<String>>,
+    delivers: Arc<Vec<Delivers>>,
     read: RefCell<BTreeMap<Id, Option<Arc<Seen>>>>,
 }
 
-fn delivers(look: &Look<'_>, node: Id) -> Result<Arc<BTreeSet<String>>, String> {
+/// A word that a later release wrote is passed over: nothing here asks for it.
+fn delivers(look: &Look<'_>, node: Id) -> Result<Arc<Vec<Delivers>>, String> {
     let facts = look.referring(node, "node_facts", "node")?.pop();
     let named = facts.iter().flat_map(|f| f.value("delivers").as_array()).flatten();
-    Ok(Arc::new(named.filter_map(|d| d.as_str()).map(str::to_owned).collect()))
+    Ok(Arc::new(named.filter_map(|d| Delivers::from_word(d.as_str()?)).collect()))
 }
 
 impl<'l, 'a> On<'l, 'a> {
-    fn new(look: &'l Look<'a>, delivers: Arc<BTreeSet<String>>) -> On<'l, 'a> {
+    fn new(look: &'l Look<'a>, delivers: Arc<Vec<Delivers>>) -> On<'l, 'a> {
         On { look, delivers, read: RefCell::default() }
     }
 
@@ -67,8 +68,8 @@ impl<'l, 'a> On<'l, 'a> {
         Ok(seen)
     }
 
-    pub fn delivers(&self, what: &str) -> bool {
-        self.delivers.contains(what)
+    pub fn delivers(&self, what: Delivers) -> bool {
+        self.delivers.contains(&what)
     }
 }
 
@@ -108,7 +109,7 @@ pub(crate) struct Set {
     node: Id,
     /// It is the node's set at this index.
     pub at: Index,
-    delivers: Arc<BTreeSet<String>>,
+    delivers: Arc<Vec<Delivers>>,
     parts: BTreeMap<Of, Part>,
     /// The parts that rest on a row, and those that wait for a name.
     from: BTreeMap<Id, BTreeSet<Of>>,

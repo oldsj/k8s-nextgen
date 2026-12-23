@@ -223,6 +223,16 @@ ruled_text!(
 );
 
 ruled_text!(
+    /// Where a browser is sent, or a provider is asked: over TLS and in no other way.
+    Url,
+    "https:// and a host, then a path and a query or none: at most 2048 visible ASCII characters, with no user and no fragment",
+    |s| {
+        let host = s.strip_prefix("https://").and_then(|rest| rest.split(['/', '?']).next());
+        s.len() <= 2048 && s.bytes().all(|b| b.is_ascii_graphic() && b != b'#' && b != b'\\') && host.is_some_and(|h| !h.is_empty() && !h.contains('@'))
+    }
+);
+
+ruled_text!(
     /// An authority's pin, as `ng-crypto` writes and reads it.
     AuthorityPin,
     "sha384: and 96 lowercase hex digits, of the authority's public key as DER",

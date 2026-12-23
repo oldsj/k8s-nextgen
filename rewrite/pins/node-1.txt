@@ -98,6 +98,19 @@ End {
   not_kept: u32
 }
 
+Exchange {
+  ask: u64
+  gateway: 16 bytes in hex
+  provider: 16 bytes in hex
+  code: secret, 1 to 4096 bytes in hex
+  verifier: secret, 43 to 128 bytes in hex
+  nonce: secret, 16 to 64 bytes in hex
+}
+
+Exchanged one of
+  In SignedIn
+  No Fault
+
 ExecId = 16 bytes in hex
 
 ExecState {
@@ -142,6 +155,7 @@ FileAt {
 Gateway {
   id: 16 bytes in hex
   address: IP address
+  root: 1 to 8192 bytes in hex or null
 }
 
 GatewayPhase one of
@@ -308,6 +322,15 @@ PortState {
   answers: Answers
 }
 
+Provider {
+  id: 16 bytes in hex
+  authorize: Url
+  client: text
+  scopes: [text]
+  pkce: bool
+  end_session: Url or null
+}
+
 Reach one of
   Name Host
   Ipv4
@@ -356,6 +379,12 @@ Reason one of
     path: text
   PathToPeer
     node: 16 bytes in hex
+  AddressMissing
+    addresses: [IP address]
+  PortTaken
+    port: u16 from 1
+  ProviderRefused
+  ProviderUnreachable
   Tool
     tool: Tool
     exit: i32
@@ -449,10 +478,18 @@ SignIn {
 
 SignInBy one of
   Code
+  Provider Provider
 
 SignInKey {
   version: u64
   key: secret, 32 bytes in hex
+}
+
+SignedIn {
+  person: 16 bytes in hex or null
+  name: text
+  groups: [text]
+  ends_ms: i64
 }
 
 Space {
@@ -464,6 +501,7 @@ ToControl one of
   Report Report
   Ends [End], at most 100
   Pong u64
+  Exchange Exchange
 
 ToNode one of
   SetBegin
@@ -481,6 +519,9 @@ ToNode one of
     exec: ExecId
     from: OutputFrom
     most: u32 to 1048576
+  Exchanged
+    ask: u64
+    said: Exchanged
   Refused Refusal
 
 Tool one of
@@ -491,6 +532,8 @@ Tool one of
   MkfsErofs
   MkfsExt4
   Mount
+
+Url = https:// and a host, then a path and a query or none: at most 2048 visible ASCII characters, with no user and no fragment
 
 User {
   uid: u32 to 2147483647

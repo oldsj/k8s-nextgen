@@ -400,12 +400,11 @@ impl Control {
     }
 
     /// The runtime's controllers are given to it. One that runs in a node's session is the
-    /// session's own code, and none that runs on a time of its own is in this release.
+    /// session's own code.
     fn built(&self, d: &Declared) -> bool {
         match d.of.runs {
             Runs::Runtime => self.0.controllers.iter().any(|c| c.name() == d.of.name),
             Runs::Session => true,
-            Runs::Timed => false,
         }
     }
 

@@ -110,7 +110,7 @@ pub struct Held {
 }
 
 /// Serves until SIGTERM.
-pub fn run(socket: &Path) -> Result<(), String> {
+pub fn run(socket: &Path, relay: Option<&Path>) -> Result<(), String> {
     crate::confine::confine(limits::FILES, crate::confine::Asks::Instances)?;
     let broken = if cfg!(feature = "break-trusted-headers") { ", built with break-trusted-headers" } else { "" };
     eprintln!("ng-edge: gateway, confined{broken}");
@@ -135,6 +135,7 @@ pub fn run(socket: &Path) -> Result<(), String> {
         };
         tokio::select! {
             () = feed::feed(shared.clone(), socket) => {}
+            () = relay::feed(shared.relays.clone(), relay.unwrap_or(Path::new(""))), if relay.is_some() => {}
             () = sweep => {}
             _ = term.recv() => {}
         }

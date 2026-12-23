@@ -129,6 +129,16 @@ class Peer:
             return json.loads(c.makefile("rb").readline())
 
 
+def answers_80():
+    """Whether the gateway answers on the socket it was given."""
+    try:
+        with socket.create_connection(("127.0.0.9", 80), 2) as c:
+            c.sendall(b"GET / HTTP/1.1\r\nHost: nowhere.example\r\nConnection: close\r\n\r\n")
+            return c.recv(100).startswith(b"HTTP/1.1")
+    except OSError:
+        return False
+
+
 # ---- False packets. ----
 
 def checksum(data):
@@ -356,7 +366,7 @@ def main():
     ok.is_so(f"three, from its first moment on, {sum(sum(v.values()) for v in early.values())} times: nothing", all("sees" not in w for v in early.values() for w in v), early)
 
     print("   our own programs' users")
-    node.items["gateway"] = {"Gateway": {"id": node.items["one"]["Instance"]["id"][::-1], "address": "127.0.0.9"}}
+    node.items["gateway"] = {"Gateway": {"id": node.items["one"]["Instance"]["id"][::-1], "address": "127.0.0.9", "root": None}}
     node.items["route"] = {"Route": {"id": "ab" * 16, "gateway": node.items["gateway"]["Gateway"]["id"], "host": "page.test", "who": "Public", "certificate": None, "port": 8080,
                                      "backends": [{"instance": node.items["two"]["Instance"]["id"], "address": node.address("two")}]}}
     node.set()
@@ -462,7 +472,7 @@ def main():
     tries = {"it": to_old, "it in the pool": [at_old, 8080], "another relayed port there": [at_old, 8082], "one there that is not": [at_old, 8081], "the relay itself": [NODE, RELAY]}
     may = {"the gateway": {"it in the pool", "another relayed port there"}, "the resolver": set(), "the fetcher": set()}
     users_reach(tries, may)
-    node.items["gateway"] = {"Gateway": {"id": "cd" * 16, "address": "127.0.0.9"}}
+    node.items["gateway"] = {"Gateway": {"id": "cd" * 16, "address": "127.0.0.9", "root": None}}
     node.items["route"] = {"Route": {"id": "ab" * 16, "gateway": "cd" * 16, "host": "page.test", "who": "Public", "certificate": None, "port": 8080,
                                      "backends": [{"instance": node.items["old"]["Instance"]["id"], "address": to_old[0]}]}}
     edge = read(f"{SLICE}/edge/cgroup.procs").split()
@@ -696,7 +706,38 @@ def main():
     ok.equal(f"the agent is replaced: each of {sum(got.values())} is answered, one that is open stays, and the process is the same",
              (list(got), one.ask("say", **{"as": "relayed", "text": "still"}), read(f"{SLICE}/edge/cgroup.procs").split()), (["old sees 198.18.255.254"], "old heard still", edge))
     ok.is_so("and it is ready all the while, for the next agent too", node.ready("old"))
-    node.drop("old", "one calls old")
+    node.items["gateway"] = {"Gateway": {"id": "ce" * 16, "address": "127.0.0.9", "root": None}}
+    node.set()
+    node.until("the gateway does not serve", lambda: node.report["gateways"] and node.report["gateways"][0]["phase"] == "Serving" and answers_80())
+    pids = lambda program: read(f"{SLICE}/{program}/cgroup.procs").split()
+    asked, over = [], threading.Event()
+
+    def ask_on():
+        while not over.is_set():
+            asked.append(dns(named, "pub.test"))
+            time.sleep(0.02)  # the rules let 100 a second through
+    # This resolver is of an agent before, and has the only copy of its port: until this agent has opened
+    # it anew, a question is refused.
+    was = pids("resolver")
+    os.kill(int(was[0]), 9)
+    node.until("the resolver does not come back", lambda: pids("resolver") not in ([], was) and dns(named, "pub.test").get("addresses") == [PUBLIC], 10)
+    asking = threading.Thread(target=ask_on)
+    asking.start()
+    stays = []
+    for n in range(20):
+        killed, other = ("edge", "resolver") if n % 2 else ("resolver", "edge")
+        was, beside = pids(killed), pids(other)
+        os.kill(int(was[0]), 9)
+        node.until(f"{killed} does not come back", lambda: pids(killed) not in ([], was) and dns(named, "pub.test").get("addresses") == [PUBLIC]
+                   and answers_80() and says(one, to_old).startswith("old"), 10)
+        stays.append(pids(other) == beside and (killed == "edge" or one.ask("say", **{"as": "relayed", "text": "still"}) == "old heard still"))
+        if killed == "edge":
+            one.ask("hold", **{"as": "relayed", "to": to_old})
+    over.set()
+    asking.join()
+    ok.equal("the resolver and the gateway's program killed in turn, 20 times: each comes back with all it served, and the other goes on with what is open", stays, [True] * 20)
+    ok.is_so(f"each of {len(asked)} questions meanwhile is answered", asked and all(a.get("addresses") == [PUBLIC] for a in asked), [a for a in asked if a.get("addresses") != [PUBLIC]][:5])
+    node.drop("old", "one calls old", "gateway")
     node.set()
     node.until("with nothing to relay its program stays", lambda: not os.path.exists(f"{SLICE}/edge"))
     count, agents, crossed = node.crossed()

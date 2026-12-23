@@ -6,13 +6,13 @@
 
 use crate::frame::{MAX_FRAME, frames};
 use crate::bounded::{Host, UpTo};
-use crate::v1::{Arch, Certificate, Fault, Gateway, GatewayState, Image, ItemId, LiveSignIn, MAX_USER, Route, SignIn, User, Variable};
+use crate::v1::{Arch, Certificate, Exchange, Exchanged, Fault, Gateway, GatewayState, Image, ItemId, LiveSignIn, MAX_USER, Route, SignIn, User, Variable};
 use crate::wire;
 use ng_model::{Hash, Id};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::num::NonZeroU16;
 
-frames!(MAX_FRAME; ToEdge, FromEdge, ToFetch, FromFetch, ToResolver, FromResolver);
+frames!(MAX_FRAME; ToEdge, FromEdge, ToRelay, FromRelay, ToFetch, FromFetch, ToResolver, FromResolver);
 
 wire! {
     /// What the gateway serves, in parts, so that no frame grows with the node. A connection
@@ -30,10 +30,27 @@ wire! {
         /// Every instance that answers now, at any time and with no `Act`: this changes far more
         /// often than the rest. A request for a route with none of them waits or is refused.
         Ready(Vec<Id>),
-        /// The executions on this node whose application listens on IPv4 alone, all of them, at any
-        /// time and with no `Act`. A connection to one that is not among them any more is cut. With it
-        /// may come the relay's one listening socket, as a gateway's two come.
+        /// Answers the `Exchange` with this number.
+        Exchanged { ask: u64, said: Exchanged },
+    }
+}
+
+wire! {
+    /// What the relay passes on. It has a connection of its own, also while one process is both the
+    /// gateway and the relay.
+    pub enum ToRelay {
+        /// The executions on this node whose application listens on IPv4 alone, all of them. It holds at
+        /// once. A connection to one that is not among them any more is cut. With it may come the relay's
+        /// one listening socket, as a gateway's two come ([`ToEdge::Put`]).
         Relays(Vec<Relay>),
+    }
+}
+
+wire! {
+    /// What the relay says of itself: after a connection's first `Relays`, and when it changed.
+    pub struct FromRelay {
+        /// It has its listening socket.
+        pub serves: bool,
     }
 }
 
@@ -65,15 +82,21 @@ wire! {
 }
 
 wire! {
+    pub enum FromEdge {
+        Says(Serves),
+        /// Someone came back from an identity provider. The agent passes it on, and `Exchanged` back.
+        Exchange(Exchange),
+    }
+}
+
+wire! {
     /// What the gateway says of itself, whole: after a connection's first `Act`, and when it
     /// changed. The agent passes it on in its report.
-    pub struct FromEdge {
+    pub struct Serves {
         /// One with no listening sockets is `Failed`, and is served when they come.
         pub gateways: Vec<GatewayState>,
         /// As in [`Report::signed_out`](crate::v1::Report).
         pub signed_out: Vec<Id>,
-        /// It has the relay's listening socket.
-        pub relays: bool,
     }
 }
 

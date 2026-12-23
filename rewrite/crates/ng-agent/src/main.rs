@@ -9,13 +9,15 @@
 //! ```text
 //! ng-agent --state DIR --run DIR --programs DIR [--group NAME] [--join FILE]
 //! ng-agent volume-group --state DIR --group NAME --on DISK|file:SIZE [--read-whole]
+//! ng-agent drain --state DIR --run DIR
 //! ```
 //!
 //! `--state` is kept over a restart of the machine and `--run` is not. `--programs` holds `runsc`,
 //! its helpers, `ng-super`, `ng-fetch`, `mkfs.erofs` and `ng-edge`, where every user may start them.
 //! `--join` is read once, on a machine that is no node yet. `--group` names the volume group that this
 //! node keeps volumes in; with none it keeps none. The second form makes that group, on a disk where
-//! nothing is found, or on a file in `--state` that the agent attaches itself.
+//! nothing is found, or on a file in `--state` that the agent attaches itself. The third ends what
+//! this node runs, within each one's time to stop, once its agent has gone. It is declared and not built.
 //!
 //! What runs is taken back before anything else: the executions of an agent before this one go on
 //! as they are, and are watched, stopped and reported as if this one had started them.
@@ -61,9 +63,12 @@ use volumes::{Holds, Volumes};
 use wake::Waker;
 
 const USAGE: &str = "usage: ng-agent --state DIR --run DIR --programs DIR [--group NAME] [--join FILE]
-       ng-agent volume-group --state DIR --group NAME --on DISK|file:SIZE [--read-whole]";
+       ng-agent volume-group --state DIR --group NAME --on DISK|file:SIZE [--read-whole]
+       ng-agent drain --state DIR --run DIR";
 /// The word that has this program make a volume group, and nothing else.
 const MAKE_GROUP: &str = "volume-group";
+/// The word that has it end what the node runs, with no agent.
+const DRAIN: &str = "drain";
 
 /// The values of the options named, in that order. Any other argument is refused.
 fn parse<const N: usize>(names: [&str; N], args: impl Iterator<Item = OsString>) -> Result<[Option<OsString>; N], String> {
@@ -113,6 +118,19 @@ fn bytes(size: &str) -> Option<u64> {
     let units = [("MiB", 20), ("GiB", 30), ("TiB", 40)];
     let (number, shift) = units.iter().find_map(|(unit, shift)| Some((size.strip_suffix(unit)?, shift)))?;
     number.trim().parse::<u64>().ok()?.checked_mul(1 << shift)
+}
+
+/// Ends what this node runs. While an agent has the state's lock it is refused, and changes nothing.
+fn drain(args: impl Iterator<Item = OsString>) -> Result<(), String> {
+    let [state, run] = parse(["--state", "--run"], args)?;
+    let (state, _run) = (need(state, "--state")?, need(run, "--run")?);
+    let path = state.join("lock");
+    let lock = File::open(&path).map_err(|e| format!("{}: {e}: no agent has run here", path.display()))?;
+    match flock(&lock, FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Err("drain is declared, not built (P0525)".to_owned()),
+        Err(Errno::WOULDBLOCK) => Err(format!("an agent runs here, and would start again what is ended: {} is open in {}", path.display(), open_in(&path))),
+        Err(e) => Err(format!("the state's lock: {e}")),
+    }
 }
 
 /// How long an agent waits for the state's lock before it says so, and then each time.
@@ -202,6 +220,9 @@ fn run() -> Result<ExitCode, String> {
     if args.next_if(|a| a == MAKE_GROUP).is_some() {
         println!("ng-agent: {}", make_group(args.collect())?);
         return Ok(ExitCode::SUCCESS);
+    }
+    if args.next_if(|a| a == DRAIN).is_some() {
+        return drain(args).map(|()| ExitCode::SUCCESS);
     }
     let [state, run, programs, kept, join] = parse(["--state", "--run", "--programs", "--group", "--join"], args)?;
     let dirs = Dirs { state: need(state, "--state")?, run: need(run, "--run")?, programs: need(programs, "--programs")? };

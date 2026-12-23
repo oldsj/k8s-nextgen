@@ -195,7 +195,6 @@ impl Views {
             name: s.name,
             runs: match s.runs {
                 Runs::Runtime => "runtime",
-                Runs::Timed => "timed",
                 Runs::Session => "session",
             }
             .to_owned(),

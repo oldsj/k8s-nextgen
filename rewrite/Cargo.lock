@@ -1674,6 +1674,9 @@ dependencies = [
 [[package]]
 name = "ng-install"
 version = "0.0.0"
+dependencies = [
+ "ng-apitypes",
+]
 
 [[package]]
 name = "ng-kinds"
@@ -1740,6 +1743,11 @@ dependencies = [
 [[package]]
 name = "ng-outside"
 version = "0.0.0"
+dependencies = [
+ "ng-control",
+ "ng-nodeproto",
+ "ng-secrets",
+]
 
 [[package]]
 name = "ng-sandbox"
@@ -1807,6 +1815,7 @@ name = "ng-session"
 version = "0.0.0"
 dependencies = [
  "ng-admission",
+ "ng-apitypes",
  "ng-authz",
  "ng-control",
  "ng-crypto",

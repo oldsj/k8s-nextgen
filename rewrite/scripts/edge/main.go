@@ -216,7 +216,7 @@ func newWorld() (*world, error) {
 	six := w.route("six.test", "Public", "six.test", i1)
 	r := six.item.(route)
 	r.Gateway = w.gw6
-	w.one.apply(with("Gateway", w.gw6, gateway{w.gw6, "2001:db8::1"}), with("Route", r.ID, r))
+	w.one.apply(with("Gateway", w.gw6, gateway{ID: w.gw6, Address: "2001:db8::1"}), with("Route", r.ID, r))
 	for _, a := range []*agent{w.one, w.two} {
 		a.answers(append([]string{w.dead}, w.good...)...)
 		a.onEnd = w.end

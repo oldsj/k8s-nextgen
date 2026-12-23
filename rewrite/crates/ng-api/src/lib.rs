@@ -281,9 +281,16 @@ pub enum Whom {
 
 /// The routes whose types are in `ng-apitypes` and whose answers are not built. Each says so
 /// (P0525), and only to whom it will answer.
-pub const NOT_BUILT: [(Method, &str, Whom); 2] = [
+pub const NOT_BUILT: [(Method, &str, Whom); 9] = [
     (Method::POST, path::SECRET_ADOPT_PLAN, Whom::RootAdmin),
     (Method::POST, path::SECRET_ADOPT_APPLY, Whom::RootAdmin),
+    (Method::POST, path::SIGN_IN_ADMIT, Whom::Known),
+    (Method::POST, path::SIGN_IN_END, Whom::Known),
+    (Method::GET, path::SIGN_INS, Whom::Known),
+    (Method::GET, path::AUTHORITY, Whom::Known),
+    (Method::POST, path::DOMAIN_CHECK, Whom::RootAdmin),
+    (Method::POST, path::PROVIDER_CHECK, Whom::RootAdmin),
+    (Method::POST, path::NODE_REMOVE, Whom::RootAdmin),
 ];
 
 /// Err: the reply for whoever is no admin of the root with a root token. One who is gets 501 from
@@ -358,7 +365,6 @@ routes! {
     get path::LOGS => logs;
     post "/v1/snapshot" => cluster_op;
     post "/v1/restore/live" => cluster_op;
-    post "/v1/node/remove" => cluster_op;
     post "/v1/volume/replace" => cluster_op;
     post "/v1/node/add" => node_add;
 }

@@ -51,8 +51,6 @@ pub struct Declaration {
 pub enum Runs {
     /// Invoked by what it declares.
     Runtime,
-    /// Called on a period of its own.
-    Timed,
     /// Called by a node's session.
     Session,
 }
@@ -118,6 +116,12 @@ pub enum Observation {
     StoreBackup,
     #[serde(rename = "node.session")]
     NodeSession,
+    /// That a gateway serves, or why it does not.
+    #[serde(rename = "gateway.state")]
+    GatewayState,
+    /// The sign-ins that ended at a gateway.
+    #[serde(rename = "gateway.signed_out")]
+    GatewaySignedOut,
 }
 
 /// A time a controller waits for.

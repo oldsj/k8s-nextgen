@@ -1,5 +1,5 @@
-//! From a hello to a session: who the node is, whether it may have one, and the decision that
-//! opens it.
+//! From a hello to a session: who the node is, whether it may have one, and its number. What the
+//! store says of the node is written when it changed and not for each session.
 
 use crate::{EXPIRES, Open, PING, Seat, Sessions, message};
 use ng_control::{Decision, DecisionRow, STALE, Seen, address, id_text};
@@ -7,7 +7,7 @@ use ng_crypto::{Exporter, node_signed, random, sha256};
 use ng_model::{Gen, Id, Index, Read};
 use ng_nodeproto::bounded::Name;
 use ng_nodeproto::hello_protocol;
-use ng_nodeproto::v1::{Arch, BulkKey, Facts, Hello, HelloBody, Isolation, PROTOCOL, Refusal, SessionNo, Welcome, transcript};
+use ng_nodeproto::v1::{Arch, BulkKey, Delivers, Facts, Hello, HelloBody, Isolation, PROTOCOL, Refusal, SessionNo, Welcome, transcript};
 use serde_json::{Map, Value as Json, json};
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -23,6 +23,9 @@ const AGAIN: Refusal = Refusal::NotReady { retry_ms: 1000 };
 struct Known {
     root: Id,
     at: Index,
+    generation: Gen,
+    /// The term this control plane led in before this was read, and after.
+    term: u64,
     cluster_version: u32,
     node: Seen,
     session: Option<Seen>,
@@ -58,7 +61,7 @@ impl Sessions {
             return Err(Refusal::NotAdmitted);
         }
         // The peer holds the key it names. Whether that key is the node's is next.
-        let _one = self.0.opening.lock().await;
+        let mut opened = self.0.opening.lock().await;
         let known = self.known(&body).await?;
         self.may_join(&known, &body)?;
         if body.release < OLDEST {
@@ -70,7 +73,9 @@ impl Sessions {
             let left = EXPIRES.saturating_sub(open.heard.elapsed());
             return Err(Refusal::Held { for_ms: millis(left).get() });
         }
-        let number = self.write(&known, &body).await?;
+        let number = SessionNo { generation: known.generation, term: known.term, count: *opened + 1 };
+        *opened = number.count;
+        self.write(&known, &body, number).await?;
         let bulk_key: [u8; 32] = random().map_err(|_| AGAIN)?;
         let over = Arc::new(Notify::new());
         let open = Open { session: number, run: body.run, heard: Instant::now(), bulk_key, over: Arc::clone(&over) };
@@ -92,25 +97,32 @@ impl Sessions {
 
     async fn known(&self, body: &HelloBody) -> Result<Known, Refusal> {
         let name = body.node.as_str();
-        let known = self.0.control.read(|look| {
+        let control = &self.0.control;
+        let fault = |e: String| {
+            eprintln!("ngd: node {name}: {e}");
+            AGAIN
+        };
+        let term = control.term().map_err(fault)?;
+        let known = control.read(|look| {
             let Some(node) = look.named("node", name)? else { return Ok(None) };
             Ok(Some(Known {
                 root: look.root,
                 at: look.point,
+                generation: look.generation,
+                term,
                 cluster_version: look.cluster_version,
                 node,
                 session: look.named("node_session", name)?,
                 facts: look.named("node_facts", name)?,
             }))
         });
-        match known.await {
-            Ok(Some(k)) => Ok(k),
-            Ok(None) => Err(Refusal::NotAdmitted),
-            Err(e) => {
-                eprintln!("ngd: node {name}: {e}");
-                Err(AGAIN)
-            }
+        let known = known.await.map_err(fault)?;
+        // Another term began while this was read, so another member may have opened a session that
+        // is not in it.
+        if control.term().map_err(fault)? != term {
+            return Err(AGAIN);
         }
+        known.ok_or(Refusal::NotAdmitted)
     }
 
     /// Whether the key is the one bound to this node, or a join file binds it now.
@@ -129,8 +141,10 @@ impl Sessions {
         }
     }
 
-    /// Writes the decision that opens the session. Its index is the session's number.
-    async fn write(&self, known: &Known, body: &HelloBody) -> Result<SessionNo, Refusal> {
+    /// Writes what the store does not say of the node yet: who it is, in which boot and at which
+    /// release, with the first session that said so; and what it can do and has. Mostly nothing,
+    /// so a network that fails under many nodes costs the store no write.
+    async fn write(&self, known: &Known, body: &HelloBody, number: SessionNo) -> Result<(), Refusal> {
         let control = &self.0.control;
         let name = body.node.as_str();
         let fault = |e: String| {
@@ -157,16 +171,20 @@ impl Sessions {
         session.insert("agent".into(), format!("release {}", body.release).into());
         session.insert("boot".into(), id_text(body.boot).into());
         session.insert("key".into(), hex(&sha256(body.key.as_slice())).into());
-        // The session before this one, so that each one is a change of the row.
-        session.insert("since_session".into(), known.session.as_ref().map_or(String::new(), |s| format!("1.{}", s.index.0)).into());
-        row("node_session", known.session.as_ref(), session)?;
+        if known.session.as_ref().is_none_or(|s| session.iter().any(|(name, now)| s.value(name) != now)) {
+            session.insert("since_session".into(), number.to_string().into());
+            row("node_session", known.session.as_ref(), session)?;
+        }
         let facts = facts(&body.facts);
         if known.facts.as_ref().is_none_or(|f| differ(f, &facts)) {
             row("node_facts", known.facts.as_ref(), facts)?;
         }
-        let d = Decision { reason: format!("{name} opens a session"), reads, rows };
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let d = Decision { reason: format!("{name} opens session {number}"), reads, rows };
         match control.decide("sessions", known.at, d).await {
-            Ok(opened) => Ok(SessionNo { generation: Gen(1), opened }),
+            Ok(_) => Ok(()),
             Err(e) if e.code == STALE => Err(AGAIN),
             Err(e) => Err(fault(format!("{} {}", e.code, e.message))),
         }
@@ -182,12 +200,22 @@ fn facts(f: &Facts) -> Map<String, Json> {
     let class = |c: &Isolation| match c {
         Isolation::Sandbox => "sandbox",
     };
+    let delivers = |d: &Delivers| match d {
+        Delivers::Scratch => "scratch",
+        Delivers::Files => "files",
+        Delivers::Secrets => "secrets",
+        Delivers::Volumes => "volumes",
+        Delivers::Calls => "calls",
+        Delivers::Outside => "outside",
+        Delivers::Ipv4Relay => "ipv4-relay",
+    };
     let short = |s: &str| s.chars().take(128).collect::<String>();
     let all = json!({
         "arch": arch,
         "kernel": short(&f.kernel),
         "runtime": short(&f.runtime),
         "classes": f.classes.iter().map(class).collect::<Vec<_>>(),
+        "delivers": f.delivers.iter().map(delivers).collect::<Vec<_>>(),
         "cpus": f.cpus,
         "memory": {"offered": f.memory.offered, "kept": f.memory.kept},
         "disk": {"used": f.disk.used, "free": f.disk.free},

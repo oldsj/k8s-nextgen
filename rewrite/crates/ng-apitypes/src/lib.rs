@@ -12,10 +12,11 @@
 mod text;
 
 pub use serde_json::{Map, Value as Json};
-pub use text::{Digest, Id, Index, Rev};
+pub use text::{Digest, Id, Index, Rev, SecretValue};
 
 use ng_model::Hash;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// The paths of the API, with the types here that each takes and gives.
 pub mod path {
@@ -51,8 +52,31 @@ pub mod path {
     pub const STATUS: &str = "/v1/status";
     /// `?changeset`, and `wait_ms`: to `Outcomes`. Declared, not built (P0525).
     pub const OUTCOMES: &str = "/v1/outcomes";
-    /// `NodeAdd` to `NodeAdded`. A root admin's. Declared, not built (P0525).
+    /// `NodeAdd` to `NodeAdded`. A root admin's.
     pub const NODE_ADD: &str = "/v1/node/add";
+
+    // Each of these is declared, not built (P0525).
+
+    /// As `OBJECT`: to `Explained`.
+    pub const EXPLAIN: &str = "/v1/explain";
+    /// `?tenant`: to `Problems`, of the tenant and those below it.
+    pub const PROBLEMS: &str = "/v1/problems";
+    /// `?node&form`, a `NodeForm`: to `WhatIf`.
+    pub const WHAT_IF: &str = "/v1/what-if";
+    /// `?tenant&name`, a workload's whole state on one page.
+    pub const VIEW: &str = "/v1/view";
+    /// `?tenant&name`, and `from`, `most`: to one line of JSON, `LogsHead`, and then the bytes.
+    pub const LOGS: &str = "/v1/logs";
+    /// To `Controllers`. A root admin's.
+    pub const CONTROLLERS: &str = "/v1/controllers";
+    /// `SecretChange` to `SecretChanged`, and nothing is written.
+    pub const SECRET_PLAN: &str = "/v1/secret/plan";
+    /// `SecretChange` to `SecretChanged`. Built in an older form that takes no value.
+    pub const SECRET_APPLY: &str = "/v1/secret/apply";
+    /// What taking over the secrets of a first build's store would do. A root admin's.
+    pub const SECRET_ADOPT_PLAN: &str = "/v1/secret/adopt/plan";
+    /// Takes them over. A root admin's.
+    pub const SECRET_ADOPT_APPLY: &str = "/v1/secret/adopt/apply";
 }
 
 /// The file a person's command line reads: where the control plane is, whom to trust there, and
@@ -607,6 +631,262 @@ pub enum OutcomeState {
     Failed,
     /// A later changeset replaced it first.
     Superseded,
+}
+
+// ---- What is wrong, and why. Each sentence is for a person, and beside it is the figure a
+// script compares. ----
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Problems {
+    pub index: Index,
+    pub problems: Vec<Problem>,
+}
+
+/// A diagnosis that is open.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Problem {
+    pub tenant: String,
+    pub kind: String,
+    pub name: String,
+    pub id: Id,
+    /// Such as `R0101`.
+    pub code: String,
+    /// Milliseconds since 1970, UTC.
+    pub since: i64,
+    /// The values its kind declares for this code, by name.
+    pub facts: BTreeMap<String, String>,
+    pub words: String,
+    /// The problem that this one comes from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<Box<Problem>>,
+    /// Commands to type next.
+    pub next: Vec<String>,
+}
+
+/// One object: what became of it, what of it runs, and what each controller says of it now.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Explained {
+    pub index: Index,
+    pub object: Brief,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<Outcome>,
+    pub instances: Vec<InstanceNow>,
+    pub problems: Vec<Problem>,
+    pub controllers: Vec<Asked>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct InstanceNow {
+    pub name: String,
+    pub id: Id,
+    pub node: String,
+    pub generation: u64,
+    /// As the store has it, such as `placed`.
+    pub state: String,
+    pub node_state: NodeState,
+    /// None: it is not ready, or its node does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready_for_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_end: Option<LastEnd>,
+}
+
+/// Whether the control plane hears a node. `since` is in milliseconds since 1970, UTC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeState {
+    /// Not since the control plane started, which says nothing against the node.
+    NotYet,
+    Heard { since: i64 },
+    Silent { since: i64 },
+}
+
+/// How a generation of an instance ended.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LastEnd {
+    pub generation: u64,
+    pub how: Ended,
+    /// By the node's clock, in milliseconds since 1970, UTC.
+    pub at: i64,
+    pub ran_ms: u64,
+    pub was_ready: bool,
+    pub out_of_memory: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ended {
+    Code(u8),
+    Signal(u8),
+    /// The node lost what would have said it, as in a power cut.
+    Lost,
+}
+
+/// One controller, asked about one object.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Asked {
+    pub controller: String,
+    /// Whether this release has its code. One that has none decides nothing.
+    pub built: bool,
+    /// What it decided last for the object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<Decision>,
+    pub now: Says,
+}
+
+/// A controller's answer. Asking writes nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Says {
+    Nothing { why: String },
+    /// The first of `until` that comes ends the wait.
+    Waits { why: String, until: Vec<WaitsFor> },
+    Decides { reason: String },
+    /// It has decided as often as its budget lets it, until this time.
+    Held { until: i64 },
+    /// It could not be asked, or its answer was not one.
+    Failed { why: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitsFor {
+    /// In milliseconds on this clock.
+    Time { at: i64, clock: Clock },
+    /// That the node is heard, falls silent, or has applied what it was sent.
+    Node { name: String },
+    Row { kind: String, name: String },
+    /// That some node has this much memory free.
+    Room { bytes: u64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Clock {
+    Wall,
+    /// The time the control plane has run, which stands while it is stopped.
+    Running,
+}
+
+/// What would come of a node's loss, with nothing written and nothing done.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WhatIf {
+    pub index: Index,
+    pub node: String,
+    pub form: NodeForm,
+    pub instances: Vec<Then>,
+    /// The problems that would open, and those that would end.
+    pub opens: Vec<Problem>,
+    pub ends: Vec<Problem>,
+    pub outcomes: Vec<Outcome>,
+    /// What this answer leaves out, in words.
+    pub limits: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeForm {
+    Silent,
+    Rebooted,
+}
+
+/// What is decided for one instance now, and what would be then.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Then {
+    pub instance: String,
+    pub now: Says,
+    pub then: Says,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Controllers {
+    pub index: Index,
+    pub controllers: Vec<ControllerNow>,
+}
+
+/// One controller the store declares. The counts are since the control plane started.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ControllerNow {
+    pub name: String,
+    /// Where it runs, as its declaration has it, such as `runtime`.
+    pub runs: String,
+    pub built: bool,
+    pub asked: u64,
+    pub written: u64,
+    pub refused: u64,
+    /// The objects it waits for something about, now.
+    pub waiting: u64,
+}
+
+/// Goes before the bytes of an execution's output.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LogsHead {
+    pub instance: String,
+    pub node: String,
+    pub generation: u64,
+    pub execution: Id,
+    /// The position of the first byte that follows, from the execution's first.
+    pub from: u64,
+    /// The execution has ended, so no more comes after these bytes.
+    pub ended: bool,
+    /// How many bytes before `from` were asked for and are not kept.
+    pub missing: u64,
+}
+
+// ---- Secrets. No answer holds a value. ----
+
+/// The next version of a secret: the fields of the one before, with these changes.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecretChange {
+    pub tenant: String,
+    pub name: String,
+    pub request_id: Id,
+    #[serde(default)]
+    pub set: BTreeMap<String, SecretValue>,
+    #[serde(default)]
+    pub unset: Vec<String>,
+    /// Fields whose value the control plane makes, and nobody sees.
+    #[serde(default)]
+    pub generate: Vec<String>,
+    /// The values come from another store of secrets, for the record.
+    #[serde(default)]
+    pub imported: bool,
+    /// The version is made, and what runs an older one goes on with it.
+    #[serde(default)]
+    pub stage: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SecretChanged {
+    pub version: u64,
+    pub fields: Vec<FieldNote>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub staged: bool,
+    /// None: it was a plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<Index>,
+    /// What else the change does: the workloads that move to this version.
+    pub plan: Plan,
+}
+
+/// What became of one field in a version of a secret.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FieldNote {
+    pub field: String,
+    pub what: FieldChange,
+    /// The length of its value.
+    pub bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FieldChange {
+    Set,
+    Generated,
+    /// As the version before has it.
+    Carried,
+    Removed,
 }
 
 fn is_false(b: &bool) -> bool {

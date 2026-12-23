@@ -12,13 +12,15 @@
 
 use ng_model::Id;
 use ng_nodeproto::bounded::{Detail, Prefix};
-use ng_nodeproto::v1::{ExecId, Fault, Reason, Tool};
+use ng_nodeproto::v1::{ExecId, Fault, Reach, Reason, Tool};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, ErrorKind, Write};
-use std::net::Ipv6Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
+use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 /// The node's whole network. What is on the machine under our names and not here is removed.
 #[derive(Clone, Debug)]
@@ -27,6 +29,32 @@ pub struct NetPlan {
     /// The cluster's addresses. Everything outside is not an instance.
     pub prefix: Prefix,
     pub executions: Vec<Attached>,
+    /// What each instance may call in the cluster. Declared, and no rule is made of it yet.
+    pub calls: Vec<Allowed>,
+    /// What each instance may reach outside the cluster. As `calls`.
+    pub outside: Vec<Out>,
+}
+
+/// One instance may connect to another on these ports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Allowed {
+    pub from: Id,
+    pub to: Ipv6Addr,
+    pub ports: Vec<NonZeroU16>,
+}
+
+/// One instance may connect to a destination outside the cluster on this port.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Out {
+    pub from: Id,
+    pub to: Reach,
+    pub port: NonZeroU16,
+}
+
+/// Lets an instance connect to the addresses that a name it declares was just looked up as, until
+/// `within` has passed. No other rule moves. Declared, not built.
+pub fn open(_from: Id, _to: &[Ipv4Addr], _port: NonZeroU16, _within: Duration) -> Result<(), Fault> {
+    Err(Fault::not_built())
 }
 
 /// An execution's place in the network: a namespace and a link of its own. While a change starts

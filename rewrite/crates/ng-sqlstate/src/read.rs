@@ -13,7 +13,7 @@ use crate::{
     class_of, decode_changed, decode_fields, obligation_code, obligation_of, op_of, resolved_to, state_of, verdict_of,
 };
 use ng_model::{
-    Body, Budget, Caller, Change, Changes, EntryRow, FieldId, Hash, Id, Index, Page, Paged, Point, Ref,
+    Body, Budget, Caller, Change, Changes, EntryRow, FieldId, Gen, Hash, Id, Index, Page, Paged, Point, Ref,
     RefRow, RequestRow, Row,
 };
 use ng_storeapi::{ReadError, Reader};
@@ -203,7 +203,7 @@ fn begin(conn: Connection, pool: Arc<Pool>, at: Option<u64>, budget: Duration) -
     let interrupt = Mutex::new(Some(conn.get_interrupt_handle()));
     let mut reader = SqlReader {
         held: Arc::new(Held { conn: Mutex::new(Some(conn)), interrupt, pool }),
-        point: Point { index: Index(0), change: Index(0), time: 0, running: 0, cluster_version: 0 },
+        point: Point { generation: Gen(1), index: Index(0), change: Index(0), time: 0, running: 0, cluster_version: 0 },
         at: 0,
         newest: false,
         deadline: Instant::now() + budget,
@@ -224,13 +224,13 @@ fn begin(conn: Connection, pool: Arc<Pool>, at: Option<u64>, budget: Duration) -
             let a = a.unwrap_or(0);
             reader.at = a as i64;
             reader.newest = true;
-            reader.point = Point { index: Index(a), change: Index(change as u64), time, running, cluster_version };
+            reader.point = Point { generation: Gen(1), index: Index(a), change: Index(change as u64), time, running, cluster_version };
         }
         (Some(at), Some(a)) if at <= a => {
             reader.at = at as i64;
             reader.newest = at == a;
             reader.point = if at == a {
-                Point { index: Index(a), change: Index(change as u64), time, running, cluster_version }
+                Point { generation: Gen(1), index: Index(a), change: Index(change as u64), time, running, cluster_version }
             } else {
                 let p = reader.point_at(at).map_err(|e| OpenReadError::Engine(format!("{e:?}")))?;
                 Point { cluster_version, ..p }
@@ -460,7 +460,7 @@ impl SqlReader {
             Ok((change, tr))
         })?;
         let (time, running) = tr.unwrap_or((0, 0));
-        Ok(Point { index: Index(at), change: Index(change.unwrap_or(0) as u64), time, running, cluster_version: 0 })
+        Ok(Point { generation: Gen(1), index: Index(at), change: Index(change.unwrap_or(0) as u64), time, running, cluster_version: 0 })
     }
 
     fn rows(&self, sql: &str, p: impl rusqlite::Params) -> Result<Vec<Row>, ReadError> {

@@ -33,8 +33,6 @@ const LOOK_WHEN_READY: Duration = Duration::from_secs(5);
 const AGAIN_FIRST: Duration = Duration::from_secs(1);
 const AGAIN_LAST: Duration = Duration::from_secs(60);
 
-/// What an instance may write outside its volumes. (`root_size` comes with B5.)
-const OVERLAY: u64 = 256 << 20;
 const PROCESSES: u32 = 1024;
 const WEIGHT: NonZeroU32 = NonZeroU32::new(100).expect("not zero");
 /// Of an instance's memory, the part a folder in memory may have.
@@ -261,14 +259,11 @@ impl Worker {
 
     /// Starts a new execution of the instance.
     fn begin(&mut self, w: &Arc<Instance>) {
-        let mut pause = AGAIN_FIRST;
-        if let State::Failed { id, generation, pause: last, .. } = self.state {
-            self.node.unshow(id);
-            if generation == w.generation {
-                pause = (last * 2).min(AGAIN_LAST);
-            }
-        }
-        self.state = State::Idle;
+        let (failed, pause) = match self.state {
+            State::Failed { id, generation, pause, .. } if generation == w.generation => (Some(id), (pause * 2).min(AGAIN_LAST)),
+            State::Failed { id, .. } => (Some(id), AGAIN_FIRST),
+            State::Idle | State::Running(_) | State::Ended { .. } => (None, AGAIN_FIRST),
+        };
         let id = match fresh() {
             Ok(id) => ExecId(id),
             Err(e) => {
@@ -277,8 +272,13 @@ impl Worker {
                 return;
             }
         };
+        if !self.node.starts(id, self.instance, w.generation, failed) {
+            // The set has gone on, and what it says of this instance is on its way here.
+            self.want = None;
+            return;
+        }
+        self.state = State::Idle;
         self.make_room();
-        self.node.show(id, self.instance, w.generation, None, Now::Starting);
         let since = Instant::now();
         match self.launch(id, w) {
             Ok((running, image)) => {
@@ -332,7 +332,7 @@ impl Worker {
         let State::Running(r) = &mut self.state else { return };
         let answers = |port: NonZeroU16| TcpStream::connect_timeout(&SocketAddr::new(r.asked.address.into(), port.get()), ANSWER_WITHIN).is_ok();
         let silent: Vec<PortState> =
-            r.asked.ports.iter().filter(|p| !answers(**p)).map(|p| PortState { port: *p, answers: Answers::Nowhere }).collect();
+            r.asked.ports.iter().map(|p| p.port).filter(|p| !answers(*p)).map(|port| PortState { port, answers: Answers::Nowhere }).collect();
         let ready = silent.is_empty();
         if ready != r.ready {
             r.pause = LOOK_FIRST;
@@ -487,7 +487,7 @@ fn execution(id: ExecId, w: &Arc<Instance>, (image, built): (PathBuf, Built), ra
         folder: built.config.folder,
         user: w.user.unwrap_or(built.config.user),
         range,
-        limits: Limits { memory: w.memory, processes: PROCESSES, cpu: Cpu { weight: WEIGHT, most: None }, overlay: OVERLAY },
+        limits: Limits { memory: w.memory, processes: PROCESSES, cpu: Cpu { weight: WEIGHT, most: None }, overlay: w.root_bytes },
         mounts,
         hosts: "127.0.0.1 localhost\n::1 localhost\n".to_owned(),
         netns,

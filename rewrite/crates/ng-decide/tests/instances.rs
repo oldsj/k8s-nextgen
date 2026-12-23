@@ -65,6 +65,20 @@ fn a_page_that_runs_is_left_alone() {
     quiet(&runs());
 }
 
+/// A placement made before a release has no copy of what that release added. Its instance goes on,
+/// and starts again only for a value other than the one it has run with.
+#[test]
+fn a_copy_that_is_absent_is_the_default_its_field_came_with() {
+    let added = |size: &str, scratch: &str| {
+        let more = [("root_size".to_string(), Fact::Json(size.into())), ("scratch".to_string(), Fact::Json(scratch.into()))];
+        facts("a").into_iter().chain(more).collect::<Vec<_>>()
+    };
+    quiet(&change(|v, _, _| v.facts = added("268435456", "[]")));
+    for other in [added("536870912", "[]"), added("268435456", r#"["/tmp"]"#)] {
+        assert!(matches!(act(&change(|v, _, _| v.facts = other), 0), Act::Next { reason: Reason::Revision, .. }));
+    }
+}
+
 /// Whatever else is true, a node that was not heard is given nothing.
 #[test]
 fn nothing_is_decided_for_a_node_that_was_not_heard() {

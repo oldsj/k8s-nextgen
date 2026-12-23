@@ -34,9 +34,10 @@ pub fn named<'a>(list: &'a mut Json, name: &str) -> &'a mut Json {
 }
 
 /// The seed of a release before this one: without the kind `node_facts`, the field
-/// `memory_overcommit` of a node and the controller `records`, with another default for a
-/// workload's memory and another budget for `instances`. No release shipped it: it stands for the
-/// first that will.
+/// `memory_overcommit` of a node, a workload's `root_size`, `scratch` and `ports[].ipv4` with their
+/// copies in a placement, the diagnosis R0120 and the controller `records`, with another default
+/// for a workload's memory and another budget for `instances`. No release shipped it: it stands for
+/// the first that will.
 pub fn seed_before() -> Json {
     let mut j = seed_file();
     j["cluster_version"] = json!(0);
@@ -44,13 +45,23 @@ pub fn seed_before() -> Json {
     named(&mut j["kinds"], "node")["fields"].as_array_mut().expect("fields").retain(|f| f["name"] != "memory_overcommit");
     let workload = named(&mut j["kinds"], "workload");
     named(&mut workload["fields"], "memory")["default"] = json!("64Mi");
+    workload["diagnoses"].as_array_mut().expect("diagnoses").retain(|d| d["code"] != "R0120");
+    let new = |name: &Json| *name == "root_size" || *name == "scratch";
+    for kind in ["workload", "placement"] {
+        let fields = &mut named(&mut j["kinds"], kind)["fields"];
+        fields.as_array_mut().expect("fields").retain(|f| !new(&f["name"]));
+        named(fields, "ports")["type"]["elem"]["fields"].as_array_mut().expect("fields").retain(|f| f["name"] != "ipv4");
+    }
+    let copies = named(&mut j["kinds"], "placement")["copies"].as_array_mut().expect("copies");
+    copies.retain(|c| *c != "workload.root_size" && *c != "workload.scratch");
+    named(&mut j["controllers"], "diagnoses")["diagnoses"].as_array_mut().expect("diagnoses").retain(|d| d != "R0120");
     j["controllers"].as_array_mut().expect("controllers").retain(|c| c["name"] != "records");
     named(&mut j["controllers"], "sessions")["writes"] = json!(["node_session"]);
     let instances = named(&mut j["controllers"], "instances");
     instances["budget"] = json!(10);
     for c in j["controllers"].as_array_mut().expect("controllers") {
         if let Some(reads) = c.get_mut("reads").and_then(Json::as_array_mut) {
-            reads.retain(|r| r["kind"] != "node_facts" && !(r["kind"] == "node" && r["field"] == "memory_overcommit"));
+            reads.retain(|r| r["kind"] != "node_facts" && !(r["kind"] == "node" && r["field"] == "memory_overcommit") && !new(&r["field"]));
         }
     }
     j

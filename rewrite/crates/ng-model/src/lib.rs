@@ -408,6 +408,8 @@ pub struct EntryRow {
 #[serde(deny_unknown_fields)]
 pub struct Point {
     pub index: Index,
+    /// The store's recovery generation.
+    pub generation: Gen,
     /// The last entry Applied.
     pub change: Index,
     pub time: i64,

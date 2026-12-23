@@ -1,0 +1,98 @@
+{
+  "case": "mount-and-scratch-paths-refused",
+  "invariant": "Where a workload's volumes and scratch folders go is refused P0104 naming the entry when a node could not put them there: a path that is not plain and absolute, one at or below a place the cluster fills or the secrets', a volume at or beneath another, a scratch folder in a volume, and one at or beneath another. A scratch folder at /run, above the secrets, is taken.",
+  "tags": ["core", "adr"],
+  "follows": "ADR 0013: a workload declares its scratch folders, and ADR 0033: what a node cannot take is refused at admission",
+  "known_failure": "the first build has no field scratch, and refuses the workload for that alone (P0103)",
+  "tenants": ["a"],
+  "test": {
+    "method": "POST",
+    "path": "/v1/apply",
+    "body": {
+      "tenant": "{t:a}",
+      "changeset": {
+        "changes": [
+          {"op": "put", "kind": "volume", "name": "v0", "fields": {"class": "pinned", "size": "64Mi"}},
+          {"op": "put", "kind": "volume", "name": "v1", "fields": {"class": "pinned", "size": "64Mi"}},
+          {"op": "put", "kind": "volume", "name": "v2", "fields": {"class": "pinned", "size": "64Mi"}},
+          {"op": "put", "kind": "volume", "name": "v3", "fields": {"class": "pinned", "size": "64Mi"}},
+          {"op": "put", "kind": "volume", "name": "v4", "fields": {"class": "pinned", "size": "64Mi"}},
+          {"op": "put", "kind": "volume", "name": "v5", "fields": {"class": "pinned", "size": "64Mi"}},
+          {"op": "put", "kind": "volume", "name": "v6", "fields": {"class": "pinned", "size": "64Mi"}},
+          {"op": "put", "kind": "volume", "name": "v7", "fields": {"class": "pinned", "size": "64Mi"}},
+          {"op": "put", "kind": "volume", "name": "v8", "fields": {"class": "pinned", "size": "64Mi"}},
+          {"op": "put", "kind": "volume", "name": "v9", "fields": {"class": "pinned", "size": "64Mi"}},
+          {
+            "op": "put",
+            "kind": "workload",
+            "name": "web",
+            "fields": {
+              "image": "docker.io/library/busybox:1.37",
+              "mounts": [
+                {"volume": "v0", "path": "data"},
+                {"volume": "v1", "path": "/srv/../data"},
+                {"volume": "v2", "path": "/"},
+                {"volume": "v3", "path": "/proc/x"},
+                {"volume": "v4", "path": "/run/secrets/x"},
+                {"volume": "v5", "path": "/run"},
+                {"volume": "v6", "path": "/a"},
+                {"volume": "v7", "path": "/a"},
+                {"volume": "v8", "path": "/a/b"},
+                {"volume": "v9", "path": "/b"}
+              ],
+              "scratch": ["/tmp", "/", "tmp", "/etc/hosts", "/run/secrets", "/b/c", "/tmp/x", "/run"]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "after": [
+    {
+      "method": "POST",
+      "path": "/v1/apply",
+      "body": {
+        "tenant": "{t:a}",
+        "changeset": {
+          "changes": [
+            {"op": "put", "kind": "volume", "name": "ok", "fields": {"class": "pinned", "size": "64Mi"}},
+            {
+              "op": "put",
+              "kind": "workload",
+              "name": "fine",
+              "fields": {"image": "docker.io/library/busybox:1.37", "mounts": [{"volume": "ok", "path": "/run/data"}], "scratch": ["/run", "/tmp"]}
+            }
+          ]
+        }
+      },
+      "outcome": "accepted"
+    }
+  ],
+  "expect": {
+    "outcome": "refused",
+    "status": 409,
+    "codes": ["P0104"],
+    "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "web", "exists": false}],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}],
+    "figures": [
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "mounts[0].path"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "mounts[1].path"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "mounts[2].path"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "mounts[3].path"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "mounts[4].path"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "mounts[5].path"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "mounts[7].path"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "mounts[8].path"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "scratch[1]"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "scratch[2]"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "scratch[3]"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "scratch[4]"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "scratch[5]"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "scratch[6]"}},
+      {"figure": "test.rejections", "lacks": {"object": "web", "field": "mounts[6].path"}},
+      {"figure": "test.rejections", "lacks": {"object": "web", "field": "mounts[9].path"}},
+      {"figure": "test.rejections", "lacks": {"object": "web", "field": "scratch[0]"}},
+      {"figure": "test.rejections", "lacks": {"object": "web", "field": "scratch[7]"}}
+    ]
+  }
+}

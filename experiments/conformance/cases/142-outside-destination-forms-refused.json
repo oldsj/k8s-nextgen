@@ -1,0 +1,93 @@
+{
+  "case": "outside-destination-forms-refused",
+  "invariant": "What a workload reaches outside the cluster is a DNS name of two labels or more in lowercase, an IPv4 address or prefix in its plain form, or internet, each once for a port: anything else is refused P0104 naming its destination, and so are IPv6, a prefix of every address, and the addresses no instance reaches, such as a cloud's metadata service.",
+  "tags": ["core", "adr"],
+  "follows": "ADR 0033: what a node cannot take is refused at admission",
+  "known_failure": "the first build refuses the same destinations with the same code, and names the field outside and no entry of it",
+  "tenants": ["a"],
+  "test": {
+    "method": "POST",
+    "path": "/v1/apply",
+    "body": {
+      "tenant": "{t:a}",
+      "changeset": {
+        "changes": [
+          {
+            "op": "put",
+            "kind": "workload",
+            "name": "web",
+            "fields": {
+              "image": "docker.io/library/busybox:1.37",
+              "outside": [
+                {"destination": "example.com", "port": 443},
+                {"destination": "api.example.com", "port": 443},
+                {"destination": "example.com", "port": 443},
+                {"destination": "db", "port": 5432},
+                {"destination": "Example.com", "port": 443},
+                {"destination": "*.example.com", "port": 443},
+                {"destination": "2001:db8::1", "port": 443},
+                {"destination": "0.0.0.0/0", "port": 443},
+                {"destination": "10.0.0.1/24", "port": 443},
+                {"destination": "169.254.169.254", "port": 80},
+                {"destination": "127.0.0.1", "port": 80},
+                {"destination": "192.0.2.7", "port": 443},
+                {"destination": "192.0.2.7/32", "port": 443},
+                {"destination": "192.0.2.0/33", "port": 443},
+                {"destination": "internet", "port": 443},
+                {"destination": "10.1.0.0/16", "port": 443}
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "after": [
+    {
+      "method": "POST",
+      "path": "/v1/apply",
+      "body": {
+        "tenant": "{t:a}",
+        "changeset": {
+          "changes": [
+            {
+              "op": "put",
+              "kind": "workload",
+              "name": "fine",
+              "fields": {
+                "image": "docker.io/library/busybox:1.37",
+                "outside": [{"destination": "example.com", "port": 443}, {"destination": "internet", "port": 443}, {"destination": "internet", "port": 80}]
+              }
+            }
+          ]
+        }
+      },
+      "outcome": "accepted"
+    }
+  ],
+  "expect": {
+    "outcome": "refused",
+    "status": 409,
+    "codes": ["P0104"],
+    "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "web", "exists": false}],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}],
+    "figures": [
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "outside[2].destination"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "outside[3].destination"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "outside[4].destination"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "outside[5].destination"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "outside[6].destination"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "outside[7].destination"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "outside[8].destination"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "outside[9].destination"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "outside[10].destination"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "outside[12].destination"}},
+      {"figure": "test.rejections", "contains": {"object": "web", "field": "outside[13].destination"}},
+      {"figure": "test.rejections", "lacks": {"object": "web", "field": "outside[0].destination"}},
+      {"figure": "test.rejections", "lacks": {"object": "web", "field": "outside[1].destination"}},
+      {"figure": "test.rejections", "lacks": {"object": "web", "field": "outside[11].destination"}},
+      {"figure": "test.rejections", "lacks": {"object": "web", "field": "outside[14].destination"}},
+      {"figure": "test.rejections", "lacks": {"object": "web", "field": "outside[15].destination"}}
+    ]
+  }
+}

@@ -20,7 +20,7 @@ use ng_crypto::{Exporter, JoinKey};
 use ng_model::Id;
 use ng_nodeproto::bounded::{AuthorityPin, Name};
 use ng_nodeproto::frame::{Decoder, Frame, MAX_UNPROVEN, decode, encode};
-use ng_nodeproto::v1::{EnrollToken, Join, Opening, SessionNo};
+use ng_nodeproto::v1::{EnrollToken, ExecId, Fault, Join, Opening, OutputFrom, SessionNo};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -57,13 +57,34 @@ struct Inner {
     server: String,
     authority: AuthorityPin,
     /// One session is opened at a time, so that two connections of one node cannot both be its.
-    opening: tokio::sync::Mutex<()>,
+    /// The number is how many this process has opened.
+    opening: tokio::sync::Mutex<u64>,
     open: Mutex<BTreeMap<Id, Open>>,
 }
 
 /// Every node's session. Cheap to clone.
 #[derive(Clone)]
 pub struct Sessions(Arc<Inner>);
+
+/// A part of what an execution wrote.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Output {
+    /// The position of the first byte here, counted from the execution's first.
+    pub from: u64,
+    pub bytes: Vec<u8>,
+    /// The execution has ended, and nothing comes after these.
+    pub ended: bool,
+}
+
+/// Why there is no output to give.
+#[derive(Clone, Debug)]
+pub enum NoOutput {
+    /// The node has no session.
+    NodeAway,
+    /// The node has none of this execution any more.
+    NotKept,
+    Failed(Fault),
+}
 
 /// The place of one session among all, until it is dropped: then what the node said counts no
 /// longer, and its next session can open.
@@ -105,12 +126,19 @@ impl Sessions {
     /// `server` is `ADDRESS:PORT` as a node reaches it, and `authority` its pin.
     pub fn new(control: Control, join: JoinKey, server: String, authority: &str) -> Result<Sessions, String> {
         let authority = authority.parse().map_err(str::to_owned)?;
-        let inner = Inner { control, join, server, authority, opening: tokio::sync::Mutex::new(()), open: Mutex::default() };
+        let inner = Inner { control, join, server, authority, opening: tokio::sync::Mutex::new(0), open: Mutex::default() };
         Ok(Sessions(Arc::new(inner)))
     }
 
     fn open_ones(&self) -> MutexGuard<'_, BTreeMap<Id, Open>> {
         self.0.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// At most this many bytes of what an execution on this node wrote, from there on, asked of the
+    /// node. Declared, not built.
+    #[expect(clippy::unused_async, reason = "it asks the node once it is built")]
+    pub async fn output(&self, _node: Id, _exec: ExecId, _from: OutputFrom, _most: u32) -> Result<Output, NoOutput> {
+        Err(NoOutput::Failed(Fault::not_built()))
     }
 
     /// The file that lets one machine join as a node that is in the store. None: the node has

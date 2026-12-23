@@ -45,6 +45,8 @@ struct Unstored {
 
 #[derive(Default)]
 struct Board {
+    /// The instances the set in force asks for, each at its generation.
+    wanted: BTreeMap<Id, u64>,
     executions: BTreeMap<ExecId, Shown>,
     ends: BTreeMap<ExecId, Unstored>,
     /// Workers that took an execution back from the machine and have not looked at it yet.
@@ -77,6 +79,39 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Node {
     pub fn new(dirs: Dirs, network: Option<Network>, link: Waker) -> Node {
         Node { dirs, board: Mutex::default(), net: Mutex::new(Net { network, executions: BTreeMap::new() }), ranges: Mutex::default(), link }
+    }
+
+    // ---- What may start. Nothing starts that the set in force does not ask for, and that is judged
+    // under the board's lock. So no execution starts after its worker was ended, and no report that
+    // names a set leaves out a start that is still to come from the one before. ----
+
+    /// The instances the set in force asks for, each at its generation. Called before a worker is
+    /// told of the set and before a report names it.
+    pub fn asks(&self, wanted: BTreeMap<Id, u64>) {
+        lock(&self.board).wanted = wanted;
+    }
+
+    /// Puts a new execution on the board as `Starting`, in place of the one that failed. False, and
+    /// nothing changes: the set in force does not ask for that generation.
+    pub fn starts(&self, exec: ExecId, instance: Id, generation: u64, instead_of: Option<ExecId>) -> bool {
+        let mut b = lock(&self.board);
+        if b.wanted.get(&instance) != Some(&generation) {
+            return false;
+        }
+        if let Some(failed) = instead_of {
+            b.executions.remove(&failed);
+        }
+        b.executions.insert(exec, Shown { instance, generation, image: None, since: Instant::now(), now: Now::Starting });
+        b.changed = true;
+        self.link.wake();
+        true
+    }
+
+    /// Whether the worker of an instance has nothing left to do: the set in force does not ask for
+    /// it, and the board has nothing of it. It then starts nothing any more.
+    pub fn is_done(&self, instance: Id) -> bool {
+        let b = lock(&self.board);
+        !b.wanted.contains_key(&instance) && b.executions.values().all(|e| e.instance != instance)
     }
 
     // ---- What the workers say. ----
@@ -187,10 +222,6 @@ impl Node {
         lock(&self.board).ends.values().map(|e| (e.end.id, e.end.instance, e.end.generation, e.stored)).collect()
     }
 
-    pub fn has_any(&self, instance: Id) -> bool {
-        lock(&self.board).executions.values().any(|e| e.instance == instance)
-    }
-
     pub fn is_empty(&self) -> bool {
         lock(&self.board).executions.is_empty()
     }
@@ -208,7 +239,8 @@ impl Node {
 
     fn put(net: &Net) -> Result<BTreeMap<ExecId, PathBuf>, Fault> {
         let Some(n) = net.network else { return Err(Fault::internal("the node has no address yet")) };
-        let plan = NetPlan { address: n.address, prefix: n.prefix, executions: net.executions.values().cloned().collect() };
+        let executions = net.executions.values().cloned().collect();
+        let plan = NetPlan { address: n.address, prefix: n.prefix, executions, calls: Vec::new(), outside: Vec::new() };
         ng_nodenet::apply(&plan).map(|state| state.netns)
     }
 
@@ -286,6 +318,37 @@ mod tests {
         assert_ne!(node.take_range(exec(2)).expect("a range").slot(), range.slot());
         node.free_range(exec(1));
         assert_eq!(node.take_range(exec(3)).expect("a range").slot(), range.slot());
+    }
+
+    /// The set without the instance comes first: the worker, which has not been told yet, starts
+    /// nothing, so it can be ended.
+    #[test]
+    fn nothing_starts_once_the_set_has_gone_on() {
+        let (node, instance) = (node(), Id([7; 16]));
+        node.asks(BTreeMap::from([(instance, 1)]));
+        assert!(node.starts(exec(1), instance, 1, None));
+        node.show(exec(1), instance, 1, None, Now::Failed(Fault::internal("a try")));
+        node.asks(BTreeMap::from([(instance, 2)]));
+        assert!(!node.starts(exec(2), instance, 1, Some(exec(1))), "a generation of the set before");
+        node.asks(BTreeMap::new());
+        assert!(!node.starts(exec(2), instance, 1, Some(exec(1))));
+        assert_eq!(node.states().iter().map(|e| e.id).collect::<Vec<_>>(), [exec(1)], "nothing changed");
+        node.unshow(exec(1));
+        assert!(node.is_done(instance) && !node.starts(exec(3), instance, 1, None));
+    }
+
+    /// The start comes first: the worker is kept, and the next report has the execution.
+    #[test]
+    fn a_start_keeps_its_worker_when_the_set_goes_on() {
+        let (node, instance) = (node(), Id([7; 16]));
+        node.asks(BTreeMap::from([(instance, 1)]));
+        assert!(!node.is_done(instance), "asked for, and not started yet");
+        assert!(node.starts(exec(1), instance, 1, None));
+        node.asks(BTreeMap::new());
+        assert!(!node.is_done(instance));
+        assert_eq!(node.states().iter().map(|e| e.id).collect::<Vec<_>>(), [exec(1)]);
+        node.unshow(exec(1));
+        assert!(node.is_done(instance));
     }
 
     #[test]

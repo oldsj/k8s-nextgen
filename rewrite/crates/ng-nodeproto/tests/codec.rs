@@ -177,6 +177,18 @@ fn an_empty_list_lets_no_one_in() {
     }
 }
 
+/// By generation, term and count in turn, whatever their digits; and one text for each.
+#[test]
+fn a_session_number_has_an_order_and_one_text() {
+    let read = |s: &str| s.parse::<v1::SessionNo>();
+    let rising = ["1.7.12", "1.7.100", "1.8.1", "1.10.1", "2.1.1"].map(|s| read(s).expect("a number"));
+    assert!(rising.is_sorted_by(|a, b| a < b), "{rising:?}");
+    assert_eq!(rising[0].to_string(), "1.7.12");
+    for bad in ["", "1.42", "1.7.12.1", "1.07.12", "1.+7.12", "1.7.-1", "1.7. 12"] {
+        assert!(read(bad).is_err(), "{bad:?}");
+    }
+}
+
 /// SplitMix64: numbers that are the same in every run.
 struct Numbers(u64);
 

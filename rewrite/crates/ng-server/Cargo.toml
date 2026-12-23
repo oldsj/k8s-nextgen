@@ -32,8 +32,9 @@ hyper-util = { workspace = true, features = ["service", "tokio"] }
 
 [dev-dependencies]
 # The test `answers` holds the API's types to what this program answers, and the test `core` the
-# seed's version to the applier's.
+# seed's version to the applier's and admission's limits to a message to a node.
 ng-apitypes.workspace = true
+ng-nodeproto.workspace = true
 ng-sqlstate.workspace = true
 serde.workspace = true
 serde_json.workspace = true

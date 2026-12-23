@@ -13,7 +13,7 @@
 #![forbid(unsafe_code)]
 
 use ng_model::{
-    Body, Budget, Change, Changes, Committed, EntryRow, FieldId, Hash, Id, Index, Obligation, Op, Page, Paged, Point, Proposal, RefRow,
+    Body, Budget, Change, Changes, Committed, EntryRow, FieldId, Gen, Hash, Id, Index, Obligation, Op, Page, Paged, Point, Proposal, RefRow,
     RequestRow, Row, State, Verdict,
 };
 use ng_storeapi::{ReadError, Reader, Store, StoreError};
@@ -93,7 +93,7 @@ impl Default for MemStore {
 
 impl MemStore {
     pub fn new() -> MemStore {
-        let inner = Inner { points: vec![Point { index: Index(0), change: Index(0), time: 0, running: 0, cluster_version: 0 }], ..Inner::default() };
+        let inner = Inner { points: vec![Point { generation: Gen(1), index: Index(0), change: Index(0), time: 0, running: 0, cluster_version: 0 }], ..Inner::default() };
         MemStore { inner: Arc::new(RwLock::new(inner)), start: Instant::now() }
     }
 
@@ -149,7 +149,7 @@ impl MemStore {
         }
         st.time = time;
         st.running = running;
-        let point = Point { index: Index(index), change: Index(st.change), time, running, cluster_version: st.cluster_version };
+        let point = Point { generation: Gen(1), index: Index(index), change: Index(st.change), time, running, cluster_version: st.cluster_version };
         st.points.push(point);
         Ok(Committed { index: Index(index), time, running, verdict, reply })
     }
@@ -458,6 +458,10 @@ impl Store for MemStore {
     fn now(&self) -> (i64, i64) {
         let st = self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         self.times(&st)
+    }
+
+    fn term(&self) -> Result<u64, StoreError> {
+        Ok(1)
     }
 }
 

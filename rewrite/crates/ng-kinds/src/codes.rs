@@ -1,6 +1,8 @@
 //! The diagnosis codes the type system gives. They keep the first build's numbering, which
 //! the conformance cases check.
 
+// Numbers given up for good. R0115, of a workload whose files a node's set could not carry: a set
+// has no size limit since ADR 0033.
 pub const REQUIRED: &str = "P0101"; // a required field is missing
 pub const TYPE: &str = "P0102"; // a value has the wrong type
 pub const UNKNOWN: &str = "P0103"; // the kind has no such field
@@ -17,7 +19,7 @@ pub const FIELD_TYPE: &str = "P0508"; // a field's type changed with no migratio
 pub const FIELD_REMOVED: &str = "P0509"; // a field removed
 pub const FIELD_REQUIRED: &str = "P0510"; // a new field that is required, so has no default
 pub const NARROWED: &str = "P0511"; // a release narrows a constraint, or makes a field required
-pub const KIND_SHAPE: &str = "P0512"; // a release changes a kind's class, converges or copied facts
+pub const KIND_SHAPE: &str = "P0512"; // a release changes a kind's class or converges, or its copied facts but to add a new field
 pub const KIND_REMOVED: &str = "P0513"; // a release drops a kind it made
 pub const DIAGNOSIS_GONE: &str = "P0514"; // a release drops a diagnosis or changes its facts
 pub const KIND_TAKEN: &str = "P0515"; // a release's new kind has the name of one a tenant declared

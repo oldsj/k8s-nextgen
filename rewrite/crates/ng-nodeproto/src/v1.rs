@@ -12,11 +12,12 @@ use crate::bounded::{AtMost, AuthorityPin, Bytes, Detail, Host, Name, Prefix, Se
 use crate::frame::{FrameError, MAX_FRAME, MAX_UNPROVEN, frames};
 use crate::wire;
 use crate::wire::{Definitions, Wire};
-use ng_model::{Gen, Hash, Id, Index};
+use ng_model::{Gen, Hash, Id};
 use std::collections::BTreeMap;
 use std::fmt;
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::num::{NonZeroU16, NonZeroU32};
+use std::str::FromStr;
 
 /// What a hello of this version says in `protocol`.
 pub const PROTOCOL: u16 = 1;
@@ -95,6 +96,7 @@ wire! {
         pub kernel: String,
         pub runtime: String,
         pub classes: Vec<Isolation>,
+        pub delivers: Vec<Delivers>,
         pub cpus: NonZeroU32,
         pub memory: Memory,
         /// The volume group. None: the node keeps no volume.
@@ -140,6 +142,24 @@ wire! {
 }
 
 wire! {
+    /// Something an instance may ask for that a node can give it. A workload goes only to a node
+    /// that delivers all it asks for, so a node is never sent what its release would act on
+    /// wrongly.
+    #[derive(Copy, PartialEq, Eq, PartialOrd, Ord)]
+    pub enum Delivers {
+        /// Folders in memory that the instance's user may write to.
+        Scratch,
+        Files,
+        Secrets,
+        Volumes,
+        Calls,
+        Outside,
+        /// A port that the application answers on IPv4 alone, reached from other instances.
+        Ipv4Relay,
+    }
+}
+
+wire! {
     /// The control plane's first frame.
     pub enum Opening {
         Welcome(Welcome),
@@ -161,18 +181,34 @@ wire! {
 }
 
 wire! {
-    /// A session: the recovery generation, then the log index of the decision that opened it, so
-    /// the store orders sessions whoever leads.
+    /// A session, ordered by these three in turn: the store's recovery generation, the term of
+    /// the member that opened it, and how many that member had opened. No two members lead in one
+    /// term, nor one member in two of its processes, so a number sorts after every earlier one
+    /// and nothing is written for it. Its text is `1.7.12`.
     #[derive(Copy, PartialEq, Eq, PartialOrd, Ord)]
     pub struct SessionNo {
         pub generation: Gen,
-        pub opened: Index,
+        pub term: u64,
+        pub count: u64,
     }
 }
 
 impl fmt::Display for SessionNo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}.{}", self.generation.0, self.opened.0)
+        write!(f, "{}.{}.{}", self.generation.0, self.term, self.count)
+    }
+}
+
+impl FromStr for SessionNo {
+    type Err = &'static str;
+    fn from_str(s: &str) -> Result<SessionNo, &'static str> {
+        let read = || {
+            let mut parts = s.split('.');
+            let no = SessionNo { generation: Gen(parts.next()?.parse().ok()?), term: parts.next()?.parse().ok()?, count: parts.next()?.parse().ok()? };
+            // One text for each number.
+            (no.to_string() == s).then_some(no)
+        };
+        read().ok_or("a session is GENERATION.TERM.COUNT")
     }
 }
 
@@ -481,6 +517,7 @@ wire! {
 // ---- To the node. ----
 
 wire! {
+    #[expect(clippy::large_enum_variant, reason = "one is held at a time, and a set is mostly instances")]
     pub enum ToNode {
         /// Opens a change of the set to `version`. `from` is the version it changes, or null for
         /// a whole set, as a session's first is. A node at another version than `from` closes the
@@ -514,6 +551,7 @@ wire! {
 wire! {
     /// One thing a node should have. What there is more of as the cluster grows is an item each,
     /// so that every item fits a frame.
+    #[expect(clippy::large_enum_variant, reason = "one is held at a time, and a set is mostly instances")]
     pub enum Item {
         Instance(Instance),
         Volume(Volume),
@@ -523,6 +561,7 @@ wire! {
         Certificate(Certificate),
         SignIn(SignIn),
         LiveSignIn(LiveSignIn),
+        Call(Call),
     }
 }
 
@@ -540,6 +579,8 @@ wire! {
         /// The sign-in of the gateway with this identity.
         SignIn(Id),
         LiveSignIn(Id),
+        /// What one instance may reach of one workload.
+        Call { caller: Id, callee: Id },
     }
 }
 
@@ -554,6 +595,7 @@ impl Item {
             Item::Certificate(c) => ItemId::Certificate(c.id),
             Item::SignIn(s) => ItemId::SignIn(s.gateway),
             Item::LiveSignIn(l) => ItemId::LiveSignIn(l.id),
+            Item::Call(c) => ItemId::Call { caller: c.caller, callee: c.callee },
         }
     }
 
@@ -572,9 +614,11 @@ pub fn set_transcript(items: &BTreeMap<ItemId, Hash>) -> Result<Vec<u8>, FrameEr
 }
 
 wire! {
-    /// One instance at one generation.
+    /// One instance at one generation. A change of anything in it but `stop_grace_ms` and
+    /// `outside`, which hold at once, comes with another generation.
     pub struct Instance {
         pub id: Id,
+        pub workload: Id,
         pub generation: u64,
         pub image: Image,
         /// Empty: the image's own.
@@ -583,8 +627,17 @@ wire! {
         pub env: Vec<Variable>,
         /// None: the image's own.
         pub user: Option<User>,
-        pub ports: Vec<NonZeroU16>,
+        pub ports: Vec<Port>,
         pub memory: u64,
+        /// The most its root may hold over the image's files.
+        pub root_bytes: u64,
+        /// Folders in memory, empty at each start, of the user it starts as. Each path is
+        /// absolute.
+        pub scratch: Vec<String>,
+        pub mounts: Vec<MountAt>,
+        pub files: Vec<FileAt>,
+        pub secrets: Vec<SecretAt>,
+        pub outside: Vec<Outside>,
         pub address: Ipv6Addr,
         pub isolation: Isolation,
         pub lifecycle: Lifecycle,
@@ -624,6 +677,109 @@ wire! {
     pub struct User {
         pub uid: UpTo<MAX_USER>,
         pub gid: UpTo<MAX_USER>,
+    }
+}
+
+wire! {
+    /// A port the instance answers on.
+    #[derive(Copy, PartialEq, Eq)]
+    pub struct Port {
+        pub port: NonZeroU16,
+        /// The application answers on IPv4 alone, so the node passes connections on to it there.
+        pub ipv4: bool,
+    }
+}
+
+wire! {
+    /// Where a volume is inside an instance. The volume is an item of its own.
+    #[derive(PartialEq, Eq)]
+    pub struct MountAt {
+        pub volume: Id,
+        pub path: String,
+    }
+}
+
+wire! {
+    /// A declared file. Its content is asked for with `BulkAsk::File`.
+    #[derive(PartialEq, Eq)]
+    pub struct FileAt {
+        pub path: String,
+        pub mode: UpTo<0o777>,
+        /// None: the user the instance starts as.
+        pub owner: Option<UpTo<MAX_USER>>,
+        pub sha256: Hash,
+        pub bytes: u32,
+    }
+}
+
+wire! {
+    /// A secret an instance reads. Its value is in the item `SecretVersion`.
+    #[derive(PartialEq, Eq)]
+    pub struct SecretAt {
+        pub secret: Id,
+        pub version: u64,
+        /// None: the whole secret, a folder with a file for each field.
+        pub field: Option<String>,
+        pub to: SecretTo,
+    }
+}
+
+wire! {
+    #[derive(PartialEq, Eq)]
+    pub enum SecretTo {
+        File {
+            path: String,
+            mode: UpTo<0o777>,
+            /// None: the user the instance starts as.
+            owner: Option<UpTo<MAX_USER>>,
+        },
+        /// An environment variable of this name.
+        Variable(String),
+    }
+}
+
+wire! {
+    /// Something outside the cluster that an instance may reach, on one TCP port.
+    #[derive(PartialEq, Eq)]
+    pub struct Outside {
+        pub to: Reach,
+        pub port: NonZeroU16,
+    }
+}
+
+wire! {
+    #[derive(PartialEq, Eq)]
+    pub enum Reach {
+        /// The addresses this name has when the instance looks it up.
+        Name(Host),
+        /// The addresses that share the first `length` bits.
+        Ipv4 { address: Ipv4Addr, length: UpTo<32> },
+        /// Every public address.
+        Internet,
+    }
+}
+
+wire! {
+    /// What one instance on this node may reach of one workload. An item for each such pair,
+    /// since the callers of a workload grow with the cluster. A change of it restarts nothing.
+    pub struct Call {
+        /// The instance.
+        pub caller: Id,
+        /// The workload.
+        pub callee: Id,
+        /// What the caller knows the workload by.
+        pub name: Host,
+        pub ports: Vec<NonZeroU16>,
+        /// None: it is placed nowhere now.
+        pub at: Vec<Callee>,
+    }
+}
+
+wire! {
+    #[derive(Copy, PartialEq, Eq)]
+    pub struct Callee {
+        pub instance: Id,
+        pub address: Ipv6Addr,
     }
 }
 

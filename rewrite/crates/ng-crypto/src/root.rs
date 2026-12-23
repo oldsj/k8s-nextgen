@@ -12,6 +12,7 @@ pub struct RootKey([u8; 32]);
 pub(crate) enum Purpose {
     ClusterAuthority,
     JoinFiles,
+    Secrets,
 }
 
 impl RootKey {
@@ -37,6 +38,7 @@ impl RootKey {
         let label: &[u8] = match purpose {
             Purpose::ClusterAuthority => b"nextgen cluster authority, ECDSA P-384, 1",
             Purpose::JoinFiles => b"nextgen join files, HMAC-SHA-384, 1",
+            Purpose::Secrets => b"nextgen secrets, AES-256-GCM, 1",
         };
         let mut out = [0; 48];
         hkdf::Salt::none(hkdf::HKDF_SHA384)
@@ -77,6 +79,15 @@ impl JoinKey {
         let key = self.mac(node, *until);
         let ours = crate::hmac_sha384(&key, &key[..24]);
         (mac.len() == 24 && crate::hmac_sha384_holds(&key, mac, &ours)).then(|| i64::from_be_bytes(*until))
+    }
+}
+
+/// What the values of secrets are sealed under. Sealing comes with `ng-secrets`.
+pub struct SealKey(#[expect(dead_code, reason = "sealing is not built")] [u8; 48]);
+
+impl SealKey {
+    pub fn new(root: &RootKey) -> Result<SealKey, CryptoError> {
+        root.derive(&Purpose::Secrets).map(SealKey)
     }
 }
 

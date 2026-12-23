@@ -264,6 +264,8 @@ impl Link {
 
     /// Tells every worker what the set has for its instance, and starts those of new ones.
     fn act(&mut self, set: Set) {
+        let wanted = set.values().filter_map(|item| if let Item::Instance(i) = item { Some((i.id, i.generation)) } else { None });
+        self.node.asks(wanted.collect());
         for item in set.values() {
             match item {
                 Item::Instance(i) => {
@@ -281,7 +283,7 @@ impl Link {
                     self.workers[&i.id].tell(Order::Want(Some(Arc::new(i.clone()))));
                 }
                 // The slices that build them bring their workers.
-                Item::Volume(_) | Item::SecretVersion(_) | Item::Gateway(_) | Item::Route(_) | Item::Certificate(_) | Item::SignIn(_) | Item::LiveSignIn(_) => {}
+                Item::Call(_) | Item::Volume(_) | Item::SecretVersion(_) | Item::Gateway(_) | Item::Route(_) | Item::Certificate(_) | Item::SignIn(_) | Item::LiveSignIn(_) => {}
             }
         }
         for (id, worker) in &self.workers {
@@ -301,9 +303,12 @@ impl Link {
                 w.tell(Order::Forget(exec));
             }
         }
-        let Some(set) = set else { return };
-        let idle: Vec<Id> = self.workers.keys().filter(|id| !set.contains_key(&ItemId::Instance(**id)) && !self.node.has_any(**id)).copied().collect();
-        for id in idle {
+        // Until a set has come, what was taken back goes on.
+        if set.is_none() {
+            return;
+        }
+        let done: Vec<Id> = self.workers.keys().filter(|id| self.node.is_done(**id)).copied().collect();
+        for id in done {
             if let Some(w) = self.workers.remove(&id) {
                 w.end();
             }

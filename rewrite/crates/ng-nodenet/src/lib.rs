@@ -76,6 +76,9 @@ pub struct NetState {
 }
 
 const NAMESPACES: &str = "/run/netns";
+/// How often [`apply`] tries, and how long it waits between.
+const PASSES: u32 = 5;
+const BETWEEN: std::time::Duration = std::time::Duration::from_millis(50);
 const LINKS: &str = "/sys/class/net";
 /// The link that holds the node's address. It is there while an instance is.
 const NODE_LINK: &str = "nextgen0";
@@ -185,6 +188,18 @@ fn make(a: &Attached, prefix: Prefix) -> Result<(), Fault> {
 }
 
 pub fn apply(want: &NetPlan) -> Result<NetState, Fault> {
+    // A tool that an agent killed a moment ago had started goes on without it, and may take away
+    // or make what this pass has just listed. Each pass begins with what is there, so it looks again.
+    for _ in 1..PASSES {
+        match pass(want) {
+            Err(Fault { reason: Reason::Tool { .. }, .. }) => std::thread::sleep(BETWEEN),
+            done => return done,
+        }
+    }
+    pass(want)
+}
+
+fn pass(want: &NetPlan) -> Result<NetState, Fault> {
     let links = names(LINKS, "ngv")?;
     let spaces = names(NAMESPACES, "ng-")?;
     // Whole ones that are wanted stay as they are.

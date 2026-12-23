@@ -1,0 +1,213 @@
+//! Where `pull` may connect. An image's reference is written by a tenant, and the registry it names
+//! answers with addresses of its own choosing, from a program that stands inside the home's network.
+//!
+//! - Only `https`, for every request. A registry with no certificate cannot be used.
+//! - Never this machine itself, nor a link-local address, where clouds keep a machine's own secrets.
+//! - A registry on a public address may not send us on to a private one. One on a private address
+//!   may send us anywhere else.
+//! - At most [`limits::REDIRECTS`] redirects. The login and the token go to the registry's own
+//!   scheme, name and port and are left out from the first step away from it, for good.
+
+use crate::limits;
+use reqwest::Url;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::{Arc, OnceLock};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Zone {
+    Private,
+    Public,
+}
+
+/// `None` is where nothing may be fetched from.
+fn zone(ip: IpAddr) -> Option<Zone> {
+    let v4 = |ip: Ipv4Addr| {
+        let [a, b, ..] = ip.octets();
+        match ip {
+            _ if ip.is_loopback()
+                || ip.is_link_local()
+                || ip.is_multicast()
+                || a == 0
+                || a >= 240 =>
+            {
+                None
+            }
+            // The second is what a provider puts between itself and its customers.
+            _ if ip.is_private() || (a == 100 && b & 0xc0 == 64) => Some(Zone::Private),
+            _ => Some(Zone::Public),
+        }
+    };
+    match ip {
+        IpAddr::V4(ip) => v4(ip),
+        IpAddr::V6(ip) => match ip.segments() {
+            // Two ways to write an IPv4 address: mapped, and through a translator.
+            [0, 0, 0, 0, 0, 0xffff, ..] | [0x64, 0xff9b, 0, 0, 0, 0, ..] => {
+                v4(Ipv4Addr::from_bits((ip.to_bits() & 0xffff_ffff) as u32))
+            }
+            [0, 0, 0, 0, 0, 0, ..] => None,
+            _ if ip.is_unicast_link_local() || ip.is_multicast() => None,
+            _ if ip.is_unique_local() || ip.segments()[0] & 0xffc0 == 0xfec0 => Some(Zone::Private),
+            _ => Some(Zone::Public),
+        },
+    }
+}
+
+/// The rule on addresses, for one pull. The first name looked up is the registry's, and sets it.
+#[derive(Clone, Default)]
+pub struct Reach(Arc<OnceLock<Zone>>);
+
+impl Reach {
+    fn allowed(&self, found: impl Iterator<Item = IpAddr>) -> Vec<SocketAddr> {
+        let found: Vec<(Zone, IpAddr)> = found.filter_map(|ip| Some((zone(ip)?, ip))).collect();
+        let Some(lowest) = found.iter().map(|(zone, _)| *zone).min() else {
+            return Vec::new();
+        };
+        let floor = *self.0.get_or_init(|| lowest);
+        // The client puts the port in.
+        found
+            .into_iter()
+            .filter(|(zone, _)| *zone >= floor)
+            .map(|(_, ip)| SocketAddr::new(ip, 0))
+            .collect()
+    }
+
+    /// Whether a request may be sent there. A name is checked when it is looked up; an address
+    /// written in place of one is not looked up, so it is checked here.
+    pub fn allows(&self, url: &Url) -> bool {
+        let host = url.host_str().unwrap_or_default();
+        let literal: Option<IpAddr> = host.trim_matches(['[', ']']).parse().ok();
+        url.scheme() == "https"
+            && literal.is_none_or(|ip| !self.allowed([ip].into_iter()).is_empty())
+    }
+}
+
+impl Resolve for Reach {
+    fn resolve(&self, name: Name) -> Resolving {
+        let reach = self.clone();
+        Box::pin(async move {
+            let found = tokio::net::lookup_host((name.as_str(), 0)).await?;
+            let allowed = reach.allowed(found.map(|a| a.ip()));
+            if allowed.is_empty() {
+                return Err("its address is one that nothing may be fetched from here".into());
+            }
+            Ok(Box::new(allowed.into_iter()) as Addrs)
+        })
+    }
+}
+
+/// Where a redirect leads, or why it is not followed.
+pub fn next(reach: &Reach, from: &Url, to: Option<&str>, step: usize) -> Result<Url, String> {
+    let host = from.host_str().unwrap_or_default();
+    let to = to
+        .and_then(|to| from.join(to).ok())
+        .ok_or_else(|| format!("{host} redirects to nowhere"))?;
+    if step > limits::REDIRECTS {
+        return Err(format!(
+            "{host} redirects once more, after {}",
+            limits::REDIRECTS
+        ));
+    }
+    if !reach.allows(&to) {
+        // Its path and query may hold a key to what is there, so only the host is said.
+        let there = to.host_str().unwrap_or_default();
+        return Err(format!(
+            "{host} redirects to {}://{there}, where nothing may be fetched from",
+            to.scheme()
+        ));
+    }
+    Ok(to)
+}
+
+/// Whether two URLs are one place, which may be sent the same login.
+pub fn same_place(a: &Url, b: &Url) -> bool {
+    (a.scheme(), a.host_str(), a.port_or_known_default())
+        == (b.scheme(), b.host_str(), b.port_or_known_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ips(all: &[&str]) -> Vec<IpAddr> {
+        all.iter().map(|ip| ip.parse().unwrap()).collect()
+    }
+
+    #[test]
+    fn no_way_to_this_machine_or_its_link() {
+        for ip in [
+            "127.0.0.1",
+            "127.9.9.9",
+            "0.0.0.0",
+            "169.254.169.254",
+            "224.0.0.1",
+            "255.255.255.255",
+            "::1",
+            "::",
+            "fe80::1",
+            "ff02::1",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "64:ff9b::7f00:1",
+            "::7f00:1",
+        ] {
+            assert_eq!(zone(ip.parse().unwrap()), None, "{ip}");
+        }
+    }
+
+    #[test]
+    fn a_public_registry_does_not_lead_inside() {
+        let reach = Reach::default();
+        assert_eq!(reach.allowed(ips(&["1.1.1.1"]).into_iter()).len(), 1);
+        for ip in [
+            "10.0.0.1",
+            "172.31.1.1",
+            "172.16.0.1",
+            "100.64.0.1",
+            "fd00::1",
+            "::ffff:10.0.0.1",
+            "127.0.0.1",
+        ] {
+            assert!(reach.allowed(ips(&[ip]).into_iter()).is_empty(), "{ip}");
+        }
+        // A name with both keeps the public one.
+        assert_eq!(
+            reach
+                .allowed(ips(&["10.0.0.1", "8.8.8.8"]).into_iter())
+                .len(),
+            1
+        );
+        for (url, may) in [
+            ("https://10.0.0.1/x", false),
+            ("https://[::1]/x", false),
+            ("https://8.8.8.8/x", true),
+            ("http://8.8.8.8/x", false),
+            ("https://a.name/x", true),
+        ] {
+            assert_eq!(reach.allows(&Url::parse(url).unwrap()), may, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_private_registry_may_lead_out() {
+        let reach = Reach::default();
+        for ip in ["172.31.1.1", "10.0.0.1", "8.8.8.8"] {
+            assert_eq!(reach.allowed(ips(&[ip]).into_iter()).len(), 1, "{ip}");
+        }
+        assert!(reach.allowed(ips(&["127.0.0.1"]).into_iter()).is_empty());
+    }
+
+    #[test]
+    fn redirects_end() {
+        let (reach, from) = (
+            Reach::default(),
+            Url::parse("https://registry.test/v2/").unwrap(),
+        );
+        assert!(next(&reach, &from, Some("/elsewhere"), limits::REDIRECTS).is_ok());
+        assert!(next(&reach, &from, Some("/elsewhere"), limits::REDIRECTS + 1).is_err());
+        assert!(next(&reach, &from, Some("http://registry.test/"), 1).is_err());
+        assert!(next(&reach, &from, None, 1).is_err());
+        let said = next(&reach, &from, Some("https://127.0.0.1/x?key=secret"), 1).unwrap_err();
+        assert!(!said.contains("secret"), "{said}");
+    }
+}

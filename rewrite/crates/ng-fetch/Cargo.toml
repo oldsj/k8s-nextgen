@@ -7,8 +7,24 @@ publish.workspace = true
 [lints]
 workspace = true
 
-# checks/deps.sh holds the edges between workspace crates and the bans on external ones.
+# checks/deps.sh holds the edges between workspace crates and the bans on external ones. This
+# program runs with no privilege, so its tree may be long: nothing here is linked by the agent.
 [dependencies]
 ng-model.workspace = true
 ng-nodeproto.workspace = true
+# SHA-256 only.
 ng-crypto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rustix = { workspace = true, features = ["fs", "process", "thread"] }
+flate2.workspace = true
+ruzstd.workspace = true
+# `pull` only.
+oci-client = { workspace = true, features = ["rustls-tls"] }
+reqwest.workspace = true
+tower.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+# Reads the merged stream in a test: another reader than ours.
+tar.workspace = true

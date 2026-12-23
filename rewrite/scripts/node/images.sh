@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# PLAN.md's slice B2 from outside: `ng-fetch` makes one EROFS file of an image, every byte checked
+# against the declared digest, and hostile input ends in a Reason and touches nothing else.
+#
+# Usage: sudo NG_FETCH=path/to/ng-fetch scripts/node/images.sh   (no arguments)
+#   MKFS_EROFS   the mkfs.erofs to use (the one in $PATH); 1.7.1 fails here, see below
+#   CACHE   a folder to keep the public images in between runs (about 4 GB; removed if not given)
+#   PARTS   some of "hostile odd random lies public" (all)
+#   RANDOM_IMAGES   how many random images (300)
+#
+# With mkfs.erofs 1.7.1, which Ubuntu 24.04 has, every file's time is wrong by up to four seconds:
+# it writes bytes it never set as the nanoseconds. 1.9.4 passes. So the comparison of times fails
+# there, as it should: Python takes a cached module whose source's time differs for out of date.
+#
+# Needs mkfs.erofs, skopeo, umoci, zstd, openssl, systemd and python3. It runs as root for the loop
+# mounts and the reference; `ng-fetch` runs as a user of its own that this makes and removes. The
+# registry it is given is one of ours, on this machine's own address, with a certificate of ours.
+#
+#   1. hostile layers and documents, made here: each ends in the Reason expected;
+#   2. what the format allows and few images have, and random images: equal to umoci's, entry by entry;
+#   3. a registry that lies about each blob, and a folder changed between `pull` and `build`;
+#   4. a password: where it goes, and that no answer and no log has it; redirects;
+#   5. twenty public images (images/public.txt) by tag and by digest, in gzip and zstd, equal to umoci's;
+#   6. no file and no process of its user is left anywhere but in its folder.
+#
+# Ends IMAGES PASS or IMAGES FAIL. The one break: `fault::compare` in ng-fetch made to agree.
+set -u
+die() {
+	echo "images.sh: $*" >&2
+	echo "IMAGES FAIL"
+	exit 1
+}
+[ "$#" -eq 0 ] || die "unknown argument: $1 (it takes none)"
+[ "$(id -u)" -eq 0 ] || die "needs root"
+[ -n "${NG_FETCH:-}" ] && [ -x "$NG_FETCH" ] || die "NG_FETCH must name the built ng-fetch"
+for tool in mkfs.erofs skopeo umoci zstd openssl systemd-run python3 setpriv; do
+	command -v "$tool" >/dev/null || die "$tool is needed"
+done
+HERE=$(cd "$(dirname "$0")" && pwd)
+
+# In /var/tmp and not in $TMPDIR: another user must reach it, and it holds gigabytes.
+WORK=$(mktemp -d /var/tmp/ngimages.XXXXXX) || die "no folder to work in"
+FETCH_USER="ngimg${WORK##*.}"
+FETCH_USER=$(printf '%s' "$FETCH_USER" | tr '[:upper:]' '[:lower:]')
+cleanup() {
+	mountpoint -q "$WORK/mount" && umount "$WORK/mount"
+	id "$FETCH_USER" >/dev/null 2>&1 && userdel "$FETCH_USER"
+	rm -rf "$WORK"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+chmod 711 "$WORK"
+mkdir "$WORK/folders" "$WORK/tls" "$WORK/tools"
+useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$FETCH_USER" || die "useradd"
+install -m 755 "$NG_FETCH" "$WORK/ng-fetch" || die "copying ng-fetch"
+install -m 755 "$(command -v "${MKFS_EROFS:-mkfs.erofs}")" "$WORK/tools/mkfs.erofs" || die "copying mkfs.erofs"
+echo "      $("$WORK/tools/mkfs.erofs" -V 2>&1 | head -1)"
+export TOOLS="$WORK/tools:/usr/sbin:/usr/bin:/sbin:/bin"
+
+ADDRESS=$(ip -4 route get 192.0.2.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+[ -n "$ADDRESS" ] || die "this machine has no address of its own"
+printf '127.0.0.1 localhost loop.test\n%s registry.test blobs.test stranger.test\n' "$ADDRESS" >"$WORK/hosts"
+(
+	cd "$WORK/tls" &&
+		openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -keyout ca.key -out ours.pem \
+			-subj "/CN=images.sh" -addext basicConstraints=critical,CA:TRUE &&
+		openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout key.pem -out request.pem -subj "/CN=registry.test" &&
+		printf 'subjectAltName=DNS:registry.test,DNS:blobs.test,DNS:loop.test,IP:127.0.0.1\n' >names &&
+		openssl x509 -req -in request.pem -CA ours.pem -CAkey ca.key -CAcreateserial -days 2 -extfile names -out cert.pem &&
+		# The real registries' authorities as well, for the images that come from their own.
+		cat ours.pem /etc/ssl/certs/ca-certificates.crt >ca.pem && chmod 644 ca.pem
+) >"$WORK/tls/log" 2>&1 || die "making a certificate: $(tail -3 "$WORK/tls/log")"
+
+export WORK FETCH_USER ADDRESS NG_FETCH="$WORK/ng-fetch" CACHE="${CACHE:-$WORK/cache}" PORT="${PORT:-25443}"
+export RANDOM_IMAGES="${RANDOM_IMAGES:-300}"
+if python3 -I -B "$HERE/images/images.py"; then
+	echo "IMAGES PASS"
+else
+	echo "IMAGES FAIL"
+	exit 1
+fi

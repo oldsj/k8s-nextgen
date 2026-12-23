@@ -11,7 +11,7 @@
 # It needs python3, a static busybox, mkfs.erofs, mkfs.ext4, nft and ip, a machine that is no node, and
 # 1 GiB of free disk, on which it makes the node's own. It removes all it made.
 #
-#   1. the limits are in the cgroup's own files before the application runs;
+#   1. the limits are in the cgroup's own files before the application runs, which sees its own;
 #   2. memory: an application that takes more ends, whole, and its end says why and shows the peak;
 #   3. processes: one that starts them without end gets no more than its number;
 #   4. the disk: a write past the limit fails and the application goes on; a taken gVisor process that

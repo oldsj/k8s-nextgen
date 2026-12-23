@@ -34,7 +34,7 @@ def quiet(ngd, seconds=1.0):
 def run():
     # No audit within the run: it asks about every object, whatever changed.
     ngd = Ngd("--audit-every", "3600")
-    nodes = [Machine(ngd, f"n{n}", 7, every=3600) for n in range(5)]
+    nodes = [Machine(ngd, f"n{n}", 11, every=3600) for n in range(5)]
     page = lambda n, *command: workload(f"w{n}", memory="32Mi", command=list(command))
     runs = lambda: sum(len(n.runs) for n in nodes)
     before, began = quiet(ngd), time.monotonic()

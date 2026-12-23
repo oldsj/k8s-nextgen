@@ -171,7 +171,7 @@ def run():
     check("it is counted", row()["failures"] == 1 and "lost" in row()["last_end"], row())
     one.send(end(page, fresh(), 6, "Lost"))
     soon("the second loss", lambda: row()["state"] == "backoff")
-    check("it waits as a failure does", row()["failures"] == 2 and row()["backoff_ms"] == 10_000, row())
+    check("it waits as a failure does", row()["failures"] == 2 and 10_000 <= row()["backoff_ms"] <= 12_500, row())
     print("10. an end is stored whatever is asked next, and a second loss in a row waits")
 
     # Everything the node was sent so far is read, so what follows is news.

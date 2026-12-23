@@ -242,6 +242,7 @@ pub fn items() -> Vec<Item> {
             user,
             ports: vec![Port { port: port(8080), ipv4: false }],
             memory: 256 << 20,
+            limit: 320 << 20,
             root_bytes: 256 << 20,
             scratch: Vec::new(),
             mounts: Vec::new(),

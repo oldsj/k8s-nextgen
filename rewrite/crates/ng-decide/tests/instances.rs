@@ -6,6 +6,8 @@ use ng_decide::instances::*;
 use ng_decide::times::Times;
 
 const GIB: i64 = 1 << 30;
+/// What a node is charged for an instance that declares 1 GiB.
+const CHARGE: i64 = GIB + (72 << 20);
 
 fn facts(command: &str) -> Vec<(String, Fact)> {
     vec![("command".into(), Fact::Json(command.into())), ("image".into(), Fact::Json("page".into()))]
@@ -38,6 +40,7 @@ fn runs() -> View {
         memory: GIB,
         volumes: Vec::new(),
         instance: Some(Instance {
+            id: [0; 16],
             node: "one".into(),
             generation: 3,
             phase: Phase::Placed,
@@ -47,7 +50,7 @@ fn runs() -> View {
             job: false,
         }),
         // It is charged for the generation that runs.
-        nodes: vec![Node { state: NodeState::Heard(Some(seen())), charged: GIB + PER_INSTANCE, ..node("one", GIB) }],
+        nodes: vec![Node { state: NodeState::Heard(Some(seen())), charged: CHARGE, ..node("one", GIB) }],
     }
 }
 
@@ -130,10 +133,10 @@ fn nothing_is_decided_for_a_node_that_is_not_heard() {
     first.instance = None;
     for state in [NodeState::NotYet, NodeState::Silent] {
         first.nodes = vec![Node { state, ..node("one", 9 * GIB) }];
-        assert_eq!(wait(&first, 0).0, [room(GIB + PER_INSTANCE), waits_for("one")]);
+        assert_eq!(wait(&first, 0).0, [room(CHARGE), waits_for("one")]);
     }
     first.nodes = Vec::new();
-    assert_eq!(wait(&first, 0).0, [room(GIB + PER_INSTANCE)]);
+    assert_eq!(wait(&first, 0).0, [room(CHARGE)]);
     quiet(&change(|v, i, _| (v.live, i.node) = (false, "removed".into())));
 }
 
@@ -141,13 +144,13 @@ fn nothing_is_decided_for_a_node_that_is_not_heard() {
 fn a_first_placement_goes_where_there_is_room() {
     let mut v = runs();
     v.instance = None;
-    let waits = [room(GIB + PER_INSTANCE), waits_for("one")];
+    let waits = [room(CHARGE), waits_for("one")];
     v.nodes = vec![node("one", GIB), node("three", 4 * GIB), node("two", 4 * GIB)];
     // The room of node one is the memory asked, without what each instance costs beside it.
     assert_eq!(act(&v, 0), Act::Place { node: "three".into() });
     v.nodes = vec![node("one", GIB)];
     assert_eq!(wait(&v, 0).0, waits);
-    v.nodes = vec![node("one", GIB + PER_INSTANCE)];
+    v.nodes = vec![node("one", CHARGE)];
     assert_eq!(act(&v, 0), Act::Place { node: "one".into() });
     v.nodes[0].runs_class = false;
     assert_eq!(wait(&v, 0).0, waits);
@@ -176,6 +179,22 @@ fn an_end_is_one_backoff_and_then_one_generation() {
     assert_eq!(act(&waits, 10_100), Act::Next { reason: Reason::Failure, failures: 2 });
     let many = change(|_, i, s| (i.failures, ()) = (i64::MAX, ends(s, Exit::Signal(9))));
     assert_eq!(act(&many, 0), Act::Backoff { failures: i64::MAX, wait_ms: 300_000, due_ms: 300_000 });
+}
+
+/// Up to a quarter longer, by the instance alone, after the longest wait too. The agent's copy is
+/// held to the same figures (`ng-agent`'s worker).
+#[test]
+fn a_wait_is_spread_by_the_instance() {
+    let id = |a, b| [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, a, b];
+    let waits = |a, b, before| {
+        let v = change(|_, i, s| (i.id, i.failures, ()) = (id(a, b), before, ends(s, Exit::Code(1))));
+        let Act::Backoff { wait_ms, due_ms, .. } = act(&v, 100) else { panic!("no wait") };
+        assert_eq!(due_ms, 100 + wait_ms);
+        wait_ms
+    };
+    assert_eq!([waits(0, 0, 0), waits(0x80, 0, 0), waits(0x12, 0x34, 6), waits(0xff, 0xff, 6)], [5_000, 5_625, 305_333, 375_000]);
+    let lost = change(|_, i, s| (i.id, ()) = (id(0xff, 0xff), ends(s, Exit::Lost)));
+    assert_eq!(act(&lost, 5), Act::Backoff { failures: 1, wait_ms: 0, due_ms: 5 });
 }
 
 /// Its node tells it until it is, and keeps its record as long.
@@ -259,7 +278,7 @@ fn a_hold_stops_it_and_its_lift_starts_it_again() {
     // It has no room while it is held, and none is kept for it.
     let mut full = stopped(false, Phase::Held, false);
     (full.nodes[0].free, full.nodes[0].charged) = (GIB, 0);
-    assert_eq!(wait(&full, 0).0, [room(GIB + PER_INSTANCE), waits_for("one")]);
+    assert_eq!(wait(&full, 0).0, [room(CHARGE), waits_for("one")]);
     quiet(&change(|v, i, _| (v.held, i.job, i.phase) = (true, true, Phase::Done)));
     let mut first = runs();
     (first.held, first.instance) = (true, None);
@@ -278,18 +297,18 @@ fn a_volume_keeps_what_mounts_it_on_its_node() {
     // The node with the most memory has no room for the volume.
     assert_eq!(act(&v, 0), Act::Place { node: "two".into() });
     v.volumes.push(volume("more", None));
-    let need = Need { memory: GIB + PER_INSTANCE, volumes: 4 * GIB };
+    let need = Need { memory: CHARGE, volumes: 4 * GIB };
     assert_eq!(wait(&v, 0).0, [Until::Room(need), waits_for("one"), waits_for("two")]);
     // One that is there needs no more room, and nothing else runs it.
     v.volumes = vec![volume("data", Some("one"))];
     assert_eq!(act(&v, 0), Act::Place { node: "one".into() });
     v.nodes[0].state = NodeState::Silent;
-    assert_eq!(wait(&v, 0).0, [room(GIB + PER_INSTANCE), waits_for("one")]);
+    assert_eq!(wait(&v, 0).0, [room(CHARGE), waits_for("one")]);
     // What ran for one that is deleted has it still.
     v.volumes[0].in_use = true;
     assert_eq!(wait(&v, 0).0, [waits_for("one")]);
     v.volumes = vec![volume("data", Some("gone"))];
-    assert_eq!(wait(&v, 0).0, [room(GIB + PER_INSTANCE)]);
+    assert_eq!(wait(&v, 0).0, [room(CHARGE)]);
     v.volumes = vec![volume("data", Some("one")), volume("more", Some("two"))];
     quiet(&v);
     // One that runs, and is to mount a volume of another node, leaves its own.
@@ -311,6 +330,12 @@ fn an_end_is_settled_when_the_store_counts_it_or_never_will() {
     assert!(end_is_settled(row(false, 3, ""), 3, "x"));
     assert!(end_is_settled(Some(EndHolder { on_this_node: true, asked: false, generation: 3, counted: "" }), 3, "x"));
     assert!(end_is_settled(None, 3, "x"));
+}
+
+#[test]
+fn an_instance_is_given_what_it_declares_and_its_sandbox_beside_it() {
+    assert_eq!(sizes(32 << 20), Sizes { limit: 96 << 20, charge: 104 << 20 });
+    assert_eq!(sizes(GIB).charge, CHARGE);
 }
 
 #[test]

@@ -10,6 +10,8 @@ from private import NAME, Private, holds  # noqa: E402
 RUNSC = os.environ.get("RUNSC", "/usr/local/bin/runsc")
 KIB = 1 << 10
 EVERYONE = 0o444
+# So many that declare the least are started together.
+AT_ONCE = 23
 
 
 def used(execution=None):
@@ -87,27 +89,20 @@ def main():
     total = int(re.search(r"MemTotal:\s+(\d+)", read("/proc/meminfo"))[1]) * KIB
     offered = total - 640 * MB
     ok.is_so(f"the memory for secrets is {size // MB} MiB of the {offered // MB} that the node offers", size >= max(256 * MB, offered // 16) - 4096, size)
-    fits = offered // (64 * MB)
+    # The least that is declared, 32 MiB, is charged 104.
+    fits = offered // (104 * MB)
     ok.is_so(f"{fits} instances, twice each while they are replaced, take {fits * 4} MiB at most", fits * 4 * MB <= size, size)
     count = min(int(os.environ.get("MOST", fits)), fits) - 1
-    # The sandbox's own memory is in an instance's limit too, and how much that is depends on the
-    # machine: told here, since the least that a workload may declare is 32 MiB. What is tried below
-    # is the memory for secrets, so those have more.
-    secret("own least", 1, a="l" * (64 * KIB))
     full = lambda name: {"env": env, "secrets": [variable(name, f"V{n}", "a") for n in range(4)] + [file("small", str(n), f"f{n}") for n in range(28)]}
-    for name, more in ("least", {}), ("least, and full", full("own least")):
-        node.put(name, image, ["/bin/sh", "-c", "exec sleep 1000000"], memory=32 * MB, **more)
-        node.set()
-        node.until(f"{name}: neither runs nor ends", lambda: node.ready(name) or node.ends_of(name), 60)
-        time.sleep(2)
-        end = (node.ends_of(name) or [None])[0]
-        print(f"        {name}, with 32 MiB: " + (f"it ended, {end['exit']}, out of memory: {end['out_of_memory']}, at most {end['memory_peak'] / MB:.1f} MiB" if end else "it runs"))
-    node.drop("least", "least, and full", "secret own least 1", *forms)
+    # Each with a secret of its own, as another tenant's has.
+    own = [f"own {i}" for i in range(max(count, AT_ONCE))]
+    for i, name in enumerate(own):
+        secret(name, 1, a=f"{i:04}" * (16 * KIB))
 
-    def at_once(what, more):
-        """As many with 32 MiB as are tried below, for 30 s: told and not judged. On some machines
-        they end again and again where one alone runs, and why is not known."""
-        names = [f"{what} with 32 MiB {i}" for i in range(count)]
+    def least(count, what, more):
+        """So many that declare 32 MiB, started together: all run after 30 s, and none ended. What
+        gVisor takes beside them depends on the kernel, and on what starts at the same time."""
+        names = [f"{what} {i} of {count}" for i in range(count)]
         for i, name in enumerate(names):
             node.put(name, image, ["/bin/sh", "-c", "exec sleep 1000000"], memory=32 * MB, root_bytes=16 * MB, **more(i))
         node.set()
@@ -115,24 +110,23 @@ def main():
         run_now = [e["phase"]["Running"]["memory"]["peak"] for name in names if (one := node.ready(name)) for e in node.executions(name, "Running") if e["id"] == one]
         ends = [e for name in names for e in node.ends_of(name)]
         peaks = lambda of: f"{max(of) / MB:.1f} MiB at most, {statistics.median(of) / MB:.1f} the median" if of else "none"
-        print(f"        {count} at once with 32 MiB, {what}: after 30 s {len(run_now)} run (their peaks: {peaks(run_now)}); {len(ends)} ends, "
-              f"{sum(e['out_of_memory'] for e in ends)} out of memory (their peaks: {peaks([e['memory_peak'] for e in ends])})")
+        ok.is_so(f"{count} at once that declare 32 MiB, {what}: all run and none ends (their peaks: {peaks(run_now)})", len(run_now) == count and not ends,
+                 f"{len(run_now)} run; {len(ends)} ends, {sum(e['out_of_memory'] for e in ends)} out of memory (their peaks: {peaks([e['memory_peak'] for e in ends])})")
         node.drop(*names)
         node.set()
         node.until("they do not go", lambda: not any(node.executions(name) for name in names), 60)
-    at_once("plain", lambda _: {})
+    node.drop(*forms)
+    for n in 1, AT_ONCE:
+        least(n, "plain", lambda _: {})
+        least(n, "full", lambda i: full(own[i]))
     for i in range(count):
-        # Each with a secret of its own, as another tenant's has.
-        secret(f"own {i}", 1, a=f"{i:04}" * (16 * KIB))
-    at_once("full", lambda i: full(f"own {i}"))
-    for i in range(count):
-        node.put(f"full {i}", image, ["/bin/sh", "-c", "exec sleep 1000000"], memory=128 * MB, root_bytes=16 * MB, **full(f"own {i}"))
+        node.put(f"full {i}", image, ["/bin/sh", "-c", "exec sleep 1000000"], memory=32 * MB, root_bytes=16 * MB, **full(own[i]))
     node.set()
     node.until("they do not all start", lambda: all(node.ready(f"full {i}") for i in range(count)), 60 + 10 * count)
     print(f"        {count} at their limits take {used() // MB} MiB of it")
     secret("other", 1, word="another tenant's")
     ok.equal("another tenant's small one starts and reads its own", says(start("other", "cat /run/secrets/word; exec sleep 1000000", secrets=[file("other", "word", "word")])), "another tenant's")
-    node.drop(*[f"full {i}" for i in range(count)], *[f"secret own {i} 1" for i in range(count)], "secret small 1", "secret large 1")
+    node.drop(*[f"full {i}" for i in range(count)], *[f"secret {name} 1" for name in own], "secret small 1", "secret large 1")
     node.set()
     node.until("they do not go", lambda: not any(node.executions(f"full {i}") for i in range(count)), 60)
 

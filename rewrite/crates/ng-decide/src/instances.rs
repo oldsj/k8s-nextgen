@@ -17,10 +17,29 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-/// What an instance is charged beside its declared memory: its sandbox and supervisor.
-pub const PER_INSTANCE: i64 = 32 << 20;
+/// What an instance may take beside its declared memory, for its sandbox. gVisor's own part was up to
+/// 51 MiB, and moves with the kernel and with what starts at the same time (ADR 0013).
+const SANDBOX: i64 = 64 << 20;
+/// What its node is charged beside that: its supervisor, 2 MiB at most, and the secrets of two
+/// executions, 4 at most.
+const BESIDE: i64 = 8 << 20;
 /// What a node keeps for its system at least, whatever it says it offers.
 const NODE_KEEPS: i64 = 512 << 20;
+
+/// What a placement gives an instance beside its declared memory, and what its node is charged. They
+/// are worked out here alone, when it is placed, and kept in the placement: a release with other
+/// figures changes no placement there is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sizes {
+    /// The most that its sandbox may take, with all that runs in it.
+    pub limit: i64,
+    pub charge: i64,
+}
+
+pub fn sizes(memory: i64) -> Sizes {
+    let limit = memory.saturating_add(SANDBOX);
+    Sizes { limit, charge: limit.saturating_add(BESIDE) }
+}
 
 /// The workload, its instance and what nodes say, at one read point.
 #[derive(Clone, Debug)]
@@ -52,6 +71,8 @@ pub struct Volume {
 
 #[derive(Clone, Debug)]
 pub struct Instance {
+    /// Its identity, whose last bytes are random ([`spread`]).
+    pub id: [u8; 16],
     pub node: String,
     pub generation: i64,
     pub phase: Phase,
@@ -106,7 +127,7 @@ impl Node {
 /// What a node is asked for with a generation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Need {
-    /// The memory declared, and what each instance costs beside it.
+    /// What its node is charged, of memory ([`sizes`]).
     pub memory: i64,
     /// The size of the volumes that are on no node yet.
     pub volumes: i64,
@@ -115,7 +136,7 @@ pub struct Need {
 impl View {
     pub fn need(&self) -> Need {
         let new = self.volumes.iter().filter(|x| x.node.is_none()).map(|x| x.bytes);
-        Need { memory: self.memory.saturating_add(PER_INSTANCE), volumes: new.fold(0, i64::saturating_add) }
+        Need { memory: sizes(self.memory).charge, volumes: new.fold(0, i64::saturating_add) }
     }
 
     /// The nodes its volumes are on, each once.
@@ -360,7 +381,7 @@ fn ended(v: &View, i: &Instance, seen: &Seen, end: Exit, running: i64, times: &T
     if i.job && end == Exit::Code(0) {
         return Answer::Do(Act::Done, format!("{}: generation {g} did its work", v.name));
     }
-    let wait_ms = if failures == 1 && end == Exit::Lost { 0 } else { backoff(failures, times) };
+    let wait_ms = if failures == 1 && end == Exit::Lost { 0 } else { spread(backoff(failures, times), &i.id) };
     let why = format!("{}: generation {g} ended ({end:?}); {failures} in a row, the next in {wait_ms} ms", v.name);
     Answer::Do(Act::Backoff { failures, wait_ms, due_ms: running.saturating_add(wait_ms) }, why)
 }
@@ -374,6 +395,13 @@ fn backoff(failures: i64, times: &Times) -> i64 {
         wait = wait.saturating_mul(2);
     }
     wait.min(times.backoff_last)
+}
+
+/// A wait made up to a quarter longer, by the instance's identity: instances that ended together do
+/// not all start together again, and the same instance waits the same each time.
+pub fn spread(wait_ms: i64, instance: &[u8; 16]) -> i64 {
+    let part = i64::from(u16::from_be_bytes([instance[14], instance[15]]));
+    wait_ms.saturating_add(wait_ms.saturating_mul(part) / (4 * i64::from(u16::MAX)))
 }
 
 /// The room a volume group may still be given: what the node says is free, and no more than the

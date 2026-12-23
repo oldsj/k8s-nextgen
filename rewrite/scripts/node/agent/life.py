@@ -217,7 +217,7 @@ def main():
     node.start_agent()
     started = {}
     late = None
-    while time.monotonic() - cut < 75:
+    while time.monotonic() - cut < 84:
         for name in ("service", "done", "failing", "crashing"):
             for id_ in os.listdir(STATE + "/x"):
                 if identity(name) in open(f"{STATE}/x/{id_}/record").read() if os.path.exists(f"{STATE}/x/{id_}/begun") else False:
@@ -228,8 +228,12 @@ def main():
     ok.is_so("a service that ended runs again, once, and not before 30 s", len(times["service"]) == 1 and 30 < times["service"][0] < 40, times)
     ok.equal("a job that ended with 0 does not", times["done"], [])
     ok.is_so("a job that failed does", len(times["failing"]) >= 1, times)
-    gaps = [round(b - a - 3) for a, b in zip(times["crashing"], times["crashing"][1:])]
-    ok.is_so(f"one that keeps ending is started after waits that double ({gaps})", gaps[:2] in ([10, 20], [10], [10, 21], [11, 20], [11, 21]), gaps)
+    gaps = [round(b - a - 3, 1) for a, b in zip(times["crashing"], times["crashing"][1:])]
+    # Each wait is up to a quarter longer, by the last two bytes of the instance's identity.
+    longer = 1 + int(identity("crashing")[-4:], 16) / (4 * 0xFFFF)
+    waits = [round(s * longer, 1) for s in (10, 20)]
+    ok.is_so(f"one that keeps ending is started after waits that double, and are its own ({gaps} for {waits})",
+             len(gaps) == 2 and all(-0.5 <= g - w <= 1.5 for g, w in zip(gaps, waits)), gaps)
     ok.equal("the page never stopped", node.get("page"), "five\n")
     node.sessions(True)
     reports = node.reports

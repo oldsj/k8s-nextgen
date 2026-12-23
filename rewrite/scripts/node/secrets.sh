@@ -15,7 +15,9 @@
 #   1. the largest that admission allows one instance starts, in each of its forms: the most files,
 #      the most variables, the longest command; and none takes more than 2 MiB of the memory that is
 #      kept for secrets;
-#   2. as many of them as the node takes, and one more, small, starts and reads its secret;
+#   2. the least that a workload may declare, 32 MiB, is its own: one alone and 23 at once, plain and
+#      with all the secrets an instance may have, run and do not end; and as many of the largest as
+#      the node takes, and one more, small, starts and reads its secret;
 #   3. a new version: the instance reads it, and the old value is nowhere in the node's memory for it;
 #   4. a value that was not sent stops its own instance, and one that is sent later starts it;
 #   5. that memory full: what runs goes on, what cannot start says so, and the rest is made up for
@@ -26,6 +28,8 @@
 #      that lies about it is not believed.
 #
 # Ends SECRETS PASS or SECRETS FAIL. The break: ng-agent built with `--features break-right`, where an
-# image that is here starts for whoever names it.
+# image that is here starts for whoever names it. The break of 2: ng-agent with `memory` for the
+# limit in place of `limit`, which shows only on a kernel where gVisor takes the more (ADR 0013), as
+# the hosted machines' is.
 set -euo pipefail
 exec python3 -I "$(cd "$(dirname "$0")" && pwd)/agent/secrets_run.py" "$@"

@@ -22,6 +22,7 @@ fn view(seen: Seen, open: Option<&str>) -> View {
         rev: "1.2".into(),
         job: false,
         memory: 1 << 30,
+        sandbox: 64 << 20,
         ready_within: 10_000,
         ready_within_ms: 10_000,
         ports: vec![80, 81],
@@ -51,7 +52,7 @@ fn nowhere(n: Nowhere, open: Option<&str>) -> View {
 }
 
 fn need() -> Nowhere {
-    Nowhere { memory: 9, volumes: 0, lacks: Vec::new(), pinned: None, fits: Vec::new() }
+    Nowhere { memory: 9, need: 11, volumes: 0, lacks: Vec::new(), pinned: None, fits: Vec::new() }
 }
 
 fn asked(v: &View, running: i64) -> Answer {
@@ -92,7 +93,7 @@ fn each_end_has_its_code() {
     assert_eq!(opens(&backoff(ended(false)), 0), ("R0102", facts(&[("code", "3"), ("ran", "40")])));
     assert_eq!(opens(&backoff(ended(true)), 0), ("R0104", facts(&[("code", "3"), ("ran", "40")])));
     assert_eq!(opens(&backoff(Ended { ready_ms: Some(7), ..ended(true) }), 0).1["ready_for"], "7");
-    assert_eq!(opens(&backoff(Ended { out_of_memory: true, process_limit: true, ..ended(true) }), 0), ("R0106", facts(&[("memory", "1073741824"), ("ran", "40")])));
+    assert_eq!(opens(&backoff(Ended { out_of_memory: true, process_limit: true, ..ended(true) }), 0), ("R0106", facts(&[("memory", "1073741824"), ("sandbox", "67108864"), ("ran", "40")])));
     assert_eq!(opens(&backoff(Ended { process_limit: true, ..ended(true) }), 0), ("R0121", facts(&[("code", "3"), ("ran", "40")])));
     assert_eq!(opens(&View { job: true, ..backoff(ended(true)) }, 0).0, "R0103");
     quiet(&backoff(Ended { code: None, ..ended(false) }), 0);
@@ -113,7 +114,7 @@ fn what_runs_and_is_not_ready_is_said_once_it_should_be() {
     assert_eq!(opens(&with(|r| r.silent.clear(), None), MIN).1["ports"], r#"["80","81"]"#);
     assert_eq!(opens(&with(|r| r.ipv4_only = vec![81], None), MIN), ("R0110", facts(&[("ran", "60000"), ("ready_within", "10000"), ("port", "81")])));
     let killed = with(|r| (r.killed, r.killed_at, r.ready) = (2, Some(MIN), Some(0)), None);
-    assert_eq!(opens(&killed, 2 * MIN), ("R0108", facts(&[("memory", "1073741824"), ("kills", "2"), ("since", "60000")])));
+    assert_eq!(opens(&killed, 2 * MIN), ("R0108", facts(&[("memory", "1073741824"), ("sandbox", "67108864"), ("kills", "2"), ("since", "60000")])));
     let still = with(|r| (r.killed, r.killed_at, r.ready) = (2, Some(MIN), Some(0)), Some("R0108"));
     assert_eq!(waits(&still, 2 * MIN), [Until::Time(11 * MIN)]);
     assert_eq!(ends(&still, 11 * MIN), "ready");
@@ -154,7 +155,7 @@ fn a_silent_node_is_said_after_its_grace() {
 #[test]
 fn a_workload_on_no_node_says_what_it_needs() {
     let v = nowhere(Nowhere { volumes: 5, lacks: vec!["volumes".into()], ..need() }, None);
-    assert_eq!(opens(&v, 0), ("R0120", facts(&[("need", "9"), ("volumes", "5"), ("lacks", r#"["volumes"]"#)])));
+    assert_eq!(opens(&v, 0), ("R0120", facts(&[("need", "11"), ("memory", "9"), ("volumes", "5"), ("lacks", r#"["volumes"]"#)])));
     let quiet_node = Link::Quiet { since: 0, wall: 0 };
     let soon = nowhere(Nowhere { fits: vec![("one".into(), quiet_node)], ..need() }, None);
     assert_eq!(waits(&soon, 1), [Until::Time(30_000), Until::Node("one".into())]);

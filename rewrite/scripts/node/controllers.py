@@ -38,7 +38,8 @@ from fakes import Ngd, changeset, check, main, path, soon, workload
 from machine import DOES, GIB, Machine
 
 MIB = 1 << 20
-CHARGE = 32 * MIB
+# What an instance may take beside its declared memory, and what its node is charged beside it.
+SANDBOX, CHARGE = 64 * MIB, 72 * MIB
 A, B = "root/amber", "root/birch"
 # The bytes that each tenant declared: of its workloads' memory and its volumes' size.
 DECLARED = {}
@@ -156,7 +157,7 @@ def codes(a, nodes):
     a.ends("mute", "R0110", "ready")
 
     a.put("eats", {"exit": 137, "oom": True})
-    a.opens("eats", "R0106", memory=64 * MIB, ran=ran)
+    a.opens("eats", "R0106", memory=64 * MIB, sandbox=SANDBOX, ran=ran)
     DOES["eats"] = {}
     a.ends("eats", "R0106", "ready")
 
@@ -164,7 +165,7 @@ def codes(a, nodes):
     soon("parent is placed", lambda: a.instance("parent"))
     time.sleep(0.3)
     DOES["parent"] = {"killed": 2}
-    a.opens("parent", "R0108", memory=64 * MIB, kills=2, since=ran)
+    a.opens("parent", "R0108", memory=64 * MIB, sandbox=SANDBOX, kills=2, since=ran)
     began = time.monotonic()
     a.ends("parent", "R0108", "ready")
     check("it stays for a while", time.monotonic() - began > 4, time.monotonic() - began)
@@ -180,12 +181,12 @@ def codes(a, nodes):
     a.ends("forks", "R0121", "ready")
 
     a.put("large", {}, memory="64Gi")
-    a.opens("large", "R0120", need=64 * GIB + CHARGE)
+    a.opens("large", "R0120", need=64 * GIB + CHARGE, memory=64 * GIB)
     a.put("large", {}, outside=[{"destination": "192.0.2.1", "port": 443}])
-    a.opens("large", "R0120", need=64 * MIB + CHARGE, lacks='["outside"]')
+    a.opens("large", "R0120", need=64 * MIB + CHARGE, memory=64 * MIB, lacks='["outside"]')
     a.apply({"op": "put", "kind": "volume", "name": "wide", "fields": {"class": "pinned", "size": "900Gi"}})
     a.put("large", {}, mounts=[{"volume": "wide", "path": "/data"}])
-    a.opens("large", "R0120", need=64 * MIB + CHARGE, volumes=900 * GIB)
+    a.opens("large", "R0120", need=64 * MIB + CHARGE, memory=64 * MIB, volumes=900 * GIB)
     a.put("large", {})
     a.ends("large", "R0120", "lifted", "replaced")
 
@@ -394,8 +395,8 @@ def volumes(a, nodes):
     a.delete("db")
     soon("it is gone", lambda: a.instance("db") is None and not ran())
     # The others have more room than its node now.
-    free = nodes[home].memory * GIB - sum(int(p["memory"]) + CHARGE for t in (A, B) for p in a.ngd.rows("placement", t).values() if p["node"] == home)
-    a.put("ballast", {}, memory=str(free - 700 * MIB))
+    free = nodes[home].memory * GIB - sum(int(p["charge"]) for t in (A, B) for p in a.ngd.rows("placement", t).values() if p["node"] == home)
+    a.put("ballast", {}, memory=str(free - 750 * MIB))
     filled = soon("it is filled", lambda: a.instance("ballast"))["node"]
     a.put("db", {}, ["again"], mounts=[{"volume": "data", "path": "/data"}], memory="600Mi")
     check("it goes to its volume", soon("it is placed", lambda: a.instance("db"))["node"] == home, a.instance("db"))
@@ -556,6 +557,8 @@ def outline(t):
             row["name"] = names.get(r.get("target"), "one that is deleted") if kind == "outcome" else re.sub("[0-9a-f]{8}.*", "", r["name"])
             for of in ("facts", "evidence"):
                 row[of] = {k: v for k, v in (row.get(of) or {}).items() if k not in ("ran", "ready_ms", "since", "ran_ms")}
+            # How long a wait is differs by the instance.
+            row["backoff_ms"] = bool(int(row.get("backoff_ms") or 0))
             out.append(json.dumps([kind, row], sort_keys=True))
     return sorted(out)
 
@@ -662,7 +665,7 @@ def tells_nothing(ngd):
         others = [x.split("/")[1] for x in said if x != t] + [p for x, p in prefix.items() if x != t]
         check(f"{t} reads of no other tenant", not (found := [x for x in texts if any(n in x for n in others)]), found[:3])
         # A time, in milliseconds, is no figure of a node, and nor is a part of an identity.
-        declared = {n + c for n in DECLARED[t] for c in (0, CHARGE)}
+        declared = {n + c for n in DECLARED[t] for c in (0, SANDBOX, CHARGE)} | {SANDBOX}
         numbers = lambda x: map(int, re.findall(r"(?<![0-9a-zA-Z.\-])\d{7,15}(?![0-9a-zA-Z\-])", x))
         foreign = [(n, x) for x in texts for n in numbers(x) if n not in declared and abs(n / 1000 - time.time()) > 3600]
         check(f"{t} reads no figure of a node", not foreign, foreign[:3])
@@ -685,9 +688,9 @@ def run():
     # that waits for what a node comes to deliver.
     b.put("zephyr-page", {})
     b.put("zephyr-wide", {}, memory="20Gi")
-    b.opens("zephyr-wide", "R0120", need=20 * GIB + CHARGE)
+    b.opens("zephyr-wide", "R0120", need=20 * GIB + CHARGE, memory=20 * GIB)
     b.put("zephyr-reaches", {}, outside=[{"destination": "192.0.2.1", "port": 443}])
-    b.opens("zephyr-reaches", "R0120", need=64 * MIB + CHARGE, lacks='["outside"]')
+    b.opens("zephyr-reaches", "R0120", need=64 * MIB + CHARGE, memory=64 * MIB, lacks='["outside"]')
     a.put("onyx-page", {"exit": 1, "times": 2})
 
     codes(a, nodes)

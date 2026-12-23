@@ -653,7 +653,10 @@ wire! {
         /// None: the image's own.
         pub user: Option<User>,
         pub ports: Vec<Port>,
+        /// What its application may use. A folder in memory has a quarter of it.
         pub memory: u64,
+        /// The most that its sandbox may take of the node's memory, with all that runs in it.
+        pub limit: u64,
         /// The most its root may hold over the image's files.
         pub root_bytes: u64,
         /// Folders in memory, empty at each start, of the user it starts as. Each path is

@@ -75,8 +75,14 @@ async fn facts(r: &Rig<MemStore>, n: u8, node: &Row, offered: i64, kept: i64) {
     r.admission.decide(&d).await.expect("the node's facts");
 }
 
-fn placement(n: u8, workload: &Row, node: &str) -> DecisionRow {
-    let given = fields(json!({"instance": "0", "node": node, "generation": 1, "reason": "first", "workload": workload.name}));
+/// A placement of a workload that declares this much, given 64 MiB beside it and charged 8 more.
+fn placement(n: u8, workload: &Row, node: &str, mib: i64) -> DecisionRow {
+    sized(n, workload, node, json!({"limit": (mib + 64) * MIB, "charge": (mib + 72) * MIB}))
+}
+
+fn sized(n: u8, workload: &Row, node: &str, sizes: Json) -> DecisionRow {
+    let mut given = fields(json!({"instance": "0", "node": node, "generation": 1, "reason": "first", "workload": workload.name}));
+    given.extend(fields(sizes));
     DecisionRow::Insert { id: id(n), kind: "placement".into(), name: format!("{}/0.{n}", workload.name), about: None, fields: given }
 }
 
@@ -94,7 +100,7 @@ async fn a_decision_from_an_object_that_changed_is_refused() {
     let n = node(&r, "n1", json!({})).await;
     facts(&r, 1, &n, 4096 * MIB, 512 * MIB).await;
     let w = workload(&r, "api", "64Mi").await;
-    let mut d = about(&r, "instances", &w, vec![placement(10, &w, "n1")]).await;
+    let mut d = about(&r, "instances", &w, vec![placement(10, &w, "n1", 64)]).await;
     d.reads.push(read(&n));
 
     let w2 = workload(&r, "api", "128Mi").await;
@@ -142,17 +148,17 @@ async fn a_node_is_never_given_more_memory_than_it_has() {
     let r = new("room", seed_file()).await;
     let n = node(&r, "n1", json!({})).await;
     let (a, b) = (workload(&r, "a", "256Mi").await, workload(&r, "b", "256Mi").await);
-    let place = async |w: &Row, n: u8| {
-        let mut d = about(&r, "instances", w, vec![placement(n, w, "n1")]).await;
+    let place = async |w: &Row, n: u8, mib: i64| {
+        let mut d = about(&r, "instances", w, vec![placement(n, w, "n1", mib)]).await;
         d.reads.push(read(&r.row("root", "node", "n1").await));
         d
     };
-    assert_eq!(code(r.admission.decide(&place(&a, 10).await).await), "D0101", "a node that has reported nothing");
+    assert_eq!(code(r.admission.decide(&place(&a, 10, 256).await).await), "D0101", "a node that has reported nothing");
 
-    // 1088 MiB in all, so 576 MiB to give though it offers more: two of 256 and 32 MiB fit exactly.
-    facts(&r, 1, &n, 1024 * MIB, 64 * MIB).await;
+    // 1168 MiB in all, so 656 MiB to give though it offers more: two of 256 and 72 MiB fit exactly.
+    facts(&r, 1, &n, 1024 * MIB, 144 * MIB).await;
     let c = workload(&r, "c", "32Mi").await;
-    let (first, second, third) = (place(&a, 10).await, place(&b, 11).await, place(&c, 12).await);
+    let (first, second, third) = (place(&a, 10, 256).await, place(&b, 11, 256).await, place(&c, 12, 32).await);
     r.admission.decide(&first).await.expect("the first");
     r.admission.decide(&second).await.expect("the second, which fits to the byte");
     let before = r.digest().await;
@@ -161,11 +167,29 @@ async fn a_node_is_never_given_more_memory_than_it_has() {
 
     // The same instance placed again takes no more, when its placement ends in the same decision.
     let old = r.row("root", "placement", "a/0.10").await;
-    let again = about(&r, "instances", &a, vec![DecisionRow::End { id: old.id, prev: old.rev }, placement(13, &a, "n1")]).await;
+    let again = about(&r, "instances", &a, vec![DecisionRow::End { id: old.id, prev: old.rev }, placement(13, &a, "n1", 256)]).await;
     r.admission.decide(&again).await.expect("a replacement on a full node");
 
     node(&r, "n1", json!({"memory_overcommit": "1.2"})).await;
-    r.admission.decide(&place(&c, 12).await).await.expect("a node a person overcommits");
+    r.admission.decide(&place(&c, 12, 32).await).await.expect("a node a person overcommits");
+}
+
+/// A placement says what its instance may take and what its node is charged, and neither is below
+/// what it is made of: a charge that is too small would let a node be given more than it has.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_placement_is_charged_what_its_instance_may_take() {
+    let r = new("sizes", seed_file()).await;
+    let n = node(&r, "n1", json!({})).await;
+    facts(&r, 1, &n, 4096 * MIB, 512 * MIB).await;
+    let w = workload(&r, "api", "256Mi").await;
+    let before = r.digest().await;
+    for wrong in [json!({"limit": 320 * MIB, "charge": 319 * MIB}), json!({"limit": 255 * MIB, "charge": 328 * MIB}), json!({"limit": 320 * MIB}), json!({"charge": 328 * MIB})] {
+        let d = about(&r, "instances", &w, vec![sized(10, &w, "n1", wrong.clone())]).await;
+        assert_eq!(code(r.admission.decide(&d).await), "P0203", "{wrong} was written");
+    }
+    assert_eq!(r.digest().await, before);
+    let d = about(&r, "instances", &w, vec![placement(10, &w, "n1", 256)]).await;
+    r.admission.decide(&d).await.expect("the sizes in their order");
 }
 
 /// A controller writes the kinds it declares, under the declaration that is current, and no row of
@@ -568,7 +592,7 @@ async fn the_largest_instance_fits_a_frame() {
         "id": id, "workload": id, "generation": u64::MAX, "image": {"Oci": {"repository": image, "at": {"Tag": "latest"}}},
         "login": {"user": "u".repeat(255), "secret": id, "version": i64::MAX, "field": "f".repeat(63)},
         "command": asked["command"], "env": some(4096, &|n| json!({"name": format!("V{n:04}"), "value": ""})), "user": user,
-        "ports": asked["ports"], "memory": u64::MAX, "root_bytes": u64::MAX, "scratch": asked["scratch"],
+        "ports": asked["ports"], "memory": u64::MAX, "limit": u64::MAX, "root_bytes": u64::MAX, "scratch": asked["scratch"],
         "mounts": some(64, &|n| json!({"volume": id, "path": path("/m", n)})),
         "files": some(64, &|n| json!({"path": path("/f", n), "mode": 0o444, "owner": wide, "sha256": "ab".repeat(32), "bytes": 512 << 10})),
         "secrets": some(256, &|n| json!({"secret": id, "version": i64::MAX, "field": field, "to": file("/run/secrets", n)})),

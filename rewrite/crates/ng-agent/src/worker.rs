@@ -66,7 +66,7 @@ const RESET_AFTER: Duration = Duration::from_secs(600);
 
 const PROCESSES: u32 = 1024;
 const WEIGHT: NonZeroU32 = NonZeroU32::new(100).expect("not zero");
-/// Of an instance's memory, the part a folder in memory may have.
+/// Of an instance's declared memory, the part a folder in memory may have.
 const FOLDER_PART: u64 = 4;
 /// The memory that stays free on the node when a second execution of an instance starts beside the
 /// first.
@@ -553,7 +553,7 @@ impl Worker {
             return May::NotYet;
         }
         let failures = ends.iter().position(|o| o.lasted).map_or(ends.len(), |n| n + 1);
-        let wait = if failures == 1 && last.exit == Exit::Lost { Duration::ZERO } else { backoff(failures) };
+        let wait = if failures == 1 && last.exit == Exit::Lost { Duration::ZERO } else { spread(backoff(failures), self.instance) };
         let since = Duration::from_millis(u64::try_from(now_ms().saturating_sub(last.ended_at_ms)).unwrap_or(0));
         let at = at.max(Instant::now() + wait.saturating_sub(since));
         if at <= Instant::now() { May::Now } else { May::At(at) }
@@ -619,7 +619,7 @@ impl Worker {
     fn beside(&self, w: &Instance) -> Beside {
         let can = |i: &Instance| i.lifecycle == Lifecycle::Service && !i.ports.is_empty() && i.mounts.is_empty();
         let (ending, stays): (Vec<_>, Vec<_>) = self.running.iter().partition(|r| r.ending.is_some());
-        if self.running.is_empty() || can(w) && self.running.iter().all(|r| can(&r.asked)) && memory_available() >= w.memory.saturating_add(MEMORY_FREE) {
+        if self.running.is_empty() || can(w) && self.running.iter().all(|r| can(&r.asked)) && memory_available() >= w.limit.saturating_add(MEMORY_FREE) {
             return Beside::Now;
         }
         // What is ending gives back its memory, and leaves what the two may not have at once.
@@ -937,6 +937,12 @@ fn backoff(failures: usize) -> Duration {
     doubled.map_or(BACKOFF_LAST, |d| d.min(BACKOFF_LAST))
 }
 
+/// A wait made up to a quarter longer, by the instance's identity.
+fn spread(wait: Duration, instance: Id) -> Duration {
+    let part = u16::from_be_bytes([instance.0[14], instance.0[15]]);
+    wait + wait * u32::from(part) / (4 * u32::from(u16::MAX))
+}
+
 /// The memory a new program could have on the node now.
 fn memory_available() -> u64 {
     let text = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
@@ -1008,7 +1014,7 @@ fn execution(
         groups: if w.user.is_none() { config.groups.clone() } else { Vec::new() },
         stop_signal: config.stop_signal,
         range,
-        limits: Limits { memory: w.memory, processes: PROCESSES, cpu: Cpu { weight: WEIGHT, most: None }, overlay: w.root_bytes },
+        limits: Limits { memory: w.limit, processes: PROCESSES, cpu: Cpu { weight: WEIGHT, most: None }, overlay: w.root_bytes },
         mounts,
         hosts,
         // The resolver answers everyone, and at once: to one that declares no name, none exists.
@@ -1028,5 +1034,7 @@ mod tests {
         let waits: Vec<u64> = (1..=9).map(|n| backoff(n).as_secs()).collect();
         assert_eq!(waits, [5, 10, 20, 40, 80, 160, 300, 300, 300]);
         assert_eq!(backoff(1000), BACKOFF_LAST);
+        let spread = |n, a, b| spread(backoff(n), Id([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, a, b])).as_millis();
+        assert_eq!([spread(1, 0, 0), spread(1, 0x80, 0), spread(7, 0x12, 0x34), spread(7, 0xff, 0xff)], [5_000, 5_625, 305_333, 375_000]);
     }
 }

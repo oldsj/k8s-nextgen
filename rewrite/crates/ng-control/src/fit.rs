@@ -1,7 +1,6 @@
 //! What a workload asks of a node, and what each node can give it: for the controller that places
 //! it, and for the one that says why it is on none.
 
-use crate::room::charge;
 use crate::{NodeNow, Seen, View, id_text, parse_id};
 use ng_decide::copies::{Fact, IDENTITIES, NAMING};
 use ng_decide::instances::{Node, NodeState, Seen as Told, Volume};
@@ -87,7 +86,7 @@ pub(crate) fn nodes(v: &View<'_>, told: impl Fn(&NodeNow<'_>) -> Option<Told>) -
             runs_class: facts.is_some_and(|f| f.value("classes").as_array().is_some_and(|c| c.contains(w.value("isolation")))),
             lacks: asked.iter().filter(|(_, d)| !n.delivers.contains(d)).map(|(what, _)| (*what).to_owned()).collect(),
             free: n.free,
-            charged: placement.filter(|p| p.text("node") == n.row.name).map_or(0, charge),
+            charged: placement.filter(|p| p.text("node") == n.row.name).map_or(0, |p| p.int("charge")),
             volumes: n.volumes,
         }
     };

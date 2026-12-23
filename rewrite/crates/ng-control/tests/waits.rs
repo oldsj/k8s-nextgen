@@ -4,8 +4,8 @@
 
 use ng_admission::Admission;
 use ng_authz::{Auth, Catalog, add_token};
-use ng_control::{Answer, Asked, Clock, Control, Controller, Decision, DecisionRow, NodeForm, Now, Suppose, Until, View, Watched, id_text};
-use ng_kinds::parse_seed;
+use ng_control::{Answer, Asked, Clock, Clocks, Control, Controller, Decision, DecisionRow, NodeForm, Now, Says, Suppose, Until, View, Watched, id_text};
+use ng_kinds::{Seed, parse_seed};
 use ng_memstore::MemStore;
 use ng_model::{Budget, Caller, Committed, Gen, Id, Index, Page, Proposal, Row};
 use ng_nodeproto::v1::{ExecId, ExecState, MemoryUse, Phase, Readiness, Report, SessionNo};
@@ -106,6 +106,7 @@ struct Rig {
     real: Arc<Real>,
     store: Arc<Watched<Real>>,
     admission: Admission,
+    tokens: PathBuf,
     token: String,
     control: Control,
     script: Arc<Mutex<Script>>,
@@ -122,12 +123,24 @@ fn put(kind: &str, name: &str, fields: Json) -> Json {
 
 /// `more` is the declaration, but for its name and its budget.
 async fn rig(name: &str, more: Json) -> Rig {
-    let mut seed: Json = serde_json::from_str(include_str!("../../../seed/kinds.json")).expect("the seed is JSON");
+    rig_by(name, more, Clocks::default()).await
+}
+
+fn declared(more: Json) -> Json {
     let mut declaration = json!({"name": "probe", "runs": "runtime", "writes": ["volume_node"], "budget": 20, "refill_ms": 30000});
     declaration.as_object_mut().expect("an object").extend(fields(more));
-    seed["controllers"].as_array_mut().expect("controllers").push(declaration);
-    let seed = parse_seed(&seed.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    declaration
+}
 
+fn seed_with(release: u32, declaration: &Json) -> Seed {
+    let mut seed: Json = serde_json::from_str(include_str!("../../../seed/kinds.json")).expect("the seed is JSON");
+    seed["cluster_version"] = release.into();
+    seed["controllers"].as_array_mut().expect("controllers").push(declaration.clone());
+    parse_seed(&seed.to_string()).unwrap_or_else(|e| panic!("{e}"))
+}
+
+async fn rig_by(name: &str, more: Json, clocks: Clocks) -> Rig {
+    let seed = seed_with(1, &declared(more));
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("waits-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&folder).expect("a folder for the tokens");
     let file = folder.join("tokens");
@@ -138,8 +151,8 @@ async fn rig(name: &str, more: Json) -> Rig {
     let admission = Admission::open_with(Arc::clone(&store), auth, seed).await.expect("admission");
     let script = Arc::new(Mutex::new(Script::default()));
     let probe: Vec<Box<dyn Controller>> = vec![Box::new(Probe(Arc::clone(&script)))];
-    let control = Control::new(Arc::clone(&store), admission.clone(), probe).await.expect("the runtime");
-    let r = Rig { real, store, admission, token, control, script };
+    let control = Control::new(Arc::clone(&store), admission.clone(), probe, clocks).await.expect("the runtime");
+    let r = Rig { real, store, admission, tokens: file, token, control, script };
     r.apply(json!([put("node", "one", json!({"actor": "one"}))])).await;
     r.offers(1024 * MIB).await;
     r
@@ -168,15 +181,16 @@ impl Rig {
         self.rows(kind).await.into_iter().find(|row| row.name == name).unwrap_or_else(|| panic!("there is no {kind} {name}"))
     }
 
-    /// The node says that it has this much memory to give, all of which it may be given.
+    /// The node says that it has this much memory to give, all of which it may be given, and that
+    /// its volume group is empty.
     async fn offers(&self, offered: u64) {
-        let given = fields(json!({"memory": {"offered": offered, "kept": 512 * MIB}}));
+        let given = fields(json!({"memory": {"offered": offered, "kept": 512 * MIB}, "group": {"used": 0, "free": 100 * 1024 * MIB}}));
         let row = match self.rows("node_facts").await.pop() {
             Some(f) => DecisionRow::Update { id: f.id, prev: f.rev, fields: given },
             None => {
                 let mut all = fields(json!({"node": "one", "arch": "arm64", "kernel": "k", "runtime": "r", "cpus": 4, "classes": ["sandbox"], "disk": {"used": 0, "free": 1}}));
                 all.extend(given);
-                DecisionRow::Insert { id: self.control.fresh().expect("an identity"), kind: "node_facts".into(), name: "one".into(), fields: all }
+                DecisionRow::Insert { id: self.control.fresh().expect("an identity"), kind: "node_facts".into(), name: "one".into(), about: None, fields: all }
             }
         };
         let at = self.control.read(|look| Ok(look.point)).await.expect("a read");
@@ -238,6 +252,7 @@ fn write(v: &View<'_>) -> Answer {
         id: v.fresh(0),
         kind: "volume_node".into(),
         name: v.object().name.clone(),
+        about: None,
         fields: fields(json!({"volume": v.object().name, "node": "one"})),
     };
     Answer::Write(Decision { reason: "a test".into(), reads: Vec::new(), rows: vec![row] })
@@ -256,7 +271,7 @@ async fn each_wait_ends_by_its_own_cause_and_by_no_other() {
     r.apply(json!([put("workload", "w", json!({"image": "a.example/w:1"})), put("workload", "x", json!({"image": "a.example/x:1"}))])).await;
     let (one, w) = (r.row("node", "one").await.id, r.row("workload", "w").await.id);
     let hour = r.control.wall() + 3_600_000;
-    let room = || Until::Room { need: 2048 * MIB };
+    let room = || Until::Room { memory: 2048 * MIB, volumes: 0 };
     r.answers("time", vec![wait(Until::Time { at: hour, clock: Clock::Wall })]);
     r.answers("node", vec![wait(Until::Node(one)), wait(Until::Node(one))]);
     r.answers("applied", vec![wait(Until::Applied { node: one, at: Index(1000) })]);
@@ -329,7 +344,7 @@ async fn a_cause_between_the_read_and_the_wait_is_not_lost() {
     let changed = |r: &Rig| r.meanwhile(r.apply(json!([put("workload", "w", json!({"image": "a.example/w:2"}))])));
     r.answers("row", rule(Box::new(changed), waits(Until::Row(w))));
     let room = |r: &Rig| r.meanwhile(r.offers(2048 * MIB));
-    r.answers("room", rule(Box::new(room), waits(Until::Room { need: 2048 * MIB })));
+    r.answers("room", rule(Box::new(room), waits(Until::Room { memory: 2048 * MIB, volumes: 0 })));
     let itself = |r: &Rig| r.meanwhile(r.apply(json!([put("volume", "itself", json!({"class": "pinned", "size": "1Gi", "backup_keep": 3}))])));
     r.answers("itself", rule(Box::new(itself), Answer::Nothing { why: "a test".into() }));
     r.answers("check", rule(Box::new(move |r| r.control.checked("door", check, json!("open"))), Answer::Nothing { why: "a test".into() }));
@@ -377,6 +392,80 @@ async fn a_step_that_fails_loses_nothing() {
     r.asks("the volume is mounted no longer", &mut n, &["disk"]).await;
 }
 
+/// A controller whose own writes lead back to it writes without end. Its budget holds it, and a
+/// restart forgets no hold.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_loop_is_held_by_its_budget_over_a_restart() {
+    let more = json!({"acts_on": ["volume"], "budget": 3, "refill_ms": 3000, "reads": [{"kind": "volume_node", "field": "contents", "path": "field:volume", "own": "yes"}]});
+    let r = rig("loop", more).await;
+    r.volumes(&["a"]).await;
+    let turn: fn(&View<'_>, Now) -> Answer = |v, _| {
+        let Some(n) = v.its("volume_node").next() else { return write(v) };
+        let other = if n.text("contents") == "new" { "existing" } else { "new" };
+        let row = DecisionRow::Update { id: n.id, prev: n.rev, fields: fields(json!({"contents": other})) };
+        Answer::Write(Decision { reason: "round and round".into(), reads: Vec::new(), rows: vec![row] })
+    };
+    let turns = || (0..100).map(|_| Box::new(turn) as Rule).collect();
+    r.answers("a", turns());
+    let running = tokio::spawn(r.control.clone().run());
+    r.asked().await;
+    let a = r.row("volume", "a").await.id;
+    let figures = async |c: &Control| c.standing().await.expect("the figures").controllers.into_iter().find(|s| s.name == "probe").expect("the controller");
+    let held = async |r: &Rig| match r.says("probe", a, None).await.says {
+        Says::Held { until, budget: 3, refill_ms: 3000, reason } if reason == "round and round" => until,
+        says @ (Says::Answer(_) | Says::Held { .. } | Says::Failed(_) | Says::NotBuilt) => panic!("{says:?}"),
+    };
+    let s = figures(&r.control).await;
+    assert_eq!((s.written, s.held, s.waiting), (3, 1, 1), "{s:?}");
+    let until = held(&r).await;
+    running.abort();
+
+    let script = Arc::clone(&r.script);
+    let again = Control::new(Arc::clone(&r.store), r.admission.clone(), vec![Box::new(Probe(script))], Clocks::default()).await.expect("the runtime");
+    let again = Rig { control: again, ..r.clone() };
+    tokio::spawn(again.control.clone().run());
+    again.asked().await;
+    assert!((held(&again).await - until).abs() < 100, "another end of the hold");
+    assert_eq!(figures(&again.control).await.written, 0);
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    assert_eq!(figures(&again.control).await.written, 1);
+}
+
+/// What an audit finds to write is a cause that asked nothing. It is written, and counted.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_audit_finds_what_was_missed() {
+    let r = rig_by("audit", volumes(), Clocks { audit_every: Duration::from_millis(700), ..Clocks::default() }).await;
+    r.volumes(&["a", "b"]).await;
+    // Asked again by nothing but the audit, it has something to write.
+    r.answers("a", vec![Box::new(|_, _| Answer::Nothing { why: "a test".into() }), Box::new(|v, _| write(v))]);
+    tokio::spawn(r.control.clone().run());
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let s = r.control.standing().await.expect("the figures");
+    let probe = s.controllers.iter().find(|c| c.name == "probe").expect("the controller");
+    assert_eq!((probe.asked, probe.written, probe.missed), (2, 1, 1), "{s:?}");
+    assert!(s.audits >= 2 && s.stopped.is_none(), "{s:?}");
+    assert_eq!(r.rows("volume_node").await.len(), 1);
+}
+
+/// A change that cannot be followed stops every controller, and that is told: here a later release
+/// declares a path that this one does not know.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_feed_that_stops_is_told() {
+    let r = rig("stops", volumes()).await;
+    tokio::spawn(r.control.clone().run());
+    r.asked().await;
+    let mut later = declared(volumes());
+    later["reads"] = json!([{"kind": "volume", "path": "fn:routes"}]);
+    let before = r.control.read(|look| Ok(look.point)).await.expect("a read");
+    let auth = Arc::new(Auth::open(&r.tokens).expect("the token file"));
+    Admission::open_with(Arc::clone(&r.store), auth, seed_with(2, &later)).await.expect("the later release");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(r.control.standing().await.expect("the figures").stopped.is_none(), "it may pass");
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    let s = r.control.standing().await.expect("the figures").stopped.expect("it has stopped");
+    assert!(s.at == Some(Index(before.0 + 1)) && s.for_ms >= 10_000 && s.error.contains("does not follow"), "{s:?}");
+}
+
 /// What a controller does not declare fails its invocation, as a fault in its code does. It writes
 /// nothing, it is told, and it is asked again later and not at once.
 #[tokio::test(flavor = "multi_thread")]
@@ -407,7 +496,7 @@ async fn what_is_not_declared_writes_nothing() {
         ("over", "has come already", |_, now| Answer::Wait { until: vec![Until::Time { at: now.running, clock: Clock::Running }], why: String::new() }),
         ("endless", "names nothing", |_, _| Answer::Wait { until: Vec::new(), why: String::new() }),
         ("refused", "D0102", |v, _| {
-            let row = DecisionRow::Insert { id: v.fresh(0), kind: "volume_node".into(), name: "x".into(), fields: fields(json!({"volume": "another", "node": "one"})) };
+            let row = DecisionRow::Insert { id: v.fresh(0), kind: "volume_node".into(), name: "x".into(), about: None, fields: fields(json!({"volume": "another", "node": "one"})) };
             Answer::Write(Decision { reason: "a test".into(), reads: Vec::new(), rows: vec![row] })
         }),
     ];
@@ -421,12 +510,12 @@ async fn what_is_not_declared_writes_nothing() {
     let asked = r.asked().await;
     assert!(asked.values().all(|n| *n == 1), "{asked:?}");
     assert_eq!(r.rows("volume_node").await.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), ["good"]);
-    let figures = || async { r.control.standing().await.expect("the figures").2.into_iter().find(|s| s.name == "probe").expect("the controller") };
+    let figures = || async { r.control.standing().await.expect("the figures").controllers.into_iter().find(|s| s.name == "probe").expect("the controller") };
     let s = figures().await;
     assert_eq!((s.asked, s.written, s.refused, s.waiting), (10, 1, 9, 9), "{s:?}");
     for (name, why, _) in faults {
         let said = r.says("probe", r.row("volume", name).await.id, None).await;
-        assert!(said.answer.as_ref().is_err_and(|e| e.contains(why)), "{name}: {said:?}");
+        assert!(matches!(&said.says, Says::Failed(e) if e.contains(why)), "{name}: {said:?}");
     }
 
     tokio::time::sleep(Duration::from_secs(5)).await;
@@ -475,7 +564,7 @@ async fn a_path_is_followed_whole_and_back() {
     let id = r.control.fresh().expect("an identity");
     let rev = r.row("controller", "instances").await.rev;
     let decide = |rows| ng_admission::Decision { controller: "instances".into(), declared: rev, tenant: callee.tenant, target: Some(callee.id), reason: "a test".into(), read_at: Index(1), reads: Vec::new(), rows };
-    r.admission.decide(&decide(vec![DecisionRow::Insert { id, kind: "instance".into(), name: "callee/0".into(), fields: given.clone() }])).await.expect("an instance");
+    r.admission.decide(&decide(vec![DecisionRow::Insert { id, kind: "instance".into(), name: "callee/0".into(), about: None, fields: given.clone() }])).await.expect("an instance");
     r.asks("an instance of what it calls", &mut n, &["caller"]).await;
     assert_eq!(seen(), ["callee/0 \"placed\""]);
     given = fields(json!({"address": "fd00::2"}));
@@ -503,10 +592,13 @@ async fn not_heard_yet_and_silent_are_two_answers() {
     r.apply(json!([put("workload", "w", json!({"image": "a.example/w:1"}))])).await;
     let (one, w) = (r.row("node", "one").await.id, r.row("workload", "w").await.id);
     let start = async || {
-        let control = Control::new(Arc::clone(&r.store), r.admission.clone(), ng_control::controllers()).await.expect("the runtime");
+        let control = Control::new(Arc::clone(&r.store), r.admission.clone(), ng_control::controllers(), Clocks::default()).await.expect("the runtime");
         Rig { control, ..r.clone() }
     };
-    let says = async |r: &Rig, suppose| format!("{:?}", r.says("instances", w, suppose).await.answer.expect("it does not fail"));
+    let says = async |r: &Rig, suppose| match r.says("instances", w, suppose).await.says {
+        Says::Answer(answer) => format!("{answer:?}"),
+        says @ (Says::Held { .. } | Says::Failed(_) | Says::NotBuilt) => panic!("{says:?}"),
+    };
     let instance = async || r.rows("instance").await.pop();
 
     // One that does not run: what it is asked it answers, with the same identities each time.

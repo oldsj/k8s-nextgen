@@ -17,11 +17,14 @@
 #            SIGTERM, a clean stop, and started again on the folder: the run passes only when
 #            that start says "the database was trusted".
 #   --kill   `--store DIR`, with ngd behind `harness kill-proxy` (HARNESS=/path/to/harness, built
-#            from scripts/harness with go build). Before every request that is not a GET, the
+#            from scripts/harness with go build; NGSTORE=/path/to/ngstore, which reads the log). Before every request that is not a GET, the
 #            first of each case included, ngd is killed with SIGKILL and started again, and the
 #            root's status figures `last` and `digest` are read before the kill and after the
-#            start: they must be equal. The run passes only when every case passes and every
-#            kill compared equal; the kills are listed when one did not.
+#            start: they must be equal. When a controller wrote in between, ngd is killed again
+#            until one kill compares equal. After every kill the log up to the `last` that was
+#            shown must be there, and the same at the next. The run passes only when every case
+#            passes, every such request had its equal kill and none differed; those that did are
+#            listed.
 set -u
 
 say() { printf '%s\n' "$*"; }
@@ -41,6 +44,7 @@ esac
 [ -n "${NGD:-}" ] && [ -x "$NGD" ] || die "NGD must name the built ngd"
 if [ "$MODE" = kill ]; then
 	[ -n "${HARNESS:-}" ] && [ -x "$HARNESS" ] || die "--kill needs HARNESS, the harness built from scripts/harness"
+	[ -n "${NGSTORE:-}" ] && [ -x "$NGSTORE" ] || die "--kill needs NGSTORE, the built ngstore"
 fi
 TAGS=${1:-core,kinds,history,plan,requests}
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -93,7 +97,7 @@ if [ "$MODE" = kill ]; then
 	INNER=$(free_port "$PORT")
 	[ -n "$INNER" ] || die "no second free port from 27900 to 27999"
 	"$HARNESS" kill-proxy -listen "127.0.0.1:$PORT" -upstream "127.0.0.1:$INNER" -token-file "$WORK/token" \
-		-out "$WORK/ngd.out" -err "$WORK/ngd.err" -- \
+		-out "$WORK/ngd.out" -err "$WORK/ngd.err" -store "$STORE" -ngstore "$NGSTORE" -- \
 		"$NGD" --store "$STORE" --listen "127.0.0.1:$INNER" --tokens "$TOKENS" --plain >"$WORK/proxy.out" 2>"$WORK/kills.log" &
 	PID=$!
 	for _ in $(seq 1 600); do
@@ -140,7 +144,7 @@ killed=0
 if [ "$MODE" = kill ]; then
 	grep '^kill-proxy: [0-9]' "$WORK/proxy.out" || say "the kill proxy printed no summary"
 	say "the last start: $(grep 'listening' "$WORK/ngd.out" | tail -1)"
-	if grep -q '^kill-proxy: [0-9]* kills, [0-9]* equal, 0 differ, 0 faults' "$WORK/proxy.out"; then
+	if grep -q '^kill-proxy: [0-9]* kills, [0-9]* equal, [0-9]* moved, 0 differ, 0 faults' "$WORK/proxy.out"; then
 		killed=1
 	else
 		say "the kills that did not compare equal:"

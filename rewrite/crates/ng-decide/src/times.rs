@@ -1,0 +1,47 @@
+//! The lengths of time controllers decide by, in milliseconds of the running clock.
+
+/// All of them are shorter by one number, so that each keeps its proportion to the others in a
+/// test that cannot wait for hours.
+#[derive(Clone, Copy, Debug)]
+pub struct Times {
+    /// The wait before a generation that follows a failure: doubling from the first to the last.
+    pub backoff_first: i64,
+    pub backoff_last: i64,
+    /// How long an instance is ready before its failures in a row are forgotten.
+    pub reset_after: i64,
+    /// Ready for this long converges an outcome.
+    pub settle: i64,
+    /// An outcome that has not converged by then has failed.
+    pub progress_deadline: i64,
+    /// How long nothing is heard of a node before that is said of what it runs, after its session
+    /// is over and after a start of the control plane. A node's agent tries again within half.
+    pub silent_after: i64,
+    /// How long after its last child was ended for memory a workload has that problem.
+    pub child_oom: i64,
+    /// After this long a workload's diagnoses may change once more.
+    pub damp_refill: i64,
+    shorter: i64,
+}
+
+impl Times {
+    pub fn shorter_by(n: u32) -> Times {
+        let n = i64::from(n.max(1));
+        let of = |ms: i64| (ms / n).max(1);
+        Times {
+            backoff_first: of(5_000),
+            backoff_last: of(300_000),
+            reset_after: of(600_000),
+            settle: of(10_000),
+            progress_deadline: of(600_000),
+            silent_after: of(30_000),
+            child_oom: of(600_000),
+            damp_refill: of(100_000),
+            shorter: n,
+        }
+    }
+
+    /// A length of time that is declared, as it is waited for.
+    pub fn of(&self, declared: i64) -> i64 {
+        (declared / self.shorter).max(1)
+    }
+}

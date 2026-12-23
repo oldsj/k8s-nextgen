@@ -1,66 +1,229 @@
-//! One diagnosis is open at a time, and is written when it opens and when it ends.
+//! One diagnosis is open at a time. Each row is one cause and the one code it comes to.
 
 use ng_decide::diagnoses::*;
+use ng_decide::times::Times;
+use std::collections::BTreeMap;
 
-fn view(seen: Option<Seen>, ended: Option<Ended>, open: Option<&str>) -> View {
+const MIN: i64 = 60_000;
+
+fn running(ready: Option<i64>) -> Seen {
+    Seen::Running(Running { since: 0, ready, silent: vec![80], ipv4_only: Vec::new(), killed: 0, killed_at: None, heard_first: 0 })
+}
+
+fn ended(was_ready: bool) -> Ended {
+    Ended { code: Some(3), ran_ms: 40, was_ready, ready_ms: None, out_of_memory: false, process_limit: false }
+}
+
+/// A page on node one, with this open.
+fn view(seen: Seen, open: Option<&str>) -> View {
     View {
         name: "page".into(),
         live: true,
-        image: "page:1".into(),
-        runs_rev: Some("1.2".into()),
+        rev: "1.2".into(),
+        job: false,
+        memory: 1 << 30,
+        ready_within: 10_000,
+        ready_within_ms: 10_000,
+        ports: vec![80, 81],
+        held: None,
         open: open.map(|code| Open { code: code.into(), rev: "1.2".into() }),
-        ended,
-        seen,
+        full: 0,
+        at: At::Placed(Placed { node: "one".into(), link: Link::Heard, phase: Phase::Placed, current: true, end: None, seen, mounts: false }),
+        calls: Vec::new(),
+        removed: None,
     }
 }
 
-fn crash(was_ready: bool) -> Option<Ended> {
-    Some(Ended { code: Some(3), ran_ms: 40, was_ready })
+fn at(f: impl FnOnce(&mut Placed), open: Option<&str>) -> View {
+    let mut v = view(Seen::Nothing, open);
+    if let At::Placed(p) = &mut v.at {
+        f(p);
+    }
+    v
 }
 
-fn no_image() -> Option<Seen> {
-    Some(Seen::NoImage { error: "none".into() })
+fn backoff(end: Ended) -> View {
+    at(|p| (p.phase, p.end) = (Phase::Backoff, Some(end)), None)
 }
 
-fn opens(v: &View) -> &'static str {
-    match decide(v) {
-        Answer::Open { code, .. } => code,
-        other @ (Answer::Nothing(_) | Answer::End { .. } | Answer::Forget(_)) => panic!("{other:?}"),
+fn nowhere(n: Nowhere, open: Option<&str>) -> View {
+    View { at: At::Nowhere(n), ..view(Seen::Nothing, open) }
+}
+
+fn need() -> Nowhere {
+    Nowhere { memory: 9, volumes: 0, lacks: Vec::new(), pinned: None, fits: Vec::new() }
+}
+
+fn asked(v: &View, running: i64) -> Answer {
+    decide(v, running, &Times::shorter_by(1))
+}
+
+fn opens(v: &View, running: i64) -> (&'static str, BTreeMap<String, String>) {
+    match asked(v, running) {
+        Answer::Open { code, facts, .. } | Answer::Replace { code, facts, .. } => (code, facts),
+        other @ (Answer::Nothing(_) | Answer::Wait(..) | Answer::End { .. } | Answer::Forget(_)) => panic!("{other:?}"),
     }
 }
 
-fn ends(v: &View) -> &'static str {
-    match decide(v) {
+fn ends(v: &View, running: i64) -> &'static str {
+    match asked(v, running) {
         Answer::End { reason, .. } => reason,
-        other @ (Answer::Nothing(_) | Answer::Open { .. } | Answer::Forget(_)) => panic!("{other:?}"),
+        other @ (Answer::Nothing(_) | Answer::Wait(..) | Answer::Open { .. } | Answer::Replace { .. } | Answer::Forget(_)) => panic!("{other:?}"),
     }
 }
 
-fn quiet(v: &View) {
-    assert!(matches!(decide(v), Answer::Nothing(_)), "{:?}", decide(v));
+fn waits(v: &View, running: i64) -> Vec<Until> {
+    match asked(v, running) {
+        Answer::Wait(until, _) => until,
+        other @ (Answer::Nothing(_) | Answer::Open { .. } | Answer::Replace { .. } | Answer::End { .. } | Answer::Forget(_)) => panic!("{other:?}"),
+    }
+}
+
+fn quiet(v: &View, running: i64) {
+    assert!(matches!(asked(v, running), Answer::Nothing(_)), "{:?}", asked(v, running));
+}
+
+fn facts(of: &[(&str, &str)]) -> BTreeMap<String, String> {
+    [("workload", "page")].iter().chain(of).map(|(k, v)| ((*k).into(), (*v).into())).collect()
 }
 
 #[test]
-fn each_cause_opens_its_code_once() {
-    assert_eq!(opens(&view(no_image(), None, None)), "R0101");
-    assert_eq!(opens(&view(Some(Seen::NotReady), crash(false), None)), "R0102");
-    quiet(&view(no_image(), None, Some("R0101")));
-    quiet(&view(None, crash(false), Some("R0102")));
-    quiet(&view(Some(Seen::NotReady), crash(true), None));
-    quiet(&view(Some(Seen::Ready), None, None));
-    quiet(&view(None, None, None));
+fn each_end_has_its_code() {
+    assert_eq!(opens(&backoff(ended(false)), 0), ("R0102", facts(&[("code", "3"), ("ran", "40")])));
+    assert_eq!(opens(&backoff(ended(true)), 0), ("R0104", facts(&[("code", "3"), ("ran", "40")])));
+    assert_eq!(opens(&backoff(Ended { ready_ms: Some(7), ..ended(true) }), 0).1["ready_for"], "7");
+    assert_eq!(opens(&backoff(Ended { out_of_memory: true, process_limit: true, ..ended(true) }), 0), ("R0106", facts(&[("memory", "1073741824"), ("ran", "40")])));
+    assert_eq!(opens(&backoff(Ended { process_limit: true, ..ended(true) }), 0), ("R0121", facts(&[("code", "3"), ("ran", "40")])));
+    assert_eq!(opens(&View { job: true, ..backoff(ended(true)) }, 0).0, "R0103");
+    quiet(&backoff(Ended { code: None, ..ended(false) }), 0);
+    quiet(&at(|p| p.phase = Phase::Done, None), 0);
+    let failed = Seen::Failed { code: "R0101", facts: vec![("reason", "not-found".into())] };
+    assert_eq!(opens(&view(failed, None), 0), ("R0101", facts(&[("reason", "not-found")])));
+}
+
+#[test]
+fn what_runs_and_is_not_ready_is_said_once_it_should_be() {
+    assert_eq!(waits(&view(running(None), None), 9_999), [Until::Time(10_000)]);
+    assert_eq!(opens(&view(running(None), None), 10_000), ("R0105", facts(&[("ran", "10000"), ("ready_within", "10000"), ("ports", r#"["80"]"#)])));
+    let with = |f: fn(&mut Running), open| {
+        let Seen::Running(mut r) = running(None) else { unreachable!() };
+        f(&mut r);
+        view(Seen::Running(r), open)
+    };
+    assert_eq!(opens(&with(|r| r.silent.clear(), None), MIN).1["ports"], r#"["80","81"]"#);
+    assert_eq!(opens(&with(|r| r.ipv4_only = vec![81], None), MIN), ("R0110", facts(&[("ran", "60000"), ("ready_within", "10000"), ("port", "81")])));
+    let killed = with(|r| (r.killed, r.killed_at, r.ready) = (2, Some(MIN), Some(0)), None);
+    assert_eq!(opens(&killed, 2 * MIN), ("R0108", facts(&[("memory", "1073741824"), ("kills", "2"), ("since", "60000")])));
+    let still = with(|r| (r.killed, r.killed_at, r.ready) = (2, Some(MIN), Some(0)), Some("R0108"));
+    assert_eq!(waits(&still, 2 * MIN), [Until::Time(11 * MIN)]);
+    assert_eq!(ends(&still, 11 * MIN), "ready");
+    // Counted before the control plane started: that opens nothing, and ends nothing at once.
+    quiet(&with(|r| (r.killed, r.ready) = (2, Some(0)), None), 0);
+    assert_eq!(waits(&with(|r| (r.killed, r.ready) = (2, Some(0)), Some("R0108")), 0), [Until::Time(10 * MIN)]);
+}
+
+#[test]
+fn a_callee_that_is_not_ready_is_named_and_two_that_call_each_other_hide_nothing() {
+    let callee = |ready, code: Option<&str>, calls_back| Callee { name: "db".into(), id: "7".into(), ready, code: code.map(Into::into), calls_back };
+    let opens = |c| opens(&View { calls: vec![c], ..view(running(None), None) }, MIN);
+    assert_eq!(opens(callee(Some(false), Some("R0102"), false)), ("R0107", facts(&[("ran", "60000"), ("callee", "db"), ("callee_id", "7"), ("callee_code", "R0102")])));
+    assert_eq!(opens(callee(None, Some("R0117"), false)).0, "R0107");
+    assert!(!opens(callee(Some(false), None, false)).1.contains_key("callee_code"));
+    // Not known to be anything, and ready with a child killed for memory.
+    assert_eq!(opens(callee(None, None, false)).0, "R0105");
+    assert_eq!(opens(callee(Some(true), Some("R0108"), false)).0, "R0105");
+    for soft in [None, Some("R0105"), Some("R0107")] {
+        assert_eq!(opens(callee(Some(false), soft, true)).0, "R0105");
+    }
+    assert_eq!(opens(callee(Some(false), Some("R0102"), true)).0, "R0107");
+}
+
+/// Nothing is said of a node that was not heard yet, until it had the time to be.
+#[test]
+fn a_silent_node_is_said_after_its_grace() {
+    let silent = |open| at(|p| p.link = Link::Quiet { since: 5, wall: 99 }, open);
+    assert_eq!(waits(&silent(None), 6), [Until::Time(30_005), Until::Node("one".into())]);
+    assert_eq!(waits(&silent(Some("R0102")), 6), [Until::Time(30_005), Until::Node("one".into())]);
+    assert_eq!(opens(&silent(None), 30_005), ("R0117", facts(&[("node", "one"), ("since", "99"), ("then", "stays")])));
+    assert_eq!(ends(&view(Seen::Nothing, Some("R0117")), 0), "lifted");
+    assert_eq!(opens(&view(running(None), Some("R0117")), MIN).0, "R0105");
+    // What ran before says nothing of a revision that is to come.
+    quiet(&at(|p| (p.current, p.phase, p.end) = (false, Phase::Backoff, Some(ended(false))), None), 0);
+}
+
+#[test]
+fn a_workload_on_no_node_says_what_it_needs() {
+    let v = nowhere(Nowhere { volumes: 5, lacks: vec!["volumes".into()], ..need() }, None);
+    assert_eq!(opens(&v, 0), ("R0120", facts(&[("need", "9"), ("volumes", "5"), ("lacks", r#"["volumes"]"#)])));
+    let quiet_node = Link::Quiet { since: 0, wall: 0 };
+    let soon = nowhere(Nowhere { fits: vec![("one".into(), quiet_node)], ..need() }, None);
+    assert_eq!(waits(&soon, 1), [Until::Time(30_000), Until::Node("one".into())]);
+    assert_eq!(opens(&soon, 30_000).0, "R0120");
+    assert_eq!(waits(&nowhere(Nowhere { fits: vec![("one".into(), Link::Heard)], ..need() }, None), 1), [Until::Time(10_001)]);
+    let pinned = |link, open| nowhere(Nowhere { pinned: Some(("data".into(), "one".into(), link)), ..need() }, open);
+    assert_eq!(opens(&pinned(Link::Gone, None), 0), ("R0111", facts(&[("volume", "data"), ("node", "one")])));
+    assert_eq!(waits(&pinned(quiet_node, None), 0), [Until::Time(30_000), Until::Node("one".into())]);
+    assert_eq!(opens(&pinned(Link::Heard, None), 0).0, "R0120");
+    for code in ["R0111", "R0120"] {
+        assert_eq!(ends(&view(Seen::Nothing, Some(code)), 0), "lifted");
+    }
+}
+
+#[test]
+fn a_hold_stands_over_everything_else() {
+    let held = |open| View { held: Some((7, "ann".into())), full: 10 * MIN, ..View { open, ..backoff(ended(false)) } };
+    assert_eq!(opens(&held(None), 0), ("R0113", facts(&[("since", "7"), ("by", "ann")])));
+    quiet(&held(Some(Open { code: "R0113".into(), rev: "1.1".into() })), 0);
+    let lifted = View { full: 10 * MIN, ..view(Seen::Nothing, Some("R0113")) };
+    assert_eq!(ends(&lifted, 0), "lifted");
+}
+
+#[test]
+fn a_call_that_was_removed_explains_a_failure() {
+    let times = Times::shorter_by(1);
+    let stands = Removed::Stands { other: "db".into(), changeset: "c".into(), by: "ann".into(), at: 4 };
+    let v = View { removed: Some(stands.clone()), ..backoff(ended(true)) };
+    assert!(asks_removed(&v, 0, &times));
+    let want = facts(&[("other", "db"), ("changeset", "c"), ("by", "ann"), ("at", "4"), ("failing", "R0104")]);
+    assert_eq!(opens(&v, 0), ("R0119", want));
+    let of_memory = View { removed: Some(stands), ..backoff(Ended { out_of_memory: true, ..ended(true) }) };
+    assert!(!asks_removed(&of_memory, 0, &times));
+    assert_eq!(opens(&of_memory, 0).0, "R0106");
+    let open = |seen, removed| View { removed, full: 10 * MIN, ..view(seen, Some("R0119")) };
+    assert_eq!(ends(&open(Seen::Nothing, Some(Removed::Lifted)), 0), "lifted");
+    assert_eq!(waits(&open(running(Some(0)), None), 9_999), [Until::Time(10_000)]);
+    assert_eq!(ends(&open(running(Some(0)), None), 10 * MIN), "ready");
 }
 
 #[test]
 fn it_ends_when_ready_or_when_something_else_is_wrong() {
-    assert_eq!(ends(&view(Some(Seen::Ready), None, Some("R0102"))), "ready");
-    assert_eq!(ends(&view(no_image(), None, Some("R0102"))), "replaced");
+    assert_eq!(ends(&view(running(Some(0)), Some("R0102")), 0), "ready");
+    assert_eq!(opens(&View { open: Some(Open { code: "R0102".into(), rev: "1.2".into() }), ..view(running(None), None) }, MIN).0, "R0105");
     // Between two tries it is not known to be well.
-    quiet(&view(Some(Seen::NotReady), None, Some("R0102")));
-    quiet(&view(None, None, Some("R0102")));
-    let mut v = view(Some(Seen::NotReady), None, Some("R0102"));
-    v.runs_rev = Some("1.3".into());
-    assert_eq!(ends(&v), "replaced");
-    v.live = false;
-    assert!(matches!(decide(&v), Answer::Forget(_)));
+    quiet(&view(Seen::Nothing, Some("R0102")), 0);
+    quiet(&View { open: Some(Open { code: "R0102".into(), rev: "1.2".into() }), ..backoff(ended(false)) }, 0);
+    assert_eq!(ends(&View { rev: "1.3".into(), ..view(Seen::Nothing, Some("R0102")) }, 0), "replaced");
+    assert!(matches!(asked(&View { live: false, ..view(Seen::Nothing, Some("R0102")) }, 0), Answer::Forget(_)));
+}
+
+/// Six in hand, and one more for each hundred seconds, whatever the workload does.
+#[test]
+fn what_comes_and_goes_is_written_no_more_than_its_bucket_lets_it() {
+    let (mut full, mut open, mut written, mut now) = (0, None, Vec::new(), 0);
+    while now < 20 * MIN {
+        let well = now % 2_000 == 0;
+        let v = View { full, open: open.map(|code: &str| Open { code: code.into(), rev: "1.2".into() }), ..if well { view(running(Some(0)), None) } else { backoff(ended(true)) } };
+        match asked(&v, now) {
+            Answer::Open { code, full: f, .. } => (open, full) = (Some(code), f),
+            Answer::End { full: f, .. } => (open, full) = (None, f),
+            Answer::Nothing(_) | Answer::Wait(..) => (),
+            other @ (Answer::Replace { .. } | Answer::Forget(_)) => panic!("{other:?}"),
+        }
+        if full > 0 && written.last() != Some(&full) {
+            written.push(full);
+        }
+        now += 1_000;
+    }
+    // Six, and twelve for twenty minutes.
+    assert!((15..=18).contains(&written.len()), "{}", written.len());
 }

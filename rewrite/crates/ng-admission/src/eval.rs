@@ -7,6 +7,7 @@
 //! bounded here and not by what the request's size allows: a kind's default, or its list of
 //! values, may be far larger than the change that brings it in.
 
+use crate::decide::SAID;
 use crate::ledger::Ledger;
 use crate::shapes::{self, Shapes};
 use crate::{canon, files, quota};
@@ -684,6 +685,7 @@ pub(crate) fn evaluate(
 
     holding(&mut cx, &items, who.sight)?;
     overcommit(&mut cx, &items);
+    alone(&mut cx, &items, &refsets, &deleted)?;
     // Memory quotas and the write budget's tree, over the puts and deletes that pass.
     if cx.rejections.is_empty() {
         limits(&mut cx, &items, ledger, who.sight)?;
@@ -945,7 +947,8 @@ fn joined(c: &Catalog<'_>, node: &Row) -> Result<bool, String> {
 /// Refuses to delete a tenant that holds anything, live or retiring, a tenant below it too
 /// (P0410, ADR 0008): nothing would delete it later, or say whose it was. The changeset writes in
 /// the tenant above, so nothing it deletes can be what the tenant holds. One object of a kind is
-/// read and no more, so what this costs is by the kinds and not by the objects.
+/// read and no more, so what this costs is by the kinds and not by the objects. What is said of an
+/// object holds nothing: an outcome stays when its object is gone, and a diagnosis for a moment.
 fn holding(cx: &mut Ctx<'_, '_>, items: &[Item], sight: &Sight) -> Result<(), String> {
     let c = cx.c;
     let gone: Vec<&Item> = items.iter().filter(|it| it.krow.id == c.tenant_kind && it.action.is_delete()).collect();
@@ -955,7 +958,7 @@ fn holding(cx: &mut Ctx<'_, '_>, items: &[Item], sight: &Sight) -> Result<(), St
     let mut kinds = Vec::new();
     for t in c.chain(cx.tenant)? {
         each(c, t, c.kind_kind, |k| {
-            if !c.def(&k)?.root_only {
+            if !c.def(&k)?.root_only && !(k.tenant == c.root && SAID.contains(&k.name.as_str())) {
                 kinds.push((k.id, k.name));
             }
             Ok(true)
@@ -986,6 +989,55 @@ fn holding(cx: &mut Ctx<'_, '_>, items: &[Item], sight: &Sight) -> Result<(), St
     }
     Ok(())
 }
+
+/// Refuses a workload that mounts a pinned volume another one mounts (R0302, ADR 0006): two would
+/// write one file system, each as if it were alone. It is asked of what this changeset leaves.
+fn alone(cx: &mut Ctx<'_, '_>, items: &[Item], refsets: &[RefSet], deleted: &HashSet<Id>) -> Result<(), String> {
+    let c = cx.c;
+    let Some(workload) = c.kind_row(c.root, "workload")? else { return Ok(()) };
+    let Some(mounts) = c.def(&workload)?.field("mounts").map(|f| f.id) else { return Ok(()) };
+    let named = |id: Id| items.iter().find(|it| it.id == id && it.krow.id == workload.id);
+    let mounting: Vec<(&Item, &RefSet)> = refsets.iter().filter(|s| s.field == mounts).filter_map(|s| Some((named(s.from)?, s))).collect();
+    for (it, set) in &mounting {
+        for (volume, name) in set.refs.iter().filter_map(|r| Some((r.target?, &r.name))) {
+            let class = |values: &dyn Fn(FieldId) -> Value, def: &KindDef| def.field("class").map(|f| values(f.id));
+            let new = items.iter().find(|x| x.id == volume);
+            let class = match new.map(|x| (&x.action, &x.def)) {
+                Some((Action::Insert { values } | Action::Update { values, .. }, def)) => class(&|f| values.get(&f).map_or(Value::Absent, |(v, _)| v.clone()), def),
+                Some((Action::Unchanged | Action::Delete { .. }, _)) | None => match c.get(volume)? {
+                    Some(row) => {
+                        let def = c.kind_of(&row)?.1;
+                        class(&|f| def.by_id(f).map_or(Value::Absent, |f| def.read(f, row.fields.get(&f.id))), &def)
+                    }
+                    None => None,
+                },
+            };
+            if class != Some(Value::Str("pinned".into())) {
+                continue;
+            }
+            let mut other = mounting.iter().find(|(x, s)| x.id != it.id && s.refs.iter().any(|r| r.target == Some(volume))).map(|(x, _)| x.name.clone());
+            let mut after = None;
+            while other.is_none() {
+                let p = c.reader().refs_to(volume, Page { after: after.take(), limit: 0 }).map_err(|e| format!("the store's read failed: {e:?}"))?;
+                // One that this changeset writes is judged by what it writes.
+                for r in p.items.iter().filter(|r| r.from != it.id && r.field == mounts && !deleted.contains(&r.from) && !refsets.iter().any(|s| s.from == r.from && s.field == mounts)) {
+                    other = other.or(c.get(r.from)?.filter(|w| w.kind == workload.id && w.state == State::Live).map(|w| w.name));
+                }
+                match p.next {
+                    Some(n) => after = Some(n),
+                    None => break,
+                }
+            }
+            if let Some(other) = other {
+                cx.reject(ATTACHED, "workload", &it.name, Some("mounts"), format!("volume {name} is mounted by workload {other}, and a pinned volume is mounted by one: give {} its own", it.name));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A pinned volume that another workload mounts.
+const ATTACHED: &str = "R0302";
 
 fn too_large(def: &KindDef, values: &Values) -> Option<files::Refusal> {
     let size = |name: &str| {

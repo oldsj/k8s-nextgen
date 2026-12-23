@@ -12,7 +12,8 @@ Usage: control.py BIN      BIN holds ngd and ng-fakenode. It needs no root.
   4. a workload goes only to a node that delivers what it asks for, and what it calls is sent
      there, declared before it or after; a node that has joined is not deleted;
   5. 1,000 changes in one tenant do not hold up one in another;
-  6. at rest for a minute nothing is asked, however often the nodes report.
+  6. at rest for a minute nothing is asked, however often the nodes report;
+  7. an audit finds nothing that was missed.
 
 Ends CONTROL PASS or CONTROL FAIL.
 """
@@ -188,15 +189,21 @@ def run():
     soon("all are placed", lambda: len(ngd.rows("instance", "root/a")) == 1000, 60)
     for n in (one, two, three):
         n.settle(1)
+    # Each is ready for a while before that is written.
+    left = lambda: [o["name"] for t in ("root", "root/a", "root/b") for o in ngd.rows("outcome", t).values() if o["state"] == "progressing"]
+    soon("every outcome is decided", lambda: not left(), 60)
     still(seconds=2)
     before = ngd.controllers()
     for _ in range(60):
         for n in (one, two, three):
             n.lives()
         time.sleep(1)
-    check("nothing was asked", ngd.controllers() == before, (before, ngd.controllers()))
+    after = ngd.controllers()
+    check("nothing was asked", after == before, [(before[c], after[c]) for c in after if before[c] != after[c]])
     check("hardly a decision was refused", all(c["refused"] < 10 for c in before.values()), before)
     print("6. at rest for a minute nothing was asked, over 180 reports of 1,000 instances")
+    ngd.audited()
+    print("7. what an audit asks about every object finds nothing that was missed")
 
 
 main("CONTROL", run)

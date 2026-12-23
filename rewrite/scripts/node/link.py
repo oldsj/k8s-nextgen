@@ -117,7 +117,7 @@ def run():
     check("its end is stored", one.until("EndsStored") == [e2])
     soon("the new command", lambda: ngd.rows("instance")["page/0"]["generation"] == 3)
     time.sleep(0.5)
-    decisions = [d["reason"] for d in ngd.call("GET", "/v1/decisions?tenant=root")["decisions"] if d["reason"].startswith("page: ")]
+    decisions = [d["reason"] for d in ngd.call("GET", "/v1/decisions?tenant=root")["decisions"] if d["reason"].startswith("page: ") and not d["reason"].startswith("page: revision ")]
     wanted = ["first placement", "generation 1 ended", "R0102", "generation 2", "generation 3", "another revision runs"]
     # The second end is stored first when it is told before the new command is decided on.
     second = [d for d in decisions if "generation 2 ended" in d]
@@ -234,6 +234,7 @@ def run():
         new = decided()[len(before):]
         check(f"{what} is one decision", len(new) == 1 and "opens session" in new[0], new)
     print("14. 100 sessions wrote nothing, over a kill of ngd too, and a new boot and a new release one decision each")
+    ngd.audited()
 
 
 main("LINK", run)

@@ -20,6 +20,8 @@ WORK = tempfile.mkdtemp(prefix="ngfake.")
 PORT = int(os.environ.get("FIRST_PORT", 27850))
 SERVER = f"127.0.0.1:{PORT}"
 RUNNING = []
+# The threads that start more of them, and what tells those to end.
+LIVING, OVER = [], threading.Event()
 
 
 class Wrong(Exception):
@@ -36,7 +38,8 @@ def path(name):
 
 
 class Ngd:
-    def __init__(self):
+    def __init__(self, *options):
+        self.options = ["--audit-every", "5", *options]
         key = path("root-key")
         with open(os.open(key, os.O_CREAT | os.O_WRONLY, 0o600), "w") as f:
             f.write(secrets.token_hex(32))
@@ -47,7 +50,7 @@ class Ngd:
 
     def start(self):
         log = open(path("ngd.log"), "a")
-        args = ["--store", path("store"), "--listen", SERVER, "--tokens", path("tokens"), "--root-key", path("root-key")]
+        args = ["--store", path("store"), "--listen", SERVER, "--tokens", path("tokens"), "--root-key", path("root-key"), *self.options]
         self.process = subprocess.Popen([f"{BIN}/ngd", *args], stdout=subprocess.PIPE, stderr=log, text=True)
         RUNNING.append(self.process)
         line = self.process.stdout.readline()
@@ -89,6 +92,15 @@ class Ngd:
     def controllers(self):
         """Each controller's figures, by its name."""
         return {c["name"]: c for c in self.call("GET", "/v1/controllers")["controllers"]}
+
+    def audited(self):
+        """Every object is asked about once more, from now on, and nothing was missed."""
+        figures = lambda: self.call("GET", "/v1/controllers")
+        before = figures()["audits"]
+        # One that is under way began earlier.
+        now = soon("an audit", lambda: (f := figures())["audits"] >= before + 2 and f, 60)
+        check("no cause was missed", not any(c["missed"] for c in now["controllers"]) and "stopped" not in now, now)
+        check("nor before a kill", "the audit found" not in open(path("ngd.log")).read(), "ngd.log")
 
     def last(self):
         return next(f["value"] for f in self.call("GET", "/v1/status") if f["name"] == "last")
@@ -156,9 +168,14 @@ class Node:
         self.process.wait()
 
 
+SINCE = {}
+
+
 def running(instance, execution, generation=1):
-    phase = {"Running": {"readiness": {"Ready": {"for_ms": 10}}, "memory": {"used": 1, "peak": 1, "killed": 0}}}
-    return {"id": execution, "instance": instance, "generation": generation, "image": None, "for_ms": 10, "phase": phase}
+    """An execution that is ready, and has been since it was first told."""
+    ms = 10 + int((time.monotonic() - SINCE.setdefault(execution, time.monotonic())) * 1000)
+    phase = {"Running": {"readiness": {"Ready": {"for_ms": ms}}, "memory": {"used": 1, "peak": 1, "killed": 0}}}
+    return {"id": execution, "instance": instance, "generation": generation, "image": None, "for_ms": ms, "phase": phase}
 
 
 def end(instance, execution, generation=1, how={"Code": 3}):
@@ -196,9 +213,14 @@ def main(name, run):
         print(f"{name.lower()}: {e}", file=sys.stderr)
         good = False
     finally:
-        for p in RUNNING:
-            if p.poll() is None:
-                p.kill()
+        OVER.set()
+        # A node that was on its way back starts one more.
+        for _ in range(2):
+            for p in list(RUNNING):
+                if p.poll() is None:
+                    p.kill()
+            for t in LIVING:
+                t.join(5)
     for log in ("ngd.log", "nodes.log"):
         if not good and os.path.exists(path(log)):
             print(f"--- the end of {log}\n{open(path(log)).read()[-3000:]}", file=sys.stderr)

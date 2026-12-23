@@ -3,8 +3,9 @@
 
 use crate::paths::Declared;
 use crate::{Seen, Undeclared};
-use ng_kinds::{CONTROLLER, Declaration, KindDef, SubField, display, kind_kind};
-use ng_model::{Budget, Caller, Change, Changes, Class, Committed, FieldId, Gen, Id, Index, Page, Paged, Proposal, Row, State, Verdict};
+use ng_admission::actor_name;
+use ng_kinds::{ANY_KIND, CONTROLLER, Declaration, KindDef, SubField, display, kind_kind};
+use ng_model::{Body, Budget, Caller, Change, Changes, Class, Committed, FieldId, Gen, Id, Index, Page, Paged, Proposal, Row, State, Verdict};
 use ng_storeapi::{ReadError, Reader, Store, StoreError};
 use serde_json::{Map, Value as Json};
 use std::cell::RefCell;
@@ -201,6 +202,24 @@ pub struct Refs {
     pub waits: BTreeSet<Named>,
 }
 
+/// Who wrote an entry, and when.
+#[derive(Clone, Debug)]
+pub struct Written {
+    /// None: it is no changeset.
+    pub changeset: Option<Id>,
+    /// The name of its actor.
+    pub by: String,
+    pub wall: i64,
+    pub running: i64,
+}
+
+/// A stored decision.
+pub(crate) struct Decided {
+    pub actor: Id,
+    pub target: Id,
+    pub running: i64,
+}
+
 /// The store at one read point, by name.
 pub struct Look<'a> {
     r: &'a dyn Reader,
@@ -314,6 +333,12 @@ impl<'a> Look<'a> {
 
     pub fn object(&self, id: Id) -> Result<Option<Seen>, String> {
         self.get(id)?.map(|r| self.seen(&r)).transpose()
+    }
+
+    /// The live object of a kind of the root that has a name.
+    pub fn called(&self, by: &Named) -> Result<Option<Id>, String> {
+        let Some((krow, _)) = self.kind(&by.kind)? else { return Ok(None) };
+        Ok(self.find(by.tenant, krow.id, &by.name)?.map(|r| r.id))
     }
 
     /// A live object of the root tenant.
@@ -451,17 +476,98 @@ impl<'a> Look<'a> {
         self.referring(node, "placement", "node")
     }
 
-    /// The live objects of a root kind in every tenant.
+    /// The live objects of a root kind in every tenant, or of every declared kind.
     pub(crate) fn everywhere(&self, kind: &str) -> Result<Vec<Row>, String> {
-        let Some((krow, _)) = self.kind(kind)? else { return Ok(Vec::new()) };
-        let (mut out, mut tenants) = (Vec::new(), vec![self.root]);
-        while let Some(t) = tenants.pop() {
-            out.extend(self.all(|p| self.r.list(t, krow.id, p))?.into_iter().filter(|r| r.state == State::Live));
+        let any = kind == ANY_KIND;
+        let named = if any { Vec::new() } else { self.kind(kind)?.iter().map(|(krow, _)| krow.id).collect() };
+        // Each tenant with the kinds it may have objects of: those of the tenants above are its too.
+        let (mut out, mut tenants) = (Vec::new(), vec![(self.root, named)]);
+        while let Some((t, mut kinds)) = tenants.pop() {
+            if any {
+                for k in self.all(|p| self.r.list(t, self.kind_kind, p))?.iter().filter(|k| k.state == State::Live) {
+                    if self.def(k)?.class == Class::Declared {
+                        kinds.push(k.id);
+                    }
+                }
+            }
+            for kind in &kinds {
+                out.extend(self.all(|p| self.r.list(t, *kind, p))?.into_iter().filter(|r| r.state == State::Live));
+            }
             let below = self.all(|p| self.r.list(t, self.tenant_kind, p))?;
             // The root tenant is an object of its own tenant.
-            tenants.extend(below.iter().map(|r| r.id).filter(|id| *id != self.root));
+            tenants.extend(below.iter().map(|r| r.id).filter(|id| *id != self.root).map(|id| (id, kinds.clone())));
         }
         Ok(out)
+    }
+
+    /// The live object with a name, of an object's kind and in its tenant.
+    pub(crate) fn sibling(&self, of: Id, name: &str) -> Result<Option<Id>, String> {
+        let Some(row) = self.get(of)? else { return Ok(None) };
+        Ok(self.find(row.tenant, row.kind, name)?.map(|r| r.id))
+    }
+
+    /// Whether a tenant and all those above it are there. In one that is not, nothing is written.
+    pub(crate) fn lives(&self, tenant: Id) -> Result<bool, String> {
+        let mut at = tenant;
+        while at != self.root {
+            match self.get(at)?.filter(|t| t.state == State::Live) {
+                Some(t) => at = t.tenant,
+                None => return Ok(false),
+            }
+        }
+        Ok(true)
+    }
+
+    /// An object at its revisions, the newest first, until this says that no more are asked for.
+    pub(crate) fn history(&self, id: Id, mut more: impl FnMut(Row) -> Result<bool, String>) -> Result<(), String> {
+        let mut after = None;
+        loop {
+            let p = rd(self.r.history(id, Page { after: after.take(), limit: 0 }))?;
+            for row in p.items {
+                if !more(row)? {
+                    return Ok(());
+                }
+            }
+            after = p.next;
+            if after.is_none() {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Who wrote an entry, and when.
+    pub(crate) fn written(&self, at: Index) -> Result<Option<Written>, String> {
+        let Some(e) = rd(self.r.entry(at))? else { return Ok(None) };
+        let changeset = match e.body {
+            Body::Changeset { id, .. } => Some(id),
+            Body::Bootstrap { .. } | Body::Decision { .. } | Body::Finalize { .. } => None,
+        };
+        let by = self.get(e.actor)?.map(|a| a.name).unwrap_or_default();
+        Ok(Some(Written { changeset, by, wall: e.time, running: e.running }))
+    }
+
+    /// The decisions stored since a time on the running clock, the oldest first, each with the
+    /// actor that made it and what it is about; and the last entry before them.
+    pub(crate) fn decided_since(&self, running: i64) -> Result<(Vec<Decided>, Index), String> {
+        let (mut out, mut at) = (Vec::new(), self.point.0);
+        while at > 0 {
+            if let Some(e) = rd(self.r.entry(Index(at)))? {
+                if e.running < running {
+                    break;
+                }
+                if let (Body::Decision { target: Some(target), .. }, Verdict::Applied) = (e.body, e.verdict) {
+                    out.push(Decided { actor: e.actor, target, running: e.running });
+                }
+            }
+            at -= 1;
+        }
+        out.reverse();
+        Ok((out, Index(at)))
+    }
+
+    /// The actor that a controller's decisions are stored under.
+    pub(crate) fn actor_of(&self, controller: &str) -> Result<Option<Id>, String> {
+        Ok(self.named("actor", &actor_name(controller))?.map(|a| a.id))
     }
 
     /// The first changes after an index, and whether they are all of them. None: they are not held

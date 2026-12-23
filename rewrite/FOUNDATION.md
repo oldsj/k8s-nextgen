@@ -19,7 +19,7 @@ A Cargo workspace, edition 2024, `Cargo.lock` committed, the toolchain pinned in
 | `ng-seglog` | The log's files: groups, records, checksums, the chain, segments, the floor, the torn-tail rule, `verify`. | none |
 | `ng-sqlstate` | The state machine on SQLite: tables, the applier and its verdicts, readers, checkpoints, snapshot files, the start rules for the database. The only crate that names `rusqlite`. | `ng-model`, `ng-storeapi` |
 | `ng-member` | One store member: the only crate that names `openraft`. Adapts `ng-seglog` and `ng-sqlstate` to it, the network, membership, timeouts, and implements `Store`. | `ng-model`, `ng-storeapi`, `ng-seglog`, `ng-sqlstate` |
-| `ng-storebin` | The binary `ngstore`: a member served over HTTP for the fault scripts and the measurements, with `verify`, `read` and `rebuild` commands on files. | `ng-model`, `ng-storeapi`, `ng-member` |
+| `ng-storebin` | The binary `ngstore`: a member served over HTTP for the fault scripts and the measurements, with `verify`, `chain`, `read` and `rebuild` commands on files. | `ng-model`, `ng-storeapi`, `ng-member` |
 | `ng-memstore` | `Store` in memory, with the same verdicts. The core's first store and a test double after. | `ng-model`, `ng-storeapi` |
 | `ng-storecheck` | The store's invariants as about ten checks generic over `Store`. `ng-member`'s tests call it against the real store. | `ng-model`, `ng-storeapi` |
 | `ng-kinds` | The type tree, the value tree, their walkers, the check of a kind object, the seed, and the encoding of a value to `Raw`. | `ng-model` |

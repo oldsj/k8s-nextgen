@@ -172,6 +172,16 @@ pub fn verify(dir: &Path) -> Result<String, String> {
     }
 }
 
+/// The log's chain at an entry, which is a hash over it and every entry before it: two logs with one
+/// chain at an index hold the same entries up to there. An error when the log does not hold it.
+pub fn chain(dir: &Path, at: u64) -> Result<[u8; 32], String> {
+    let l = ng_seglog::read_with_history(&log_dir(dir)).map_err(|e| e.to_string())?.ok_or_else(|| format!("{} holds no log", dir.display()))?;
+    match l.chain_at(at) {
+        Some((_, chain)) => Ok(chain),
+        None => Err(format!("the log holds {} to before {}, and not {at}", l.first, l.end())),
+    }
+}
+
 /// The root page of a database's `meta` table and its page size.
 pub fn meta_page(db: &Path) -> Result<(u32, u64), String> {
     ng_sqlstate::meta_page(db)

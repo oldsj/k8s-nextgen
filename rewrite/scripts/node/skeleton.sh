@@ -22,7 +22,7 @@
 #      the process that answered the first;
 #   5. the other half at random moments after a new command is applied, so during the start too:
 #      each command ends up running, as one generation;
-#   6. at rest: no entry is written;
+#   6. the outcome of the last command is decided, and at rest no entry is written;
 #   7. a delete that a kill of ngd cuts off, when the node has it done, is finished by the next;
 #   8. an agent that finds a record of a form it cannot read ends that execution, says so, and
 #      starts the page as the set has it;
@@ -31,6 +31,9 @@
 #  10. a second workload fetches the page by its name once it declares the call, and no longer once the
 #      call is taken away; neither starts it again;
 #  11. delete: nothing is left of it on the machine.
+#
+# All the while the controllers are asked about everything again every 10 s, and what that finds to
+# write is a cause they missed: there is none.
 #
 # "Nothing twice" is read from outside: `runsc` is called through a wrapper that writes down every
 # start, and no generation of an instance may be started a second time while there is an ngd.
@@ -115,7 +118,7 @@ finish() {
 # ---- The two programs. ----
 
 start_ngd() {
-    "$BIN/ngd" --store "$W/store" --listen "127.0.0.1:$PORT" --tokens "$W/tokens" --root-key "$W/root-key" >>"$W/ngd.log" 2>&1 &
+    "$BIN/ngd" --store "$W/store" --listen "127.0.0.1:$PORT" --tokens "$W/tokens" --root-key "$W/root-key" --audit-every 10 >>"$W/ngd.log" 2>&1 &
     NGD=$!
 }
 
@@ -318,6 +321,8 @@ GENERATION=$(jq '.[0]' "$W/instances" | field generation)
 say "5. $KILLS kills while a new command started: generation $GENERATION, and as many starts"
 
 until_so 20 "records of ended executions stay" ends_told
+decided() { call GET "/v1/objects?tenant=root&kind=outcome" | jq -e 'length > 0 and all(.[]; any(.fields[]; .name == "state" and .value != "progressing"))' >/dev/null; }
+until_so 60 "an outcome is never decided" decided
 sleep 1
 last() { call GET /v1/status | jq -r '.[] | select(.name == "last") | .value'; }
 LAST=$(last)
@@ -416,8 +421,12 @@ apply '{"op":"delete","kind":"workload","name":"page"}' >/dev/null
 gone() { [ -z "$(left | grep -v -F -e "$BIN/" -e "process $NGD " -e "process $AGENT ")" ]; }
 until_so 30 "something of the page is left" gone
 ! look >/dev/null || die "the page still answers"
+audits() { grep 'causes missed since the start' "$W/ngd.log"; }
+until_so 60 "no audit ran" audits >/dev/null
+! audits | grep -v 'the start: 0$' || die "an audit found a cause that was missed"
 found_none() { call GET "/v1/objects?tenant=root&kind=instance" | jq -e 'length == 0' >/dev/null; }
-until_so 10 "the instance is still in the store" found_none
+# After so many commands its controller's budget may hold the last decision about it, for 30 s.
+until_so 45 "the instance is still in the store" found_none
 kill "$AGENT" "$NGD"
 wait "$AGENT" "$NGD" 2>/dev/null || true
 AGENT='' NGD=''

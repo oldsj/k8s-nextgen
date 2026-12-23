@@ -2,7 +2,7 @@
 //! the bundle. It decides nothing: a script says what the node says, and reads what it hears.
 //!
 //! ```text
-//! ng-fakenode node JOIN KEY [wrong-proof] [no-token] [run HEX] [boot HEX] [release N] [delivers LIST] [memory GIB]
+//! ng-fakenode node JOIN KEY [wrong-proof] [no-token] [run HEX] [boot HEX] [release N] [delivers LIST] [memory GIB] [group GIB]
 //! ng-fakenode bulk SERVER PIN SESSION HEX-KEY
 //! ng-fakenode call SERVER PIN TOKEN METHOD PATH
 //! ng-fakenode silent SERVER PIN tcp|node|api COUNT
@@ -12,7 +12,8 @@
 //!   not there. It prints each message it gets as a line of JSON, `Welcome` or `Refused` first, and
 //!   sends each line of its input, the JSON of a `ToControl`. Its boot is its run unless named.
 //!   `delivers` names what it gives, as `Calls,Outside`; unless named it gives nothing.
-//!   `memory` is what it has to give in GiB, 7 unless named.
+//!   `memory` is what it has to give in GiB, 7 unless named, and `group` an empty volume group of as
+//!   much, which it has none of unless named.
 //! - `bulk` opens a bulk connection for a session and asks for a file nobody declared.
 //! - `call` sends one request to the API, its body from the input, and prints the answer's.
 //! - `silent` opens that many connections, says nothing on any, prints `open` and holds them until
@@ -106,7 +107,7 @@ fn say(message: &impl Frame) -> Done<()> {
 }
 
 /// What a node with no machine says it is, with this much memory and 1 GiB more that it keeps.
-fn facts(delivers: Vec<Delivers>, offered: u64) -> Done<Facts> {
+fn facts(delivers: Vec<Delivers>, offered: u64, group: Option<Space>) -> Done<Facts> {
     Ok(Facts {
         arch: Arch::Amd64,
         kernel: "none".into(),
@@ -115,7 +116,7 @@ fn facts(delivers: Vec<Delivers>, offered: u64) -> Done<Facts> {
         delivers,
         cpus: NonZeroU32::new(4).ok_or("no CPU")?,
         memory: Memory { offered, kept: 1 << 30 },
-        group: None,
+        group,
         disk: Space { used: 0, free: 100 << 30 },
     })
 }
@@ -131,6 +132,8 @@ fn node(join: &str, key_file: &str, how: &[String]) -> Done<()> {
     let names = named("delivers").map(|list| list.split(',').collect::<Vec<_>>()).unwrap_or_default();
     let delivers = serde_json::from_value(names.into())?;
     let gib: u32 = named("memory").map_or(Ok(7), |n| n.parse())?;
+    let empty = |gib: &str| Ok::<_, Box<dyn Error>>(Space { used: 0, free: u64::from(gib.parse::<u32>()?) << 30 });
+    let group = named("group").map(|n| empty(n)).transpose()?;
     let key = key(key_file)?;
     let mut stream = connect(&j.server, j.authority.first().ok_or("no authority")?.as_str(), LINK)?;
     let public = key.public();
@@ -144,7 +147,7 @@ fn node(join: &str, key_file: &str, how: &[String]) -> Done<()> {
         run,
         key: Bytes::new(public).ok_or("the key has another length")?,
         enroll: (!is("no-token")).then_some(j.token),
-        facts: facts(delivers, u64::from(gib) << 30)?,
+        facts: facts(delivers, u64::from(gib) << 30, group)?,
     };
     let mut exporter = stream.exporter()?;
     if is("wrong-proof") {

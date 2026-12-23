@@ -1,24 +1,47 @@
-//! controller:diagnoses: why a workload does not run, as a code with its figures. B1 has two: its
-//! image cannot be had (R0101), and its process ends before it was ever ready (R0102). One is open
-//! at a time. It is written when it opens and when it ends, and not again for each try.
+//! controller:diagnoses: why a workload does not run, as a code with its figures. One is open at a
+//! time. It is written when it opens and when it ends, and not again for each try.
+//!
+//! What is stored is read by the workload's tenant. So a fact is a figure, a name or a word of a
+//! closed list, and never what a node has, what another tenant has, or a sentence. What a tool said
+//! is in a fact of its own.
+//!
+//! A cause that comes and goes is damped (ADR 0028): a workload's diagnosis may open and end six
+//! times in hand, and once more for each refill. To open costs one and is never refused. To end or
+//! to be replaced needs two in hand, so that what comes next can be said. A new revision has all six.
 
+use crate::times::Times;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
+use alloc::vec;
+use alloc::vec::Vec;
+
+/// How many times a workload's diagnosis may change at once.
+const IN_HAND: i64 = 6;
 
 #[derive(Clone, Debug)]
 pub struct View {
     pub name: String,
     /// False once it is deleted.
     pub live: bool,
-    pub image: String,
-    /// The workload's revision that the current generation runs. None: nothing is placed.
-    pub runs_rev: Option<String>,
+    /// The revision its instance runs, or the declared one where it has none.
+    pub rev: String,
+    pub job: bool,
+    pub memory: i64,
+    /// How long it may run before that it is not ready is said, by the clock that is waited on.
+    pub ready_within: i64,
+    /// The declared one, as a fact has it.
+    pub ready_within_ms: i64,
+    pub ports: Vec<i64>,
+    /// It is held: since when, by the wall clock, and by whom.
+    pub held: Option<(i64, String)>,
     pub open: Option<Open>,
-    /// In a backoff: the end that led to it.
-    pub ended: Option<Ended>,
-    /// What the instance's node says of the current generation. None: it has not been heard.
-    pub seen: Option<Seen>,
+    /// When this revision's bucket is full again, on the running clock.
+    pub full: i64,
+    pub at: At,
+    pub calls: Vec<Callee>,
+    /// None: it was not looked at ([`asks_removed`]).
+    pub removed: Option<Removed>,
 }
 
 #[derive(Clone, Debug)]
@@ -28,67 +51,389 @@ pub struct Open {
     pub rev: String,
 }
 
+/// Where the workload is.
+#[derive(Clone, Debug)]
+pub enum At {
+    /// It has no instance.
+    Nowhere(Nowhere),
+    Placed(Placed),
+}
+
+#[derive(Clone, Debug)]
+pub struct Nowhere {
+    /// The memory and the room for volumes that its first generation needs.
+    pub memory: i64,
+    pub volumes: i64,
+    /// What it asks for that no node gives.
+    pub lacks: Vec<String>,
+    /// A volume it mounts that is on a node already, and that node.
+    pub pinned: Option<(String, String, Link)>,
+    /// The nodes that could take it, if they are heard.
+    pub fits: Vec<(String, Link)>,
+}
+
+/// Whether a node is heard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Link {
+    Heard,
+    /// Since when it is not, on the running clock and by the wall clock. Of one that was not heard
+    /// yet, that is since the control plane started.
+    Quiet { since: i64, wall: i64 },
+    /// It is not in the cluster.
+    Gone,
+}
+
+#[derive(Clone, Debug)]
+pub struct Placed {
+    pub node: String,
+    pub link: Link,
+    pub phase: Phase,
+    /// Its generation runs what the declared revision says.
+    pub current: bool,
+    /// How that generation ended last, once it is stored.
+    pub end: Option<Ended>,
+    /// What its node says of that generation.
+    pub seen: Seen,
+    pub mounts: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Placed,
+    Backoff,
+    Done,
+    /// Its node is asked for it no longer.
+    Stopped,
+}
+
 #[derive(Clone, Debug)]
 pub struct Ended {
-    /// The exit code, or 128 and the signal. None: it is not known.
+    /// The exit code, or 128 and the signal. None: it was lost, and says nothing.
     pub code: Option<i64>,
     pub ran_ms: i64,
     pub was_ready: bool,
+    /// How long it was ready at most, as far as that was heard.
+    pub ready_ms: Option<i64>,
+    pub out_of_memory: bool,
+    pub process_limit: bool,
 }
 
 #[derive(Clone, Debug)]
 pub enum Seen {
-    Ready,
-    NotReady,
-    /// Its image cannot be had, and what the node's tool said.
-    NoImage { error: String },
+    /// Nothing that judges it: it is not heard, or it is being fetched, started or stopped.
+    Nothing,
+    /// It did not start, and is tried again.
+    Failed { code: &'static str, facts: Vec<(&'static str, String)> },
+    Running(Running),
 }
+
+#[derive(Clone, Debug)]
+pub struct Running {
+    /// Since when, on the running clock.
+    pub since: i64,
+    /// Since when every declared port answers.
+    pub ready: Option<i64>,
+    /// The declared ports that do not answer, and those of them that do on IPv4 alone.
+    pub silent: Vec<i64>,
+    pub ipv4_only: Vec<i64>,
+    /// How many of its children the kernel ended for memory, and when that was last heard to rise.
+    /// None: it has not risen since the control plane started, which was then.
+    pub killed: i64,
+    pub killed_at: Option<i64>,
+    pub heard_first: i64,
+}
+
+/// A workload it calls.
+#[derive(Clone, Debug)]
+pub struct Callee {
+    pub name: String,
+    pub id: String,
+    /// Its node says that it answers, or that it does not. None: that is not known.
+    pub ready: Option<bool>,
+    /// The code of its open diagnosis.
+    pub code: Option<String>,
+    /// It calls this workload.
+    pub calls_back: bool,
+}
+
+/// A declared call that a changeset took out of the workload, after the workload was last ready.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Removed {
+    /// None was.
+    No,
+    /// What it called is there, and is not called.
+    Stands { other: String, changeset: String, by: String, at: i64 },
+    /// It is declared again, or what it called is gone.
+    Lifted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Until {
+    /// A time on the running clock.
+    Time(i64),
+    /// The node with this name is heard, or no longer is.
+    Node(String),
+}
+
+type Facts = BTreeMap<String, String>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
     Nothing(String),
-    Open { code: &'static str, facts: BTreeMap<String, String>, why: String },
+    Wait(Vec<Until>, String),
+    /// `full` is when the bucket is full again after this.
+    Open { code: &'static str, facts: Facts, full: i64, why: String },
+    /// The open one ends as `replaced`, and this one opens.
+    Replace { code: &'static str, facts: Facts, full: i64, why: String },
     /// The open one ends, for the reason its field `end_reason` has.
-    End { reason: &'static str, why: String },
+    End { reason: &'static str, full: i64, why: String },
     /// The workload is gone, and so is all that was said of it.
     Forget(String),
 }
 
-fn cause(v: &View) -> Option<(&'static str, BTreeMap<String, String>)> {
-    let mut facts = BTreeMap::new();
-    facts.insert("workload".to_string(), v.name.clone());
-    match (&v.seen, &v.ended) {
-        (Some(Seen::NoImage { error }), _) => {
-            facts.insert("image".to_string(), v.image.clone());
-            facts.insert("error".to_string(), error.clone());
-            Some(("R0101", facts))
+/// What the evidence says now.
+enum Evidence {
+    /// A problem, and when it is over with nothing else heard.
+    Is(&'static str, Facts, Vec<Until>),
+    /// Since when it is ready.
+    Ready(i64),
+    /// Nothing that opens or ends one, and when to look again.
+    Unknown(Vec<Until>, String),
+}
+
+/// Where a workload is waited for: a failure that its own code may explain.
+const OWN: [&str; 3] = ["R0102", "R0104", "R0105"];
+const REMOVED: &str = "R0119";
+const HELD: &str = "R0113";
+
+/// Whether [`decide`] needs [`View::removed`]. It is read from the workload's history, so it is
+/// looked at for no other.
+pub fn asks_removed(v: &View, running: i64, times: &Times) -> bool {
+    let open = v.open.as_ref().is_some_and(|o| o.code == REMOVED);
+    match evidence(v, running, times) {
+        _ if !v.live || v.held.is_some() => false,
+        Evidence::Is(code, _, _) => open || OWN.contains(&code),
+        Evidence::Ready(_) => false,
+        Evidence::Unknown(..) => open,
+    }
+}
+
+pub fn decide(v: &View, running: i64, times: &Times) -> Answer {
+    if !v.live {
+        return Answer::Forget(format!("{} is deleted", v.name));
+    }
+    let spent = |n: i64| v.full.max(running).saturating_add(n * times.damp_refill).min(running.saturating_add(IN_HAND * times.damp_refill));
+    let open = v.open.as_ref();
+    let is_open = |code: &str| open.is_some_and(|o| o.code == code);
+    let end = |reason, why: String| Answer::End { reason, full: spent(1), why };
+    // When two are in hand. An end that comes and goes with what is heard waits for it.
+    let two = v.full.saturating_sub((IN_HAND - 2) * times.damp_refill);
+    let damped = |then: Answer| {
+        if two <= running {
+            return then;
         }
-        (_, Some(Ended { code: Some(code), ran_ms, was_ready: false })) => {
-            facts.insert("code".to_string(), code.to_string());
-            facts.insert("ran".to_string(), ran_ms.to_string());
-            Some(("R0102", facts))
+        Answer::Wait(vec![Until::Time(two)], format!("{}: its diagnosis changed often, and changes again later", v.name))
+    };
+
+    let mut now = match &v.held {
+        Some((since, by)) => Evidence::Is(HELD, facts(v, &[("since", since), ("by", by)]), Vec::new()),
+        // A person's change, which does not come and go: it ends whatever is in hand.
+        None if is_open(HELD) => return end("lifted", format!("{}: its hold is lifted", v.name)),
+        None => evidence(v, running, times),
+    };
+    if let (Evidence::Is(code, ..), Some(Removed::Stands { other, changeset, by, at })) = (&now, &v.removed)
+        && OWN.contains(code)
+    {
+        now = Evidence::Is(REMOVED, facts(v, &[("other", other), ("changeset", changeset), ("by", by), ("at", at), ("failing", code)]), Vec::new());
+    } else if is_open(REMOVED) && v.removed == Some(Removed::Lifted) && !matches!(now, Evidence::Ready(_)) {
+        return end("lifted", format!("{}: the call that was removed is declared again, or what it called is gone", v.name));
+    }
+
+    match (now, open) {
+        // Of a hold there is one, whatever revision it is held at.
+        (Evidence::Is(code, _, until), Some(o)) if o.code == code && (o.rev == v.rev || code == HELD) => {
+            let why = format!("{}: {code} is open, and still so", v.name);
+            if until.is_empty() { Answer::Nothing(why) } else { Answer::Wait(until, why) }
         }
+        (Evidence::Is(code, facts, _), Some(o)) => {
+            let was = if o.code == code { "the one of an earlier revision" } else { o.code.as_str() };
+            damped(Answer::Replace { code, facts, full: spent(2), why: format!("{}: {code} is in place of {was}", v.name) })
+        }
+        (Evidence::Is(code, facts, _), None) => Answer::Open { code, facts, full: spent(1), why: format!("{}: {code}", v.name) },
+        (Evidence::Ready(_), None) => Answer::Nothing(format!("{}: nothing is known to be wrong", v.name)),
+        // A generation that is ready for less is not one that counts as ready, and it would open
+        // again for the same call.
+        (Evidence::Ready(since), Some(o)) if o.code == REMOVED && since.saturating_add(times.settle) > running => {
+            Answer::Wait(vec![Until::Time(since.saturating_add(times.settle))], format!("{}: {REMOVED} ends once it has been ready for {} ms", v.name, times.settle))
+        }
+        (Evidence::Ready(_), Some(_)) => damped(end("ready", format!("{} is ready", v.name))),
+        (Evidence::Unknown(until, why), None) => if until.is_empty() { Answer::Nothing(why) } else { Answer::Wait(until, why) },
+        (Evidence::Unknown(until, why), Some(o)) => match over(v, &o.code) {
+            Some(what) => damped(end("lifted", format!("{}: {what}", v.name))),
+            None if v.rev != o.rev => damped(end("replaced", format!("{}: another revision runs", v.name))),
+            None if until.is_empty() => Answer::Nothing(format!("{}: {} stays open: {why}", v.name, o.code)),
+            None => Answer::Wait(until, format!("{}: {} stays open: {why}", v.name, o.code)),
+        },
+    }
+}
+
+/// Why a problem is over that is not one of the instance itself, with nothing known of it yet.
+fn over(v: &View, code: &str) -> Option<&'static str> {
+    match (&v.at, code) {
+        (At::Placed(p), "R0117") if p.link == Link::Heard => Some("its node is heard again"),
+        (At::Placed(_), "R0111" | "R0120") => Some("it is placed"),
+        (At::Nowhere(n), "R0117") if n.pinned.is_none() => Some("it is on that node no longer"),
+        (At::Nowhere(Nowhere { pinned: Some((_, _, Link::Heard)), .. }), "R0111" | "R0117") => Some("the node of its volume is heard again"),
         (_, _) => None,
     }
 }
 
-pub fn decide(v: &View) -> Answer {
-    if !v.live {
-        return Answer::Forget(format!("{} is deleted", v.name));
+fn facts(v: &View, more: &[(&str, &dyn ToString)]) -> Facts {
+    let own: (&str, &dyn ToString) = ("workload", &v.name);
+    [own].iter().chain(more).map(|(name, value)| ((*name).to_string(), value.to_string())).collect()
+}
+
+/// A list, as a fact has it.
+fn list<T: ToString>(of: &[T]) -> String {
+    let all: Vec<String> = of.iter().map(|x| format!("\"{}\"", x.to_string())).collect();
+    format!("[{}]", all.join(","))
+}
+
+/// Until when nothing is said of a node that is not heard, once that is over.
+fn grace(link: Link, running: i64, times: &Times) -> Option<i64> {
+    match link {
+        Link::Quiet { since, .. } => Some(since.saturating_add(times.silent_after)).filter(|at| *at > running),
+        Link::Heard | Link::Gone => None,
     }
-    match (cause(v), &v.open) {
-        (Some((code, _)), Some(open)) if open.code == code && v.runs_rev.as_ref() == Some(&open.rev) => {
-            Answer::Nothing(format!("{}: {code} is open, and still so", v.name))
+}
+
+fn evidence(v: &View, running: i64, times: &Times) -> Evidence {
+    match &v.at {
+        At::Nowhere(n) => nowhere(v, n, running, times),
+        At::Placed(p) => placed(v, p, running, times),
+    }
+}
+
+/// A workload that has no instance: its node is away (R0111), or no node can take it (R0120).
+fn nowhere(v: &View, n: &Nowhere, running: i64, times: &Times) -> Evidence {
+    if let Some((volume, node, link)) = &n.pinned
+        && *link != Link::Heard
+    {
+        return match grace(*link, running, times) {
+            Some(at) => Evidence::Unknown(vec![Until::Time(at), Until::Node(node.clone())], format!("the node of its volume, {node}, is not heard")),
+            None => Evidence::Is("R0111", facts(v, &[("volume", volume), ("node", node)]), vec![Until::Node(node.clone())]),
+        };
+    }
+    let mut until = Vec::new();
+    for (node, link) in &n.fits {
+        match link {
+            // It is placed there next. Whatever else it may come to is asked for again.
+            Link::Heard => until.push(Until::Time(running.saturating_add(times.settle))),
+            Link::Quiet { .. } => until.extend(grace(*link, running, times).into_iter().flat_map(|at| [Until::Time(at), Until::Node(node.clone())])),
+            Link::Gone => {}
         }
-        (Some((code, _)), Some(open)) => Answer::End { reason: "replaced", why: format!("{}: {code} is in place of {}", v.name, open.code) },
-        (Some((code, facts)), None) => Answer::Open { code, facts, why: format!("{}: {code}", v.name) },
-        (None, None) => Answer::Nothing(format!("{}: nothing is known to be wrong", v.name)),
-        (None, Some(open)) => match v.seen {
-            Some(Seen::Ready) => Answer::End { reason: "ready", why: format!("{} is ready", v.name) },
-            Some(Seen::NotReady | Seen::NoImage { .. }) | None if v.runs_rev.as_ref().is_some_and(|r| *r != open.rev) => {
-                Answer::End { reason: "replaced", why: format!("{}: another revision runs", v.name) }
-            }
-            Some(Seen::NotReady | Seen::NoImage { .. }) | None => Answer::Nothing(format!("{}: {} stays open until it is ready", v.name, open.code)),
-        },
+    }
+    if !until.is_empty() {
+        return Evidence::Unknown(until, "a node may take it".into());
+    }
+    let mut facts = facts(v, &[("need", &n.memory)]);
+    if n.volumes > 0 {
+        facts.insert("volumes".into(), n.volumes.to_string());
+    }
+    if !n.lacks.is_empty() {
+        facts.insert("lacks".into(), list(&n.lacks));
+    }
+    Evidence::Is("R0120", facts, Vec::new())
+}
+
+/// A workload with an instance, by the evidence of its current generation alone.
+fn placed(v: &View, p: &Placed, running: i64, times: &Times) -> Evidence {
+    let unknown = |why: &str| Evidence::Unknown(Vec::new(), why.into());
+    match p.phase {
+        Phase::Stopped => return unknown("it is being stopped"),
+        // A job that did its work.
+        Phase::Done if p.current => return Evidence::Ready(0),
+        Phase::Done | Phase::Placed | Phase::Backoff => {}
+    }
+    if let Link::Quiet { wall, .. } = p.link {
+        if let Some(at) = grace(p.link, running, times) {
+            return Evidence::Unknown(vec![Until::Time(at), Until::Node(p.node.clone())], format!("its node {} is not heard", p.node));
+        }
+        let then = if p.mounts { "volume" } else { "stays" };
+        return Evidence::Is("R0117", facts(v, &[("node", &p.node), ("since", &wall), ("then", &then)]), Vec::new());
+    }
+    // What is heard is of the generation that runs, and says nothing of a revision that does not.
+    if !p.current {
+        return unknown("its declared revision does not run yet");
+    }
+    match (&p.seen, &p.end) {
+        (Seen::Failed { code, facts: more }, _) => {
+            let more: Vec<(&str, &dyn ToString)> = more.iter().map(|(name, value)| (*name, value as &dyn ToString)).collect();
+            Evidence::Is(code, facts(v, &more), Vec::new())
+        }
+        (Seen::Running(r), _) => runs(v, r, running, times),
+        (Seen::Nothing, Some(end)) if p.phase == Phase::Backoff => ended(v, end),
+        (Seen::Nothing, _) => unknown("it has not run for long enough to say"),
+    }
+}
+
+fn ended(v: &View, end: &Ended) -> Evidence {
+    let ran: (&str, &dyn ToString) = ("ran", &end.ran_ms);
+    let Some(code) = &end.code else { return Evidence::Unknown(Vec::new(), "it was lost, and how it ended is not known".into()) };
+    let code: (&str, &dyn ToString) = ("code", code);
+    let (is, of) = if end.out_of_memory {
+        ("R0106", facts(v, &[("memory", &v.memory), ran]))
+    } else if end.process_limit {
+        ("R0121", facts(v, &[ran, code]))
+    } else if v.job {
+        ("R0103", facts(v, &[ran, code]))
+    } else if !end.was_ready {
+        ("R0102", facts(v, &[ran, code]))
+    } else if let Some(ready) = &end.ready_ms {
+        ("R0104", facts(v, &[ran, code, ("ready_for", ready)]))
+    } else {
+        ("R0104", facts(v, &[ran, code]))
+    };
+    Evidence::Is(is, of, Vec::new())
+}
+
+fn runs(v: &View, r: &Running, running: i64, times: &Times) -> Evidence {
+    // Of a rise that was not heard, one that is open stays for as long as if it had been just now.
+    let open = v.open.as_ref().is_some_and(|o| o.code == "R0108");
+    if let Some(at) = r.killed_at.or(open.then_some(r.heard_first)).filter(|_| r.killed > 0) {
+        let over = at.saturating_add(times.child_oom);
+        if over > running {
+            return Evidence::Is("R0108", facts(v, &[("memory", &v.memory), ("kills", &r.killed), ("since", &(running - at))]), vec![Until::Time(over)]);
+        }
+    }
+    if let Some(since) = r.ready {
+        return Evidence::Ready(since);
+    }
+    let due = r.since.saturating_add(v.ready_within);
+    if due > running {
+        return Evidence::Unknown(vec![Until::Time(due)], "it is not ready yet".into());
+    }
+    let ran: (&str, &dyn ToString) = ("ran", &(running - r.since));
+    if let Some(c) = v.calls.iter().find(|c| holds_up(c)) {
+        let mut facts = facts(v, &[ran, ("callee", &c.name), ("callee_id", &c.id)]);
+        facts.extend(c.code.iter().map(|code| ("callee_code".to_string(), code.clone())));
+        return Evidence::Is("R0107", facts, Vec::new());
+    }
+    let within: (&str, &dyn ToString) = ("ready_within", &v.ready_within_ms);
+    if let Some(port) = r.ipv4_only.first() {
+        return Evidence::Is("R0110", facts(v, &[ran, within, ("port", port)]), Vec::new());
+    }
+    let ports = if r.silent.is_empty() { &v.ports } else { &r.silent };
+    Evidence::Is("R0105", facts(v, &[ran, within, ("ports", &list(ports))]), Vec::new())
+}
+
+/// Whether a workload that is called may be why its caller is not ready. Of two that call each
+/// other each would name the other, so there the one that is called needs a fault of its own.
+fn holds_up(c: &Callee) -> bool {
+    match (c.ready, c.code.as_deref()) {
+        (Some(true), _) | (_, None | Some("R0105" | "R0107" | "R0110" | REMOVED)) if c.calls_back => false,
+        (Some(true), _) => false,
+        (_, Some(_)) => true,
+        (ready, None) => ready == Some(false),
     }
 }

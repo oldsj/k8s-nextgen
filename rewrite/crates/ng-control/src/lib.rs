@@ -10,6 +10,8 @@
 pub mod address;
 mod diagnoses;
 mod instances;
+mod fit;
+mod outcomes;
 mod paths;
 mod room;
 mod runtime;
@@ -17,24 +19,27 @@ mod store;
 mod told;
 mod turns;
 mod view;
+mod waits;
 
 // A crate that holds a controller names this crate for them: it may not name admission.
 pub use ng_admission::{DecisionRow, Refused};
+pub use ng_decide::times::Times;
 pub use instances::user;
 pub use ng_kinds::Clock;
-pub use runtime::{Asked, Control, STALE, Standing};
-pub use store::{Look, Named, Refs, Watched};
+pub use runtime::{Asked, Clocks, Control, STALE, Says, Standing, Standings, Stopped};
+pub use store::{Look, Named, Refs, Watched, Written};
 pub use told::{LeftOut, NodeForm, Suppose};
-pub use view::{NodeNow, View};
+pub use view::{NodeNow, View, VolumeNow};
 
 use ng_model::{Id, Index, Read, State};
-use ng_nodeproto::v1::{End, ExecState};
+use ng_nodeproto::v1::{End, ExecId, ExecState};
 use serde_json::{Map, Value as Json};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// The controllers this crate holds.
 pub fn controllers() -> Vec<Box<dyn Controller>> {
-    vec![Box::new(instances::Instances), Box::new(diagnoses::Diagnoses)]
+    vec![Box::new(instances::Instances), Box::new(diagnoses::Diagnoses), Box::new(outcomes::Outcomes)]
 }
 
 /// A controller's code. It holds no state.
@@ -68,15 +73,35 @@ pub struct Said {
     /// The set the node has applied is what the store asked of it when the instance's row was last
     /// written, or later.
     pub current: bool,
+    /// Of each execution among these, what is known beside its last report.
+    pub kept: BTreeMap<ExecId, Kept>,
 }
 
-/// What a controller read that it does not declare. It fails the invocation.
+/// What of an execution is kept from one report to the next.
+#[derive(Clone, Copy, Debug)]
+pub struct Kept {
+    /// How long it was ready without a break, at most, as far as that was heard.
+    pub ready_ms: Option<i64>,
+    /// How many of its children the kernel ended for memory.
+    pub killed: u32,
+    /// When that rose last, on the running clock. None: it has not since it was first heard of.
+    pub killed_at: Option<i64>,
+    /// When it was first heard of, since the control plane started.
+    pub first: i64,
+}
+
+/// Why an invocation fails whatever its controller answers: it read something it does not declare,
+/// or the store could not be read.
 #[derive(Debug, Default)]
 pub(crate) struct Undeclared(Mutex<Option<String>>);
 
 impl Undeclared {
     pub fn note(&self, what: impl FnOnce() -> String) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(what);
+        self.fault(|| format!("it read {}, which it does not declare", what()));
+    }
+
+    pub fn fault(&self, why: impl FnOnce() -> String) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(why);
     }
 
     pub fn take(&self) -> Option<String> {
@@ -161,8 +186,9 @@ pub enum Until {
     Applied { node: Id, at: Index },
     /// The object changes in any way.
     Row(Id),
-    /// What some node may still be given rises to this much memory, from less.
-    Room { need: u64 },
+    /// What some node may still be given rises to this much memory, and this much for volumes,
+    /// from less.
+    Room { memory: u64, volumes: u64 },
 }
 
 /// What a controller says for an object. Each comes with why, for `explain`. After any of them a

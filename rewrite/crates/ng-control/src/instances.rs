@@ -1,32 +1,30 @@
-//! controller:instances: what `ng_decide::instances` is given, and the rows of what it answers.
+//! controller:instances: what `ng_decide::instances` is given, and the rows of what it answers. It
+//! acts on volumes too, for what their node says of them (`ng_decide::volumes`).
 
-use crate::room::charge;
-use crate::{Answer, Clock, Controller, Decision, DecisionRow, NodeNow, Now, Said, Seen, Until, View, address, id_text};
-use ng_decide::instances::{self, Act, Answer as Decided, Exit, Instance, Node, NodeState, Phase, Reason, Seen as Told, Until as Ends};
-use ng_decide::outcomes::Fact;
+use crate::{Answer, Clock, Controller, Decision, DecisionRow, Now, Said, Seen, Until, View, VolumeNow, address, fit, id_text};
+use ng_decide::instances::{self, Act, Answer as Decided, Exit, Instance, Phase, Reason, Seen as Told, Until as Ends, counts};
+use ng_decide::volumes::{self, Act as Kept, Answer as Settled, Said as Holds, Until as Comes};
 use ng_model::{Id, Read};
 use ng_nodeproto::bounded::UpTo;
-use ng_nodeproto::v1::{Delivers, End, Exit as Ended, Phase as Doing, Readiness, User};
+use ng_nodeproto::v1::{End, ExecState, Exit as Ended, Phase as Doing, Readiness, User, VolumePhase};
 use serde_json::{Map, Value as Json, json};
 
 pub(crate) struct Instances;
 
+/// The most executions of one generation that its row names. An end that is told once more after
+/// that many later ones would be counted again.
+const COUNTED: usize = 20;
+
 /// The instance's phase, as its row's `state` has it.
-fn phase(state: &str) -> Phase {
+pub(crate) fn phase(state: &str) -> Phase {
     match state {
         "backoff" => Phase::Backoff,
         "done" => Phase::Done,
         "stopped" => Phase::Stopped,
-        // The other states are written by later slices.
+        "held" => Phase::Held,
+        // Nothing writes the last one, `waiting`.
         _ => Phase::Placed,
     }
-}
-
-/// The facts a placement holds of its workload: what both have by one name, in what is declared
-/// that this controller reads of each.
-fn facts(of: &Seen, and: &Seen) -> Vec<(String, Fact)> {
-    let both = of.fields().iter().filter(|(name, _)| and.fields().contains_key(*name));
-    both.map(|(name, v)| (name.clone(), if v.is_null() { Fact::Absent } else { Fact::Json(v.to_string()) })).collect()
 }
 
 /// A workload's or a placement's `user`: `UID` or `UID:GID`. A user alone is in the group of its
@@ -36,47 +34,45 @@ pub fn user(text: &str) -> Option<User> {
     Some(User { uid: UpTo::new(uid.parse().ok()?)?, gid: UpTo::new(gid.parse().ok()?)? })
 }
 
-/// What a workload asks for that not every node can give, by the names it asks in.
-fn asks(w: &Seen) -> Vec<(&'static str, Delivers)> {
-    const OF: [(&str, Delivers); 7] = [
-        ("scratch", Delivers::Scratch),
-        ("files", Delivers::Files),
-        ("secrets", Delivers::Secrets),
-        ("secret_versions", Delivers::Secrets),
-        ("mounts", Delivers::Volumes),
-        ("calls", Delivers::Calls),
-        ("outside", Delivers::Outside),
-    ];
-    let some = |v: &Json| match v {
-        Json::Array(a) => !a.is_empty(),
-        Json::Object(o) => !o.is_empty(),
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::String(_) => false,
-    };
-    let ipv4 = w.value("ports").as_array().into_iter().flatten().any(|p| p["ipv4"] == Json::Bool(true));
-    OF.into_iter().filter(|(field, _)| some(w.value(field))).chain(ipv4.then_some(("a port on IPv4 alone", Delivers::Ipv4Relay))).collect()
+/// The executions of the current generation whose ends the row counts already.
+fn counted(instance: &Seen) -> &str {
+    let last = instance.value("last_end");
+    if last["generation"].as_str().and_then(|g| g.parse().ok()) == Some(instance.int("generation")) { last["ends"].as_str().unwrap_or_default() } else { "" }
 }
 
-/// How the current generation ended, when its node has told it and the row does not hold it: the
-/// last it told, where that generation ran more than once.
-fn end_of<'a>(said: &'a Said, instance: &Seen) -> Option<&'a End> {
-    said.ends.iter().rfind(|e| i64::try_from(e.generation) == Ok(instance.int("generation")))
+/// How the current generation ended, as its node has told it and the row does not count it yet:
+/// more than once where the node was cut off, the oldest first.
+fn ends<'a>(said: &'a Said, instance: &'a Seen) -> impl DoubleEndedIterator<Item = &'a End> {
+    let (generation, counted) = (instance.int("generation"), counted(instance));
+    said.ends.iter().filter(move |e| i64::try_from(e.generation) == Ok(generation) && !counts(counted, &id_text(e.id.0)))
+}
+
+/// The executions of the current generation that have not ended. An end may come before the report
+/// that no longer has its execution running.
+pub(crate) fn current<'a>(said: &'a Said, instance: &'a Seen) -> impl DoubleEndedIterator<Item = &'a ExecState> {
+    let (generation, counted) = (instance.int("generation"), counted(instance));
+    let over = move |e: &ExecState| matches!(e.phase, Doing::Ended) || said.ends.iter().any(|x| x.id == e.id) || counts(counted, &id_text(e.id.0));
+    said.executions.iter().filter(move |e| i64::try_from(e.generation) == Ok(generation) && !over(e))
 }
 
 fn told(said: &Said, instance: &Seen, now: Now) -> Told {
-    let current = said.executions.iter().filter(|e| i64::try_from(e.generation) == Ok(instance.int("generation")));
-    let ready = current.filter_map(|e| match &e.phase {
+    let current = || current(said, instance);
+    let ready = current().filter_map(|e| match &e.phase {
         Doing::Running { readiness: Readiness::Ready { for_ms }, .. } => Some(now.running.saturating_sub(i64::try_from(*for_ms).unwrap_or(i64::MAX))),
         Doing::Running { readiness: Readiness::NotReady { .. }, .. } | Doing::Fetching | Doing::Starting | Doing::Stopping | Doing::Ended | Doing::Failed(_) => None,
     });
+    let new: Vec<&End> = ends(said, instance).collect();
     Told {
         current: said.current,
         here: !said.executions.is_empty(),
         ready_since: ready.min(),
-        end: end_of(said, instance).map(|e| match e.exit {
+        end: new.last().map(|e| match e.exit {
             Ended::Code(c) => Exit::Code(c),
             Ended::Signal(s) => Exit::Signal(s),
             Ended::Lost => Exit::Lost,
         }),
+        ends: i64::try_from(new.len()).unwrap_or(i64::MAX),
+        runs: current().next().is_some(),
     }
 }
 
@@ -84,38 +80,24 @@ fn view(v: &View<'_>, now: Now) -> instances::View {
     let w = v.object();
     let instance = v.its("instance").next();
     let placement = v.its("placement").next();
-    let asked = asks(w);
-    let node = |n: NodeNow<'_>| {
-        let facts = v.all("node_facts").iter().find(|f| f.name == n.row.name);
-        Node {
-            name: n.row.name.clone(),
-            state: match n.state {
-                crate::NodeState::NotYet => NodeState::NotYet,
-                crate::NodeState::Silent { .. } => NodeState::Silent,
-                crate::NodeState::Heard { .. } => {
-                    let here = instance.filter(|i| i.text("node") == n.row.name);
-                    NodeState::Heard(here.and_then(|i| Some(told(v.said(i.id)?, i, now))))
-                }
-            },
-            runs_class: facts.is_some_and(|f| f.value("classes").as_array().is_some_and(|c| c.contains(w.value("isolation")))),
-            lacks: asked.iter().filter(|(_, d)| !n.delivers.contains(d)).map(|(what, _)| (*what).to_owned()).collect(),
-            free: n.free,
-            held: placement.filter(|p| p.text("node") == n.row.name).map_or(0, charge),
-        }
-    };
     instances::View {
         name: w.name.clone(),
         live: w.live(),
-        facts: placement.map_or_else(Vec::new, |p| facts(w, p)),
+        held: w.text("hold") == "recovering",
+        facts: placement.map_or_else(Vec::new, |p| fit::facts(w, p)),
         memory: w.int("memory"),
-        nodes: v.nodes().map(node).collect(),
+        volumes: fit::volumes(v, |x, on| instance.is_none() && matches!(v.volume_on(x, on), Some(VolumeNow { phase: Some(VolumePhase::Mounted), .. }))),
+        nodes: fit::nodes(v, |n| {
+            let here = instance.filter(|i| i.text("node") == n.row.name)?;
+            Some(told(v.said(here.id)?, here, now))
+        }),
         instance: instance.map(|i| Instance {
             node: i.text("node").to_owned(),
             generation: i.int("generation"),
             phase: phase(i.text("state")),
             failures: i.int("failures"),
             due_ms: i.int("due_ms"),
-            placement: placement.map(|p| facts(p, w)),
+            placement: placement.map(|p| fit::facts(p, w)),
             job: placement.is_some_and(|p| p.text("lifecycle") == "job"),
         }),
     }
@@ -129,7 +111,7 @@ fn until(v: &View<'_>, end: Ends) -> Option<Until> {
         Ends::Time(at) => Until::Time { at, clock: Clock::Running },
         Ends::Node(name) => Until::Node(node(&name)?),
         Ends::Applied => Until::Applied { node: node(instance()?.text("node"))?, at: instance()?.index },
-        Ends::Room(need) => Until::Room { need: u64::try_from(need).unwrap_or(0) },
+        Ends::Room(need) => Until::Room { memory: u64::try_from(need.memory).unwrap_or(0), volumes: u64::try_from(need.volumes).unwrap_or(0) },
     })
 }
 
@@ -140,27 +122,47 @@ fn map(j: Json) -> Map<String, Json> {
     }
 }
 
-/// How the current generation ended, as the instance's row keeps it. `execution` is what tells the
-/// node that its end is stored.
+/// How the current generation ended last, as the instance's row keeps it, with every execution of
+/// it whose end is counted: that is what tells the node that an end is stored.
 fn last_end(v: &View<'_>, instance: &Seen) -> Json {
-    let Some(e) = v.said(instance.id).and_then(|said| end_of(said, instance)) else { return Json::Null };
+    let Some(said) = v.said(instance.id) else { return Json::Null };
+    let Some(e) = ends(said, instance).next_back() else { return Json::Null };
     let (how, n) = match e.exit {
         Ended::Code(c) => ("code", c.to_string()),
         Ended::Signal(s) => ("signal", s.to_string()),
         Ended::Lost => ("lost", "true".to_owned()),
     };
+    let new: Vec<String> = ends(said, instance).map(|e| id_text(e.id.0)).collect();
+    let all: Vec<&str> = counted(instance).split_whitespace().chain(new.iter().map(String::as_str)).collect();
     let mut out = map(json!({
         "execution": id_text(e.id.0),
+        "ends": all[all.len().saturating_sub(COUNTED)..].join(" "),
         "generation": e.generation.to_string(),
         "node": instance.text("node"),
         "ended_at_ms": e.ended_at_ms.to_string(),
         "ran_ms": e.ran_ms.to_string(),
         "was_ready": e.was_ready.to_string(),
         "out_of_memory": e.out_of_memory.to_string(),
+        "process_limit": e.process_limit.to_string(),
         "not_kept": e.not_kept.to_string(),
     }));
     out.insert(how.to_owned(), n.into());
+    if let Some(ms) = said.kept.get(&e.id).and_then(|k| k.ready_ms).filter(|_| e.was_ready) {
+        out.insert("ready_ms".into(), ms.to_string().into());
+    }
     out.into()
+}
+
+/// Whether an execution of the current generation was ready for long enough to count as one that
+/// works.
+fn worked(v: &View<'_>, instance: &Seen) -> bool {
+    let Some(said) = v.said(instance.id) else { return false };
+    let its = |id, generation| i64::try_from(generation) == Ok(instance.int("generation")) && said.kept.get(&id).and_then(|k| k.ready_ms).is_some_and(|ms| ms >= v.times().settle);
+    let now = |e: &ExecState| match &e.phase {
+        Doing::Running { readiness: Readiness::Ready { for_ms }, .. } => i64::try_from(e.generation) == Ok(instance.int("generation")) && i64::try_from(*for_ms).is_ok_and(|ms| ms >= v.times().settle),
+        Doing::Running { readiness: Readiness::NotReady { .. }, .. } | Doing::Fetching | Doing::Starting | Doing::Stopping | Doing::Ended | Doing::Failed(_) => false,
+    };
+    said.executions.iter().any(|e| now(e) || its(e.id, e.generation)) || said.ends.iter().any(|e| its(e.id, e.generation))
 }
 
 /// The name of a workload's instance: `NAME/0-` and the end of the workload's identity. A name is
@@ -168,9 +170,29 @@ fn last_end(v: &View<'_>, instance: &Seen) -> Json {
 /// its node says it is gone. So one made again under the name gets an instance of another name, and
 /// one workload never gets two.
 fn name(w: &Seen) -> String {
-    let id = id_text(w.id);
-    format!("{}/0-{}", w.name, &id[id.len() - 8..])
+    format!("{}/0-{}", w.name, short(w.id))
 }
+
+fn short(id: Id) -> String {
+    let id = id_text(id);
+    id[id.len() - 8..].to_owned()
+}
+
+/// The rows that fix the volumes which are on no node yet, each about its volume. They are named as
+/// instances are, since a deleted volume is on its node for a while.
+fn fixed(v: &View<'_>, node: &str) -> impl Iterator<Item = DecisionRow> {
+    let there = |x: &Seen| v.all("volume_node").iter().any(|n| n.target == Some(x.id));
+    v.all("volume").iter().filter(move |x| !there(x)).zip(FIRST_VOLUME..).map(move |(x, n)| DecisionRow::Insert {
+        id: v.fresh(n),
+        kind: "volume_node".to_owned(),
+        name: format!("{}/{}", x.name, short(x.id)),
+        about: Some(x.id),
+        fields: map(json!({"volume": x.name, "node": node})),
+    })
+}
+
+/// The number of the first volume's row among the identities one invocation makes.
+const FIRST_VOLUME: u8 = 2;
 
 fn rows(v: &View<'_>, act: Act) -> Vec<DecisionRow> {
     let w = v.object();
@@ -179,6 +201,7 @@ fn rows(v: &View<'_>, act: Act) -> Vec<DecisionRow> {
         id,
         kind: "placement".to_owned(),
         name: format!("{}.{generation}", instance.1),
+        about: None,
         fields: map(json!({
             "workload": w.name, "instance": id_text(instance.0), "node": node, "generation": generation, "reason": reason, "backoff_ms": backoff_ms
         })),
@@ -190,15 +213,23 @@ fn rows(v: &View<'_>, act: Act) -> Vec<DecisionRow> {
             id: first,
             kind: "instance".to_owned(),
             name: name(w),
+            about: None,
             fields: map(json!({
                 "workload": w.name, "generation": 1, "placement": id_text(second), "state": "placed", "node": node,
                 "address": address::of_instance(root, first).to_string()
             })),
         };
-        return vec![instance, place(second, (first, &name(w)), node, 1, "first", 0)];
+        return [instance, place(second, (first, &name(w)), node, 1, "first", 0)].into_iter().chain(fixed(v, node)).collect();
     }
     let Some(i) = v.its("instance").next() else { return Vec::new() };
-    let update = |fields: Json| DecisionRow::Update { id: i.id, prev: i.rev, fields: map(fields) };
+    // Which generation worked last is kept with whatever ends one, for what is said of a later one.
+    let update = |fields: Json, ends: bool| {
+        let mut fields = map(fields);
+        if ends && worked(v, i) {
+            fields.insert("ready_generation".into(), i.value("generation").clone());
+        }
+        DecisionRow::Update { id: i.id, prev: i.rev, fields }
+    };
     let ends = |kind| v.its(kind).map(|r| DecisionRow::End { id: r.id, prev: r.rev });
     match act {
         Act::Place { .. } => Vec::new(),
@@ -207,17 +238,67 @@ fn rows(v: &View<'_>, act: Act) -> Vec<DecisionRow> {
             let (reason, waited) = match reason {
                 Reason::Failure => ("failure", i.int("backoff_ms")),
                 Reason::Revision => ("revision", 0),
+                Reason::Lifted => ("lifted", 0),
             };
             let fields = json!({"generation": generation, "placement": id_text(first), "state": "placed", "failures": failures, "backoff_ms": 0, "due_ms": 0});
-            ends("placement").chain([update(fields), place(first, (i.id, &i.name), i.text("node"), generation, reason, waited)]).collect()
+            let node = i.text("node");
+            ends("placement").chain([update(fields, true), place(first, (i.id, &i.name), node, generation, reason, waited)]).chain(fixed(v, node)).collect()
         }
         Act::Backoff { failures, wait_ms, due_ms } => {
-            vec![update(json!({"state": "backoff", "failures": failures, "backoff_ms": wait_ms, "due_ms": due_ms, "last_end": last_end(v, i)}))]
+            vec![update(json!({"state": "backoff", "failures": failures, "backoff_ms": wait_ms, "due_ms": due_ms, "last_end": last_end(v, i)}), true)]
         }
-        Act::Done => vec![update(json!({"state": "done", "failures": 0, "last_end": last_end(v, i)}))],
-        Act::Reset => vec![update(json!({"failures": 0}))],
-        Act::Withdraw => ends("placement").chain([update(json!({"state": "stopped"}))]).collect(),
+        Act::Runs { failures } => {
+            let mut fields = json!({"state": "placed", "failures": failures, "backoff_ms": 0, "due_ms": 0});
+            // In a backoff its end is stored already.
+            if let end @ Json::Object(_) = last_end(v, i) {
+                fields["last_end"] = end;
+            }
+            vec![update(fields, true)]
+        }
+        Act::Done => vec![update(json!({"state": "done", "failures": 0, "last_end": last_end(v, i)}), true)],
+        Act::Reset => vec![update(json!({"failures": 0}), false)],
+        Act::Withdraw => ends("placement").chain([update(json!({"state": "stopped"}), true)]).collect(),
+        Act::Hold => vec![update(json!({"state": "held"}), false)],
         Act::Remove => ends("instance").collect(),
+    }
+}
+
+/// What a volume's node says of it, for the row that fixes it there.
+fn volume(v: &View<'_>) -> Answer {
+    let x = v.object();
+    let Some(row) = v.its("volume_node").next() else { return Answer::Nothing { why: format!("volume {} is on no node", x.name) } };
+    let name = row.text("node");
+    let on = v.volume_on(x, name);
+    let answer = volumes::decide(&volumes::View {
+        name: x.name.clone(),
+        live: x.live(),
+        node: name.to_owned(),
+        existing: row.text("contents") == "existing",
+        aside: row.text("state") == "aside",
+        said: on.map(|on| match on.phase {
+            Some(VolumePhase::Made | VolumePhase::Mounted) => Holds::Made,
+            Some(VolumePhase::Aside) => Holds::Aside,
+            // One that is there to be set aside, and could not be.
+            Some(VolumePhase::Failed(_)) if !x.live() => Holds::Made,
+            Some(VolumePhase::Failed(_)) | None => Holds::Nothing,
+        }),
+        current: on.is_some_and(|on| on.current),
+    });
+    let update = |fields: Json| DecisionRow::Update { id: row.id, prev: row.rev, fields: map(fields) };
+    match answer {
+        Settled::Nothing(why) => Answer::Nothing { why },
+        Settled::Wait(end, why) => match v.node(name).map(|n| n.row.id) {
+            Some(node) => Answer::Wait { until: vec![match end { Comes::Node => Until::Node(node), Comes::Applied => Until::Applied { node, at: x.index } }], why },
+            None => Answer::Nothing { why },
+        },
+        Settled::Do(act, reason) => {
+            let row = match act {
+                Kept::Exists => update(json!({"contents": "existing"})),
+                Kept::Aside => update(json!({"state": "aside"})),
+                Kept::Forget => DecisionRow::End { id: row.id, prev: row.rev },
+            };
+            Answer::Write(Decision { reason, reads: vec![Read { id: x.id, rev: x.rev }], rows: vec![row] })
+        }
     }
 }
 
@@ -228,16 +309,16 @@ impl Controller for Instances {
 
     fn decide(&self, v: &View<'_>, now: Now) -> Answer {
         let w = v.object();
-        if w.kind != "workload" {
-            return Answer::Nothing { why: format!("a {} is on no node in this release", w.kind) };
+        if w.kind == "volume" {
+            return volume(v);
         }
-        match instances::decide(&view(v, now), now.running) {
+        match instances::decide(&view(v, now), now.running, v.times()) {
             Decided::Nothing(why) => Answer::Nothing { why },
             Decided::Wait(ends, why) => Answer::Wait { until: ends.into_iter().filter_map(|end| until(v, end)).collect(), why },
             Decided::Do(act, reason) => {
                 let read = |r: &Seen| Read { id: r.id, rev: r.rev };
-                let reads = [w].into_iter().chain(v.its("instance")).chain(v.its("placement")).map(read).collect();
-                Answer::Write(Decision { reason, reads, rows: rows(v, act) })
+                let on = [w].into_iter().chain(v.its("instance")).chain(v.its("placement")).chain(v.all("volume")).chain(v.all("volume_node"));
+                Answer::Write(Decision { reason, reads: on.map(read).collect(), rows: rows(v, act) })
             }
         }
     }
@@ -245,7 +326,7 @@ impl Controller for Instances {
 
 #[cfg(test)]
 mod tests {
-    use ng_decide::outcomes::{ADDED, COPIES};
+    use ng_decide::copies::{ADDED, COPIES};
     use ng_kinds::{display, seed};
 
     /// A copy the comparison does not know would change what a node is sent and restart nothing.

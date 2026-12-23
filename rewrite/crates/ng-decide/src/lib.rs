@@ -16,10 +16,13 @@
 
 extern crate alloc;
 
+pub mod budget;
+pub mod copies;
 pub mod diagnoses;
 pub mod instances;
-pub mod json;
 pub mod outcomes;
+pub mod times;
+pub mod volumes;
 
 #[cfg(any(feature = "mistake-write-view", feature = "mistake-store", feature = "mistake-clock"))]
 mod mistakes;

@@ -15,5 +15,3 @@ workspace = true
 mistake-write-view = []
 mistake-store = []
 mistake-clock = []
-# The break of scripts/twin.sh: the progress deadline waits at the deadline itself.
-break-deadline = []

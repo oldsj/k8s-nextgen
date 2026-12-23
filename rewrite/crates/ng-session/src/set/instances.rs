@@ -1,8 +1,8 @@
-//! Every placement on the node, as an instance to run. What needs an item of its own beside it, a
+//! A placement on the node, as an instance to run. What needs an item of its own beside it, a
 //! volume or a secret's value, is another area's.
 
-use super::{Area, Made, delivers};
-use ng_control::{LeftOut, Look, Seen, parse_id, user};
+use super::{Area, Made, On};
+use ng_control::{LeftOut, Named, Seen, parse_id, user};
 use ng_model::{Hash, Id};
 use ng_nodeproto::bounded::UpTo;
 use ng_nodeproto::v1::{At, FileAt, Image, Instance, Isolation, Item, ItemId, Lifecycle, MountAt, Outside, Port, Reach, Variable};
@@ -17,37 +17,47 @@ const ROOT: u64 = 256 << 20;
 pub(super) struct Instances;
 
 impl Area for Instances {
-    fn kinds(&self) -> &'static [&'static str] {
-        &["placement", "instance", "workload", "volume", "node_facts"]
+    fn root(&self) -> &'static str {
+        "placement"
     }
 
-    fn items(&self, look: &Look<'_>, node: Id) -> Result<Made, String> {
+    fn kinds(&self) -> &'static [&'static str] {
+        &["instance", "workload", "volume"]
+    }
+
+    fn items(&self, on: &On<'_, '_>, p: &Seen) -> Result<Made, String> {
         let mut made = Made::default();
-        let (outside, facts) = delivers(look, node, "outside")?;
-        made.from.extend(facts);
-        for p in look.placed_on(node)? {
-            made.from.insert(p.id);
-            let Some(workload) = p.target.map(|id| look.object(id)).transpose()?.flatten() else { continue };
-            made.from.insert(workload.id);
-            let Some(instance) = parse_id(p.text("instance")) else { continue };
-            made.from.insert(instance);
-            let Some(instance) = look.object(instance)? else { continue };
-            let volumes = look.refs(&p, "mounts")?;
-            made.waits.extend(volumes.waits);
-            let id = ItemId::Instance(instance.id);
-            let mut leave = |why| made.left_out.push(LeftOut { object: workload.id, item: id, why });
-            let mut may = Vec::new();
-            for o in workload.value("outside").as_array().into_iter().flatten() {
-                match reach(o) {
-                    _ if !outside => leave(format!("what it may reach outside the cluster: its node does not deliver that, for {}", o["destination"])),
-                    None => leave(format!("one destination outside the cluster: {o}")),
-                    Some(o) => may.push(o),
+        let (workload, instance) = (p.target, parse_id(p.text("instance")));
+        made.from.extend(workload.into_iter().chain(instance));
+        let object = |id: Option<Id>| Ok::<_, String>(id.map(|id| on.object(id)).transpose()?.flatten());
+        let (Some(workload), Some(instance)) = (object(workload)?, object(instance)?) else { return Ok(made) };
+        // What a placement copied refers to nothing in the store, so its volumes are found by name.
+        let mut volumes = BTreeMap::new();
+        for name in p.value("mounts").as_array().into_iter().flatten().filter_map(|m| m["volume"].as_str()) {
+            let named = Named { tenant: p.tenant, kind: "volume".to_owned(), name: name.to_owned() };
+            match on.look.called(&named)? {
+                Some(id) => {
+                    made.from.insert(id);
+                    volumes.insert(named.name, id);
+                }
+                None => {
+                    made.waits.insert(named);
                 }
             }
-            match item(&p, &instance, &workload, &volumes.to, may) {
-                Ok(i) => made.items.push(Item::Instance(i)),
-                Err(what) => leave(format!("the placement {} has no {what} that can be sent", p.name)),
+        }
+        let id = ItemId::Instance(instance.id);
+        let mut leave = |why| made.left_out.push(LeftOut { object: workload.id, item: id, why });
+        let mut may = Vec::new();
+        for o in workload.value("outside").as_array().into_iter().flatten() {
+            match reach(o) {
+                _ if !on.delivers("outside") => leave(format!("what it may reach outside the cluster: its node does not deliver that, for {}", o["destination"])),
+                None => leave(format!("one destination outside the cluster: {o}")),
+                Some(o) => may.push(o),
             }
+        }
+        match item(p, &instance, &workload, &volumes, may) {
+            Ok(i) => made.items.push(Item::Instance(i)),
+            Err(what) => leave(format!("the placement {} has no {what} that can be sent", p.name)),
         }
         Ok(made)
     }

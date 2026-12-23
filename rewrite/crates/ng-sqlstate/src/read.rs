@@ -60,6 +60,9 @@ impl Pool {
 fn open_ro(path: &Path) -> rusqlite::Result<Connection> {
     let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     c.execute_batch("PRAGMA cache_size=-2048; PRAGMA mmap_size=268435456; PRAGMA query_only=1; PRAGMA busy_timeout=5000;")?;
+    // Otherwise a statement with a range is planned again for each value it is given (SQLite is built
+    // with STAT4), and no statistics are kept that could make the plan another.
+    c.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
     c.set_prepared_statement_cache_capacity(32);
     Ok(c)
 }

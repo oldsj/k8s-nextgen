@@ -5,17 +5,17 @@
 use crate::paths::{Back, Declared, Read};
 use crate::room::Room;
 use crate::told::Heardsay;
-use crate::{Answer, Controller, Look, NodeState, Now, Said, Seen, Undeclared, Until, id_text};
+use crate::{Answer, Controller, Look, NodeState, Now, Said, Seen, Times, Undeclared, Until, Written, id_text};
 use ng_kinds::{ANY_KIND, Clock};
 use ng_model::{Id, Index, Row};
-use ng_nodeproto::v1::Delivers;
+use ng_nodeproto::v1::{Delivers, VolumePhase};
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 pub struct View<'a> {
-    read_at: Index,
+    look: &'a Look<'a>,
     object: Seen,
     /// The other objects its reads lead to, by the name of their kind.
     rows: BTreeMap<String, Arc<[Seen]>>,
@@ -38,11 +38,64 @@ pub struct NodeNow<'a> {
     pub delivers: &'a [Delivers],
     /// The memory it may still be given, after all that is placed on it.
     pub free: i64,
+    /// The room its volume group may still be given, after every volume that is fixed there.
+    pub volumes: i64,
+}
+
+/// What a node that is heard says of one volume.
+#[derive(Clone, Copy, Debug)]
+pub struct VolumeNow<'a> {
+    /// None: it says nothing of it.
+    pub phase: Option<&'a VolumePhase>,
+    /// The set the node has applied is what the store asked of it when the volume was last
+    /// written, or later.
+    pub current: bool,
 }
 
 impl View<'_> {
     pub fn read_at(&self) -> Index {
-        self.read_at
+        self.look.point
+    }
+
+    /// The lengths of time to decide by.
+    pub fn times(&self) -> &Times {
+        self.world.times
+    }
+
+    /// When the control plane started, on the running clock. Nothing was heard before that.
+    pub fn started(&self) -> i64 {
+        self.world.started
+    }
+
+    /// A read of the store that fails is the invocation's failure.
+    fn read<T: Default>(&self, read: Result<T, String>) -> T {
+        read.unwrap_or_else(|e| {
+            self.undeclared.fault(|| e);
+            T::default()
+        })
+    }
+
+    /// An object of the view at its revisions, the newest first, with the fields the view has of
+    /// it, until this says that no more are asked for.
+    pub fn history(&self, of: &Seen, mut more: impl FnMut(Seen) -> bool) {
+        let shows = |field: &str| of.fields().contains_key(field);
+        self.read(self.look.history(of.id, |row| Ok(more(self.look.with(&row, shows, Some(&self.undeclared))?))));
+    }
+
+    /// Who wrote an entry, and when.
+    pub fn written(&self, at: Index) -> Option<Written> {
+        self.read(self.look.written(at))
+    }
+
+    /// The live object with a name, of the kind of the view's object and in its tenant, where it
+    /// was made before this entry. It is in no declared read: who rests on it waits for its row.
+    pub fn sibling(&self, name: &str, before: Index) -> Option<Id> {
+        let made = |id| {
+            let mut first = None;
+            self.look.history(id, |row| Ok({ first = Some(row.index); true })).map(|()| first)
+        };
+        let id = self.read(self.look.sibling(self.object.id, name))?;
+        self.read(made(id)).filter(|at| *at < before).map(|_| id)
     }
 
     pub fn object(&self) -> &Seen {
@@ -74,8 +127,8 @@ impl View<'_> {
             self.undeclared.note(|| "node.session".into());
         }
         self.nodes.iter().flat_map(|n| n.iter()).map(|row| {
-            let (free, delivers) = self.world.room.of(&row.name);
-            NodeNow { row, state: self.world.says.state(row.id), delivers, free }
+            let (given, delivers) = self.world.room.of(&row.name);
+            NodeNow { row, state: self.world.says.state(row.id), delivers, free: given.memory, volumes: given.volumes }
         })
     }
 
@@ -89,6 +142,17 @@ impl View<'_> {
             },
         }
         None
+    }
+
+    /// What a node says of a volume. None: that node is not heard.
+    pub fn volume_on(&self, volume: &Seen, node: &str) -> Option<VolumeNow<'_>> {
+        if !self.declared.observes_volumes() {
+            self.undeclared.note(|| "what nodes say of volumes".into());
+            return None;
+        }
+        let h = self.world.says.heard(self.world.room.named(node)?)?;
+        let phase = h.report.volumes.iter().find(|x| x.volume == volume.id).map(|x| &x.phase);
+        Some(VolumeNow { phase, current: h.applied >= volume.index })
     }
 
     /// What the last check of an outside system said about the object. None: there was none since
@@ -114,6 +178,9 @@ pub(crate) struct World<'a> {
     pub says: &'a Heardsay,
     pub room: &'a Room,
     pub now: Now,
+    pub times: &'a Times,
+    /// When the control plane started, on the running clock.
+    pub started: i64,
 }
 
 /// The rows every object's view holds alike, until one of their kind changes.
@@ -157,7 +224,7 @@ pub(crate) fn invoke(look: &Look<'_>, c: &dyn Controller, d: &Declared, row: &Ro
     let mut back = Back::new(look);
     for kind in d.reads.iter().map(|r| r.kind.as_str()).filter(|k| *k != ANY_KIND).collect::<BTreeSet<_>>() {
         let reads: Vec<&Read> = d.reads.iter().filter(|r| r.kind == kind).collect();
-        if reads.iter().all(|r| r.is_of_all()) {
+        if reads.iter().all(|r| r.is_of_all() || r.is_of_placed()) {
             rows.insert(kind.to_owned(), shared.all(look, d, kind)?);
             continue;
         }
@@ -176,26 +243,26 @@ pub(crate) fn invoke(look: &Look<'_>, c: &dyn Controller, d: &Declared, row: &Ro
     }
     let nodes = d.observes_nodes().then(|| shared.all(look, d, "node")).transpose()?;
     let undeclared = Arc::clone(&shared.undeclared);
-    let view = View { read_at: look.point, object, rows, nodes, said, declared: d, world, seed, undeclared };
+    let view = View { look, object, rows, nodes, said, declared: d, world, seed, undeclared };
     // A fault in one controller's code costs the object it was asked about, and no other's.
     let answer = catch_unwind(AssertUnwindSafe(|| c.decide(&view, world.now)));
     let read = view.undeclared.take();
     let answer = answer.map_err(|_| format!("the controller {} came to a fault in its code", d.of.name))?;
     match read {
-        Some(what) => Err(format!("it read {what}, which it does not declare")),
+        Some(why) => Err(why),
         None => still_to_come(&answer, world).map(|()| answer),
     }
 }
 
 /// What the node of an instance says of it.
 fn says(look: &Look<'_>, world: &World<'_>, instance: &Row) -> Result<Option<Said>, String> {
-    let node = look.seen(instance)?.text("node").to_owned();
-    let Some(h) = world.room.named(&node).and_then(|node| world.says.heard(node)) else { return Ok(None) };
-    Ok(Some(Said {
-        executions: h.executions(instance.id, world.now.running),
-        ends: h.ends.iter().filter(|e| e.instance == instance.id).cloned().collect(),
-        current: h.applied >= instance.index,
-    }))
+    let name = look.with(instance, |field| field == "node", None)?.text("node").to_owned();
+    let Some(node) = world.room.named(&name) else { return Ok(None) };
+    let Some(h) = world.says.heard(node) else { return Ok(None) };
+    let executions = h.executions(instance.id, world.now.running);
+    let ends: Vec<_> = h.ends.iter().filter(|e| e.instance == instance.id).cloned().collect();
+    let kept = world.says.kept(node, |id| executions.iter().any(|e| e.id == id) || ends.iter().any(|e| e.id == id));
+    Ok(Some(Said { executions, ends, current: h.applied >= instance.index, kept }))
 }
 
 /// Whether each end of a wait can still come. One that has come already would ask again in a loop,

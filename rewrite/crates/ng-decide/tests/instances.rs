@@ -1,18 +1,23 @@
 //! What "starts nothing twice" rests on, in the control plane: each row is one situation and the
 //! one thing decided in it.
 
+use ng_decide::copies::Fact;
 use ng_decide::instances::*;
-use ng_decide::outcomes::Fact;
+use ng_decide::times::Times;
 
 const GIB: i64 = 1 << 30;
 
 fn facts(command: &str) -> Vec<(String, Fact)> {
-    vec![("command".into(), Fact::Json(command.into())), ("image".into(), Fact::Str("page".into()))]
+    vec![("command".into(), Fact::Json(command.into())), ("image".into(), Fact::Json("page".into()))]
 }
 
 /// A node that is heard, and has nothing of the page.
 fn node(name: &str, free: i64) -> Node {
-    Node { name: name.into(), state: NodeState::Heard(None), runs_class: true, lacks: Vec::new(), free, held: 0 }
+    Node { name: name.into(), state: NodeState::Heard(None), runs_class: true, lacks: Vec::new(), free, charged: 0, volumes: 0 }
+}
+
+fn room(memory: i64) -> Until {
+    Until::Room(Need { memory, volumes: 0 })
 }
 
 fn waits_for(name: &str) -> Until {
@@ -20,7 +25,7 @@ fn waits_for(name: &str) -> Until {
 }
 
 fn seen() -> Seen {
-    Seen { current: true, here: true, ready_since: Some(0), end: None }
+    Seen { current: true, here: true, ready_since: Some(0), end: None, ends: 0, runs: true }
 }
 
 /// A page that runs: generation 3 on node one, which is heard.
@@ -28,8 +33,10 @@ fn runs() -> View {
     View {
         name: "page".into(),
         live: true,
+        held: false,
         facts: facts("a"),
         memory: GIB,
+        volumes: Vec::new(),
         instance: Some(Instance {
             node: "one".into(),
             generation: 3,
@@ -40,7 +47,7 @@ fn runs() -> View {
             job: false,
         }),
         // It is charged for the generation that runs.
-        nodes: vec![Node { state: NodeState::Heard(Some(seen())), held: GIB + PER_INSTANCE, ..node("one", GIB) }],
+        nodes: vec![Node { state: NodeState::Heard(Some(seen())), charged: GIB + PER_INSTANCE, ..node("one", GIB) }],
     }
 }
 
@@ -53,22 +60,31 @@ fn change(f: impl FnOnce(&mut View, &mut Instance, &mut Seen)) -> View {
     v
 }
 
+/// It ended this way, and its node runs it no longer.
+fn ends(s: &mut Seen, how: Exit) {
+    (s.end, s.ends, s.runs, s.ready_since) = (Some(how), 1, false, None);
+}
+
+fn asked(v: &View, running: i64) -> Answer {
+    decide(v, running, &Times::shorter_by(1))
+}
+
 fn act(v: &View, running: i64) -> Act {
-    match decide(v, running) {
+    match asked(v, running) {
         Answer::Do(act, _) => act,
         other @ (Answer::Nothing(_) | Answer::Wait(..)) => panic!("{other:?}"),
     }
 }
 
 fn wait(v: &View, running: i64) -> (Vec<Until>, String) {
-    match decide(v, running) {
+    match asked(v, running) {
         Answer::Wait(until, why) => (until, why),
         other @ (Answer::Nothing(_) | Answer::Do(..)) => panic!("{other:?}"),
     }
 }
 
 fn quiet(v: &View) {
-    assert!(matches!(decide(v, 0), Answer::Nothing(_)), "{:?}", decide(v, 0));
+    assert!(matches!(asked(v, 0), Answer::Nothing(_)), "{:?}", asked(v, 0));
 }
 
 #[test]
@@ -114,10 +130,10 @@ fn nothing_is_decided_for_a_node_that_is_not_heard() {
     first.instance = None;
     for state in [NodeState::NotYet, NodeState::Silent] {
         first.nodes = vec![Node { state, ..node("one", 9 * GIB) }];
-        assert_eq!(wait(&first, 0).0, [Until::Room(GIB + PER_INSTANCE), waits_for("one")]);
+        assert_eq!(wait(&first, 0).0, [room(GIB + PER_INSTANCE), waits_for("one")]);
     }
     first.nodes = Vec::new();
-    assert_eq!(wait(&first, 0).0, [Until::Room(GIB + PER_INSTANCE)]);
+    assert_eq!(wait(&first, 0).0, [room(GIB + PER_INSTANCE)]);
     quiet(&change(|v, i, _| (v.live, i.node) = (false, "removed".into())));
 }
 
@@ -125,7 +141,7 @@ fn nothing_is_decided_for_a_node_that_is_not_heard() {
 fn a_first_placement_goes_where_there_is_room() {
     let mut v = runs();
     v.instance = None;
-    let waits = [Until::Room(GIB + PER_INSTANCE), waits_for("one")];
+    let waits = [room(GIB + PER_INSTANCE), waits_for("one")];
     v.nodes = vec![node("one", GIB), node("three", 4 * GIB), node("two", 4 * GIB)];
     // The room of node one is the memory asked, without what each instance costs beside it.
     assert_eq!(act(&v, 0), Act::Place { node: "three".into() });
@@ -146,20 +162,19 @@ fn a_new_revision_is_the_next_generation() {
     assert_eq!(act(&v, 0), Act::Next { reason: Reason::Revision, failures: 0 });
     // The room it waits for is what is lacking beside the generation that ends.
     let full = change(|v, _, _| (v.facts, v.memory) = (facts("b"), 3 * GIB));
-    assert_eq!(wait(&full, 0).0, [Until::Room(2 * GIB), waits_for("one")]);
+    assert_eq!(wait(&full, 0).0, [room(2 * GIB), waits_for("one")]);
     let lacks = change(|v, _, _| (v.facts, v.nodes[0].lacks) = (facts("b"), vec!["files".into()]));
     assert_eq!(wait(&lacks, 0).0, [waits_for("one")]);
 }
 
 #[test]
 fn an_end_is_one_backoff_and_then_one_generation() {
-    let ended = change(|_, i, s| (i.failures, s.end) = (1, Some(Exit::Code(0))));
+    let ended = change(|_, i, s| (i.failures, ()) = (1, ends(s, Exit::Code(0))));
     assert_eq!(act(&ended, 100), Act::Backoff { failures: 2, wait_ms: 10_000, due_ms: 10_100 });
-    // The same end told again changes nothing: the row is in its backoff.
-    let waits = change(|_, i, s| (i.phase, i.failures, i.due_ms, s.end) = (Phase::Backoff, 2, 10_100, Some(Exit::Code(0))));
+    let waits = change(|_, i, s| (i.phase, i.failures, i.due_ms, s.runs) = (Phase::Backoff, 2, 10_100, false));
     assert_eq!(wait(&waits, 10_099).0, [Until::Time(10_100)]);
     assert_eq!(act(&waits, 10_100), Act::Next { reason: Reason::Failure, failures: 2 });
-    let many = change(|_, i, s| (i.failures, s.end) = (i64::MAX, Some(Exit::Signal(9))));
+    let many = change(|_, i, s| (i.failures, ()) = (i64::MAX, ends(s, Exit::Signal(9))));
     assert_eq!(act(&many, 0), Act::Backoff { failures: i64::MAX, wait_ms: 300_000, due_ms: 300_000 });
 }
 
@@ -167,31 +182,31 @@ fn an_end_is_one_backoff_and_then_one_generation() {
 #[test]
 fn an_end_is_stored_whatever_else_is_asked_of_the_workload() {
     let stored = Act::Backoff { failures: 1, wait_ms: 5_000, due_ms: 5_000 };
-    assert_eq!(act(&change(|v, _, s| (v.nodes[0].lacks, s.end) = (vec!["volumes".into()], Some(Exit::Code(3)))), 0), stored);
-    assert_eq!(act(&change(|v, _, s| (v.live, s.end) = (false, Some(Exit::Code(3)))), 0), stored);
-    assert_eq!(act(&change(|v, _, s| (v.facts, s.end) = (facts("b"), Some(Exit::Code(3)))), 0), stored);
-    assert_eq!(act(&change(|v, _, s| (v.memory, v.facts, s.end) = (9 * GIB, facts("b"), Some(Exit::Code(3)))), 0), stored);
+    assert_eq!(act(&change(|v, _, s| (v.nodes[0].lacks, ()) = (vec!["volumes".into()], ends(s, Exit::Code(3)))), 0), stored);
+    assert_eq!(act(&change(|v, _, s| (v.live, ()) = (false, ends(s, Exit::Code(3)))), 0), stored);
+    assert_eq!(act(&change(|v, _, s| (v.facts, ()) = (facts("b"), ends(s, Exit::Code(3)))), 0), stored);
+    assert_eq!(act(&change(|v, _, s| (v.memory, v.facts, ()) = (9 * GIB, facts("b"), ends(s, Exit::Code(3)))), 0), stored);
     // A new revision does not wait for the failure of the one before it.
-    let new = change(|v, i, s| (v.facts, i.phase, i.failures, i.due_ms, s.end) = (facts("b"), Phase::Backoff, 1, 10_000, Some(Exit::Code(3))));
+    let new = change(|v, i, s| (v.facts, i.phase, i.failures, i.due_ms, s.runs) = (facts("b"), Phase::Backoff, 1, 10_000, false));
     assert_eq!(act(&new, 0), Act::Next { reason: Reason::Revision, failures: 0 });
 }
 
 /// As at a restart of the machine. One that is lost again and again waits as any failure does.
 #[test]
 fn the_first_loss_in_a_row_waits_for_nothing() {
-    let lost = |before| change(|_, i, s| (i.failures, s.end) = (before, Some(Exit::Lost)));
+    let lost = |before| change(|_, i, s| (i.failures, ()) = (before, ends(s, Exit::Lost)));
     assert_eq!(act(&lost(0), 5), Act::Backoff { failures: 1, wait_ms: 0, due_ms: 5 });
     assert_eq!(act(&lost(1), 5), Act::Backoff { failures: 2, wait_ms: 10_000, due_ms: 10_005 });
-    let next = change(|_, i, s| (i.phase, i.failures, i.due_ms, s.end) = (Phase::Backoff, 1, 5, Some(Exit::Lost)));
+    let next = change(|_, i, s| (i.phase, i.failures, i.due_ms, s.runs) = (Phase::Backoff, 1, 5, false));
     assert_eq!(act(&next, 5), Act::Next { reason: Reason::Failure, failures: 1 });
 }
 
 #[test]
 fn a_job_that_did_its_work_is_not_started_again() {
-    let v = change(|_, i, s| (i.job, s.end) = (true, Some(Exit::Code(0))));
+    let v = change(|_, i, s| (i.job, ()) = (true, ends(s, Exit::Code(0))));
     assert_eq!(act(&v, 0), Act::Done);
-    quiet(&change(|_, i, s| (i.job, i.phase, s.end) = (true, Phase::Done, Some(Exit::Code(0)))));
-    let failed = change(|_, i, s| (i.job, s.end) = (true, Some(Exit::Code(1))));
+    quiet(&change(|_, i, s| (i.job, i.phase, s.runs) = (true, Phase::Done, false)));
+    let failed = change(|_, i, s| (i.job, ()) = (true, ends(s, Exit::Code(1))));
     assert!(matches!(act(&failed, 0), Act::Backoff { failures: 1, .. }));
 }
 
@@ -213,15 +228,88 @@ fn a_deleted_workload_goes_when_its_node_has_nothing_of_it() {
     assert_eq!(act(&gone(true, false), 0), Act::Remove);
 }
 
+/// A node that was cut off starts by itself what ends, as another execution of the generation. When
+/// it is back, all of it is counted, and nothing starts beside what runs.
 #[test]
-fn an_end_is_settled_when_the_store_holds_it_or_never_will() {
-    let row = |on_this_node, generation, last_end| Some(EndHolder { on_this_node, placed: true, generation, last_end });
-    assert!(!end_is_settled(row(true, 3, None), 3, "x"));
-    assert!(!end_is_settled(row(true, 3, Some("older")), 3, "x"));
-    assert!(end_is_settled(row(true, 3, Some("x")), 3, "x"));
-    assert!(end_is_settled(row(true, 4, None), 3, "x"));
-    assert!(end_is_settled(row(false, 3, None), 3, "x"));
-    assert!(end_is_settled(Some(EndHolder { on_this_node: true, placed: false, generation: 3, last_end: None }), 3, "x"));
+fn what_its_node_runs_again_is_not_started_again() {
+    let again = |f: fn(&mut View, &mut Instance, &mut Seen)| {
+        change(|v, i, s| {
+            (s.end, s.ends, i.failures) = (Some(Exit::Code(1)), 3, 1);
+            f(v, i, s);
+        })
+    };
+    assert_eq!(act(&again(|_, _, _| ()), 0), Act::Runs { failures: 4 });
+    assert_eq!(act(&again(|_, _, s| s.runs = false), 0), Act::Backoff { failures: 4, wait_ms: 40_000, due_ms: 40_000 });
+    // It was in a backoff when its node was cut off.
+    assert_eq!(act(&again(|_, i, _| (i.phase, i.due_ms) = (Phase::Backoff, 9)), 0), Act::Runs { failures: 4 });
+    assert_eq!(act(&change(|_, i, _| (i.phase, i.failures, i.due_ms) = (Phase::Backoff, 2, 9)), 9), Act::Runs { failures: 2 });
+}
+
+#[test]
+fn a_hold_stops_it_and_its_lift_starts_it_again() {
+    assert_eq!(act(&change(|v, _, _| v.held = true), 0), Act::Withdraw);
+    assert_eq!(act(&change(|v, i, s| (v.held, i.phase, s.runs) = (true, Phase::Backoff, false)), 0), Act::Withdraw);
+    let stopped = |held, phase, here| change(|v, i, s| (v.held, i.phase, i.placement, i.failures, s.here, s.runs) = (held, phase, None, 0, here, false));
+    assert_eq!(wait(&stopped(true, Phase::Stopped, true), 0).0, [waits_for("one")]);
+    assert_eq!(act(&stopped(true, Phase::Stopped, false), 0), Act::Hold);
+    quiet(&stopped(true, Phase::Held, false));
+    for phase in [Phase::Stopped, Phase::Held] {
+        assert_eq!(act(&stopped(false, phase, false), 0), Act::Next { reason: Reason::Lifted, failures: 0 });
+    }
+    // It has no room while it is held, and none is kept for it.
+    let mut full = stopped(false, Phase::Held, false);
+    (full.nodes[0].free, full.nodes[0].charged) = (GIB, 0);
+    assert_eq!(wait(&full, 0).0, [room(GIB + PER_INSTANCE), waits_for("one")]);
+    quiet(&change(|v, i, _| (v.held, i.job, i.phase) = (true, true, Phase::Done)));
+    let mut first = runs();
+    (first.held, first.instance) = (true, None);
+    quiet(&first);
+    let gone = change(|v, i, s| (v.live, v.held, i.phase, i.placement, s.here) = (false, true, Phase::Held, None, false));
+    assert_eq!(act(&gone, 0), Act::Remove);
+}
+
+#[test]
+fn a_volume_keeps_what_mounts_it_on_its_node() {
+    let volume = |name: &str, node: Option<&str>| Volume { name: name.into(), bytes: 2 * GIB, node: node.map(Into::into), in_use: false };
+    let mut v = runs();
+    v.instance = None;
+    v.nodes = vec![Node { volumes: GIB, ..node("one", 9 * GIB) }, Node { volumes: 2 * GIB, ..node("two", 4 * GIB) }];
+    v.volumes = vec![volume("data", None)];
+    // The node with the most memory has no room for the volume.
+    assert_eq!(act(&v, 0), Act::Place { node: "two".into() });
+    v.volumes.push(volume("more", None));
+    let need = Need { memory: GIB + PER_INSTANCE, volumes: 4 * GIB };
+    assert_eq!(wait(&v, 0).0, [Until::Room(need), waits_for("one"), waits_for("two")]);
+    // One that is there needs no more room, and nothing else runs it.
+    v.volumes = vec![volume("data", Some("one"))];
+    assert_eq!(act(&v, 0), Act::Place { node: "one".into() });
+    v.nodes[0].state = NodeState::Silent;
+    assert_eq!(wait(&v, 0).0, [room(GIB + PER_INSTANCE), waits_for("one")]);
+    // What ran for one that is deleted has it still.
+    v.volumes[0].in_use = true;
+    assert_eq!(wait(&v, 0).0, [waits_for("one")]);
+    v.volumes = vec![volume("data", Some("gone"))];
+    assert_eq!(wait(&v, 0).0, [room(GIB + PER_INSTANCE)]);
+    v.volumes = vec![volume("data", Some("one")), volume("more", Some("two"))];
+    quiet(&v);
+    // One that runs, and is to mount a volume of another node, leaves its own.
+    let to = |phase, here| change(|v, i, s| (v.volumes, i.phase, s.here) = (vec![volume("data", Some("two"))], phase, here));
+    assert_eq!(act(&to(Phase::Placed, true), 0), Act::Withdraw);
+    assert_eq!(act(&to(Phase::Stopped, false), 0), Act::Remove);
+    assert_eq!(group_free(3, 5, 6), 2);
+    assert_eq!(group_free(3, 5, 1), 5);
+    assert_eq!(group_free(3, 5, 9), 0);
+}
+
+#[test]
+fn an_end_is_settled_when_the_store_counts_it_or_never_will() {
+    let row = |on_this_node, generation, counted| Some(EndHolder { on_this_node, asked: true, generation, counted });
+    assert!(!end_is_settled(row(true, 3, ""), 3, "x"));
+    assert!(!end_is_settled(row(true, 3, "older"), 3, "x"));
+    assert!(end_is_settled(row(true, 3, "w x y"), 3, "x"));
+    assert!(end_is_settled(row(true, 4, ""), 3, "x"));
+    assert!(end_is_settled(row(false, 3, ""), 3, "x"));
+    assert!(end_is_settled(Some(EndHolder { on_this_node: true, asked: false, generation: 3, counted: "" }), 3, "x"));
     assert!(end_is_settled(None, 3, "x"));
 }
 

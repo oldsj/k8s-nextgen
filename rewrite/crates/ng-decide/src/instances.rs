@@ -6,9 +6,12 @@
 //! longer, once the node went silent. Both wait for the node, and neither starts anything: a
 //! decision made without it would start a second copy, or count a failure that was none.
 //!
-//! B1's part. A hold, a node that is removed, volumes and `cut_off` are later slices'.
+//! A volume is fixed on a node with the first generation that mounts it, and from then on what mounts
+//! it runs there and nowhere else. A workload that is held is taken off its node, and placed again
+//! once its hold is lifted. A node that is removed, and `cut_off`, are later slices'.
 
-use crate::outcomes::{Fact, runs};
+use crate::copies::{Fact, runs};
+use crate::times::Times;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -19,24 +22,32 @@ pub const PER_INSTANCE: i64 = 32 << 20;
 /// What a node keeps for its system at least, whatever it says it offers.
 const NODE_KEEPS: i64 = 512 << 20;
 
-/// The wait before a generation that follows a failure: doubling from the first to the second.
-const BACKOFF_FIRST: i64 = 5_000;
-const BACKOFF_LAST: i64 = 300_000;
-/// How long an instance is ready before its failures in a row are forgotten.
-const RESET_AFTER: i64 = 600_000;
-
 /// The workload, its instance and what nodes say, at one read point.
 #[derive(Clone, Debug)]
 pub struct View {
     pub name: String,
     /// False once it is deleted.
     pub live: bool,
+    /// Its instance is stopped, and none is placed until this is lifted.
+    pub held: bool,
     /// The facts a placement copies, as the workload has them now.
     pub facts: Vec<(String, Fact)>,
     pub memory: i64,
+    /// Those it mounts.
+    pub volumes: Vec<Volume>,
     pub instance: Option<Instance>,
     /// Every node of the cluster.
     pub nodes: Vec<Node>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Volume {
+    pub name: String,
+    pub bytes: i64,
+    /// The node it is fixed on. None: it is on none yet.
+    pub node: Option<String>,
+    /// That node says that an instance has it, and it is not this workload's.
+    pub in_use: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -58,8 +69,10 @@ pub enum Phase {
     Placed,
     Backoff,
     Done,
-    /// Its workload is deleted, and its node is asked for it no longer.
+    /// Its node is asked for it no longer, and may still be stopping it.
     Stopped,
+    /// Its workload is held, and nothing of it is on its node.
+    Held,
 }
 
 #[derive(Clone, Debug)]
@@ -73,7 +86,9 @@ pub struct Node {
     /// The memory it may still be given ([`free`]).
     pub free: i64,
     /// What of that memory this workload's placement there is charged.
-    pub held: i64,
+    pub charged: i64,
+    /// The room its volume group may still be given.
+    pub volumes: i64,
 }
 
 impl Node {
@@ -83,8 +98,38 @@ impl Node {
     }
 
     /// Whether it has this much, once this workload's placement there has ended.
-    fn has(&self, need: i64) -> bool {
-        self.free.saturating_add(self.held) >= need
+    fn has(&self, need: Need) -> bool {
+        self.free.saturating_add(self.charged) >= need.memory && (need.volumes == 0 || self.volumes >= need.volumes)
+    }
+}
+
+/// What a node is asked for with a generation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Need {
+    /// The memory declared, and what each instance costs beside it.
+    pub memory: i64,
+    /// The size of the volumes that are on no node yet.
+    pub volumes: i64,
+}
+
+impl View {
+    pub fn need(&self) -> Need {
+        let new = self.volumes.iter().filter(|x| x.node.is_none()).map(|x| x.bytes);
+        Need { memory: self.memory.saturating_add(PER_INSTANCE), volumes: new.fold(0, i64::saturating_add) }
+    }
+
+    /// The nodes its volumes are on, each once.
+    fn homes(&self) -> Vec<&str> {
+        let mut homes: Vec<&str> = self.volumes.iter().filter_map(|x| x.node.as_deref()).collect();
+        homes.sort_unstable();
+        homes.dedup();
+        homes
+    }
+
+    /// The nodes that could be given its first generation if they are heard, or once they are.
+    pub fn fits(&self) -> impl Iterator<Item = &Node> {
+        let (need, homes) = (self.need(), self.homes());
+        self.nodes.iter().filter(move |n| n.suits() && n.has(need) && homes.iter().all(|home| *home == n.name))
     }
 }
 
@@ -108,8 +153,13 @@ pub struct Seen {
     pub here: bool,
     /// Since when, on the running clock, every port of the current generation answers.
     pub ready_since: Option<i64>,
-    /// How the current generation ended, when the store does not have it yet.
+    /// How the current generation ended last, when the store does not have it yet.
     pub end: Option<Exit>,
+    /// How often it ended that the store does not have: more than once where the node was cut off,
+    /// and started again by itself what had ended.
+    pub ends: i64,
+    /// It has an execution of the current generation that has not ended.
+    pub runs: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,9 +176,12 @@ pub enum Reason {
     /// The one before it ended. How is in the instance's `last_end`.
     Failure,
     Revision,
+    /// It was taken off its node, and may run again.
+    Lifted,
 }
 
-/// What to write. The runtime makes the rows of it, with their identities.
+/// What to write. The runtime makes the rows of it, with their identities. A generation that is
+/// placed fixes the volumes that are on no node yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Act {
     /// The instance and its first generation.
@@ -137,12 +190,16 @@ pub enum Act {
     Next { reason: Reason, failures: i64 },
     /// The end, and when the next generation is due.
     Backoff { failures: i64, wait_ms: i64, due_ms: i64 },
+    /// Its node runs the generation again by itself: how it ended is stored, and nothing starts.
+    Runs { failures: i64 },
     /// The end of a job that did its work.
     Done,
     /// The failures in a row are forgotten.
     Reset,
     /// The node is asked for it no longer.
     Withdraw,
+    /// Nothing of it is left on its node, and none is placed while it is held.
+    Hold,
     /// Nothing of it is left.
     Remove,
 }
@@ -157,8 +214,8 @@ pub enum Until {
     /// The instance's node has applied what the store asked of it when the instance's row was last
     /// written.
     Applied,
-    /// Some node may be given this much memory, and could not before.
-    Room(i64),
+    /// Some node may be given this much, and could not before.
+    Room(Need),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,8 +233,8 @@ pub fn free(offered: i64, kept: i64, allowed_tenths: i64, charged: i64) -> i64 {
     (offered.saturating_mul(allowed_tenths) / 10).saturating_sub(charged)
 }
 
-pub fn decide(v: &View, running: i64) -> Answer {
-    let need = v.memory.saturating_add(PER_INSTANCE);
+pub fn decide(v: &View, running: i64, times: &Times) -> Answer {
+    let need = v.need();
     let Some(i) = &v.instance else { return first(v, need) };
     let g = i.generation;
     let Some(node) = v.nodes.iter().find(|n| n.name == i.node) else {
@@ -195,18 +252,27 @@ pub fn decide(v: &View, running: i64) -> Answer {
     };
     // An end is stored before anything else is asked, of a deleted workload too: its node tells it
     // until it is.
-    if let (Phase::Placed, Some(end)) = (i.phase, seen.end) {
-        return ended(v, i, end, running);
+    if let (Phase::Placed | Phase::Backoff, Some(end)) = (i.phase, seen.end) {
+        return ended(v, i, seen, end, running, times);
     }
-    if !v.live {
-        return if i.phase != Phase::Stopped {
-            Answer::Do(Act::Withdraw, format!("{} is deleted: generation {g} is taken off {}", v.name, i.node))
+    let elsewhere = v.homes().into_iter().find(|home| *home != i.node);
+    let leaves = if !v.live {
+        Some("is deleted".into())
+    } else if let Some(home) = elsewhere {
+        Some(format!("mounts a volume that is on {home}"))
+    } else {
+        (v.held && !matches!(i.phase, Phase::Done | Phase::Held)).then(|| "is held".into())
+    };
+    if let Some(why) = leaves {
+        return if !matches!(i.phase, Phase::Stopped | Phase::Held) {
+            Answer::Do(Act::Withdraw, format!("{} {why}: generation {g} is taken off {}", v.name, i.node))
         } else if seen.current && !seen.here {
-            Answer::Do(Act::Remove, format!("{} is deleted, and nothing of it is left on {}", v.name, i.node))
+            let act = if v.live && elsewhere.is_none() { Act::Hold } else { Act::Remove };
+            Answer::Do(act, format!("{} {why}, and nothing of it is left on {}", v.name, i.node))
         } else {
             // Once the set is applied, what is left to come is that the node has none of it.
             let applied = (!seen.current).then_some(Until::Applied);
-            Answer::Wait(applied.into_iter().chain([its_node()]).collect(), format!("{} is deleted, and {} is stopping generation {g}", v.name, i.node))
+            Answer::Wait(applied.into_iter().chain([its_node()]).collect(), format!("{} {why}, and {} is stopping generation {g}", v.name, i.node))
         };
     }
 
@@ -216,73 +282,111 @@ pub fn decide(v: &View, running: i64) -> Answer {
             return Answer::Wait(vec![its_node()], format!("{}: {why}, and {} does not deliver {lacks}", v.name, i.node));
         }
         if !node.has(need) {
-            let room = Until::Room(need.saturating_sub(node.held));
-            return Answer::Wait(vec![room, its_node()], format!("{}: {why}, and {} has no room for generation {} of {need} bytes", v.name, i.node, g + 1));
+            let room = Until::Room(Need { memory: need.memory.saturating_sub(node.charged), ..need });
+            return Answer::Wait(vec![room, its_node()], format!("{}: {why}, and {} has no room for generation {}, which needs {}", v.name, i.node, g + 1, said(need)));
         }
         Answer::Do(Act::Next { reason, failures }, format!("{}: {why}: generation {} on {}", v.name, g + 1, i.node))
     };
-    if !i.placement.as_ref().is_some_and(|p| runs(p, &v.facts)) {
+    match i.phase {
+        Phase::Held if v.held => return Answer::Nothing(format!("{} is held, and nothing of it runs", v.name)),
+        Phase::Held | Phase::Stopped => return next(Reason::Lifted, 0, "it may run again"),
+        Phase::Placed | Phase::Backoff | Phase::Done => {}
+    }
+    if !v.held && !i.placement.as_ref().is_some_and(|p| runs(p, &v.facts)) {
         return next(Reason::Revision, 0, "its revision needs a new generation");
     }
     match i.phase {
         Phase::Placed if i.failures == 0 => Answer::Nothing(format!("{}: generation {g} is placed on {}", v.name, i.node)),
-        Phase::Placed => match seen.ready_since.map(|since| since.saturating_add(RESET_AFTER)) {
+        Phase::Placed => match seen.ready_since.map(|since| since.saturating_add(times.reset_after)) {
             Some(at) if at <= running => {
                 Answer::Do(Act::Reset, format!("{}: generation {g} has been ready long enough to forget {} failures", v.name, i.failures))
             }
-            Some(at) => Answer::Wait(vec![Until::Time(at)], format!("{}: its failures are forgotten once it has been ready for {RESET_AFTER} ms", v.name)),
+            Some(at) => Answer::Wait(vec![Until::Time(at)], format!("{}: its failures are forgotten once it has been ready for {} ms", v.name, times.reset_after)),
             None => Answer::Nothing(format!("{}: generation {g} is not ready, after {} failures in a row", v.name, i.failures)),
         },
+        Phase::Backoff if seen.runs => {
+            Answer::Do(Act::Runs { failures: i.failures }, format!("{}: {} runs generation {g} again by itself", v.name, i.node))
+        }
         Phase::Backoff if i.due_ms > running => Answer::Wait(vec![Until::Time(i.due_ms)], format!("{}: the next generation waits for its backoff", v.name)),
         Phase::Backoff => next(Reason::Failure, i.failures, "its backoff is over"),
-        Phase::Done | Phase::Stopped => Answer::Nothing(format!("{}: its work is done, and runs again when a revision needs a new generation", v.name)),
+        Phase::Done | Phase::Stopped | Phase::Held => {
+            Answer::Nothing(format!("{}: its work is done, and runs again when a revision needs a new generation", v.name))
+        }
     }
 }
 
+fn said(need: Need) -> String {
+    let volumes = if need.volumes == 0 { String::new() } else { format!(" and {} for its volumes", need.volumes) };
+    format!("{} bytes of memory{volumes}", need.memory)
+}
+
 /// A workload that is on no node.
-fn first(v: &View, need: i64) -> Answer {
+fn first(v: &View, need: Need) -> Answer {
     if !v.live {
         return Answer::Nothing(format!("{} is deleted, and nothing of it is left", v.name));
     }
-    let fits = v.nodes.iter().filter(|n| matches!(n.state, NodeState::Heard(_)) && n.suits() && n.has(need));
+    if v.held {
+        return Answer::Nothing(format!("{} is held, and none is placed until that is lifted", v.name));
+    }
+    let homes = v.homes();
+    if let [one, other, ..] = homes.as_slice() {
+        return Answer::Nothing(format!("{} mounts volumes on {one} and on {other}, and can run on only one node", v.name));
+    }
+    // What ran for a workload that is deleted may still be stopping, and writes there until then.
+    if let Some(x) = v.volumes.iter().find(|x| x.in_use) {
+        let nodes = homes.iter().map(|home| Until::Node((*home).into())).collect();
+        return Answer::Wait(nodes, format!("{} waits for its volume {}: another instance has it still", v.name, x.name));
+    }
+    let fits = v.fits().filter(|n| matches!(n.state, NodeState::Heard(_)));
     // The node with the most room, the first by name among equals.
     if let Some(n) = fits.max_by(|a, b| a.free.cmp(&b.free).then_with(|| b.name.cmp(&a.name))) {
         return Answer::Do(Act::Place { node: n.name.clone() }, format!("{}: first placement, on {}", v.name, n.name));
     }
-    let nodes = v.nodes.iter().map(|n| Until::Node(n.name.clone()));
-    let why = format!("{} waits for a node that is heard, runs its class, delivers what it asks for and has {need} bytes of memory free", v.name);
+    // A home that is not in the cluster has no room, and has some when it is again.
+    let nodes = v.nodes.iter().filter(|n| homes.iter().all(|home| *home == n.name)).map(|n| Until::Node(n.name.clone()));
+    let on = homes.first().map(|home| format!(" to be {home}, where its volumes are, and")).unwrap_or_default();
+    let why = format!("{} waits for a node{on} that is heard, runs its class, delivers what it asks for and has room for {}", v.name, said(need));
     Answer::Wait([Until::Room(need)].into_iter().chain(nodes).collect(), why)
 }
 
 /// What the end of a placed generation comes to: a job that is done, or a failure and its wait. A
 /// first failure that is a loss waits for nothing, since it says nothing against the application.
-fn ended(v: &View, i: &Instance, end: Exit, running: i64) -> Answer {
+fn ended(v: &View, i: &Instance, seen: &Seen, end: Exit, running: i64, times: &Times) -> Answer {
     let g = i.generation;
+    let failures = i.failures.saturating_add(seen.ends.max(1));
+    if seen.runs {
+        return Answer::Do(Act::Runs { failures }, format!("{}: generation {g} ended ({end:?}), and {} runs it again by itself", v.name, i.node));
+    }
     if i.job && end == Exit::Code(0) {
         return Answer::Do(Act::Done, format!("{}: generation {g} did its work", v.name));
     }
-    let failures = i.failures.saturating_add(1);
-    let wait_ms = if failures == 1 && end == Exit::Lost { 0 } else { backoff(failures) };
+    let wait_ms = if failures == 1 && end == Exit::Lost { 0 } else { backoff(failures, times) };
     let why = format!("{}: generation {g} ended ({end:?}); {failures} in a row, the next in {wait_ms} ms", v.name);
     Answer::Do(Act::Backoff { failures, wait_ms, due_ms: running.saturating_add(wait_ms) }, why)
 }
 
-fn backoff(failures: i64) -> i64 {
-    let mut wait = BACKOFF_FIRST;
+fn backoff(failures: i64, times: &Times) -> i64 {
+    let mut wait = times.backoff_first;
     for _ in 1..failures {
-        if wait >= BACKOFF_LAST {
+        if wait >= times.backoff_last {
             break;
         }
-        wait *= 2;
+        wait = wait.saturating_mul(2);
     }
-    wait.min(BACKOFF_LAST)
+    wait.min(times.backoff_last)
+}
+
+/// The room a volume group may still be given: what the node says is free, and no more than the
+/// whole of it less what the volumes fixed there declare, since one that is not made yet takes none.
+pub fn group_free(used: i64, free: i64, fixed: i64) -> i64 {
+    free.min(used.saturating_add(free).saturating_sub(fixed)).max(0)
 }
 
 /// Whether the store has all it will ever have of an end, so that the node may be told so. `now`
 /// is the instance as the store has it, None when it is gone. An end of the current generation is
-/// held by the row that names its execution; of any other, nothing is left to hold it.
+/// held by the row that counts its execution; of any other, nothing is left to hold it.
 pub fn end_is_settled(now: Option<EndHolder<'_>>, generation: i64, execution: &str) -> bool {
-    now.is_none_or(|i| !i.on_this_node || !i.placed || i.generation != generation || i.last_end == Some(execution))
+    now.is_none_or(|i| !i.on_this_node || !i.asked || i.generation != generation || i.counts(execution))
 }
 
 /// An instance's row, as much of it as says whether it holds an end.
@@ -291,9 +395,20 @@ pub struct EndHolder<'a> {
     /// The node that tells the end is the one the instance is placed on: another's word about it
     /// counts for nothing.
     pub on_this_node: bool,
-    /// Its phase is `Placed`: the end of that generation is not known yet.
-    pub placed: bool,
+    /// Its phase is `Placed` or `Backoff`: the generation may end once more.
+    pub asked: bool,
     pub generation: i64,
-    /// The execution its `last_end` names.
-    pub last_end: Option<&'a str>,
+    /// The executions of that generation whose ends are counted, as `last_end` has them.
+    pub counted: &'a str,
+}
+
+impl EndHolder<'_> {
+    fn counts(&self, execution: &str) -> bool {
+        counts(self.counted, execution)
+    }
+}
+
+/// Whether a list of executions, as `last_end` has them, names this one.
+pub fn counts(counted: &str, execution: &str) -> bool {
+    counted.split(' ').any(|c| c == execution)
 }

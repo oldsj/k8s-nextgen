@@ -1,4 +1,5 @@
-//! The rules: one table, `inet nextgen`, filled anew in one transaction.
+//! The rules: one table, `inet nextgen`, filled anew in one transaction, and with it a small one of
+//! the same name for ARP, which `inet` does not see.
 //!
 //! **What a link may send** is judged once, on the way in and before the node looks where it goes,
 //! so what is refused is refused alike whether the address is an instance's, nobody's or the node's.
@@ -6,10 +7,13 @@
 //!
 //! **A false source** is dropped before anything reads the packet, connection tracking included: a
 //! gVisor process that was taken can put any packet on its own link. An address of the cluster comes
-//! from no other link of the machine.
+//! from no other link of the machine. In ARP too a link speaks for its own address alone: the machine
+//! has one table of neighbors for all links, and false ones would fill it.
 //!
 //! **What belongs to an open connection** passes, whatever the sets say by now. An error that quotes
 //! one does if the connection is the sender's own: the kernel looks only at whom the error goes to.
+//! Every connection that was let through here has a mark. One without was opened while another program
+//! had taken this table away, and it ends when the table is back.
 //!
 //! **Marks.** A connection's mark (`ct mark`) is the number of the execution that opened it, in its
 //! low half, and of the one it was opened to, in its high half. Where two executions share an address,
@@ -19,7 +23,8 @@
 //! moment: an older execution on IPv4 alone and a newer one on IPv6 would else each miss some.
 //!
 //! **Our own sockets.** The agent, which is root, opens those that the gateway, its relay and the resolver answer
-//! on, so as senders these are root's. What they may do is answer: nothing is opened from their ports.
+//! on, so as senders these are root's. What they may do is answer: nothing is opened from their ports,
+//! whichever of the machine's addresses a datagram is made to come from.
 //!
 //! **A port on IPv4 alone.** A new connection to one is judged as any other, and only then turned to the
 //! socket of the gateway's program, which reads from the kernel whom it was for. The caller sees the
@@ -81,7 +86,8 @@ const CONNECTIONS: u32 = 65_536;
 const ASKS: u32 = 100;
 const ASKS_AT_ONCE: u32 = 200;
 
-pub(crate) const NONE: &str = "table inet nextgen\ndelete table inet nextgen\n";
+const NO_ARP: &str = "table arp nextgen\ndelete table arp nextgen\n";
+pub(crate) const NONE: &str = "table inet nextgen\ndelete table inet nextgen\ntable arp nextgen\ndelete table arp nextgen\n";
 
 /// The first address of the prefix of this length that holds the address.
 fn first(address: Ipv4Addr, length: u32) -> Ipv4Addr {
@@ -189,10 +195,7 @@ pub(crate) fn text(want: &NetPlan, guard: Guard, fresh: bool) -> String {
     let sets = Sets::of(want);
     let most = std::fs::read_to_string("/proc/sys/net/netfilter/nf_conntrack_max").ok();
     let most = most.and_then(|t| t.trim().parse().ok()).unwrap_or(CONNECTIONS) / PART;
-    let mut all = String::new();
-    if fresh {
-        all += NONE;
-    }
+    let mut all = String::from(if fresh { NONE } else { NO_ARP });
     // Every set is there before it is emptied.
     let _ = writeln!(all, "table inet nextgen {{\n    ct timeout ended {{ protocol tcp; policy = {{ close : {KEPT}s, time_wait : {KEPT}s }}; }}");
     all += "\x20   set begun { type mark; size 65535; flags dynamic,timeout; timeout 1m; }\n\
@@ -223,6 +226,11 @@ pub(crate) fn text(want: &NetPlan, guard: Guard, fresh: bool) -> String {
     all += &chains(want, guard, most);
     if let Some(p) = &want.programs {
         all += &programs(want, p);
+    }
+    all += "}\ntable arp nextgen {\n";
+    if let Some((kind, own)) = sets.0.get("own4").filter(|(_, own)| !own.is_empty()) {
+        let own = own.iter().map(String::as_str).collect::<Vec<_>>().join(", ");
+        let _ = writeln!(all, "    set own4 {{ {kind} elements = {{ {own} }} }}\n    chain heard {{ type filter hook input priority 0; iifname \"ngv*\" iifname . arp saddr ip != @own4 drop; }}");
     }
     all + "}\n"
 }
@@ -267,7 +275,7 @@ fn chains(want: &NetPlan, guard: Guard, most: u32) -> String {
         iifname != "ngv*" accept
         ip6 daddr {{ {node}, {GATEWAY}, ff02::/16 }} icmpv6 type {{ nd-neighbor-solicit, nd-neighbor-advert }} accept
         ip6 daddr {node} udp dport 53 update @asks {{ iifname limit rate over {ASKS}/second burst {ASKS_AT_ONCE} packets }} counter drop
-        ct state established accept
+        ct state established ct mark != 0 accept
         ct state related meta l4proto {{ icmp, ipv6-icmp }} iifname . ct mark and 0xffff @has accept
         ct state related meta l4proto {{ icmp, ipv6-icmp }} iifname . ct mark and 0xffff0000 @has accept
         ct state != new counter drop
@@ -287,7 +295,7 @@ fn chains(want: &NetPlan, guard: Guard, most: u32) -> String {
 {guards}        iifname != "ngv*" oifname != "ngv*" accept
         ip6 daddr {prefix} oifname != "ngv*" goto refuse
         iifname != "ngv*" meta nfproto ipv6 counter drop
-        ct state established,related accept
+        ct state established,related ct mark != 0 accept
         iifname "ngv*" meta nfproto ipv6 oifname "ngv*" ct state new accept
         iifname "ngv*" meta nfproto ipv4 oifname != "ngv*" accept
         iifname "ngv*" goto refuse
@@ -302,7 +310,7 @@ fn chains(want: &NetPlan, guard: Guard, most: u32) -> String {
     chain sent {{
         type filter hook output priority filter; policy accept;
         oifname {NODE_LINK} ip6 daddr {prefix} goto refuse
-        ip6 saddr {node} meta l4proto {{ tcp, udp }} th sport 53 ct direction original drop
+        meta nfproto ipv6 meta skuid 0 meta l4proto {{ tcp, udp }} th sport 53 ct direction original drop
         ip6 saddr {node} tcp sport {RELAY} tcp flags & (syn | ack) == syn drop
         tcp sport {{ 80, 443 }} tcp flags & (syn | ack) == syn drop
     }}

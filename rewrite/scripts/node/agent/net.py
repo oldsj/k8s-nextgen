@@ -1,5 +1,5 @@
 """See ../net.sh."""
-import atexit, collections, glob, json, os, shutil, socket, struct, subprocess, sys, threading, time
+import atexit, collections, ctypes, glob, json, os, shutil, socket, struct, subprocess, sys, threading, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from node import FIRST_USER, SLICE, STATE, W, Checks, Node, busybox_image, ipv4, left, machine, read, run  # noqa: E402
@@ -194,6 +194,23 @@ def send(execution, packets, times=1):
     done = run("ip", "netns", "exec", "ng-" + execution, "python3", "-Ic", SEND, input=json.dumps([mac.replace(":", ""), [(k, d.hex()) for k, d in packets], times]))
     if done.returncode:
         sys.exit(f"no packet was sent: {done.stderr}")
+
+
+def neighbors(link):
+    """How many machines the node takes to be on a link, over IPv4."""
+    return len(run("ip", "-4", "neigh", "show", "dev", link).stdout.splitlines())
+
+
+def answers_on(pid):
+    """The socket for datagrams that a program was given to answer on, port 53, as whoever takes the program has it."""
+    process, get = os.pidfd_open(pid), ctypes.CDLL(None, use_errno=True).syscall
+    for n in os.listdir(f"/proc/{pid}/fd"):
+        if os.readlink(f"/proc/{pid}/fd/{n}").startswith("socket:"):
+            s = socket.socket(fileno=get(438, process, int(n), 0))  # pidfd_getfd
+            if s.family == socket.AF_INET6 and s.type == socket.SOCK_DGRAM and s.getsockname()[1] == 53:
+                return s
+            s.close()
+    sys.exit("the resolver has no socket to answer on")
 
 
 def tracked():
@@ -581,9 +598,26 @@ def main():
     time.sleep(0.5)
     for what, words, who in told:
         ok.equal(f"{what}: arrives", any(words in l for n, lines in heard.items() for l in list(lines) if n != "ng-" + node.ready(who)), "which is right" in what)
+    # A taken resolver has the socket that it answers on, which the agent opened as root.
+    resolver = [int(p) for p in read(f"{SLICE}/resolver/cgroup.procs").split()]
+    given = answers_on(resolver[0])
+    for n, (what, by) in enumerate([("the node's own address", NODE), ("another of the machine's", "2001:db8:77::1")]):
+        words = b"words from port 53 %04d" % n
+        try:
+            given.sendmsg([words], [(socket.IPPROTO_IPV6, socket.IPV6_PKTINFO, socket.inet_pton(socket.AF_INET6, by) + bytes(4))], 0, (HOME6, 8000))
+        except PermissionError:
+            pass  # what the rules drop on its way out
+        time.sleep(0.3)
+        ok.equal(f"the resolver's socket sends to a machine that asked nothing, from {what}: arrives", any(words.hex() in l for l in list(heard[OUTSIDE])), False)
+    given.close()
     for p in listens.values():
         p.kill()
         p.wait()
+    link, before = link_of(execution), neighbors(link_of(execution))
+    claims = lambda who: struct.pack(">2H2BH", 1, 0x0800, 6, 4, 1) + bytes(octets) + socket.inet_aton(who) + bytes(6) + socket.inet_aton("198.18.255.254")
+    send(execution, [(0x0806, claims(f"198.18.{200 + n // 250}.{1 + n % 250}")) for n in range(1500)])
+    time.sleep(0.5)
+    ok.is_so("of 1,500 machines that one says are on its link the node remembers none, since it has one table for all links", neighbors(link) <= max(before, 1), neighbors(link))
 
     # First packets without end, to where it may connect: the kernel's table has room for the others.
     size = int(read("/proc/sys/net/netfilter/nf_conntrack_max"))
@@ -602,7 +636,6 @@ def main():
     ok.is_so(f"{len(over)} that are over are still followed, none for longer than 10 s", over and max(over) <= 10, sorted(over)[-20:])
 
     print("6. the resolver ends, and the agent")
-    resolver = [int(p) for p in read(f"{SLICE}/resolver/cgroup.procs").split()]
     status = dict(l.split(":\t", 1) for l in read(f"/proc/{resolver[0]}/status").splitlines() if ":\t" in l) if resolver else {}
     ok.is_so("the resolver is one process, of a user of its own, with no capability and no way to gain one", len(resolver) == 1 and set(status["Uid"].split()) == {str(RESOLVER_USER)}
              and int(status["CapEff"], 16) == 0 == int(status["CapBnd"], 16) and status["NoNewPrivs"] == "1" and status["Seccomp"] == "2", status)
@@ -691,14 +724,26 @@ def main():
     # As when a firewall is loaded again, which empties everyone's.
     run("nft", "delete", "table", "inet", "nextgen")
     t = time.monotonic()
-    node.until("the rules do not come back", lambda: "nextgen" in run("nft", "list", "tables").stdout, 5)
+    node.until("the rules do not come back", lambda: "inet nextgen" in run("nft", "list", "tables").stdout, 5)
     ok.is_so(f"that take ours away: they are back after {(time.monotonic() - t) * 1000:.0f} ms, 200 of them this script's", says(three, to_home) == "refused" and says(one, to_home).startswith("outside"))
     open(W + "/broken", "w").close()
     run("nft", "delete", "table", "inet", "nextgen")
     time.sleep(1.5)
     os.unlink(W + "/broken")
-    node.until("rules that could not be put back at once never are", lambda: "nextgen" in run("nft", "list", "tables").stdout, 5)
+    node.until("rules that could not be put back at once never are", lambda: "inet nextgen" in run("nft", "list", "tables").stdout, 5)
     ok.is_so("and also when they do not load at first", says(three, to_home) == "refused" and says(one, to_home).startswith("outside"))
+    # Another's rules that look at connections have the kernel follow them while ours are gone.
+    run("nft", "-f", "-", input="table inet other {\n chain looks { type filter hook prerouting priority 0; ct state established accept; }\n}\n")
+    three.ask("hold", **{"as": "before", "to": to_two})
+    open(W + "/broken", "w").close()
+    run("nft", "delete", "table", "inet", "nextgen")
+    got = one.ask("hold", **{"as": "meanwhile", "to": to_two})
+    os.unlink(W + "/broken")
+    node.until("rules that were taken away do not come back", lambda: "inet nextgen" in run("nft", "list", "tables").stdout, 5)
+    after = one.ask("say", **{"as": "meanwhile", "text": "still"})
+    ok.is_so("one that may not call connects while they are gone, and is cut off once they are back", got.startswith("two sees") and "heard" not in after, (got, after))
+    ok.equal("what was open before stays", three.ask("say", **{"as": "before", "text": "still"}), "two heard still")
+    run("nft", "delete", "table", "inet", "other")
     run("nft", "-f", "-", input="table inet other {\n chain in_its_way { type filter hook forward priority 10; policy drop; }\n}\n")
     node.kill_agent()
     node.start_agent()

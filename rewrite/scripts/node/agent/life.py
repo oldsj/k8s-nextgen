@@ -267,7 +267,7 @@ def main():
     node.start_agent(node.slow)
     node.until("the page does not answer after a kill while the rules went", lambda: node.get("page") == "the last\n", 60)
     time.sleep(0.5)
-    ok.is_so("the node's rules are there", "nextgen" in run("nft", "list", "tables").stdout)
+    ok.is_so("the node's rules are there", "inet nextgen" in run("nft", "list", "tables").stdout)
     count, agents, crossed = node.crossed()
     ok.equal(f"of {count} tools of {agents} agents, those that ran beside one of an agent before", crossed, [])
     node.kill_agent()

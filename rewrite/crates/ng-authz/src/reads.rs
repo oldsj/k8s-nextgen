@@ -18,7 +18,7 @@ use crate::erase::{Opener, boxed};
 use crate::creds::Auth;
 use crate::fair::{Place, Queue, Turn};
 use crate::proof::{Actor, ReadProof, Reach, Sight, Target, covers, is_secret_kind, reach, text_field};
-use crate::{Reply, hidden, id_text, parse_id, refusal};
+use crate::{Reply, fault, hidden, id_text, parse_id, refusal};
 use ng_kinds::{KindDef, Value, decode, display};
 use ng_model::{Body, Changes, Id, Index, Page, Paged, Row, State, Verdict};
 use ng_storeapi::{ReadError, Reader, Store, StoreError};
@@ -44,9 +44,12 @@ impl From<String> for Fail {
     }
 }
 
-/// The answer to a read whose reader came to a fault, which is passed up as its text.
-pub fn faulted(fault: &str) -> Reply {
-    fail_reply(Fail::from(fault.to_owned()))
+/// The answer to a fault in its own words, which are for whoever reads the root alone.
+pub fn faulted(said: &str) -> Reply {
+    match Fail::from(said.to_owned()) {
+        Fail::Fault(m) => refusal(500, "S0500", &m),
+        f @ (Fail::Hidden | Fail::Bad(_) | Fail::Ended) => fail_reply(f),
+    }
 }
 
 fn fail_reply(f: Fail) -> Reply {
@@ -54,7 +57,7 @@ fn fail_reply(f: Fail) -> Reply {
         Fail::Hidden => hidden(),
         Fail::Bad(m) => refusal(400, "A0400", &m),
         Fail::Ended => refusal(503, "S0503", "the store ended this read, because its 5 s were over or to cut its own log: try it again, or ask for less"),
-        Fail::Fault(m) => refusal(500, "S0500", &m),
+        Fail::Fault(m) => fault(&m),
     }
 }
 
@@ -548,7 +551,7 @@ impl Reads {
         match admin {
             Ok(true) => refusal(501, "A0501", "this operation is not built in this release"),
             Ok(false) => refusal(403, "A0101", "the cluster's own operations need admin on the root through a root token"),
-            Err(e) => refusal(500, "S0500", &e),
+            Err(e) => fail_reply(e.into()),
         }
     }
 
@@ -913,5 +916,17 @@ impl Reads {
             }
             Ok(Json::Array(out))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fault_is_told_as_one_and_not_in_its_words() {
+        let (status, told) = reply(Err(Fail::from("tenant root/amber is missing".to_owned())));
+        assert_eq!((status, told["code"].as_str()), (500, Some("S0500")));
+        assert!(!told.to_string().contains("amber"), "{told}");
     }
 }

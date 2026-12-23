@@ -137,7 +137,9 @@ impl Relays {
         let (ends, now) = ([End::From(from), End::To(to)], Instant::now());
         let mut by = locked(&self.by);
         let open = |end| by.get(end).map_or(0, |c| c.open);
-        if open(&ends[0]) >= most || open(&ends[1]) >= RELAYED_TO {
+        // Of all there may be each instance has its part, which callers of the others cannot fill.
+        let part = RELAYED.div_ceil(self.now.borrow().len().max(1));
+        if open(&ends[0]) >= most || open(&ends[1]) >= RELAYED_TO.min(part) {
             return None;
         }
         for end in ends {
@@ -217,6 +219,18 @@ mod tests {
         let last = (0..=2 * AT_ONCE).filter_map(|_| relays.enter(address(4).into(), address(9), RELAYED_FROM)).last();
         assert!(last.expect("a place").turn > begin + EACH * (AT_ONCE - 200));
         assert!(relays.enter(address(5).into(), address(9), RELAYED_FROM).expect("a place").turn <= Instant::now());
+    }
+
+    #[test]
+    fn callers_of_some_instances_leave_room_to_the_others() {
+        let relays = Relays::new();
+        let one = |n| Relay { address: address(n), ports: vec![NonZeroU16::MIN], to: Ipv4Addr::LOCALHOST, receives: true };
+        relays.put((1..=8).map(one).collect());
+        // As many callers as it takes, to seven of the eight.
+        let to = |n: u16| (100..104).flat_map(move |from| std::iter::repeat_n((from, n), RELAYED_FROM));
+        let held: Vec<Place> = (1..=7).flat_map(to).filter_map(|(from, n)| relays.enter(address(from * 10 + n).into(), address(n), RELAYED_FROM)).collect();
+        assert_eq!(held.len(), 7 * RELAYED / 8);
+        assert!(relays.enter(address(9).into(), address(8), RELAYED_FROM).is_some());
     }
 
     #[test]

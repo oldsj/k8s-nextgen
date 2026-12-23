@@ -10,7 +10,7 @@
 use crate::decide::SAID;
 use crate::ledger::Ledger;
 use crate::shapes::{self, Shapes};
-use crate::{canon, files, quota, registry, secrets, volumes};
+use crate::{canon, files, names, quota, registry, secrets, volumes};
 use ng_authz::{Catalog, MAX_TENANT_DEPTH, Sight, id_text, rev_text};
 use ng_kinds::{CONTROLLER, KIND_KIND, KindDef, NotBuilt, Room, Seed, Step, SubField, Value, Writer, Written, check_kind, codes, convert_value, display, encode, refs as ref_uses, valid_name};
 use ng_model::{Class, FieldId, Fields, Hash, Id, Obligation, Op, Page, Ref, RefSet, Row, RowOp, State};
@@ -122,7 +122,7 @@ pub(crate) struct Item {
     pub krow: Row,
     pub def: Rc<KindDef>,
     pub name: String,
-    id: Id,
+    pub id: Id,
     pub action: Action,
     /// What a put leaves on the object of how it was written (ADR 0002).
     written: Written,
@@ -721,6 +721,7 @@ pub(crate) fn evaluate(
     relayed(&mut cx, &items)?;
     alone(&mut cx, &items, &refsets, &deleted)?;
     volumes::judge(&mut cx, &items)?;
+    names::judge(&mut cx, &items, ledger, who.sight)?;
     // Memory quotas and the write budget's tree, over the puts and deletes that pass.
     if cx.rejections.is_empty() {
         limits(&mut cx, &items, ledger, who.sight)?;
@@ -1003,7 +1004,7 @@ fn waits_for_its_node(cx: &mut Ctx<'_, '_>, items: &[Item]) {
 
 /// A field of an object as this changeset leaves it, in the form a person writes. None: the object
 /// is not there then.
-fn left(c: &Catalog<'_>, items: &[Item], id: Id, name: &str) -> Result<Option<Json>, String> {
+pub(crate) fn left(c: &Catalog<'_>, items: &[Item], id: Id, name: &str) -> Result<Option<Json>, String> {
     let of = |def: &KindDef, value: &dyn Fn(&SubField) -> Value| def.field(name).map(|f| display(&f.ty, &value(f)));
     Ok(match items.iter().find(|x| x.id == id).map(|x| (&x.action, &x.def)) {
         Some((Action::Insert { values } | Action::Update { values, .. }, def)) => of(def, &|f| values.get(&f.id).map_or(Value::Absent, |(v, _)| v.clone())),

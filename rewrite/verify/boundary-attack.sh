@@ -174,10 +174,10 @@ d2 = apply(dual_pb, "root/pa/kid", [put("workload", "dy", image=IMG, memory=3355
 same("A5 the same person's other line replays Y: plain 403, not the stored reply", d2, want403)
 
 print("== B. a root object's existence through a reference")
-setup(ROOT, "root", [put("gateway", "edge", node="fake-node", address="192.0.2.10")])
+setup(ROOT, "root", [put("gateway", "edge", node="fake-node", address="192.0.2.10"), put("domain", "names", domain="example.net")])
 def route_plan(tok, tenant, gw):
     return plan(tok, tenant, [put("workload", "api", image=IMG, memory=33554432, ports=[{"port": 8080}]),
-                              put("route", "api", host="api.example.com", to="api", port=8080, who="public", gateway=gw)])
+                              put("route", "api", host="api.example.net", to="api", port=8080, who="public", gateway=gw)])
 p_yes, p_no = route_plan(alice, "root/pa", "edge"), route_plan(alice, "root/pa", "edgx")
 def gwref(p):
     return [r for r in json.loads(p[1]).get("references", []) if r.get("field") == "gateway"]

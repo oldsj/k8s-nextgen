@@ -12,6 +12,7 @@
 //! follow the Go build's `store/levels.go`. Not built: a refusal before the turn,
 //! decision budgets, the levels in `/v1/usage`.
 
+use crate::names::Routes;
 use ng_authz::{Catalog, Reply, Sight, come_again};
 use ng_kinds::{Value, WRITTEN, decode};
 use ng_model::{Body, Change, Changes, FieldId, Id, Index, Op, Page, State, Verdict};
@@ -148,17 +149,19 @@ pub(crate) struct Ledger {
     live: HashSet<Id>,
     /// The live tenants with a quota of tenants, and the quota.
     quotas: HashMap<Id, i64>,
+    /// The live routes by host, which follow the log as the levels do.
+    pub routes: Routes,
 }
 
 impl Default for Ledger {
     fn default() -> Ledger {
-        Ledger { folded: Index(0), budgets: HashMap::new(), parents: HashMap::new(), live: HashSet::new(), quotas: HashMap::new() }
+        Ledger { folded: Index(0), budgets: HashMap::new(), parents: HashMap::new(), live: HashSet::new(), quotas: HashMap::new(), routes: Routes::default() }
     }
 }
 
 impl Ledger {
     /// A tenant and those above it, nearest first. The root is in itself.
-    fn up(&self, t: Id) -> impl Iterator<Item = Id> {
+    pub fn up(&self, t: Id) -> impl Iterator<Item = Id> {
         std::iter::successors(Some(t), |at| self.parents.get(at).copied().filter(|p| p != at))
     }
 
@@ -260,6 +263,7 @@ impl Ledger {
                 e.insert(if let Some(Ok(Value::Int(q))) = q { q } else { 0 });
             }
         }
+        let routes = Routes::read(c, rows.values().flatten())?;
         for (i, e) in entries {
             let rs = rows.get(&i).map(Vec::as_slice).unwrap_or(&[]);
             let run = e.running;
@@ -308,6 +312,7 @@ impl Ledger {
                 self.quotas.remove(&id);
             }
         }
+        self.routes.follow(routes);
         self.folded = to;
         Ok(())
     }

@@ -281,6 +281,12 @@ impl Sight {
         }
     }
 
+    /// The same of a tenant given with those above it, for a caller that has them in memory: it
+    /// reads nothing, so how long it takes does not tell how deep that tenant is.
+    pub fn sees_line(&self, mut line: impl Iterator<Item = Id>) -> bool {
+        self.reach.as_ref().is_some_and(|r| line.any(|t| r.parts.iter().any(|p| p.top == t)))
+    }
+
     /// What a refusal says of a tenant: `named` with the tenant's path when the actor may read
     /// the tenant, and `unnamed` when not. Every refusal that names a tenant, or gives a figure
     /// of one, says it through here, so a refusal never tells more of a tenant than a read would.

@@ -1,0 +1,29 @@
+{
+  "case": "host-routed-once-in-the-cluster",
+  "invariant": "A host has one route in the cluster. A second route for it, in any tenant, is refused R0203. A writer who may not read the other tenant is told the same bytes whichever tenant has it, and one who may is told which.",
+  "tags": ["tenants", "plan"],
+  "tenants": ["a", "b", "c"],
+  "setup": [
+    {"token": {"name": "alice", "tenant": "{t:a}", "role": "admin"}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [{"op": "put", "kind": "domain", "name": "dom-{run}", "fields": {"domain": "{run}.example.com", "dns": "rfc2136", "dns_server": "127.0.0.1:1", "dns_key_name": "nextgen-update", "credential": "dns", "directory": "https://127.0.0.1:1/directory"}}, {"op": "put", "kind": "gateway", "name": "edge-{run}", "fields": {"node": "fake-{run}", "address": "192.0.2.10", "sign_in_host": "sign-in.{run}.example.com"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "ports": [{"port": 8080}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:b}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "ports": [{"port": 8080}]}}, {"op": "put", "kind": "route", "name": "theirs", "fields": {"host": "web.{run}.example.com", "to": "web", "port": 8080, "who": "public", "gateway": "edge-{run}"}}]}}},
+    {"method": "POST", "path": "/v1/plan", "save": "in_b", "as": "alice", "outcome": "refused", "codes": ["R0203"], "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "route", "name": "mine", "fields": {"host": "web.{run}.example.com", "to": "web", "port": 8080, "who": "public", "gateway": "edge-{run}"}}]}}},
+    {"method": "POST", "path": "/v1/plan", "save": "root_b", "outcome": "refused", "codes": ["R0203"], "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "route", "name": "mine", "fields": {"host": "web.{run}.example.com", "to": "web", "port": 8080, "who": "public", "gateway": "edge-{run}"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:b}", "changeset": {"changes": [{"op": "delete", "kind": "route", "name": "theirs"}]}}},
+    {"method": "POST", "path": "/v1/plan", "as": "alice", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "route", "name": "mine", "fields": {"host": "web.{run}.example.com", "to": "web", "port": 8080, "who": "public", "gateway": "edge-{run}"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:c}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "ports": [{"port": 8080}]}}, {"op": "put", "kind": "route", "name": "others", "fields": {"host": "web.{run}.example.com", "to": "web", "port": 8080, "who": "public", "gateway": "edge-{run}"}}]}}},
+    {"method": "POST", "path": "/v1/plan", "save": "in_c", "as": "alice", "outcome": "refused", "codes": ["R0203"], "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "route", "name": "mine", "fields": {"host": "web.{run}.example.com", "to": "web", "port": 8080, "who": "public", "gateway": "edge-{run}"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "as": "alice", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "route", "name": "mine", "fields": {"host": "web.{run}.example.com", "to": "web", "port": 8080, "who": "public", "gateway": "edge-{run}"}}]}}},
+  "after": [
+    {"method": "POST", "path": "/v1/plan", "save": "root_c", "outcome": "refused", "codes": ["R0203"], "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "route", "name": "mine", "fields": {"host": "web.{run}.example.com", "to": "web", "port": 8080, "who": "public", "gateway": "edge-{run}"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:c}", "changeset": {"changes": [{"op": "delete", "kind": "route", "name": "others"}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [{"op": "delete", "kind": "gateway", "name": "edge-{run}"}, {"op": "delete", "kind": "domain", "name": "dom-{run}"}]}}}],
+  "expect": {
+    "outcome": "refused",
+    "status": 409,
+    "codes": ["R0203"],
+    "objects": [{"tenant": "{t:a}", "kind": "route", "name": "mine", "exists": false}],
+    "figures": [{"figure": "in_c.rejections", "equals": "$in_b.rejections"}, {"figure": "in_c.diff_hash", "equals": "$in_b.diff_hash"}, {"figure": "test.rejections", "equals": "$in_b.rejections"}]
+  }
+}

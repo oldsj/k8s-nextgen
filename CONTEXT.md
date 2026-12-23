@@ -67,7 +67,7 @@ A time at which a controller looks at an object again, such as the end of a rest
 _Avoid_: Timer, requeue, resync period, timeout
 
 **Decision budget**:
-How many decisions one controller may write about one object: a number in hand, and one more after each stated length of running time, 20 and 30 s in the first build. A decision past it is held by the budget: not proposed, nothing written, and decided again from current state at the hold's end. The count is read from the store. A decision that records an observation the node will not repeat is never held. "Held" also names a retiring object held by what refers to it, a Held control plane and a workload under a Hold, so a line about a budget says "held by its decision budget".
+How many decisions one controller may write about one object: a number in hand, and one more after each stated length of running time, 20 and 30 s in the first build. A decision past it is held by the budget: not proposed, nothing written, and decided again from current state at the hold's end. The count is read from the store. Any decision may be held, since a node repeats an end until it is stored. "Held" also names a retiring object held by what refers to it, a Held control plane and a workload under a Hold, so a line about a budget says "held by its decision budget".
 _Avoid_: Rate limit, throttle, backoff, requeue
 
 **Step record**:
@@ -161,7 +161,7 @@ A point in a tree of tenants that owns objects, quota and policy. Names are uniq
 _Avoid_: Namespace, project, account, organization
 
 **Control-plane quota**:
-A tenant's share of the control plane itself: write rate, changeset size, query cost, evaluation, subscriptions and history storage. Writes pass a fair write queue that follows the tenant tree, one changeset a turn.
+A tenant's share of the control plane itself: write rate, changeset size, query cost, evaluation, subscriptions and history storage. Writes pass a fair write queue that follows the tenant tree, one changeset a turn, and a tenant's reads have a share of the store's readers.
 _Avoid_: Rate limit, API priority, throttling
 
 **Usage**:
@@ -322,7 +322,7 @@ How long the control plane waits after losing contact with a node before it repl
 _Avoid_: Lock, heartbeat, fencing token
 
 **Session**:
-One period of contact between a node's agent and the control plane. The control plane orders each node's sessions durably, by the leader's term and the agent's incarnation, and only reports in the node's current session count. A session expires on a clock that stops while the control plane does not run, never sooner than a grace period after it starts or resumes.
+One period of contact between a node's agent and the control plane. The control plane orders each node's sessions by a number, the recovery generation, the leader's term and a counter, which needs no write, and by the agent's incarnation, which is stored. Only reports in the node's current session count. A node that has not been heard since the control plane started is *not heard yet*; one whose session has expired is *silent*. A session expires on a clock that stops while the control plane does not run, never sooner than a grace period after it starts or resumes.
 _Avoid_: Registration, agent connection
 
 **Agent incarnation**:

@@ -6,7 +6,7 @@
 
 use super::limits::REQUESTS_ROUTE;
 use hyper::header::HeaderValue;
-use ng_crypto::RouteCertificate;
+use ng_crypto::{RouteCertificate, pem};
 use ng_model::Id;
 use ng_nodeproto::local::EdgeItem;
 use ng_nodeproto::v1::{Backend, Certificate, Gateway, ItemId, LiveSignIn, Route, SignIn, SignInBy, SignInKey, Who};
@@ -35,6 +35,8 @@ pub struct Table {
 pub struct Site {
     hosts: HashMap<String, Served>,
     pub sign_in: Option<Arc<SignInHost>>,
+    /// The root of the cluster's own authority, as text. None: it has issued nothing.
+    pub root: Option<String>,
 }
 
 /// What a name is.
@@ -234,7 +236,8 @@ impl Wanted {
         }
         let held = |id: Option<Id>| id.and_then(|id| certificates.get(&id).cloned());
 
-        let mut gateways: HashMap<Id, Site> = self.gateways.keys().map(|id| (*id, Site::default())).collect();
+        let mut gateways: HashMap<Id, Site> =
+            self.gateways.iter().map(|(id, g)| (*id, Site { root: g.root.as_ref().map(|der| pem(der.as_slice())), ..Site::default() })).collect();
         let mut twice = Vec::new();
         for r in self.routes.values() {
             let Some(site) = gateways.get_mut(&r.gateway) else {

@@ -15,15 +15,16 @@ use crate::node::{Node, Relays};
 use crate::wake::Waker;
 use ng_model::Id;
 use ng_nodenet::RELAY as RELAY_PORT;
+use ng_nodeproto::bounded::Detail;
 use ng_nodeproto::frame::decode;
 use ng_nodeproto::local::{EdgeItem, FromEdge, FromRelay, Relay, Serves, ToEdge, ToRelay};
-use ng_nodeproto::v1::{Exchanged, Fault, GatewayPhase, GatewayState, Item, ItemId};
+use ng_nodeproto::v1::{Exchanged, Fault, GatewayPhase, GatewayState, Item, ItemId, Reason};
 use ng_sandbox::group;
 use rustix::net::listen;
 use std::collections::BTreeMap;
 use std::io;
-use std::net::{IpAddr, Ipv6Addr, TcpListener};
-use std::num::NonZeroU32;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener};
+use std::num::{NonZeroU16, NonZeroU32};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -48,6 +49,8 @@ const RELAY: usize = 1;
 /// Between two looks at a program that has not dialed yet, and two tries to open a port.
 const LOOK: Duration = Duration::from_secs(1);
 const PORTS: [u16; 2] = [443, 80];
+/// Of a node's addresses, how many are told of a gateway whose address is none of them.
+const ADDRESSES: usize = 16;
 /// Connections that wait for the relay: one socket has those of every caller.
 const WAITING: i32 = 4096;
 
@@ -86,6 +89,7 @@ impl Edge {
             relay: None,
             no_relay: None,
             said: Vec::new(),
+            says: Serves { gateways: Vec::new(), signed_out: Vec::new() },
         };
         std::thread::Builder::new()
             .name("gateway".to_owned())
@@ -145,13 +149,57 @@ struct Keeper {
     /// The ports of each gateway, with its address.
     sockets: BTreeMap<Id, (IpAddr, [TcpListener; 2])>,
     /// Why the ports of a gateway could not be opened, and when that was tried.
-    closed: BTreeMap<Id, (Instant, String)>,
+    closed: BTreeMap<Id, (Instant, Fault)>,
     /// The relay's port, at the node's address. It is kept for as long as the program runs.
     relay: Option<(Ipv6Addr, TcpListener)>,
     /// Why that could not be opened, and when it was tried.
     no_relay: Option<(Instant, String)>,
     /// What the gateway last said of itself, as it came.
     said: Vec<u8>,
+    /// And what of it the node was told, but for why ports are not open.
+    says: Serves,
+}
+
+/// Opens a gateway's port, or says why it cannot be.
+fn bind(address: IpAddr, port: u16) -> Result<TcpListener, Fault> {
+    TcpListener::bind((address, port)).map_err(|e| {
+        let reason = match (e.kind(), NonZeroU16::new(port)) {
+            (io::ErrorKind::AddrNotAvailable, _) => Reason::AddressMissing { addresses: addresses() },
+            (io::ErrorKind::AddrInUse, Some(port)) => Reason::PortTaken { port },
+            _ => Reason::Internal,
+        };
+        Fault { reason, detail: Some(Detail::new(&format!("port {port} of {address}: {e}"))) }
+    })
+}
+
+/// The addresses of this node that a gateway could be declared at, as the kernel lists them. Those
+/// that the agent gave it for the instances here (`ng-nodenet`) are none.
+fn addresses() -> Vec<IpAddr> {
+    let read = |file: &str| std::fs::read_to_string(file).unwrap_or_default();
+    let mut all: Vec<IpAddr> = v4(&read("/proc/net/fib_trie")).into_iter().map(IpAddr::V4).chain(v6(&read("/proc/net/if_inet6")).into_iter().map(IpAddr::V6)).collect();
+    all.sort();
+    all.dedup();
+    all.truncate(ADDRESSES);
+    all
+}
+
+/// The routing table names each address, and on the line below it that the address is the node's own.
+fn v4(table: &str) -> Vec<Ipv4Addr> {
+    let (mut out, mut last) = (Vec::new(), None);
+    for line in table.lines().map(str::trim) {
+        if let Some(address) = line.strip_prefix("|-- ") {
+            last = address.parse::<Ipv4Addr>().ok();
+        } else if line == "/32 host LOCAL" {
+            out.extend(last.filter(|a| !a.is_loopback() && !a.is_link_local() && !matches!(a.octets(), [198, 18 | 19, ..])));
+        }
+    }
+    out
+}
+
+/// One address a line, in hex, and its link at the end.
+fn v6(table: &str) -> Vec<Ipv6Addr> {
+    let all = table.lines().filter(|line| !line.ends_with(" nextgen0")).filter_map(|line| u128::from_str_radix(line.split_whitespace().next()?, 16).ok()).map(Ipv6Addr::from);
+    all.filter(|a| !a.is_loopback() && !a.is_unicast_link_local()).collect()
 }
 
 impl Keeper {
@@ -200,6 +248,7 @@ impl Keeper {
         self.node.relay_is(true);
         self.program.end()?;
         if !std::mem::take(&mut self.said).is_empty() {
+            self.says = Serves { gateways: Vec::new(), signed_out: Vec::new() };
             self.node.gateway_says(Vec::new(), Vec::new());
         }
         Ok(())
@@ -238,16 +287,20 @@ impl Keeper {
             if self.sockets.contains_key(&id) || self.closed.get(&id).is_some_and(|(then, _)| then.elapsed() < LOOK) {
                 continue;
             }
-            let bind = |port| TcpListener::bind((address, port)).map_err(|e| format!("port {port} of {address}: {e}"));
-            match PORTS.map(bind) {
+            match PORTS.map(|port| bind(address, port)) {
                 [Ok(https), Ok(http)] => {
                     self.sockets.insert(id, (address, [https, http]));
                     self.closed.remove(&id);
                     // It is told of the gateway again, with them.
                     self.told.sent.remove(&ItemId::Gateway(id));
                 }
-                [Err(e), _] | [_, Err(e)] => {
-                    self.closed.insert(id, (Instant::now(), e));
+                [Err(why), _] | [_, Err(why)] => {
+                    let other = self.closed.get(&id).is_none_or(|(_, was)| was.reason != why.reason);
+                    self.closed.insert(id, (Instant::now(), why));
+                    // The program has no sockets, as before, and says nothing new.
+                    if other {
+                        self.tell_node();
+                    }
                 }
             }
         }
@@ -273,7 +326,7 @@ impl Keeper {
         if payload == self.said {
             return Ok(());
         }
-        let Serves { gateways, signed_out } = match decode(&payload).map_err(|e| e.to_string())? {
+        let serves = match decode(&payload).map_err(|e| e.to_string())? {
             FromEdge::Says(serves) => serves,
             FromEdge::Exchange(asked) => {
                 let said = Exchanged::No(Fault::not_built());
@@ -282,18 +335,23 @@ impl Keeper {
         };
         self.said = payload;
         // Serving on what an earlier agent opened: there is nothing to try again.
-        for g in gateways.iter().filter(|g| matches!(g.phase, GatewayPhase::Serving)) {
+        for g in serves.gateways.iter().filter(|g| matches!(g.phase, GatewayPhase::Serving)) {
             self.closed.remove(&g.gateway);
         }
-        // It says that it has no sockets, and only the agent knows why.
+        self.says = serves;
+        self.tell_node();
+        Ok(())
+    }
+
+    /// Tells the node what its gateways say. One without sockets says no more than that, and only the
+    /// agent knows why.
+    fn tell_node(&self) {
+        let Serves { gateways, signed_out } = self.says.clone();
         let state = |g: GatewayState| match self.closed.get(&g.gateway) {
-            Some((_, why)) if matches!(g.phase, GatewayPhase::Failed(_)) => {
-                GatewayState { gateway: g.gateway, phase: GatewayPhase::Failed(Fault::internal(why)) }
-            }
+            Some((_, why)) if matches!(g.phase, GatewayPhase::Failed(_)) => GatewayState { gateway: g.gateway, phase: GatewayPhase::Failed(why.clone()) },
             Some(_) | None => g,
         };
         self.node.gateway_says(gateways.into_iter().map(state).collect(), signed_out);
-        Ok(())
     }
 
     /// Reads whether the relay has its socket.
@@ -367,5 +425,39 @@ pub fn served(item: &Item) -> Option<EdgeItem> {
         Item::SignIn(s) => Some(EdgeItem::SignIn(s.clone())),
         Item::LiveSignIn(l) => Some(EdgeItem::LiveSignIn(l.clone())),
         Item::Instance(_) | Item::Call(_) | Item::Volume(_) | Item::SecretVersion(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_nodes_addresses_are_those_it_has_itself() {
+        let table = "Main:
+  +-- 0.0.0.0/0 3 0 5
+     |-- 0.0.0.0
+        /0 universe UNICAST
+     +-- 192.0.2.0/24 2 0 2
+        |-- 192.0.2.0
+           /24 link UNICAST
+Local:
+  +-- 0.0.0.0/0 3 0 5
+     |-- 127.0.0.1
+        /32 host LOCAL
+     |-- 192.0.2.7
+        /32 host LOCAL
+     |-- 192.0.2.255
+        /32 link BROADCAST
+     |-- 198.18.255.254
+        /32 host LOCAL
+";
+        assert_eq!(v4(table), [Ipv4Addr::new(192, 0, 2, 7)]);
+        let table = "00000000000000000000000000000001 01 80 10 80       lo
+fe800000000000000000000000000007 02 40 20 80     eth0
+20010db8000000000000000000000007 02 40 00 00     eth0
+fd000000000000000000000000000007 03 80 00 80 nextgen0
+";
+        assert_eq!(v6(table), [Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 7)]);
     }
 }

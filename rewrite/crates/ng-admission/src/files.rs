@@ -571,7 +571,7 @@ fn base32(b: &[u8]) -> String {
 
 /// Standard base64 (RFC 4648) with its padding, line breaks ignored. Anything but the one
 /// encoding of some bytes is refused.
-fn unbase64(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn unbase64(s: &str) -> Option<Vec<u8>> {
     let b: Vec<u8> = s.bytes().filter(|c| !matches!(c, b'\r' | b'\n')).collect();
     if !b.len().is_multiple_of(4) {
         return None;

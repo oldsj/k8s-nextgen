@@ -20,7 +20,7 @@ A name is free again once its secret is deleted, and the next secret of that nam
 
 A set is judged for everything it moves. A new version that lacks a field a workload reads, gives it a variable it may not have, or takes it past a limit is refused, and the refusal names the workload. So is a set that would move an object another writer wrote (P0401): it is staged, and each writer moves their own.
 
-**Nothing destroys a value by itself.** A person destroys a version's value by its number. That is refused while anything runs the version (P0506), a placement included, and the record keeps who destroyed it and when. Deleting a secret destroys all of its values, and is refused while anything names it. Cost: versions add up. A secret has at most 256 that still hold a value, and the refusal of one more names `destroy`.
+**Nothing destroys a value by itself.** A person destroys a version's value by its number. That is refused while anything runs the version (P0506), a placement included, and the record keeps who destroyed it and when. Deleting a secret destroys all of its values, and is refused while anything names it. Cost: versions add up. A secret has at most 256 that still hold a value, and the refusal of one more names `destroy`. The one exception is the control plane's own keys: the controller that makes the next version of one destroys those that nothing uses any more, with the same record.
 
 Every set is a new version, also of the same bytes, and the server never compares an offered value with the one it holds. A caller allowed to set a secret but not to be shown it, such as an agent, could otherwise confirm guesses through plan with no record, about 0.33 ms a guess when it was measured in the first build.
 
@@ -76,9 +76,9 @@ The registry shows the right by sending the document that has the image's digest
 
 ### Secrets the control plane makes
 
-A secret a controller makes, such as the sign-in key, a certificate's key or the ACME account key, is the control plane's own. No object may reference it, and no person may set or create it in advance. Its names are reserved in the root tenant. A secret someone else wrote under a reserved name is never adopted: it is not used, a diagnosis names the command that destroys it, and the controller takes the name once every version is gone. A new version of such a secret moves no object, so a rotation never waits on a reference.
+A secret a controller makes, such as the sign-in key, a certificate's key or the ACME account key, is the control plane's own. No object may reference it, and no person may set or create it in advance. Its names are reserved in the root tenant. A secret someone else wrote under a reserved name is never adopted: it is not used, a diagnosis says that it is to be deleted (R0402 for a certificate's key, R0706 for the sign-in key), and the controller takes the name once it is. A new version of such a secret moves no object, so a rotation never waits on a reference.
 
-A controller asks for such a secret and never holds it. Its decision names the secret and what is to be generated, a signing key or random bytes; admission has the value made and sealed in the turn, and writes the secret's row and the decision's rows in one entry, so a certificate never names a key that is not there. A row names the version as the one made here, since its number is known only in the turn. The key is then used where it is kept: a step with a certificate authority reads it itself and gives back what is public.
+A controller asks for such a secret and never holds it. Its decision names the secret and what is to be generated, a signing key or random bytes; admission has the value made and sealed in the turn, and writes the secret's row and the decision's rows in one entry, so a certificate never names a key that is not there. A row names the version as the one made here, since its number is known only in the turn. The key is then used where it is kept: a step with a certificate authority reads it itself and gives back what is public. The entry that makes a new version destroys the earlier ones that nothing uses any more, so renewals never meet the most that a secret may hold. A key whose file is lost is made again unasked, at once, and at most twice in ten minutes, so that a folder which keeps nothing has no versions made without end.
 
 ### Taking values from an earlier store
 
@@ -125,7 +125,7 @@ People's secrets are adopted by name. The sealed files are named by identity, so
 ## Not built yet
 
 - **`secret adopt`,** and every way of taking values from an earlier store. The marks are written, and nothing reads them yet.
-- **The controllers that make secrets of their own,** `certificates` and `sign-in`, and the diagnosis of a secret that someone else wrote under a reserved name. Until then a decision that meets one is refused (D0103).
+- **The ACME account's key.** `certificates` makes the key of the cluster's own domain, and `sign-in` the one of the cookies.
 - **The command line of all this:** the API's routes take a change and its plan and list secrets, and the tool has no `secret` command yet, nor `authority`. Delivery by the workload's identity is not built either.
 - **Backups and restores,** with the keys of their repositories and the hold of a restored control plane, external providers, and sealing the root key to a machine's hardware.
 - **More than one member.** A version is sealed on the one there is.

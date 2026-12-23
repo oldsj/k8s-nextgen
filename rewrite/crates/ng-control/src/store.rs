@@ -3,7 +3,7 @@
 
 use crate::paths::Declared;
 use crate::{Seen, Undeclared};
-use ng_admission::actor_name;
+use ng_admission::{Members, actor_name};
 use ng_kinds::{ANY_KIND, CONTROLLER, Declaration, KindDef, SubField, display, kind_kind};
 use ng_model::{Body, Budget, Caller, Change, Changes, Class, Committed, FieldId, Gen, Id, Index, Page, Paged, Proposal, Row, State, Verdict};
 use ng_storeapi::{ReadError, Reader, Store, StoreError};
@@ -552,6 +552,16 @@ impl<'a> Look<'a> {
     /// ([`ng_admission::gateway_of`]).
     pub fn gateway_of(&self, of: Id) -> Result<Option<Id>, String> {
         ng_admission::gateway_of(self.r, of)
+    }
+
+    /// The tenants whose routes a gateway serves when they name none ([`ng_admission::tenants_of`]).
+    pub fn tenants_of(&self, gateway: Id) -> Result<BTreeSet<Id>, String> {
+        ng_admission::tenants_of(self.r, gateway)
+    }
+
+    /// The persons that routes for members let in.
+    pub fn members(&self) -> Result<Members, String> {
+        Members::read(self.r)
     }
 
     /// The live object with a name, of an object's kind and in its tenant.

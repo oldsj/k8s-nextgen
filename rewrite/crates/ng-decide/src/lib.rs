@@ -17,6 +17,7 @@
 extern crate alloc;
 
 pub mod budget;
+pub mod certificates;
 pub mod copies;
 pub mod diagnoses;
 pub mod instances;

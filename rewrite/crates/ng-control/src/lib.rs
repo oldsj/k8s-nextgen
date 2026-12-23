@@ -24,7 +24,7 @@ mod view;
 mod waits;
 
 // A crate that holds a controller names this crate for them: it may not name admission.
-pub use ng_admission::{Admission, DecisionRow, Make, Own, Refused, content_bytes};
+pub use ng_admission::{Admission, DecisionRow, Make, Members, Own, Refused, SIGN_IN_KEY, content_bytes, rev_text, time, time_ms};
 pub use ng_decide::times::Times;
 pub use diagnoses::volume_reason;
 pub use fit::meant;

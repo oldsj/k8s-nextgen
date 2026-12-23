@@ -37,12 +37,12 @@ mod volumes;
 
 pub use decide::{Decision, DecisionRow, Refused};
 pub use files::content_bytes;
-pub use gateway::gateway_of;
+pub use gateway::{Members, gateway_of, tenants_of};
 pub use hands::Hand;
 // A crate that holds a controller may not name the crate that has it.
 pub use ng_authz::{ended, rev_text};
 pub use release::actor_name;
-pub use secrets::{Field, Made, Make, Own, Sealer, Sealing, SecretAsk, Vault, own_secret};
+pub use secrets::{Field, Made, Make, Own, SIGN_IN_KEY, Sealer, Sealing, SecretAsk, Vault, own_secret, time, time_ms};
 use enrol::tombstone;
 use eval::{Changeset, Evaluation, Ids, Who};
 use ledger::{Ledger, Seen, always_admitted, budget_field, spent};
@@ -280,6 +280,14 @@ fn warned(mut reply: Json, warnings: &[eval::Rejection]) -> Json {
     reply
 }
 
+/// The same, and its notes: what a plan says, and the apply that it is the plan of.
+fn told(mut reply: Json, ev: &Evaluation) -> Json {
+    if !ev.notes.is_empty() {
+        reply["notes"] = Json::Array(ev.notes.clone());
+    }
+    warned(reply, &ev.warnings)
+}
+
 fn one_refusal(code: &'static str, object: &str, msg: String) -> Reply {
     refused(&[eval::Rejection { code, object: object.to_owned(), kind: String::new(), field: None, message: msg }])
 }
@@ -415,22 +423,29 @@ impl Admission {
             });
             let Some(made) = made.await.map_err(busy)? else { continue };
             let (entry, values) = made.map_err(fault)??;
-            for (n, (made, own)) in values.iter().zip(&d.own).enumerate() {
-                if let Err(e) = vault.make(made, own, &d.controller).await {
-                    take_back(vault, &values[..n]);
+            let decide::Values { made, gone } = values;
+            for (n, (version, own)) in made.iter().zip(&d.own).enumerate() {
+                if let Err(e) = vault.make(version, own, &d.controller).await {
+                    take_back(vault, &made[..n]);
                     return Err(fault(format!("a version of the secret {} could not be made and sealed: {e}", own.name)));
                 }
             }
             let c = self.inner.engine.commit(entry).await.map_err(|e| {
                 if never_written(&e) {
-                    take_back(vault, &values);
+                    take_back(vault, &made);
                 }
                 busy(e)
             })?;
             if c.verdict == Verdict::Applied {
-                values.iter().for_each(|made| vault.recorded(made.secret, made.version));
+                made.iter().for_each(|made| vault.recorded(made.secret, made.version));
+                for (secret, n) in gone {
+                    // The next start tries again (`keep_values`).
+                    if let Err(e) = tokio::task::block_in_place(|| vault.remove(secret, Some(n))) {
+                        eprintln!("ng-admission: a value that is to go is still there, at index {}: {e}", ix(c.index));
+                    }
+                }
             } else {
-                take_back(vault, &values);
+                take_back(vault, &made);
             }
             match c.verdict {
                 Verdict::Applied => return Ok(c.index),
@@ -752,7 +767,7 @@ fn was_there(c: &Catalog<'_>, id: Id, at: Index) -> Result<bool, String> {
 /// A plan as it is answered.
 fn plan_of(ev: &Evaluation, rejections: Vec<Json>, at: Index, diff_hash: &str) -> Json {
     let plan = json!({"read_at": ix(at), "objects": ev.plan_objects, "references": ev.references, "rejections": rejections, "diff_hash": diff_hash});
-    warned(plan, &ev.warnings)
+    told(plan, ev)
 }
 
 /// One turn's evaluation at one read point. Blocking: it reads the store.
@@ -892,7 +907,7 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
             }
             None => json!({"index": ix(point.index), "objects": [], "outcomes": 0, "unchanged": true}),
         };
-        return Ok(Step::Answer((200, warned(reply, &ev.warnings))));
+        return Ok(Step::Answer((200, told(reply, &ev))));
     }
 
     // The write budget, at the turn's running time: a refusable write is refused while the
@@ -970,7 +985,7 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
             if ev.rewritten > 0 {
                 m.insert("rewritten".into(), json!(ev.rewritten));
             }
-            let reply = answered.unwrap_or_else(|| warned(Json::Object(m), &ev.warnings));
+            let reply = answered.unwrap_or_else(|| told(Json::Object(m), &ev));
             let secret = c.kind_row(c.root, secrets::KIND)?.ok_or("there is no secret kind")?.id;
             let mut values = planned.map_or_else(secrets::After::default, |p| p.after(tenant, &ev.rows, secret));
             values.gone.extend(ev.rows.iter().filter(|r| r.kind == secret && r.op == Op::Tombstone).map(|r| (r.id, None)));

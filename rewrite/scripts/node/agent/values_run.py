@@ -245,4 +245,5 @@ def run_it():
     print(f"no one of {len(VALUES)} values is on a disk, of the node or of ngd")
 
 
-fakes.main("VALUES", run_it)
+if __name__ == "__main__":
+    fakes.main("VALUES", run_it)

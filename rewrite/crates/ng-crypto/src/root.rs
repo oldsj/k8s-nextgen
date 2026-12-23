@@ -12,6 +12,7 @@ pub struct RootKey([u8; 32]);
 /// another key. A label is never changed: that would change the key.
 pub(crate) enum Purpose {
     ClusterAuthority,
+    RouteAuthority,
     JoinFiles,
     Secrets,
     SecretRequests,
@@ -40,6 +41,7 @@ impl RootKey {
     pub(crate) fn derive(&self, purpose: &Purpose) -> Result<[u8; 48], CryptoError> {
         let label: &[u8] = match purpose {
             Purpose::ClusterAuthority => b"nextgen cluster authority, ECDSA P-384, 1",
+            Purpose::RouteAuthority => b"nextgen route authority, ECDSA P-384, 1",
             Purpose::JoinFiles => b"nextgen join files, HMAC-SHA-384, 1",
             Purpose::Secrets => b"nextgen secrets, AES-256-GCM, 1",
             Purpose::SecretRequests => b"nextgen secret requests, HMAC-SHA-384, 1",

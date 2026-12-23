@@ -129,9 +129,18 @@ impl Made {
     }
 }
 
-/// Evaluates a decision at one read point into the entry that writes it, and the versions of the
-/// controller's own secrets that are to be made before it, in their order.
-pub(crate) fn evaluate(c: &Catalog<'_>, vault: &dyn Vault, d: &Decision, ms: i64) -> Result<(Proposal, Vec<secrets::Made>), Refusal> {
+/// What a decision comes to of the controller's own secrets.
+#[derive(Default)]
+pub(crate) struct Values {
+    /// The versions that are to be made before its entry, in their order.
+    pub made: Vec<secrets::Made>,
+    /// Those that its entry records as destroyed.
+    pub gone: Vec<(Id, u64)>,
+}
+
+/// Evaluates a decision at one read point into the entry that writes it, and what is to be done with
+/// values before and after it.
+pub(crate) fn evaluate(c: &Catalog<'_>, vault: &dyn Vault, d: &Decision, ms: i64) -> Result<(Proposal, Values), Refusal> {
     if d.rows.is_empty() && d.own.is_empty() || d.reason.is_empty() || d.reason.len() > MAX_REASON {
         return no(FORM, format!("a decision writes at least one row and gives a reason of 1 to {MAX_REASON} bytes"));
     }
@@ -159,7 +168,7 @@ pub(crate) fn evaluate(c: &Catalog<'_>, vault: &dyn Vault, d: &Decision, ms: i64
         None => None,
     };
     let (mut made, values) = own_secrets(c, vault, d, actor, ms)?;
-    let numbers: BTreeMap<&str, u64> = d.own.iter().zip(&values).map(|(own, v)| (own.name.as_str(), v.version)).collect();
+    let numbers: BTreeMap<&str, u64> = d.own.iter().zip(&values.made).map(|(own, v)| (own.name.as_str(), v.version)).collect();
     let mut refs = Vec::new();
     let mut seen = HashSet::new();
     for row in &d.rows {
@@ -202,8 +211,8 @@ pub(crate) fn evaluate(c: &Catalog<'_>, vault: &dyn Vault, d: &Decision, ms: i64
 }
 
 /// The rows of the controller's own secrets, each with one version more, and those versions.
-fn own_secrets(c: &Catalog<'_>, vault: &dyn Vault, d: &Decision, actor: Id, ms: i64) -> Result<(Vec<Made>, Vec<secrets::Made>), Refusal> {
-    let (mut rows, mut values) = (Vec::new(), Vec::new());
+fn own_secrets(c: &Catalog<'_>, vault: &dyn Vault, d: &Decision, actor: Id, ms: i64) -> Result<(Vec<Made>, Values), Refusal> {
+    let (mut rows, mut values) = (Vec::new(), Values::default());
     for (n, own) in d.own.iter().enumerate() {
         if d.tenant != c.root {
             return no(FORM, format!("the controller's own secret {} is in the root, and the decision is about another tenant", own.name));
@@ -211,7 +220,7 @@ fn own_secrets(c: &Catalog<'_>, vault: &dyn Vault, d: &Decision, actor: Id, ms: 
         if d.own.iter().take(n).any(|other| other.name == own.name) {
             return no(codes::TWICE, format!("the decision makes two versions of the secret {}", own.name));
         }
-        let OwnVersion { cur, version, before, fields } = secrets::own_version(c, vault, own, &d.controller, actor, ms)?;
+        let OwnVersion { cur, version, before, fields, gone } = secrets::own_version(c, vault, own, &d.controller, actor, ms)?;
         let row = match cur {
             Some(cur) => {
                 let (krow, def) = c.kind_of(&cur)?;
@@ -224,7 +233,8 @@ fn own_secrets(c: &Catalog<'_>, vault: &dyn Vault, d: &Decision, actor: Id, ms: 
                 inserted(krow, def, Fresh { ms }.fresh(), d.tenant, &own.name, actor, None, values)
             }
         };
-        values.push(secrets::Made { tenant: d.tenant, secret: row.op.id, version, before, carried: Vec::new(), again: false });
+        values.gone.extend(gone.into_iter().map(|n| (row.op.id, n)));
+        values.made.push(secrets::Made { tenant: d.tenant, secret: row.op.id, version, before, carried: Vec::new(), again: false });
         rows.push(row);
     }
     Ok((rows, values))

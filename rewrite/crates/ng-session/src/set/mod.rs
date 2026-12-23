@@ -35,7 +35,7 @@ pub trait Area: Send + Sync {
 /// The areas of this crate. Each is a file here and a line in this list. The values of secrets are
 /// the one thing in them that the store does not hold.
 pub fn areas(values: Secrets) -> Vec<Box<dyn Area>> {
-    vec![Box::new(instances::Instances), Box::new(calls::Calls), Box::new(volumes::Volumes), Box::new(secrets::Values(values)), Box::new(gateways::Gateways)]
+    vec![Box::new(instances::Instances), Box::new(calls::Calls), Box::new(volumes::Volumes), Box::new(secrets::Values(values.clone())), Box::new(gateways::Gateways(values))]
 }
 
 /// The store at one point, as every part of a node's set reads it: an object that several rest on
@@ -243,12 +243,12 @@ mod tests {
     use super::*;
     use ng_admission::Admission;
     use ng_authz::{Auth, add_token};
-    use ng_control::{Clocks, Control, Decision, DecisionRow, Watched, controllers, meant};
-    use ng_crypto::{RootKey, SealKey};
+    use ng_control::{Clocks, Control, Decision, DecisionRow, Make, Own, SIGN_IN_KEY, Watched, controllers, meant};
+    use ng_crypto::{RootKey, RouteAuthority, RouteKey, SealKey, pem, public_half};
     use ng_memstore::MemStore;
     use ng_model::Gen;
     use ng_nodeproto::bounded::UpTo;
-    use ng_nodeproto::v1::{Call, RegistryLogin, Report, SecretAt, SecretTo, SessionNo};
+    use ng_nodeproto::v1::{Call, RegistryLogin, Report, SecretAt, SecretTo, SessionNo, Who};
     use serde_json::{Map, Value as Json, json};
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -283,13 +283,17 @@ mod tests {
 
     impl Rig {
         async fn new(name: &str) -> Rig {
+            Rig::of(name, ng_kinds::seed().expect("the seed")).await
+        }
+
+        async fn of(name: &str, seed: ng_kinds::Seed) -> Rig {
             let folder = std::env::temp_dir().join(format!("ng-session-{name}-{}", std::process::id()));
             std::fs::create_dir_all(&folder).expect("a folder for the tokens");
             let file = folder.join("tokens");
             let token = add_token(&file, "ann", "admin", "root", "never", None).expect("a token");
             let auth = Arc::new(Auth::open(&file).expect("the token file"));
             let store = Arc::new(Watched::new(Arc::new(MemStore::new())));
-            let admission = Admission::open(Arc::clone(&store), auth).await.expect("admission");
+            let admission = Admission::open_with(Arc::clone(&store), auth, seed).await.expect("admission");
             let control = Control::new(store, admission.clone(), controllers(), Vec::new(), Clocks::default()).await.expect("the runtime");
             tokio::spawn(control.clone().run());
             let key = SealKey::new(&RootKey::parse(&"5a".repeat(32)).expect("a root key")).expect("a key");
@@ -311,9 +315,12 @@ mod tests {
         }
 
         async fn write(&self, controller: &str, row: DecisionRow) {
+            self.decide(controller, vec![row], Vec::new()).await;
+        }
+
+        async fn decide(&self, controller: &str, rows: Vec<DecisionRow>, own: Vec<Own>) {
             let at = self.control.read(|look| Ok(look.point)).await.expect("a read");
-            let d = Decision { reason: "a test".into(), reads: Vec::new(), rows: vec![row], own: Vec::new() };
-            self.control.decide(controller, at, d).await.expect("a decision");
+            self.control.decide(controller, at, Decision { reason: "a test".into(), reads: Vec::new(), rows, own }).await.expect("a decision");
         }
 
         async fn seen(&self, kind: &str, name: &str) -> Seen {
@@ -606,6 +613,93 @@ mod tests {
         apply("root/house/a/b", route(json!({}))).await;
         assert!(follow(&mut set).await, "and serves the route again");
         assert_eq!(sent(&mut set), [(id, "192.0.2.7".to_owned())]);
+    }
+
+    /// A gateway is sent the names that it serves, with the keys of those names and no other, and never
+    /// a route that it would serve to more than the route lets in.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_gateway_is_sent_what_it_serves_and_no_other_key() {
+        // A store can have what a release before this one took.
+        let mut seed: Json = serde_json::from_str(include_str!("../../../../seed/kinds.json")).expect("the seed");
+        seed["not_built"] = json!([]);
+        let r = Rig::of("served", ng_kinds::parse_seed(&seed.to_string()).expect("a seed")).await;
+        let (one, two) = (r.node("one", 2 << 30, json!(["sign-in"])).await, r.node("two", 2 << 30, json!(["sign-in"])).await);
+        let put = |kind: &str, name: &str, fields: Json| json!({"op": "put", "kind": kind, "name": name, "fields": fields});
+        r.apply(json!([
+            put("domain", "home", json!({"domain": "home.internal", "certificates": "cluster"})),
+            put("domain", "example", json!({"domain": "example.test"})),
+            put("gateway", "near", json!({"node": "one", "address": "192.0.2.7", "sign_in_host": "login.home.internal"})),
+            put("gateway", "far", json!({"node": "two", "address": "192.0.2.8"})),
+            workload("page", json!({"memory": "64Gi"})),
+        ])).await;
+        for (name, host, more) in [
+            ("page", "page.home.internal", json!({"who": "public"})),
+            ("wiki", "wiki.home.internal", json!({})),
+            ("groups", "groups.home.internal", json!({"who": "signed-in", "groups": ["friends"]})),
+            ("shop", "shop.example.test", json!({"who": "public"})),
+        ] {
+            let mut f = fields(json!({"host": host, "to": "page", "port": 80, "gateway": "near", "certificate": if host.ends_with("internal") { "cluster" } else { "shared" }}));
+            f.extend(fields(more));
+            r.apply(json!([put("route", name, Json::Object(f))])).await;
+        }
+        let id = async |kind: &str, name: &str| r.seen(kind, name).await.id;
+        let (near, far) = (id("gateway", "near").await, id("gateway", "far").await);
+        let (page, wiki) = (id("route", "page").await, id("route", "wiki").await);
+        let all = |set: &Set| set.hashes().into_keys().collect::<BTreeSet<_>>();
+        let follow = async |set: &mut Set| r.control.read(|look| set.follow(look)).await.expect("a read");
+        let (mut first, mut second) = (r.set(one).await, r.set(two).await);
+        assert_eq!(all(&first), BTreeSet::from([ItemId::Gateway(near)]), "nothing is served before it has a certificate");
+
+        let own = |name: &str, make| vec![Own { name: name.into(), field: "key".into(), make, used: Vec::new() }];
+        let certificate = r.control.fresh().expect("an identity");
+        let row = fields(json!({"domain": "home", "key_secret": "tls-home", "key_version": {"own": "tls-home"}}));
+        r.decide("certificates", vec![DecisionRow::Insert { id: certificate, kind: "certificate".into(), name: "home".into(), about: None, fields: row }], own("tls-home", Make::SigningKey)).await;
+        let key = r.secrets.delivered(id("secret", "tls-home").await, 1).expect("the key").into_iter().find(|f| f.name == "key").expect("the key").value;
+        let authority = RouteAuthority::new(&RouteKey::new(&RootKey::parse(&"5a".repeat(32)).expect("a root key")).expect("a key"), "home.internal", None).expect("an authority");
+        let names = ["home.internal", "*.home.internal"];
+        let chain = authority.issue(&names, &public_half(key.expose()).expect("a key"), 0, i64::from(u32::MAX) * 1000).expect("issued").chain;
+        let text: String = chain.iter().map(|der| pem(der)).collect();
+        r.write("certificates", DecisionRow::Update { id: certificate, prev: 1, fields: fields(json!({"names": names, "chain": text})) }).await;
+        assert!(follow(&mut first).await && follow(&mut second).await);
+        let served = BTreeSet::from([ItemId::Gateway(near), ItemId::Route(page), ItemId::Route(wiki), ItemId::Certificate(certificate)]);
+        assert_eq!(all(&first), served, "{:?}", first.left_out());
+        assert_eq!(all(&second), BTreeSet::from([ItemId::Gateway(far)]), "it serves no name of the domain");
+
+        r.decide("sign-in", Vec::new(), own(SIGN_IN_KEY, Make::Bytes32)).await;
+        assert!(follow(&mut first).await && !follow(&mut second).await);
+        assert_eq!(all(&first), &served | &BTreeSet::from([ItemId::SignIn(near)]));
+        let ann = id("actor", "ann").await;
+        let mut whom = BTreeMap::new();
+        for item in first.take_items().into_iter().chain(second.take_items()) {
+            match item {
+                Item::Route(r) => drop(whom.insert(r.id, r.who)),
+                Item::Certificate(c) => assert!(c.chain.len() == 2 && c.key.expose() == key.expose()),
+                Item::Gateway(g) => assert_eq!(g.root.expect("the root").as_slice(), chain[1]),
+                Item::Instance(_) | Item::Volume(_) | Item::SecretVersion(_) | Item::SignIn(_) | Item::LiveSignIn(_) | Item::Call(_) => {}
+            }
+        }
+        assert_eq!(whom, BTreeMap::from([(page, Who::Public), (wiki, Who::Members(vec![ann]))]));
+        let why: Vec<_> = first.left_out().into_iter().map(|l| (l.object, l.why)).collect();
+        for (name, says) in [("groups", "groups"), ("shop", "no certificate is issued for example.test")] {
+            let route = id("route", name).await;
+            assert!(why.iter().any(|(of, why)| *of == route && why.contains(says)), "{why:?}");
+        }
+
+        // The node cannot sign anyone in any more, so what is not public is not sent to it.
+        let f = r.seen("node_facts", "one").await;
+        r.write("sessions", DecisionRow::Update { id: f.id, prev: f.rev, fields: fields(json!({"delivers": []})) }).await;
+        assert!(follow(&mut first).await);
+        assert_eq!(all(&first), BTreeSet::from([ItemId::Gateway(near), ItemId::Route(page), ItemId::Certificate(certificate)]));
+
+        // A route that goes to another gateway, or is deleted, refers to this one no more. The gateway
+        // that served it is told all the same, or it would go on.
+        r.apply(json!([put("route", "page", json!({"host": "page.home.internal", "to": "page", "port": 80, "gateway": "far", "certificate": "cluster", "who": "public"}))])).await;
+        assert!(follow(&mut first).await && follow(&mut second).await);
+        assert_eq!(all(&first), BTreeSet::from([ItemId::Gateway(near)]));
+        assert_eq!(all(&second), BTreeSet::from([ItemId::Gateway(far), ItemId::Route(page), ItemId::Certificate(certificate)]));
+        r.apply(json!([{"op": "delete", "kind": "route", "name": "page"}])).await;
+        assert!(follow(&mut second).await);
+        assert_eq!(all(&second), BTreeSet::from([ItemId::Gateway(far)]));
     }
 
     /// What is called may be declared after its caller runs, and nothing of the caller's changes

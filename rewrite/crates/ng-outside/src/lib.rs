@@ -1,21 +1,31 @@
 //! Steps with systems outside the cluster: ACME, DNS records, identity providers and sign-in, each
-//! a step record that is safe to repeat (ADR 0030). Declared, not built (P0525).
+//! a step record that is safe to repeat (ADR 0030). Built of them: the cluster's own authority,
+//! which signs for its own domain, and what `sign-in` says of gateways and routes.
 #![forbid(unsafe_code)]
 
+mod authority;
+mod certificates;
+mod cluster;
+mod own;
+mod sign_in;
+
+pub use authority::Trust;
+
 use ng_control::{Control, Controller, System};
+use ng_crypto::RouteKey;
 use ng_nodeproto::v1::{Exchange, Exchanged, Fault};
 use ng_secrets::Secrets;
 use std::sync::Arc;
 
-/// The systems that this crate speaks with: a certificate authority, DNS hosts, identity providers.
-/// Each reads its credential from `secrets`, and no step holds one. None is built.
-pub fn systems(_secrets: &Secrets) -> Vec<Arc<dyn System>> {
-    Vec::new()
+/// The systems that this crate speaks with. Each reads its credential from `secrets`, and no step
+/// holds one.
+pub fn systems(secrets: &Secrets, key: RouteKey) -> Vec<Arc<dyn System>> {
+    vec![Arc::new(cluster::Cluster { key: Arc::new(key), secrets: secrets.clone() })]
 }
 
-/// The controllers this crate holds. None is built.
+/// The controllers this crate holds.
 pub fn controllers() -> Vec<Box<dyn Controller>> {
-    Vec::new()
+    vec![Box::new(certificates::Certificates), Box::new(sign_in::SignIn)]
 }
 
 /// Exchanges what a browser brought back from an identity provider for who its person is.

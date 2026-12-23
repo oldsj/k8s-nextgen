@@ -173,7 +173,7 @@ jobs:
       - run: sudo rewrite/scripts/node/install.sh "$RUNNER_TEMP/bin" "$RUNNER_TEMP/nextgen.tar.gz" ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && ' ' || 'short' }}
 
   # The platform on a real machine, as root, on both architectures: the skeleton, and the sandbox's
-  # attempts from inside, limits, life and volumes. The twenty public images and the figures are runs by hand.
+  # attempts from inside, limits, life, volumes and names. The twenty public images and the figures are runs by hand.
   # In two halves of about nine minutes each on 23 December 2026: put a new script in the shorter one.
   # Both build the same, and share a cache.
   node:
@@ -185,7 +185,7 @@ jobs:
         half: [first, second]
         include:
           - half: first
-            scripts: node/skeleton.sh node/volumes.sh
+            scripts: node/skeleton.sh node/volumes.sh node/names.sh
           - half: second
             scripts: node/isolate.sh node/net.sh node/secrets.sh node/values.sh ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'node/limits.sh node/life.sh' || '' }}
     runs-on: ${{ matrix.os }}

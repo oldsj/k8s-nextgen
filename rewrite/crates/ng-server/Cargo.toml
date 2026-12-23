@@ -20,6 +20,7 @@ ng-authz.workspace = true
 ng-admission.workspace = true
 ng-api.workspace = true
 ng-control.workspace = true
+ng-outside.workspace = true
 ng-secrets.workspace = true
 ng-session.workspace = true
 ng-view.workspace = true

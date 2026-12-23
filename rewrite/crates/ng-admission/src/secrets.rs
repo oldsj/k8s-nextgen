@@ -55,8 +55,10 @@ const MAX_ON_NODE: usize = 1 << 20;
 /// they were judged by.
 const MAX_LOGIN: usize = 40 << 10;
 const PAGE: usize = 4096;
+/// The key that gateways sign the cookies of sign-ins with.
+pub const SIGN_IN_KEY: &str = "sign-in-key";
 /// The secrets that the control plane's own controllers make, in the root.
-const OWN_NAMES: [(&str, &str); 2] = [("sign-in-key", "sign-in"), ("acme-account", "certificates")];
+const OWN_NAMES: [(&str, &str); 2] = [(SIGN_IN_KEY, "sign-in"), ("acme-account", "certificates")];
 const OWN_FAMILIES: [(&str, &str); 2] = [("tls-", "certificates"), ("acme-account-", "certificates")];
 
 /// What a turn knows of a field's value.
@@ -126,6 +128,9 @@ pub struct Own {
     /// The one field it has.
     pub field: String,
     pub make: Make,
+    /// The earlier versions that something still uses. Every other is destroyed in the same entry:
+    /// nobody else ever ends one.
+    pub used: Vec<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -295,7 +300,7 @@ fn read<T>(r: Result<T, ReadError>) -> Result<T, String> {
 }
 
 /// A time as a person reads it, in UTC: `2026-12-23T04:05:06Z`.
-fn time(ms: i64) -> String {
+pub fn time(ms: i64) -> String {
     let (days, s) = (ms.div_euclid(86_400_000), ms.rem_euclid(86_400_000) / 1000);
     // Days are counted from the first of March of a year that 400 divides, so that a leap day is
     // the last of its year.
@@ -307,6 +312,17 @@ fn time(ms: i64) -> String {
     let (d, month) = (of_year - (153 * m + 2) / 5 + 1, if m < 10 { m + 3 } else { m - 9 });
     let year = year + era * 400 + i64::from(month <= 2);
     format!("{year:04}-{month:02}-{d:02}T{:02}:{:02}:{:02}Z", s / 3600, s / 60 % 60, s % 60)
+}
+
+/// A time in the form of [`time`], in milliseconds since 1970. None: it is in another.
+pub fn time_ms(text: &str) -> Option<i64> {
+    let part = |from: usize, to: usize| text.get(from..to)?.parse::<i64>().ok();
+    let (year, month, day) = (part(0, 4)?, part(5, 7)?, part(8, 10)?);
+    let (year, month) = if month <= 2 { (year - 1, month + 9) } else { (year, month - 3) };
+    let days = 365 * year + year.div_euclid(4) - year.div_euclid(100) + year.div_euclid(400) + (153 * month + 2) / 5 + day - 1 - 719_468;
+    let ms = (days * 86_400 + part(11, 13)? * 3600 + part(14, 16)? * 60 + part(17, 19)?) * 1000;
+    // One text for each time.
+    (time(ms) == text).then_some(ms)
 }
 
 /// A secret's versions as its object has them, oldest first.
@@ -488,12 +504,16 @@ pub(crate) fn plan(c: &Catalog<'_>, vault: &dyn Vault, tenant: Id, ask: &SecretA
     let how = if ask.imported { "imported" } else if ask.set.is_empty() && !ask.generate.is_empty() { "generated" } else { "set" };
     let keys: Vec<&str> = all.iter().map(|f| f.name.as_str()).collect();
     versions.push(json!({"n": p.version, "by": actor.person(), "agent": actor.agent().unwrap_or_default(), "at": time(ms), "how": how, "fields": keys.join(",")}));
-    let old = versions.iter().filter(|e| destroyed(e)).count().saturating_sub(DESTROYED_KEPT);
-    let mut left = old;
-    versions.retain(|e| !(destroyed(e) && left > 0 && { left -= 1; true }));
+    prune(&mut versions);
     p.changeset = json!({"changes": [{"op": "put", "kind": KIND, "name": ask.name, "fields": {"version": p.version, "keys": keys, "versions": versions}}]});
     p.fields = Some(all.into());
     Ok(p)
+}
+
+/// Forgets the oldest of the destroyed versions, past those that are kept to be read.
+fn prune(versions: &mut Vec<Json>) {
+    let mut left = versions.iter().filter(|e| destroyed(e)).count().saturating_sub(DESTROYED_KEPT);
+    versions.retain(|e| !(destroyed(e) && left > 0 && { left -= 1; true }));
 }
 
 /// The next version of a controller's own secret, to be made once its entry is judged.
@@ -504,13 +524,15 @@ pub(crate) struct OwnVersion {
     pub before: u64,
     /// The fields of the secret's object that change.
     pub fields: Map<String, Json>,
+    /// The versions that end with this one.
+    pub gone: Vec<u64>,
 }
 
 /// Judges what a controller has made of its own. A secret that someone else wrote under the name is
 /// never taken for the controller's.
 pub(crate) fn own_version(c: &Catalog<'_>, vault: &dyn Vault, own: &Own, controller: &str, writer: Id, ms: i64) -> Result<OwnVersion, decide::Refusal> {
     let no = |code, message| Err(decide::Refusal::Rule(Refused { code, message }));
-    let Own { name, field, make } = own;
+    let Own { name, field, make, used } = own;
     if own_secret(name) != Some(controller) {
         return no(OWN, format!("the name {name:?} is not kept for a secret of the controller {controller}"));
     }
@@ -530,6 +552,13 @@ pub(crate) fn own_version(c: &Catalog<'_>, vault: &dyn Vault, own: &Own, control
         }
         None => (Vec::new(), 0),
     };
+    let by = crate::actor_name(controller);
+    let mut gone = Vec::new();
+    for e in versions.iter_mut().filter(|e| !destroyed(e) && !used.contains(&number(e))) {
+        gone.push(number(e));
+        e["destroyed_at"] = json!(time(ms));
+        e["destroyed_by"] = json!(by);
+    }
     let held = versions.iter().filter(|e| !destroyed(e)).count();
     if held >= MAX_VERSIONS {
         return no(codes::RANGE, format!("{held} versions of the secret {name} hold a value; at most {MAX_VERSIONS} do"));
@@ -540,9 +569,10 @@ pub(crate) fn own_version(c: &Catalog<'_>, vault: &dyn Vault, own: &Own, control
     }
     // A number that an entry which was not written had is not given to another value.
     let version = cur.as_ref().map_or(0, |row| vault.highest(row.id)).max(before) + 1;
-    versions.push(json!({"n": version, "by": crate::actor_name(controller), "at": time(ms), "how": "generated", "fields": field}));
+    versions.push(json!({"n": version, "by": by, "at": time(ms), "how": "generated", "fields": field}));
+    prune(&mut versions);
     let fields = Map::from_iter([("version".into(), json!(version)), ("keys".into(), json!([field])), ("versions".into(), json!(versions))]);
-    Ok(OwnVersion { cur, version, before, fields })
+    Ok(OwnVersion { cur, version, before, fields, gone })
 }
 
 fn names(joined: &str) -> Vec<String> {
@@ -1003,6 +1033,10 @@ mod tests {
             (4_107_542_400_000, "2100-03-01T00:00:00Z"),
         ] {
             assert_eq!(time(ms), text);
+            assert_eq!(time_ms(text), Some(ms.div_euclid(1000) * 1000));
+        }
+        for text in ["", "2026-12-23", "2026-02-30T00:00:00Z", "2026-12-23T04:05:06+01:00", "2026-12-23T04:05:06Zé"] {
+            assert_eq!(time_ms(text), None, "{text}");
         }
     }
 

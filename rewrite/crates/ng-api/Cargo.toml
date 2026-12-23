@@ -17,6 +17,7 @@ ng-apitypes.workspace = true
 ng-secrets.workspace = true
 ng-session.workspace = true
 ng-view.workspace = true
+ng-outside.workspace = true
 axum.workspace = true
 tokio.workspace = true
 serde.workspace = true

@@ -1587,6 +1587,7 @@ dependencies = [
  "ng-author",
  "ng-crypto",
  "ng-install",
+ "rustix",
  "serde",
  "serde_json",
 ]

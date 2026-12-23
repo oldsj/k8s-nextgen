@@ -27,7 +27,7 @@ mod reads;
 
 pub use answer::{Answer, Cut, Pieces};
 pub use catalog::{Catalog, MAX_TENANT_DEPTH, ended, ix, parse_index, rev_text};
-pub use creds::{Agent, Auth, Line, Standing, add_token, remove_token};
+pub use creds::{Agent, Auth, Line, Standing, USUAL_END, add_token, list_tokens, remove_hash, remove_token};
 pub use fair::{Figures, OverShare, Place, Queue, Turn};
 pub use proof::{Actor, Sight, grant_name, may_approve, no_write};
 pub use reads::{About, Asker, Of, Read, Reads, faulted};

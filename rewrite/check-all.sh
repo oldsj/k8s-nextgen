@@ -71,8 +71,8 @@ part_gate() {
     build -p ng-crypto --example tls-client
     build -p ng-cli
     NGD=$RELEASE/ngd CLIENT=$RELEASE/examples/tls-client script scripts/tls.sh
-    NGD=$RELEASE/ngd NEXTGEN=$RELEASE/nextgen script scripts/cli.sh
     build -p ng-fakenode
+    NGD=$RELEASE/ngd NEXTGEN=$RELEASE/nextgen FAKENODE=$RELEASE/ng-fakenode script scripts/cli.sh
     build -p ng-api --example routes
     script scripts/secrets.sh "$RELEASE"
     script scripts/views.sh "$RELEASE"

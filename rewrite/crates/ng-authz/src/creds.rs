@@ -4,8 +4,8 @@
 //! v2 <sha256 hex> <actor id> <person> <role> <tenant path> <expires unix seconds | never> [<agent> <agent actor id>]
 //! ```
 //!
-//! `ngd token add` adds a line and prints the token; `ngd token remove` drops its line. A line
-//! for a person who already has one of their own, expired or not, takes that line's actor: the
+//! `ngd token add` adds a line and prints the token; `ngd token remove` drops its line; `ngd token
+//! list` says whose each line is, and names it by the start of its token's hash. A line for a person who already has one of their own, expired or not, takes that line's actor: the
 //! same person is the same writer while any of their own lines is in the file. A person whose
 //! last own line went is a new actor when added again, though an agent's line still names them.
 //!
@@ -33,6 +33,7 @@
 use crate::proof::{Actor, Held};
 use crate::{Role, id_text, parse_id};
 use ng_model::Id;
+use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -183,6 +184,13 @@ fn expiry(s: &str) -> Result<Option<i64>, String> {
     Ok(Some(now_secs() + secs))
 }
 
+/// How long a token lasts when nobody says.
+pub const USUAL_END: &str = "90d";
+/// How much of a hash tells one line from the others, in hex digits.
+const PART: usize = 12;
+/// The least that `ngd token remove` takes of one.
+const LEAST: usize = 8;
+
 /// Makes a token for a person, or for an agent acting for them, and adds its line to the file.
 /// Returns the token.
 pub fn add_token(path: &Path, person: &str, role: &str, tenant: &str, expires: &str, agent: Option<&str>) -> Result<String, String> {
@@ -238,14 +246,45 @@ pub fn add_token(path: &Path, person: &str, role: &str, tenant: &str, expires: &
 
 /// Drops a token's line from the file.
 pub fn remove_token(path: &Path, token: &str) -> Result<(), String> {
-    let h = hash(token.trim());
+    remove(path, &hash(token.trim()))
+}
+
+/// Drops the one line whose token's hash begins with `part`: for whoever does not have the token.
+pub fn remove_hash(path: &Path, part: &str) -> Result<(), String> {
+    if part.len() < LEAST || !part.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(format!("a hash is given by its first {LEAST} hex digits or more, as the list has them"));
+    }
+    remove(path, part)
+}
+
+/// Drops the line whose hash begins with `start`, and nothing when more than one does.
+fn remove(path: &Path, start: &str) -> Result<(), String> {
     let _alone = alone(path)?;
     let text = read_text(path)?;
-    let kept: String = text.lines().filter(|l| l.split_whitespace().nth(1) != Some(h.as_str())).map(|l| format!("{l}\n")).collect();
-    if kept.lines().count() == text.lines().count() {
-        return Err("no such token in the file".into());
+    let it = |l: &&str| l.split_whitespace().nth(1).is_some_and(|h| h.starts_with(start));
+    match text.lines().filter(it).count() {
+        0 => return Err("no such token in the file".into()),
+        1 => {}
+        n => return Err(format!("{n} tokens have a hash that begins so: give more of it")),
     }
+    let kept: String = text.lines().filter(|l| !it(l)).map(|l| format!("{l}\n")).collect();
     replace(path, &kept)
+}
+
+/// Every line of the file, for whoever may read the file: whose it is, its role and tenant, when it
+/// ends in milliseconds since 1970 (`null`: never), and the start of its token's hash.
+pub fn list_tokens(path: &Path) -> Result<Json, String> {
+    let one = |c: Credential| {
+        json!({
+            "hash": c.hash.get(..PART).unwrap_or(&c.hash),
+            "person": c.person,
+            "agent": c.agent.map(|a| a.name),
+            "role": c.role.name(),
+            "tenant": c.tenant,
+            "ends": c.expires.map(|e| e.saturating_mul(1000)),
+        })
+    };
+    Ok(parse(&read_text(path)?)?.into_iter().map(one).collect())
 }
 
 fn folder(path: &Path) -> &Path {
@@ -418,4 +457,35 @@ fn standing(st: &Loaded, now: i64) -> Standing {
 
 fn in_force(st: &Loaded, actor: Id) -> Vec<Held> {
     st.by_hash.values().filter(|c| c.grantee() == actor && c.in_force()).map(Credential::held).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_is_listed_and_removed_by_its_hash_and_no_token_is_shown() {
+        let dir = std::env::temp_dir().join(format!("ng-authz-tokens-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let file = dir.join("tokens");
+        let ann = add_token(&file, "ann", "admin", "root", USUAL_END, None).expect("a token");
+        let bob = add_token(&file, "bob", "reader", "root/home", "never", None).expect("a token");
+        let all = list_tokens(&file).expect("a list");
+        assert_eq!((&all[1]["person"], &all[1]["role"], &all[1]["tenant"], &all[1]["ends"]), (&json!("bob"), &json!("reader"), &json!("root/home"), &Json::Null));
+        let days = (all[0]["ends"].as_i64().expect("an end") / 1000 - now_secs() + 60) / 86_400;
+        assert_eq!(days, 90);
+        assert!(!all.to_string().contains(&ann) && !all.to_string().contains(&hash(&ann)));
+
+        // A start that is not one line's takes none.
+        assert!(remove_hash(&file, "").is_err() && remove_hash(&file, &hash(&bob)[..LEAST - 1]).is_err());
+        assert!(remove_hash(&file, &bob).is_err());
+        let twice = std::fs::read_to_string(&file).expect("the file").replace(&hash(&ann)[..PART], &hash(&bob)[..PART]);
+        std::fs::write(dir.join("twice"), twice).expect("written");
+        assert!(remove_hash(&dir.join("twice"), &hash(&bob)[..PART]).expect_err("two").contains("2 tokens"));
+
+        remove_hash(&file, all[1]["hash"].as_str().expect("a hash")).expect("removed");
+        let auth = Auth::open(&file).expect("the file reads");
+        assert!(auth.check(&ann).is_some() && auth.check(&bob).is_none());
+        std::fs::remove_dir_all(&dir).expect("removed");
+    }
 }

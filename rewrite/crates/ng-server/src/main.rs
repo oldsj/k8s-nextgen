@@ -4,8 +4,9 @@
 //! ```text
 //! ngd --store memory|DIR --listen ADDRESS:PORT --tokens FILE --root-key FILE [--advertise ADDRESS:PORT]
 //!     [--audit-every SECONDS] [--shorter-times N]
-//! ngd token add FILE PERSON ROLE TENANT EXPIRES [AGENT]   prints the token; AGENT acts for PERSON
-//! ngd token remove FILE TOKEN
+//! ngd token add FILE PERSON ROLE TENANT [EXPIRES [AGENT]]   prints the token; AGENT acts for PERSON
+//! ngd token remove FILE TOKEN | --hash START   by the token, or by the start of its hash
+//! ngd token list FILE                          whose each is and when it ends, as JSON
 //! ```
 //!
 //! `--store DIR` opens one store member in DIR with this process as its only voter, through
@@ -51,7 +52,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::signal::unix::{SignalKind, signal};
 
-const USAGE: &str = "usage: ngd --store memory|DIR --listen ADDRESS:PORT --tokens FILE --root-key FILE [--advertise ADDRESS:PORT]\n           [--audit-every SECONDS] [--shorter-times N]\n       ngd token add FILE PERSON ROLE TENANT EXPIRES [AGENT]\n       ngd token remove FILE TOKEN";
+const USAGE: &str = "usage: ngd --store memory|DIR --listen ADDRESS:PORT --tokens FILE --root-key FILE [--advertise ADDRESS:PORT]\n           [--audit-every SECONDS] [--shorter-times N]\n       ngd token add FILE PERSON ROLE TENANT [EXPIRES [AGENT]]\n       ngd token remove FILE TOKEN | --hash START\n       ngd token list FILE";
 
 /// How long a start waits for the member to lead and apply its whole log.
 const READY_WITHIN: Duration = Duration::from_secs(60);
@@ -86,14 +87,18 @@ fn features() -> Vec<&'static str> {
 }
 
 fn token(args: &[String]) -> ExitCode {
-    let out = match args {
-        [op, file, person, role, tenant, expires] if op == "add" => {
-            ng_authz::add_token(&PathBuf::from(file), person, role, tenant, expires, None).map(|t| println!("{t}"))
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let add = |file: &str, [person, role, tenant, expires]: [&str; 4], agent| ng_authz::add_token(Path::new(file), person, role, tenant, expires, agent).map(|t| println!("{t}"));
+    let out = match args.as_slice() {
+        ["add", file, person, role, tenant] => {
+            eprintln!("ngd token: it ends after {}, since no end was given", ng_authz::USUAL_END);
+            add(file, [person, role, tenant, ng_authz::USUAL_END], None)
         }
-        [op, file, person, role, tenant, expires, agent] if op == "add" => {
-            ng_authz::add_token(&PathBuf::from(file), person, role, tenant, expires, Some(agent)).map(|t| println!("{t}"))
-        }
-        [op, file, token] if op == "remove" => ng_authz::remove_token(&PathBuf::from(file), token),
+        ["add", file, person, role, tenant, expires] => add(file, [person, role, tenant, expires], None),
+        ["add", file, person, role, tenant, expires, agent] => add(file, [person, role, tenant, expires], Some(agent)),
+        ["remove", file, "--hash", start] => ng_authz::remove_hash(Path::new(file), start),
+        ["remove", file, token] => ng_authz::remove_token(Path::new(file), token),
+        ["list", file] => ng_authz::list_tokens(Path::new(file)).map(|all| println!("{all}")),
         _ => Err(USAGE.to_owned()),
     };
     match out {

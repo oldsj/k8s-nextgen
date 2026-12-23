@@ -71,6 +71,13 @@ pub fn refusal(status: u16, code: &str, msg: &str) -> Reply {
     (status, json!({"error": format!("error[{code}] {msg}"), "code": code}))
 }
 
+/// The answer to a fault of the control plane, whoever asked. What it says may name what is not
+/// theirs, so it is in the log and not in the answer.
+pub fn fault(said: &str) -> Reply {
+    eprintln!("ngd: an answer failed: {said}");
+    refusal(500, "S0500", "the control plane came to a fault, and its log says why")
+}
+
 /// A refusal for now. When to come again is in its words, and as `retry_ms` for a program: the
 /// server's `Retry-After` is made from that.
 pub fn come_again(code: &str, msg: &str, retry_ms: u64) -> Reply {

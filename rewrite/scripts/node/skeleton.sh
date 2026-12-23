@@ -116,6 +116,7 @@ clean() {
     ip netns list | grep -oE '^ng-[^ ]*' | while read -r n; do ip netns del "$n"; done
     ip link del nextgen0 2>/dev/null
     nft delete table inet nextgen 2>/dev/null
+    nft delete table arp nextgen 2>/dev/null
     ip -6 rule show | grep '^7000:' | while read -r _ r; do ip -6 rule del $r; done
     while IFS=: read -r f v; do echo "$v" >"/proc/sys/net/$f"; done <"$W/settings"
     docker -D

@@ -241,7 +241,8 @@ fn fault(msg: &str) -> Reply {
 fn store_fault(e: &StoreError) -> Reply {
     match e {
         StoreError::NotLeader { .. } | StoreError::Busy => refusal(503, "S0503", &format!("the store cannot take a write now: {e:?}")),
-        StoreError::Unknown | StoreError::TooLarge | StoreError::NotYet | StoreError::Stopped | StoreError::Engine(_) => fault(&format!("the store failed: {e:?}")),
+        StoreError::Unknown | StoreError::TooLarge | StoreError::NotYet | StoreError::Stopped => fault(&format!("the store failed: {e:?}")),
+        StoreError::Engine(_) => ng_authz::fault(&format!("the store failed: {e:?}")),
     }
 }
 
@@ -435,7 +436,7 @@ impl Admission {
                 Ok(Some((at, generation, enrol::next(&Catalog::open(r)?, &lines, ms)?)))
             });
             let Some(found) = found.await.map_err(|e| store_fault(&e))? else { continue };
-            let Some((at, generation, next)) = found.map_err(|e| fault(&e))? else { return Ok(()) };
+            let Some((at, generation, next)) = found.map_err(|e| ng_authz::fault(&e))? else { return Ok(()) };
             let Some(p) = next.proposal else {
                 // Said once a pass settles, so each enrolment says it once.
                 for n in &next.notes {
@@ -539,7 +540,7 @@ impl Admission {
             });
             let step = match step.await {
                 Ok(Some(Ok(s))) => s,
-                Ok(Some(Err(e))) => return fault(&e),
+                Ok(Some(Err(e))) => return ng_authz::fault(&e),
                 Ok(None) => continue,
                 Err(e) => return store_fault(&e),
             };

@@ -19,11 +19,12 @@
 #   3. an application on IPv4 alone, and its relay: who may call it, false sources, a call taken away, one
 #      that opens connections without end, its program killed; the agent replaced, in 6;
 #   4. names: declared, not declared, private, of many addresses, one asked for without end;
-#   5. a taken gVisor process: false sources, what passes without a connection, and connections without
-#      end;
+#   5. a taken gVisor process: false sources, what passes without a connection, false neighbors, and
+#      connections without end; the socket that a taken resolver has;
 #   6. the resolver killed, and the agent, in every tool that it changes the machine with;
 #   7. rules that fail to load;
-#   8. another program's rules that drop what is forwarded; an answer that has run out;
+#   8. a connection opened while our rules were gone; another program's rules that drop what is
+#      forwarded; an answer that has run out;
 #   9. nothing is left, and the machine's settings are as before.
 #
 # Ends NET PASS or NET FAIL. The breaks: the source check taken out of the rules; and who may call taken

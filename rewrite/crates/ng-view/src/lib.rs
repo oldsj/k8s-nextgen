@@ -100,7 +100,7 @@ impl Views {
         let About::Object { id, shown } = asker.about() else { return hidden() };
         let object = match serde_json::from_value(shown.clone()) {
             Ok(object) => object,
-            Err(e) => return faulted(&e.to_string()),
+            Err(e) => return fault(&asker, &e.to_string()),
         };
         let made = |s: &Sight<'_>, o: &ng_control::Seen, rows: &[ng_control::Seen]| {
             let (instances, problems) = now(s, rows)?;
@@ -224,8 +224,7 @@ fn fault(asker: &Asker, e: &str) -> Reply {
     if asker.root() || ended(e) {
         return faulted(e);
     }
-    eprintln!("ngd: an answer failed: {e}");
-    faulted("the control plane came to a fault, and its log says why")
+    ng_authz::fault(e)
 }
 
 /// What of an object runs, and what is wrong with it. `rows` are the decisions about it.

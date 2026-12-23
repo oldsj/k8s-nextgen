@@ -391,6 +391,7 @@ class Node:
                 with open(n, "w") as f:
                     f.write(v)
         run("nft", "delete", "table", "inet", "nextgen")
+        run("nft", "delete", "table", "arp", "nextgen")
         # Not by Python, which gives up on a folder some thousand levels deep.
         run("rm", "-rf", "--one-file-system", RUN, W)
         if os.path.exists(W) or os.path.exists(RUN):

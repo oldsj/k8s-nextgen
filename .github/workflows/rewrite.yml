@@ -77,3 +77,34 @@ jobs:
       - working-directory: rewrite
         run: cargo build --locked --release -p ng-fetch
       - run: sudo NG_FETCH="$CARGO_TARGET_DIR/release/ng-fetch" MKFS_EROFS="$RUNNER_TEMP/mkfs.erofs" PARTS="hostile odd equal random lies" rewrite/scripts/node/images.sh
+
+  # The gateway from outside, on both architectures: its system-call filter lists other calls on
+  # each. The figures are printed and not judged, since the machine is shared.
+  edge:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/../rewrite-target
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - name: The pinned Rust toolchain
+        working-directory: rewrite
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "rewrite -> ../../rewrite-target"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - working-directory: rewrite
+        run: cargo build --locked --release -p ng-edge
+      - run: sudo env "PATH=$PATH" "EDGE=$CARGO_TARGET_DIR/release/ng-edge" rewrite/scripts/edge.sh

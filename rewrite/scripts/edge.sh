@@ -2,8 +2,8 @@
 # The gateway from outside: `ng-edge gateway`, given its state and its sockets by a stand-in for
 # the agent, in a network of its own.
 #
-# Usage: EDGE=path/to/ng-edge scripts/edge.sh   (no arguments; Linux, as root; needs go,
-#        setpriv, prlimit, unshare and ip; about six minutes)
+# Usage: EDGE=path/to/ng-edge [FIGURES=1] scripts/edge.sh   (no arguments; Linux, as root;
+#        needs go, setpriv, prlimit, unshare and ip; about six minutes)
 #
 # EDGE is ng-edge as it ships. The judge is scripts/edge, in Go's standard library: the agent,
 # the applications and the clients. Two edges serve one gateway, as on two nodes. It tries:
@@ -13,9 +13,11 @@
 #   3. routes over HTTP/1.1, HTTP/2 and WebSocket, and each request that is refused: with two
 #      readings, out of bounds, too slow, too many;
 #   4. that no header by which an app would trust a sign-in gets through from the sender;
-#   5. sign-in by a code, as browsers with a cookie jar, and what a thief or another site tries;
+#   5. sign-in by a code, as browsers with a cookie jar, and what a thief, another site or a
+#      neighbor under the same domain tries;
 #   6. changes under load, an agent that goes and comes back, a stop, a kill;
-#   7. rows m5 (memory) and s3 (a removed route) of PLAN.md, section 5.
+#   7. rows m5 (memory) and s3 (a removed route) of PLAN.md, section 5: printed always, and
+#      judged with FIGURES=1, on a machine that does nothing else.
 #
 # Ends EDGE PASS or EDGE FAIL. The one break: ng-edge built with
 # `--features break-trusted-headers`.
@@ -43,15 +45,14 @@ install -m 755 "$EDGE" "$WORK/ng-edge"
 
 # In a network with nothing but itself: ports 443 and 80 are free there, and addresses at will.
 # shellcheck disable=SC2016
-unshare --net bash -c '
+if unshare --net bash -c '
 	ulimit -n 100000
 	ip link set lo up &&
 	echo 1 >/proc/sys/net/ipv6/ip_nonlocal_bind &&
 	ip -6 route add local 2001:db8::/32 dev lo &&
 	ip -6 route add local fd00::/16 dev lo &&
-	exec "$1/judge" -edge "$1/ng-edge" -uid "$2" -work "$1"
-' edge "$WORK" "$USER_ID"
-if [ "$?" -eq 0 ]; then
+	exec "$1/judge" -edge "$1/ng-edge" -uid "$2" -work "$1" ${3:+-figures}
+' edge "$WORK" "$USER_ID" "${FIGURES:-}"; then
 	echo "EDGE PASS"
 	exit 0
 fi

@@ -3,7 +3,7 @@
 // applications on the other, and the clients: well-behaved, broken and hostile. Standard library
 // only.
 //
-//	edge -edge PATH -uid UID -work DIR
+//	edge -edge PATH -uid UID -work DIR [-figures]
 //
 // Every check prints one line. Exits 0 only when all hold.
 package main
@@ -52,6 +52,15 @@ func wants(what string, want, got any) error {
 	return nil
 }
 
+// budget holds a figure of PLAN.md, section 5, to its row, on a machine that is told to.
+func budget(name string, err error) {
+	if err != nil && !figures {
+		note("%s: %v; not judged on this machine", name, err)
+		return
+	}
+	check(name, err)
+}
+
 // edge is one running gateway.
 type edge struct {
 	cmd *exec.Cmd
@@ -61,6 +70,7 @@ type edge struct {
 
 var binary_, work string
 var uid int
+var figures bool
 
 func start(socket string) (*edge, error) {
 	id := strconv.Itoa(uid)
@@ -236,6 +246,7 @@ func main() {
 	flag.StringVar(&binary_, "edge", "", "the built ng-edge")
 	flag.StringVar(&work, "work", "", "a folder for sockets")
 	flag.IntVar(&uid, "uid", 0, "the user the edge runs as")
+	flag.BoolVar(&figures, "figures", false, "hold rows m5 and s3 to their budgets, and not only print them")
 	flag.Parse()
 
 	confinement()

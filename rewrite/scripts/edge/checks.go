@@ -820,7 +820,15 @@ func (w *world) refusedAtOnce() {
 		}
 		time.Sleep(20 * time.Millisecond)
 		said := w.one.apply(with("Route", r.ID, nil))
-		time.Sleep(30 * time.Millisecond)
+		refused := func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return slices.ContainsFunc(all, func(o one) bool { return o.status == 404 })
+		}
+		for !refused() && time.Since(said) < 2*time.Second {
+			time.Sleep(time.Millisecond)
+		}
+		time.Sleep(10 * time.Millisecond) // for one that is served after it
 		close(stop)
 		wg.Wait()
 		first := time.Time{}
@@ -830,7 +838,7 @@ func (w *world) refusedAtOnce() {
 			}
 		}
 		if first.IsZero() {
-			err = errors.New("no request was refused within 30 ms")
+			err = errors.New("no request was refused within 2 s")
 			break
 		}
 		for _, o := range all {
@@ -845,11 +853,12 @@ func (w *world) refusedAtOnce() {
 		worst, sum = max(worst, took), sum+took
 		w.one.apply(with("Route", r.ID, r))
 	}
-	if err == nil && worst > 20*time.Millisecond {
-		err = fmt.Errorf("the slowest took %v", worst)
-	}
 	check("a removed route's next request is refused, and none after it is served", err)
 	note("s3, the edge's part: from the agent's Act to the first refusal: mean %v, worst %v of %d (row s3 allows 20 ms from the commit)", (sum / rounds).Round(time.Microsecond), worst.Round(time.Microsecond), rounds)
+	if err = nil; worst > 20*time.Millisecond {
+		err = fmt.Errorf("the slowest took %v", worst)
+	}
+	budget("row s3 holds", err)
 }
 
 // underLoad: a hundred changes a second while clients ask.
@@ -1025,8 +1034,9 @@ func (w *world) memory() {
 	if n := bad.Load(); n > 0 {
 		err = errors.Join(err, fmt.Errorf("%d of %d connections failed", n, total))
 	}
-	if idle > 10 || each > 32 || after > 60 {
-		err = errors.Join(err, errors.New("over the budget"))
+	check("10,000 connections are held at once, each with an answer", err)
+	if err = nil; idle > 10 || each > 32 || after > 60 {
+		err = errors.New("over the budget")
 	}
-	check("row m5 holds", err)
+	budget("row m5 holds", err)
 }

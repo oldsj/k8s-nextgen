@@ -9,6 +9,15 @@
 //!   fast as the client takes it, and ends when what let the request in no longer does.
 //!
 //! HTTP/2 is for clients alone, and carries no WebSocket. Instances are asked over HTTP/1.1.
+//!
+//! Known limits:
+//!
+//! - That a code was taken is kept in memory. Within the code's five minutes, a gateway that
+//!   started again, or the same gateway on another node, gives the sign-in once more, to the same
+//!   browser only: one that holds the cookie the code was made from.
+//! - Four addresses can fill a public route: each may have 250 of its 1,000 requests at once.
+//! - Handshakes a second are not bounded, only how many connections there are and how long each
+//!   may take to shake hands.
 
 mod door;
 mod feed;
@@ -303,7 +312,7 @@ impl Shared {
             }
             Some((site, Served::Route(page))) => {
                 let page = page.clone();
-                let person = match self.enter(&table, site, &page, &req) {
+                let person = match self.enter(&table, site, &page, &asked_for, &req) {
                     Ok(person) => person,
                     Err(reply) => return reply,
                 };
@@ -319,6 +328,7 @@ impl Shared {
         table: &Table,
         site: &Site,
         page: &Page,
+        asked_for: &HeaderValue,
         req: &Request<Incoming>,
     ) -> Result<Option<(Arc<Live>, String)>, Reply> {
         let Some(who) = page.life.who.borrow().clone() else {
@@ -330,8 +340,9 @@ impl Shared {
         let Some(by) = &site.sign_in else {
             return Err(say_later(StatusCode::SERVICE_UNAVAILABLE, 5, "sign-in is not ready"));
         };
+        let elsewhere = signin::from_elsewhere(asked_for, req.headers());
         if req.uri().path().starts_with(signin::OWN) {
-            return Err(signin::at_route((table, by, page), (req.method(), req.uri(), req.headers()), |live| {
+            return Err(signin::at_route((table, by, page), (req.method(), req.uri(), req.headers()), elsewhere, |live| {
                 eprintln!("ng-edge: sign-in {} signed out at {}", hex(&live.item.id.0), page.host);
                 live.fate.over.send_replace(true);
                 self.news.notify_one();
@@ -340,6 +351,14 @@ impl Shared {
         let Some(live) = signin::signed_in(table, by, page, req.headers()) else {
             return Err(signin::begin(by, page, req.method(), req.uri(), req.headers()));
         };
+        // The browser puts the cookie on it whoever's page asked. A page of another host may link
+        // here, and may not act here in the person's name.
+        let reads = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+        if elsewhere && (!reads || req.headers().contains_key(header::UPGRADE)) {
+            let words =
+                format!("a page of another origin sent this request, and {} takes such a one only from its own pages", page.host);
+            return Err(say(StatusCode::FORBIDDEN, &words));
+        }
         if !who.lets_in(Some((live.item.person, &[]))) {
             return Err(say(StatusCode::FORBIDDEN, &format!("you are signed in, and {} does not let you in", page.host)));
         }

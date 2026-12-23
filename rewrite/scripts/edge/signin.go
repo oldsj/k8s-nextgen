@@ -132,6 +132,8 @@ func (w *world) signIn() {
 	check("and not when it is changed", wants("statuses", "401 401 401", fmt.Sprint(try(w.in, "p.test", later), " ", try(w.in, "p.test", mine[:len(mine)-2]+"00"), " ", try(w.in, "p.test", "1.2.3.4"))))
 	check("the other edge of this gateway takes it", wants("status", 200, try(w.in2, "p.test", mine)))
 
+	w.crossOrigin("__Host-nextgen-sign-in=" + mine)
+
 	// Mallory begins a sign-in, has it admitted, and sends Alice the last address of it.
 	victim := w.in.browser(true)
 	_, _, _, err = open(victim, "https://p.test/")
@@ -196,7 +198,8 @@ func (w *world) signIn() {
 	// Sign-out, with a WebSocket and a stream open at the other edge.
 	ws, wsIn, s, err := w.in2.socket("p.test", "/ws", "Cookie", "__Host-nextgen-sign-in="+mine)
 	check("a WebSocket is open at the other edge", errors.Join(err, wants("status", 101, s)))
-	check("another site cannot sign a person out", errors.Join(status(alice, "https://p.test/.nextgen/sign-out", 403, "Sec-Fetch-Site", "cross-site"), wants("still in", 200, try(w.in, "p.test", mine))))
+	check("another site cannot sign a person out", errors.Join(status(alice, "https://p.test/.nextgen/sign-out", 403, "Sec-Fetch-Site", "cross-site"),
+		status(alice, "https://p.test/.nextgen/sign-out", 403, "Origin", "https://q.test"), wants("still in", 200, try(w.in, "p.test", mine))))
 	g, err = fetch(alice, "POST", "https://p.test/.nextgen/sign-out", nil, "Sec-Fetch-Site", "same-origin")
 	check("sign-out ends the sign-in here at once", errors.Join(err, wants("status", 200, g.status), wants("p.test", 401, try(w.in, "p.test", mine))))
 	d, err := closes(ws, wsIn, 5*time.Second)
@@ -242,4 +245,74 @@ func (w *world) signIn() {
 	check("a hundred loads of the code page from one address: about 30 served, the rest 429", err)
 	g, _, _, err = open(w.in.by("127.0.9.10").browser(true), "https://p.test/")
 	check("another address still gets a code", errors.Join(err, wants("a code page", true, code(g) != "")))
+}
+
+// crossOrigin: what a page on another host can have a signed-in person's browser send. The cookie
+// comes with it from any host under the same domain, so only these headers tell.
+func (w *world) crossOrigin(cookie string) {
+	const own, neighbor, site = "https://p.test", "https://q.test", "Sec-Fetch-Site"
+	cases := []struct {
+		name    string
+		headers []string
+		passes  bool
+	}{
+		{"its own page", []string{"Origin", own, site, "same-origin"}, true},
+		{"its own page, as an older browser says it", []string{"Origin", own}, true},
+		{"no page, by a browser", []string{site, "none"}, true},
+		{"its own page, with no Origin", []string{site, "same-origin"}, true},
+		{"no browser", nil, true},
+		{"a neighbor under the same domain", []string{"Origin", neighbor, site, "same-site"}, false},
+		{"a neighbor, as an older browser says it", []string{"Origin", neighbor}, false},
+		{"a host that begins the same", []string{"Origin", own + ".evil.test"}, false},
+		{"its host on another port", []string{"Origin", own + ":8443", site, "same-site"}, false},
+		{"its host with no TLS", []string{"Origin", "http://p.test", site, "cross-site"}, false},
+		{"a page with no origin", []string{"Origin", "null"}, false},
+		{"two origins", []string{"Origin", own, "Origin", neighbor}, false},
+		{"a neighbor, with no Origin", []string{site, "same-site"}, false},
+		{"another site, with no Origin", []string{site, "cross-site"}, false},
+	}
+	for _, h2 := range []bool{false, true} {
+		b, proto := w.in.browser(h2), map[bool]string{false: "HTTP/1.1", true: "HTTP/2.0"}[h2]
+		for _, c := range cases {
+			want, reach := 403, int64(0)
+			if c.passes {
+				want, reach = 200, 3
+			}
+			before, headers := w.app.count("/act"), append([]string{"Cookie", cookie}, c.headers...)
+			var err error
+			for _, method := range []string{"POST", "PUT", "DELETE"} {
+				g, e := fetch(b, method, own+"/act", nil, headers...)
+				err = errors.Join(err, e, wants(method, fmt.Sprint(want, " ", proto), fmt.Sprint(g.status, " ", g.proto)))
+				if !c.passes && !strings.Contains(g.body, "another origin") {
+					err = errors.Join(err, fmt.Errorf("%s: it does not say why: %q", method, g.body))
+				}
+			}
+			for _, method := range []string{"GET", "HEAD", "OPTIONS"} {
+				g, e := fetch(b, method, own+"/read", nil, headers...)
+				err = errors.Join(err, e, wants(method, 200, g.status))
+			}
+			check(fmt.Sprintf("%s: a request that acts, from %s: %d; one that reads: 200", proto, c.name, want),
+				errors.Join(err, wants("reached the app", before+reach, w.app.count("/act"))))
+			if !h2 {
+				ws, _, s, err := w.in.socket("p.test", "/ws", headers...)
+				if ws != nil {
+					ws.Close()
+				}
+				want := map[bool]int{true: 101, false: 403}[c.passes]
+				check(fmt.Sprintf("a WebSocket, from %s: %d", c.name, want), errors.Join(err, wants("status", want, s)))
+			}
+		}
+		g, err := fetch(b, "POST", "https://a.test/act", nil, "Origin", neighbor, site, "same-site")
+		check(proto+": a public route takes them from any page", errors.Join(err, wants("status", 200, g.status)))
+	}
+	ws, _, s, err := w.in.socket("a.test", "/ws", "Origin", neighbor)
+	if ws != nil {
+		ws.Close()
+	}
+	check("and a WebSocket", errors.Join(err, wants("status", 101, s)))
+	forwarded := func(origin string) string {
+		s, _, err := w.in.say("p.test", "POST /act HTTP/1.1\r\nHost: p.test:8443\r\nContent-Length: 0\r\nCookie: "+cookie+"\r\nOrigin: "+origin+"\r\n\r\n", 300*time.Millisecond)
+		return fmt.Sprint(s, err)
+	}
+	check("through a forwarded port, its own origin has that port", wants("statuses", "[200] <nil> [403] <nil>", forwarded(own+":8443")+" "+forwarded(own)))
 }

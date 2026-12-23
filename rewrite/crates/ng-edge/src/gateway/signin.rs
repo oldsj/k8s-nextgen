@@ -12,6 +12,10 @@
 //!    no one can put their own sign-in in another's browser, and sets the sign-in cookie. That
 //!    one names the sign-in and opens nothing once the sign-in has ended.
 //!
+//! The cookie comes with every request the browser sends to R, whichever page asked for it, and
+//! `SameSite` holds back only those of another site: two hosts under one domain are one site. So
+//! [`from_elsewhere`] looks at what the browser says of the page.
+//!
 //! No address comes from a request but the way back, which is a path and is only ever put after
 //! `https://R`. Every value the browser carries is signed under the gateway's key for one use at
 //! one host, with its end. None is secret from the browser that holds it.
@@ -21,7 +25,7 @@ use super::limits::Rates;
 use super::names::cookies;
 use super::reply::{Reply, say, say_later, with};
 use super::state::{Live, Page, Served, SignInHost, Site, Table, now_ms};
-use hyper::header::{self, HeaderMap};
+use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Method, StatusCode, Uri};
 use ng_crypto::{hmac_sha384, hmac_sha384_holds, random, sha256};
 use ng_model::Id;
@@ -187,6 +191,19 @@ pub fn signed_in(table: &Table, by: &SignInHost, page: &Page, headers: &HeaderMa
     sign_in_cookie(by, page).cookie(headers, SIGN_IN_COOKIE, |[id]| live(table, &id))
 }
 
+/// Whether the browser says that a page of another origin sent this request. An origin is scheme,
+/// host and port; `null` is another. `asked_for` is the host as the request has it, so with the
+/// port the browser dialed. With neither header it is no browser, or an old one.
+pub fn from_elsewhere(asked_for: &HeaderValue, headers: &HeaderMap) -> bool {
+    let bare = |host: &str| host.strip_suffix(":443").unwrap_or(host).to_ascii_lowercase();
+    let mut origins = headers.get_all(header::ORIGIN).iter();
+    let Some(origin) = origins.next() else {
+        return headers.get_all("sec-fetch-site").iter().any(|s| s != "same-origin" && s != "none");
+    };
+    let from = origin.to_str().ok().and_then(|o| o.strip_prefix("https://")).map(bare);
+    origins.next().is_some() || from.is_none() || from != asked_for.to_str().ok().map(bare)
+}
+
 /// A page and not a part of one: only a page is sent elsewhere to sign in.
 fn page_load(method: &Method, headers: &HeaderMap) -> bool {
     *method == Method::GET
@@ -286,7 +303,7 @@ pub fn at_sign_in_host(
         header::CONTENT_SECURITY_POLICY,
         "default-src 'none'; frame-ancestors 'none'",
     );
-    reply.headers_mut().insert(header::CONTENT_TYPE, header::HeaderValue::from_static("text/html; charset=utf-8"));
+    reply.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
     if is_new {
         let Some(cookie) = browser(by).sign(now / 1000 + CODE_FOR, &[&value, ""]) else {
             return not_ready();
@@ -336,10 +353,12 @@ The code lasts five minutes; after that this page shows a new one.</p>\n</body><
 pub fn at_route(
     (table, by, page): (&Table, &SignInHost, &Page),
     (method, uri, headers): (&Method, &Uri, &HeaderMap),
+    elsewhere: bool,
     ended: impl Fn(&Live),
 ) -> Reply {
     match uri.path() {
         DONE => done(table, by, page, method, uri, headers),
+        OUT if elsewhere => say(StatusCode::FORBIDDEN, "sign-out is asked for from this host itself"),
         OUT => sign_out(table, by, page, method, headers, ended),
         _ => say(StatusCode::NOT_FOUND, "not found"),
     }
@@ -378,9 +397,6 @@ fn done(table: &Table, by: &SignInHost, page: &Page, method: &Method, uri: &Uri,
 fn sign_out(table: &Table, by: &SignInHost, page: &Page, method: &Method, headers: &HeaderMap, ended: impl Fn(&Live)) -> Reply {
     if *method != Method::GET && *method != Method::POST {
         return only("GET, POST");
-    }
-    if !matches!(text(headers, "sec-fetch-site"), None | Some("same-origin" | "none")) {
-        return say(StatusCode::FORBIDDEN, "sign-out is asked for from this host itself");
     }
     if let Some(l) = signed_in(table, by, page, headers) {
         ended(&l);

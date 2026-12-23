@@ -29,13 +29,6 @@ pub(crate) struct RefSet {
     pub refs: Vec<(u32, Id, Id, String, Option<Id>)>,
 }
 
-pub(crate) struct Resolve {
-    pub from: Id,
-    pub field: u32,
-    pub pos: u32,
-    pub target: Id,
-}
-
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
@@ -43,8 +36,9 @@ fn hex(b: &[u8]) -> String {
 /// The canonical diff of a changeset in the tenant `home`, as JSON text, and its hash. `new` names
 /// each identity drawn for a new object as "new:KIND/NAME". A reference that leaves `home` is
 /// there by its kind and name alone, for every caller: whether the name exists would otherwise
-/// show in the hash (ADR 0022).
-pub(crate) fn canonical(home: Id, objs: &[Obj], refs: &[RefSet], resolves: &[Resolve], new: &HashMap<Id, String>) -> (String, Hash) {
+/// show in the hash (ADR 0022). The references that wait for an object it makes are not there: they
+/// may be other tenants', and one more of them would make an approval of it stale.
+pub(crate) fn canonical(home: Id, objs: &[Obj], refs: &[RefSet], new: &HashMap<Id, String>) -> (String, Hash) {
     let name = |id: &Id| new.get(id).cloned().unwrap_or_else(|| hex(&id.0));
     let mut objects: Vec<(String, String, Json)> = objs
         .iter()
@@ -80,15 +74,9 @@ pub(crate) fn canonical(home: Id, objs: &[Obj], refs: &[RefSet], resolves: &[Res
         })
         .collect();
     sets.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
-    let mut res: Vec<(String, u32, u32, Json)> = resolves
-        .iter()
-        .map(|r| (name(&r.from), r.field, r.pos, json!([name(&r.from), r.field, r.pos, name(&r.target)])))
-        .collect();
-    res.sort_by(|a, b| (&a.0, a.1, a.2).cmp(&(&b.0, b.1, b.2)));
     let doc = json!([
         objects.into_iter().map(|o| o.2).collect::<Vec<_>>(),
         sets.into_iter().map(|s| s.2).collect::<Vec<_>>(),
-        res.into_iter().map(|r| r.3).collect::<Vec<_>>(),
     ]);
     let text = doc.to_string();
     let h: [u8; 32] = Sha256::digest(text.as_bytes()).into();
@@ -114,17 +102,17 @@ mod tests {
 
     #[test]
     fn order_and_new_identities_do_not_count() {
-        let a = canonical(Id([0; 16]), &[obj("workload", "api", 1, 7), obj("workload", "web", 2, 7)], &[], &[], &news(&[(1, "api"), (2, "web")]));
-        let b = canonical(Id([0; 16]), &[obj("workload", "web", 9, 7), obj("workload", "api", 8, 7)], &[], &[], &news(&[(8, "api"), (9, "web")]));
+        let a = canonical(Id([0; 16]), &[obj("workload", "api", 1, 7), obj("workload", "web", 2, 7)], &[], &news(&[(1, "api"), (2, "web")]));
+        let b = canonical(Id([0; 16]), &[obj("workload", "web", 9, 7), obj("workload", "api", 8, 7)], &[], &news(&[(8, "api"), (9, "web")]));
         assert_eq!(a.1, b.1);
     }
 
     #[test]
     fn a_value_or_an_old_identity_counts() {
-        let a = canonical(Id([0; 16]), &[obj("workload", "api", 1, 7)], &[], &[], &news(&[(1, "api")]));
-        let b = canonical(Id([0; 16]), &[obj("workload", "api", 1, 8)], &[], &[], &news(&[(1, "api")]));
+        let a = canonical(Id([0; 16]), &[obj("workload", "api", 1, 7)], &[], &news(&[(1, "api")]));
+        let b = canonical(Id([0; 16]), &[obj("workload", "api", 1, 8)], &[], &news(&[(1, "api")]));
         assert_ne!(a.1, b.1);
-        let c = canonical(Id([0; 16]), &[obj("workload", "api", 1, 7)], &[], &[], &HashMap::new());
+        let c = canonical(Id([0; 16]), &[obj("workload", "api", 1, 7)], &[], &HashMap::new());
         assert_ne!(a.1, c.1);
     }
 }

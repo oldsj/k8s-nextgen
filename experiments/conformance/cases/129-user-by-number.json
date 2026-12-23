@@ -1,0 +1,12 @@
+{
+  "case": "user-by-number",
+  "invariant": "A workload's `user` is UID or UID:GID, in numbers: a name, which only the image can resolve, is refused at admission (P0104), naming the workload and the field, and nothing is written. A number, two numbers and no user are accepted.",
+  "tags": ["core"],
+  "tenants": ["a"],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "db", "fields": {"image": "docker.io/library/busybox:1.37", "user": "postgres"}}]}}},
+  "after": [
+    {"method": "POST", "path": "/v1/apply", "outcome": "refused", "codes": ["P0104"], "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "db", "fields": {"image": "docker.io/library/busybox:1.37", "user": "1000:postgres"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "outcome": "refused", "codes": ["P0104"], "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "db", "fields": {"image": "docker.io/library/busybox:1.37", "user": "2147483648"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "outcome": "accepted", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "one", "fields": {"image": "docker.io/library/busybox:1.37", "user": "1000"}}, {"op": "put", "kind": "workload", "name": "two", "fields": {"image": "docker.io/library/busybox:1.37", "user": "1000:1001"}}, {"op": "put", "kind": "workload", "name": "own", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "expect": {"outcome": "refused", "status": 409, "codes": ["P0104"], "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "db", "exists": false}], "indexes": [{"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}], "figures": [{"figure": "test.rejections", "contains": {"code": "P0104", "object": "db", "field": "user"}}]}
+}

@@ -1,0 +1,21 @@
+{
+  "case": "agent-ends-with-its-person",
+  "invariant": "An agent holds nothing once its person has no token line: after the person's token is removed the agent's write is refused (403, A0101) and its read is of nothing (404, H0101). A person added again under the same name is another person, and the agent's token still holds nothing.",
+  "tags": ["writers", "tenants", "adr"],
+  "follows": "ADR 0022, 'Delegation': 'In a tenant an agent holds the lower of what its own token line gives and what its person's own lines in force give there, the person known by identity.'",
+  "known_failure": "the first build bounds an agent by its own line alone, so it writes on after its person's token is removed",
+  "tenants": ["a"],
+  "setup": [
+    {"token": {"name": "owner", "tenant": "{t:a}", "role": "admin"}},
+    {"token": {"name": "bot", "person": "owner", "agent": "bot", "tenant": "{t:a}", "role": "admin"}},
+    {"as": "bot", "method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "before", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"remove_token": "owner"},
+    {"wait_ms": 2500}],
+  "test": {"as": "bot", "method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+  "after": [
+    {"as": "bot", "method": "GET", "path": "/v1/objects", "outcome": "refused", "status": 404, "codes": ["H0101"], "query": {"tenant": "{t:a}", "kind": "workload"}},
+    {"token": {"name": "again", "person": "owner", "tenant": "{t:a}", "role": "admin"}},
+    {"as": "again", "method": "POST", "path": "/v1/apply", "outcome": "accepted", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "theirs", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"as": "bot", "method": "POST", "path": "/v1/apply", "outcome": "refused", "status": 403, "codes": ["A0101"], "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "expect": {"outcome": "refused", "status": 403, "codes": ["A0101"], "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "api", "exists": false}]}
+}

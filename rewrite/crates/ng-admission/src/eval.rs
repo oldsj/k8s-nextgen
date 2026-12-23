@@ -1,7 +1,7 @@
 //! The evaluation of a changeset at one read point: each change checked against its kind, the
-//! references it holds, what deleting depends on, and the row operations, reference sets and
-//! resolves the store would apply. It writes nothing. A changeset with any rejection is not
-//! proposed; every rejection is found, not only the first.
+//! references it holds, what deleting depends on, and the row operations and reference sets the
+//! store would apply. It writes nothing. A changeset with any rejection is not proposed; every
+//! rejection is found, not only the first.
 //!
 //! One turn runs at a time, in the process everyone uses, so what a changeset may ask of it is
 //! bounded here and not by what the request's size allows: a kind's default, or its list of
@@ -12,7 +12,7 @@ use crate::shapes::{self, Shapes};
 use crate::{canon, files, quota};
 use ng_authz::{Catalog, MAX_TENANT_DEPTH, Sight, id_text, rev_text};
 use ng_kinds::{CONTROLLER, KIND_KIND, KindDef, Room, Seed, Step, Value, Writer, Written, check_kind, codes, convert_value, display, encode, refs as ref_uses, valid_name};
-use ng_model::{Class, FieldId, Fields, Hash, Id, Obligation, Op, Page, Ref, RefSet, Resolve, Row, RowOp, State};
+use ng_model::{Class, FieldId, Fields, Hash, Id, Obligation, Op, Page, Ref, RefSet, Row, RowOp, State};
 use serde::Deserialize;
 use serde_json::{Map, Value as Json, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -22,8 +22,6 @@ use std::rc::Rc;
 pub(crate) const MAX_CHANGES: usize = 1000;
 /// The most references the objects of one changeset make (P0602). An entry holds about 40,000.
 const MAX_REFS: usize = 10_000;
-/// The most live tenants, in the whole store (P0604): what walks them all is sized to it.
-const MAX_TENANTS: usize = 20_000;
 /// The most the objects of one changeset come to, encoded: what is put, with its defaults, and
 /// what it replaces (P0603). An entry of the store holds 8 MiB.
 const MAX_HELD: usize = 8 << 20;
@@ -130,7 +128,6 @@ struct Item {
 pub(crate) struct Evaluation {
     pub rows: Vec<RowOp>,
     pub refs: Vec<RefSet>,
-    pub resolves: Vec<Resolve>,
     pub rejections: Vec<Rejection>,
     pub warnings: Vec<Rejection>,
     /// The plan's objects, the apply reply's objects, and the plan's references.
@@ -145,7 +142,7 @@ pub(crate) struct Evaluation {
 
 impl Evaluation {
     pub fn unchanged(&self) -> bool {
-        self.rows.is_empty() && self.refs.is_empty() && self.resolves.is_empty()
+        self.rows.is_empty() && self.refs.is_empty()
     }
 }
 
@@ -280,9 +277,9 @@ fn class_text(c: Class) -> &'static str {
 /// Who a changeset is evaluated for: the actor, what it may see, the release's actor, whether
 /// the changeset comes from `secret set`, the one writer of secret objects, and whether its
 /// input may be in an older shape of its kind. An approval's may not: it is applied as approved.
-pub(crate) struct Who<'s, 'a> {
+pub(crate) struct Who<'s> {
     pub actor: Id,
-    pub sight: &'s Sight<'a>,
+    pub sight: &'s Sight,
     pub release: Id,
     pub secret_set: bool,
     pub older: bool,
@@ -293,7 +290,7 @@ pub(crate) fn evaluate(
     c: &Catalog<'_>,
     seed: &Seed,
     tenant: Id,
-    who: &Who<'_, '_>,
+    who: &Who<'_>,
     ledger: &Ledger,
     cs: &Changeset,
     ids: &mut dyn Ids,
@@ -305,9 +302,8 @@ pub(crate) fn evaluate(
         cx.reject("P0602", "", "", None, format!("{} changes, over the limit of {MAX_CHANGES}", changes.len()));
         changes = &[];
     }
-    // What the objects read and written come to, and the tenants made.
+    // What the objects read and written come to.
     let mut held = 0;
-    let mut tenants: Vec<&str> = Vec::new();
     let mut items: Vec<Item> = Vec::new();
     let mut seen: HashSet<(String, String)> = HashSet::new();
     // A changeset that changes a kind writes no object of it (P0518, ADR 0002): the change
@@ -412,7 +408,6 @@ pub(crate) fn evaluate(
                         cx.reject("P0208", kind, name, None, format!("tenant {at}/{name} would be {deep} deep below the root; tenants nest at most {MAX_TENANT_DEPTH} deep"));
                         continue;
                     }
-                    tenants.push(name);
                 }
                 let mut converts = None;
                 let mut older = None;
@@ -456,6 +451,7 @@ pub(crate) fn evaluate(
                 held += cur.as_ref().map_or(0, |r| weight(&r.fields)) + values.values().map(|(v, _)| encode(v).0.len()).sum::<usize>();
                 if krow.tenant == c.root && kind == "workload" {
                     let mut bad = files::check(&def, &values);
+                    bad.extend(files::users(&def, &values));
                     bad.extend(cut_off(&def, &values));
                     bad.extend(too_large(&def, &values));
                     if !bad.is_empty() {
@@ -496,18 +492,6 @@ pub(crate) fn evaluate(
 
     if held > MAX_HELD {
         cx.reject("P0603", "", "", None, format!("its objects come to more than {MAX_HELD} bytes, with their defaults and what they replace: write it in parts"));
-    }
-    let have = ledger.tenants();
-    if let Some(first) = tenants.first().filter(|_| have + tenants.len() > MAX_TENANTS) {
-        let n = tenants.len();
-        // The store's count is the cluster's: it is the root's to read.
-        let msg = who.sight.tell(
-            c,
-            c.root,
-            |_| format!("it adds {n} tenants; the store holds {have} of a budget of {MAX_TENANTS}"),
-            &format!("it adds {n} tenants, more than the cluster has room for"),
-        )?;
-        cx.reject("P0604", "tenant", first, None, msg);
     }
 
     // Declared files stored once, and the contents the changeset leaves with no use removed.
@@ -689,18 +673,6 @@ pub(crate) fn evaluate(
         }
     }
 
-    // Resolves: references waiting for an object this changeset makes.
-    let mut resolves = Vec::new();
-    for it in items.iter().filter(|i| i.action.is_insert()) {
-        let waiting = c.reader().refs_waiting(tenant, it.krow.id, &it.name).map_err(|e| format!("the store's read failed: {e:?}"))?;
-        for w in waiting {
-            if deleted.contains(&w.from) || replaced.contains(&(w.from, w.field)) {
-                continue;
-            }
-            resolves.push(Resolve { from: w.from, field: w.field, pos: w.r.pos, target: it.id });
-        }
-    }
-
     overcommit(&mut cx, &items);
     // Memory quotas and the write budget's tree, over the puts and deletes that pass.
     if cx.rejections.is_empty() {
@@ -875,15 +847,12 @@ pub(crate) fn evaluate(
         .iter()
         .map(|s| canon::RefSet { from: s.from, field: s.field.0, refs: s.refs.iter().map(|r| (r.pos, r.kind, r.tenant, r.name.clone(), r.target)).collect() })
         .collect();
-    let canon_res: Vec<canon::Resolve> =
-        resolves.iter().map(|r| canon::Resolve { from: r.from, field: r.field.0, pos: r.pos, target: r.target }).collect();
-    let (_, diff) = canon::canonical(tenant, &canon_objs, &canon_refs, &canon_res, &new_names);
+    let (_, diff) = canon::canonical(tenant, &canon_objs, &canon_refs, &new_names);
     // The objects the changeset changes, the contents it stores and removes among them.
     let changes = u32::try_from(rows.len() - rewritten).unwrap_or(u32::MAX);
     Ok(Evaluation {
         rows,
         refs: refsets,
-        resolves,
         rejections: cx.rejections,
         warnings: cx.warnings,
         plan_objects,
@@ -899,7 +868,7 @@ pub(crate) fn evaluate(
 const OLDER: &str = "W0802";
 /// A node that may be given more memory than it has.
 const OVERCOMMIT: &str = "W0120";
-/// A tenant that draws on a memory quota above it.
+/// A tenant that draws on a quota of memory or of tenants above it.
 const DRAWS: &str = "W0204";
 
 fn changes_text(n: u32) -> String {
@@ -1028,16 +997,17 @@ fn kind_values(cx: &mut Ctx<'_, '_>, name: &str, authored: &Map<String, Json>, c
     }
 }
 
-/// The memory quota and write budget checks of a changeset's puts and deletes.
-fn limits(cx: &mut Ctx<'_, '_>, items: &[Item], ledger: &Ledger, sight: &Sight<'_>) -> Result<(), String> {
+/// The checks of a changeset's puts and deletes against quotas of memory and of tenants, and
+/// against write budgets.
+fn limits(cx: &mut Ctx<'_, '_>, items: &[Item], ledger: &Ledger, sight: &Sight) -> Result<(), String> {
     let c = cx.c;
     let tenant = cx.tenant;
     let wk = c.kind_row(c.root, "workload")?.map(|k| k.id);
     let mut wls = Vec::new();
     let mut quotas = Vec::new();
     let mut budgets: Vec<(bool, Id, String, i64)> = Vec::new();
-    // Tenants the changeset leaves without a memory quota: new ones, and those it takes one from.
-    let mut without: Vec<String> = Vec::new();
+    // The tenants it makes, and the quotas of tenants it sets.
+    let mut counts = Vec::new();
     for it in items {
         let field = |name: &str| it.def.field(name).map(|f| f.id);
         let value = |values: &Values, name: &str| -> Option<i64> {
@@ -1055,12 +1025,8 @@ fn limits(cx: &mut Ctx<'_, '_>, items: &[Item], ledger: &Ledger, sight: &Sight<'
                     wls.push(quota::Workload { id: it.id, name: it.name.clone(), retire: false, memory: value(values, "memory").unwrap_or(0) });
                 }
                 if is_tenant {
-                    let q = value(values, "memory").unwrap_or(0);
-                    if q > 0 {
-                        quotas.push(quota::Quota { id: it.id, name: it.name.clone(), insert: true, quota: q });
-                    } else {
-                        without.push(it.name.clone());
-                    }
+                    quotas.push(quota::Quota { id: it.id, name: it.name.clone(), insert: true, quota: value(values, "memory").unwrap_or(0) });
+                    counts.push(quota::Quota { id: it.id, name: it.name.clone(), insert: true, quota: value(values, "tenants").unwrap_or(0) });
                     let b = value(values, "write_budget").unwrap_or(0);
                     if b != 0 {
                         budgets.push((true, it.id, it.name.clone(), b));
@@ -1073,11 +1039,10 @@ fn limits(cx: &mut Ctx<'_, '_>, items: &[Item], ledger: &Ledger, sight: &Sight<'
                     wls.push(quota::Workload { id: it.id, name: it.name.clone(), retire: false, memory: value(values, "memory").unwrap_or(0) });
                 }
                 if is_tenant && set("memory") {
-                    let q = value(values, "memory").unwrap_or(0);
-                    quotas.push(quota::Quota { id: it.id, name: it.name.clone(), insert: false, quota: q });
-                    if q == 0 {
-                        without.push(it.name.clone());
-                    }
+                    quotas.push(quota::Quota { id: it.id, name: it.name.clone(), insert: false, quota: value(values, "memory").unwrap_or(0) });
+                }
+                if is_tenant && set("tenants") {
+                    counts.push(quota::Quota { id: it.id, name: it.name.clone(), insert: false, quota: value(values, "tenants").unwrap_or(0) });
                 }
                 if is_tenant && set("write_budget") {
                     budgets.push((false, it.id, it.name.clone(), value(values, "write_budget").unwrap_or(0)));
@@ -1091,18 +1056,25 @@ fn limits(cx: &mut Ctx<'_, '_>, items: &[Item], ledger: &Ledger, sight: &Sight<'
             Action::Unchanged => {}
         }
     }
-    if !without.is_empty()
-        && let Some((above, _)) = quota::nearest(c, tenant)?
+    // Those it leaves without one draw on the nearest above, if any has one.
+    let over = if quotas.iter().any(|q| q.quota == 0) { quota::nearest(c, tenant)? } else { None };
+    for (puts, field, above, what) in
+        [(&quotas, "memory", over.map(|(y, _)| y), "memory quota"), (&counts, "tenants", ledger.quota(tenant).map(|(y, _)| y), "quota of tenants")]
     {
-        for name in without {
+        let Some(above) = above else { continue };
+        for q in puts.iter().filter(|q| q.quota == 0) {
             let msg = sight.tell(
                 c,
                 above,
-                |path| format!("it has no memory quota of its own, so it draws on that of tenant {path}, and its members can learn how full that one is by asking for more and less; a quota closes this"),
-                "it has no memory quota of its own, so it draws on that of a tenant above this one, and its members can learn how full that one is by asking for more and less; a quota closes this",
+                |path| format!("it has no {what} of its own, so it draws on that of tenant {path}, and its members can learn how full that one is by asking for more and less; a quota closes this"),
+                &format!("it has no {what} of its own, so it draws on that of a tenant above this one, and its members can learn how full that one is by asking for more and less; a quota closes this"),
             )?;
-            cx.warn(DRAWS, "tenant", &name, Some("memory"), msg);
+            cx.warn(DRAWS, "tenant", &q.name, Some(field), msg);
         }
+    }
+    quotas.retain(|q| !q.insert || q.quota > 0);
+    for (code, object, msg) in quota::check_tenants(c, tenant, ledger, &counts, sight)? {
+        cx.reject(code, "tenant", &object, Some("tenants"), msg);
     }
     if let Some(wk) = wk {
         for (code, object, msg) in quota::check(c, tenant, wk, &wls, &quotas, sight)? {

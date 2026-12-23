@@ -11,7 +11,8 @@
 # length, what is copied of it and its salt, in state.db-shm) are sampled, and whether a
 # snapshot's copy has read the database since the log last restarted. The mode fails when the
 # checkpointer said it failed, when the write-ahead log passed 16 MiB with the database still at
-# two pages or less (the checkpointer copied nothing), when the log passed 64 MiB with no such
+# two pages or less (the checkpointer copied nothing), when the database was away for more than ten
+# samples in a row beside its log, when the log passed 64 MiB with no such
 # copy, or when it passed 256 MiB with one (the applier waits past 48 MiB, and past 240 MiB for
 # the copy too).
 #
@@ -379,7 +380,7 @@ refused_start() {
 # Commits an entry whose body is $1, and prints the answer.
 commit_body() {
     local none=00000000000000000000000000000000
-    curl -s -m 20 -H 'content-type: application/json' "$URL/commit" -d "{\"base\":null,\"generation\":1,\"tenant\":\"$none\",\"actor\":\"$none\",\"body\":$1,\"request\":null,\"rows\":[],\"refs\":[],\"resolves\":[]}"
+    curl -s -m 20 -H 'content-type: application/json' "$URL/commit" -d "{\"base\":null,\"generation\":1,\"tenant\":\"$none\",\"actor\":\"$none\",\"body\":$1,\"request\":null,\"rows\":[],\"refs\":[]}"
 }
 
 # The member must end with status 1, halted with P0506, and say so in its log after its first $1
@@ -470,7 +471,8 @@ start_times() {
 # log's size, mxFrame, nBackfill and the first salt from the log's index, and the snapshot last
 # made, with + while a copy is being made, appended to wal.samples. The salt changes at each
 # restart of the log. The snapshots are read after the index, so a copy that held the log when the
-# index was read is seen, being made or made.
+# index was read is seen, being made or made. A start after a kill removes the database before its
+# log, so for a moment there is a log and no database: that is "gone", which is not an empty one.
 wal_sampler() {
     local w db wal newest
     while :; do
@@ -478,9 +480,12 @@ wal_sampler() {
             read -r -a w < <(od -An -v -tu4 -w100 -N100 "$MEMBER/state.db-shm" 2>/dev/null)
             newest=$(cd "$SNAP" 2>/dev/null && find . -maxdepth 1 -name '*.db' | sort -V | tail -n 1)
             [ -e "$SNAP/making.tmp" ] && newest=$newest+
-            db=$(stat -c %s "$MEMBER/state.db" 2>/dev/null || echo 0)
-            wal=$(stat -c %s "$MEMBER/state.db-wal" 2>/dev/null || echo 0)
-            echo "$db $wal ${w[4]:-0} ${w[24]:-0} ${w[8]:-0} ${newest:-none}"
+            if db=$(stat -c %s "$MEMBER/state.db" 2>/dev/null); then
+                wal=$(stat -c %s "$MEMBER/state.db-wal" 2>/dev/null || echo 0)
+                echo "$db $wal ${w[4]:-0} ${w[24]:-0} ${w[8]:-0} ${newest:-none}"
+            else
+                echo gone
+            fi
         fi
         sleep 0.1
     done >>"$DATA/wal.samples"
@@ -494,7 +499,8 @@ wal_check() {
     SPID=""
     said=$(grep -c 'ng-sqlstate: the checkpointer:' "$DATA/ngstore.log")
     verdict=$(awk -v mib=1048576 '
-        { n++; db = $1; wal = $2; log_now = $3 * 4120; back = ($3 - $4) * 4120
+        $1 == "gone" { gone++; if (++row > longest) longest = row; next }
+        { row = 0; n++; db = $1; wal = $2; log_now = $3 * 4120; back = ($3 - $4) * 4120
           if ($5 != salt) held = 0
           if ($6 ~ /\+$/ || (n > 1 && $6 != newest)) held = 1
           salt = $5; newest = $6
@@ -502,8 +508,8 @@ wal_check() {
           if (wal > maxwal) maxwal = wal; if (db > maxdb) maxdb = db; if (back > maxback) maxback = back
           if (wal > 16 * mib && db <= 8192) stuck++
           sum += back }
-        END { printf "%d samples; write-ahead log at most %.1f MiB, and %.1f MiB in the %d samples with a snapshot copied since its last restart; its file at most %.1f MiB; database at most %.1f MiB; frames not copied at most %.1f MiB, %.2f MiB on average; %d samples with the log past 16 MiB and the database at two pages or less\n", n, maxfree / mib, maxheld / mib, nheld, maxwal / mib, maxdb / mib, maxback / mib, (n ? sum / n : 0) / mib, stuck
-              if (n == 0) exit 2; if (stuck > 0 || maxfree > 64 * mib || maxheld > 256 * mib || maxwal > 256 * mib) exit 1 }' "$DATA/wal.samples")
+        END { printf "%d samples; write-ahead log at most %.1f MiB, and %.1f MiB in the %d samples with a snapshot copied since its last restart; its file at most %.1f MiB; database at most %.1f MiB; frames not copied at most %.1f MiB, %.2f MiB on average; %d samples with the log past 16 MiB and the database at two pages or less; %d samples between a database removed and its log, at most %d in a row\n", n, maxfree / mib, maxheld / mib, nheld, maxwal / mib, maxdb / mib, maxback / mib, (n ? sum / n : 0) / mib, stuck, gone, longest
+              if (n == 0) exit 2; if (stuck > 0 || longest > 10 || maxfree > 64 * mib || maxheld > 256 * mib || maxwal > 256 * mib) exit 1 }' "$DATA/wal.samples")
     st=$?
     echo "fault-one: the write-ahead log: $verdict; the checkpointer said it failed $said times"
     [ "$said" -eq 0 ] || fail "the checkpointer failed: $(grep -m1 'ng-sqlstate: the checkpointer:' "$DATA/ngstore.log")"

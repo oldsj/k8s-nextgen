@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS objects (
   idx INTEGER NOT NULL, writer BLOB NOT NULL, target BLOB, fields BLOB NOT NULL
 ) WITHOUT ROWID;
 CREATE UNIQUE INDEX IF NOT EXISTS objects_live_name ON objects (tenant, kind, name) WHERE state = 0;
+CREATE INDEX IF NOT EXISTS objects_by_name ON objects (tenant, kind, name, id);
 CREATE TABLE IF NOT EXISTS history (
   id BLOB NOT NULL, rev INTEGER NOT NULL, op INTEGER NOT NULL, changed BLOB NOT NULL,
   tenant BLOB NOT NULL, kind BLOB NOT NULL, kind_rev INTEGER NOT NULL, class INTEGER NOT NULL,
@@ -79,8 +80,8 @@ CREATE TABLE IF NOT EXISTS refs (
   since INTEGER NOT NULL,
   PRIMARY KEY (holder, field, pos)
 ) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS refs_by_target ON refs (target, obligation) WHERE target IS NOT NULL;
-CREATE INDEX IF NOT EXISTS refs_waiting ON refs (tenant, kind, name) WHERE target IS NULL;
+CREATE INDEX IF NOT EXISTS refs_by_target ON refs (target, obligation, holder, field, pos) WHERE target IS NOT NULL;
+CREATE INDEX IF NOT EXISTS refs_waiting ON refs (tenant, kind, name, obligation, holder, field, pos) WHERE target IS NULL;
 CREATE TABLE IF NOT EXISTS ref_history (
   holder BLOB NOT NULL, field INTEGER NOT NULL, pos INTEGER NOT NULL, kind BLOB NOT NULL,
   tenant BLOB NOT NULL, name TEXT NOT NULL, target BLOB, obligation INTEGER NOT NULL,
@@ -89,6 +90,11 @@ CREATE TABLE IF NOT EXISTS ref_history (
 CREATE INDEX IF NOT EXISTS ref_history_by_holder ON ref_history (holder, field, pos, since);
 CREATE INDEX IF NOT EXISTS ref_history_by_target ON ref_history (target, since);
 CREATE INDEX IF NOT EXISTS ref_history_waiting ON ref_history (tenant, kind, name) WHERE target IS NULL;
+CREATE TABLE IF NOT EXISTS resolved (
+  tenant BLOB NOT NULL, kind BLOB NOT NULL, name TEXT NOT NULL, idx INTEGER NOT NULL,
+  after INTEGER NOT NULL, target BLOB NOT NULL UNIQUE,
+  PRIMARY KEY (tenant, kind, name, idx)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS requests (
   actor BLOB NOT NULL, id BLOB NOT NULL, content BLOB NOT NULL, idx INTEGER NOT NULL,
   reply BLOB NOT NULL,
@@ -659,7 +665,7 @@ fn apply_normal(tx: &Connection, index: u64, p: &[u8], meta: &mut Meta) -> Resul
         return Ok(answer(Verdict::FailedStale, None));
     }
 
-    // 3. The rows, the references, the resolves and the hold, under a savepoint.
+    // 3. The rows, the references, what they resolve and the hold, under a savepoint.
     s(tx.execute_batch("SAVEPOINT entry"))?;
     match apply_changes(tx, index, prop)? {
         Some(failed) => {
@@ -858,8 +864,56 @@ fn put_ref(
     Ok(())
 }
 
-/// Applies the rows, reference sets and resolves. `Some(verdict)` names the first check that
-/// failed; an error is a reason to halt.
+/// The references that waited for a name when an object took it (the table `resolved`): those
+/// written after the entry `after` and up to `idx` read as references to `target` from `idx` on.
+/// Their own rows stay as they were written, so an insert writes one row however many wait.
+pub(crate) struct Resolved {
+    pub tenant: Vec<u8>,
+    pub kind: Vec<u8>,
+    pub name: String,
+    pub after: i64,
+    pub idx: i64,
+}
+
+/// What resolved to an object, if anything waited for it. An object keeps its name, so there is
+/// one row at most.
+pub(crate) fn resolved_to(c: &Connection, target: &Id) -> rusqlite::Result<Option<Resolved>> {
+    c.prepare_cached("SELECT tenant, kind, name, after, idx FROM resolved WHERE target = ?1")?
+        .query_row([&target.0[..]], |r| Ok(Resolved { tenant: r.get(0)?, kind: r.get(1)?, name: r.get(2)?, after: r.get(3)?, idx: r.get(4)? }))
+        .optional()
+}
+
+/// `resolve`'s statement, `is_held`'s two.
+pub(crate) const RESOLVE: &str = "
+INSERT INTO resolved (tenant, kind, name, idx, after, target)
+SELECT ?1, ?2, ?3, ?4, coalesce((SELECT max(idx) FROM resolved WHERE tenant = ?1 AND kind = ?2 AND name = ?3), 0), ?5
+WHERE EXISTS (SELECT 1 FROM refs WHERE target IS NULL AND tenant = ?1 AND kind = ?2 AND name = ?3)
+  AND EXISTS (SELECT 1 FROM objects WHERE id = ?5 AND state = 0)";
+pub(crate) const HELD: &str = "SELECT 1 FROM refs WHERE target = ?1 AND obligation = 0 LIMIT 1";
+pub(crate) const HELD_BY_NAME: &str = "
+SELECT 1 FROM refs WHERE target IS NULL AND tenant = ?1 AND kind = ?2 AND name = ?3 AND obligation = 0
+  AND since > ?4 AND since <= ?5 LIMIT 1";
+
+/// The references that wait for the name an insert took are now its object's. Index searches
+/// and at most one row written, so what an insert costs does not grow with how many wait: they may
+/// be other tenants', and any number (ADR 0022).
+fn resolve(tx: &Connection, index: u64, op: &RowOp) -> Result<(), String> {
+    s(tx.prepare_cached(RESOLVE)
+        .and_then(|mut q| q.execute(params![&op.tenant.0[..], &op.kind.0[..], &op.name, i(index), &op.id.0[..]])))?;
+    Ok(())
+}
+
+/// Whether a reference that must keep its target has this one.
+fn is_held(tx: &Connection, id: &Id) -> rusqlite::Result<bool> {
+    if tx.prepare_cached(HELD)?.exists([&id.0[..]])? {
+        return Ok(true);
+    }
+    let Some(r) = resolved_to(tx, id)? else { return Ok(false) };
+    tx.prepare_cached(HELD_BY_NAME)?.exists(params![r.tenant, r.kind, r.name, r.after, r.idx])
+}
+
+/// Applies the rows and reference sets, and resolves what waited for the names they take.
+/// `Some(verdict)` names the first check that failed; an error is a reason to halt.
 fn apply_changes(tx: &Connection, index: u64, p: &Proposal) -> Result<Option<Verdict>, String> {
     let mut tombstoned: Vec<Id> = Vec::new();
     for op in &p.rows {
@@ -925,30 +979,11 @@ fn apply_changes(tx: &Connection, index: u64, p: &Proposal) -> Result<Option<Ver
             put_ref(tx, index, &rs.from, rs.field, r.pos, &r.kind, &r.tenant, &r.name, &r.target, r.obligation)?;
         }
     }
-    for rv in &p.resolves {
-        let row: Option<(Vec<u8>, Vec<u8>, String, i64)> = s(tx
-            .prepare_cached("SELECT kind, tenant, name, obligation FROM refs WHERE holder = ?1 AND field = ?2 AND pos = ?3 AND target IS NULL")
-            .and_then(|mut q| {
-                q.query_row(params![&rv.from.0[..], rv.field.0, rv.pos], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
-                    .optional()
-            }))?;
-        let Some((kind, tenant, name, obligation)) = row else {
-            return Err(format!("a resolve of {} field {} position {} names no waiting reference", hex(&rv.from.0), rv.field.0, rv.pos));
-        };
-        let kind = Id(kind.try_into().map_err(|_| "a reference's kind is not 16 bytes".to_string())?);
-        let tenant = Id(tenant.try_into().map_err(|_| "a reference's tenant is not 16 bytes".to_string())?);
-        let obligation = s(obligation_of(obligation))?;
-        s(tx.prepare_cached("UPDATE ref_history SET until = ?4 WHERE holder = ?1 AND field = ?2 AND pos = ?3 AND until = ?5")
-            .and_then(|mut q| q.execute(params![&rv.from.0[..], rv.field.0, rv.pos, i(index), NEVER])))?;
-        s(tx.prepare_cached("DELETE FROM refs WHERE holder = ?1 AND field = ?2 AND pos = ?3")
-            .and_then(|mut q| q.execute(params![&rv.from.0[..], rv.field.0, rv.pos])))?;
-        put_ref(tx, index, &rv.from, rv.field, rv.pos, &kind, &tenant, &name, &Some(rv.target), obligation)?;
+    for op in p.rows.iter().filter(|op| op.op == Op::Insert) {
+        resolve(tx, index, op)?;
     }
     for id in &tombstoned {
-        let held: Option<i64> = s(tx
-            .prepare_cached("SELECT 1 FROM refs WHERE target = ?1 AND obligation = 0 LIMIT 1")
-            .and_then(|mut q| q.query_row([&id.0[..]], |r| r.get(0)).optional()))?;
-        if held.is_some() {
+        if s(is_held(tx, id))? {
             return Ok(Some(Verdict::FailedHeld));
         }
     }
@@ -966,7 +1001,7 @@ pub fn digest_file(path: &Path) -> Result<(u64, Hash), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ng_model::{Gen, Request};
+    use ng_model::{Gen, Ref, RefSet, Request};
 
     /// What the write-ahead log stays within beside a reader or a snapshot's copy.
     const HELD_BOUND: u64 = 256 << 20;
@@ -999,8 +1034,40 @@ mod tests {
                 old: Fields::new(),
             }],
             refs: vec![],
-            resolves: vec![],
         }
+    }
+
+    /// An insert that many references wait for writes as many rows as one that a few wait for, and
+    /// so does the refused tombstone of its object: other tenants choose how many wait, and the
+    /// applier is everyone's (ADR 0022).
+    #[test]
+    fn an_insert_writes_the_same_however_many_wait() {
+        let dir = std::env::temp_dir().join(format!("ng-sqlstate-waiting-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut wrote = Vec::new();
+        for waiting in [3, 3000] {
+            let mut db = Db::open(&dir.join(format!("{waiting}.db")), [5; 16]).unwrap();
+            let mut n = 0;
+            let mut apply = |p: &Proposal, want: Verdict| {
+                let was = db.conn.total_changes();
+                n += 1;
+                let pay = payload::encode(RELEASE, 100, 1, p).unwrap();
+                let got = db.apply_group(&[ApplyEntry { index: n, term: 1, item: Item::Normal(&pay) }], [0; 32]).unwrap();
+                assert_eq!(got[0].as_ref().unwrap().verdict, want);
+                db.conn.total_changes() - was
+            };
+            let mut holder = insert(10, "holder", None);
+            let one = |pos| Ref { pos, kind: id(3), tenant: id(1), name: "wanted".into(), target: None, obligation: Obligation::Dependency };
+            holder.refs = vec![RefSet { from: id(10), field: FieldId(1), refs: (0..waiting).map(one).collect() }];
+            apply(&holder, Verdict::Applied);
+            let made = apply(&insert(11, "wanted", None), Verdict::Applied);
+            let mut end = insert(11, "wanted", None);
+            (end.rows[0].op, end.rows[0].rev, end.rows[0].prev) = (Op::Tombstone, 2, 1);
+            wrote.push((made, apply(&end, Verdict::FailedHeld)));
+        }
+        assert_eq!(wrote[0], wrote[1]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

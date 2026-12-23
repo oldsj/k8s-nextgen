@@ -14,7 +14,7 @@
 
 use ng_authz::Catalog;
 use ng_kinds::{Value, WRITTEN, decode};
-use ng_model::{Body, Change, FieldId, Id, Index, Op, Page, Verdict};
+use ng_model::{Body, Change, FieldId, Id, Index, Op, Page, State, Verdict};
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -82,7 +82,7 @@ pub(crate) struct Seen<'a> {
 
 /// Whether a changeset in `tenant` is never refused for a spent changes level, by its rows
 /// alone: each row a retirement, or an update of another tenant's object that changes its
-/// write budget and nothing else. An empty one, or one with references or resolves, is not.
+/// write budget and nothing else. An empty one, or one with references, is not.
 pub(crate) fn always_admitted(tenant: Id, tenant_kind: Id, budget_field: Option<FieldId>, rows: &[Seen<'_>]) -> bool {
     !rows.is_empty()
         && rows.iter().all(|r| match r.op {
@@ -113,6 +113,12 @@ pub(crate) fn budget_field(c: &Catalog<'_>) -> Result<Option<FieldId>, String> {
     Ok(c.def(&tk)?.field("write_budget").map(|f| f.id))
 }
 
+/// The field of a tenant's quota of tenants.
+fn quota_field(c: &Catalog<'_>) -> Result<Option<FieldId>, String> {
+    let tk = c.get(c.tenant_kind)?.ok_or("the tenant kind is missing")?;
+    Ok(c.def(&tk)?.field("tenants").map(|f| f.id))
+}
+
 /// The levels, and the tree they are on. A tenant never moves, so its parent is kept from the
 /// entry that made it: a budget's change walks up from every other budget, and a read of the
 /// store for each step would hold the turn for seconds in a store of many tenants.
@@ -122,11 +128,13 @@ pub(crate) struct Ledger {
     /// The tenant each tenant is in, a deleted one's too: its budget stays where it was.
     parents: HashMap<Id, Id>,
     live: HashSet<Id>,
+    /// The live tenants with a quota of tenants, and the quota.
+    quotas: HashMap<Id, i64>,
 }
 
 impl Default for Ledger {
     fn default() -> Ledger {
-        Ledger { folded: Index(0), budgets: HashMap::new(), parents: HashMap::new(), live: HashSet::new() }
+        Ledger { folded: Index(0), budgets: HashMap::new(), parents: HashMap::new(), live: HashSet::new(), quotas: HashMap::new() }
     }
 }
 
@@ -151,9 +159,35 @@ impl Ledger {
         self.budgets.iter().filter(|(z, _)| **z != y && self.above(**z) == Some(y)).fold(0, |sum, (_, b)| sum.saturating_add(b.allowance.rate))
     }
 
-    /// How many tenants are live, the root among them.
-    pub fn tenants(&self) -> usize {
-        self.live.len()
+    /// The nearest tenant at or above `t` with a quota of tenants, and the quota.
+    pub fn quota(&self, t: Id) -> Option<(Id, i64)> {
+        self.up(t).find_map(|y| self.quotas.get(&y).map(|q| (y, *q)))
+    }
+
+    /// What the live tenants below each tenant come to: each counts one, and one with a quota of
+    /// tenants its quota too and nothing below it. The sums are of the tenants with a quota, the
+    /// root and those in `also`, each of them counted for the nearest of them above it. One pass
+    /// over the tenants, whatever their depth: each finds its own nearest once.
+    pub fn below(&self, root: Id, also: &HashSet<Id>) -> HashMap<Id, i64> {
+        let mut over: HashMap<Id, Id> = HashMap::new();
+        let mut sums = HashMap::new();
+        for t in self.live.iter().filter(|t| **t != root) {
+            let mut passed = Vec::new();
+            let mut at = *t;
+            let top = loop {
+                if let Some(top) = over.get(&at) {
+                    break *top;
+                }
+                passed.push(at);
+                at = self.parents.get(&at).copied().unwrap_or(root);
+                if at == root || self.quotas.contains_key(&at) || also.contains(&at) {
+                    break at;
+                }
+            };
+            over.extend(passed.into_iter().map(|p| (p, top)));
+            *sums.entry(top).or_insert(0) += 1 + self.quotas.get(t).copied().unwrap_or(0);
+        }
+        sums
     }
 
     pub fn get(&self, t: Id) -> Option<Budget> {
@@ -167,7 +201,8 @@ impl Ledger {
             return Ok(());
         }
         let rd = |e| format!("the store's read failed: {e:?}");
-        let wb = budget_field(c)?;
+        let (wb, tq) = (budget_field(c)?, quota_field(c)?);
+        let mut requoted: HashSet<Id> = HashSet::new();
         // Every row change after the last index folded, by index. A page that ends inside an
         // entry is read again from that entry.
         let mut rows: BTreeMap<u64, Vec<Change>> = BTreeMap::new();
@@ -221,8 +256,12 @@ impl Ledger {
                     }
                     Op::Retire | Op::Tombstone => {
                         self.live.remove(&ch.id);
+                        requoted.insert(ch.id);
                     }
                     Op::Update => {}
+                }
+                if tq.is_some_and(|f| ch.fields.contains(&f)) {
+                    requoted.insert(ch.id);
                 }
                 let budget_set = wb.is_some_and(|f| ch.fields.contains(&f));
                 let put = match ch.op {
@@ -243,6 +282,15 @@ impl Ledger {
                 };
                 self.budget(ch.id, b, run, inserted);
             }
+        }
+        // A quota counts as it is now, so only its newest value is read.
+        for id in requoted {
+            let row = c.get(id)?.filter(|r| r.state == State::Live && r.id != c.root);
+            let raw = row.as_ref().and_then(|r| r.fields.get(&tq?));
+            match raw.map(decode) {
+                Some(Ok(Value::Int(q))) if q > 0 => self.quotas.insert(id, q),
+                Some(_) | None => self.quotas.remove(&id),
+            };
         }
         self.folded = to;
         Ok(())

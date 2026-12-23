@@ -1,13 +1,16 @@
 //! Readers: four read-only connections for the system and four for tenants. A reader holds one
 //! read transaction at one read point and answers every call as of that point's index, by
-//! range tests on `history` and `ref_history`. A reader ends, and every later call returns
+//! range tests on `history` and `ref_history`. At the newest index, which is where every turn
+//! reads, a list and the references come from the current rows alone, so what they cost does not
+//! grow with revisions long replaced. A page starts at its position by an index search, never by
+//! reading the pages before it. A reader ends, and every later call returns
 //! `Expired`, when its budget is found spent at a call; when the write-ahead log has passed its
 //! bound with readers open (`HOLDS_END`), so a reader that holds still cannot hold the log for
 //! ever; and at the member's clean stop. A wait for a connection fails after 1.5 s.
 
 use crate::start::{Wal, WalView};
 use crate::{
-    class_of, decode_changed, decode_fields, obligation_of, op_of, state_of, verdict_of,
+    class_of, decode_changed, decode_fields, obligation_code, obligation_of, op_of, resolved_to, state_of, verdict_of,
 };
 use ng_model::{
     Body, Budget, Caller, Change, EntryRow, FieldId, Hash, Id, Index, Page, Paged, Point, Ref,
@@ -202,6 +205,7 @@ fn begin(conn: Connection, pool: Arc<Pool>, at: Option<u64>, budget: Duration) -
         held: Arc::new(Held { conn: Mutex::new(Some(conn)), interrupt, pool }),
         point: Point { index: Index(0), change: Index(0), time: 0, running: 0, cluster_version: 0 },
         at: 0,
+        newest: false,
         deadline: Instant::now() + budget,
     };
     // An error drops the reader, which gives its connection back.
@@ -219,10 +223,12 @@ fn begin(conn: Connection, pool: Arc<Pool>, at: Option<u64>, budget: Duration) -
         (None, a) => {
             let a = a.unwrap_or(0);
             reader.at = a as i64;
+            reader.newest = true;
             reader.point = Point { index: Index(a), change: Index(change as u64), time, running, cluster_version };
         }
         (Some(at), Some(a)) if at <= a => {
             reader.at = at as i64;
+            reader.newest = at == a;
             reader.point = if at == a {
                 Point { index: Index(a), change: Index(change as u64), time, running, cluster_version }
             } else {
@@ -251,6 +257,9 @@ pub struct SqlReader {
     held: Arc<Held>,
     point: Point,
     at: i64,
+    /// Whether `at` is the newest applied index of the transaction, where the current rows are
+    /// the store as of it.
+    newest: bool,
     deadline: Instant,
 }
 
@@ -277,6 +286,9 @@ fn opt_id_of(v: Option<Vec<u8>>) -> rusqlite::Result<Option<Id>> {
 }
 
 const ROW_COLS: &str = "id, tenant, kind, kind_rev, class, state, name, rev, written_at, writer, target, fields";
+
+/// The same of a current row, in `objects`.
+const CURRENT_COLS: &str = "id, tenant, kind, kind_rev, class, state, name, rev, idx, writer, target, fields";
 
 fn row_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     let fields: Vec<u8> = r.get(11)?;
@@ -339,6 +351,52 @@ fn split_name_key(k: &[u8]) -> Result<(String, Vec<u8>), ReadError> {
     }
     let (n, id) = k.split_at(k.len() - 16);
     Ok((String::from_utf8(n.to_vec()).map_err(|e| ReadError::Engine(e.to_string()))?, id.to_vec()))
+}
+
+/// A page of the objects of a kind in a tenant (`Reader::list`).
+fn list_sql(newest: bool) -> String {
+    let (cols, table, held) = if newest {
+        (CURRENT_COLS, "objects", "idx <= ?3")
+    } else {
+        (ROW_COLS, "history", "state IN (0, 1) AND written_at <= ?3 AND replaced_at > ?3")
+    };
+    format!(
+        "SELECT {cols} FROM {table} WHERE tenant = ?1 AND kind = ?2 AND (name, id) > (?4, ?5) AND {held}
+         ORDER BY name, id LIMIT ?6"
+    )
+}
+
+/// The table a reader's references are in, and which of its rows it holds.
+fn refs_table(newest: bool) -> (&'static str, &'static str) {
+    if newest { ("refs", "since <= ?2") } else { ("ref_history", "since <= ?2 AND until > ?2") }
+}
+
+const REF_ORDER: &str = "obligation, holder, field, pos";
+
+/// A page of the references written with an object as their target.
+fn refs_to_sql(newest: bool) -> String {
+    let (table, held) = refs_table(newest);
+    format!(
+        "SELECT {REF_COLS} FROM {table} WHERE target = ?1 AND {held} AND ({REF_ORDER}) > (?3, ?4, ?5, ?6)
+         ORDER BY {REF_ORDER} LIMIT ?7"
+    )
+}
+
+/// A page of those written while they waited for its name, which its insert resolved.
+fn refs_resolved_sql(newest: bool) -> String {
+    let (table, held) = refs_table(newest);
+    format!(
+        "SELECT {REF_COLS} FROM {table} WHERE target IS NULL AND tenant = ?1 AND kind = ?8 AND name = ?9
+         AND since > ?10 AND since <= ?11 AND {held} AND ({REF_ORDER}) > (?3, ?4, ?5, ?6)
+         ORDER BY {REF_ORDER} LIMIT ?7"
+    )
+}
+
+/// A referrer's page position: its obligation, holder, field and position.
+type RefKey = (i64, Vec<u8>, u32, u32);
+
+fn ref_key(r: &RefRow) -> RefKey {
+    (obligation_code(r.r.obligation), r.from.0.to_vec(), r.field.0, r.r.pos)
 }
 
 /// The live object of a name (`Reader::find`).
@@ -413,32 +471,18 @@ impl Reader for SqlReader {
 
     fn list(&self, tenant: Id, kind: Id, page: Page) -> Result<Paged<Row>, ReadError> {
         let lim = limit(&page);
-        let (an, aid) = match &page.after {
-            Some(k) => {
-                let (n, id) = split_name_key(k)?;
-                (Some(n), Some(id))
-            }
-            None => (None, None),
-        };
-        let sql = format!(
-            "SELECT {ROW_COLS} FROM history WHERE tenant = ?1 AND kind = ?2 AND state IN (0, 1)
-             AND written_at <= ?3 AND replaced_at > ?3 AND (?4 IS NULL OR (name, id) > (?4, ?5))
-             ORDER BY name, id LIMIT ?6"
-        );
-        let items = self.rows(&sql, params![&tenant.0[..], &kind.0[..], self.at, an, aid, lim])?;
+        let (an, aid) = page.after.as_deref().map_or_else(|| Ok(Default::default()), split_name_key)?;
+        let items = self.rows(&list_sql(self.newest), params![&tenant.0[..], &kind.0[..], self.at, an, aid, lim])?;
         Ok(paged(items, lim, |r| name_key(&r.name, &r.id)))
     }
 
     fn history(&self, id: Id, page: Page) -> Result<Paged<Row>, ReadError> {
         let lim = limit(&page);
-        let before: Option<i64> = match &page.after {
-            Some(k) => Some(u64::from_le_bytes(k.as_slice().try_into().map_err(|_| ReadError::Engine("a page position".into()))?) as i64),
-            None => None,
+        let before: i64 = match &page.after {
+            Some(k) => u64::from_le_bytes(k.as_slice().try_into().map_err(|_| ReadError::Engine("a page position".into()))?) as i64,
+            None => i64::MAX,
         };
-        let sql = format!(
-            "SELECT {ROW_COLS} FROM history WHERE id = ?1 AND written_at <= ?2 AND (?3 IS NULL OR rev < ?3)
-             ORDER BY rev DESC LIMIT ?4"
-        );
+        let sql = format!("SELECT {ROW_COLS} FROM history WHERE id = ?1 AND written_at <= ?2 AND rev < ?3 ORDER BY rev DESC LIMIT ?4");
         let items = self.rows(&sql, params![&id.0[..], self.at, before, lim])?;
         Ok(paged(items, lim, |r| r.rev.to_le_bytes().to_vec()))
     }
@@ -447,47 +491,68 @@ impl Reader for SqlReader {
         let lim = limit(&page);
         let sql = format!(
             "SELECT {ROW_COLS} FROM history WHERE target = ?1 AND class = 1 AND written_at <= ?2 AND replaced_at > ?2
-             AND (?3 IS NULL OR id > ?3) ORDER BY id LIMIT ?4"
+             AND id > ?3 ORDER BY id LIMIT ?4"
         );
-        let items = self.rows(&sql, params![&target.0[..], self.at, page.after, lim])?;
+        let items = self.rows(&sql, params![&target.0[..], self.at, page.after.unwrap_or_default(), lim])?;
         Ok(paged(items, lim, |r| r.id.0.to_vec()))
     }
 
     fn refs_from(&self, from: Id) -> Result<Vec<RefRow>, ReadError> {
-        let sql = format!("SELECT {REF_COLS} FROM ref_history WHERE holder = ?1 AND since <= ?2 AND until > ?2 ORDER BY field, pos");
-        self.refs(&sql, params![&from.0[..], self.at])
+        let (table, held) = refs_table(self.newest);
+        let sql = format!("SELECT {REF_COLS} FROM {table} WHERE holder = ?1 AND {held} ORDER BY field, pos");
+        let mut refs = self.refs(&sql, params![&from.0[..], self.at])?;
+        self.with(|c| {
+            let mut q = c
+                .prepare_cached(
+                    "SELECT target, idx FROM resolved WHERE tenant = ?1 AND kind = ?2 AND name = ?3 AND idx >= ?4 AND idx <= ?5
+                     ORDER BY idx LIMIT 1",
+                )
+                .map_err(engine)?;
+            // One that was written waiting has the first object that took its name since.
+            for r in refs.iter_mut().filter(|r| r.r.target.is_none()) {
+                let found = q
+                    .query_row(params![&r.r.tenant.0[..], &r.r.kind.0[..], r.r.name, r.since.0 as i64, self.at], |x| {
+                        Ok((id_of(x.get(0)?)?, x.get::<_, i64>(1)?))
+                    })
+                    .optional()
+                    .map_err(engine)?;
+                if let Some((target, idx)) = found {
+                    (r.r.target, r.since) = (Some(target), Index(idx as u64));
+                }
+            }
+            Ok(())
+        })?;
+        Ok(refs)
     }
 
+    /// Those written with the object as their target, and those that waited for its name.
     fn refs_to(&self, target: Id, page: Page) -> Result<Paged<RefRow>, ReadError> {
         let lim = limit(&page);
-        let (h, f, p) = match &page.after {
-            Some(k) if k.len() == 24 => (
-                Some(k[0..16].to_vec()),
-                Some(u32::from_le_bytes([k[16], k[17], k[18], k[19]])),
-                Some(u32::from_le_bytes([k[20], k[21], k[22], k[23]])),
-            ),
+        let (o, h, f, p): RefKey = match page.after.as_deref() {
+            Some([o, h @ .., f0, f1, f2, f3, p0, p1, p2, p3]) if h.len() == 16 => {
+                (i64::from(*o), h.to_vec(), u32::from_le_bytes([*f0, *f1, *f2, *f3]), u32::from_le_bytes([*p0, *p1, *p2, *p3]))
+            }
             Some(_) => return Err(ReadError::Engine("a page position of the wrong length".into())),
-            None => (None, None, None),
+            None => (-1, Vec::new(), 0, 0),
         };
-        let sql = format!(
-            "SELECT {REF_COLS} FROM ref_history WHERE target = ?1 AND since <= ?2 AND until > ?2
-             AND (?3 IS NULL OR (holder, field, pos) > (?3, ?4, ?5)) ORDER BY holder, field, pos LIMIT ?6"
-        );
-        let items = self.refs(&sql, params![&target.0[..], self.at, h, f, p, lim])?;
+        let mut items = self.refs(&refs_to_sql(self.newest), params![&target.0[..], self.at, o, h, f, p, lim])?;
+        let by = self.with(|c| resolved_to(c, &target).map_err(engine))?.filter(|r| r.idx <= self.at);
+        if let Some(r) = by {
+            let waited = self.refs(&refs_resolved_sql(self.newest), params![r.tenant, self.at, o, h, f, p, lim, r.kind, r.name, r.after, r.idx])?;
+            items.extend(waited.into_iter().map(|mut w| {
+                (w.r.target, w.since) = (Some(target), Index(r.idx as u64));
+                w
+            }));
+            items.sort_by_key(ref_key);
+            items.truncate(lim as usize);
+        }
         Ok(paged(items, lim, |r| {
-            let mut k = r.from.0.to_vec();
-            k.extend_from_slice(&r.field.0.to_le_bytes());
-            k.extend_from_slice(&r.r.pos.to_le_bytes());
-            k
+            let (o, mut h, f, p) = ref_key(r);
+            h.insert(0, o as u8);
+            h.extend_from_slice(&f.to_le_bytes());
+            h.extend_from_slice(&p.to_le_bytes());
+            h
         }))
-    }
-
-    fn refs_waiting(&self, tenant: Id, kind: Id, name: &str) -> Result<Vec<RefRow>, ReadError> {
-        let sql = format!(
-            "SELECT {REF_COLS} FROM ref_history WHERE target IS NULL AND tenant = ?1 AND kind = ?2 AND name = ?3
-             AND since <= ?4 AND until > ?4 ORDER BY holder, field, pos"
-        );
-        self.refs(&sql, params![&tenant.0[..], &kind.0[..], name, self.at])
     }
 
     fn request(&self, actor: Id, id: Id) -> Result<Option<RequestRow>, ReadError> {
@@ -636,6 +701,21 @@ fn digest_at(c: &Connection, at: i64) -> Result<Hash, ReadError> {
             h.update(r.get::<_, i64>(8).map_err(engine)?.to_le_bytes());
         }
     }
+    h.update(b"resolved");
+    {
+        let mut q = c
+            .prepare("SELECT tenant, kind, name, idx, after, target FROM resolved WHERE idx <= ?1 ORDER BY tenant, kind, name, idx")
+            .map_err(engine)?;
+        let mut rows = q.query([at]).map_err(engine)?;
+        while let Some(r) = rows.next().map_err(engine)? {
+            put(&mut h, &r.get::<_, Vec<u8>>(0).map_err(engine)?);
+            put(&mut h, &r.get::<_, Vec<u8>>(1).map_err(engine)?);
+            put(&mut h, r.get::<_, String>(2).map_err(engine)?.as_bytes());
+            h.update(r.get::<_, i64>(3).map_err(engine)?.to_le_bytes());
+            h.update(r.get::<_, i64>(4).map_err(engine)?.to_le_bytes());
+            put(&mut h, &r.get::<_, Vec<u8>>(5).map_err(engine)?);
+        }
+    }
     h.update(b"requests");
     {
         let mut q = c
@@ -657,24 +737,34 @@ fn digest_at(c: &Connection, at: i64) -> Result<Hash, ReadError> {
 mod tests {
     use super::*;
 
-    /// `find` runs for every name a request gives. Its search is by the index of live rows, on
-    /// the name and on `replaced_at`, so an object's old revisions are not read.
+    /// How SQLite runs each search a turn makes. `find` runs for every name a request gives: by
+    /// the index of live rows, on the name and on `replaced_at`, so an object's old revisions are
+    /// not read. A page of a kind's objects or of an object's referrers starts at its position in
+    /// an index that has its order, so it reads that page and no other, and sorts nothing. What an
+    /// insert resolves, and whether a tombstone is held, is found the same way.
     #[test]
-    fn find_uses_the_index_of_live_names() {
+    fn a_turns_searches_use_an_index() {
         let dir = std::env::temp_dir().join(format!("ng-sqlstate-plan-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let db = crate::Db::open(&dir.join("state.db"), [8; 16]).unwrap();
         let c = open_ro(&dir.join("state.db")).unwrap();
-        let id = [0u8; 16];
-        let plan: Vec<String> = c
-            .prepare(&format!("EXPLAIN QUERY PLAN {}", find_sql()))
-            .unwrap()
-            .query_map(params![&id[..], &id[..], "a", 1], |r| r.get(3))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        assert_eq!(plan, ["SEARCH history USING INDEX history_by_name_live (tenant=? AND kind=? AND name=? AND replaced_at>?)"]);
+        let plan = |sql: &str| -> Vec<String> {
+            let mut q = c.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let nulls = vec![rusqlite::types::Null; q.parameter_count()];
+            q.query_map(rusqlite::params_from_iter(nulls), |r| r.get(3)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+        };
+        assert_eq!(plan(&find_sql()), ["SEARCH history USING INDEX history_by_name_live (tenant=? AND kind=? AND name=? AND replaced_at>?)"]);
+        assert_eq!(plan(&list_sql(true)), ["SEARCH objects USING INDEX objects_by_name (tenant=? AND kind=? AND (name,id)>(?,?))"]);
+        assert_eq!(plan(&refs_to_sql(true)), ["SEARCH refs USING INDEX refs_by_target (target=? AND (obligation,holder,field,pos)>(?,?,?,?))"]);
+        assert_eq!(
+            plan(&refs_resolved_sql(true)),
+            ["SEARCH refs USING INDEX refs_waiting (tenant=? AND kind=? AND name=? AND (obligation,holder,field,pos)>(?,?,?,?))"]
+        );
+        assert_eq!(plan(crate::HELD), ["SEARCH refs USING COVERING INDEX refs_by_target (target=? AND obligation=?)"]);
+        assert_eq!(plan(crate::HELD_BY_NAME), ["SEARCH refs USING INDEX refs_waiting (tenant=? AND kind=? AND name=? AND obligation=?)"]);
+        let resolve = plan(crate::RESOLVE);
+        assert!(!resolve.iter().any(|l| l.starts_with("SCAN") && !l.contains("CONSTANT ROW")), "{resolve:?}");
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -108,7 +108,7 @@ pub(crate) fn bootstrap(seed: &Seed, ms: i64) -> Result<Proposal, String> {
 }
 
 fn entry(base: Option<ng_model::Index>, root: Id, release: Id, body: Body, rows: Vec<RowOp>) -> Proposal {
-    Proposal { base, generation: Gen(1), tenant: root, actor: release, body, request: None, rows, refs: Vec::new(), resolves: Vec::new() }
+    Proposal { base, generation: Gen(1), tenant: root, actor: release, body, request: None, rows, refs: Vec::new() }
 }
 
 /// What a release has to write in the store at a read point, or every reason it may not serve

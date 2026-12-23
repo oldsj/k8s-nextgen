@@ -136,7 +136,6 @@ type proposal struct {
 	Request    *request             `json:"request"`
 	Rows       []rowOp              `json:"rows"`
 	Refs       []struct{}           `json:"refs"`
-	Resolves   []struct{}           `json:"resolves"`
 }
 
 type committed struct {
@@ -184,7 +183,6 @@ func (l *load) attempt(url string, reqID, content, obj []byte) (c committed, ok 
 			Writer: h(l.actor), Set: map[string]string{"1": h(value)}, Old: map[string]string{},
 		}},
 		Refs:     []struct{}{},
-		Resolves: []struct{}{},
 	}
 	body, err := json.Marshal(p)
 	if err != nil {

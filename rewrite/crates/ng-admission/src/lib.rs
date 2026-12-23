@@ -28,6 +28,7 @@ mod release;
 mod shapes;
 
 pub use decide::{Decision, DecisionRow, Refused};
+use enrol::tombstone;
 use eval::{Changeset, Evaluation, Ids, Who};
 use ledger::{Ledger, Seen, always_admitted, budget_field};
 use ng_authz::{Actor, Auth, Catalog, Reads, Reply, Sight, hidden, id_text, ix, parse_id, refusal};
@@ -443,9 +444,7 @@ impl Admission {
         };
         let _turn = self.inner.turn.lock().await;
         // The token again, inside the turn: one removed while its request waited writes nothing.
-        if !self.inner.auth.still(who) {
-            return unknown_token();
-        }
+        let Some(who) = self.inner.auth.again(who) else { return unknown_token() };
         for _ in 0..TRIES {
             let r = match self.inner.engine.latest().await {
                 Ok(r) => r,
@@ -453,7 +452,7 @@ impl Admission {
             };
             let (ms, run) = self.inner.engine.now();
             let step = tokio::task::block_in_place(|| {
-                let at = Turn { mode, input: &input, secret: secret.as_ref(), actor: who, seed: &self.inner.seed, ms, run, requests: &self.inner.requests };
+                let at = Turn { mode, input: &input, secret: secret.as_ref(), actor: &who, auth: &self.inner.auth, seed: &self.inner.seed, ms, run, requests: &self.inner.requests };
                 evaluate_turn(&at, &*r, &self.inner.ledger)
             });
             // The read point is let go before the commit, which the store tests by `base`. A
@@ -502,6 +501,7 @@ struct Turn<'t> {
     input: &'t Input,
     secret: Option<&'t SecretSet>,
     actor: &'t Actor,
+    auth: &'t Auth,
     seed: &'t Seed,
     ms: i64,
     run: i64,
@@ -606,15 +606,16 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
         request = Some((id, want));
     }
 
-    // An approval stands for its changeset: evaluated again now, it must make the same diff,
-    // and one made for a named person is applied by that person only.
+    // An approval stands for its changeset: evaluated again now, it must make the same diff. One
+    // made for a named person is applied by that person only, and each is applied once: the entry
+    // that applies it retires it.
     let mut approved = None;
     let cs_json = match (&input.approval, &input.changeset, mode, t.secret) {
         (_, _, _, Some(s)) => secret_changeset(&c, tenant, s)?,
         (Some(a), None, Mode::Apply, None) => {
             let ap = parse_id(a).map(|id| c.get(id)).transpose()?.flatten();
             let apk = c.kind_row(c.root, "approval")?.ok_or("there is no approval kind")?;
-            let ap = ap.filter(|row| row.kind == apk.id && row.tenant == tenant && row.state == State::Live);
+            let ap = ap.filter(|row| row.kind == apk.id && row.tenant == tenant);
             let Some(ap) = ap else {
                 return Ok(Step::Answer(one_refusal("P0703", "", format!("there is no approval {a} in this tenant"))));
             };
@@ -634,7 +635,20 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
                 let whom = named.map_or("the person who made it".into(), |n| format!("{n} as enrolled when it was made"));
                 return Ok(Step::Answer(one_refusal("P0704", &id_text(ap.id), format!("the approval is for {whom}, and only they may apply it"))));
             }
-            approved = Some(diff);
+            // It counts only while whoever gave it, a person or their agent, may still approve
+            // here (ADR 0022). It is theirs to apply, so they are told, and not who gave it.
+            let agent = match text_of(&def, &ap, "agent_id").filter(|a| !a.is_empty()) {
+                Some(a) => Some(parse_id(&a).ok_or("an approval's agent is not an identity")?),
+                None => None,
+            };
+            if !ng_authz::may_approve(&c, t.auth, ap.writer, agent, tenant)? {
+                let msg = format!("the approval {} does not count: who gave it no longer holds a role that allows approve in this tenant", id_text(ap.id));
+                return Ok(Step::Answer(refusal(403, "A0101", &msg)));
+            }
+            if ap.state != State::Live {
+                return Ok(Step::Answer(one_refusal("P0702", "", format!("the approval {} was applied, and an approval is applied once", id_text(ap.id)))));
+            }
+            approved = Some((diff, ap));
             serde_json::from_str::<Json>(&input_text).map_err(|e| format!("an approval's input: {e}"))?
         }
         (None, Some(cs), Mode::Apply | Mode::Plan | Mode::Approve, None) => cs.clone(),
@@ -665,8 +679,8 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
     if !ev.rejections.is_empty() {
         return Ok(Step::Answer(refused(&ev.rejections)));
     }
-    if let Some(want) = approved
-        && want != diff_hash
+    if let Some((want, _)) = &approved
+        && *want != diff_hash
     {
         return Ok(Step::Answer(one_refusal("P0702", "", "the changeset no longer makes the diff that was approved".into())));
     }
@@ -684,7 +698,7 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
         let wb = budget_field(&c)?;
         let keys: Vec<Vec<ng_model::FieldId>> = ev.rows.iter().map(|r| r.set.keys().copied().collect()).collect();
         let seen: Vec<Seen<'_>> = ev.rows.iter().zip(&keys).map(|(r, k)| Seen { op: r.op, id: r.id, kind: r.kind, fields: k }).collect();
-        let always = mode == Mode::Apply && ev.refs.is_empty() && ev.resolves.is_empty() && always_admitted(tenant, c.tenant_kind, wb, &seen);
+        let always = mode == Mode::Apply && ev.refs.is_empty() && always_admitted(tenant, c.tenant_kind, wb, &seen);
         // The tenant whose budget is spent is named only to an actor that may read it.
         if always && b.allowance.at(t.run) <= 0 {
             let msg = sight.tell(
@@ -717,6 +731,8 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
                     ("diff", Value::Str(diff_hash.clone())),
                     ("proposer", Value::Str(id_text(writer))),
                     ("for", Value::Str(input.for_person.clone().unwrap_or_default())),
+                    ("agent", Value::Str(t.actor.agent().unwrap_or_default().to_owned())),
+                    ("agent_id", Value::Str(agent.map(id_text).unwrap_or_default())),
                 ],
             );
             let reply = warned(json!({"approval": id_text(id), "diff_hash": diff_hash}), &ev.warnings);
@@ -744,7 +760,6 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
                 request: with_request(&reply),
                 rows: vec![row],
                 refs: Vec::new(),
-                resolves: Vec::new(),
             };
             Ok(Step::Commit { proposal: Box::new(proposal), reply })
         }
@@ -758,6 +773,8 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
                 m.insert("rewritten".into(), json!(ev.rewritten));
             }
             let reply = warned(Json::Object(m), &ev.warnings);
+            let mut rows = ev.rows;
+            rows.extend(approved.map(|(_, ap)| tombstone(&ap, ap.writer)));
             let proposal = Proposal {
                 base: Some(point.change),
                 generation: Gen(1),
@@ -765,9 +782,8 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
                 actor: writer,
                 body: Body::Changeset { id: cs_id, agent, diff: ev.diff, changes: ev.changes },
                 request: with_request(&reply),
-                rows: ev.rows,
+                rows,
                 refs: ev.refs,
-                resolves: ev.resolves,
             };
             Ok(Step::Commit { proposal: Box::new(proposal), reply })
         }

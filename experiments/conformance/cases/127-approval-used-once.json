@@ -1,0 +1,16 @@
+{
+  "case": "approval-used-once",
+  "invariant": "An approval is applied once: after the object it made is deleted, its changeset would make the approved diff again, and it is refused (P0702) and nothing is written.",
+  "tags": ["core", "adr"],
+  "follows": "ADR 0027: 'An approval is applied once.'",
+  "known_failure": "the first build applies the approval again and makes the object again",
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/approve", "save": "ap", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "approval": "$ap.approval"}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "delete", "kind": "workload", "name": "api"}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "approval": "$ap.approval"}},
+  "after": [
+    {"method": "POST", "path": "/v1/apply", "outcome": "accepted", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "expect": {"outcome": "refused", "status": 409, "codes": ["P0702"], "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "api", "exists": false}], "indexes": [{"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}]}
+}

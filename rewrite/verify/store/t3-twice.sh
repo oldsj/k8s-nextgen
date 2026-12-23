@@ -13,7 +13,7 @@ TRIED=""; FIRST=""; FIRSTIDX=""
 send() { # sends RID with a new object; prints the answer
     local obj diff body ans; obj=$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n'); diff=$(printf '%s' "$obj" | xxd -r -p | sha256sum | cut -d' ' -f1)
     TRIED="${TRIED:+$TRIED,}$obj"
-    body='{"base":null,"generation":1,"tenant":"'$TENANT'","actor":"'$ACTOR'","body":{"Changeset":{"id":"'$obj'","agent":null,"diff":"'$diff'","changes":1}},"request":{"actor":"'$ACTOR'","id":"'$RID'","content":"'$CONTENT'","reply":"'$obj'"},"rows":[{"op":"Insert","id":"'$obj'","tenant":"'$TENANT'","kind":"'$KIND'","kind_rev":1,"class":"Declared","name":"o-'$obj'","rev":1,"prev":0,"writer":"'$ACTOR'","target":null,"set":{"1":"'$obj$obj$obj$obj'"},"old":{}}],"refs":[],"resolves":[]}'
+    body='{"base":null,"generation":1,"tenant":"'$TENANT'","actor":"'$ACTOR'","body":{"Changeset":{"id":"'$obj'","agent":null,"diff":"'$diff'","changes":1}},"request":{"actor":"'$ACTOR'","id":"'$RID'","content":"'$CONTENT'","reply":"'$obj'"},"rows":[{"op":"Insert","id":"'$obj'","tenant":"'$TENANT'","kind":"'$KIND'","kind_rev":1,"class":"Declared","name":"o-'$obj'","rev":1,"prev":0,"writer":"'$ACTOR'","target":null,"set":{"1":"'$obj$obj$obj$obj'"},"old":{}}],"refs":[]}'
     ans=$(curl -s -m 20 -X POST -H 'content-type: application/json' -d "$body" "$URL/commit")
     [ -z "$FIRST" ] && { FIRST=$obj; FIRSTIDX=$(printf '%s' "$ans" | grep -o '"index":[0-9]*' | cut -d: -f2); }
     echo "  send $1: $ans $(printf '%s' "$ans" | grep -q "\"reply\":\"$FIRST\"" && echo "(names the first object)" || echo "(DOES NOT NAME THE FIRST OBJECT $FIRST)")"

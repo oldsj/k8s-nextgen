@@ -24,18 +24,18 @@ Every case carries `tags`. `-tags` runs only the cases whose every tag is in the
 
 | Tag | Cases | Needs or covers |
 |-----|-------|-----------------|
-| core | 33 | the API and the root token alone; declared files and `cut_off` |
-| tenants | 34 | a token maker (`-token-cmd`); tokens scoped to a tenant |
-| writers | 10 | a token maker; a second actor, or an agent acting for a person |
+| core | 35 | the API and the root token alone; declared files and `cut_off` |
+| tenants | 38 | a token maker (`-token-cmd`); tokens scoped to a tenant |
+| writers | 15 | a token maker; a second actor, or an agent acting for a person |
 | kinds | 20 | kinds declared and changed at run time |
-| quota | 18 | memory quota, files quota, write budgets and usage |
+| quota | 19 | memory quota, files quota, quota of tenants, write budgets and usage |
 | history | 11 | as-of reads, history and diff |
 | plan | 12 | plan as an apply that writes nothing |
 | requests | 5 | request IDs |
 | secrets | 1 | a server that holds secrets (`run.sh` starts one with a key) |
-| adr | 11 | written to an ADR line the first build does not meet (`follows`, `known_failure`); left out of a run that lists the other tags |
+| adr | 17 | written to an ADR line the first build does not meet (`follows`, `known_failure`); left out of a run that lists the other tags |
 
-There are 121 cases; one with several tags counts under each. Every case that makes a token carries `tenants` or `writers`, so `-tags core,kinds,quota,history,plan,requests` runs the 71 cases that need no token maker and that the first build meets.
+There are 129 cases; one with several tags counts under each. Every case that makes a token carries `tenants` or `writers`, so `-tags core,kinds,quota,history,plan,requests` runs the 72 cases that need no token maker and that the first build meets.
 
 ## Tokens
 
@@ -67,7 +67,7 @@ A case is one JSON object. Unknown keys are refused, so a typo fails to load rat
 ```
 
 - **`tags`**: required, at least one (above).
-- **`follows`** and **`known_failure`**: given together, for a case written to an ADR line that the first build does not meet. `follows` names the line; `known_failure` says what the first build does. The case still counts as failed, and its failure prints both. Eleven cases carry them now: 86, 108 to 116 and 118.
+- **`follows`** and **`known_failure`**: given together, for a case written to an ADR line that the first build does not meet. `follows` names the line; `known_failure` says what the first build does. The case still counts as failed, and its failure prints both. Seventeen cases carry them now: 86, 108 to 116, 118 and 123 to 128.
 - **`tenants`**: names of fresh tenants. The runner makes each under the root before the setup, with one apply of a `tenant` object. In the file, `{t:a}` stands for tenant `a`'s path and `{run}` for a token unique to this case in this run (for names in the root tenant, and for persons). Each tenant's creation reply is saved as `tenant_a`.
 - **A step** is one HTTP request: `method`, `path`, `query` (a map), `body` (any JSON). `save` keeps the reply's JSON under a name. `as` sends it with a token the case made; without it the root token is used. A setup or after step must be accepted unless its `outcome` says `refused` or `any`; `status` and `codes`, when given, must match too.
 - **Steps that send no request**, each alone in its step: `token` (`{name, person, tenant, role, expires, agent}`, default expiry 1h; with `agent`, the token is that agent's acting for the person) makes a token; `remove_token` (a name) removes one; `wait_ms` waits, for an expiry.
@@ -287,21 +287,43 @@ What the platform in `rewrite/` decides beyond the first build. The first build 
 | 117 declarations-and-sign-ins-not-written | A person's put of a `controller` is refused P0803 and of a `sign_in` P0408. |
 | 118 command-and-environment-bounded | A workload's `command` and `env` take at most 256 KiB together as JSON; one byte past is refused P0111. |
 
-### Found by the independent pass over the core: cases 119 to 121 (ADR 0004, ADR 0022, ADR 0027)
+### Found by the independent pass over the core: cases 119 to 122 (ADR 0004, ADR 0022, ADR 0027)
 
-The first build passes all three; the platform's core did not, and no case said so.
+The first build passes all four; the platform's core did not, and no case said so.
 
 | Case | Invariant |
 |------|-----------|
 | 119 tenants-nest-64-deep | A tenant 64 levels below the root is made, one 65 below is refused P0208, and a memory quota at the top counts a workload at the bottom (Q0201). |
 | 120 approval-not-inherited | An approval made for a person who is then removed is refused to another added under the same name (P0704). |
 | 121 approval-that-names-nobody | An approval that names nobody is its approver's: another admin is refused it (P0704). |
+| 122 approver-who-lost-the-role | What an agent approved is refused (A0101) once the agent's token is removed, though its person is still an admin; what the person approved commits until the person's is removed too. |
+
+### An agent and its person, the quota of tenants, and an approval's use: cases 123 to 128 (ADR 0022, ADR 0027)
+
+Decided after the same pass. The first build fails them, and each says what it does instead (tag `adr`).
+
+| Case | Invariant |
+|------|-----------|
+| 123 agent-of-a-reader | The agent of a person who only reads in the tenant cannot write there (A0101), though its own line says admin; it reads. |
+| 124 agent-ends-with-its-person | Once the person's token is removed the agent writes nothing (A0101) and reads nothing (H0101), also when a person is added again under the same name. |
+| 125 agent-bounded-in-each-tenant | What bounds an agent is what its person holds in the tenant asked for, by any of their lines there; a line in another tenant gives nothing. |
+| 126 quota-of-tenants | A tenant with `tenants` holds that many below it, one with a quota of its own counted with that quota; one past is Q0204, and so is a quota below what is held. |
+| 127 approval-used-once | An approval applied, and its object deleted: applied again it is refused (P0702). |
+| 128 approval-names-agent-and-person | An approval an agent made has the person as its writer and holds the agent's name and identity. |
+
+### A user the node can read: case 129 (ADR 0013)
+
+The first build passes it; the platform accepted a name, which then cost the node its whole set.
+
+| Case | Invariant |
+|------|-----------|
+| 129 user-by-number | A workload's `user` that is not UID or UID:GID, such as `postgres`, is refused (P0104); numbers, and no user, are accepted. |
 
 A controller's decisions, a node's capacity and a release's finalize are not reached by a request. `ng-server`'s test `core` tests them (`rewrite/crates/ng-server/tests/core`).
 
 ### Against the ADRs
 
-Eleven cases are written against an ADR line the first build fails, and carry `follows`, `known_failure` and the tag `adr`, so a run that lists the other tags leaves them out. Cases 108 to 116 and 118 are in the table above. The first was:
+Seventeen cases are written against an ADR line the first build fails, and carry `follows`, `known_failure` and the tag `adr`, so a run that lists the other tags leaves them out. Cases 108 to 116, 118 and 123 to 128 are in the tables above. The first was:
 
 - **Case 86.** ADR 0002: "A source behind a migration is told, not overridden. The kind revision names the oldest shape it accepts. Input in an accepted older shape is converted forward through the stored migrations, with a warning". The first build names no oldest shape and refuses old-shape input (P0101, P0103). Case 111 checks the warning.
 
@@ -310,7 +332,7 @@ Every other case passes against the first build. Where the design is silent, a c
 - **Case 54.** A kind and an object of it in one changeset are refused; ADR 0001 and ADR 0002 do not say whether a changeset may use a kind it declares.
 - **Cases 37 and 38.** An expired token gets 403 and a removed one 401, both A0100. ADR 0022 names the code, not the status, so case 37 does not check the status.
 - **Case 49.** The reply to an approve gives an identity for each object it would insert, and the apply of the approval makes a different one. ADR 0027 does not say what the identities in an approve's reply are; the case reads the identity from the apply's reply.
-- **Cases 87 to 89.** ADR 0022 leaves open how delegation is granted and how it limits the agent. The first build gives an agent a token line of its own, with its own role and tenant, and the cases record that: an agent holds what its line grants, not all its person holds.
+- **Cases 87 to 89.** The first build gives an agent a token line of its own, with its own role and tenant, and the cases record that: an agent holds what its line grants, not all its person holds. ADR 0022 decides that its person bounds it too, which cases 123 to 125 check.
 - **Case 95.** Deleting a content in use also gives P0301 on the first build; the case checks only that P0409 is among the refusals.
 - **Case 103.** The first build's plan also carries its canonical form, which holds the bytes; the case checks the listed fields. How a plan words what it leaves out is not checked.
 - **Codes.** Every code a case checks is the first build's numbering. A rewrite keeps the codes or maps them in the runner.

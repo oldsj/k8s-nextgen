@@ -10,7 +10,7 @@
 
 use ng_model::{
     Body, Budget, Caller, Class, Committed, FieldId, Fields, Gen, Hash, Id, Index, Obligation, Op, Page, Proposal, Raw, Ref, RefSet,
-    Request, Resolve, RowOp, State, Verdict,
+    Request, RowOp, State, Verdict,
 };
 use ng_storeapi::{Reader, Store, StoreError};
 use std::collections::hash_map::RandomState;
@@ -28,6 +28,7 @@ pub const CHECKS: &[&str] = &[
     "entry-whole-or-nothing",
     "read-at-earlier-index",
     "reference-waits-then-resolves",
+    "a-name-resolves-for-each-object",
     "tombstone-of-depended-held",
     "entries-counts-and-changes",
     "digest-and-times",
@@ -46,10 +47,11 @@ pub async fn run_all<S: Store>(s: &S) -> Vec<(&'static str, Result<(), String>)>
         (CHECKS[6], entry_whole_or_nothing(s).await),
         (CHECKS[7], read_at_earlier_index(s).await),
         (CHECKS[8], reference_waits_then_resolves(s).await),
-        (CHECKS[9], tombstone_of_depended_held(s).await),
-        (CHECKS[10], entries_counts_and_changes(s).await),
-        (CHECKS[11], digest_and_times(s).await),
-        (CHECKS[12], finalize_moves_up_once(s).await),
+        (CHECKS[9], a_name_resolves_for_each_object(s).await),
+        (CHECKS[10], tombstone_of_depended_held(s).await),
+        (CHECKS[11], entries_counts_and_changes(s).await),
+        (CHECKS[12], digest_and_times(s).await),
+        (CHECKS[13], finalize_moves_up_once(s).await),
     ]
 }
 
@@ -120,7 +122,6 @@ impl Ctx {
             request: None,
             rows,
             refs: Vec::new(),
-            resolves: Vec::new(),
         }
     }
 
@@ -303,21 +304,81 @@ async fn reference_waits_then_resolves<S: Store>(s: &S) -> Result<(), String> {
     let one = commit(s, p).await?;
     ensure(one.verdict == Verdict::Applied, || format!("verdict {:?}", one.verdict))?;
     let r = latest(s).await?;
-    ensure(rd(r.refs_waiting(c.tenant, c.kind, "target"))?.iter().any(|w| w.from == x), || "the reference does not wait".into())?;
+    let waits = |refs: Vec<ng_model::RefRow>| refs.len() == 1 && refs[0].r.target.is_none();
+    ensure(waits(rd(r.refs_from(x))?), || "the reference does not wait".into())?;
     drop(r);
-    let b = base(s).await?;
-    let mut p = c.proposal(b, vec![c.insert(y, "target")]);
-    p.resolves = vec![Resolve { from: x, field: F1, pos: 0, target: y }];
-    let two = commit(s, p).await?;
+    // The insert alone resolves it: its entry says nothing of who waits.
+    let two = commit(s, c.proposal(base(s).await?, vec![c.insert(y, "target")])).await?;
     ensure(two.verdict == Verdict::Applied, || format!("verdict {:?}", two.verdict))?;
     let r = latest(s).await?;
     ensure(rd(r.refs_to(y, ALL))?.items.iter().any(|t| t.from == x), || "refs_to does not find the referrer".into())?;
-    ensure(rd(r.refs_waiting(c.tenant, c.kind, "target"))?.is_empty(), || "the resolved reference still waits".into())?;
+    let now = rd(r.refs_from(x))?;
+    ensure(now.len() == 1 && now[0].r.target == Some(y) && now[0].since == two.index, || format!("the reference reads {now:?}"))?;
     ensure(rd(r.get(x))?.is_some_and(|r| r.rev == 1), || "a resolve made a revision of the referrer".into())?;
     drop(r);
     let then = s.read_at(one.index, BUDGET).await.map_err(store_err)?;
-    let refs = rd(then.refs_from(x))?;
-    ensure(refs.len() == 1 && refs[0].r.target.is_none(), || "as of before, the reference does not read waiting".into())
+    ensure(waits(rd(then.refs_from(x))?), || "as of before, the reference does not read waiting".into())?;
+    ensure(rd(then.refs_to(y, ALL))?.items.is_empty(), || "as of before, the target has a referrer".into())
+}
+
+/// A name taken twice: what waited before the first object is that object's for good, and what
+/// waited after its name was free again is the second's. Each object's referrers are paged whole
+/// and once, those that waited and those written with it together, and all of them hold it.
+async fn a_name_resolves_for_each_object<S: Store>(s: &S) -> Result<(), String> {
+    let c = Ctx::new();
+    let (one, two) = (fresh(), fresh());
+    let mut referrers = Vec::new();
+    for (target, turn) in [(one, "one"), (two, "two")] {
+        let mut from = Vec::new();
+        for n in 0..6 {
+            // Three that wait, the object, then two written with it.
+            let done = if n == 3 {
+                commit(s, c.proposal(base(s).await?, vec![c.insert(target, "taken")])).await?
+            } else {
+                let id = fresh();
+                let mut p = c.proposal(base(s).await?, vec![c.insert(id, &format!("{turn}-{n}"))]);
+                p.refs = vec![RefSet { from: id, field: F1, refs: vec![c.dependency("taken", (n > 3).then_some(target))] }];
+                from.push(id);
+                commit(s, p).await?
+            };
+            ensure(done.verdict == Verdict::Applied, || format!("{turn}, write {n}: {:?}", done.verdict))?;
+        }
+        from.sort();
+        referrers.push((target, from));
+        if target == one {
+            // Its referrers keep it; its name is free.
+            commit_rows(s, &c, vec![c.op(Op::Retire, one, "taken", 2, &[])], Verdict::Applied).await?;
+        }
+    }
+    let r = latest(s).await?;
+    for (target, from) in &referrers {
+        let (mut found, mut after) = (Vec::new(), None);
+        loop {
+            let p = rd(r.refs_to(*target, Page { after: after.take(), limit: 2 }))?;
+            ensure(p.items.iter().all(|t| t.r.target == Some(*target)), || format!("{:?} names another object", p.items))?;
+            found.extend(p.items.iter().map(|t| t.from));
+            match p.next {
+                Some(n) => after = Some(n),
+                None => break,
+            }
+        }
+        ensure(found == *from, || format!("the referrers of {target:?} are {found:?}, not {from:?}"))?;
+    }
+    drop(r);
+    // The last to hold an object are those that waited for it.
+    let mut waited = Vec::new();
+    let mut with_it = Vec::new();
+    for id in &referrers[0].1 {
+        let row = rd(latest(s).await?.get(*id))?.ok_or("a referrer is gone")?;
+        let end = c.op(Op::Tombstone, *id, &row.name, 2, &[]);
+        if ["one-4", "one-5"].contains(&row.name.as_str()) { with_it.push(end) } else { waited.push(end) }
+    }
+    commit_rows(s, &c, with_it, Verdict::Applied).await?;
+    let end = c.op(Op::Tombstone, one, "taken", 3, &[]);
+    commit_rows(s, &c, vec![end.clone()], Verdict::FailedHeld).await?;
+    waited.push(end);
+    commit_rows(s, &c, waited, Verdict::Applied).await?;
+    Ok(())
 }
 
 async fn tombstone_of_depended_held<S: Store>(s: &S) -> Result<(), String> {

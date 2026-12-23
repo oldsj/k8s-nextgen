@@ -10,12 +10,13 @@
 //!   `lines` maps the line's key to that tenant's identity, and a token reaches only the tenant
 //!   its line is bound to (`ng-authz`). A line whose tenant is gone is dead, even when a new
 //!   tenant has its path: it gets no grant, and enrolment says so each time it runs.
-//! - An expired line keeps its actor and loses its grant; a person whose every line is gone is
-//!   retired, grants first. A person added again later is a new actor and inherits nothing.
-//! - A line with an agent makes two actors: its person's, the writer of what the agent writes,
-//!   and the agent's own, of type agent, named `agent-<identity>`, shown as "PERSON via AGENT",
-//!   with `for` holding the person's identity. The line's binding and grant are the agent's, so
-//!   an agent holds what its own line gives.
+//! - An expired line keeps its actor and loses its grant; a person whose every own line is gone
+//!   is retired, grants first. A person added again later is a new actor and inherits nothing.
+//! - A line with an agent makes an actor of its own, of type agent, named `agent-<identity>`,
+//!   shown as "PERSON via AGENT", with `for` holding the person's identity. The line's binding
+//!   and grant are the agent's; a request holds the lower of them and the person's own
+//!   (`ng-authz`). An agent ends with its person: its line gives nothing once the person has no
+//!   line of their own, also when one of the same name is added again, and enrolment says so.
 //!
 //! Retirements are written in one entry and the rest in the next, so a person removed and
 //! added again under one name is never two live actors of one name in one entry.
@@ -53,7 +54,8 @@ fn bound_to(lines: &BTreeMap<String, Value>, key: &str) -> Option<Id> {
     }
 }
 
-fn tombstone(row: &Row, release: Id) -> RowOp {
+/// The end of an object nothing refers to.
+pub(crate) fn tombstone(row: &Row, writer: Id) -> RowOp {
     RowOp {
         op: Op::Tombstone,
         id: row.id,
@@ -64,7 +66,7 @@ fn tombstone(row: &Row, release: Id) -> RowOp {
         name: row.name.clone(),
         rev: row.rev + 1,
         prev: row.rev,
-        writer: release,
+        writer,
         target: None,
         set: Fields::new(),
         old: Fields::new(),
@@ -86,23 +88,34 @@ pub(crate) fn next(c: &Catalog<'_>, lines: &[Line], ms: i64) -> Result<Next, Str
     let (adef, gdef) = (c.def(&ak)?, c.def(&gk)?);
     let release = c.find(c.root, ak.id, "release")?.ok_or("there is no release actor")?.id;
 
-    // Each actor the lines name: its name, what it shows, its type and whom it acts for.
+    let mut notes = Vec::new();
+    // The persons who have a line of their own, and each actor the lines name: its name, what it
+    // shows, its type and whom it acts for.
+    let persons: BTreeSet<Id> = lines.iter().filter(|l| l.agent.is_none()).map(|l| l.actor).collect();
     let mut wanted: BTreeMap<Id, (String, String, &'static str, Option<Id>)> = BTreeMap::new();
     for l in lines {
-        wanted.insert(l.actor, (l.person.clone(), l.person.clone(), "person", None));
-        if let Some(a) = &l.agent {
-            wanted.insert(a.actor, (format!("agent-{}", id_text(a.actor)), format!("{} via {}", l.person, a.name), "agent", Some(l.actor)));
-        }
+        match &l.agent {
+            None => wanted.insert(l.actor, (l.person.clone(), l.person.clone(), "person", None)),
+            Some(a) if persons.contains(&l.actor) => {
+                wanted.insert(a.actor, (format!("agent-{}", id_text(a.actor)), format!("{} via {}", l.person, a.name), "agent", Some(l.actor)))
+            }
+            Some(a) => {
+                notes.push(format!(
+                    "enrolment: the line of agent {} for {} on {} is dead: the person it acts for has no line of their own",
+                    a.name, l.person, l.tenant
+                ));
+                None
+            }
+        };
     }
     let actors: Vec<Row> =
         listed(c, c.root, ak.id)?.into_iter().filter(|a| matches!(text(&adef, a, "type").as_deref(), Some("person" | "agent"))).collect();
     let held: BTreeMap<Id, BTreeMap<String, Value>> = actors.iter().map(|a| (a.id, bindings(&adef, a))).collect();
     let mut waiting = false;
-    let mut notes = Vec::new();
     let mut desired: BTreeMap<String, (Id, Id, &'static str)> = BTreeMap::new();
     // Bindings to write: an actor's new line keys and the tenants they are bound to.
     let mut binds: BTreeMap<Id, BTreeMap<String, Value>> = BTreeMap::new();
-    for l in lines.iter().filter(|l| !l.expired) {
+    for l in lines.iter().filter(|l| !l.expired && persons.contains(&l.actor)) {
         let key = id_text(l.key);
         // The actor the line's role is granted to: its agent, if it has one.
         let grantee = l.agent.as_ref().map_or(l.actor, |a| a.actor);
@@ -149,7 +162,6 @@ pub(crate) fn next(c: &Catalog<'_>, lines: &[Line], ms: i64) -> Result<Next, Str
         request: None,
         rows,
         refs: Vec::new(),
-        resolves: Vec::new(),
     };
     if !rows.is_empty() {
         return Ok(Next { proposal: Some(entry(rows, &mut ids)), waiting, notes });

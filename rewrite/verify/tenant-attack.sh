@@ -18,7 +18,9 @@
 #   S. one request of at most 8 MiB that would come to gigabytes: sub-fields filled in every
 #      record of a list, a default in every object, a refusal that repeats a kind's values, a
 #      reference for every four bytes. ngd runs with 3 GiB of address space and must answer.
-#   T. what one tenant's requests cost the others: how long each held the turn (printed only).
+#   T. what one tenant's requests cost the others: 90,000 references that wait for one root name
+#      do not stop the root from making that object, nor hold the turn when it does; one more that
+#      waits does not make the root's approval stale. How long the rest held the turn is printed.
 set -u
 die() {
 	echo "tenant-attack.sh: $*" >&2
@@ -222,13 +224,26 @@ if PHASE == "cost":
     note(f"T a kind of {n} fields", f"{r[0]} in {t:.1f} s: {r[1][:120]!r}")
     dom = dict(domain="example.com", dns="rfc2136", dns_server="127.0.0.1:1", dns_key_name="k", credential="dns", directory="https://127.0.0.1:1/directory")
     setup(q, "root/atk", [kind("ptr", {"name": "d", "type": {"base": "list", "elem": {"base": "ref", "ref": "domain"}}})])
+    ap = J(call(ROOT, "POST", "/v1/approve", body={"tenant": "root", "changeset": {"changes": [put("domain", "early", **dom)]}}))["approval"]
+    setup(q, "root/atk", [put("ptr", "one", d=["early"])])
+    r = call(ROOT, "POST", "/v1/apply", body={"tenant": "root", "approval": ap})
+    check("T a tenant's waiting reference does not make the root's approval stale", r[0] == 200, f"{r[0]} {r[1][:160]!r}")
     made = 0
     for i in range(9):
         r, t = timed(lambda: apply(q, "root/atk", [put("ptr", f"p{i}", d=["wanted"] * 10000)]))
         if r[0] == 200: made += 10000
     note("T references to one root name that is not there", f"{made} made, the last {r[0]} in {t:.1f} s: {r[1][:120]!r}")
     r, t = timed(lambda: apply(ROOT, "root", [put("domain", "wanted", **dom)]))
-    note("T the root then makes that object", f"{r[0]} in {t:.1f} s: {r[1][:160]!r}")
+    check("T the root makes the object that 90,000 references wait for", made == 90000 and r[0] == 200 and t < 1,
+          f"{made} waited; {r[0]} in {t:.2f} s: {r[1][:160]!r}")
+    note("T making it took", f"{t * 1000:.0f} ms")
+    if r[0] == 200:
+        ref = lambda who: J(call(who, "GET", "/v1/object", {"tenant": "root/atk", "kind": "ptr", "name": "p8"}))["refs"][9999]
+        check("T they resolved: the root reads the last one's target", ref(ROOT).get("target") == J(r)["objects"][0]["id"], ref(ROOT))
+        check("T the tenant's own read withholds it still", ref(q).get("withheld") is True and "target" not in ref(q), ref(q))
+        r, t = timed(lambda: apply(ROOT, "root", [{"op": "delete", "kind": "domain", "name": "wanted"}]))
+        check("T its delete is refused P0301 for the first thousand", r[0] == 409 and b"P0301" in r[1] and t < 2, f"{r[0]} in {t:.2f} s: {r[1][:160]!r}")
+        note("T refusing its delete took", f"{t * 1000:.0f} ms")
     check("T ngd is there after", alive())
 
 print(f"__FAILED__ {len(failed)} " + ";".join(failed))

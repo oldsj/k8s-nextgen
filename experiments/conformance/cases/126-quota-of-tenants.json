@@ -1,0 +1,18 @@
+{
+  "case": "quota-of-tenants",
+  "invariant": "A tenant with a quota of tenants holds that many below it and no more: each counts one, and one with a quota of its own that quota too, so what is made inside it never meets the limit above. One past is refused (Q0204) and nothing is written; a quota below what its tenant holds is refused the same way.",
+  "tags": ["quota", "adr"],
+  "follows": "ADR 0022: 'A tenant's `tenants` is the most tenants there may be below it, set by its parent as its memory quota is.'",
+  "known_failure": "the first build has no quota of tenants: its tenant kind has no field `tenants` (P0103), and one tenant's admin can use up the store's 20,000",
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [{"op": "put", "kind": "tenant", "name": "{run}-a", "fields": {"tenants": 4}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "tenant", "name": "x", "fields": {"tenants": 1}}, {"op": "put", "kind": "tenant", "name": "y", "fields": {}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "tenant", "name": "z", "fields": {"tenants": 1}}]}}},
+  "after": [
+    {"method": "POST", "path": "/v1/apply", "outcome": "accepted", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "tenant", "name": "z", "fields": {}}]}}},
+    {"method": "POST", "path": "/v1/apply", "outcome": "accepted", "body": {"tenant": "{t:a}/x", "changeset": {"changes": [{"op": "put", "kind": "tenant", "name": "in", "fields": {}}]}}},
+    {"method": "POST", "path": "/v1/apply", "outcome": "refused", "codes": ["Q0204"], "body": {"tenant": "{t:a}/x", "changeset": {"changes": [{"op": "put", "kind": "tenant", "name": "out", "fields": {}}]}}},
+    {"method": "POST", "path": "/v1/apply", "outcome": "refused", "codes": ["Q0204"], "body": {"tenant": "root", "changeset": {"changes": [{"op": "put", "kind": "tenant", "name": "{run}-a", "fields": {"tenants": 3}}]}}}],
+  "expect": {"outcome": "refused", "status": 409, "codes": ["Q0204"], "objects": [{"tenant": "{t:a}", "kind": "tenant", "name": "z", "exists": false}], "indexes": [{"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}], "figures": [{"figure": "test.rejections", "contains": {"code": "Q0204", "object": "z", "field": "tenants"}}]}
+}

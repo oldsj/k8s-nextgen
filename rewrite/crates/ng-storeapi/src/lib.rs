@@ -64,8 +64,8 @@ pub trait Reader: Send + 'static {
     /// Decisions that belong to it.
     fn about(&self, target: Id, page: Page) -> Result<Paged<Row>, ReadError>;
     fn refs_from(&self, from: Id) -> Result<Vec<RefRow>, ReadError>;
+    /// By obligation, holder, field and position.
     fn refs_to(&self, target: Id, page: Page) -> Result<Paged<RefRow>, ReadError>;
-    fn refs_waiting(&self, tenant: Id, kind: Id, name: &str) -> Result<Vec<RefRow>, ReadError>;
     fn request(&self, actor: Id, id: Id) -> Result<Option<RequestRow>, ReadError>;
     fn entry(&self, at: Index) -> Result<Option<EntryRow>, ReadError>;
     /// Entries Applied for a tenant.

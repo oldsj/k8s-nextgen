@@ -129,7 +129,16 @@ func (w *world) signIn() {
 	parts := strings.Split(mine, ".")
 	later := strings.Join([]string{parts[0], "99999999999", parts[2], parts[3]}, ".")
 	check("its cookie is good at its own host and no other", wants("statuses", "200 401", fmt.Sprint(try(w.in, "p.test", mine), " ", try(w.in, "q.test", mine))))
-	check("and not when it is changed", wants("statuses", "401 401 401", fmt.Sprint(try(w.in, "p.test", later), " ", try(w.in, "p.test", mine[:len(mine)-2]+"00"), " ", try(w.in, "p.test", "1.2.3.4"))))
+	// One digit of its signature made another, the first and the last.
+	other := func(at int) string {
+		digit := "0"
+		if mine[at] == '0' {
+			digit = "1"
+		}
+		return mine[:at] + digit + mine[at+1:]
+	}
+	macStart, macEnd := len(mine)-len(parts[3]), len(mine)-1
+	check("and not when it is changed", wants("statuses", "401 401 401 401", fmt.Sprint(try(w.in, "p.test", later), " ", try(w.in, "p.test", other(macStart)), " ", try(w.in, "p.test", other(macEnd)), " ", try(w.in, "p.test", "1.2.3.4"))))
 	check("the other edge of this gateway takes it", wants("status", 200, try(w.in2, "p.test", mine)))
 
 	w.crossOrigin("__Host-nextgen-sign-in=" + mine)

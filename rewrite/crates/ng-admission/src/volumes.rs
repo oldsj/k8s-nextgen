@@ -17,6 +17,9 @@ const GIVEN_UP: &str = "W0303";
 /// A change of a workload that mounts a volume stops it before the next generation starts.
 const GAP: &str = "W0304";
 
+/// Nothing backs a volume up, and it asks for that.
+const NO_BACKUP: &str = "W0305";
+
 /// How long a deleted volume's data is kept (`ng_decide::times`).
 const KEPT: &str = "7 days";
 
@@ -76,6 +79,13 @@ pub(crate) fn judge(cx: &mut Ctx<'_, '_>, items: &[Item]) -> Result<(), String> 
         if class != "pinned" {
             cx.reject(CLASS, "volume", &it.name, Some("class"), format!("the class {class} is not built in this release; a volume of the class pinned is on one node, and so is the workload that mounts it"));
             continue;
+        }
+        // Said when it is made so, and at no other put.
+        let asks = |changed: &Vec<FieldId>| it.def.field("backup").is_some_and(|f| changed.contains(&f.id));
+        let newly = if let Action::Update { changed, .. } = &it.action { asks(changed) } else { true };
+        if newly && shown(values, "backup") == "on" {
+            let msg = "nothing backs it up: this release makes no backup of any volume. Keep a copy elsewhere of what must not be lost, or write backup: off to say that you know";
+            cx.warn(NO_BACKUP, "volume", &it.name, Some("backup"), msg.into());
         }
         let Action::Update { cur, old, changed, .. } = &it.action else {
             if all.is_none() {

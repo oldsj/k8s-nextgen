@@ -341,6 +341,71 @@ async fn a_changeset_has_limits() {
     r.apply("root/a", refs(10_000)).await;
 }
 
+/// A person may take a field that nothing enforces for a guard. So one that would guard something is
+/// refused by its name, and one that guards nothing is taken and said, when it is written and at no
+/// other put.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_this_release_does_not_do_is_refused_or_said() {
+    let r = new("not-built", seed_file()).await;
+    let image = "docker.io/library/busybox:1.37";
+    r.apply("root", json!([put("workload", "web", json!({"image": image, "ports": [{"port": 80}]}))])).await;
+    let plan = async |list: &str, one: Json| -> Vec<(String, String)> {
+        let body = json!({"tenant": "root", "changeset": {"changes": [one]}}).to_string();
+        let (status, answer) = r.admission.plan(&r.token, body.as_bytes()).await;
+        assert_eq!(status, 200, "{answer}");
+        let text = |j: &Json| j.as_str().unwrap_or_default().to_owned();
+        answer[list].as_array().into_iter().flatten().map(|x| (text(&x["code"]), text(&x["field"]))).collect()
+    };
+    let one = |code: &str, field: &str| vec![(code.to_owned(), field.to_owned())];
+    let with = |mut base: Json, more: Json| {
+        base.as_object_mut().expect("an object").extend(fields(more));
+        base
+    };
+
+    let route = |more: Json| put("route", "web", with(json!({"host": "web.example.test", "to": "web", "port": 80}), more));
+    let tenant = |more: Json| put("tenant", "home", more);
+    for (field, asks) in [
+        ("hostnames", tenant(json!({"hostnames": ["home.example.test"]}))),
+        ("groups", route(json!({"who": "members", "groups": ["family"]}))),
+        ("where", route(json!({"where": "internet"}))),
+        ("certificate", route(json!({"certificate": "own"}))),
+        ("certificate", route(json!({"certificate": "supplied"}))),
+    ] {
+        assert_eq!(plan("rejections", asks.clone()).await, one("P0525", field), "{asks}");
+        assert_eq!(r.refused(&r.token, "root", json!([asks])).await.0, ["P0525"]);
+    }
+    let both = plan("rejections", route(json!({"groups": ["family"], "where": "internet"}))).await;
+    assert_eq!(both, [one("P0525", "groups"), one("P0525", "where")].concat());
+    for asks in [
+        tenant(json!({})),
+        tenant(json!({"hostnames": []})),
+        route(json!({})),
+        route(json!({"groups": [], "where": "private", "certificate": "shared"})),
+        route(json!({"certificate": "cluster"})),
+    ] {
+        assert_eq!(plan("rejections", asks.clone()).await, [], "{asks}");
+        r.apply("root", json!([asks])).await;
+    }
+
+    let volume = |more: Json| put("volume", "data", with(json!({"class": "pinned", "size": "1Gi"}), more));
+    let web = |more: Json| put("workload", "web", with(json!({"image": image, "ports": [{"port": 80}]}), more));
+    let not_backed_up = || one("W0305", "backup");
+    let not_replaced = || one("W0525", "cut_off");
+    for (asks, says) in [
+        (volume(json!({"backup": "off"})), vec![]),
+        (volume(json!({"backup": "on"})), not_backed_up()),
+        (volume(json!({"backup_keep": 7})), vec![]),
+        (volume(json!({"backup": "off"})), vec![]),
+        (put("volume", "more", json!({"class": "pinned", "size": "1Gi"})), not_backed_up()),
+        (web(json!({"cut_off": "replace-now"})), not_replaced()),
+        (web(json!({"cut_off": "replace-now", "env": {"A": "1"}})), vec![]),
+        (web(json!({})), vec![]),
+    ] {
+        assert_eq!(plan("warnings", asks.clone()).await, says, "{asks}");
+        r.apply("root", json!([asks])).await;
+    }
+}
+
 /// A store holds 20,000 live tenants, the root among them. Who may not read the root is not told
 /// how many there are.
 #[tokio::test(flavor = "multi_thread")]

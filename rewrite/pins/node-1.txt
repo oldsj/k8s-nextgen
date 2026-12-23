@@ -195,6 +195,7 @@ Instance {
   user: User or null
   ports: [Port]
   memory: u64
+  limit: u64
   root_bytes: u64
   scratch: [text]
   mounts: [MountAt]

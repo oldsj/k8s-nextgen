@@ -266,6 +266,8 @@ class Node:
             "address": f"fd00:6e67:b5:0:{i[:4]}:{i[4:8]}:{i[8:12]}:{i[12:16]}", "isolation": "Sandbox", "lifecycle": "Service",
             "stop_grace_ms": 1000,
         } | more
+        # As ng-decide works it out: what is declared, and 64 MiB for the sandbox.
+        instance.setdefault("limit", instance["memory"] + 64 * MB)
         instance["ports"] = [p if isinstance(p, dict) else {"port": p, "ipv4": False} for p in instance["ports"]]
         self.items[name] = {"Instance": instance}
         return instance

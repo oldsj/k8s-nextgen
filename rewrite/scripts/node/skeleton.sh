@@ -293,6 +293,9 @@ until_so 30 "the page does not answer" says one
 say "2. the page answers, $(($(now) - T1)) ms after the answer to apply, which took $((T1 - T0)) ms"
 FIRST=$(look)
 nothing_twice
+# It declares 64 MiB, and its sandbox has 64 beside them.
+MAX=$(cat "$SLICE/i-$(starts | tail -1 | cut -d' ' -f3)/memory.max")
+[ "$MAX" = $((128 << 20)) ] || die "the page's sandbox may take $MAX bytes, and not 128 MiB"
 if [ "${ONLY:-}" = page ]; then
     trap - EXIT
     say "left running: token $W/token, pin $W/pin, address $W/address"

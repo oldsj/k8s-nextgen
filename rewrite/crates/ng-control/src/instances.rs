@@ -93,6 +93,7 @@ fn view(v: &View<'_>, now: Now) -> instances::View {
             Some(told(v.said(here.id)?, here, now))
         }),
         instance: instance.map(|i| Instance {
+            id: i.id.0,
             node: i.text("node").to_owned(),
             generation: i.int("generation"),
             phase: phase(i.text("state")),
@@ -198,6 +199,7 @@ const FIRST_VOLUME: u8 = 2;
 fn rows(v: &View<'_>, act: Act) -> Vec<DecisionRow> {
     let w = v.object();
     let (first, second) = (v.fresh(0), v.fresh(1));
+    let sizes = instances::sizes(w.int("memory"));
     let place = |id: Id, instance: (Id, &str), node: &str, generation: i64, reason: &str, backoff_ms: i64| DecisionRow::Insert {
         id,
         kind: "placement".to_owned(),
@@ -205,7 +207,7 @@ fn rows(v: &View<'_>, act: Act) -> Vec<DecisionRow> {
         about: None,
         fields: map(json!({
             "workload": w.name, "instance": id_text(instance.0), "node": node, "generation": generation, "reason": reason, "backoff_ms": backoff_ms,
-            IDENTITIES: fit::identities(v)
+            "limit": sizes.limit, "charge": sizes.charge, IDENTITIES: fit::identities(v)
         })),
     };
     if let Act::Place { node } = &act {

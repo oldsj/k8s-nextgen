@@ -5,6 +5,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from node import MB, PRIVATE, SLICE, STATE, W, Checks, Node, busybox_image, machine, read, run  # noqa: E402
 
 RUNSC = os.environ.get("RUNSC", "/usr/local/bin/runsc")
+KIB = 1 << 10
 PAGE = "httpd -p [::]:8080 -h /www; "
 
 # A process of the range's first user, with no group and no capability, that has the overlay's file
@@ -79,7 +80,7 @@ def main():
 
     print("1. what is written down")
     one = start("one", PAGE + "exec sleep 1000000", ports=[8080], memory=200 * MB, scratch=["/scratch"])
-    ok.equal("memory.max", cgroup(one, "memory.max"), str(200 * MB))
+    ok.equal("memory.max, what is declared and 64 MiB for the sandbox", cgroup(one, "memory.max"), str(264 * MB))
     ok.equal("memory.swap.max", cgroup(one, "memory.swap.max"), "0")
     ok.equal("memory.oom.group", cgroup(one, "memory.oom.group"), "1")
     ok.equal("pids.max", cgroup(one, "pids.max"), "1024")
@@ -87,12 +88,15 @@ def main():
     disk = os.stat(f"{STATE}/x/{one}/disk")
     ok.is_so("its filesystem's blocks are taken, and not only promised", disk.st_blocks * 512 >= disk.st_size > 64 * MB, disk)
 
+    total = inside(one, "grep MemTotal /proc/meminfo").split()
+    ok.equal("the application sees the limit as the machine's memory", total[1:], [str(264 * KIB), "kB"])
+
     print("2. memory")
     node.put("hungry", image, ["/bin/sh", "-c", PAGE + "sleep 1; tail /dev/zero"], ports=[8080], memory=100 * MB)
     node.set()
     end = node.until("one that takes all memory does not end", lambda: node.ends_of("hungry"), 60)[0]
     ok.is_so("it ended for memory, and the end says so", end["out_of_memory"] and end["exit"] == {"Signal": 9}, end)
-    ok.is_so(f"with the peak, {end['memory_peak'] // MB} MiB", 90 * MB < end["memory_peak"] <= 101 * MB, end["memory_peak"])
+    ok.is_so(f"with the peak, {end['memory_peak'] // MB} MiB", 150 * MB < end["memory_peak"] <= 165 * MB, end["memory_peak"])
     ok.equal("nothing of it runs", node.processes(end["id"]), [])
     node.drop("hungry")
     neighbor.since(ok, "memory")

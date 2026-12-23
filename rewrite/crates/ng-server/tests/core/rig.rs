@@ -35,9 +35,9 @@ pub fn named<'a>(list: &'a mut Json, name: &str) -> &'a mut Json {
 
 /// The seed of a release before this one: without the kind `node_facts`, the field
 /// `memory_overcommit` of a node, a workload's `root_size`, `scratch` and `ports[].ipv4` with their
-/// copies in a placement, the diagnosis R0120 and the controller `records`, with another default
-/// for a workload's memory and another budget for `instances`. No release shipped it: it stands for
-/// the first that will.
+/// copies in a placement, a placement's `limit` and `charge`, the fact `sandbox` of two diagnoses,
+/// the diagnosis R0120 and the controller `records`, with another default for a workload's memory and
+/// another budget for `instances`. No release shipped it: it stands for the first that will.
 pub fn seed_before() -> Json {
     let mut j = seed_file();
     j["cluster_version"] = json!(0);
@@ -46,7 +46,10 @@ pub fn seed_before() -> Json {
     let workload = named(&mut j["kinds"], "workload");
     named(&mut workload["fields"], "memory")["default"] = json!("64Mi");
     workload["diagnoses"].as_array_mut().expect("diagnoses").retain(|d| d["code"] != "R0120");
-    let new = |name: &Json| *name == "root_size" || *name == "scratch";
+    for d in workload["diagnoses"].as_array_mut().expect("diagnoses") {
+        d["facts"].as_array_mut().expect("facts").retain(|f| f["name"] != "sandbox");
+    }
+    let new = |name: &Json| ["root_size", "scratch", "limit", "charge"].iter().any(|n| name == n);
     for kind in ["workload", "placement"] {
         let fields = &mut named(&mut j["kinds"], kind)["fields"];
         fields.as_array_mut().expect("fields").retain(|f| !new(&f["name"]));

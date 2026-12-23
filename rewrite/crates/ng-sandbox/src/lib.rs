@@ -64,7 +64,7 @@ const BLOCK: u64 = 4096;
 /// a full disk no end can be written down, and a server beside the agent halts.
 const FLOOR: u64 = 20;
 /// The most that all secrets and `runsc`'s states on a node take of its memory: the greater of this
-/// and of one part in so many of what the node offers. An instance is charged 64 MiB or more, and at
+/// and of one part in so many of what the node offers. An instance is charged 104 MiB or more, and at
 /// most two executions of it are there at once, each with at most 2 MiB here (ADR 0029), so what a
 /// node is given fits.
 const PRIVATE_LEAST: u64 = 256 << 20;

@@ -27,7 +27,9 @@ pub struct View {
     /// The revision its instance runs, or the declared one where it has none.
     pub rev: String,
     pub job: bool,
+    /// The memory declared, and what its instance may take beside that for its sandbox.
     pub memory: i64,
+    pub sandbox: i64,
     /// How long it may run before that it is not ready is said, by the clock that is waited on.
     pub ready_within: i64,
     /// The declared one, as a fact has it.
@@ -61,8 +63,10 @@ pub enum At {
 
 #[derive(Clone, Debug)]
 pub struct Nowhere {
-    /// The memory and the room for volumes that its first generation needs.
+    /// The memory it declares.
     pub memory: i64,
+    /// The memory and the room for volumes that its first generation needs.
+    pub need: i64,
     pub volumes: i64,
     /// What it asks for that no node gives.
     pub lacks: Vec<String>,
@@ -336,7 +340,7 @@ fn nowhere(v: &View, n: &Nowhere, running: i64, times: &Times) -> Evidence {
     if !until.is_empty() {
         return Evidence::Unknown(until, "a node may take it".into());
     }
-    let mut facts = facts(v, &[("need", &n.memory)]);
+    let mut facts = facts(v, &[("need", &n.need), ("memory", &n.memory)]);
     if n.volumes > 0 {
         facts.insert("volumes".into(), n.volumes.to_string());
     }
@@ -382,7 +386,7 @@ fn ended(v: &View, end: &Ended) -> Evidence {
     let Some(code) = &end.code else { return Evidence::Unknown(Vec::new(), "it was lost, and how it ended is not known".into()) };
     let code: (&str, &dyn ToString) = ("code", code);
     let (is, of) = if end.out_of_memory {
-        ("R0106", facts(v, &[("memory", &v.memory), ran]))
+        ("R0106", facts(v, &[("memory", &v.memory), ("sandbox", &v.sandbox), ran]))
     } else if end.process_limit {
         ("R0121", facts(v, &[ran, code]))
     } else if v.job {
@@ -403,7 +407,7 @@ fn runs(v: &View, r: &Running, running: i64, times: &Times) -> Evidence {
     if let Some(at) = r.killed_at.or(open.then_some(r.heard_first)).filter(|_| r.killed > 0) {
         let over = at.saturating_add(times.child_oom);
         if over > running {
-            return Evidence::Is("R0108", facts(v, &[("memory", &v.memory), ("kills", &r.killed), ("since", &(running - at))]), vec![Until::Time(over)]);
+            return Evidence::Is("R0108", facts(v, &[("memory", &v.memory), ("sandbox", &v.sandbox), ("kills", &r.killed), ("since", &(running - at))]), vec![Until::Time(over)]);
         }
     }
     if let Some(since) = r.ready {

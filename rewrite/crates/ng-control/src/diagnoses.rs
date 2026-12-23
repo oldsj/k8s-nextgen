@@ -166,7 +166,8 @@ fn at(v: &View<'_>, now: Now) -> At {
         let pinned: Vec<_> = of.volumes.iter().filter_map(|x| Some((x.name.clone(), x.node.clone()?))).map(|(volume, node)| { let is = link(v, &node, now); (volume, node, is) }).collect();
         let away = pinned.iter().find(|(.., link)| *link != Link::Heard).or(pinned.first()).cloned();
         return At::Nowhere(Nowhere {
-            memory: need.memory,
+            memory: of.memory,
+            need: need.memory,
             volumes: need.volumes,
             lacks: lacks.chain(class.filter(|_| !of.nodes.is_empty())).collect(),
             pinned: away,
@@ -295,6 +296,7 @@ impl Controller for Diagnoses {
             rev,
             job: p.is_some_and(|p| p.text("lifecycle") == "job"),
             memory: p.map_or(0, |p| p.int("memory")),
+            sandbox: p.map_or(0, |p| p.int("limit").saturating_sub(p.int("memory"))),
             ready_within: v.times().of(w.int("ready_within")),
             ready_within_ms: w.int("ready_within"),
             ports: w.value("ports").as_array().into_iter().flatten().filter_map(|p| p["port"].as_i64()).collect(),

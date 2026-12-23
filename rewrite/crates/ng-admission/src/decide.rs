@@ -27,7 +27,7 @@ const UNDECLARED: &str = "D0108";
 /// The cause: no such controller, another revision of its declaration, or a read point ahead of
 /// the store.
 const CAUSE: &str = "D0109";
-/// A decision of no form: no rows, or a reason too long.
+/// A decision of no form: no rows, a reason too long, or a placement whose sizes contradict.
 const FORM: &str = "P0203";
 const NO_OBJECT: &str = "P0205";
 const TOO_MANY: &str = "P0602";
@@ -40,8 +40,6 @@ pub(crate) const OUTCOME: &str = "outcome";
 /// that does.
 pub(crate) const SAID: [&str; 2] = [OUTCOME, "diagnosis"];
 
-/// What an instance is charged beside its declared memory: its sandbox and supervisor.
-const PER_INSTANCE: i64 = 32 << 20;
 /// What a node keeps for its system at least, whatever it says it offers.
 const NODE_KEEPS: i64 = 512 << 20;
 
@@ -449,15 +447,25 @@ fn references(c: &Catalog<'_>, d: &Decision, m: &Made, target: Option<&Row>) -> 
     Ok(out)
 }
 
-/// A placement's node and what it is charged there: its declared memory and a fixed part.
+/// A placement's node and what it is charged there, as its controller worked it out.
 fn charge(m: &Made, after: bool) -> Option<(String, i64)> {
-    match (m.value("node", after), m.value("memory", after)) {
-        (Value::Str(node), Value::Int(memory)) => Some((node, memory.saturating_add(PER_INSTANCE))),
+    match (m.value("node", after), m.value("charge", after)) {
+        (Value::Str(node), Value::Int(charge)) => Some((node, charge)),
         _ => None,
     }
 }
 
-/// A node is never given more declared memory than it has, times what its object allows
+/// A placement gives its instance no less than was declared, and its node is charged no less than
+/// what the instance may take: or a full node would have given what it has not.
+fn sizes(m: &Made) -> Result<(), Refusal> {
+    let figure = |name| if let Value::Int(n) = m.value(name, true) { Some(n) } else { None };
+    match (figure("memory"), figure("limit"), figure("charge")) {
+        (Some(memory), Some(limit), Some(charge)) if memory <= limit && limit <= charge => Ok(()),
+        (memory, limit, charge) => no(FORM, format!("the placement {} has memory {memory:?}, limit {limit:?} and charge {charge:?}: each is given, and none is below the one before it", m.op.name)),
+    }
+}
+
+/// A node is never charged more memory than it has, times what its object allows
 /// (ADR 0014): the placements there are at the turn's read point, and those the decision writes
 /// and ends, are counted here and not by the controller, so two decisions made at once cannot both
 /// take the last room.
@@ -467,7 +475,11 @@ fn room(c: &Catalog<'_>, made: &[Made]) -> Result<(), Refusal> {
         if let Some((node, n)) = charge(m, false).filter(|_| m.cur.is_some()) {
             *moved.entry(node).or_default() -= n;
         }
-        if let Some((node, n)) = charge(m, true).filter(|_| m.op.op != Op::Tombstone) {
+        if m.op.op == Op::Tombstone {
+            continue;
+        }
+        sizes(m)?;
+        if let Some((node, n)) = charge(m, true) {
             *moved.entry(node).or_default() += n;
         }
     }
@@ -477,7 +489,7 @@ fn room(c: &Catalog<'_>, made: &[Made]) -> Result<(), Refusal> {
         let (held, limit) = node_room(c, &nk, &node)?;
         let Some(limit) = limit else { return no(STALE, format!("node {name} has not said what memory it has, so nothing is placed on it")) };
         if held.saturating_add(more) > limit {
-            return no(STALE, format!("node {name} may be given {limit} bytes of declared memory and holds {held}, and this decision asks {more} more"));
+            return no(STALE, format!("node {name} may be given {limit} bytes of memory and is charged {held}, and this decision asks {more} more"));
         }
     }
     Ok(())
@@ -551,10 +563,9 @@ fn node_room(c: &Catalog<'_>, nk: &Row, node: &Row) -> Result<(i64, Option<i64>)
     let mut facts: Option<Row> = None;
     for (kind, def, row) in on(c, node)? {
         if kind == "placement" {
-            let memory = def.field("memory").map_or(Value::Absent, |f| def.read(f, row.fields.get(&f.id)));
-            if let Value::Int(n) = memory {
-                held = held.saturating_add(n).saturating_add(PER_INSTANCE);
-            }
+            let charge = def.field("charge").map_or(Value::Absent, |f| def.read(f, row.fields.get(&f.id)));
+            let Value::Int(n) = charge else { return Err(format!("the placement {} does not say what it is charged", row.name)) };
+            held = held.saturating_add(n);
         } else if kind == "node_facts" && facts.as_ref().is_none_or(|f| f.index < row.index) {
             facts = Some(row);
         }

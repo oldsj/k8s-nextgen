@@ -401,6 +401,14 @@ _Avoid_: Packet, chunk, page (that is a list's)
 Said of an item the control plane leaves out of a node's assignment set because it rests on a fact the node did not publish; the object that was left out says why. A list's answer also says withheld, of rows the asking token may not read, and a plan says it of a reference to a name in a tenant that token may not read, whether or not the name exists.
 _Avoid_: Dropped, skipped, throttled
 
+**Limit**:
+The most memory that an instance's sandbox may take on its node, with all that runs in it: the workload's declared memory, which is the application's, and a part for the sandbox. It is worked out when the instance is placed and kept in the placement.
+_Avoid_: Memory limit for the declared memory, request, reservation
+
+**Charge**:
+The memory that a placement takes of what its node may be given: the instance's limit, and a part for its supervisor and its secrets. It is kept in the placement, and admission adds up a node's charges. A tenant's quota counts declared memory instead. Log bytes are charged to a tenant too, which is its usage.
+_Avoid_: Request, footprint
+
 **Placement generation**:
 A number on an instance that advances with each new placement, including each restart the control plane decides. Only reports at the current placement generation count toward the instance's health. It is neither a revision of the declaration nor a volume's epoch.
 _Avoid_: Attempt, restart count

@@ -171,7 +171,7 @@ def run():
     ngd.refused("P0525", {"op": "delete", "kind": "node", "name": "one"})
     print("4. a workload that calls another is placed where calls are delivered, and its node is told whom it may reach")
 
-    three = Living(ngd.join("three"), "k3", "memory", "80")
+    three = Living(ngd.join("three"), "k3", "memory", "120")
     three.lives()
     ngd.apply(*[{"op": "put", "kind": "tenant", "name": t, "fields": {"memory": "70Gi"}} for t in ("a", "b")])
     still()

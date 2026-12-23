@@ -245,7 +245,9 @@ class Case:
         in_use = disks.new("in-use", GB)
         run("mkfs.ext4", "-q", own(in_use), check=True)
         os.mkdir(F + "/at")
-        run("mount", own(in_use), F + "/at", check=True)
+        # Read-only: the kernel writes to a new file system on its own for a while after a mount, and what
+        # the disk holds is compared below.
+        run("mount", "-o", "ro", own(in_use), F + "/at", check=True)
         written = disks.new("written", GB)
         with open(own(written), "r+b") as f:
             f.seek(GB // 2 + 12345)

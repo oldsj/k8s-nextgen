@@ -78,6 +78,7 @@ fn item(p: &Seen, instance: &Seen, workload: &Seen, outside: Vec<Outside>, login
         },
         ports: list("ports").map(port).collect::<Option<_>>().ok_or("ports")?,
         memory: u64::try_from(p.int("memory")).map_err(|_| "memory")?,
+        limit: p.value("limit").as_u64().ok_or("limit")?,
         root_bytes: p.value("root_size").as_u64().unwrap_or(ROOT),
         scratch: texts("scratch"),
         mounts: list("mounts").map(mount).collect::<Option<_>>().ok_or("mounts")?,

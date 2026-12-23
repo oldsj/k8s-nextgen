@@ -2,8 +2,8 @@
 //! Kept as rows change, so that no question reads every placement. Admission judges room again in
 //! its turn (D0101): a figure here that lags costs a second question, and never what a node has not.
 
-use crate::{Look, Seen};
-use ng_decide::instances::{PER_INSTANCE, free, group_free};
+use crate::Look;
+use ng_decide::instances::{free, group_free};
 use ng_model::{Id, Row, State};
 use ng_nodeproto::v1::Delivers;
 use std::collections::BTreeMap;
@@ -81,11 +81,6 @@ fn delivers(name: &str) -> Option<Delivers> {
     })
 }
 
-/// What a placement is charged on its node.
-pub(crate) fn charge(placement: &Seen) -> i64 {
-    placement.int("memory").saturating_add(PER_INSTANCE)
-}
-
 impl Moved {
     /// `kind` is the row's. None: the figures do not rest on it.
     pub fn of(look: &Look<'_>, row: &Row, kind: &str) -> Result<Option<Moved>, String> {
@@ -112,7 +107,7 @@ impl Moved {
                 let aside = matches!(r.text("state"), "aside" | "removing").then(|| (r.text("state") == "aside", r.int("due_ms")));
                 Moved::Taken(r.id, live.then(|| Taken { node: r.text("node").to_owned(), memory: 0, volume, aside }))
             }
-            _ => Moved::Taken(r.id, live.then(|| Taken { node: r.text("node").to_owned(), memory: charge(&r), volume: None, aside: None })),
+            _ => Moved::Taken(r.id, live.then(|| Taken { node: r.text("node").to_owned(), memory: r.int("charge"), volume: None, aside: None })),
         }))
     }
 }

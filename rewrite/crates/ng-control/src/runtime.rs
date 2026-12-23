@@ -7,6 +7,9 @@
 //! the two. What nodes say is taken by the same rule: what is new is taken together with the copy
 //! the questions are asked from.
 //!
+//! A step with an outside system is the one thing that is done beside this task, since it may take
+//! long. What came of it is told, as what a node says is.
+//!
 //! All it keeps in memory can be lost: it starts by asking about every object. When nothing is left
 //! to ask, and once in a while, it asks about every object again: that is the audit, and whatever
 //! it finds to write is a cause that was missed.
@@ -14,17 +17,18 @@
 use crate::inquiry::Inquiry;
 use crate::paths::{Changed, Declared, lead, node_of, walk};
 use crate::room::{self, Moved, Room};
+use crate::steps::Steps;
 use crate::store::{Decided, Stored};
 use crate::told::{Heardsay, News, Told};
 use crate::turns::{Ask, Turns};
 use crate::view::{Shared, World, invoke};
 use crate::waits::{Waits, Why, millis};
-use crate::{Answer, Controller, Decision, LeftOut, Look, Now, Refused, Suppose, Times, Until, Watched, id_text};
-use ng_admission::Admission;
+use crate::{Answer, Controller, Decision, LeftOut, Look, Now, Refused, Suppose, System, Times, Until, Watched, id_text};
+use ng_admission::{Admission, own_secret};
 use ng_decide::budget::{counts_for, held_until};
 use ng_decide::instances::{EndHolder, end_is_settled};
 use ng_kinds::{CONTROLLER, Clock, Runs};
-use ng_model::{Change, Gen, Id, Index};
+use ng_model::{Change, Gen, Id, Index, State};
 use ng_nodeproto::v1::{End, ExecId, Report, SessionNo};
 use ng_storeapi::Store;
 use serde_json::Value as Json;
@@ -40,9 +44,12 @@ use tokio::task::JoinSet;
 pub const STALE: &str = "D0101";
 /// How long after a failure an object is asked about again, on the running clock: twice as long
 /// after each in a row, up to the last. A change of what the controller declares asks sooner, and
-/// starts it anew.
+/// starts it anew. So long is also the pause before the same step with an outside system is taken
+/// again.
 const AGAIN: i64 = 5_000;
 const AGAIN_LAST: i64 = 300_000;
+/// The longest that a step with an outside system may take, whatever limit the system has itself.
+const LONGEST_STEP: i64 = 60_000;
 /// After this long at one change the change feed is called stopped (ADR 0030).
 const STOPPED: i64 = 10_000;
 /// The most questions one step asks, none of them to be written but the last.
@@ -154,6 +161,8 @@ struct Inner {
     admission: Admission,
     /// In the order they are asked about one object.
     controllers: Vec<Box<dyn Controller>>,
+    /// The outside systems that their declarations name.
+    systems: Vec<Arc<dyn System>>,
     clocks: Clocks,
     times: Times,
     /// When this began, on the running clock.
@@ -185,10 +194,16 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Control {
     /// The runtime on the store that admission writes: both must be given the same one. Each crate
-    /// that holds controllers hands its own. Refused: one that the store does not declare, one
-    /// given twice, and one whose declaration this release cannot follow.
-    pub async fn new<S: Store>(store: Arc<Watched<S>>, admission: Admission, mut controllers: Vec<Box<dyn Controller>>, clocks: Clocks) -> Result<Control, String> {
+    /// that holds controllers or speaks with outside systems hands its own. Refused: a controller
+    /// that the store does not declare, one given twice, one whose declaration this release cannot
+    /// follow, and one that checks a system which is not given.
+    pub async fn new<S: Store>(store: Arc<Watched<S>>, admission: Admission, mut controllers: Vec<Box<dyn Controller>>, systems: Vec<Arc<dyn System>>, clocks: Clocks) -> Result<Control, String> {
         let store = Stored::new(store);
+        for (n, s) in systems.iter().enumerate() {
+            if systems.iter().take(n).any(|other| other.name() == s.name()) {
+                return Err(format!("the outside system {} was given twice", s.name()));
+            }
+        }
         let started = store.now().1;
         let order = store
             .read(|look| {
@@ -197,7 +212,11 @@ impl Control {
                     if controllers.iter().take(n).any(|other| other.name() == name) {
                         return Err(format!("the controller {name} was given twice"));
                     }
-                    look.declaration(name)?.ok_or_else(|| format!("the store does not declare the controller {name}"))?.followed()?;
+                    let declared = look.declaration(name)?.ok_or_else(|| format!("the store does not declare the controller {name}"))?;
+                    declared.followed()?;
+                    if let Some(check) = declared.of.checks.iter().find(|check| systems.iter().all(|s| s.name() != check.system)) {
+                        return Err(format!("the controller {name} checks the outside system {}, which was not given", check.system));
+                    }
                 }
                 Ok(look.declarations()?.iter().map(|d| d.of.name.clone()).collect::<Vec<_>>())
             })
@@ -207,6 +226,7 @@ impl Control {
             store,
             admission,
             controllers,
+            systems,
             clocks,
             times: Times::shorter_by(clocks.shorter_by),
             started,
@@ -259,8 +279,8 @@ impl Control {
     }
 
     async fn write(&self, controller: &str, declared: u64, (tenant, target): (Id, Option<Id>), read_at: Index, d: Decision) -> Result<Index, Refused> {
-        let Decision { reason, reads, rows } = d;
-        let d = ng_admission::Decision { controller: controller.to_owned(), declared, tenant, target, reason, read_at, reads, rows };
+        let Decision { reason, reads, rows, own } = d;
+        let d = ng_admission::Decision { controller: controller.to_owned(), declared, tenant, target, reason, read_at, reads, rows, own };
         let done = self.0.admission.decide(&d).await;
         self.count(controller, |c| if done.is_ok() { c.written += 1 } else { c.refused += 1 });
         done
@@ -344,25 +364,6 @@ impl Control {
         }
     }
 
-    // ---- What a crate that checks an outside system tells. ----
-
-    /// What a check of an outside system said about an object. It reaches the controllers that
-    /// declare the system and act on the object, and asks them again when it is news.
-    pub fn checked(&self, system: &'static str, object: Id, said: Json) {
-        if self.told().checked(system, object, said) {
-            self.0.wake.notify_one();
-        }
-    }
-
-    /// How long after a check of an outside system the next one is, as the controllers that act on
-    /// what it says declare it.
-    pub async fn check_every(&self, system: &str) -> Result<Duration, String> {
-        let declared = self.read(|look| look.declarations()).await?;
-        let period = declared.iter().flat_map(|d| &d.of.checks).filter(|c| c.system == system).map(|c| c.period_ms).min();
-        let ms = period.ok_or_else(|| format!("no controller declares a check of {system}"))?;
-        Ok(millis(self.0.times.of(i64::try_from(ms).unwrap_or(i64::MAX))))
-    }
-
     // ---- What a person asks. ----
 
     /// Every controller the store declares, in the order they are asked.
@@ -393,6 +394,15 @@ impl Control {
 
     fn budget(&self, d: &Declared) -> (u32, i64) {
         (d.of.budget, self.0.times.of(i64::try_from(d.of.refill_ms).unwrap_or(i64::MAX)))
+    }
+
+    /// The running clock.
+    pub(crate) fn running(&self) -> i64 {
+        self.now().running
+    }
+
+    pub(crate) fn longest_step(&self) -> Duration {
+        millis(self.0.times.of(LONGEST_STEP).max(1_000))
     }
 
     fn audit_every(&self) -> i64 {
@@ -551,6 +561,7 @@ struct Run {
     shared: Shared,
     todo: Turns,
     waits: Waits,
+    steps: Steps,
     /// How often in a row a question's decision was refused as stale.
     stale: BTreeMap<Ask, u32>,
     /// How often in a row a question failed, with nothing it rests on changed.
@@ -581,6 +592,7 @@ impl Run {
             shared: Shared::default(),
             todo: Turns::default(),
             waits: Waits::default(),
+            steps: Steps::default(),
             stale: BTreeMap::new(),
             failures: BTreeMap::new(),
             audit,
@@ -611,6 +623,7 @@ impl Run {
                 // The other end is dropped with the store, when the process ends.
                 Ok(()) = self.applied.changed() => self.applied.mark_changed(),
                 () = self.control.0.wake.notified() => {}
+                Some((with, took)) = self.steps.ends(&self.control) => self.control.told().took(with, took),
                 () = tokio::time::sleep(pause) => {}
             }
         }
@@ -623,6 +636,9 @@ impl Run {
         if self.applied.has_changed().unwrap_or(false) {
             self.applied.borrow_and_update();
             self.unread = true;
+        }
+        while let Some((with, took)) = self.steps.ended(&control) {
+            control.told().took(with, took);
         }
         let says = {
             let mut t = control.told();
@@ -651,14 +667,15 @@ impl Run {
         for q in questions {
             self.answered(q).await;
         }
+        self.steps.begin(&control);
         Ok(Next::Now)
     }
 
     /// Whether anything is still to be followed or asked, with all that a step that failed left.
     fn behind(&self) -> bool {
         // What was applied has ended its waits by now, and nothing else follows it.
-        let News { instances, volumes, nodes, checks, applied: _ } = &self.news;
-        let news = !(instances.is_empty() && volumes.is_empty() && nodes.is_empty() && checks.is_empty());
+        let News { instances, volumes, nodes, gateways, signed_out, steps, applied: _ } = &self.news;
+        let news = !(instances.is_empty() && volumes.is_empty() && nodes.is_empty() && gateways.is_empty() && signed_out.is_empty() && steps.is_empty());
         let rows = !(self.parted.is_empty() && self.was.is_empty() && self.changed.is_empty());
         self.unread || self.after.is_none() || news || rows || !self.todo.is_empty()
     }
@@ -725,7 +742,7 @@ impl Run {
                 self.audited_all(now);
                 break;
             };
-            // What is held or fails is asked again at its own time.
+            // What is held, fails or takes a step is asked again at its own time.
             if self.waits.why(ask).is_some_and(|why| why != Why::Asked) {
                 continue;
             }
@@ -934,7 +951,8 @@ impl Run {
     fn led(&self, look: &Look<'_>, c: &Changed, of: impl Fn(&crate::paths::Read) -> bool, was: &BTreeSet<Id>, asks: &mut BTreeSet<(Id, Ask)>) -> Result<(), String> {
         for (controller, d) in self.declared.iter().enumerate() {
             for read in d.reads.iter().filter(|r| r.is_of(c.kind.as_deref(), c.row.class) && of(r)) {
-                if read.is_of_all() && read.sees(c) {
+                let own = || read.is_of_own_secrets() && c.row.tenant == look.root && own_secret(&c.row.name) == Some(d.of.name.as_str());
+                if (read.is_of_all() || own()) && read.sees(c) {
                     for kind in &d.of.acts_on {
                         self.ask(look, controller, look.everywhere(kind)?.iter().map(|row| row.id), asks)?;
                     }
@@ -960,14 +978,15 @@ impl Run {
     }
 
     /// Follows what nodes and outside systems said. A change of what is said of an instance or a
-    /// volume leads where a change of its row does; and when a node is heard, or no longer is, that
-    /// is a change for every instance and every volume it has.
+    /// volume leads where a change of its row does, and one of a gateway or a sign-in to itself; and
+    /// when a node is heard, or no longer is, that is a change for all of them that it has.
     fn said(&mut self, look: &Look<'_>, says: &Heardsay) -> Result<(), String> {
         let mut asks = BTreeSet::new();
-        let (mut instances, mut volumes) = (self.news.instances.clone(), self.news.volumes.clone());
+        let (mut instances, mut volumes, mut gateways) = (self.news.instances.clone(), self.news.volumes.clone(), self.news.gateways.clone());
         for node in &self.news.nodes {
             instances.extend(look.referrers(*node, "instance", Some("node"))?.iter().map(|row| row.id));
             volumes.extend(look.referrers(*node, "volume_node", Some("node"))?.iter().filter_map(|row| row.target));
+            gateways.extend(look.referrers(*node, "gateway", Some("node"))?.iter().map(|row| row.id));
         }
         let of = |all: &BTreeSet<Id>, kind| all.iter().map(|id| (*id, kind)).collect::<Vec<_>>();
         for (id, kind) in [of(&instances, "instance"), of(&volumes, "volume")].concat() {
@@ -983,16 +1002,29 @@ impl Run {
                 }
             }
         }
-        for (system, object) in &self.news.checks {
-            for (controller, _) in self.declared.iter().enumerate().filter(|(_, d)| d.checks(system)) {
-                self.ask(look, controller, [*object], &mut asks)?;
+        for (controller, d) in self.declared.iter().enumerate() {
+            if d.observes_gateways() {
+                self.ask(look, controller, gateways.iter().copied(), &mut asks)?;
             }
+            if d.observes_signed_out() {
+                self.ask(look, controller, self.news.signed_out.iter().copied(), &mut asks)?;
+            }
+            let steps = self.news.steps.iter().filter(|(_, system)| d.period(system).is_some());
+            self.ask(look, controller, steps.map(|(object, _)| *object), &mut asks)?;
         }
         let (settled, no_more) = settled(look, says, &(&instances | &self.changed))?;
+        let mut left = BTreeSet::new();
+        for (object, _) in &self.news.steps {
+            if look.get(*object)?.is_none_or(|row| row.state == State::Retired) {
+                left.insert(*object);
+            }
+        }
 
         self.asks(asks);
         self.news = News::default();
         self.changed.clear();
+        // An object may go while a step of it runs.
+        self.control.told().retired(&left);
         if !settled.is_empty() {
             let mut told = self.control.told();
             told.settled(&settled);
@@ -1050,7 +1082,10 @@ impl Run {
         let was = self.waits.why(ask);
         self.unwait(ask);
         let stale = self.stale.remove(&ask).unwrap_or(0);
-        if audit && matches!(answer, Ok(Answer::Write(_))) {
+        if !matches!(answer, Ok(Answer::Step { .. })) {
+            self.steps.forget(ask);
+        }
+        if audit && matches!(answer, Ok(Answer::Write(_) | Answer::Step { .. })) {
             control.count(name, |c| c.missed += 1);
             eprintln!("ngd: the audit found a cause that {name} was not asked for, about {}", id_text(ask.object));
         }
@@ -1058,6 +1093,21 @@ impl Run {
             Ok(Answer::Nothing { why: _ }) => None,
             Ok(Answer::Wait { until, why: _ }) => {
                 self.wait(lane, ask, Why::Asked, until);
+                None
+            }
+            // An audit takes no step. The object is asked about in its turn, for what was missed.
+            Ok(Answer::Step { .. }) if audit => {
+                self.todo.add(lane, ask);
+                None
+            }
+            Ok(Answer::Step { system, step, why: _ }) => {
+                let until = self.pause(ask, system, &step);
+                if until.is_some() {
+                    self.steps.forget(ask);
+                } else if let Some(system) = control.0.systems.iter().find(|s| s.name() == system) {
+                    self.steps.want(lane, ask, Arc::clone(system), step);
+                }
+                self.wait(lane, ask, Why::Step, until.map(|at| Until::Time { at, clock: Clock::Running }).into_iter().collect());
                 None
             }
             // It is not kept: at the end of the hold the controller decides from what is so then.
@@ -1115,6 +1165,18 @@ impl Run {
                 self.wait(lane, ask, Why::Failed, vec![Until::Time { at, clock: Clock::Running }]);
             }
         }
+    }
+
+    /// Until when a step has to wait, since it is the one that was taken last. It is never longer
+    /// than the period in which the controller declares that it checks the system.
+    fn pause(&self, ask: Ask, system: &str, step: &Json) -> Option<i64> {
+        let times = &self.control.0.times;
+        let told = self.control.told();
+        let last = told.says.taken(ask.object, system).filter(|last| last.took.step == *step)?;
+        let again = AGAIN.saturating_mul(1 << (last.times - 1).min(16)).min(AGAIN_LAST);
+        let period = self.declared[ask.controller].period(system).unwrap_or(AGAIN_LAST);
+        let until = last.took.at + times.of(again.min(period).max(AGAIN));
+        (until > self.control.running()).then_some(until)
     }
 
     /// Counts a decision that was stored, for the budget.

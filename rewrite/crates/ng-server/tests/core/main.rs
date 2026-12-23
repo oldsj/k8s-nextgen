@@ -52,6 +52,7 @@ async fn about<S: Store>(r: &Rig<S>, controller: &str, target: &Row, rows: Vec<D
         read_at: r.reader().await.point().index,
         reads: vec![read(target)],
         rows,
+        own: Vec::new(),
     }
 }
 

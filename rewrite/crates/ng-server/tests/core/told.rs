@@ -45,7 +45,7 @@ async fn a_callee_of_another_tenant_is_told_as_that_and_no_more() {
     let ann = r.token.clone();
     let bob = ng_authz::add_token(&r.tokens, "bob", "reader", "root/amber", "never", None).expect("a token");
     r.admission.enrol().await.expect("bob enrolled");
-    let control = Control::new(Arc::new(Watched::new(Arc::clone(&r.store))), r.admission.clone(), Vec::new(), Clocks::default()).await.expect("the runtime");
+    let control = Control::new(Arc::new(Watched::new(Arc::clone(&r.store))), r.admission.clone(), Vec::new(), Vec::new(), Clocks::default()).await.expect("the runtime");
     let (views, reads) = (Views::new(control), r.admission.reads());
     let problems = async |token: &str| {
         let q = HashMap::from([("tenant".to_owned(), "root/amber".to_owned())]);

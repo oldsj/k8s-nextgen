@@ -3,14 +3,16 @@
 //! and holds no token, so no route leads here; its writer is its own actor.
 //!
 //! The rules, in the order they are asked: the declaration (D0109, D0108), the objects it read
-//! (D0101), its target and rows (D0102, D0103, D0101 for a row that moved), and what every node has
-//! for the placements and the volumes it is given (D0101). A decision with a refusal writes nothing.
+//! (D0101), the secrets of its own that it has made (P0507, D0103), its target and rows (D0102,
+//! D0103, D0101 for a row that moved), and what every node has for the placements and the volumes it
+//! is given (D0101). A decision with a refusal writes nothing.
 
 use crate::eval::MAX_CHANGES;
 use crate::release::actor_name;
+use crate::secrets::{self, Own, OwnVersion, Vault};
 use crate::{Fresh, Ids};
 use ng_authz::{Catalog, id_text};
-use ng_kinds::{CONTROLLER, Declaration, ENDS, KindDef, Value, Written, codes, convert, display, encode, ref_paths, refs as ref_uses, stated};
+use ng_kinds::{CONTROLLER, Declaration, ENDS, KindDef, Type, Value, Written, codes, convert, display, encode, ref_paths, refs as ref_uses, stated};
 use ng_model::{Body, Class, FieldId, Fields, Gen, Id, Index, Obligation, Op, Page, Proposal, Read, Ref, RefSet, Row, RowOp, State};
 use serde_json::{Map, Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -20,8 +22,8 @@ use std::rc::Rc;
 const STALE: &str = "D0101";
 /// The target is not a live object of the decision's tenant, or a row names another.
 const TARGET: &str = "D0102";
-/// A row another controller wrote.
-const WRITER: &str = "D0103";
+/// A row that somebody else wrote.
+pub(crate) const WRITER: &str = "D0103";
 /// A row of a kind the controller did not declare it writes.
 const UNDECLARED: &str = "D0108";
 /// The cause: no such controller, another revision of its declaration, or a read point ahead of
@@ -61,6 +63,9 @@ pub struct Decision {
     /// Every object it was decided from, at the revision read; 0 for one that was not there.
     pub reads: Vec<Read>,
     pub rows: Vec<DecisionRow>,
+    /// The controller's own secrets that this makes a version of, in the entry that writes the
+    /// rows. A field of a row that holds a number names one's as `{"own": NAME}`.
+    pub own: Vec<Own>,
 }
 
 /// One row of a decision. `fields` are by name, in the form a person writes; a field copied from
@@ -124,12 +129,13 @@ impl Made {
     }
 }
 
-/// Evaluates a decision at one read point into the entry that writes it.
-pub(crate) fn evaluate(c: &Catalog<'_>, d: &Decision, ms: i64) -> Result<Proposal, Refusal> {
-    if d.rows.is_empty() || d.reason.is_empty() || d.reason.len() > MAX_REASON {
+/// Evaluates a decision at one read point into the entry that writes it, and the versions of the
+/// controller's own secrets that are to be made before it, in their order.
+pub(crate) fn evaluate(c: &Catalog<'_>, vault: &dyn Vault, d: &Decision, ms: i64) -> Result<(Proposal, Vec<secrets::Made>), Refusal> {
+    if d.rows.is_empty() && d.own.is_empty() || d.reason.is_empty() || d.reason.len() > MAX_REASON {
         return no(FORM, format!("a decision writes at least one row and gives a reason of 1 to {MAX_REASON} bytes"));
     }
-    if d.rows.len() > MAX_CHANGES || d.reads.len() > MAX_CHANGES {
+    if d.rows.len() + d.own.len() > MAX_CHANGES || d.reads.len() > MAX_CHANGES {
         return no(TOO_MANY, format!("a decision writes at most {MAX_CHANGES} rows and names at most {MAX_CHANGES} objects read"));
     }
     let point = c.reader().point();
@@ -152,7 +158,8 @@ pub(crate) fn evaluate(c: &Catalog<'_>, d: &Decision, ms: i64) -> Result<Proposa
         },
         None => None,
     };
-    let mut made = Vec::new();
+    let (mut made, values) = own_secrets(c, vault, d, actor, ms)?;
+    let numbers: BTreeMap<&str, u64> = d.own.iter().zip(&values).map(|(own, v)| (own.name.as_str(), v.version)).collect();
     let mut refs = Vec::new();
     let mut seen = HashSet::new();
     for row in &d.rows {
@@ -164,7 +171,7 @@ pub(crate) fn evaluate(c: &Catalog<'_>, d: &Decision, ms: i64) -> Result<Proposa
             DecisionRow::Insert { about: None, .. } | DecisionRow::Update { .. } | DecisionRow::End { .. } => None,
         };
         let target = about.as_ref().or(target.as_ref());
-        let m = one(c, d, row, target, actor)?;
+        let m = one(c, d, row, target, actor, &numbers)?;
         if !writes.contains(&m.krow.name) {
             return no(UNDECLARED, format!("controller {} does not declare that it writes {}", d.controller, m.krow.name));
         }
@@ -174,7 +181,7 @@ pub(crate) fn evaluate(c: &Catalog<'_>, d: &Decision, ms: i64) -> Result<Proposa
     room(c, &made)?;
     group(c, &made)?;
 
-    Ok(Proposal {
+    let entry = Proposal {
         base: Some(point.change),
         generation: Gen(1),
         tenant: d.tenant,
@@ -190,7 +197,37 @@ pub(crate) fn evaluate(c: &Catalog<'_>, d: &Decision, ms: i64) -> Result<Proposa
         request: None,
         rows: made.into_iter().map(|m| m.op).collect(),
         refs,
-    })
+    };
+    Ok((entry, values))
+}
+
+/// The rows of the controller's own secrets, each with one version more, and those versions.
+fn own_secrets(c: &Catalog<'_>, vault: &dyn Vault, d: &Decision, actor: Id, ms: i64) -> Result<(Vec<Made>, Vec<secrets::Made>), Refusal> {
+    let (mut rows, mut values) = (Vec::new(), Vec::new());
+    for (n, own) in d.own.iter().enumerate() {
+        if d.tenant != c.root {
+            return no(FORM, format!("the controller's own secret {} is in the root, and the decision is about another tenant", own.name));
+        }
+        if d.own.iter().take(n).any(|other| other.name == own.name) {
+            return no(codes::TWICE, format!("the decision makes two versions of the secret {}", own.name));
+        }
+        let OwnVersion { cur, version, before, fields } = secrets::own_version(c, vault, own, &d.controller, actor, ms)?;
+        let row = match cur {
+            Some(cur) => {
+                let (krow, def) = c.kind_of(&cur)?;
+                changed(krow, def, cur, &fields)?
+            }
+            None => {
+                let krow = c.kind_row(c.root, secrets::KIND)?.ok_or_else(|| "there is no secret kind".to_owned())?;
+                let def = c.def(&krow)?;
+                let values = stated(secrets::KIND, &def, &fields).map_err(|bad| first(secrets::KIND, &own.name, bad))?;
+                inserted(krow, def, Fresh { ms }.fresh(), d.tenant, &own.name, actor, None, values)
+            }
+        };
+        values.push(secrets::Made { tenant: d.tenant, secret: row.op.id, version, before, carried: Vec::new(), again: false });
+        rows.push(row);
+    }
+    Ok((rows, values))
 }
 
 /// The controller's actor and the kinds it writes, when the decision's cause can be.
@@ -229,8 +266,9 @@ fn row_name(s: &str) -> bool {
     s.len() <= 253 && s.bytes().next().is_some_and(plain) && s.bytes().all(|b| plain(b) || matches!(b, b'.' | b'/' | b'_' | b'-'))
 }
 
-/// One row checked against its kind, its writer and the revision it was decided from.
-fn one(c: &Catalog<'_>, d: &Decision, row: &DecisionRow, target: Option<&Row>, actor: Id) -> Result<Made, Refusal> {
+/// One row checked against its kind, its writer and the revision it was decided from. `numbers` are
+/// those of the versions that the decision makes of the controller's own secrets.
+fn one(c: &Catalog<'_>, d: &Decision, row: &DecisionRow, target: Option<&Row>, actor: Id, numbers: &BTreeMap<&str, u64>) -> Result<Made, Refusal> {
     match row {
         DecisionRow::Insert { id, kind, name, about: _, fields } => {
             let krow = c.kind_row(c.root, kind)?;
@@ -259,59 +297,15 @@ fn one(c: &Catalog<'_>, d: &Decision, row: &DecisionRow, target: Option<&Row>, a
                 return no(TARGET, format!("{} is deleted, and nothing new is decided about it", t.name));
             }
             let copied = copied(c, &def, kind, target)?;
-            let given = own(&def, kind, fields, &copied)?;
+            let given = given(&def, kind, fields, &copied, numbers)?;
             let mut values = stated(kind, &def, &given).map_err(|bad| first(kind, name, bad))?;
             values.extend(copied);
-            let mut written = Written::default();
-            for f in &def.fields {
-                if let (false, Some(v)) = (values.contains_key(&f.id), &f.default) {
-                    values.insert(f.id, v.clone());
-                    written.defaulted.insert(f.id);
-                }
-            }
-            let mut set: Fields = values.iter().filter(|(_, v)| **v != Value::Absent).map(|(id, v)| (*id, encode(v))).collect();
-            crate::shapes::set_record(&written, &Fields::new(), &mut set, &mut Fields::new());
-            let op = RowOp {
-                op: Op::Insert,
-                id: *id,
-                tenant: d.tenant,
-                kind: krow.id,
-                kind_rev: krow.rev,
-                class: def.class,
-                name: name.clone(),
-                rev: 1,
-                prev: 0,
-                writer: actor,
-                target: target.map(|t| t.id),
-                set,
-                old: Fields::new(),
-            };
-            Ok(Made { krow, def, cur: None, op })
+            Ok(inserted(krow, def, *id, d.tenant, name, actor, target.map(|t| t.id), values))
         }
         DecisionRow::Update { id, prev, fields } => {
             let (krow, def, cur) = held(c, d, *id, *prev, actor, false)?;
-            let changed = own(&def, &krow.name, fields, &copied_ids(&def))?;
-            let mut set = Fields::new();
-            let mut old = Fields::new();
-            let mut written = Written::of(&cur.fields);
-            for (name, x) in &changed {
-                let Some(f) = def.field(name) else {
-                    return no(codes::UNKNOWN, format!("the kind {} has no field {name:?}", krow.name));
-                };
-                let v = if x.is_null() && !f.required { Value::Absent } else { convert(&f.ty, x).map_err(|b| rule(b.code, format!("{} {}.{name}: {}", krow.name, cur.name, b.msg)))? };
-                let was = def.read(f, cur.fields.get(&f.id));
-                if v != was {
-                    set.insert(f.id, encode(&v));
-                    old.insert(f.id, encode(&was));
-                }
-                written.defaulted.remove(&f.id);
-            }
-            crate::shapes::set_record(&written, &cur.fields, &mut set, &mut old);
-            if set.is_empty() {
-                return no(FORM, format!("the update of {} {} changes nothing", krow.name, cur.name));
-            }
-            let op = RowOp { op: Op::Update, kind_rev: krow.rev, rev: cur.rev + 1, prev: cur.rev, set, old, ..like(&cur) };
-            Ok(Made { krow, def, cur: Some(cur), op })
+            let fields = given(&def, &krow.name, fields, &copied_ids(&def), numbers)?;
+            changed(krow, def, cur, &fields)
         }
         DecisionRow::End { id, prev } => {
             let (krow, def, cur) = held(c, d, *id, *prev, actor, true)?;
@@ -319,6 +313,61 @@ fn one(c: &Catalog<'_>, d: &Decision, row: &DecisionRow, target: Option<&Row>, a
             Ok(Made { krow, def, cur: Some(cur), op })
         }
     }
+}
+
+/// A new row with these values, and the default of every other field.
+#[expect(clippy::too_many_arguments, reason = "what a row is")]
+fn inserted(krow: Row, def: Rc<KindDef>, id: Id, tenant: Id, name: &str, writer: Id, target: Option<Id>, mut values: BTreeMap<FieldId, Value>) -> Made {
+    let mut written = Written::default();
+    for f in &def.fields {
+        if let (false, Some(v)) = (values.contains_key(&f.id), &f.default) {
+            values.insert(f.id, v.clone());
+            written.defaulted.insert(f.id);
+        }
+    }
+    let mut set: Fields = values.iter().filter(|(_, v)| **v != Value::Absent).map(|(id, v)| (*id, encode(v))).collect();
+    crate::shapes::set_record(&written, &Fields::new(), &mut set, &mut Fields::new());
+    let op = RowOp {
+        op: Op::Insert,
+        id,
+        tenant,
+        kind: krow.id,
+        kind_rev: krow.rev,
+        class: def.class,
+        name: name.to_owned(),
+        rev: 1,
+        prev: 0,
+        writer,
+        target,
+        set,
+        old: Fields::new(),
+    };
+    Made { krow, def, cur: None, op }
+}
+
+/// A row with these fields changed.
+fn changed(krow: Row, def: Rc<KindDef>, cur: Row, fields: &Map<String, Json>) -> Result<Made, Refusal> {
+    let mut set = Fields::new();
+    let mut old = Fields::new();
+    let mut written = Written::of(&cur.fields);
+    for (name, x) in fields {
+        let Some(f) = def.field(name) else {
+            return no(codes::UNKNOWN, format!("the kind {} has no field {name:?}", krow.name));
+        };
+        let v = if x.is_null() && !f.required { Value::Absent } else { convert(&f.ty, x).map_err(|b| rule(b.code, format!("{} {}.{name}: {}", krow.name, cur.name, b.msg)))? };
+        let was = def.read(f, cur.fields.get(&f.id));
+        if v != was {
+            set.insert(f.id, encode(&v));
+            old.insert(f.id, encode(&was));
+        }
+        written.defaulted.remove(&f.id);
+    }
+    crate::shapes::set_record(&written, &cur.fields, &mut set, &mut old);
+    if set.is_empty() {
+        return no(FORM, format!("the update of {} {} changes nothing", krow.name, cur.name));
+    }
+    let op = RowOp { op: Op::Update, kind_rev: krow.rev, rev: cur.rev + 1, prev: cur.rev, set, old, ..like(&cur) };
+    Ok(Made { krow, def, cur: Some(cur), op })
 }
 
 fn like(cur: &Row) -> RowOp {
@@ -403,12 +452,21 @@ fn copied(c: &Catalog<'_>, def: &KindDef, kind: &str, target: Option<&Row>) -> R
     Ok(out)
 }
 
-/// The fields a row gives, none of them one that is copied.
-fn own(def: &KindDef, kind: &str, fields: &Map<String, Json>, copied: &BTreeMap<FieldId, Value>) -> Result<Map<String, Json>, Refusal> {
-    match fields.keys().find(|k| def.field(k).is_some_and(|f| copied.contains_key(&f.id))) {
-        Some(k) => no(FORM, format!("{kind}.{k} is copied from the target, never given")),
-        None => Ok(fields.clone()),
+/// The fields a row gives, none of them one that is copied. One that holds a number may name the
+/// version made here of a secret of the controller's own.
+fn given(def: &KindDef, kind: &str, fields: &Map<String, Json>, copied: &BTreeMap<FieldId, Value>, numbers: &BTreeMap<&str, u64>) -> Result<Map<String, Json>, Refusal> {
+    let mut out = fields.clone();
+    for (name, v) in &mut out {
+        let f = def.field(name);
+        if f.is_some_and(|f| copied.contains_key(&f.id)) {
+            return no(FORM, format!("{kind}.{name} is copied from the target, never given"));
+        }
+        if let (Some(Type::Int { .. }), Some(of)) = (f.map(|f| &f.ty), v["own"].as_str()) {
+            let Some(n) = numbers.get(of) else { return no(FORM, format!("{kind}.{name} names the version made here of the secret {of}, and the decision makes none")) };
+            *v = json!(n);
+        }
     }
+    Ok(out)
 }
 
 /// The references a row's own fields make: each is to a live object, and one to the kind of what

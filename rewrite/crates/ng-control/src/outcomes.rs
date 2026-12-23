@@ -122,7 +122,7 @@ impl Controller for Outcomes {
             Decided::Decide(all, reason) => {
                 let rows = all.into_iter().zip(0..).map(|(x, n)| row(v, &view.revisions, n, x)).chain(old(v)).collect();
                 let reads = [w].into_iter().chain(v.its("instance")).chain(v.its("placement")).map(|r| Read { id: r.id, rev: r.rev }).collect();
-                Answer::Write(Decision { reason, reads, rows })
+                Answer::Write(Decision { reason, reads, rows, own: Vec::new() })
             }
         }
     }

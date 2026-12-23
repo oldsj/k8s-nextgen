@@ -3,7 +3,7 @@
 //! view holds and what asks again are one statement.
 
 use crate::Look;
-use ng_kinds::{ANY_KIND, Declaration, KindDef, Observation, PathStep, ReadField, Runs, ref_paths};
+use ng_kinds::{ANY_KIND, Declaration, KindDef, OWN_SECRETS, Observation, PathStep, ReadField, Runs, ref_paths};
 use ng_model::{Change, Class, FieldId, Id, Index, Op, Row, State};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -65,9 +65,9 @@ impl Declared {
             return Err(format!("the store declares that the runtime does not run the controller {name}"));
         }
         for r in &self.reads {
-            let whole = |step: &PathStep| matches!(step, PathStep::Targets | PathStep::All | PathStep::Placed);
-            let unknown = r.path.iter().any(|s| matches!(s, PathStep::Function(_))) || r.path.len() > 1 && r.path.iter().any(whole);
-            if unknown {
+            let whole = |step: &PathStep| matches!(step, PathStep::Targets | PathStep::All | PathStep::Placed | PathStep::Function(_));
+            let other = |step: &PathStep| matches!(step, PathStep::Function(name) if name != OWN_SECRETS);
+            if r.path.iter().any(other) || r.path.len() > 1 && r.path.iter().any(whole) {
                 return Err(format!("the controller {name} reads {} by the path {:?}, which this release does not follow", r.kind, r.path));
             }
         }
@@ -88,8 +88,19 @@ impl Declared {
         self.of.observes.contains(&Observation::NodeSession)
     }
 
-    pub fn checks(&self, system: &str) -> bool {
-        self.of.checks.iter().any(|c| c.system == system)
+    /// What nodes say of their gateways.
+    pub fn observes_gateways(&self) -> bool {
+        self.of.observes.contains(&Observation::GatewayState)
+    }
+
+    pub fn observes_signed_out(&self) -> bool {
+        self.of.observes.contains(&Observation::GatewaySignedOut)
+    }
+
+    /// How long after a check of an outside system the next is due, in milliseconds. None: it declares
+    /// none of it.
+    pub fn period(&self, system: &str) -> Option<i64> {
+        self.of.checks.iter().find(|c| c.system == system).map(|c| i64::try_from(c.period_ms).unwrap_or(i64::MAX))
     }
 }
 
@@ -110,6 +121,11 @@ impl Read {
 
     pub fn is_of_targets(&self) -> bool {
         self.path == [PathStep::Targets]
+    }
+
+    /// Whether it is of the controller's own secrets, each of which concerns every object.
+    pub fn is_of_own_secrets(&self) -> bool {
+        matches!(&self.path[..], [PathStep::Function(name)] if name == OWN_SECRETS)
     }
 
     /// Whether it is of a row's kind, which has no name when it is a tenant's own.
@@ -230,13 +246,14 @@ pub(crate) fn node_of(look: &Look<'_>, row: &Row) -> Result<Option<Id>, String> 
 /// The rows a view holds of what is read by paths from its object.
 pub(crate) struct Back<'l, 'a> {
     look: &'l Look<'a>,
+    controller: &'l str,
     /// The decisions about an object, which several paths go by.
     about: BTreeMap<Id, Arc<Vec<Row>>>,
 }
 
 impl<'l, 'a> Back<'l, 'a> {
-    pub fn new(look: &'l Look<'a>) -> Back<'l, 'a> {
-        Back { look, about: BTreeMap::new() }
+    pub fn new(look: &'l Look<'a>, controller: &'l str) -> Back<'l, 'a> {
+        Back { look, controller, about: BTreeMap::new() }
     }
 
     fn about(&mut self, id: Id) -> Result<Arc<Vec<Row>>, String> {
@@ -264,7 +281,8 @@ impl<'l, 'a> Back<'l, 'a> {
                     PathStep::Field(name) => rows.extend(look.referrers(id, &read.kind, Some(name))?.into_iter().map(|r| (r.id, r))),
                     PathStep::Targets => rows.extend(look.referrers(id, &read.kind, None)?.into_iter().map(|r| (r.id, r))),
                     PathStep::All | PathStep::Placed => rows.extend(look.everywhere(&read.kind)?.into_iter().map(|r| (r.id, r))),
-                    PathStep::Function(_) => {}
+                    // There is one function.
+                    PathStep::Function(_) => rows.extend(look.own_secrets(self.controller)?.into_iter().map(|r| (r.id, r))),
                 }
             }
             at = next;

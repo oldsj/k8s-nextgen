@@ -17,6 +17,9 @@ pub(crate) enum Why {
     Held,
     /// It failed.
     Failed,
+    /// For a step with an outside system: until it may be taken again, or, with nothing that is
+    /// named, until it ends.
+    Step,
 }
 
 pub(crate) struct Waiting {

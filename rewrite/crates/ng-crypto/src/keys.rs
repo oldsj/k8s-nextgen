@@ -1,7 +1,7 @@
 //! A node's key, hashes and random bytes.
 
 use crate::CryptoError;
-use aws_lc_rs::signature::{ECDSA_P384_SHA384_FIXED, ECDSA_P384_SHA384_FIXED_SIGNING, EcdsaKeyPair, KeyPair, UnparsedPublicKey};
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, ECDSA_P384_SHA384_FIXED, ECDSA_P384_SHA384_FIXED_SIGNING, EcdsaKeyPair, KeyPair, UnparsedPublicKey};
 use aws_lc_rs::{digest, hmac, rand};
 
 /// The DER of a P-384 public key before its point: SEQUENCE { SEQUENCE { id-ecPublicKey,
@@ -40,6 +40,12 @@ impl NodeKey {
     pub fn sign(&self, message: &[u8]) -> Result<Vec<u8>, CryptoError> {
         self.0.sign(&rand::SystemRandom::new(), message).map(|s| s.as_ref().to_vec()).map_err(|e| CryptoError::new("signing", e))
     }
+}
+
+/// A new P-256 key that signs, as PKCS #8. It is for whoever keeps it sealed.
+pub fn signing_key() -> Result<Vec<u8>, CryptoError> {
+    let made = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_ASN1_SIGNING).and_then(|key| key.to_pkcs8v1());
+    made.map(|der| der.as_ref().to_vec()).map_err(|e| CryptoError::new("making a P-256 key", e))
 }
 
 /// Whether `signature` is over `message` by the key whose DER `public` is. A key has one form

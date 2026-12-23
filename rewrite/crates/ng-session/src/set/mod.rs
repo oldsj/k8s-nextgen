@@ -4,6 +4,7 @@
 //! A row that makes no item costs that item and no other.
 
 mod calls;
+mod gateways;
 mod instances;
 mod secrets;
 mod volumes;
@@ -34,7 +35,7 @@ pub trait Area: Send + Sync {
 /// The areas of this crate. Each is a file here and a line in this list. The values of secrets are
 /// the one thing in them that the store does not hold.
 pub fn areas(values: Secrets) -> Vec<Box<dyn Area>> {
-    vec![Box::new(instances::Instances), Box::new(calls::Calls), Box::new(volumes::Volumes), Box::new(secrets::Values(values))]
+    vec![Box::new(instances::Instances), Box::new(calls::Calls), Box::new(volumes::Volumes), Box::new(secrets::Values(values)), Box::new(gateways::Gateways)]
 }
 
 /// The store at one point, as every part of a node's set reads it: an object that several rest on
@@ -74,8 +75,8 @@ impl<'l, 'a> On<'l, 'a> {
 }
 
 /// What a root comes to in one area, and what may change that: a change of a row that it was made
-/// from, of one that is about one of those or refers to one, or of one that takes a name it waits
-/// for.
+/// from, of one that is about one of those or refers to one, of one in a tenant that it was made
+/// from, or of one that takes a name it waits for.
 #[derive(Default)]
 pub struct Made {
     pub items: Vec<Item>,
@@ -119,7 +120,8 @@ pub(crate) struct Set {
 
 impl Part {
     fn read(area: &dyn Area, on: &On<'_, '_>, root: &Seen) -> Result<Part, String> {
-        let Made { items, mut left_out, from, waits, again } = area.items(on, root)?;
+        let Made { items, mut left_out, mut from, waits, again } = area.items(on, root)?;
+        from.insert(root.id);
         let (mut kept, mut hashes) = (Vec::new(), BTreeMap::new());
         for item in items {
             let id = item.id();
@@ -178,7 +180,7 @@ impl Set {
         for (id, kind) in &changes {
             let of: Vec<usize> = (0..areas.len()).filter(|n| areas[*n].root() == kind || areas[*n].kinds().contains(&kind.as_str())).collect();
             let Some(row) = (if of.is_empty() { None } else { on.object(*id)? }) else { continue };
-            let leads: BTreeSet<Id> = look.refers_to(*id, None)?.into_iter().chain(row.target).chain([*id]).collect();
+            let leads: BTreeSet<Id> = look.refers_to(*id, None)?.into_iter().chain(row.target).chain([*id, row.tenant]).collect();
             let named = Named { tenant: row.tenant, kind: row.kind.clone(), name: row.name.clone() };
             let any = Named { name: String::new(), ..named.clone() };
             let rest = leads.iter().filter_map(|to| self.from.get(to)).chain(self.waits.get(&named)).chain(self.waits.get(&any)).flatten();
@@ -288,7 +290,7 @@ mod tests {
             let auth = Arc::new(Auth::open(&file).expect("the token file"));
             let store = Arc::new(Watched::new(Arc::new(MemStore::new())));
             let admission = Admission::open(Arc::clone(&store), auth).await.expect("admission");
-            let control = Control::new(store, admission.clone(), controllers(), Clocks::default()).await.expect("the runtime");
+            let control = Control::new(store, admission.clone(), controllers(), Vec::new(), Clocks::default()).await.expect("the runtime");
             tokio::spawn(control.clone().run());
             let key = SealKey::new(&RootKey::parse(&"5a".repeat(32)).expect("a root key")).expect("a key");
             let secrets = Secrets::open(None, key).expect("values held in memory");
@@ -310,7 +312,7 @@ mod tests {
 
         async fn write(&self, controller: &str, row: DecisionRow) {
             let at = self.control.read(|look| Ok(look.point)).await.expect("a read");
-            let d = Decision { reason: "a test".into(), reads: Vec::new(), rows: vec![row] };
+            let d = Decision { reason: "a test".into(), reads: Vec::new(), rows: vec![row], own: Vec::new() };
             self.control.decide(controller, at, d).await.expect("a decision");
         }
 
@@ -552,6 +554,58 @@ mod tests {
         r.apply(json!([{"op": "delete", "kind": "registry", "name": "nas"}])).await;
         assert!(follow(&mut set).await);
         assert_eq!(sent(&mut set), [(home, false, None)]);
+    }
+
+    /// A route that names no gateway is served by that of the nearest tenant above it. It refers to
+    /// nothing by which that gateway's part would know of it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_gateways_part_is_made_again_with_every_route_it_serves() {
+        let r = Rig::new("gateways").await;
+        let one = r.node("one", 2 << 30, json!([])).await;
+        r.node("two", 2 << 30, json!([])).await;
+        let apply = async |tenant: &str, changes: Json| {
+            let body = json!({"tenant": tenant, "changeset": {"changes": changes}}).to_string();
+            let (status, answer) = r.admission.apply(&r.token, body.as_bytes()).await;
+            assert_eq!(status, 200, "{body}: {answer}");
+        };
+        let gateway = |name: &str, node: &str, address: &str| json!({"op": "put", "kind": "gateway", "name": name, "fields": {"node": node, "address": address}});
+        let tenant = |name: &str, more: Json| json!({"op": "put", "kind": "tenant", "name": name, "fields": more});
+        let route = |more: Json| {
+            let mut f = fields(json!({"host": "page.example.test", "to": "page", "port": 80, "who": "public"}));
+            f.extend(fields(more));
+            json!([{"op": "put", "kind": "route", "name": "page", "fields": f}])
+        };
+        let domain = json!({"domain": "example.test", "dns": "rfc2136", "dns_server": "127.0.0.1:1", "dns_key_name": "k", "credential": "dns", "directory": "https://127.0.0.1:1/directory"});
+        r.apply(json!([{"op": "put", "kind": "domain", "name": "test", "fields": domain}])).await;
+        r.apply(json!([gateway("near", "one", "192.0.2.7"), gateway("far", "two", "192.0.2.8"), tenant("house", json!({"gateway": "near"})), tenant("away", json!({"gateway": "far"}))])).await;
+        for (above, name) in [("root/house", "a"), ("root/house/a", "b"), ("root/away", "c")] {
+            apply(above, json!([tenant(name, json!({}))])).await;
+        }
+        for t in ["root/house/a/b", "root/away/c"] {
+            apply(t, json!([workload("page", json!({"memory": "64Gi"}))])).await;
+        }
+
+        let mut set = r.set(one).await;
+        let id = r.seen("gateway", "near").await.id;
+        let sent = |set: &mut Set| set.take_items().into_iter().map(|i| if let Item::Gateway(g) = i { (g.id, g.address.to_string()) } else { panic!("{i:?}") }).collect::<Vec<_>>();
+        assert_eq!(sent(&mut set), [(id, "192.0.2.7".to_owned())]);
+        let follow = async |set: &mut Set| r.control.read(|look| set.follow(look)).await.expect("a read");
+
+        apply("root/house/a/b", route(json!({}))).await;
+        assert!(follow(&mut set).await, "a route two tenants below, which names no gateway");
+        apply("root/away/c", route(json!({"host": "away.example.test"}))).await;
+        assert!(!follow(&mut set).await, "a route that another gateway serves");
+        apply("root/away/c", route(json!({"host": "away.example.test", "gateway": "near"}))).await;
+        assert!(follow(&mut set).await, "it names this one");
+        r.apply(json!([tenant("house", json!({"gateway": "far"}))])).await;
+        assert!(follow(&mut set).await, "the tenant has another gateway");
+        apply("root/house/a/b", json!([{"op": "delete", "kind": "route", "name": "page"}])).await;
+        assert!(!follow(&mut set).await, "a route that this one serves no more");
+        apply("root/house", json!([tenant("a", json!({"gateway": "near"}))])).await;
+        assert!(follow(&mut set).await, "a tenant between the two has it");
+        apply("root/house/a/b", route(json!({}))).await;
+        assert!(follow(&mut set).await, "and serves the route again");
+        assert_eq!(sent(&mut set), [(id, "192.0.2.7".to_owned())]);
     }
 
     /// What is called may be declared after its caller runs, and nothing of the caller's changes

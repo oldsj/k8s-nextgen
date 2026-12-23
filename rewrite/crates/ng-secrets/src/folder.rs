@@ -9,12 +9,15 @@
 //! of a secret is kept then too, as a file with nothing in it, so that no number is given a second
 //! value beside a copy of the store that is older than the folder.
 //!
+//! A version of a controller's own secret is made here. Beside its one field it has the mark that
+//! tells whose it is, by a name that no person can give a field.
+//!
 //! The file `key` is a text that is known, sealed under the same key: a root key that does not open
 //! it is another cluster's, and is refused before anything is written.
 
 use crate::NoValue;
 use ng_apitypes::SecretValue;
-use ng_admission::{Field, Made, Vault};
+use ng_admission::{Field, Made, Make, Own, Sealing, Vault};
 use ng_crypto::SealKey;
 use ng_model::Id;
 use std::collections::{BTreeMap, HashMap};
@@ -28,6 +31,10 @@ const KEY: &str = "key";
 const KNOWN: &[u8] = b"the values of this cluster's secrets";
 /// What a file is while it is written.
 const PART: &str = ".part";
+/// The field with the mark: a keyed digest over the controller, the secret's name and the other
+/// fields. A store that is made anew beside these values will take a controller's own secret only
+/// by it (ADR 0029).
+const MARK: &str = ".mark";
 /// The one form there is of a version's file: this byte, then what is sealed.
 const FORM: u8 = 1;
 
@@ -41,7 +48,7 @@ pub(crate) struct Folder {
 #[derive(Default)]
 struct Held {
     versions: BTreeMap<(Id, u64), Version>,
-    /// What each tenant's versions take.
+    /// What each tenant's versions take that the store names.
     tenants: HashMap<Id, u64>,
 }
 
@@ -242,9 +249,7 @@ impl Folder {
         if there > 0 && held.versions.get(&(secret, version)).is_none_or(|v| v.bytes == 0) {
             held.add(tenant, secret, version, there, Vec::new());
         }
-        if let Some(v) = held.versions.get_mut(&(secret, version)) {
-            v.recorded = true;
-        }
+        held.recorded(secret, version);
         drop(held);
         let opened = self.values(secret, version).map(drop);
         if let (Err(_), Some(v)) = (&opened, self.held().versions.get_mut(&(secret, version))) {
@@ -279,14 +284,20 @@ impl Held {
 
     fn add(&mut self, tenant: Id, secret: Id, version: u64, bytes: u64, here: Vec<u8>) {
         self.take(secret, version);
-        *self.tenants.entry(tenant).or_default() += bytes;
         self.versions.insert((secret, version), Version { tenant, bytes, recorded: false, here, fields: None });
     }
 
     fn take(&mut self, secret: Id, version: u64) {
         let Some(v) = self.versions.remove(&(secret, version)) else { return };
-        if let Some(n) = self.tenants.get_mut(&v.tenant) {
+        if let Some(n) = self.tenants.get_mut(&v.tenant).filter(|_| v.recorded) {
             *n -= v.bytes;
+        }
+    }
+
+    fn recorded(&mut self, secret: Id, version: u64) {
+        if let Some(v) = self.versions.get_mut(&(secret, version)).filter(|v| !v.recorded) {
+            v.recorded = true;
+            *self.tenants.entry(v.tenant).or_default() += v.bytes;
         }
     }
 }
@@ -315,9 +326,7 @@ impl Vault for Folder {
     }
 
     fn recorded(&self, secret: Id, version: u64) {
-        if let Some(v) = self.held().versions.get_mut(&(secret, version)) {
-            v.recorded = true;
-        }
+        self.held().recorded(secret, version);
     }
 
     fn remove(&self, secret: Id, version: Option<u64>) -> Result<(), String> {
@@ -346,6 +355,20 @@ impl Vault for Folder {
         }
         self.unlink(&mut self.held(), made.secret, made.version)?;
         self.dir.as_ref().map_or(Ok(()), |dir| File::open(dir).and_then(|d| d.sync_all()).map_err(|e| said(dir, &e)))
+    }
+
+    fn make<'a>(&'a self, made: &'a Made, own: &'a Own, by: &'a str) -> Sealing<'a> {
+        Box::pin(async move {
+            let value = match own.make {
+                Make::SigningKey => ng_crypto::signing_key(),
+                Make::Bytes32 => ng_crypto::random::<32>().map(|b| b.to_vec()),
+            };
+            let value = SecretValue::new(value.map_err(|e| e.to_string())?);
+            let mut fields = BTreeMap::from([(own.field.clone(), value)]);
+            let marked = [by.as_bytes(), &[0], own.name.as_bytes(), &[0], &packed(&fields)?].concat();
+            fields.insert(MARK.to_owned(), SecretValue::new(self.key.mark(&marked).to_vec()));
+            tokio::task::block_in_place(|| self.keep(made, &fields))
+        })
     }
 }
 
@@ -438,6 +461,11 @@ mod tests {
                 f.keep(&made(DB, n), &one("v")).expect("kept");
             }
             f = again(f);
+            assert_eq!(f.bytes(A), 0, "versions that the store does not name yet");
+            for n in 1..=3 {
+                f.recorded(DB, n);
+                f.recorded(DB, n);
+            }
             let took = f.bytes(A);
             f.remove(DB, Some(1)).expect("removed");
             assert_eq!((f.bytes(A), f.highest(DB)), (took / 3 * 2, 3));
@@ -447,6 +475,7 @@ mod tests {
             assert!(f.keep(&made(DB, 3), &one("another")).is_err(), "the number of a value that is gone");
             f.keep(&made(DB, 4), &one("next")).expect("kept");
             f = again(f);
+            f.recorded(DB, 4);
             assert_eq!(f.versions(), [(DB, 2), (DB, 4)]);
             f.remove(DB, None).expect("removed");
             f.remove(DB, None).expect("and once more, as after a kill");

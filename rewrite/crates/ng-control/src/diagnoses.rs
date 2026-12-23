@@ -385,7 +385,7 @@ impl Controller for Diagnoses {
             return Answer::Nothing { why: reason };
         }
         let reads = [w].into_iter().chain(i).chain(v.its("diagnosis")).map(|r| Read { id: r.id, rev: r.rev }).collect();
-        Answer::Write(Decision { reason, reads, rows })
+        Answer::Write(Decision { reason, reads, rows, own: Vec::new() })
     }
 }
 

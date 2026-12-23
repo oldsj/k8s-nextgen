@@ -5,6 +5,7 @@
 //! is; who keeps the values answers for the versions that are there ([`Vault`]), and seals a new
 //! one once the turn has judged it and before its entry is written ([`Sealer`]).
 
+use crate::decide::{self, Refused};
 use crate::eval::{MAX_CHANGES, MAX_HELD, MAX_REFS, ROW, Rejection, Values};
 use crate::files::{self, Refusal, records, sub, text, value, variable_fault};
 use crate::registry;
@@ -100,7 +101,7 @@ pub trait Vault: Send + Sync {
     fn highest(&self, secret: Id) -> u64;
     /// The fields of a version. None: it is not there, or does not open.
     fn fields(&self, secret: Id, version: u64) -> Option<Arc<[Field]>>;
-    /// What the versions of a tenant's secrets take.
+    /// What the versions of a tenant's secrets take that the store names.
     fn bytes(&self, tenant: Id) -> u64;
     /// Every version there is.
     fn versions(&self) -> Vec<(Id, u64)>;
@@ -112,6 +113,37 @@ pub trait Vault: Send + Sync {
     /// Removes a version that was sealed for an entry the store has answered was not written. Its
     /// number stays taken, unless the entry was to make the secret too: then its identity is nobody's.
     fn unwritten(&self, made: &Made) -> Result<(), String>;
+    /// Makes the value of a controller's own secret and keeps it as a [`Sealer`] does. Nobody is
+    /// given it here.
+    fn make<'a>(&'a self, made: &'a Made, own: &'a Own, by: &'a str) -> Sealing<'a>;
+}
+
+/// A version of a controller's own secret, which its decision has made (ADR 0029). The name is one
+/// that is kept for the controller ([`own_secret`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Own {
+    pub name: String,
+    /// The one field it has.
+    pub field: String,
+    pub make: Make,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Make {
+    /// A P-256 key that signs, as PKCS #8.
+    SigningKey,
+    /// 32 random bytes.
+    Bytes32,
+}
+
+impl Make {
+    /// How long it is at most.
+    fn bytes(self) -> u64 {
+        match self {
+            Make::SigningKey => 160,
+            Make::Bytes32 => 32,
+        }
+    }
 }
 
 /// Where no values are kept: no version is there.
@@ -136,6 +168,9 @@ impl Vault for NoVault {
     }
     fn unwritten(&self, _: &Made) -> Result<(), String> {
         Ok(())
+    }
+    fn make<'a>(&'a self, _: &'a Made, _: &'a Own, _: &'a str) -> Sealing<'a> {
+        Box::pin(async { Err("no values are kept here".to_owned()) })
     }
 }
 
@@ -244,8 +279,8 @@ impl Planned {
     }
 }
 
-/// Whose a name in the root is, if a controller makes the secret of that name.
-fn own(name: &str) -> Option<&'static str> {
+/// The controller that makes the root's secret of a name, if the name is kept for one.
+pub fn own_secret(name: &str) -> Option<&'static str> {
     let exact = OWN_NAMES.iter().find(|(n, _)| *n == name);
     exact.or_else(|| OWN_FAMILIES.iter().find(|(n, _)| name.starts_with(n))).map(|(_, by)| *by)
 }
@@ -351,7 +386,7 @@ pub(crate) fn plan(c: &Catalog<'_>, vault: &dyn Vault, tenant: Id, ask: &SecretA
         changeset: json!({"changes": []}),
         rejections: Vec::new(),
     };
-    let own = if tenant == c.root { own(&ask.name) } else { None };
+    let own = if tenant == c.root { own_secret(&ask.name) } else { None };
     if let (Some(by), None) = (own, ask.destroy) {
         p.refuse(OWN, None, format!("the name is kept for the control plane's own secret, which its controller {by} makes: choose another"));
         return Ok(p);
@@ -459,6 +494,55 @@ pub(crate) fn plan(c: &Catalog<'_>, vault: &dyn Vault, tenant: Id, ask: &SecretA
     p.changeset = json!({"changes": [{"op": "put", "kind": KIND, "name": ask.name, "fields": {"version": p.version, "keys": keys, "versions": versions}}]});
     p.fields = Some(all.into());
     Ok(p)
+}
+
+/// The next version of a controller's own secret, to be made once its entry is judged.
+pub(crate) struct OwnVersion {
+    /// The secret as it is. None: this makes it.
+    pub cur: Option<Row>,
+    pub version: u64,
+    pub before: u64,
+    /// The fields of the secret's object that change.
+    pub fields: Map<String, Json>,
+}
+
+/// Judges what a controller has made of its own. A secret that someone else wrote under the name is
+/// never taken for the controller's.
+pub(crate) fn own_version(c: &Catalog<'_>, vault: &dyn Vault, own: &Own, controller: &str, writer: Id, ms: i64) -> Result<OwnVersion, decide::Refusal> {
+    let no = |code, message| Err(decide::Refusal::Rule(Refused { code, message }));
+    let Own { name, field, make } = own;
+    if own_secret(name) != Some(controller) {
+        return no(OWN, format!("the name {name:?} is not kept for a secret of the controller {controller}"));
+    }
+    if !field_name(field) {
+        return no(codes::NAME, format!("{field:?} is not a field's name"));
+    }
+    let sk = c.kind_row(c.root, KIND)?.ok_or_else(|| "there is no secret kind".to_owned())?;
+    let cur = c.find(c.root, sk.id, name)?;
+    let (mut versions, before) = match &cur {
+        Some(row) if row.writer != writer => {
+            let by = c.get(row.writer)?.map(|w| w.name).unwrap_or_default();
+            return no(decide::WRITER, format!("the secret {name} was written by {by}, and the name is kept for the controller {controller}: it is not used, and has to be deleted before the controller makes its own"));
+        }
+        Some(row) => {
+            let def = c.kind_of(row)?.1;
+            (entries(&def, row), newest(&def, row))
+        }
+        None => (Vec::new(), 0),
+    };
+    let held = versions.iter().filter(|e| !destroyed(e)).count();
+    if held >= MAX_VERSIONS {
+        return no(codes::RANGE, format!("{held} versions of the secret {name} hold a value; at most {MAX_VERSIONS} do"));
+    }
+    let (quota, takes) = (files::quota(c, c.root)?, vault.bytes(c.root));
+    if takes + make.bytes() > u64::try_from(quota).unwrap_or(0) {
+        return no(QUOTA, format!("the root's secrets take {takes} bytes of its files quota of {quota}, and there is no room for a version of {name}"));
+    }
+    // A number that an entry which was not written had is not given to another value.
+    let version = cur.as_ref().map_or(0, |row| vault.highest(row.id)).max(before) + 1;
+    versions.push(json!({"n": version, "by": crate::actor_name(controller), "at": time(ms), "how": "generated", "fields": field}));
+    let fields = Map::from_iter([("version".into(), json!(version)), ("keys".into(), json!([field])), ("versions".into(), json!(versions))]);
+    Ok(OwnVersion { cur, version, before, fields })
 }
 
 fn names(joined: &str) -> Vec<String> {
@@ -596,7 +680,7 @@ impl<'c, 'r> Book<'c, 'r> {
                 let def = self.c.kind_of(&row)?.1;
                 Some(Now {
                     id: row.id,
-                    refused: may_read(self.c, self.tenant, name, &row, self.writer)?,
+                    refused: may_read(self.c, self.tenant, name, Some(&row), self.writer)?,
                     latest: int(newest(&def, &row)),
                     versions: entries(&def, &row).iter().map(|e| (int(number(e)), destroyed(e))).collect(),
                 })
@@ -765,11 +849,12 @@ fn copy(fields: &[Field]) -> usize {
 }
 
 /// Refuses an object that refers to a secret another writer wrote, or to the control plane's own:
-/// it would be given the value.
-pub(crate) fn may_read(c: &Catalog<'_>, tenant: Id, name: &str, secret: &Row, writer: Id) -> Result<Option<(&'static str, String)>, String> {
-    if let Some(by) = own(name).filter(|_| tenant == c.root) {
+/// it would be given the value. The second is refused whether the secret is there yet or not.
+pub(crate) fn may_read(c: &Catalog<'_>, tenant: Id, name: &str, secret: Option<&Row>, writer: Id) -> Result<Option<(&'static str, String)>, String> {
+    if let Some(by) = own_secret(name).filter(|_| tenant == c.root) {
         return Ok(Some((OWN, format!("secret {name} is the control plane's own, of its controller {by}: no object names it"))));
     }
+    let Some(secret) = secret else { return Ok(None) };
     if secret.writer == writer {
         return Ok(None);
     }

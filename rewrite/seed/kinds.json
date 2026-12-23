@@ -448,10 +448,10 @@
       {"kind": "provider_metadata", "field": "algs", "path": "field:provider", "own": "yes"}, {"kind": "provider_metadata", "field": "scopes", "path": "field:provider", "own": "yes"}, {"kind": "provider_metadata", "field": "pkce", "path": "field:provider", "own": "yes"}, {"kind": "provider_metadata", "field": "jwks", "path": "field:provider", "own": "yes"},
       {"kind": "provider_metadata", "field": "jwks_sha256", "path": "field:provider", "own": "yes"}, {"kind": "provider_metadata", "field": "checked_at", "path": "field:provider", "own": "yes"}, {"kind": "provider_metadata", "field": "attempt_rev", "path": "field:provider", "own": "yes"}, {"kind": "provider_metadata", "field": "failures", "path": "field:provider", "own": "yes"},
       {"kind": "provider_metadata", "field": "last_error", "path": "field:provider", "own": "yes"}, {"kind": "provider_metadata", "field": "due_ms", "path": "field:provider", "own": "yes"}, {"kind": "provider_metadata", "field": "waiting_on", "path": "field:provider", "own": "yes"},
-      {"kind": "secret", "path": "fn:sign-in-key"}, {"kind": "secret", "field": "version", "path": "fn:sign-in-key"}, {"kind": "secret", "field": "versions", "path": "fn:sign-in-key"},
+      {"kind": "secret", "path": "fn:own-secrets"}, {"kind": "secret", "field": "version", "path": "fn:own-secrets"}, {"kind": "secret", "field": "versions", "path": "fn:own-secrets"},
       {"kind": "route", "path": "self"}, {"kind": "route", "field": "who", "path": "self"}, {"kind": "route", "field": "gateway", "path": "self"},
-      {"kind": "gateway", "path": "fn:routes"}, {"kind": "gateway", "field": "node", "path": "fn:routes"},
-      {"kind": "tenant", "field": "gateway", "path": "fn:routes"},
+      {"kind": "gateway", "path": "all"}, {"kind": "gateway", "field": "node", "path": "all"},
+      {"kind": "tenant", "field": "gateway", "path": "all"},
       {"kind": "diagnosis", "path": "field:target", "own": "yes"}, {"kind": "diagnosis", "field": "target", "path": "field:target", "own": "yes"}, {"kind": "diagnosis", "field": "target_rev", "path": "field:target", "own": "yes"}, {"kind": "diagnosis", "field": "code", "path": "field:target", "own": "yes"},
       {"kind": "diagnosis", "field": "state", "path": "field:target", "own": "yes"}]},
     {"name": "records", "runs": "runtime", "acts_on": ["domain", "route", "gateway"], "writes": ["dns_record", "diagnosis"], "due": [{"kind": "dns_record", "form": "period", "clock": "running"}], "checks": [{"system": "dns", "period_ms": 120000}], "diagnoses": ["R0410", "R0411", "R0213", "R0703"], "budget": 20, "refill_ms": 30000, "reads": [

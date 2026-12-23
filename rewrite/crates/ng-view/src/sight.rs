@@ -475,6 +475,7 @@ impl<'a> Sight<'a> {
         Ok(match s {
             ng_control::Says::Answer(Answer::Nothing { why }) => Says::Nothing { why: why.clone() },
             ng_control::Says::Answer(Answer::Wait { until, why }) => Says::Waits { why: why.clone(), until: self.waits_for(its, until)? },
+            ng_control::Says::Answer(Answer::Step { system, why, .. }) => Says::Steps { system: (*system).to_owned(), why: why.clone() },
             ng_control::Says::Answer(Answer::Write(d)) => Says::Decides { reason: self.reason(d) },
             ng_control::Says::Held { until, budget, refill_ms, decision } => Says::Held { until: self.wall(*until), budget: *budget, refill_ms: *refill_ms, reason: self.reason(decision) },
             ng_control::Says::Failed(why) if self.asker.root() => Says::Failed { why: why.clone() },

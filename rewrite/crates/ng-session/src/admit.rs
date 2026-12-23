@@ -188,7 +188,7 @@ impl Sessions {
         if rows.is_empty() {
             return Ok(());
         }
-        let d = Decision { reason: format!("{name} opens session {number}"), reads, rows };
+        let d = Decision { reason: format!("{name} opens session {number}"), reads, rows, own: Vec::new() };
         match control.decide("sessions", known.at, d).await {
             Ok(_) => Ok(()),
             Err(e) if e.code == STALE => Err(AGAIN),
@@ -209,7 +209,7 @@ impl Sessions {
             return Ok(());
         }
         let row = DecisionRow::Update { id: stored.id, prev: stored.rev, fields: now };
-        let d = Decision { reason: format!("{} has other facts", stored.name), reads: vec![Read { id: stored.id, rev: stored.rev }], rows: vec![row] };
+        let d = Decision { reason: format!("{} has other facts", stored.name), reads: vec![Read { id: stored.id, rev: stored.rev }], rows: vec![row], own: Vec::new() };
         control.decide("sessions", at, d).await.map(|_| ()).map_err(|e| format!("{} {}", e.code, e.message))
     }
 }

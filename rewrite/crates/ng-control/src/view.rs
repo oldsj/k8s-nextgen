@@ -5,11 +5,10 @@
 use crate::paths::{Back, Declared, Read};
 use crate::room::Room;
 use crate::told::Heardsay;
-use crate::{Answer, Controller, Look, NodeState, Now, Said, Seen, Times, Undeclared, Until, Written, id_text};
+use crate::{Answer, Controller, Look, NodeState, Now, Said, Seen, Times, Took, Undeclared, Until, Written, id_text};
 use ng_kinds::{ANY_KIND, Clock};
 use ng_model::{Id, Index, Row};
-use ng_nodeproto::v1::{Delivers, VolumePhase};
-use serde_json::Value as Json;
+use ng_nodeproto::v1::{Delivers, GatewayPhase, VolumePhase};
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -169,13 +168,50 @@ impl View<'_> {
         Some(VolumeNow { phase, group, first_aside: room.first_aside(node) })
     }
 
-    /// What the last check of an outside system said about the object. None: there was none since
-    /// the control plane started.
-    pub fn checked(&self, system: &str) -> Option<&Json> {
-        if !self.declared.checks(system) {
-            self.undeclared.note(|| format!("the outside system {system}"));
+    /// What its node says of the object, a gateway. None: that is not known, since the node is not
+    /// heard or names no such gateway in its reports. It is then not well, and has not failed.
+    pub fn gateway(&self) -> Option<&GatewayPhase> {
+        if !self.declared.observes_gateways() {
+            self.undeclared.note(|| "what nodes say of gateways".into());
         }
-        self.world.says.checks.iter().find(|((s, object), _)| *s == system && *object == self.object.id).map(|(_, said)| said)
+        let h = self.world.says.heard(self.world.room.named(self.object.text("node"))?)?;
+        h.report.gateways.iter().find(|g| g.gateway == self.object.id).map(|g| &g.phase)
+    }
+
+    /// Whether a gateway says that the object, a sign-in, was ended there. Only a node with a gateway
+    /// is believed.
+    pub fn signed_out(&self) -> bool {
+        if !self.declared.observes_signed_out() {
+            self.undeclared.note(|| "the sign-ins that end at gateways".into());
+        }
+        let says = |node: &Id| self.world.says.heard(*node).is_some_and(|h| h.report.signed_out.contains(&self.object.id));
+        self.world.says.nodes.keys().filter(|node| says(node)).any(|node| !self.read(self.look.referring(*node, "gateway", "node")).is_empty())
+    }
+
+    /// The gateway that serves a route of the view, by its own field or by that of the nearest tenant.
+    pub fn gateway_of(&self, route: &Seen) -> Option<Id> {
+        if !self.declared.reads.iter().any(|r| r.kind == "tenant" && r.is_of_all() && r.shows("gateway")) {
+            self.undeclared.note(|| "the gateways of tenants".into());
+        }
+        self.read(self.look.gateway_of(route.id))
+    }
+
+    /// The last step of the object with an outside system. None: there was none since the control
+    /// plane started.
+    pub fn took(&self, system: &str) -> Option<&Took> {
+        // It is told when the system is not declared.
+        let _ = self.period(system);
+        self.world.says.taken(self.object.id, system).map(|t| &t.took)
+    }
+
+    /// How long after a step with an outside system the next check is due, as the controller declares
+    /// it, in milliseconds.
+    pub fn period(&self, system: &str) -> i64 {
+        let declared = self.declared.period(system).unwrap_or_else(|| {
+            self.undeclared.note(|| format!("the outside system {system}"));
+            0
+        });
+        self.world.times.of(declared)
     }
 
     /// An identity for a row it inserts, since the code itself makes nothing up. The same number
@@ -235,7 +271,7 @@ pub(crate) fn invoke(look: &Look<'_>, c: &dyn Controller, d: &Declared, row: &Ro
     let object = shared.shown(look, row, &its_own)?;
     let mut rows = BTreeMap::new();
     let mut said = d.observes_instances().then(BTreeMap::new);
-    let mut back = Back::new(look);
+    let mut back = Back::new(look, &d.of.name);
     for kind in d.reads.iter().map(|r| r.kind.as_str()).filter(|k| *k != ANY_KIND).collect::<BTreeSet<_>>() {
         let reads: Vec<&Read> = d.reads.iter().filter(|r| r.kind == kind).collect();
         if reads.iter().all(|r| r.is_of_all() || r.is_of_placed()) {
@@ -262,9 +298,10 @@ pub(crate) fn invoke(look: &Look<'_>, c: &dyn Controller, d: &Declared, row: &Ro
     let answer = catch_unwind(AssertUnwindSafe(|| c.decide(&view, world.now)));
     let read = view.undeclared.take();
     let answer = answer.map_err(|_| format!("the controller {} came to a fault in its code", d.of.name))?;
-    match read {
-        Some(why) => Err(why),
-        None => still_to_come(&answer, world).map(|()| answer),
+    match (read, &answer) {
+        (Some(why), _) => Err(why),
+        (None, Answer::Step { system, .. }) if d.period(system).is_none() => Err(format!("it answers with a step at {system}, which it does not declare that it checks")),
+        (None, _) => still_to_come(&answer, world).map(|()| answer),
     }
 }
 

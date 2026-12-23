@@ -36,7 +36,7 @@ The default provider ships in the core. It keeps each version in a file of its o
 
 A version is judged, sealed and committed in one admission turn, in that order, and the turn goes on to its end when whoever asked has gone. A new version's number is above every number the store or the folder has ever had for that secret, so no number is given a second value, also when an older copy of the store runs beside newer values.
 
-A file goes only by the word of the store: its record that the version was destroyed or the secret deleted, or its answer that the entry which was to name the version was not written. An empty file keeps the highest number, but for a secret whose first entry was not written: nothing has its identity. Two kinds of answer say so. The entry never reached the log, because it is too large or the member does not lead; or it did and has a verdict other than applied. That a request was replayed is one of those: what the store holds is another entry of the same request, which names a version of its own. When the store moved under the turn, the turn judges the change again, and the same values take the same number. After any other error the entry may still be written, so the file stays, as after a stop between the seal and the entry. A file the store knows nothing of is kept, counted in the control plane's status and in its tenant's quota, and never served.
+A file goes only by the word of the store: its record that the version was destroyed or the secret deleted, or its answer that the entry which was to name the version was not written. An empty file keeps the highest number, but for a secret whose first entry was not written: nothing has its identity. Two kinds of answer say so. The entry never reached the log, because it is too large or the member does not lead; or it did and has a verdict other than applied. That a request was replayed is one of those: what the store holds is another entry of the same request, which names a version of its own. When the store moved under the turn, the turn judges the change again, and the same values take the same number. After any other error the entry may still be written, so the file stays, as after a stop between the seal and the entry. A file the store knows nothing of is kept, counted in the control plane's status and in nobody's quota, and never served.
 
 A version the store names and the folder lacks, or that does not open, opens a diagnosis on its secret (R0501), one for a secret, which names the versions and says whether the first one's file is gone, or cannot be read or opened. Whoever reads the tenant reads the diagnosis, so the path of the file and the system's own error are in the control plane's log alone. The control plane opens every version when it starts and every 10 minutes after, so the diagnosis ends by itself once the file is back. It stops new starts only. What runs goes on, what would start says which version is missing, and a change that touches neither the secrets nor the versions of a workload that names it is still taken. Setting the secret again mends its workloads, and destroying the lost version ends the diagnosis. Cost: a node that connects anew while a version does not open is not sent it, and drops its own copy, so what ends there does not start again.
 
@@ -116,7 +116,7 @@ People's secrets are adopted by name. The sealed files are named by identity, so
 
 ## Open
 
-- **A sealed value whose entry has an unknown fate.** It stays, counts in its tenant's quota, and nobody can remove it. A file that the store does not name can also be from after an older copy of the store, and nothing tells the two apart.
+- **A sealed value whose entry has an unknown fate.** It stays, counts in nobody's quota, and nobody can remove it. A file that the store does not name can also be from after an older copy of the store, and nothing tells the two apart.
 - **Issued credentials.** `secret generate` and two references get a database password to both sides once, but rotating it needs an issuer that holds the admin secret and creates logins. Until then that rotation is by hand.
 - **Handing a secret to another writer**, between people or between a person and a controller. Until it is designed, the other writer makes a secret of its own and the references change to it.
 - **Expiry and reminders, finding which secret a leaked value was, and checking the root key's hand copy.** Each is found by hand until it is built.
@@ -124,8 +124,8 @@ People's secrets are adopted by name. The sealed files are named by identity, so
 
 ## Not built yet
 
-- **`secret adopt`,** the marks, and every way of taking values from an earlier store.
-- **A secret a controller makes:** a value generated and sealed in the turn of its decision ([rewrite/PLAN.md](../../rewrite/PLAN.md), W4). The seal's own check has a loop of its own until then.
+- **`secret adopt`,** and every way of taking values from an earlier store. The marks are written, and nothing reads them yet.
+- **The controllers that make secrets of their own,** `certificates` and `sign-in`, and the diagnosis of a secret that someone else wrote under a reserved name. Until then a decision that meets one is refused (D0103).
 - **The command line of all this:** the API's routes take a change and its plan and list secrets, and the tool has no `secret` command yet, nor `authority`. Delivery by the workload's identity is not built either.
 - **Backups and restores,** with the keys of their repositories and the hold of a restored control plane, external providers, and sealing the root key to a machine's hardware.
 - **More than one member.** A version is sealed on the one there is.

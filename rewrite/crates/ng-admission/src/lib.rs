@@ -24,6 +24,7 @@ mod decide;
 mod enrol;
 mod eval;
 mod files;
+mod gateway;
 mod hands;
 mod ledger;
 mod names;
@@ -36,11 +37,12 @@ mod volumes;
 
 pub use decide::{Decision, DecisionRow, Refused};
 pub use files::content_bytes;
+pub use gateway::gateway_of;
 pub use hands::Hand;
 // A crate that holds a controller may not name the crate that has it.
 pub use ng_authz::{ended, rev_text};
 pub use release::actor_name;
-pub use secrets::{Field, Made, Sealer, Sealing, SecretAsk, Vault};
+pub use secrets::{Field, Made, Make, Own, Sealer, Sealing, SecretAsk, Vault, own_secret};
 use enrol::tombstone;
 use eval::{Changeset, Evaluation, Ids, Who};
 use ledger::{Ledger, Seen, always_admitted, budget_field, spent};
@@ -338,6 +340,10 @@ impl Admission {
         self.inner.vault.set(vault).map_err(|_| "admission has its values already".to_owned())
     }
 
+    fn vault(&self) -> &dyn Vault {
+        self.inner.vault.get().map_or(&secrets::NoVault as &dyn Vault, |v| &**v)
+    }
+
     /// What this release would do to a store at a read point, one line for each thing it brings,
     /// none for a store it serves as it is; or every reason it refuses the store. It writes
     /// nothing, so a server asks it of a read-only copy before it opens the store itself.
@@ -391,22 +397,41 @@ impl Admission {
 
     /// Writes a controller's decision, checked in the turn against its declaration, the objects it
     /// was decided from and the memory of the nodes it places on, or refuses it with a code and
-    /// writes nothing. Gives the index it was applied at.
+    /// writes nothing. What it has made of the controller's own secrets is sealed before its entry,
+    /// and goes when the store answers that the entry was not written. Gives the index it was
+    /// applied at.
     pub async fn decide(&self, d: &Decision) -> Result<Index, Refused> {
         let fault = |e: String| Refused { code: "S0500", message: e };
         let busy = |e: StoreError| Refused { code: "S0503", message: format!("the store: {e:?}") };
         let place = own(&format!("controller:{}", d.controller));
         let over = |o: ng_authz::OverShare| Refused { code: "Q0101", message: format!("{} decisions wait", o.waiting) };
         let _turn = self.inner.writes.turn(&place, None).await.map_err(over)?;
+        let vault = self.vault();
         for _ in 0..TRIES {
-            let made = self.evaluate(|r, (ms, _)| match decide::evaluate(&Catalog::open(r)?, d, ms) {
+            let made = self.evaluate(|r, (ms, _)| match decide::evaluate(&Catalog::open(r)?, vault, d, ms) {
                 Ok(p) => Ok(Ok(p)),
                 Err(decide::Refusal::Rule(r)) => Ok(Err(r)),
                 Err(decide::Refusal::Fault(e)) => Err(e),
             });
             let Some(made) = made.await.map_err(busy)? else { continue };
-            let entry = made.map_err(fault)??;
-            let c = self.inner.engine.commit(entry).await.map_err(busy)?;
+            let (entry, values) = made.map_err(fault)??;
+            for (n, (made, own)) in values.iter().zip(&d.own).enumerate() {
+                if let Err(e) = vault.make(made, own, &d.controller).await {
+                    take_back(vault, &values[..n]);
+                    return Err(fault(format!("a version of the secret {} could not be made and sealed: {e}", own.name)));
+                }
+            }
+            let c = self.inner.engine.commit(entry).await.map_err(|e| {
+                if never_written(&e) {
+                    take_back(vault, &values);
+                }
+                busy(e)
+            })?;
+            if c.verdict == Verdict::Applied {
+                values.iter().for_each(|made| vault.recorded(made.secret, made.version));
+            } else {
+                take_back(vault, &values);
+            }
             match c.verdict {
                 Verdict::Applied => return Ok(c.index),
                 Verdict::FailedStale => continue,
@@ -588,16 +613,7 @@ impl Admission {
         };
         // The token again, inside the turn: one removed while its request waited writes nothing.
         let Some(who) = self.inner.auth.again(who) else { return unknown_token() };
-        let vault = self.inner.vault.get().map_or(&secrets::NoVault as &dyn Vault, |v| &**v);
-        // A value whose entry was not written, by the store's own answer, goes at once: no version of
-        // the store will ever name it. One whose entry has an unknown fate stays, as after a kill.
-        let take_back = |made: Option<&Made>| {
-            if let Some(made) = made
-                && let Err(e) = tokio::task::block_in_place(|| vault.unwritten(made))
-            {
-                eprintln!("ng-admission: a value that no entry names is still there: {e}");
-            }
-        };
+        let vault = self.vault();
         let mut unwritten = None;
         for _ in 0..TRIES {
             let step = self.evaluate(|r, (ms, run)| {
@@ -627,21 +643,17 @@ impl Admission {
             let req = proposal.request.clone();
             let committed = match self.inner.engine.commit(*proposal).await {
                 Ok(c) => c,
-                Err(StoreError::TooLarge) => {
-                    take_back(values.made.as_ref());
-                    return one_refusal("P0603", "", "its entry would be larger than one may be: write it in parts".into());
+                Err(e) => {
+                    if never_written(&e) {
+                        take_back(vault, &values.made);
+                    }
+                    return if let StoreError::TooLarge = e { one_refusal("P0603", "", "its entry would be larger than one may be: write it in parts".into()) } else { store_fault(&e) };
                 }
-                Err(e @ StoreError::NotLeader { .. }) => {
-                    take_back(values.made.as_ref());
-                    return store_fault(&e);
-                }
-                // It may be in the log, and commit yet.
-                Err(e @ (StoreError::Unknown | StoreError::NotYet | StoreError::Busy | StoreError::Stopped | StoreError::Engine(_))) => return store_fault(&e),
             };
             // Every verdict but `Applied` is of an entry that changed nothing. `Replayed` is too: what
             // the store has is another entry of the same request, with a version of its own.
             if committed.verdict != Verdict::Applied {
-                take_back(values.made.as_ref());
+                take_back(vault, &values.made);
             }
             match committed.verdict {
                 Verdict::Applied => {
@@ -669,6 +681,25 @@ impl Admission {
             }
         }
         refusal(503, "S0503", "the store kept moving under the evaluation")
+    }
+}
+
+/// Whether the store's answer says that an entry is not in the log. After any other error it may be
+/// there, and commit yet.
+fn never_written(e: &StoreError) -> bool {
+    match e {
+        StoreError::TooLarge | StoreError::NotLeader { .. } => true,
+        StoreError::Unknown | StoreError::NotYet | StoreError::Busy | StoreError::Stopped | StoreError::Engine(_) => false,
+    }
+}
+
+/// Values whose entry was not written, by the store's own answer, go at once: no version of the
+/// store will ever name them. One whose entry has an unknown fate stays, as after a kill.
+fn take_back<'m>(vault: &dyn Vault, made: impl IntoIterator<Item = &'m Made>) {
+    for made in made {
+        if let Err(e) = tokio::task::block_in_place(|| vault.unwritten(made)) {
+            eprintln!("ng-admission: a value that no entry names is still there: {e}");
+        }
     }
 }
 

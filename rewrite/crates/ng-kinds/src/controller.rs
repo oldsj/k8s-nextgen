@@ -22,8 +22,9 @@ const NODE: &str = "node";
 pub const ENDS: (&str, &str) = ("sign-in", "sign_in");
 /// In `acts_on` or a read's kind: every declared kind, a tenant's included.
 pub const ANY_KIND: &str = "*";
-/// The release's named functions a read's path may use.
-const PATH_FNS: &[&str] = &["sign-in-key", "routes"];
+/// The one function of the release that a read's path may name: the root's secrets whose names are
+/// kept for the controller (ADR 0029).
+pub const OWN_SECRETS: &str = "own-secrets";
 /// The release's named durations a due time may add.
 const DURATIONS: &[&str] = &["reset_after", "progress_deadline", "settle", "child_oom", "refill", "silent_after"];
 
@@ -93,7 +94,7 @@ pub enum PathStep {
     Referrers { kind: String, field: String },
     /// Every object the row refers to, now or just before the change.
     Targets,
-    /// A named function of the release.
+    /// A named function of the release. There is one, [`OWN_SECRETS`].
     Function(String),
     /// Every object the controller acts on.
     All,
@@ -261,7 +262,7 @@ pub(crate) fn check_declarations(ds: &[Declaration], kind: &dyn Fn(&str) -> Opti
                         }
                         !refs.is_empty()
                     }
-                    PathStep::Function(f) => PATH_FNS.contains(&f.as_str()),
+                    PathStep::Function(f) => f == OWN_SECRETS && r.path.len() == 1 && r.kind == "secret",
                     PathStep::Placed => r.path.len() == 1 && def.as_ref().is_some_and(|k| r.kind == NODE || k.field(NODE).is_some()),
                     PathStep::Targets | PathStep::All => true,
                 };

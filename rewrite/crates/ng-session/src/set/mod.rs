@@ -253,11 +253,12 @@ mod tests {
     use ng_crypto::{RootKey, RouteAuthority, RouteKey, SealKey, pem, public_half};
     use ng_memstore::MemStore;
     use ng_model::{Gen, Read};
+    use ng_model::Vouch;
     use ng_nodeproto::bounded::UpTo;
     use ng_nodeproto::v1::{Call, RegistryLogin, Report, SecretAt, SecretTo, SessionNo, Who};
     use serde_json::{Map, Value as Json, json};
     use std::path::PathBuf;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     const SESSION: SessionNo = SessionNo { generation: Gen(1), term: 1, count: 1 };
@@ -640,6 +641,9 @@ mod tests {
             put("gateway", "far", json!({"node": "two", "address": "192.0.2.8"})),
             workload("page", json!({"memory": "64Gi"})),
         ])).await;
+        r.secret("client", "aGVsZA==", 1).await;
+        let provider = |issuer: &str| json!([put("identity_provider", "house", json!({"issuer": issuer, "client_id": "gateway", "client_secret": "client", "client_secret_field": "password"}))]);
+        r.apply(provider("https://id.example.test")).await;
         for (name, host, more) in [
             ("page", "page.home.internal", json!({"who": "public"})),
             ("wiki", "wiki.home.internal", json!({})),
@@ -652,7 +656,7 @@ mod tests {
         }
         let id = async |kind: &str, name: &str| r.seen(kind, name).await.id;
         let (near, far) = (id("gateway", "near").await, id("gateway", "far").await);
-        let (page, wiki) = (id("route", "page").await, id("route", "wiki").await);
+        let (page, wiki, groups) = (id("route", "page").await, id("route", "wiki").await, id("route", "groups").await);
         let all = |set: &Set| set.hashes().into_keys().collect::<BTreeSet<_>>();
         let follow = async |set: &mut Set| r.control.read(|look| set.follow(look, r.control.wall())).await.expect("a read");
         let (mut first, mut second) = (r.set(one).await, r.set(two).await);
@@ -669,7 +673,7 @@ mod tests {
         let text: String = chain.iter().map(|der| pem(der)).collect();
         r.write("certificates", DecisionRow::Update { id: certificate, prev: 1, fields: fields(json!({"names": names, "chain": text})) }).await;
         assert!(follow(&mut first).await && follow(&mut second).await);
-        let served = BTreeSet::from([ItemId::Gateway(near), ItemId::Route(page), ItemId::Route(wiki), ItemId::Certificate(certificate)]);
+        let served = BTreeSet::from([ItemId::Gateway(near), ItemId::Route(page), ItemId::Route(wiki), ItemId::Route(groups), ItemId::Certificate(certificate)]);
         assert_eq!(all(&first), served, "{:?}", first.left_out());
         assert_eq!(all(&second), BTreeSet::from([ItemId::Gateway(far)]), "it serves no name of the domain");
 
@@ -692,12 +696,22 @@ mod tests {
         let other = gateways::key_of(far, kept.expose()).expect("a key");
         assert_eq!(signs.len(), 1);
         assert!(signs[0].key.expose() != kept.expose() && signs[0].key.expose() != other.expose() && other.expose() != kept.expose());
-        assert_eq!(whom, BTreeMap::from([(page, Who::Public), (wiki, Who::Members(vec![ann]))]));
-        let why: Vec<_> = first.left_out().into_iter().map(|l| (l.object, l.why)).collect();
-        for (name, says) in [("groups", "groups"), ("shop", "no certificate is issued for example.test")] {
-            let route = id("route", name).await;
-            assert!(why.iter().any(|(of, why)| *of == route && why.contains(says)), "{why:?}");
-        }
+        assert_eq!(whom, BTreeMap::from([(page, Who::Public), (wiki, Who::Members(vec![ann])), (groups, Who::Groups(vec!["friends".into()]))]));
+        let (shop, why) = (id("route", "shop").await, first.left_out());
+        assert!(why.iter().any(|l| l.object == shop && l.why.contains("no certificate is issued for example.test")), "{why:?}");
+
+        // Whom the provider vouched for is no person of the store, though it calls them ann. They go
+        // with the provider, or once it is another.
+        let who = Vouch { provider: id("identity_provider", "house").await, issuer: "https://id.example.test".into(), subject: "7".into(), name: "ann".into(), groups: vec!["friends".into()] };
+        let vouched = r.admission.sign_in_by(who, &Mutex::default()).await.expect("signed in");
+        assert!(follow(&mut first).await && !follow(&mut second).await);
+        let Some(Item::LiveSignIn(live)) = first.take_items().pop() else { panic!("the sign-in is not sent") };
+        assert_eq!((live.id, live.person, live.name.as_str(), live.code.is_none()), (vouched, None, "ann", true));
+        let lets_in = |route: &Id| whom[route].lets_in(Some(&live));
+        assert_eq!((lets_in(&page), lets_in(&wiki), lets_in(&groups)), (true, false, true));
+        r.apply(provider("https://other.example.test")).await;
+        assert!(follow(&mut first).await);
+        assert_eq!(all(&first), &served | &BTreeSet::from([ItemId::SignIn(near)]));
 
         // The node cannot sign anyone in any more, so what is not public is not sent to it.
         let f = r.seen("node_facts", "one").await;

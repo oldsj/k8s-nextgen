@@ -75,8 +75,8 @@ impl Views {
         self.control.inquire(asker.actor(), None, made).await.map_or_else(|e| fault(asker, &e), whole)
     }
 
-    /// One object: what became of it, what of it runs, where its volumes are, what is wrong with it,
-    /// and what each controller says of it now.
+    /// One object: what became of it, what of it runs, where its volumes are, whom it lets in, what is
+    /// wrong with it, and what each controller says of it now.
     pub async fn explain(&self, reads: &Reads, token: &str, q: &Query) -> Reply {
         let asker = match reads.ask(token, Of::Object, q).await {
             Ok(asker) => asker,
@@ -86,7 +86,7 @@ impl Views {
         let made = |s: &Sight<'_>, o: &ng_control::Seen, rows: &[ng_control::Seen]| {
             let (instances, problems) = now(s, rows)?;
             let outcome = if o.target.is_none() { Some(s.outcome(o)?) } else { None };
-            Ok(Explained { index: s.index(), object: s.brief(o)?, outcome, instances, volumes: s.volumes(o, rows)?, problems, left_out: s.left_out(o, rows)?, controllers: s.controllers(o, rows)? })
+            Ok(Explained { index: s.index(), object: s.brief(o)?, outcome, instances, volumes: s.volumes(o, rows)?, lets_in: s.lets_in(o)?, problems, left_out: s.left_out(o, rows)?, controllers: s.controllers(o, rows)? })
         };
         self.about(&asker, id, made).await
     }

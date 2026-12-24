@@ -14,14 +14,14 @@ use ng_model::Id;
 use ng_nodeproto::bounded::Detail;
 use ng_nodeproto::frame::decode;
 use ng_nodeproto::local::{EdgeItem, FromEdge, Serves, ToEdge};
-use ng_nodeproto::v1::{Exchanged, Fault, GatewayPhase, GatewayState, Item, ItemId, Reason};
+use ng_nodeproto::v1::{Exchange, Exchanged, Fault, GatewayPhase, GatewayState, Item, ItemId, Reason};
 use ng_sandbox::group;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener};
 use std::num::{NonZeroU16, NonZeroU32};
 use std::os::fd::{AsFd, BorrowedFd};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 const PROGRAM: Program = Program {
@@ -47,11 +47,77 @@ type Items = BTreeMap<ItemId, EdgeItem>;
 /// None: no set has come yet, and a program that an earlier agent started goes on as it is.
 type Wanted = Arc<Mutex<Option<Arc<Items>>>>;
 
+/// How many sign-ins by an identity provider are at the control plane at once, and for how long one is
+/// waited for.
+const EXCHANGES: usize = 64;
+const EXCHANGE_WITHIN: Duration = Duration::from_secs(30);
+
+/// The sign-ins that the gateway has exchanged at a provider, on their way to the control plane and
+/// back. Each has a number of the agent's own there, never used again: a gateway that starts again
+/// counts from the start, and an answer to the one before must not reach another's browser.
+#[derive(Default)]
+struct Asks {
+    /// None: there is no session, and none is taken.
+    out: Option<Vec<Exchange>>,
+    last: u64,
+    /// By that number: the gateway's own, and since when.
+    waits: BTreeMap<u64, (u64, Instant)>,
+    /// By the gateway's number.
+    back: Vec<(u64, Exchanged)>,
+}
+
+impl Asks {
+    /// Takes one, or says at once why not.
+    fn ask(&mut self, mut asked: Exchange, serves: bool) {
+        self.waits.retain(|_, (_, since)| since.elapsed() < EXCHANGE_WITHIN);
+        let no = match &self.out {
+            _ if !serves => "that gateway is not served here",
+            None => "the control plane cannot be reached from here",
+            Some(_) if self.waits.len() >= EXCHANGES => "too many sign-ins are under way here; try again in a moment",
+            Some(_) => "",
+        };
+        if let Some(out) = self.out.as_mut().filter(|_| no.is_empty()) {
+            self.last += 1;
+            self.waits.insert(self.last, (asked.ask, Instant::now()));
+            asked.ask = self.last;
+            out.push(asked);
+        } else {
+            self.back.push((asked.ask, Exchanged::No(Fault::internal(no))));
+        }
+    }
+
+    /// One that is waited for no longer is let go of.
+    fn answer(&mut self, ask: u64, said: Exchanged) {
+        if let Some((theirs, _)) = self.waits.remove(&ask) {
+            self.back.push((theirs, said));
+        }
+    }
+
+    /// What was asked in the session before has no answer any more.
+    fn session(&mut self, is: bool) {
+        self.out = is.then(Vec::new);
+        for (theirs, _) in std::mem::take(&mut self.waits).into_values() {
+            self.back.push((theirs, Exchanged::No(Fault::internal("the control plane went away meanwhile"))));
+        }
+    }
+
+    /// The gateway is another process, which waits for nothing yet.
+    fn forget(&mut self) {
+        self.waits.clear();
+        self.back.clear();
+    }
+}
+
 /// What the link's thread has of the gateway and of the relay.
 pub struct Edge {
     wanted: Wanted,
+    asks: Arc<Mutex<Asks>>,
     waker: Waker,
     relay: Relayer,
+}
+
+fn locked(asks: &Mutex<Asks>) -> MutexGuard<'_, Asks> {
+    asks.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn name(item: &EdgeItem) -> ItemId {
@@ -66,12 +132,13 @@ fn name(item: &EdgeItem) -> ItemId {
 
 impl Edge {
     pub fn start(node: Arc<Node>, waker: Waker, relay: Relayer) -> Result<Edge, String> {
-        let wanted = Wanted::default();
+        let (wanted, asks) = (Wanted::default(), Arc::<Mutex<Asks>>::default());
         let mut keeper = Keeper {
             program: confined::Keeper::new(PROGRAM, node.dirs.clone()),
             node,
             waker: waker.clone(),
             wanted: Arc::clone(&wanted),
+            asks: Arc::clone(&asks),
             told: Told::default(),
             sockets: BTreeMap::new(),
             closed: BTreeMap::new(),
@@ -91,7 +158,23 @@ impl Edge {
                 }
             })
             .map_err(|e| format!("a thread: {e}"))?;
-        Ok(Edge { wanted, waker, relay })
+        Ok(Edge { wanted, asks, waker, relay })
+    }
+
+    /// Whether there is a session, in which the control plane can be asked.
+    pub fn in_session(&self, is: bool) {
+        locked(&self.asks).session(is);
+        self.waker.wake();
+    }
+
+    /// What the gateway wants exchanged at a provider, to be sent.
+    pub fn asks(&self) -> Vec<Exchange> {
+        locked(&self.asks).out.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    pub fn answer(&self, ask: u64, said: Exchanged) {
+        locked(&self.asks).answer(ask, said);
+        self.waker.wake();
     }
 
     /// What the gateways of this node serve from now on. With no gateway among them, none runs.
@@ -122,6 +205,7 @@ struct Keeper {
     node: Arc<Node>,
     waker: Waker,
     wanted: Wanted,
+    asks: Arc<Mutex<Asks>>,
     program: confined::Keeper,
     told: Told,
     /// The ports of each gateway, with its address.
@@ -229,7 +313,10 @@ impl Keeper {
         let quiet = self.program.is_connected() && self.closed.is_empty();
         let (_, came) = self.program.wait(&self.waker, None, (!quiet).then(|| Instant::now() + LOOK))?;
         match came {
-            Some(Came::Connected) => self.told = Told::default(),
+            Some(Came::Connected) => {
+                self.told = Told::default();
+                locked(&self.asks).forget();
+            }
             Some(Came::Said(payload)) => {
                 if let Err(e) = self.hear(payload, &wanted) {
                     self.program.cut(&e);
@@ -303,8 +390,10 @@ impl Keeper {
         let serves = match decode(&payload).map_err(|e| e.to_string())? {
             FromEdge::Says(serves) => serves,
             FromEdge::Exchange(asked) => {
-                let said = Exchanged::No(Fault::not_built());
-                return self.program.send(&ToEdge::Exchanged { ask: asked.ask, said }, &[]).map_err(|e| e.to_string());
+                let serves = wanted.contains_key(&ItemId::SignIn(asked.gateway));
+                locked(&self.asks).ask(asked, serves);
+                self.node.wake_link();
+                return Ok(());
             }
         };
         self.said = payload;
@@ -334,6 +423,10 @@ impl Keeper {
         if self.told.ready.as_ref() != Some(&answering) {
             self.program.send(&ToEdge::Ready(answering.clone()), &[])?;
             self.told.ready = Some(answering);
+        }
+        let back = std::mem::take(&mut locked(&self.asks).back);
+        for (ask, said) in back {
+            self.program.send(&ToEdge::Exchanged { ask, said }, &[])?;
         }
         Ok(())
     }
@@ -379,7 +472,50 @@ pub fn served(item: &Item) -> Option<EdgeItem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ng_nodeproto::bounded::Secret;
     use ng_nodeproto::v1::{Gateway, LiveSignIn};
+
+    /// What one gateway's process asked is never answered to another's, whatever number it has.
+    #[test]
+    fn an_answer_goes_to_whoever_asked_or_to_nobody() {
+        let secret = || vec![b'a'; 43];
+        let asked = |ask| Exchange {
+            ask,
+            gateway: Id([1; 16]),
+            provider: Id([2; 16]),
+            code: Secret::new(secret()).expect("a code"),
+            verifier: Secret::new(secret()).expect("a verifier"),
+            nonce: Secret::new(secret()).expect("a nonce"),
+        };
+        let back = |a: &mut Asks| std::mem::take(&mut a.back).into_iter().map(|(ask, said)| (ask, matches!(said, Exchanged::In(_)))).collect::<Vec<_>>();
+        let sent = |a: &mut Asks| a.out.as_mut().map(std::mem::take).unwrap_or_default().into_iter().map(|e| e.ask).collect::<Vec<_>>();
+        let signed_in = || Exchanged::In(Id([3; 16]));
+        let mut a = Asks::default();
+        a.ask(asked(7), true);
+        assert_eq!(back(&mut a), [(7, false)], "there is no session");
+        a.session(true);
+        a.ask(asked(7), false);
+        assert_eq!(back(&mut a), [(7, false)], "the gateway is another node's");
+
+        a.ask(asked(1), true);
+        let first = sent(&mut a);
+        a.forget();
+        a.ask(asked(1), true);
+        let second = sent(&mut a);
+        assert_ne!(first, second);
+        a.answer(first[0], signed_in());
+        assert_eq!(back(&mut a), [], "another process asked that");
+        a.answer(second[0], signed_in());
+        a.answer(second[0], signed_in());
+        assert_eq!(back(&mut a), [(1, true)], "once");
+
+        for n in 0..=EXCHANGES as u64 {
+            a.ask(asked(n), true);
+        }
+        assert_eq!((sent(&mut a).len(), back(&mut a)), (EXCHANGES, vec![(EXCHANGES as u64, false)]));
+        a.session(false);
+        assert_eq!((back(&mut a).len(), a.waits.len()), (EXCHANGES, 0));
+    }
 
     /// A gateway that was taken names what it likes, as often as it likes. A sign-out that is true holds
     /// for the next program too, until the set has the sign-in no more.

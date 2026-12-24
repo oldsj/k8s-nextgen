@@ -511,10 +511,8 @@
   "not_built": [
     {"kind": "volume", "field": "from_backup", "what": "a volume made from a backup"},
     {"kind": "domain", "field": "remove_records", "what": "removing records no route wants"},
-    {"kind": "identity_provider", "what": "sign-in by an identity provider"},
     {"kind": "backup_target", "what": "the backups of volumes"},
     {"kind": "tenant", "field": "hostnames", "what": "holding a tenant's routes to the names given to it"},
-    {"kind": "route", "field": "groups", "what": "a route for the members of a group alone"},
     {"kind": "route", "field": "where", "values": ["internet"], "what": "a route that the internet reaches"},
     {"kind": "route", "field": "certificate", "values": ["own", "supplied"], "what": "a route's own certificate, or one that is supplied"}
   ]

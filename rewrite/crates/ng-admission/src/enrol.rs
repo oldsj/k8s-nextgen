@@ -13,7 +13,8 @@
 //! - An expired line keeps its actor and loses its grant; a person whose every own line is gone
 //!   ends too. A person added again later is a new actor and inherits nothing.
 //! - A person's sign-ins end with the last grant of a line of their own, in the same entry (ADR
-//!   0025): what a browser was let in for is that right.
+//!   0025): what a browser was let in for is that right. Those by an identity provider are of no
+//!   person here, and enrollment leaves them.
 //! - What is over and cannot end, since an object of an earlier release refers to it, stays and
 //!   holds up nothing else. Such an actor keeps no line, so it has no right.
 //! - A line with an agent makes an actor of its own, of type agent, named `agent-<identity>`,
@@ -173,7 +174,12 @@ pub(crate) fn next(c: &Catalog<'_>, lines: &[Line], ms: i64) -> Result<Next, Str
     }
     let grants = listed(c, c.root, gk.id)?;
     let sign_ins = match c.find(c.root, c.kind_kind, "sign_in")? {
-        Some(k) => listed(c, c.root, k.id)?,
+        Some(k) => {
+            let def = c.def(&k)?;
+            // Whom a provider vouched for has no line here that could end.
+            let by_provider = |s: &Row| text(&def, s, "issuer").is_some_and(|issuer| !issuer.is_empty());
+            listed(c, c.root, k.id)?.into_iter().filter(|s| !by_provider(s)).collect()
+        }
         None => Vec::new(),
     };
     let lines_field = adef.field("lines").ok_or("the actor kind has no field lines")?.id;

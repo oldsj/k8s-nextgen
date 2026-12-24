@@ -722,6 +722,9 @@ pub struct SignInAdmitted {
     pub ends: i64,
     /// How many sign-ins the person has that have not ended, with this one.
     pub live: u32,
+    /// An identity provider is declared, and a route for groups takes nobody's word but its.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub not_for_groups: bool,
     /// None: a plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index: Option<Index>,
@@ -746,7 +749,13 @@ pub struct SignIns {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SignIn {
     pub id: Id,
+    /// Empty: an identity provider vouched for them, and they are no person of the cluster.
     pub person: String,
+    /// Of such a one, the provider and the name that it gave. Another may have the same name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub issuer: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     /// Both in milliseconds since 1970, UTC.
     pub made: i64,
     pub ends: i64,
@@ -888,11 +897,29 @@ pub struct Explained {
     /// is deleted has its data there for a while, and is asked for by its identity.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub volumes: Vec<VolumeNow>,
+    /// Of a route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lets_in: Option<LetsIn>,
     pub problems: Vec<Problem>,
     /// What of it could not be sent to a node.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left_out: Vec<LeftOut>,
     pub controllers: Vec<Asked>,
+}
+
+/// Whom a route lets in.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LetsIn {
+    /// As it is declared: `public`, `signed-in` or `members`.
+    pub who: String,
+    /// The members that the caller may read, and how many there are beside them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<String>,
+    pub words: String,
 }
 
 /// A workload on one page.

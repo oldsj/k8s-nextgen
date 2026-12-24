@@ -1,10 +1,14 @@
-//! Signing a browser in by a code (ADR 0025). R is a route's host, S the gateway's sign-in host.
+//! Signing a browser in by a code (ADR 0025), and what it shares with the other way in, an identity
+//! provider ([`super::provider`]). R is a route's host, S the gateway's sign-in host.
 //!
 //! 1. A page load at R with no sign-in gets the start cookie on R, which holds the way back, and
 //!    goes to the code page on S with a state. Anything but a page load gets 401.
 //! 2. S gives the browser a cookie with a random value and shows the code made from it under the
 //!    gateway's key. The code is in the page and nowhere else, and another browser at the same
 //!    address is shown another. The page loads itself again every few seconds.
+//!    A page for groups needs a provider's word, so S sends the browser on to the provider instead.
+//!    One for anyone who is signed in has the provider beside the code, so one that is away keeps
+//!    nobody out.
 //! 3. Someone with a token admits the code, and the agent sends a live sign-in with it. The first
 //!    browser whose value makes that code takes it, once: S's cookie then names the sign-in, so
 //!    the next route needs no code, and the browser goes back to R with a ticket for a minute.
@@ -29,6 +33,7 @@ use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Method, StatusCode, Uri};
 use ng_crypto::{hmac_sha384, hmac_sha384_holds, random, sha256};
 use ng_model::{CODE_LEN, CODE_LETTERS, Id};
+use ng_nodeproto::v1::Who;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -36,32 +41,33 @@ use std::sync::atomic::Ordering;
 /// Every path of the gateway's own begins so. An application behind a sign-in never sees them.
 pub const OWN: &str = "/.nextgen/";
 const CODE: &str = "/.nextgen/sign-in/code";
+const PROVIDER: &str = "/.nextgen/sign-in/provider";
 const DONE: &str = "/.nextgen/sign-in/done";
 const OUT: &str = "/.nextgen/sign-out";
 
 const START_COOKIE: &str = "__Host-nextgen-start";
 const SIGN_IN_COOKIE: &str = "__Host-nextgen-sign-in";
-const BROWSER_COOKIE: &str = "__Host-nextgen-browser";
+pub(super) const BROWSER_COOKIE: &str = "__Host-nextgen-browser";
 
 /// In seconds: a sign-in from its start; a browser's value, and so its code; a ticket.
-const START_FOR: i64 = 600;
+pub(super) const START_FOR: i64 = 600;
 const CODE_FOR: i64 = 300;
 const TICKET_FOR: i64 = 60;
 /// Seconds between the code page's own loads.
-const AGAIN: u32 = 5;
+pub(super) const AGAIN: u32 = 5;
 /// The most bytes of the way back, so that its cookie fits in what browsers keep, 4096.
 const WAY_BACK: usize = 1500;
 
-const OVER_AGAIN: &str = "open the page you wanted again to start over";
+pub(super) const OVER_AGAIN: &str = "open the page you wanted again to start over";
 
 /// What a signed value is good for. One made for another use, gateway, host or route opens
 /// nothing here.
-struct For<'a> {
-    by: &'a SignInHost,
-    used: &'static str,
+pub(super) struct For<'a> {
+    pub by: &'a SignInHost,
+    pub used: &'static str,
     /// The host it is given to.
-    at: &'a str,
-    route: Option<Id>,
+    pub at: &'a str,
+    pub route: Option<Id>,
 }
 
 impl For<'_> {
@@ -77,7 +83,7 @@ impl For<'_> {
     }
 
     /// `VERSION.END.VALUES.MAC`, under the newest key. None: there is no key.
-    fn sign(&self, ends: i64, values: &[&str]) -> Option<String> {
+    pub(super) fn sign(&self, ends: i64, values: &[&str]) -> Option<String> {
         let key = self.by.keys.first()?;
         let text = format!("{}.{ends}.{}", key.version, hex(values.join("\n").as_bytes()));
         let mac = hmac_sha384(key.key.expose(), &self.message(&text));
@@ -85,7 +91,7 @@ impl For<'_> {
     }
 
     /// The values, if it was made for this under a key held and has not ended.
-    fn open<const N: usize>(&self, signed: &str) -> Option<[String; N]> {
+    pub(super) fn open<const N: usize>(&self, signed: &str) -> Option<[String; N]> {
         let (text, mac) = signed.rsplit_once('.')?;
         let mut parts = text.split('.');
         let (version, ends, values) = (parts.next()?, parts.next()?, parts.next()?);
@@ -99,7 +105,7 @@ impl For<'_> {
     }
 
     /// The first of the request's cookies of this name that opens to something wanted.
-    fn cookie<const N: usize, T>(&self, headers: &HeaderMap, name: &str, wanted: impl Fn([String; N]) -> Option<T>) -> Option<T> {
+    pub(super) fn cookie<const N: usize, T>(&self, headers: &HeaderMap, name: &str, wanted: impl Fn([String; N]) -> Option<T>) -> Option<T> {
         cookies(headers, name).find_map(|c| wanted(self.open(c)?))
     }
 }
@@ -131,19 +137,19 @@ fn code(key: &[u8], host: &str, value: &str) -> [u8; CODE_LEN] {
     code
 }
 
-fn set(reply: Reply, name: &str, value: &str, seconds: i64) -> Reply {
+pub(super) fn set(reply: Reply, name: &str, value: &str, seconds: i64) -> Reply {
     with(reply, header::SET_COOKIE, &format!("{name}={value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={seconds}"))
 }
 
-fn go_to(status: StatusCode, address: &str) -> Reply {
+pub(super) fn go_to(status: StatusCode, address: &str) -> Reply {
     with(say(status, "go on"), header::LOCATION, address)
 }
 
-fn not_ready() -> Reply {
+pub(super) fn not_ready() -> Reply {
     say_later(StatusCode::SERVICE_UNAVAILABLE, AGAIN, "sign-in is not ready")
 }
 
-fn only(allow: &str) -> Reply {
+pub(super) fn only(allow: &str) -> Reply {
     with(say(StatusCode::METHOD_NOT_ALLOWED, "method not allowed"), header::ALLOW, allow)
 }
 
@@ -152,7 +158,7 @@ fn text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 }
 
 /// The one value of a name in the query.
-fn asked<'a>(uri: &'a Uri, name: &str) -> Option<&'a str> {
+pub(super) fn asked<'a>(uri: &'a Uri, name: &str) -> Option<&'a str> {
     let mut all = uri.query()?.split('&').filter_map(|q| q.strip_prefix(name)?.strip_prefix('='));
     all.next().filter(|_| all.next().is_none())
 }
@@ -173,7 +179,7 @@ fn state(by: &SignInHost) -> For<'_> {
     For { by, used: "state", at: &by.host, route: None }
 }
 
-fn browser(by: &SignInHost) -> For<'_> {
+pub(super) fn browser(by: &SignInHost) -> For<'_> {
     For { by, used: "browser", at: &by.host, route: None }
 }
 
@@ -236,14 +242,37 @@ pub fn begin(by: &SignInHost, page: &Page, method: &Method, uri: &Uri, headers: 
     set(go_to(StatusCode::FOUND, &format!("https://{}{CODE}?state={state}", by.host)), START_COOKIE, &cookie, START_FOR)
 }
 
-/// Answers a request to the sign-in host: the code page, and nothing else.
+pub(super) fn gone() -> Reply {
+    say(StatusCode::BAD_REQUEST, "the page this sign-in began at is gone")
+}
+
+/// The page that a sign-in began at, by what its state says.
+pub(super) fn page_of<'a>(site: &'a Site, route: &str, host: &str) -> Option<&'a Page> {
+    match site.at(host) {
+        Some(Served::Route(p)) if hex(&p.id.0) == route => Some(p),
+        Some(Served::Route(_) | Served::SignIn(_)) | None => None,
+    }
+}
+
+/// Whether a sign-in that a browser holds is taken to a page whether that lets it in or not. Else the
+/// other way of signing in may: a provider's person is no member here, and a code's is in no group.
+/// Someone who is in none of a page's groups is asked for again, since they may be in one by now.
+fn serves(who: &Who, l: &Live) -> bool {
+    match who {
+        Who::Public | Who::SignedIn => true,
+        Who::Members(_) => l.item.person.is_some(),
+        Who::Groups(_) => who.lets_in(Some(&l.item)),
+    }
+}
+
+/// Answers a request to the sign-in host: the code page, and the way to the provider.
 pub fn at_sign_in_host(
     (table, site, by): (&Table, &Site, &SignInHost),
     rates: &Rates,
     peer: IpAddr,
     (method, uri, headers): (&Method, &Uri, &HeaderMap),
 ) -> Reply {
-    if uri.path() != CODE {
+    if uri.path() != CODE && uri.path() != PROVIDER {
         return say(StatusCode::NOT_FOUND, "not found");
     }
     if *method != Method::GET {
@@ -253,26 +282,30 @@ pub fn at_sign_in_host(
         return not_ready();
     };
     if !rates.page(peer) {
-        return say_later(
-            StatusCode::TOO_MANY_REQUESTS,
-            AGAIN,
-            "too many sign-in pages from your address; load this one again in a few seconds",
-        );
+        return too_many();
     }
-    let Some([route, host, known_by]) = asked(uri, "state").and_then(|s| state(by).open(s)) else {
+    let opened = asked(uri, "state").and_then(|s| Some((s, state(by).open(s)?)));
+    let Some((signed, [route, host, known_by])) = opened else {
         let words = format!("this address is not one the gateway gave, or it is more than 10 minutes old: {OVER_AGAIN}");
         return say(StatusCode::BAD_REQUEST, &words);
     };
-    let page = match site.at(&host) {
-        Some(Served::Route(p)) if hex(&p.id.0) == route => p,
-        Some(Served::Route(_) | Served::SignIn(_)) | None => {
-            return say(StatusCode::BAD_REQUEST, "the page this sign-in began at is gone");
-        }
+    let Some(page) = page_of(site, &route, &host) else {
+        return gone();
     };
+    let Some(who) = page.life.who.borrow().clone() else {
+        return gone();
+    };
+    // The provider is no way in to a page for members, and it is not asked for one.
+    if uri.path() == PROVIDER && !matches!(*who, Who::Members(_)) {
+        return super::provider::go(by, (page.id, &page.host), &known_by);
+    }
     // A value whose sign-in has ended is as good as none: its code was used.
     let held = browser(by).cookie(headers, BROWSER_COOKIE, |[value, id]| {
-        if id.is_empty() { Some((value, None)) } else { live(table, &id).map(|l| (value, Some(l))) }
+        if id.is_empty() { Some((value, None)) } else { live(table, &id).filter(|l| serves(&who, l)).map(|l| (value, Some(l))) }
     });
+    if let (Who::Groups(_), None | Some((_, None))) = (&*who, &held) {
+        return super::provider::go(by, (page.id, &page.host), &known_by);
+    }
     let now = now_ms();
     let (value, is_new) = match held {
         Some((_, Some(l))) => return hand_over(by, page, &known_by, &l),
@@ -295,8 +328,9 @@ pub fn at_sign_in_host(
         },
     };
     let shown = String::from_utf8_lossy(&code(newest.key.expose(), &by.host, &value)).into_owned();
+    let provider = (by.provider.is_some() && matches!(*who, Who::SignedIn)).then_some(signed);
     let mut reply = with(
-        say(StatusCode::OK, &code_page(&page.host, &shown)),
+        say(StatusCode::OK, &code_page(&page.host, &shown, provider)),
         header::CONTENT_SECURITY_POLICY,
         "default-src 'none'; frame-ancestors 'none'",
     );
@@ -329,24 +363,46 @@ fn take(table: &Table, by: &SignInHost, value: &str) -> Option<Arc<Live>> {
 }
 
 /// Sends the browser back to its route with a ticket.
-fn hand_over(by: &SignInHost, page: &Page, known_by: &str, l: &Live) -> Reply {
+pub(super) fn hand_over(by: &SignInHost, page: &Page, known_by: &str, l: &Live) -> Reply {
     match ticket(by, page).sign(now_ms() / 1000 + TICKET_FOR, &[known_by, &hex(&l.item.id.0)]) {
         Some(t) => go_to(StatusCode::SEE_OTHER, &format!("https://{}{DONE}?ticket={t}", page.host)),
         None => not_ready(),
     }
 }
 
-/// The host is a checked name and the code is of our letters: neither needs escaping.
-fn code_page(host: &str, code: &str) -> String {
+pub(super) fn too_many() -> Reply {
+    let words = "too many sign-in pages from your address; load this one again in a few seconds";
+    say_later(StatusCode::TOO_MANY_REQUESTS, AGAIN, words)
+}
+
+/// The host is a checked name, the code is of our letters, and the state is of digits and dots: none
+/// needs escaping. `provider`: the state to go to the identity provider with, if that is a way in.
+fn code_page(host: &str, code: &str, provider: Option<&str>) -> String {
+    let other = provider.map_or_else(String::new, |state| {
+        format!("<p><a id=\"provider\" href=\"{PROVIDER}?state={state}\">Sign in with the identity provider</a>, or by a code:</p>\n")
+    });
     format!(
         "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">\
 <meta http-equiv=\"refresh\" content=\"{AGAIN}\"><title>Sign in to {host}</title></head>\n<body>\n\
-<h1>Sign in to {host}</h1>\n<p>This browser's code is</p>\n<p><strong id=\"code\">{code}</strong></p>\n\
+<h1>Sign in to {host}</h1>\n{other}<p>This browser's code is</p>\n<p><strong id=\"code\">{code}</strong></p>\n\
 <p>Someone who holds a token for this cluster admits it with:</p>\n<pre>nextgen sign-in admit {code}</pre>\n\
 <p>Admit only a code you see in your own browser: whoever's browser shows it is let in as you.</p>\n\
 <p>This page loads itself again every {AGAIN} seconds, and goes on to {host} once the code is admitted. \
 The code lasts five minutes; after that this page shows a new one.</p>\n</body></html>"
     )
+}
+
+/// Answers someone who is signed in and is not one that the route lets in. Which groups it lets in is
+/// not told. What the provider says of someone may have changed since, so on a route for groups the
+/// next page load signs them in again.
+pub fn not_let_in(who: &Who, page: &Page) -> Reply {
+    let no = format!("you are signed in, and {} does not let you in", page.host);
+    match who {
+        Who::Groups(_) => set(say(StatusCode::FORBIDDEN, &format!("{no}. Loading it again signs you in again")), SIGN_IN_COOKIE, "", 0),
+        Who::Public | Who::SignedIn | Who::Members(_) => {
+            say(StatusCode::FORBIDDEN, &format!("{no}: to come as someone else, open https://{}{OUT} first", page.host))
+        }
+    }
 }
 
 /// Answers a request to one of the gateway's own paths on a route's host.
@@ -398,10 +454,17 @@ fn sign_out(table: &Table, by: &SignInHost, page: &Page, method: &Method, header
     if *method != Method::GET && *method != Method::POST {
         return only("GET, POST");
     }
+    let mut words = "signed out, here and at every other page this sign-in opened".to_owned();
     if let Some(l) = signed_in(table, by, page, headers) {
         ended(&l);
+        if l.item.vouched.is_some() {
+            words.push_str(".\nYou may still be signed in at the identity provider, which then lets you in again without asking");
+            if let Some(out) = by.provider.as_ref().and_then(|p| p.end_session.as_ref()) {
+                words.push_str(&format!(". To sign out there: {out}"));
+            }
+        }
     }
-    set(say(StatusCode::OK, "signed out, here and at every other page this sign-in opened"), SIGN_IN_COOKIE, "", 0)
+    set(say(StatusCode::OK, &words), SIGN_IN_COOKIE, "", 0)
 }
 
 #[cfg(test)]

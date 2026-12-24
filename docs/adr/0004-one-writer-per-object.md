@@ -12,7 +12,7 @@ Every object has exactly one writer: a workload declared by a person or a source
 
 - The rule is enforced when a changeset or decision is evaluated, not assumed. A put or delete by any actor other than the object's writer is rejected, for every object, kinds included, and the writer changes only by a recorded transfer ([ADR 0008](0008-identity-references-and-deletion.md)). A put of an existing kind by anyone but the kind's writer is refused (P0401), its migration steps included; the kind's writer may migrate objects other writers wrote, and those keep their writers. Left unenforced, the rule fails silently: another actor's edit simply becomes the object's writer ([spike-tracer-bullet.md](../research/spike-tracer-bullet.md)).
 - One path is exempt. A kind migration rewrites the objects of every writer that hold the kind, is recorded as its own actor, and keeps each object's writer ([ADR 0002](0002-one-revision-per-kind.md)).
-- A sign-in, which a person's admit writes, may be ended by two others and changed by none: enrollment, when the person's right ends, and the controller `sign-in`, for its time or after a sign-out at a gateway ([ADR 0025](0025-sign-in-and-route-reach.md)). Admission lets that one controller end that one kind, by name, and enrollment ends what a person leaves.
+- A sign-in, which a person's admit or the exchange of an identity provider's code writes, may be ended by two others and changed by none: enrollment, when the person's right ends, and the controller `sign-in`, for its time or after a sign-out at a gateway ([ADR 0025](0025-sign-in-and-route-reach.md)). Admission lets that one controller end that one kind, by name, and enrollment ends what a person leaves.
 
 ## Considered Options
 
@@ -40,4 +40,4 @@ Every object has exactly one writer: a workload declared by a person or a source
 
 ## Not built yet
 
-The writer check, on kinds too, works. Not built: a recorded transfer, a tenant's rollback, the warning W0801, the admit of a sign-in, and what has the controller end one.
+The writer check, on kinds too, works. Not built: a recorded transfer, a tenant's rollback, and the warning W0801.

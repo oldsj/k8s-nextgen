@@ -291,6 +291,11 @@ impl Node {
         self.link.wake();
     }
 
+    /// The link has something to send that is in no report.
+    pub fn wake_link(&self) {
+        self.link.wake();
+    }
+
     pub fn report_due(&self) -> bool {
         lock(&self.board).changed
     }

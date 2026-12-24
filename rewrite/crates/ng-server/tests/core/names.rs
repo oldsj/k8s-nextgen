@@ -6,7 +6,9 @@ use crate::new;
 use crate::rig::{Rig, put, seed_file, seed_of};
 use ng_admission::Admission;
 use ng_authz::add_token;
+use ng_crypto::{RootKey, SealKey};
 use ng_memstore::MemStore;
+use ng_secrets::Secrets;
 use serde_json::{Value as Json, json};
 use std::sync::Arc;
 
@@ -138,6 +140,46 @@ async fn what_a_route_rests_on_stays() {
     r.apply("root/b", json!([route("r", "web.example.test", json!({}))])).await;
     r.apply("root/a", json!([delete("route", "r")])).await;
     r.apply("root/b", json!([route("s", "moved.example.test", json!({}))])).await;
+}
+
+/// Groups are a provider's to name, so a route that has them needs one, and there is one at most.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_route_for_groups_needs_the_one_provider() {
+    let r = cluster("names-groups").await;
+    let secrets = Secrets::open(None, SealKey::new(&RootKey::parse(&"5a".repeat(32)).expect("a root key")).expect("a key")).expect("values held in memory");
+    r.admission.keep_values(secrets.vault()).await.expect("the values");
+    let body = json!({"tenant": "root", "name": "client", "request_id": "00000000-0000-7000-8000-000000000001", "set": {"value": "aGVsZA=="}}).to_string();
+    assert_eq!(secrets.change(&r.admission, &r.token, body.as_bytes(), false).await.0, 200);
+    let provider = |name: &str, issuer: &str| put("identity_provider", name, json!({"issuer": issuer, "client_id": "gateway", "client_secret": "client"}));
+    let house = provider("house", "https://id.example.test");
+    let friends = |who: &str, groups: Json| route("r", "web.example.test", json!({"who": who, "groups": groups}));
+
+    assert_eq!(codes(&r, "root/a", json!([friends("signed-in", json!(["friends"]))])).await, ["R0210"]);
+    assert_eq!(codes(&r, "root", json!([provider("a", "http://id.example.test")])).await, ["P0104"]);
+    assert_eq!(codes(&r, "root", json!([house, provider("other", "https://other.example.test")])).await, ["R0605", "R0605"]);
+    r.apply("root", json!([house])).await;
+    let many: Vec<String> = (0..65).map(|n| format!("g{n}")).collect();
+    for (change, want) in [
+        (friends("signed-in", json!(["friends"])), vec![]),
+        (friends("signed-in", json!([])), vec![]),
+        (friends("public", json!(["friends"])), vec!["P0524"]),
+        (friends("members", json!(["friends"])), vec!["P0524"]),
+        (friends("signed-in", json!([""])), vec!["P0104"]),
+        (friends("signed-in", json!(["friends "])), vec!["P0104"]),
+        (friends("signed-in", json!(many)), vec!["P0104"]),
+    ] {
+        assert_eq!(codes(&r, "root/a", json!([change])).await, want, "{change}");
+    }
+    r.apply("root/a", json!([friends("signed-in", json!(["friends"]))])).await;
+    for (changes, want) in [
+        (json!([provider("other", "https://other.example.test")]), vec!["R0605"]),
+        (json!([delete("identity_provider", "house")]), vec!["R0210"]),
+        (json!([delete("identity_provider", "house"), provider("other", "https://other.example.test")]), vec![]),
+    ] {
+        assert_eq!(codes(&r, "root", changes.clone()).await, want, "{changes}");
+    }
+    r.apply("root/a", json!([delete("route", "r")])).await;
+    assert_eq!(codes(&r, "root", json!([delete("identity_provider", "house")])).await, [""; 0]);
 }
 
 /// Each writer's plan was right when it was made. One gets the name, and admission opened again on

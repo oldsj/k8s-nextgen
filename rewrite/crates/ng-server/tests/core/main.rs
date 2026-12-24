@@ -420,7 +420,6 @@ async fn what_this_release_does_not_do_is_refused_or_said() {
     let tenant = |more: Json| put("tenant", "home", more);
     for (field, asks) in [
         ("hostnames", tenant(json!({"hostnames": ["home.example.test"]}))),
-        ("groups", route(json!({"who": "members", "groups": ["family"]}))),
         ("where", route(json!({"where": "internet"}))),
         ("certificate", route(json!({"certificate": "own"}))),
         ("certificate", route(json!({"certificate": "supplied"}))),
@@ -428,8 +427,8 @@ async fn what_this_release_does_not_do_is_refused_or_said() {
         assert_eq!(plan("rejections", asks.clone()).await, one("P0525", field), "{asks}");
         assert_eq!(r.refused(&r.token, "root", json!([asks])).await.0, ["P0525"]);
     }
-    let both = plan("rejections", route(json!({"groups": ["family"], "where": "internet"}))).await;
-    assert_eq!(both, [one("P0525", "groups"), one("P0525", "where")].concat());
+    let both = plan("rejections", route(json!({"where": "internet", "certificate": "own"}))).await;
+    assert_eq!(both, [one("P0525", "where"), one("P0525", "certificate")].concat());
     for asks in [
         tenant(json!({})),
         tenant(json!({"hostnames": []})),

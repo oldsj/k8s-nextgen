@@ -589,7 +589,7 @@ impl Admission {
         self.sign_in(if plan { Mode::Plan } else { Mode::Apply }, token, &signin::Ask::Admit(code), request_id).await
     }
 
-    /// Ends one of the sign-ins of the person whose token this is.
+    /// Ends a sign-in: one's own, or anyone's by an administrator of the root.
     pub async fn end_sign_in(&self, token: &str, id: Id, request_id: Id) -> Reply {
         self.sign_in(Mode::Apply, token, &signin::Ask::End(id), request_id).await
     }

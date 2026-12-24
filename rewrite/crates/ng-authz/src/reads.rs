@@ -889,7 +889,13 @@ impl Reads {
                 }
                 let text = |field| text_field(c, &k, &row, field).map(Option::unwrap_or_default);
                 let at = |field| text(field).map(|t| time_ms(&t).unwrap_or(0));
-                out.item(&json!({"id": id_text(row.id), "person": text("person")?, "made": at("made")?, "ends": at("ends")?}))?;
+                let mut item = json!({"id": id_text(row.id), "person": text("person")?, "made": at("made")?, "ends": at("ends")?});
+                // Whom an identity provider vouched for is no person here, and has its name for them.
+                let issuer = text("issuer")?;
+                if !issuer.is_empty() {
+                    (item["issuer"], item["name"]) = (json!(issuer), json!(text("name")?));
+                }
+                out.item(&item)?;
             }
             out.close("}")
         })

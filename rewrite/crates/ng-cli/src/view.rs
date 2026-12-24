@@ -105,6 +105,9 @@ pub fn explained(
     for v in &e.volumes {
         lines(out, "  ", &v.words);
     }
+    if let Some(whom) = &e.lets_in {
+        lines(out, "  ", &whom.words);
+    }
     for left in &e.left_out {
         lines(out, "  ", &format!("not sent, {}: {}", left.item, left.why));
     }

@@ -1,11 +1,12 @@
 //! What a plan tells of a route that it takes (ADR 0025): where it is served, whom it lets in, what
 //! its certificate is good for, and what a device needs before a browser opens it.
 
-use super::{Domain, Domains, Gateway, Names, covering, of_row, route, some};
+use super::{Domain, Domains, Gateway, Names, Provider, covering, of_row, route, some};
 use crate::eval::{Item, left};
 use crate::files::unbase64;
 use crate::gateway::Members;
-use ng_model::{Id, Page, State};
+use crate::signin::LIFE_MS;
+use ng_model::{CALLBACK, Id, Page, State};
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -14,6 +15,32 @@ use std::net::IpAddr;
 /// Where a gateway gives the root of the cluster's authority to anyone, on port 80.
 const ROOT: &str = "/.nextgen/root.pem";
 
+fn one_of(groups: Vec<String>) -> String {
+    if groups.len() == 1 { format!("the group {}", some(groups)) } else { format!("one of the groups {}", some(groups)) }
+}
+
+/// What a plan tells whoever declares a provider, or a gateway that signs people in by one: what is
+/// to be registered there, and how long someone stays signed in.
+pub(super) fn sign_in<'i>(items: impl Iterator<Item = &'i Item>, providers: &[Provider], gateways: &[Gateway]) -> Vec<Json> {
+    let mut out = Vec::new();
+    for it in items {
+        let object = format!("{}/{}", it.krow.name, it.name);
+        let is = providers.iter().find(|p| p.id == it.id);
+        // A gateway tells its own address, and a provider every gateway's.
+        for g in gateways.iter().filter(|g| !g.sign_in_host.is_empty() && !providers.is_empty() && (is.is_some() || g.id == it.id)) {
+            let url = format!("https://{}{CALLBACK}", g.sign_in_host);
+            let words = format!("register {url} at the provider as the client's redirect URI: people who sign in at gateway {} come back there", g.name);
+            out.push(json!({"object": object, "code": "callback", "words": words, "facts": {"url": url, "gateway": g.name}}));
+        }
+        if let Some(p) = is {
+            let minutes = p.lasts_ms.min(LIFE_MS) / 60_000;
+            let words = format!("who signs in stays so for {minutes} min, 12 h at the most. Someone who is removed at the provider, or taken out of a group there, keeps what they had until then, or until an administrator of the root ends the sign-in");
+            out.push(json!({"object": object, "code": "lasts", "words": words, "facts": {"minutes": minutes}}));
+        }
+    }
+    out
+}
+
 impl Names<'_, '_> {
     pub(super) fn notes(&self, routes: &[&Item], domains: &Domains<'_>, gateways: &[Gateway]) -> Result<Vec<Json>, String> {
         let members = Members::read(self.c.reader())?;
@@ -21,7 +48,7 @@ impl Names<'_, '_> {
         for it in routes {
             let mut read = |code: &str, words: String, facts: Json| out.push(json!({"object": format!("route/{}", it.name), "code": code, "words": words, "facts": facts}));
             let field = |name: &str| left(self.c, self.items, it.id, name).map(Option::unwrap_or_default);
-            let of = ["host", "port", "gateway", "certificate", "who"].map(|name| field(name).map(|v| (name, v)));
+            let of = ["host", "port", "gateway", "certificate", "who", "groups"].map(|name| field(name).map(|v| (name, v)));
             let of = of.into_iter().collect::<Result<Vec<_>, _>>()?;
             let r = route(self.tenant, &it.name, &|name| of.iter().find(|(n, _)| *n == name).map(|(_, v)| v.clone()).unwrap_or_default());
             let (host, url) = (&r.host, format!("https://{}", r.host));
@@ -49,7 +76,12 @@ impl Names<'_, '_> {
                     };
                     read("lets-in", format!("the persons with a role on {path} or above it, once they are signed in: {whom}"), json!({"who": who, "members": named, "more": more}));
                 }
-                _ => read("lets-in", "every person who is signed in".into(), json!({"who": who})),
+                _ if r.groups => {
+                    let groups = field("groups")?;
+                    let named = groups.as_array().into_iter().flatten().filter_map(Json::as_str).map(|g| format!("{g:?}")).collect();
+                    read("lets-in", format!("whoever the identity provider says is in {}, as it said when they signed in; a code lets in nobody here", one_of(named)), json!({"who": who, "groups": groups}));
+                }
+                _ => read("lets-in", "every person who is signed in, by a code or by the identity provider if one is declared".into(), json!({"who": who})),
             }
 
             let Some(d) = covering(domains, host) else { continue };

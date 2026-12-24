@@ -5,13 +5,13 @@
 //! had, asks for the socket again each second, and changes at the first `Act` of the new
 //! connection. That one it can make of nothing old: a connection starts from nothing.
 
-use super::Shared;
+use super::{Asking, Shared};
 use super::state::Wanted;
 use crate::agent::{dial, next};
 use ng_model::Id;
 use ng_nodeproto::frame::{Decoder, MAX_FRAME, decode, encode};
 use ng_nodeproto::local::{EdgeItem, FromEdge, Serves, ToEdge};
-use ng_nodeproto::v1::{Fault, Gateway, GatewayPhase, GatewayState, ItemId};
+use ng_nodeproto::v1::{Exchanged, Fault, Gateway, GatewayPhase, GatewayState, ItemId};
 use rustix::net::sockopt;
 use std::collections::HashMap;
 use std::io;
@@ -20,6 +20,7 @@ use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::sync::Arc;
 use tokio::net::{TcpListener, UnixStream};
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 /// The sockets a gateway is served on: 443, then 80.
@@ -39,30 +40,53 @@ impl Drop for Listening {
 struct Sockets(HashMap<Id, Result<Listening, String>>);
 
 /// Never returns: it is dropped when the gateway stops, and its sockets with it.
-pub async fn feed(shared: Arc<Shared>, path: &Path) {
+pub async fn feed(shared: Arc<Shared>, mut asks: mpsc::Receiver<Asking>, path: &Path) {
     let mut sockets = Sockets::default();
-    dial(path, "what is served stays", async |agent| talk(&shared, &agent, &mut sockets).await).await;
+    dial(path, "what is served stays", async |agent| talk(&shared, &agent, &mut sockets, &mut asks).await).await;
 }
 
 /// Follows one connection until it ends, and says why it did.
-async fn talk(shared: &Arc<Shared>, agent: &UnixStream, sockets: &mut Sockets) -> String {
+async fn talk(
+    shared: &Arc<Shared>,
+    agent: &UnixStream,
+    sockets: &mut Sockets,
+    asks: &mut mpsc::Receiver<Asking>,
+) -> String {
     let mut decoder = Decoder::new(MAX_FRAME);
     let mut wanted = Wanted::default();
     let (mut came, mut given) = (Vec::new(), HashMap::new());
-    // What was last said, and what of it is still to be written.
-    let (mut told, mut said, mut left) = (false, Vec::new(), 0);
+    // What was last said, and what is still to be written, of that and of what is asked.
+    let (mut told, mut said, mut out) = (false, Vec::new(), Vec::new());
+    // Who waits for an answer. When this connection ends, each is told by that.
+    let (mut waits, mut last) = (HashMap::<u64, oneshot::Sender<Exchanged>>::new(), 0);
     loop {
-        if told && left == 0 {
+        if told && out.is_empty() {
             match encode(&say(shared, &wanted, sockets)) {
-                Ok(now) if now != said => (left, said) = (now.len(), now),
+                Ok(now) if now != said => {
+                    out.extend_from_slice(&now);
+                    said = now;
+                }
                 Ok(_) => {}
                 Err(e) => return format!("could not say how it is: {e}"),
             }
         }
         tokio::select! {
             () = shared.news.notified() => {}
-            ready = agent.writable(), if left > 0 => match ready.and_then(|()| agent.try_write(&said[said.len() - left..])) {
-                Ok(n) => left -= n,
+            Some((mut ask, to)) = asks.recv(), if told => {
+                waits.retain(|_, to| !to.is_closed());
+                // Its browser may have gone while there was no agent.
+                if !to.is_closed() {
+                    last += 1;
+                    ask.ask = last;
+                    match encode(&FromEdge::Exchange(ask)) {
+                        Ok(ask) => out.extend(ask),
+                        Err(e) => return format!("could not ask: {e}"),
+                    }
+                    waits.insert(last, to);
+                }
+            }
+            ready = agent.writable(), if !out.is_empty() => match ready.and_then(|()| agent.try_write(&out)) {
+                Ok(n) => drop(out.drain(..n)),
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                 Err(e) => return e.to_string(),
             },
@@ -93,8 +117,12 @@ async fn talk(shared: &Arc<Shared>, agent: &UnixStream, sockets: &mut Sockets) -
                         told = true;
                     }
                     Ok(ToEdge::Ready(ids)) => shared.now.answers(ids),
-                    // This gateway asks for none yet.
-                    Ok(ToEdge::Exchanged { .. }) => {}
+                    Ok(ToEdge::Exchanged { ask, said }) => {
+                        if let Some(to) = waits.remove(&ask) {
+                            // Whoever asked may be gone.
+                            let _ = to.send(said);
+                        }
+                    }
                     Err(e) => return e.to_string(),
                 }
             }

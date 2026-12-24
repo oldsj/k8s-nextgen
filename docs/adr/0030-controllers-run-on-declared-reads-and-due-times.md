@@ -151,5 +151,5 @@ A WASM module, a tenant's or the release's, registers the same declaration in a 
 ## Not built yet
 
 - **Controllers:** `instances`, `diagnoses`, `outcomes`, `secrets`, `certificates` and `sign-in` run on the runtime, and `sessions` inside a node's session. `retirement`, `records` and `backups` are declared and have no code.
-- **Outside systems:** the store of the secrets' values and the cluster's own certificate authority are asked. `acme`, `dns` and `provider` are declared, and answer that they are not built.
+- **Outside systems:** the store of the secrets' values, the cluster's own certificate authority and the identity provider are asked. `acme` and `dns` are declared, and answer that they are not built.
 - **Asks,** extensions, and a what-if about a volume that its node reports missing.

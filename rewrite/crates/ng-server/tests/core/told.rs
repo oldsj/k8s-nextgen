@@ -123,6 +123,28 @@ async fn a_route_that_is_not_served_names_the_node_to_the_root_alone() {
     assert!(!told.contains("attic") && !told.contains("front") && !told.contains('?'), "{told}");
 }
 
+/// Who has a role on a tenant is told to who may read that tenant, and the others are counted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_route_for_members_names_those_that_the_asker_may_read() {
+    let r = new("told-members").await;
+    let web = put("workload", "web", json!({"image": "docker.io/library/busybox:1.37", "ports": [{"port": 80}]}));
+    r.apply("root", json!([
+        put("domain", "home", json!({"domain": "home.internal", "certificates": "cluster"})),
+        put("gateway", "front", json!({"node": "attic", "address": "192.0.2.10", "sign_in_host": "login.home.internal"})),
+        put("tenant", "amber", json!({"memory": "1Gi", "gateway": "front"})),
+    ])).await;
+    r.apply("root/amber", json!([web, put("route", "page", json!({"host": "page.home.internal", "to": "web", "port": 80, "who": "members", "certificate": "cluster"}))])).await;
+    let bob = ng_authz::add_token(&r.tokens, "bob", "reader", "root/amber", "never", None).expect("a token");
+    r.admission.enrol().await.expect("bob enrolled");
+    let (views, reads) = (views(&r).await, r.admission.reads());
+    let q = HashMap::from([("tenant", "root/amber"), ("kind", "route"), ("name", "page")].map(|(k, v)| (k.to_owned(), v.to_owned())));
+    let whole = views.explain(&reads, &r.token, &q).await.1;
+    assert_eq!((&whole["lets_in"]["members"], &whole["lets_in"]["more"]), (&json!(["ann", "bob"]), &Json::Null), "{whole}");
+    let told = views.explain(&reads, &bob, &q).await.1;
+    assert_eq!((&told["lets_in"]["members"], &told["lets_in"]["more"]), (&json!(["bob"]), &json!(1)), "{told}");
+    assert!(!told["lets_in"].to_string().contains("ann"), "{told}");
+}
+
 /// A registry with no login lists one that asks for none. Half a login is a mistake.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_registry_has_a_user_and_a_password_or_neither() {

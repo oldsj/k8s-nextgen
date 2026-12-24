@@ -322,7 +322,7 @@ async fn serve_on<S: Store>(
             let (authority, join) = door::authority(&key)?;
             let pin = authority.pin().to_string();
             let tls = ServerTls::new(authority, &[door::HTTP, ng_session::LINK, ng_session::BULK]).map_err(|e| e.to_string())?;
-            let providers = Providers::new(control.clone(), secrets.clone());
+            let providers = Providers::new(control.clone(), admission.clone(), secrets.clone());
             let exchange = Box::new(move |asked| -> Exchanging {
                 let providers = providers.clone();
                 Box::pin(async move { providers.exchange(asked).await })

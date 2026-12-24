@@ -14,7 +14,8 @@ pub(super) struct Calls;
 pub(super) fn instances(on: &On<'_, '_>, workload: Id, from: &mut BTreeSet<Id>) -> Result<Vec<Seen>, String> {
     let all = on.look.referring(workload, "instance", "workload")?;
     from.extend(all.iter().map(|i| i.id));
-    Ok(all.into_iter().filter(|i| !matches!(i.text("state"), "stopped" | "held")).collect())
+    // None of these is on a node.
+    Ok(all.into_iter().filter(|i| !matches!(i.text("state"), "stopped" | "held" | "waiting")).collect())
 }
 
 impl Area for Calls {

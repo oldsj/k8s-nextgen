@@ -67,6 +67,8 @@ use wake::Waker;
 const USAGE: &str = "usage: ng-agent --state DIR --run DIR --programs DIR [--group NAME] [--join FILE]
        ng-agent volume-group --state DIR --group NAME --on DISK|file:SIZE [--read-whole] [--look]
        ng-agent drain --state DIR --run DIR --programs DIR [--group NAME]";
+/// How it ends on a machine that is no node any more. Its unit starts it no more after that.
+const OUT: u8 = 3;
 /// The word that has this program make a volume group, and nothing else.
 const MAKE_GROUP: &str = "volume-group";
 /// The word that has it end what the node runs, with no agent.
@@ -267,7 +269,10 @@ fn run() -> Result<ExitCode, String> {
         .into_iter()
         .filter_map(|(name, on)| on.then_some(name))
         .collect();
-    let identity = Identity::open(&dirs.state, join.as_deref())?;
+    let Some(identity) = Identity::open(&dirs.state, join.as_deref())? else {
+        eprintln!("ng-agent: this machine's node was removed, and nothing runs here. It is a node again by a new join file");
+        return Ok(ExitCode::from(OUT));
+    };
     println!("ng-agent: node {} of {}, features {features:?}", identity.node(), identity.server());
     let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").map_err(|e| format!("the machine's boot: {e}"))?;
     let boot: Id = serde_json::from_value(boot.trim().replace('-', "").into()).map_err(|e| format!("the machine's boot: {e}"))?;
@@ -297,7 +302,7 @@ fn run() -> Result<ExitCode, String> {
     let resolver = Resolver::start(Arc::clone(&node), names_waker)?;
     let refusal = link::Link::new(identity, node, stores, edge, resolver, waker, identity::fresh()?, boot, workers).run()?;
     eprintln!("ng-agent: this machine is no node any more: {refusal:?}; nothing runs here");
-    Ok(ExitCode::from(3))
+    Ok(ExitCode::from(OUT))
 }
 
 fn main() -> ExitCode {

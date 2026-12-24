@@ -17,7 +17,7 @@ mod told;
 use ng_admission::{Admission, Decision, DecisionRow, Refused};
 use ng_authz::Catalog;
 use ng_memstore::MemStore;
-use ng_model::{Id, Index, Read, Row};
+use ng_model::{Id, Index, Page, Read, Row, State};
 use ng_storeapi::{Reader, Store};
 use rig::{Rig, folder, named, put, rig, seed_before, seed_file, seed_of};
 use serde_json::{Map, Value as Json, json};
@@ -41,8 +41,14 @@ fn read(r: &Row) -> Read {
     Read { id: r.id, rev: r.rev }
 }
 
-/// A decision of a controller about an object, that names it as read.
+/// A decision of a controller about an object, that names it as read, and each node there is.
 async fn about<S: Store>(r: &Rig<S>, controller: &str, target: &Row, rows: Vec<DecisionRow>) -> Decision {
+    let nodes = {
+        let rd = r.reader().await;
+        let c = Catalog::open(&rd).expect("the catalog");
+        let kind = c.kind_row(c.root, "node").expect("a read").expect("the kind").id;
+        rd.list(c.root, kind, Page { after: None, limit: 100 }).expect("a list").items
+    };
     Decision {
         controller: controller.into(),
         declared: r.row("root", "controller", controller).await.rev,
@@ -50,7 +56,7 @@ async fn about<S: Store>(r: &Rig<S>, controller: &str, target: &Row, rows: Vec<D
         target: Some(target.id),
         reason: "a test".into(),
         read_at: r.reader().await.point().index,
-        reads: vec![read(target)],
+        reads: [target].into_iter().chain(nodes.iter().filter(|n| n.id != target.id)).map(read).collect(),
         rows,
         own: Vec::new(),
     }
@@ -126,22 +132,64 @@ async fn a_decision_from_an_object_that_changed_is_refused() {
     assert_eq!(memory, ng_kinds::Value::Int(128 * MIB), "the facts copied are the target's as it is");
 }
 
-/// A node is deleted until it has joined. Deleted later it would leave its session, its facts and
-/// what it runs to the next node of its name, which is another.
+/// A node is deleted until it has joined, and removed from then on. Nothing of it passes to the next
+/// node of its name: not its session or its facts, not what it is charged, and not a decision that was
+/// made from it.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_node_that_has_joined_is_not_deleted() {
+async fn what_a_removed_node_had_is_not_the_next_ones() {
     let r = new("joined", seed_file()).await;
     let delete = || json!([{"op": "delete", "kind": "node", "name": "n1"}]);
     let first = node(&r, "n1", json!({})).await;
     r.apply("root", delete()).await;
     let n = node(&r, "n1", json!({})).await;
     assert_ne!(n.id, first.id);
-    let given = fields(json!({"node": "n1", "incarnation": "00000000-0000-7000-8000-000000000002"}));
-    let row = DecisionRow::Insert { id: id(1), kind: "node_session".into(), name: "n1".into(), about: None, fields: given };
+    let given = fields(json!({"node": "n1", "incarnation": "00000000-0000-7000-8000-000000000002", "key": "k"}));
+    let row = DecisionRow::Insert { id: id(1), kind: "node_session".into(), name: "n1/1".into(), about: None, fields: given };
     r.admission.decide(&about(&r, "sessions", &n, vec![row]).await).await.expect("its session");
+    facts(&r, 2, &n, 1024 * MIB, 512 * MIB).await;
+    let (a, b) = (workload(&r, "a", "512Mi").await, workload(&r, "b", "512Mi").await);
+    r.admission.decide(&about(&r, "instances", &a, vec![placement(10, &a, "n1", 512)]).await).await.expect("a placement");
+    r.apply("root", json!([put("gateway", "edge", json!({"node": "n1", "address": "192.0.2.10"}))])).await;
+
+    // Whoever may not, or not yet, changes nothing; nor does a plan.
     let before = r.digest().await;
-    assert_eq!(r.refused(&r.token, "root", delete()).await.0, ["P0525"]);
+    assert_eq!(r.refused(&r.token, "root", delete()).await.0, ["P0528"]);
+    let remove = async |token: &str, request: u8, plan| r.admission.remove_node(token, "n1", format!("00000000-0000-7000-8000-0000000000{request:02x}"), plan).await;
+    let has = |answer: &Json, code: &str| answer["error"].as_str().is_some_and(|e| e.contains(code));
+    let (status, answer) = remove(&r.token, 1, false).await;
+    assert!(status == 409 && has(&answer, "A0105"), "{answer}");
     assert_eq!(r.digest().await, before);
+    r.apply("root", json!([{"op": "delete", "kind": "gateway", "name": "edge"}, put("tenant", "t", json!({}))])).await;
+    let bob = ng_authz::add_token(&r.tokens, "bob", "admin", "root/t", "never", None).expect("a token");
+    r.admission.enrol().await.expect("bob enrolled");
+    let before = r.digest().await;
+    let (status, answer) = remove(&bob, 2, false).await;
+    assert!(status == 403 && has(&answer, "A0101"), "{answer}");
+    let (status, plan) = remove(&r.token, 3, true).await;
+    assert_eq!((status, &plan["stops"][0]["name"], r.digest().await), (200, &json!("a"), before), "{plan}");
+
+    let late = about(&r, "instances", &b, vec![placement(11, &b, "n1", 512)]).await;
+    let (status, removed) = remove(&r.token, 4, false).await;
+    assert_eq!((status, &removed["stops"]), (200, &plan["stops"]), "{removed}");
+    let again = remove(&r.token, 4, false).await.1;
+    assert_eq!((&again["index"], &again["replayed"]), (&removed["index"], &json!(true)), "the same request again is the same removal");
+    {
+        let rd = r.reader().await;
+        let row = |n| rd.get(id(n)).expect("a read").expect("a row");
+        let c = Catalog::open(&rd).expect("the catalog");
+        let (_, def) = c.kind_of(&row(1)).expect("its kind");
+        let of = |name: &str| Catalog::values(&def, &row(1)).into_iter().find(|(_, field, _)| field == name).expect("a field").2;
+        assert_eq!((row(1).state, of("state"), of("key")), (State::Live, ng_kinds::Value::Str("removed".into()), ng_kinds::Value::Str("k".into())));
+        assert_eq!(row(2).state, State::Retired, "its facts");
+    }
+    assert_eq!(code(r.admission.decide(&late).await), "D0101", "a decision made before the removal was written");
+    let second = node(&r, "n1", json!({})).await;
+    facts(&r, 3, &second, 1024 * MIB, 512 * MIB).await;
+    assert_eq!(code(r.admission.decide(&late).await), "D0101", "a decision made for the first was written for the second");
+    let unread = Decision { reads: vec![read(&b)], ..about(&r, "instances", &b, vec![placement(11, &b, "n1", 512)]).await };
+    assert_eq!(code(r.admission.decide(&unread).await), "D0101", "a decision that did not read its node was written");
+    let b = about(&r, "instances", &b, vec![placement(11, &b, "n1", 512)]).await;
+    r.admission.decide(&b).await.expect("the second has all of its room");
 }
 
 /// Two placements decided from one state both ask for a node's last room: one is written. A node

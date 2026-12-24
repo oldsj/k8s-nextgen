@@ -62,3 +62,5 @@ break-fair = ["ng-authz/break-fair"]
 break-value = ["ng-admission/break-value"]
 # B7c's break, passed to the authorization crate: a list is collected whole before it is sent.
 break-lists = ["ng-authz/break-lists"]
+# B11b's break, passed to the controllers: a node is found by its name, and not by its identity.
+break-names = ["ng-control/break-names"]

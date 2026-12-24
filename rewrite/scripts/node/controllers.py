@@ -560,6 +560,9 @@ def outline(t):
             row["name"] = names.get(r.get("target"), "one that is deleted") if kind == "outcome" else re.sub("[0-9a-f]{8}.*", "", r["name"])
             for of in ("facts", "evidence"):
                 row[of] = {k: v for k, v in (row.get(of) or {}).items() if k not in ("ran", "ready_ms", "since", "ran_ms")}
+            # One that ended while its node was cut off is run again there, in the same generation.
+            if row["name"] == "one that is deleted":
+                row["evidence"].pop("generation", None)
             # How long a wait is differs by the instance.
             row["backoff_ms"] = bool(int(row.get("backoff_ms") or 0))
             out.append(json.dumps([kind, row], sort_keys=True))

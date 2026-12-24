@@ -28,6 +28,7 @@ mod gateway;
 mod hands;
 mod ledger;
 mod names;
+mod nodes;
 mod quota;
 mod registry;
 mod release;
@@ -130,6 +131,9 @@ struct Input {
     /// To approve: the person who alone may apply the approval.
     #[serde(default, rename = "for")]
     for_person: Option<String>,
+    /// The node that the changeset removes. No body says so: it is [`Admission::remove_node`]'s.
+    #[serde(skip)]
+    removes: Option<String>,
 }
 
 /// How often the platform looks by itself whether the credential file has changed or a line of it
@@ -294,7 +298,10 @@ fn one_refusal(code: &'static str, object: &str, msg: String) -> Reply {
 
 /// A request's content: what was asked, so the same request ID with other content is told apart.
 fn content(mode: Mode, input: &Input) -> Hash {
-    let doc = json!({"op": mode.op(), "tenant": input.tenant, "changeset": input.changeset, "approval": input.approval, "for": input.for_person});
+    let mut doc = json!({"op": mode.op(), "tenant": input.tenant, "changeset": input.changeset, "approval": input.approval, "for": input.for_person});
+    if let Some(node) = &input.removes {
+        doc["removes"] = json!(node);
+    }
     Hash(Sha256::digest(doc.to_string().as_bytes()).into())
 }
 
@@ -606,6 +613,16 @@ impl Admission {
         refusal(501, "P0525", "a sign-in by a code is declared, not built")
     }
 
+    /// Removes a node, whether it has joined or not: its object, the record of its session with its
+    /// key, and its facts, in one entry; or, for a plan, says what that would do. For an admin of the
+    /// root. The answer has what stops there and the volumes whose data stays on the machine.
+    pub async fn remove_node(&self, token: &str, name: &str, request_id: String, plan: bool) -> Reply {
+        let Some(who) = self.inner.auth.check(token) else { return unknown_token() };
+        let changeset = json!({"changes": [{"op": "delete", "kind": nodes::KIND, "name": name}]});
+        let input = Input { tenant: "root".to_owned(), request_id: Some(request_id), changeset: Some(changeset), approval: None, for_person: None, removes: Some(name.to_owned()) };
+        self.turn(if plan { Mode::Plan } else { Mode::Apply }, &who, input, None).await
+    }
+
     /// Makes a version of a secret and moves what reads it, moves it alone, or destroys a version;
     /// or, for a plan, says what that would do. The values are sealed in the turn, once it is judged
     /// and before its entry is written, so a version the store names is always there.
@@ -614,7 +631,7 @@ impl Admission {
         if self.inner.vault.get().is_none() {
             return fault("no values are kept here");
         }
-        let input = Input { tenant: ask.tenant.clone(), request_id: Some(ask.request_id.clone()), changeset: None, approval: None, for_person: None };
+        let input = Input { tenant: ask.tenant.clone(), request_id: Some(ask.request_id.clone()), changeset: None, approval: None, for_person: None, removes: None };
         self.turn(if plan { Mode::Plan } else { Mode::Apply }, &who, input, Some(ask)).await
     }
 
@@ -801,6 +818,9 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
         }
     }
     let agent = t.actor.agent().map(|_| actor);
+    if input.removes.is_some() && !(t.actor.line() == "root" && sight.root_admin(&c)) {
+        return Ok(Step::Answer(refusal(403, "A0101", "the cluster's own operations need admin on the root through a root token")));
+    }
 
     // A request ID seen before: the same request is answered as it was, another refused.
     let mut request = None;
@@ -881,10 +901,24 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
         Err(e) => return Ok(Step::Answer(bad(&format!("the changeset: {e}")))),
     };
     let mut ids = Fresh { ms: t.ms };
-    let who = Who { actor: writer, sight: &sight, release, secret: planned.as_ref(), vault: t.vault, older: approved.is_none() && mode != Mode::Approve };
+    let node = match (&input.removes, c.kind_row(c.root, nodes::KIND)?) {
+        (Some(name), Some(kind)) => c.find(c.root, kind.id, name)?,
+        (_, _) => None,
+    };
+    let ends = match node.as_ref().map(|n| nodes::ends(&c, n)).transpose()? {
+        Some(Ok(ends)) => Some(ends),
+        Some(Err(reply)) => return Ok(Step::Answer(reply)),
+        None => None,
+    };
+    let who = Who { actor: writer, sight: &sight, release, secret: planned.as_ref(), vault: t.vault, older: approved.is_none() && mode != Mode::Approve, removes: node.map(|n| n.id) };
     let ev: Evaluation = eval::evaluate(&c, seed, tenant, &who, &ledger, &cs, &mut ids)?;
     let diff_hash = canon::hash_text(&ev.diff);
-    if mode == Mode::Plan {
+    if let (Mode::Plan, Some(ends), true) = (mode, &ends, ev.rejections.is_empty()) {
+        let mut reply = ends.reply.clone();
+        reply["index"] = json!(ix(point.index));
+        return Ok(Step::Answer((200, reply)));
+    }
+    if mode == Mode::Plan && input.removes.is_none() {
         let rejections: Vec<Json> = ev.rejections.iter().map(eval::Rejection::json).collect();
         let plan = plan_of(&ev, rejections, point.index, &diff_hash);
         return Ok(Step::Answer((200, if let Some(p) = planned { p.answer(plan) } else { plan })));
@@ -985,12 +1019,14 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
             if ev.rewritten > 0 {
                 m.insert("rewritten".into(), json!(ev.rewritten));
             }
-            let reply = answered.unwrap_or_else(|| told(Json::Object(m), &ev));
+            let (ended, removed) = ends.map(|e| (e.rows, e.reply)).unzip();
+            let reply = answered.or(removed).unwrap_or_else(|| told(Json::Object(m), &ev));
             let secret = c.kind_row(c.root, secrets::KIND)?.ok_or("there is no secret kind")?.id;
             let mut values = planned.map_or_else(secrets::After::default, |p| p.after(tenant, &ev.rows, secret));
             values.gone.extend(ev.rows.iter().filter(|r| r.kind == secret && r.op == Op::Tombstone).map(|r| (r.id, None)));
             let mut rows = ev.rows;
             rows.extend(approved.map(|(_, ap)| tombstone(&ap, ap.writer)));
+            rows.extend(ended.into_iter().flatten());
             let proposal = Proposal {
                 base: Some(point.change),
                 generation: Gen(1),

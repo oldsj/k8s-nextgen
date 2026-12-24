@@ -18,7 +18,7 @@ use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodFilter, get, on, post};
 use ng_admission::Admission;
-use ng_apitypes::{Applied, NodeAdd, NodeAdded, path};
+use ng_apitypes::{Applied, NodeAdd, NodeAdded, NodeRemove, path};
 use ng_authz::{Answer, Read, Reads, Reply, come_again, refusal};
 use ng_outside::Trust;
 use ng_secrets::Secrets;
@@ -213,6 +213,22 @@ async fn node_add(State(api): State<Api>, h: HeaderMap, body: Body) -> Response 
     send(added.map_or_else(|e| refusal(500, "S0500", &e), |a| (200, a)))
 }
 
+/// Ends a node, as the caller, who must be an admin of the root: admission judges that in its turn.
+async fn node_remove(State(api): State<Api>, h: HeaderMap, body: Body) -> Response {
+    let (t, body) = match token_and_body(&api, &h, body).await {
+        Ok(both) => both,
+        Err(r) => return r,
+    };
+    // Whoever may not do this is told that, and nothing of what the body should be.
+    if let Err(r) = root_admin(&api, &t).await {
+        return r;
+    }
+    let Ok(NodeRemove { name, request_id, plan }) = serde_json::from_slice(&body) else {
+        return send(refusal(400, "A0400", "the body is a node's name and a request_id, and for a plan `\"plan\": true`"));
+    };
+    to_its_end(async move { api.admission.remove_node(&t, &name, request_id.to_string(), plan).await }).await
+}
+
 async fn status(State(api): State<Api>, h: HeaderMap, Query(q): Q) -> Response {
     let t = match token(&api, &h).await {
         Ok(t) => t,
@@ -304,7 +320,7 @@ pub enum Whom {
 
 /// The routes whose types are in `ng-apitypes` and whose answers are not built. Each says so
 /// (P0525), and only to whom it will answer.
-pub const NOT_BUILT: [(Method, &str, Whom); 8] = [
+pub const NOT_BUILT: [(Method, &str, Whom); 7] = [
     (Method::POST, path::SECRET_ADOPT_PLAN, Whom::RootAdmin),
     (Method::POST, path::SECRET_ADOPT_APPLY, Whom::RootAdmin),
     (Method::POST, path::SIGN_IN_ADMIT, Whom::Known),
@@ -312,7 +328,6 @@ pub const NOT_BUILT: [(Method, &str, Whom); 8] = [
     (Method::GET, path::SIGN_INS, Whom::Known),
     (Method::POST, path::DOMAIN_CHECK, Whom::RootAdmin),
     (Method::POST, path::PROVIDER_CHECK, Whom::RootAdmin),
-    (Method::POST, path::NODE_REMOVE, Whom::RootAdmin),
 ];
 
 /// Err: the reply for whoever is no admin of the root with a root token. One who is gets 501 from
@@ -390,6 +405,7 @@ routes! {
     post "/v1/restore/live" => cluster_op;
     post "/v1/volume/replace" => cluster_op;
     post "/v1/node/add" => node_add;
+    post path::NODE_REMOVE => node_remove;
 }
 
 /// Every route.

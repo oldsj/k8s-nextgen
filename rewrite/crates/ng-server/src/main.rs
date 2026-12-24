@@ -80,6 +80,9 @@ fn features() -> Vec<&'static str> {
     if cfg!(feature = "break-value") {
         f.push("break-value");
     }
+    if cfg!(feature = "break-names") {
+        f.push("break-names");
+    }
     if cfg!(feature = "plain-listener") {
         f.push("plain-listener");
     }

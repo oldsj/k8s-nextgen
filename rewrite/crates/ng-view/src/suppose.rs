@@ -103,7 +103,7 @@ fn answer(sight: &Sight<'_>, q: &Inquiry<'_>, name: &str, form: NodeForm) -> Res
         taken,
         "only what is decided first is told: what follows from that, such as for a workload that calls one of these, is not".to_owned(),
         "what comes with time alone is not told".to_owned(),
-        "no workload is moved to another node: this release has each wait for its own".to_owned(),
+        "no workload is moved to another node: this release has each wait for its own, until that is removed".to_owned(),
     ];
     let Come { opens, ends, outcomes } = come;
     Ok(WhatIf { index: sight.index(), node: name.to_owned(), form, objects, opens, ends, outcomes, limits: limits.to_vec() })
@@ -135,7 +135,7 @@ impl Views {
             NodeForm::Rebooted => ng_control::NodeForm::Rebooted,
         };
         let made = |q: &Inquiry<'_>| {
-            if form == NodeForm::Rebooted && !matches!(q.state(node), NodeState::Heard { .. }) {
+            if form == NodeForm::Rebooted && !matches!(q.state(node)?, NodeState::Heard { .. }) {
                 return Ok(refusal(409, "A0409", &format!("node {name} is not heard now, so what a restart of its machine would end is not known")));
             }
             let objects = q.rest_on_nodes()?.len();

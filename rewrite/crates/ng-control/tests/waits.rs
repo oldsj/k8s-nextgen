@@ -7,7 +7,7 @@ use ng_authz::{Auth, Catalog, add_token};
 use ng_control::{Answer, Asked, Clock, Clocks, Control, Controller, Decision, DecisionRow, NodeForm, Now, Says, Side, Standing, Suppose, System, Until, View, Watched, id_text};
 use ng_kinds::{Seed, parse_seed};
 use ng_memstore::MemStore;
-use ng_model::{Budget, Caller, Committed, Gen, Id, Index, Page, Proposal, Row};
+use ng_model::{Budget, Caller, Committed, Gen, Id, Index, Page, Proposal, Read, Row};
 use ng_nodeproto::bounded::Bytes;
 use ng_nodeproto::v1::{Answers, End, ExecId, ExecState, Exit, Fault, GatewayPhase, GatewayState, MemoryUse, Phase, PortState, Readiness, Reason, Report, SessionNo};
 use ng_storeapi::{Reader, Store, StoreError};
@@ -32,6 +32,8 @@ type Wrong = fn(&View<'_>, Now) -> Answer;
 struct Script {
     rules: BTreeMap<String, VecDeque<Rule>>,
     asked: BTreeMap<String, u32>,
+    /// The rig's node, which its writes name: each is made from it.
+    node: Option<Read>,
 }
 
 struct Probe(Arc<Mutex<Script>>);
@@ -43,12 +45,17 @@ impl Controller for Probe {
 
     fn decide(&self, v: &View<'_>, now: Now) -> Answer {
         let name = &v.object().name;
-        let rule = {
+        let (rule, node) = {
             let mut s = self.0.lock().expect("the script");
             *s.asked.entry(name.clone()).or_default() += 1;
-            s.rules.get_mut(name).and_then(VecDeque::pop_front)
+            (s.rules.get_mut(name).and_then(VecDeque::pop_front), s.node)
         };
-        rule.map_or(Answer::Nothing { why: "nothing is left to do".into() }, |rule| rule(v, now))
+        let Some(rule) = rule else { return Answer::Nothing { why: "nothing is left to do".into() } };
+        let mut answer = rule(v, now);
+        if let Answer::Write(d) = &mut answer {
+            d.reads.extend(node);
+        }
+        answer
     }
 }
 
@@ -183,6 +190,8 @@ async fn rig_by(name: &str, more: Json, clocks: Clocks) -> Rig {
     let control = Control::new(Arc::clone(&store), admission.clone(), probe, vec![door.clone()], clocks).await.expect("the runtime");
     let r = Rig { real, store, admission, tokens: file, token, control, script, door };
     r.apply(json!([put("node", "one", json!({"actor": "one"}))])).await;
+    let one = r.row("node", "one").await;
+    r.script.lock().expect("the script").node = Some(Read { id: one.id, rev: one.rev });
     r.offers(1024 * MIB).await;
     r
 }
@@ -223,7 +232,8 @@ impl Rig {
             }
         };
         let at = self.control.read(|look| Ok(look.point)).await.expect("a read");
-        let d = Decision { reason: "a test".into(), reads: Vec::new(), rows: vec![row], own: Vec::new() };
+        let reads = self.script.lock().expect("the script").node.into_iter().collect();
+        let d = Decision { reason: "a test".into(), reads, rows: vec![row], own: Vec::new() };
         self.control.decide("sessions", at, d).await.expect("the node's facts");
     }
 
@@ -785,7 +795,9 @@ async fn a_path_is_followed_whole_and_back() {
     let mut given = fields(json!({"workload": "callee", "generation": 1, "placement": "0", "state": "placed", "node": "one", "address": "fd00::1"}));
     let id = r.control.fresh().expect("an identity");
     let rev = r.row("controller", "instances").await.rev;
-    let decide = |rows| ng_admission::Decision { controller: "instances".into(), declared: rev, tenant: callee.tenant, target: Some(callee.id), reason: "a test".into(), read_at: Index(1), reads: Vec::new(), rows, own: Vec::new() };
+    let one = r.row("node", "one").await;
+    let reads = vec![Read { id: one.id, rev: one.rev }];
+    let decide = |rows| ng_admission::Decision { controller: "instances".into(), declared: rev, tenant: callee.tenant, target: Some(callee.id), reason: "a test".into(), read_at: Index(1), reads: reads.clone(), rows, own: Vec::new() };
     r.admission.decide(&decide(vec![DecisionRow::Insert { id, kind: "instance".into(), name: "callee/0".into(), about: None, fields: given.clone() }])).await.expect("an instance");
     r.asks("an instance of what it calls", &mut n, &["caller"]).await;
     assert_eq!(seen(), ["callee/0 \"placed\""]);

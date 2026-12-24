@@ -6,14 +6,19 @@
 //! (D0101), the secrets of its own that it has made (P0546, D0103), its target and rows (D0102,
 //! D0103, D0101 for a row that moved), and what every node has for the placements and the volumes it
 //! is given (D0101). A decision with a refusal writes nothing.
+//!
+//! A row names a node by its name, as every reference is written, and a removed node's name is free
+//! for the next. So a row that names a node which is not among those the decision was made from is
+//! refused (D0101), and what a node is charged goes by the references and not by the names.
 
 use crate::eval::MAX_CHANGES;
+use crate::nodes::KIND as NODE;
 use crate::release::actor_name;
 use crate::secrets::{self, Own, OwnVersion, Vault};
 use crate::{Fresh, Ids};
 use ng_authz::{Catalog, id_text};
-use ng_kinds::{CONTROLLER, Declaration, ENDS, KindDef, Type, Value, Written, codes, convert, display, encode, ref_paths, refs as ref_uses, stated};
-use ng_model::{Body, Class, FieldId, Fields, Gen, Id, Index, Obligation, Op, Page, Proposal, Read, Ref, RefSet, Row, RowOp, State};
+use ng_kinds::{CONTROLLER, Declaration, ENDS, KindDef, SubField, Type, Value, Written, codes, convert, display, encode, ref_paths, refs as ref_uses, stated};
+use ng_model::{Body, Class, FieldId, Fields, Gen, Id, Index, Obligation, Op, Page, Proposal, Read, Ref, RefRow, RefSet, Row, RowOp, State};
 use serde_json::{Map, Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
@@ -113,11 +118,11 @@ impl From<String> for Refusal {
 }
 
 /// One row as it will be written: its kind, the row before, its operation and the values after.
-struct Made {
+pub(crate) struct Made {
     krow: Row,
     def: Rc<KindDef>,
     cur: Option<Row>,
-    op: RowOp,
+    pub op: RowOp,
 }
 
 impl Made {
@@ -187,8 +192,8 @@ pub(crate) fn evaluate(c: &Catalog<'_>, vault: &dyn Vault, d: &Decision, ms: i64
         refs.extend(references(c, d, &m, target)?);
         made.push(m);
     }
-    room(c, &made)?;
-    group(c, &made)?;
+    room(c, &made, &refs)?;
+    group(c, &made, &refs)?;
 
     let entry = Proposal {
         base: Some(point.change),
@@ -224,7 +229,7 @@ fn own_secrets(c: &Catalog<'_>, vault: &dyn Vault, d: &Decision, actor: Id, ms: 
         let row = match cur {
             Some(cur) => {
                 let (krow, def) = c.kind_of(&cur)?;
-                changed(krow, def, cur, &fields)?
+                changed(krow, def, cur, &fields, &BTreeSet::new())?
             }
             None => {
                 let krow = c.kind_row(c.root, secrets::KIND)?.ok_or_else(|| "there is no secret kind".to_owned())?;
@@ -259,10 +264,7 @@ fn declared(c: &Catalog<'_>, d: &Decision, now: Index) -> Result<(Id, Vec<String
 
 /// A declared object that the decision's target refers to, which one of its rows may be about.
 fn referred(c: &Catalog<'_>, d: &Decision, id: Id) -> Result<Row, Refusal> {
-    let refs = match d.target {
-        Some(t) => c.reader().refs_from(t).map_err(|e| format!("the store's read failed: {e:?}"))?,
-        None => Vec::new(),
-    };
+    let refs = d.target.map(|t| refs_from(c, t)).transpose()?.unwrap_or_default();
     match c.get(id)? {
         Some(r) if r.class == Class::Declared && r.tenant == d.tenant && refs.iter().any(|x| x.r.target == Some(id)) => Ok(r),
         Some(_) | None => no(TARGET, format!("a row is about {}, which the decision's target does not refer to", id_text(id))),
@@ -315,7 +317,8 @@ fn one(c: &Catalog<'_>, d: &Decision, row: &DecisionRow, target: Option<&Row>, a
         DecisionRow::Update { id, prev, fields } => {
             let (krow, def, cur) = held(c, d, *id, *prev, actor, false)?;
             let fields = given(&def, &krow.name, fields, &copied_ids(&def), numbers)?;
-            changed(krow, def, cur, &fields)
+            let others = others(c, &def, &cur, &fields)?;
+            changed(krow, def, cur, &fields, &others)
         }
         DecisionRow::End { id, prev } => {
             let (krow, def, cur) = held(c, d, *id, *prev, actor, true)?;
@@ -355,8 +358,34 @@ fn inserted(krow: Row, def: Rc<KindDef>, id: Id, tenant: Id, name: &str, writer:
     Made { krow, def, cur: None, op }
 }
 
-/// A row with these fields changed.
-fn changed(krow: Row, def: Rc<KindDef>, cur: Row, fields: &Map<String, Json>) -> Result<Made, Refusal> {
+/// The given fields of a row whose names mean other objects by now than those the row refers to: the
+/// first was deleted, and another has its name.
+fn others(c: &Catalog<'_>, def: &KindDef, cur: &Row, fields: &Map<String, Json>) -> Result<BTreeSet<FieldId>, String> {
+    let given: BTreeSet<FieldId> = fields.keys().filter_map(|name| def.field(name)).filter(|f| refers(f)).map(|f| f.id).collect();
+    let mut out = BTreeSet::new();
+    if given.is_empty() {
+        return Ok(out);
+    }
+    for r in refs_from(c, cur.id)?.into_iter().filter(|r| given.contains(&r.field)) {
+        if c.find(r.r.tenant, r.r.kind, &r.r.name)?.map(|now| now.id) != r.r.target {
+            out.insert(r.field);
+        }
+    }
+    Ok(out)
+}
+
+fn refers(f: &SubField) -> bool {
+    let mut paths = Vec::new();
+    ref_paths(&f.ty, "", &mut paths);
+    !paths.is_empty()
+}
+
+fn refs_from(c: &Catalog<'_>, id: Id) -> Result<Vec<RefRow>, String> {
+    c.reader().refs_from(id).map_err(|e| format!("the store's read failed: {e:?}"))
+}
+
+/// A row with these fields changed. `others` are written also where their text stays the same.
+pub(crate) fn changed(krow: Row, def: Rc<KindDef>, cur: Row, fields: &Map<String, Json>, others: &BTreeSet<FieldId>) -> Result<Made, Refusal> {
     let mut set = Fields::new();
     let mut old = Fields::new();
     let mut written = Written::of(&cur.fields);
@@ -366,7 +395,7 @@ fn changed(krow: Row, def: Rc<KindDef>, cur: Row, fields: &Map<String, Json>) ->
         };
         let v = if x.is_null() && !f.required { Value::Absent } else { convert(&f.ty, x).map_err(|b| rule(b.code, format!("{} {}.{name}: {}", krow.name, cur.name, b.msg)))? };
         let was = def.read(f, cur.fields.get(&f.id));
-        if v != was {
+        if v != was || others.contains(&f.id) {
             set.insert(f.id, encode(&v));
             old.insert(f.id, encode(&was));
         }
@@ -494,9 +523,7 @@ fn references(c: &Catalog<'_>, d: &Decision, m: &Made, target: Option<&Row>) -> 
         {
             return no(TARGET, format!("{} {}.target is {s}, not the decision's target", m.krow.name, m.op.name));
         }
-        let mut paths = Vec::new();
-        ref_paths(&f.ty, "", &mut paths);
-        if paths.is_empty() {
+        if !refers(f) {
             continue;
         }
         let mut uses = Vec::new();
@@ -508,6 +535,9 @@ fn references(c: &Catalog<'_>, d: &Decision, m: &Made, target: Option<&Row>) -> 
             let Some(to) = c.find(scope, tk.id, &u.name)?.filter(|to| target.is_none_or(|t| t.kind != tk.id || t.id == to.id)) else {
                 return no(TARGET, format!("{} {}.{} names the {} {:?}, which is not there or is not the decision's target", m.krow.name, m.op.name, f.name, u.kind, u.name));
             };
+            if u.kind == NODE && d.target != Some(to.id) && d.reads.iter().all(|r| r.id != to.id) {
+                return no(STALE, format!("{} {} names node {}, which is not one that the decision was made from", m.krow.name, m.op.name, u.name));
+            }
             refs.push(Ref { pos: u.pos, kind: tk.id, tenant: scope, name: u.name, target: Some(to.id), obligation: Obligation::BelongsTo });
         }
         if !refs.is_empty() || m.cur.is_some() {
@@ -517,12 +547,19 @@ fn references(c: &Catalog<'_>, d: &Decision, m: &Made, target: Option<&Row>) -> 
     Ok(out)
 }
 
-/// A placement's node and what it is charged there, as its controller worked it out.
-fn charge(m: &Made, after: bool) -> Option<(String, i64)> {
-    match (m.value("node", after), m.value("charge", after)) {
-        (Value::Str(node), Value::Int(charge)) => Some((node, charge)),
-        _ => None,
+/// The node that a row refers to after it is written, or before.
+fn node_of(c: &Catalog<'_>, m: &Made, refs: &[RefSet], after: bool) -> Result<Option<Id>, String> {
+    let Some(f) = m.def.field(NODE) else { return Ok(None) };
+    if let Some(new) = refs.iter().find(|r| after && r.from == m.op.id && r.field == f.id) {
+        return Ok(new.refs.first().and_then(|r| r.target));
     }
+    Ok(if m.cur.is_some() { refs_from(c, m.op.id)?.into_iter().find(|r| r.field == f.id).and_then(|r| r.r.target) } else { None })
+}
+
+/// A placement's node and what it is charged there, as its controller worked it out.
+fn charge(c: &Catalog<'_>, m: &Made, refs: &[RefSet], after: bool) -> Result<Option<(Id, i64)>, String> {
+    let Value::Int(charge) = m.value("charge", after) else { return Ok(None) };
+    Ok(node_of(c, m, refs, after)?.map(|node| (node, charge)))
 }
 
 /// A placement gives its instance no less than was declared, and its node is charged no less than
@@ -539,24 +576,24 @@ fn sizes(m: &Made) -> Result<(), Refusal> {
 /// (ADR 0014): the placements there are at the turn's read point, and those the decision writes
 /// and ends, are counted here and not by the controller, so two decisions made at once cannot both
 /// take the last room.
-fn room(c: &Catalog<'_>, made: &[Made]) -> Result<(), Refusal> {
-    let mut moved: BTreeMap<String, i64> = BTreeMap::new();
+fn room(c: &Catalog<'_>, made: &[Made], refs: &[RefSet]) -> Result<(), Refusal> {
+    let mut moved: BTreeMap<Id, i64> = BTreeMap::new();
     for m in made.iter().filter(|m| m.krow.name == "placement" && m.krow.tenant == c.root) {
-        if let Some((node, n)) = charge(m, false).filter(|_| m.cur.is_some()) {
+        if let Some((node, n)) = charge(c, m, refs, false)?.filter(|_| m.cur.is_some()) {
             *moved.entry(node).or_default() -= n;
         }
         if m.op.op == Op::Tombstone {
             continue;
         }
         sizes(m)?;
-        if let Some((node, n)) = charge(m, true) {
+        if let Some((node, n)) = charge(c, m, refs, true)? {
             *moved.entry(node).or_default() += n;
         }
     }
-    for (name, more) in moved.into_iter().filter(|(_, more)| *more > 0) {
-        let nk = c.kind_row(c.root, "node")?.ok_or_else(|| "there is no node kind".to_owned())?;
-        let Some(node) = c.find(c.root, nk.id, &name)? else { return no(TARGET, format!("there is no node {name}")) };
-        let (held, limit) = node_room(c, &nk, &node)?;
+    for (id, more) in moved.into_iter().filter(|(_, more)| *more > 0) {
+        let node = live(c, id)?;
+        let name = &node.name;
+        let (held, limit) = node_room(c, &node)?;
         let Some(limit) = limit else { return no(STALE, format!("node {name} has not said what memory it has, so nothing is placed on it")) };
         if held.saturating_add(more) > limit {
             return no(STALE, format!("node {name} may be given {limit} bytes of memory and is charged {held}, and this decision asks {more} more"));
@@ -567,16 +604,16 @@ fn room(c: &Catalog<'_>, made: &[Made]) -> Result<(), Refusal> {
 
 /// A node's volume group is never given more than it has: what its node says is free, and the whole
 /// of it less the size of every volume that is fixed there, made or not (ADR 0014).
-fn group(c: &Catalog<'_>, made: &[Made]) -> Result<(), Refusal> {
-    let mut asked: BTreeMap<String, i64> = BTreeMap::new();
+fn group(c: &Catalog<'_>, made: &[Made], refs: &[RefSet]) -> Result<(), Refusal> {
+    let mut asked: BTreeMap<Id, i64> = BTreeMap::new();
     for m in made.iter().filter(|m| m.op.op == Op::Insert && m.krow.name == VOLUME_NODE && m.krow.tenant == c.root) {
-        let (Value::Str(node), Some(volume)) = (m.value("node", true), m.op.target) else { continue };
+        let (Some(node), Some(volume)) = (node_of(c, m, refs, true)?, m.op.target) else { continue };
         let n = asked.entry(node).or_default();
         *n = n.saturating_add(size(c, volume)?);
     }
-    for (name, more) in asked {
-        let nk = c.kind_row(c.root, "node")?.ok_or_else(|| "there is no node kind".to_owned())?;
-        let Some(node) = c.find(c.root, nk.id, &name)? else { return no(TARGET, format!("there is no node {name}")) };
+    for (id, more) in asked {
+        let node = live(c, id)?;
+        let name = &node.name;
         let (mut fixed, mut has) = (0i64, None);
         for (kind, def, row) in on(c, &node)? {
             if let (VOLUME_NODE, Some(volume)) = (kind.as_str(), row.target) {
@@ -595,6 +632,14 @@ fn group(c: &Catalog<'_>, made: &[Made]) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// A node that was not removed.
+fn live(c: &Catalog<'_>, node: Id) -> Result<Row, Refusal> {
+    match c.get(node)?.filter(|n| n.state == State::Live) {
+        Some(node) => Ok(node),
+        None => no(STALE, format!("the node {} was removed", id_text(node))),
+    }
+}
+
 /// The size a volume declares. One that is deleted has it still, until its node has none of it.
 fn size(c: &Catalog<'_>, volume: Id) -> Result<i64, String> {
     let Some(row) = c.get(volume)? else { return Ok(0) };
@@ -604,7 +649,7 @@ fn size(c: &Catalog<'_>, volume: Id) -> Result<i64, String> {
 }
 
 /// Every live row of the root's kinds that refers to a node.
-fn on(c: &Catalog<'_>, node: &Row) -> Result<Vec<(String, Rc<KindDef>, Row)>, String> {
+pub(crate) fn on(c: &Catalog<'_>, node: &Row) -> Result<Vec<(String, Rc<KindDef>, Row)>, String> {
     let (mut after, mut from) = (None, BTreeSet::new());
     loop {
         let p = c.reader().refs_to(node.id, Page { after: after.take(), limit: 0 }).map_err(|e| format!("the store's read failed: {e:?}"))?;
@@ -627,8 +672,8 @@ fn on(c: &Catalog<'_>, node: &Row) -> Result<Vec<(String, Rc<KindDef>, Row)>, St
 
 /// What a node's live placements are charged, and the most it may be given: None for a node that
 /// has not reported its memory.
-fn node_room(c: &Catalog<'_>, nk: &Row, node: &Row) -> Result<(i64, Option<i64>), String> {
-    let ndef = c.def(nk)?;
+fn node_room(c: &Catalog<'_>, node: &Row) -> Result<(i64, Option<i64>), String> {
+    let (_, ndef) = c.kind_of(node)?;
     let mut held = 0i64;
     let mut facts: Option<Row> = None;
     for (kind, def, row) in on(c, node)? {

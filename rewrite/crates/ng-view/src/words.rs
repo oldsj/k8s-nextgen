@@ -254,7 +254,7 @@ pub(crate) fn node_state(name: &str, is: NodeState) -> String {
         NodeState::NotYet => format!("node {name} has not been heard since the control plane started, so what runs there is not known yet"),
         NodeState::Heard { .. } => format!("node {name} is heard"),
         NodeState::Silent { since } => format!("node {name} is silent since {}, and what ran there may run still", time(since)),
-        NodeState::Gone => format!("node {name} is not in the cluster any more"),
+        NodeState::Gone => format!("node {name} was removed from the cluster"),
     }
 }
 
@@ -331,6 +331,7 @@ pub(crate) fn instance_state(state: &str) -> Option<String> {
         "done" => "it did its work".to_owned(),
         "stopped" => "it is stopped".to_owned(),
         "held" => "it is held, and nothing of it runs".to_owned(),
+        "waiting" => "it waits for a node that it can run on".to_owned(),
         other => clean(other),
     })
 }

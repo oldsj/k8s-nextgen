@@ -9,6 +9,7 @@
 //! times in hand, and once more for each refill. To open costs one and is never refused. To end or
 //! to be replaced needs two in hand, so that what comes next can be said. A new revision has all six.
 
+use crate::instances::On;
 use crate::times::Times;
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -51,12 +52,14 @@ pub struct Open {
     pub code: String,
     /// The revision it is about.
     pub rev: String,
+    /// It says that the node of a volume was removed.
+    pub removed: bool,
 }
 
 /// Where the workload is.
 #[derive(Clone, Debug)]
 pub enum At {
-    /// It has no instance.
+    /// It has no instance, or that waits for a node.
     Nowhere(Nowhere),
     Placed(Placed),
 }
@@ -71,9 +74,9 @@ pub struct Nowhere {
     /// What it asks for that no node gives.
     pub lacks: Vec<String>,
     /// A volume it mounts that is on a node already, and that node.
-    pub pinned: Option<(String, String, Link)>,
+    pub pinned: Option<(String, On, Link)>,
     /// The nodes that could take it, if they are heard.
-    pub fits: Vec<(String, Link)>,
+    pub fits: Vec<(On, Link)>,
 }
 
 /// Whether a node is heard.
@@ -83,13 +86,13 @@ pub enum Link {
     /// Since when it is not, on the running clock and by the wall clock. Of one that was not heard
     /// yet, that is since the control plane started.
     Quiet { since: i64, wall: i64 },
-    /// It is not in the cluster.
+    /// It was removed.
     Gone,
 }
 
 #[derive(Clone, Debug)]
 pub struct Placed {
-    pub node: String,
+    pub node: On,
     pub link: Link,
     pub phase: Phase,
     /// Its generation runs what the declared revision says.
@@ -175,8 +178,8 @@ pub enum Removed {
 pub enum Until {
     /// A time on the running clock.
     Time(i64),
-    /// The node with this name is heard, or no longer is.
-    Node(String),
+    /// The node with this identity is heard, or no longer is.
+    Node([u8; 16]),
 }
 
 type Facts = BTreeMap<String, String>;
@@ -209,6 +212,8 @@ enum Evidence {
 const OWN: [&str; 3] = ["R0102", "R0104", "R0105"];
 const REMOVED: &str = "R0119";
 const HELD: &str = "R0113";
+/// The fact of R0111 that names a node which was removed.
+const GONE: &str = "removed";
 
 /// Whether [`decide`] needs [`View::removed`]. It is read from the workload's history, so it is
 /// looked at for no other.
@@ -255,12 +260,16 @@ pub fn decide(v: &View, running: i64, times: &Times) -> Answer {
 
     match (now, open) {
         // Of a hold there is one, whatever revision it is held at.
-        (Evidence::Is(code, _, until), Some(o)) if o.code == code && (o.rev == v.rev || code == HELD) => {
+        (Evidence::Is(code, facts, until), Some(o)) if o.code == code && (o.rev == v.rev || code == HELD) && o.removed == facts.contains_key(GONE) => {
             let why = format!("{}: {code} is open, and still so", v.name);
             if until.is_empty() { Answer::Nothing(why) } else { Answer::Wait(until, why) }
         }
         (Evidence::Is(code, facts, _), Some(o)) => {
-            let was = if o.code == code { "the one of an earlier revision" } else { o.code.as_str() };
+            let was = match o.code.as_str() {
+                same if same == code && o.rev == v.rev => "the one from before the node was removed",
+                same if same == code => "the one of an earlier revision",
+                other => other,
+            };
             damped(Answer::Replace { code, facts, full: spent(2), why: format!("{}: {code} is in place of {was}", v.name) })
         }
         (Evidence::Is(code, facts, _), None) => Answer::Open { code, facts, full: spent(1), why: format!("{}: {code}", v.name) },
@@ -318,14 +327,20 @@ fn evidence(v: &View, running: i64, times: &Times) -> Evidence {
     }
 }
 
-/// A workload that has no instance: its node is away (R0111), or no node can take it (R0120).
+/// A workload that is on no node: the one of its volume is away or was removed (R0111), or none can
+/// take it (R0120).
 fn nowhere(v: &View, n: &Nowhere, running: i64, times: &Times) -> Evidence {
     if let Some((volume, node, link)) = &n.pinned
         && *link != Link::Heard
     {
+        let mut facts = facts(v, &[("volume", volume), ("node", &node.name)]);
+        if *link == Link::Gone {
+            facts.insert(GONE.into(), node.name.clone());
+            return Evidence::Is("R0111", facts, Vec::new());
+        }
         return match grace(*link, running, times) {
-            Some(at) => Evidence::Unknown(vec![Until::Time(at), Until::Node(node.clone())], format!("the node of its volume, {node}, is not heard")),
-            None => Evidence::Is("R0111", facts(v, &[("volume", volume), ("node", node)]), vec![Until::Node(node.clone())]),
+            Some(at) => Evidence::Unknown(vec![Until::Time(at), Until::Node(node.id)], format!("the node of its volume, {}, is not heard", node.name)),
+            None => Evidence::Is("R0111", facts, vec![Until::Node(node.id)]),
         };
     }
     let mut until = Vec::new();
@@ -333,7 +348,7 @@ fn nowhere(v: &View, n: &Nowhere, running: i64, times: &Times) -> Evidence {
         match link {
             // It is placed there next. Whatever else it may come to is asked for again.
             Link::Heard => until.push(Until::Time(running.saturating_add(times.settle))),
-            Link::Quiet { .. } => until.extend(grace(*link, running, times).into_iter().flat_map(|at| [Until::Time(at), Until::Node(node.clone())])),
+            Link::Quiet { .. } => until.extend(grace(*link, running, times).into_iter().flat_map(|at| [Until::Time(at), Until::Node(node.id)])),
             Link::Gone => {}
         }
     }
@@ -361,10 +376,10 @@ fn placed(v: &View, p: &Placed, running: i64, times: &Times) -> Evidence {
     }
     if let Link::Quiet { wall, .. } = p.link {
         if let Some(at) = grace(p.link, running, times) {
-            return Evidence::Unknown(vec![Until::Time(at), Until::Node(p.node.clone())], format!("its node {} is not heard", p.node));
+            return Evidence::Unknown(vec![Until::Time(at), Until::Node(p.node.id)], format!("its node {} is not heard", p.node.name));
         }
         let then = if p.mounts { "volume" } else { "stays" };
-        return Evidence::Is("R0117", facts(v, &[("node", &p.node), ("since", &wall), ("then", &then)]), Vec::new());
+        return Evidence::Is("R0117", facts(v, &[("node", &p.node.name), ("since", &wall), ("then", &then)]), Vec::new());
     }
     // What is heard is of the generation that runs, and says nothing of a revision that does not.
     if !p.current {

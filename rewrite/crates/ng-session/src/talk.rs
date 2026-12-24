@@ -5,7 +5,7 @@ use crate::{ANSWERS_WITHIN, EXPIRES, PING, Seat, Session, Wire, message, next, s
 use ng_crypto::sha256;
 use ng_model::{Hash, Index};
 use ng_nodeproto::frame::{Decoder, MAX_FRAME};
-use ng_nodeproto::v1::{Exchanged, Fault, Item, ItemId, ToControl, ToNode, set_transcript};
+use ng_nodeproto::v1::{Exchanged, Fault, Item, ItemId, Refusal, ToControl, ToNode, set_transcript};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,6 +13,7 @@ use tokio::io::AsyncWrite;
 use tokio::time::MissedTickBehavior;
 
 const OTHER: &str = "the same agent opened another";
+const REMOVED: &str = "the node was removed";
 /// What a node says of itself is written this often at most, after what its hello said.
 const FACTS_EVERY: Duration = Duration::from_secs(60);
 
@@ -41,6 +42,12 @@ impl<S: Wire> Session<S> {
         if let Some(o) = sessions.open_ones().get_mut(node).filter(|o| o.session == *number) {
             o.heard = Instant::now();
         }
+    }
+
+    /// Tells a node that was removed so, which is the last it is sent.
+    async fn removed(&mut self) -> Result<(), String> {
+        send(&mut self.stream, &ToNode::Refused(Refusal::Removed)).await?;
+        Err(REMOVED.to_owned())
     }
 
     async fn talk(&mut self) -> Result<(), String> {
@@ -72,6 +79,9 @@ impl<S: Wire> Session<S> {
         applied.borrow_and_update();
         let areas = Arc::clone(&self.seat.sessions.0.areas);
         let mut set = control.read(|look| Set::read(areas, look, node)).await?;
+        if set.gone {
+            return self.removed().await;
+        }
         control.left_out(node, number, set.left_out());
         let mut sent = send_set(&mut self.stream, None, &mut set).await?;
 
@@ -103,6 +113,9 @@ impl<S: Wire> Session<S> {
                 Ok(()) = applied.changed() => {
                     applied.borrow_and_update();
                     let read_again = control.read(|look| set.follow(look)).await?;
+                    if set.gone {
+                        return self.removed().await;
+                    }
                     if read_again {
                         control.left_out(node, number, set.left_out());
                     }

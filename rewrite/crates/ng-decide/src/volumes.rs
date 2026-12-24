@@ -5,6 +5,10 @@
 //! leaves the volume out of its report, that is not ready to say, or that failed, has said nothing
 //! of the data, and nothing is decided from it.
 //!
+//! **A node that was removed says nothing any more,** and its machine still has the data. A volume there
+//! waits, for as long as it is declared: nothing gives it up or makes an empty one for it. Of one that
+//! is deleted, only what the store has of it ends.
+//!
 //! **The end of a copy that is set aside is decided here,** by the control plane's own clock, and is
 //! written before its node is asked: a wrong clock on a node removes nothing.
 
@@ -21,6 +25,8 @@ pub struct View {
     /// False once it is deleted, which it stays.
     pub live: bool,
     pub node: String,
+    /// That node was removed.
+    pub removed: bool,
     /// The store holds that its data is there.
     pub existing: bool,
     pub state: State,
@@ -74,7 +80,7 @@ pub enum Act {
     /// Its node keeps it until then, for no one.
     Aside { due_ms: i64 },
     Remove,
-    /// It is deleted, and nothing of it is on its node.
+    /// It is deleted, and nothing of it is on its node, or that node was removed.
     Forget,
 }
 
@@ -103,6 +109,8 @@ pub fn scarce(used: i64, free: i64) -> bool {
 
 pub fn decide(v: &View, running: i64, times: &Times) -> Answer {
     match v.said {
+        _ if v.removed && v.live => Answer::Nothing(format!("volume {}: its data is on the machine of node {}, which was removed", v.name, v.node)),
+        _ if v.removed => Answer::Do(Act::Forget, format!("volume {} is deleted, and node {} was removed: what its machine has of it is left there", v.name, v.node)),
         None => Answer::Wait(vec![Until::Node], format!("volume {}: node {} is not heard", v.name, v.node)),
         Some(said) if v.live => live(v, said),
         Some(said) => deleted(v, said, running, times),

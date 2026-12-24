@@ -76,6 +76,9 @@ pub mod path {
     /// To `Controllers`. A root admin's.
     pub const CONTROLLERS: &str = "/v1/controllers";
 
+    /// `NodeRemove` to `NodeRemoved`. A root admin's.
+    pub const NODE_REMOVE: &str = "/v1/node/remove";
+
     // Each of these is declared, not built (P0525).
 
     /// What taking over the secrets of a first build's store would do. A root admin's.
@@ -94,8 +97,6 @@ pub mod path {
     pub const DOMAIN_CHECK: &str = "/v1/domain/check";
     /// `CheckRequest`, of an identity provider, to `Checked`. A root admin's.
     pub const PROVIDER_CHECK: &str = "/v1/identity-provider/check";
-    /// `NodeRemove` to `NodeRemoved`. A root admin's.
-    pub const NODE_REMOVE: &str = "/v1/node/remove";
 }
 
 /// The file a person's command line reads: where the control plane is, whom to trust there, and
@@ -656,6 +657,9 @@ pub struct NodeRemoved {
     pub stops: Vec<OnNode>,
     /// The volumes whose contents stay on the machine.
     pub volumes: Vec<OnNode>,
+    /// The answer of an earlier request with this ID.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub replayed: bool,
 }
 
 /// What a node has of one workload or volume.

@@ -138,13 +138,19 @@ impl<'a> Inquiry<'a> {
         Ok(out)
     }
 
-    pub fn state(&self, node: Id) -> NodeState {
-        self.says.state(node)
+    pub fn state(&self, node: Id) -> Result<NodeState, String> {
+        Ok(if self.look.is_live(node)? { self.says.state(node) } else { NodeState::Gone })
+    }
+
+    /// What a node says. None: it is not heard, or was removed, and one that was is not believed.
+    fn heard(&self, node: Id) -> Result<Option<&Heard>, String> {
+        let Some(heard) = self.says.heard(node) else { return Ok(None) };
+        Ok(self.look.is_live(node)?.then_some(heard))
     }
 
     /// The executions of an instance, as its node has them now. None: the node is not heard.
-    pub fn executions(&self, node: Id, instance: Id) -> Option<Vec<ExecState>> {
-        self.says.heard(node).map(|h: &Heard| h.executions(instance, self.now.running))
+    pub fn executions(&self, node: Id, instance: Id) -> Result<Option<Vec<ExecState>>, String> {
+        Ok(self.heard(node)?.map(|h| h.executions(instance, self.now.running)))
     }
 
     /// The last execution of a generation of an instance that has ended on a node, or of the newest
@@ -154,8 +160,8 @@ impl<'a> Inquiry<'a> {
     }
 
     /// What a node says of a volume's data now. None: it says nothing of it, or is not heard.
-    pub fn data(&self, node: Id, volume: Id) -> Option<&VolumePhase> {
-        self.says.heard(node)?.report.volumes.iter().find(|v| v.volume == volume).map(|v| &v.phase)
+    pub fn data(&self, node: Id, volume: Id) -> Result<Option<&VolumePhase>, String> {
+        Ok(self.heard(node)?.and_then(|h| h.report.volumes.iter().find(|v| v.volume == volume)).map(|v| &v.phase))
     }
 
     /// The items about an object that could not be put in a node's set, each with that node.

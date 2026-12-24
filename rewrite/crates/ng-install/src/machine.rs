@@ -53,15 +53,24 @@ fn is_name(s: &str) -> bool {
 /// What the machine already is to a cluster, by its node's own file.
 pub struct Joined {
     pub node: String,
+    /// The node was removed, and its volumes may be here still.
+    pub removed: bool,
     authority: Json,
     /// Its network, which is on each of its volumes. None: no control plane has taken it yet.
     pub network: Option<String>,
 }
 
+impl Joined {
+    /// The control plane has taken it, and has not removed it.
+    pub fn is_node(&self) -> bool {
+        !self.removed && self.network.is_some()
+    }
+}
+
 pub fn joined() -> Option<Joined> {
     let file: Json = serde_json::from_slice(&fs::read(files::IDENTITY).ok()?).ok()?;
     let network = file["network"]["prefix"].as_str().map(str::to_owned).filter(|_| file["token"].is_null());
-    Some(Joined { node: file["node"].as_str()?.to_owned(), authority: file["authority"].clone(), network })
+    Some(Joined { node: file["node"].as_str()?.to_owned(), removed: file["key"].is_null(), authority: file["authority"].clone(), network })
 }
 
 /// Whether nothing is there, or a folder with nothing in it.
@@ -264,7 +273,8 @@ pub fn for_node(folder: Option<PathBuf>, file: &Path, say: &mut dyn FnMut(Said))
         }
         Ok((join, bytes)) => {
             let here = setting(CLUSTER, "NEXTGEN_CLUSTER").map(|name| format!("this machine has the control plane of {name}"));
-            let node = joined().filter(|j| j.node != join.node.as_str() || Some(&j.authority) != serde_json::to_value(&join.authority).ok().as_ref());
+            let other = |j: &Joined| !j.removed && j.node != join.node.as_str() || Some(&j.authority) != serde_json::to_value(&join.authority).ok().as_ref();
+            let node = joined().filter(other);
             if let Some(what) = here.or_else(|| node.map(|j| format!("this machine is a node already, {}", j.node))) {
                 look.at(no(what, "take it off with `nextgen remove --purge`, or use another machine"));
             }

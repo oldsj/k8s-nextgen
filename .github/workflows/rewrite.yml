@@ -187,7 +187,7 @@ jobs:
           - half: first
             scripts: node/skeleton.sh node/volumes.sh node/names.sh
           - half: second
-            scripts: node/isolate.sh node/net.sh node/secrets.sh node/values.sh ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'node/limits.sh node/life.sh' || '' }}
+            scripts: node/isolate.sh node/net.sh node/secrets.sh node/values.sh node/stolen-node.sh ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'node/limits.sh node/life.sh' || '' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:

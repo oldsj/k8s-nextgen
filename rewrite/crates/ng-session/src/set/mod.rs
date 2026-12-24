@@ -111,6 +111,8 @@ pub(crate) struct Set {
     node: Id,
     /// It is the node's set at this index.
     pub at: Index,
+    /// The node was removed, so this is no node's set.
+    pub gone: bool,
     delivers: Arc<Vec<Delivers>>,
     parts: BTreeMap<Of, Part>,
     /// The parts that rest on a row, and those that wait for a name.
@@ -153,7 +155,7 @@ fn about(item: &ItemId) -> Id {
 impl Set {
     pub fn read(areas: Arc<[Box<dyn Area>]>, look: &Look<'_>, node: Id) -> Result<Set, String> {
         let on = On::new(look, delivers(look, node)?);
-        let mut set = Set { areas: Arc::clone(&areas), node, at: look.point, delivers: Arc::clone(&on.delivers), parts: BTreeMap::new(), from: BTreeMap::new(), waits: BTreeMap::new() };
+        let mut set = Set { areas: Arc::clone(&areas), node, at: look.point, gone: !look.is_live(node)?, delivers: Arc::clone(&on.delivers), parts: BTreeMap::new(), from: BTreeMap::new(), waits: BTreeMap::new() };
         for (n, area) in areas.iter().enumerate() {
             for root in look.referring(node, area.root(), "node")? {
                 set.put((n, root.id), Part::read(&**area, &on, &root)?);
@@ -174,6 +176,7 @@ impl Set {
             *self = Set::read(Arc::clone(&self.areas), look, self.node)?;
             return Ok(true);
         };
+        self.gone = self.gone || changes.iter().any(|(id, _)| *id == self.node) && !look.is_live(self.node)?;
         let on = On::new(look, Arc::clone(&self.delivers));
         let areas = Arc::clone(&self.areas);
         let mut again: BTreeSet<Of> = self.parts.iter().filter(|(_, part)| part.again).map(|(of, _)| *of).collect();
@@ -246,7 +249,7 @@ mod tests {
     use ng_control::{Clocks, Control, Decision, DecisionRow, Make, Own, SIGN_IN_KEY, Watched, controllers, meant};
     use ng_crypto::{RootKey, RouteAuthority, RouteKey, SealKey, pem, public_half};
     use ng_memstore::MemStore;
-    use ng_model::Gen;
+    use ng_model::{Gen, Read};
     use ng_nodeproto::bounded::UpTo;
     use ng_nodeproto::v1::{Call, RegistryLogin, Report, SecretAt, SecretTo, SessionNo, Who};
     use serde_json::{Map, Value as Json, json};
@@ -318,9 +321,11 @@ mod tests {
             self.decide(controller, vec![row], Vec::new()).await;
         }
 
+        /// It is made from every node, as one that names a node must be.
         async fn decide(&self, controller: &str, rows: Vec<DecisionRow>, own: Vec<Own>) {
-            let at = self.control.read(|look| Ok(look.point)).await.expect("a read");
-            self.control.decide(controller, at, Decision { reason: "a test".into(), reads: Vec::new(), rows, own }).await.expect("a decision");
+            let read = self.control.read(|look| Ok((look.point, look.every("node")?.iter().map(|n| Read { id: n.id, rev: n.rev }).collect())));
+            let (at, reads) = read.await.expect("a read");
+            self.control.decide(controller, at, Decision { reason: "a test".into(), reads, rows, own }).await.expect("a decision");
         }
 
         async fn seen(&self, kind: &str, name: &str) -> Seen {

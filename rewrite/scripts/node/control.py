@@ -12,19 +12,26 @@ Usage: control.py BIN      BIN holds ngd and ng-fakenode. It needs no root.
   4. a workload deleted and made again while its node is away is placed on another node, and the
      first instance is stopped when its node comes back;
   5. a workload goes only to a node that delivers what it asks for, and what it calls is sent
-     there, declared before it or after; a node that has joined is not deleted; a gateway is sent
-     to its own node, again when its address changes, and dropped there when it moves to another;
-  6. 1,000 changes in one tenant do not hold up one in another;
-  7. at rest for a minute nothing is asked, however often the nodes report;
-  8. an audit finds nothing that was missed.
+     there, declared before it or after; a gateway is sent to its own node, again when its address
+     changes, and dropped there when it moves to another;
+  6. a node is removed, and another machine joins under its name: the first is told so, by its key
+     and for good, and the second gets nothing of it. A workload with no volume is placed again with
+     its identity and its address, and one whose volume is on the first waits. With nodes found by
+     their names again (ngd built with `break-names`) the second is given that one too, and has an
+     empty volume to make;
+  7. 1,000 changes in one tenant do not hold up one in another;
+  8. at rest for a minute nothing is asked, however often the nodes report;
+  9. an audit finds nothing that was missed.
 
 Ends CONTROL PASS or CONTROL FAIL.
 """
 
 import os
 import queue
+import shutil
 import subprocess
 import time
+import uuid
 
 from fakes import BIN, Ngd, Node, check, fresh, main, path, running, soon, workload
 
@@ -104,6 +111,70 @@ def ends(ngd):
     ngd.refused("A0100", workload("w"))
     ngd.token = owner
     print("1. a right that runs out, and one that is taken away, end in the store with nobody asking")
+
+
+def removed(ngd):
+    """A node is removed, and the next one has its name, as much memory and a volume group too."""
+    how = ["memory", "120", "group", "100", "delivers", "Volumes"]
+    instance = lambda name: ngd.rows("instance").get(f"{name}/0")
+
+    def told(*a):
+        n = Node(*a)
+        n.close()
+        return n.opening.get("Refused")
+
+    first = Living(ngd.join("gone"), "k-gone", *how)
+    first.lives()
+    ngd.apply({"op": "put", "kind": "volume", "name": "disk", "fields": {"class": "pinned", "size": "60Gi"}})
+    # Neither fits on another node: the one by its memory, and the other by its volume.
+    stays = lambda **more: workload("stays", memory="64Mi", mounts=[{"volume": "disk", "path": "/data"}], **more)
+    ngd.apply(workload("moves", memory="60Gi"), stays())
+    soon("both are placed there", lambda: all((r := instance(n)) and r["node"] == "gone" for n in ("moves", "stays")))
+    first.settle()
+    was = {n: instance(n) for n in ("moves", "stays")}
+
+    asked = ngd.asked("POST", "/v1/node/remove", {"name": "two", "request_id": str(uuid.uuid4())})
+    check("a node that a gateway names is not removed", "A0105" in asked.stdout + asked.stderr, asked)
+    ngd.refused("P0528", {"op": "delete", "kind": "node", "name": "gone"})
+    last = ngd.last()
+    plan = ngd.remove("gone", plan=True)
+    says = ([w["name"] for w in plan["stops"]], [v["name"] for v in plan["volumes"]])
+    check("a plan says what stops and which volumes stay on the machine", says == (["moves", "stays"], ["disk"]), plan)
+    check("and writes nothing", ngd.last() == last, ngd.last())
+    done = ngd.remove("gone")
+    check("the removal says the same", (done["stops"], done["volumes"]) == (plan["stops"], plan["volumes"]), done)
+    check("its open session is told", (said := first.until("Refused")) == "Removed", said)
+    check("and is over", first.next() is None)
+    check("its facts are gone", "gone" not in ngd.rows("node_facts"))
+    check("its key is told so again", (said := told(first.join, "k-gone", "no-token")) == "Removed", said)
+    for name in was:
+        soon(f"{name} waits", lambda: instance(name)["state"] == "waiting")
+    why = lambda: [d["facts"] for d in ngd.rows("diagnosis").values() if d["state"] == "open" and d["facts"].get("removed") == "gone"]
+    soon("the one with a volume says why", why)
+
+    old = shutil.copy(first.join, path("join-old"))
+    second = Living(ngd.join("gone"), "k-next", *how)
+    check("the join file of the first is good for nothing", (said := told(old, "k-other")) == "NotAdmitted", said)
+    check("and its key is not the second's", (said := told(second.join, "k-gone")) == "Removed", said)
+    second.lives()
+    moved = soon("the other is placed on the second", lambda: (r := instance("moves"))["state"] == "placed" and r)
+    # Which has it decided again, with a node there that has the name and the room.
+    ngd.apply(stays(command=["/new"]))
+    second.settle(1)
+    same = lambda r: (r["id"], r["address"])
+    check("it is the same instance, at its address", same(moved) == same(was["moves"]) and moved["generation"] == 2, moved)
+    check("the second runs that alone", list(second.has) == [moved["id"].replace("-", "")], second.has)
+    waits = instance("stays")
+    check("the one with a volume waits still, for no empty one", (waits["state"], waits["generation"]) == ("waiting", 1), waits)
+    places = ngd.rows("volume_node").values()
+    check("and its volume is where it was", len(places) == 1 and all(v["state"] == "fixed" for v in places), places)
+
+    # Nothing waits for a word of the first.
+    ngd.apply(*[{"op": "delete", "kind": k, "name": n} for k, n in (("workload", "stays"), ("volume", "disk"), ("workload", "moves"))])
+    soon("what was on the first is forgotten", lambda: instance("stays") is None and not ngd.rows("volume_node"))
+    ngd.remove("gone")
+    soon("and what was on the second", lambda: instance("moves") is None)
+    print("6. nothing of a removed node passes to the next of its name, and its work goes on elsewhere or waits")
 
 
 def run():
@@ -218,7 +289,6 @@ def run():
     late = soon("what it calls is placed", lambda: instance("late"))
     one.settle()
     check("and where it is", [a["address"] for a in one.calls["late"]["at"]] == [late["address"]], one.calls["late"])
-    ngd.refused("P0525", {"op": "delete", "kind": "node", "name": "one"})
     print("5. a workload that calls another is placed where calls are delivered, and its node is told whom it may reach")
 
     def sent(node, address):
@@ -234,6 +304,7 @@ def run():
     _, at_one, at_two = sent("two", "192.0.2.11")
     check("and to the node it moves to", (at_one, at_two) == ({}, {edge: "192.0.2.11"}), (at_one, at_two))
     print("   and a gateway is sent to its own node alone")
+    removed(ngd)
 
     three = Living(ngd.join("three"), "k3", "memory", "120")
     three.lives()
@@ -248,7 +319,7 @@ def run():
     left = 1000 - len(ngd.rows("instance", "root/a"))
     check("the first tenant's are not all placed", left > 0, left)
     check("it waited for two of them at most", placed - number(applied) <= 3, (applied, placed))
-    print(f"6. one change was decided {placed - number(applied)} entries after it, with {left} of another tenant's still to do")
+    print(f"7. one change was decided {placed - number(applied)} entries after it, with {left} of another tenant's still to do")
 
     soon("all are placed", lambda: len(ngd.rows("instance", "root/a")) == 1000, 60)
     for n in (one, two, three):
@@ -267,9 +338,9 @@ def run():
     after = ngd.controllers()
     check("nothing was asked", after == before, [(before[c], after[c]) for c in after if before[c] != after[c]])
     check("hardly a decision was refused", all(c["refused"] < 10 for c in before.values()), before)
-    print("7. at rest for a minute nothing was asked, over 180 reports of 1,000 instances")
+    print("8. at rest for a minute nothing was asked, over 180 reports of 1,000 instances")
     ngd.audited()
-    print("8. what an audit asks about every object finds nothing that was missed")
+    print("9. what an audit asks about every object finds nothing that was missed")
 
 
 main("CONTROL", run)

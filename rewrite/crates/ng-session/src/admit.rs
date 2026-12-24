@@ -108,17 +108,27 @@ impl Sessions {
             AGAIN
         };
         let term = control.term().map_err(fault)?;
+        let key = hex(&sha256(body.key.as_slice()));
         let known = control.read(|look| {
-            let Some(node) = look.named("node", name)? else { return Ok(None) };
-            Ok(Some(Known {
+            // By the node's identity: what a removed node of this name left is not its.
+            let of = |node: Id, kind| look.referring(node, kind, "node").map(|mut rows| rows.pop());
+            let node = look.named("node", name)?;
+            let session = node.as_ref().map(|n| of(n.id, "node_session")).transpose()?.flatten();
+            // A key is one node's for good, so one that was removed is told so by its key, whether
+            // its name is another's by now or no one's.
+            if session.as_ref().is_none_or(|s| s.text("key") != key) && look.within(look.root, "node_session")?.iter().any(|s| s.text("state") == "removed" && s.text("key") == key) {
+                return Ok(Err(Refusal::Removed));
+            }
+            let Some(node) = node else { return Ok(Err(Refusal::NotAdmitted)) };
+            Ok(Ok(Known {
                 root: look.root,
                 at: look.point,
                 generation: look.generation,
                 term,
                 cluster_version: look.cluster_version,
+                facts: of(node.id, "node_facts")?,
                 node,
-                session: look.named("node_session", name)?,
-                facts: look.named("node_facts", name)?,
+                session,
             }))
         });
         let known = known.await.map_err(fault)?;
@@ -127,15 +137,15 @@ impl Sessions {
         if control.term().map_err(fault)? != term {
             return Err(AGAIN);
         }
-        known.ok_or(Refusal::NotAdmitted)
+        known
     }
 
     /// Whether the key is the one bound to this node, or a join file binds it now.
     fn may_join(&self, known: &Known, body: &HelloBody) -> Result<(), Refusal> {
         let key = hex(&sha256(body.key.as_slice()));
         let bound = known.session.as_ref();
-        if let Some(s) = bound.filter(|s| s.text("key") == key) {
-            return if s.text("state") == "removed" { Err(Refusal::Removed) } else { Ok(()) };
+        if bound.is_some_and(|s| s.text("key") == key) {
+            return Ok(());
         }
         let until = body.enroll.as_ref().and_then(|t| self.0.join.until(known.node.id.0, t.expose()));
         match until {
@@ -158,7 +168,10 @@ impl Sessions {
         };
         let mut rows = Vec::new();
         let mut reads = vec![Read { id: known.node.id, rev: known.node.rev }];
-        let mut row = |kind: &str, cur: Option<&Seen>, mut fields: Map<String, Json>| -> Result<(), Refusal> {
+        // The row of a removed node's session stays, so each node's has a name of its own.
+        let id = id_text(known.node.id);
+        let session_name = format!("{name}/{}", id.get(id.len() - 8..).unwrap_or(&id));
+        let mut row = |kind: &str, called: &str, cur: Option<&Seen>, mut fields: Map<String, Json>| -> Result<(), Refusal> {
             rows.push(match cur {
                 Some(s) => {
                     reads.push(Read { id: s.id, rev: s.rev });
@@ -167,7 +180,7 @@ impl Sessions {
                 None => {
                     fields.retain(|_, v| !v.is_null());
                     fields.insert("node".into(), name.into());
-                    DecisionRow::Insert { id: control.fresh().map_err(fault)?, kind: kind.to_owned(), name: name.to_owned(), about: None, fields }
+                    DecisionRow::Insert { id: control.fresh().map_err(fault)?, kind: kind.to_owned(), name: called.to_owned(), about: None, fields }
                 }
             });
             Ok(())
@@ -179,11 +192,11 @@ impl Sessions {
         session.insert("key".into(), hex(&sha256(body.key.as_slice())).into());
         if known.session.as_ref().is_none_or(|s| session.iter().any(|(name, now)| s.value(name) != now)) {
             session.insert("since_session".into(), number.to_string().into());
-            row("node_session", known.session.as_ref(), session)?;
+            row("node_session", &session_name, known.session.as_ref(), session)?;
         }
         let facts = facts(&body.facts);
         if known.facts.as_ref().is_none_or(|f| differ(f, &facts)) {
-            row("node_facts", known.facts.as_ref(), facts)?;
+            row("node_facts", name, known.facts.as_ref(), facts)?;
         }
         if rows.is_empty() {
             return Ok(());
@@ -202,7 +215,7 @@ impl Sessions {
     /// has. An error is worth another try.
     pub(crate) async fn changed(&self, node: Id, now: &Facts) -> Result<(), String> {
         let control = &self.0.control;
-        let read = control.read(|look| Ok((look.point, look.object(node)?.map(|n| look.named("node_facts", &n.name)).transpose()?.flatten())));
+        let read = control.read(|look| Ok((look.point, look.referring(node, "node_facts", "node")?.pop())));
         let (at, Some(stored)) = read.await? else { return Err("the store has no facts of it".to_owned()) };
         let now = facts(now);
         if !differ(&stored, &now) {

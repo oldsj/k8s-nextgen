@@ -399,6 +399,25 @@ impl<'a> Look<'a> {
         Ok(refs.into_iter().filter(|r| of.is_none_or(|f| f == r.field)).filter_map(|r| r.r.target).collect())
     }
 
+    /// The node that a row refers to by its field `node`: by the identity that it holds, and never by
+    /// the name. A node's name is free once the node is removed, and the next to have it is another
+    /// machine, which has nothing of the first (ADR 0014). The node may have been removed since. None:
+    /// the row has ended, and refers to nothing.
+    pub fn node_of(&self, row: Id) -> Result<Option<Id>, String> {
+        #[cfg(feature = "break-names")]
+        {
+            let Some(name) = self.object(row)?.map(|r| r.text("node").to_owned()) else { return Ok(None) };
+            Ok(self.named("node", &name)?.map(|n| n.id))
+        }
+        #[cfg(not(feature = "break-names"))]
+        Ok(self.refers_to(row, Some("node"))?.into_iter().next())
+    }
+
+    /// Whether an object is there and was not retired.
+    pub fn is_live(&self, id: Id) -> Result<bool, String> {
+        Ok(self.get(id)?.is_some_and(|row| row.state == State::Live))
+    }
+
     /// An object's references in one field, as they are now.
     pub fn refs(&self, from: &Seen, field: &str) -> Result<Refs, String> {
         let row = self.get(from.id)?.ok_or("an object that was read is not there")?;

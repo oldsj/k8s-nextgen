@@ -8,7 +8,6 @@
 
 mod admit;
 mod bulk;
-mod remove;
 mod set;
 mod talk;
 
@@ -130,8 +129,12 @@ impl Sessions {
     /// joined already.
     pub async fn join(&self, node: &str) -> Result<Option<Joining>, String> {
         let control = &self.0.control;
-        let (row, joined) = control.read(|look| Ok((look.named("node", node)?, look.named("node_session", node)?.is_some()))).await?;
-        let row = row.ok_or_else(|| format!("there is no node {node}"))?;
+        let read = control.read(|look| {
+            let row = look.named("node", node)?;
+            let joined = row.as_ref().map(|n| look.referring(n.id, "node_session", "node")).transpose()?;
+            Ok(row.zip(joined.map(|s| !s.is_empty())))
+        });
+        let (row, joined) = read.await?.ok_or_else(|| format!("there is no node {node}"))?;
         if joined {
             return Ok(None);
         }

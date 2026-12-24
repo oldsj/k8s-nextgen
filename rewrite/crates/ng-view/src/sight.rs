@@ -35,9 +35,12 @@ pub(crate) struct Sight<'a> {
     open: RefCell<BTreeMap<Id, Option<Rc<Seen>>>>,
     /// The name and the tenant of each workload that was looked at.
     called: RefCell<BTreeMap<Id, Option<Called>>>,
-    /// The node that the instance of each object is on.
-    on: RefCell<BTreeMap<Id, Option<Rc<str>>>>,
+    /// The instance of each object, and the name of the node that it is on.
+    on: RefCell<BTreeMap<Id, Option<On>>>,
 }
+
+/// An instance, and the name of its node.
+type On = (Id, Rc<str>);
 
 /// A workload's name, and its tenant.
 type Called = (Rc<str>, Id);
@@ -112,7 +115,7 @@ impl<'a> Sight<'a> {
         {
             let mut on = self.on.borrow_mut();
             on.extend(all.iter().filter(|r| r.kind == "diagnosis").filter_map(|d| Some((d.target?, None))));
-            on.extend(all.iter().filter(|r| r.kind == "instance").filter_map(|i| Some((i.target?, Some(Rc::from(i.text("node")))))));
+            on.extend(all.iter().filter(|r| r.kind == "instance").filter_map(|i| Some((i.target?, Some((i.id, Rc::from(i.text("node"))))))));
         }
         all.retain(is_open);
         let all: Vec<Rc<Seen>> = all.into_iter().map(Rc::new).collect();
@@ -134,11 +137,11 @@ impl<'a> Sight<'a> {
         let known = self.on.borrow().get(&of).cloned();
         let on = match known {
             Some(on) => on,
-            None => of_kind(&self.look().decisions(of)?, "instance").next().map(|i| Rc::from(i.text("node"))),
+            None => of_kind(&self.look().decisions(of)?, "instance").next().map(|i| (i.id, Rc::from(i.text("node")))),
         };
         self.on.borrow_mut().insert(of, on.clone());
-        let Some(node) = on else { return Ok(None) };
-        Ok(match self.node_state(self.node(&node)?) {
+        let Some((instance, node)) = on else { return Ok(None) };
+        Ok(match self.node_state(self.look().node_of(instance)?)? {
             NodeState::NotYet => Some(words::not_known(&node)),
             NodeState::Heard { .. } | NodeState::Silent { .. } | NodeState::Gone => None,
         })
@@ -236,7 +239,7 @@ impl<'a> Sight<'a> {
         }
         let of = |verb: &str, kind: &str, name: &str, tenant: &str| format!("nextgen {verb} {kind} {name} --tenant {tenant}");
         let (get, history) = (of("get", &o.kind, &o.name, &o.tenant), of("history", &o.kind, &o.name, &o.tenant));
-        let node = facts.get("node").filter(|_| self.asker.root()).map(|n| of("get", "node", n, "root"));
+        let node = facts.get("node").filter(|_| self.asker.root() && !facts.contains_key("removed")).map(|n| of("get", "node", n, "root"));
         let first = match code {
             "R0113" | "R0119" => Some(history),
             "R0107" => facts.get("callee").map(|callee| of("get", "workload", callee, &o.tenant)),
@@ -317,27 +320,22 @@ impl<'a> Sight<'a> {
 
     // ---- What runs. ----
 
-    /// The live node with a name.
-    fn node(&self, name: &str) -> Result<Option<Id>, String> {
-        Ok(self.look().named("node", name)?.map(|n| n.id))
-    }
-
-    fn node_state(&self, node: Option<Id>) -> NodeState {
-        match node.map(|n| self.q.state(n)) {
-            None => NodeState::Gone,
+    fn node_state(&self, node: Option<Id>) -> Result<NodeState, String> {
+        Ok(match node.map(|n| self.q.state(n)).transpose()? {
+            None | Some(ng_control::NodeState::Gone) => NodeState::Gone,
             Some(ng_control::NodeState::NotYet) => NodeState::NotYet,
             Some(ng_control::NodeState::Heard { since }) => NodeState::Heard { since: self.wall(since) },
             Some(ng_control::NodeState::Silent { since }) => NodeState::Silent { since: self.wall(since) },
-        }
+        })
     }
 
     /// An instance as the store has it, beside what its node says of it now. `rows` are the
     /// decisions about its workload.
     pub fn instance(&self, i: &Seen, rows: &[Seen]) -> Result<InstanceNow, String> {
         let (node, generation) = (i.text("node"), u64::try_from(i.int("generation")).unwrap_or(0));
-        let id = self.node(node)?;
-        let node_state = self.node_state(id);
-        let said = id.and_then(|id| self.q.executions(id, i.id));
+        let id = self.look().node_of(i.id)?;
+        let node_state = self.node_state(id)?;
+        let said = id.map(|id| self.q.executions(id, i.id)).transpose()?.flatten();
         let last = said.iter().flatten().rfind(|e| e.generation == generation);
         let given = |p: &Seen, name: &str| u64::try_from(p.int(name)).unwrap_or(0);
         let (mut doing, mut ready_for_ms, mut memory, mut said_of_it) = (None, None, None, None);
@@ -400,9 +398,9 @@ impl<'a> Sight<'a> {
 
     fn volume(&self, volume: &Seen, on: &Seen) -> Result<VolumeNow, String> {
         let (node, state) = (on.text("node"), on.text("state"));
-        let id = self.node(node)?;
-        let node_state = self.node_state(id);
-        let phase = id.and_then(|id| self.q.data(id, volume.id));
+        let id = self.look().node_of(on.id)?;
+        let node_state = self.node_state(id)?;
+        let phase = id.map(|id| self.q.data(id, volume.id)).transpose()?.flatten();
         let (mut reason, mut said) = ("", None);
         let data = phase.map(|p| match p {
             VolumePhase::NotReady => DataIs::NotReady,
@@ -423,15 +421,15 @@ impl<'a> Sight<'a> {
 
     // ---- What controllers say. ----
 
-    /// The nodes that an object's own rows name: where its instance is, and its volumes.
+    /// The nodes that an object's own rows refer to: where its instance is, and its volumes.
     pub fn its_nodes(&self, o: &Seen, rows: &[Seen]) -> Result<BTreeSet<Id>, String> {
-        let mut names: BTreeSet<String> = rows.iter().chain([o]).filter_map(|r| Some(r.fields().get("node")?.as_str()?.to_owned())).collect();
+        let mut on: Vec<Id> = rows.iter().chain([o]).filter(|r| r.fields().contains_key("node")).map(|r| r.id).collect();
         if o.kind == "workload" {
             for volume in self.look().refers_to(o.id, Some("mounts"))? {
-                names.extend(of_kind(&self.look().decisions(volume)?, "volume_node").map(|r| r.text("node").to_owned()));
+                on.extend(of_kind(&self.look().decisions(volume)?, "volume_node").map(|r| r.id));
             }
         }
-        let ids = names.iter().map(|name| self.node(name)).collect::<Result<Vec<_>, _>>()?;
+        let ids = on.into_iter().map(|row| self.look().node_of(row)).collect::<Result<Vec<_>, _>>()?;
         Ok(ids.into_iter().flatten().collect())
     }
 
@@ -462,11 +460,17 @@ impl<'a> Sight<'a> {
         Ok(out)
     }
 
-    /// Why something is decided. The node of a first placement that is not stored yet is the
-    /// cluster's own affair.
+    /// Why something is decided. The node of a placement that is not stored yet, a first one or one
+    /// in the place of a removed node, is the cluster's own affair.
     fn reason(&self, d: &Decision) -> String {
-        let places = d.rows.iter().any(|r| matches!(r, DecisionRow::Insert { kind, .. } if kind == "instance"));
-        if places && !self.asker.root() { "its first placement".to_owned() } else { d.reason.clone() }
+        let first = d.rows.iter().any(|r| matches!(r, DecisionRow::Insert { kind, .. } if kind == "instance"));
+        let moves = d.rows.iter().any(|r| matches!(r, DecisionRow::Update { fields, .. } if fields.contains_key("node")));
+        match (first, moves) {
+            _ if self.asker.root() => d.reason.clone(),
+            (true, _) => "its first placement".to_owned(),
+            (_, true) => "its placement on another node, since its own was removed".to_owned(),
+            (_, _) => d.reason.clone(),
+        }
     }
 
     /// What a controller answered. `its` are the nodes that may be named beside the reader's own

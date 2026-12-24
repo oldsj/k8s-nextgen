@@ -3,7 +3,7 @@
 
 use crate::{NodeNow, Seen, View, id_text, parse_id};
 use ng_decide::copies::{Fact, IDENTITIES, NAMING};
-use ng_decide::instances::{Node, NodeState, Seen as Told, Volume};
+use ng_decide::instances::{Node, NodeState, On, Seen as Told, Volume};
 use ng_model::Id;
 use ng_nodeproto::v1::Delivers;
 use serde_json::{Map, Value as Json};
@@ -58,13 +58,18 @@ fn asks(w: &Seen) -> Vec<(&'static str, Delivers)> {
     OF.into_iter().filter(|(field, _)| some(w.value(field))).chain(ipv4.then_some(("a port on IPv4 alone", Delivers::Ipv4Relay))).collect()
 }
 
+/// The node that a row of the view refers to, as decisions have it. A live row always has one.
+pub(crate) fn on(v: &View<'_>, row: &Seen) -> On {
+    On { id: v.node_of(row).map_or([0; 16], |id| id.0), name: row.text("node").to_owned() }
+}
+
 /// The volumes a workload mounts, each with the node it is fixed on. `in_use` is told of one that an
 /// instance of another has there.
-pub(crate) fn volumes(v: &View<'_>, in_use: impl Fn(&Seen, &str) -> bool) -> Vec<Volume> {
-    let node = |x: &Seen| v.all("volume_node").iter().find(|n| n.target == Some(x.id)).map(|n| n.text("node").to_owned());
+pub(crate) fn volumes(v: &View<'_>, in_use: impl Fn(&Seen, Id) -> bool) -> Vec<Volume> {
+    let node = |x: &Seen| v.all("volume_node").iter().find(|n| n.target == Some(x.id)).map(|n| on(v, n));
     let volume = |x: &Seen| {
         let node = node(x);
-        Volume { name: x.name.clone(), bytes: x.int("size"), in_use: node.as_ref().is_some_and(|on| in_use(x, on)), node }
+        Volume { name: x.name.clone(), bytes: x.int("size"), in_use: node.as_ref().is_some_and(|on| in_use(x, Id(on.id))), node }
     };
     v.all("volume").iter().map(volume).collect()
 }
@@ -74,21 +79,21 @@ pub(crate) fn volumes(v: &View<'_>, in_use: impl Fn(&Seen, &str) -> bool) -> Vec
 pub(crate) fn nodes(v: &View<'_>, told: impl Fn(&NodeNow<'_>) -> Option<Told>) -> Vec<Node> {
     let (w, placement) = (v.object(), v.its("placement").next());
     let asked = asks(w);
-    let node = |n: NodeNow<'_>| {
-        let facts = v.all("node_facts").iter().find(|f| f.name == n.row.name);
-        Node {
-            name: n.row.name.clone(),
-            state: match n.state {
-                crate::NodeState::NotYet => NodeState::NotYet,
-                crate::NodeState::Silent { .. } => NodeState::Silent,
-                crate::NodeState::Heard { .. } => NodeState::Heard(told(&n)),
-            },
-            runs_class: facts.is_some_and(|f| f.value("classes").as_array().is_some_and(|c| c.contains(w.value("isolation")))),
-            lacks: asked.iter().filter(|(_, d)| !n.delivers.contains(d)).map(|(what, _)| (*what).to_owned()).collect(),
-            free: n.free,
-            charged: placement.filter(|p| p.text("node") == n.row.name).map_or(0, |p| p.int("charge")),
-            volumes: n.volumes,
-        }
+    let charged = placement.and_then(|p| Some((v.node_of(p)?, p.int("charge"))));
+    let node = |n: NodeNow<'_>| Node {
+        id: n.row.id.0,
+        name: n.row.name.clone(),
+        state: match n.state {
+            // None of the live ones is gone.
+            crate::NodeState::NotYet | crate::NodeState::Gone => NodeState::NotYet,
+            crate::NodeState::Silent { .. } => NodeState::Silent,
+            crate::NodeState::Heard { .. } => NodeState::Heard(told(&n)),
+        },
+        runs_class: n.classes.iter().any(|c| c == w.text("isolation")),
+        lacks: asked.iter().filter(|(_, d)| !n.delivers.contains(d)).map(|(what, _)| (*what).to_owned()).collect(),
+        free: n.free,
+        charged: charged.filter(|(on, _)| *on == n.row.id).map_or(0, |(_, charge)| charge),
+        volumes: n.volumes,
     };
     v.nodes().map(node).collect()
 }

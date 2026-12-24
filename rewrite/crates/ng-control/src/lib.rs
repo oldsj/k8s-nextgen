@@ -102,6 +102,9 @@ pub enum NodeState {
     Heard { since: i64 },
     /// It was heard, and its session is over.
     Silent { since: i64 },
+    /// It was removed. It is charged with nothing and offered to nobody, and what is about it is no
+    /// other node's.
+    Gone,
 }
 
 /// What a node that is heard says of one instance.

@@ -26,7 +26,7 @@ pub fn now_ms() -> i64 {
 pub struct Table {
     pub gateways: HashMap<Id, Site>,
     pub live: HashMap<Id, Arc<Live>>,
-    /// Kept to stand in for a new one that does not load.
+    /// Kept to stand in for a new one that does not load, or is not sent.
     certificates: HashMap<Id, RouteCertificate>,
 }
 
@@ -236,10 +236,13 @@ impl Wanted {
     }
 
     fn table(&self, old: &Table) -> Table {
+        // A name can be under a certificate that is not sent: its key is lost, and until there is
+        // another, the one that was served stays.
+        let named = self.routes.values().map(|r| r.certificate).chain(self.sign_in.values().map(|s| s.certificate)).flatten();
         let mut certificates = HashMap::new();
-        for (id, loaded) in &self.certificates {
-            if let Some(c) = loaded.as_ref().or_else(|| old.certificates.get(id)) {
-                certificates.insert(*id, c.clone());
+        for id in self.certificates.keys().copied().chain(named) {
+            if let Some(c) = self.certificates.get(&id).and_then(Option::as_ref).or_else(|| old.certificates.get(&id)) {
+                certificates.insert(id, c.clone());
             }
         }
         let held = |id: Option<Id>| id.and_then(|id| certificates.get(&id).cloned());
@@ -339,7 +342,40 @@ fn life_of(r: &Route, old: &Table) -> Arc<Life> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ng_crypto::{RootKey, RouteAuthority, RouteKey, public_half, signing_key};
+    use ng_nodeproto::bounded::{Bytes, Secret};
     use ng_nodeproto::v1::Vouched;
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::num::NonZeroU16;
+
+    /// A control plane that has lost a certificate's key sends the route that is under it, and not the
+    /// certificate. The gateway starts each connection to its agent from nothing.
+    #[test]
+    fn a_certificate_stays_for_as_long_as_a_name_is_under_it() {
+        let (gateway, route, id) = (Id([1; 16]), Id([2; 16]), Id([3; 16]));
+        let key = signing_key().expect("a key");
+        let root = RouteKey::new(&RootKey::parse(&"5a".repeat(32)).expect("a root key")).expect("a key");
+        let authority = RouteAuthority::new(&root, "a.test", None).expect("an authority");
+        let chain = authority.issue(&["a.test"], &public_half(&key).expect("its public half"), 0, i64::from(u32::MAX) * 1000).expect("issued").chain;
+        let chain = chain.into_iter().map(|der| Bytes::new(der).expect("its length")).collect();
+        let certificate = EdgeItem::Certificate(Certificate { id, chain, key: Secret::new(key).expect("its length") });
+
+        let now = Now::default();
+        let act = |under: Option<Id>, more: Option<EdgeItem>| {
+            let mut wanted = Wanted::default();
+            wanted.put(EdgeItem::Gateway(Gateway { id: gateway, address: IpAddr::V4(Ipv4Addr::LOCALHOST), root: None }));
+            let host = "a.test".parse().expect("a host");
+            wanted.put(EdgeItem::Route(Route { id: route, gateway, host, who: Who::Public, certificate: under, port: NonZeroU16::MIN, backends: Vec::new() }));
+            more.into_iter().for_each(|item| wanted.put(item));
+            now.act(&wanted);
+            now.table().gateways[&gateway].certificate("a.test").is_some()
+        };
+        assert!(!act(Some(id), None), "it never had one");
+        assert!(act(Some(id), Some(certificate)));
+        assert!(act(Some(id), None) && act(Some(id), None), "its key is lost");
+        assert!(!act(None, None));
+        assert!(!act(Some(id), None), "nothing was under it, so it was let go of");
+    }
 
     /// One name can be two people's at two providers, so an application is told whose name it is.
     #[test]

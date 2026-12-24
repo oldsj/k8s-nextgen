@@ -28,8 +28,9 @@
 #      tenant any more is let in no more, though signed in. A sign-in ends by command, by a sign-out
 #      at one of two gateways, and with its person's token while nobody calls the API;
 #   4. the key's file is removed and ngd killed, also between the key's sealing and the entry that names
-#      it: each time there is one certificate again, under the same root, with nobody asked, and who is
-#      signed in stays so;
+#      it: each time there is one certificate again, under the same root, with nobody asked. Until then
+#      the one before is served, also while no other can be made yet: no request fails. Who is signed in
+#      stays so;
 #   5. certificates are renewed, by times made shorter, while a client asks without a pause: no request
 #      fails, and the keys that nothing uses are gone;
 #   6. another node, whose agent cannot sign people in, is sent its gateway alone: no route that needs a

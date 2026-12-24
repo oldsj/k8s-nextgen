@@ -16,7 +16,7 @@ use ng_nodeproto::frame::decode;
 use ng_nodeproto::local::{EdgeItem, FromEdge, Serves, ToEdge};
 use ng_nodeproto::v1::{Exchanged, Fault, GatewayPhase, GatewayState, Item, ItemId, Reason};
 use ng_sandbox::group;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener};
 use std::num::{NonZeroU16, NonZeroU32};
@@ -76,7 +76,7 @@ impl Edge {
             sockets: BTreeMap::new(),
             closed: BTreeMap::new(),
             said: Vec::new(),
-            says: Serves { gateways: Vec::new(), signed_out: Vec::new() },
+            says: Says::default(),
         };
         std::thread::Builder::new()
             .name("gateway".to_owned())
@@ -131,7 +131,45 @@ struct Keeper {
     /// What the gateway last said of itself, as it came.
     said: Vec<u8>,
     /// And what of it the node was told, but for why ports are not open.
-    says: Serves,
+    says: Says,
+}
+
+/// What the gateway said, of what it was sent and of nothing else. It reads what strangers send, and the
+/// node's report has room for no more: with whatever it names in there, one that was taken could make
+/// that report too long to be sent, and so cut its node off.
+#[derive(Default)]
+struct Says {
+    gateways: BTreeMap<Id, GatewayPhase>,
+    /// Kept for as long as the set has the sign-in, so that it stays ended when the program starts again.
+    signed_out: BTreeSet<Id>,
+}
+
+impl Says {
+    fn hear(&mut self, said: Serves, wanted: &Items) {
+        let gateways = said.gateways.into_iter().filter(|g| wanted.contains_key(&ItemId::Gateway(g.gateway)));
+        // A fault's reason can hold a list. Why its ports are not open the agent knows by itself, so the
+        // program has none to give.
+        let phase = |phase| match phase {
+            GatewayPhase::Failed(why) => GatewayPhase::Failed(Fault { reason: Reason::Internal, detail: why.detail }),
+            GatewayPhase::Serving => phase,
+        };
+        self.gateways = gateways.map(|g| (g.gateway, phase(g.phase))).collect();
+        self.signed_out.extend(said.signed_out.into_iter().filter(|id| wanted.contains_key(&ItemId::LiveSignIn(*id))));
+    }
+
+    /// Lets go of what the set does not have any more, and says whether there was any.
+    fn keep(&mut self, wanted: &Items) -> bool {
+        let had = self.gateways.len() + self.signed_out.len();
+        self.gateways.retain(|id, _| wanted.contains_key(&ItemId::Gateway(*id)));
+        self.signed_out.retain(|id| wanted.contains_key(&ItemId::LiveSignIn(*id)));
+        had != self.gateways.len() + self.signed_out.len()
+    }
+
+    /// Whether an item is a sign-in that was ended here. A program that has it knows that, and one that
+    /// has not would let its browser in again.
+    fn ended(&self, id: &ItemId) -> bool {
+        matches!(id, ItemId::LiveSignIn(id) if self.signed_out.contains(id))
+    }
 }
 
 /// Opens a gateway's port, or says why it cannot be.
@@ -193,7 +231,7 @@ impl Keeper {
         match came {
             Some(Came::Connected) => self.told = Told::default(),
             Some(Came::Said(payload)) => {
-                if let Err(e) = self.hear(payload) {
+                if let Err(e) = self.hear(payload, &wanted) {
                     self.program.cut(&e);
                 }
             }
@@ -208,7 +246,7 @@ impl Keeper {
         self.closed.clear();
         self.program.end()?;
         if !std::mem::take(&mut self.said).is_empty() {
-            self.says = Serves { gateways: Vec::new(), signed_out: Vec::new() };
+            self.says = Says::default();
             self.node.gateway_says(Vec::new(), Vec::new());
         }
         Ok(())
@@ -216,6 +254,9 @@ impl Keeper {
 
     fn serve(&mut self, wanted: &Items) -> Result<(), String> {
         self.program.run()?;
+        if self.says.keep(wanted) {
+            self.tell_node();
+        }
         self.open(wanted);
         if self.program.is_connected()
             && let Err(e) = self.tell(wanted)
@@ -255,7 +296,7 @@ impl Keeper {
     }
 
     /// Reads what the gateway says of itself.
-    fn hear(&mut self, payload: Vec<u8>) -> Result<(), String> {
+    fn hear(&mut self, payload: Vec<u8>, wanted: &Items) -> Result<(), String> {
         if payload == self.said {
             return Ok(());
         }
@@ -268,10 +309,10 @@ impl Keeper {
         };
         self.said = payload;
         // Serving on what an earlier agent opened: there is nothing to try again.
-        for g in serves.gateways.iter().filter(|g| matches!(g.phase, GatewayPhase::Serving)) {
-            self.closed.remove(&g.gateway);
+        self.says.hear(serves, wanted);
+        for (id, _) in self.says.gateways.iter().filter(|(_, phase)| matches!(phase, GatewayPhase::Serving)) {
+            self.closed.remove(id);
         }
-        self.says = serves;
         self.tell_node();
         Ok(())
     }
@@ -279,12 +320,11 @@ impl Keeper {
     /// Tells the node what its gateways say. One without sockets says no more than that, and only the
     /// agent knows why.
     fn tell_node(&self) {
-        let Serves { gateways, signed_out } = self.says.clone();
-        let state = |g: GatewayState| match self.closed.get(&g.gateway) {
-            Some((_, why)) if matches!(g.phase, GatewayPhase::Failed(_)) => GatewayState { gateway: g.gateway, phase: GatewayPhase::Failed(why.clone()) },
-            Some(_) | None => g,
+        let state = |(id, phase): (&Id, &GatewayPhase)| match self.closed.get(id) {
+            Some((_, why)) if matches!(phase, GatewayPhase::Failed(_)) => GatewayState { gateway: *id, phase: GatewayPhase::Failed(why.clone()) },
+            Some(_) | None => GatewayState { gateway: *id, phase: phase.clone() },
         };
-        self.node.gateway_says(gateways.into_iter().map(state).collect(), signed_out);
+        self.node.gateway_says(self.says.gateways.iter().map(state).collect(), self.says.signed_out.iter().copied().collect());
     }
 
     /// Tells the gateway what is not on this connection yet. It holds from one message on, at once.
@@ -307,7 +347,7 @@ impl Keeper {
         }
         for (id, item) in wanted {
             let text = serde_json::to_vec(item)?;
-            if told.sent.get(id) == Some(&text) {
+            if told.sent.get(id) == Some(&text) || !told.sent.contains_key(id) && self.says.ended(id) {
                 continue;
             }
             let with = if let ItemId::Gateway(g) = id { self.sockets.get(g).map(|(_, s)| s) } else { None };
@@ -339,6 +379,32 @@ pub fn served(item: &Item) -> Option<EdgeItem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ng_nodeproto::v1::{Gateway, LiveSignIn};
+
+    /// A gateway that was taken names what it likes, as often as it likes. A sign-out that is true holds
+    /// for the next program too, until the set has the sign-in no more.
+    #[test]
+    fn a_gateway_is_heard_of_what_it_was_sent_and_a_sign_out_stays() {
+        let id = |n| Id([n; 16]);
+        let items = |all: Vec<EdgeItem>| all.into_iter().map(|i| (name(&i), i)).collect::<Items>();
+        let gateway = || EdgeItem::Gateway(Gateway { id: id(1), address: IpAddr::V4(Ipv4Addr::LOCALHOST), root: None });
+        let live = |n| EdgeItem::LiveSignIn(LiveSignIn { id: id(n), person: Some(id(9)), name: "ann".into(), vouched: None, groups: Vec::new(), ends_ms: 1, code: None });
+        let wanted = items(vec![gateway(), live(2), live(3)]);
+
+        let long = || GatewayPhase::Failed(Fault { reason: Reason::AddressMissing { addresses: vec![IpAddr::V4(Ipv4Addr::LOCALHOST); 9] }, detail: None });
+        let says = |n| GatewayState { gateway: id(n), phase: long() };
+        let mut s = Says::default();
+        s.hear(Serves { gateways: vec![says(1), says(1), says(2), says(7)], signed_out: vec![id(2), id(2), id(1), id(8)] }, &wanted);
+        assert_eq!(s.gateways.keys().collect::<Vec<_>>(), [&id(1)]);
+        assert!(matches!(&s.gateways[&id(1)], GatewayPhase::Failed(Fault { reason: Reason::Internal, .. })));
+        assert_eq!(s.signed_out, BTreeSet::from([id(2)]));
+
+        // The next program has not heard of it, and is not sent it.
+        s.hear(Serves { gateways: Vec::new(), signed_out: Vec::new() }, &wanted);
+        assert!(s.ended(&ItemId::LiveSignIn(id(2))) && !s.ended(&ItemId::LiveSignIn(id(3))));
+        assert!(!s.keep(&wanted) && s.keep(&items(vec![gateway(), live(3)])));
+        assert!(s.signed_out.is_empty());
+    }
 
     #[test]
     fn a_nodes_addresses_are_those_it_has_itself() {

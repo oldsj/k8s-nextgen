@@ -444,9 +444,10 @@ pub(crate) fn plan(c: &Catalog<'_>, vault: &dyn Vault, tenant: Id, ask: &SecretA
         p.refuse(codes::RANGE, Some("versions"), format!("{held} of its versions hold a value; at most {MAX_VERSIONS} do: destroy some that nothing runs, each with `destroy`"));
     }
     if p.rejections.is_empty() {
+        // What they take is not said: from two such figures the length of another's value would follow.
         let (quota, held) = (files::quota(c, tenant)?, vault.bytes(tenant));
         if held + all.iter().map(|f| f.bytes as u64).sum::<u64>() > u64::try_from(quota).unwrap_or(0) {
-            let msg = format!("the tenant has a files quota of {quota} bytes, which its secrets' values are held to by themselves; they take {held}, and there is no room for this version: destroy versions that nothing runs");
+            let msg = format!("the tenant has a files quota of {quota} bytes, which its secrets' values are held to by themselves, and there is no room for this version: destroy versions that nothing runs");
             p.refuse(QUOTA, Some("versions"), msg);
         }
     }
@@ -533,7 +534,7 @@ pub(crate) fn own_version(c: &Catalog<'_>, vault: &dyn Vault, own: &Own, control
     }
     let (quota, takes) = (files::quota(c, c.root)?, vault.bytes(c.root));
     if takes + make.bytes() > u64::try_from(quota).unwrap_or(0) {
-        return no(QUOTA, format!("the root's secrets take {takes} bytes of its files quota of {quota}, and there is no room for a version of {name}"));
+        return no(QUOTA, format!("the root's secrets are held to its files quota of {quota} bytes, and there is no room for a version of {name}"));
     }
     // A number that an entry which was not written had is not given to another value.
     let version = cur.as_ref().map_or(0, |row| vault.highest(row.id)).max(before) + 1;

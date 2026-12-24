@@ -10,9 +10,9 @@ use crate::wake::Waker;
 use ng_nodeproto::frame::{Decoder, Frame, MAX_FRAME, encode};
 use ng_sandbox::{Cpu, Dirs, group};
 use rustix::event::PollFlags;
-use rustix::fs::{Mode, OFlags, openat};
+use rustix::fs::{Mode, OFlags, open, openat};
 use rustix::io::Errno;
-use rustix::mount::{MountFlags, UnmountFlags, mount_bind, mount_remount, unmount};
+use rustix::mount::{MountFlags, UnmountFlags, mount, mount_bind, mount_remount, unmount};
 use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
 use rustix::process::{Gid, Resource, Rlimit, Uid, setrlimit, setsid, umask};
 use rustix::thread::{
@@ -24,7 +24,7 @@ use std::fs::{self, File};
 use std::io::{ErrorKind, IoSlice, Read, Write};
 use std::mem::MaybeUninit;
 use std::num::NonZeroU32;
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, chown, lchown};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -73,10 +73,13 @@ pub struct Confined<'a> {
     pub apart: Option<&'a Dirs>,
     /// It runs for as long as the node does. If it is apart, what the machine unmounts goes from it too:
     /// a disk that it held on to could be taken out with something not written. So does it see what is
-    /// mounted after its start, as any other user does.
+    /// mounted after its start, as any other user does. Of `/run`, where the machine's programs have
+    /// their sockets, it sees its own folder and nothing else.
     pub stays: bool,
 }
 
+/// Where the machine's programs have their sockets. No mount that is read-only keeps one from connecting.
+const SOCKETS: &str = "/run";
 /// Our socket for a program that stays, in that program's folder.
 const SOCKET: &str = "agent.sock";
 
@@ -347,7 +350,7 @@ impl Confined<'_> {
         };
         let made = fs::metadata(group::path(self.group))?.ino();
         c.arg(WORD).arg(group::path(self.group)).arg(made.to_string()).arg(self.user.to_string()).arg(self.files.to_string());
-        c.arg(if self.ends_first { "1000" } else { "0" });
+        c.arg(if self.ends_first { "1000" } else { "0" }).arg(if self.stays { "stays" } else { "ends" });
         let none = Path::new("");
         c.args(self.apart.map_or([none, none], |d| [d.state.as_path(), d.run.as_path()])).arg(self.folder);
         c.arg(programs.join(program)).args(args);
@@ -421,11 +424,26 @@ fn read_only_but(folder: &Path, of_the_node: [&Path; 2]) -> Result<(), String> {
     Ok(())
 }
 
+/// Puts an empty folder over [`SOCKETS`], with the program's own folder in it if that is there. The rest
+/// is out of its sight, and so is what is mounted there later.
+fn cover_sockets(folder: &Path) -> Result<(), String> {
+    let words = |what: &'static str| move |e: Errno| format!("{what}: {e}");
+    let folder = fs::canonicalize(folder).map_err(|e| format!("its folder: {e}"))?;
+    let own = open(&folder, OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).map_err(words("its folder"))?;
+    let flags = MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC;
+    mount("nextgen", SOCKETS, "tmpfs", flags, c"mode=0700,size=64k").map_err(words("covering /run"))?;
+    if folder.starts_with(SOCKETS) {
+        fs::create_dir_all(&folder).map_err(|e| format!("its folder in the new /run: {e}"))?;
+        mount_bind(format!("/proc/self/fd/{}", own.as_raw_fd()), &folder).map_err(words("its folder in the new /run"))?;
+    }
+    mount_remount(SOCKETS, MountFlags::BIND | MountFlags::RDONLY | flags, "").map_err(words("the new /run"))
+}
+
 /// What the new process does, with the arguments after [`WORD`]. It returns only when it could not.
 pub fn enter(args: impl Iterator<Item = OsString>) -> Result<Infallible, String> {
     let args: Vec<OsString> = args.collect();
-    let [group, made, user, files, score, state, run, folder, program, args @ ..] = args.as_slice() else {
-        return Err("confined GROUP NUMBER USER FILES SCORE STATE RUN FOLDER PROGRAM ARGUMENT...".to_owned());
+    let [group, made, user, files, score, stays, state, run, folder, program, args @ ..] = args.as_slice() else {
+        return Err("confined GROUP NUMBER USER FILES SCORE STAYS STATE RUN FOLDER PROGRAM ARGUMENT...".to_owned());
     };
     let number = |text: &OsString| text.to_str().and_then(|t| t.parse::<u32>().ok()).ok_or_else(|| format!("{text:?} is no number"));
     let (user, files) = (number(user)?, number(files)?);
@@ -445,6 +463,9 @@ pub fn enter(args: impl Iterator<Item = OsString>) -> Result<Infallible, String>
     setsid().map_err(not("a session of its own"))?;
     if !state.is_empty() {
         read_only_but(Path::new(folder), [Path::new(state), Path::new(run)])?;
+        if stays == "stays" {
+            cover_sockets(Path::new(folder))?;
+        }
     }
     std::env::set_current_dir(folder).map_err(|e| format!("its folder: {e}"))?;
     umask(Mode::from_raw_mode(0o077));

@@ -548,8 +548,9 @@ def of_its_secret(ngd, root, people, b, index, one, twice):
     printed = 0
     for who in people:
         ask = lambda where, **q: json.loads(one(who, "GET", where, {"tenant": B, **q})[2])
-        row, = [r for r in ask("/v1/objects", kind="diagnosis") if r["name"] == "zephyr-key/r0501"]
-        row = {f["name"]: f["value"] for f in row["fields"]}
+        row = ngd.rows("diagnosis", B)["zephyr-key/r0501"]
+        raw, = [r for r in ask("/v1/objects", kind="diagnosis") if r["name"] == "zephyr-key/r0501"]
+        check(f"{who}: the row itself keeps its facts to the root", [f["value"] for f in raw["fields"] if f.get("withheld")] == [None] and "facts" in [f["name"] for f in raw["fields"] if f.get("withheld")], raw)
         all_ = ask("/v1/problems")["problems"]
         p, = [p for p in all_ if p["code"] == "R0501"]
         check(f"{who}: a lost value is told as its row tells it", (p["id"], p["facts"], p["name"]) == (row["target"], row["facts"], row["facts"]["secret"]) and set(p["facts"]) == {"secret", "versions", "error"}, (p, row))
@@ -610,8 +611,8 @@ def of_its_volumes(root, people, b, worn, one):
         (own,), (it,) = page["volumes"], known["volumes"]
         check(f"{who}: when its copy goes", (own["state"], own["data"]) == ("aside", "aside") and abs(own["until"] - it["until"]) < 1000, (own, it))
         check(f"{who}: and not that another goes first", [list(w) for w in waits(page)] == [["time"]], page)
-        rows = [{f["name"]: f["value"] for f in r["fields"]} for r in json.loads(one(who, "GET", "/v1/objects", {"tenant": B, "kind": "diagnosis"})[2])]
-        facts = {r["facts"]["reason"]: set(r["facts"]) for r in rows if r["code"] == "R0112" and r["state"] == "open"}
+        all_ = json.loads(one(who, "GET", "/v1/problems", {"tenant": B})[2])["problems"]
+        facts = {p["facts"]["reason"]: set(p["facts"]) for p in all_ if p["code"] == "R0112"}
         check(f"{who}: nothing of its node's words", facts == {"missing": {"workload", "volume", "node", "reason"}, "no-room": {"workload", "volume", "node", "reason", "size"}}, facts)
 
 

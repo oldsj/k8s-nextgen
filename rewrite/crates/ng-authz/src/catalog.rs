@@ -205,6 +205,13 @@ impl<'a> Catalog<'a> {
         kind.tenant == self.root && kind.name == "sign_in" && field == "code"
     }
 
+    /// Whether a field is given as it is stored to a reader of the root alone. What a diagnosis rests on,
+    /// and the copy of it in an outcome, may name a node, a gateway or another tenant's workload. The
+    /// views tell each reader what of it is theirs.
+    pub(crate) fn is_for_root(&self, kind: &Row, field: &str) -> bool {
+        kind.tenant == self.root && matches!((kind.name.as_str(), field), ("diagnosis", "facts") | ("outcome", "evidence"))
+    }
+
     /// A row's field values in a definition: every field the definition has, a value the row
     /// lacks being what the field reads unset (a kind change that adds a field rewrites nothing).
     pub fn values(def: &KindDef, row: &Row) -> Vec<(FieldId, String, Value)> {
@@ -238,8 +245,8 @@ impl<'a> Catalog<'a> {
     /// set is marked `default`, with the default a new object gets today where that is another
     /// (ADR 0002); `written_in` is the kind revision whose shape its writer used. A reference
     /// whose target the reader may not see (`sees`, given the target's tenant and kind) is shown
-    /// by name and tenant, its identity withheld.
-    pub(crate) fn render(&self, row: &Row, sees: &dyn Fn(Id, Id) -> Result<bool, String>) -> Result<Json, String> {
+    /// by name and tenant, its identity withheld. `root`: the reader reads the root.
+    pub(crate) fn render(&self, row: &Row, root: bool, sees: &dyn Fn(Id, Id) -> Result<bool, String>) -> Result<Json, String> {
         let (krow, def) = self.kind_of(row)?;
         let written = Written::of(&row.fields);
         let fields: Vec<Json> = def
@@ -247,6 +254,9 @@ impl<'a> Catalog<'a> {
             .iter()
             .filter(|f| !self.is_unread(&krow, &f.name))
             .map(|f| {
+                if !root && self.is_for_root(&krow, &f.name) {
+                    return json!({"id": f.id.0, "name": f.name, "value": Json::Null, "withheld": true});
+                }
                 let stored = row.fields.get(&f.id);
                 let v = def.read(f, stored);
                 let mut m = json!({"id": f.id.0, "name": f.name, "value": display(&f.ty, &v)});

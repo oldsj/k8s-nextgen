@@ -27,11 +27,14 @@ fn nobody(ip: Ipv4Addr) -> bool {
 /// None: nothing of ours connects there.
 pub fn zone(ip: IpAddr) -> Option<Zone> {
     let v4 = |ip: Ipv4Addr| {
-        let [a, b, ..] = ip.octets();
+        let [a, b, c, _] = ip.octets();
         match ip {
             _ if ip.is_loopback() || ip.is_link_local() || nobody(ip) || ip == PLATFORM => None,
             // The second is what a provider puts between itself and its customers.
             _ if ip.is_private() || (a == 100 && b & 0xc0 == 64) => Some(Zone::Private),
+            // Set aside for measuring devices, where a node of ours has its instances, and for
+            // protocols between a home and its provider.
+            _ if (a == 198 && b & 0xfe == 18) || (a, b, c) == (192, 0, 0) => Some(Zone::Private),
             _ => Some(Zone::Public),
         }
     };
@@ -109,6 +112,22 @@ mod tests {
             "64:ff9b:1::",
         ] {
             assert_eq!(zone(ip.parse().unwrap()), None, "{ip}");
+        }
+    }
+
+    #[test]
+    fn what_is_set_aside_is_no_public_address() {
+        for (ip, want) in [
+            ("198.17.255.255", Zone::Public),
+            ("198.18.0.0", Zone::Private),
+            ("198.19.255.255", Zone::Private),
+            ("198.20.0.0", Zone::Public),
+            ("::ffff:198.18.0.1", Zone::Private),
+            ("192.0.0.0", Zone::Private),
+            ("192.0.0.255", Zone::Private),
+            ("192.0.1.0", Zone::Public),
+        ] {
+            assert_eq!(zone(ip.parse().unwrap()), Some(want), "{ip}");
         }
     }
 

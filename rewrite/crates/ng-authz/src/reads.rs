@@ -49,8 +49,8 @@ impl From<String> for Fail {
     }
 }
 
-/// The answer to a fault in its own words, which are for whoever reads the root alone.
-pub fn faulted(said: &str) -> Reply {
+/// The answer to a fault in its own words. Only for one who is known to read the root.
+pub fn fault_to_root(said: &str) -> Reply {
     match Fail::from(said.to_owned()) {
         Fail::Fault(m) => refusal(500, "S0500", &m),
         f @ (Fail::Hidden | Fail::Bad(_) | Fail::Ended | Fail::NotTaken) => fail_reply(f),
@@ -233,7 +233,7 @@ impl View<'_> {
     }
 
     fn render(&self, c: &Catalog<'_>, row: &Row) -> Result<Json, String> {
-        c.render(row, &|t, k| self.sees(c, t, k))
+        c.render(row, self.reach.root, &|t, k| self.sees(c, t, k))
     }
 
     /// Whether a row in the proven tenant may be read: a secret object only through the root.
@@ -810,6 +810,13 @@ impl Reads {
                     let Some(ty) = def.by_id(fid).filter(|f| !c.is_unread(&krow, &f.name)).map(|f| &f.ty) else { continue };
                     match olds.get(&fid) {
                         Some(o) if *o == val => {}
+                        _ if !v.reach.root && c.is_for_root(&krow, &name) => {
+                            let mut m = json!({"id": fid.0, "name": name, "new": Json::Null, "withheld": true});
+                            if old.is_some() {
+                                m["old"] = Json::Null;
+                            }
+                            fields.push(m);
+                        }
                         Some(o) => fields.push(json!({"id": fid.0, "name": name, "old": display(ty, o), "new": display(ty, &val)})),
                         None if old.is_none() => fields.push(json!({"id": fid.0, "name": name, "new": display(ty, &val)})),
                         None => fields.push(json!({"id": fid.0, "name": name, "old": Json::Null, "new": display(ty, &val)})),

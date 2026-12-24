@@ -162,7 +162,11 @@ impl<'a> Sight<'a> {
     }
 
     /// The facts as they may be told, and as they go into words.
-    fn told_facts(&self, mut facts: Facts) -> Result<(Facts, Facts), String> {
+    fn told_facts(&self, code: &str, mut facts: Facts) -> Result<(Facts, Facts), String> {
+        // The node is one that serves the gateway, and need have nothing of the asker's on it.
+        if code == "R0212" && !self.asker.root() {
+            facts.retain(|name, _| name != "node" && name != "gateway");
+        }
         let hidden = match Self::leads_to(&facts) {
             Some(id) => self.called(id)?.map(|(_, tenant)| self.tenant(tenant)).transpose()?.is_none_or(|(_, sees)| !sees),
             None => facts.contains_key("callee_id"),
@@ -178,7 +182,7 @@ impl<'a> Sight<'a> {
 
     /// The problem that a code and its facts come to. `since` is by the wall clock.
     pub fn problem(&self, of: &Seen, code: &str, facts: Facts, since: i64) -> Result<Problem, String> {
-        let (facts, said) = self.told_facts(facts)?;
+        let (facts, said) = self.told_facts(code, facts)?;
         let def = self.look().defined(of.id)?.ok_or("an object with a diagnosis is not there")?;
         let told = def.diagnoses.iter().map(Declared).find(|d| d.code() == code).map(|d| d.told(&said)).unwrap_or_default();
         let brief = self.brief(of)?;

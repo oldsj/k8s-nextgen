@@ -234,7 +234,8 @@ impl Told {
         self.news.volumes.extend(news(volumes, &report.volumes, |v| v.volume, same_volume, |v| v.volume));
         self.news.gateways.extend(news(gateways, &report.gateways, |g| g.gateway, same_gateway, |g| g.gateway));
         // Each is told until the node's set holds it no more, and that it is told no more is no news.
-        self.news.signed_out.extend(report.signed_out.iter().filter(|id| !signed_out.contains(id)));
+        let before_that: BTreeSet<&Id> = signed_out.iter().collect();
+        self.news.signed_out.extend(report.signed_out.iter().filter(|id| !before_that.contains(id)));
         // The room of its volume group decides whether a copy that is set aside there goes early.
         let group = |r: &Report| r.facts.as_ref().and_then(|f| f.group.clone());
         if old.as_deref().and_then(group) != group(&report) {

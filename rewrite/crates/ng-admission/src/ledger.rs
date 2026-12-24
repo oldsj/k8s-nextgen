@@ -117,16 +117,6 @@ pub(crate) fn always_admitted(tenant: Id, tenant_kind: Id, budget_field: Option<
         })
 }
 
-/// Whether an entry is charged: a person's changeset or approval, which is a decision no
-/// controller's declaration stands behind.
-fn charged(body: &Body) -> bool {
-    match body {
-        Body::Changeset { .. } => true,
-        Body::Decision { reason, declared, .. } => reason == "approval" && *declared == 0,
-        Body::Bootstrap { .. } | Body::Finalize { .. } => false,
-    }
-}
-
 pub(crate) fn budget_field(c: &Catalog<'_>) -> Result<Option<FieldId>, String> {
     let tk = c.get(c.tenant_kind)?.ok_or("the tenant kind is missing")?;
     Ok(c.def(&tk)?.field("write_budget").map(|f| f.id))
@@ -267,7 +257,7 @@ impl Ledger {
         for (i, e) in entries {
             let rs = rows.get(&i).map(Vec::as_slice).unwrap_or(&[]);
             let run = e.running;
-            if charged(&e.body)
+            if ng_authz::written(&e.body)
                 && e.actor != release
                 && let Some(h) = self.nearest(e.tenant)
             {

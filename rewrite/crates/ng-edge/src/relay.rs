@@ -6,10 +6,15 @@
 //! ends, or until the execution is gone.
 //!
 //! What holds for one caller is counted by its address, which the rules let no other use.
+//!
+//! It carries connections of every tenant on the node, and holds no key: the gateway, which has the
+//! keys, is another process and another user.
+//!
+//! Known limit: eight callers can fill it, since each may have 250 of its 2,000 connections.
 
-use super::limits::{RELAYED, RELAYED_FROM, RELAYED_FROM_NODE, RELAYED_TO, locked};
-use super::onward;
 use crate::agent::{dial, next, write_all};
+use crate::common::{keep, locked};
+use crate::confine::{Asks, confine};
 use ng_nodeproto::frame::{Decoder, MAX_FRAME, decode, encode};
 use ng_nodeproto::local::{FromRelay, Relay, ToRelay};
 use rustix::net::sockopt;
@@ -26,6 +31,16 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, sleep_until, timeout};
 
+/// The connections, two files each.
+const RELAYED: usize = 2_000;
+/// Those of one caller.
+const RELAYED_FROM: usize = 250;
+/// Those of the node itself, among them all that the gateways' routes ask for.
+const RELAYED_FROM_NODE: usize = 1_000;
+/// Those to one instance.
+const RELAYED_TO: usize = 500;
+/// Files it must be allowed to hold open: all of these, and some.
+const FILES: u64 = 4_200;
 /// An application whose queue is full takes a connection at a later try of the kernel's.
 const CONNECTS_WITHIN: Duration = Duration::from_secs(10);
 /// Of new connections, one caller may have so many at once, and then one each time this has passed:
@@ -47,7 +62,7 @@ struct Count {
     due: Instant,
 }
 
-pub struct Relays {
+struct Relays {
     now: watch::Sender<Vec<Relay>>,
     all: Arc<Semaphore>,
     by: Mutex<HashMap<End, Count>>,
@@ -73,11 +88,29 @@ impl Drop for Place {
     }
 }
 
-/// Follows the agent's socket for the relay: which instances' connections it takes, and the socket to
-/// take them from. While the agent is away it goes on with what it had. It never returns.
-pub async fn feed(relays: Arc<Relays>, path: &Path) {
+/// Relays until it is ended.
+pub fn run(socket: &Path) -> Result<(), String> {
+    confine(FILES, Asks::Applications)?;
+    eprintln!("ng-edge: relay, confined");
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| format!("its threads: {e}"))?;
+    runtime.block_on(async {
+        let relays = Relays::new();
+        let sweep = async {
+            loop {
+                sleep(Duration::from_secs(10)).await;
+                relays.sweep();
+            }
+        };
+        tokio::join!(feed(&relays, socket), sweep);
+    });
+    Ok(())
+}
+
+/// Follows the agent's socket: which instances' connections it takes, and the socket to take them
+/// from. While the agent is away it goes on with what it had. It never returns.
+async fn feed(relays: &Arc<Relays>, path: &Path) {
     let mut taking = None;
-    dial(path, "what is relayed goes on", async |agent| talk(&relays, &agent, &mut taking).await).await;
+    dial(path, "what is relayed goes on", async |agent| talk(relays, &agent, &mut taking).await).await;
 }
 
 async fn talk(relays: &Arc<Relays>, agent: &UnixStream, taking: &mut Option<Taking>) -> String {
@@ -156,7 +189,7 @@ fn has(relay: &Relay, port: u16) -> bool {
 }
 
 impl Relays {
-    pub fn new() -> Arc<Relays> {
+    fn new() -> Arc<Relays> {
         Arc::new(Relays { now: watch::Sender::default(), all: Arc::new(Semaphore::new(RELAYED)), by: Mutex::default() })
     }
 
@@ -166,7 +199,7 @@ impl Relays {
     }
 
     /// Forgets those that have nothing open and began nothing of late.
-    pub fn sweep(&self) {
+    fn sweep(&self) {
         let now = Instant::now();
         locked(&self.by).retain(|_, c| c.open > 0 || c.due > now);
     }
@@ -213,7 +246,7 @@ impl Relays {
         let whole = if let Some(to) = self.to(at) {
             let both = async {
                 let mut app = timeout(CONNECTS_WITHIN, TcpStream::connect((to, at.port()))).await.ok()?.ok()?;
-                onward::keep(&caller).and_then(|()| onward::keep(&app)).ok()?;
+                keep(&caller).and_then(|()| keep(&app)).ok()?;
                 let done = copy_bidirectional(&mut caller, &mut app).await;
                 if done.is_err() {
                     reset(&app);
@@ -257,7 +290,7 @@ mod tests {
 
         // What it closes at once still counts.
         let begin = Instant::now();
-        let last = (0..=2 * AT_ONCE).filter_map(|_| relays.enter(address(4).into(), address(9), RELAYED_FROM)).last();
+        let last = (0..=2 * AT_ONCE).filter_map(|_| relays.enter(address(4).into(), address(9), RELAYED_FROM)).max_by_key(|p| p.turn);
         assert!(last.expect("a place").turn > begin + EACH * (AT_ONCE - 200));
         assert!(relays.enter(address(5).into(), address(9), RELAYED_FROM).expect("a place").turn <= Instant::now());
     }

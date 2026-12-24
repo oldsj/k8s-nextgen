@@ -34,12 +34,11 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const PROGRAM: Program<1> = Program {
+const PROGRAM: Program = Program {
     name: "the resolver",
     group: "resolver",
     user: RESOLVER,
-    args: &["resolve", "--socket", "agent.sock"],
-    sockets: ["agent.sock"],
+    role: "resolve",
     memory: 64 << 20,
     processes: 16,
     weight: NonZeroU32::new(100).expect("not zero"),
@@ -134,7 +133,7 @@ impl Sockets {
 struct Keeper {
     node: Arc<Node>,
     waker: Waker,
-    program: confined::Keeper<1>,
+    program: confined::Keeper,
     told: Told,
     sockets: Option<Sockets>,
     /// Why that could not be opened, as last said.
@@ -162,22 +161,21 @@ impl Keeper {
             self.program.hang_up();
         }
 
-        let quiet = self.program.is_connected(0) && self.told.servers.is_some() && self.sockets.is_some();
+        let quiet = self.program.is_connected() && self.told.servers.is_some() && self.sockets.is_some();
         let again = if done.is_err() || self.unsettled { LOOK } else if quiet { LOOK_AROUND } else { LOOK.min(self.program.pause()) };
         let (rules, came) = self.program.wait(&self.waker, Some(&self.watch), (runs || done.is_err()).then(|| Instant::now() + again))?;
         if rules && self.watch.is_gone().map_err(|e| format!("the machine's rules: {e:?}"))? {
             let done = self.node.is_open();
             self.settled(done);
         }
-        for one in came {
-            match one {
-                Came::Connected(_) => self.told = Told::default(),
-                Came::Said(_, payload) => {
-                    if let Err(e) = self.hear(&payload) {
-                        self.program.cut(0, &e);
-                    }
+        match came {
+            Some(Came::Connected) => self.told = Told::default(),
+            Some(Came::Said(payload)) => {
+                if let Err(e) = self.hear(&payload) {
+                    self.program.cut(&e);
                 }
             }
+            None => {}
         }
         Ok(())
     }
@@ -225,10 +223,10 @@ impl Keeper {
         // First: what is asked before the new sockets are there is lost with those of a program that ended.
         self.open(address);
         self.program.run()?;
-        if self.program.is_connected(0)
+        if self.program.is_connected()
             && let Err(e) = self.tell(names)
         {
-            self.program.cut(0, &e);
+            self.program.cut(&e);
         }
         Ok(())
     }
@@ -242,7 +240,7 @@ impl Keeper {
 
     /// Opens the port, unless it is, and anew once the program that has it hung up.
     fn open(&mut self, address: Ipv6Addr) {
-        let theirs = self.program.is_connected(0) && self.told.servers.is_some();
+        let theirs = self.program.is_connected() && self.told.servers.is_some();
         if self.sockets.as_ref().is_some_and(|s| s.at == address && (!s.given || theirs)) {
             return;
         }
@@ -284,7 +282,7 @@ impl Keeper {
                 None
             }
         };
-        self.program.send(0, &ToResolver::Opened { ask, addresses }, &[]).map_err(|e| e.to_string())
+        self.program.send(&ToResolver::Opened { ask, addresses }, &[]).map_err(|e| e.to_string())
     }
 
     /// Tells it what is not on this connection yet. It holds from one message on, at once.
@@ -298,24 +296,24 @@ impl Keeper {
                 s.given = true;
                 [s.udp.as_fd(), s.tcp.as_fd()]
             });
-            program.send(0, &ToResolver::Servers(self.servers.clone()), fds.as_ref().map_or(&[], |f| f.as_slice()))?;
+            program.send(&ToResolver::Servers(self.servers.clone()), fds.as_ref().map_or(&[], |f| f.as_slice()))?;
             told.servers = Some((self.sockets.is_some(), self.servers.clone()));
             news = true;
         }
         let gone: Vec<Id> = told.sent.keys().filter(|id| names.iter().all(|n| n.instance != **id)).copied().collect();
         for id in gone {
-            program.send(0, &ToResolver::Drop(id), &[])?;
+            program.send(&ToResolver::Drop(id), &[])?;
             told.sent.remove(&id);
             news = true;
         }
         for one in names {
             let (id, text) = (one.instance, serde_json::to_vec(&one)?);
             if told.sent.get(&id) != Some(&text) {
-                program.send(0, &ToResolver::Put(one), &[])?;
+                program.send(&ToResolver::Put(one), &[])?;
                 told.sent.insert(id, text);
                 news = true;
             }
         }
-        if news { program.send(0, &ToResolver::Act, &[]) } else { Ok(()) }
+        if news { program.send(&ToResolver::Act, &[]) } else { Ok(()) }
     }
 }

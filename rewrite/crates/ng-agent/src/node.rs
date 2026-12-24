@@ -138,6 +138,8 @@ pub struct Node {
     link: Waker,
     /// Wakes the gateway's thread.
     edge: Waker,
+    /// Wakes the relay's thread.
+    relay: Waker,
     /// Wakes the resolver's thread.
     names: Waker,
 }
@@ -147,7 +149,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Node {
-    pub fn new(dirs: Dirs, lock: File, network: Option<Network>, link: Waker, edge: Waker, names: Waker) -> Node {
+    pub fn new(dirs: Dirs, lock: File, network: Option<Network>, link: Waker, edge: Waker, relay: Waker, names: Waker) -> Node {
         let net = Mutex::new(Net {
             network,
             executions: BTreeMap::new(),
@@ -159,7 +161,7 @@ impl Node {
             holds: false,
             hosts: BTreeMap::new(),
         });
-        Node { dirs, lock, board: Mutex::default(), net, relays: Mutex::default(), no_relay: AtomicBool::new(false), ranges: Mutex::default(), alone: Mutex::new(Some(Instant::now())), link, edge, names }
+        Node { dirs, lock, board: Mutex::default(), net, relays: Mutex::default(), no_relay: AtomicBool::new(false), ranges: Mutex::default(), alone: Mutex::new(Some(Instant::now())), link, edge, relay, names }
     }
 
     // ---- The session. ----
@@ -390,7 +392,7 @@ impl Node {
         let relayed = plan.executions.into_iter().filter(|a| !a.relayed.is_empty());
         let relays: Vec<Relay> = relayed.map(|a| Relay { address: a.address, to: ng_nodenet::address4(a.number), receives: a.receives, ports: a.relayed }).collect();
         *lock(&self.relays) = (!relays.is_empty()).then_some((n.address, relays));
-        self.edge.wake();
+        self.relay.wake();
         Ok(state.netns)
     }
 
@@ -597,7 +599,7 @@ mod tests {
         let dirs = Dirs { state: PathBuf::new(), run: PathBuf::new(), programs: PathBuf::new() };
         let lock = File::open("/dev/null").expect("a file");
         let waker = || Waker::new().expect("a waker");
-        Node::new(dirs, lock, None, waker(), waker(), waker())
+        Node::new(dirs, lock, None, waker(), waker(), waker(), waker())
     }
 
     fn exec(n: u8) -> ExecId {

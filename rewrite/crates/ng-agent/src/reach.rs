@@ -4,7 +4,7 @@
 //! network in place before it has a session, and after a restart of the machine it may start what the
 //! records name with no session at all. The second is in memory only, as the machine's rules are.
 
-use crate::confined::{EDGE, RESOLVER, fetcher};
+use crate::confined::{EDGE, RELAY, RESOLVER, fetcher};
 use crate::images::AT_ONCE;
 use ng_model::Id;
 use ng_nodenet::{Allowed, NetPlan, Out, Programs};
@@ -163,8 +163,7 @@ impl Reaches {
         }
         plan.programs = self.serves().then(|| Programs {
             gateway: EDGE,
-            // Until it has a process of its own, whose user is `confined::RELAY`.
-            relay: EDGE,
+            relay: RELAY,
             routes: self.routes.iter().copied().collect(),
             resolver: RESOLVER,
             fetchers: fetcher(0)..=fetcher(u32::try_from(AT_ONCE).unwrap_or(1) - 1),

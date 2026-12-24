@@ -81,7 +81,7 @@ def left():
     found += [f"namespace {n}" for n in glob.glob("/run/netns/ng-*")]
     found += [f"link {n}" for n in glob.glob("/sys/class/net/ng[vp]*") + glob.glob("/sys/class/net/nextgen0")]
     found += [f"rule {l}" for l in run("nft", "list", "tables").stdout.splitlines() if "nextgen" in l]
-    for folder in (STATE + "/x", PRIVATE + "/x", PRIVATE + "/b", PRIVATE + "/v", RUN + "/edge", RUN + "/net", RUN + "/resolver"):
+    for folder in (STATE + "/x", PRIVATE + "/x", PRIVATE + "/b", PRIVATE + "/v", RUN + "/edge", RUN + "/net", RUN + "/relay", RUN + "/resolver"):
         found += [f"in {folder}: {n}" for n in (os.listdir(folder) if os.path.isdir(folder) else [])]
     return found
 

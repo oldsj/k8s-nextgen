@@ -18,7 +18,7 @@ use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodFilter, get, on, post};
 use ng_admission::Admission;
-use ng_apitypes::{Applied, NodeAdd, NodeAdded, NodeRemove, path};
+use ng_apitypes::{Applied, NodeAdd, NodeAdded, NodeRemove, SignInAdmit, SignInEnd, path};
 use ng_authz::{Answer, Read, Reads, Reply, come_again, refusal};
 use ng_outside::Trust;
 use ng_secrets::Secrets;
@@ -229,6 +229,38 @@ async fn node_remove(State(api): State<Api>, h: HeaderMap, body: Body) -> Respon
     to_its_end(async move { api.admission.remove_node(&t, &name, request_id.to_string(), plan).await }).await
 }
 
+/// Lets in the browser that shows a code, as the caller. What is wrong with a body is not told in its
+/// own words, since a code is in it.
+async fn sign_in_admit(State(api): State<Api>, h: HeaderMap, body: Body) -> Response {
+    let (t, body) = match token_and_body(&api, &h, body).await {
+        Ok(both) => both,
+        Err(r) => return r,
+    };
+    match serde_json::from_slice(&body) {
+        Ok(SignInAdmit { code, request_id, plan }) => to_its_end(async move { api.admission.admit_sign_in(&t, code, request_id.0, plan).await }).await,
+        Err(_) => send(refusal(400, "A0400", "the body is a code, a request_id, and plan if it is to say what it would do")),
+    }
+}
+
+async fn sign_in_end(State(api): State<Api>, h: HeaderMap, body: Body) -> Response {
+    let (t, body) = match token_and_body(&api, &h, body).await {
+        Ok(both) => both,
+        Err(r) => return r,
+    };
+    match serde_json::from_slice(&body) {
+        Ok(SignInEnd { id, request_id }) => to_its_end(async move { api.admission.end_sign_in(&t, id.0, request_id.0).await }).await,
+        Err(_) => send(refusal(400, "A0400", "the body is a sign-in's id and a request_id")),
+    }
+}
+
+/// They are the root's, so the query names no tenant.
+async fn sign_ins(State(api): State<Api>, h: HeaderMap) -> Response {
+    match token(&api, &h).await {
+        Ok(t) => found(api.reads.read(Read::SignIns, &t, &HashMap::from([("tenant".to_owned(), "root".to_owned())])).await),
+        Err(r) => r,
+    }
+}
+
 async fn status(State(api): State<Api>, h: HeaderMap, Query(q): Q) -> Response {
     let t = match token(&api, &h).await {
         Ok(t) => t,
@@ -320,12 +352,9 @@ pub enum Whom {
 
 /// The routes whose types are in `ng-apitypes` and whose answers are not built. Each says so
 /// (P0525), and only to whom it will answer.
-pub const NOT_BUILT: [(Method, &str, Whom); 7] = [
+pub const NOT_BUILT: [(Method, &str, Whom); 4] = [
     (Method::POST, path::SECRET_ADOPT_PLAN, Whom::RootAdmin),
     (Method::POST, path::SECRET_ADOPT_APPLY, Whom::RootAdmin),
-    (Method::POST, path::SIGN_IN_ADMIT, Whom::Known),
-    (Method::POST, path::SIGN_IN_END, Whom::Known),
-    (Method::GET, path::SIGN_INS, Whom::Known),
     (Method::POST, path::DOMAIN_CHECK, Whom::RootAdmin),
     (Method::POST, path::PROVIDER_CHECK, Whom::RootAdmin),
 ];
@@ -401,6 +430,9 @@ routes! {
     get path::VIEW => view;
     get path::LOGS => logs;
     get path::AUTHORITY => authority;
+    post path::SIGN_IN_ADMIT => sign_in_admit;
+    post path::SIGN_IN_END => sign_in_end;
+    get path::SIGN_INS => sign_ins;
     post "/v1/snapshot" => cluster_op;
     post "/v1/restore/live" => cluster_op;
     post "/v1/volume/replace" => cluster_op;

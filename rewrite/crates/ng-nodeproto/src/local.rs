@@ -36,8 +36,7 @@ wire! {
 }
 
 wire! {
-    /// What the relay passes on. It has a connection of its own, also while one process is both the
-    /// gateway and the relay.
+    /// What the relay passes on.
     pub enum ToRelay {
         /// The executions on this node whose application listens on IPv4 alone, all of them. It holds at
         /// once. A connection to one that is not among them any more is cut. With it may come the relay's

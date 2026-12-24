@@ -214,6 +214,34 @@ fn every_answer_is_its_type() {
         assert_eq!(ngd.post::<api::NodeRemoved>(path::NODE_REMOVE, 200, &remove(false)).replayed, replayed);
     }
 
+    // The code of a sign-in is in its admit and in no answer, not to an admin of the root either.
+    const CODE: &str = "ABCDEFGH";
+    let sign_in = |plan| api::SignInAdmit { code: CODE.into(), request_id: id(20), plan };
+    assert!(ngd.post::<api::SignInAdmitted>(path::SIGN_IN_ADMIT, 200, &sign_in(true)).id.is_none());
+    let admitted: api::SignInAdmitted = ngd.post(path::SIGN_IN_ADMIT, 200, &sign_in(false));
+    let one = admitted.id.expect("an identity");
+    let list: api::SignIns = ngd.get(path::SIGN_INS);
+    assert_eq!((list.sign_ins.len(), list.sign_ins[0].id, list.sign_ins[0].person.as_str(), list.sign_ins[0].ends), (1, one, "tester", admitted.ends));
+    let of = format!("tenant=root&kind=sign_in&name={one}");
+    let mut reads: Vec<String> = ["object", "history", "referrers", "explain"].map(|read| format!("/v1/{read}?{of}")).into();
+    reads.extend(["object", "history"].map(|read| format!("/v1/{read}?id={one}")));
+    reads.extend(["objects?tenant=root&kind=sign_in", "decisions?tenant=root", "changesets?tenant=root", "usage?tenant=root", "problems?tenant=root", "sign-ins"].map(|read| format!("/v1/{read}")));
+    reads.push(format!("/v1/diff?tenant=root&from={}", list.index.to_string().rsplit('.').next().and_then(|n| n.parse::<u64>().ok()).expect("an index") - 1));
+    reads.push(format!("/v1/view?tenant=root&name={one}"));
+    for read in &reads {
+        let (status, answer) = ngd.ask("GET", read, b"");
+        assert!(!answer.to_string().contains(CODE), "{read} gives a sign-in's code: {answer}");
+        // A page is of a workload alone.
+        assert!(status == 200 || read.starts_with("/v1/view"), "{read}: {status} {answer}");
+        let of_it = ["/v1/object?", "/v1/objects?", "/v1/history?", "/v1/diff?", "/v1/sign-ins"].iter().any(|r| read.starts_with(r));
+        assert!(!of_it || answer.to_string().contains(&one.to_string()), "{read} says nothing of the sign-in: {answer}");
+    }
+    let ended: api::Applied = ngd.post(path::SIGN_IN_END, 200, &api::SignInEnd { id: one, request_id: id(21) });
+    assert_eq!(ended.objects[0].op, api::WrittenOp::Retired);
+    for read in reads.iter().filter(|r| ["/v1/history?", "/v1/diff?", "/v1/object?id"].iter().any(|of| r.starts_with(of))) {
+        assert!(!ngd.ask("GET", read, b"").1.to_string().contains(CODE), "{read} gives the code of a sign-in that has ended");
+    }
+
     let delete = api::Changes { changes: vec![api::Change::Delete { kind: "workload".into(), name: "web".into() }] };
     let gone: api::Applied = ngd.post(path::APPLY, 200, &apply(6, delete));
     assert!(gone.objects.iter().all(|o| o.op == api::WrittenOp::Retired), "{gone:?}");

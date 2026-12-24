@@ -86,7 +86,6 @@ pub struct Opened {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Programs {
     pub gateway: u32,
-    /// It may be the gateway's.
     pub relay: u32,
     /// The instances' ports that the gateway's routes name.
     pub routes: Vec<(Ipv6Addr, NonZeroU16)>,
@@ -110,7 +109,7 @@ pub struct Attached {
     /// Whether a new connection to the address comes here. True for one of those that share it.
     pub receives: bool,
     /// The ports on which its application listens on IPv4 alone. A connection to one goes to the
-    /// gateway's program, which relays it to the execution's IPv4 address.
+    /// relay, which passes it on to the execution's IPv4 address.
     pub relayed: Vec<NonZeroU16>,
 }
 
@@ -137,7 +136,7 @@ const GATEWAY: Ipv6Addr = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1);
 /// nor the internet uses it, and it holds more than a node has user ranges.
 const POOL: Ipv4Addr = Ipv4Addr::new(198, 18, 128, 0);
 const POOL_LENGTH: u32 = 17;
-/// Where the gateway's program takes the connections to relayed ports, at the node's cluster address.
+/// Where the relay takes the connections to relayed ports, at the node's cluster address.
 /// It is one that nothing has by default and that no program is given by chance.
 pub const RELAY: u16 = 1021;
 /// The IPv4 way out of every link.

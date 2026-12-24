@@ -22,12 +22,12 @@
 //! number of the one that receives, so that who receives and which ports are relayed change in one
 //! moment: an older execution on IPv4 alone and a newer one on IPv6 would else each miss some.
 //!
-//! **Our own sockets.** The agent, which is root, opens those that the gateway, its relay and the resolver answer
+//! **Our own sockets.** The agent, which is root, opens those that the gateway, the relay and the resolver answer
 //! on, so as senders these are root's. What they may do is answer: nothing is opened from their ports,
 //! whichever of the machine's addresses a datagram is made to come from.
 //!
 //! **A port on IPv4 alone.** A new connection to one is judged as any other, and only then turned to the
-//! socket of the gateway's program, which reads from the kernel whom it was for. The caller sees the
+//! socket of the relay, which reads from the kernel whom it was for. The caller sees the
 //! instance's address and port throughout. The look at a port has another source, and is never turned.
 //!
 //! **The table of connections** is the machine's, and one for all. Of what is open, and again of what

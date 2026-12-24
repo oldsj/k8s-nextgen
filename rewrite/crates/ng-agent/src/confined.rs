@@ -51,12 +51,8 @@ pub const fn fetcher(slot: u32) -> u32 {
 /// The user of the resolver.
 pub const RESOLVER: u32 = USERS + 50;
 
-/// The user of the relay, once it is a process of its own, and the name of its cgroup. Until then the
-/// gateway's process relays.
-#[expect(dead_code, reason = "declared, not built")]
+/// The user of the relay.
 pub const RELAY: u32 = USERS + 51;
-#[expect(dead_code, reason = "declared, not built")]
-pub const RELAY_GROUP: &str = "relay";
 
 /// How one is held.
 pub struct Confined<'a> {
@@ -81,18 +77,19 @@ pub struct Confined<'a> {
     pub stays: bool,
 }
 
-/// A program of ours that runs for as long as the node has a use for it, with `N` sockets that it
-/// dials. All of them are [`Confined::apart`].
-pub struct Program<const N: usize> {
+/// Our socket for a program that stays, in that program's folder.
+const SOCKET: &str = "agent.sock";
+
+/// A program of ours that runs for as long as the node has a use for it, and dials [`SOCKET`]. All of
+/// them are [`Confined::apart`].
+pub struct Program {
     /// As the log calls it.
     pub name: &'static str,
     /// Its cgroup, and its folder in the node's run folder.
     pub group: &'static str,
     pub user: u32,
-    /// Those of `ng-edge`. A socket is named as in `sockets`: the program stands in that folder, and
-    /// can enter none above.
-    pub args: &'static [&'static str],
-    pub sockets: [&'static str; N],
+    /// Which of the programs in `ng-edge` it is.
+    pub role: &'static str,
     pub memory: u64,
     pub processes: u32,
     pub weight: NonZeroU32,
@@ -111,31 +108,31 @@ struct Link {
     decoder: Decoder,
 }
 
-/// What came of a socket, by its place in [`Program::sockets`].
+/// What came of the program.
 pub enum Came {
-    /// The program dialed, and knows nothing of what was said on an earlier connection.
-    Connected(usize),
+    /// It dialed, and knows nothing of what was said on an earlier connection.
+    Connected,
     /// One message, still to be read.
-    Said(usize, Vec<u8>),
+    Said(Vec<u8>),
 }
 
 /// Keeps a [`Program`] running. The program outlives the agent, and one that an earlier agent started
-/// goes on: it dials the same sockets again.
-pub struct Keeper<const N: usize> {
-    program: Program<N>,
+/// goes on: it dials the same socket again.
+pub struct Keeper {
+    program: Program,
     dirs: Dirs,
-    listeners: Option<[UnixListener; N]>,
+    listener: Option<UnixListener>,
     /// The program, if this agent started it.
     child: Option<Child>,
-    links: [Option<Link>; N],
+    link: Option<Link>,
     start_at: Instant,
     pause: Duration,
 }
 
-impl<const N: usize> Keeper<N> {
-    pub fn new(program: Program<N>, dirs: Dirs) -> Keeper<N> {
+impl Keeper {
+    pub fn new(program: Program, dirs: Dirs) -> Keeper {
         let pause = program.again_first;
-        Keeper { program, dirs, listeners: None, child: None, links: [const { None }; N], start_at: Instant::now(), pause }
+        Keeper { program, dirs, listener: None, child: None, link: None, start_at: Instant::now(), pause }
     }
 
     fn folder(&self) -> PathBuf {
@@ -145,7 +142,7 @@ impl<const N: usize> Keeper<N> {
     /// Sees to it that it runs, or that it is started once its pause is over.
     pub fn run(&mut self) -> Result<(), String> {
         let (group, user) = (self.program.group, self.program.user);
-        if self.listeners.is_none() {
+        if self.listener.is_none() {
             // One that an earlier agent started dials the same path in the same folder, so the folder
             // stays as it is.
             let at = self.folder();
@@ -153,14 +150,11 @@ impl<const N: usize> Keeper<N> {
                 group::end(group).map_err(|e| format!("ending an earlier one: {e}"))?;
                 folder(&at, user).map_err(|e| format!("its folder: {e}"))?;
             }
-            let mut all = Vec::new();
-            for name in self.program.sockets {
-                let path = at.join(name);
-                let _ = fs::remove_file(&path);
-                all.push(UnixListener::bind(&path).map_err(|e| format!("its socket: {e}"))?);
-                lchown(&path, Some(user), Some(user)).map_err(|e| format!("its socket's owner: {e}"))?;
-            }
-            self.listeners = all.try_into().ok();
+            let path = at.join(SOCKET);
+            let _ = fs::remove_file(&path);
+            let listener = UnixListener::bind(&path).map_err(|e| format!("its socket: {e}"))?;
+            lchown(&path, Some(user), Some(user)).map_err(|e| format!("its socket's owner: {e}"))?;
+            self.listener = Some(listener);
         }
         if let Some(child) = &mut self.child
             && let Ok(Some(status)) = child.try_wait()
@@ -171,7 +165,7 @@ impl<const N: usize> Keeper<N> {
             eprintln!("ng-agent: {} ended: {status}; it starts again in {} ms", self.program.name, self.pause.as_millis());
             self.pause = (self.pause * 2).min(AGAIN_LAST);
         }
-        if self.links.iter().all(Option::is_none) && self.start_at <= Instant::now() && !group::is_populated(group) {
+        if self.link.is_none() && self.start_at <= Instant::now() && !group::is_populated(group) {
             self.start().map_err(|e| format!("starting it: {e}"))?;
         }
         Ok(())
@@ -193,13 +187,14 @@ impl<const N: usize> Keeper<N> {
             apart: Some(&self.dirs),
             stays: true,
         };
-        let mut command = how.command(&self.dirs.programs, "ng-edge", self.program.args)?;
+        // It stands in its folder, and can enter none above.
+        let mut command = how.command(&self.dirs.programs, "ng-edge", &[self.program.role, "--socket", SOCKET])?;
         self.child = Some(command.stdin(Stdio::null()).stdout(Stdio::null()).spawn()?);
         Ok(())
     }
 
-    pub fn is_connected(&self, socket: usize) -> bool {
-        self.links[socket].is_some()
+    pub fn is_connected(&self) -> bool {
+        self.link.is_some()
     }
 
     /// The pause before the next start, if the program ended now.
@@ -209,50 +204,49 @@ impl<const N: usize> Keeper<N> {
 
     /// Waits for the program, for `other`, to be woken, or until a time. Whether `other` can be read,
     /// and what came of the program.
-    pub fn wait(&mut self, waker: &Waker, other: Option<&dyn AsFd>, until: Option<Instant>) -> Result<(bool, Vec<Came>), String> {
+    pub fn wait(&mut self, waker: &Waker, other: Option<&dyn AsFd>, until: Option<Instant>) -> Result<(bool, Option<Came>), String> {
         let mut fds: Vec<(&dyn AsFd, PollFlags)> = other.map(|o| (o, PollFlags::IN)).into_iter().collect();
-        fds.extend(self.listeners.iter().flatten().map(|l| (l as &dyn AsFd, PollFlags::IN)));
-        let open: Vec<usize> = (0..N).filter(|n| self.links[*n].is_some()).collect();
-        fds.extend(open.iter().filter_map(|n| self.links[*n].as_ref()).map(|l| (&l.stream as &dyn AsFd, PollFlags::IN)));
+        fds.extend(self.listener.iter().map(|l| (l as &dyn AsFd, PollFlags::IN)));
+        fds.extend(self.link.iter().map(|l| (&l.stream as &dyn AsFd, PollFlags::IN)));
         let mut ready = waker.wait(&fds, until)?.into_iter().map(|f| !f.is_empty());
         let is_other = other.is_some() && ready.next() == Some(true);
-        let dialed: Vec<usize> = if self.listeners.is_some() { (0..N).filter(|_| ready.next() == Some(true)).collect() } else { Vec::new() };
-        let said = open.into_iter().filter(|_| ready.next() == Some(true));
+        let dialed = self.listener.is_some() && ready.next() == Some(true);
+        let said = self.link.is_some() && ready.next() == Some(true);
 
-        let mut came = Vec::new();
-        for n in said.filter(|n| !dialed.contains(n)) {
-            match self.hear(n) {
-                Ok(message) => came.extend(message.map(|m| Came::Said(n, m))),
-                Err(e) => self.cut(n, &e),
-            }
-        }
-        for n in dialed {
-            self.accept(n)?;
-            came.push(Came::Connected(n));
-        }
+        let came = if dialed {
+            self.accept()?;
+            Some(Came::Connected)
+        } else if said {
+            self.hear().unwrap_or_else(|e| {
+                self.cut(&e);
+                None
+            })
+        } else {
+            None
+        };
         Ok((is_other, came))
     }
 
-    fn accept(&mut self, n: usize) -> Result<(), String> {
-        let Some(listeners) = &self.listeners else { return Ok(()) };
-        let (stream, _) = listeners[n].accept().map_err(|e| format!("its connection: {e}"))?;
+    fn accept(&mut self) -> Result<(), String> {
+        let Some(listener) = &self.listener else { return Ok(()) };
+        let (stream, _) = listener.accept().map_err(|e| format!("its connection: {e}"))?;
         stream.set_write_timeout(Some(WRITE_WITHIN)).and_then(|()| stream.set_read_timeout(Some(WRITE_WITHIN))).map_err(|e| e.to_string())?;
-        self.links[n] = Some(Link { stream, decoder: Decoder::new(MAX_FRAME) });
+        self.link = Some(Link { stream, decoder: Decoder::new(MAX_FRAME) });
         self.pause = self.program.again_first;
         Ok(())
     }
 
-    fn hear(&mut self, n: usize) -> Result<Option<Vec<u8>>, String> {
-        let Some(link) = &mut self.links[n] else { return Ok(None) };
+    fn hear(&mut self) -> Result<Option<Came>, String> {
+        let Some(link) = &mut self.link else { return Ok(None) };
         match link.stream.read(link.decoder.space()).map_err(|e| e.to_string())? {
             0 => Err("it closed the connection".to_owned()),
-            read => link.decoder.filled(read).map_err(|e| e.to_string()),
+            read => Ok(link.decoder.filled(read).map_err(|e| e.to_string())?.map(Came::Said)),
         }
     }
 
     /// Sends one message, with two descriptors at most. To one that is not connected, nothing.
-    pub fn send(&mut self, socket: usize, message: &impl Frame, fds: &[BorrowedFd<'_>]) -> std::io::Result<()> {
-        let Some(link) = &mut self.links[socket] else { return Ok(()) };
+    pub fn send(&mut self, message: &impl Frame, fds: &[BorrowedFd<'_>]) -> std::io::Result<()> {
+        let Some(link) = &mut self.link else { return Ok(()) };
         let frame = encode(message).map_err(std::io::Error::other)?;
         let mut sent = 0;
         if !fds.is_empty() {
@@ -267,20 +261,20 @@ impl<const N: usize> Keeper<N> {
     }
 
     /// Ends a connection, and says why. The program dials again.
-    pub fn cut(&mut self, socket: usize, why: &dyn std::fmt::Display) {
+    pub fn cut(&mut self, why: &dyn std::fmt::Display) {
         eprintln!("ng-agent: the connection of {}: {why}", self.program.name);
-        self.links[socket] = None;
+        self.link = None;
     }
 
     pub fn hang_up(&mut self) {
-        self.links = [const { None }; N];
+        self.link = None;
     }
 
     /// The node has no use for it: it runs no more, and its folder is gone.
     pub fn end(&mut self) -> Result<(), String> {
         let words = |e: std::io::Error| format!("ending it: {e}");
         self.hang_up();
-        self.listeners = None;
+        self.listener = None;
         group::end(self.program.group).map_err(words)?;
         if let Some(mut child) = self.child.take() {
             child.wait().map_err(words)?;

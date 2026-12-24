@@ -441,6 +441,15 @@ impl Auth {
         Some(Actor::new(c.grantee(), c.person.clone(), c.held(), hash.to_owned(), c.actor, c.agent.as_ref().map(|a| a.name.clone()), person))
     }
 
+    /// When the last of a person's own lines in force runs out, in milliseconds since 1970. None: one
+    /// of them never does. With none in force it is 0, so what rests on it is over.
+    pub fn last_end(&self, person: Id) -> Option<i64> {
+        let _ = self.reload();
+        let st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let own = st.by_hash.values().filter(|c| c.actor == person && c.agent.is_none() && c.in_force());
+        own.map(|c| c.expires).try_fold(0, |last, end| Some(last.max(end? * 1000)))
+    }
+
     /// The lines in force that give a role to this person or this agent, now: none
     /// while the file does not read.
     pub(crate) fn held(&self, actor: Id) -> Vec<Held> {

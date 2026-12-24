@@ -297,17 +297,20 @@ impl Write {
             request_id: self.request,
             changeset: ask.changeset,
         };
-        self.sent(&ask, source, next, out)
+        let applied = self.sent(&ask, source, next, out)?;
+        self.done(&applied, out)
     }
 
-    /// Sends an apply whose request may be sent again.
+    /// Sends an apply whose request may be sent again, and whose plan was not shown.
     fn send(
         &self,
         ask: &impl Serialize,
         source: Option<&Source>,
         out: &mut Out,
     ) -> Result<u8, Fail> {
-        self.sent(ask, source, &self.again(), out)
+        let applied = self.sent(ask, source, &self.again(), out)?;
+        show::notes(out, &applied.notes);
+        self.done(&applied, out)
     }
 
     fn sent(
@@ -316,7 +319,7 @@ impl Write {
         source: Option<&Source>,
         next: &str,
         out: &mut Out,
-    ) -> Result<u8, Fail> {
+    ) -> Result<Applied, Fail> {
         let applied = self.api.write::<Applied>(path::APPLY, ask).map_err(|e| match e {
             Unanswered::Failed(fail) => refused(fail, source),
             Unanswered::Lost(why) => Fail::Connection(format!(
@@ -325,7 +328,7 @@ impl Write {
             )),
         })?;
         out.part("applied", applied.json);
-        self.done(&applied.value, out)
+        Ok(applied.value)
     }
 
     fn done(&self, applied: &Applied, out: &mut Out) -> Result<u8, Fail> {

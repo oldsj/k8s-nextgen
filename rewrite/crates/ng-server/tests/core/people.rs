@@ -1,6 +1,7 @@
-//! The end of a person's right (ADR 0025), on both stores: what goes with it, that it comes by
-//! itself, and that nothing in the store makes another person's request or a start fail for it.
-//! Nothing writes a sign-in yet, so the tests write theirs as its admission will.
+//! Who may let a browser in by a code, and the end of a person's right (ADR 0025), on both stores:
+//! what goes with it, that it comes by itself, and that nothing in the store makes another person's
+//! request or a start fail for it. The tests of an end write their sign-ins past admission, for
+//! whom and until when they like.
 
 use crate::about;
 use crate::golden::member;
@@ -42,6 +43,8 @@ macro_rules! on_both {
 }
 
 on_both!(
+    a_person_lets_in_one_browser_as_themselves,
+    a_person_is_signed_in_at_so_many_browsers,
     who_is_removed_ends_whole,
     an_end_comes_with_nobody_asking,
     nothing_refers_to_what_ends_with_a_token,
@@ -49,6 +52,98 @@ on_both!(
     a_name_that_is_taken_holds_up_nobody,
     one_controller_ends_a_sign_in
 );
+
+fn sid(answer: &Json) -> Id {
+    answer["id"].as_str().and_then(ng_authz::parse_id).unwrap_or_else(|| panic!("an identity: {answer}"))
+}
+
+/// The code an answer refuses with.
+fn why((status, answer): &(u16, Json)) -> &str {
+    assert_ne!(*status, 200, "{answer}");
+    answer["code"].as_str().or(answer["rejections"][0]["code"].as_str()).expect("a code")
+}
+
+/// A person by a token of their own on the root, a reader too, and nobody else. The code opens one
+/// browser once, and comes back in no answer.
+async fn a_person_lets_in_one_browser_as_themselves<S: Store>(r: Rig<S>) {
+    r.apply("root", json!([put("tenant", "a", json!({}))])).await;
+    let line = |name: &str, role: &str, tenant: &str, ends: &str, agent| add_token(&r.tokens, name, role, tenant, ends, agent).expect("a token");
+    let bob = line("bob", "reader", "root", "never", None);
+    // Of two lines the later end counts, and an agent's does not.
+    let (short, _) = (line("carol", "reader", "root", "1h", None), line("carol", "admin", "root/a", "2h", None));
+    line("carol", "reader", "root", "never", Some("bot"));
+    served(&r).await;
+    let new = || Id(ng_crypto::random().expect("bytes"));
+    let admit = async |token: &str, code: &str| r.admission.admit_sign_in(token, code.into(), new(), false).await;
+
+    let before = r.digest().await;
+    let below = line("dave", "admin", "root/a", "never", None);
+    let agent = line("ann", "admin", "root", "never", Some("bot"));
+    r.admission.admit(&below).await.expect("enrolled");
+    let with = r.digest().await;
+    assert_ne!(with, before, "the two are enrolled");
+    for (who, want) in [(&below, "A0101"), (&agent, "A0101"), (&"nobody".to_owned(), "A0100")] {
+        assert_eq!(why(&admit(who, "ABCDEFGH").await), want);
+        assert_eq!(why(&r.admission.admit_sign_in(who, "ABCDEFGH".into(), new(), true).await), want, "a plan tells who may not do it as much");
+        assert_eq!(why(&r.admission.end_sign_in(who, new(), new()).await), want);
+    }
+    for wrong in ["", "QWERTYU", "QWERTYUPA", "QWERTYU0", "QWERTYUÉ"] {
+        let refused = admit(&bob, wrong).await;
+        assert_eq!(why(&refused), "P0104");
+        assert!(wrong.is_empty() || !refused.1.to_string().contains(wrong), "{}", refused.1);
+    }
+    let planned = r.admission.admit_sign_in(&bob, "ABCDEFGH".into(), new(), true).await;
+    assert_eq!((planned.0, &planned.1["person"], &planned.1["live"], &planned.1["id"]), (200, &json!("bob"), &json!(1), &Json::Null));
+    assert_eq!(r.digest().await, with, "a refusal or a plan wrote something");
+
+    let request = new();
+    let (status, made) = r.admission.admit_sign_in(&bob, "abcd-efgh".into(), request, false).await;
+    assert_eq!((status, &made["person"]), (200, &json!("bob")), "{made}");
+    let again = r.admission.admit_sign_in(&bob, "abcd-efgh".into(), request, false).await.1;
+    assert_eq!((&again["id"], &again["replayed"]), (&made["id"], &json!(true)));
+    assert_eq!(why(&r.admission.admit_sign_in(&bob, "HGFEDCBA".into(), request, false).await), "P0701");
+    let row = r.reader().await.get(sid(&made)).expect("a read").expect("the sign-in");
+    assert_eq!(row.writer, r.row("root", "actor", "bob").await.id);
+    for (who, plan) in [(&r.token, false), (&bob, true)] {
+        let refused = r.admission.admit_sign_in(who, "ABCDEFGH".into(), new(), plan).await;
+        assert_eq!(why(&refused), "P0408", "a code was admitted twice");
+        assert!(!refused.1.to_string().contains("ABCDEFGH"), "{}", refused.1);
+    }
+
+    // The end is the earlier of 12 hours and that of the person's own lines.
+    let now = r.store.now().0;
+    let lasts = |a: &Json| (a["ends"].as_i64().expect("an end") - now + 30_000) / 60_000;
+    let carols = admit(&short, "HGFEDCBA").await.1;
+    assert_eq!((lasts(&made), lasts(&carols)), (720, 120));
+
+    // Each ends their own.
+    assert_eq!(why(&r.admission.end_sign_in(&bob, sid(&carols), new()).await), "P0401");
+    assert_eq!(why(&r.admission.end_sign_in(&r.token, sid(&carols), new()).await), "P0401");
+    let ann = r.row("root", "actor", "ann").await.id;
+    assert_eq!(why(&r.admission.end_sign_in(&r.token, ann, new()).await), "P0205", "what is no sign-in");
+    assert_eq!(r.admission.end_sign_in(&bob, sid(&made), new()).await.0, 200);
+    assert_eq!(stands(&r, &row).await.0, State::Retired);
+    assert_eq!(why(&r.admission.end_sign_in(&bob, sid(&made), new()).await), "P0205");
+    assert_eq!(admit(&bob, "ABCDEFGH").await.0, 200, "the code of one that has ended is any other");
+}
+
+async fn a_person_is_signed_in_at_so_many_browsers<S: Store>(r: Rig<S>) {
+    let bob = person(&r.tokens, "bob", "never");
+    served(&r).await;
+    let letter = |n: usize| char::from(ng_model::CODE_LETTERS[n]);
+    let code = |n: usize| format!("AAAAAA{}{}", letter(n / 31), letter(n % 31));
+    let admit = async |token: &str, n: usize| r.admission.admit_sign_in(token, code(n), Id(ng_crypto::random().expect("bytes")), false).await;
+    let mut first = Json::Null;
+    for n in 0..64 {
+        let (status, made) = admit(&bob, n).await;
+        assert_eq!((status, &made["live"]), (200, &json!(n + 1)), "{made}");
+        first = if n == 0 { made } else { first };
+    }
+    assert_eq!(why(&admit(&bob, 64).await), "Q0105");
+    assert_eq!(admit(&r.token, 64).await.0, 200, "another person's are their own");
+    assert_eq!(r.admission.end_sign_in(&bob, sid(&first), Id(ng_crypto::random().expect("bytes"))).await.0, 200);
+    assert_eq!(admit(&bob, 65).await.0, 200);
+}
 
 fn person(tokens: &Path, name: &str, expires: &str) -> String {
     add_token(tokens, name, "reader", "root", expires, None).expect("a token")

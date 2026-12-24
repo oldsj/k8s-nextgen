@@ -1,7 +1,8 @@
 //! The admission turn: a changeset evaluated into a proposal at one read point and committed;
 //! a plan as the same with no commit; an approval as an evaluation kept for later; request IDs;
-//! the bootstrap and finalize entries; enrollment; controllers' decisions; and changes of secrets,
-//! by the names of their fields and never a value (`secrets.rs`).
+//! the bootstrap and finalize entries; enrollment; controllers' decisions; changes of secrets, by the
+//! names of their fields and never a value (`secrets.rs`); and who is signed in at the gateways
+//! (`signin.rs`).
 //!
 //! A write takes the request's bearer token, never an actor: the token is checked against the
 //! server's credentials, the one `Auth` admission enrols and makes its reads with
@@ -34,6 +35,7 @@ mod registry;
 mod release;
 mod secrets;
 mod shapes;
+mod signin;
 mod volumes;
 
 pub use decide::{Decision, DecisionRow, Refused};
@@ -41,9 +43,9 @@ pub use files::content_bytes;
 pub use gateway::{Members, gateway_of, tenants_of};
 pub use hands::Hand;
 // A crate that holds a controller may not name the crate that has it.
-pub use ng_authz::{ended, rev_text};
+pub use ng_authz::{ended, rev_text, time, time_ms};
 pub use release::actor_name;
-pub use secrets::{Field, Made, Make, Own, SIGN_IN_KEY, Sealer, Sealing, SecretAsk, Vault, own_secret, time, time_ms};
+pub use secrets::{Field, Made, Make, Own, SIGN_IN_KEY, Sealer, Sealing, SecretAsk, Vault, own_secret};
 use enrol::tombstone;
 use eval::{Changeset, Evaluation, Ids, Who};
 use ledger::{Ledger, Seen, always_admitted, budget_field, spent};
@@ -154,11 +156,21 @@ struct Enrolled {
     said: Vec<String>,
 }
 
-/// A code that a gateway's sign-in page shows, to be let in. It lets a browser in until it is used,
-/// so no log is to have it: this has no `Debug`.
-pub struct SignInAsk {
-    pub code: String,
-    pub request_id: String,
+/// What a turn is asked, beside what is in its input.
+#[derive(Clone, Copy)]
+enum Asks<'a> {
+    Changeset,
+    Secret(&'a SecretAsk<'a>),
+    SignIn(&'a signin::Ask),
+}
+
+impl<'a> Asks<'a> {
+    fn secret(self) -> Option<&'a SecretAsk<'a>> {
+        match self {
+            Asks::Secret(ask) => Some(ask),
+            Asks::Changeset | Asks::SignIn(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -599,18 +611,26 @@ impl Admission {
     async fn write(&self, mode: Mode, token: &str, body: &[u8]) -> Reply {
         let Some(who) = self.inner.auth.check(token) else { return unknown_token() };
         match serde_json::from_slice(body) {
-            Ok(input) => self.turn(mode, &who, input, None).await,
+            Ok(input) => self.turn(mode, &who, input, Asks::Changeset).await,
             Err(e) => bad(&format!("the request body: {e}")),
         }
     }
 
     /// Lets in the browser that shows a code, as the person whose token this is; or, for a plan, says
-    /// what that would do. Declared, not built (P0525).
-    pub async fn admit_sign_in(&self, token: &str, _ask: &SignInAsk, _plan: bool) -> Reply {
-        if self.inner.auth.check(token).is_none() {
-            return unknown_token();
-        }
-        refusal(501, "P0525", "a sign-in by a code is declared, not built")
+    /// what that would do.
+    pub async fn admit_sign_in(&self, token: &str, code: String, request_id: Id, plan: bool) -> Reply {
+        self.sign_in(if plan { Mode::Plan } else { Mode::Apply }, token, &signin::Ask::Admit(code), request_id).await
+    }
+
+    /// Ends one of the sign-ins of the person whose token this is.
+    pub async fn end_sign_in(&self, token: &str, id: Id, request_id: Id) -> Reply {
+        self.sign_in(Mode::Apply, token, &signin::Ask::End(id), request_id).await
+    }
+
+    async fn sign_in(&self, mode: Mode, token: &str, ask: &signin::Ask, request_id: Id) -> Reply {
+        let Some(who) = self.inner.auth.check(token) else { return unknown_token() };
+        let input = Input { tenant: "root".into(), request_id: Some(id_text(request_id)), changeset: None, approval: None, for_person: None, removes: None };
+        self.turn(mode, &who, input, Asks::SignIn(ask)).await
     }
 
     /// Removes a node, whether it has joined or not: its object, the record of its session with its
@@ -620,7 +640,7 @@ impl Admission {
         let Some(who) = self.inner.auth.check(token) else { return unknown_token() };
         let changeset = json!({"changes": [{"op": "delete", "kind": nodes::KIND, "name": name}]});
         let input = Input { tenant: "root".to_owned(), request_id: Some(request_id), changeset: Some(changeset), approval: None, for_person: None, removes: Some(name.to_owned()) };
-        self.turn(if plan { Mode::Plan } else { Mode::Apply }, &who, input, None).await
+        self.turn(if plan { Mode::Plan } else { Mode::Apply }, &who, input, Asks::Changeset).await
     }
 
     /// Makes a version of a secret and moves what reads it, moves it alone, or destroys a version;
@@ -632,10 +652,10 @@ impl Admission {
             return fault("no values are kept here");
         }
         let input = Input { tenant: ask.tenant.clone(), request_id: Some(ask.request_id.clone()), changeset: None, approval: None, for_person: None, removes: None };
-        self.turn(if plan { Mode::Plan } else { Mode::Apply }, &who, input, Some(ask)).await
+        self.turn(if plan { Mode::Plan } else { Mode::Apply }, &who, input, Asks::Secret(ask)).await
     }
 
-    async fn turn(&self, mode: Mode, who: &Actor, input: Input, secret: Option<&SecretAsk<'_>>) -> Reply {
+    async fn turn(&self, mode: Mode, who: &Actor, input: Input, asks: Asks<'_>) -> Reply {
         if input.tenant.split('/').count() > MAX_TENANT_DEPTH + 1 {
             return bad(&format!("the tenant's path has more than {MAX_TENANT_DEPTH} names below the root"));
         }
@@ -649,7 +669,7 @@ impl Admission {
         let mut unwritten = None;
         for _ in 0..TRIES {
             let step = self.evaluate(|r, (ms, run)| {
-                let at = Turn { mode, given: &given, input: &input, secret, vault, unwritten: unwritten.as_ref(), actor: &who, auth: &self.inner.auth, seed: &self.inner.seed, ms, run, requests: &self.inner.requests };
+                let at = Turn { mode, given: &given, input: &input, asks, vault, unwritten: unwritten.as_ref(), actor: &who, auth: &self.inner.auth, seed: &self.inner.seed, ms, run, requests: &self.inner.requests };
                 evaluate_turn(&at, r, &self.inner.ledger)
             });
             let step = match step.await {
@@ -663,7 +683,7 @@ impl Admission {
                 Step::Commit { proposal, reply, values } => (proposal, reply, values),
             };
             // Before the entry: a kill between the two leaves a value that no entry names.
-            if let (Some(made), Some(ask)) = (&values.made, secret)
+            if let (Some(made), Some(ask)) = (&values.made, asks.secret())
                 && let Err(e) = ask.sealer.seal(made).await
             {
                 // Whoever may write the secret reads the answer, and this may name a folder of the
@@ -741,7 +761,7 @@ struct Turn<'t> {
     /// Its turn in the queue, which it tells of the tenant it finds.
     given: &'t ng_authz::Turn,
     input: &'t Input,
-    secret: Option<&'t SecretAsk<'t>>,
+    asks: Asks<'t>,
     vault: &'t dyn Vault,
     /// What it sealed at its last try, whose entry was not written.
     unwritten: Option<&'t Made>,
@@ -800,7 +820,11 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
     // The write test first, before the tenant is looked up: a tenant outside the token's line
     // is refused the same whether it exists or not.
     let sight = Sight::of(&c, t.actor)?;
-    if let Err(reply) = sight.may_write(&input.tenant) {
+    let may = match t.asks {
+        Asks::SignIn(_) => sight.may_sign_in(t.actor),
+        Asks::Changeset | Asks::Secret(_) => sight.may_write(&input.tenant),
+    };
+    if let Err(reply) = may {
         return Ok(Step::Answer(reply));
     }
     let tenant = match hidden_err(c.tenant_id(&input.tenant))? {
@@ -828,7 +852,11 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
         && let Some(rid) = &input.request_id
     {
         let Some(id) = parse_id(rid) else { return Ok(Step::Answer(bad(&format!("request_id {rid:?} is not an identity")))) };
-        let want = t.secret.map_or_else(|| content(mode, input), |ask| Hash(ask.content));
+        let want = match t.asks {
+            Asks::Changeset => content(mode, input),
+            Asks::Secret(ask) => Hash(ask.content),
+            Asks::SignIn(ask) => ask.content(),
+        };
         if let Some(row) = t.requests.find(r, actor, id)? {
             if row.content != want {
                 return Ok(Step::Answer(one_refusal("P0701", "", format!("the request ID {rid} was used for another request"))));
@@ -842,12 +870,38 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
         }
         request = Some((id, want));
     }
+    let with_request = |reply: &Json| request.map(|(id, content)| Request { actor, id, content, reply: reply.to_string().into_bytes() });
+    // The root has no write budget, so nothing is charged for either.
+    if let Asks::SignIn(ask) = t.asks {
+        let mut ids = Fresh { ms: t.ms };
+        let mut next = match signin::next(&c, t.auth, t.actor, ask, t.ms, &mut ids)? {
+            Ok(next) => next,
+            Err(refused) => return Ok(Step::Answer(refused)),
+        };
+        if mode == Mode::Plan {
+            if let Json::Object(m) = &mut next.reply {
+                m.remove("id");
+            }
+            return Ok(Step::Answer((200, next.reply)));
+        }
+        let proposal = Proposal {
+            base: Some(point.change),
+            generation: Gen(1),
+            tenant,
+            actor: writer,
+            body: Body::Decision { id: ids.fresh(), target: None, reason: next.reason.into(), read_at: point.index, reads: Vec::new(), declared: 0 },
+            request: with_request(&next.reply),
+            rows: vec![next.row],
+            refs: next.refs,
+        };
+        return Ok(Step::Commit { proposal: Box::new(proposal), reply: next.reply, values: secrets::After::default() });
+    }
 
     // An approval stands for its changeset: evaluated again now, it must make the same diff. One
     // made for a named person is applied by that person only, and each is applied once: the entry
     // that applies it retires it.
     let mut approved = None;
-    let planned = t.secret.map(|ask| secrets::plan(&c, t.vault, tenant, ask, t.actor, t.ms, t.unwritten)).transpose()?;
+    let planned = t.asks.secret().map(|ask| secrets::plan(&c, t.vault, tenant, ask, t.actor, t.ms, t.unwritten)).transpose()?;
     let cs_json = match (&input.approval, &input.changeset, mode, &planned) {
         (_, _, _, Some(p)) => p.changeset.clone(),
         (Some(a), None, Mode::Apply, None) => {
@@ -963,9 +1017,6 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
     }
     drop(ledger);
 
-    let with_request = |reply: &Json| {
-        request.map(|(id, content)| Request { actor, id, content, reply: reply.to_string().into_bytes() })
-    };
     match mode {
         Mode::Approve => {
             let apk = c.kind_row(c.root, "approval")?.ok_or("there is no approval kind")?;

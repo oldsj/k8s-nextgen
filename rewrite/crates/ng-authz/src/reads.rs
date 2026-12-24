@@ -22,7 +22,7 @@ use crate::erase::{Opener, boxed};
 use crate::creds::Auth;
 use crate::fair::{Place, Queue, Turn};
 use crate::proof::{Actor, ReadProof, Reach, Sight, Target, covers, is_secret_kind, reach, text_field};
-use crate::{Reply, fault, hidden, id_text, parse_id, refusal};
+use crate::{Reply, fault, hidden, id_text, parse_id, refusal, time_ms};
 use ng_kinds::{KindDef, Value, decode, display};
 use ng_model::{Body, Changes, FieldId, Id, Index, Page, Paged, Row, State, Verdict};
 use ng_storeapi::{ReadError, Reader, Store, StoreError};
@@ -106,12 +106,16 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// Whether an entry is a person's write: a changeset or an approval, which is a decision no
-/// controller's declaration stands behind.
-fn written(body: &Body) -> bool {
+/// The reasons of the entries by which a person signs in a browser and ends that.
+pub const SIGNS_IN: &str = "sign-in";
+pub const ENDS_SIGN_IN: &str = "sign-in ended";
+
+/// Whether an entry is a person's write, which their tenant is charged for: a changeset, or an
+/// approval or a sign-in, which are decisions that no controller's declaration stands behind.
+pub fn written(body: &Body) -> bool {
     match body {
         Body::Changeset { .. } => true,
-        Body::Decision { reason, declared, .. } => reason == "approval" && *declared == 0,
+        Body::Decision { reason, declared, .. } => ["approval", SIGNS_IN, ENDS_SIGN_IN].contains(&reason.as_str()) && *declared == 0,
         Body::Bootstrap { .. } | Body::Finalize { .. } => false,
     }
 }
@@ -150,6 +154,7 @@ pub enum Read {
     Usage,
     Files,
     Secrets,
+    SignIns,
 }
 
 /// What a person asks the controllers about, as a route names it.
@@ -366,6 +371,7 @@ impl Reads {
                 Read::Usage => reads.usage(&p, &mut out),
                 Read::Files => reads.files(&p, &mut out),
                 Read::Secrets => reads.secrets(&p, &mut out),
+                Read::SignIns => reads.sign_ins(&p, &mut out),
             };
             // The store's connection is given back before the last of the answer is waited for.
             drop(p);
@@ -804,7 +810,7 @@ impl Reads {
                     old.as_ref().map(|o| Catalog::values(&def, o).into_iter().map(|(id, _, v)| (id, v)).collect()).unwrap_or_default();
                 let mut fields = Vec::new();
                 for (fid, name, val) in Catalog::values(&def, &new) {
-                    let Some(ty) = def.by_id(fid).map(|f| &f.ty) else { continue };
+                    let Some(ty) = def.by_id(fid).filter(|f| !c.is_unread(&krow, &f.name)).map(|f| &f.ty) else { continue };
                     match olds.get(&fid) {
                         Some(o) if *o == val => {}
                         Some(o) => fields.push(json!({"id": fid.0, "name": name, "old": display(ty, o), "new": display(ty, &val)})),
@@ -859,6 +865,27 @@ impl Reads {
                     }
                 };
                 out.item(&json!({"tenant": c.tenant_path(tid)?, "id": id_text(tid), "state": "live", "shares": shares}))?;
+            }
+            out.close("}")
+        })
+    }
+
+    /// Who is signed in, for whoever reads the root.
+    fn sign_ins(&self, p: &ReadProof<'_>, out: &mut Out) -> Result<(), Fail> {
+        within(p, |c, _v| {
+            if tenant_of(p)? != c.root {
+                return Err(Fail::Hidden);
+            }
+            let k = c.kind_row(c.root, "sign_in")?.ok_or(Fail::Hidden)?;
+            out.list(&format!("{{\"index\":{},\"sign_ins\":", json!(ix(c.r.point().index))));
+            for row in each(|pg| c.r.list(c.root, k.id, pg)) {
+                let row = row?;
+                if row.state != State::Live {
+                    continue;
+                }
+                let text = |field| text_field(c, &k, &row, field).map(Option::unwrap_or_default);
+                let at = |field| text(field).map(|t| time_ms(&t).unwrap_or(0));
+                out.item(&json!({"id": id_text(row.id), "person": text("person")?, "made": at("made")?, "ends": at("ends")?}))?;
             }
             out.close("}")
         })

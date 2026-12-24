@@ -44,6 +44,17 @@ pub struct Raw(pub Vec<u8>);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Hash(pub [u8; 32]);
 
+/// The code by which a person lets a browser in (ADR 0025), which a gateway makes and admission is
+/// given: 8 letters of these 31, 39.6 bits. No 0, O, 1, I or L to misread.
+pub const CODE_LETTERS: &[u8; 31] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+pub const CODE_LEN: usize = 8;
+
+/// A code as a person types it: in either case, with spaces or hyphens between its letters.
+pub fn typed_code(typed: &str) -> Option<String> {
+    let code: String = typed.chars().filter(|c| !matches!(c, ' ' | '-')).take(CODE_LEN + 1).map(|c| c.to_ascii_uppercase()).collect();
+    (code.len() == CODE_LEN && code.bytes().all(|b| CODE_LETTERS.contains(&b))).then_some(code)
+}
+
 /// Lowercase hex, two digits a byte.
 fn to_hex(b: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";

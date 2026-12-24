@@ -249,7 +249,12 @@ def the_cluster(ann, node):
     check("a plan removes nothing", "opal" in ann.run("node list"))
     ann.run("node remove opal")
     check("a removed node is in no list", "opal" not in ann.run("node list"))
-    for line in ("sign-in list", "sign-in end 00000000-0000-4000-8000-000000000001", "sign-in admit ABCD-EFGH --yes", "authority", "authority root", "domain check home", "identity-provider check home"):
+    let_in = ann.json("sign-in admit ABCD-EFGH --yes")["id"]
+    check("who is signed in is listed", [s["id"] for s in ann.json("sign-in list")["sign_ins"]] == [let_in])
+    ann.run("sign-in list")
+    ann.run(f"sign-in end {let_in}")
+    check("  until it is ended", not ann.json("sign-in list")["sign_ins"])
+    for line in ("authority", "authority root", "domain check home", "identity-provider check home"):
         code, out, err = ann.ask(*shlex.split(line))
         check(f"nextgen {line} is answered, or said not to be built", code in (0, 1, 2, 5) and (code != 1 or NOT_BUILT in err or "H01" in err or "no domain" in err), (code, out, err))
     for line in ("install", "join", "remove"):

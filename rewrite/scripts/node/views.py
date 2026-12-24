@@ -772,10 +772,10 @@ def learns(ngd, root, nodes, a, b):
             rests()
             check(f"{who}: {method} {where}: its own has nothing of another", not (m := found(head + text, ())), (m, text[:3000]))
             answered[where] = answered.get(where, 0) + (status == 200)
-    # A route that answered none of them was not tried. One is declared and not built.
+    # A route that answered none of them was not tried.
     reads = {w for m, w in routes if m == "GET"} - {"/v1/status", "/v1/controllers", "/v1/what-if", "/v1/sign-ins"}
     check("each read was answered of its own", all(answered[w] for w in reads), answered)
-    check("the root's own are for the root", not any(answered[w] for w in ("/v1/status", "/v1/controllers", "/v1/what-if")), answered)
+    check("the root's own are for the root", not any(answered[w] for w in ("/v1/status", "/v1/controllers", "/v1/what-if", "/v1/sign-ins")), answered)
     check("a plan and an apply were answered", all(answered[w] for w in ("/v1/plan", "/v1/apply", "/v1/secret/plan", "/v1/secret/apply")), answered)
     printed = of_its_secret(ngd, root, people, b, index, one, twice)
     of_its_volumes(root, people, b, second, one)

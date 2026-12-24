@@ -57,10 +57,14 @@ class Ngd:
         self.token = self.person("ann")
         self.start()
 
-    def person(self, name, expires="never"):
+    def person(self, name, expires="never", role="admin", tenant="root"):
         """A token of a new line of the credential file, which ngd is not told of."""
-        made = subprocess.run([f"{BIN}/ngd", "token", "add", path("tokens"), name, "admin", "root", expires], capture_output=True, text=True, check=True)
+        made = subprocess.run([f"{BIN}/ngd", "token", "add", path("tokens"), name, role, tenant, expires], capture_output=True, text=True, check=True)
         return made.stdout.split()[-1]
+
+    def forget(self, token):
+        """Takes its line out again, and tells ngd nothing."""
+        subprocess.run([f"{BIN}/ngd", "token", "remove", path("tokens"), token], check=True)
 
     def start(self):
         log = open(path("ngd.log"), "a")
@@ -75,11 +79,11 @@ class Ngd:
         self.process.wait()
         self.start()
 
-    def asked(self, method, where, body=None):
-        return subprocess.run([f"{BIN}/ng-fakenode", "call", SERVER, self.pin, self.token, method, where], input=json.dumps(body or {}), capture_output=True, text=True)
+    def asked(self, method, where, body=None, token=None):
+        return subprocess.run([f"{BIN}/ng-fakenode", "call", SERVER, self.pin, token or self.token, method, where], input=json.dumps(body or {}), capture_output=True, text=True)
 
-    def call(self, method, where, body=None):
-        done = self.asked(method, where, body)
+    def call(self, method, where, body=None, token=None):
+        done = self.asked(method, where, body, token)
         check(f"{method} {where}", done.returncode == 0, done.stdout + done.stderr)
         return json.loads(done.stdout)
 
@@ -168,9 +172,9 @@ class Node:
         self.process.stdin.write(json.dumps(message, separators=(",", ":")) + "\n")
         self.process.stdin.flush()
 
-    def report(self, executions=(), applied=None, session=None):
+    def report(self, executions=(), applied=None, session=None, signed_out=()):
         self.seq += 1
-        self.send({"Report": {"session": session or self.session, "seq": self.seq, "applied": applied, "executions": list(executions), "volumes": [], "gateways": [], "signed_out": [], "facts": None}})
+        self.send({"Report": {"session": session or self.session, "seq": self.seq, "applied": applied, "executions": list(executions), "volumes": [], "gateways": [], "signed_out": list(signed_out), "facts": None}})
 
     def set(self):
         """A whole set or a change: its version, its instances. The other items are in `others`."""

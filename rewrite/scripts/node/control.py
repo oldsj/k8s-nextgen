@@ -96,7 +96,7 @@ def ends(ngd):
     soon("the end of a line is written", lambda: written() != before)
     time.sleep(1.5)
     before = written()
-    subprocess.run([f"{BIN}/ngd", "token", "remove", path("tokens"), carol], check=True)
+    ngd.forget(carol)
     soon("the end of a person is written", lambda: written() != before)
     time.sleep(1.5)
     before = written()

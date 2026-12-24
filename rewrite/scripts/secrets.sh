@@ -76,8 +76,8 @@ class Cluster(Ngd):
         self.process.send_signal(how)
         return self.process.wait()
 
-    def asked(self, method, where, body=None):
-        done = super().asked(method, where, body)
+    def asked(self, method, where, body=None, token=None):
+        done = super().asked(method, where, body, token)
         ANSWERS.append(f"{method} {where}\n{done.stdout}{done.stderr}")
         return done
 

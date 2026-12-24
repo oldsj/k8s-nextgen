@@ -1,9 +1,10 @@
 //! The controller of sign-in: the key that gateways sign their cookies with, what a gateway's node
-//! says of it, and the routes that wait for a node that signs people in (ADR 0025).
+//! says of it, the routes that wait for a node that signs people in, and the end of who signed out
+//! or whose time is over (ADR 0025).
 
 use crate::cluster::SYSTEM;
 use crate::own::{Own, Told, read};
-use ng_control::{Answer, Clock, Controller, Decision, Make, Now, SIGN_IN_KEY, Until, View};
+use ng_control::{Answer, Clock, Controller, Decision, DecisionRow, Make, Now, SIGN_IN_KEY, Until, View, time_ms};
 use ng_decide::certificates::{KeyNow, key};
 use ng_nodeproto::v1::{Delivers, GatewayPhase, Reason};
 use serde_json::json;
@@ -24,6 +25,7 @@ impl Controller for SignIn {
         match v.object().kind.as_str() {
             "gateway" => gateway(v, now),
             "route" => route(v),
+            "sign_in" => signed_in(v, now),
             _ => Answer::Nothing { why: "nothing is done for it".into() },
         }
     }
@@ -68,6 +70,25 @@ fn gateway(v: &View<'_>, now: Now) -> Answer {
         KeyNow::Rest { until } => Answer::Wait { until: vec![Until::Time { at: until, clock: Clock::Wall }], why: "the key of the cookies was lost twice just now, and another is made then".into() },
         KeyNow::There { until, .. } => Answer::Wait { until: vec![Until::Time { at: until, clock: Clock::Running }], why: "the key of the cookies is there, and is looked for again".into() },
     }
+}
+
+/// It ends at its time, or once a gateway says that its person signed out there. The gateways end it
+/// at its time by themselves; the set takes one that was signed out from the others.
+fn signed_in(v: &View<'_>, now: Now) -> Answer {
+    let s = v.object();
+    if !s.live() {
+        return Answer::Nothing { why: "it has ended".into() };
+    }
+    // One whose end cannot be read is over.
+    let ends = time_ms(s.text("ends")).unwrap_or(0);
+    let reason = if v.signed_out() {
+        "its person signed out at a gateway"
+    } else if ends <= now.wall {
+        "its time is over"
+    } else {
+        return Answer::Wait { until: vec![Until::Time { at: ends, clock: Clock::Wall }], why: "it lasts until its end, or until its person signs out".into() };
+    };
+    Answer::Write(Decision { reason: reason.into(), reads: vec![read(s)], rows: vec![DecisionRow::End { id: s.id, prev: s.rev }], own: Vec::new() })
 }
 
 /// A route that signs people in is not sent to a node that would serve it to anyone (R0212).

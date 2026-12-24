@@ -22,8 +22,8 @@
 #   5. a taken gVisor process: false sources, what passes without a connection, false neighbors, and
 #      connections without end, also of a tenant of 16 executions, to many destinations and to one; the
 #      socket that a taken resolver has;
-#   6. the resolver killed, and the agent, in every tool that it changes the machine with; the resolver and
-#      the gateway's program killed in turn, under requests; another name server on the resolver's port;
+#   6. the resolver killed, and the agent, in every tool that it changes the machine with; the relay,
+#      the resolver and the gateway killed in turn, under requests; another name server on the resolver's port;
 #   7. rules that fail to load;
 #   8. a connection opened while our rules were gone; another program's rules that drop what is
 #      forwarded; an answer that has run out;

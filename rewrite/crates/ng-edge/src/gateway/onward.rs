@@ -6,8 +6,9 @@
 //! sent once and never again.
 
 use super::head::MAX_BODY;
-use super::limits::{KEPT, KEPT_EACH, locked};
+use super::limits::{KEPT, KEPT_EACH};
 use super::state::Page;
+use crate::common::{keep, locked};
 use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
 use hyper::client::conn::http1::{Builder, SendRequest};
 use hyper::{Method, Request, Response, StatusCode, http::request::Parts};
@@ -139,16 +140,6 @@ impl Body for Up {
 pub fn tune(socket: &TcpStream) -> std::io::Result<()> {
     keep(socket)?;
     sockopt::set_tcp_user_timeout(socket, 60_000)?;
-    Ok(())
-}
-
-/// Nagle's wait off, and an end found when the other side is gone without a word.
-pub fn keep(socket: &TcpStream) -> std::io::Result<()> {
-    socket.set_nodelay(true)?;
-    sockopt::set_socket_keepalive(socket, true)?;
-    sockopt::set_tcp_keepidle(socket, Duration::from_secs(60))?;
-    sockopt::set_tcp_keepintvl(socket, Duration::from_secs(15))?;
-    sockopt::set_tcp_keepcnt(socket, 4)?;
     Ok(())
 }
 

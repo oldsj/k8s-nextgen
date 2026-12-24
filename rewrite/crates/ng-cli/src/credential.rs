@@ -5,6 +5,7 @@
 use crate::fail::Fail;
 use ng_apitypes::Credential;
 use ng_crypto::{Pin, Pins};
+use std::borrow::Cow;
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::os::unix::fs::PermissionsExt;
@@ -50,6 +51,18 @@ pub fn path() -> Result<PathBuf, Fail> {
         )),
         Some(_) | None => Ok(left.to_owned()),
     }
+}
+
+/// A text whose next command runs as it stands: with `sudo` where the credential in use is the one
+/// that an install left, which root alone reads.
+pub fn as_typed(text: &str) -> Cow<'_, str> {
+    let bare = ["next: ", "to end it: "].map(|head| format!("{head}nextgen "));
+    let of_root = || path().is_ok_and(|p| p == Path::new(ng_install::CREDENTIAL));
+    if !bare.iter().any(|b| text.contains(b)) || !of_root() {
+        return Cow::Borrowed(text);
+    }
+    let with = |text: String, b: &String| text.replace(b, &b.replace("nextgen", "sudo nextgen"));
+    Cow::Owned(bare.iter().fold(text.to_owned(), with))
 }
 
 pub fn load() -> Result<Trusted, Fail> {

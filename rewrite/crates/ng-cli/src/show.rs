@@ -119,6 +119,14 @@ pub fn changes(out: &Out, units: &Units, objects: &[Changed]) {
         out.line(printable(&format!("{mark} {} {}{note}", o.kind, o.name)));
         let value = |field: &str, v| units.value(&o.kind, field, v);
         for f in &o.fields {
+            if (o.kind.as_str(), f.name.as_str()) == ("secret", "versions") {
+                let old = f.old.as_ref().and_then(Json::as_array);
+                let is_new = |v: &&Json| old.is_none_or(|old| !old.contains(v));
+                for v in f.new.as_array().into_iter().flatten().filter(is_new) {
+                    out.line(printable(&format!("    {}", version(v))));
+                }
+                continue;
+            }
             let default = match f.default {
                 Some(true) => "  (default)",
                 Some(false) => "  (was the default, now yours)",
@@ -141,13 +149,38 @@ pub fn changes(out: &Out, units: &Units, objects: &[Changed]) {
     }
 }
 
+/// One of a secret's versions, as its object has it. One that is only planned has no time yet.
+pub fn version(v: &Json) -> String {
+    let text = |name: &str| v[name].as_str().unwrap_or_default();
+    let some = |before: &str, name: &str| match text(name) {
+        "" => String::new(),
+        text => format!("{before}{text}"),
+    };
+    let mut line = format!(
+        "version {}: {}{}{}{}, fields {}",
+        v["n"],
+        text("how"),
+        some(" by ", "by"),
+        some(" by agent ", "agent"),
+        some(" at ", "at"),
+        text("fields").replace(',', ", ")
+    );
+    if !text("destroyed_at").is_empty() {
+        line += &format!(
+            "; destroyed at {}{}",
+            text("destroyed_at"),
+            some(" by ", "destroyed_by")
+        );
+    }
+    line
+}
+
 /// What the control plane warns of, and does all the same.
 pub fn warnings(out: &Out, all: &[Rejection]) {
     for w in all {
+        // Its first line begins with the code and the object.
         let mut message = w.message.lines().map(printable);
-        let first = message.next().unwrap_or_default();
-        let of = printable(&format!("[{}] {} {}", w.code, w.kind, w.object));
-        out.line(format!("warning{of}: {first}"));
+        out.line(message.next().unwrap_or_default());
         message.for_each(|line| out.line(format!("  {line}")));
     }
 }

@@ -4,7 +4,9 @@
 //!
 //! It is refused while an agent has the state's lock, since that one would start again what is ended.
 //! Nothing of the state changes but how each execution ended: the next agent tells that, and starts
-//! again what its set asks for.
+//! again what its set asks for. What this ended is told as lost with its machine, whatever its own
+//! status was, since that says nothing against the application. What had ended before keeps its own
+//! end.
 
 use crate::identity::{self, Network};
 use ng_nodeproto::v1::{Fault, Reason};
@@ -62,7 +64,7 @@ pub fn drain(dirs: &Dirs, kept: Option<String>, lock: &File) -> Result<(), Strin
 /// Asks it to end, by the signal of its image; ends it once its time is over; and takes its end.
 fn end(f: &Found, dirs: &Dirs) -> Result<(), Fault> {
     let until = Instant::now() + Duration::from_millis(f.asked.stop_grace_ms.into());
-    let mut asked = false;
+    let (mut asked, mut noted) = (false, None);
     loop {
         match ng_sandbox::ended(f.id, dirs) {
             Ok(None) => {}
@@ -71,12 +73,14 @@ fn end(f: &Found, dirs: &Dirs) -> Result<(), Fault> {
                     let id: String = f.asked.id.0.iter().map(|b| format!("{b:02x}")).collect();
                     eprintln!("ng-agent: instance {id}: generation {} ended: {:?}, asked with signal {}", f.asked.generation, end.exit, f.stop_signal);
                 }
-                return Ok(());
+                return noted.unwrap_or(Ok(()));
             }
             // It never started, and nothing of it is left.
             Err(Fault { reason: Reason::Tool { .. }, .. }) => return ng_sandbox::discard(f.id, dirs),
             Err(e) => return Err(e),
         }
+        // With no note it is ended all the same, and its end is told as its own.
+        noted.get_or_insert_with(|| ng_sandbox::note_drained(f.id, dirs));
         if until <= Instant::now() {
             ng_sandbox::kill(f.id, dirs)?;
         } else if !asked {

@@ -72,6 +72,7 @@ fn told(said: &Said, instance: &Seen) -> Told {
             Ended::Signal(s) => Exit::Signal(s),
             Ended::Lost => Exit::Lost,
         }),
+        ran_ms: new.last().map_or(0, |e| i64::try_from(e.ran_ms).unwrap_or(i64::MAX)),
         ends: i64::try_from(new.len()).unwrap_or(i64::MAX),
         runs: current(said, instance).next().is_some(),
     }

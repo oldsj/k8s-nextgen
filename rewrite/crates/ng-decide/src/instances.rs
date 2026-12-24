@@ -16,7 +16,7 @@
 //! since the data is on that machine and nothing gives it up by itself.
 
 use crate::copies::{Fact, runs};
-use crate::times::Times;
+use crate::times::{Times, said};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -197,6 +197,8 @@ pub struct Seen {
     pub ready_since: Option<i64>,
     /// How the current generation ended last, when the store does not have it yet.
     pub end: Option<Exit>,
+    /// How long it had run then.
+    pub ran_ms: i64,
     /// How often it ended that the store does not have: more than once where the node was cut off,
     /// and started again by itself what had ended.
     pub ends: i64,
@@ -208,7 +210,8 @@ pub struct Seen {
 pub enum Exit {
     Code(u8),
     Signal(u8),
-    /// Its supervisor was lost with the status, as when the machine goes down.
+    /// It went with its machine: its node ended it for a shutdown, or its supervisor was lost with
+    /// the status, and then nobody knows how long it had run, which is told as 0.
     Lost,
 }
 
@@ -348,7 +351,7 @@ pub fn decide(v: &View, running: i64, times: &Times) -> Answer {
             Some(at) if at <= running => {
                 Answer::Do(Act::Reset, format!("{}: generation {g} has been ready long enough to forget {} failures", v.name, i.failures))
             }
-            Some(at) => Answer::Wait(vec![Until::Time(at)], format!("{}: its failures are forgotten once it has been ready for {} ms", v.name, times.reset_after)),
+            Some(at) => Answer::Wait(vec![Until::Time(at)], format!("{}: its failures are forgotten once it has been ready for {}", v.name, said(times.reset_after))),
             None => Answer::Nothing(format!("{}: generation {g} is not ready, after {} failures in a row", v.name, i.failures)),
         },
         Phase::Backoff if seen.runs => {
@@ -452,19 +455,24 @@ fn place(v: &View, need: Need) -> Place<'_> {
     Place::Later([Until::Room(need)].into_iter().chain(nodes).collect(), why)
 }
 
-/// What the end of a placed generation comes to: a job that is done, or a failure and its wait. A
-/// first failure that is a loss waits for nothing, since it says nothing against the application.
+/// What the end of a placed generation comes to: a job that is done, or a failure and its wait.
+///
+/// A loss says nothing against the application. So one that had run for a while is no failure and
+/// waits for nothing, however often its machine is restarted. Of any other, which may be lost at each
+/// start by what it does itself, the first in a row waits for nothing.
 fn ended(v: &View, i: &Instance, seen: &Seen, end: Exit, running: i64, times: &Times) -> Answer {
     let g = i.generation;
-    let failures = i.failures.saturating_add(seen.ends.max(1));
+    let no_failure = end == Exit::Lost && seen.ran_ms >= times.settle;
+    let failures = i.failures.saturating_add(seen.ends.max(1) - i64::from(no_failure));
     if seen.runs {
         return Answer::Do(Act::Runs { failures }, format!("{}: generation {g} ended {}, and {} runs it again by itself", v.name, how(end), i.node.name));
     }
     if i.job && end == Exit::Code(0) {
         return Answer::Do(Act::Done, format!("{}: generation {g} did its work", v.name));
     }
-    let wait_ms = if failures == 1 && end == Exit::Lost { 0 } else { spread(backoff(failures, times), &i.id) };
-    let why = format!("{}: generation {g} ended {}; {failures} in a row, the next in {wait_ms} ms", v.name, how(end));
+    let wait_ms = if no_failure || failures == 1 && end == Exit::Lost { 0 } else { spread(backoff(failures, times), &i.id) };
+    let count = if no_failure { "which is no failure".into() } else { format!("{failures} in a row") };
+    let why = format!("{}: generation {g} ended {}; {count}, the next in {}", v.name, how(end), said(wait_ms));
     Answer::Do(Act::Backoff { failures, wait_ms, due_ms: running.saturating_add(wait_ms) }, why)
 }
 

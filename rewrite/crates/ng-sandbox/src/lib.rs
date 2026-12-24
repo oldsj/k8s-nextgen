@@ -263,6 +263,8 @@ pub struct Started {
 #[derive(Clone, Debug)]
 pub struct EndRecord {
     pub exit: Exit,
+    /// It ended after [`note_drained`]: the machine was going down, and not the application.
+    pub drained: bool,
     /// By the node's clock, in milliseconds since 1970, UTC.
     pub ended_at_ms: i64,
     pub ran: Duration,
@@ -620,6 +622,20 @@ pub fn note_not_kept(id: ExecId, count: u32, d: &Dirs) -> Result<(), Fault> {
 /// stopped for that. An agent that starts with no control plane then does not start it again.
 pub fn note_let_go(id: ExecId, d: &Dirs) -> Result<(), Fault> {
     fs::write(Place::of(id, d).folder.join("let-go"), "").map_err(|e| failed("noting that it is not asked for", &e))
+}
+
+/// Notes that this execution is ended from now on for its machine's sake, before it is asked to end.
+/// It is on the disk when this returns: the agent that reads it starts after the machine has.
+pub fn note_drained(id: ExecId, d: &Dirs) -> Result<(), Fault> {
+    Place::of(id, d).note_drained().map_err(|e| failed("noting that it is drained", &e))
+}
+
+/// Takes that back, for one that outlived its drain: what it comes to is its own again.
+pub fn note_kept(id: ExecId, d: &Dirs) -> Result<(), Fault> {
+    match fs::remove_file(Place::of(id, d).folder.join("drained")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(failed("noting that it is not drained", &e)),
+        Ok(()) | Err(_) => Ok(()),
+    }
 }
 
 /// Deletes the record of an execution of this instance, once `ng_nodeproto::v1::record_may_go`

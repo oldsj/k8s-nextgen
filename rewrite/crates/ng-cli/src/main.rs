@@ -37,7 +37,7 @@ impl Out {
     /// A line for a person.
     pub fn line(&self, text: impl AsRef<str>) {
         if !self.json {
-            put(text.as_ref());
+            put(&credential::as_typed(text.as_ref()));
         }
     }
 
@@ -128,7 +128,7 @@ fn main() -> ExitCode {
                 out.part(&name, value);
             }
         } else {
-            eprintln!("{fail}");
+            eprintln!("{}", credential::as_typed(&fail.to_string()));
         }
         fail.code()
     });

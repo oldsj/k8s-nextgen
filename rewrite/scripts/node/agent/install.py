@@ -312,6 +312,14 @@ class Case:
         db.close()
         self.ok.is_so(f"{what}: {len(acked)} rows acknowledged, and each is there", acked and not acked - rows, sorted(acked - rows)[:5])
 
+    def undisturbed(self):
+        """A drain says nothing against what it ended."""
+        gone = next(i for n, i in self.objects("instance").items() if n.startswith("db/"))
+        now = next(p for n, p in self.objects("placement").items() if n.startswith("db/"))
+        self.ok.is_so("the end that the drain asked for is told as its machine's", (gone["last_end"] or {}).get("lost") == "true", gone)
+        self.ok.equal("the database was asked to run again at once", int(now["backoff_ms"] or 0), 0)
+        self.ok.equal("no problem is open", self.call("GET", "/v1/problems?tenant=root")["problems"], [])
+
     def load(self):
         first = max([int(l) for l in read(ACKED).split()] or [0])
         load = Load(self.address(), ACKED, first)
@@ -354,6 +362,7 @@ class Case:
         self.ok.equal("the volume holds a database that was shut down", self.control(), 1)
         run("systemctl", "start", UNITS[1], check=True)
         self.all_there("the next agent")
+        self.undisturbed()
         self.ok.equal("and it has armed the drain", run("systemctl", "is-active", UNITS[2]).stdout.strip(), "active")
 
     def removed(self):
@@ -461,6 +470,8 @@ class Case:
     def rebooted(self):
         print("A restart under load")
         self.all_there("nobody did anything, and the database is back")
+        print(f"        {float(read('/proc/uptime').split()[0]):.1f} s after the start of the machine, or sooner")
+        self.undisturbed()
         last = run("journalctl", "-b", "-1", "-u", UNITS[2], "-o", "cat", "--no-pager").stdout
         self.ended_whole("the database ended by its own signal", last)
         self.ok.is_so("and the drain ended well", "Deactivated successfully" in last, last)

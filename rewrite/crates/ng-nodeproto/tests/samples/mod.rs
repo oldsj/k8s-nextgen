@@ -309,14 +309,14 @@ pub fn items() -> Vec<Item> {
             host: "sign-in.example.com".parse().expect("a host"),
             certificate: Some(id(13)),
             keys: vec![SignInKey { version: 1, key: secret(&[8; 32]) }],
-            by: SignInBy::Code,
+            provider: None,
         }),
         Item::SignIn(SignIn {
             gateway: id(33),
             host: "sign-in.example.net".parse().expect("a host"),
             certificate: None,
             keys: Vec::new(),
-            by: SignInBy::Provider(Provider {
+            provider: Some(Provider {
                 id: id(32),
                 authorize: "https://id.example.com/authorize?tenant=1".parse().expect("a URL"),
                 client: "nextgen".into(),
@@ -327,11 +327,21 @@ pub fn items() -> Vec<Item> {
         }),
         Item::LiveSignIn(LiveSignIn {
             id: id(22),
-            person: id(21),
+            person: Some(id(21)),
             name: "someone".into(),
+            vouched: None,
+            groups: Vec::new(),
             ends_ms: 1_800_000_000_000,
-            code: secret(b"ABCD2345"),
-            code_ends_ms: 1_799_957_100_000,
+            code: Some(Admitted { code: secret(b"ABCD2345"), ends_ms: 1_799_957_100_000 }),
+        }),
+        Item::LiveSignIn(LiveSignIn {
+            id: id(34),
+            person: None,
+            name: "someone".into(),
+            vouched: Some(Vouched { issuer: "https://id.example.com".into(), subject: "248289761001".into() }),
+            groups: vec!["family".into()],
+            ends_ms: 1_800_000_000_000,
+            code: None,
         }),
         Item::Instance(asks_for_all(plain(27, page(), None, Lifecycle::Service))),
         call(29, "db", vec![Callee { instance: id(30), address: address(30) }]),
@@ -353,10 +363,7 @@ fn to_node() -> Vec<ToNode> {
         ToNode::Ping(17),
         ToNode::OutputWanted { ask: 1, exec: exec(10), from: OutputFrom::End, most },
         ToNode::OutputWanted { ask: 2, exec: exec(10), from: OutputFrom::Byte(4096), most },
-        ToNode::Exchanged {
-            ask: 1,
-            said: Exchanged::In(SignedIn { person: Some(id(21)), name: "someone".into(), groups: vec!["family".into()], ends_ms: 1_800_000_000_000 }),
-        },
+        ToNode::Exchanged { ask: 1, said: Exchanged::In(id(34)) },
         ToNode::Exchanged { ask: 2, said: Exchanged::No(Fault { reason: Reason::ProviderRefused, detail: None }) },
         ToNode::Refused(Refusal::Removed),
     ]);

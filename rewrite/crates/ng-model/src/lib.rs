@@ -8,8 +8,13 @@
 //! as lowercase hex strings and deserialise only from that form, by hand below. So do three byte
 //! strings that keep the type `Vec<u8>`: `Request.reply`, `Committed.reply` and `Page.after`,
 //! through the `with` modules below. The identities
-//! and indexes also derive `Copy`, `Hash` and `Ord`, and the enums with no data `Copy`.
+//! and indexes also derive `Copy`, `Hash` and `Ord`, and the enums with no data `Copy`. [`Zone`] is
+//! no part of that contract and is written nowhere.
 #![forbid(unsafe_code)]
+
+mod address;
+
+pub use address::{Zone, zone};
 
 use serde::de::{self, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};

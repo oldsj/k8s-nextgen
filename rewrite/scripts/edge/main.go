@@ -209,7 +209,7 @@ func newWorld() (*world, error) {
 		w.route("m.test", map[string]any{"Members": []string{person}}, "m.test", i1),
 		w.route("n.test", map[string]any{"Members": []string{another}}, "n.test", i1),
 		w.route("g.test", map[string]any{"Groups": []string{"family"}}, "g.test", i1),
-		with("SignIn", w.gw, signIn{Gateway: w.gw, Host: "in.test", Certificate: &inCert, By: "Code",
+		with("SignIn", w.gw, signIn{Gateway: w.gw, Host: "in.test", Certificate: &inCert,
 			Keys: []signInKey{{2, strings.Repeat("22", 32)}, {1, strings.Repeat("11", 32)}}}),
 	)
 	w.both(changes...)

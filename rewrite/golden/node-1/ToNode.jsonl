@@ -11,9 +11,10 @@
 {"Put":{"Route":{"id":"18181818181818181818181818181818","gateway":"08080808080808080808080808080808","host":"page.example.com","who":{"Groups":["family"]},"certificate":"0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d","port":8080,"backends":[{"instance":"0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b","address":"fd00:6e67:1::b"}]}}}
 {"Put":{"Route":{"id":"19191919191919191919191919191919","gateway":"08080808080808080808080808080808","host":"page.example.com","who":{"Members":["15151515151515151515151515151515"]},"certificate":"0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d","port":8080,"backends":[{"instance":"0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b","address":"fd00:6e67:1::b"}]}}}
 {"Put":{"Certificate":{"id":"0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d","chain":["3000","3000"],"key":"3000"}}}
-{"Put":{"SignIn":{"gateway":"08080808080808080808080808080808","host":"sign-in.example.com","certificate":"0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d","keys":[{"version":1,"key":"0808080808080808080808080808080808080808080808080808080808080808"}],"by":"Code"}}}
-{"Put":{"SignIn":{"gateway":"21212121212121212121212121212121","host":"sign-in.example.net","certificate":null,"keys":[],"by":{"Provider":{"id":"20202020202020202020202020202020","authorize":"https://id.example.com/authorize?tenant=1","client":"nextgen","scopes":["openid","groups"],"pkce":true,"end_session":"https://id.example.com/end"}}}}}
-{"Put":{"LiveSignIn":{"id":"16161616161616161616161616161616","person":"15151515151515151515151515151515","name":"someone","ends_ms":1800000000000,"code":"4142434432333435","code_ends_ms":1799957100000}}}
+{"Put":{"SignIn":{"gateway":"08080808080808080808080808080808","host":"sign-in.example.com","certificate":"0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d","keys":[{"version":1,"key":"0808080808080808080808080808080808080808080808080808080808080808"}],"provider":null}}}
+{"Put":{"SignIn":{"gateway":"21212121212121212121212121212121","host":"sign-in.example.net","certificate":null,"keys":[],"provider":{"id":"20202020202020202020202020202020","authorize":"https://id.example.com/authorize?tenant=1","client":"nextgen","scopes":["openid","groups"],"pkce":true,"end_session":"https://id.example.com/end"}}}}
+{"Put":{"LiveSignIn":{"id":"16161616161616161616161616161616","person":"15151515151515151515151515151515","name":"someone","vouched":null,"groups":[],"ends_ms":1800000000000,"code":{"code":"4142434432333435","ends_ms":1799957100000}}}}
+{"Put":{"LiveSignIn":{"id":"22222222222222222222222222222222","person":null,"name":"someone","vouched":{"issuer":"https://id.example.com","subject":"248289761001"},"groups":["family"],"ends_ms":1800000000000,"code":null}}}
 {"Put":{"Instance":{"id":"1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b","tenant":"02020202020202020202020202020202","workload":"1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c","generation":3,"image":{"Oci":{"repository":"registry.example/page","at":{"Tag":"1"}}},"private":false,"login":{"user":"robot","secret":"06060606060606060606060606060606","version":2,"field":"password"},"command":["sh","-c","echo café 😀"],"env":[{"name":"A","value":"tab\there"}],"user":null,"ports":[{"port":5432,"ipv4":true}],"memory":268435456,"limit":335544320,"root_bytes":268435456,"scratch":["/var/cache/page"],"mounts":[{"volume":"05050505050505050505050505050505","path":"/data"}],"files":[{"path":"/etc/app.conf","mode":420,"owner":null,"sha256":"0101010101010101010101010101010101010101010101010101010101010101","bytes":3},{"path":"/etc/app.key","mode":256,"owner":1000,"sha256":"0202020202020202020202020202020202020202020202020202020202020202","bytes":0}],"secrets":[{"secret":"06060606060606060606060606060606","version":2,"field":null,"to":{"File":{"path":"/run/secrets/db","mode":256,"owner":1000}}},{"secret":"06060606060606060606060606060606","version":2,"field":"password","to":{"Variable":"DB_PASSWORD"}}],"outside":[{"to":{"Name":"api.example.com"},"port":443},{"to":{"Ipv4":{"address":"192.0.2.0","length":24}},"port":25},{"to":"Internet","port":443}],"address":"fd00:6e67:1::b","isolation":"Sandbox","lifecycle":"Service","stop_grace_ms":10000}}}
 {"Put":{"Call":{"caller":"0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b","callee":"1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d","name":"db","ports":[5432],"at":[{"instance":"1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e","address":"fd00:6e67:1::1e"}]}}}
 {"Put":{"Call":{"caller":"0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b","callee":"1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f","name":"later","ports":[5432],"at":[]}}}
@@ -33,6 +34,7 @@
 {"Drop":{"SignIn":"08080808080808080808080808080808"}}
 {"Drop":{"SignIn":"21212121212121212121212121212121"}}
 {"Drop":{"LiveSignIn":"16161616161616161616161616161616"}}
+{"Drop":{"LiveSignIn":"22222222222222222222222222222222"}}
 {"Drop":{"Instance":"1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"}}
 {"Drop":{"Call":{"caller":"0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b","callee":"1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d"}}}
 {"Drop":{"Call":{"caller":"0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b","callee":"1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"}}}
@@ -43,6 +45,6 @@
 {"Ping":17}
 {"OutputWanted":{"ask":1,"exec":"0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a","from":"End","most":65536}}
 {"OutputWanted":{"ask":2,"exec":"0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a","from":{"Byte":4096},"most":65536}}
-{"Exchanged":{"ask":1,"said":{"In":{"person":"15151515151515151515151515151515","name":"someone","groups":["family"],"ends_ms":1800000000000}}}}
+{"Exchanged":{"ask":1,"said":{"In":"22222222222222222222222222222222"}}}
 {"Exchanged":{"ask":2,"said":{"No":{"reason":"ProviderRefused","detail":null}}}}
 {"Refused":"Removed"}

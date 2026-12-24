@@ -3,7 +3,7 @@
 //!
 //! - Only `https`, for every request. A registry with no certificate cannot be used.
 //! - Never this machine itself, nor a link-local address, where clouds keep a machine's own secrets.
-//!   An IPv6 address that a translator or a tunnel reads an IPv4 address from is judged by that one.
+//!   What each address is, [`zone`] says.
 //! - A private address only for an image whose registry the root lists. With any other image no
 //!   connection is made to one, and [`Nowhere`] is all that is said, as of a name that does not
 //!   exist: whoever writes a workload learns nothing of the home's network by what it names.
@@ -13,75 +13,11 @@
 //!   scheme, name and port and are left out from the first step away from it, for good.
 
 use crate::limits;
+use ng_model::{Zone, zone};
 use reqwest::Url;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, OnceLock};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Zone {
-    Private,
-    Public,
-}
-
-/// Where a cloud answers its own machines, at an address that is public by its number.
-const PLATFORM: Ipv4Addr = Ipv4Addr::new(168, 63, 129, 16);
-
-/// Whether no machine can have this address: "this network", multicast, and what is reserved.
-fn nobody(ip: Ipv4Addr) -> bool {
-    let [a, ..] = ip.octets();
-    a == 0 || a >= 224
-}
-
-/// `None` is where nothing may be fetched from.
-fn zone(ip: IpAddr) -> Option<Zone> {
-    let v4 = |ip: Ipv4Addr| {
-        let [a, b, ..] = ip.octets();
-        match ip {
-            _ if ip.is_loopback() || ip.is_link_local() || nobody(ip) || ip == PLATFORM => None,
-            // The second is what a provider puts between itself and its customers.
-            _ if ip.is_private() || (a == 100 && b & 0xc0 == 64) => Some(Zone::Private),
-            _ => Some(Zone::Public),
-        }
-    };
-    match ip {
-        IpAddr::V4(ip) => v4(ip),
-        IpAddr::V6(ip) => {
-            let bytes = ip.octets();
-            let inside = |at: [usize; 4]| Ipv4Addr::from(at.map(|n| bytes[n]));
-            match ip.segments() {
-                // An IPv4 address, mapped, or behind the translators' common prefix (RFC 6052).
-                [0, 0, 0, 0, 0, 0xffff, ..] | [0x64, 0xff9b, 0, 0, 0, 0, ..] => {
-                    v4(inside([12, 13, 14, 15]))
-                }
-                // Through a tunnel, 6to4 (RFC 3056).
-                [0x2002, ..] => v4(inside([2, 3, 4, 5])),
-                // A network's own translator (RFC 8215). That network chose the prefix's length, of
-                // 48, 56, 64 or 96 bits, and with it the place of the IPv4 address. We do not know
-                // which, so of all that could be a machine's the strictest answer holds.
-                [0x64, 0xff9b, 1, ..] => [
-                    [6, 7, 9, 10],
-                    [7, 9, 10, 11],
-                    [9, 10, 11, 12],
-                    [12, 13, 14, 15],
-                ]
-                .map(inside)
-                .into_iter()
-                .filter(|ip| !nobody(*ip))
-                .map(v4)
-                .min()
-                .flatten(),
-                [0, 0, 0, 0, 0, 0, ..] => None,
-                _ if ip.is_unicast_link_local() || ip.is_multicast() => None,
-                // The second is what came before unique local addresses.
-                _ if ip.is_unique_local() || ip.segments()[0] & 0xffc0 == 0xfec0 => {
-                    Some(Zone::Private)
-                }
-                _ => Some(Zone::Public),
-            }
-        }
-    }
-}
 
 /// The rule on addresses, for one pull: the lowest zone that may be asked. For a registry that the
 /// root lists, the first name looked up is the registry's, and sets it.
@@ -194,63 +130,6 @@ mod tests {
 
     fn ips(all: &[&str]) -> Vec<IpAddr> {
         all.iter().map(|ip| ip.parse().unwrap()).collect()
-    }
-
-    #[test]
-    fn no_way_to_this_machine_or_its_link() {
-        for ip in [
-            "127.0.0.1",
-            "127.9.9.9",
-            "0.0.0.0",
-            "169.254.169.254",
-            "224.0.0.1",
-            "255.255.255.255",
-            "168.63.129.16",
-            "::ffff:168.63.129.16",
-            "::1",
-            "::",
-            "fe80::1",
-            "ff02::1",
-            "::ffff:127.0.0.1",
-            "::ffff:169.254.169.254",
-            "64:ff9b::7f00:1",
-            "::7f00:1",
-            "2002:7f00:1::1",
-            "2002:a9fe:a9fe::1",
-            // 169.254.169.254 at each place a network's own translator may read it from.
-            "64:ff9b:1:a9fe:a9:fe00::",
-            "64:ff9b:1:a9:fe:a9fe::",
-            "64:ff9b:1:0:a9:fea9:fe00:0",
-            "64:ff9b:1::a9fe:a9fe",
-            // What such a translator should set to zero and may not look at.
-            "64:ff9b:1:a9fe:a9:fe00:808:808",
-            "64:ff9b:1::",
-        ] {
-            assert_eq!(zone(ip.parse().unwrap()), None, "{ip}");
-        }
-    }
-
-    #[test]
-    fn an_address_inside_another() {
-        for (ip, want) in [
-            ("2002:808:808::1", Zone::Public),
-            ("2002:a00:1::1", Zone::Private),
-            ("2002:c0a8:101::1", Zone::Private),
-            ("64:ff9b::808:808", Zone::Public),
-            // 8.8.8.8 behind prefixes of 48, 56, 64 and 96 bits, and one more of 96.
-            ("64:ff9b:1:808:8:800::", Zone::Public),
-            ("64:ff9b:1:8:8:808::", Zone::Public),
-            ("64:ff9b:1:0:8:808:800:0", Zone::Public),
-            ("64:ff9b:1::808:808", Zone::Public),
-            ("64:ff9b:1:fffe::808:808", Zone::Public),
-            // 10.0.0.1, the same.
-            ("64:ff9b:1:a00:0:100::", Zone::Private),
-            ("64:ff9b:1:a:0:1::", Zone::Private),
-            ("64:ff9b:1:0:a:0:100:0", Zone::Private),
-            ("64:ff9b:1::a00:1", Zone::Private),
-        ] {
-            assert_eq!(zone(ip.parse().unwrap()), Some(want), "{ip}");
-        }
     }
 
     #[test]

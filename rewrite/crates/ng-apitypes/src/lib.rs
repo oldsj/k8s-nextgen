@@ -93,10 +93,6 @@ pub mod path {
     pub const SIGN_INS: &str = "/v1/sign-ins";
     /// To `Authority`. For whoever has a token.
     pub const AUTHORITY: &str = "/v1/authority";
-    /// `CheckRequest`, of a domain, to `Checked`. A root admin's.
-    pub const DOMAIN_CHECK: &str = "/v1/domain/check";
-    /// `CheckRequest`, of an identity provider, to `Checked`. A root admin's.
-    pub const PROVIDER_CHECK: &str = "/v1/identity-provider/check";
 }
 
 /// The file a person's command line reads: where the control plane is, whom to trust there, and
@@ -670,7 +666,7 @@ pub struct OnNode {
     pub id: Id,
 }
 
-// ---- Sign-in, the cluster's authority, and checks of outside systems (ADR 0025). ----
+// ---- Sign-in, and the cluster's authority (ADR 0025). ----
 
 /// The code is what a gateway's sign-in page shows.
 #[derive(Clone, Serialize, Deserialize)]
@@ -751,33 +747,6 @@ pub struct Root {
     pub names: Vec<String>,
     /// In milliseconds since 1970, UTC.
     pub not_after: i64,
-}
-
-/// Tries what a domain or an identity provider declares, and changes nothing in the store.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CheckRequest {
-    pub name: String,
-}
-
-/// In the order they were tried. What follows one that did not hold was not tried.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Checked {
-    pub steps: Vec<Step>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Step {
-    pub what: String,
-    pub held: bool,
-    /// Of the diagnosis that it would open.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub code: Option<String>,
-    /// For a person: what was found.
-    pub words: String,
-    /// What to do about it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next: Option<String>,
 }
 
 // ---- What became of a changeset (ADR 0028). ----

@@ -316,8 +316,11 @@ fn take(table: &Table, by: &SignInHost, value: &str) -> Option<Arc<Live>> {
     let mut found = None;
     for key in &by.keys {
         let mine = code(key.key.expose(), &by.host, value);
-        for l in table.live.values().filter(|l| now < l.item.code_ends_ms && l.holds()) {
-            if same(key.key.expose(), l.item.code.expose(), &mine) && !l.fate.taken.load(Ordering::Relaxed) {
+        for l in table.live.values().filter(|l| l.holds()) {
+            if let Some(admitted) = l.item.code.as_ref().filter(|c| now < c.ends_ms)
+                && same(key.key.expose(), admitted.code.expose(), &mine)
+                && !l.fate.taken.load(Ordering::Relaxed)
+            {
                 found = Some(l.clone());
             }
         }

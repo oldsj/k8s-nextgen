@@ -8,7 +8,7 @@ use crate::{about, fields};
 use ng_admission::{Admission, DecisionRow, Make, Own, Refused};
 use ng_authz::Catalog;
 use ng_control::{Answer, Clocks, Control, Controller, Now, System, View, Watched, id_text};
-use ng_crypto::{RootKey, RouteKey, SealKey, from_pem};
+use ng_crypto::{RootKey, SealKey, from_pem};
 use ng_kinds::display;
 use ng_memstore::MemStore;
 use ng_model::{Budget, Committed, Id, Index, Page, Proposal, Row, State};
@@ -336,8 +336,10 @@ impl System for Slow {
 }
 
 impl Values {
-    fn authority(&self) -> Arc<dyn System> {
-        ng_outside::systems(&self.secrets, RouteKey::new(&root_key()).expect("a key")).pop().expect("the cluster's authority")
+    /// The cluster's own authority, then the systems outside.
+    fn systems(&self) -> (Arc<dyn System>, Vec<Arc<dyn System>>) {
+        let mut all = ng_outside::systems(&self.secrets, ng_outside::Keys::new(&root_key()).expect("keys"));
+        (all.remove(0), all)
     }
 }
 
@@ -367,8 +369,10 @@ async fn a_certificate_has_one_key_whenever_it_stops() {
     v.rig.apply("root", json!([put("domain", "own", json!({"domain": "home.internal", "certificates": "cluster"}))])).await;
     let mut asked = Vec::new();
     for start in 0..3 {
-        let slow = Arc::new(Slow { authority: v.authority(), asked: Mutex::default() });
-        let control = Control::new(Arc::clone(&v.rig.store), v.rig.admission.clone(), ng_outside::controllers(), vec![slow.clone()], Clocks::default()).await.expect("the runtime");
+        let (authority, mut systems) = v.systems();
+        let slow = Arc::new(Slow { authority, asked: Mutex::default() });
+        systems.push(slow.clone());
+        let control = Control::new(Arc::clone(&v.rig.store), v.rig.admission.clone(), ng_outside::controllers(), systems, Clocks::default()).await.expect("the runtime");
         let running = tokio::spawn(control.run());
         tokio::time::sleep(Duration::from_millis(if start < 2 { 200 } else { 1500 })).await;
         running.abort();
@@ -389,7 +393,9 @@ async fn a_controllers_own_secret_leads_to_all_it_acts_on() {
     let gateway = |name: &str| put("gateway", name, json!({"node": "one", "address": "192.0.2.7"}));
     v.rig.apply("root", json!([put("node", "one", json!({"actor": "one"})), gateway("a"), gateway("b")])).await;
     let saw = Arc::new(Mutex::new(Vec::new()));
-    let control = Control::new(Arc::clone(&v.rig.store), v.rig.admission.clone(), vec![Box::new(SignIn(Arc::clone(&saw)))], vec![v.authority()], Clocks::default()).await.expect("the runtime");
+    let (authority, mut systems) = v.systems();
+    systems.push(authority);
+    let control = Control::new(Arc::clone(&v.rig.store), v.rig.admission.clone(), vec![Box::new(SignIn(Arc::clone(&saw)))], systems, Clocks::default()).await.expect("the runtime");
     tokio::spawn(control.run());
     let seen = async || {
         tokio::time::sleep(Duration::from_millis(500)).await;

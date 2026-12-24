@@ -2,7 +2,7 @@
 
 mod samples;
 
-use ng_model::{Hash, Id};
+use ng_model::Hash;
 use ng_nodeproto::bounded::{AtMost, Url};
 use ng_nodeproto::frame::{Decoder, FrameError, MAX_FRAME, MAX_UNPROVEN, decode, encode};
 use ng_nodeproto::v1::{self, Delivers, Exit, Hello, Item, ToControl, ToNode, Who, record_may_go};
@@ -162,18 +162,20 @@ fn a_record_goes_when_its_end_is_stored_and_nothing_asks_for_it() {
 /// A route narrowed to a list lets in those on the list, so an empty list lets in no one.
 #[test]
 fn an_empty_list_lets_no_one_in() {
-    let (person, groups) = (Id([21; 16]), ["family".to_owned()]);
-    let someone = Some((person, groups.as_slice()));
-    for (who, let_in, stranger) in [
-        (Who::Public, true, true),
-        (Who::SignedIn, true, false),
-        (Who::Groups(vec!["family".into()]), true, false),
-        (Who::Groups(vec!["friends".into()]), false, false),
-        (Who::Groups(Vec::new()), false, false),
-        (Who::Members(vec![person]), true, false),
-        (Who::Members(Vec::new()), false, false),
+    let all = samples::items();
+    let mut signed_in = all.iter().filter_map(|i| if let Item::LiveSignIn(l) = i { Some(l) } else { None });
+    let (own, theirs) = (signed_in.next().expect("one by a code"), signed_in.next().expect("one by a provider"));
+    let person = own.person.expect("a person of the store");
+    for (who, let_in) in [
+        (Who::Public, [true, true, true]),
+        (Who::SignedIn, [true, true, false]),
+        (Who::Groups(vec!["family".into()]), [false, true, false]),
+        (Who::Groups(vec!["friends".into()]), [false, false, false]),
+        (Who::Groups(Vec::new()), [false, false, false]),
+        (Who::Members(vec![person]), [true, false, false]),
+        (Who::Members(Vec::new()), [false, false, false]),
     ] {
-        assert_eq!((who.lets_in(someone), who.lets_in(None)), (let_in, stranger), "{who:?}");
+        assert_eq!([Some(own), Some(theirs), None].map(|l| who.lets_in(l)), let_in, "{who:?}");
     }
 }
 

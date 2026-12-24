@@ -22,8 +22,9 @@ use ng_crypto::{Exporter, JoinKey};
 use ng_model::Id;
 use ng_nodeproto::bounded::{AuthorityPin, Name};
 use ng_nodeproto::frame::{Decoder, Frame, MAX_UNPROVEN, decode, encode};
-use ng_nodeproto::v1::{EnrollToken, Facts, Hello, Join, Opening, SessionNo, ToNode};
+use ng_nodeproto::v1::{EnrollToken, Exchange, Exchanged, Facts, Hello, Join, Opening, SessionNo, ToNode};
 use std::collections::BTreeMap;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -45,6 +46,12 @@ const JOIN_WITHIN: Duration = Duration::from_secs(3600);
 pub trait Wire: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Wire for T {}
 
+/// Exchanges what a browser brought back from an identity provider. The crate that asks providers
+/// gives it, since this one knows nothing of them. Whoever calls it has judged that the node may ask
+/// for the gateway.
+pub type Exchanges = Box<dyn Fn(Exchange) -> Exchanging + Send + Sync>;
+pub type Exchanging = Pin<Box<dyn Future<Output = Exchanged> + Send>>;
+
 /// The session a node has.
 struct Open {
     session: SessionNo,
@@ -62,6 +69,7 @@ struct Inner {
     /// What a node's set is made of.
     areas: Arc<[Box<dyn Area>]>,
     join: JoinKey,
+    exchange: Exchanges,
     /// Where nodes reach the control plane, and the authority to trust there.
     server: String,
     authority: AuthorityPin,
@@ -121,9 +129,9 @@ pub struct Joining {
 
 impl Sessions {
     /// `areas` are what nodes' sets are made of, [`areas()`] and those of other crates. `server` is `ADDRESS:PORT` as a node reaches it, and `authority` its pin.
-    pub fn new(control: Control, areas: Vec<Box<dyn Area>>, join: JoinKey, server: String, authority: &str) -> Result<Sessions, String> {
+    pub fn new(control: Control, areas: Vec<Box<dyn Area>>, join: JoinKey, exchange: Exchanges, server: String, authority: &str) -> Result<Sessions, String> {
         let authority = authority.parse().map_err(str::to_owned)?;
-        let inner = Inner { control, areas: areas.into(), join, server, authority, opening: tokio::sync::Mutex::new(0), open: Mutex::default(), said: Mutex::default() };
+        let inner = Inner { control, areas: areas.into(), join, exchange, server, authority, opening: tokio::sync::Mutex::new(0), open: Mutex::default(), said: Mutex::default() };
         Ok(Sessions(Arc::new(inner)))
     }
 

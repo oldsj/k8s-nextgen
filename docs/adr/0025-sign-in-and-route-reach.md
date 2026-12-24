@@ -13,7 +13,7 @@ People need to sign in at the gateway and the API, and a homelab or a cluster's 
 - **The cluster keeps a small list of users with passkeys (WebAuthn):** a kind in the store, with no passwords and no separate service. No identity service is shipped. Sign-in at the gateway is built into the gateway.
 - **Organizations connect an OIDC provider** (Google, GitHub, Okta, Entra and others) through the identity provider interface.
 - **A gateway's sign-in host is reserved:** no route in any tenant may claim it.
-- **With no identity provider declared, a person is let in by a code,** which someone with a token admits (below). It needs nothing outside the cluster.
+- **A person is let in by a code,** which someone with a token admits (below), whether an identity provider is declared or not. It needs nothing outside the cluster.
 
 ### A route states who and where
 
@@ -53,6 +53,10 @@ An enrollment that cannot be written is told in the log and fails no request. A 
 
 With an identity provider declared, a signed-in route goes through it. **The control plane exchanges a provider's code for its token and checks it,** and the gateway only sends the browser there and takes it back. The client secret then never leaves the control plane, and the process that reads what strangers send needs no way out of the node ([ADR 0032](0032-each-privilege-is-its-own-program.md)). Cost: while the control plane is away nobody signs in by a provider, as nobody does by a code. Whoever is signed in stays so.
 
+**A sign-in is one kind of object, whoever vouched for the person:** the cluster, for a person of its own, or a provider, by its issuer and its own name for them. The exchange tells the gateway which sign-in was made and nothing of the person, who comes with the sign-in itself, as for a code's. So a sign-out, an end by command and a gateway that starts again work the same way for both.
+
+**An application is told** the person's name, a subject and an issuer, in `X-Nextgen-User`, `X-Nextgen-Subject` and `X-Nextgen-Issuer`. For a person of the cluster the subject is their identity and the issuer the gateway's sign-in host; for a provider's, both are the provider's. A subject is unique at one issuer only, so an application keeps the two together. A sign-in whose person cannot be told in a header opens nothing.
+
 ### A page of another origin cannot act in a signed-in person's name
 
 The sign-in cookie comes with every request a browser sends to the route, whichever page asked for it. `SameSite=Lax` holds back only the requests of another site, and two hosts under one registrable domain are one site, so there one tenant's page could have a person's browser send a POST to another tenant's application, or open a WebSocket at it.
@@ -77,7 +81,7 @@ Costs: a front end on another host cannot call such an API, nor open a WebSocket
 
 **A domain is one object with two optional, independent halves.** Its core, which tenant has the domain and so which routes it covers, is always there. **Certificates** say how the domain's certificates are obtained: by DNS challenge, or only the way a route reachable from the internet can be issued one without DNS. **Records** say whether the cluster writes DNS records for routes under the domain, and through which provider. Each half names its own DNS method and credential, or the two share one, so a narrow credential can serve certificates and a wider one records. One object gives "a domain is declared once" a single place, and lets the plan state a route's certificate and its record together.
 
-**Declaring a domain checks itself at once:** it writes and removes a test record and issues the shared certificate at set-up, so a bad credential fails then and not at the first route. A change to its DNS method, credential or zone is checked the same way after it applies, and a diagnosis opens if it fails. A changed set-up is not checked at plan time, because plan writes no DNS records. A read-only `domain check` says which shipped DNS method serves a domain and what credential to create. A domain may sit below its zone's apex: its DNS method names the zone, and the control plane never guesses it. `domain check` finds the zone and prints the line to add.
+**Declaring a domain checks itself at once:** it writes and removes a test record and issues the shared certificate at set-up, so a bad credential fails then and not at the first route. A change to its DNS method, credential or zone is checked the same way after it applies, and a diagnosis opens if it fails. A changed set-up is not checked at plan time, because plan writes no DNS records. The diagnosis says what was tried and what credential each shipped DNS method needs, so there is no separate command to check a domain. A domain may sit below its zone's apex: its DNS method names the zone, and the control plane never guesses it.
 
 **The DNS methods are a short list shipped in the binary** ([ADR 0026](0026-gateway-classes.md)). A domain whose DNS host is not on the list delegates its challenge name to one that is, by CNAME. Each shipped method is a dependency this project answers for.
 
@@ -100,6 +104,17 @@ The plan states each one's limits.
 - Cost: browsers warn until the root is installed, and passkey sign-in fails where the root is not trusted, which rests on search summaries, not the browser vendors' pages ([research/certificates-for-routes.md](../research/certificates-for-routes.md), section 3). No DNS resolves the name, so each device needs a hosts line or a resolver.
 
 **The cluster's authority is never a default or a fallback for a route, and a route is never served without TLS.** A private name cannot have both no set-up and a trusted certificate: a public issuer must check control of the name, and for a name it cannot reach only a DNS challenge does that, which needs a domain someone owns and a way to write its DNS ([research/certificates-for-routes.md](../research/certificates-for-routes.md), sections 1 to 3). A route reachable from the internet can get a certificate of its own with no DNS method, because the issuer can reach it through the HTTP or TLS-ALPN challenge. Its name must still point at the gateway, by hand or by the cluster writing the record.
+
+### What the control plane asks outside
+
+One client asks everything outside: certificate authorities, DNS providers' interfaces and identity providers. What answers it is a stranger's, and where it goes comes from a declaration of the root, from DNS and from what those servers say.
+
+- **It speaks HTTPS only,** and trusts the roots that the declaration names and no others, or this machine's own where it names none.
+- **An address is judged after the lookup,** and the connection goes to an address that was judged. A private one may be asked, since a home's own provider has one. This machine, its link and the address that a cloud keeps for its machines may not. A DNS server that is written to directly is judged the same way.
+- **It follows no redirect,** ends a request after 20 s, and takes no answer longer than 1 MiB.
+- **A failure is told without anything of the answer's body.**
+
+Cost: a provider or an authority on the control plane's own machine is reached at the machine's address and never at loopback.
 
 ### Issuing and renewing
 
@@ -164,6 +179,6 @@ It writes and removes no DNS record, runs no certificate order or challenge, and
 The gateway serves routes over TLS by name, signs a browser in by a code that a person admits, lets in the members a route lists, refuses another origin's requests, and ends a sign-in it is no longer sent. The cluster's own domain has its certificate, renewed by its due time, and a gateway is sent the routes and the sign-in host it serves, whom they let in, and the keys of the domains of those names and no other. A route that cannot be served as it is declared is left out, and never served as less than that: one with no certificate yet, one whose node cannot sign people in (R0212), one that lists groups. A gateway whose address or port its node cannot give it says so (R0704, R0705). A device gets the root, and the plan of a route prints where it is served, whom it lets in, its hosts line and the root's fingerprint. The kinds are in the seed. A sign-in ends by command, at its time, with a sign-out at any gateway and with its person's right. A reference that P0402 forbids is refused, and admission lets the controller `sign-in` end a sign-in and make or change none. Plan holds a route, a domain and a gateway's sign-in host to the rules above: one route for a hostname, under a declared domain, at a gateway that serves it. Not built, in the order of [rewrite/PLAN.md](../../rewrite/PLAN.md):
 
 - **What plan checks of a tenant's hostnames, of a domain's DNS methods and credentials,** and of a change that would have a route wait for a certificate not yet issued (R0409); and the lines a plan prints of a domain, among them the one about the key that a deleted domain leaves. A tenant's `hostnames`, and a route's `groups`, `where: internet` and `certificate: own` or `supplied`, are refused (P0525) until they are enforced.
-- **ACME, DNS records,** `domain check` and sign-in by a provider, with groups. A route under a domain that says anything but `certificates: cluster` has no certificate, so it is not served, and its plan says so.
-- **A supplied certificate, a port or a range of ports as a route's name, and `internet` on a gateway:** the kinds have no field or value for them yet, beyond the word `supplied`.
+- **ACME, DNS records, and sign-in by a provider, with groups.** The client that will ask them is built, and each of the three systems answers that it is not. A route under a domain that says anything but `certificates: cluster` has no certificate, so it is not served, and its plan says so.
+- **A supplied certificate, a port or a range of ports as a route's name, and `internet` on a gateway:** the kinds have no field or value for them yet, beyond the word `supplied`. A route's `own` certificate comes with `internet` and the challenges over HTTP and TLS-ALPN: until then a domain's shared certificate covers every host that plan allows under it.
 - **Passkeys,** the hold of a restored control plane, and domains outside the root tenant.

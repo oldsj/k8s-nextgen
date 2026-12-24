@@ -14,7 +14,7 @@ A Cargo workspace, edition 2024, `Cargo.lock` committed, the toolchain pinned in
 
 | Crate | Owns | Workspace crates it may depend on |
 |---|---|---|
-| `ng-model` | Plain data both sides share: identities, indexes, the proposal, row operations, references, verdicts. No I/O, no traits. | none |
+| `ng-model` | Plain data both sides share: identities, indexes, the proposal, row operations, references, verdicts, and what kind of place an IP address is. No I/O, no traits. | none |
 | `ng-storeapi` | The `Store` and `Reader` traits and their errors. | `ng-model` |
 | `ng-seglog` | The log's files: groups, records, checksums, the chain, segments, the floor, the torn-tail rule, `verify`. | none |
 | `ng-sqlstate` | The state machine on SQLite: tables, the applier and its verdicts, readers, checkpoints, snapshot files, the start rules for the database. The only crate that names `rusqlite`. | `ng-model`, `ng-storeapi` |

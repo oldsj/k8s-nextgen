@@ -254,7 +254,7 @@ def the_cluster(ann, node):
     ann.run("sign-in list")
     ann.run(f"sign-in end {let_in}")
     check("  until it is ended", not ann.json("sign-in list")["sign_ins"])
-    for line in ("authority", "authority root", "domain check home", "identity-provider check home"):
+    for line in ("authority", "authority root"):
         code, out, err = ann.ask(*shlex.split(line))
         check(f"nextgen {line} is answered, or said not to be built", code in (0, 1, 2, 5) and (code != 1 or NOT_BUILT in err or "H01" in err or "no domain" in err), (code, out, err))
     for line in ("install", "join", "remove"):
@@ -291,7 +291,7 @@ def another(ann, wren, changeset):
     lines += [f"{c} --tenant {HOME}" for c in ("list workload", "list volume", "problems", "changesets", "kinds", "secret list", "volume list", "diff --from 1.1", "kinds --types stolen")]
     lines += [f"logs workload speaks --tenant {HOME} {how}" for how in ("--previous", "--from 0", "--follow")]
     lines += [f"secret show gem --tenant {HOME}", f"volume show disk --tenant {HOME}", f"outcomes {changeset}", f"outcomes {changeset} --wait --timeout 1s"]
-    lines += ["node list", "what-if node jade --form silent", "sign-in list", "authority root", "domain check home", "identity-provider check home"]
+    lines += ["node list", "what-if node jade --form silent", "sign-in list", "authority root"]
     # What a plan says is read too, and these read before they write.
     lines += [f"plan -f scale.ts --tenant {HOME}", f"apply -f scale.ts --tenant {HOME} --plan", f"approve -f scale.ts --tenant {HOME}", f"delete workload garnet --tenant {HOME} --plan"]
     lines += [f"secret hold gem --workload garnet --version 5 --tenant {HOME}", f"volume replace disk --empty --tenant {HOME}", f"secret roll gem --tenant {HOME} --plan"]

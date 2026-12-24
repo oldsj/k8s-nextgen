@@ -1,12 +1,11 @@
-//! The commands about the cluster itself: its nodes, who is signed in, its authority, and checks of
-//! what it reaches outside.
+//! The commands about the cluster itself: its nodes, who is signed in, and its authority.
 
 use crate::api::{Answer, Api, new_id};
 use crate::args::Args;
-use crate::fail::{Fail, NOT_CONVERGED};
+use crate::fail::Fail;
 use crate::{Out, show, terminal};
 use ng_apitypes::{
-    Applied, Authority, CheckRequest, Checked, Json, NodeAdd, NodeAdded, NodeRemove, NodeRemoved,
+    Applied, Authority, Json, NodeAdd, NodeAdded, NodeRemove, NodeRemoved,
     Object, Root, SignInAdmit, SignInAdmitted, SignInEnd, SignIns,
 };
 use ng_author::printable;
@@ -233,24 +232,4 @@ pub fn authority_root(args: &Args, out: &mut Out) -> Result<u8, Fail> {
     root.pem.lines().for_each(|l| out.line(printable(l)));
     out.whole(answer.json);
     Ok(0)
-}
-
-/// Tries what a domain or an identity provider declares.
-pub fn check(args: &Args, out: &mut Out) -> Result<u8, Fail> {
-    let [name] = args.exactly("NAME")?;
-    let ask = CheckRequest {
-        name: name.to_owned(),
-    };
-    let answer: Answer<Checked> = Api::open(args)?.ask(args.command().route, &ask)?;
-    for s in &answer.value.steps {
-        let code = s.code.as_ref().map(|c| format!(" {c}")).unwrap_or_default();
-        let held = if s.held { "holds" } else { "does not hold" };
-        out.line(printable(&format!("{}: {held}{code}: {}", s.what, s.words)));
-        if let Some(next) = &s.next {
-            out.line(printable(&format!("  next: {next}")));
-        }
-    }
-    let held = answer.value.steps.iter().all(|s| s.held);
-    out.whole(answer.json);
-    Ok(if held { 0 } else { NOT_CONVERGED })
 }

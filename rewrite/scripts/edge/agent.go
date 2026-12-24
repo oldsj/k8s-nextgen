@@ -55,16 +55,22 @@ type signIn struct {
 	Host        string      `json:"host"`
 	Certificate *string     `json:"certificate"`
 	Keys        []signInKey `json:"keys"`
-	By          string      `json:"by"`
+	Provider    *struct{}   `json:"provider"`
 }
 
 type liveSignIn struct {
-	ID       string `json:"id"`
-	Person   string `json:"person"`
-	Name     string `json:"name"`
-	EndsMs   int64  `json:"ends_ms"`
-	Code     string `json:"code"`
-	CodeEnds int64  `json:"code_ends_ms"`
+	ID      string    `json:"id"`
+	Person  string    `json:"person"`
+	Name    string    `json:"name"`
+	Vouched *struct{} `json:"vouched"`
+	Groups  []string  `json:"groups"`
+	EndsMs  int64     `json:"ends_ms"`
+	Code    admitted  `json:"code"`
+}
+
+type admitted struct {
+	Code   string `json:"code"`
+	EndsMs int64  `json:"ends_ms"`
 }
 
 type fromEdge struct {

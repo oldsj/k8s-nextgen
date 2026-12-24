@@ -53,8 +53,7 @@ impl Names<'_, '_> {
             }
 
             let Some(d) = covering(domains, host) else { continue };
-            if d.certificates != "cluster" {
-                let words = format!("this release obtains no certificate for {}, so {host} is not served until one does: nothing is served without TLS", d.domain);
+            if let Some(words) = d.without(host) {
                 read("certificate", words, json!({"domain": d.domain, "certificates": d.certificates}));
                 continue;
             }

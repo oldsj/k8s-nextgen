@@ -5,7 +5,7 @@ use crate::{ANSWERS_WITHIN, EXPIRES, PING, Seat, Session, Wire, message, next, s
 use ng_crypto::sha256;
 use ng_model::{Hash, Index};
 use ng_nodeproto::frame::{Decoder, MAX_FRAME};
-use ng_nodeproto::v1::{Exchanged, Fault, Item, ItemId, Refusal, ToControl, ToNode, set_transcript};
+use ng_nodeproto::v1::{Item, ItemId, Refusal, ToControl, ToNode, set_transcript};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -105,8 +105,9 @@ impl<S: Wire> Session<S> {
                         ToControl::Ends(ends) => control.ended(node, ends.as_slice()),
                         ToControl::Pong(_) => {}
                         ToControl::Exchange(asked) => {
-                            let said = Exchanged::No(Fault::not_built());
-                            send(&mut self.stream, &ToNode::Exchanged { ask: asked.ask, said }).await?;
+                            let ask = asked.ask;
+                            let said = (self.seat.sessions.0.exchange)(asked).await;
+                            send(&mut self.stream, &ToNode::Exchanged { ask, said }).await?;
                         }
                     }
                 }

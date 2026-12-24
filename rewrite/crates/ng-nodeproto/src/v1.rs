@@ -616,22 +616,10 @@ wire! {
 
 wire! {
     pub enum Exchanged {
-        In(SignedIn),
+        /// The sign-in that was made. Who it is of comes with its `LiveSignIn` and by no other way, so
+        /// that one mechanism ends them all; that item may come before this or after it.
+        In(Id),
         No(Fault),
-    }
-}
-
-wire! {
-    /// Whom a provider signed in.
-    pub struct SignedIn {
-        /// None: the store knows no such person. A route for members then stays shut.
-        pub person: Option<Id>,
-        /// For the header the gateway passes on.
-        pub name: String,
-        /// As the provider said them at this sign-in.
-        pub groups: Vec<String>,
-        /// Milliseconds since 1970, UTC.
-        pub ends_ms: i64,
     }
 }
 
@@ -1009,14 +997,13 @@ wire! {
 }
 
 impl Who {
-    /// Whether it lets in someone signed in as this person with these groups, or, with `None`,
-    /// someone who is not signed in.
-    pub fn lets_in(&self, signed_in: Option<(Id, &[String])>) -> bool {
+    /// Whether it lets in whoever this sign-in is of, or, with `None`, someone who is not signed in.
+    pub fn lets_in(&self, signed_in: Option<&LiveSignIn>) -> bool {
         match (self, signed_in) {
             (Who::Public, _) | (Who::SignedIn, Some(_)) => true,
             (Who::SignedIn | Who::Groups(_) | Who::Members(_), None) => false,
-            (Who::Groups(named), Some((_, groups))) => groups.iter().any(|g| named.contains(g)),
-            (Who::Members(named), Some((person, _))) => named.contains(&person),
+            (Who::Groups(named), Some(l)) => l.groups.iter().any(|g| named.contains(g)),
+            (Who::Members(named), Some(l)) => l.person.is_some_and(|p| named.contains(&p)),
         }
     }
 }
@@ -1040,14 +1027,16 @@ wire! {
 }
 
 wire! {
-    /// How a gateway signs people in.
+    /// How a gateway signs people in. It always shows a code, which someone with a token admits: then
+    /// there is a `LiveSignIn` with that code.
     pub struct SignIn {
         pub gateway: Id,
         pub host: Host,
         pub certificate: Option<Id>,
         /// Newest first: the gateway signs its cookies with the first and takes any.
         pub keys: Vec<SignInKey>,
-        pub by: SignInBy,
+        /// The other way in, beside the code. None: no provider is declared, or it was never read.
+        pub provider: Option<Provider>,
     }
 }
 
@@ -1055,15 +1044,6 @@ wire! {
     pub struct SignInKey {
         pub version: u64,
         pub key: Secret<32, 32>,
-    }
-}
-
-wire! {
-    pub enum SignInBy {
-        /// The gateway shows a code, and someone with a token admits it: then there is a
-        /// `LiveSignIn` with that code.
-        Code,
-        Provider(Provider),
     }
 }
 
@@ -1084,21 +1064,45 @@ wire! {
 }
 
 wire! {
-    /// A browser that someone with a token admitted and that has not been signed out. It is sent
-    /// to every gateway that signs in by code: whoever admits a code does not say which one
-    /// showed it, and only that one can match it.
+    /// A browser that someone with a token admitted, or that came back from an identity provider, and
+    /// that has not been signed out. It is sent to every gateway that signs people in, since one
+    /// sign-in is good at all of them.
     pub struct LiveSignIn {
         pub id: Id,
-        pub person: Id,
+        /// None: the store knows no such person. A route for members then stays shut.
+        pub person: Option<Id>,
         /// For the header the gateway passes on.
         pub name: String,
+        /// Whose word it is. None: the cluster's own, of `person`.
+        pub vouched: Option<Vouched>,
+        /// As the provider said them at this sign-in.
+        pub groups: Vec<String>,
         /// Milliseconds since 1970, UTC.
         pub ends_ms: i64,
+        /// None: it was made by no code. The gateway that asked was told its identity.
+        pub code: Option<Admitted>,
+    }
+}
+
+wire! {
+    /// A provider's own name for someone. It is unique at that issuer alone, so an application is
+    /// given both, and never one for the other's.
+    #[derive(PartialEq, Eq)]
+    pub struct Vouched {
+        pub issuer: String,
+        pub subject: String,
+    }
+}
+
+wire! {
+    /// The code that someone admitted. Whoever admits one does not say which gateway showed it, and
+    /// only that one can match it.
+    pub struct Admitted {
         /// What the browser was shown.
         pub code: Secret<8, 8>,
-        /// When the code opens nothing any more, soon after it was admitted, so that a guessed
-        /// one can match only the newest sign-ins. Milliseconds since 1970, UTC.
-        pub code_ends_ms: i64,
+        /// When it opens nothing any more, soon after it was admitted, so that a guessed one can
+        /// match only the newest sign-ins. Milliseconds since 1970, UTC.
+        pub ends_ms: i64,
     }
 }
 

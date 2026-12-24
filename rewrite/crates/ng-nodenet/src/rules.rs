@@ -34,10 +34,14 @@
 //! begins, an execution has its part and all of a tenant's here together have theirs: with the first
 //! alone, a tenant of enough executions would leave none to the others.
 //!
-//! **What stays when the table is filled again:** the sets `begun`, `open`, `begun_by`, `open_by` and `asks`,
-//! which count. A
-//! release that gives a set or a chain here another type gives it another name as well; if one does
-//! not, the first try to load the table fails, and the second begins from none.
+//! **The ports toward one destination** are shared too, and do not grow with that table: all instances
+//! leave with the node's one address, which has [`PORTS`] toward one address and port. Of these a tenant
+//! has a part as well. It is counted for a 64th of all addresses at a time, by their last bits: never
+//! less than for one, and a tenant has 64 counters at most, so none fills the set for the others.
+//!
+//! **What stays when the table is filled again:** the sets `begun`, `open`, `begun_by`, `open_by`,
+//! `begun_to`, `open_to` and `asks`, which count. A release that gives a set or a chain here another type gives it
+//! another name as well; if one does not, the first try to load the table fails, and the second begins from none.
 
 use crate::forwarding::Guard;
 use crate::{Attached, GATEWAY, NODE_LINK, NetPlan, Out, POOL, POOL_LENGTH, Programs, RELAY, address4, link_local, run, shown, tool};
@@ -84,8 +88,13 @@ const PRIVATE: [(Ipv4Addr, u32); 10] = [
 /// again with what it begins at once. After that it may begin a [`KEPT`]th of it each second, since the
 /// kernel keeps a connection that is over for a while.
 const PART: u32 = 16;
-/// The same for all executions of one tenant.
-const PART_OF_TENANT: u32 = 4;
+/// The part of that table that all executions of one tenant may have open together, and of the ports
+/// toward one destination. They may begin half as many at once, and as many again in [`KEPT`] seconds,
+/// for which what is over is kept and not counted as open. So a tenant has twice this part at most: a
+/// quarter.
+const PART_OF_TENANT: u32 = 8;
+/// The ports that the kernel gives a connection of an instance as it leaves the node.
+const PORTS: u32 = 65_536 - 1024;
 /// For how many seconds, in place of 120 for one that ended well.
 const KEPT: u32 = 10;
 /// The table's size where the kernel does not say, since nothing has used it yet.
@@ -212,6 +221,8 @@ pub(crate) fn text(want: &NetPlan, guard: Guard, fresh: bool) -> String {
             \x20   set open { type mark; size 65535; flags dynamic; }\n\
             \x20   set begun_by { type ipv6_addr; size 65535; flags dynamic,timeout; timeout 1m; }\n\
             \x20   set open_by { type ipv6_addr; size 65535; flags dynamic; }\n\
+            \x20   set begun_to { type ipv6_addr . ipv4_addr; size 65535; flags dynamic,timeout; timeout 1m; }\n\
+            \x20   set open_to { type ipv6_addr . ipv4_addr; size 65535; flags dynamic; }\n\
             \x20   set asks { type ifname; size 65535; flags dynamic,timeout; timeout 1m; }\n";
     for (name, (kind, _)) in &sets.0 {
         let _ = writeln!(all, "    set {name} {{ {kind} }}");
@@ -247,7 +258,7 @@ pub(crate) fn text(want: &NetPlan, guard: Guard, fresh: bool) -> String {
     all + "}\n"
 }
 
-/// How much of the table one may begin a second, once it has begun its part at once.
+/// How much of a part one may begin a second, once it has begun its part at once.
 fn rate(part: u32) -> u32 {
     (part / KEPT).max(1)
 }
@@ -259,11 +270,15 @@ fn by_tenant(want: &NetPlan, table: u32) -> String {
     for a in &want.executions {
         links.entry(a.tenant).or_default().push(link(a.exec));
     }
-    let (most, mut all) = (table / PART_OF_TENANT, String::new());
+    let (most, ports, mut all) = (table / PART_OF_TENANT, PORTS / PART_OF_TENANT, String::new());
     for (tenant, links) in links {
         let (key, links) = (Ipv6Addr::from(tenant.0), links.join(", "));
-        let _ = writeln!(all, "        iifname {{ {links} }} update @begun_by {{ {key} limit rate over {}/second burst {most} packets }} counter goto refuse", rate(most));
+        let _ = writeln!(all, "        iifname {{ {links} }} update @begun_by {{ {key} limit rate over {}/second burst {} packets }} counter goto refuse", rate(most / 2), most / 2);
         let _ = writeln!(all, "        iifname {{ {links} }} add @open_by {{ {key} ct count over {most} }} counter goto refuse");
+        // Over IPv4 an instance reaches nothing but what is outside.
+        let to = format!("{key} . ip daddr & 0.0.0.63");
+        let _ = writeln!(all, "        iifname {{ {links} }} update @begun_to {{ {to} limit rate over {}/second burst {} packets }} counter goto refuse", rate(ports / 2), ports / 2);
+        let _ = writeln!(all, "        iifname {{ {links} }} add @open_to {{ {to} ct count over {ports} }} counter goto refuse");
     }
     all
 }

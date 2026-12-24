@@ -157,7 +157,11 @@ class Case:
             mount --bind {W}/over/osrelease /proc/sys/kernel/osrelease
             mount -t tmpfs -o size=64M none /var/lib
             exec "$@\""""
-        with socket.create_server(("0.0.0.0", 443)):
+        # At the address that install takes. Another program may have the port at one of loopback, as on GitHub's machines.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as far:
+            far.connect(("192.0.2.1", 9))
+            own = far.getsockname()[0]
+        with socket.create_server((own, 443)):
             out = self.nextgen(*INSTALL[:-1], disk, before=("unshare", "--mount", "sh", "-c", less, "sh"))
         self.missing("six things are missing, and each is told", out, "Debian 13", "5.15.0", "apt-get install --yes nftables", "MiB free", "port 443", disk)
         with open(W + "/disk", "rb") as f:

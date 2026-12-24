@@ -359,9 +359,27 @@ def run_it():
     def stop():
         ngd.process.kill()
         ngd.process.wait()
-    before, between, rounds = unknown(), 0, 0
+
+    def another(number):
+        soon("another certificate is served", lambda: (now := has_page(root)) and now != number, 60)
     with Asking(root) as client:
+        # Of two losses in ten minutes, the second is mended only when those are over.
+        for lost in range(2):
+            number = has_page(root)
+            stop()
+            had = keys()
+            os.remove(had[max(had)])
+            ngd.start()
+            if not lost:
+                another(number)
+        soon("the node is sent a set without the certificate", lambda: ngd.call("GET", "/v1/controllers")["left_out"])
+        time.sleep(2)
+        check("what is served stays", has_page(root) == number and not client.failed, (len(client.failed), client.count, client.failed[:3]))
+        stop()
         ngd.options += ["--shorter-times", SHORTER]
+        ngd.start()
+        another(number)
+        before, between, rounds = unknown(), 0, 0
         # Until one kill came between the two, and once for each of these times after the key was there.
         while rounds < 8 or not between and rounds < 40:
             after = [0, 0, 1, 2, 3, 5, 10, 20][rounds % 8] / 1000
@@ -384,7 +402,7 @@ def run_it():
             check("a key is made for the one that is lost", max(keys(), default=0) > max(had), (had, keys()))
             ngd.process.wait()
             ngd.start()
-            soon("another certificate is served", lambda: (now := has_page(root)) and now != number, 60)
+            another(number)
             rows = ngd.rows("certificate")
             check("there is one", len(rows) == 1, list(rows))
             row, = rows.values()
@@ -393,7 +411,8 @@ def run_it():
             between += unknown() > before
             before = unknown()
     check("ngd was killed between a key and its entry", between, rounds)
-    print(f"   {rounds} kills, {between} of them between a key and its entry; {len(client.failed)} of {client.count} requests failed meanwhile: {sorted(set(map(str, client.failed)))}")
+    check("no request failed meanwhile", not client.failed, (len(client.failed), client.count, client.failed[:3]))
+    print(f"   {rounds} kills, {between} of them between a key and its entry; {client.count} requests meanwhile, none failed")
 
     check("who was signed in is so still", anns.load(WIKI) == (WIKI, 200, "a page\n"))
 

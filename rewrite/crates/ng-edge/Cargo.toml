@@ -28,3 +28,5 @@ tikv-jemallocator = { workspace = true, features = ["background_threads"] }
 [dev-dependencies]
 # Puts the filter on one thread, where the program puts it on all.
 seccompiler.workspace = true
+# An authority, for the certificate of a test.
+ng-crypto = { workspace = true, features = ["server"] }

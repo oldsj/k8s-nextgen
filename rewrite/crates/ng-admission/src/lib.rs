@@ -57,8 +57,6 @@ use ng_storeapi::{Reader, Store, StoreError};
 use serde::Deserialize;
 use serde_json::{Map, Value as Json, json};
 use sha2::{Digest, Sha256};
-#[cfg(feature = "break-requests")]
-use std::collections::HashMap;
 use std::future::Future;
 use std::io::Read;
 use std::pin::Pin;
@@ -208,37 +206,7 @@ struct Inner {
     enrolled: std::sync::Mutex<Enrolled>,
     /// Held by the one request that enrols; those that find it held wait, and then find it done.
     enrolling: tokio::sync::Mutex<()>,
-    requests: Requests,
     vault: OnceLock<Arc<dyn Vault>>,
-}
-
-/// Where a turn finds a request ID it has seen: the store's record of the entry that carried it,
-/// so the answer outlives the process. In C3's one break (`break-requests`) it is a map in memory
-/// in place of the entry, which a kill empties: the request cases then fail across a kill.
-#[derive(Default)]
-struct Requests {
-    #[cfg(feature = "break-requests")]
-    seen: std::sync::Mutex<HashMap<(Id, Id), ng_model::RequestRow>>,
-}
-
-impl Requests {
-    #[cfg(not(feature = "break-requests"))]
-    fn find(&self, r: &dyn Reader, actor: Id, id: Id) -> Result<Option<ng_model::RequestRow>, String> {
-        r.request(actor, id).map_err(|e| format!("the store's read failed: {e:?}"))
-    }
-
-    #[cfg(feature = "break-requests")]
-    fn find(&self, _r: &dyn Reader, actor: Id, id: Id) -> Result<Option<ng_model::RequestRow>, String> {
-        Ok(self.seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&(actor, id)).cloned())
-    }
-
-    #[cfg(feature = "break-requests")]
-    fn applied(&self, req: Option<Request>, index: Index) {
-        if let Some(q) = req {
-            let row = ng_model::RequestRow { content: q.content, index, reply: q.reply };
-            self.seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert((q.actor, q.id), row);
-        }
-    }
 }
 
 /// The admission handle. Cheap to clone.
@@ -344,7 +312,6 @@ impl Admission {
                 ledger: std::sync::Mutex::new(Ledger::default()),
                 enrolled: std::sync::Mutex::new(Enrolled::default()),
                 enrolling: tokio::sync::Mutex::new(()),
-                requests: Requests::default(),
                 vault: OnceLock::new(),
             }),
         };
@@ -669,7 +636,7 @@ impl Admission {
         let mut unwritten = None;
         for _ in 0..TRIES {
             let step = self.evaluate(|r, (ms, run)| {
-                let at = Turn { mode, given: &given, input: &input, asks, vault, unwritten: unwritten.as_ref(), actor: &who, auth: &self.inner.auth, seed: &self.inner.seed, ms, run, requests: &self.inner.requests };
+                let at = Turn { mode, given: &given, input: &input, asks, vault, unwritten: unwritten.as_ref(), actor: &who, auth: &self.inner.auth, seed: &self.inner.seed, ms, run };
                 evaluate_turn(&at, r, &self.inner.ledger)
             });
             let step = match step.await {
@@ -691,8 +658,6 @@ impl Admission {
                 eprintln!("ngd: a version of a secret could not be sealed: {e}");
                 return fault("the version could not be sealed, and nothing was changed; the control plane's log says why");
             }
-            #[cfg(feature = "break-requests")]
-            let req = proposal.request.clone();
             let committed = match self.inner.engine.commit(*proposal).await {
                 Ok(c) => c,
                 Err(e) => {
@@ -709,8 +674,6 @@ impl Admission {
             }
             match committed.verdict {
                 Verdict::Applied => {
-                    #[cfg(feature = "break-requests")]
-                    self.inner.requests.applied(req, committed.index);
                     if let Json::Object(m) = &mut reply {
                         m.insert("index".into(), json!(ix(committed.index)));
                     }
@@ -770,7 +733,6 @@ struct Turn<'t> {
     seed: &'t Seed,
     ms: i64,
     run: i64,
-    requests: &'t Requests,
 }
 
 fn hidden_err<T>(r: Result<Option<T>, String>) -> Result<Result<T, Reply>, String> {
@@ -846,7 +808,8 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
         return Ok(Step::Answer(refusal(403, "A0101", "the cluster's own operations need admin on the root through a root token")));
     }
 
-    // A request ID seen before: the same request is answered as it was, another refused.
+    // A request ID seen before: the same request is answered as it was, another refused. It is found
+    // in the store's record of the entry that carried it, so the answer outlives the process.
     let mut request = None;
     if mode != Mode::Plan
         && let Some(rid) = &input.request_id
@@ -857,7 +820,7 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
             Asks::Secret(ask) => Hash(ask.content),
             Asks::SignIn(ask) => ask.content(),
         };
-        if let Some(row) = t.requests.find(r, actor, id)? {
+        if let Some(row) = r.request(actor, id).map_err(|e| format!("the store's read failed: {e:?}"))? {
             if row.content != want {
                 return Ok(Step::Answer(one_refusal("P0701", "", format!("the request ID {rid} was used for another request"))));
             }

@@ -681,9 +681,7 @@ pub(crate) fn evaluate(
     let replaced: HashSet<(Id, FieldId)> = refsets.iter().map(|s| (s.from, s.field)).collect();
 
     // Deleting an object a live reference depends on is refused, unless the changeset deletes
-    // the referrer or changes the reference away. The break `break-refcheck` takes this out,
-    // leaving the store's FailedHeld as the only guard.
-    #[cfg(not(feature = "break-refcheck"))]
+    // the referrer or changes the reference away.
     for it in &items {
         if !it.action.is_delete() {
             continue;

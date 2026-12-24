@@ -48,19 +48,3 @@ serde_json.workspace = true
 # A test build's: `ngd` also takes `--plain`, HTTP with no TLS, for the contract cases, whose
 # runner speaks no other. A build that ships has no such code.
 plain-listener = []
-# A3's one break, passed to the TLS settings: a second key exchange is offered.
-break-second-group = ["ng-crypto/break-second-group"]
-# C1's one break, passed to admission: `cargo build -p ng-server --features break-refcheck`.
-break-refcheck = ["ng-admission/break-refcheck"]
-# C2's one break, passed to the authorisation crate: a read's proof given without the scope test.
-break-proof = ["ng-authz/break-proof"]
-# C3's one break, passed to admission: request IDs kept in memory in place of the entry.
-break-requests = ["ng-admission/break-requests"]
-# A7's one break, passed to the authorization crate: the fair queue is first come, first served.
-break-fair = ["ng-authz/break-fair"]
-# B8's break, passed to admission: the answer to a secret's change holds its values.
-break-value = ["ng-admission/break-value"]
-# B7c's break, passed to the authorization crate: a list is collected whole before it is sent.
-break-lists = ["ng-authz/break-lists"]
-# B11b's break, passed to the controllers: a node is found by its name, and not by its identity.
-break-names = ["ng-control/break-names"]

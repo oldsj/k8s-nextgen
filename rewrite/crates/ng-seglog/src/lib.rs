@@ -81,8 +81,6 @@ pub const FLOOR_LEN: usize = 16 + 32;
 pub const HISTORY: &str = "history";
 /// History is capped by size, oldest removed first.
 pub const HISTORY_CAP: u64 = 1 << 30;
-/// Whether this build syncs what the log writes: not with the break `break-no-sync`.
-pub const SYNCS: bool = !cfg!(feature = "break-no-sync");
 /// The file in the log folder that names its first and last segments.
 pub const HEAD: &str = "head";
 /// The first word of the head, naming its format.
@@ -309,11 +307,8 @@ pub fn segment_name(seq: u64) -> String {
     format!("{seq:020}.seg")
 }
 
-/// Syncs a folder, so a file made or renamed in it stays. Nothing with the no-sync break.
+/// Syncs a folder, so a file made or renamed in it stays.
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
-    if !SYNCS {
-        return Ok(());
-    }
     File::open(dir)?.sync_all()
 }
 
@@ -347,9 +342,7 @@ pub fn write_head(dir: &Path, h: &Head) -> io::Result<()> {
     let tmp = dir.join(format!("{HEAD}.tmp"));
     let mut f = File::create(&tmp)?;
     f.write_all(line.as_bytes())?;
-    if SYNCS {
-        f.sync_all()?;
-    }
+    f.sync_all()?;
     drop(f);
     fs::rename(&tmp, dir.join(HEAD))?;
     sync_dir(dir)
@@ -1030,9 +1023,7 @@ pub fn create_segment(dir: &Path, store: &StoreId, seq: u64, base: &Base) -> io:
     bytes.extend_from_slice(&g);
     let mut f = File::create(&tmp)?;
     f.write_all(&bytes)?;
-    if SYNCS {
-        f.sync_all()?;
-    }
+    f.sync_all()?;
     drop(f);
     fs::rename(&tmp, &path)?;
     sync_dir(dir)?;
@@ -1135,7 +1126,7 @@ pub fn prune_history(dir: &Path, cap: u64) -> io::Result<u64> {
 pub fn cut_torn(t: &Torn) -> io::Result<()> {
     let f = OpenOptions::new().write(true).open(&t.segment)?;
     f.set_len(t.offset)?;
-    if SYNCS { f.sync_all() } else { Ok(()) }
+    f.sync_all()
 }
 
 /// Removes what a roll or a head write that did not finish left: `.seg.tmp` files and
@@ -1181,9 +1172,7 @@ impl Writer {
     pub fn write_group(&mut self, sealed: &[u8]) -> io::Result<u64> {
         let at = self.len;
         self.file.write_all_at(sealed, at)?;
-        if SYNCS {
-            self.file.sync_data()?;
-        }
+        self.file.sync_data()?;
         self.len += sealed.len() as u64;
         self.groups += 1;
         Ok(at)

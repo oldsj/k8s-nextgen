@@ -484,14 +484,11 @@ impl Reads {
                 Target::Tenant { id, .. } => *id,
                 Target::Object { row, .. } => row.tenant,
             });
-            // The scope test. The break `break-proof` gives the proof without it.
-            #[cfg(not(feature = "break-proof"))]
+            // The scope test.
             let ok = match (&reach, tenant) {
                 (Some(r), Some(t)) => covers(&c, r, t)?,
                 (Some(_), None) | (None, Some(_) | None) => false,
             };
-            #[cfg(feature = "break-proof")]
-            let ok = tenant.is_some();
             match (ok, reach, target) {
                 (true, Some(r), Some(t)) => Ok((r, t)),
                 (true | false, Some(_) | None, Some(_) | None) => Err(Fail::Hidden),

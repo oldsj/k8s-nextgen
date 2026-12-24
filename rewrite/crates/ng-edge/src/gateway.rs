@@ -110,8 +110,7 @@ pub struct Held {
 /// Serves until SIGTERM.
 pub fn run(socket: &Path) -> Result<(), String> {
     crate::confine::confine(limits::FILES, crate::confine::Asks::Instances)?;
-    let broken = if cfg!(feature = "break-trusted-headers") { ", built with break-trusted-headers" } else { "" };
-    eprintln!("ng-edge: gateway, confined{broken}");
+    eprintln!("ng-edge: gateway, confined");
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| format!("its threads: {e}"))?;
     runtime.block_on(async {
         let mut term = signal(SignalKind::terminate()).map_err(|e| format!("its signals: {e}"))?;

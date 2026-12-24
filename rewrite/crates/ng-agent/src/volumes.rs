@@ -142,7 +142,6 @@ fn same(a: &VolumePhase, b: &VolumePhase) -> bool {
 fn act(group: &Group, v: &Volume, there: Option<There>, lock: &File) -> Option<Result<(), Fault>> {
     match (v.want, there) {
         (Want::Here, None | Some(There::Unfinished)) => Some(group.make(v, lock)),
-        (Want::Here, Some(There::Made)) if cfg!(feature = "break-label") => Some(group.make(v, lock)),
         (Want::Here, Some(There::Aside)) => Some(group.take_back(v.id, lock)),
         (Want::Aside, Some(There::Unfinished | There::Made)) => Some(group.set_aside(v.id, lock)),
         (Want::Gone, Some(There::Aside)) => Some(group.remove(v.id, lock)),

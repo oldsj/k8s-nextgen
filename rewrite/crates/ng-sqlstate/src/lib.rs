@@ -1167,8 +1167,8 @@ mod tests {
 
     /// Finding F2 of the store's check: the checkpointer copies the write-ahead log into the
     /// database. About 3 MiB of frames are written with the applier's own checkpoints left out
-    /// (16 MiB is their line); the database file must grow. It does not with the break of slice
-    /// S3b, which leaves out the checkpointer's first read.
+    /// (16 MiB is their line); the database file must grow. It does not when the
+    /// checkpointer's first read is left out.
     #[test]
     fn the_checkpointer_copies_frames() {
         let dir = std::env::temp_dir().join(format!("ng-sqlstate-cp-{}", std::process::id()));

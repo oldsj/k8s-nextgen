@@ -29,8 +29,8 @@
 #             26 instances
 #   c2        ng-agent's, with 26 instances
 #
-# Ends BUDGET PASS, or BUDGET FAIL when a row is over its budget. The break: ngd built with
-# `--features break-lists`, which collects a list whole before it sends it, fails m3.growth.
+# Ends BUDGET PASS, or BUDGET FAIL when a row is over its budget. The break: a list
+# collected whole before it is sent (`Out::item` in ng-authz) fails m3.growth.
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export COMMIT=${COMMIT:-$(git -C "$HERE" rev-parse --short HEAD 2>/dev/null || echo unknown)}

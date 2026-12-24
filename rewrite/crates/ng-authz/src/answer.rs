@@ -89,8 +89,6 @@ pub(crate) struct Out {
     /// Whether the list that is open has an item.
     more: bool,
     patience: Duration,
-    #[cfg(feature = "break-lists")]
-    all: Vec<Json>,
 }
 
 /// A new answer: where it is written, and what comes of it.
@@ -102,8 +100,6 @@ pub(crate) fn begin() -> (Out, impl Future<Output = Result<Answer, Reply>>) {
         begun: false,
         more: false,
         patience: TAKEN_WITHIN,
-        #[cfg(feature = "break-lists")]
-        all: Vec::new(),
     };
     let answer = async move {
         match from.recv().await {
@@ -141,7 +137,6 @@ impl Out {
         self.text("[");
     }
 
-    #[cfg(not(feature = "break-lists"))]
     pub fn item(&mut self, item: &Json) -> Result<(), Fail> {
         if self.more {
             self.text(",");
@@ -155,21 +150,8 @@ impl Out {
         self.send(Sent::Piece(piece))
     }
 
-    /// The one break of B7c: a list is collected whole before it is sent.
-    #[cfg(feature = "break-lists")]
-    pub fn item(&mut self, item: &Json) -> Result<(), Fail> {
-        self.more = true;
-        self.all.push(item.clone());
-        Ok(())
-    }
-
     /// Closes the list. `after` is the rest of the answer.
     pub fn close(&mut self, after: &str) -> Result<(), Fail> {
-        #[cfg(feature = "break-lists")]
-        if self.more {
-            let all = serde_json::to_string(&self.all).map_err(|e| Fail::Fault(e.to_string()))?;
-            self.text(&all[1..all.len() - 1]);
-        }
         self.text("]");
         self.text(after);
         Ok(())
@@ -198,7 +180,7 @@ impl Out {
     }
 }
 
-#[cfg(all(test, not(feature = "break-lists")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use futures_core::Stream;

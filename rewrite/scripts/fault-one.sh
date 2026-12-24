@@ -68,8 +68,8 @@
 # answers again the member is started and the same check runs there, against the
 # acknowledgements that reached its disk; writes the client had in flight or had not synced may
 # land with no line naming them, and up to 50 a client are allowed and counted (UNRECORDED). The
-# break for it is break-no-sync. The local side needs bash, ssh, awk and sleep. --data,
-# --ngstore and --loadgen are paths on the host, absolute or from its home folder. (power-start
+# break for it: the syncs taken out of ng-seglog. The local side needs bash, ssh, awk and sleep.
+# --data, --ngstore and --loadgen are paths on the host, absolute or from its home folder. (power-start
 # and power-finish are the halves run on the host.)
 #
 # After the last round every mode takes the live digest, kills the member, rebuilds a state

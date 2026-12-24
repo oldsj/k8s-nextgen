@@ -27,8 +27,8 @@
 #      away; a new password shows it again, with one document asked for and no layer; and a fetcher
 #      that lies about it is not believed.
 #
-# Ends SECRETS PASS or SECRETS FAIL. The break: ng-agent built with `--features break-right`, where an
-# image that is here starts for whoever names it. The break of 2: ng-agent with `memory` for the
+# Ends SECRETS PASS or SECRETS FAIL. The break: `may` in ng-agent's images.rs made to
+# let an image that is here start for whoever names it. The break of 2: ng-agent with `memory` for the
 # limit in place of `limit`, which shows only on a kernel where gVisor takes the more (ADR 0013), as
 # the hosted machines' is.
 set -euo pipefail

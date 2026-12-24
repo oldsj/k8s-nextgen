@@ -286,7 +286,6 @@ grep -o 'features .*' "$W/ngd.log" | head -1 | sed 's/^/skeleton: ngd /'
 (umask 077 && call POST /v1/node/add "{\"name\":\"one\",\"request_id\":\"$(cat /proc/sys/kernel/random/uuid)\"}" | jq -r .join >"$W/join")
 start_agent
 until_so 20 "the agent has no session" grep -q 'ng-agent: session' "$W/agent.log"
-grep -o 'features .*' "$W/agent.log" | head -1 | sed 's/^/skeleton: ng-agent /'
 say "1. the machine has joined"
 
 T0=$(now)

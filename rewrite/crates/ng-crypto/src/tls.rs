@@ -26,12 +26,8 @@ pub(crate) static SIGNED_WITH: WebPkiSupportedAlgorithms = WebPkiSupportedAlgori
 /// One key exchange, one suite, one signature. The lists are written here whole and not taken
 /// from the library's defaults, which do not hold this group.
 pub(crate) fn provider() -> Arc<CryptoProvider> {
-    let mut groups = vec![kx_group::SECP384R1MLKEM1024];
-    if cfg!(feature = "break-second-group") {
-        groups.push(kx_group::SECP384R1);
-    }
     Arc::new(CryptoProvider {
-        kx_groups: groups,
+        kx_groups: vec![kx_group::SECP384R1MLKEM1024],
         cipher_suites: vec![cipher_suite::TLS13_AES_256_GCM_SHA384],
         signature_verification_algorithms: SIGNED_WITH,
         ..default_provider()

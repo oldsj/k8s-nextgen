@@ -237,10 +237,6 @@ impl Queue {
     }
 
     fn join(&self, place: &Place, most: Option<usize>) -> Result<Waiting, OverShare> {
-        // The one break of A7: everyone in one line, so first come, first served.
-        #[cfg(feature = "break-fair")]
-        let node_of = |s: &mut State| s.child(TOP, Name::Actor("everyone".into()), 0);
-        #[cfg(not(feature = "break-fair"))]
         let node_of = |s: &mut State| {
             let mut at = TOP;
             for name in below(&place.path) {

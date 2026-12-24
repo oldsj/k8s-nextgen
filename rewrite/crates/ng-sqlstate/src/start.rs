@@ -327,11 +327,9 @@ impl Checkpointer {
             .and_then(|c| c.execute_batch("PRAGMA busy_timeout=1000;").map(|_| c))
             .map_err(|e| format!("the checkpointer's connection: {e}"))?;
         // One read, so that the connection opens the write-ahead log and its index: until it
-        // has read, a checkpoint on it does nothing (the break of PLAN.md's slice S3b skips it).
-        if !cfg!(feature = "break-checkpointer-read") {
-            conn.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get::<_, i64>(0))
-                .map_err(|e| format!("the checkpointer's first read: {e}"))?;
-        }
+        // has read, a checkpoint on it does nothing.
+        conn.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get::<_, i64>(0))
+            .map_err(|e| format!("the checkpointer's first read: {e}"))?;
         let stop = Arc::new(AtomicBool::new(false));
         let (st, w, p) = (stop.clone(), wal.clone(), path.to_path_buf());
         let thread = std::thread::Builder::new()

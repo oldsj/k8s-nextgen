@@ -53,11 +53,6 @@ pub use server::{Accepted, ServerTls};
 pub use tls::ServerStream;
 pub use tls::{Exporter, SERVER_NAME};
 
-/// The one break this crate can be built with, for a program that prints its features at start.
-pub fn features() -> Vec<&'static str> {
-    if cfg!(feature = "break-second-group") { vec!["break-second-group"] } else { Vec::new() }
-}
-
 /// What could not be done, in words for a person. No secret is in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CryptoError(String);

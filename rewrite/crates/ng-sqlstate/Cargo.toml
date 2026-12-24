@@ -17,9 +17,5 @@ serde.workspace = true
 serde_json.workspace = true
 
 [features]
-# The break S3 runs without a power cut: a snapshot's size and SHA-256 are not tested against
-# its sum, so a damaged newest snapshot is served. Off in every default build.
-break-snapshot-sum = []
-break-checkpointer-read = []
-# Not a break: this crate as the release after this one, for the upgrade steps of fault-one.sh.
+# This crate as the release after this one, for the upgrade steps of fault-one.sh.
 next-release = []

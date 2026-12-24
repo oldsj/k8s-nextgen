@@ -48,7 +48,7 @@ impl Bundle {
             match (fs::read(folder.join(name)), sums.get(name)) {
                 (Err(e), _) => not(&format!("cannot be read: {e}")),
                 (Ok(_), None) => not(&format!("is not in {SUMS}")),
-                (Ok(bytes), Some(sum)) if hex(&ng_crypto::sha256(&bytes)) != **sum && !cfg!(feature = "break-sums") => not(&format!("is not the file that {SUMS} names")),
+                (Ok(bytes), Some(sum)) if hex(&ng_crypto::sha256(&bytes)) != **sum => not(&format!("is not the file that {SUMS} names")),
                 (Ok(bytes), Some(_)) => drop(files.insert(name.to_owned(), bytes)),
             }
         }

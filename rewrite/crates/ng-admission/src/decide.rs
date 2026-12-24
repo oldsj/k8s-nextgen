@@ -155,9 +155,7 @@ pub(crate) fn evaluate(c: &Catalog<'_>, vault: &dyn Vault, d: &Decision, ms: i64
     let point = c.reader().point();
     let (actor, writes) = declared(c, d, point.index)?;
 
-    // What it was decided from is as it was read. The one break of A4 (`break-readset`) takes
-    // this out: a decision then lands on objects that changed after it was made.
-    #[cfg(not(feature = "break-readset"))]
+    // What it was decided from is as it was read.
     for r in &d.reads {
         let now = c.get(r.id)?.map_or(0, |row| row.rev);
         if now != r.rev {

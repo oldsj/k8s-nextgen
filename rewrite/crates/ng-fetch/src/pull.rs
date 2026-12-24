@@ -15,7 +15,7 @@ use crate::manifest::{self, Blob};
 use crate::reach::{self, Reach};
 use ng_crypto::Sha256;
 use ng_model::{Hash, Home};
-use ng_nodeproto::local::{Login, ToFetch};
+use ng_nodeproto::local::{FromFetch, Login, ToFetch};
 use ng_nodeproto::v1::{At, Fault, Image, ImageForm, Reason};
 use oci_client::client::{ClientConfig, ClientProtocol};
 use oci_client::errors::{DigestError, OciDistributionError};
@@ -46,19 +46,30 @@ fn keep(document: &[u8]) -> Result<(), Fault> {
     fs::write(&name, document).map_err(|e| local("writing a manifest", &e))
 }
 
-/// `ng-fetch show`: one request, for the document that the image is named by. What it is refused
-/// with is what `pull` is, word for word, since that begins with the same request.
-pub fn show(order: &ToFetch, homes: &[Home]) -> Result<(), Fault> {
-    let Image::Oci {
-        at: At::Digest(hash),
-        ..
-    } = &order.image
-    else {
-        return Err(Fault::internal("an image is shown by its digest"));
-    };
+/// `ng-fetch show`: one request, for the document that the image is named by, and for a tag one more
+/// for each index on the way to the manifest. What it is refused with is what `pull` is, word for
+/// word, since that begins with the same request.
+pub fn show(order: &ToFetch, homes: &[Home]) -> Result<FromFetch, Fault> {
     let runtime = runtime()?;
     let registry = runtime.block_on(Registry::new(order, homes))?;
-    keep(&runtime.block_on(registry.document(Some(*hash)))?)
+    let mut away = false;
+    let mut get = |want| {
+        runtime.block_on(registry.document(want)).map_err(|e| {
+            away = e.away;
+            e.fault
+        })
+    };
+    let Image::Oci { at, .. } = &order.image;
+    let shown = match at {
+        At::Digest(hash) => get(Some(*hash)).map(|bytes| (*hash, bytes)),
+        At::Tag(_) => manifest::chain(None, order.arch, get)
+            .map(|(manifest, mut read)| (manifest.hash, read.pop().unwrap_or_default())),
+    };
+    match shown {
+        Ok((document, bytes)) => keep(&bytes).map(|()| FromFetch::Shown { document }),
+        Err(fault) if away => Ok(FromFetch::Away(fault)),
+        Err(fault) => Err(fault),
+    }
 }
 
 pub fn pull(order: &ToFetch, homes: &[Home]) -> Result<Hash, Fault> {
@@ -72,7 +83,9 @@ pub fn pull(order: &ToFetch, homes: &[Home]) -> Result<Hash, Fault> {
         Image::Oci { at: At::Tag(_), .. } => None,
     };
     let (manifest, documents) = manifest::chain(top, order.arch, |want| {
-        runtime.block_on(registry.document(want))
+        runtime
+            .block_on(registry.document(want))
+            .map_err(|e| e.fault)
     })?;
     for document in documents {
         keep(&document)?;
@@ -160,7 +173,30 @@ struct Registry {
 
 /// Why [`send`] itself refused something. `oci-client` hands an error on as words, and this
 /// keeps the reason.
-type Refused = Arc<Mutex<Option<Fault>>>;
+type Refused = Arc<Mutex<Option<Ended>>>;
+
+/// How a request ended that brought nothing.
+struct Ended {
+    fault: Fault,
+    /// The registry gave no answer: it was not reached or not heard to the end, it is out of order,
+    /// or it is asked too often. Where [`Reach`] opens no connection it is so too, whatever the
+    /// reason: one of them alone made an answer would tell a private address from a name that does
+    /// not exist.
+    away: bool,
+}
+
+impl From<Fault> for Ended {
+    fn from(fault: Fault) -> Ended {
+        Ended { fault, away: false }
+    }
+}
+
+fn away(detail: &str) -> Ended {
+    Ended {
+        fault: fault(Reason::ImageUnreachable, detail),
+        away: true,
+    }
+}
 
 impl Registry {
     async fn new(order: &ToFetch, homes: &[Home]) -> Result<Registry, Fault> {
@@ -246,7 +282,7 @@ impl Registry {
     }
 
     /// The bytes of a manifest or an index: by the reference itself, or by digest.
-    async fn document(&self, want: Option<Hash>) -> Result<Vec<u8>, Fault> {
+    async fn document(&self, want: Option<Hash>) -> Result<Vec<u8>, Ended> {
         let image = match want {
             None => self.image.clone(),
             Some(hash) => self
@@ -287,7 +323,7 @@ impl Registry {
             .client
             .pull_blob_stream(&self.image, &descriptor)
             .await
-            .map_err(|e| self.failed(what, &e))?
+            .map_err(|e| self.failed(what, &e).fault)?
             .stream;
         let mut file = File::create(part).map_err(|e| local("a blob's file", &e))?;
         let mut hash = Sha256::default();
@@ -320,7 +356,7 @@ impl Registry {
     }
 
     /// What a failed request means. Nothing the server wrote is repeated.
-    fn failed(&self, what: &str, e: &OciDistributionError) -> Fault {
+    fn failed(&self, what: &str, e: &OciDistributionError) -> Ended {
         if let Some(refused) = self
             .refused
             .lock()
@@ -337,7 +373,7 @@ impl Registry {
         }) = e
             && let (Some(want), Some(got)) = (manifest::digest(expected), manifest::digest(actual))
         {
-            return fault(Reason::ImageDigest { want, got }, what);
+            return fault(Reason::ImageDigest { want, got }, what).into();
         }
         #[expect(
             clippy::wildcard_enum_match_arm,
@@ -351,28 +387,40 @@ impl Registry {
             OciDistributionError::UntrustedTokenRealm { .. } => {
                 let detail =
                     format!("{host} wants the login sent to another server, which is not done");
-                return fault(Reason::ImageAuth, &detail);
+                return fault(Reason::ImageAuth, &detail).into();
             }
             _ => {
                 return fault(
                     Reason::ImageUnreachable,
                     &format!("{what}: {host} gave no answer that can be read"),
-                );
+                )
+                .into();
             }
         };
-        let (reason, meaning) = match status {
-            401 | 403 => (
-                Reason::ImageAuth,
-                "it is private, or not there, or the login is wrong",
-            ),
-            404 => (Reason::ImageNotFound, "it is not there"),
-            429 => (Reason::ImageUnreachable, "too many requests for now"),
-            _ => (Reason::ImageUnreachable, "the registry failed"),
-        };
-        fault(
-            reason,
-            &format!("{what}: {host} answers {status}: {meaning}"),
-        )
+        let (reason, meaning, away) = means(status);
+        let detail = format!("{what}: {host} answers {status}: {meaning}");
+        Ended {
+            fault: fault(reason, &detail),
+            away,
+        }
+    }
+}
+
+/// What a status that is no success means, and whether the registry is as good as away.
+fn means(status: u16) -> (Reason, &'static str, bool) {
+    match status {
+        401 | 403 => (
+            Reason::ImageAuth,
+            "it is private, or not there, or the login is wrong",
+            false,
+        ),
+        404 => (Reason::ImageNotFound, "it is not there", false),
+        429 => (Reason::ImageUnreachable, "too many requests for now", true),
+        _ => (
+            Reason::ImageUnreachable,
+            "the registry failed",
+            (500..600).contains(&status),
+        ),
     }
 }
 
@@ -388,14 +436,16 @@ async fn token_server(http: &reqwest::Client, reach: &Reach, host: &str) -> Opti
 }
 
 /// Sends one request of `oci-client`'s, and gives up on it in time.
-async fn send(http: &reqwest::Client, reach: &Reach, request: Request) -> Result<Response, Fault> {
+async fn send(http: &reqwest::Client, reach: &Reach, request: Request) -> Result<Response, Ended> {
     let time = Duration::from_secs(limits::ANSWER);
     let host = request.uri().host().unwrap_or_default().to_owned();
     tokio::time::timeout(time, exchange(http, reach, request))
         .await
         .unwrap_or_else(|_| {
-            let detail = format!("{host}: no whole answer in {} seconds", limits::ANSWER);
-            Err(fault(Reason::ImageUnreachable, &detail))
+            Err(away(&format!(
+                "{host}: no whole answer in {} seconds",
+                limits::ANSWER
+            )))
         })
 }
 
@@ -405,7 +455,7 @@ async fn exchange(
     http: &reqwest::Client,
     reach: &Reach,
     request: Request,
-) -> Result<Response, Fault> {
+) -> Result<Response, Ended> {
     let unreachable = |url: &Url, e: &reqwest::Error| {
         // The error's own words hold the URL, which may hold a key. Its causes do not.
         let mut cause = std::error::Error::source(e);
@@ -414,10 +464,7 @@ async fn exchange(
             last = e.to_string();
             cause = e.source();
         }
-        fault(
-            Reason::ImageUnreachable,
-            &format!("{}: {last}", url.host_str().unwrap_or_default()),
-        )
+        away(&format!("{}: {last}", url.host_str().unwrap_or_default()))
     };
     let (parts, _) = request.into_parts();
     let first: Url = parts
@@ -427,10 +474,7 @@ async fn exchange(
         .map_err(|_| Fault::internal("a request's address"))?;
     if !reach.allows(&first) {
         let host = first.host_str().unwrap_or_default();
-        return Err(fault(
-            Reason::ImageUnreachable,
-            &format!("{host}: {}", reach.why()),
-        ));
+        return Err(away(&format!("{host}: {}", reach.why())));
     }
     let mut headers = parts.headers;
     let mut url = first.clone();
@@ -470,7 +514,7 @@ async fn exchange(
                     let host = url.host_str().unwrap_or_default();
                     let detail =
                         format!("{host}: an answer of more than {} bytes", limits::DOCUMENT);
-                    return Err(form(ImageForm::Size, &detail));
+                    return Err(form(ImageForm::Size, &detail).into());
                 }
                 body.extend_from_slice(&bytes);
             }
@@ -481,13 +525,24 @@ async fn exchange(
         response.extensions_mut().insert(from);
         return Ok(response);
     }
-    Err(Fault::internal("a request with no answer"))
+    Err(Fault::internal("a request with no answer").into())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Reference;
+    use super::{Reference, means};
     use ng_kinds::image::covers;
+
+    /// On what the agent starts an image that is here in place of the one it asked for.
+    #[test]
+    fn a_refusal_is_an_answer_and_a_registry_out_of_order_is_away() {
+        for status in [429, 500, 502, 503, 504] {
+            assert!(means(status).2, "{status}");
+        }
+        for status in [302, 400, 401, 403, 404, 410, 451] {
+            assert!(!means(status).2, "{status}");
+        }
+    }
 
     /// The control plane decides which images a login is given for, and this program which host is asked.
     #[test]

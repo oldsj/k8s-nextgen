@@ -290,9 +290,70 @@ def main():
     shown += [int(n) for n in re.findall(r"bytes, shown in (\d+) ms", log())][len(shown):]
     print(f"        a right shown in {sorted(shown)} ms")
 
+    print("7. a private image by its tag")
+    node.drop("a", "b", "c", "anyone")
+    node.set()
+    node.until("they do not go", lambda: not any(node.executions(n) for n in ("a", "b", "c", "anyone")))
+    index = beside.registry.put(layers.index(made.manifest, arch={"aarch64": "arm64", "x86_64": "amd64"}[os.uname().machine]))
+    moved = beside.image(b"for some, later\n")
+    beside.registry.tags = {("team/app", "1"): index, ("team/app", "2"): made.digest}
+    beside.asked()
+
+    def by_tag(name, tag="1", version=2, who="team"):
+        """A new generation, with a new login or the same."""
+        node.put(name, {"Oci": {"repository": f"{NAME}/team/app", "at": {"Tag": tag}}}, ["/bin/sh", "-c", "cat /private; exec sleep 1000000"], login=login(who, version))
+        node.set()
+
+    def starts(name):
+        return says(node.until(f"{name} does not start: {node.failure(name)}", lambda: node.ready(name), 60))
+
+    def kinds():
+        return sorted({kind for kind, _ in beside.asked()})
+    at = f"{STATE}/images/{made.digest}.erofs"
+    file_was = os.stat(at).st_ino
+    by_tag("tagged")
+    ok.equal("a tag of an index comes to the image that is here", (starts("tagged"), kinds(), os.stat(at).st_ino), ("for some", ["manifests"], file_was))
+    by_tag("tagged")
+    ok.equal("so does its second generation, and no layer is asked for", (starts("tagged"), kinds()), ("for some", ["manifests"]))
+    by_tag("two", "2")
+    ok.equal("and another tag, of the manifest itself", (starts("two"), kinds()), ("for some", ["manifests"]))
+    beside.registry.tags["team/app", "2"] = moved.digest
+    by_tag("two", "2")
+    ok.equal("a tag that moved brings the new image", (starts("two"), kinds()), ("for some, later", ["blobs", "manifests"]))
+
+    beside.stop()
+    # What an agent knows after its start is what is on the disk.
+    node.kill_agent()
+    node.start_agent()
+    for name, tag, want in ("tagged", "1", "for some"), ("two", "2", "for some, later"):
+        by_tag(name, tag)
+        ok.equal(f"with the registry away, tag {tag} starts with what it gave last", starts(name), want)
+    ok.is_so("and the log says so, with the digest", re.search(f"was not reached.* starts as {moved.digest}", log()))
+    by_tag("guessed", who="guess", version=1)
+    ok.equal("a login it was not given to does not start", fails("guessed", 60)["reason"], "ImageUnreachable")
+    by_tag("third", "3")
+    ok.equal("nor does a tag that was never asked for", fails("third", 60)["reason"], "ImageUnreachable")
+    node.drop("guessed", "third")
+    beside.start()
+    for status in 429, 503:
+        beside.registry.how["team/app"] = registry.How(auth="Basic", status=status)
+        by_tag("tagged")
+        ok.equal(f"with the answer {status} it starts", starts("tagged"), "for some")
+    password, registry.PASSWORD = registry.PASSWORD, "a third staple"
+    for what, how, reason in ("refuses the login now", registry.How(auth="Basic"), "ImageAuth"), ("answers 404", registry.How(status=404), "ImageNotFound"):
+        beside.registry.how["team/app"] = how
+        by_tag("tagged")
+        ok.equal(f"with a registry that {what} it does not", (fails("tagged")["reason"], node.ready("tagged")), (reason, None))
+        node.drop("tagged")
+        node.set()
+        node.until("it does not go", lambda: not node.executions("tagged"))
+    registry.PASSWORD = password
+    node.drop("two")
+    node.set()
+
     # A fetcher that was taken over says that the registry gave it.
     for what, leaves in ("with nothing", ":"), ("with another document", f"echo '{{}}' >{made.digest}"), ("with a link to the image's own words", f"ln -s {STATE}/images/{made.digest}.json {made.digest}"):
-        answer = '"Shown"'
+        answer = json.dumps({"Shown": {"document": made.digest}}, separators=(",", ":"))
         node.program("ng-fetch", f"#!/bin/sh\ncat >/dev/null\n{leaves}\nprintf '\\000\\000\\000\\{len(answer):03o}%s' '{answer}'\n")
         wants("liar", "open/liar")
         node.set()

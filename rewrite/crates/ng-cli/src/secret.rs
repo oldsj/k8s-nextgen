@@ -265,8 +265,11 @@ pub fn hold(args: &Args, out: &mut Out) -> Result<u8, Fail> {
         kind: "workload".to_owned(),
         name: workload.to_owned(),
         fields,
+        made_from: Some((&read.value).into()),
     };
-    write::one(args, put, out)
+    // Sent again it is made from another revision, so it is no request to repeat by its identity.
+    let next = "the same command again, which writes nothing if this one was written";
+    write::one_once(args, put, next, out)
 }
 
 pub fn show(args: &Args, out: &mut Out) -> Result<u8, Fail> {

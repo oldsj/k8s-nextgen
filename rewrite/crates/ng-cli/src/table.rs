@@ -310,7 +310,6 @@ pub const COMMANDS: &[Command] = &[
             PLAN,
             NO_WAIT,
             TIMEOUT,
-            REQUEST,
         ],
         route: path::APPLY,
         help: "keeps a workload at one version. Write version: N in its source too, or the next apply of that ends it",
@@ -586,8 +585,8 @@ pub fn usage() -> String {
 
   nextgen help COMMAND   its flags
   --json                 one JSON document in place of text, on every command
-  NEXTGEN_CREDENTIAL     the credential file, else ~/.config/nextgen/credential, else what an
-                         install left on this machine for root, /etc/nextgen/credential
+  NEXTGEN_CREDENTIAL     the credential file, else ${{XDG_CONFIG_HOME:-~/.config}}/nextgen/credential,
+                         else what an install left on this machine for root, /etc/nextgen/credential
 
   Exit codes: 0 done, 1 an error, 2 refused, 3 over the tenant's share of writes,
   4 no connection, 5 an object failed or was replaced, or something is wrong or did not

@@ -130,7 +130,7 @@ fn id(n: u8) -> api::Id {
 
 fn put(kind: &str, name: &str, fields: Json) -> api::Changes {
     let Json::Object(fields) = fields else { panic!("fields are an object") };
-    api::Changes { changes: vec![api::Change::Put { kind: kind.into(), name: name.into(), fields }] }
+    api::Changes { changes: vec![api::Change::Put { kind: kind.into(), name: name.into(), fields, made_from: None }] }
 }
 
 fn apply(n: u8, changeset: api::Changes) -> api::ChangesetRequest {
@@ -242,7 +242,8 @@ fn every_answer_is_its_type() {
         assert!(!ngd.ask("GET", read, b"").1.to_string().contains(CODE), "{read} gives the code of a sign-in that has ended");
     }
 
-    let delete = api::Changes { changes: vec![api::Change::Delete { kind: "workload".into(), name: "web".into() }] };
+    let web: api::Object = ngd.get("/v1/object?tenant=root&kind=workload&name=web");
+    let delete = api::Changes { changes: vec![api::Change::Delete { kind: "workload".into(), name: "web".into(), made_from: Some((&web).into()) }] };
     let gone: api::Applied = ngd.post(path::APPLY, 200, &apply(6, delete));
     assert!(gone.objects.iter().all(|o| o.op == api::WrittenOp::Retired), "{gone:?}");
 }

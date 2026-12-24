@@ -441,7 +441,8 @@ wire! {
     pub enum Exit {
         Code(u8),
         Signal(u8),
-        /// The supervisor was lost with the status, as in a power cut.
+        /// The supervisor was lost with the status, as in a power cut; or the machine's drain ended
+        /// it, and the status says nothing of the application.
         Lost,
     }
 }

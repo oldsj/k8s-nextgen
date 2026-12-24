@@ -10,6 +10,9 @@
 //!   Its order names the image by digest: the declared one, so that the whole chain from it is
 //!   checked again here, or for a tag the one `pull` answered.
 //!
+//! After `pull` or `show` come the IPv6 networks that this machine stands in, each by its first address:
+//! what is there is private, like the home's other addresses (`reach`).
+//!
 //! The folder is the one it is started in, and holds one image. It writes nowhere else. Its order is
 //! one `local::ToFetch` on standard input; its answer, one `local::FromFetch` on standard output.
 //! It exits with 0 when it has answered, whatever the answer. All that it was started with ends when
@@ -47,6 +50,7 @@ mod tree;
 mod user;
 
 use ng_confine::Calls;
+use ng_model::Home;
 use ng_nodeproto::frame::{Decoder, MAX_FRAME, decode, encode};
 use ng_nodeproto::local::{FromFetch, ToFetch};
 use ng_nodeproto::v1::Fault;
@@ -55,19 +59,30 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    type Step = fn(&ToFetch) -> Result<FromFetch, Fault>;
-    let (calls, step): (fn() -> Calls, Step) = match args.first().and_then(|a| a.to_str()) {
-        Some("pull") if args.len() == 1 => (confine::network, |order| {
-            pull::pull(order).map(|manifest| FromFetch::Pulled { manifest })
-        }),
-        Some("show") if args.len() == 1 => (confine::network, |order| {
-            pull::show(order).map(|()| FromFetch::Shown)
-        }),
-        Some("build") if args.len() == 1 => (confine::build, |order| {
-            build::build(order).map(FromFetch::Built)
-        }),
-        Some(_) | None => {
-            eprintln!("usage: ng-fetch pull | show | build   (the order on standard input)");
+    let (word, more) = args.split_first().map_or((None, &args[..]), |(w, m)| (w.to_str(), m));
+    let homes: Option<Vec<Home>> = more
+        .iter()
+        .map(|a| Some(Home::around(a.to_str()?.parse().ok()?)))
+        .collect();
+    type Step = fn(&ToFetch, &[Home]) -> Result<FromFetch, Fault>;
+    let (calls, step, homes): (fn() -> Calls, Step, _) = match (word, homes) {
+        (Some("pull"), Some(homes)) => (
+            confine::network,
+            |order, homes| pull::pull(order, homes).map(|manifest| FromFetch::Pulled { manifest }),
+            homes,
+        ),
+        (Some("show"), Some(homes)) => (
+            confine::network,
+            |order, homes| pull::show(order, homes).map(|()| FromFetch::Shown),
+            homes,
+        ),
+        (Some("build"), Some(homes)) if homes.is_empty() => (
+            confine::build,
+            |order, _| build::build(order).map(FromFetch::Built),
+            homes,
+        ),
+        (Some(_) | None, Some(_) | None) => {
+            eprintln!("usage: ng-fetch pull [NETWORK...] | show [NETWORK...] | build   (the order on standard input)");
             return ExitCode::from(2);
         }
     };
@@ -77,7 +92,7 @@ fn main() -> ExitCode {
         .and_then(|()| calls().keep())
         .map_err(|e| Fault::internal(&e))
         .and_then(|()| order())
-        .and_then(|order| step(&order))
+        .and_then(|order| step(&order, &homes))
         .unwrap_or_else(FromFetch::Failed);
     // An answer fits a frame: its one part of any size is held to limits::SETTINGS.
     match encode(&answer)

@@ -13,6 +13,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::cell::OnceCell;
 use std::fmt::Write;
+use std::path::Path;
 use std::time::Duration;
 
 /// The longest the control plane may say nothing.
@@ -93,11 +94,20 @@ impl Api {
             retry_ms: None,
         });
         if status == 401 {
-            let _ = write!(
-                refused.error,
-                "\nnext: ask whoever runs the cluster for a new credential, and save it as {}",
-                self.trusted.file.display()
-            );
+            let file = self.trusted.file.display();
+            let _ = if self.trusted.file == Path::new(ng_install::CREDENTIAL) {
+                // The person of an install has nobody to ask.
+                write!(
+                    refused.error,
+                    "\nnext: sudo mv {file} /root/, and then the command that installed this cluster once more. \
+                     It makes a new one for the same --person"
+                )
+            } else {
+                write!(
+                    refused.error,
+                    "\nnext: ask whoever runs the cluster for a new credential, and save it as {file}"
+                )
+            };
         }
         // The control plane says no more than that the token may not. What it may not is known here.
         if refused.code.as_deref() == Some("A0101") {

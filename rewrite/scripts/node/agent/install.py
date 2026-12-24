@@ -251,7 +251,7 @@ class Case:
         after = run("sudo", "nextgen", "node", "list", env=self.person)
         self.ok.is_so("and so does sudo nextgen node list", lists(after), after.stdout + after.stderr)
         after = run("setpriv", "--reuid", "65534", "--regid", "65534", "--clear-groups", command, "node", "list", env=self.person)
-        self.ok.is_so("whoever is not root is told of sudo and of a copy", after.returncode == 1 and "with sudo" in after.stderr and CREDENTIAL + " ~/" in after.stderr, after.stderr)
+        self.ok.is_so("whoever is not root is told of sudo and of a copy", after.returncode == 1 and "with sudo" in after.stderr and CREDENTIAL + ' "${XDG_CONFIG_HOME' in after.stderr, after.stderr)
         own = W + "/person/.config/nextgen/credential"
         run("sh", "-c", re.search(r"^  (mkdir .*)", out, re.M)[1], env=self.person)
         self.ok.is_so("the copy that it tells how to make is closed to others", os.path.exists(own) and stat.S_IMODE(os.stat(own).st_mode) == 0o600 and read(own) == read(CREDENTIAL))

@@ -14,7 +14,7 @@
 
 mod address;
 
-pub use address::{Zone, zone};
+pub use address::{Home, Zone, zone, zone_from};
 
 use serde::de::{self, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};

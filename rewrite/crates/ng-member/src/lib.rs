@@ -61,6 +61,9 @@ pub fn features() -> Vec<&'static str> {
     if cfg!(feature = "next-release") {
         v.push("next-release");
     }
+    if cfg!(feature = "pauses") {
+        v.push("pauses");
+    }
     v
 }
 
@@ -70,7 +73,8 @@ pub fn features() -> Vec<&'static str> {
 /// `snapshot-copied`, `snapshot-renamed`, `snapshot-summed`, `cut-floor-synced`,
 /// `cut-head-synced` and `cut-moved`; and the install's three (slice S4, for S5): `install-file`
 /// (the received file whole in `snap/`), `install-floor` (the floor synced), `install-replaced`
-/// (the database replaced).
+/// (the database replaced). Only `ngstore` is built with them.
+#[cfg(feature = "pauses")]
 pub(crate) fn pause(point: &str) {
     static WANT: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     let want = WANT.get_or_init(|| std::env::var("NG_PAUSE").map(|v| v.split(',').map(str::to_string).collect()).unwrap_or_default());
@@ -83,6 +87,9 @@ pub(crate) fn pause(point: &str) {
         eprintln!("ng-member: went on from {point}");
     }
 }
+
+#[cfg(not(feature = "pauses"))]
+pub(crate) fn pause(_point: &str) {}
 
 /// How a member is run.
 #[derive(Clone, Debug)]

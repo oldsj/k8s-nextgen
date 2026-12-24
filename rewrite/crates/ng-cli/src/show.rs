@@ -2,7 +2,9 @@
 //! outcome are the control plane's own.
 
 use crate::Out;
-use ng_apitypes::{ChangeOp, Changed, Json, Kind, Note, Object, RefState, RefTo, Rejection, State};
+use ng_apitypes::{
+    ChangeOp, Changed, Field, Json, Kind, Note, Object, RefState, RefTo, Rejection, State,
+};
 use ng_author::printable;
 
 /// The kinds, for the values a person writes with a unit: the API gives bytes and milliseconds.
@@ -12,6 +14,14 @@ impl Units {
     /// A value on one line, as JSON writes it.
     pub fn value(&self, kind: &str, field: &str, v: &Json) -> String {
         printable(&self.json(kind, field, v).to_string())
+    }
+
+    /// An object's field, or that it is not for whoever asked.
+    pub fn of(&self, kind: &str, f: &Field) -> String {
+        if f.withheld {
+            return "withheld".to_owned();
+        }
+        self.value(kind, &f.name, &f.value)
     }
 
     pub fn json(&self, kind: &str, field: &str, v: &Json) -> Json {
@@ -119,6 +129,10 @@ pub fn changes(out: &Out, units: &Units, objects: &[Changed]) {
         out.line(printable(&format!("{mark} {} {}{note}", o.kind, o.name)));
         let value = |field: &str, v| units.value(&o.kind, field, v);
         for f in &o.fields {
+            if f.withheld {
+                out.line(format!("    {}: withheld", printable(&f.name)));
+                continue;
+            }
             if (o.kind.as_str(), f.name.as_str()) == ("secret", "versions") {
                 let old = f.old.as_ref().and_then(Json::as_array);
                 let is_new = |v: &&Json| old.is_none_or(|old| !old.contains(v));
@@ -254,7 +268,7 @@ pub fn object(out: &Out, units: &Units, o: &Object) {
         out.line(format!(
             "    {:wide$}  {}",
             printable(&f.name),
-            units.value(&o.kind, &f.name, &f.value)
+            units.of(&o.kind, f)
         ));
     }
     if !o.refs.is_empty() {

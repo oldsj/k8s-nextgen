@@ -20,12 +20,13 @@
 #   4. a registry that lies about each blob, and a folder changed between `pull` and `build`;
 #   5. a password: where it goes, and that no answer and no log has it; redirects;
 #   6. an image whose registry the root does not list: at a private address, at this machine and at no
-#      address it ends in one sentence, and a listener there counts no connection;
+#      address it ends in one sentence, and a listener there counts no connection; and so at a public
+#      IPv6 address of the network this machine stands in;
 #   7. twenty public images (images/public.txt) by tag and by digest, in gzip and zstd, equal to umoci's;
 #   8. no file and no process of its user is left anywhere but in its folder.
 #
 # Ends IMAGES PASS or IMAGES FAIL. The breaks: `fault::compare` in ng-fetch made to agree; and
-# `Reach::new` in ng-fetch made to take every registry as listed.
+# `Reach::new` in ng-fetch made to take every registry as listed, or to keep no `homes`.
 set -u
 die() {
 	echo "images.sh: $*" >&2
@@ -44,11 +45,12 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 WORK=$(mktemp -d /var/tmp/ngimages.XXXXXX) || die "no folder to work in"
 FETCH_USER="ngimg${WORK##*.}"
 FETCH_USER=$(printf '%s' "$FETCH_USER" | tr '[:upper:]' '[:lower:]')
-HAS_PUBLIC=''
+HAS_PUBLIC='' HAS_HOME=''
 cleanup() {
 	mountpoint -q "$WORK/mount" && umount "$WORK/mount"
 	id "$FETCH_USER" >/dev/null 2>&1 && userdel "$FETCH_USER"
 	[ -z "$HAS_PUBLIC" ] || ip addr del "$PUBLIC/32" dev lo
+	[ -z "$HAS_HOME" ] || ip addr del "$HOME6/128" dev lo
 	rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -67,7 +69,11 @@ ADDRESS=$(ip -4 route get 192.0.2.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')
 PUBLIC=11.22.33.44
 ip addr add "$PUBLIC/32" dev lo || die "this machine has $PUBLIC already"
 HAS_PUBLIC=yes
-printf '127.0.0.1 localhost loop.test\n%s registry.test blobs.test stranger.test\n%s public.test\n::1 six.test\nfe80::1 link.test\n%s both.test\n%s both.test\n' "$ADDRESS" "$PUBLIC" "$ADDRESS" "$PUBLIC" >"$WORK/hosts"
+# One of the addresses set aside for documents, as a machine at home has a public one.
+HOME6=2001:db8:77:1::1
+ip addr add "$HOME6/128" dev lo nodad || die "this machine has $HOME6 already, or no IPv6"
+HAS_HOME=yes
+printf '127.0.0.1 localhost loop.test\n%s registry.test blobs.test stranger.test\n%s public.test\n::1 six.test\nfe80::1 link.test\n%s both.test\n%s both.test\n%s home.test\n' "$ADDRESS" "$PUBLIC" "$ADDRESS" "$PUBLIC" "$HOME6" >"$WORK/hosts"
 (
 	cd "$WORK/tls" &&
 		openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -keyout ca.key -out ours.pem \

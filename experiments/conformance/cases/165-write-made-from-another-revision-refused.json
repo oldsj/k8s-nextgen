@@ -1,0 +1,31 @@
+{
+  "case": "write-made-from-another-revision-refused",
+  "invariant": "A put or a delete may say which object and revision it was made from. When another write has moved the object since, or it is gone, the change is refused P0529, in a plan too, and nothing is written; made from what is there now, it is admitted.",
+  "follows": "ADR 0027: a change may name the object it was made from, by identity and revision, and is refused when that is not what is there",
+  "known_failure": "the first build does not know `made_from`: it leaves it out and writes over the other's change",
+  "tags": ["adr", "core"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "save": "read", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.35"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "first", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.36"}, "made_from": {"id": "$read.objects.0.id", "rev": "$read.objects.0.rev"}}]}}},
+    {"method": "POST", "path": "/v1/plan", "outcome": "refused", "codes": ["P0529"], "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}, "made_from": {"id": "$read.objects.0.id", "rev": "$read.objects.0.rev"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "outcome": "refused", "status": 409, "codes": ["P0529"], "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "delete", "kind": "workload", "name": "api", "made_from": {"id": "$read.objects.0.id", "rev": "$read.objects.0.rev"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "other", "fields": {"image": "docker.io/library/busybox:1.37"}},
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}, "made_from": {"id": "$read.objects.0.id", "rev": "$read.objects.0.rev"}}]}}},
+  "expect": {
+    "outcome": "refused",
+    "status": 409,
+    "codes": ["P0529"],
+    "objects": [
+      {"tenant": "{t:a}", "kind": "workload", "name": "api", "id": "$first.objects.0.id", "fields": {"image": "docker.io/library/busybox:1.36"}},
+      {"tenant": "{t:a}", "kind": "workload", "name": "other", "exists": false}],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}],
+    "figures": [
+      {"figure": "test.rejections", "contains": {"code": "P0529", "object": "api"}}]
+  }
+}

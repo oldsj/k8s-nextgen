@@ -143,6 +143,8 @@ pub fn evaluate(file: &Path, kinds: &[Kind]) -> Result<Source, Vec<Refusal>> {
                 kind: o.kind.clone(),
                 name: o.name.clone(),
                 fields,
+                // A file is the whole of what is wanted.
+                made_from: None,
             }),
             Err(more) => refusals.extend(more),
         }

@@ -156,11 +156,21 @@ pub fn install(ask: &Install, api: &dyn Cluster, say: &mut dyn FnMut(Said)) -> R
     if let Some(on) = &ask.volumes {
         step(say, "the volume group", || {
             let agent = Path::new(files::PROGRAMS).join("ng-agent").display().to_string();
-            let said = run(&agent, &["volume-group", "--state", files::NODE, "--group", GROUP, "--on", on])?;
-            if machine::group().is_none() {
+            let new = machine::group().is_none();
+            if new {
+                // Before the group: a run that is cut off after it leaves none that a purge is not told of.
                 run("systemctl", &["stop", AGENT])?;
                 files::put(files::AGENT, agent_settings(true).as_bytes(), 0o644, None)?;
             }
+            let made = run(&agent, &["volume-group", "--state", files::NODE, "--group", GROUP, "--on", on]);
+            if made.is_err() && new && group::look(GROUP).is_ok_and(|all| all.is_empty()) {
+                files::put(files::AGENT, agent_settings(false).as_bytes(), 0o644, None)?;
+                if machine::joined().is_some_and(|j| j.is_node()) {
+                    // Why there is no group is what is told, and not this.
+                    let _ = run("systemctl", &["start", AGENT]);
+                }
+            }
+            let said = made?;
             Ok(said.trim_start_matches("ng-agent: ").replace(", which --read-whole does", ""))
         })?;
     }
@@ -288,6 +298,7 @@ fn first(cluster: &str, node: &str, address: IpAddr) -> Changes {
         kind: kind.to_owned(),
         name: cluster.to_owned(),
         fields: fields.as_object().cloned().unwrap_or_default(),
+        made_from: None,
     };
     Changes {
         changes: vec![

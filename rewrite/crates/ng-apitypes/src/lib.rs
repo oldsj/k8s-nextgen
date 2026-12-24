@@ -134,11 +134,31 @@ pub enum Change {
         kind: String,
         name: String,
         fields: Map<String, Json>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        made_from: Option<MadeFrom>,
     },
     Delete {
         kind: String,
         name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        made_from: Option<MadeFrom>,
     },
+}
+
+/// The object that a change was made from, as its writer read it. When it is at another revision by
+/// the time of the write, or another object has its name, the change is refused (P0529). A change
+/// that is the whole of what is wanted, as a file's is, says none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MadeFrom {
+    pub id: Id,
+    pub rev: Rev,
+}
+
+impl From<&Object> for MadeFrom {
+    fn from(read: &Object) -> MadeFrom {
+        MadeFrom { id: read.id, rev: read.rev }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

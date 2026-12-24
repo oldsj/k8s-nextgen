@@ -192,6 +192,10 @@ async fn node_add(State(api): State<Api>, h: HeaderMap, body: Body) -> Response 
         Ok(both) => both,
         Err(r) => return r,
     };
+    // Whoever may not do this is told that, and nothing of what the body should be.
+    if let Err(r) = root_admin(&api, &t).await {
+        return r;
+    }
     let Ok(NodeAdd { name, request_id }) = serde_json::from_slice(&body) else {
         return send(refusal(400, "A0400", "the body is a node's name and a request_id"));
     };

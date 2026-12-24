@@ -10,6 +10,8 @@ workspace = true
 [features]
 # The release after this one, for the upgrade steps of fault-one.sh.
 next-release = ["ng-sqlstate/next-release"]
+# Pause points by NG_PAUSE, for the fault scripts: `ngstore` alone turns it on.
+pauses = []
 
 # checks/deps.sh holds the edges between workspace crates and the bans on external ones.
 [dependencies]

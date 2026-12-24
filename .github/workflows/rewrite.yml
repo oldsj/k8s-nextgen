@@ -131,14 +131,15 @@ jobs:
       - run: sudo env "PATH=$PATH" "EDGE=$CARGO_TARGET_DIR/release/ng-edge" rewrite/scripts/edge.sh
 
   # The bundle as a release has it, and what it makes of a clean machine: a cluster, a node of another
-  # one, and nothing once it is removed. Its restart under load is a run by hand.
+  # one, and nothing once it is removed. Its restart under load is a run by hand. Once a day, the two
+  # pages too, without their restarts.
   install:
     strategy:
       fail-fast: false
       matrix:
         os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-24.04", "ubuntu-24.04-arm"]' || '["ubuntu-24.04"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/../rewrite-target
       CARGO_INCREMENTAL: "0"
@@ -171,6 +172,9 @@ jobs:
         working-directory: rewrite
         run: cargo build --locked --release -p ng-fakenode && cp "$CARGO_TARGET_DIR/release/ng-fakenode" "$RUNNER_TEMP/bin/"
       - run: sudo rewrite/scripts/node/install.sh "$RUNNER_TEMP/bin" "$RUNNER_TEMP/nextgen.tar.gz" ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && ' ' || 'short' }}
+      # Every command of the two pages, on the machine that the script above left clean.
+      - if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: rewrite/scripts/one-machine.sh "$RUNNER_TEMP/nextgen.tar.gz"
 
   # The platform on a real machine, as root, on both architectures: the skeleton, and the sandbox's
   # attempts from inside, limits, life, volumes and names. The twenty public images and the figures are runs by hand.

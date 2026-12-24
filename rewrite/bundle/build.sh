@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Makes the bundle: the one file that a cluster is installed from, for the processor of this machine,
 # amd64 or arm64. Unpacked it is a folder `nextgen/` with our programs, stripped, the adopted ones at
-# their pins, the units, and SHA256SUMS, which `nextgen` holds every file against before it changes
-# anything. The same programs give the same file, byte for byte.
+# their pins, the units, the two pages with their examples, and SHA256SUMS over all of it. `nextgen`
+# holds the programs and the units against that before it changes anything. The same files give the
+# same bundle, byte for byte.
 #
 # Usage: bundle/build.sh PROGRAMS OUT
 #
@@ -46,6 +47,11 @@ tar -xjf "$GVISOR" -C nextgen --no-same-owner runsc gvisor-bin/gvisor_sentry gvi
 cp "$HERE"/*.service nextgen/
 chmod 644 nextgen/*.service
 chmod 755 nextgen/gvisor-bin $(find nextgen -type f ! -name '*.service')
+# What a person reads: the pages, and the examples that they apply.
+mkdir nextgen/docs
+cp "$HERE"/../../docs/{getting-started,an-application}.md nextgen/docs/
+cp -r "$HERE/examples" nextgen/
+chmod -R u=rwX,go=rX nextgen/docs nextgen/examples
 (cd nextgen && find . -type f -printf '%P\n' | LC_ALL=C sort | xargs sha256sum) >SHA256SUMS
 mv SHA256SUMS nextgen/
 

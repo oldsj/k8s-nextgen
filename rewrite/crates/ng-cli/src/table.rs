@@ -645,17 +645,6 @@ mod tests {
         }
     }
 
-    /// What the two pages say of the first build and this release has not, until they are written
-    /// anew for it (B13). One that no page says any more fails too.
-    const PAGES: [&str; 6] = [
-        "apply has no --wait",
-        "no such command: node ",
-        "no such command: types ",
-        "token remove has no --node",
-        "token remove has no --person",
-        "view has no --field",
-    ];
-
     /// Each `nextgen ...` in `text`, up to where the command ends.
     fn said(text: &str) -> Vec<&str> {
         let ends = |c: char| "`\"\n;,|<>()".contains(c);
@@ -736,25 +725,11 @@ mod tests {
         let code = code.split('<').next().unwrap_or_default();
         wrong.extend(unknown(code));
 
-        let mut later = PAGES.to_vec();
-        let second = read("../docs/an-application.md");
-        let part = |from: &str, to: &str| {
-            let rest = &second[second.find(from).expect(from)..];
-            rest[..rest.find(to).expect(to)].to_owned()
-        };
-        // Without its sections on backups, which this milestone has none of.
-        let pages = [
-            read("../docs/getting-started.md"),
-            part("## 1. ", "## 4. "),
-            part("## 5. ", "## 10. "),
-        ];
-        for why in pages.iter().flat_map(|p| said(p)).filter_map(unknown) {
-            match PAGES.iter().find(|p| why.starts_with(**p)) {
-                Some(known) => later.retain(|p| p != known),
-                None => wrong.push(why),
-            }
+        for page in ["getting-started.md", "an-application.md"] {
+            let text = read(&format!("../docs/{page}"));
+            let not = said(&text).into_iter().filter_map(unknown);
+            wrong.extend(not.map(|w| format!("{page}: {w}")));
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
-        assert!(later.is_empty(), "no page says these any more: {later:?}");
     }
 }

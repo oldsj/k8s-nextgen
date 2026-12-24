@@ -3,9 +3,10 @@
 //!
 //! - `ng-fetch pull` has the network. From a reference to the manifests, the config and the layers,
 //!   each a file named by its SHA-256 in hex.
-//! - `ng-fetch show` has the network, and asks for the one document an image is named by, which it
-//!   leaves in the folder in the same way. It is for an image that is here already: whoever starts
-//!   it hashes that file, which shows that this registry gives the image for this login.
+//! - `ng-fetch show` has the network, and asks for the one document an image is named by, or for a
+//!   tag follows it to the manifest. It leaves that in the folder in the same way, and no layer.
+//!   Whoever starts it hashes that file, which shows that this registry gives the image for this
+//!   login. It alone says whether the registry was away.
 //! - `ng-fetch build` needs no network and must be given none. From those files to one, `image.erofs`.
 //!   Its order names the image by digest: the declared one, so that the whole chain from it is
 //!   checked again here, or for a tag the one `pull` answered.
@@ -73,7 +74,7 @@ fn main() -> ExitCode {
         ),
         (Some("show"), Some(homes)) => (
             confine::network,
-            |order, homes| pull::show(order, homes).map(|()| FromFetch::Shown),
+            pull::show,
             homes,
         ),
         (Some("build"), Some(homes)) if homes.is_empty() => (

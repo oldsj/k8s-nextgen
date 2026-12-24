@@ -56,7 +56,7 @@ class Private:
         t.start()
         t.join()
         if before:
-            self.registry.blobs, self.registry.how = before.blobs, before.how
+            self.registry.blobs, self.registry.how, self.registry.tags = before.blobs, before.how, before.tags
 
     def stop(self):
         self.registry.server.shutdown()
@@ -74,11 +74,11 @@ class Private:
         run("ip", "netns", "del", AWAY)
         run("ip", "link", "del", "beside")
 
-    def image(self):
+    def image(self, says=b"for some\n"):
         """Puts a small image on it, as a repository of any name has it: it serves, and it has a file."""
         shell = open("/usr/bin/busybox", "rb").read()
         links = [layers.symlink(f"bin/{applet}".encode(), b"busybox") for applet in ("sh", "sleep", "cat", "mkdir", "head", "hexdump", "httpd")]
-        entries = [layers.folder(b"bin"), layers.entry(b"bin/busybox", body=shell, mode=0o755), *links, layers.folder(b"tmp", mode=0o1777), layers.entry(b"private", body=b"for some\n")]
+        entries = [layers.folder(b"bin"), layers.entry(b"bin/busybox", body=shell, mode=0o755), *links, layers.folder(b"tmp", mode=0o1777), layers.entry(b"private", body=says)]
         made = layers.Image([layers.end(*entries)], {"aarch64": "Arm64", "x86_64": "Amd64"}[os.uname().machine], {"Env": ["PATH=/bin"]})
         for body in made.documents():
             self.registry.put(body)

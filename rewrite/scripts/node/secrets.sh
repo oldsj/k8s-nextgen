@@ -25,10 +25,14 @@
 #   6. a private image runs for the login that may pull it, and is refused to others in the same words
 #      while it is on its way and when it is here; who has shown the right starts it with the registry
 #      away; a new password shows it again, with one document asked for and no layer; and a fetcher
-#      that lies about it is not believed.
+#      that lies about it is not believed;
+#   7. the same image by a tag: with it here, a new generation asks for manifests and no layer; with the
+#      registry stopped, out of order or asked too often, it starts with what that tag last gave to that
+#      login, and with no other; on a refusal and on "there is none" it does not start.
 #
 # Ends SECRETS PASS or SECRETS FAIL. The break: `may` in ng-agent's images.rs made to
-# let an image that is here start for whoever names it. The break of 2: ng-agent with `memory` for the
+# let an image that is here start for whoever names it; and `given` there made to look past
+# the login, which 7 shows. The break of 2: ng-agent with `memory` for the
 # limit in place of `limit`, which shows only on a kernel where gVisor takes the more (ADR 0013), as
 # the hosted machines' is.
 set -euo pipefail

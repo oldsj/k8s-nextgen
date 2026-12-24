@@ -164,8 +164,12 @@ wire! {
     pub enum FromFetch {
         /// `pull` is done: every blob of this manifest is in the folder, each checked.
         Pulled { manifest: Hash },
-        /// `show` is done: what the image is named by is in the folder, for the agent to hash.
-        Shown,
+        /// `show` is done: this document is in the folder, for the agent to hash. It is what the
+        /// image is named by, or for a tag the manifest it came to.
+        Shown { document: Hash },
+        /// Of `show`: the registry was not reached, or it is out of order or asked too often. Any
+        /// other end is `Failed`, a refusal among them.
+        Away(Fault),
         /// `build` is done: the image is one file in the folder.
         Built(Built),
         Failed(Fault),

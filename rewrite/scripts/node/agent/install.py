@@ -157,6 +157,8 @@ class Case:
             mount --bind {W}/over/osrelease /proc/sys/kernel/osrelease
             mount -t tmpfs -o size=64M none /var/lib
             exec "$@\""""
+        if taken := run("ss", "-Hltnp", "sport = :443").stdout.strip():
+            sys.exit(f"port 443 of this machine is taken before anything of ours runs here: {taken}")
         with socket.create_server(("0.0.0.0", 443)):
             out = self.nextgen(*INSTALL[:-1], disk, before=("unshare", "--mount", "sh", "-c", less, "sh"))
         self.missing("six things are missing, and each is told", out, "Debian 13", "5.15.0", "apt-get install --yes nftables", "MiB free", "port 443", disk)

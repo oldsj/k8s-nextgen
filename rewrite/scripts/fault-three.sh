@@ -41,13 +41,13 @@
 # one of them: every acknowledged write in the state at the index it was acknowledged at, none
 # applied twice. The last line says PASS or FAIL.
 #
-# The break is ngstore built with --features break-ack-local: the leader answers a write once its
-# own log has synced it. In step 2 the cut leader then acknowledges writes no other member holds,
-# which are gone after the heal, and the check fails.
+# The break: the leader made to answer a write once its own log has synced it. In step 2 the cut
+# leader then acknowledges writes no other member holds, which are gone after the heal, and the
+# check fails.
 #
-# Step 4b's break is ngstore built with --features break-install-order: the install replaces the
-# database before it writes the log's floor. Killed at install-replaced, the member holds a
-# database ahead of its log, its start refuses it, and the step fails.
+# Step 4b's break: the install made to replace the database before it writes the log's floor.
+# Killed at install-replaced, the member holds a database ahead of its log, its start refuses it,
+# and the step fails.
 #
 # Namespaces (the default): needs root, ip (iproute2), nft, curl, timeout, awk and od. It makes
 # the namespaces PREFIX0 (a bridge, and where the load client and curl run) and PREFIX1 to

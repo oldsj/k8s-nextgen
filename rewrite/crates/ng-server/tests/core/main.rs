@@ -3,8 +3,7 @@
 //! on disk, with `ngd`. They are here because `ng-admission` may name no store, its tests included
 //! (checks/deps.sh).
 //!
-//! A4's one break is a feature of admission's: with
-//! `cargo test -p ng-server --test core --features ng-admission/break-readset` the race test fails.
+//! A4's one break: with the read set ignored in admission's `decide.rs`, the race test fails.
 #![forbid(unsafe_code)]
 
 mod golden;
@@ -103,7 +102,7 @@ async fn workload(r: &Rig<MemStore>, name: &str, memory: &str) -> Row {
 
 /// The race of D0101: a workload changes between a controller's read and its decision. The decision
 /// names it as read, so it is refused and nothing is written; decided again from the new state it
-/// is written. With the read set ignored (`break-readset`) the first one lands.
+/// is written. With the read set ignored the first one lands.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_decision_from_an_object_that_changed_is_refused() {
     let r = new("race", seed_file()).await;

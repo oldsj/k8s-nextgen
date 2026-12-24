@@ -166,11 +166,9 @@ fn read_sum(path: &Path) -> Result<(u64, [u8; 32]), String> {
 pub fn check(s: &SnapName, store: [u8; 16]) -> Result<Meta, String> {
     let sum = s.sum.as_ref().ok_or("it has no sum")?;
     let (size, sha) = read_sum(sum)?;
-    if !cfg!(feature = "break-snapshot-sum") {
-        let (n, h) = file_sum(&s.db).map_err(|e| format!("it does not read: {e}"))?;
-        if n != size || h != sha {
-            return Err(format!("it is {n} bytes with SHA-256 {}, its sum says {size} bytes with {}", hex(&h), hex(&sha)));
-        }
+    let (n, h) = file_sum(&s.db).map_err(|e| format!("it does not read: {e}"))?;
+    if n != size || h != sha {
+        return Err(format!("it is {n} bytes with SHA-256 {}, its sum says {size} bytes with {}", hex(&h), hex(&sha)));
     }
     check_meta(s, store)
 }

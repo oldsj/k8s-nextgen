@@ -27,8 +27,6 @@ rcgen.workspace = true
 server = ["dep:rcgen", "dep:tokio", "dep:tokio-rustls"]
 # The gateway's offer to the public: ADR 0018's exception for public clients, with TLS 1.2.
 public = ["dep:tokio", "dep:tokio-rustls", "rustls/tls12", "tokio-rustls/tls12"]
-# A3's one break: internal endpoints offer a second key exchange, so scripts/tls.sh fails.
-break-second-group = []
 
 [[example]]
 name = "tls-client"

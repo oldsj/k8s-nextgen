@@ -47,17 +47,17 @@ Scripts are under `rewrite/`.
 | Claim | Script | Result | Run by |
 |---|---|---|---|
 | C1: the core in memory | `scripts/conformance.sh`, five tags | PASS 38/38 | builder, merge |
-| Break `break-refcheck` | the same | the four delete cases fail | builder |
+| Break: the reference rule out of admission | the same | the four delete cases fail | builder |
 | C2: tenants and the proof | `conformance.sh`; `scripts/boundary.sh` | PASS 80/80; BOUNDARY PASS, 81 attempts | merge |
-| Break `break-proof` | both | 3 tenant cases and 32 of 81 attempts fail | builder |
+| Break: the proof given without the scope test | both | 3 tenant cases and 32 of 81 attempts fail | builder |
 | C3: on disk, a kill before every write | `conformance.sh --kill` | PASS 80/80; 282 kills, `last` and `digest` equal across each. 80 of 80 again after the store's fix (merge) | builder, merge |
-| Break `break-requests` | the same | 4 of 5 request cases fail across a kill | builder |
+| Break: request IDs kept in memory, not found by their entry | the same | 4 of 5 request cases fail across a kill | builder |
 | The boundary, from outside | `verify/` | about 115 judged attempts; eight findings | independent check |
 | The fixes | `verify/`; `conformance.sh --kill`; `boundary.sh` | `creds-attack.sh` 0 failed (3 before); the budget refusal holds; planted routes refused (E0624, E0432, E0425); PASS 80/80; BOUNDARY PASS | builder, merge |
 | Break: `prove` and the reads public | `checks/compile.sh` | both proof checks fail | builder |
 | C4: the twin, 5,000 generated cases | `scripts/twin.sh` | TWIN SAME 5000; all 27 Go branches reached, the least by 11 cases | builder, merge |
-| Break `break-deadline` | the same | TWIN DIFFER 308 of 5000 | builder, merge |
-| C5: both core breaks, on disk with kills | `conformance.sh --kill` | `break-refcheck` fails the same 4 of 80; `break-proof` fails 6 (3 at C2: every read route now passes the one scope test) | builder |
+| Break: the deadline waits at the deadline itself | the same | TWIN DIFFER 308 of 5000 | builder, merge |
+| C5: both core breaks, on disk with kills | `conformance.sh --kill` | without the reference rule the same 4 of 80 fail; without the scope test 6 fail (3 at C2: every read route now passes the one scope test) | builder |
 | The second round, cases 81 to 89 | `experiments/conformance/run.sh`; `conformance.sh --kill`; `boundary.sh` | first build: PASS 88/88 on the default tags, case 86 failing as its `known_failure` says; `ngd` on disk with kills: PASS 88/88; BOUNDARY PASS on disk | builder, merge |
 | Break: the agent made the writer | `conformance.sh`, cases 87 to 89 | 1 of 3 | builder |
 

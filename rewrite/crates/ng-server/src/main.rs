@@ -59,35 +59,13 @@ const USAGE: &str = "usage: ngd --store memory|DIR --listen ADDRESS:PORT --token
 /// How long a start waits for the member to lead and apply its whole log.
 const READY_WITHIN: Duration = Duration::from_secs(60);
 
-/// The features this binary was built with, printed at start: a build with a break says so.
+/// The features this binary was built with, printed at start: a test build says so.
 fn features() -> Vec<&'static str> {
     let mut f = Vec::new();
-    if cfg!(feature = "break-refcheck") {
-        f.push("break-refcheck");
-    }
-    if cfg!(feature = "break-proof") {
-        f.push("break-proof");
-    }
-    if cfg!(feature = "break-requests") {
-        f.push("break-requests");
-    }
-    if cfg!(feature = "break-fair") {
-        f.push("break-fair");
-    }
-    if cfg!(feature = "break-lists") {
-        f.push("break-lists");
-    }
-    if cfg!(feature = "break-value") {
-        f.push("break-value");
-    }
-    if cfg!(feature = "break-names") {
-        f.push("break-names");
-    }
     if cfg!(feature = "plain-listener") {
         f.push("plain-listener");
     }
     f.extend(ng_member::features());
-    f.extend(ng_crypto::features());
     f
 }
 

@@ -19,8 +19,8 @@
 #      `quiet` is placed on it.
 #
 # It also has one actor hold five requests whose bodies never end: the sixth is refused, and
-# nobody else. It takes about three minutes. Ends FAIR PASS or FAIR FAIL. The one break: ngd built
-# with `--features break-fair`, where the queue is first come, first served.
+# nobody else. It takes about three minutes. Ends FAIR PASS or FAIR FAIL. The one break: every
+# request put in one line of the queue, first come, first served (`join` in ng-authz's fair.rs).
 set -u
 die() {
 	echo "fair.sh: $*" >&2

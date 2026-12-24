@@ -28,7 +28,3 @@ tikv-jemallocator = { workspace = true, features = ["background_threads"] }
 [dev-dependencies]
 # Puts the filter on one thread, where the program puts it on all.
 seccompiler.workspace = true
-
-[features]
-# B4's one break: the sender's own sign-in headers are let through, so scripts/edge.sh fails.
-break-trusted-headers = []

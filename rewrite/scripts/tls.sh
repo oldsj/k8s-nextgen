@@ -16,7 +16,8 @@
 #   5. our client offers one of each, and refuses another authority, another name, the common key
 #      exchanges and TLS 1.2.
 #
-# Ends TLS PASS or TLS FAIL. The one break: `ngd` built with `--features break-second-group`.
+# Ends TLS PASS or TLS FAIL. The one break: a second key exchange, SECP384R1, offered beside
+# the one in ng-crypto's tls.rs.
 set -u
 die() {
 	echo "tls.sh: $*" >&2

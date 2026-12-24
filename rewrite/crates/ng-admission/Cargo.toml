@@ -17,16 +17,3 @@ tokio.workspace = true
 sha2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-
-[features]
-# The one break of C1: takes the reference rule (P0301) out of admission, leaving the store's
-# FailedHeld as the only guard. The delete cases fail with it on.
-break-refcheck = []
-# The one break of C3: request IDs found in a map in memory in place of the entry that carried
-# them. Every case passes on one process; across a kill the request cases fail.
-break-requests = []
-# The one break of A4: the objects a decision was decided from are not compared. The race test
-# (ng-server/tests/core) then passes a stale decision.
-break-readset = []
-# B8's break: a secret's change answers with the values it was given, so they are in the store too.
-break-value = []

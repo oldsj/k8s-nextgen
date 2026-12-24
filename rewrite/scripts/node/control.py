@@ -16,9 +16,9 @@ Usage: control.py BIN      BIN holds ngd and ng-fakenode. It needs no root.
      changes, and dropped there when it moves to another;
   6. a node is removed, and another machine joins under its name: the first is told so, by its key
      and for good, and the second gets nothing of it. A workload with no volume is placed again with
-     its identity and its address, and one whose volume is on the first waits. With nodes found by
-     their names again (ngd built with `break-names`) the second is given that one too, and has an
-     empty volume to make;
+     its identity and its address, and one whose volume is on the first waits. The break: with
+     nodes found by their names again (`node_of` in ng-control) the second is given that one too, and
+     has an empty volume to make;
   7. 1,000 changes in one tenant do not hold up one in another;
   8. at rest for a minute nothing is asked, however often the nodes report;
   9. an audit finds nothing that was missed.

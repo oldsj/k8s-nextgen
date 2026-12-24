@@ -19,8 +19,8 @@
 #   7. rows m5 (memory) and s3 (a removed route) of PLAN.md, section 5: printed always, and
 #      judged with FIGURES=1, on a machine that does nothing else.
 #
-# Ends EDGE PASS or EDGE FAIL. The one break: ng-edge built with
-# `--features break-trusted-headers`.
+# Ends EDGE PASS or EDGE FAIL. The one break: the sender's own sign-in headers let
+# through (`take_out_trusted` in ng-edge made to take nothing out).
 set -u
 die() {
 	echo "edge.sh: $*" >&2

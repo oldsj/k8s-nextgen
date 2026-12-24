@@ -23,7 +23,7 @@ The rules that go with the language:
 - A crate's edges are a table the gate checks, and so are the crates a program that runs as root may contain, counted through the whole dependency tree.
 - One crate names each library the platform rests on: `openraft`, SQLite, TLS and cryptography, the script engine.
 - The toolchain and every version are pinned, `Cargo.lock` is committed, and the gate builds with it unchanged.
-- A test build's faults and pause points are compile-time features, absent from what ships, and a program prints the ones it was built with.
+- To show that a test fails without a guard, the guard is taken out by a patch and put back, never by a compile-time feature, a flag or a variable. What only a test build has is a compile-time feature, absent from what ships, and the control plane's program prints the ones it was built with.
 
 ## Considered Options
 

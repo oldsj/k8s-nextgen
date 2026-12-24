@@ -58,27 +58,6 @@ const READERS_AT_STOP: Duration = Duration::from_secs(5);
 /// The Cargo features this member was built with, printed at start.
 pub fn features() -> Vec<&'static str> {
     let mut v = Vec::new();
-    if cfg!(feature = "break-ack-early") {
-        v.push("break-ack-early");
-    }
-    if cfg!(feature = "break-trust-db") {
-        v.push("break-trust-db");
-    }
-    if cfg!(feature = "break-no-sync") {
-        v.push("break-no-sync");
-    }
-    if cfg!(feature = "break-snapshot-sum") {
-        v.push("break-snapshot-sum");
-    }
-    if cfg!(feature = "break-checkpointer-read") {
-        v.push("break-checkpointer-read");
-    }
-    if cfg!(feature = "break-ack-local") {
-        v.push("break-ack-local");
-    }
-    if cfg!(feature = "break-install-order") {
-        v.push("break-install-order");
-    }
     if cfg!(feature = "next-release") {
         v.push("next-release");
     }
@@ -540,10 +519,6 @@ fn decide(l: &ng_seglog::Loaded, p: &ng_sqlstate::Probe, db: &Path, good: &[Seen
         {
             return Err(StartRefusal::LogEndsEarly { reach, by, log_last: last });
         }
-    }
-    if cfg!(feature = "break-trust-db") {
-        // The break of PLAN.md's slice S2: the database is trusted after any stop.
-        return Ok(if p.exists { Trust::Kept } else { Trust::Rebuilt("no database".into()) });
     }
     match ng_sqlstate::trust(db, p) {
         Ok(m) => {
@@ -1160,42 +1135,6 @@ impl Store for Member {
         })?;
         if ng_sqlstate::payload::counted(bytes.len(), &p) > MAX_PAYLOAD {
             return Err(StoreError::TooLarge);
-        }
-        if cfg!(feature = "break-ack-early") {
-            // The break of PLAN.md's slice S1: the answer before the apply.
-            i.raft.client_write_ff(Payload(bytes), None).await.map_err(|_| StoreError::Stopped)?;
-            drop(order);
-            return Ok(Committed {
-                index: Index(0),
-                time,
-                running,
-                verdict: ng_model::Verdict::Applied,
-                reply: p.request.map(|r| r.reply),
-            });
-        }
-        if cfg!(feature = "break-ack-local") {
-            // The break of PLAN.md's slice S4: the leader answers once its own log has synced
-            // the entry, whether or not any other member holds it. The index is a guess, so the
-            // answer names none. A member that does not lead answers as without the break.
-            let (leads, leader) = {
-                let m = i.raft.metrics();
-                let m = m.borrow_watched();
-                (m.state == ServerState::Leader, m.current_leader)
-            };
-            if !leads {
-                return Err(StoreError::NotLeader { leader });
-            }
-            let want = i.log.last().map(|l| l.index + 2).unwrap_or(1);
-            i.raft.client_write_ff(Payload(bytes), None).await.map_err(|_| StoreError::Stopped)?;
-            drop(order);
-            let started = Instant::now();
-            while i.log.stats.durable.load(Ordering::Acquire) < want {
-                if started.elapsed() > i.commit_timeout {
-                    return Err(StoreError::Unknown);
-                }
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-            return Ok(Committed { index: Index(0), time, running, verdict: ng_model::Verdict::Applied, reply: p.request.map(|r| r.reply) });
         }
         let (responder, rx) = openraft::impls::ProgressResponder::complete_only();
         i.raft.client_write_ff(Payload(bytes), Some(responder)).await.map_err(|_| StoreError::Stopped)?;

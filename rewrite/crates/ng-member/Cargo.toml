@@ -8,22 +8,7 @@ publish.workspace = true
 workspace = true
 
 [features]
-# PLAN.md, S1's break: the answer before the apply. Off in every default build.
-break-ack-early = []
-# PLAN.md, S2's break: the marker test removed, so the database is trusted after any stop.
-break-trust-db = []
-# PLAN.md, S3's break, passed through to the log: nothing the log writes is synced.
-break-no-sync = ["ng-seglog/break-no-sync"]
-# The break S3 can run without a power cut: a snapshot's sum is not tested, so a damaged newest
-# snapshot is served.
-break-snapshot-sum = ["ng-sqlstate/break-snapshot-sum"]
-break-checkpointer-read = ["ng-sqlstate/break-checkpointer-read"]
-# PLAN.md, S4's break: the leader answers once its own log has synced the entry, whether or not
-# another member holds it.
-break-ack-local = []
-# The break of S4's install step: the database is replaced before the log's floor is written.
-break-install-order = []
-# Not a break: the release after this one, for the upgrade steps of fault-one.sh.
+# The release after this one, for the upgrade steps of fault-one.sh.
 next-release = ["ng-sqlstate/next-release"]
 
 # checks/deps.sh holds the edges between workspace crates and the bans on external ones.

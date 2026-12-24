@@ -128,9 +128,6 @@ pub fn take_out_one_hop(headers: &mut HeaderMap) {
 /// Takes out of a request all an application might trust for the gateway's word, in every
 /// spelling, whoever sent it and wherever it goes.
 pub fn take_out_trusted(headers: &mut HeaderMap) {
-    if cfg!(feature = "break-trusted-headers") {
-        return;
-    }
     let names: Vec<HeaderName> = headers.keys().filter(|n| trusted(n.as_str())).cloned().collect();
     for name in names {
         headers.remove(name);

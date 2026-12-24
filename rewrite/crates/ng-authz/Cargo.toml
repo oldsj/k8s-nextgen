@@ -18,11 +18,3 @@ serde.workspace = true
 serde_json.workspace = true
 # The trait by which axum takes an answer a piece at a time. It is in axum's tree.
 futures-core.workspace = true
-
-[features]
-# C2's one break: `prove` gives the proof without the scope test.
-break-proof = []
-# A7's one break: the fair queue is one line, first come, first served.
-break-fair = []
-# B7c's one break: a list is collected whole before it is sent.
-break-lists = []

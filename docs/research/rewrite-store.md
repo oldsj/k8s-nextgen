@@ -27,13 +27,13 @@ The crates are `ng-seglog`, `ng-sqlstate`, `ng-member` and `ng-storebin` under `
 
 | Claim, fault | Script | Figures | Run by | The break, and who showed it |
 |---|---|---|---|---|
-| The answer follows the apply: `kill -9`, 32 clients | `rewrite/scripts/fault-one.sh kill` | Builder, 20 rounds, twice: 67,073 and 67,486 acknowledged, 0 lost, 0 twice, digests equal. Merge, 8 rounds: 27,038, 0 lost, digests equal | Builder; merge | `break-ack-early`: 6,049 lost. Builder |
+| The answer follows the apply: `kill -9`, 32 clients | `rewrite/scripts/fault-one.sh kill` | Builder, 20 rounds, twice: 67,073 and 67,486 acknowledged, 0 lost, 0 twice, digests equal. Merge, 8 rounds: 27,038, 0 lost, digests equal | Builder; merge | The answer given before the apply: 6,049 lost. Builder |
 | The start rules: a byte flipped mid-log, a torn tail, the last segment moved after a clean stop, old pages under a later meta page | `fault-one.sh damage` | Refused; cut; refused; rebuilt, digest equal. 39,740 acknowledged, 18 kills, 0 lost | Builder and merge; one set of figures for both | The marker test removed: old pages served. Builder; at the merge the script fails on that build, the digest differing |
-| Snapshots and the cut: kills at five pause points, a damaged newest snapshot | `fault-one.sh snapshot` | 24 rounds, 33 kills, 191,697 acknowledged, 0 lost, 0 twice, digests equal | Builder and merge; one set of figures for both | `break-snapshot-sum`: the damaged snapshot is served. Builder and merge |
+| Snapshots and the cut: kills at five pause points, a damaged newest snapshot | `fault-one.sh snapshot` | 24 rounds, 33 kills, 191,697 acknowledged, 0 lost, 0 twice, digests equal | Builder and merge; one set of figures for both | The snapshot's sum not tested: the damaged snapshot is served. Builder and merge |
 | A full disk under the database or the log loses nothing acknowledged | `t1-fulldisk.sh`, `t1b-logfull.sh` | A halt; no counts given | Independent check | |
 | One request ID, sent five times across kills, a snapshot and a fall back | `t3-twice.sh` | Applied once | Independent check | |
 | Both snapshots damaged, another store's files, swapped snapshots; a forged entry of a higher release | `t2-stale.sh`, `t7-halt.sh` | Refused or set aside, folder unchanged; stays halted | Independent check | |
-| After the fixes: `kill -9`, 16 clients | `fault-one.sh kill`, then `snapshot` | 6 rounds: 18,252 acknowledged. 34 rounds, 44 kills: 131,980. Each 0 lost, 0 twice, digests equal | Merge | `break-checkpointer-read`: the log reaches 64.7 MiB and the script fails. Builder; at the merge the script fails on that build |
+| After the fixes: `kill -9`, 16 clients | `fault-one.sh kill`, then `snapshot` | 6 rounds: 18,252 acknowledged. 34 rounds, 44 kills: 131,980. Each 0 lost, 0 twice, digests equal | Merge | The checkpointer's first read left out: the log reaches 64.7 MiB and the script fails. Builder; at the merge the script fails on that build |
 | The core's 80 cases, a kill before every write | `rewrite/scripts/conformance.sh` | 80 of 80 after S3 and after S3b; 88 of 88 once the contract grew | Merge | |
 
 ## Three members, on one machine
@@ -56,9 +56,9 @@ Slice S4, added on 13 December after the rest of this note. Three members of one
 | A voter replaced | A fourth member started empty, was added as a learner, and took the refused member's place |
 | Every voter killed and started again | They started from the logs the installs left, and took more writes |
 
-**The break,** `break-ack-local`, the leader answering once its own log holds the write: the script fails, 649 acknowledged writes lost at the merge (778 in the builder's run), most of them from the leader that was cut off.
+**The break,** the leader answering once its own log holds the write: the script fails, 649 acknowledged writes lost at the merge (778 in the builder's run), most of them from the leader that was cut off.
 
-**A kill during a snapshot install,** added to the same script as step 4b and run by the builder and by the merge: 26 rounds, 20 kills, 69,649 acknowledged at the merge (47,238 in the builder's run), 0 lost, 0 applied twice, digests equal. Its break, `break-install-order`, writes the floor after the database is replaced: a member killed between the two is refused at its start ("the log ends at 41680, below the state database's applied index 44384") and the script fails. A file not synced or not tested cannot be shown with a process kill, since the page cache outlives the process; that needs the power cut.
+**A kill during a snapshot install,** added to the same script as step 4b and run by the builder and by the merge: 26 rounds, 20 kills, 69,649 acknowledged at the merge (47,238 in the builder's run), 0 lost, 0 applied twice, digests equal. Its break writes the floor after the database is replaced: a member killed between the two is refused at its start ("the log ends at 41680, below the state database's applied index 44384") and the script fails. A file not synced or not tested cannot be shown with a process kill, since the page cache outlives the process; that needs the power cut.
 
 **What the runs found, each fixed in the slice:**
 

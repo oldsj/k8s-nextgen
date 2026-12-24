@@ -214,9 +214,6 @@ struct Here {
 /// What the machine runs already, by instance, and which execution has which volume.
 fn found(node: &Node) -> Result<(BTreeMap<Id, Here>, Holds), String> {
     let mut by_instance: BTreeMap<Id, Here> = BTreeMap::new();
-    if cfg!(feature = "break-adopt") {
-        return Ok((by_instance, Holds::new()));
-    }
     let Machine { executions, unread, aside, strange } = ng_sandbox::found(&node.dirs).map_err(|e| format!("{e:?}"))?;
     let holds = volumes::holds(&executions, &aside);
     let hex = |id: ExecId| id.0.0.iter().map(|b| format!("{b:02x}")).collect::<String>();
@@ -261,21 +258,11 @@ fn run() -> Result<ExitCode, String> {
     let fault = |e| format!("{e:?}");
     ng_sandbox::make_folders(&dirs, facts::memory()?.offered).map_err(fault)?;
     let only = only_one(&dirs.state)?;
-    let features = [
-        ("break-adopt", cfg!(feature = "break-adopt")),
-        ("break-right", cfg!(feature = "break-right")),
-        ("break-label", cfg!(feature = "break-label")),
-        ("break-witness", cfg!(feature = "break-witness")),
-    ];
-    let features: Vec<&str> = features
-        .into_iter()
-        .filter_map(|(name, on)| on.then_some(name))
-        .collect();
     let Some(identity) = Identity::open(&dirs.state, join.as_deref())? else {
         eprintln!("ng-agent: this machine's node was removed, and nothing runs here. It is a node again by a new join file");
         return Ok(ExitCode::from(OUT));
     };
-    println!("ng-agent: node {} of {}, features {features:?}", identity.node(), identity.server());
+    println!("ng-agent: node {} of {}", identity.node(), identity.server());
     let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").map_err(|e| format!("the machine's boot: {e}"))?;
     let boot: Id = serde_json::from_value(boot.trim().replace('-', "").into()).map_err(|e| format!("the machine's boot: {e}"))?;
 

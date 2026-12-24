@@ -170,7 +170,7 @@ impl Group {
     /// Makes the volume, or goes on making it, or finds it made. Nothing of it is mounted after.
     pub fn make(&self, v: &Volume, lock: &File) -> Result<(), Fault> {
         let lv = match self.now(v.id, HERE, lock)? {
-            Some(lv) if lv.label.mark == Mark::None && !cfg!(feature = "break-label") => return Ok(()),
+            Some(lv) if lv.label.mark == Mark::None => return Ok(()),
             Some(_) if v.existing => return Err(self.missing(v.id, "what is there was never made whole, and holds nothing")),
             Some(lv) => lv,
             None if v.existing => return Err(self.missing(v.id, &format!("there is no {HERE}{}", hex(v.id)))),
@@ -305,9 +305,6 @@ impl Group {
 
     /// The witness: the kernel's own count of who has the device open, in any namespace.
     fn nobody_has(&self, lv: &Lv, id: Id, lock: &File) -> Result<(), Fault> {
-        if cfg!(feature = "break-witness") {
-            return Ok(());
-        }
         // One that is not active has no device to open, and LVM has no answer for it.
         if !is_active(id) {
             return Ok(());

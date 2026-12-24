@@ -16,8 +16,3 @@ ng-crypto = { workspace = true, features = ["server"] }
 ng-nodeproto.workspace = true
 serde_json.workspace = true
 rustix = { workspace = true, features = ["fs", "process"] }
-
-[features]
-# B11's one break: the bundle's files are not held against its sums, so scripts/node/install.sh fails.
-# `cargo build -p ng-cli --features ng-install/break-sums` has it.
-break-sums = []

@@ -24,8 +24,8 @@
 #   7. each limit, with one below it that is taken;
 #   8. eight changes of one secret at once, and the time a set takes with ten workloads to move.
 #
-# Ends SECRETS PASS or SECRETS FAIL. The break: ngd built with `--features break-value` puts a value
-# in the answer, and 1 finds it.
+# Ends SECRETS PASS or SECRETS FAIL. The break: a secret's change made to answer with the values it was
+# given (`plan` in ng-admission's secrets.rs), and 1 finds one.
 set -u
 die() {
 	echo "secrets.sh: $*" >&2

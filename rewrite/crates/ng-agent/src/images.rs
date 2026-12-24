@@ -218,7 +218,7 @@ impl Images {
 
     /// Whether this image may be run with no request to its registry.
     fn may(inner: &mut Inner, words: &Path, ask: &Ask) -> bool {
-        cfg!(feature = "break-right") || Self::rights(&mut inner.rights, words).contains(&ask.right())
+        Self::rights(&mut inner.rights, words).contains(&ask.right())
     }
 
     fn shown(&self, inner: &mut Inner, words: &Path, ask: &Ask) {

@@ -404,12 +404,6 @@ impl<'a> Look<'a> {
     /// machine, which has nothing of the first (ADR 0014). The node may have been removed since. None:
     /// the row has ended, and refers to nothing.
     pub fn node_of(&self, row: Id) -> Result<Option<Id>, String> {
-        #[cfg(feature = "break-names")]
-        {
-            let Some(name) = self.object(row)?.map(|r| r.text("node").to_owned()) else { return Ok(None) };
-            Ok(self.named("node", &name)?.map(|n| n.id))
-        }
-        #[cfg(not(feature = "break-names"))]
         Ok(self.refers_to(row, Some("node"))?.into_iter().next())
     }
 

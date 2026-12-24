@@ -69,8 +69,6 @@ pub struct Field {
     /// How long it is in JSON, as a variable. None: it is no text, or has a zero byte in it, and no
     /// variable holds it.
     pub variable: Option<usize>,
-    #[cfg(feature = "break-value")]
-    pub value: String,
 }
 
 impl Field {
@@ -80,8 +78,6 @@ impl Field {
             name: name.to_owned(),
             bytes: value.len(),
             variable: text.map(|t| as_runsc_writes(&json!(t).to_string()) - 2),
-            #[cfg(feature = "break-value")]
-            value: String::from_utf8_lossy(value).into_owned(),
         }
     }
 }
@@ -470,8 +466,6 @@ pub(crate) fn plan(c: &Catalog<'_>, vault: &dyn Vault, tenant: Id, ask: &SecretA
     let what = |f: &Field| {
         let set = ask.set.iter().any(|s| s.name == f.name);
         let what = if set { "set" } else if ask.generate.iter().any(|s| s.name == f.name) { "generated" } else { "carried" };
-        #[cfg(feature = "break-value")]
-        let what = format!("{what} {}", f.value);
         if set { json!({"field": f.name, "what": what, "bytes": f.bytes}) } else { json!({"field": f.name, "what": what}) }
     };
     p.notes = all.iter().map(what).chain(ask.unset.iter().map(|n| json!({"field": n, "what": "removed"}))).collect();

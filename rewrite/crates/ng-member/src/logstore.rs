@@ -114,8 +114,6 @@ pub(crate) struct LogStats {
     pub(crate) rolls: AtomicU64,
     /// Segments moved to history since start.
     pub(crate) moved: AtomicU64,
-    /// The index after the last entry synced; read by the break of slice S4.
-    pub(crate) durable: AtomicU64,
     /// The newest stamp of any normal entry this member's log has taken, applied or installed
     /// (slice S4): a member that comes to lead stamps after it, since the leader before it ran
     /// on another clock.
@@ -604,9 +602,6 @@ fn flush(ws: &mut WState, mut b: Batch, shared: &Mutex<Shared>, stats: &LogStats
     match &r {
         Ok(()) => {
             ws.written = b.tail.clone();
-            if let Some(l) = b.tail.last {
-                stats.durable.store(l.index + 1, Ordering::Release);
-            }
         }
         Err(e) => {
             let why = format!("the log write or sync failed: {e}");

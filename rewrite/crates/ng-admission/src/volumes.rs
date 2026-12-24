@@ -132,8 +132,8 @@ pub(crate) fn judge(cx: &mut Ctx<'_, '_>, items: &[Item]) -> Result<(), String> 
         let mounted = some(old.get(&mounts)) || some(values.get(&mounts).map(|(v, _)| v));
         let starts = it.def.fields.iter().any(|f| f.effect != Effect::Live && changed.contains(&f.id));
         if mounted && starts && !about(cx, cur.id, instance.id)?.is_empty() {
-            let grace = it.def.field("stop_grace").and_then(|f| Some(display(&f.ty, &values.get(&f.id)?.0)));
-            let grace = grace.as_ref().and_then(|g| g.as_str()).unwrap_or_default();
+            let ms = int(values, it.def.field("stop_grace").map(|f| f.id));
+            let grace = if ms % 1000 == 0 { format!("{} s", ms / 1000) } else { format!("{ms} ms") };
             let msg = format!("it mounts a volume, which one instance has at a time: the one that runs is stopped first, for which it has {grace}, and nothing answers from then until the next one is ready");
             cx.warn(GAP, "workload", &it.name, None, msg);
         }

@@ -238,16 +238,24 @@ impl<'a> Sight<'a> {
             return Vec::new();
         }
         let of = |verb: &str, kind: &str, name: &str, tenant: &str| format!("nextgen {verb} {kind} {name} --tenant {tenant}");
-        let (get, history) = (of("get", &o.kind, &o.name, &o.tenant), of("history", &o.kind, &o.name, &o.tenant));
-        let node = facts.get("node").filter(|_| self.asker.root() && !facts.contains_key("removed")).map(|n| of("get", "node", n, "root"));
+        let node = facts.get("node").filter(|_| self.asker.root() && !facts.contains_key("removed")).map(|n| of("explain", "node", n, "root"));
+        let volume = facts.get("volume").map(|v| of("explain", "volume", v, &o.tenant));
         let first = match code {
-            "R0113" | "R0119" => Some(history),
-            "R0107" => facts.get("callee").map(|callee| of("get", "workload", callee, &o.tenant)),
-            "R0111" | "R0112" | "R0117" => node,
+            // Why it ended, or does not listen, is in what it printed.
+            "R0102" | "R0103" | "R0104" | "R0105" | "R0121" => Some(of("logs", &o.kind, &o.name, &o.tenant)),
+            // What is declared is what to change.
+            "R0106" | "R0108" | "R0110" => None,
+            "R0113" | "R0119" => Some(of("history", &o.kind, &o.name, &o.tenant)),
+            "R0107" => facts.get("callee").map(|callee| of("explain", "workload", callee, &o.tenant)),
+            "R0111" => node.or(volume),
+            "R0112" => volume,
+            "R0117" => node,
             "R0120" if self.asker.root() => Some("nextgen list node --tenant root".to_owned()),
-            _ => None,
+            "R0501" => Some(format!("nextgen secret show {} --tenant {}", o.name, o.tenant)),
+            // Its node, or an outside system, is what says why.
+            _ => Some(of("explain", &o.kind, &o.name, &o.tenant)),
         };
-        first.into_iter().chain([get]).collect()
+        first.into_iter().chain([of("get", &o.kind, &o.name, &o.tenant)]).collect()
     }
 
     // ---- What became of a revision. ----
@@ -306,7 +314,8 @@ impl<'a> Sight<'a> {
         }
         let why = match of_kind(rows, "instance").next() {
             Some(i) => {
-                let i = self.instance(i, rows)?;
+                // Whoever waits is told what changes, and not a figure that is another at each look.
+                let i = self.instance_with(i, rows, false)?;
                 // Its node starts nothing of it before it has each of its volumes for it.
                 let waits = matches!((i.doing, i.node_state), (None, NodeState::Heard { .. }));
                 let volumes = if waits { self.volumes(o, rows)? } else { Vec::new() };
@@ -332,6 +341,11 @@ impl<'a> Sight<'a> {
     /// An instance as the store has it, beside what its node says of it now. `rows` are the
     /// decisions about its workload.
     pub fn instance(&self, i: &Seen, rows: &[Seen]) -> Result<InstanceNow, String> {
+        self.instance_with(i, rows, true)
+    }
+
+    /// `figures`: whether its words have how long it has been ready and the memory it uses.
+    fn instance_with(&self, i: &Seen, rows: &[Seen], figures: bool) -> Result<InstanceNow, String> {
         let (node, generation) = (i.text("node"), u64::try_from(i.int("generation")).unwrap_or(0));
         let id = self.look().node_of(i.id)?;
         let node_state = self.node_state(id)?;
@@ -363,10 +377,10 @@ impl<'a> Sight<'a> {
         }
         let last_end = last_end(i, generation);
         let now = match node_state {
-            NodeState::Heard { .. } => words::doing(node, generation, doing, ready_for_ms),
+            NodeState::Heard { .. } => words::doing(node, generation, doing, ready_for_ms.filter(|_| figures)),
             NodeState::NotYet | NodeState::Silent { .. } | NodeState::Gone => words::node_state(node, node_state),
         };
-        let of = [words::instance_state(i.text("state")), Some(now), said_of_it, memory.map(words::memory), last_end.as_ref().map(|e| e.words.clone())];
+        let of = [words::instance_state(i.text("state")), Some(now), said_of_it, memory.filter(|_| figures).map(words::memory), last_end.as_ref().map(|e| e.words.clone())];
         let words = of.into_iter().flatten().collect::<Vec<_>>().join("; ");
         Ok(InstanceNow { name: i.name.clone(), id: api::Id(i.id), node: node.to_owned(), generation, state: i.text("state").to_owned(), node_state, doing, ready_for_ms, memory, last_end, words })
     }

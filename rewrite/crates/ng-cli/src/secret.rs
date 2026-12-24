@@ -290,27 +290,7 @@ pub fn show(args: &Args, out: &mut Out) -> Result<u8, Fail> {
         .into_iter()
         .flatten()
     {
-        let text = |name: &str| v[name].as_str().unwrap_or_default();
-        let agent = match text("agent") {
-            "" => String::new(),
-            agent => format!(" by agent {agent}"),
-        };
-        let mut line = format!(
-            "  version {}: {} by {}{agent} at {}, fields {}",
-            v["n"],
-            text("how"),
-            text("by"),
-            text("at"),
-            text("fields").replace(',', ", ")
-        );
-        if !text("destroyed_at").is_empty() {
-            line += &format!(
-                "; destroyed at {} by {}",
-                text("destroyed_at"),
-                text("destroyed_by")
-            );
-        }
-        out.line(printable(&line));
+        out.line(printable(&format!("  {}", show::version(v))));
     }
     let mut readers = Vec::new();
     for r in &referrers.value.referrers {

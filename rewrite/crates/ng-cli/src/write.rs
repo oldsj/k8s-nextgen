@@ -20,6 +20,8 @@ use std::time::{Duration, Instant};
 const WAIT: Duration = Duration::from_secs(300);
 /// One question of the wait: the control plane answers sooner when all is decided.
 const ROUND: Duration = Duration::from_secs(2);
+/// A wait with no news says after this long that it goes on.
+const QUIET: Duration = Duration::from_secs(30);
 /// The diagnoses that another start can end by itself, as when a database is not up yet. The
 /// wait goes on past these and ends at any other.
 const MAY_MEND: [&str; 2] = ["R0102", "R0119"];
@@ -406,6 +408,7 @@ fn wait_for(api: &Api, changeset: Id, limit: Duration, out: &mut Out) -> Result<
     ));
     let id = changeset.to_string();
     let mut shown: BTreeMap<String, String> = BTreeMap::new();
+    let mut last_said = start;
     loop {
         let (asked, left) = (Instant::now(), limit.saturating_sub(start.elapsed()));
         let round = left.min(ROUND);
@@ -418,6 +421,7 @@ fn wait_for(api: &Api, changeset: Id, limit: Duration, out: &mut Out) -> Result<
             if shown.get(&name) != Some(&line) {
                 out.line(format!("  {}: {line}", printable(&name)));
                 shown.insert(name, line);
+                last_said = Instant::now();
             }
         }
         let ended = answer
@@ -428,6 +432,11 @@ fn wait_for(api: &Api, changeset: Id, limit: Duration, out: &mut Out) -> Result<
         if ended || left.is_zero() {
             out.part("outcomes", answer.json);
             return Ok(verdict(&answer.value, out));
+        }
+        if last_said.elapsed() >= QUIET {
+            let waited = start.elapsed().as_secs();
+            out.line(format!("  no change, after {waited} s"));
+            last_said = Instant::now();
         }
         // A control plane that answers at once is not asked in a tight loop.
         std::thread::sleep(

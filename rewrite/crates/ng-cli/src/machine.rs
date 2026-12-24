@@ -71,19 +71,23 @@ pub fn token_add(args: &Args, out: &mut Out) -> Result<u8, Fail> {
     };
     // The server and its authority are those of the credential that this command would use.
     let own = credential::load()?;
+    // It may stand in for that one, and then acts where that did, as far as its token reaches.
+    let below = format!("{tenant}/");
+    let acts_in = own.tenant.filter(|t| t.starts_with(&below));
+    let acts_in = acts_in.unwrap_or_else(|| tenant.clone());
     let file = private(to)?;
     let text = ngd(args, out, "add", &words).and_then(|token| {
         let new = Credential {
             server: own.server,
             authority: own.authority,
             token: token.trim().to_owned(),
-            tenant: Some(tenant.clone()),
+            tenant: Some(acts_in.clone()),
         };
         serde_json::to_string_pretty(&new).map_err(Fail::usage)
     });
     fill(file, to, text)?;
     out.line(printable(&format!(
-        "wrote {to}, with which {person} is {role} in {tenant}. Whoever has the file is them"
+        "wrote {to}, with which {person} is {role} in {tenant}, and acts in {acts_in} where a command names no tenant. Whoever has the file is them"
     )));
     out.line("next: they save it as ~/.config/nextgen/credential, with mode 0600");
     out.whole(json!({ "file": to }));

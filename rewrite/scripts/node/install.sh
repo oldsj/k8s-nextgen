@@ -30,7 +30,8 @@
 #   4. the control plane has no root, no capability and nowhere else to write, by systemd's own reading
 #      and by the kernel's; ngd refuses root. The first changeset is applied;
 #   5. Postgres under load: a drain is refused while an agent runs, no stop of the agent ends anything,
-#      and the drain ends the database by its signal, whole, before its volume goes;
+#      and the drain ends the database by its signal, whole, before its volume goes, which the next agent
+#      tells as no failure of the database: it runs again at once, and no problem is open;
 #   6. a purge with another name is refused and stops nothing; `remove` leaves the data, and an install
 #      goes on from it; `remove --purge` leaves nothing;
 #   7. the time of an install with nothing in its way (PLAN.md, row i1), with volumes on a disk, which

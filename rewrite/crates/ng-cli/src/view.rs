@@ -6,7 +6,7 @@ use crate::fail::{Fail, NOT_CONVERGED};
 use crate::read::{borrowed, which};
 use crate::write::said;
 use crate::{Out, show};
-use ng_apitypes::{Asked, Explained, InstanceNow, Page, Problem, Problems, WhatIf};
+use ng_apitypes::{Asked, Explained, InstanceNow, Page, Problem, Problems, Says, WhatIf};
 use ng_author::printable;
 use serde_json::json;
 use std::io::{IsTerminal, Write};
@@ -52,8 +52,9 @@ fn instances(out: &Out, all: &[InstanceNow]) {
     }
 }
 
+/// What each controller says. One that this release has no code for has nothing to say.
 fn asked(out: &Out, all: &[Asked]) {
-    for a in all {
+    for a in all.iter().filter(|a| a.now != Says::NotBuilt) {
         lines(out, "  ", &a.words);
     }
 }

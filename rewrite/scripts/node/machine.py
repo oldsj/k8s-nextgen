@@ -141,7 +141,7 @@ class Machine:
 
     def tell(self, wanted):
         """What an execution has written, from where it is asked for. It keeps the last 100 bytes."""
-        text = PRINTS.get(self.commands.get(wanted["exec"]), "")
+        text = PRINTS.get(self.commands.get(wanted["exec"]), "a line\n")
         if text is None:
             return
         kept = max(0, len(text) - 100)

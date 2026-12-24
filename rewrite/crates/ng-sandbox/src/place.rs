@@ -147,6 +147,10 @@ pub(crate) fn mount_private(d: &Dirs, size: u64) -> io::Result<()> {
     Ok(mount("nextgen", &at, "tmpfs", how, options.as_c_str())?)
 }
 
+fn now_ms() -> u128 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())
+}
+
 fn boot() -> io::Result<String> {
     Ok(fs::read_to_string("/proc/sys/kernel/random/boot_id")?.trim().to_owned())
 }
@@ -310,9 +314,13 @@ impl Place {
             (None, Some(signal)) => Exit::Signal(signal),
             (None, None) => Exit::Lost,
         };
+        let at = number("at")?.cast_signed();
+        // One that ended by itself just before it would have been asked keeps its own end.
+        let drained = fs::read_to_string(self.folder.join("drained")).ok().and_then(|t| t.parse::<i64>().ok()).is_some_and(|since| since <= at);
         Ok(Over::Ended(EndRecord {
             exit,
-            ended_at_ms: number("at")?.cast_signed(),
+            drained,
+            ended_at_ms: at,
             ran: Duration::from_millis(number("ran")?),
             out_of_memory: number("killed")? > 0,
             // An end of the release before does not say.
@@ -323,11 +331,18 @@ impl Place {
         }))
     }
 
+    pub fn note_drained(&self) -> io::Result<()> {
+        let mut f = File::create(self.folder.join("drained"))?;
+        write!(f, "{}", now_ms())?;
+        f.sync_all()?;
+        sync(&self.folder)
+    }
+
     /// Writes the end of one whose supervisor was lost, once nothing of it runs any more.
     pub fn write_lost(&self) -> io::Result<EndRecord> {
         self.kill_left();
         let (_, peak, killed) = self.memory();
-        let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        let at = now_ms();
         let new = self.folder.join("end.new");
         let mut f = File::create(&new)?;
         let refused = self.refused();
@@ -530,6 +545,28 @@ mod tests {
         fs::write(folder.join("other/hosts"), "the node's").expect("a file");
         symlink(folder.join("other"), at.own()).expect("a link");
         assert!(at.open_hosts().is_err(), "a link in place of the folder");
+        fs::remove_dir_all(&folder).expect("removed");
+    }
+
+    /// Else a failure of its own would be told as its machine's, and a job that is done run again.
+    #[test]
+    fn what_ended_before_its_drain_keeps_its_own_end() {
+        let folder = std::env::temp_dir().join(format!("ng-drained-{}", std::process::id()));
+        let d = Dirs { state: folder.clone(), run: folder.clone(), programs: folder.clone() };
+        let at = Place::of(ExecId(ng_model::Id([7; 16])), &d);
+        fs::create_dir_all(&at.folder).expect("a folder");
+        let drained = |ended: u128| {
+            fs::write(at.folder.join("end"), format!("code 0\nat {ended}\nran 5\nkilled 0\nrefused 0\npeak 1\n")).expect("an end");
+            let Ok(Over::Ended(end)) = at.over() else { panic!("no end") };
+            end.drained
+        };
+        let before = now_ms();
+        assert!(!drained(before), "one with no drain");
+        at.note_drained().expect("noted");
+        assert!(!drained(before - 1), "one that ended before it");
+        assert!(drained(now_ms()), "one that ended after it");
+        crate::note_kept(ExecId(ng_model::Id([7; 16])), &d).expect("noted");
+        assert!(!drained(now_ms()), "one that outlived it");
         fs::remove_dir_all(&folder).expect("removed");
     }
 }

@@ -43,7 +43,7 @@ fn waits_for(name: &str) -> Until {
 }
 
 fn seen() -> Seen {
-    Seen { current: true, here: true, ready_since: Some(0), end: None, ends: 0, runs: true }
+    Seen { current: true, here: true, ready_since: Some(0), end: None, ran_ms: 0, ends: 0, runs: true }
 }
 
 /// A page that runs: generation 3 on node one, which is heard.
@@ -272,6 +272,20 @@ fn the_first_loss_in_a_row_waits_for_nothing() {
     assert_eq!(act(&lost(1), 5), Act::Backoff { failures: 2, wait_ms: 10_000, due_ms: 10_005 });
     let next = change(|_, i, s| (i.phase, i.failures, i.due_ms, s.runs) = (Phase::Backoff, 1, 5, false));
     assert_eq!(act(&next, 5), Act::Next { reason: Reason::Failure, failures: 1 });
+}
+
+/// As at two planned restarts of the machine, one soon after the other. It neither counts nor makes
+/// what failed before forgotten.
+#[test]
+fn a_loss_after_a_while_is_no_failure() {
+    let lost = |before, ran| change(|_, i, s| (i.failures, s.ran_ms, ()) = (before, ran, ends(s, Exit::Lost)));
+    assert_eq!(act(&lost(0, 10_000), 5), Act::Backoff { failures: 0, wait_ms: 0, due_ms: 5 });
+    assert_eq!(act(&lost(3, 10_000), 5), Act::Backoff { failures: 3, wait_ms: 0, due_ms: 5 });
+    assert_eq!(act(&lost(1, 9_999), 5), Act::Backoff { failures: 2, wait_ms: 10_000, due_ms: 10_005 });
+    let own = change(|_, i, s| (i.failures, s.ran_ms, ()) = (0, 10_000, ends(s, Exit::Code(0))));
+    assert_eq!(act(&own, 5), Act::Backoff { failures: 1, wait_ms: 5_000, due_ms: 5_005 });
+    let job = change(|_, i, s| (i.job, s.ran_ms, ()) = (true, 10_000, ends(s, Exit::Lost)));
+    assert_eq!(act(&job, 5), Act::Backoff { failures: 0, wait_ms: 0, due_ms: 5 });
 }
 
 #[test]

@@ -10,7 +10,7 @@
 //! to be replaced needs two in hand, so that what comes next can be said. A new revision has all six.
 
 use crate::instances::On;
-use crate::times::Times;
+use crate::times::{Times, said};
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -277,7 +277,7 @@ pub fn decide(v: &View, running: i64, times: &Times) -> Answer {
         // A generation that is ready for less is not one that counts as ready, and it would open
         // again for the same call.
         (Evidence::Ready(since), Some(o)) if o.code == REMOVED && since.saturating_add(times.settle) > running => {
-            Answer::Wait(vec![Until::Time(since.saturating_add(times.settle))], format!("{}: {REMOVED} ends once it has been ready for {} ms", v.name, times.settle))
+            Answer::Wait(vec![Until::Time(since.saturating_add(times.settle))], format!("{}: {REMOVED} ends once it has been ready for {}", v.name, said(times.settle)))
         }
         (Evidence::Ready(_), Some(_)) => damped(end("ready", format!("{} is ready", v.name))),
         (Evidence::Unknown(until, why), None) => if until.is_empty() { Answer::Nothing(why) } else { Answer::Wait(until, why) },

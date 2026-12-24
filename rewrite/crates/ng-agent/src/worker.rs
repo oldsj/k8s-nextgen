@@ -63,6 +63,9 @@ const ASK_EACH: Duration = Duration::from_millis(20);
 const BACKOFF_FIRST: Duration = Duration::from_secs(5);
 const BACKOFF_LAST: Duration = Duration::from_secs(300);
 const RESET_AFTER: Duration = Duration::from_secs(600);
+/// One that ran for this long at least and is then lost with its machine is no failure. The control
+/// plane has the same figure.
+const SETTLE: Duration = Duration::from_secs(10);
 
 const PROCESSES: u32 = 1024;
 const WEIGHT: NonZeroU32 = NonZeroU32::new(100).expect("not zero");
@@ -160,6 +163,8 @@ struct Over {
     ended_at_ms: i64,
     /// It was ready for so long that the ends before it count no more.
     lasted: bool,
+    /// It had run for a while when it was lost with its machine, which says nothing against it.
+    no_failure: bool,
 }
 
 /// An execution that is over, or has to be, and of which something is still on the machine.
@@ -387,6 +392,9 @@ impl Worker {
                 self.has_ended(r);
                 continue;
             }
+            if let Err(e) = ng_sandbox::note_kept(r.id, &self.node.dirs) {
+                self.say(&format!("{e:?}"));
+            }
             // No agent of ours leaves two of one generation. The older one goes.
             while let Some(n) = self.running.iter().position(|o| o.asked.generation == r.asked.generation) {
                 self.kill(n);
@@ -552,8 +560,10 @@ impl Worker {
         if w.lifecycle == Lifecycle::Job && last.exit == Exit::Code(0) {
             return May::NotYet;
         }
-        let failures = ends.iter().position(|o| o.lasted).map_or(ends.len(), |n| n + 1);
-        let wait = if failures == 1 && last.exit == Exit::Lost { Duration::ZERO } else { spread(backoff(failures), self.instance) };
+        let since_lasted = ends.iter().position(|o| o.lasted).map_or(ends.len(), |n| n + 1);
+        let failures = ends[..since_lasted].iter().filter(|o| !o.no_failure).count();
+        let no_wait = last.no_failure || failures == 1 && last.exit == Exit::Lost;
+        let wait = if no_wait { Duration::ZERO } else { spread(backoff(failures), self.instance) };
         let since = Duration::from_millis(u64::try_from(now_ms().saturating_sub(last.ended_at_ms)).unwrap_or(0));
         let at = at.max(Instant::now() + wait.saturating_sub(since));
         if at <= Instant::now() { May::Now } else { May::At(at) }
@@ -873,7 +883,7 @@ impl Worker {
                 Err(fault) => break Err(fault),
             }
         };
-        let end = match end {
+        let mut end = match end {
             Ok(end) => end,
             Err(fault) => {
                 self.say(&format!("its end cannot be taken: {fault:?}"));
@@ -888,9 +898,14 @@ impl Worker {
         }
         self.node.free_range(r.id);
         let generation = r.asked.generation;
-        self.say(&format!("generation {generation} ended: {:?} after {} ms", end.exit, end.ran.as_millis()));
+        let drained = if end.drained { ", by the drain of this machine" } else { "" };
+        self.say(&format!("generation {generation} ended: {:?} after {} ms{drained}", end.exit, end.ran.as_millis()));
+        if end.drained {
+            end.exit = Exit::Lost;
+        }
         let lasted = r.was_ready && end.ran >= RESET_AFTER;
-        self.over.push(Over { id: r.id, generation, exit: end.exit, ended_at_ms: end.ended_at_ms, lasted });
+        let no_failure = end.exit == Exit::Lost && end.ran >= SETTLE;
+        self.over.push(Over { id: r.id, generation, exit: end.exit, ended_at_ms: end.ended_at_ms, lasted, no_failure });
         self.node.has_ended(told(&r, end));
         self.node.show(r.id, self.instance, generation, r.image, Now::Ended);
     }

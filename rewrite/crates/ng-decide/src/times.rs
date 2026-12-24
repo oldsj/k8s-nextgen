@@ -1,5 +1,8 @@
 //! The lengths of time controllers decide by, in milliseconds of the running clock.
 
+use alloc::format;
+use alloc::string::String;
+
 /// All of them are shorter by one number, so that each keeps its proportion to the others in a
 /// test that cannot wait for hours.
 #[derive(Clone, Copy, Debug)]
@@ -46,5 +49,14 @@ impl Times {
     /// A length of time that is declared, as it is waited for.
     pub fn of(&self, declared: i64) -> i64 {
         (declared / self.shorter).max(1)
+    }
+}
+
+/// A length of time for a reason, in the largest unit that it is a whole number of.
+pub(crate) fn said(ms: i64) -> String {
+    match ms {
+        1.. if ms % 60_000 == 0 => format!("{} min", ms / 60_000),
+        _ if ms % 1_000 == 0 => format!("{} s", ms / 1_000),
+        _ => format!("{ms} ms"),
     }
 }

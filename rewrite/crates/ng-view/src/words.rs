@@ -353,7 +353,7 @@ pub(crate) struct End<'a> {
 /// execution again by itself while it does not hear the control plane, which makes no generation.
 pub(crate) fn end(e: &End<'_>) -> String {
     let how = match e.how {
-        Ended::Lost => "was lost with its node's machine, so how it ended is not known".to_owned(),
+        Ended::Lost => "ended with its node's machine, which says nothing against it".to_owned(),
         Ended::Code(_) | Ended::Signal(_) if e.out_of_memory => "was ended at its limit of memory".to_owned(),
         Ended::Code(code) => format!("ended with code {}", exit_code(i64::from(code))),
         Ended::Signal(signal) => format!("was ended by signal {signal}"),

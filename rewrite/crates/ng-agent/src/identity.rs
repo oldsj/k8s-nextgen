@@ -92,27 +92,52 @@ pub fn network(state: &Path) -> Result<Option<Network>, String> {
     Ok(stored.network)
 }
 
+/// A join file. None: it is not there.
+fn joining(file: &Path) -> Result<Option<Join>, String> {
+    match fs::read(file) {
+        Ok(text) => serde_json::from_slice(text.trim_ascii()).map(Some).map_err(|e| named(file, &e)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(named(file, &e)),
+    }
+}
+
+impl Stored {
+    /// That of a machine which has a join file and no node yet.
+    fn new(join: Join, machine: Id) -> Result<Stored, String> {
+        let key = NodeKey::generate().and_then(|k| k.to_pkcs8()).map_err(|e| e.to_string())?;
+        let key = key.iter().map(|b| format!("{b:02x}")).collect();
+        Ok(Stored { server: join.server, authority: join.authority, node: join.node, machine, incarnation: fresh()?, key: Some(key), token: Some(join.token), network: None })
+    }
+}
+
 impl Identity {
     /// This machine's, or a new one from the join file when it has none. None: its node was removed,
     /// and there is no join file for another.
+    ///
+    /// Until the control plane has taken its key, an identity is no more than the join file that it was
+    /// made from: another file, given after the first came too late, takes its place. The same file does
+    /// not, since the control plane may have taken the key without this machine having heard so. One that
+    /// was taken is never replaced.
     pub fn open(state: &Path, join: Option<&Path>) -> Result<Option<Identity>, String> {
         let (path, here) = (state.join(FILE), machine()?);
         let before = stored(&path)?;
         if let Some(s) = before.as_ref().filter(|s| s.machine != here) {
-            return Err(named(&path, &format!("it was made on another machine, and only that one is node {}: a machine joins by a join file of its own", s.node)));
+            let why = format!("it was made on another machine, or this one has a new {MACHINE} since, and only that machine is node {0}. For this one to be it: `nextgen node remove {0}` on the cluster, move {1} away, `nextgen node add {0}`, and `nextgen join` with that file here. The volumes of before stay on their disk, and are not taken back", s.node, state.display());
+            return Err(named(&path, &why));
         }
         let (removed, before) = (before.is_some(), before.filter(|s| s.key.is_some()));
-        let stored = match (before, join) {
-            (Some(stored), _) => stored,
-            (None, Some(join)) if !removed || join.exists() => {
-                let text = fs::read(join).map_err(|e| named(join, &e))?;
-                let j: Join = serde_json::from_slice(text.trim_ascii()).map_err(|e| named(join, &e))?;
-                let key = NodeKey::generate().and_then(|k| k.to_pkcs8()).map_err(|e| e.to_string())?;
-                let key = key.iter().map(|b| format!("{b:02x}")).collect();
-                Stored { server: j.server, authority: j.authority, node: j.node, machine: here, incarnation: fresh()?, key: Some(key), token: Some(j.token), network: None }
-            }
-            (None, _) if removed => return Ok(None),
-            (None, _) => return Err(named(&path, &"it is not there, and no join file was given")),
+        let join = || join.map_or(Ok(None), joining);
+        let stored = match before {
+            Some(taken) if taken.token.is_none() => taken,
+            Some(waits) => match join()? {
+                Some(j) if waits.token.as_ref().is_none_or(|t| t.expose() != j.token.expose()) => Stored::new(j, here)?,
+                Some(_) | None => waits,
+            },
+            None => match join()? {
+                Some(j) => Stored::new(j, here)?,
+                None if removed => return Ok(None),
+                None => return Err(named(&path, &"it is not there, and no join file was given")),
+            },
         };
         let key = stored.key.as_deref().and_then(unhex).ok_or_else(|| named(&path, &"its key is not hex"))?;
         let key = NodeKey::from_pkcs8(&key).map_err(|e| named(&path, &e))?;
@@ -178,4 +203,37 @@ impl Identity {
 /// The SHA-256 of bytes, as the protocol has it.
 pub fn sha256(bytes: &[u8]) -> Hash {
     Hash(ng_crypto::sha256(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A key that the control plane took and that is lost locks the machine out, and one that it never
+    /// took must not keep the next join file out.
+    #[test]
+    fn a_join_file_replaces_what_no_control_plane_has_taken() {
+        let state = std::env::temp_dir().join(format!("ng-agent-identity-{}", std::process::id()));
+        fs::create_dir_all(&state).expect("a folder");
+        let file = state.join("join");
+        let given = |token: u8| {
+            let token = EnrollToken::new(vec![token; 32]).expect("a token");
+            let join = Join { server: "192.0.2.1:7643".into(), authority: vec![format!("sha384:{}", "0".repeat(96)).parse().expect("a pin")], node: "two".parse().expect("a name"), token };
+            fs::write(&file, serde_json::to_vec(&join).expect("JSON")).expect("a file");
+        };
+        let key = || {
+            let identity = Identity::open(&state, Some(&file)).expect("an identity").expect("one that was not removed");
+            (identity.key.public(), identity)
+        };
+        given(1);
+        let first = key().0;
+        assert_eq!(key().0, first, "the same file, read again");
+        given(2);
+        let (second, mut identity) = key();
+        assert_ne!(second, first, "another file");
+        identity.welcomed(Network { address: Ipv6Addr::LOCALHOST, prefix: Prefix::new(Ipv6Addr::new(0xfd00, 1, 2, 0, 0, 0, 0, 0), 48).expect("a prefix") }).expect("written");
+        given(3);
+        assert_eq!(key().0, second, "one that was taken");
+        fs::remove_dir_all(&state).expect("removed");
+    }
 }

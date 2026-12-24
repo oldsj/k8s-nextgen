@@ -18,6 +18,8 @@ After=blk-availability.service local-fs.target lvm2-monitor.service network.targ
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+# As the agent's.
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 EnvironmentFile=/etc/nextgen/agent
 ExecStart=/bin/true
 ExecStop=/usr/local/lib/nextgen/ng-agent drain --state /var/lib/nextgen/node --run /run/nextgen --programs /usr/local/lib/nextgen $NEXTGEN_VOLUMES

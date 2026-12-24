@@ -549,7 +549,7 @@ pub const COMMANDS: &[Command] = &[
         flags: &[flag(
             "--purge",
             "CLUSTER",
-            "its name: the store, the keys and all data go too",
+            "its name, or the node's where there is no control plane: the store, the keys and all data go too, with whatever else is in their folders",
         )],
         route: "",
         help: "takes from this machine what install or join put there, as root",

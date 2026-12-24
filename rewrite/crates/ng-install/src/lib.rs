@@ -8,6 +8,7 @@
 
 mod bundle;
 mod files;
+mod group;
 mod machine;
 mod remove;
 
@@ -160,14 +161,11 @@ pub fn install(ask: &Install, api: &dyn Cluster, say: &mut dyn FnMut(Said)) -> R
                 run("systemctl", &["stop", AGENT])?;
                 files::put(files::AGENT, agent_settings(true).as_bytes(), 0o644, None)?;
             }
-            Ok(said.trim_start_matches("ng-agent: ").to_owned())
+            Ok(said.trim_start_matches("ng-agent: ").replace(", which --read-whole does", ""))
         })?;
     }
     step(say, "this machine's node", || {
-        if machine::joined().is_none_or(|j| j.removed) {
-            files::put(files::JOIN, api.node_add(&node)?.join.as_bytes(), 0o600, None)?;
-        }
-        start_node()?;
+        be_node(|| Ok(api.node_add(&node)?.join.into_bytes()))?;
         Ok(format!("{node} has joined"))
     })?;
     let mut applied = None;
@@ -192,10 +190,7 @@ pub fn join(file: &Path, say: &mut dyn FnMut(Said)) -> Result<(), Stopped> {
     step(say, "this machine's node", || {
         files::folder(ETC)?;
         let kept = units(&bundle, &[DRAIN, AGENT])?;
-        if machine::joined().is_none_or(|j| j.removed) {
-            files::put(files::JOIN, &join, 0o600, None)?;
-        }
-        start_node()?;
+        be_node(|| Ok(join))?;
         let node = machine::joined().map(|j| j.node).unwrap_or_default();
         Ok(format!("{node} has joined{kept}"))
     })
@@ -239,10 +234,32 @@ fn pin() -> Result<String, String> {
     authority.map(|a| a.pin().to_string()).map_err(|e| format!("{}: {e}", files::ROOT_KEY))
 }
 
-/// Starts the agent, and waits for the control plane to have taken this machine as its node.
-fn start_node() -> Result<(), String> {
-    run("systemctl", &["enable", "--now", AGENT])?;
-    within(AGENT, || machine::joined().is_some_and(|j| j.is_node()))?;
+/// Makes this machine the node of a join file, whose bytes `file` gives, unless it is a node, and waits
+/// until the control plane has it in a session.
+fn be_node(file: impl FnOnce() -> Result<Vec<u8>, String>) -> Result<(), String> {
+    let is_node = || machine::joined().is_some_and(|j| j.is_node());
+    let start = || run("systemctl", &["enable", "--now", AGENT]);
+    if is_node() {
+        start()?;
+        // One that was removed while it was away is told so now, and is a node no longer.
+        within(AGENT, || machine::in_session() || !is_node())?;
+    }
+    if !is_node() {
+        // An agent reads the file when it starts. One that runs has the file before, which was not taken.
+        run("systemctl", &["stop", AGENT])?;
+        let mut not = String::new();
+        if !is_node() {
+            match file() {
+                Ok(join) => files::put(files::JOIN, &join, 0o600, None)?,
+                Err(why) if machine::joined().is_none_or(|j| j.removed) => return Err(why),
+                // The control plane may have taken this machine's key, and the agent was cut off before it
+                // wrote that down: then it is welcome with what it has.
+                Err(why) => not = why + "\n",
+            }
+        }
+        start()?;
+        within(AGENT, machine::in_session).map_err(|why| not + &why)?;
+    }
     // It is used up.
     match std::fs::remove_file(files::JOIN) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(files::named(Path::new(files::JOIN))(e)),
@@ -255,7 +272,9 @@ fn within(unit: &str, done: impl Fn() -> bool) -> Result<(), String> {
     let until = Instant::now() + Duration::from_secs(60);
     while !done() {
         if Instant::now() > until {
-            let said = run("journalctl", &["-u", unit, "-n", "3", "-o", "cat", "--no-pager"]).unwrap_or_default();
+            // The program's own words, without systemd's about it.
+            let program = if unit == SERVER { "ngd" } else { "ng-agent" };
+            let said = run("journalctl", &["-u", unit, "-t", program, "-n", "3", "-o", "cat", "--no-pager"]).unwrap_or_default();
             return Err(format!("after a minute it is not there; `journalctl -u {unit}` says why. It ends:\n{said}"));
         }
         sleep(Duration::from_millis(100));

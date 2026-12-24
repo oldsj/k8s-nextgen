@@ -1,12 +1,12 @@
 """See ../stolen-node.sh."""
-import json, os, shutil, subprocess, sys, time, urllib.request, uuid
+import glob, json, os, shutil, socket, subprocess, sys, threading, time, urllib.request, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, HERE + "/.."]
 import fakes  # noqa: E402
 from fakes import Ngd, Wrong, check, end, fresh, running, soon, workload  # noqa: E402
 from joined import Joined  # noqa: E402
-from node import PROGRAMS, RUN, STATE, W, busybox_image, left, machine, read, run  # noqa: E402
+from node import PROGRAMS, RUN, SLICE, STATE, W, busybox_image, left, machine, read, run  # noqa: E402
 
 RUNSC = os.environ.get("RUNSC", "/usr/local/bin/runsc")
 IDENTITY = STATE + "/identity"
@@ -45,6 +45,83 @@ class WithGroup(Joined):
 
     def on_loops(self):
         return [l for l in run("losetup", "-a").stdout.splitlines() if STATE in l]
+
+
+class Clone:
+    """Another machine with a copy of this one's disk, its machine ID too: the node's agent on a copy of its
+    state, in a network, a /run and a slice of its own. The control plane is at the same address for it."""
+    AT, OWN, LOG = W + "/clone", "/sys/fs/cgroup/nextgen-clone.slice", W + "/clone.log"
+
+    def __init__(self, programs):
+        os.mkdir(self.AT, 0o700)
+        # Not the volumes: one kernel cannot have one group twice.
+        run("cp", "-ax", "--sparse=always", *(f"{STATE}/{n}" for n in os.listdir(STATE) if not n.startswith("volumes.")), self.AT, check=True)
+        os.mkdir(self.OWN)
+        self.had, self.port = self.has(), None
+        apart = f"""set -e
+            mount --bind {self.AT} {STATE}
+            mount -t tmpfs none /run; mkdir /run/netns
+            mount -t sysfs none /sys; mount -t cgroup2 none /sys/fs/cgroup; mount --bind {self.OWN} {SLICE}
+            ip link set lo up; exec "$@\""""
+        with open(self.LOG, "w") as log:
+            self.agent = subprocess.Popen(["unshare", "--mount", "--net", "sh", "-c", apart, "sh", programs + "/ng-agent", "--state", STATE, "--run", RUN, "--programs", PROGRAMS], stdout=log, stderr=log)
+        soon("the clone has no way to the control plane", self.listens)
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def has(self):
+        """Its executions, those that have ended too, and what runs in its slice."""
+        return set(os.listdir(self.AT + "/x")) | {os.path.basename(g) for g in glob.glob(self.OWN + "/i-*")}
+
+    def listens(self):
+        def there():
+            # Its port stays in that network, and this script does not.
+            try:
+                with open(f"/proc/{self.agent.pid}/ns/net") as f:
+                    if os.fstat(f.fileno()).st_ino == os.stat("/proc/self/ns/net").st_ino:
+                        return
+                    os.setns(f.fileno(), os.CLONE_NEWNET)
+                self.port = socket.create_server(("127.0.0.1", fakes.PORT))
+            except OSError:
+                pass
+        t = threading.Thread(target=there)
+        t.start()
+        t.join()
+        return self.port
+
+    def serve(self):
+        def pump(a, b):
+            try:
+                while some := a.recv(65536):
+                    b.sendall(some)
+            except OSError:
+                pass
+            for s in (a, b):
+                try:
+                    s.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+        try:
+            while True:
+                here, _ = self.port.accept()
+                there = socket.create_connection(("127.0.0.1", fakes.PORT))
+                for pair in ((here, there), (there, here)):
+                    threading.Thread(target=pump, args=pair, daemon=True).start()
+        except OSError:
+            pass
+
+    def end(self):
+        self.agent.kill()
+        self.agent.wait()
+        if self.port:
+            self.port.close()
+        with open(self.OWN + "/cgroup.kill", "w") as f:
+            f.write("1")
+        time.sleep(0.5)
+        run("find", self.OWN, "-depth", "-type", "d", "-exec", "rmdir", "{}", ";")
+        for line in run("losetup", "-n", "-O", "NAME,BACK-FILE").stdout.splitlines():
+            if self.AT in line:
+                run("losetup", "-d", line.split()[0])
+        run("rm", "-rf", self.AT, check=True)
 
 
 def run_it():
@@ -136,7 +213,19 @@ def run_it():
     check("the join file takes no other key", (said := told(join, "k-other")) == "EnrollmentUsed", said)
     check("the node goes on", goes_on())
 
-    print("3. another node's word")
+    print("3. a copy of the machine's whole disk, on another machine")
+    clone = Clone(fakes.BIN)
+    try:
+        soon("it is told that the node has its session", lambda: "refused: Held" in read(clone.LOG), 20)
+        # A node that is cut off starts its work again by itself after 30 s.
+        time.sleep(40)
+        check("it has started nothing", clone.agent.poll() is None and clone.has() <= clone.had, (clone.has() - clone.had, read(clone.LOG)[-2000:]))
+    finally:
+        clone.end()
+    check("the node goes on", goes_on())
+    check("the control plane's log tells of it", "calls itself one is refused: another process" in read(fakes.path("ngd.log")), read(fakes.path("ngd.log"))[-2000:])
+
+    print("4. another node's word")
     # It has the most room by far, so what is placed from now on goes there.
     two = fakes.Node(ngd.join("two"), "k2", "memory", "64", "group", "64", "delivers", "Volumes,Outside,Calls")
     check("it joins", "Welcome" in two.opening, two.opening)
@@ -148,7 +237,7 @@ def run_it():
     time.sleep(1)
     check("nothing comes of it", {n: instance(n) for n in was} == was and goes_on(), (was, instance("moves")))
 
-    print("4. the node is removed")
+    print("5. the node is removed")
     old = fakes.path("old-join")
     shutil.copy(join, old)
     began = time.monotonic()
@@ -163,7 +252,7 @@ def run_it():
     waits = lambda: (r := instance("stays"))["state"] == "waiting" and same(r) == same(was["stays"])
     soon("what has a volume waits", waits)
 
-    print("5. what the removed node had")
+    print("6. what the removed node had")
     check("its key opens nothing", (said := told(old, "stolen", "no-token")) == "Removed", said)
     check("nor does its join file", (said := told(old, "k-other")) == "NotAdmitted", said)
     os.remove(W + "/join")

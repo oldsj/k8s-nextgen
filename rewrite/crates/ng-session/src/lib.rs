@@ -15,14 +15,14 @@ pub use bulk::{Bulk, NoOutput, Output};
 pub use ng_nodeproto::{BULK, LINK};
 pub use set::{Area, Made, areas};
 
-use admit::Admitted;
+use admit::{Admitted, No};
 use bulk::Beside;
 use ng_control::Control;
 use ng_crypto::{Exporter, JoinKey};
 use ng_model::Id;
 use ng_nodeproto::bounded::{AuthorityPin, Name};
 use ng_nodeproto::frame::{Decoder, Frame, MAX_UNPROVEN, decode, encode};
-use ng_nodeproto::v1::{EnrollToken, Facts, Join, Opening, SessionNo, ToNode};
+use ng_nodeproto::v1::{EnrollToken, Facts, Hello, Join, Opening, SessionNo, ToNode};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -34,6 +34,10 @@ const PING: Duration = Duration::from_secs(10);
 const EXPIRES: Duration = Duration::from_secs(30);
 /// How long a node has for its first report, and to take what is sent to it.
 const ANSWERS_WITHIN: Duration = Duration::from_secs(10);
+/// How long the log says no more of a node that is refused again for the same reason, and of how many
+/// names and reasons it says anything within that time.
+const SAID_EACH: Duration = Duration::from_secs(60);
+const SAID_AT_MOST: usize = 64;
 /// How long a join file works.
 const JOIN_WITHIN: Duration = Duration::from_secs(3600);
 
@@ -65,6 +69,8 @@ struct Inner {
     /// The number is how many this process has opened.
     opening: tokio::sync::Mutex<u64>,
     open: Mutex<BTreeMap<Id, Open>>,
+    /// When the log was told last that a node of this name is refused, and why.
+    said: Mutex<BTreeMap<(String, &'static str), Instant>>,
 }
 
 /// Every node's session. Cheap to clone.
@@ -117,7 +123,7 @@ impl Sessions {
     /// `areas` are what nodes' sets are made of, [`areas()`] and those of other crates. `server` is `ADDRESS:PORT` as a node reaches it, and `authority` its pin.
     pub fn new(control: Control, areas: Vec<Box<dyn Area>>, join: JoinKey, server: String, authority: &str) -> Result<Sessions, String> {
         let authority = authority.parse().map_err(str::to_owned)?;
-        let inner = Inner { control, areas: areas.into(), join, server, authority, opening: tokio::sync::Mutex::new(0), open: Mutex::default() };
+        let inner = Inner { control, areas: areas.into(), join, server, authority, opening: tokio::sync::Mutex::new(0), open: Mutex::default(), said: Mutex::default() };
         Ok(Sessions(Arc::new(inner)))
     }
 
@@ -156,6 +162,19 @@ impl Sessions {
         next(stream, &mut decoder).await?.ok_or_else(|| "it closed the connection and said nothing".to_owned())
     }
 
+    /// One line of the log for a refusal: a copy of a node, a stolen key and a late join file are seen in
+    /// no other place. Whoever is refused may have proved nothing, so the name is what it calls itself,
+    /// and what it can have written and kept here has an end.
+    fn say_refused(&self, hello: &[u8], why: &'static str) {
+        let name = message::<Hello>(hello).map_or_else(|_| "nothing that can be read".to_owned(), |h| h.body.node.as_str().to_owned());
+        let mut said = self.0.said.lock().unwrap_or_else(PoisonError::into_inner);
+        said.retain(|_, at| at.elapsed() < SAID_EACH);
+        if said.len() < SAID_AT_MOST && !said.contains_key(&(name.clone(), why)) {
+            eprintln!("ngd: a node that calls itself {name} is refused: {why}");
+            said.insert((name, why), Instant::now());
+        }
+    }
+
     /// Takes a new connection of the link to a session. None: it was refused, or was no node.
     pub async fn open<S: Wire>(&self, mut stream: S, exporter: &Exporter) -> Option<Session<S>> {
         let hello = Self::first(&mut stream).await.ok()?;
@@ -167,8 +186,9 @@ impl Sessions {
                     None
                 }
             },
-            Err(refusal) => {
-                let _ = send(&mut stream, &Opening::Refused(refusal)).await;
+            Err(No { told, why }) => {
+                self.say_refused(&hello, why);
+                let _ = send(&mut stream, &Opening::Refused(told)).await;
                 let _ = stream.shutdown().await;
                 None
             }

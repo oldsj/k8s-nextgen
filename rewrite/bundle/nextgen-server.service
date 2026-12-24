@@ -30,6 +30,8 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 # Which leaves these two.
 ReadOnlyPaths=/run /sys
+# The machine's own, which PrivateDevices= leaves open to all.
+InaccessiblePaths=/dev/shm -/dev/mqueue
 ProtectHome=yes
 ProtectProc=invisible
 ProcSubset=pid

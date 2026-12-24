@@ -19,6 +19,8 @@ pub const IDENTITY: &str = "/var/lib/nextgen/node/identity";
 /// The volume group's disk, where that is a file.
 pub const VOLUMES: &str = "/var/lib/nextgen/node/volumes.img";
 pub const RUN: &str = "/run/nextgen";
+/// The process ID of an agent that has a session, for as long as it has it.
+pub const SESSION: &str = "/run/nextgen/session";
 pub const SLICE: &str = "/sys/fs/cgroup/nextgen.slice";
 
 /// The control plane's, whose files in `ETC` are its own.
@@ -33,6 +35,8 @@ pub const AGENT: &str = "/etc/nextgen/agent";
 pub const JOIN: &str = "/etc/nextgen/join";
 /// The first changeset, once it is applied.
 pub const FIRST: &str = "/etc/nextgen/first-changeset.json";
+/// The disks of the volume group that a purge is removing, until each is cleared.
+pub const CLEARING: &str = "/etc/nextgen/clearing";
 pub const STORE: &str = "/var/lib/nextgen/store";
 pub const VALUES: &str = "/var/lib/nextgen/store.secrets";
 
@@ -84,9 +88,12 @@ pub fn setting(file: &str, name: &str) -> Option<String> {
     text.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix('=').map(|v| v.trim().to_owned()))
 }
 
-/// Runs a program of the system to its end. What it said goes with a failure.
+/// Runs a program to its end. What it said goes with a failure. A name is that of the system's own
+/// program, whatever the caller's variables say, and it speaks the words that are read here. It has no
+/// input: whatever it would ask is not answered.
 pub fn run(name: &str, args: &[&str]) -> Result<String, String> {
-    let out = Command::new(name).args(args).output().map_err(|e| format!("{name}: {e}"))?;
+    let own = [("PATH", "/usr/sbin:/usr/bin:/sbin:/bin"), ("LC_ALL", "C")];
+    let out = Command::new(name).args(args).env_clear().envs(own).output().map_err(|e| format!("{name}: {e}"))?;
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned());
     }

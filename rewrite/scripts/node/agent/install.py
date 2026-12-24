@@ -36,6 +36,15 @@ def empty(disk):
     return not any(part.strip(b"\0") for part in iter(lambda: disk.read(1 << 24), b""))
 
 
+def half_made(path):
+    """The next /etc/shadow or the like, which a useradd that was killed left. The next change of a user
+    writes it anew. It has what the file itself has, so it may be open to nobody else."""
+    if not re.search(r"^/etc/(passwd|group|shadow|gshadow|subuid|subgid)\+$", path):
+        return False
+    new, file = os.lstat(path), os.lstat(path[:-1])
+    return stat.S_ISREG(new.st_mode) and new.st_uid == 0 and new.st_gid in (0, file.st_gid) and not stat.S_IMODE(new.st_mode) & ~stat.S_IMODE(file.st_mode)
+
+
 def machine():
     """All that an install could have left on this machine, each in a line of its own."""
     found = []
@@ -43,7 +52,7 @@ def machine():
         for path in [os.path.join(folder, n) for n in folders + files]:
             s = os.lstat(path)
             is_file = stat.S_ISREG(s.st_mode)
-            if not THEIRS.search(path):
+            if not THEIRS.search(path) and not half_made(path):
                 found.append(f"{path} {s.st_mode:o} {s.st_uid} {s.st_gid} " + (content(path) if is_file else os.readlink(path) if stat.S_ISLNK(s.st_mode) else ""))
     for folder in ("/usr/local", "/usr/local/bin", "/usr/local/lib", "/var/lib", "/var/lib/systemd", "/run"):
         found += [p for p in (f"{folder}/{n}" for n in os.listdir(folder)) if not THEIRS.search(p)]
@@ -274,7 +283,7 @@ class Case:
         self.ok.equal("it has no capability, and gets none", [int(status[n], 16) for n in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb")] + [status["NoNewPrivs"], status["Seccomp"]], [0] * 5 + ["1", "2"])
         own = ("nsenter", "-t", pid, "-m", "--", "setpriv", "--reuid", "nextgen", "--regid", "nextgen", "--clear-groups")
         # AppArmor's own files are open to all by their modes, and the kernel asks for a capability.
-        apart = [w for p in ("/proc", "/dev", "/tmp", "/var/tmp", "/sys/kernel/security/apparmor", "/sys/fs/cgroup/system.slice/" + UNITS[0], STATE + "/store", STATE + "/store.secrets") for w in ("-path", p, "-prune", "-o")]
+        apart = [w for p in ("/proc", "/tmp", "/var/tmp", "/sys/kernel/security/apparmor", "/sys/fs/cgroup/system.slice/" + UNITS[0], STATE + "/store", STATE + "/store.secrets") for w in ("-path", p, "-prune", "-o")]
         writes = run(*own, "find", "/", *apart, "(", "-type", "d", "-o", "-type", "f", ")", "-writable", "-print").stdout.split()
         self.ok.equal("it can write in the store's folders alone, and in a /tmp of its own", writes, [])
         for path, mode in (("root-key", 0o400), ("tokens", 0o600), ("credential", 0o600), ("join", None)):
@@ -381,6 +390,16 @@ class Case:
         self.ok.equal("the volume holds a database that was shut down", self.held(), 1)
         gone = [p for p in machine() if p not in self.before and not p.startswith((ETC, STATE, "/etc ", "/etc/passwd ", "/etc/group ", "/etc/shadow ", "/etc/gshadow ", "/etc/lvm"))]
         self.ok.equal("what is left is the settings, the state and the user", gone, [])
+        os.rename(STATE + "/store", W + "/away")
+        os.mkdir(STATE + "/store")
+        self.missing("an install where the disk of the store is not mounted", self.nextgen(*INSTALL), STATE + "/store is empty")
+        os.rmdir(STATE + "/store")
+        os.rename(W + "/away", STATE + "/store")
+        theirs = STATE + "/node/theirs"
+        os.mkdir(theirs)
+        run("mount", "-t", "tmpfs", "none", theirs, check=True)
+        self.missing("a purge with a disk of somebody below what it deletes", self.nextgen("remove", "--purge", CLUSTER), theirs)
+        run("umount", theirs, check=True)
         self.done("an install goes on from it", *INSTALL)
         self.ok.equal("with the key that it had", content(ETC + "/root-key"), key)
         self.all_there("after it")
@@ -412,8 +431,26 @@ class Case:
         self.ok.equal("the disk has the volume group", run("vgs", "--noheadings", "-o", "pv_name", "nextgen").stdout.strip(), disk)
         run("lvcreate", "-q", "-y", "-L", "64M", "-n", "a-persons", "nextgen", check=True)
         self.missing("a purge of a group with a volume of someone else", self.nextgen("remove", "--purge", CLUSTER), "nextgen/a-persons")
+        # What a purge trusts LVM with, for a volume that comes after its last look.
+        self.ok.is_so("LVM itself removes no group with a volume in it", run("vgremove", "-qq", "nextgen", stdin=subprocess.DEVNULL).returncode != 0 and "a-persons" in run("lvs", "--noheadings", "-o", "lv_name", "nextgen").stdout)
         run("lvremove", "-q", "-y", "nextgen/a-persons", check=True)
         self.done("remove", "remove")
+        purge = subprocess.Popen([BUNDLE + "/nextgen", "remove", "--purge", CLUSTER], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
+        next(l for l in purge.stdout if l == "what runs here ...\n")
+        # It has looked by now, and has removed nothing.
+        purge.send_signal(signal.SIGSTOP)
+        run("lvcreate", "-q", "-y", "-L", "64M", "-n", "a-persons", "nextgen", check=True)
+        purge.send_signal(signal.SIGCONT)
+        said = purge.communicate()[1]
+        there = run("lvs", "--noheadings", "-o", "lv_name", "nextgen").stdout.split()
+        self.ok.is_so("a volume of someone else that came after the purge began stops it, and stays", purge.returncode == 1 and "nextgen/a-persons" in said and there == ["a-persons"], (said, there))
+        run("lvremove", "-q", "-y", "nextgen/a-persons", check=True)
+        with open(W + "/cut", "w") as f:
+            f.write("#!/bin/sh\nkill -9 $PPID\n")
+        os.chmod(W + "/cut", 0o755)
+        cut = self.nextgen("remove", "--purge", CLUSTER, before=("unshare", "--mount", "sh", "-c", f'mount --bind {W}/cut /usr/sbin/blkdiscard; exec "$@"', "sh"))
+        with open(W + "/disk", "rb") as f:
+            self.ok.is_so("a purge is cut off once the group is gone, and before its disk is cleared", cut.returncode == -signal.SIGKILL and not run("vgs", "--noheadings", "-S", "vg_name=nextgen").stdout and not empty(f), cut.stdout + cut.stderr)
         self.done("remove --purge after it", "remove", "--purge", CLUSTER)
         with open(W + "/disk", "rb") as f:
             self.ok.is_so("the disk is empty", empty(f))
@@ -439,16 +476,32 @@ class Case:
             pin = self.until("the other control plane does not listen", lambda: re.search(r"authority ([^,\s]+)", read(W + "/far.log")), 20)[1]
             self.credential("far-credential", "127.0.0.1:27800", pin, token)
             self.until("the other control plane does not answer", lambda: self.call("GET", "/v1/status", credential=W + "/far-credential"), 20)
-            added = self.nextgen("node", "add", "two", "--out", BUNDLE + "/two.join", env=self.person | {"NEXTGEN_CREDENTIAL": W + "/far-credential"})
+            add = lambda file: self.nextgen("node", "add", "two", "--out", f"{BUNDLE}/{file}", env=self.person | {"NEXTGEN_CREDENTIAL": W + "/far-credential"})
+            ask = lambda path, body: self.call("POST", path, body | {"request_id": str(uuid.uuid4())}, credential=W + "/far-credential")
+            # A file that opens nothing any more, as one does after its hour: its node is another by now.
+            add("late.join")
+            ask("/v1/apply", {"tenant": "root", "changeset": {"changes": [{"op": "delete", "kind": "node", "name": "two"}]}})
+            late = subprocess.Popen([BUNDLE + "/nextgen", "join", BUNDLE + "/late.join"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=self.env)
+            self.until("a join file that came too late is not refused", lambda: "refused: NotAdmitted" in run("journalctl", "-u", UNITS[1], "-n", "3", "-o", "cat", "--no-pager").stdout, 30)
+            late.kill()
+            late.wait()
+            added = add("two.join")
             told = re.search(r"into the folder of the unpacked bundle, and there: (sudo .*)", added.stdout)
             self.ok.is_so("node add tells how to join", told, added.stdout + added.stderr)
             after = run("sh", "-c", told[1] if told else "false", cwd=BUNDLE, env=self.person)
-            self.ok.is_so("it joins by the file, as it was told", after.returncode == 0, after.stdout + after.stderr)
+            self.ok.is_so("it joins by that file, as it was told, after one that came too late", after.returncode == 0, after.stdout + after.stderr)
             before = machine()
             self.done("once more changes nothing", "join", BUNDLE + "/two.join")
             self.unchanged("nor does the machine have more", before)
             self.ok.is_so("it has no control plane, and no join file", not any(os.path.exists(p) for p in (LIB + "/ngd", SERVER, ETC + "/join")))
             self.missing("a cluster on a node of another", self.nextgen(*INSTALL), "a node of another cluster")
+            key = lambda: json.load(open(STATE + "/node/identity"))["key"]
+            run("systemctl", "stop", UNITS[1], check=True)
+            old = key()
+            ask("/v1/node/remove", {"name": "two"})
+            add("again.join")
+            self.done("a node that was removed while it was away joins by a new file", "join", BUNDLE + "/again.join")
+            self.ok.is_so("with a new key, and a session", key() not in (None, old) and os.path.exists(RUN + "/session"))
             with open(ETC + "/a-persons", "w") as f:
                 f.write("theirs\n")
             self.missing("a purge with another name", self.nextgen("remove", "--purge", CLUSTER), "two")
@@ -458,7 +511,7 @@ class Case:
             self.missing("a purge where nothing says whose node it is", self.nextgen("remove", "--purge", "two"), STATE + "/node/identity")
             os.rename(W + "/away", STATE + "/node/identity")
             out = self.done("remove --purge", "remove", "--purge", "two")
-            self.ok.is_so("a person's file stays, and is told", os.path.exists(ETC + "/a-persons") and ETC + " holds" in out, out)
+            self.ok.is_so("a person's file stays, and is told", os.path.exists(ETC + "/a-persons") and ETC + " stays, with a-persons in it" in out, out)
             shutil.rmtree(ETC)
         finally:
             ngd.kill()

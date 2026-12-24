@@ -10,6 +10,8 @@ Wants=network-online.target
 Wants=nextgen-drain.service
 
 [Service]
+# Its tools are the system's own, and speak the words that it reads.
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 # NEXTGEN_VOLUMES: `--group NAME` on a node that keeps volumes, and else nothing.
 EnvironmentFile=/etc/nextgen/agent
 ExecStart=/usr/local/lib/nextgen/ng-agent --state /var/lib/nextgen/node --run /run/nextgen --programs /usr/local/lib/nextgen --join /etc/nextgen/join $NEXTGEN_VOLUMES

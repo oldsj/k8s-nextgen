@@ -190,7 +190,12 @@ impl Link {
         };
         let welcome = match opening {
             Opening::Welcome(w) => w,
-            Opening::Refused(refusal) => return Err(refused(refusal)),
+            Opening::Refused(refusal) => {
+                if matches!(refusal, Refusal::Held { .. }) {
+                    self.node.is_held();
+                }
+                return Err(refused(refusal));
+            }
         };
         let network = Network { address: welcome.address, prefix: welcome.prefix };
         self.identity.welcomed(network).map_err(lost)?;

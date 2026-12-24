@@ -235,12 +235,33 @@ def answers_on(pid):
     sys.exit("the resolver has no socket to answer on")
 
 
-def tracked():
-    """The source ports of the connections that the kernel follows, each with how long it still will and TCP's state."""
+def asks_kernel():
+    """Asks the kernel for every connection that it follows."""
     s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, 12)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 22)
     s.send(struct.pack("=IHHII4x", 20, 0x101, 0x301, 1, 0))
-    ports = {}
+    return s
+
+
+def held(sources):
+    """How many connections the kernel follows that began at one of these IPv4 addresses."""
+    # The tuple as it began has it as its source. What answers goes to the node's address, not to this.
+    began, count = {struct.pack("=2H", 8, 1) + socket.inet_aton(a) for a in sources}, 0
+    with asks_kernel() as s:
+        while True:
+            data, at = s.recv(1 << 20), 0
+            while at < len(data):
+                length, kind = struct.unpack("=IH", data[at:at + 6])
+                if kind == 3:
+                    return count
+                # A header of 20 bytes, then the tuple, and in it the addresses: the source is the first.
+                count += data[at + 28:at + 36] in began
+                at += length + 3 & ~3
+
+
+def tracked():
+    """The source ports of the connections that the kernel follows, each with how long it still will and TCP's state."""
+    s, ports = asks_kernel(), {}
     while True:
         data, at = s.recv(1 << 20), 0
         while at < len(data):
@@ -683,16 +704,15 @@ def main():
     node.set()
     from_ = dict(zip(greedy, ready(*greedy)))
     sources = {e: next(w for w in run("ip", "-4", "route", "show", "table", "all", "dev", link_of(e)).stdout.split() if w.startswith("198.18.") and w != "198.18.255.254") for e in from_.values()}
-    followed = lambda: int(read("/proc/sys/net/netfilter/nf_conntrack_count"))
 
     def flooded(to, enough, tries, window=65535, times=25, each=8000, pause=0):
-        """All of them open connections to these addresses. The most that are followed, and once that is
+        """All of them open connections to these addresses. The most that the kernel follows of theirs, and once that is
         `enough`, what comes of these tries of others meanwhile, each with its time."""
         floods = [threading.Thread(target=send, args=(e, [packet(source, to[port % len(to)], port, 8000, window) for port in range(20000, 20000 + each)], times, pause)) for e, source in sources.items()]
-        start, most, took = followed(), 0, []
+        most, took = 0, []
         [f.start() for f in floods]
         while any(f.is_alive() for f in floods):
-            most = max(most, followed() - start)
+            most = max(most, held(sources.values()))
             if most > enough:
                 got = [who.ask("try", what={"it": where})["it"] for who, where, _ in tries]
                 took.append((all(said.startswith(name) for (said, _), (*_, name) in zip(got, tries)), max(ms for _, ms in got)))

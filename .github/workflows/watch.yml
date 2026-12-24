@@ -1,6 +1,6 @@
 # What others publish about what we ship: once a day, whether the pinned gVisor is more than 7 days
-# behind its newest release, and whether a RustSec advisory touches a locked crate. It runs on no change,
-# so it holds up no merge. GitHub mails a scheduled run that fails to whoever last changed the schedule,
+# behind its newest release or an advisory of gVisor's reaches it, and whether a RustSec advisory
+# touches a locked crate. It runs on no change, so it holds up no merge. GitHub mails a scheduled run that fails to whoever last changed the schedule,
 # and stops the schedule after 60 days with no commit here.
 name: watch
 on:
@@ -19,7 +19,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The token reads, and is used only where GitHub takes no more questions from the machine's address.
       - run: python3 -I rewrite/checks/gvisor-pin.py
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
 
   # The gate's own check with its own rules, rewrite/deny.toml, and nothing beside it.
   crates:

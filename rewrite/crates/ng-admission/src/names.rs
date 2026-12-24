@@ -39,6 +39,8 @@ struct Route {
     signs_in: bool,
     /// It lets in the members of groups alone, whom only an identity provider names.
     groups: bool,
+    /// It lets in everyone who is signed in.
+    open: bool,
 }
 
 /// Every live route of the cluster, kept in step with the store by the ledger's fold. The store has
@@ -104,6 +106,7 @@ fn text(j: &Json) -> String {
 
 fn route(tenant: Id, name: &str, read: &Read<'_>) -> Route {
     let of = |field: &str| text(&read(field));
+    let groups = read("groups").as_array().is_some_and(|g| !g.is_empty());
     Route {
         tenant,
         name: name.to_owned(),
@@ -112,7 +115,8 @@ fn route(tenant: Id, name: &str, read: &Read<'_>) -> Route {
         gateway: of("gateway"),
         certificate: of("certificate"),
         signs_in: of("who") != "public",
-        groups: read("groups").as_array().is_some_and(|g| !g.is_empty()),
+        groups,
+        open: of("who") == "signed-in" && !groups,
     }
 }
 
@@ -331,6 +335,7 @@ pub(crate) fn judge(cx: &mut Ctx<'_, '_>, items: &[Item], ledger: &Ledger, sight
             }
             let shown = items.iter().filter(|it| (it.krow.id == providers || it.krow.id == gateways) && !matches!(it.action, Action::Delete { .. }));
             told.extend(notes::sign_in(shown, &providers_after, &gateways_after));
+            told.extend(n.opened(&providers_before, &providers_after)?);
         }
     }
     for r in n.out {

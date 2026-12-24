@@ -127,7 +127,6 @@ People's secrets are adopted by name. The sealed files are named by identity, so
 ## Not built yet
 
 - **`secret adopt`,** and every way of taking values from an earlier store. The marks are written, and nothing reads them yet.
-- **The ACME account's key.** `certificates` makes the key of the cluster's own domain, and `sign-in` the one of the cookies.
-- **The command line of all this:** the API's routes take a change and its plan and list secrets, and the tool has no `secret` command yet, nor `authority`. Delivery by the workload's identity is not built either.
+- **Delivery by the workload's identity.**
 - **Backups and restores,** with the keys of their repositories and the hold of a restored control plane, external providers, and sealing the root key to a machine's hardware.
 - **More than one member.** A version is sealed on the one there is.

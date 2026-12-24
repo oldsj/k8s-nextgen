@@ -52,7 +52,7 @@ An enrollment that cannot be written is told in the log and fails no request. A 
 
 ### Sign-in by a provider
 
-One identity provider at most is declared, in the root tenant (R0605): nothing chooses between two at sign-in. **A route for groups goes through it. A signed-in route without groups shows the code and a link to the provider side by side,** so a provider that is away keeps nobody out, and a route for members shows the code alone.
+One identity provider at most is declared, in the root tenant (R0605): nothing chooses between two at sign-in. **A route for groups goes through it. A signed-in route without groups shows the code and a link to the provider side by side,** so a provider that is away keeps nobody out, and a route for members shows the code alone. The plan of a new provider, or of a new issuer, names the signed-in routes without groups, and says that everyone who has an account there gets in.
 
 **The control plane exchanges a provider's code for its token and checks it,** and the gateway only sends the browser there and takes it back. The client secret then never leaves the control plane, and the process that reads what strangers send needs no way out of the node ([ADR 0032](0032-each-privilege-is-its-own-program.md)). Cost: while the control plane is away nobody signs in by a provider, as nobody does by a code. Whoever is signed in stays so.
 
@@ -140,7 +140,7 @@ Cost: a provider or an authority on the control plane's own machine is reached a
 - **The account key and certificates are part of the backup,** so a reinstall does not issue the same certificates again and hit the issuer's limits ([research/certificates-for-routes.md](../research/certificates-for-routes.md), section 4). No certificate is ordered when its key could not be kept.
 - **A domain's certificate names the domain and its wildcard.** A host is served by the longest declared domain that holds a certificate valid now and naming it. An expired certificate is never served while a valid one names the host. A route keeps its current certificate until the new one exists, and a domain's plan lists the routes that move.
 - **A change that would leave a served route with no certificate is refused:** deleting a domain, changing one, or deleting an outer domain before the inner one's certificate is issued.
-- **Deleting a domain that has DNS records of the cluster's is refused (P0410):** nothing would remove them any more. `records: none` removes them first. A domain deleted while an order is open leaves that order's TXT values in the zone.
+- **Deleting a domain that has DNS records of the cluster's is refused (P0410):** nothing would remove them any more. So is a change that takes away the DNS method or the credential of its records half while it has some. `records: none`, with both kept, removes them first. A domain deleted while an order is open leaves that order's TXT values in the zone.
 - Deleting a domain ends its certificate record. The key is left as a secret version, and the plan names the command that destroys it.
 
 ### DNS records

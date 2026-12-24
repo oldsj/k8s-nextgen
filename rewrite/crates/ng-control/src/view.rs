@@ -16,7 +16,7 @@ use std::sync::Arc;
 pub struct View<'a> {
     look: &'a Look<'a>,
     object: Seen,
-    /// The other objects its reads lead to, by the name of their kind.
+    /// The objects its reads lead to, by the name of their kind ([`View::all`]).
     rows: BTreeMap<String, Arc<[Seen]>>,
     /// Every live node. None: it does not declare that it observes nodes.
     nodes: Option<Arc<[Seen]>>,
@@ -105,7 +105,9 @@ impl View<'_> {
         &self.object
     }
 
-    /// The other objects of a kind that the declared reads lead to.
+    /// The objects of a kind that the declared reads lead to. A path that is `all` or `placed` leaves
+    /// nothing out, so the view's own object is there too, once, when it is of the kind. Every other
+    /// path leaves it out.
     pub fn all(&self, kind: &str) -> &[Seen] {
         if let Some(rows) = self.rows.get(kind) {
             return rows;

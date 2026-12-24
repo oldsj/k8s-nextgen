@@ -817,6 +817,25 @@ async fn a_path_is_followed_whole_and_back() {
     assert_eq!(seen(), [""; 0]);
 }
 
+/// A controller that asks for all of its own kind gets all of it, the object it is asked about too.
+#[tokio::test(flavor = "multi_thread")]
+async fn all_of_a_kind_has_the_object_itself_once() {
+    let reads = json!([{"kind": "volume", "field": "backup_keep", "path": "self"}, {"kind": "volume", "field": "backup_keep", "path": "all"}]);
+    let r = rig("itself", json!({"acts_on": ["volume"], "reads": reads})).await;
+    r.volumes(&["one", "two"]).await;
+    let saw = Arc::new(Mutex::new(Vec::new()));
+    let list = Arc::clone(&saw);
+    r.answers("one", vec![Box::new(move |v, _| {
+        list.lock().expect("a list").extend(v.all("volume").iter().map(|s| s.name.clone()));
+        Answer::Nothing { why: "a test".into() }
+    })]);
+    tokio::spawn(r.control.clone().run());
+    r.asked().await;
+    let mut names = saw.lock().expect("a list").clone();
+    names.sort();
+    assert_eq!(names, ["one", "two"]);
+}
+
 /// The runtime's own controllers on the same store: a node that was not heard since the start and
 /// one that went silent have two answers, and neither starts anything. What a person supposes is
 /// answered and not written.

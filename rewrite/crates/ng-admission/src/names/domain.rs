@@ -1,7 +1,7 @@
 //! What a plan accepts of a domain (ADR 0025), and what it tells of the certificate that one gives.
 
-use super::{Domains, Gateway, Names, Read, covering, is_name, not_a_name, of_put, of_row, signs_in_at, some, text, those, wrongs};
-use crate::eval::{Action, Item};
+use super::{Domains, Gateway, Names, Read, changes, covering, is_name, not_a_name, of_put, of_row, signs_in_at, some, text, those, wrongs};
+use crate::eval::Item;
 use ng_kinds::codes;
 use ng_model::{Id, Page, State};
 use std::collections::{BTreeMap, BTreeSet};
@@ -161,15 +161,24 @@ impl Names<'_, '_> {
         Ok(())
     }
 
-    /// Refuses to delete a domain whose DNS records are written: nothing would remove them later, or
-    /// know that they were the cluster's.
+    /// Refuses to delete a domain whose DNS records are written, or to take away what they are changed
+    /// with: nothing would remove them later, or know that they were the cluster's.
     fn records_left(&mut self) -> Result<(), String> {
         let c = self.c;
         let domains = c.kind_row(c.root, "domain")?.map(|k| k.id);
-        for it in self.items.iter().filter(|it| Some(it.krow.id) == domains && matches!(it.action, Action::Delete { .. })) {
+        for it in self.items.iter().filter(|it| Some(it.krow.id) == domains && changes(it)) {
+            let left = of_put(it).map(|read| Domain::read(it.id, &it.name, &read));
+            let gone = match &left {
+                None => "once it is gone",
+                // With `records: dns`, R0404 says what is missing.
+                Some(d) if d.records == "dns" => continue,
+                Some(Domain { halves: [_, (method, _)], .. }) if method.is_empty() => "without the DNS method",
+                Some(Domain { halves: [_, (_, credential)], .. }) if credential.is_empty() => "without the credential",
+                Some(_) => continue,
+            };
             let records = self.written_for(it.id, "dns_record", |_| true)?;
             if !records.is_empty() {
-                let msg = format!("the cluster's DNS records {} are in its zone, and nothing would remove them once it is gone: apply it with records: none, and delete it when nextgen get dns_record shows none of it", some(records));
+                let msg = format!("the cluster's DNS records {} are in its zone, and nothing would remove them {gone}: apply it with records: none and with its DNS method and credential as they are, and make this change when nextgen list dns_record shows none of it", some(records));
                 self.refuse("P0410", "domain", &it.name, None, msg);
             }
         }

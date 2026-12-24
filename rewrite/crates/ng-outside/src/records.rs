@@ -42,12 +42,10 @@ fn address<'v>(v: &'v View<'_>, gateway: ng_model::Id) -> Option<&'v str> {
     v.all("gateway").iter().find(|g| g.id == gateway).map(|g| g.text("address"))
 }
 
-/// The declared domain that a host is under, the longest. What a view has all of, it has without the
-/// object that is decided about.
+/// The declared domain that a host is under, the longest.
 fn covering<'v>(v: &'v View<'_>, host: &str) -> Option<&'v Seen> {
     let under = |d: &&Seen| d.live() && host.strip_suffix(d.text("domain")).is_some_and(|before| before.is_empty() || before.ends_with('.'));
-    let its = Some(v.object()).filter(|o| o.kind == "domain");
-    v.all("domain").iter().chain(its).filter(under).max_by_key(|d| d.text("domain").len())
+    v.all("domain").iter().filter(under).max_by_key(|d| d.text("domain").len())
 }
 
 /// Every host that something is served at, with what that is and the address it leads to.

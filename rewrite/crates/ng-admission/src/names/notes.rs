@@ -1,7 +1,7 @@
 //! What a plan tells of a route that it takes (ADR 0025): where it is served, whom it lets in, what
 //! its certificate is good for, and what a device needs before a browser opens it.
 
-use super::{Domain, Domains, Gateway, Names, Provider, covering, of_row, route, some};
+use super::{Domain, Domains, Gateway, Lost, Names, Provider, covering, of_put, of_row, route, some};
 use crate::eval::{Item, left};
 use crate::files::unbase64;
 use crate::gateway::Members;
@@ -42,6 +42,26 @@ pub(super) fn sign_in<'i>(items: impl Iterator<Item = &'i Item>, providers: &[Pr
 }
 
 impl Names<'_, '_> {
+    /// What a plan tells of a provider that is new, or has another issuer: the routes that let in
+    /// whoever is signed in, which is then everyone whom that provider signs in.
+    pub(super) fn opened(&self, before: &[Provider], after: &[Provider]) -> Result<Option<Json>, String> {
+        let Some(p) = after.iter().find(|p| !before.iter().any(|b| b.id == p.id && b.issuer == p.issuer)) else { return Ok(None) };
+        let mut open = Lost::default();
+        for (_, r) in self.ledger.routes.all.iter().filter(|(id, r)| r.open && !self.changed.contains(id)) {
+            self.lose(&mut open, r)?;
+        }
+        for it in self.put.values().flatten() {
+            if let Some(r) = of_put(it).map(|read| route(self.tenant, &it.name, &read)).filter(|r| r.open) {
+                self.lose(&mut open, &r)?;
+            }
+        }
+        let facts = json!({"issuer": p.issuer, "routes": open.seen.len(), "more": open.hidden});
+        Ok(open.said().map(|those| {
+            let words = format!("everyone who has an account at {} gets in where a route has who: signed-in and no groups: {those}. To let in fewer, give such a route groups, or who: members", p.issuer);
+            json!({"object": format!("identity_provider/{}", p.name), "code": "opens", "words": words, "facts": facts})
+        }))
+    }
+
     pub(super) fn notes(&self, routes: &[&Item], domains: &Domains<'_>, gateways: &[Gateway]) -> Result<Vec<Json>, String> {
         let members = Members::read(self.c.reader())?;
         let mut out = Vec::new();

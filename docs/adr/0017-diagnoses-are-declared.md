@@ -74,6 +74,6 @@ When a diagnosis opens and ends, and how often, follows [ADR 0028](0028-evidence
 The codes of a workload are raised, but these:
 
 - **R0118,** the path between nodes, with `cut_off: replace-now` (M3), and the backup codes R0307 to R0309, R0901 to R0904 and P0526 ([rewrite/PLAN.md](../../rewrite/PLAN.md), M2).
-- **Of the checks of routes, domains and gateways,** plan raises R0201 to R0204, R0206, R0208, R0209, R0211, R0214 to R0216, R0406 to R0408, R0701 and R0702. The other codes of R0201 to R0220, R0401 to R0411 and R0701 to R0705 are declared, and nothing raises them yet ([ADR 0025](0025-sign-in-and-route-reach.md)).
+- **Of the checks of routes, domains and gateways,** plan raises R0201 to R0204, R0206, R0208 to R0211, R0214 to R0216, R0404 to R0409, R0605, R0701 and R0702, and controllers raise R0212, R0213, R0401, R0402, R0410, R0601 to R0604 and R0703 to R0706. R0205, R0207, R0217 to R0220, R0403 and R0411 are declared, and nothing raises them yet ([ADR 0025](0025-sign-in-and-route-reach.md)).
 - **A test for each message.**
 - **Diagnoses of a tenant's own controllers.**

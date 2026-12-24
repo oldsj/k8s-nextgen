@@ -185,7 +185,7 @@ Rules that go with it:
 
 ## Exact versions
 
-Of the runs above. On 23 December 2026 `run.sh check` and `bound.sh` passed on amd64 under release-20261222.0, which `run.sh` now pins, with every mount through the gofer; not run on arm64.
+Of the runs above. On 23 December 2026 `run.sh check` and `bound.sh` passed on amd64 and on arm64, both on kernel 6.8, under release-20261222.0, which `run.sh` now pins, with every mount through the gofer.
 
 | | |
 |---|---|

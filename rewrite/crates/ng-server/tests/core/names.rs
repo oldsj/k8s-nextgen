@@ -165,7 +165,18 @@ async fn a_route_for_groups_needs_the_one_provider() {
     assert_eq!(codes(&r, "root/a", json!([friends("signed-in", json!(["friends"]))])).await, ["R0210"]);
     assert_eq!(codes(&r, "root", json!([provider("a", "http://id.example.test")])).await, ["P0104"]);
     assert_eq!(codes(&r, "root", json!([house, provider("other", "https://other.example.test")])).await, ["R0605", "R0605"]);
+    // Whoever declares a provider is told of the routes that it opens to all of its accounts.
+    let opens = async |changes: Json| {
+        let body = json!({"tenant": "root", "changeset": {"changes": changes}}).to_string();
+        let plan = r.admission.plan(&r.token, body.as_bytes()).await.1;
+        plan["notes"].as_array().into_iter().flatten().find(|n| n["code"] == "opens").map(|n| n["facts"]["routes"].clone())
+    };
+    assert_eq!(opens(json!([house])).await, None);
+    r.apply("root/a", json!([route("all", "all.example.test", json!({"who": "signed-in"})), route("some", "some.example.test", json!({"who": "members"}))])).await;
+    assert_eq!(opens(json!([house, route("new", "new.example.test", json!({"who": "signed-in", "gateway": "edge"}))])).await, Some(json!(2)));
     r.apply("root", json!([house])).await;
+    assert_eq!(opens(json!([provider("house", "https://id.example.test"), route("new", "new.example.test", json!({"who": "signed-in", "gateway": "edge"}))])).await, None);
+    assert_eq!(opens(json!([provider("house", "https://other.example.test")])).await, Some(json!(1)));
     let many: Vec<String> = (0..65).map(|n| format!("g{n}")).collect();
     for (change, want) in [
         (friends("signed-in", json!(["friends"])), vec![]),
@@ -216,6 +227,22 @@ async fn a_domain_goes_once_nothing_rests_on_it() {
     let record = json!({"domain": "inner", "host": "in.example.test", "type": "A", "value": "192.0.2.10", "ttl": 300, "zone": "example.test", "status": "kept"});
     wrote(3, "records", "inner", "dns_record", record).await;
     assert_eq!(codes(&r, "root", json!([delete("domain", "inner")])).await, ["P0410"]);
+    // Nor does what its records are changed with go before them, whichever half names it.
+    let half = |more: Json| {
+        let mut fields = json!({"domain": "in.example.test", "certificates_dns": "cloudflare", "certificates_credential": "zone"});
+        fields.as_object_mut().expect("fields").extend(more.as_object().expect("fields").clone());
+        json!([put("domain", "inner", fields)])
+    };
+    for (more, want) in [
+        (json!({}), vec!["P0410"]),
+        (json!({"dns": "cloudflare"}), vec!["P0410"]),
+        (json!({"records_credential": "zone"}), vec!["P0410"]),
+        (json!({"records_dns": "cloudflare", "records_credential": "zone"}), vec![]),
+        (json!({"dns": "cloudflare", "credential": "zone"}), vec![]),
+    ] {
+        assert_eq!(codes(&r, "root", half(more.clone())).await, want, "{more}");
+    }
+    assert_eq!(codes(&r, "root", json!([put("domain", "own", json!({"domain": "example.test", "certificates_dns": "cloudflare", "certificates_credential": "zone"}))])).await, [""; 0], "it has no records");
 }
 
 /// Each writer's plan was right when it was made. One gets the name, and admission opened again on

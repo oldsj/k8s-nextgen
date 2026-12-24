@@ -122,9 +122,9 @@ A lost volume is never silently replaced: the system never reports success over 
 
 ## Not built yet
 
-The Pinned class is built: volumes are made, labeled, mounted for one execution, set aside and removed as above, and a lost one is given up by raising `replacements`. Not built:
+The Pinned class is built: volumes are made, labeled, mounted for one execution, set aside and removed as above, and a lost one is given up by `volume replace --empty`, which raises `replacements`. Not built:
 
 - **Backups and restores of volumes,** and everything that rests on them: sets, the freeze, thinning, `from_backup`, `backup now`, `volume restore` and `backup continue` ([rewrite/PLAN.md](../../rewrite/PLAN.md), M2). `from_backup` and `backup_target` are refused (P0525). `backup` is taken and does nothing.
 - **Adopting another store's volume** with leave given at the node. The node finds such a volume, makes nothing beside it and says that it is foreign.
-- **The commands** `volume replace` and `volume restore`, and growing a volume.
+- **The command** `volume restore`, and growing a volume.
 - **The Shared and Portable classes** (R0301).

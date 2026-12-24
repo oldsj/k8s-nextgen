@@ -265,7 +265,8 @@ impl<'l, 'a> Back<'l, 'a> {
         Ok(rows)
     }
 
-    /// The rows of the read's kind that lead to an object, but for the object itself.
+    /// The rows of the read's kind that lead to an object. The object itself is among them only where
+    /// the path is all of the kind.
     pub fn rows(&mut self, read: &Read, object: Id) -> Result<Vec<Row>, String> {
         let look = self.look;
         let Some((krow, _)) = look.kind(&read.kind)? else { return Ok(Vec::new()) };
@@ -291,7 +292,9 @@ impl<'l, 'a> Back<'l, 'a> {
         for id in at {
             rows.extend(look.get(id)?.filter(|r| r.kind == krow.id && r.state != State::Retired).map(|r| (id, r)));
         }
-        rows.remove(&object);
+        if !read.is_of_all() && !read.is_of_placed() {
+            rows.remove(&object);
+        }
         Ok(rows.into_values().collect())
     }
 }

@@ -57,8 +57,6 @@ sudo nextgen token add --person alex --role admin --tenant root --out next.crede
 sudo mv next.credential /etc/nextgen/credential
 ```
 
-From then on add `--tenant root/home` to the commands of these pages: a new credential starts at the tenant its role is on, here `root`.
-
 ## 2. Put up a page
 
 A source file declares what should run. This one has a workload, which is a program from a public image, and a route, which is an address for it:

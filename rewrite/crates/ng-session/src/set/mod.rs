@@ -4,6 +4,7 @@
 //! A row that makes no item costs that item and no other.
 
 mod calls;
+mod domains;
 mod gateways;
 mod instances;
 mod secrets;

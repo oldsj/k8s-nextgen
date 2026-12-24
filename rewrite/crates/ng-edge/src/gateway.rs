@@ -374,7 +374,7 @@ impl Shared {
                 format!("a page of another origin sent this request, and {} takes such a one only from its own pages", page.host);
             return Err(say(StatusCode::FORBIDDEN, &words));
         }
-        if !who.lets_in(Some((live.item.person, &[]))) {
+        if !who.lets_in(Some(&live.item)) {
             return Err(say(StatusCode::FORBIDDEN, &format!("you are signed in, and {} does not let you in", page.host)));
         }
         Ok(Some((live, format!("https://{}", by.host))))
@@ -602,12 +602,11 @@ fn for_instance(head: &mut Parts, asked_for: &HeaderValue, peer: IpAddr, person:
     if let Ok(from) = HeaderValue::from_str(&peer.to_string()) {
         headers.insert("x-forwarded-for", from);
     }
-    if let Some((live, issuer)) = person {
+    if let Some((live, here)) = person {
         headers.insert(names::USER, live.name.clone());
-        for (name, value) in [(names::SUBJECT, hex(&live.item.person.0)), (names::ISSUER, issuer.clone())] {
-            if let Ok(value) = HeaderValue::from_str(&value) {
-                headers.insert(name, value);
-            }
+        headers.insert(names::SUBJECT, live.subject.clone());
+        if let Some(issuer) = live.issuer.clone().or_else(|| HeaderValue::from_str(here).ok()) {
+            headers.insert(names::ISSUER, issuer);
         }
     }
     if socket {
@@ -628,7 +627,7 @@ async fn cut(page: Arc<Page>, person: Option<Arc<Live>>, grace: Duration) {
             let now = who.borrow_and_update().clone();
             match now {
                 None => return sleep(grace).await,
-                Some(w) if !w.lets_in(person.as_ref().map(|l| (l.item.person, &[][..]))) => return,
+                Some(w) if !w.lets_in(person.as_ref().map(|l| &l.item)) => return,
                 // The page holds the other end.
                 Some(_) => drop(who.changed().await),
             }

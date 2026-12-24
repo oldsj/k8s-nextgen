@@ -11,10 +11,26 @@ workspace = true
 [dependencies]
 ng-apitypes.workspace = true
 ng-control.workspace = true
-ng-crypto = { workspace = true, features = ["server"] }
+ng-crypto = { workspace = true, features = ["server", "outward"] }
 ng-decide.workspace = true
 ng-model.workspace = true
 ng-nodeproto.workspace = true
 ng-secrets.workspace = true
+# The one client for everything outside: HTTP/1.1 over ng-crypto.
+hyper = { workspace = true, features = ["client", "http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+http-body-util.workspace = true
+# ACME, which is asked with that client and given a request of ours.
+instant-acme = { workspace = true, features = ["aws-lc-rs", "time", "x509-parser"] }
+# DNS messages, and TSIG, which is behind this feature.
+hickory-proto = { workspace = true, features = ["std", "dnssec-aws-lc-rs"] }
+# Reads a certificate that an authority outside issued: ng-crypto's library tells no dates.
+x509-parser.workspace = true
+# Checks the tokens of an identity provider.
+jsonwebtoken.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+# The end that accepts, for a server that the client's rules are tried on.
+ng-crypto = { workspace = true, features = ["public"] }

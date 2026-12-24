@@ -41,9 +41,10 @@ mod room;
 
 use door::{Door, House};
 use ng_control::{Clocks, Control, Watched};
-use ng_crypto::{RouteKey, SealKey, ServerTls};
+use ng_crypto::{SealKey, ServerTls};
+use ng_outside::{Keys, Providers};
 use ng_secrets::Secrets;
-use ng_session::Sessions;
+use ng_session::{Exchanging, Sessions};
 use ng_storeapi::Store;
 use rustix::process::{DumpableBehavior, geteuid, getuid, set_dumpable_behavior};
 use std::os::unix::fs::DirBuilderExt;
@@ -105,7 +106,7 @@ struct Opts {
     tokens: PathBuf,
     door: Door,
     seal: SealKey,
-    routes: RouteKey,
+    outside: Keys,
     clocks: Clocks,
 }
 
@@ -147,7 +148,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
     }
     let key = key.ok_or("--root-key is required")?;
     let seal = SealKey::new(&key).map_err(|e| format!("the root key: {e}"))?;
-    let routes = RouteKey::new(&key).map_err(|e| format!("the root key: {e}"))?;
+    let outside = Keys::new(&key).map_err(|e| format!("the root key: {e}"))?;
     let door = Door::Tls(key);
     #[cfg(feature = "plain-listener")]
     let door = if plain { Door::Plain } else { door };
@@ -158,7 +159,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         tokens: PathBuf::from(tokens.ok_or("--tokens is required")?),
         door,
         seal,
-        routes,
+        outside,
         clocks,
     })
 }
@@ -244,12 +245,12 @@ async fn open_member(dir: &Path, listen: &str) -> Result<(ng_member::Member, Str
 }
 
 async fn serve(o: Opts) -> Result<(), String> {
-    let Opts { store, listen, advertise, tokens, door, seal, routes, clocks } = o;
+    let Opts { store, listen, advertise, tokens, door, seal, outside, clocks } = o;
     let auth = Arc::new(ng_authz::Auth::open(&tokens)?);
     match &store {
         StoreArg::Memory => {
             let secrets = Secrets::open(None, seal)?;
-            serve_on((&listen, advertise), (door, routes), auth, clocks, secrets, (Arc::new(ng_memstore::MemStore::new()), "memory".into())).await
+            serve_on((&listen, advertise), (door, outside), auth, clocks, secrets, (Arc::new(ng_memstore::MemStore::new()), "memory".into())).await
         }
         StoreArg::Dir(dir) => {
             let values = beside(dir)?;
@@ -293,14 +294,14 @@ async fn serve(o: Opts) -> Result<(), String> {
                     }
                 }
             });
-            serve_on((&listen, advertise), (door, routes), auth, clocks, secrets, (Arc::new(member), format!("{} ({start})", dir.display()))).await
+            serve_on((&listen, advertise), (door, outside), auth, clocks, secrets, (Arc::new(member), format!("{} ({start})", dir.display()))).await
         }
     }
 }
 
 async fn serve_on<S: Store>(
     (listen, advertise): (&str, Option<String>),
-    (door, routes): (Door, RouteKey),
+    (door, outside): (Door, Keys),
     auth: Arc<ng_authz::Auth>,
     clocks: Clocks,
     secrets: Secrets,
@@ -312,7 +313,7 @@ async fn serve_on<S: Store>(
     admission.keep_values(secrets.vault()).await?;
     // The controllers of every crate that holds some, each crate's own list.
     let controllers = [ng_control::controllers(), ng_secrets::controllers(), ng_outside::controllers()].into_iter().flatten().collect();
-    let systems = [ng_secrets::systems(&secrets), ng_outside::systems(&secrets, routes)].into_iter().flatten().collect();
+    let systems = [ng_secrets::systems(&secrets), ng_outside::systems(&secrets, outside)].into_iter().flatten().collect();
     let control = Control::new(store, admission.clone(), controllers, systems, clocks).await?;
     let listener = tokio::net::TcpListener::bind(listen).await.map_err(|e| format!("listen {listen}: {e}"))?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
@@ -321,7 +322,12 @@ async fn serve_on<S: Store>(
             let (authority, join) = door::authority(&key)?;
             let pin = authority.pin().to_string();
             let tls = ServerTls::new(authority, &[door::HTTP, ng_session::LINK, ng_session::BULK]).map_err(|e| e.to_string())?;
-            let sessions = Sessions::new(control.clone(), ng_session::areas(secrets.clone()), join, advertise.unwrap_or_else(|| addr.to_string()), &pin)?;
+            let providers = Providers::new(control.clone(), secrets.clone());
+            let exchange = Box::new(move |asked| -> Exchanging {
+                let providers = providers.clone();
+                Box::pin(async move { providers.exchange(asked).await })
+            });
+            let sessions = Sessions::new(control.clone(), ng_session::areas(secrets.clone()), join, exchange, advertise.unwrap_or_else(|| addr.to_string()), &pin)?;
             (Some(tls), Some(sessions), pin)
         }
         #[cfg(feature = "plain-listener")]

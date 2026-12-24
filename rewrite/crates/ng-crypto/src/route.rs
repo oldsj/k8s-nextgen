@@ -9,12 +9,12 @@
 use crate::authority::{AuthorityKey, signing};
 use crate::root::{Purpose, RootKey};
 use crate::{CryptoError, random};
-use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair as _};
 use rcgen::{
     BasicConstraints, CertificateParams, CidrSubnet, DistinguishedName, DnType, ExtendedKeyUsagePurpose, GeneralSubtree, IsCa, Issuer,
-    KeyUsagePurpose, NameConstraints, PKCS_ECDSA_P256_SHA256, PublicKeyData, SanType, SerialNumber, date_time_ymd,
+    KeyPair, KeyUsagePurpose, NameConstraints, PKCS_ECDSA_P256_SHA256, PublicKeyData, SanType, SerialNumber, date_time_ymd,
 };
-use rustls::pki_types::CertificateDer;
+use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
@@ -61,6 +61,22 @@ impl PublicKeyData for Public {
 pub fn public_half(key: &[u8]) -> Result<Vec<u8>, CryptoError> {
     let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, key).map_err(|e| CryptoError::new("a certificate's key", e))?;
     Ok(pair.public_key().as_ref().to_vec())
+}
+
+/// What asks another authority for a certificate of these names, for a P-256 key given as PKCS #8:
+/// a request of PKCS #10, as DER, signed with that key.
+pub fn certificate_request(key: &[u8], names: &[&str]) -> Result<Vec<u8>, CryptoError> {
+    let bad = |e: rcgen::Error| CryptoError::new("the request for a certificate", e);
+    let key = KeyPair::from_pkcs8_der_and_sign_algo(&PrivatePkcs8KeyDer::from(key), &PKCS_ECDSA_P256_SHA256).map_err(bad)?;
+    let mut params = CertificateParams::default();
+    params.distinguished_name = DistinguishedName::new();
+    params.subject_alt_names = dns_names(names)?;
+    Ok(params.serialize_request(&key).map_err(bad)?.der().to_vec())
+}
+
+fn dns_names(names: &[&str]) -> Result<Vec<SanType>, CryptoError> {
+    let one = |n: &&str| Ok(SanType::DnsName((*n).try_into()?));
+    names.iter().map(one).collect::<Result<_, rcgen::Error>>().map_err(|e| CryptoError::new("a certificate's names", e))
 }
 
 /// No two certificates of one authority have one number, also of one key: a browser that knows two
@@ -138,7 +154,7 @@ impl RouteAuthority {
         let mut params = CertificateParams::default();
         params.distinguished_name = DistinguishedName::new();
         params.serial_number = Some(SerialNumber::from(serial.clone()));
-        params.subject_alt_names = names.iter().map(|n| Ok(SanType::DnsName((*n).try_into()?))).collect::<Result<_, _>>().map_err(bad)?;
+        params.subject_alt_names = dns_names(names)?;
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         params.use_authority_key_identifier_extension = true;
@@ -201,6 +217,15 @@ mod tests {
             assert!(trusts(other.root(), &issued.chain, NOW).is_err());
         }
         assert_eq!(trusts(first.root(), &issued.chain, NOW + 2 * DAY).err().map(|e| matches!(e, webpki::Error::CertExpired { .. })), Some(true));
+    }
+
+    #[test]
+    fn a_request_is_of_its_own_key_and_all_its_names() {
+        let key = crate::signing_key().expect("a key");
+        let request = certificate_request(&key, &["example.com", "*.example.com"]).expect("a request");
+        let holds = |part: &[u8]| request.windows(part.len()).any(|w| w == part);
+        assert!(holds(&public_half(&key).expect("its public half")) && holds(b"\x82\x0bexample.com") && holds(b"\x82\x0d*.example.com"));
+        assert!(!holds(&public()));
     }
 
     /// Also when its key signs for a name outside, as whoever took the key could make it do.

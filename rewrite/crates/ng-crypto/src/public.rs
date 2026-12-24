@@ -1,13 +1,10 @@
 //! What the gateway offers the public's clients, which this project does not write: ADR 0018's
-//! exception. TLS 1.3 and 1.2, the library's own suites, and the hybrid that browsers have
-//! first, then the common curves.
+//! exception. TLS 1.3 and 1.2, with the groups and suites of [`common_provider`].
 
 use crate::CryptoError;
-use crate::tls::ServerStream;
+use crate::tls::{ServerStream, common_provider};
 use aws_lc_rs::digest;
 use rustls::ServerConfig;
-use rustls::crypto::CryptoProvider;
-use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
@@ -16,11 +13,6 @@ use std::io;
 use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::TlsAcceptor;
-
-fn provider() -> CryptoProvider {
-    let kx_groups = vec![kx_group::X25519MLKEM768, kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1];
-    CryptoProvider { kx_groups, ..default_provider() }
-}
 
 /// A certificate with its key, shown to belong together.
 #[derive(Clone)]
@@ -31,7 +23,7 @@ impl RouteCertificate {
     pub fn new(chain: &[&[u8]], key: &[u8]) -> Result<RouteCertificate, CryptoError> {
         let chain = chain.iter().map(|c| c.to_vec().into()).collect();
         let key = PrivatePkcs8KeyDer::from(key.to_vec()).into();
-        let both = CertifiedKey::from_der(chain, key, &provider()).map_err(|e| CryptoError::new("a route's certificate", e))?;
+        let both = CertifiedKey::from_der(chain, key, &common_provider()).map_err(|e| CryptoError::new("a route's certificate", e))?;
         Ok(RouteCertificate(Arc::new(both)))
     }
 }
@@ -62,7 +54,7 @@ impl PublicTls {
     where
         F: Fn(&str) -> Option<RouteCertificate> + Send + Sync + 'static,
     {
-        let mut config = ServerConfig::builder_with_provider(Arc::new(provider()))
+        let mut config = ServerConfig::builder_with_provider(Arc::new(common_provider()))
             .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
             .map_err(|e| CryptoError::new("the gateway's TLS", e))?
             .with_no_client_auth()

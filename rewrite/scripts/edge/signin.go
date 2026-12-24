@@ -44,8 +44,8 @@ func code(g got) string {
 
 // admit does what `nextgen sign-in admit` leads to.
 func (w *world) admit(code string, lasts, opens time.Duration) liveSignIn {
-	l := liveSignIn{ID: newID(), Person: person, Name: "Zoë <x>", Code: hex.EncodeToString([]byte(code)),
-		EndsMs: time.Now().Add(lasts).UnixMilli(), CodeEnds: time.Now().Add(opens).UnixMilli()}
+	l := liveSignIn{ID: newID(), Person: person, Name: "Zoë <x>", Groups: []string{}, EndsMs: time.Now().Add(lasts).UnixMilli(),
+		Code: admitted{hex.EncodeToString([]byte(code)), time.Now().Add(opens).UnixMilli()}}
 	w.both(with("LiveSignIn", l.ID, l))
 	time.Sleep(100 * time.Millisecond)
 	return l

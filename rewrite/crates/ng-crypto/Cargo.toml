@@ -17,6 +17,7 @@ aws-lc-rs.workspace = true
 rcgen = { workspace = true, optional = true }
 tokio-rustls = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
+rustls-native-certs = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The client is tested against an authority, whatever the features.
@@ -27,6 +28,9 @@ rcgen.workspace = true
 server = ["dep:rcgen", "dep:tokio", "dep:tokio-rustls"]
 # The gateway's offer to the public: ADR 0018's exception for public clients, with TLS 1.2.
 public = ["dep:tokio", "dep:tokio-rustls", "rustls/tls12", "tokio-rustls/tls12"]
+# The end that connects to servers outside, by the same exception: with TLS 1.2, and the machine's
+# own roots.
+outward = ["dep:tokio", "dep:tokio-rustls", "dep:rustls-native-certs", "rustls/tls12", "tokio-rustls/tls12"]
 
 [[example]]
 name = "tls-client"

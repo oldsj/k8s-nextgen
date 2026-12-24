@@ -107,6 +107,8 @@ tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws
 rustls-webpki = { version = "=0.103.17", default-features = false, features = ["std", "aws-lc-rs"] }
 aws-lc-rs = { version = "=1.20.0", default-features = false, features = ["aws-lc-sys", "alloc"] }
 rcgen = { version = "=0.14.12", default-features = false, features = ["aws_lc_rs"] }
+# The roots that the machine trusts, for connections to servers outside.
+rustls-native-certs = "=0.8.5"
 
 # Named by later slices of M1 at the versions of PLAN.md, section 4. None is in the lock until a
 # crate names it. checks/deps.sh says which crate may.
@@ -129,6 +131,7 @@ flate2 = { version = "=1.1.11", default-features = false, features = ["rust_back
 ruzstd = { version = "=0.9.1", default-features = false, features = ["std"] }
 instant-acme = { version = "=0.8.6", default-features = false }
 hickory-proto = { version = "=0.26.4", default-features = false }
+x509-parser = { version = "=0.18.1", default-features = false }
 jsonwebtoken = { version = "=12.0.0", default-features = false, features = ["aws_lc_rs"] }
 rquickjs = { version = "=0.15.0", default-features = false }
 swc_ts_fast_strip = "=62.0.0"

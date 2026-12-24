@@ -8,7 +8,9 @@
 //! - Feature `server`: `RootKey`, the cluster's one stored secret; `SealKey`, which seals the values
 //!   of secrets under a key derived from it; `Authority`, which signs the control plane's
 //!   certificate with another; `RouteAuthority`, which signs those of the cluster's own domain;
-//!   `ServerTls`, the end that accepts.
+//!   `certificate_request`, for a key of ours that another authority signs for; `RecordKey`, by
+//!   which the cluster knows the DNS records it wrote; `ServerTls`, the end that accepts.
+//! - Feature `outward`: `OutwardTls`, the end that connects to a server outside.
 //! - Feature `public`: `PublicTls`, the gateway's offer to the public's clients, and
 //!   `websocket_accept`.
 //!
@@ -21,7 +23,9 @@
 mod authority;
 mod client;
 mod keys;
-#[cfg(any(test, feature = "server", feature = "public"))]
+#[cfg(feature = "outward")]
+mod outward;
+#[cfg(any(test, feature = "server", feature = "public", feature = "outward"))]
 mod pem;
 mod pin;
 #[cfg(feature = "public")]
@@ -38,15 +42,17 @@ mod tls;
 pub use authority::Authority;
 pub use client::{ClientStream, ClientTls, ConnectError};
 pub use keys::{NodeKey, Sha256, hmac_sha384, hmac_sha384_holds, node_signed, random, sha256, signing_key};
-#[cfg(any(feature = "server", feature = "public"))]
+#[cfg(feature = "outward")]
+pub use outward::{OutwardStream, OutwardTls};
+#[cfg(any(feature = "server", feature = "public", feature = "outward"))]
 pub use pem::{from_pem, pem};
 pub use pin::{Pin, Pins};
 #[cfg(feature = "public")]
 pub use public::{PublicTls, RouteCertificate, websocket_accept};
 #[cfg(feature = "server")]
-pub use root::{JoinKey, RootKey, SealKey};
+pub use root::{JoinKey, RecordKey, RootKey, SealKey};
 #[cfg(feature = "server")]
-pub use route::{Issued, RouteAuthority, RouteKey, public_half};
+pub use route::{Issued, RouteAuthority, RouteKey, certificate_request, public_half};
 #[cfg(feature = "server")]
 pub use server::{Accepted, ServerTls};
 #[cfg(any(feature = "server", feature = "public"))]

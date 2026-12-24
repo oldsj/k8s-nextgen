@@ -11,6 +11,7 @@ Every part of the system draws its algorithms from one baseline, apart from the 
 The baseline has these exceptions, and no others:
 
 - **Public clients at the gateway.** They may negotiate X25519MLKEM768 and other common suites, because many clients lack the P-384 hybrid.
+- **Servers outside that this project does not run:** a certificate authority, a DNS provider's interface, an identity provider, an image registry. Nobody here chooses what they offer. The control plane offers the first three what the gateway offers public clients, TLS 1.3 and 1.2, and takes certificates signed as the public web's are; the program that fetches images offers a registry its library's defaults.
 - **WireGuard's own handshake and cipher.** The mesh starts on WireGuard, whose algorithms are fixed by the protocol ([ADR 0024](0024-mesh-transport.md)).
 - **Passkeys.** WebAuthn authenticators mostly sign with ES256 (P-256), and the cluster accepts what authenticators offer.
 - **TPM attestation and sealing keys.** They are usually RSA or P-256. They protect the node, not against a quantum attacker.

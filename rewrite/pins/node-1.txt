@@ -11,6 +11,11 @@ proof: ECDSA P-384 with SHA-384, over "nextgen node 1", the exporter, the JSON o
 bulk proof: HMAC-SHA-384 under Welcome.bulk_key, over the exporter
 set digest: SHA-256 of the JSON of [[ItemId, SHA-256 of the Item's JSON], ...], by ItemId's variants in the order below, then their values
 
+Admitted {
+  code: secret, 8 bytes in hex
+  ends_ms: i64
+}
+
 Answers one of
   Nowhere
   OnlyIpv4
@@ -109,7 +114,7 @@ Exchange {
 }
 
 Exchanged one of
-  In SignedIn
+  In 16 bytes in hex
   No Fault
 
 ExecId = 16 bytes in hex
@@ -267,11 +272,12 @@ Lifecycle one of
 
 LiveSignIn {
   id: 16 bytes in hex
-  person: 16 bytes in hex
+  person: 16 bytes in hex or null
   name: text
+  vouched: Vouched or null
+  groups: [text]
   ends_ms: i64
-  code: secret, 8 bytes in hex
-  code_ends_ms: i64
+  code: Admitted or null
 }
 
 Memory {
@@ -476,23 +482,12 @@ SignIn {
   host: Host
   certificate: 16 bytes in hex or null
   keys: [SignInKey]
-  by: SignInBy
+  provider: Provider or null
 }
-
-SignInBy one of
-  Code
-  Provider Provider
 
 SignInKey {
   version: u64
   key: secret, 32 bytes in hex
-}
-
-SignedIn {
-  person: 16 bytes in hex or null
-  name: text
-  groups: [text]
-  ends_ms: i64
 }
 
 Space {
@@ -571,6 +566,11 @@ VolumePhase one of
 VolumeState {
   volume: 16 bytes in hex
   phase: VolumePhase
+}
+
+Vouched {
+  issuer: text
+  subject: text
 }
 
 Want one of

@@ -9,7 +9,7 @@ use hyper::header::HeaderValue;
 use ng_crypto::{RouteCertificate, pem};
 use ng_model::Id;
 use ng_nodeproto::local::EdgeItem;
-use ng_nodeproto::v1::{Backend, Certificate, Gateway, ItemId, LiveSignIn, Route, SignIn, SignInBy, SignInKey, Who};
+use ng_nodeproto::v1::{Backend, Certificate, Gateway, ItemId, LiveSignIn, Route, SignIn, SignInKey, Who};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
@@ -79,10 +79,14 @@ impl SignInHost {
     }
 }
 
-/// A sign-in that was admitted.
+/// A sign-in that was admitted, or made by a provider's word.
 pub struct Live {
     pub item: LiveSignIn,
     pub name: HeaderValue,
+    /// Who it is, for an application: the person's identity, or a provider's name for them.
+    pub subject: HeaderValue,
+    /// Whose name that is. None: the cluster's own, by the gateway's sign-in host.
+    pub issuer: Option<HeaderValue>,
     pub fate: Arc<Fate>,
 }
 
@@ -205,11 +209,7 @@ impl Wanted {
             EdgeItem::Gateway(g) => drop(self.gateways.insert(g.id, g)),
             EdgeItem::Route(r) => drop(self.routes.insert(r.id, r)),
             EdgeItem::Certificate(c) => drop(self.certificates.insert(c.id, load(&c))),
-            // Declared, not built (P0525). With no way to sign in, what is not public lets no one in.
-            EdgeItem::SignIn(SignIn { gateway, by: SignInBy::Provider(_), .. }) => {
-                eprintln!("ng-edge: gateway {}: sign-in by a provider is not built; nobody signs in there", super::hex(&gateway.0));
-                self.sign_in.remove(&gateway);
-            }
+            // Its provider is declared, not built (P0525): the code alone signs people in.
             EdgeItem::SignIn(s) => drop(self.sign_in.insert(s.gateway, s)),
             EdgeItem::LiveSignIn(l) => drop(self.live.insert(l.id, l)),
         }
@@ -279,19 +279,30 @@ impl Wanted {
 
         let mut live = HashMap::new();
         for l in self.live.values() {
-            let Ok(name) = HeaderValue::from_bytes(l.name.as_bytes()) else {
-                eprintln!("ng-edge: sign-in {}: its person's name cannot be in a header; it opens nothing", super::hex(&l.id.0));
+            let Some((name, subject, issuer)) = headers(l) else {
+                eprintln!("ng-edge: sign-in {}: who it is of cannot be told in a header; it opens nothing", super::hex(&l.id.0));
                 continue;
             };
-            let same = old.live.get(&l.id).filter(|was| was.item.person == l.person);
+            let same = old.live.get(&l.id).filter(|was| (was.item.person, &was.item.vouched) == (l.person, &l.vouched));
             let fate = same.map_or_else(
                 || Arc::new(Fate { over: watch::Sender::new(false), taken: AtomicBool::new(false) }),
                 |was| was.fate.clone(),
             );
-            live.insert(l.id, Arc::new(Live { item: l.clone(), name, fate }));
+            live.insert(l.id, Arc::new(Live { item: l.clone(), name, subject, issuer, fate }));
         }
         Table { gateways, live, certificates }
     }
+}
+
+/// What an application is told of someone: a name, who it is, and whose name that is.
+fn headers(l: &LiveSignIn) -> Option<(HeaderValue, HeaderValue, Option<HeaderValue>)> {
+    let value = |text: &str| HeaderValue::from_bytes(text.as_bytes()).ok();
+    let (subject, issuer) = match (&l.vouched, l.person) {
+        (Some(v), _) => (value(&v.subject)?, Some(value(&v.issuer)?)),
+        (None, Some(person)) => (value(&super::hex(&person.0))?, None),
+        (None, None) => return None,
+    };
+    Some((value(&l.name)?, subject, issuer))
 }
 
 /// The life of the route of this identity while it stays at its name, told whom it now lets in.
@@ -314,4 +325,31 @@ fn life_of(r: &Route, old: &Table) -> Arc<Life> {
         room: Arc::new(Semaphore::new(REQUESTS_ROUTE)),
         turn: AtomicUsize::new(0),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ng_nodeproto::v1::Vouched;
+
+    /// One name can be two people's at two providers, so an application is told whose name it is.
+    #[test]
+    fn an_application_is_told_who_vouched_or_nothing() {
+        let live = |person, vouched: Option<(&str, &str)>| LiveSignIn {
+            id: Id([1; 16]),
+            person,
+            name: "Zoë".into(),
+            vouched: vouched.map(|(issuer, subject)| Vouched { issuer: issuer.into(), subject: subject.into() }),
+            groups: Vec::new(),
+            ends_ms: 0,
+            code: None,
+        };
+        let told = |l: &LiveSignIn| headers(l).map(|(_, subject, issuer)| (subject, issuer));
+        let value = HeaderValue::from_static;
+        assert_eq!(told(&live(Some(Id([0xab; 16])), None)), Some((HeaderValue::from_str(&"ab".repeat(16)).expect("hex"), None)));
+        assert_eq!(told(&live(None, Some(("https://id.test", "7")))), Some((value("7"), Some(value("https://id.test")))));
+        for untold in [live(None, None), live(None, Some(("https://id.test", "7\nx-admin: 1"))), live(None, Some(("\n", "7")))] {
+            assert_eq!(told(&untold), None, "{:?}", untold.vouched);
+        }
+    }
 }

@@ -1,5 +1,5 @@
 """An install, a join and a remove, from outside. `install.sh` says what of."""
-import glob, hashlib, json, os, random, re, shutil, signal, socket, stat, subprocess, sys, time, urllib.parse, uuid
+import glob, hashlib, json, os, random, re, shutil, signal, socket, stat, subprocess, sys, time, urllib.parse, urllib.request, uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # It runs as root, and leaves nothing beside the scripts either.
@@ -17,13 +17,32 @@ CLUSTER, PERSON = "home", "ann"
 INSTALL = ("install", "--cluster", CLUSTER, "--person", PERSON, "--volumes", "file:3GiB")
 CREDENTIAL = ETC + "/credential"
 DRAIN = [LIB + "/ng-agent", "drain", "--state", STATE + "/node", "--run", RUN, "--programs", LIB, "--group", "nextgen"]
-IMAGE = "public.ecr.aws/docker/library/postgres:18"
+# The same image at two registries, each with the way to an anonymous token. A machine that many share, as
+# a hosted one is, can be told by either that it asked too often.
+IMAGES = {
+    "public.ecr.aws/docker/library/postgres": "https://public.ecr.aws/token/?service=public.ecr.aws&scope=repository:docker/library/postgres:pull",
+    "registry-1.docker.io/library/postgres": "https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/postgres:pull",
+}
 # What the system has of its own doing. What useradd and userdel write beside a file that they change,
 # and its locks (NAME.lock, NAME.PID) when one was killed, which hold its process id and nothing else;
 # the folders that LVM and `ip netns` make once and keep; and the firmware's service, which a timer starts.
 THEIRS = re.compile(r"/etc/(passwd|group|shadow|gshadow|subuid|subgid)(-|\.lock|\.\d+)$|/etc/lvm/(archive|backup)$|/run/(netns|motd\.d)$|/(etc|var/lib|run)/fwupd")
 # PLAN.md, row i1, to the first changeset.
 I1 = 25
+
+
+def image():
+    """Postgres, by the name of the first registry that gives it to this machine now."""
+    for at, token in IMAGES.items():
+        host, repository = at.split("/", 1)
+        try:
+            with urllib.request.urlopen(token, timeout=20) as r:
+                headers = {"Authorization": "Bearer " + json.load(r)["token"], "Accept": "application/vnd.oci.image.index.v1+json"}
+            urllib.request.urlopen(urllib.request.Request(f"https://{host}/v2/{repository}/manifests/18", headers=headers, method="HEAD"), timeout=20).close()
+            return at.replace("registry-1.docker.io", "docker.io") + ":18"
+        except OSError as e:
+            print(f"        {host} does not give the image: {e}")
+    sys.exit("no registry gives this machine the image of Postgres now")
 
 
 def content(path):
@@ -299,7 +318,7 @@ class Case:
 
     def database(self):
         put = lambda kind, name, **fields: {"op": "put", "kind": kind, "name": name, "fields": fields}
-        db = put("workload", "db", image=IMAGE, env={"POSTGRES_HOST_AUTH_METHOD": "trust"}, ports=[{"port": 5432}], memory="512Mi", root_size="1Gi", mounts=[{"volume": "pg", "path": "/var/lib/postgresql"}], stop_grace="30s")
+        db = put("workload", "db", image=image(), env={"POSTGRES_HOST_AUTH_METHOD": "trust"}, ports=[{"port": 5432}], memory="512Mi", root_size="1Gi", mounts=[{"volume": "pg", "path": "/var/lib/postgresql"}], stop_grace="30s")
         changes = [put("volume", "pg", size="1Gi", **{"class": "pinned"}), db]
         self.call("POST", "/v1/apply", {"tenant": "root", "request_id": str(uuid.uuid4()), "changeset": {"changes": changes}})
         self.answers(300).close()

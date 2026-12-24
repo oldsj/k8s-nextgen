@@ -447,22 +447,6 @@ pub const COMMANDS: &[Command] = &[
         run: cluster::authority_root,
     },
     Command {
-        name: "domain check",
-        words: "NAME",
-        flags: &[],
-        route: path::DOMAIN_CHECK,
-        help: "tries what a domain declares, step by step",
-        run: cluster::check,
-    },
-    Command {
-        name: "identity-provider check",
-        words: "NAME",
-        flags: &[],
-        route: path::PROVIDER_CHECK,
-        help: "tries what an identity provider declares, step by step",
-        run: cluster::check,
-    },
-    Command {
         name: "token add",
         words: "",
         flags: &[
@@ -687,7 +671,6 @@ mod tests {
         let diagnoses = kinds.flat_map(|k| k["diagnoses"].as_array().into_iter().flatten());
         let texts = diagnoses.flat_map(|d| [&d["message"], &d["help"]]);
         let texts: Vec<&str> = texts.filter_map(|t| t.as_str()).collect();
-        assert!(texts.iter().any(|t| t.contains("nextgen domain check")));
         wrong.extend(texts.iter().flat_map(|t| said(t)).filter_map(unknown));
 
         // The views make most of theirs from the command's name: `of("get", ...)`.

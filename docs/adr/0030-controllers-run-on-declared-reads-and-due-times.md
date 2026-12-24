@@ -80,6 +80,7 @@ Cost: a dependency through the outside world, such as a DNS record that must exi
 
 - **Work with such steps is a step record: a target and what is known, never a list of steps.** A controller whose job takes steps outside the store, such as a certificate order, a DNS record written and then proved, a volume moved or a node's operating system upgraded, records the job as one decision that holds what is wanted and what is known. On each invocation it reads current state and takes the one next step. Nothing lists the steps ahead, so a node lost halfway changes the next step and strands no plan.
 - **The record keeps only what cannot be observed afterwards:** an operation ID, a handle an outside system returned, the last error, the next due time, and who took an action that others could also have taken. Anything the store or the outside system can show is read again. It says what the job is waiting on and why.
+- **One controller checks a given system about an object.** What a system last answered is kept in memory by object and system, so two controllers that ask one system about the same object would each overwrite what the other had learned, and ask again without a pause.
 - **A repeat is safe.** Where the outside system accepts a name, the operation ID is recorded and then sent ([ADR 0027](0027-admission-and-idempotent-requests.md)), and a step started and not finished is repeated under it. Where it accepts none, as a certificate authority's new order does not, its handle is recorded after the call and an earlier attempt is looked for before the step is repeated; the kind's documentation states that window.
 - **An unfinished job has no failed state.** It ends only by success, by an answer the outside system gives as permanent, or by a person. No job is drained before an upgrade: new code checks that each step is done and never infers it from a later one. A job over many objects is a parent that holds the target and how many may proceed at once, and a record per object.
 - **A step is an answer, and the runtime takes it.** A controller answers with the one next step with one of the outside systems it declares. It never speaks to such a system itself, and no crate has a loop of its own for one. The runtime takes the step outside its turn, one at a time for an object and a system and eight in all, by turns of tenants, and ends one that has not answered after 60 s.
@@ -149,6 +150,6 @@ A WASM module, a tenant's or the release's, registers the same declaration in a 
 
 ## Not built yet
 
-- **Controllers:** `instances`, `diagnoses`, `outcomes` and `secrets` run on the runtime, and `sessions` inside a node's session. `retirement`, `certificates`, `sign-in`, `records` and `backups` are declared and have no code.
-- **Step records,** and every outside system but the one that says whether the secrets' values are there.
+- **Controllers:** `instances`, `diagnoses`, `outcomes`, `secrets`, `certificates` and `sign-in` run on the runtime, and `sessions` inside a node's session. `retirement`, `records` and `backups` are declared and have no code.
+- **Outside systems:** the store of the secrets' values and the cluster's own certificate authority are asked. `acme`, `dns` and `provider` are declared, and answer that they are not built.
 - **Asks,** extensions, and a what-if about a volume that its node reports missing.

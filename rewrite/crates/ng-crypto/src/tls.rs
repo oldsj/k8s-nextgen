@@ -34,6 +34,14 @@ pub(crate) fn provider() -> Arc<CryptoProvider> {
     })
 }
 
+/// For the other ends that this project does not write (ADR 0018's exceptions): the library's own
+/// suites, and the hybrid that browsers have first, then the common curves.
+#[cfg(any(feature = "public", feature = "outward"))]
+pub(crate) fn common_provider() -> CryptoProvider {
+    let kx_groups = vec![kx_group::X25519MLKEM768, kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1];
+    CryptoProvider { kx_groups, ..default_provider() }
+}
+
 /// RFC 9266: this label, no context, 32 bytes.
 pub(crate) fn exporter<D>(connection: &rustls::ConnectionCommon<D>) -> Result<Exporter, CryptoError> {
     connection

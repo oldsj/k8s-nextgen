@@ -4,13 +4,13 @@
 //! its certificate, or to more people than it lets in.
 
 use super::calls::instances;
+use super::domains::{Domains, chain};
 use super::instances::port;
 use super::{Area, Made, On};
 use ng_control::{LeftOut, Members, Named, SIGN_IN_KEY, Seen, time_ms};
-use ng_crypto::from_pem;
 use ng_model::Id;
 use ng_nodeproto::bounded::{Bytes, Secret};
-use ng_nodeproto::v1::{Backend, Certificate, Delivers, Gateway, Item, ItemId, LiveSignIn, Route, SignIn, SignInBy, SignInKey, Who};
+use ng_nodeproto::v1::{Admitted, Backend, Certificate, Delivers, Gateway, Item, ItemId, LiveSignIn, Route, SignIn, SignInKey, Who};
 use ng_secrets::Secrets;
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,12 +21,6 @@ const KEY: &str = "key";
 const CODE_MS: i64 = 5 * 60_000;
 
 pub(super) struct Gateways(pub Secrets);
-
-/// A declared domain, and the certificate that was issued for it.
-struct Domain {
-    of: Seen,
-    certificate: Option<Seen>,
-}
 
 impl Area for Gateways {
     fn root(&self) -> &'static str {
@@ -47,7 +41,6 @@ impl Area for Gateways {
         // A new object under one of these can be served here, or change who serves what is. A row of
         // a tenant is no reason: everything in it would be one.
         let every = |tenant, kind: &str| Named { tenant, kind: kind.to_owned(), name: String::new() };
-        made.waits.extend(["domain", "certificate"].map(|kind| every(look.root, kind)));
         made.waits.extend(look.every("tenant")?.iter().map(|t| every(t.id, "tenant")));
         let mut routes = look.referring(gateway.id, "route", "gateway")?;
         for tenant in look.tenants_of(gateway.id)? {
@@ -55,14 +48,8 @@ impl Area for Gateways {
             routes.extend(look.within(tenant, "route")?.into_iter().filter(|r| r.text("gateway").is_empty()));
         }
 
-        let mut domains = Vec::new();
-        for of in look.within(look.root, "domain")? {
-            let certificate = look.referring(of.id, "certificate", "domain")?.pop();
-            domains.push(Domain { of, certificate });
-        }
-        let own = domains.iter().find(|d| d.of.text("certificates") == "cluster").and_then(|d| d.certificate.as_ref());
-        let root = own.and_then(|c| chain(c).pop());
-        made.items.push(Item::Gateway(Gateway { id: gateway.id, address, root: root.and_then(Bytes::new) }));
+        let domains = Domains::read(look, &mut made)?;
+        made.items.push(Item::Gateway(Gateway { id: gateway.id, address, root: domains.root().and_then(Bytes::new) }));
 
         let (mut used, mut members) = (BTreeSet::new(), None);
         for r in &routes {
@@ -90,7 +77,7 @@ impl Area for Gateways {
                 Err(why) => made.left_out.push(left(gateway.id, ItemId::SignIn(gateway.id), format!("the sign-in of gateway {}: {why}", gateway.name))),
             }
         }
-        for d in &domains {
+        for d in domains.all() {
             let Some(c) = d.certificate.as_ref().filter(|c| used.contains(&c.id)) else { continue };
             let secret = look.named("secret", c.text("key_secret"))?;
             made.from.extend(secret.iter().map(|s| s.id));
@@ -113,12 +100,12 @@ impl Gateways {
     }
 
     /// How the gateway signs people in, or why it cannot.
-    fn sign_in(&self, on: &On<'_, '_>, gateway: &Seen, domains: &[Domain], made: &mut Made) -> Result<Result<SignIn, String>, String> {
+    fn sign_in(&self, on: &On<'_, '_>, gateway: &Seen, domains: &Domains, made: &mut Made) -> Result<Result<SignIn, String>, String> {
         let host = gateway.text("sign_in_host");
         if !on.delivers(Delivers::SignIn) {
             return Ok(Err("its node does not sign people in".into()));
         }
-        let certificate = match covering(domains, host) {
+        let certificate = match domains.covering(host) {
             Ok(id) => id,
             Err(why) => return Ok(Err(why)),
         };
@@ -134,32 +121,12 @@ impl Gateways {
             made.again = true;
             return Ok(Err("the key it signs with is not here".into()));
         }
-        Ok(host.parse().map(|host| SignIn { gateway: gateway.id, host, certificate: Some(certificate), keys, by: SignInBy::Code }).map_err(|e| format!("{host}: {e}")))
+        Ok(host.parse().map(|host| SignIn { gateway: gateway.id, host, certificate: Some(certificate), keys, provider: None }).map_err(|e| format!("{host}: {e}")))
     }
-}
-
-/// A certificate's chain, each as DER. One that is not read is none, and nothing is served with it.
-fn chain(certificate: &Seen) -> Vec<Vec<u8>> {
-    from_pem(certificate.text("chain")).unwrap_or_default()
-}
-
-/// The certificate that a name is served with: that of the domain which covers it most closely among
-/// those that have one for it.
-fn covering(domains: &[Domain], host: &str) -> Result<Id, String> {
-    let under = |d: &&Domain| host.strip_suffix(d.of.text("domain")).is_some_and(|before| before.is_empty() || before.ends_with('.'));
-    let long = |d: &&Domain| d.of.text("domain").len();
-    let below = host.split_once('.').map(|(_, rest)| format!("*.{rest}"));
-    let named = |c: &&Seen| c.value("names").as_array().into_iter().flatten().filter_map(Json::as_str).any(|n| n == host || Some(n) == below.as_deref());
-    let certificate = |d: &&Domain| d.certificate.as_ref().filter(|c| !c.text("chain").is_empty()).filter(named).map(|c| c.id);
-    if let Some(id) = domains.iter().filter(under).filter(|d| certificate(d).is_some()).max_by_key(long).and_then(|d| certificate(&d)) {
-        return Ok(id);
-    }
-    let d = domains.iter().filter(under).max_by_key(long).ok_or("no declared domain covers it")?;
-    Err(format!("no certificate is issued for {} yet", d.of.text("domain")))
 }
 
 /// A route as its gateway serves it, or why it is not served.
-fn route(on: &On<'_, '_>, gateway: &Seen, r: &Seen, domains: &[Domain], members: &mut Option<Members>, made: &mut Made) -> Result<Result<Route, String>, String> {
+fn route(on: &On<'_, '_>, gateway: &Seen, r: &Seen, domains: &Domains, members: &mut Option<Members>, made: &mut Made) -> Result<Result<Route, String>, String> {
     let host = r.text("host");
     let who = match r.text("who") {
         // What nobody judges would let in more than it says.
@@ -180,7 +147,7 @@ fn route(on: &On<'_, '_>, gateway: &Seen, r: &Seen, domains: &[Domain], members:
     if !matches!(r.text("certificate"), "shared" | "cluster") {
         return Ok(Err("it has a certificate of its own, which this release does not obtain".into()));
     }
-    let certificate = match covering(domains, host) {
+    let certificate = match domains.covering(host) {
         Ok(id) => id,
         Err(why) => return Ok(Err(why)),
     };
@@ -209,7 +176,8 @@ fn signed_in(on: &On<'_, '_>, made: &mut Made) -> Result<(), String> {
         let times = time_ms(s.text("made")).zip(time_ms(s.text("ends")));
         match (persons.into_iter().next(), times, Secret::new(s.text("code").as_bytes().to_vec())) {
             (Some((person, name)), Some((admitted, ends_ms)), Some(code)) => {
-                made.items.push(Item::LiveSignIn(LiveSignIn { id: s.id, person, name, ends_ms, code, code_ends_ms: admitted + CODE_MS }));
+                let code = Some(Admitted { code, ends_ms: admitted + CODE_MS });
+                made.items.push(Item::LiveSignIn(LiveSignIn { id: s.id, person: Some(person), name, vouched: None, groups: Vec::new(), ends_ms, code }));
             }
             (_, _, _) => made.left_out.push(LeftOut { object: s.id, item: ItemId::LiveSignIn(s.id), why: "the sign-in has no person, no time or no code that can be sent".into() }),
         }

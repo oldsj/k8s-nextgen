@@ -17,6 +17,7 @@ pub(crate) enum Purpose {
     Secrets,
     SecretRequests,
     SecretMarks,
+    DnsRecords,
 }
 
 impl RootKey {
@@ -46,6 +47,7 @@ impl RootKey {
             Purpose::Secrets => b"nextgen secrets, AES-256-GCM, 1",
             Purpose::SecretRequests => b"nextgen secret requests, HMAC-SHA-384, 1",
             Purpose::SecretMarks => b"nextgen secret marks, HMAC-SHA-384, 1",
+            Purpose::DnsRecords => b"nextgen DNS records, HMAC-SHA-384, 1",
         };
         let mut out = [0; 48];
         hkdf::Salt::none(hkdf::HKDF_SHA384)
@@ -128,6 +130,21 @@ impl SealKey {
     /// The mark of a secret that a controller made (ADR 0029), over whose it is and what it has.
     pub fn mark(&self, content: &[u8]) -> [u8; 48] {
         crate::hmac_sha384(&self.marks, content)
+    }
+}
+
+/// By what the cluster knows a DNS record that it wrote (ADR 0025), also one that its store has
+/// forgotten: a store from a backup has the same key.
+pub struct RecordKey([u8; 48]);
+
+impl RecordKey {
+    pub fn new(root: &RootKey) -> Result<RecordKey, CryptoError> {
+        root.derive(&Purpose::DnsRecords).map(RecordKey)
+    }
+
+    /// Over the record's name and what it holds. It is published beside the record.
+    pub fn mark(&self, content: &[u8]) -> [u8; 48] {
+        crate::hmac_sha384(&self.0, content)
     }
 }
 

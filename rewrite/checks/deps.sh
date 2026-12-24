@@ -123,10 +123,11 @@ ONLY_NAMED_BY = {
     "rustls": "ng-crypto", "tokio-rustls": "ng-crypto", "rustls-webpki": "ng-crypto",
     "aws-lc-rs": "ng-crypto", "rcgen": "ng-crypto",
     "oci-client": "ng-fetch", "tar": "ng-fetch", "instant-acme": "ng-outside",
-    "hickory-proto": "ng-edge",
     "rquickjs": "ng-author", "swc_ts_fast_strip": "ng-author",
     "swc_common": "ng-author", "swc_ecma_parser": "ng-author", "close_fds": "ng-author",
 }
+# The node's resolver reads DNS messages, and ng-outside sends them to the servers of a domain.
+NAMED_BY_TWO = {"hickory-proto": {"ng-edge", "ng-outside"}}
 BANNED = {"ng-seglog": {"tokio", "openraft", "rusqlite"}}
 # What a program that runs as root never links: servers, databases, script engines, parsers of
 # what others wrote, and an async runtime (the agent is threads and `poll`).
@@ -162,6 +163,8 @@ for p in sorted(pkgs, key=lambda p: p["name"]):
         edge = f"{src} -> {dep} ({kind})"
         if dep in ONLY_NAMED_BY and src != ONLY_NAMED_BY[dep]:
             fails.append(f"{edge}: only {ONLY_NAMED_BY[dep]} may name {dep}")
+        elif src not in NAMED_BY_TWO.get(dep, {src}):
+            fails.append(f"{edge}: only {' and '.join(sorted(NAMED_BY_TWO[dep]))} may name {dep}")
         elif src == "ng-super" and dep != "rustix":
             fails.append(f"{edge}: ng-super may name rustix and nothing else")
         elif src == "ng-decide":

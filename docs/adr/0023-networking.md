@@ -193,7 +193,6 @@ Members are people who sign in through the gateway; who may use a route and wher
 One node's network is built: calls between instances on it, declared outbound with the resolver, the relay for `ipv4: true`, and the rules above. Ports are `tcp` only. Not built:
 
 - **The path between nodes:** the mesh, its peers and keys, addresses for nodes, the MTU measurement, relays, and backends on another node ([rewrite/PLAN.md](../../rewrite/PLAN.md), M3). No tunnel has crossed a real NAT, and no path with a small MTU, such as PPPoE, has been tried.
-- **The relay as a process of its own** (B10a): the gateway's process does its work until then.
 - **L7 for calls between workloads,** the per-tenant proxy, load balancing, drains, and per-workload credentials.
 - **Holding a first connection,** with scale to zero.
 - **`outbound: open`, IPv6 destinations, IPv4 aliases, NAT64, exits, attached networks and peering.**

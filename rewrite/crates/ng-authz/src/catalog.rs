@@ -199,6 +199,12 @@ impl<'a> Catalog<'a> {
         format!("{}[{pos}]{}", f.name, paths.first().map_or("", String::as_str))
     }
 
+    /// Whether no read gives a field, not to a reader of the root either: a sign-in's code, which lets
+    /// a browser in for whoever admits it (ADR 0025).
+    pub(crate) fn is_unread(&self, kind: &Row, field: &str) -> bool {
+        kind.tenant == self.root && kind.name == "sign_in" && field == "code"
+    }
+
     /// A row's field values in a definition: every field the definition has, a value the row
     /// lacks being what the field reads unset (a kind change that adds a field rewrites nothing).
     pub fn values(def: &KindDef, row: &Row) -> Vec<(FieldId, String, Value)> {
@@ -239,6 +245,7 @@ impl<'a> Catalog<'a> {
         let fields: Vec<Json> = def
             .fields
             .iter()
+            .filter(|f| !self.is_unread(&krow, &f.name))
             .map(|f| {
                 let stored = row.fields.get(&f.id);
                 let v = def.read(f, stored);

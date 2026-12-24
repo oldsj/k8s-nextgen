@@ -51,6 +51,5 @@ What crosses from an unprivileged program to the agent is a typed message on a l
 
 The programs exist and the gate checks what links into the root ones. Not built ([rewrite/PLAN.md](../../rewrite/PLAN.md)):
 
-- **The relay as a process of its own.** It runs in the gateway's process until B10a.
 - **A raise of an install to a newer bundle** by one command.
 - **The proxy for a tenant's calls,** and the managed node.

@@ -1,10 +1,10 @@
 //! The program `ng-agent`, a node's agent (ADR 0032): makes the node match its assignment set. It
 //! runs as root and has no async runtime: one thread owns the link, one the connection for contents,
-//! one the gateway, one the resolver, one the volumes, one worker each instance, and `poll` watches
-//! file descriptors. It opens the ports of the gateway and the resolver, hands them on, and reads
-//! nothing that comes in there. What the two programs themselves say it reads, as typed messages: the
-//! gateway's change what it reports, and the resolver's can have it open an address that a declared
-//! name came to (T13 in the plan).
+//! one each the gateway, the relay, the resolver and the volumes, one worker each instance, and `poll`
+//! watches file descriptors. It opens the ports of the gateway, the relay and the resolver, hands them
+//! on, and reads nothing that comes in there. What the programs themselves say it reads, as typed
+//! messages: the gateway's change what it reports, and the resolver's can have it open an address that
+//! a declared name came to (T13 in the plan).
 //!
 //! ```text
 //! ng-agent --state DIR --run DIR --programs DIR [--group NAME] [--join FILE]
@@ -34,6 +34,7 @@ mod images;
 mod link;
 mod node;
 mod reach;
+mod relay;
 mod resolver;
 mod secrets;
 mod volumes;
@@ -51,6 +52,7 @@ use node::{Node, Stores};
 use rustix::fs::{FlockOperation, flock};
 use rustix::io::Errno;
 use rustix::process::{DumpableBehavior, set_dumpable_behavior};
+use relay::Relayer;
 use resolver::Resolver;
 use secrets::Secrets;
 use std::collections::BTreeMap;
@@ -277,8 +279,8 @@ fn run() -> Result<ExitCode, String> {
     let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").map_err(|e| format!("the machine's boot: {e}"))?;
     let boot: Id = serde_json::from_value(boot.trim().replace('-', "").into()).map_err(|e| format!("the machine's boot: {e}"))?;
 
-    let (waker, edge_waker, names_waker) = (Waker::new()?, Waker::new()?, Waker::new()?);
-    let node = Arc::new(Node::new(dirs, only, identity.network(), waker.clone(), edge_waker.clone(), names_waker.clone()));
+    let (waker, edge_waker, relay_waker, names_waker) = (Waker::new()?, Waker::new()?, Waker::new()?, Waker::new()?);
+    let node = Arc::new(Node::new(dirs, only, identity.network(), waker.clone(), edge_waker.clone(), relay_waker.clone(), names_waker.clone()));
     let (found, holds) = found(&node)?;
     let stores = Arc::new(Stores {
         images: Arc::new(Images::new(&node.dirs).map_err(|e| format!("the images: {e}"))?),
@@ -298,7 +300,8 @@ fn run() -> Result<ExitCode, String> {
     for (instance, here) in found {
         workers.insert(instance, worker::start(instance, Arc::clone(&node), Arc::clone(&stores), here.found, here.aside)?);
     }
-    let edge = Edge::start(Arc::clone(&node), edge_waker)?;
+    let relay = Relayer::start(Arc::clone(&node), relay_waker)?;
+    let edge = Edge::start(Arc::clone(&node), edge_waker, relay)?;
     let resolver = Resolver::start(Arc::clone(&node), names_waker)?;
     let refusal = link::Link::new(identity, node, stores, edge, resolver, waker, identity::fresh()?, boot, workers).run()?;
     eprintln!("ng-agent: this machine is no node any more: {refusal:?}; nothing runs here");

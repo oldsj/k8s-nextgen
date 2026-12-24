@@ -28,7 +28,7 @@ use super::state::{Live, Page, Served, SignInHost, Site, Table, now_ms};
 use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Method, StatusCode, Uri};
 use ng_crypto::{hmac_sha384, hmac_sha384_holds, random, sha256};
-use ng_model::Id;
+use ng_model::{CODE_LEN, CODE_LETTERS, Id};
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -51,9 +51,6 @@ const TICKET_FOR: i64 = 60;
 const AGAIN: u32 = 5;
 /// The most bytes of the way back, so that its cookie fits in what browsers keep, 4096.
 const WAY_BACK: usize = 1500;
-
-/// No 0, O, 1, I or L to misread. 31 letters, 8 of them in a code: 39.6 bits.
-const LETTERS: &[u8; 31] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
 const OVER_AGAIN: &str = "open the page you wanted again to start over";
 
@@ -123,13 +120,13 @@ fn same(key: &[u8], a: &[u8], b: &[u8]) -> bool {
 
 /// The code of a browser's value under a key. Six bytes make a letter, so none is likelier than
 /// another by one in 2^43.
-fn code(key: &[u8], host: &str, value: &str) -> [u8; 8] {
+fn code(key: &[u8], host: &str, value: &str) -> [u8; CODE_LEN] {
     let mac = hmac_sha384(key, format!("nextgen sign-in v1 code\n{host}\n{value}").as_bytes());
     let (sixes, _) = mac.as_chunks::<6>();
-    let mut code = [0; 8];
+    let mut code = [0; CODE_LEN];
     for (letter, [a, b, c, d, e, f]) in code.iter_mut().zip(sixes) {
         let n = u64::from_be_bytes([0, 0, *a, *b, *c, *d, *e, *f]);
-        *letter = LETTERS[(n % LETTERS.len() as u64) as usize];
+        *letter = CODE_LETTERS[(n % CODE_LETTERS.len() as u64) as usize];
     }
     code
 }
@@ -445,7 +442,7 @@ mod tests {
     #[test]
     fn a_code_is_of_its_browser_key_and_host() {
         let c = code(&[1; 32], "in.test", "v");
-        assert!(c.iter().all(|l| LETTERS.contains(l)), "{c:?}");
+        assert!(c.iter().all(|l| CODE_LETTERS.contains(l)), "{c:?}");
         for other in [code(&[1; 32], "in.test", "w"), code(&[2; 32], "in.test", "v"), code(&[1; 32], "on.test", "v")] {
             assert_ne!(c, other);
         }

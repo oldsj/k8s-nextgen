@@ -2,7 +2,7 @@
 //! outcome are the control plane's own.
 
 use crate::Out;
-use ng_apitypes::{ChangeOp, Changed, Json, Kind, Object, RefState, RefTo, Rejection, State};
+use ng_apitypes::{ChangeOp, Changed, Json, Kind, Note, Object, RefState, RefTo, Rejection, State};
 use ng_author::printable;
 
 /// The kinds, for the values a person writes with a unit: the API gives bytes and milliseconds.
@@ -182,6 +182,17 @@ pub fn plan(out: &Out, units: &Units, tenant: &str, plan: &ng_apitypes::Plan) {
         out.line(printable(&line));
     }
     warnings(out, &plan.warnings);
+    notes(out, &plan.notes);
+}
+
+/// What a person needs to know of a write: a hosts line for each device, whom to trust there.
+pub fn notes(out: &Out, all: &[Note]) {
+    for n in all {
+        out.line(printable(&format!("note[{}] {}", n.code, n.object)));
+        for line in n.words.lines() {
+            out.line(format!("  {}", printable(line)));
+        }
+    }
 }
 
 pub fn object(out: &Out, units: &Units, o: &Object) {

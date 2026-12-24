@@ -700,6 +700,11 @@ pub struct SignInAdmitted {
     pub ends: i64,
     /// How many sign-ins the person has that have not ended, with this one.
     pub live: u32,
+    /// None: a plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<Index>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub replayed: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

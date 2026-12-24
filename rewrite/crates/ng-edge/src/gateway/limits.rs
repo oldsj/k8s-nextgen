@@ -1,9 +1,10 @@
 //! How much of the gateway there is, and how much of it one sender, one route or one flood of
 //! sign-ins may have.
 
+use crate::common::locked;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -21,16 +22,7 @@ pub const REQUESTS_ROUTE: usize = 1_000;
 pub const KEPT: usize = 1_000;
 pub const KEPT_EACH: usize = 64;
 /// Files the process must be allowed to hold open: all of the above, and some.
-pub const FILES: u64 = 28_000;
-
-/// Connections through the relay, two files each.
-pub const RELAYED: usize = 2_000;
-/// Those of one caller.
-pub const RELAYED_FROM: usize = 250;
-/// Those of the node itself, among them all that the gateways' routes ask for.
-pub const RELAYED_FROM_NODE: usize = 1_000;
-/// Those to one instance.
-pub const RELAYED_TO: usize = 500;
+pub const FILES: u64 = 24_000;
 
 /// New codes, from everyone: so many at once, then so many a second. There are 31^8, so in the
 /// five minutes one of them opens a sign-in, all of these together hit it once in 50 million.
@@ -47,11 +39,6 @@ pub fn sender(peer: IpAddr) -> IpAddr {
         IpAddr::V6(a) => IpAddr::V6(Ipv6Addr::from_bits(a.to_bits() & !u128::from(u64::MAX))),
         v4 => v4,
     }
-}
-
-/// A lock's content. A panic in a holder leaves a count or a list that is still one.
-pub fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 struct Sender {

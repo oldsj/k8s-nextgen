@@ -1,10 +1,11 @@
 //! What this process gives up before it takes a byte from anyone.
 //!
-//! The gateway faces the internet and holds certificate keys, and the resolver reads what any
-//! instance and any name server writes. So each holds nothing else (`ng-confine`): no privilege, and of
-//! the system's calls those a server on sockets it was given needs. It cannot open a file, start a
-//! program, take memory it could run, or make a socket but to the agent and to those it asks: the
-//! gateway an instance, the resolver a name server.
+//! The gateway faces the internet and holds certificate keys, the relay has the connections of every
+//! tenant on the node, and the resolver reads what any instance and any name server writes. So each
+//! holds nothing else (`ng-confine`): no privilege, and of the system's calls those a server on sockets
+//! it was given needs. It cannot open a file, start a program, take memory it could run, or make a
+//! socket but to the agent and to those it asks: the gateway an instance, the relay an application on
+//! IPv4, the resolver a name server.
 
 use ng_confine::{Calls, among, is};
 use rustix::process::{Resource, getrlimit, setrlimit};
@@ -12,8 +13,10 @@ use rustix::process::{Resource, getrlimit, setrlimit};
 /// Whom it asks, which is the sockets it may make beside those to the agent.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Asks {
-    /// Instances, over streams: IPv4 for a port that is relayed.
+    /// Instances, over streams, at their own addresses. A port on IPv4 alone is asked there too.
     Instances,
+    /// Applications that listen on IPv4 alone, over streams.
+    Applications,
     /// Name servers, over both families, with datagrams first.
     Servers,
 }
@@ -89,11 +92,16 @@ fn calls(asks: Asks) -> Calls {
         libc::SYS_sigaltstack,
     ];
     let socket = |family, kind| vec![is(0, family), among(1, 0xf, kind)];
-    let mut sockets = vec![socket(libc::AF_INET6, libc::SOCK_STREAM), socket(libc::AF_INET, libc::SOCK_STREAM), socket(libc::AF_UNIX, libc::SOCK_STREAM)];
-    if asks == Asks::Servers {
-        sockets.extend([socket(libc::AF_INET, libc::SOCK_DGRAM), socket(libc::AF_INET6, libc::SOCK_DGRAM)]);
-        // A datagram socket is given its port by this.
-        any.push(libc::SYS_bind);
+    let (four, six) = (libc::AF_INET, libc::AF_INET6);
+    let mut sockets = vec![socket(libc::AF_UNIX, libc::SOCK_STREAM)];
+    match asks {
+        Asks::Instances => sockets.push(socket(six, libc::SOCK_STREAM)),
+        Asks::Applications => sockets.push(socket(four, libc::SOCK_STREAM)),
+        Asks::Servers => {
+            sockets.extend([four, six].into_iter().flat_map(|f| [socket(f, libc::SOCK_STREAM), socket(f, libc::SOCK_DGRAM)]));
+            // A datagram socket is given its port by this.
+            any.push(libc::SYS_bind);
+        }
     }
     let no_running = || [vec![among(2, libc::PROT_EXEC, 0)]];
     Calls::any(&any)
@@ -120,6 +128,8 @@ mod tests {
         // Made before, as the agent makes the gateway's.
         let listener = TcpListener::bind("[::1]:0").expect("a listener");
         let at = listener.local_addr().expect("its address");
+        let on_ipv4 = TcpListener::bind("127.0.0.1:0").expect("a listener");
+        let at_ipv4 = on_ipv4.local_addr().expect("its address");
         let done = std::thread::spawn(move || {
             rustix::thread::set_no_new_privs(true).expect("no new privileges");
             apply_filter(&calls(Asks::Instances).program().expect("a filter")).expect("applied");
@@ -137,7 +147,17 @@ mod tests {
             gone("starts a program", std::process::Command::new("/bin/true").spawn().expect_err("started"));
             gone("sends datagrams", UdpSocket::bind("[::1]:0").expect_err("bound"));
             gone("listens", TcpListener::bind("[::1]:0").expect_err("bound"));
+            gone("asks an application itself", TcpStream::connect(at_ipv4).expect_err("connected"));
         });
         done.join().expect("the confined thread");
+
+        let relay = std::thread::spawn(move || {
+            rustix::thread::set_no_new_privs(true).expect("no new privileges");
+            apply_filter(&calls(Asks::Applications).program().expect("a filter")).expect("applied");
+            let _to = TcpStream::connect(at_ipv4).expect("connects");
+            let other = TcpStream::connect(at).expect_err("connected");
+            assert_eq!(other.kind(), ErrorKind::Unsupported, "asks an instance at its own address: {other}");
+        });
+        relay.join().expect("the relay's thread");
     }
 }

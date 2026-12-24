@@ -309,6 +309,15 @@ impl Sight {
         }
     }
 
+    /// Whether the actor may let a browser in, and end that again: a person by a token of their own
+    /// that holds on the root, a reader's too (ADR 0025). An agent lets in nobody as its person.
+    pub fn may_sign_in(&self, actor: &Actor) -> Result<(), Reply> {
+        if actor.agent().is_none() && self.reach.as_ref().is_some_and(|r| r.root) {
+            return Ok(());
+        }
+        Err(refusal(403, "A0101", "only a person signs in a browser, or ends that: by a token of their own, not an agent's, that holds on the root"))
+    }
+
     /// Whether the actor holds admin on the root through a root token.
     pub fn root_admin(&self, c: &Catalog<'_>) -> bool {
         self.reach.as_ref().is_some_and(|r| r.parts.iter().any(|p| p.top == c.root && matches_admin(p.role)))

@@ -209,7 +209,7 @@ jobs:
           workspaces: "rewrite -> ../../rewrite-target"
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: What the scripts need on the machine
-        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends busybox-static erofs-utils lvm2 nftables jq file autoconf automake libtool pkg-config
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends busybox-static bind9-dnsutils erofs-utils lvm2 nftables jq file autoconf automake libtool pkg-config
       - name: gVisor, the release PLAN.md pins
         env:
           x86_64: 8f8f9763dc3dc7df0962ad1cd694d06542154f9b56bfc5d385d94efb698a55e5bef9835841840f173725c3a8f029c33d786f6902225dbd05edeb5984fa2c2a55

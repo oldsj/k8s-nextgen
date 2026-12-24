@@ -139,7 +139,7 @@ pub(crate) async fn addresses(host: &str, port: u16) -> Result<Vec<SocketAddr>, 
 }
 
 /// To the first of these addresses that takes a connection.
-async fn connect(host: &str, to: &[SocketAddr]) -> Result<TcpStream, Failed> {
+pub(crate) async fn connect(host: &str, to: &[SocketAddr]) -> Result<TcpStream, Failed> {
     let mut why = String::new();
     for at in to {
         match timeout(CONNECT, TcpStream::connect(at)).await {

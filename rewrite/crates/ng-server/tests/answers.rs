@@ -188,8 +188,8 @@ fn every_answer_is_its_type() {
     assert!(!digest(path::STATUS) && digest("/v1/status?digest=1"));
     let controllers = ngd.get::<api::Controllers>(path::CONTROLLERS).controllers;
     let of = |built| controllers.iter().filter(|c| c.built == built).map(|c| c.name.as_str()).collect::<Vec<_>>();
-    assert_eq!(of(true), ["certificates", "secrets", "sessions", "instances", "diagnoses", "sign-in", "outcomes"]);
-    assert!(of(false).contains(&"records"), "{controllers:?}");
+    assert_eq!(of(true), ["certificates", "records", "secrets", "sessions", "instances", "diagnoses", "sign-in", "outcomes"]);
+    assert!(of(false).contains(&"retirement"), "{controllers:?}");
 
     // The workload is of the newest revision, and the first was replaced before it ran.
     let outcomes = |of: &api::Applied| ngd.get::<api::Outcomes>(&format!("/v1/outcomes?changeset={}&wait_ms=200", of.changeset.expect("a changeset"))).outcomes;

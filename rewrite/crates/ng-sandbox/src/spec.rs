@@ -30,27 +30,30 @@ pub(crate) fn spec(e: &Execution, at: &Place) -> Value {
         json!({"destination": "/sys", "type": "sysfs", "source": "sysfs", "options": ["nosuid", "noexec", "nodev", "ro"]}),
     ];
     let mut annotations = Map::new();
-    let mut to_read = |n: &str, from: &Path, to: &str| {
-        // Through the gofer, so that gVisor's kernel opens no file but a volume's (rule 2): the
-        // filter it runs under depends on it.
+    // Every file of the node's through the gofer, a volume's too, so that gVisor's kernel can open none
+    // itself: the filter it runs under depends on it (rule 2). `runsc` finds a mount by its source, and
+    // refuses two names for one.
+    let mut bind = |name: &str, from: &Path, to: &str, how: &str| {
         for (key, value) in [("source", json!(from)), ("type", json!("bind")), ("share", json!("shared")), ("directfs", json!("off"))] {
-            annotations.insert(format!("dev.gvisor.spec.mount.{n}.{key}"), value);
+            annotations.insert(format!("dev.gvisor.spec.mount.{name}.{key}"), value);
         }
-        json!({"destination": to, "type": "bind", "source": from, "options": ["bind", "ro", "nosuid", "nodev"]})
+        json!({"destination": to, "type": "bind", "source": from, "options": ["bind", how, "nosuid", "nodev"]})
     };
     // Before what is declared, which may be put over them.
-    mounts.push(to_read("hosts", &at.hosts(), "/etc/hosts"));
-    mounts.push(to_read("resolver", &at.resolver(), "/etc/resolv.conf"));
-    mounts.push(to_read("hostname", &at.hostname(), "/etc/hostname"));
+    mounts.push(bind("hosts", &at.hosts(), "/etc/hosts", "ro"));
+    mounts.push(bind("resolver", &at.resolver(), "/etc/resolv.conf", "ro"));
+    mounts.push(bind("hostname", &at.hostname(), "/etc/hostname", "ro"));
     for (n, m) in e.mounts.iter().enumerate() {
         mounts.push(match m {
             Mount::Volume { from, to, read_only } => {
-                let how = if *read_only { "ro" } else { "rw" };
-                json!({"destination": to, "type": "bind", "source": from, "options": ["bind", how, "nosuid", "nodev"],
-                       "uidMappings": mapped, "gidMappings": mapped})
+                let first = e.mounts.iter().position(|o| matches!(o, Mount::Volume { from: other, .. } if other == from)).unwrap_or(n);
+                let mut mount = bind(&format!("m{first}"), from, to, if *read_only { "ro" } else { "rw" });
+                mount["uidMappings"] = mapped.clone();
+                mount["gidMappings"] = mapped.clone();
+                mount
             }
-            Mount::File { to, .. } => to_read(&format!("m{n}"), &at.file(n), to),
-            Mount::Secrets(_) => to_read(&format!("m{n}"), &at.secrets(), m.to()),
+            Mount::File { to, .. } => bind(&format!("m{n}"), &at.file(n), to, "ro"),
+            Mount::Secrets(_) => bind(&format!("m{n}"), &at.secrets(), m.to(), "ro"),
             Mount::Memory { to, most, owner, mode } => {
                 let options = [format!("mode={mode:04o}"), format!("size={most}"), format!("uid={}", owner.uid.get()), format!("gid={}", owner.gid.get())];
                 let options: Vec<&str> = ["nosuid", "nodev"].into_iter().chain(options.iter().map(String::as_str)).collect();

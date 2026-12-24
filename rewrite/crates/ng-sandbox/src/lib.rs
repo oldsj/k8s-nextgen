@@ -207,8 +207,8 @@ pub struct Cpu {
 /// What is put into an instance over its image. `to` is a path inside it.
 #[derive(Clone, Debug)]
 pub enum Mount {
-    /// A volume `ng-volume` has mounted. The only one gVisor's kernel opens itself, with the
-    /// range's users mapped, so the numbers on the disk are the image's own.
+    /// A volume `ng-volume` has mounted, with the range's users mapped, so the numbers on the disk
+    /// are the image's own.
     Volume { from: PathBuf, to: String, read_only: bool },
     /// A declared file: the execution gets a copy of `from`. No one inside can write it. One whose
     /// owner is past the range belongs to root inside, and what its owner might do, everyone may: it

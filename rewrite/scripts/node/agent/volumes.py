@@ -1,8 +1,9 @@
 """A node's volumes. `volumes.sh` says what of."""
-import atexit, hashlib, json, os, re, secrets, shutil, socket, struct, subprocess, sys, threading, time
+import atexit, hashlib, json, os, re, secrets, shutil, socket, stat, struct, subprocess, sys, threading, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from node import *
+from filter import opens
 
 RUNSC = os.environ.get("RUNSC", "/usr/local/bin/runsc")
 CACHE = os.environ.get("CACHE")
@@ -164,6 +165,25 @@ class Load(threading.Thread):
         self.join()
 
 
+# Writes a file and syncs it, one opened to sync each write, one through memory, and one with no sync.
+SYNCS = r"""
+use strict; use Fcntl; use IO::Handle;
+my $mark = shift;
+my ($read, $mmap, $msync) = `uname -m` =~ /aarch64/ ? (63, 222, 227) : (0, 9, 26);
+sub made { sysopen(my $f, "/data/$_[0]", O_RDWR | O_CREAT | ($_[1] // 0)) or die "$_[0]: $!"; $f }
+sub put { my ($f, $text) = @_; syswrite($f, $text) == length $text or die "write: $!" }
+my $f = made("fsync"); put($f, "fsync $mark"); $f->sync or die "fsync: $!";
+my $d = made("dsync", 0x1000); put($d, "dsync $mark");
+my $m = made("mapped"); truncate($m, 4096) or die "truncate: $!";
+my $at = syscall($mmap, 0, 4096, 3, 1, fileno($m), 0); $at != -1 or die "mmap: $!";
+pipe(my $out, my $in) or die; put($in, "mapped $mark");
+syscall($read, fileno($out), $at, 4096) > 0 or die "into the memory: $!";
+syscall($msync, $at, 4096, 4) == 0 or die "msync: $!";
+my $u = made("unsynced"); put($u, "unsynced $mark");
+$| = 1; print "written\n"; sleep 1000000;
+"""
+
+
 class Case:
     def __init__(self, programs, mode):
         self.ok = Checks("VOLUMES")
@@ -319,6 +339,54 @@ class Case:
         self.as_asked("kept", "Made")
         ok.is_so("its workload is deleted, and it stays, with no mount", self.of("kept") == ["here"] and not [l for l in open("/proc/self/mounts") if RUN + "/volumes" in l], self.of("kept"))
 
+    # ---- How the sandbox reaches it. ----
+
+    def kernel(self, execution):
+        """The process that is gVisor's kernel."""
+        return next(p for p in self.node.processes(execution) if "boot" in read(f"/proc/{p}/cmdline").split("\0") and read(f"/proc/{p}/comm").strip() != "ng-super")
+
+    def by_the_gofer(self):
+        """gVisor's kernel opens nothing of a volume itself (ADR 0013), and what is synced is on the disk."""
+        ok = self.ok
+        print("   how the sandbox reaches it")
+        self.volume("reached")
+        # At two paths: `runsc` takes one annotation for a source, and refuses two.
+        both = [{"volume": identity("volume reached"), "path": p} for p in ("/data", "/more")]
+        idle = self.start("reaches", "reached", "exec sleep 1000000", mounts=both)
+        kernel, disk = self.kernel(idle), f"/dev/{self.group_name}/ngv-{identity('volume reached')}"
+        device = os.stat(disk).st_rdev
+
+        def held():
+            """What it holds of the volume, by its kind and name. An `O_PATH` descriptor counts too."""
+            found = []
+            for n in os.listdir(f"/proc/{kernel}/fd"):
+                of = os.stat(f"/proc/{kernel}/fd/{n}")
+                if of.st_dev == device:
+                    found.append(("folder" if stat.S_ISDIR(of.st_mode) else "file", os.path.basename(os.readlink(f"/proc/{kernel}/fd/{n}"))))
+            return found
+
+        users = {int(u) for l in read(f"/proc/{kernel}/status").splitlines() if l.startswith("Uid") for u in l.split()[1:]}
+        ok.is_so("gVisor's kernel runs as a user of the instance's own range", all(FIRST_USER <= u < FIRST_USER + 1000 * RANGE for u in users), users)
+        ok.equal("calls by which it could open, list, make or remove a file", opens(kernel), [])
+        ok.equal("descriptors of the volume it holds, of which the application has opened nothing", held(), [])
+        # The gofer hands over a file that the application opens, and the folder that is the mount itself.
+        script = "ls /data; mkdir /data/d; ls /data/d; exec 3>/data/d/open; echo x >&3; exec sleep 1000000"
+        subprocess.run([RUNSC, "--root", f"{PRIVATE}/x/{idle}", "exec", "--detach", idle, "/bin/sh", "-c", script],
+                       check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        self.node.until("the file is not opened", lambda: ("file", "open") in held(), 10)
+        ok.is_so("once it has listed two folders and opened a file: the file, and at most the mount's own folder", {("file", "open")} <= set(held()) <= {("file", "open"), ("folder", "data")}, held())
+        ok.equal("calls that are allowed now", opens(kernel), [])
+        self.gone("reaches")
+        # What was synced each way is on the volume's own device, and what was not is not there yet.
+        mark = secrets.token_hex(16)
+        self.put("syncs", "reached", ["perl", "-e", SYNCS, mark], image=POSTGRES)
+        self.node.set()
+        self.runs("syncs", 600)
+        self.says("syncs", "written", 60)
+        there = subprocess.run(["dd", f"if={disk}", "bs=4M", "iflag=direct", "status=none"], check=True, capture_output=True, timeout=60).stdout
+        ok.equal("on the disk", [w for w in ("fsync", "dsync", "mapped", "unsynced") if f"{w} {mark}".encode() in there], ["fsync", "dsync", "mapped"])
+        self.gone("syncs")
+
     # ---- Postgres. ----
 
     def database(self, **more):
@@ -368,8 +436,7 @@ class Case:
             """The sandbox's kernel, or all there is of the instance."""
             e, ended = self.runs("db", 180), len(node.ends_of("db"))
             if boot:
-                kernel, = [p for p in node.processes(e) if "boot" in read(f"/proc/{p}/cmdline").split("\0") and read(f"/proc/{p}/comm").strip() != "ng-super"][:1]
-                os.kill(kernel, signal.SIGKILL)
+                os.kill(self.kernel(e), signal.SIGKILL)
             else:
                 with open(f"{SLICE}/i-{e}/cgroup.kill", "w") as f:
                     f.write("1")
@@ -758,6 +825,7 @@ while True:
             self.as_asked("aside", "Aside")
             self.cut(first=0, times=1)
         self.made_once()
+        self.by_the_gofer()
         self.postgres()
         self.kills()
         self.one_writer()

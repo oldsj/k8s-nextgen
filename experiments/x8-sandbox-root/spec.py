@@ -43,9 +43,9 @@ for n, v in enumerate(vols):
     if "idmap" in how:  # runsc makes the id-mapped mount itself
         m["uidMappings"] = m["gidMappings"] = mapped
     mounts.append(m)
-    # A volume is read and written by gVisor's kernel itself (directfs, gVisor's default), for its
-    # speed. Any other mount goes through the gofer, so with no volume the kernel opens no file.
-    if opts.get("directfs", "on" if "idmap" in how else "off") == "off":
+    # Through the gofer, so that gVisor's kernel opens no file itself. A volume was the exception until
+    # 23 December 2026, for its speed (ADR 0013).
+    if opts.get("directfs", "off") == "off":
         for k, x in (("source", src), ("type", "bind"), ("share", "shared"), ("directfs", "off")):
             annotations[f"dev.gvisor.spec.mount.m{n}.{k}"] = x
 

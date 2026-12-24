@@ -1,0 +1,24 @@
+{
+  "case": "volume-replace-of-the-one-before-refused",
+  "invariant": "A change that gives up the data of a volume, made from one that has since been deleted and declared again under its name, is refused P0529 and does not touch the new one.",
+  "follows": "ADR 0027: a change may name the object it was made from, by identity and revision, and is refused when that is not what is there",
+  "known_failure": "the first build does not know `made_from`, and has a request of its own to replace a volume",
+  "tags": ["adr", "core"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "save": "old", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "64Mi"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "delete", "kind": "volume", "name": "data"}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "new", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "64Mi"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "64Mi", "replacements": 1}, "made_from": {"id": "$old.objects.0.id", "rev": "$old.objects.0.rev"}}]}}},
+  "expect": {
+    "outcome": "refused",
+    "status": 409,
+    "codes": ["P0529"],
+    "objects": [{"tenant": "{t:a}", "kind": "volume", "name": "data", "id": "$new.objects.0.id", "fields": {"replacements": 0}}],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}]
+  }
+}

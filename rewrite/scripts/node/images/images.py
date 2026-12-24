@@ -357,9 +357,9 @@ def unlisted(reg):
             conn.close()
     threading.Thread(target=hear, daemon=True).start()
 
-    def ask(where, mode="pull", **how):
+    def ask(where, mode="pull", homes=(), **how):
         came.clear()
-        answer = step(mode, folder("unlisted"), order(f"{where}@sha256:{digest}", **how), **HOW)
+        answer = step(mode, folder("unlisted"), order(f"{where}@sha256:{digest}", **how), homes=homes, **HOW)
         time.sleep(0.1)
         return answer
     sentence = "this name has no public address, and the root lists no registry of this name"
@@ -369,6 +369,12 @@ def unlisted(reg):
             answer = ask(f"{host}:{count}/private/x", private=False, **how)
             want = {"Failed": {"reason": "ImageUnreachable", "detail": f"{host}: {sentence}"}}
             check(answer == want and not came, f"{host} {' '.join(how)}: the one sentence, and no connection", f"{answer} {came}")
+    home = {"Failed": {"reason": "ImageUnreachable", "detail": f"home.test: {sentence}"}}
+    for mode in "pull", "show":
+        answer = ask(f"home.test:{count}/private/x", mode=mode, homes=["2001:db8:77::"], private=False)
+        check(answer == home and not came, f"{mode}: a public IPv6 address of the home's own network: the one sentence, and no connection", f"{answer} {came}")
+    answer = ask(f"home.test:{count}/private/x", homes=["2001:db8:78::"], private=False)
+    check(answer != home and came, "one of another's network: the listener counts", f"{answer} {came}")
     answer = ask(f"registry.test:{count}/private/x")
     check(reason(answer) == "ImageUnreachable" and sentence not in str(answer) and came, "one that is listed: the listener counts, and what is wrong is said", f"{answer} {came}")
     answer = ask(f"loop.test:{count}/private/x")

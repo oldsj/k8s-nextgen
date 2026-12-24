@@ -19,7 +19,7 @@ next-release = ["ng-member/next-release"]
 [dependencies]
 ng-model.workspace = true
 ng-storeapi.workspace = true
-ng-member.workspace = true
+ng-member = { workspace = true, features = ["pauses"] }
 tokio.workspace = true
 axum.workspace = true
 serde.workspace = true

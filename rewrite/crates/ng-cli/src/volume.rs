@@ -79,6 +79,7 @@ pub fn replace(args: &Args, out: &mut Out) -> Result<u8, Fail> {
         kind: "volume".to_owned(),
         name: name.to_owned(),
         fields,
+        made_from: Some((&now.value).into()),
     };
     let next = printable(&format!(
         "nextgen get volume {name} --tenant {tenant} --field replacements prints {raised} if it was written"

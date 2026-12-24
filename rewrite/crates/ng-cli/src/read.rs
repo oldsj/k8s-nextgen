@@ -114,19 +114,19 @@ pub fn history(args: &Args, out: &mut Out) -> Result<u8, Fail> {
             o.writer,
             show::state(o.state)
         )));
-        let old = |name: &str| {
-            before
-                .and_then(|b| b.fields.iter().find(|f| f.name == name))
-                .map(|f| &f.value)
-        };
-        for f in o.fields.iter().filter(|f| old(&f.name) != Some(&f.value)) {
+        let old = |name: &str| before.and_then(|b| b.fields.iter().find(|f| f.name == name));
+        for f in o
+            .fields
+            .iter()
+            .filter(|f| old(&f.name).map(|f| &f.value) != Some(&f.value))
+        {
             let was = old(&f.name)
-                .map(|v| format!("{} -> ", units.value(&o.kind, &f.name, v)))
+                .map(|v| format!("{} -> ", units.of(&o.kind, v)))
                 .unwrap_or_default();
             out.line(format!(
                 "    {}: {was}{}",
                 printable(&f.name),
-                units.value(&o.kind, &f.name, &f.value)
+                units.of(&o.kind, f)
             ));
         }
         let gone = before
@@ -137,7 +137,7 @@ pub fn history(args: &Args, out: &mut Out) -> Result<u8, Fail> {
             out.line(format!(
                 "    {}: {} -> no value",
                 printable(&f.name),
-                units.value(&o.kind, &f.name, &f.value)
+                units.of(&o.kind, f)
             ));
         }
         before = Some(o);

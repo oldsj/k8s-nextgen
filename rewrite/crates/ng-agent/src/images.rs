@@ -22,7 +22,7 @@
 use crate::confined::{Confined, fetcher, folder, remove};
 use crate::identity::sha256;
 use crate::wake::Waker;
-use ng_model::Hash;
+use ng_model::{Hash, Home, Zone, zone};
 use ng_nodeproto::frame::{Decoder, MAX_FRAME, decode, encode};
 use ng_nodeproto::local::{Built, FromFetch, Login, ToFetch};
 use ng_nodeproto::v1::{Arch, At, Fault, Image, Reason, RegistryLogin, Room};
@@ -33,6 +33,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
+use std::net::Ipv6Addr;
 use std::num::NonZeroU32;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, fchown};
 use std::path::{Path, PathBuf};
@@ -428,9 +429,12 @@ impl Images {
             stays: false,
         };
         let order = encode(order).map_err(|e| failed("the order to ng-fetch", &e))?;
+        // Each time, since a provider gives a home another network when it likes.
+        let homes = if how.network { homes().map_err(|e| failed("this machine's own addresses", &e))? } else { Vec::new() };
+        let words: Vec<&str> = [step].into_iter().chain(homes.iter().map(String::as_str)).collect();
         let run = || {
             let mut child =
-                how.command(&self.dirs.programs, "ng-fetch", &[step])?.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+                how.command(&self.dirs.programs, "ng-fetch", &words)?.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
             let answer = talk(&mut child, &order, &self.folder);
             let events = fs::read_to_string(group::path(&group).join("memory.events")).unwrap_or_default();
             group::end(&group)?;
@@ -542,6 +546,25 @@ impl Images {
     }
 }
 
+/// The networks that this machine has a public IPv6 address in, each by its first address. A tenant
+/// must not learn of what is there by an image's name, no more than of a private address.
+fn homes() -> std::io::Result<Vec<String>> {
+    match fs::read_to_string("/proc/net/if_inet6") {
+        // A kernel started without IPv6.
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        all => homes_in(&all?),
+    }
+}
+
+fn homes_in(all: &str) -> std::io::Result<Vec<String>> {
+    let address = |line: &str| line.split_whitespace().next().and_then(|a| u128::from_str_radix(a, 16).ok()).map(Ipv6Addr::from_bits);
+    let all: Option<Vec<Ipv6Addr>> = all.lines().map(address).collect();
+    let all = all.ok_or_else(|| std::io::Error::other("/proc/net/if_inet6 has a line that is no address"))?;
+    let public = all.into_iter().filter(|a| zone((*a).into()) == Some(Zone::Public));
+    let homes: BTreeSet<Home> = public.map(Home::around).collect();
+    Ok(homes.into_iter().map(|home| home.first().to_string()).collect())
+}
+
 /// Opens a file that a fetcher left, if it is one, of no more than so many bytes and the fetcher's own.
 fn theirs(path: &Path, user: u32, most: u64) -> std::io::Result<File> {
     let f = File::from(openat(CWD, path, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())?);
@@ -584,5 +607,22 @@ fn talk(child: &mut std::process::Child, order: &[u8], disk: &Path) -> Result<Fr
         if let Some(payload) = decoder.filled(n).map_err(|e| e.to_string())? {
             return decode(&payload).map_err(|e| e.to_string());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::homes_in;
+
+    #[test]
+    fn the_networks_of_the_machines_public_addresses() {
+        let all = "00000000000000000000000000000001 01 80 10 80       lo\n\
+                   20010db8000122030000000000000007 02 40 00 00     eth0\n\
+                   20010db800012203fedcba9876543210 02 40 00 01     eth0\n\
+                   20010db800022203fedcba9876543210 03 80 00 80      wg0\n\
+                   fd000000000000000000000000000001 02 40 00 80     eth0\n\
+                   fe800000000000005054fffe00000001 02 40 20 80     eth0\n";
+        assert_eq!(homes_in(all).expect("read"), ["2001:db8:1:2200::", "2001:db8:2:2200::"]);
+        assert!(homes_in("what is this\n").is_err());
     }
 }

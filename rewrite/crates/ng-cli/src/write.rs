@@ -131,6 +131,7 @@ pub fn delete(args: &Args, out: &mut Out) -> Result<u8, Fail> {
     let gone = Change::Delete {
         kind: kind.to_owned(),
         name: name.to_owned(),
+        made_from: None,
     };
     one(args, gone, out)
 }

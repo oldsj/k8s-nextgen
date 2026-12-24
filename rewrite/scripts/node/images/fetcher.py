@@ -32,8 +32,8 @@ def folder(name):
     return path
 
 
-def step(mode, path, what, certificates=None, hosts=None, memory="1G", tools=os.environ["TOOLS"]):
-    """One run of `ng-fetch pull` or `build`. Gives its answer, or {"none": how it ended}."""
+def step(mode, path, what, certificates=None, hosts=None, memory="1G", tools=os.environ["TOOLS"], homes=()):
+    """One run of `ng-fetch pull` or `build`; `homes` are the networks that the machine stands in. Gives its answer, or {"none": how it ended}."""
     body = json.dumps(what, separators=(",", ":"), ensure_ascii=False).encode()
     run = ["systemd-run", "--quiet", "--pipe", "--wait", "--collect", f"--working-directory={path}"]
     for p in [
@@ -48,7 +48,7 @@ def step(mode, path, what, certificates=None, hosts=None, memory="1G", tools=os.
         run += ["-E", f"SSL_CERT_FILE={certificates}"]
     if hosts:
         run += ["-p", f"BindReadOnlyPaths={hosts}:/etc/hosts"]
-    done = subprocess.run(run + [os.environ["NG_FETCH"], mode], input=struct.pack(">I", len(body)) + body, capture_output=True)
+    done = subprocess.run(run + [os.environ["NG_FETCH"], mode, *homes], input=struct.pack(">I", len(body)) + body, capture_output=True)
     out = done.stdout
     if done.returncode != 0 or len(out) < 4 or struct.unpack(">I", out[:4])[0] != len(out) - 4:
         return {"none": f"exit {done.returncode}, {len(out)} bytes, {done.stderr.decode(errors='replace')[-300:]}"}

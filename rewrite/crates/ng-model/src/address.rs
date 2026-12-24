@@ -5,7 +5,7 @@
 //! Never this machine itself, nor a link-local address, where clouds keep a machine's own secrets.
 //! An IPv6 address that a translator or a tunnel reads an IPv4 address from is judged by that one.
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// What may be connected to. `Private` is the lower.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -22,6 +22,36 @@ const PLATFORM: Ipv4Addr = Ipv4Addr::new(168, 63, 129, 16);
 fn nobody(ip: Ipv4Addr) -> bool {
     let [a, ..] = ip.octets();
     a == 0 || a >= 224
+}
+
+/// The network that a machine of ours stands in, by one of its own IPv6 addresses. Its machines have
+/// addresses that are public by their numbers, and [`zone`] cannot know them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Home(Ipv6Addr);
+
+/// How much of an address is its network's: what a provider gives a home, most often. Where it gives
+/// less, some of its other customers are taken for the home's.
+const HOME: u32 = 56;
+
+impl Home {
+    pub fn around(address: Ipv6Addr) -> Home {
+        Home(Ipv6Addr::from_bits(address.to_bits() & !(u128::MAX >> HOME)))
+    }
+
+    /// Its first address, which is how it is handed on.
+    pub fn first(self) -> Ipv6Addr {
+        self.0
+    }
+
+    fn has(self, ip: IpAddr) -> bool {
+        matches!(ip, IpAddr::V6(ip) if Home::around(ip) == self)
+    }
+}
+
+/// [`zone`] for a machine in these networks: what is in one of them is private.
+pub fn zone_from(homes: &[Home], ip: IpAddr) -> Option<Zone> {
+    let theirs = homes.iter().any(|home| home.has(ip));
+    zone(ip).map(|zone| if theirs { Zone::Private } else { zone })
 }
 
 /// None: nothing of ours connects there.
@@ -128,6 +158,21 @@ mod tests {
             ("192.0.1.0", Zone::Public),
         ] {
             assert_eq!(zone(ip.parse().unwrap()), Some(want), "{ip}");
+        }
+    }
+
+    #[test]
+    fn a_home_has_public_addresses_of_its_own() {
+        let homes = [Home::around("2001:db8:1:2203::7".parse().unwrap())];
+        for (ip, want) in [
+            ("2001:db8:1:2203::1", Some(Zone::Private)),
+            ("2001:db8:1:22ff::1", Some(Zone::Private)),
+            ("2001:db8:1:2300::1", Some(Zone::Public)),
+            ("2001:db8:2:2203::1", Some(Zone::Public)),
+            ("8.8.8.8", Some(Zone::Public)),
+            ("fe80::1", None),
+        ] {
+            assert_eq!(zone_from(&homes, ip.parse().unwrap()), want, "{ip}");
         }
     }
 

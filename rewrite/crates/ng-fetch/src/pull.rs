@@ -14,7 +14,7 @@ use crate::limits;
 use crate::manifest::{self, Blob};
 use crate::reach::{self, Reach};
 use ng_crypto::Sha256;
-use ng_model::Hash;
+use ng_model::{Hash, Home};
 use ng_nodeproto::local::{Login, ToFetch};
 use ng_nodeproto::v1::{At, Fault, Image, ImageForm, Reason};
 use oci_client::client::{ClientConfig, ClientProtocol};
@@ -48,7 +48,7 @@ fn keep(document: &[u8]) -> Result<(), Fault> {
 
 /// `ng-fetch show`: one request, for the document that the image is named by. What it is refused
 /// with is what `pull` is, word for word, since that begins with the same request.
-pub fn show(order: &ToFetch) -> Result<(), Fault> {
+pub fn show(order: &ToFetch, homes: &[Home]) -> Result<(), Fault> {
     let Image::Oci {
         at: At::Digest(hash),
         ..
@@ -57,13 +57,13 @@ pub fn show(order: &ToFetch) -> Result<(), Fault> {
         return Err(Fault::internal("an image is shown by its digest"));
     };
     let runtime = runtime()?;
-    let registry = runtime.block_on(Registry::new(order))?;
+    let registry = runtime.block_on(Registry::new(order, homes))?;
     keep(&runtime.block_on(registry.document(Some(*hash)))?)
 }
 
-pub fn pull(order: &ToFetch) -> Result<Hash, Fault> {
+pub fn pull(order: &ToFetch, homes: &[Home]) -> Result<Hash, Fault> {
     let runtime = runtime()?;
-    let registry = Arc::new(runtime.block_on(Registry::new(order))?);
+    let registry = Arc::new(runtime.block_on(Registry::new(order, homes))?);
     let top = match &order.image {
         Image::Oci {
             at: At::Digest(hash),
@@ -163,7 +163,7 @@ struct Registry {
 type Refused = Arc<Mutex<Option<Fault>>>;
 
 impl Registry {
-    async fn new(order: &ToFetch) -> Result<Registry, Fault> {
+    async fn new(order: &ToFetch, homes: &[Home]) -> Result<Registry, Fault> {
         let Image::Oci { repository, at } = &order.image;
         let named = match at {
             At::Tag(tag) => format!("{repository}:{tag}"),
@@ -194,7 +194,7 @@ impl Registry {
                 RegistryAuth::Basic(user.clone(), password.to_owned())
             }
         };
-        let reach = Reach::new(order.private);
+        let reach = Reach::new(order.private, homes);
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .dns_resolver(Arc::new(reach.clone()))

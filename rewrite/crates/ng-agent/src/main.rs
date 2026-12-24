@@ -112,7 +112,7 @@ fn make_group(mut args: Vec<OsString>) -> Result<String, String> {
     let Some(size) = on.to_str().and_then(|on| on.strip_prefix("file:")) else {
         return if only_look { ng_volume::try_group(&name, &on, whole) } else { ng_volume::make_group(&name, &on, whole, &state) };
     };
-    let bytes = bytes(size).ok_or_else(|| format!("{size:?} is no size: a number with MiB, GiB or TiB\n{USAGE}"))?;
+    let bytes = bytes(size).ok_or_else(|| format!("{size:?} is no size: a number with Mi, Gi or Ti, such as 8Gi\n{USAGE}"))?;
     let file = ng_volume::file(&state);
     let not = |e: &dyn std::fmt::Display| format!("{}: {e}", file.display());
     if !file.exists() {
@@ -132,7 +132,9 @@ fn make_group(mut args: Vec<OsString>) -> Result<String, String> {
 }
 
 fn bytes(size: &str) -> Option<u64> {
-    let units = [("MiB", 20), ("GiB", 30), ("TiB", 40)];
+    // As a declaration has them, or with the `B`.
+    let units = [("Mi", 20), ("Gi", 30), ("Ti", 40)];
+    let size = size.strip_suffix('B').unwrap_or(size);
     let (number, shift) = units.iter().find_map(|(unit, shift)| Some((size.strip_suffix(unit)?, shift)))?;
     number.trim().parse::<u64>().ok()?.checked_mul(1 << shift)
 }

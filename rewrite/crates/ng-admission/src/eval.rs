@@ -47,6 +47,29 @@ pub(crate) struct Change {
     pub name: String,
     #[serde(default)]
     pub fields: Option<Map<String, Json>>,
+    #[serde(default)]
+    pub made_from: Option<MadeFrom>,
+}
+
+/// The object as whoever made the change had read it, in the forms that a read gives.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MadeFrom {
+    id: String,
+    rev: String,
+}
+
+impl MadeFrom {
+    /// What became of the object since. None: it is as it was read.
+    fn since(&self, cur: Option<&Row>) -> Option<String> {
+        let now = match cur {
+            None => return Some("it is gone".into()),
+            Some(cur) if id_text(cur.id) != self.id => "another object has its name now".into(),
+            Some(cur) if rev_text(cur.rev) != self.rev => format!("it is at {} now", rev_text(cur.rev)),
+            Some(_) => return None,
+        };
+        Some(format!("{now}. See what is there, and make the change again from that"))
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -399,6 +422,14 @@ pub(crate) fn evaluate(
                 cx.reject("P0401", kind, name, None, format!("its writer is {w}"));
                 continue;
             }
+        }
+        // One person's change does not undo another's that they never saw.
+        if let Some(from) = &ch.made_from
+            && let Some(now) = from.since(cur.as_ref())
+        {
+            let next = if cur.is_some() { format!("\nnext: nextgen get {kind} {name} --tenant {}", c.tenant_path(tenant)?) } else { String::new() };
+            cx.reject("P0529", kind, name, None, format!("the change was made from its revision {}, and {now}{next}", from.rev));
+            continue;
         }
         match ch.op.as_str() {
             "delete" => {

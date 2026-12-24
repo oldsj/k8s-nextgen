@@ -24,7 +24,7 @@ pub struct Trusted {
 }
 
 /// How a person gets a file of their own from the one that an install left, to type as it is.
-pub const COPY: &str = "mkdir -p ~/.config/nextgen && sudo install -m 600 -o $(id -u) /etc/nextgen/credential ~/.config/nextgen/credential";
+pub const COPY: &str = r#"mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/nextgen" && sudo install -m 600 -o "$(id -u)" /etc/nextgen/credential "${XDG_CONFIG_HOME:-$HOME/.config}/nextgen/credential""#;
 
 /// The file this command reads: the one that is named, else the person's own, else the one that
 /// an install left on this machine. An own file wins also when it is of no use.

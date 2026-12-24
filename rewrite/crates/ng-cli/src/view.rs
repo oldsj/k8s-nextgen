@@ -238,6 +238,7 @@ pub fn logs(args: &Args, out: &mut Out) -> Result<u8, Fail> {
         terminal: std::io::stdout().is_terminal(),
         held: Vec::new(),
     };
+    let mut asked = false;
     loop {
         let of = generation.map(|g| g.to_string());
         let mut query = base.to_vec();
@@ -257,6 +258,15 @@ pub fn logs(args: &Args, out: &mut Out) -> Result<u8, Fail> {
         if head.missing > 0 {
             eprintln!("nextgen: {} bytes before these are not kept", head.missing);
         }
+        // A position further on may have nothing after it, and be past what was printed.
+        if !asked && bytes.is_empty() && head.from == 0 && head.missing == 0 {
+            eprintln!(
+                "nextgen: generation {} has printed nothing{}",
+                head.generation,
+                if head.ended { "" } else { " yet" }
+            );
+        }
+        asked = true;
         printer.print(&bytes);
         if head.ended && follow {
             eprintln!("nextgen: generation {} has ended", head.generation);

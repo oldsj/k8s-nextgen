@@ -89,7 +89,9 @@ pub fn token_add(args: &Args, out: &mut Out) -> Result<u8, Fail> {
     out.line(printable(&format!(
         "wrote {to}, with which {person} is {role} in {tenant}, and acts in {acts_in} where a command names no tenant. Whoever has the file is them"
     )));
-    out.line("next: they save it as ~/.config/nextgen/credential, with mode 0600");
+    out.line(
+        "next: they save it as ${XDG_CONFIG_HOME:-~/.config}/nextgen/credential, with mode 0600",
+    );
     out.whole(json!({ "file": to }));
     Ok(0)
 }

@@ -24,7 +24,7 @@ Every case carries `tags`. `-tags` runs only the cases whose every tag is in the
 
 | Tag | Cases | Needs or covers |
 |-----|-------|-----------------|
-| core | 54 | the API and the root token alone; declared files and `cut_off`; what a node cannot take |
+| core | 56 | the API and the root token alone; declared files and `cut_off`; what a node cannot take |
 | tenants | 42 | a token maker (`-token-cmd`); tokens scoped to a tenant |
 | writers | 17 | a token maker; a second actor, or an agent acting for a person |
 | kinds | 20 | kinds declared and changed at run time |
@@ -33,9 +33,9 @@ Every case carries `tags`. `-tags` runs only the cases whose every tag is in the
 | plan | 18 | plan as an apply that writes nothing |
 | requests | 6 | request IDs |
 | secrets | 11 | a server that holds secrets (`run.sh` starts one with a key) |
-| adr | 44 | written to an ADR line the first build does not meet (`follows`, `known_failure`); left out of a run that lists the other tags |
+| adr | 46 | written to an ADR line the first build does not meet (`follows`, `known_failure`); left out of a run that lists the other tags |
 
-There are 162 cases; one with several tags counts under each. Every case that makes a token carries `tenants` or `writers`, so `-tags core,kinds,quota,history,plan,requests` runs the 77 cases that need no token maker and that the first build meets.
+There are 164 cases; one with several tags counts under each. Every case that makes a token carries `tenants` or `writers`, so `-tags core,kinds,quota,history,plan,requests` runs the 77 cases that need no token maker and that the first build meets.
 
 ## Tokens
 
@@ -67,7 +67,7 @@ A case is one JSON object. Unknown keys are refused, so a typo fails to load rat
 ```
 
 - **`tags`**: required, at least one (above).
-- **`follows`** and **`known_failure`**: given together, for a case written to an ADR line that the first build does not meet. `follows` names the line; `known_failure` says what the first build does. The case still counts as failed, and its failure prints both. Forty-four cases carry them now: 07, 86, 108 to 116, 118, 123 to 128, 130, 131, 140 to 142, 150, 170 to 179, 181, 190 to 197 and 201.
+- **`follows`** and **`known_failure`**: given together, for a case written to an ADR line that the first build does not meet. `follows` names the line; `known_failure` says what the first build does. The case still counts as failed, and its failure prints both. Forty-six cases carry them now: 07, 86, 108 to 116, 118, 123 to 128, 130, 131, 140 to 142, 150, 165, 170 to 179, 181, 184, 190 to 197 and 201.
 - **`tenants`**: names of fresh tenants. The runner makes each under the root before the setup, with one apply of a `tenant` object. In the file, `{t:a}` stands for tenant `a`'s path and `{run}` for a token unique to this case in this run (for names in the root tenant, and for persons). Each tenant's creation reply is saved as `tenant_a`.
 - **A step** is one HTTP request: `method`, `path`, `query` (a map), `body` (any JSON). `save` keeps the reply's JSON under a name. `as` sends it with a token the case made; without it the root token is used. A setup or after step must be accepted unless its `outcome` says `refused` or `any`; `status` and `codes`, when given, must match too.
 - **Steps that send no request**, each alone in its step: `token` (`{name, person, tenant, role, expires, agent}`, default expiry 1h; with `agent`, the token is that agent's acting for the person) makes a token; `remove_token` (a name) removes one; `wait_ms` waits, for an expiry.
@@ -146,7 +146,7 @@ A token whose line holds on a tenant below the root. Every refused write is A010
 | 44 reader-cannot-plan | The role reader is refused a plan: A0101. |
 | 45 tenant-cannot-grant-itself | A token cannot widen its rights: a put of a grant or an actor is refused P0402. |
 | 46 tenant-secret-object-hidden | A token below the root reads no secret object through get or list, even in its own tenant: H0101. Its admin reads its own secret list; another tenant's list gets the missing tenant's answer. |
-| 47 tenant-cluster-ops-refused | A tenant's admin is refused the cluster's own operations: snapshot, live restore, node removal, volume replacement, secret adoption, the controller list. |
+| 47 tenant-cluster-ops-refused | A tenant's admin is refused the cluster's own operations: snapshot, live restore, a node's join file, node removal, volume replacement, secret adoption, the controller list. |
 
 ### writers: cases 48 to 51 (ADR 0004, ADR 0022, ADR 0027)
 
@@ -347,6 +347,12 @@ The first build lets nobody write a node (P0402), so it fails the case (tag `adr
 |------|-----------|
 | 160 pinned-volume-mounted-twice-refused | A second live workload that mounts a pinned volume is refused R0302, in a changeset of its own or beside the first, and nothing is written; a volume of its own is admitted. |
 
+### What a change was made from: case 165 (ADR 0027)
+
+| Case | Invariant |
+|------|-----------|
+| 165 write-made-from-another-revision-refused | A put or a delete that names the object and revision it was made from is refused P0529 when another write came between, in a plan too, and nothing beside it is written. |
+
 ### Secrets: cases 170 to 179 (ADR 0029, ADR 0027)
 
 Written with the platform's sealed values. The first build takes a change of a secret in another form and refuses these requests, so it fails them all (tag `adr`). What a file, a log or a core could hold, a kill between the seal and the commit, and an older store beside newer values need the server's folder: `rewrite/scripts/secrets.sh` shows them.
@@ -364,7 +370,7 @@ Written with the platform's sealed values. The first build takes a change of a s
 | 178 secret-plan-writes-nothing | A plan says which version it would make and what would move, or why it is refused, and writes nothing. A name of the control plane's own secrets is refused in the root (P0546). |
 | 179 registry-login-for-its-own-images | A workload names a registry only for an image at or below its address (P0108), which never changes (P0104). Another writer's workload may name it, but it reads only a secret of its own writer (P0407). A new password moves the registry and no workload. |
 
-### What a declaration may change of a volume: cases 180 to 183 (ADR 0006)
+### What a declaration may change of a volume: cases 180 to 184 (ADR 0006)
 
 | Case | Invariant |
 |------|-----------|
@@ -372,6 +378,7 @@ Written with the platform's sealed values. The first build takes a change of a s
 | 181 volume-size-free-until-made | While no node has made a volume its size may change, and the plan of its delete says nothing of data. |
 | 182 volume-given-up-only-when-lost | `replacements` is raised only for a volume whose node said that its data is not there: for any other it is refused P0104, in a plan too. |
 | 183 volume-made-again-is-another | A volume deleted and declared again under its name is another one, and what mounts the name refers to the new identity. One that is mounted is not deleted (P0301). |
+| 184 volume-replace-of-the-one-before-refused | A raise of `replacements` made from a volume that has since been deleted and declared again is refused P0529, and the new one is not touched. |
 
 The rest needs a node that has made the volume: that its size and class stay (P0525), that its data is set aside with an end, what the plans say of the data, and a delete and a new declaration under one name while the node is silent. `rewrite/scripts/node/controllers.py` shows them with a node that is no machine, and `rewrite/scripts/node/volumes.sh` with a real one.
 

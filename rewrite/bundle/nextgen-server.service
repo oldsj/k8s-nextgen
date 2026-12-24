@@ -4,6 +4,8 @@
 Description=nextgen: the control plane
 After=network-online.target
 Wants=network-online.target
+# Where the store is on a disk of its own, it does not start without that disk.
+RequiresMountsFor=/var/lib/nextgen/store /var/lib/nextgen/store.secrets
 
 [Service]
 User=nextgen

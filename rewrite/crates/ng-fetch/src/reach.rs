@@ -3,17 +3,18 @@
 //!
 //! - Only `https`, for every request. A registry with no certificate cannot be used.
 //! - Never this machine itself, nor a link-local address, where clouds keep a machine's own secrets.
-//!   What each address is, [`zone`] says.
+//!   What each address is, [`zone_from`] says.
 //! - A private address only for an image whose registry the root lists. With any other image no
 //!   connection is made to one, and [`Nowhere`] is all that is said, as of a name that does not
-//!   exist: whoever writes a workload learns nothing of the home's network by what it names.
+//!   exist: whoever writes a workload learns nothing of the home's network by what it names. The
+//!   home's own IPv6 network is private too, which the agent names, by the machine's addresses.
 //! - Also a listed registry, while it is on a public address, may not send us on to a private one.
 //!   One on a private address may send us anywhere else.
 //! - At most [`limits::REDIRECTS`] redirects. The login and the token go to the registry's own
 //!   scheme, name and port and are left out from the first step away from it, for good.
 
 use crate::limits;
-use ng_model::{Zone, zone};
+use ng_model::{Home, Zone, zone_from};
 use reqwest::Url;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use std::net::{IpAddr, SocketAddr};
@@ -25,6 +26,7 @@ use std::sync::{Arc, OnceLock};
 pub struct Reach {
     floor: Arc<OnceLock<Zone>>,
     listed: bool,
+    homes: Arc<[Home]>,
 }
 
 /// The whole of what is said when an image of a registry that the root does not list leads to no
@@ -41,10 +43,10 @@ impl std::fmt::Display for Nowhere {
 impl std::error::Error for Nowhere {}
 
 impl Reach {
-    /// `listed`: the root lists the image's registry.
-    pub fn new(listed: bool) -> Reach {
+    /// `listed`: the root lists the image's registry. `homes`: the networks this machine stands in.
+    pub fn new(listed: bool, homes: &[Home]) -> Reach {
         let floor = if listed { OnceLock::new() } else { OnceLock::from(Zone::Public) };
-        Reach { floor: Arc::new(floor), listed }
+        Reach { floor: Arc::new(floor), listed, homes: homes.into() }
     }
 
     /// Why nothing is fetched from an address that is not allowed.
@@ -53,7 +55,7 @@ impl Reach {
     }
 
     fn allowed(&self, found: impl Iterator<Item = IpAddr>) -> Vec<SocketAddr> {
-        let found: Vec<(Zone, IpAddr)> = found.filter_map(|ip| Some((zone(ip)?, ip))).collect();
+        let found: Vec<(Zone, IpAddr)> = found.filter_map(|ip| Some((zone_from(&self.homes, ip)?, ip))).collect();
         let Some(lowest) = found.iter().map(|(zone, _)| *zone).min() else {
             return Vec::new();
         };
@@ -132,9 +134,13 @@ mod tests {
         all.iter().map(|ip| ip.parse().unwrap()).collect()
     }
 
+    fn homes() -> [Home; 1] {
+        [Home::around("2001:db8:1:2203::7".parse().unwrap())]
+    }
+
     #[test]
     fn a_public_registry_does_not_lead_inside() {
-        let listed = Reach::new(true);
+        let listed = Reach::new(true, &homes());
         assert_eq!(listed.allowed(ips(&["1.1.1.1"]).into_iter()).len(), 1);
         does_not_lead_inside(&listed);
     }
@@ -142,13 +148,13 @@ mod tests {
     /// Whatever is looked up first.
     #[test]
     fn a_registry_that_is_not_listed_is_never_inside() {
-        does_not_lead_inside(&Reach::new(false));
+        does_not_lead_inside(&Reach::new(false, &homes()));
     }
 
     #[tokio::test]
     async fn no_such_name_and_this_machine_are_one_answer() {
         for name in ["localhost", "there-is-none.invalid"] {
-            let answer = Reach::new(false).resolve(name.parse().unwrap()).await;
+            let answer = Reach::new(false, &homes()).resolve(name.parse().unwrap()).await;
             assert!(answer.err().unwrap().is::<Nowhere>(), "{name}");
         }
     }
@@ -163,6 +169,7 @@ mod tests {
             "::ffff:10.0.0.1",
             "2002:a00:1::1",
             "64:ff9b:1::a00:1",
+            "2001:db8:1:2204::1",
             "127.0.0.1",
         ] {
             assert!(reach.allowed(ips(&[ip]).into_iter()).is_empty(), "{ip}");
@@ -177,6 +184,7 @@ mod tests {
         for (url, may) in [
             ("https://10.0.0.1/x", false),
             ("https://[::1]/x", false),
+            ("https://[2001:db8:1:2204::1]/x", false),
             ("https://8.8.8.8/x", true),
             ("http://8.8.8.8/x", false),
             ("https://a.name/x", true),
@@ -187,7 +195,7 @@ mod tests {
 
     #[test]
     fn a_listed_private_registry_may_lead_out() {
-        let reach = Reach::new(true);
+        let reach = Reach::new(true, &homes());
         for ip in ["172.31.1.1", "10.0.0.1", "8.8.8.8"] {
             assert_eq!(reach.allowed(ips(&[ip]).into_iter()).len(), 1, "{ip}");
         }
@@ -197,7 +205,7 @@ mod tests {
     #[test]
     fn redirects_end() {
         let (reach, from) = (
-            Reach::new(false),
+            Reach::new(false, &homes()),
             Url::parse("https://registry.test/v2/").unwrap(),
         );
         assert!(next(&reach, &from, Some("/elsewhere"), limits::REDIRECTS).is_ok());

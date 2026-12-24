@@ -261,7 +261,7 @@ async fn a_value_whose_entry_was_not_written_goes() {
 async fn a_controllers_own_key_and_its_row_are_written_together() {
     const KEY: &str = "tls-own";
     let v = values("own").await;
-    v.rig.apply("root", json!([put("domain", "own", json!({"domain": "example.test"}))])).await;
+    v.rig.apply("root", json!([put("domain", "own", json!({"domain": "example.test", "dns": "cloudflare", "credential": "zone"}))])).await;
     let charged = |v: &Values| v.secrets.vault().bytes(v.root);
     let neither = async |v: &Values| v.all("certificate").await.is_empty() && v.all("secret").await.is_empty();
     let second = || (0..5).map(|_| Goes::Second).collect::<Vec<_>>();
@@ -425,7 +425,7 @@ async fn who_may_not_read_a_secret_is_told_only_that() {
         web(json!({"secret": "sign-in-key", "field": "nothing", "path": "/run/secrets/x"})),
         web(json!({"secret": "sign-in-key", "field": "password", "version": 7, "path": "/run/secrets/x"})),
         web(json!({"secret": "sign-in-key", "path": "/run/secrets/x"})),
-        put("domain", "own", json!({"domain": "example.test", "credential": "sign-in-key"})),
+        put("domain", "own", json!({"domain": "example.test", "dns": "cloudflare", "credential": "sign-in-key"})),
     ] {
         let (codes, said) = v.rig.refused(&v.rig.token, "root", json!([asks])).await;
         assert!(codes == ["P0546"] && !said.contains("password"), "{asks}: {codes:?} {said}");

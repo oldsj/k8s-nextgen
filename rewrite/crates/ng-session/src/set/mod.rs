@@ -636,7 +636,7 @@ mod tests {
         let put = |kind: &str, name: &str, fields: Json| json!({"op": "put", "kind": kind, "name": name, "fields": fields});
         r.apply(json!([
             put("domain", "home", json!({"domain": "home.internal", "certificates": "cluster"})),
-            put("domain", "example", json!({"domain": "example.test"})),
+            put("domain", "example", json!({"domain": "example.test", "dns": "cloudflare", "credential": "zone"})),
             put("gateway", "near", json!({"node": "one", "address": "192.0.2.7", "sign_in_host": "login.home.internal"})),
             put("gateway", "far", json!({"node": "two", "address": "192.0.2.8"})),
             workload("page", json!({"memory": "64Gi"})),
@@ -728,6 +728,30 @@ mod tests {
         r.apply(json!([{"op": "delete", "kind": "route", "name": "page"}])).await;
         assert!(follow(&mut second).await);
         assert_eq!(all(&second), BTreeSet::from([ItemId::Gateway(far)]));
+    }
+
+    /// The name of a domain that lies below another is in the certificates of both. One that has ended
+    /// is served only while there is no other.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_certificate_that_has_ended_gives_way() {
+        let r = Rig::new("ended").await;
+        let mut of = BTreeMap::new();
+        for (name, domain) in [("above", "home.test"), ("below", "in.home.test")] {
+            r.apply(json!([{"op": "put", "kind": "domain", "name": name, "fields": {"domain": domain, "certificates": "none"}}])).await;
+            let row = json!({"domain": name, "key_secret": format!("tls-{name}"), "key_version": {"own": format!("tls-{name}")}, "names": [domain, format!("*.{domain}")], "chain": "x", "not_after": "2099-01-01T00:00:00Z"});
+            let id = r.control.fresh().expect("an identity");
+            let own = Own { name: format!("tls-{name}"), field: "key".into(), make: Make::SigningKey, used: Vec::new() };
+            r.decide("certificates", vec![DecisionRow::Insert { id, kind: "certificate".into(), name: name.into(), about: None, fields: fields(row) }], vec![own]).await;
+            of.insert(name, id);
+        }
+        let covering = async |host: &str| r.control.read(|look| domains::Domains::read(look, &mut Made::default())?.covering(host)).await;
+        assert_eq!(covering("in.home.test").await, Ok(of["below"]), "the closest");
+        let ends = async |name: &str, prev, at: &str| r.write("certificates", DecisionRow::Update { id: of[name], prev, fields: fields(json!({"not_after": at})) }).await;
+        ends("below", 1, "2020-01-01T00:00:00Z").await;
+        assert_eq!(covering("in.home.test").await, Ok(of["above"]));
+        assert_eq!(covering("a.in.home.test").await, Ok(of["below"]), "no other is for it");
+        ends("above", 1, "2020-01-01T00:00:00Z").await;
+        assert_eq!(covering("in.home.test").await, Ok(of["below"]));
     }
 
     /// What is called may be declared after its caller runs, and nothing of the caller's changes

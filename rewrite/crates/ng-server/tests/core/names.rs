@@ -2,9 +2,9 @@
 //! gateway, a tenant's default and a workload's port, from each side that can break it; that two
 //! writers at once do not both get a name; and what a tenant learns of another's.
 
-use crate::new;
+use crate::{about, id, new};
 use crate::rig::{Rig, put, seed_file, seed_of};
-use ng_admission::Admission;
+use ng_admission::{Admission, DecisionRow};
 use ng_authz::add_token;
 use ng_crypto::{RootKey, SealKey};
 use ng_memstore::MemStore;
@@ -23,7 +23,12 @@ fn route(name: &str, host: &str, more: Json) -> Json {
 }
 
 fn domain(name: &str, domain: &str, certificates: &str) -> Json {
-    put("domain", name, json!({"domain": domain, "certificates": certificates}))
+    let mut fields = json!({"domain": domain, "certificates": certificates});
+    if certificates == "dns-challenge" {
+        fields["dns"] = json!("cloudflare");
+        fields["credential"] = json!("zone");
+    }
+    put("domain", name, fields)
 }
 
 fn gateway(name: &str, sign_in_host: &str) -> Json {
@@ -116,6 +121,9 @@ async fn what_a_route_rests_on_stays() {
         ("root", json!([domain("more", "example.test", "dns-challenge")]), vec!["R0406"]),
         ("root", json!([domain("more", "Example.test", "dns-challenge")]), vec!["P0104"]),
         ("root", json!([domain("more", "more.internal", "cluster")]), vec!["P0104"]),
+        ("root", json!([put("domain", "more", json!({"domain": "more.test"}))]), vec!["R0404", "R0404"]),
+        ("root", json!([put("domain", "more", json!({"domain": "more.test", "certificates": "none", "records": "dns", "dns": "cloudflare"}))]), vec!["R0404"]),
+        ("root", json!([put("domain", "more", json!({"domain": "more.test", "certificates_dns": "rfc2136", "certificates_credential": "zone", "dns_server": "192.0.2.53"}))]), vec!["R0405"]),
         ("root", json!([delete("domain", "home"), domain("more", "more.test", "cluster")]), vec!["P0104", "R0407"]),
         ("root", json!([gateway("plain", "web.example.test")]), vec!["R0702"]),
         ("root", json!([gateway("plain", "sign-in.home.internal")]), vec!["P0104"]),
@@ -180,6 +188,34 @@ async fn a_route_for_groups_needs_the_one_provider() {
     }
     r.apply("root/a", json!([delete("route", "r")])).await;
     assert_eq!(codes(&r, "root", json!([delete("identity_provider", "house")])).await, [""; 0]);
+}
+
+/// A host is not left to a domain that has no certificate yet, and a domain does not go before its
+/// DNS records.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_domain_goes_once_nothing_rests_on_it() {
+    let r = cluster("names-moves").await;
+    r.apply("root", json!([route("r", "in.example.test", json!({"gateway": "edge"}))])).await;
+    let wrote = async |n: u8, controller: &str, domain: &str, kind: &str, fields: Json| {
+        let Json::Object(fields) = fields else { panic!("fields are an object") };
+        let row = DecisionRow::Insert { id: id(n), kind: kind.into(), name: format!("{domain}-{n}"), about: None, fields };
+        let d = about(&r, controller, &r.row("root", "domain", domain).await, vec![row]).await;
+        r.admission.decide(&d).await.expect("a decision");
+    };
+    let issued = |object: &str, domain: &str| json!({"domain": object, "names": [domain, format!("*.{domain}")], "chain": "x", "key_secret": "tls", "key_version": 1});
+    wrote(1, "certificates", "own", "certificate", issued("own", "example.test")).await;
+    r.apply("root", json!([domain("inner", "in.example.test", "dns-challenge")])).await;
+    assert_eq!(codes(&r, "root", json!([delete("domain", "own")])).await, ["R0409"]);
+    assert_eq!(codes(&r, "root", json!([domain("own", "other.test", "dns-challenge")])).await, ["R0409"]);
+    assert_eq!(codes(&r, "root", json!([domain("own", "example.test", "none")])).await, ["R0409"]);
+    let elsewhere = json!({"domain": "example.test", "dns": "cloudflare", "credential": "zone", "directory": "https://acme.example/directory"});
+    assert_eq!(codes(&r, "root", json!([put("domain", "own", elsewhere)])).await, [""; 0], "it keeps what it has until the next");
+    wrote(2, "certificates", "inner", "certificate", issued("inner", "in.example.test")).await;
+    assert_eq!(codes(&r, "root", json!([delete("domain", "own")])).await, [""; 0]);
+    assert_eq!(codes(&r, "root", json!([delete("domain", "inner")])).await, [""; 0]);
+    let record = json!({"domain": "inner", "host": "in.example.test", "type": "A", "value": "192.0.2.10", "ttl": 300, "zone": "example.test", "status": "kept"});
+    wrote(3, "records", "inner", "dns_record", record).await;
+    assert_eq!(codes(&r, "root", json!([delete("domain", "inner")])).await, ["P0410"]);
 }
 
 /// Each writer's plan was right when it was made. One gets the name, and admission opened again on

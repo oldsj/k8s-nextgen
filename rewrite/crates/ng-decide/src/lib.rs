@@ -22,6 +22,7 @@ pub mod copies;
 pub mod diagnoses;
 pub mod instances;
 pub mod outcomes;
+pub mod records;
 pub mod times;
 pub mod volumes;
 

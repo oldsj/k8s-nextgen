@@ -412,7 +412,7 @@ async fn what_this_release_does_not_do_is_refused_or_said() {
     };
 
     r.apply("root", json!([
-        put("domain", "own", json!({"domain": "example.test"})),
+        put("domain", "own", json!({"domain": "example.test", "dns": "cloudflare", "credential": "zone"})),
         put("domain", "home", json!({"domain": "home.internal", "certificates": "cluster"})),
         put("gateway", "edge", json!({"node": "n1", "address": "192.0.2.10", "sign_in_host": "sign-in.home.internal"})),
     ])).await;

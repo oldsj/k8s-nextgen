@@ -1,17 +1,22 @@
 //! Steps with systems outside the cluster: ACME, DNS records, identity providers and sign-in, each
 //! a step record that is safe to repeat (ADR 0030). Built of them: the cluster's own authority,
-//! which signs for its own domain, what `sign-in` says of gateways and routes, and the one client
-//! that everything outside is asked with.
+//! which signs for its own domain, the orders at an authority outside, the DNS records of routes,
+//! what `sign-in` says of gateways and routes, and the one client that everything outside is asked
+//! with.
 #![forbid(unsafe_code)]
 
 mod acme;
 mod authority;
 mod certificates;
+mod cloudflare;
 mod cluster;
 mod dns;
 mod https;
+mod orders;
 mod own;
 mod provider;
+mod records;
+mod rfc2136;
 mod sign_in;
 
 pub use authority::Trust;
@@ -41,12 +46,12 @@ pub fn systems(secrets: &Secrets, keys: Keys) -> Vec<Arc<dyn System>> {
     vec![
         Arc::new(cluster::Cluster { key: Arc::new(keys.routes), secrets: secrets.clone() }),
         Arc::new(acme::Acme { secrets: secrets.clone() }),
-        Arc::new(dns::Dns { key: Arc::new(keys.records), secrets: secrets.clone() }),
+        Arc::new(dns::Dns::new(keys.records, secrets.clone())),
         Arc::new(provider::Description),
     ]
 }
 
 /// The controllers this crate holds.
 pub fn controllers() -> Vec<Box<dyn Controller>> {
-    vec![Box::new(certificates::Certificates), Box::new(sign_in::SignIn)]
+    vec![Box::new(certificates::Certificates), Box::new(records::Records), Box::new(sign_in::SignIn)]
 }

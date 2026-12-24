@@ -1,10 +1,12 @@
 //! What the controllers here share: the keys that they keep for themselves (ADR 0029), and the
-//! diagnoses that they open and end.
+//! diagnoses that they open and end. And how a system comes to a value that a step names.
 
 use crate::cluster::{FIELD, SYSTEM};
-use ng_control::{Answer, Decision, DecisionRow, Make, Seen, Took, View, id_text, rev_text, time_ms};
+use ng_apitypes::SecretValue;
+use ng_control::{Answer, Decision, DecisionRow, Make, Seen, Took, View, id_text, parse_id, rev_text, time_ms};
 use ng_decide::certificates::{Key, Version};
 use ng_model::Read;
+use ng_secrets::{NoValue, Secrets};
 use serde_json::{Map, Value as Json, json};
 
 /// A key of a controller's own, as its view has it.
@@ -93,6 +95,33 @@ impl<'v> Told<'v> {
         let reads = [read(self.v.object())].into_iter().chain(self.reads).collect();
         Some(Answer::Write(Decision { reason: reason.to_owned(), reads, rows: self.rows, own: Vec::new() }))
     }
+}
+
+/// What an open diagnosis of the object says is wrong, for as long as nothing newer is known.
+pub(crate) fn still(v: &View<'_>, code: &str) -> Option<String> {
+    v.its("diagnosis").find(|d| d.text("code") == code && d.text("state") == "open").and_then(|d| d.value("facts")["error"].as_str()).map(str::to_owned)
+}
+
+/// A field of the version of a secret that a step names. None: its value is not here.
+pub(crate) async fn value(secrets: &Secrets, secret: &Json, version: &Json, field: &'static str) -> Result<Option<SecretValue>, String> {
+    let (secret, version) = secret.as_str().and_then(parse_id).zip(version.as_u64()).ok_or("the step names no version of a secret")?;
+    let secrets = secrets.clone();
+    let read = tokio::task::spawn_blocking(move || secrets.delivered(secret, version));
+    match read.await.map_err(|_| "the read of a secret came to a fault in its code")? {
+        Ok(fields) => Ok(fields.into_iter().find(|f| f.name == field).map(|f| f.value)),
+        Err(NoValue::Missing | NoValue::Failed(_)) => Ok(None),
+    }
+}
+
+/// Another's words, on one line and no longer than a diagnosis can have them.
+pub(crate) fn clipped(words: &str) -> String {
+    const MOST: usize = 600;
+    let line: String = words.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    if line.len() > MOST { format!("{} ...", &line[..line.floor_char_boundary(MOST)]) } else { line }
+}
+
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 pub(crate) fn read(o: &Seen) -> Read {

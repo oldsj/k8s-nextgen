@@ -203,8 +203,10 @@ pub fn add_token(path: &Path, person: &str, role: &str, tenant: &str, expires: &
         return Err(format!("agent {a:?} is not a valid name"));
     }
     let role = Role::parse(role).ok_or_else(|| format!("role {role:?}: admin or reader"))?;
-    if tenant != "root" && !tenant.starts_with("root/") {
-        return Err(format!("tenant {tenant:?}: a path from root"));
+    // A line that does not parse again would shut everyone out.
+    let mut parts = tenant.split('/');
+    if parts.next() != Some("root") || !parts.all(ng_kinds::valid_name) {
+        return Err(format!("tenant {tenant:?}: a path from root, such as root/home"));
     }
     let expires = expiry(expires)?;
     let _alone = alone(path)?;
@@ -479,6 +481,9 @@ mod tests {
         let file = dir.join("tokens");
         let ann = add_token(&file, "ann", "admin", "root", USUAL_END, None).expect("a token");
         let bob = add_token(&file, "bob", "reader", "root/home", "never", None).expect("a token");
+        for tenant in ["", "home", "root/", "root//a", "root/a b", "root/a\nb", "root/a/"] {
+            assert!(add_token(&file, "cat", "reader", tenant, "never", None).is_err(), "{tenant:?}");
+        }
         let all = list_tokens(&file).expect("a list");
         assert_eq!((&all[1]["person"], &all[1]["role"], &all[1]["tenant"], &all[1]["ends"]), (&json!("bob"), &json!("reader"), &json!("root/home"), &Json::Null));
         let days = (all[0]["ends"].as_i64().expect("an end") / 1000 - now_secs() + 60) / 86_400;

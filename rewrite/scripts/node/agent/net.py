@@ -2,7 +2,7 @@
 import atexit, collections, ctypes, glob, json, os, shutil, socket, struct, subprocess, sys, threading, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from node import FIRST_USER, SLICE, STATE, W, Checks, Node, busybox_image, ipv4, left, machine, read, run  # noqa: E402
+from node import FIRST_USER, RUN, SLICE, STATE, W, Checks, Node, busybox_image, ipv4, left, machine, read, run  # noqa: E402
 
 RUNSC = os.environ.get("RUNSC", "/usr/local/bin/runsc")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -845,6 +845,8 @@ def main():
     ok.equal("the relay killed 20 times, the resolver and the gateway 10 times each: each comes back with all it served, and the others go on with what is open", stays, [True] * 40)
     ok.is_so(f"each of {len(asked)} questions meanwhile is answered, {len(lost)} of them when asked again", asked and all(a.get("addresses") == [PUBLIC] for a in asked) and len(lost) <= 10,
              (lost, [a for a in asked if a.get("addresses") != [PUBLIC]][:5]))
+    sockets = {p: run("find", f"/proc/{pids(p)[0]}/root/run/", "-type", "s", "-printf", "%P\\n").stdout.split() for p in programs}
+    ok.equal("of the sockets in the machine's /run each sees its own", sockets, {p: [f"{RUN}/{p}/agent.sock".removeprefix("/run/")] for p in programs})
     rests = {p: next(l.split(":")[1].strip() for l in read(f"/proc/{pids(p)[0]}/status").splitlines() if l.startswith("VmRSS")) for p in programs}
     print(f"   resident, with little to do: {rests}")
     # A name server of the machine's own, which was there first: the agent cannot have the port.

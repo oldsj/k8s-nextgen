@@ -4,7 +4,7 @@
 use crate::sight::Sight;
 use crate::{Views, whole, words};
 use ng_apitypes::{Json, Map, NodeForm, Outcome, Problem, Then, WhatIf};
-use ng_authz::{Of, Reads, Reply, come_again, faulted, hidden, refusal};
+use ng_authz::{Of, Reads, Reply, come_again, fault_to_root, hidden, refusal};
 use ng_control::{Answer, Asked, DecisionRow, Inquiry, NodeState, Says, Seen, Side, Suppose};
 use ng_model::Id;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -128,7 +128,7 @@ impl Views {
         let node = match self.control.read_for(asker.actor(), |look| look.named("node", name)).await {
             Ok(Some(node)) => node.id,
             Ok(None) => return hidden(),
-            Err(e) => return faulted(&e),
+            Err(e) => return fault_to_root(&e),
         };
         let supposed = match form {
             NodeForm::Silent => ng_control::NodeForm::Silent,
@@ -144,6 +144,6 @@ impl Views {
             }
             answer(&Sight::new(&asker, q), q, name, form).map(whole)
         };
-        self.control.inquire(asker.actor(), Some(Suppose::Node { node, form: supposed }), made).await.unwrap_or_else(|e| faulted(&e))
+        self.control.inquire(asker.actor(), Some(Suppose::Node { node, form: supposed }), made).await.unwrap_or_else(|e| fault_to_root(&e))
     }
 }

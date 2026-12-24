@@ -78,7 +78,7 @@ impl<S: Wire> Session<S> {
         self.just_heard();
         applied.borrow_and_update();
         let areas = Arc::clone(&self.seat.sessions.0.areas);
-        let mut set = control.read(|look| Set::read(areas, look, node)).await?;
+        let mut set = control.read(|look| Set::read(areas, look, node, control.wall())).await?;
         if set.gone {
             return self.removed().await;
         }
@@ -113,7 +113,7 @@ impl<S: Wire> Session<S> {
                 }
                 Ok(()) = applied.changed() => {
                     applied.borrow_and_update();
-                    let read_again = control.read(|look| set.follow(look)).await?;
+                    let read_again = control.read(|look| set.follow(look, control.wall())).await?;
                     if set.gone {
                         return self.removed().await;
                     }

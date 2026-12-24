@@ -17,7 +17,7 @@ pub use output::{Printed, Wanted};
 
 use few::Few;
 use ng_apitypes::{ControllerNow, Controllers, Explained, Index, OutcomeState, Outcomes, Page, Problems, Says, Stopped};
-use ng_authz::{About, Asker, Of, Reads, Reply, come_again, ended, faulted, hidden, refusal};
+use ng_authz::{About, Asker, Of, Reads, Reply, come_again, fault_to_root, hidden, refusal};
 use ng_control::{Control, Inquiry, Standing};
 use ng_kinds::Runs;
 use ng_model::Id;
@@ -50,7 +50,7 @@ pub struct Views {
 }
 
 fn whole(answer: impl serde::Serialize) -> Reply {
-    serde_json::to_value(answer).map_or_else(|e| faulted(&e.to_string()), |json| (200, json))
+    serde_json::to_value(answer).map_or_else(|e| ng_authz::fault(&e.to_string()), |json| (200, json))
 }
 
 /// How long a query lets its answer wait.
@@ -213,17 +213,14 @@ impl Views {
                 let (index, controllers) = (index(s.index.0), s.controllers.into_iter().map(one).collect());
                 whole(Controllers { index, controllers, left_out: s.left_out, audits: s.audits, stopped })
             }
-            Err(e) => faulted(&e),
+            Err(e) => fault_to_root(&e),
         }
     }
 }
 
 /// A failure inside the control plane. What it says may name what is not the asker's.
 fn fault(asker: &Asker, e: &str) -> Reply {
-    if asker.root() || ended(e) {
-        return faulted(e);
-    }
-    ng_authz::fault(e)
+    if asker.root() { fault_to_root(e) } else { ng_authz::fault(e) }
 }
 
 /// What of an object runs, and what is wrong with it. `rows` are the decisions about it.

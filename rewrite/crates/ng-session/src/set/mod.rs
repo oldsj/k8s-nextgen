@@ -43,6 +43,8 @@ pub fn areas(values: Secrets) -> Vec<Box<dyn Area>> {
 /// is read once.
 pub struct On<'l, 'a> {
     pub look: &'l Look<'a>,
+    /// The wall clock, in milliseconds: what is over by it is not sent.
+    pub wall: i64,
     /// What the node delivers, as the row of its facts has it. What changes with no new
     /// generation can come to a node that was chosen before it was asked for.
     delivers: Arc<Vec<Delivers>>,
@@ -57,8 +59,8 @@ fn delivers(look: &Look<'_>, node: Id) -> Result<Arc<Vec<Delivers>>, String> {
 }
 
 impl<'l, 'a> On<'l, 'a> {
-    fn new(look: &'l Look<'a>, delivers: Arc<Vec<Delivers>>) -> On<'l, 'a> {
-        On { look, delivers, read: RefCell::default() }
+    fn new(look: &'l Look<'a>, delivers: Arc<Vec<Delivers>>, wall: i64) -> On<'l, 'a> {
+        On { look, wall, delivers, read: RefCell::default() }
     }
 
     pub fn object(&self, id: Id) -> Result<Option<Arc<Seen>>, String> {
@@ -154,8 +156,8 @@ fn about(item: &ItemId) -> Id {
 }
 
 impl Set {
-    pub fn read(areas: Arc<[Box<dyn Area>]>, look: &Look<'_>, node: Id) -> Result<Set, String> {
-        let on = On::new(look, delivers(look, node)?);
+    pub fn read(areas: Arc<[Box<dyn Area>]>, look: &Look<'_>, node: Id, wall: i64) -> Result<Set, String> {
+        let on = On::new(look, delivers(look, node)?, wall);
         let mut set = Set { areas: Arc::clone(&areas), node, at: look.point, gone: !look.is_live(node)?, delivers: Arc::clone(&on.delivers), parts: BTreeMap::new(), from: BTreeMap::new(), waits: BTreeMap::new() };
         for (n, area) in areas.iter().enumerate() {
             for root in look.referring(node, area.root(), "node")? {
@@ -167,18 +169,18 @@ impl Set {
 
     /// Brings it to the look's point, making only the parts again that something changed for.
     /// False: that is none. After an error it is not the node's set.
-    pub fn follow(&mut self, look: &Look<'_>) -> Result<bool, String> {
+    pub fn follow(&mut self, look: &Look<'_>, wall: i64) -> Result<bool, String> {
         let changes = match look.changed(self.at)? {
             Some(changes) if changes.iter().any(|(_, kind)| kind == "node_facts") && delivers(look, self.node)? != self.delivers => None,
             changes => changes,
         };
         // None: anything may have changed. What the node delivers, any part may rest on.
         let Some(changes) = changes else {
-            *self = Set::read(Arc::clone(&self.areas), look, self.node)?;
+            *self = Set::read(Arc::clone(&self.areas), look, self.node, wall)?;
             return Ok(true);
         };
         self.gone = self.gone || changes.iter().any(|(id, _)| *id == self.node) && !look.is_live(self.node)?;
-        let on = On::new(look, Arc::clone(&self.delivers));
+        let on = On::new(look, Arc::clone(&self.delivers), wall);
         let areas = Arc::clone(&self.areas);
         let mut again: BTreeSet<Of> = self.parts.iter().filter(|(_, part)| part.again).map(|(of, _)| *of).collect();
         for (id, kind) in &changes {
@@ -362,7 +364,7 @@ mod tests {
         }
 
         async fn set(&self, node: Id) -> Set {
-            self.control.read(|look| Set::read(areas(self.secrets.clone()).into(), look, node)).await.expect("a set")
+            self.control.read(|look| Set::read(areas(self.secrets.clone()).into(), look, node, self.control.wall())).await.expect("a set")
         }
     }
 
@@ -389,7 +391,7 @@ mod tests {
 
         // A change of what neither holds nor calls makes neither read again.
         r.apply(json!([workload("good", json!({"stop_grace": "20s"}))])).await;
-        let follow = async |set: &mut Set| r.control.read(|look| set.follow(look)).await.expect("a read");
+        let follow = async |set: &mut Set| r.control.read(|look| set.follow(look, r.control.wall())).await.expect("a read");
         assert_eq!((follow(&mut first).await, follow(&mut second).await), (false, true));
 
         r.write("instances", DecisionRow::Update { id: bad.id, prev: bad.rev, fields: fields(json!({"address": "nowhere"})) }).await;
@@ -496,7 +498,7 @@ mod tests {
 
         // What runs gets a new password as it runs, and the one before is no more on the node.
         r.secret("pull", "bmV3", 3).await;
-        let follow = async |set: &mut Set| r.control.read(|look| set.follow(look)).await.expect("a read");
+        let follow = async |set: &mut Set| r.control.read(|look| set.follow(look, r.control.wall())).await.expect("a read");
         assert!(follow(&mut set).await);
         let (values, _, login) = sent(&mut set);
         assert_eq!((values.get(&(pull, 2)), login, r.instance("page").await.int("generation")), (Some(&field("new")), with(2), 1));
@@ -549,7 +551,7 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        let follow = async |set: &mut Set| r.control.read(|look| set.follow(look)).await.expect("a read");
+        let follow = async |set: &mut Set| r.control.read(|look| set.follow(look, r.control.wall())).await.expect("a read");
         let sent = |set: &mut Set| set.take_items().into_iter().map(|i| if let Item::Instance(i) = i { (i.tenant, i.private, i.login) } else { panic!("{i:?}") }).collect::<Vec<_>>();
         let home = r.seen("tenant", "home").await.id;
         let mut set = r.set(one).await;
@@ -602,7 +604,7 @@ mod tests {
         let id = r.seen("gateway", "near").await.id;
         let sent = |set: &mut Set| set.take_items().into_iter().map(|i| if let Item::Gateway(g) = i { (g.id, g.address.to_string()) } else { panic!("{i:?}") }).collect::<Vec<_>>();
         assert_eq!(sent(&mut set), [(id, "192.0.2.7".to_owned())]);
-        let follow = async |set: &mut Set| r.control.read(|look| set.follow(look)).await.expect("a read");
+        let follow = async |set: &mut Set| r.control.read(|look| set.follow(look, r.control.wall())).await.expect("a read");
 
         apply("root/house/a/b", route(json!({}))).await;
         assert!(follow(&mut set).await, "a route two tenants below, which names no gateway");
@@ -652,7 +654,7 @@ mod tests {
         let (near, far) = (id("gateway", "near").await, id("gateway", "far").await);
         let (page, wiki) = (id("route", "page").await, id("route", "wiki").await);
         let all = |set: &Set| set.hashes().into_keys().collect::<BTreeSet<_>>();
-        let follow = async |set: &mut Set| r.control.read(|look| set.follow(look)).await.expect("a read");
+        let follow = async |set: &mut Set| r.control.read(|look| set.follow(look, r.control.wall())).await.expect("a read");
         let (mut first, mut second) = (r.set(one).await, r.set(two).await);
         assert_eq!(all(&first), BTreeSet::from([ItemId::Gateway(near)]), "nothing is served before it has a certificate");
 
@@ -675,15 +677,21 @@ mod tests {
         assert!(follow(&mut first).await && !follow(&mut second).await);
         assert_eq!(all(&first), &served | &BTreeSet::from([ItemId::SignIn(near)]));
         let ann = id("actor", "ann").await;
-        let mut whom = BTreeMap::new();
+        let kept = r.secrets.delivered(id("secret", SIGN_IN_KEY).await, 1).expect("the key").into_iter().find(|f| f.name == "key").expect("the key").value;
+        let (mut whom, mut signs) = (BTreeMap::new(), Vec::new());
         for item in first.take_items().into_iter().chain(second.take_items()) {
             match item {
                 Item::Route(r) => drop(whom.insert(r.id, r.who)),
                 Item::Certificate(c) => assert!(c.chain.len() == 2 && c.key.expose() == key.expose()),
                 Item::Gateway(g) => assert_eq!(g.root.expect("the root").as_slice(), chain[1]),
-                Item::Instance(_) | Item::Volume(_) | Item::SecretVersion(_) | Item::SignIn(_) | Item::LiveSignIn(_) | Item::Call(_) => {}
+                Item::SignIn(by) => signs.extend(by.keys),
+                Item::Instance(_) | Item::Volume(_) | Item::SecretVersion(_) | Item::LiveSignIn(_) | Item::Call(_) => {}
             }
         }
+        // Whoever takes a gateway's process has a key that is good for that gateway alone.
+        let other = gateways::key_of(far, kept.expose()).expect("a key");
+        assert_eq!(signs.len(), 1);
+        assert!(signs[0].key.expose() != kept.expose() && signs[0].key.expose() != other.expose() && other.expose() != kept.expose());
         assert_eq!(whom, BTreeMap::from([(page, Who::Public), (wiki, Who::Members(vec![ann]))]));
         let why: Vec<_> = first.left_out().into_iter().map(|l| (l.object, l.why)).collect();
         for (name, says) in [("groups", "groups"), ("shop", "no certificate is issued for example.test")] {
@@ -718,7 +726,7 @@ mod tests {
         let caller = r.instance("caller").await;
         let mut set = r.set(one).await;
         assert_eq!(set.hashes().into_keys().collect::<Vec<_>>(), [ItemId::Instance(caller.id)]);
-        let follow = async |set: &mut Set| r.control.read(|look| set.follow(look)).await.expect("a read");
+        let follow = async |set: &mut Set| r.control.read(|look| set.follow(look, r.control.wall())).await.expect("a read");
         r.apply(json!([workload("another", json!({"memory": "64Gi"}))])).await;
         assert!(!follow(&mut set).await, "a name it does not wait for");
         r.apply(json!([workload("callee", json!({"memory": "64Gi"}))])).await;

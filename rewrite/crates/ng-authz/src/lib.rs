@@ -31,7 +31,7 @@ pub use catalog::{Catalog, MAX_TENANT_DEPTH, ended, ix, parse_index, rev_text};
 pub use creds::{Agent, Auth, Line, Standing, USUAL_END, add_token, list_tokens, remove_hash, remove_token};
 pub use fair::{Figures, OverShare, Place, Queue, Turn};
 pub use proof::{Actor, Sight, grant_name, may_approve, no_write};
-pub use reads::{About, Asker, ENDS_SIGN_IN, Of, Read, Reads, SIGNS_IN, faulted, written};
+pub use reads::{About, Asker, ENDS_SIGN_IN, Of, Read, Reads, SIGNS_IN, fault_to_root, written};
 pub use time::{time, time_ms};
 
 use ng_model::Id;
@@ -76,8 +76,11 @@ pub fn refusal(status: u16, code: &str, msg: &str) -> Reply {
 }
 
 /// The answer to a fault of the control plane, whoever asked. What it says may name what is not
-/// theirs, so it is in the log and not in the answer.
+/// theirs, so it is in the log and not in the answer. A read that the store ended is no fault.
 pub fn fault(said: &str) -> Reply {
+    if ended(said) {
+        return reads::fail_reply(reads::Fail::Ended);
+    }
     eprintln!("ngd: an answer failed: {said}");
     refusal(500, "S0500", "the control plane came to a fault, and its log says why")
 }

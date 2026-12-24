@@ -327,7 +327,7 @@ def main():
     late = SLICE + "/late"
     for number, comes in ((os.stat(SLICE).st_ino, False), (None, True)):
         os.mkdir(late)
-        got = run(sys.argv[1] + "/ng-agent", "confined", late, number or os.stat(late).st_ino, FIRST_USER - 50, 64, 0, "", "", "/", "/bin/echo", "it runs")
+        got = run(sys.argv[1] + "/ng-agent", "confined", late, number or os.stat(late).st_ino, FIRST_USER - 50, 64, 0, "ends", "", "", "/", "/bin/echo", "it runs")
         ok.is_so("a program runs in the cgroup made for it" if comes else "and in no later one of that name", ("it runs" in got.stdout) == comes and (comes or "is gone" in got.stderr), got)
         os.rmdir(late)
 

@@ -292,6 +292,9 @@ pub struct ChangedField {
     /// was a default until this writer gave it. None: a value the writer gives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<bool>,
+    /// There may be a value, and it is not for this reader: those given are `null`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub withheld: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -397,6 +400,9 @@ pub struct Field {
     /// The default a new object gets now, where that is another; `null` for none.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub default_today: Option<Json>,
+    /// There may be a value, and it is not for this reader: the one given is `null`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub withheld: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

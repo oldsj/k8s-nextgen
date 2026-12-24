@@ -8,6 +8,7 @@ use super::domains::{Domains, chain};
 use super::instances::port;
 use super::{Area, Made, On};
 use ng_control::{LeftOut, Members, Named, SIGN_IN_KEY, Seen, time_ms};
+use ng_crypto::hmac_sha384;
 use ng_model::Id;
 use ng_nodeproto::bounded::{Bytes, Secret};
 use ng_nodeproto::v1::{Admitted, Backend, Certificate, Delivers, Gateway, Item, ItemId, LiveSignIn, Route, SignIn, SignInKey, Who};
@@ -19,6 +20,13 @@ use std::collections::{BTreeMap, BTreeSet};
 const KEY: &str = "key";
 /// A code opens a browser's sign-in for this long after it was admitted.
 const CODE_MS: i64 = 5 * 60_000;
+
+/// The key that one gateway signs with, made of the one that is kept, which stays here. Whoever takes
+/// a gateway's process can sign for that gateway and for no other.
+pub(super) fn key_of(gateway: Id, kept: &[u8]) -> Option<Secret<32, 32>> {
+    let message = [b"nextgen sign-in v1 gateway\n", &gateway.0[..]].concat();
+    Secret::new(hmac_sha384(kept, &message)[..32].to_vec())
+}
 
 pub(super) struct Gateways(pub Secrets);
 
@@ -115,7 +123,7 @@ impl Gateways {
         // Whoever knows a key can sign in as anyone, so one that a person wrote is none.
         let own = |v: &&Json| v["by"] == "controller:sign-in" && v["destroyed_at"].as_str().is_none_or(str::is_empty);
         let versions = secret.iter().flat_map(|s| s.value("versions").as_array()).flatten().filter(own).filter_map(|v| v["n"].as_u64());
-        let mut keys: Vec<SignInKey> = versions.filter_map(|version| Some(SignInKey { version, key: Secret::new(self.key(secret.as_ref()?.id, version)?)? })).collect();
+        let mut keys: Vec<SignInKey> = versions.filter_map(|version| Some(SignInKey { version, key: key_of(gateway.id, &self.key(secret.as_ref()?.id, version)?)? })).collect();
         keys.sort_by_key(|k| std::cmp::Reverse(k.version));
         if keys.is_empty() {
             made.again = true;
@@ -164,7 +172,8 @@ fn route(on: &On<'_, '_>, gateway: &Seen, r: &Seen, domains: &Domains, members: 
 }
 
 /// Everyone who is signed in, for a gateway that signs people in. The code and the sign-in go with
-/// the times at which they end, so nothing has to come to take them back.
+/// the times at which they end, so nothing has to come to take them back. A code that is over is not
+/// sent.
 fn signed_in(on: &On<'_, '_>, made: &mut Made) -> Result<(), String> {
     for s in on.look.within(on.look.root, "sign_in")? {
         made.from.insert(s.id);
@@ -176,7 +185,7 @@ fn signed_in(on: &On<'_, '_>, made: &mut Made) -> Result<(), String> {
         let times = time_ms(s.text("made")).zip(time_ms(s.text("ends")));
         match (persons.into_iter().next(), times, Secret::new(s.text("code").as_bytes().to_vec())) {
             (Some((person, name)), Some((admitted, ends_ms)), Some(code)) => {
-                let code = Some(Admitted { code, ends_ms: admitted + CODE_MS });
+                let code = Some(Admitted { code, ends_ms: admitted + CODE_MS }).filter(|c| on.wall < c.ends_ms);
                 made.items.push(Item::LiveSignIn(LiveSignIn { id: s.id, person: Some(person), name, vouched: None, groups: Vec::new(), ends_ms, code }));
             }
             (_, _, _) => made.left_out.push(LeftOut { object: s.id, item: ItemId::LiveSignIn(s.id), why: "the sign-in has no person, no time or no code that can be sent".into() }),

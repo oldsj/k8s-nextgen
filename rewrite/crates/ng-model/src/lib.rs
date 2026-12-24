@@ -60,6 +60,25 @@ pub fn typed_code(typed: &str) -> Option<String> {
     (code.len() == CODE_LEN && code.bytes().all(|b| CODE_LETTERS.contains(&b))).then_some(code)
 }
 
+/// Where a browser comes back to from an identity provider, on a gateway's sign-in host: the gateway
+/// answers there, the control plane names it in the exchange, and a person registers it.
+pub const CALLBACK: &str = "/.nextgen/sign-in/callback";
+
+/// Whom an identity provider says has signed in, once its word was checked: what admission makes a
+/// sign-in of.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Vouch {
+    /// The object that declares the provider, and the issuer that its word was checked against.
+    pub provider: Id,
+    pub issuer: String,
+    /// The provider's own name for them, which is unique at that issuer alone.
+    pub subject: String,
+    /// The name to show.
+    pub name: String,
+    pub groups: Vec<String>,
+}
+
 /// Lowercase hex, two digits a byte.
 fn to_hex(b: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";

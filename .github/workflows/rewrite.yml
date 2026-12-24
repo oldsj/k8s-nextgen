@@ -189,7 +189,7 @@ jobs:
         half: [first, second]
         include:
           - half: first
-            scripts: node/skeleton.sh node/volumes.sh node/names.sh
+            scripts: node/skeleton.sh node/volumes.sh node/names.sh node/provider.sh
           - half: second
             scripts: node/isolate.sh node/net.sh node/secrets.sh node/values.sh node/stolen-node.sh ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'node/limits.sh node/life.sh' || '' }}
     runs-on: ${{ matrix.os }}

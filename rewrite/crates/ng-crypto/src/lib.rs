@@ -45,7 +45,7 @@ pub use keys::{NodeKey, Sha256, hmac_sha384, hmac_sha384_holds, node_signed, ran
 #[cfg(feature = "outward")]
 pub use outward::{OutwardStream, OutwardTls};
 #[cfg(any(feature = "server", feature = "public", feature = "outward"))]
-pub use pem::{from_pem, pem};
+pub use pem::{base64, from_pem, pem};
 pub use pin::{Pin, Pins};
 #[cfg(feature = "public")]
 pub use public::{PublicTls, RouteCertificate, websocket_accept};

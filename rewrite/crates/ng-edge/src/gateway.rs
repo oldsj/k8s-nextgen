@@ -4,7 +4,8 @@
 //!   it as one table that is replaced whole.
 //! - [`door`] and [`head`] let in only requests with one reading; [`limits`] bounds how many.
 //! - Here a request finds its route, and whether its sender may enter: `Who::lets_in` says.
-//!   [`signin`] says who the sender is. [`names`] takes out what the sender must not say.
+//!   [`signin`] says who the sender is, by a code or by an identity [`provider`]. [`names`] takes out
+//!   what the sender must not say.
 //! - [`onward`] asks an instance; the answer comes back through [`reply`], a part at a time, as
 //!   fast as the client takes it, and ends when what let the request in no longer does.
 //!
@@ -15,6 +16,9 @@
 //! - That a code was taken is kept in memory. Within the code's five minutes, a gateway that
 //!   started again, or the same gateway on another node, gives the sign-in once more, to the same
 //!   browser only: one that holds the cookie the code was made from.
+//! - That a browser came back from the provider is kept in memory too. A gateway that started again
+//!   takes the same address once more from the same browser, and the provider then refuses its code,
+//!   which is good once.
 //! - Four addresses can fill a public route: each may have 250 of its 1,000 requests at once.
 //! - Handshakes a second are not bounded, only how many connections there are and how long each
 //!   may take to shake hands.
@@ -25,6 +29,7 @@ mod head;
 mod limits;
 mod names;
 mod onward;
+mod provider;
 mod reply;
 mod signin;
 mod state;
@@ -32,7 +37,7 @@ mod state;
 use door::{Door, REFUSED, REFUSED_AS, TAKES_WITHIN};
 use http_body_util::BodyExt;
 use hyper::body::{Body, Incoming};
-use hyper::header::{self, HeaderValue};
+use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::http::request::Parts;
 use hyper::service::service_fn;
 use hyper::upgrade::OnUpgrade;
@@ -40,10 +45,11 @@ use hyper::{Method, Request, Response, StatusCode, Uri, Version};
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use limits::{Place, Places, Rates, Running};
 use ng_crypto::{PublicTls, RouteCertificate, websocket_accept};
-use ng_model::Id;
+use ng_model::{CALLBACK, Id};
+use ng_nodeproto::v1::{Exchange, Exchanged};
 use onward::{Answered, Kept};
 use reply::{Down, Out, Part, Reply, say, say_later};
-use state::{Live, Now, Page, Served, Site, Table};
+use state::{Live, Now, Page, Served, SignInHost, Site, Table};
 use std::convert::Infallible;
 use std::future::{Future, pending};
 use std::net::IpAddr;
@@ -55,7 +61,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::{Notify, OwnedSemaphorePermit, mpsc, watch};
+use tokio::sync::{Notify, OwnedSemaphorePermit, mpsc, oneshot, watch};
 use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
 
 /// The most a client may take to shake hands.
@@ -71,6 +77,16 @@ const HEAD: u32 = head::MAX_HEAD as u32;
 /// Where port 80 gives the root of the cluster's own authority, which vouches for the cluster's domain
 /// and nothing else. A device asks for it by the gateway's address, before it trusts any name here.
 const ROOT: &str = "/.nextgen/root.pem";
+/// How long the control plane has to exchange what a browser brought back from the identity provider,
+/// and how long the sign-in may take to come once it is made.
+const EXCHANGE_WITHIN: Duration = Duration::from_secs(30);
+const COMES_WITHIN: Duration = Duration::from_secs(10);
+/// How many exchanges wait to be asked for.
+const EXCHANGES: usize = 64;
+
+/// An exchange to ask for, and who waits for the answer.
+type Asking = (Exchange, oneshot::Sender<Exchanged>);
+
 /// What the HTTP library may hold of one connection beyond the head that must fit there.
 const BUFFER: usize = head::MAX_HEAD + (16 << 10);
 
@@ -86,6 +102,9 @@ pub struct Shared {
     kept: Kept,
     /// There is something new to say to the agent.
     news: Notify,
+    /// Exchanges at the identity provider, for the feed to ask for.
+    asks: mpsc::Sender<Asking>,
+    used: provider::Used,
     stop: watch::Sender<bool>,
 }
 
@@ -114,12 +133,15 @@ pub fn run(socket: &Path) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| format!("its threads: {e}"))?;
     runtime.block_on(async {
         let mut term = signal(SignalKind::terminate()).map_err(|e| format!("its signals: {e}"))?;
+        let (asks, asked) = mpsc::channel(EXCHANGES);
         let shared = Arc::new(Shared {
             now: Now::default(),
             places: Places::new(),
             rates: Rates::new(),
             kept: Kept::default(),
             news: Notify::new(),
+            asks,
+            used: provider::Used::default(),
             stop: watch::Sender::new(false),
         });
         let sweep = async {
@@ -129,7 +151,7 @@ pub fn run(socket: &Path) -> Result<(), String> {
             }
         };
         tokio::select! {
-            () = feed::feed(shared.clone(), socket) => {}
+            () = feed::feed(shared.clone(), asked, socket) => {}
             () = sweep => {}
             _ = term.recv() => {}
         }
@@ -322,6 +344,11 @@ impl Shared {
         }
         match served {
             None => not_found(),
+            Some((_, Served::SignIn(by))) if req.uri().path() == CALLBACK => {
+                let by = by.clone();
+                drop(table);
+                self.came_back(client.peer, &by, (req.method(), req.uri(), req.headers())).await
+            }
             Some((site, Served::SignIn(by))) => {
                 signin::at_sign_in_host((&table, site, by), &self.rates, client.peer, (req.method(), req.uri(), req.headers()))
             }
@@ -335,6 +362,39 @@ impl Shared {
                 self.carry(held, page, person, asked_for, req).await
             }
         }
+    }
+
+    /// Answers a browser that comes back from the identity provider.
+    async fn came_back(&self, peer: IpAddr, by: &SignInHost, req: (&Method, &Uri, &HeaderMap)) -> Reply {
+        if !self.rates.page(peer) {
+            return signin::too_many();
+        }
+        let back = match provider::back(by, &self.used, req) {
+            Ok(back) => back,
+            Err(refused) => return refused,
+        };
+        let (to, said) = oneshot::channel();
+        // From before it is asked for, so that no table is missed.
+        let mut acted = self.now.acted();
+        let said = match self.asks.try_send((back.ask.clone(), to)) {
+            Ok(()) => timeout(EXCHANGE_WITHIN, said).await.ok().and_then(Result::ok),
+            Err(_) => None,
+        };
+        let id = match &said {
+            Some(Exchanged::In(id)) => *id,
+            Some(Exchanged::No(fault)) => return provider::refused(Some(fault)),
+            None => return provider::refused(None),
+        };
+        let comes = async {
+            loop {
+                if let Some(reply) = provider::on(&self.now.table(), by.gateway, &back, id) {
+                    return reply;
+                }
+                // The sender lives as long as `self`.
+                let _ = acted.changed().await;
+            }
+        };
+        timeout(COMES_WITHIN, comes).await.unwrap_or_else(|_| provider::refused(None))
     }
 
     /// Whether a request may go on to its route, and as whom.
@@ -375,7 +435,7 @@ impl Shared {
             return Err(say(StatusCode::FORBIDDEN, &words));
         }
         if !who.lets_in(Some(&live.item)) {
-            return Err(say(StatusCode::FORBIDDEN, &format!("you are signed in, and {} does not let you in", page.host)));
+            return Err(signin::not_let_in(&who, page));
         }
         Ok(Some((live, format!("https://{}", by.host))))
     }

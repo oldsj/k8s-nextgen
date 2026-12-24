@@ -9,7 +9,7 @@ use hyper::header::HeaderValue;
 use ng_crypto::{RouteCertificate, pem};
 use ng_model::Id;
 use ng_nodeproto::local::EdgeItem;
-use ng_nodeproto::v1::{Backend, Certificate, Gateway, ItemId, LiveSignIn, Route, SignIn, SignInKey, Who};
+use ng_nodeproto::v1::{Backend, Certificate, Gateway, ItemId, LiveSignIn, Provider, Route, SignIn, SignInKey, Who};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
@@ -69,13 +69,15 @@ pub struct SignInHost {
     pub gateway: Id,
     pub host: String,
     pub keys: Vec<SignInKey>,
+    /// The other way in, beside the code.
+    pub provider: Option<Provider>,
     certificate: Option<RouteCertificate>,
 }
 
 #[cfg(test)]
 impl SignInHost {
     pub fn for_test(host: &str, keys: Vec<SignInKey>) -> SignInHost {
-        SignInHost { gateway: Id([9; 16]), host: host.to_owned(), keys, certificate: None }
+        SignInHost { gateway: Id([9; 16]), host: host.to_owned(), keys, provider: None, certificate: None }
     }
 }
 
@@ -136,6 +138,7 @@ impl Page {
 #[derive(Default)]
 pub struct Now {
     table: RwLock<Arc<Table>>,
+    acted: watch::Sender<()>,
     ready: RwLock<Arc<HashSet<Id>>>,
 }
 
@@ -152,6 +155,11 @@ impl Now {
         read(&self.table)
     }
 
+    /// Changes whenever another table is in place.
+    pub fn acted(&self) -> watch::Receiver<()> {
+        self.acted.subscribe()
+    }
+
     pub fn ready(&self) -> Arc<HashSet<Id>> {
         read(&self.ready)
     }
@@ -165,6 +173,7 @@ impl Now {
         let old = self.table();
         let new = Arc::new(wanted.table(&old));
         put(&self.table, new.clone());
+        self.acted.send_replace(());
         let lives = |t: &Table| -> Vec<Arc<Life>> {
             let served = t.gateways.values().flat_map(|s| s.hosts.values());
             served.filter_map(|s| if let Served::Route(p) = s { Some(p.life.clone()) } else { None }).collect()
@@ -209,7 +218,6 @@ impl Wanted {
             EdgeItem::Gateway(g) => drop(self.gateways.insert(g.id, g)),
             EdgeItem::Route(r) => drop(self.routes.insert(r.id, r)),
             EdgeItem::Certificate(c) => drop(self.certificates.insert(c.id, load(&c))),
-            // Its provider is declared, not built (P0525): the code alone signs people in.
             EdgeItem::SignIn(s) => drop(self.sign_in.insert(s.gateway, s)),
             EdgeItem::LiveSignIn(l) => drop(self.live.insert(l.id, l)),
         }
@@ -270,6 +278,7 @@ impl Wanted {
                 gateway: s.gateway,
                 host: s.host.to_string(),
                 keys: s.keys.clone(),
+                provider: s.provider.clone(),
                 certificate: held(s.certificate),
             });
             // Its name is its own, whatever route may claim it.

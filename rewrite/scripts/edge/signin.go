@@ -107,10 +107,11 @@ func (w *world) signIn() {
 	check("the next route needs no code", errors.Join(err, wants("status", 200, g.status)))
 	g, _, _, err = open(alice, "https://m.test/headers")
 	check("a route for this person lets them in", errors.Join(err, wants("status", 200, g.status)))
-	for _, host := range []string{"n.test", "g.test"} {
-		g, _, _, err = open(alice, "https://"+host+"/headers")
-		check("one for others does not: "+host, errors.Join(err, wants("status", 403, g.status)))
-	}
+	g, _, _, err = open(alice, "https://n.test/headers")
+	check("one for others does not", errors.Join(err, wants("status", 403, g.status)))
+	// A code is nobody's word on groups, and here is no provider to ask.
+	g, at, _, err = open(alice, "https://g.test/headers")
+	check("nor one for groups, for which a provider is wanted", errors.Join(err, wants("status", 503, g.status), wants("at the sign-in host", true, strings.HasPrefix(at, "https://in.test/"))))
 
 	p, _ := url.Parse("https://p.test/")
 	mine := ""

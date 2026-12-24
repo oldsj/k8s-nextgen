@@ -5,7 +5,7 @@
 
 use crate::words::{self, Declared};
 use ng_apitypes as api;
-use ng_apitypes::{Brief, Cause, CauseIs, DataIs, Doing, Ended, Index, InstanceNow, LastEnd, Memory, NodeState, Outcome, OutcomeState, Problem, Rev, Says, VolumeNow, WaitsFor};
+use ng_apitypes::{Brief, Cause, CauseIs, DataIs, Doing, Ended, Index, InstanceNow, LastEnd, LetsIn, Memory, NodeState, Outcome, OutcomeState, Problem, Rev, Says, VolumeNow, WaitsFor};
 use ng_authz::{Asker, rev_text};
 use ng_control::{Answer, Clock, Decision, DecisionRow, Inquiry, LeftOut, Look, Seen, Side, Until, parse_id, volume_reason};
 use ng_kinds::Converges;
@@ -105,6 +105,32 @@ impl<'a> Sight<'a> {
 
     pub fn brief(&self, o: &Seen) -> Result<Brief, String> {
         Ok(Brief { kind: o.kind.clone(), name: o.name.clone(), id: api::Id(o.id), tenant: self.tenant(o.tenant)?.0.to_string(), state: state(o.state) })
+    }
+
+    /// Whom a route lets in, by the one function that a gateway is sent them by. The members whose
+    /// role is on a tenant that the asker may not read are counted.
+    pub fn lets_in(&self, o: &Seen) -> Result<Option<LetsIn>, String> {
+        if o.kind != "route" || !o.live() {
+            return Ok(None);
+        }
+        let mut is = LetsIn { who: o.text("who").to_owned(), ..LetsIn::default() };
+        is.groups = o.value("groups").as_array().into_iter().flatten().filter_map(|g| g.as_str().map(str::to_owned)).collect();
+        if is.who == "members" {
+            let (members, line) = (self.look().members()?, self.look().above(o.tenant)?);
+            let mut seen = BTreeSet::new();
+            for t in &line {
+                if self.tenant(*t)?.1 {
+                    seen.extend(members.on(*t));
+                }
+            }
+            is.more = (members.of(line).len() - seen.len()) as u64;
+            for id in seen {
+                is.members.extend(self.look().object(id)?.map(|a| a.name));
+            }
+            is.members.sort();
+        }
+        is.words = words::lets_in(&is);
+        Ok(Some(is))
     }
 
     // ---- What is wrong. ----

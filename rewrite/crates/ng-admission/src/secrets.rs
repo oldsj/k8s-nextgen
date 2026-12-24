@@ -637,6 +637,10 @@ fn uses(kind: &str, def: &KindDef, values: &Values) -> Vec<Use> {
             let one = |secret| Use { at: "password".into(), secret, field: given("field"), held: None, to: To::Login };
             given("password").into_iter().map(one).collect()
         }
+        "identity_provider" => {
+            let one = |secret| Use { at: "client_secret".into(), secret, field: given("client_secret_field"), held: None, to: To::Here };
+            given("client_secret").into_iter().map(one).collect()
+        }
         _ => Vec::new(),
     }
 }

@@ -2,7 +2,7 @@
 //! sizes, and the closed lists. They are made here and nowhere else. What a later release adds to
 //! a list is said as it is.
 
-use ng_apitypes::{CauseIs, DataIs, Doing, Ended, Json, Memory, NodeState, Says, WaitsFor};
+use ng_apitypes::{CauseIs, DataIs, Doing, Ended, Json, LetsIn, Memory, NodeState, Says, WaitsFor};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
@@ -121,6 +121,23 @@ pub(crate) fn length(ms: i64) -> String {
         ..3_600 => two(s / 60, "min", s % 60, "s"),
         3_600..86_400 => two(s / 3_600, "h", s / 60 % 60, "min"),
         86_400.. => two(s / 86_400, "d", s / 3_600 % 24, "h"),
+    }
+}
+
+/// Whom a route lets in.
+pub(crate) fn lets_in(is: &LetsIn) -> String {
+    match (is.who.as_str(), is.groups.as_slice(), is.members.as_slice(), is.more) {
+        ("public", ..) => "it lets in anyone who reaches its gateway, with no sign-in".to_owned(),
+        ("signed-in", [], ..) => "it lets in every person who is signed in".to_owned(),
+        ("signed-in", groups, ..) => {
+            let groups: Vec<String> = groups.iter().map(|g| format!("{g:?}")).collect();
+            format!("it lets in whoever the identity provider says is in {}, as it said when they signed in, and nobody by a code", groups.join(" or "))
+        }
+        ("members", _, [], 0) => "it lets in the persons with a role on its tenant or above it, and there is none".to_owned(),
+        ("members", _, [], more) => format!("it lets in the persons with a role on its tenant or above it: {more} that you may not read"),
+        ("members", _, named, 0) => format!("it lets in the persons with a role on its tenant or above it: {}", named.join(", ")),
+        ("members", _, named, more) => format!("it lets in the persons with a role on its tenant or above it: {}, and {more} that you may not read", named.join(", ")),
+        (other, ..) => format!("it lets in {other}, which this release does not know"),
     }
 }
 

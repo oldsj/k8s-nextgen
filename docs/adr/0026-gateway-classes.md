@@ -40,4 +40,4 @@ The built-in class is built on `hyper` for HTTP and `rustls` for TLS, in the edg
 
 ## Not built yet
 
-The built-in gateway serves routes over TLS within the bounds above. Not built: ACME and DNS writes, sign-in by a provider, offers, and the classes Cloud L4, Managed L7 and Tunnel ([ADR 0025](0025-sign-in-and-route-reach.md) has the order).
+The built-in gateway serves routes over TLS within the bounds above. Not built: ACME and DNS writes, offers, and the classes Cloud L4, Managed L7 and Tunnel ([ADR 0025](0025-sign-in-and-route-reach.md) has the order).

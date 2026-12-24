@@ -3,19 +3,24 @@
 use crate::set::Set;
 use crate::{ANSWERS_WITHIN, EXPIRES, PING, Seat, Session, Wire, message, next, send};
 use ng_crypto::sha256;
-use ng_model::{Hash, Index};
+use ng_model::{Hash, Id, Index};
 use ng_nodeproto::frame::{Decoder, MAX_FRAME};
-use ng_nodeproto::v1::{Item, ItemId, Refusal, ToControl, ToNode, set_transcript};
+use ng_nodeproto::v1::{Exchanged, Fault, Item, ItemId, Reason, Refusal, ToControl, ToNode, set_transcript};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWrite;
+use tokio::task::JoinSet;
 use tokio::time::MissedTickBehavior;
 
 const OTHER: &str = "the same agent opened another";
 const REMOVED: &str = "the node was removed";
 /// What a node says of itself is written this often at most, after what its hello said.
 const FACTS_EVERY: Duration = Duration::from_secs(60);
+
+/// How many exchanges with an identity provider run for a node at once, and how long one may take.
+const EXCHANGES: usize = 64;
+const EXCHANGE_WITHIN: Duration = Duration::from_secs(30);
 
 /// The set the node was sent last.
 struct Sent {
@@ -24,6 +29,15 @@ struct Sent {
     hashes: BTreeMap<ItemId, Hash>,
     /// It is still the node's set at this index.
     checked: Index,
+}
+
+/// Why a node may not have an exchange made for a gateway, if it may not: it serves another's, or has
+/// too many at work.
+fn refuses(sent: &BTreeMap<ItemId, Hash>, gateway: Id, running: usize) -> Option<Fault> {
+    if !sent.contains_key(&ItemId::SignIn(gateway)) {
+        return Some(Fault::internal("this node signs nobody in for that gateway"));
+    }
+    (running >= EXCHANGES).then(|| Fault::internal("too many sign-ins are under way here; try again in a moment"))
 }
 
 impl<S: Wire> Session<S> {
@@ -89,6 +103,8 @@ impl<S: Wire> Session<S> {
         ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut pings = 0;
         let mut heard = tokio::time::Instant::now();
+        // Beside the loop, since a provider may be slow. They end with the session.
+        let mut exchanges = JoinSet::new();
         loop {
             tokio::select! {
                 frame = next(&mut self.stream, &mut decoder) => {
@@ -106,9 +122,23 @@ impl<S: Wire> Session<S> {
                         ToControl::Pong(_) => {}
                         ToControl::Exchange(asked) => {
                             let ask = asked.ask;
-                            let said = (self.seat.sessions.0.exchange)(asked).await;
-                            send(&mut self.stream, &ToNode::Exchanged { ask, said }).await?;
+                            if let Some(why) = refuses(&sent.hashes, asked.gateway, exchanges.len()) {
+                                send(&mut self.stream, &ToNode::Exchanged { ask, said: Exchanged::No(why) }).await?;
+                                continue;
+                            }
+                            let exchange = (self.seat.sessions.0.exchange)(asked);
+                            exchanges.spawn(async move {
+                                let late = |_| Exchanged::No(Fault { reason: Reason::ProviderUnreachable, detail: None });
+                                (ask, tokio::time::timeout(EXCHANGE_WITHIN, exchange).await.unwrap_or_else(late))
+                            });
                         }
+                    }
+                }
+                // One that came to a fault in its code is not answered, and the gateway waits no longer
+                // than it would for any.
+                Some(done) = exchanges.join_next() => {
+                    if let Ok((ask, said)) = done {
+                        send(&mut self.stream, &ToNode::Exchanged { ask, said }).await?;
                     }
                 }
                 Ok(()) = applied.changed() => {
@@ -173,4 +203,20 @@ async fn send_set<S: AsyncWrite + Unpin>(stream: &mut S, before: Option<&Sent>, 
     let digest = Hash(sha256(&set_transcript(&hashes).map_err(|e| e.to_string())?));
     send(stream, &ToNode::SetEnd { version, digest }).await?;
     Ok(Sent { version: set.at, hashes, checked: set.at })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_node_has_exchanges_made_for_its_own_gateways_and_not_too_many() {
+        let (mine, other) = (Id([1; 16]), Id([2; 16]));
+        // It has the other's routes and no sign-in, as a node would that serves what is public.
+        let sent = BTreeMap::from([(ItemId::SignIn(mine), Hash([0; 32])), (ItemId::Gateway(mine), Hash([0; 32])), (ItemId::Gateway(other), Hash([0; 32]))]);
+        assert!(refuses(&sent, mine, EXCHANGES - 1).is_none());
+        assert!(refuses(&sent, mine, EXCHANGES).is_some());
+        assert!(refuses(&sent, other, 0).is_some());
+        assert!(refuses(&BTreeMap::new(), mine, 0).is_some());
+    }
 }

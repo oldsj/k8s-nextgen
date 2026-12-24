@@ -157,6 +157,9 @@ pub fn sign_in_admit(args: &Args, out: &mut Out) -> Result<u8, Fail> {
         show::time(a.ends),
         show::count(a.live as usize, "sign-in")
     )));
+    if a.not_for_groups {
+        out.line("a route for groups does not open by a code: only the identity provider says who is in one");
+    }
     if let Some(id) = a.id {
         out.line(format!("to end it: nextgen sign-in end {id}"));
     }
@@ -168,10 +171,15 @@ pub fn sign_in_list(args: &Args, out: &mut Out) -> Result<u8, Fail> {
     args.exactly::<0>("")?;
     let answer = Api::open(args)?.get::<SignIns>(args.command().route, &[])?;
     for s in &answer.value.sign_ins {
+        // Whoever a provider vouched for may have the name of a person here.
+        let who = if s.issuer.is_empty() {
+            s.person.clone()
+        } else {
+            format!("{} by {}", s.name, s.issuer)
+        };
         out.line(printable(&format!(
-            "{}  {}  from {} to {}",
+            "{}  {who}  from {} to {}",
             s.id,
-            s.person,
             show::time(s.made),
             show::time(s.ends)
         )));

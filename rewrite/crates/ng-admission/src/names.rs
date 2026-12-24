@@ -1,7 +1,8 @@
 //! What a plan accepts of a name (ADR 0025): one route for a host in the whole cluster, under a
-//! domain that is declared, on a port that its workload declares, at a gateway that serves it.
+//! domain that is declared, on a port that its workload declares, at a gateway that serves it. And
+//! of the identity provider: there is one at most, and a route for groups needs it.
 //! Each rule is judged of what the changeset leaves, from whichever side it is broken: a domain
-//! that goes, a sign-in host that is taken, a workload that drops its port.
+//! that goes, a sign-in host that is taken, a workload that drops its port, a provider that goes.
 //!
 //! Whoever may not read another tenant is told that a host is taken, since they may not have it,
 //! and nothing of who has it. A gateway that they may not read is not judged at all, because the
@@ -23,6 +24,8 @@ use std::net::IpAddr;
 
 /// The most routes a refusal names. It counts the rest of those that the writer may read.
 const MAX_SAID: usize = 8;
+/// The most groups that a route lets in. A person is in no more of a provider's.
+const MAX_GROUPS: usize = 64;
 
 /// A live route, as far as names go.
 struct Route {
@@ -34,6 +37,8 @@ struct Route {
     gateway: String,
     certificate: String,
     signs_in: bool,
+    /// It lets in the members of groups alone, whom only an identity provider names.
+    groups: bool,
 }
 
 /// Every live route of the cluster, kept in step with the store by the ledger's fold. The store has
@@ -99,7 +104,16 @@ fn text(j: &Json) -> String {
 
 fn route(tenant: Id, name: &str, read: &Read<'_>) -> Route {
     let of = |field: &str| text(&read(field));
-    Route { tenant, name: name.to_owned(), host: of("host"), port: read("port").as_i64().unwrap_or(0), gateway: of("gateway"), certificate: of("certificate"), signs_in: of("who") != "public" }
+    Route {
+        tenant,
+        name: name.to_owned(),
+        host: of("host"),
+        port: read("port").as_i64().unwrap_or(0),
+        gateway: of("gateway"),
+        certificate: of("certificate"),
+        signs_in: of("who") != "public",
+        groups: read("groups").as_array().is_some_and(|g| !g.is_empty()),
+    }
 }
 
 struct Gateway {
@@ -111,6 +125,32 @@ struct Gateway {
 
 fn gateway(id: Id, name: &str, read: &Read<'_>) -> Gateway {
     Gateway { id, name: name.to_owned(), address: text(&read("address")), sign_in_host: text(&read("sign_in_host")) }
+}
+
+struct Provider {
+    id: Id,
+    name: String,
+    issuer: String,
+    lasts_ms: i64,
+}
+
+fn provider(id: Id, name: &str, read: &Read<'_>) -> Provider {
+    Provider { id, name: name.to_owned(), issuer: text(&read("issuer")), lasts_ms: read("signed_in_for").as_i64().unwrap_or(0) }
+}
+
+/// Why a text is no issuer that a provider's own description can be compared with and asked at.
+fn not_an_issuer(issuer: &str) -> Option<&'static str> {
+    let Some(rest) = issuer.strip_prefix("https://") else { return Some("it does not begin with https://, over which its description and its keys are read") };
+    let (host, port) = rest.split('/').next().map(|h| h.split_once(':').map_or((h, None), |(h, p)| (h, Some(p)))).unwrap_or_default();
+    if !issuer.bytes().all(|b| b.is_ascii_graphic()) || issuer.contains(['?', '#', '@', '\\']) {
+        Some("it has a query, a fragment, a login, a space or a character that a URL does not have")
+    } else if !is_name(host) {
+        Some("its host is not a DNS name in lowercase letters")
+    } else if port.is_some_and(|p| p.starts_with('0') || p.parse::<u16>().is_err()) {
+        Some("its port is none")
+    } else {
+        None
+    }
 }
 
 /// The objects of a kind of the root before the changeset, and as it leaves them.
@@ -245,6 +285,7 @@ pub(crate) fn judge(cx: &mut Ctx<'_, '_>, items: &[Item], ledger: &Ledger, sight
     let c = cx.c;
     let kind = |name: &str| c.kind_row(c.root, name).map(|k| k.map(|k| k.id));
     let (Some(routes), Some(workloads), Some(domains), Some(gateways)) = (kind("route")?, kind("workload")?, kind("domain")?, kind("gateway")?) else { return Ok(()) };
+    let Some(providers) = kind("identity_provider")? else { return Ok(()) };
     let of = |kind: Id| items.iter().filter(move |it| it.krow.id == kind && changes(it));
     let mut n = Names { c, items, ledger, sight, tenant: cx.tenant, root: sight.sees(c, c.root)?, changed: HashSet::new(), put: HashMap::new(), out: Vec::new() };
     n.changed.extend(items.iter().filter(|it| changes(it)).map(|it| it.id));
@@ -259,14 +300,19 @@ pub(crate) fn judge(cx: &mut Ctx<'_, '_>, items: &[Item], ledger: &Ledger, sight
     // One that is asked for as it is already is told of too.
     let put: Vec<&Item> = items.iter().filter(|it| it.krow.id == routes && !matches!(it.action, Action::Delete { .. })).collect();
     let mut told = Vec::new();
-    if !put.is_empty() || [routes, domains, gateways, c.tenant_kind].iter().any(|k| of(*k).next().is_some()) {
+    if !put.is_empty() || [routes, domains, gateways, providers, c.tenant_kind].iter().any(|k| of(*k).next().is_some()) {
         let (domains_before, domains_after) = both(c, domains, items, Domain::read)?;
         let (gateways_before, gateways_after) = both(c, gateways, items, gateway)?;
+        let (providers_before, providers_after) = both(c, providers, items, provider)?;
         let (before, after) = (by_name(&domains_before), by_name(&domains_after));
         for it in of(routes) {
             if let Some(read) = of_put(it) {
                 n.route(it, &read, workloads, &after, &gateways_after)?;
+                n.groups(it, &read, !providers_after.is_empty());
             }
+        }
+        for it in of(providers) {
+            n.provider(it, &providers_before, &providers_after)?;
         }
         for it in of(domains).filter(|it| of_put(it).is_some()) {
             n.domain(it, &domains_after);
@@ -279,8 +325,12 @@ pub(crate) fn judge(cx: &mut Ctx<'_, '_>, items: &[Item], ledger: &Ledger, sight
             n.sign_in_host(it, &after, &gateways_after)?;
         }
         n.defaults_left(of(c.tenant_kind), &gateways_after)?;
-        if n.out.is_empty() && !put.is_empty() {
-            told = n.notes(&put, &after, &gateways_after)?;
+        if n.out.is_empty() {
+            if !put.is_empty() {
+                told = n.notes(&put, &after, &gateways_after)?;
+            }
+            let shown = items.iter().filter(|it| (it.krow.id == providers || it.krow.id == gateways) && !matches!(it.action, Action::Delete { .. }));
+            told.extend(notes::sign_in(shown, &providers_after, &gateways_after));
         }
     }
     for r in n.out {
@@ -350,6 +400,51 @@ impl Names<'_, '_> {
                 self.refuse("R0211", "route", &r.name, Some("who"), format!("it signs people in, and gateway {named} has no sign-in host: set sign_in_host on the gateway{such}"));
             }
             Some(_) => {}
+        }
+        Ok(())
+    }
+
+    /// Whom a route for groups lets in is a provider's to say. Whether one is declared is told to
+    /// every writer, since the route would open to nobody without, and not which one.
+    fn groups(&mut self, it: &Item, read: &Read<'_>, declared: bool) {
+        let groups = read("groups");
+        let groups = groups.as_array().map(Vec::as_slice).unwrap_or_default();
+        if groups.is_empty() {
+            return;
+        }
+        let mut no = |code, message: String| self.refuse(code, "route", &it.name, Some("groups"), message);
+        let who = text(&read("who"));
+        if who != "signed-in" {
+            no("P0524", format!("groups narrow who: signed-in, and this route has who: {who}: set who to signed-in, or take groups out"));
+        }
+        let shows = |g: &Json| g.as_str().is_some_and(|g| !g.is_empty() && g.trim() == g && !g.chars().any(char::is_control));
+        if groups.len() > MAX_GROUPS || !groups.iter().all(shows) {
+            no(codes::RANGE, format!("a route takes at most {MAX_GROUPS} groups, each as the provider writes it, and none that is empty or has a space at an end or a character that does not show"));
+        }
+        if !declared {
+            no("R0210", "groups are read from an identity provider, and none is declared: the cluster's own sign-in by a code knows no groups. An identity_provider in the root tenant declares one; without it, take groups out".into());
+        }
+    }
+
+    /// One provider at most, and the routes for groups when the last one goes.
+    fn provider(&mut self, it: &Item, before: &[Provider], after: &[Provider]) -> Result<(), String> {
+        const KIND: &str = "identity_provider";
+        if let Some(p) = after.iter().find(|p| p.id == it.id) {
+            if let Some(why) = not_an_issuer(&p.issuer) {
+                self.refuse(codes::RANGE, KIND, &p.name, Some("issuer"), format!("{:?} is no issuer: {why}", p.issuer));
+            }
+            if let Some(other) = after.iter().find(|o| o.id != p.id) {
+                self.refuse("R0605", KIND, &p.name, None, format!("{} is already the cluster's identity provider, and nothing chooses between two at sign-in: change that one instead", other.name));
+            }
+        } else if after.is_empty() && before.iter().any(|p| p.id == it.id) {
+            let mut lost = Lost::default();
+            for r in self.ledger.routes.all.iter().filter(|(id, r)| r.groups && !self.changed.contains(id)).map(|(_, r)| r) {
+                self.lose(&mut lost, r)?;
+            }
+            if let Some(those) = lost.said() {
+                let msg = format!("{those}: it lets in groups, which only an identity provider names, and this is the last one. Take groups out there first, or delete the route");
+                self.refuse("R0210", KIND, &it.name, None, msg);
+            }
         }
         Ok(())
     }
@@ -583,6 +678,19 @@ fn those(mut seen: Vec<String>, hidden: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_issuer_is_one_address_over_tls() {
+        for good in ["https://id.example.com", "https://id.example.com/", "https://id.example.com:8443/realms/home"] {
+            assert_eq!(not_an_issuer(good), None, "{good}");
+        }
+        for bad in [
+            "", "id.example.com", "http://id.example.com", "https://", "https:///a", "https://ID.example.com", "https://a@id.example.com", "https://id.example.com/?a", "https://id.example.com/#a",
+            "https://id.example.com/a b", "https://id.example.com\\@elsewhere.example", "https://192.0.2.1", "https://id.example.com:", "https://id.example.com:0", "https://id.example.com:99999",
+        ] {
+            assert!(not_an_issuer(bad).is_some(), "{bad}");
+        }
+    }
 
     #[test]
     fn a_name_has_one_spelling() {

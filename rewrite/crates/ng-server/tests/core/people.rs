@@ -7,10 +7,12 @@ use crate::about;
 use crate::golden::member;
 use crate::rig::{Rig, folder, put, rig, seed_file, seed_of};
 use ng_admission::{Admission, DecisionRow};
-use ng_authz::{Auth, Catalog, add_token, remove_token};
+use ng_authz::{Auth, Catalog, add_token, remove_token, time_ms};
+use ng_crypto::{RootKey, SealKey};
 use ng_kinds::{Value, insert_fields};
 use ng_memstore::MemStore;
-use ng_model::{Body, Budget, Committed, Fields, Gen, Id, Index, Obligation, Op, Page, Proposal, Ref, RefSet, Row, RowOp, State, Verdict};
+use ng_model::{Body, Budget, Committed, Fields, Gen, Id, Index, Obligation, Op, Page, Proposal, Ref, RefSet, Row, RowOp, State, Verdict, Vouch};
+use ng_secrets::Secrets;
 use ng_storeapi::{Reader, Store, StoreError};
 use serde_json::{Value as Json, json};
 use std::path::Path;
@@ -45,6 +47,7 @@ macro_rules! on_both {
 on_both!(
     a_person_lets_in_one_browser_as_themselves,
     a_person_is_signed_in_at_so_many_browsers,
+    whom_a_provider_vouches_for_is_nobody_here,
     who_is_removed_ends_whole,
     an_end_comes_with_nobody_asking,
     nothing_refers_to_what_ends_with_a_token,
@@ -116,9 +119,12 @@ async fn a_person_lets_in_one_browser_as_themselves<S: Store>(r: Rig<S>) {
     let carols = admit(&short, "HGFEDCBA").await.1;
     assert_eq!((lasts(&made), lasts(&carols)), (720, 120));
 
-    // Each ends their own.
+    // Each ends their own, and an administrator of the root anyone's.
     assert_eq!(why(&r.admission.end_sign_in(&bob, sid(&carols), new()).await), "P0401");
-    assert_eq!(why(&r.admission.end_sign_in(&r.token, sid(&carols), new()).await), "P0401");
+    let below = line("erin", "admin", "root/a", "never", None);
+    line("erin", "reader", "root", "never", None);
+    assert_eq!(why(&r.admission.end_sign_in(&below, sid(&carols), new()).await), "A0101", "an administrator below the root");
+    assert_eq!(r.admission.end_sign_in(&r.token, sid(&carols), new()).await.0, 200);
     let ann = r.row("root", "actor", "ann").await.id;
     assert_eq!(why(&r.admission.end_sign_in(&r.token, ann, new()).await), "P0205", "what is no sign-in");
     assert_eq!(r.admission.end_sign_in(&bob, sid(&made), new()).await.0, 200);
@@ -143,6 +149,68 @@ async fn a_person_is_signed_in_at_so_many_browsers<S: Store>(r: Rig<S>) {
     assert_eq!(admit(&r.token, 64).await.0, 200, "another person's are their own");
     assert_eq!(r.admission.end_sign_in(&bob, sid(&first), Id(ng_crypto::random().expect("bytes"))).await.0, 200);
     assert_eq!(admit(&bob, 65).await.0, 200);
+}
+
+/// A sign-in by an identity provider is of its issuer's subject, and of no person here whatever name
+/// comes with it. It has bounds of its own, and it ends by whoever administers the root.
+async fn whom_a_provider_vouches_for_is_nobody_here<S: Store>(mut r: Rig<S>) {
+    const ISSUER: &str = "https://id.example.test";
+    let bob = person(&r.tokens, "bob", "never");
+    served(&r).await;
+    let secrets = Secrets::open(None, SealKey::new(&RootKey::parse(&"5a".repeat(32)).expect("a root key")).expect("a key")).expect("values held in memory");
+    r.admission.keep_values(secrets.vault()).await.expect("the values");
+    let new = || Id(ng_crypto::random().expect("bytes"));
+    let body = json!({"tenant": "root", "name": "client", "request_id": "00000000-0000-7000-8000-000000000001", "set": {"value": "aGVsZA=="}}).to_string();
+    assert_eq!(secrets.change(&r.admission, &r.token, body.as_bytes(), false).await.0, 200);
+    r.apply("root", json!([put("identity_provider", "house", json!({"issuer": ISSUER, "client_id": "gateway", "client_secret": "client", "signed_in_for": "1h"}))])).await;
+    let provider = r.row("root", "identity_provider", "house").await;
+
+    let begun = Mutex::default();
+    let who = |subject: &str| Vouch { provider: provider.id, issuer: ISSUER.into(), subject: subject.into(), name: "bob".into(), groups: vec!["friends".into()] };
+    let first = r.admission.sign_in_by(who("1"), &begun).await.expect("signed in");
+    let row = r.reader().await.get(first).expect("a read").expect("the sign-in");
+    assert_eq!(row.writer, r.row("root", "actor", "release").await.id);
+    assert!(r.reader().await.refs_from(row.id).expect("a read").is_empty(), "it refers to somebody");
+    assert_eq!(why(&r.admission.end_sign_in(&bob, first, new()).await), "P0401", "bob of the token file is someone else");
+    // As long as is declared, and 12 hours at the most.
+    let lasts = async |id: Id| {
+        let rd = r.reader().await;
+        let c = Catalog::open(&rd).expect("the catalog");
+        let row = rd.get(id).expect("a read").expect("the sign-in");
+        let def = c.kind_of(&row).expect("its kind").1;
+        let at = |name: &str| def.read(def.field(name).expect("the field"), row.fields.get(&def.field(name).expect("the field").id));
+        let ms = |name: &str| if let Value::Str(t) = at(name) { time_ms(&t).expect("a time") } else { panic!("{name} is no text") };
+        (ms("ends") - ms("made")) / 60_000
+    };
+    assert_eq!(lasts(first).await, 60);
+
+    // With another issuer than is declared, or for what is no provider.
+    let digest = r.digest().await;
+    for wrong in [Vouch { issuer: "https://id.example.test/".into(), ..who("1") }, Vouch { provider: row.id, ..who("1") }] {
+        assert_eq!(r.admission.sign_in_by(wrong, &begun).await.expect_err("refused").code, "P0205");
+    }
+    assert_eq!(r.digest().await, digest);
+
+    // Who is removed here takes none of it, and neither does a start.
+    remove_token(&r.tokens, &bob).expect("removed");
+    served(&r).await;
+    again(&mut r).await;
+    r.admission.keep_values(secrets.vault()).await.expect("the values");
+    served(&r).await;
+    assert_eq!(stands(&r, &row).await.0, State::Live);
+
+    assert_eq!(r.admission.end_sign_in(&r.token, first, new()).await.0, 200);
+    assert_eq!(stands(&r, &row).await.0, State::Retired);
+    for n in 1..20 {
+        r.admission.sign_in_by(who("1"), &begun).await.unwrap_or_else(|e| panic!("sign-in {n}: {}", e.message));
+    }
+    assert_eq!(r.admission.sign_in_by(who("1"), &begun).await.expect_err("too many").code, "Q0105", "within an hour, one of them ended");
+    r.admission.sign_in_by(who("2"), &begun).await.expect("another person's are their own");
+    // The count of an hour starts again with the control plane. That of the store does not.
+    for n in 0..64 {
+        let made = r.admission.sign_in_by(who("1"), &Mutex::default()).await;
+        assert_eq!(made.is_ok(), n < 45, "with {n} more: {:?}", made.err().map(|e| e.code));
+    }
 }
 
 fn person(tokens: &Path, name: &str, expires: &str) -> String {

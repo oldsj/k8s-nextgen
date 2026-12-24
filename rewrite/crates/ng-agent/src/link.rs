@@ -155,8 +155,10 @@ impl Link {
         };
         eprintln!("ng-agent: session {session}");
         self.node.in_session(true);
+        self.edge.in_session(true);
         let over = self.talk(&mut wire, session, expires);
         self.stores.bulk.session(None);
+        self.edge.in_session(false);
         self.node.in_session(false);
         // Each of them counts from now when it may start again itself what ends.
         self.workers.values().for_each(Handle::wake);
@@ -264,6 +266,9 @@ impl Link {
             if let Some(ends) = AtMost::new(self.node.ends_to_send(ENDS_AT_ONCE)).filter(|e| !e.as_slice().is_empty()) {
                 wire.queue(&ToControl::Ends(ends))?;
             }
+            for ask in self.edge.asks() {
+                wire.queue(&ToControl::Exchange(ask))?;
+            }
             while let Some(payload) = wire.next()? {
                 heard = Instant::now();
                 match decode::<ToNode>(&payload).map_err(|e| e.to_string())? {
@@ -289,8 +294,7 @@ impl Link {
                         self.set = Some((version, c.items.clone(), c.hashes));
                         self.act(c.items);
                     }
-                    // This agent asks for none yet: its gateway hears at once that it is not built.
-                    ToNode::Exchanged { .. } => {}
+                    ToNode::Exchanged { ask, said } => self.edge.answer(ask, said),
                     ToNode::OutputWanted { ask, exec, from, most } => self.stores.bulk.output(Wanted { ask, exec, from, most: most.get() }),
                 }
             }

@@ -1,0 +1,50 @@
+# What others publish about what we ship: once a day, whether the pinned gVisor is more than 7 days
+# behind its newest release, and whether a RustSec advisory touches a locked crate. It runs on no change,
+# so it holds up no merge. GitHub mails a scheduled run that fails to whoever last changed the schedule,
+# and stops the schedule after 60 days with no commit here.
+name: watch
+on:
+  schedule:
+    - cron: "41 11 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: watch
+jobs:
+  gvisor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -I rewrite/checks/gvisor-pin.py
+
+  # The gate's own check with its own rules, rewrite/deny.toml, and nothing beside it.
+  crates:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The pinned Rust toolchain
+        working-directory: rewrite
+        run: rustup toolchain install
+      - name: cargo-deny, the version gate.sh asks for
+        env:
+          NAME: cargo-deny-0.22.3-x86_64-unknown-linux-musl
+          SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSfL -o deny.tar.gz "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/$NAME.tar.gz"
+          echo "$SHA256  deny.tar.gz" | sha256sum -c
+          tar -xzf deny.tar.gz --strip-components=1 "$NAME/cargo-deny"
+          install -m 755 cargo-deny "$HOME/.cargo/bin/cargo-deny"
+      - working-directory: rewrite
+        run: |
+          cargo deny --locked check advisories || {
+            echo "::error title=RustSec::an advisory touches a locked crate, or the list could not be read: see the lines above, then raise the crate with 'cargo update -p CRATE', or write an exception with its reason in rewrite/deny.toml"
+            exit 1
+          }

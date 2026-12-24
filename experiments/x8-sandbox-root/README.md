@@ -181,9 +181,11 @@ Rules that go with it:
 - **The cgroup** is new for each execution, made and limited by us before the start: `memory.max`, `memory.swap.max`, `memory.oom.group`, `pids.max`. In a cgroup that already exists `runsc` writes no memory limit. One it makes itself gets the limit, but an attached `runsc run` removes it at the end, before its `memory.events` can be read.
 - **Never start again in a cgroup after `cgroup.kill`.** On this kernel every process cloned into it afterwards is killed at once, with or without gVisor. Shown on both machines with a bare `clone3`.
 - **The starter** calls `setgroups([])`, becomes a child subreaper, gives `runsc` a pipe for output, and reaps the process in the pid file. Its exit status is the application's.
-- **`directfs=off`** goes on every mount that is not a volume, so an instance with no volume gets the strictest filter.
+- **`directfs=off`** goes on every mount that is not a volume, so an instance with no volume gets the strictest filter. **Since 23 December 2026 it goes on volumes too** ([ADR 0013](../../docs/adr/0013-isolation-classes.md)), and `spec.py` does so unless it is given `directfs=on`.
 
 ## Exact versions
+
+Of the runs above. On 23 December 2026 `run.sh check` and `bound.sh` passed on amd64 under release-20261222.0, which `run.sh` now pins, with every mount through the gofer; not run on arm64.
 
 | | |
 |---|---|

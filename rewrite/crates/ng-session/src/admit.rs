@@ -44,6 +44,34 @@ pub(crate) struct Admitted {
     pub asked: mpsc::Receiver<ToNode>,
 }
 
+/// A node that has no session now: what it is told, and what the log is.
+pub(crate) struct No {
+    pub told: Refusal,
+    pub why: &'static str,
+}
+
+impl From<Refusal> for No {
+    fn from(told: Refusal) -> No {
+        let why = match told {
+            Refusal::Protocol { .. } => "it speaks another version of the link",
+            Refusal::Release { .. } => "its release is older than this cluster takes",
+            Refusal::NotAdmitted => "it has not proved that it is that node",
+            Refusal::EnrollmentEnded => "the time of its join file is over",
+            Refusal::EnrollmentUsed => "its join file was used already, with another key",
+            Refusal::Held { .. } => "another process, on this machine or on a copy of it, has that node's session",
+            Refusal::NotReady { .. } => "the control plane cannot read or write its store now",
+            Refusal::Replaced => "another machine joined as that node",
+            Refusal::Removed => "that node was removed",
+        };
+        No { told, why }
+    }
+}
+
+/// Whoever is not admitted is told that and no more. The log says which it was.
+fn not_admitted(why: &'static str) -> No {
+    No { told: Refusal::NotAdmitted, why }
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -53,29 +81,30 @@ fn millis(d: Duration) -> NonZeroU32 {
 }
 
 impl Sessions {
-    pub(crate) async fn admit(&self, payload: &[u8], exporter: &Exporter) -> Result<Admitted, Refusal> {
+    pub(crate) async fn admit(&self, payload: &[u8], exporter: &Exporter) -> Result<Admitted, No> {
+        let unread = || not_admitted("its first message cannot be read");
         match hello_protocol(payload) {
             Ok(PROTOCOL) => {}
-            Ok(_) => return Err(Refusal::Protocol { spoken: vec![PROTOCOL] }),
-            Err(_) => return Err(Refusal::NotAdmitted),
+            Ok(_) => return Err(Refusal::Protocol { spoken: vec![PROTOCOL] }.into()),
+            Err(_) => return Err(unread()),
         }
-        let Hello { body, proof } = message(payload).map_err(|_| Refusal::NotAdmitted)?;
-        let signed = transcript(exporter, &body).map_err(|_| Refusal::NotAdmitted)?;
+        let Hello { body, proof } = message(payload).map_err(|_| unread())?;
+        let signed = transcript(exporter, &body).map_err(|_| unread())?;
         if !node_signed(body.key.as_slice(), &signed, proof.as_slice()) {
-            return Err(Refusal::NotAdmitted);
+            return Err(not_admitted("it has not signed with the key that it shows"));
         }
         // The peer holds the key it names. Whether that key is the node's is next.
         let mut opened = self.0.opening.lock().await;
         let known = self.known(&body).await?;
         self.may_join(&known, &body)?;
         if body.release < OLDEST {
-            return Err(Refusal::Release { oldest: OLDEST });
+            return Err(Refusal::Release { oldest: OLDEST }.into());
         }
         if let Some(open) = self.open_ones().get(&known.node.id)
             && open.run != body.run
         {
             let left = EXPIRES.saturating_sub(open.heard.elapsed());
-            return Err(Refusal::Held { for_ms: millis(left).get() });
+            return Err(Refusal::Held { for_ms: millis(left).get() }.into());
         }
         let number = SessionNo { generation: known.generation, term: known.term, count: *opened + 1 };
         *opened = number.count;
@@ -100,7 +129,7 @@ impl Sessions {
         Ok(Admitted { seat, name: body.node, facts: body.facts, welcome, over, asked })
     }
 
-    async fn known(&self, body: &HelloBody) -> Result<Known, Refusal> {
+    async fn known(&self, body: &HelloBody) -> Result<Known, No> {
         let name = body.node.as_str();
         let control = &self.0.control;
         let fault = |e: String| {
@@ -117,9 +146,9 @@ impl Sessions {
             // A key is one node's for good, so one that was removed is told so by its key, whether
             // its name is another's by now or no one's.
             if session.as_ref().is_none_or(|s| s.text("key") != key) && look.within(look.root, "node_session")?.iter().any(|s| s.text("state") == "removed" && s.text("key") == key) {
-                return Ok(Err(Refusal::Removed));
+                return Ok(Err(Refusal::Removed.into()));
             }
-            let Some(node) = node else { return Ok(Err(Refusal::NotAdmitted)) };
+            let Some(node) = node else { return Ok(Err(not_admitted("there is no node of that name"))) };
             Ok(Ok(Known {
                 root: look.root,
                 at: look.point,
@@ -135,13 +164,13 @@ impl Sessions {
         // Another term began while this was read, so another member may have opened a session that
         // is not in it.
         if control.term().map_err(fault)? != term {
-            return Err(AGAIN);
+            return Err(AGAIN.into());
         }
         known
     }
 
     /// Whether the key is the one bound to this node, or a join file binds it now.
-    fn may_join(&self, known: &Known, body: &HelloBody) -> Result<(), Refusal> {
+    fn may_join(&self, known: &Known, body: &HelloBody) -> Result<(), No> {
         let key = hex(&sha256(body.key.as_slice()));
         let bound = known.session.as_ref();
         if bound.is_some_and(|s| s.text("key") == key) {
@@ -149,9 +178,9 @@ impl Sessions {
         }
         let until = body.enroll.as_ref().and_then(|t| self.0.join.until(known.node.id.0, t.expose()));
         match until {
-            None => Err(Refusal::NotAdmitted),
-            Some(_) if bound.is_some() => Err(Refusal::EnrollmentUsed),
-            Some(until) if until < self.0.control.wall() => Err(Refusal::EnrollmentEnded),
+            None => Err(not_admitted("its key is not that node's, and it has no join file that this cluster made for the node")),
+            Some(_) if bound.is_some() => Err(Refusal::EnrollmentUsed.into()),
+            Some(until) if until < self.0.control.wall() => Err(Refusal::EnrollmentEnded.into()),
             Some(_) => Ok(()),
         }
     }

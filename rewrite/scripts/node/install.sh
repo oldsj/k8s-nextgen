@@ -32,12 +32,14 @@
 #   5. Postgres under load: a drain is refused while an agent runs, no stop of the agent ends anything,
 #      and the drain ends the database by its signal, whole, before its volume goes, which the next agent
 #      tells as no failure of the database: it runs again at once, and no problem is open;
-#   6. a purge with another name is refused and stops nothing; `remove` leaves the data, and an install
-#      goes on from it; `remove --purge` leaves nothing;
-#   7. the time of an install with nothing in its way (PLAN.md, row i1), with volumes on a disk, which
-#      a purge leaves empty;
-#   8. this machine joins a control plane by one file, once, as `nextgen node add` says, and is taken off
-#      again.
+#   6. a purge with another name is refused and stops nothing, and so is one with a mount of somebody in a
+#      folder that it deletes; `remove` leaves the data, and an install goes on from it, but not where the
+#      store's folder is empty; `remove --purge` leaves nothing;
+#   7. the time of an install with nothing in its way (PLAN.md, row i1), with volumes on a disk. A volume
+#      of somebody else in the group stops a purge, also one that is made while the purge runs, and stays.
+#      A purge that is cut off once the group is gone leaves the next one the disk to clear, and it does;
+#   8. this machine joins a control plane by one file, once, as `nextgen node add` says, after a file that
+#      came too late; it joins again after it was removed while it was away; and is taken off again.
 #
 # Ends INSTALL PASS or INSTALL FAIL. After a failure the machine is left as it is, to be looked at:
 # `nextgen remove --purge NAME` takes it off.

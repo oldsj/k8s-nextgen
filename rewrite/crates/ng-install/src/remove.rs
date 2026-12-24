@@ -3,15 +3,31 @@
 //! after everything else that holds data.
 
 use crate::bundle::{AGENT, DRAIN, OURS, SERVER};
-use crate::files::{self, CLUSTER, COMMAND, ETC, IDENTITY, NODE, PROGRAMS, RUN, SLICE, STATE, UNITS, USER, VOLUMES, run, setting};
-use crate::{CREDENTIAL, Missing, Remove, Said, Stopped, machine, step};
+use crate::files::{self, CLEARING, CLUSTER, COMMAND, ETC, IDENTITY, NODE, PROGRAMS, RUN, SLICE, STATE, STORE, UNITS, USER, VALUES, VOLUMES, run, setting};
+use crate::{CREDENTIAL, Missing, Remove, Said, Stopped, group, machine, step};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 
+/// What a purge says of our folders before it deletes them.
+const WHOLE: &str = "everything under /run/nextgen, and under node, store and store.secrets in /var/lib/nextgen, goes, whoever put it there";
+
+/// The volume group that this node was told of.
+enum Volumes {
+    /// None, or one that a purge before this one removed, or a file with nothing that LVM knows.
+    None,
+    /// LVM has it, and it is ours.
+    Here { group: String, cluster: Option<String> },
+    /// LVM has none of that name, and nothing says that it was removed.
+    Away(String),
+}
+
 pub fn remove(ask: &Remove, say: &mut dyn FnMut(Said)) -> Result<(), Stopped> {
-    let groups = check(ask).map_err(Stopped::Missing)?;
+    let kept = check(ask).map_err(Stopped::Missing)?;
     let agent = Path::new(PROGRAMS).join("ng-agent");
+    if let Some(name) = &ask.purge {
+        say(Said::Begins(format!("the purge of {name}: {WHOLE}")));
+    }
     step(say, "what runs here", || {
         stop(AGENT)?;
         let mut ran = "no instance ran";
@@ -26,14 +42,15 @@ pub fn remove(ask: &Remove, say: &mut dyn FnMut(Said)) -> Result<(), Stopped> {
         Ok(ran.to_owned())
     })?;
     step(say, "what the kernel has of it", || {
-        unmount()?;
-        let _ = fs::remove_dir(SLICE);
-        if let Some(group) = groups.first() {
-            run("vgchange", &["-q", "-an", group])?;
+        for at in mounts()?.iter().rev().filter(|at| is_agents(at)) {
+            run("umount", &[at])?;
         }
-        detach()?;
-        delete(&[RUN])?;
-        Ok("no mount, no device".to_owned())
+        let _ = fs::remove_dir(SLICE);
+        if let Volumes::Here { group, .. } = &kept {
+            group::off(group)?;
+        }
+        group::detach()?;
+        Ok(format!("no mount, no device{}", delete_whole(RUN)?))
     })?;
     step(say, "the units and the programs", || {
         for unit in [AGENT, DRAIN, SERVER] {
@@ -54,13 +71,15 @@ pub fn remove(ask: &Remove, say: &mut dyn FnMut(Said)) -> Result<(), Stopped> {
         return Ok(());
     }
     step(say, "the store and the keys", || {
-        delete(&[files::STORE, files::VALUES, files::ROOT_KEY, files::TOKENS, CREDENTIAL, files::JOIN, files::FIRST])?;
-        Ok("gone".to_owned())
+        let left = [delete_whole(STORE)?, delete_whole(VALUES)?].concat();
+        // The last is what `ngd token` leaves when it is cut off.
+        delete(&[files::ROOT_KEY, files::TOKENS, CREDENTIAL, files::JOIN, files::FIRST, "/etc/nextgen/tokens.tmp"])?;
+        Ok(format!("gone{left}"))
     })?;
-    step(say, "the volumes", || volumes(&groups))?;
+    step(say, "the volumes", || volumes(&kept))?;
     step(say, "the rest", || {
-        delete(&[NODE])?;
-        let mut left = folder_goes(STATE)?;
+        let mut left = delete_whole(NODE)?;
+        left += &folder_goes(STATE)?;
         if files::user().is_some() {
             run("userdel", &[USER])?;
         }
@@ -77,7 +96,7 @@ pub fn remove(ask: &Remove, say: &mut dyn FnMut(Said)) -> Result<(), Stopped> {
 }
 
 /// Before anything is stopped. Gives the volume group, if this node has one.
-fn check(ask: &Remove) -> Result<Vec<String>, Vec<Missing>> {
+fn check(ask: &Remove) -> Result<Volumes, Vec<Missing>> {
     let mut missing = Vec::new();
     let mut no = |what: String, fix: &str| missing.push(Missing { what, fix: fix.to_owned() });
     if !rustix::process::geteuid().is_root() {
@@ -88,11 +107,11 @@ fn check(ask: &Remove) -> Result<Vec<String>, Vec<Missing>> {
     if let Some(typed) = &ask.purge {
         let mut other = |what: &str, name: &str| {
             if name != typed {
-                no(format!("{typed:?} is not the name of this {what}, and all that it holds would be deleted"), &format!("give its name, {name}, if that is meant"));
+                no(format!("{typed:?} is not the name of this {what}, and all that it holds would be deleted: {WHOLE}"), &format!("give its name, {name}, if that is meant"));
             }
         };
         // A purge that was cut off deleted these before the name.
-        let left = [files::STORE, files::VALUES, files::ROOT_KEY].into_iter().find(|p| !machine::is_empty(p));
+        let left = [STORE, VALUES, files::ROOT_KEY].into_iter().find(|p| !machine::is_empty(p));
         match (name, joined.as_ref(), left) {
             (None, _, Some(left)) => {
                 no(format!("{left} is there, and {CLUSTER}, which says whose it is, is gone"), &format!("put {CLUSTER} back, or delete {left} yourself"));
@@ -107,32 +126,78 @@ fn check(ask: &Remove) -> Result<Vec<String>, Vec<Missing>> {
             }
         }
     }
-    let mut groups = Vec::new();
-    if let Some(group) = machine::group() {
-        match run("vgs", &["--noheadings", "-o", "vg_tags", "-S", &format!("vg_name={group}")]) {
-            Err(why) => no(why, "without lvm2 the volumes cannot be taken off"),
-            // It is gone, as after a run that was cut off.
-            Ok(tags) if tags.is_empty() => {}
-            Ok(_) if ask.purge.is_none() => groups.push(group),
-            Ok(_) => {
-                let ours = joined.and_then(|j| j.network).map(|n| format!("nextgen.cluster={n}"));
-                match run("lvs", &["--noheadings", "--separator", " ", "-o", "lv_name,lv_tags", &group]) {
-                    // What cannot be seen is not deleted.
-                    Err(why) => no(why, "see why with `lvs`, and try again"),
-                    Ok(all) => {
-                        for line in all.lines().map(str::trim) {
-                            let (name, tags) = line.split_once(' ').unwrap_or((line, ""));
-                            if !name.starts_with("ngv-") || !tags.split(',').any(|t| Some(t) == ours.as_deref()) {
-                                no(format!("{group}/{name} is no volume of this cluster"), &format!("move it away, or `lvremove {group}/{name}` if nobody needs it"));
-                            }
-                        }
-                    }
-                }
-                groups.push(group);
+    // What is deleted whole may have a disk of somebody below it.
+    let whole = if ask.purge.is_some() { [RUN, STATE].as_slice() } else { &[RUN] };
+    match mounts() {
+        Err(why) => no(why, "see why, and try again"),
+        Ok(all) => {
+            let below = |at: &&String| whole.iter().any(|f| at.strip_prefix(f).is_some_and(|below| below.starts_with('/')));
+            for at in all.iter().filter(below).filter(|at| !is_agents(at) && ![STORE, VALUES, NODE].contains(&at.as_str())) {
+                no(format!("{at} is a mount of somebody else, in a folder that is deleted"), &format!("unmount it, if that is meant: `umount {at}`"));
             }
         }
     }
-    if missing.is_empty() { Ok(groups) } else { Err(missing) }
+    let cluster = joined.and_then(|j| j.network).map(|n| format!("nextgen.cluster={n}"));
+    let kept = match machine::group() {
+        Some(group) => look(group, cluster, ask.purge.is_some(), &mut no),
+        None => Volumes::None,
+    };
+    if missing.is_empty() { Ok(kept) } else { Err(missing) }
+}
+
+/// Whose the volume group is, and for a purge, that nothing in it is anyone else's.
+fn look(group: String, cluster: Option<String>, purge: bool, no: &mut dyn FnMut(String, &str)) -> Volumes {
+    // After a `remove` the file of the volumes is no disk, and LVM does not see what is in it.
+    let attached = if purge { group::attach() } else { Ok(false) };
+    let attached = match attached {
+        Ok(attached) => attached,
+        Err(why) => {
+            no(why, "without its file as a disk, what is in the volume group cannot be seen");
+            return Volumes::None;
+        }
+    };
+    let mut refused = false;
+    let mut no = |what: String, fix: &str| {
+        refused = true;
+        no(what, fix);
+    };
+    let kept = match group::look(&group).as_deref() {
+        Err(why) => {
+            no(why.clone(), "without lvm2 the volumes cannot be taken off");
+            Volumes::None
+        }
+        // A file that LVM finds no group in goes with the node's folder, so nothing of it stays.
+        Ok([]) if group::is_clearing() || Path::new(VOLUMES).exists() => Volumes::None,
+        Ok([]) => Volumes::Away(group.clone()),
+        Ok([one]) if one.ours => {
+            if purge && !one.whole {
+                no(format!("a disk of the volume group {group} is not here, and nothing of it can be deleted"), &format!("connect it; or, if it is lost, `vgreduce --removemissing --force {group}`, which gives up the volumes on it"));
+            } else if purge {
+                match group::has(&group, cluster.as_deref()) {
+                    // What cannot be seen is not deleted.
+                    Err(why) => no(why, "see why with `lvs`, and try again"),
+                    Ok(has) => has.others.iter().for_each(|other| no(format!("{other} is no volume of this cluster"), &format!("move it away, or `lvremove {other}` if nobody needs it"))),
+                }
+            }
+            Volumes::Here { group: group.clone(), cluster }
+        }
+        Ok([_]) => {
+            if purge {
+                no(format!("the volume group {group} is not this platform's: it has no tag nextgen.group"), &format!("`vgchange --addtag nextgen.group {group}` says that it is; if it is not, take it out of {}", files::AGENT));
+            }
+            Volumes::None
+        }
+        Ok([_, _, ..]) => {
+            no(format!("two volume groups here are called {group}, and which is this node's cannot be told"), "give the other one another name: `vgrename` takes its UUID, which `vgs -o +vg_uuid` shows");
+            Volumes::None
+        }
+    };
+    // Nothing was changed.
+    if refused && attached {
+        let _ = group::off(&group);
+        let _ = group::detach();
+    }
+    kept
 }
 
 fn stop(unit: &str) -> Result<(), String> {
@@ -145,29 +210,51 @@ fn stop(unit: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Whatever is mounted below our folders, the last first.
-fn unmount() -> Result<(), String> {
-    let mounts = fs::read_to_string("/proc/self/mountinfo").map_err(|e| format!("the mounts: {e}"))?;
-    let ours = |at: &&str| [RUN, NODE].iter().any(|f| at.strip_prefix(f).is_some_and(|below| below.starts_with('/')));
-    mounts.lines().filter_map(|l| l.split(' ').nth(4)).filter(ours).collect::<Vec<_>>().into_iter().rev().try_for_each(|at| run("umount", &[at]).map(drop))
+/// Every place where something is mounted, in the order in which it was.
+fn mounts() -> Result<Vec<String>, String> {
+    let all = fs::read_to_string("/proc/self/mountinfo").map_err(|e| format!("the mounts: {e}"))?;
+    Ok(all.lines().filter_map(|l| l.split(' ').nth(4)).map(str::to_owned).collect())
 }
 
-/// The devices of files below our folder: that of the volumes, and an execution's own disk.
-fn detach() -> Result<(), String> {
-    for line in run("losetup", &["--noheadings", "--list", "--output", "NAME,BACK-FILE"])?.lines() {
-        if let Some((device, file)) = line.split_once(' ')
-            && file.trim().starts_with(&format!("{NODE}/"))
-        {
-            run("losetup", &["-d", device])?;
+/// Whether an agent mounts something there: the memory for secrets and what gVisor has in it, a volume,
+/// and an execution's own filesystem.
+fn is_agents(at: &str) -> bool {
+    let id = |name: &str| name.len() == 32 && name.bytes().all(|b| b.is_ascii_hexdigit());
+    let below = |folder: &str| at.strip_prefix(folder).and_then(|b| b.strip_prefix('/')).map(|b| b.split('/').collect::<Vec<_>>());
+    match (below(RUN).as_deref(), below(NODE).as_deref()) {
+        (Some(["s"]), _) => true,
+        (Some(["s", "x", e, "null-netns"]) | Some(["volumes", e]), _) | (_, Some(["x", e, "f"])) => id(e),
+        _ => false,
+    }
+}
+
+/// Deletes these files, which may not be there, each with what a run left that was cut off while it put
+/// it there.
+fn delete(files: &[&str]) -> Result<(), String> {
+    for file in files {
+        for path in [(*file).to_owned(), format!("{file}.new")] {
+            match fs::remove_file(&path) {
+                Err(e) if e.kind() != ErrorKind::NotFound => return Err(format!("{path}: {e}")),
+                Ok(()) | Err(_) => {}
+            }
         }
     }
     Ok(())
 }
 
-/// Deletes these, which may not be there, and never what is mounted below them. `rm` goes down a tree
-/// of any depth, which a program in one could have made.
-fn delete(paths: &[&str]) -> Result<(), String> {
-    run("rm", &[&["-rf", "--one-file-system", "--"], paths].concat()).map(drop)
+/// Deletes a folder with all that is in it, and never what is mounted below it. `rm` goes down a tree of
+/// any depth, which a program in one could have made. A folder that is a mount of its own stays, with
+/// nothing in it, and is told.
+fn delete_whole(folder: &str) -> Result<String, String> {
+    match run("rm", &["-rf", "--one-file-system", "--", folder]) {
+        Ok(_) => Ok(String::new()),
+        Err(_) if machine::is_empty(folder) && mounts()?.iter().any(|at| at == folder) => Ok(is_mount(folder)),
+        Err(why) => Err(why),
+    }
+}
+
+fn is_mount(folder: &str) -> String {
+    format!("; {folder} is a mount of its own, and stays")
 }
 
 /// Removes a folder of ours that is empty. What a person put there stays, and is told.
@@ -175,47 +262,36 @@ fn folder_goes(path: &str) -> Result<String, String> {
     match fs::remove_dir(path) {
         Ok(()) => Ok(String::new()),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
-        Err(e) if e.kind() == ErrorKind::DirectoryNotEmpty => Ok(format!("; {path} holds what no install put there, and stays")),
+        Err(e) if e.kind() == ErrorKind::ResourceBusy => Ok(is_mount(path)),
+        Err(e) if e.kind() == ErrorKind::DirectoryNotEmpty => {
+            let holds = fs::read_dir(path).into_iter().flatten().flatten().map(|f| f.file_name().to_string_lossy().into_owned());
+            Ok(format!("; {path} stays, with {} in it", holds.collect::<Vec<_>>().join(", ")))
+        }
         Err(e) => Err(format!("{path}: {e}")),
     }
 }
 
-/// Every volume, its group, and what LVM keeps of it. `check` saw that all in it is this cluster's.
-fn volumes(groups: &[String]) -> Result<String, String> {
-    let mut said = "gone".to_owned();
-    for group in groups {
+/// Every volume, its group, and what is left of them on its disks and in LVM.
+fn volumes(kept: &Volumes) -> Result<String, String> {
+    if let Volumes::Away(group) = kept {
+        // LVM's own copy of what the group had stays too: with it a person can have the group back.
+        return Ok(format!("not deleted: the volume group {group} is not here, and nothing says that it was removed. What its disk has stays on it. With the disk back, `vgremove {group}`, `pvremove DISK` and `blkdiscard DISK` delete that"));
+    }
+    if let Volumes::Here { group, cluster } = kept {
         // The file of the node's own is a disk again for as long as this takes.
-        let device = if Path::new(VOLUMES).exists() { Some(run("losetup", &["--find", "--show", VOLUMES])?) } else { None };
-        let disks = run("pvs", &["--noheadings", "-o", "pv_name", "-S", &format!("vg_name={group}")])?;
-        run("vgremove", &["-q", "--force", "--yes", group])?;
-        for disk in disks.lines().map(str::trim) {
-            run("pvremove", &["-q", "--yes", disk])?;
-            if device.is_none() && run("blkdiscard", &["--force", disk]).is_err() {
-                said += &format!("; {disk} cannot forget by itself what volumes had written there: `blkdiscard --zeroout {disk}` writes zeros over all of it");
-            }
-        }
-        detach()?;
+        group::attach()?;
+        group::remove(group, cluster.as_deref())?;
     }
-    // Also of a group whose file is not attached, as after a `remove` before this one.
+    let mut said = "gone".to_owned();
+    if group::is_clearing() {
+        said += &group::clear()?;
+        group::detach()?;
+    }
     if let Some(group) = machine::group() {
-        forget(&group)?;
+        group::forget(&group)?;
+        // From here on this node has no group, so none is missed.
+        files::put(files::AGENT, crate::agent_settings(false).as_bytes(), 0o644, None)?;
     }
-    delete(&[VOLUMES])?;
+    delete(&[CLEARING, VOLUMES])?;
     Ok(said)
-}
-
-/// What LVM and udev keep of a group that is gone.
-fn forget(group: &str) -> Result<(), String> {
-    for kept in fs::read_dir("/etc/lvm/archive").into_iter().flatten().flatten().map(|f| f.path()) {
-        if kept.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&format!("{group}_"))) {
-            delete(&[&kept.display().to_string()])?;
-        }
-    }
-    delete(&[&format!("/etc/lvm/backup/{group}")])?;
-    // udev has the group's volumes made active when it sees it. One of these that failed would stay.
-    let unit = format!("lvm-activate-{group}.service");
-    let _ = run("udevadm", &["settle"]);
-    let _ = run("systemctl", &["stop", &unit]);
-    let _ = run("systemctl", &["reset-failed", &unit]);
-    Ok(())
 }

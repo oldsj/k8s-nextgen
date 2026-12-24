@@ -166,10 +166,23 @@ impl Node {
 
     // ---- The session. ----
 
-    /// There is a session from now on, or none.
+    /// There is a session from now on, or none. `nextgen` reads in the file, which names this process,
+    /// that this run of the agent has one.
     pub fn in_session(&self, is: bool) {
         let mut alone = lock(&self.alone);
         *alone = if is { None } else { alone.or_else(|| Some(Instant::now())) };
+        let file = self.dirs.run.join("session");
+        let told = if is { std::fs::write(&file, std::process::id().to_string()) } else { std::fs::remove_file(&file) };
+        if let Err(e) = told {
+            eprintln!("ng-agent: {}: {e}", file.display());
+        }
+    }
+
+    /// The control plane has just said that another holds this node's session. It may be a machine that
+    /// this one is a copy of, and runs the work now, so this node does not count as cut off: it is, when
+    /// it has been told nothing for as long as any other.
+    pub fn is_held(&self) {
+        *lock(&self.alone) = Some(Instant::now());
     }
 
     /// From when on this node starts again itself what ends. None: it has a session, and the control

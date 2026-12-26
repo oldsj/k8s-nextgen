@@ -486,7 +486,8 @@ class Case:
         cluster = "nextgen.cluster=" + json.loads(read(STATE + "/node/identity"))["network"]["prefix"]
         run("lvcreate", "-q", "-y", "-L", "64M", "-n", "ngv-" + "1" * 32, "--addtag", cluster, "nextgen", check=True)
         self.done("remove", "remove")
-        run("lvcreate", "-q", "-y", "-s", "-p", "r", "-L", "16M", "-n", "ngsnap-" + "1" * 32, "--addtag", cluster, "nextgen/ngv-" + "1" * 32, check=True)
+        # As the agent has it made: with no `dmeventd` started, which would stay on the machine.
+        run("lvcreate", "--config", "activation{monitoring=0}", "-q", "-y", "-s", "-p", "r", "-L", "16M", "-n", "ngsnap-" + "1" * 32, "--addtag", cluster, "nextgen/ngv-" + "1" * 32, check=True)
         purge = subprocess.Popen([BUNDLE + "/nextgen", "remove", "--purge", CLUSTER], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
         next(l for l in purge.stdout if l == "what runs here ...\n")
         # It has looked by now, and has removed nothing.
@@ -495,7 +496,7 @@ class Case:
         purge.send_signal(signal.SIGCONT)
         said = purge.communicate()[1]
         there = run("lvs", "--noheadings", "-o", "lv_name", "nextgen").stdout.split()
-        self.ok.is_so("a volume of someone else that came after the purge began stops it, and stays", purge.returncode == 1 and "nextgen/a-persons" in said and there == ["a-persons"], (said, there))
+        self.ok.is_so("a volume of someone else that came after the purge began stops it, and stays", purge.returncode == 1 and "nextgen/a-persons" in said and sorted(there) == ["a-persons", "ngsnap-" + "1" * 32, "ngv-" + "1" * 32], (said, there))
         run("lvremove", "-q", "-y", "nextgen/a-persons", check=True)
         with open(W + "/cut", "w") as f:
             f.write("#!/bin/sh\nkill -9 $PPID\n")

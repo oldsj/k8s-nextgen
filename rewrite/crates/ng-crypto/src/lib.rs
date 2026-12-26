@@ -50,7 +50,7 @@ pub use pin::{Pin, Pins};
 #[cfg(feature = "public")]
 pub use public::{PublicTls, RouteCertificate, websocket_accept};
 #[cfg(feature = "server")]
-pub use root::{JoinKey, RecordKey, RootKey, SealKey};
+pub use root::{JoinKey, RecordKey, Repository, RootKey, SealKey};
 #[cfg(feature = "server")]
 pub use route::{Issued, RouteAuthority, RouteKey, certificate_request, public_half};
 #[cfg(feature = "server")]

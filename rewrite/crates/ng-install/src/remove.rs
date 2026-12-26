@@ -230,13 +230,13 @@ fn mounts() -> Result<Vec<String>, String> {
 }
 
 /// Whether an agent mounts something there: the memory for secrets and what gVisor has in it, a volume,
-/// and an execution's own filesystem.
+/// a volume's snapshot while it is backed up, and an execution's own filesystem.
 fn is_agents(at: &str) -> bool {
     let id = |name: &str| name.len() == 32 && name.bytes().all(|b| b.is_ascii_hexdigit());
     let below = |folder: &str| at.strip_prefix(folder).and_then(|b| b.strip_prefix('/')).map(|b| b.split('/').collect::<Vec<_>>());
     match (below(RUN).as_deref(), below(NODE).as_deref()) {
         (Some(["s"]), _) => true,
-        (Some(["s", "x", e, "null-netns"]) | Some(["volumes", e]), _) | (_, Some(["x", e, "f"])) => id(e),
+        (Some(["s", "x", e, "null-netns"]) | Some(["volumes" | "snapshots", e]), _) | (_, Some(["x", e, "f"])) => id(e),
         _ => false,
     }
 }

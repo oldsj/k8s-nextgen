@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod address;
+mod backups;
 mod diagnoses;
 mod instances;
 mod fit;

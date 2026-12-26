@@ -226,7 +226,7 @@ impl Rig {
         let row = match self.rows("node_facts").await.pop() {
             Some(f) => DecisionRow::Update { id: f.id, prev: f.rev, fields: given },
             None => {
-                let mut all = fields(json!({"node": "one", "arch": "arm64", "kernel": "k", "runtime": "r", "cpus": 4, "classes": ["sandbox"], "disk": {"used": 0, "free": 1}}));
+                let mut all = fields(json!({"node": "one", "arch": "arm64", "kernel": "k", "bundle": 0, "runtime": "r", "runtime_id": "r", "cpus": 4, "classes": ["sandbox"], "disk": {"used": 0, "free": 1}}));
                 all.extend(given);
                 DecisionRow::Insert { id: self.control.fresh().expect("an identity"), kind: "node_facts".into(), name: "one".into(), about: None, fields: all }
             }
@@ -287,7 +287,7 @@ impl Rig {
     }
 
     fn hears(&self, node: Id, executions: Vec<ExecState>) {
-        let report = Report { session: SESSION, seq: 1, applied: None, executions, volumes: Vec::new(), gateways: Vec::new(), signed_out: Vec::new(), facts: None };
+        let report = Report { session: SESSION, seq: 1, applied: None, executions, volumes: Vec::new(), gateways: Vec::new(), signed_out: Vec::new(), backups: Vec::new(), facts: None };
         self.control.heard(node, report);
     }
 
@@ -315,7 +315,7 @@ fn write(v: &View<'_>) -> Answer {
 }
 
 fn volumes() -> Json {
-    json!({"acts_on": ["volume"], "checks": [{"system": "door", "period_ms": 1000}], "reads": [{"kind": "volume", "field": "backup_keep", "path": "self"}]})
+    json!({"acts_on": ["volume"], "checks": [{"system": "door", "period_ms": 1000}], "reads": [{"kind": "volume", "field": "backup_every", "path": "self"}]})
 }
 
 /// The slice's claim. Each cause asks about the one object that waits for it, once, and what comes
@@ -361,7 +361,7 @@ async fn each_wait_ends_by_its_own_cause_and_by_no_other() {
     // What it declares that it reads asks at any time, and what it does not asks at none.
     r.apply(json!([put("volume", "none", json!({"class": "pinned", "size": "1Gi", "backup": "off"}))])).await;
     r.asks("a field it does not read", &mut n, &[]).await;
-    r.apply(json!([put("volume", "time", json!({"class": "pinned", "size": "1Gi", "backup_keep": 3}))])).await;
+    r.apply(json!([put("volume", "time", json!({"class": "pinned", "size": "1Gi", "backup_every": "3h"}))])).await;
     r.asks("a field it reads", &mut n, &["time"]).await;
 }
 
@@ -394,7 +394,7 @@ async fn a_cause_between_the_read_and_the_wait_is_not_lost() {
     r.answers("row", rule(Box::new(changed), waits(Until::Row(w))));
     let room = |r: &Rig| r.meanwhile(r.offers(2048 * MIB));
     r.answers("room", rule(Box::new(room), waits(Until::Room { memory: 2048 * MIB, volumes: 0 })));
-    let itself = |r: &Rig| r.meanwhile(r.apply(json!([put("volume", "itself", json!({"class": "pinned", "size": "1Gi", "backup_keep": 3}))])));
+    let itself = |r: &Rig| r.meanwhile(r.apply(json!([put("volume", "itself", json!({"class": "pinned", "size": "1Gi", "backup_every": "3h"}))])));
     r.answers("itself", rule(Box::new(itself), Answer::Nothing { why: "a test".into() }));
     let late: Rule = Box::new(|_, now| {
         std::thread::sleep(Duration::from_millis(20));
@@ -614,7 +614,7 @@ async fn a_gateway_that_repeats_itself_asks_nothing() {
     let (edge, out) = (r.row("gateway", "edge").await.id, r.row("volume", "signed-in").await.id);
     let says = |gateways: Vec<(Id, GatewayPhase)>, signed_out: Vec<Id>| {
         let gateways = gateways.into_iter().map(|(gateway, phase)| GatewayState { gateway, phase }).collect();
-        r.control.heard(one, Report { session: SESSION, seq: 1, applied: None, executions: Vec::new(), volumes: Vec::new(), gateways, signed_out, facts: None });
+        r.control.heard(one, Report { session: SESSION, seq: 1, applied: None, executions: Vec::new(), volumes: Vec::new(), gateways, signed_out, backups: Vec::new(), facts: None });
     };
     let failed = || GatewayPhase::Failed(Fault { reason: Reason::AddressMissing { addresses: Vec::new() }, detail: None });
     let saw = Arc::new(Mutex::new(Vec::new()));
@@ -763,7 +763,7 @@ async fn a_path_is_followed_whole_and_back() {
         "paths",
         json!({"acts_on": ["volume", "workload"], "reads": [
             {"kind": "workload", "path": "targets"},
-            {"kind": "volume", "field": "backup_keep", "path": "referrers:workload.mounts"},
+            {"kind": "volume", "field": "backup_every", "path": "referrers:workload.mounts"},
             {"kind": "instance", "field": "state", "path": "field:workload/referrers:workload.calls"}]}),
     )
     .await;
@@ -786,10 +786,10 @@ async fn a_path_is_followed_whole_and_back() {
     };
     let seen = || std::mem::take(&mut *saw.lock().expect("a list"));
 
-    r.answers("caller", look("volume", "backup_keep"));
-    r.apply(json!([put("volume", "disk", json!({"class": "pinned", "size": "1Gi", "backup_keep": 7}))])).await;
+    r.answers("caller", look("volume", "backup_every"));
+    r.apply(json!([put("volume", "disk", json!({"class": "pinned", "size": "1Gi", "backup_every": "2h"}))])).await;
     r.asks("a volume it mounts", &mut n, &["caller"]).await;
-    assert_eq!(seen(), ["disk 7"]);
+    assert_eq!(seen(), ["disk 7200000"]);
 
     r.answers("caller", look("instance", "state"));
     let mut given = fields(json!({"workload": "callee", "generation": 1, "placement": "0", "state": "placed", "node": "one", "address": "fd00::1"}));
@@ -820,7 +820,7 @@ async fn a_path_is_followed_whole_and_back() {
 /// A controller that asks for all of its own kind gets all of it, the object it is asked about too.
 #[tokio::test(flavor = "multi_thread")]
 async fn all_of_a_kind_has_the_object_itself_once() {
-    let reads = json!([{"kind": "volume", "field": "backup_keep", "path": "self"}, {"kind": "volume", "field": "backup_keep", "path": "all"}]);
+    let reads = json!([{"kind": "volume", "field": "backup_every", "path": "self"}, {"kind": "volume", "field": "backup_every", "path": "all"}]);
     let r = rig("itself", json!({"acts_on": ["volume"], "reads": reads})).await;
     r.volumes(&["one", "two"]).await;
     let saw = Arc::new(Mutex::new(Vec::new()));
@@ -876,7 +876,7 @@ async fn not_heard_yet_and_silent_are_two_answers() {
     let answer = says(&again, None).await;
     assert!(answer.starts_with("Wait") && answer.contains("has not been heard yet"), "{answer}");
     let phase = Phase::Running { readiness: Readiness::Ready { for_ms: 1 }, memory: MemoryUse { used: 1, peak: 1, killed: 0 } };
-    let exec = ExecState { id: ExecId(Id([9; 16])), instance: placed.id, generation: 1, image: None, for_ms: 1, phase };
+    let exec = ExecState { id: ExecId(Id([9; 16])), instance: placed.id, generation: 1, image: None, runtime: None, for_ms: 1, phase };
     again.hears(one, vec![exec]);
     let answer = says(&again, None).await;
     assert!(answer.starts_with("Nothing"), "{answer}");
@@ -913,7 +913,7 @@ async fn a_later_report_dates_nothing_earlier(controller: &str, shorter_by: u32,
     let hears = |exec, for_ms| {
         let readiness = if ready { Readiness::Ready { for_ms } } else { silent() };
         let phase = Phase::Running { readiness, memory: MemoryUse { used: 1, peak: 1, killed: 0 } };
-        r.hears(one, vec![ExecState { id: exec, instance, generation: 1, image: None, for_ms, phase }]);
+        r.hears(one, vec![ExecState { id: exec, instance, generation: 1, image: None, runtime: None, for_ms, phase }]);
         r.control.matches(one, SESSION, Index(u64::MAX));
     };
     let [before, now] = [8, 9].map(|n| ExecId(Id([n; 16])));

@@ -22,7 +22,7 @@ BUDGETS = {
     "c1.0": (0.3, CPU), "c1.24": (0.6, CPU), "c2": (2, CPU),
     "s1.empty": (150, MS), "s1.kill": (500, MS), "s2": (900, MS), "s3": (20, MS), "s4": (200, MS),
     "b1.ngd": (18, MIB), "b1.ng-agent": (7, MIB), "b1.ng-super": (1, MIB), "b1.ng-edge": (8, MIB), "b1.ng-fetch": (10, MIB), "b1.nextgen": (16, MIB), "b1.all": (60, MIB),
-    "b3": (76, MIB), "i1": (25, S), "n1.place": (3, S), "n1.change": (20, MS), "n1.start": (2, S),
+    "b3": (114, MIB), "i1": (25, S), "n1.place": (3, S), "n1.change": (20, MS), "n1.start": (2, S),
 }
 AT_LEAST = {"a2"}
 
@@ -261,7 +261,7 @@ def sizes():
     for program in ours:
         row(f"b1.{program}", of(program))
     row("b1.all", of(*ours))
-    row("b3", of("runsc", "mkfs.erofs", *(f"gvisor-bin/{n}" for n in os.listdir(BIN + "/gvisor-bin"))))
+    row("b3", of("runsc", "mkfs.erofs", "restic", *(f"gvisor-bin/{n}" for n in os.listdir(BIN + "/gvisor-bin"))))
 
 
 def load_alone():

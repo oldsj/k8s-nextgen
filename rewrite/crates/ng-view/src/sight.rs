@@ -472,7 +472,7 @@ impl<'a> Sight<'a> {
         let phase = id.map(|id| self.q.data(id, volume.id)).transpose()?.flatten();
         let (mut reason, mut said) = ("", None);
         let data = phase.map(|p| match p {
-            VolumePhase::NotReady => DataIs::NotReady,
+            VolumePhase::NotReady | VolumePhase::Making { .. } => DataIs::NotReady,
             VolumePhase::Made => DataIs::Made,
             VolumePhase::Mounted => DataIs::Mounted,
             VolumePhase::Aside => DataIs::Aside,
@@ -593,6 +593,7 @@ fn item_name(item: ItemId) -> &'static str {
         ItemId::Certificate(_) => "certificate",
         ItemId::SignIn(_) | ItemId::LiveSignIn(_) => "sign-in",
         ItemId::Call { .. } => "call",
+        ItemId::Backup(_) => "backup",
     }
 }
 

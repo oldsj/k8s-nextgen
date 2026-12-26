@@ -269,7 +269,9 @@ fn facts(f: &Facts) -> Map<String, Json> {
     let all = json!({
         "arch": arch,
         "kernel": short(&f.kernel),
-        "runtime": short(&f.runtime),
+        "bundle": f.bundle,
+        "runtime": short(&f.runtime.version),
+        "runtime_id": hex(&f.runtime.id.0),
         "classes": f.classes.iter().map(class).collect::<Vec<_>>(),
         "delivers": f.delivers.iter().map(|d| d.word()).collect::<Vec<_>>(),
         "cpus": f.cpus,

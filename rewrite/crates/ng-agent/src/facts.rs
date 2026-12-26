@@ -1,8 +1,12 @@
 //! What this machine has and can do, for the hello, and for a report when it has changed.
 
 use crate::node::Stores;
-use ng_nodeproto::v1::{Delivers, Facts, Isolation, Memory, Space};
+use ng_crypto::Sha256;
+use ng_model::Hash;
+use ng_nodeproto::v1::{Delivers, Facts, Isolation, Memory, Runtime, Space};
 use ng_sandbox::Dirs;
+use std::fs::File;
+use std::io::Read;
 use std::num::NonZeroU32;
 use std::process::Command;
 use std::sync::OnceLock;
@@ -22,15 +26,29 @@ pub fn memory() -> Result<Memory, String> {
     Ok(Memory { offered: total - kept, kept })
 }
 
-/// Whether `runsc` runs here, and its version. A node's programs stay the same while its agent runs.
-fn runtime(dirs: &Dirs) -> Result<&'static (bool, String), String> {
-    static ONCE: OnceLock<(bool, String)> = OnceLock::new();
+/// Whether `runsc` runs here, and which it is. A node's programs stay the same while its agent runs.
+fn runtime(dirs: &Dirs) -> Result<&'static (bool, Runtime), String> {
+    static ONCE: OnceLock<(bool, Runtime)> = OnceLock::new();
     if let Some(known) = ONCE.get() {
         return Ok(known);
     }
-    let version = Command::new(dirs.programs.join("runsc")).arg("--version").output().map_err(|e| format!("runsc: {e}"))?;
-    let first = String::from_utf8_lossy(&version.stdout).lines().next().unwrap_or_default().to_owned();
-    Ok(ONCE.get_or_init(|| (version.status.success(), first)))
+    let runsc = dirs.programs.join("runsc");
+    let not = |e| format!("runsc: {e}");
+    let id = sum(File::open(&runsc).map_err(not)?).map_err(not)?;
+    let said = Command::new(runsc).arg("--version").output().map_err(not)?;
+    let version = String::from_utf8_lossy(&said.stdout).lines().next().unwrap_or_default().to_owned();
+    Ok(ONCE.get_or_init(|| (said.status.success(), Runtime { id, version })))
+}
+
+/// The SHA-256 of a file, a part of it in memory at a time.
+fn sum(mut file: File) -> std::io::Result<Hash> {
+    let (mut sum, mut part) = (Sha256::default(), vec![0; 64 << 10]);
+    loop {
+        match file.read(&mut part)? {
+            0 => return Ok(Hash(sum.finish())),
+            n => sum.update(&part[..n]),
+        }
+    }
 }
 
 /// What of the facts can change while the agent runs, and is told then. The disk's room changes all
@@ -41,6 +59,9 @@ pub fn changing(stores: &Stores) -> (Vec<Delivers>, Option<Space>) {
     // Also while its group is not here: nothing that rests on a volume here is called back for that.
     if stores.volumes.kept() {
         delivers.push(Delivers::Volumes);
+    }
+    if stores.backups.kept() {
+        delivers.push(Delivers::Backups);
     }
     (delivers, stores.volumes.space())
 }
@@ -54,6 +75,8 @@ pub fn now(dirs: &Dirs, (delivers, group): (Vec<Delivers>, Option<Space>)) -> Re
         kernel: rustix::system::uname().release().to_string_lossy().into_owned(),
         classes: if *runs { vec![Isolation::Sandbox] } else { Vec::new() },
         delivers,
+        // Nothing on the machine says it yet.
+        bundle: 0,
         runtime: runtime.clone(),
         cpus: std::thread::available_parallelism().ok().and_then(|n| u32::try_from(n.get()).ok()).and_then(NonZeroU32::new).unwrap_or(NonZeroU32::MIN),
         memory: memory()?,

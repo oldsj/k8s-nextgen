@@ -30,7 +30,7 @@ use ng_model::{Hash, Id};
 use ng_nodeproto::bounded::{Bytes, UpTo};
 use ng_nodeproto::frame::{Decoder, Frame, MAX_FRAME, decode, encode};
 use ng_nodeproto::v1::{
-    Arch, BulkAnswer, BulkAsk, BulkOpen, Content, Delivers, Facts, Hello, HelloBody, Isolation, Join, Memory, Opening, PROTOCOL, SessionNo, Space, ToControl, ToNode,
+    Arch, BulkAnswer, BulkAsk, BulkOpen, Content, Delivers, Facts, Hello, HelloBody, Isolation, Join, Memory, Opening, PROTOCOL, Runtime, SessionNo, Space, ToControl, ToNode,
     transcript,
 };
 use ng_nodeproto::{BULK, LINK};
@@ -116,7 +116,8 @@ fn facts(delivers: Vec<Delivers>, offered: u64, group: Option<Space>) -> Done<Fa
     Ok(Facts {
         arch: Arch::Amd64,
         kernel: "none".into(),
-        runtime: "none".into(),
+        bundle: 0,
+        runtime: Runtime { id: Hash([0; 32]), version: "none".into() },
         classes: vec![Isolation::Sandbox],
         delivers,
         cpus: NonZeroU32::new(4).ok_or("no CPU")?,

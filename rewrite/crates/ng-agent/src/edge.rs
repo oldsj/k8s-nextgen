@@ -465,7 +465,7 @@ pub fn served(item: &Item) -> Option<EdgeItem> {
         Item::Certificate(c) => Some(EdgeItem::Certificate(c.clone())),
         Item::SignIn(s) => Some(EdgeItem::SignIn(s.clone())),
         Item::LiveSignIn(l) => Some(EdgeItem::LiveSignIn(l.clone())),
-        Item::Instance(_) | Item::Call(_) | Item::Volume(_) | Item::SecretVersion(_) => None,
+        Item::Instance(_) | Item::Call(_) | Item::Volume(_) | Item::SecretVersion(_) | Item::Backup(_) => None,
     }
 }
 

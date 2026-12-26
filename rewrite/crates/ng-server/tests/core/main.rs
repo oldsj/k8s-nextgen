@@ -78,7 +78,7 @@ async fn node(r: &Rig<MemStore>, name: &str, extra: Json) -> Row {
 
 /// A node's facts: the memory it offers, and what it keeps.
 async fn facts(r: &Rig<MemStore>, n: u8, node: &Row, offered: i64, kept: i64) {
-    let given = fields(json!({"node": node.name, "arch": "arm64", "kernel": "k", "runtime": "r", "cpus": 4,
+    let given = fields(json!({"node": node.name, "arch": "arm64", "kernel": "k", "bundle": 0, "runtime": "r", "runtime_id": "r", "cpus": 4,
         "memory": {"offered": offered, "kept": kept}, "disk": {"used": 0, "free": 1}}));
     let row = DecisionRow::Insert { id: id(n), kind: "node_facts".into(), name: node.name.clone(), about: None, fields: given };
     let d = about(r, "sessions", node, vec![row]).await;
@@ -351,12 +351,12 @@ async fn a_refused_finalize_writes_nothing() {
     refuse(&r, &more, "P0515").await;
     // A controller that no longer writes a kind it has rows of.
     let mut wrote = seed_before();
-    named(&mut wrote["controllers"], "retirement")["writes"] = json!(["outcome"]);
+    named(&mut wrote["controllers"], "secrets")["writes"] = json!(["diagnosis", "outcome"]);
     let r = before("rows", wrote).await;
     let w = r.row("root/a", "workload", "api").await;
     let given = fields(json!({"changeset": "c", "target": ng_authz::id_text(w.id), "target_rev": "1", "state": "converged"}));
     let row = DecisionRow::Insert { id: id(1), kind: "outcome".into(), name: "api".into(), about: None, fields: given };
-    r.admission.decide(&about(&r, "retirement", &w, vec![row]).await).await.expect("a row of its own");
+    r.admission.decide(&about(&r, "secrets", &w, vec![row]).await).await.expect("a row of its own");
     refuse(&r, &seed_file(), "P0522").await;
     // Another build of the same release, a later release's store, and one two releases behind.
     let r = new("versions", seed_file()).await;
@@ -448,7 +448,7 @@ async fn what_this_release_does_not_do_is_refused_or_said() {
     for (asks, says) in [
         (volume(json!({"backup": "off"})), vec![]),
         (volume(json!({"backup": "on"})), not_backed_up()),
-        (volume(json!({"backup_keep": 7})), vec![]),
+        (volume(json!({"backup_every": "2h"})), vec![]),
         (volume(json!({"backup": "off"})), vec![]),
         (put("volume", "more", json!({"class": "pinned", "size": "1Gi"})), not_backed_up()),
         (web(json!({"cut_off": "replace-now"})), not_replaced()),

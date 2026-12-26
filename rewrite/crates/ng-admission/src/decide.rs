@@ -44,8 +44,8 @@ const MAX_REASON: usize = 1024;
 /// What became of a changeset's object. A delete has one too, so it is written when its target is gone.
 pub(crate) const OUTCOME: &str = "outcome";
 /// The kinds of what is said of an object. A row of them holds nothing: while its object is there
-/// that does.
-pub(crate) const SAID: [&str; 2] = [OUTCOME, "diagnosis"];
+/// that does. A run of backups names its volumes by their identities, and is kept after them.
+pub(crate) const SAID: [&str; 3] = [OUTCOME, "diagnosis", "backup_run"];
 
 /// What a node keeps for its system at least, whatever it says it offers.
 const NODE_KEEPS: i64 = 512 << 20;

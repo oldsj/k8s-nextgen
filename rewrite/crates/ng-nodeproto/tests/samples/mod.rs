@@ -3,7 +3,7 @@
 #![allow(dead_code, reason = "each test file uses a part")]
 
 use ng_model::{Gen, Hash, Id};
-use ng_nodeproto::bounded::{AtMost, Bytes, Detail, Prefix, Secret, UpTo};
+use ng_nodeproto::bounded::{AtMost, Bytes, Detail, Prefix, Repository, Secret, UpTo};
 use ng_nodeproto::frame::{Frame, encode};
 use ng_nodeproto::v1::*;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -43,7 +43,8 @@ fn facts(group: Option<Space>, arch: Arch) -> Facts {
     Facts {
         arch,
         kernel: "6.8.0-79-generic".into(),
-        runtime: "runsc release-20261221.0".into(),
+        bundle: 3,
+        runtime: Runtime { id: Hash([12; 32]), version: "runsc release-20261221.0".into() },
         classes: vec![Isolation::Sandbox],
         delivers: if group.is_some() { Delivers::ALL.into() } else { Vec::new() },
         cpus: some_u32(2),
@@ -54,7 +55,31 @@ fn facts(group: Option<Space>, arch: Arch) -> Facts {
 }
 
 fn state(n: u8, phase: Phase) -> ExecState {
-    ExecState { id: exec(n), instance: id(n + 1), generation: 3, image: Some(Hash([n; 32])), for_ms: 1500, phase }
+    ExecState { id: exec(n), instance: id(n + 1), generation: 3, image: Some(Hash([n; 32])), runtime: Some(Hash([12; 32])), for_ms: 1500, phase }
+}
+
+fn part(n: u16, of: u16) -> Option<Part> {
+    Some(Part { n: port(n), of: port(of) })
+}
+
+fn target(ca: Option<&str>) -> Target {
+    Target { address: "https://backups.example.com:8000/home".parse().expect("a URL"), user: "nextgen".into(), password: secret(b"hunter2"), ca: ca.map(Into::into) }
+}
+
+fn repository() -> Repository {
+    format!("{}-{}", "02".repeat(16), "0b".repeat(16)).parse().expect("a repository's name")
+}
+
+/// A run of the most volumes that one may have.
+pub fn backup() -> Backup {
+    let member = |n: usize| Member {
+        volume: id(u8::try_from(n + 100).expect("few")),
+        repository: repository(),
+        key: secret(&[13; 32]),
+        newest: (n > 0).then_some(Hash([14; 32])),
+        read: if n > 0 { part(17, 256) } else { None },
+    };
+    Backup { run: id(35), tenant: id(2), ordered_at_ms: 1_800_000_000_000, target: target(None), members: AtMost::new((0..MAX_MEMBERS).map(member).collect()).expect("the most") }
 }
 
 /// Every reason, each in a fault.
@@ -86,8 +111,18 @@ fn faults() -> Vec<Fault> {
         Reason::ProviderRefused,
         Reason::ProviderUnreachable,
         Reason::Internal,
+        Reason::NotDelivered,
+        Reason::TargetUnreachable,
+        Reason::TargetRefused,
+        Reason::HistoryGone { volume: id(5) },
+        Reason::SnapshotFull { volume: id(5) },
+        Reason::NotFrozen,
+        Reason::Cut,
+        Reason::Unreadable { volume: id(5) },
+        Reason::CheckFailed { volume: id(5) },
+        Reason::TimeOver,
     ];
-    let tools = [Tool::Runsc, Tool::Ip, Tool::Nft, Tool::Lvm, Tool::MkfsErofs, Tool::MkfsExt4, Tool::Mount];
+    let tools = [Tool::Runsc, Tool::Ip, Tool::Nft, Tool::Lvm, Tool::MkfsErofs, Tool::MkfsExt4, Tool::Mount, Tool::Restic, Tool::Fsfreeze];
     let detail = || Some(Detail::new("said \"no\": exit status 1"));
     let mut all: Vec<Fault> = reasons.into_iter().map(|reason| Fault { reason, detail: None }).collect();
     all.extend(tools.map(|tool| Fault { reason: Reason::Tool { tool, exit: -1 }, detail: detail() }));
@@ -172,7 +207,24 @@ fn to_control() -> Vec<ToControl> {
         state(22, Phase::Ended),
     ];
     executions.extend(faults().into_iter().map(|f| state(30, Phase::Failed(f))));
-    let volumes = [VolumePhase::NotReady, VolumePhase::Made, VolumePhase::Mounted, VolumePhase::Aside, VolumePhase::Gone, VolumePhase::Failed(Fault::not_built())];
+    let volumes = [
+        VolumePhase::NotReady,
+        VolumePhase::Making { done: 0, of: 1 << 20, why: None },
+        VolumePhase::Making { done: 9, of: 1 << 20, why: Some(Fault { reason: Reason::TargetUnreachable, detail: None }) },
+        VolumePhase::Made,
+        VolumePhase::Mounted,
+        VolumePhase::Aside,
+        VolumePhase::Gone,
+        VolumePhase::Failed(Fault::not_built()),
+    ];
+    let good = |read| BackupEnd::Good { backup: Hash([14; 32]), bytes: 1 << 20, sent: 4096, read };
+    let member = |n, end| MemberEnd { volume: id(n), end };
+    let members = vec![member(5, good(part(17, 256))), member(27, good(None)), member(28, BackupEnd::Failed(Fault { reason: Reason::Cut, detail: None }))];
+    let backups = [
+        BackupPhase::Running,
+        BackupPhase::Ended { after_ms: 900, frozen_ms: 240, members: AtMost::new(members).expect("few") },
+        BackupPhase::Failed(Fault { reason: Reason::NotFrozen, detail: None }),
+    ];
     let gateways = [GatewayPhase::Serving, GatewayPhase::Failed(Fault::not_built())];
     let ends = [Exit::Code(0), Exit::Signal(9), Exit::Lost].map(|exit| end(exit, b"bye\n", 0));
     vec![
@@ -184,6 +236,7 @@ fn to_control() -> Vec<ToControl> {
             volumes: volumes.map(|phase| VolumeState { volume: id(5), phase }).into(),
             gateways: gateways.map(|phase| GatewayState { gateway: id(8), phase }).into(),
             signed_out: vec![id(22)],
+            backups: backups.map(|phase| BackupState { run: id(35), phase }).into(),
             facts: Some(facts(None, Arch::Arm64)),
         }),
         ToControl::Report(Report {
@@ -194,6 +247,7 @@ fn to_control() -> Vec<ToControl> {
             volumes: Vec::new(),
             gateways: Vec::new(),
             signed_out: Vec::new(),
+            backups: Vec::new(),
             facts: None,
         }),
         ToControl::Ends(AtMost::new(ends.into()).expect("few")),
@@ -271,7 +325,8 @@ pub fn items() -> Vec<Item> {
         Item::Call(Call { caller: id(11), callee: id(callee), name: name.parse().expect("a host"), ports: vec![port(5432)], at })
     };
     let user = |n| UpTo::new(n).expect("in bounds");
-    let volume = |n, existing, want| Item::Volume(Volume { id: id(n), name: "root/home/db".into(), class: VolumeClass::Pinned, bytes: 1 << 30, existing, want });
+    let volume_from = |n, existing, want, from| Item::Volume(Volume { id: id(n), name: "root/home/db".into(), class: VolumeClass::Pinned, bytes: 1 << 30, existing, want, from });
+    let volume = |n, existing, want| volume_from(n, existing, want, None);
     let route = |n, who, certificate| {
         Item::Route(Route {
             id: id(n),
@@ -348,6 +403,9 @@ pub fn items() -> Vec<Item> {
         call(31, "later", Vec::new()),
         volume(27, true, Want::Aside),
         volume(28, true, Want::Gone),
+        volume_from(36, false, Want::Here, Some(MadeFrom::Backup { repository: repository(), key: secret(&[13; 32]), target: target(Some("-----BEGIN CERTIFICATE-----\n")), backup: Hash([14; 32]) })),
+        volume_from(37, false, Want::Here, Some(MadeFrom::Copy { volume: id(27) })),
+        Item::Backup(backup()),
     ]
 }
 

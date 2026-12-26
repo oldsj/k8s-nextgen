@@ -14,7 +14,7 @@ pub use folder::check;
 pub use watch::{controllers, systems};
 use ng_admission::{Admission, Field, Made, Sealer, Sealing, SecretAsk, Vault};
 use ng_apitypes::{SecretChange, SecretValue};
-use ng_crypto::SealKey;
+use ng_crypto::{Repository, SealKey};
 use ng_model::Id;
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -56,6 +56,11 @@ impl Secrets {
     pub fn delivered(&self, secret: Id, version: u64) -> Result<Vec<SecretField>, NoValue> {
         let fields = self.0.values(secret, version)?;
         Ok(fields.into_iter().map(|(name, value)| SecretField { name, value }).collect())
+    }
+
+    /// The repository of a volume's backups and its key, for the session of the node that has it.
+    pub fn repository(&self, tenant: Id, volume: &str) -> Result<Repository, String> {
+        self.0.key().repository(tenant.0, volume).map_err(|e| e.to_string())
     }
 
     /// Who keeps the values, for admission.

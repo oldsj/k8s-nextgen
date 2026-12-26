@@ -470,11 +470,11 @@ What becomes of a volume that is deleted or that a restore replaces: it stays on
 _Avoid_: Trash, soft delete, archived, retained volume
 
 **Backup target**:
-Where the cluster sends volumes' backups and the store's own. A cluster has one, named `default`, in the root tenant: a restic REST server, written by a credential that cannot delete. Each volume has its own repository there, under its own key. Each backup, the store's own included, is tagged with the store that ordered it, and one store writes a repository.
+Where the cluster sends volumes' backups and the store's own. A cluster has one, named `default`, in the root tenant: a restic REST server, written by a credential that cannot delete. Each volume has its own repository there, named and opened by its tenant's identity and its name, so one store writes it. `replacements`, raised by a person, says that the target is a new one and has none of the backups before. Each backup of the store itself is tagged with the store that wrote it.
 _Avoid_: Backup location, repository (the restic word for what is at the target)
 
 **Carries on from**:
-Said of a store whose backup target names an earlier store (`continues`) whose backups it now writes after, set with `nextgen backup continue`. Until then a store writes nothing into a repository whose newest backup another store wrote.
+Said of a store whose backup target names an earlier store (`continues`) whose backups of itself it now writes after, set with `nextgen backup continue`. Until then a store sends no backup of itself where the newest is another store's. Volumes have no such rule: no two stores share a volume's repository.
 _Avoid_: Takeover, owner
 
 **Good backup**:

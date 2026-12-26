@@ -9,13 +9,14 @@ use std::path::{Path, PathBuf};
 
 const SUMS: &str = "SHA256SUMS";
 /// The programs, as they are called in the bundle and in `PROGRAMS`.
-pub const OURS: [&str; 10] = [
+pub const OURS: [&str; 11] = [
     "ngd",
     "ng-agent",
     "ng-super",
     "ng-fetch",
     "ng-edge",
     "mkfs.erofs",
+    "restic",
     "runsc",
     "gvisor-bin/gvisor_sentry",
     "gvisor-bin/gvisor-sentry-prewarmer",

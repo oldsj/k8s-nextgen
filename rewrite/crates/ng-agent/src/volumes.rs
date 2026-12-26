@@ -130,7 +130,8 @@ pub fn holds(executions: &[Found], aside: &[Aside]) -> Holds {
     all
 }
 
-/// Whether two phases are the same to a reader. The text in a fault may differ.
+/// Whether two phases are the same to a reader. The text in a fault may differ, and how much of one is
+/// made.
 fn same(a: &VolumePhase, b: &VolumePhase) -> bool {
     match (a, b) {
         (VolumePhase::Failed(a), VolumePhase::Failed(b)) => a.reason == b.reason,
@@ -141,6 +142,12 @@ fn same(a: &VolumePhase, b: &VolumePhase) -> bool {
 /// Does what is asked of one that nobody has. None: there is nothing to do.
 fn act(group: &Group, v: &Volume, there: Option<There>, lock: &File) -> Option<Result<(), Fault>> {
     match (v.want, there) {
+        // Its data is to come from somewhere, and this release cannot bring it. An empty one in its
+        // place would be told as made, and the application would start on it.
+        (Want::Here, None | Some(There::Unfinished | There::Aside)) if v.from.is_some() => {
+            let why = "its data is to come from a backup or a copy, which this release cannot do; nothing was made";
+            Some(Err(Fault { reason: Reason::NotDelivered, detail: Some(Detail::new(why)) }))
+        }
         (Want::Here, None | Some(There::Unfinished)) => Some(group.make(v, lock)),
         (Want::Here, Some(There::Aside)) => Some(group.take_back(v.id, lock)),
         (Want::Aside, Some(There::Unfinished | There::Made)) => Some(group.set_aside(v.id, lock)),
@@ -419,7 +426,7 @@ impl Volumes {
                 match phases.get(id).cloned().or_else(|| stands(*id)) {
                     Some(VolumePhase::Failed(fault)) => return Some(Err(fault)),
                     Some(VolumePhase::Made | VolumePhase::Mounted) if may => {}
-                    Some(VolumePhase::Made | VolumePhase::Mounted | VolumePhase::NotReady | VolumePhase::Aside | VolumePhase::Gone) => all_here = false,
+                    Some(VolumePhase::Made | VolumePhase::Mounted | VolumePhase::NotReady | VolumePhase::Making { .. } | VolumePhase::Aside | VolumePhase::Gone) => all_here = false,
                     None => return Some(Err(Fault { reason: Reason::VolumeMissing { volume: *id }, detail: Some(Detail::new("the node is not asked for it, and it is not here")) })),
                 }
             }
@@ -438,7 +445,7 @@ impl Volumes {
             }
         }
 
-        let is_well = |v: &Volume| !matches!(phases.get(&v.id), None | Some(VolumePhase::NotReady | VolumePhase::Failed(_)));
+        let is_well = |v: &Volume| !matches!(phases.get(&v.id), None | Some(VolumePhase::NotReady | VolumePhase::Making { .. } | VolumePhase::Failed(_)));
         let settled = here.is_some() && waiting.is_empty() && asked.values().all(is_well);
         self.say(phases, here.map(|s| s.space.clone()), waiting);
         settled
@@ -466,5 +473,37 @@ impl Volumes {
         if changed {
             self.node.changed();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ng_model::Hash;
+    use ng_nodeproto::bounded::Prefix;
+    use ng_nodeproto::v1::{MadeFrom, VolumeClass};
+    use std::net::Ipv6Addr;
+
+    /// An empty volume in the place of one that is to be restored would be taken for the data. What
+    /// asks LVM fails here for another reason: there is no such group.
+    #[test]
+    fn nothing_is_made_of_a_volume_that_is_to_come_from_somewhere() {
+        let group = Group { name: "ng-no-such-group".into(), cluster: Prefix::new(Ipv6Addr::new(0xfd00, 1, 2, 0, 0, 0, 0, 0), 48).expect("a prefix"), mounts: "/nonexistent".into() };
+        let lock = File::open("/dev/null").expect("a file");
+        let backup = MadeFrom::Backup {
+            repository: format!("{}-{}", "0a".repeat(16), "0b".repeat(16)).parse().expect("a name"),
+            key: ng_nodeproto::v1::RepositoryKey::new(vec![7; 32]).expect("a key"),
+            target: ng_nodeproto::v1::Target { address: "https://backups.example.com/".parse().expect("a URL"), user: "u".into(), password: ng_nodeproto::bounded::Secret::new(vec![1]).expect("a password"), ca: None },
+            backup: Hash([3; 32]),
+        };
+        let volume = |from| Volume { id: Id([5; 16]), name: "root/shop/db".into(), class: VolumeClass::Pinned, bytes: 1 << 30, existing: false, want: Want::Here, from };
+        for from in [backup, MadeFrom::Copy { volume: Id([6; 16]) }] {
+            for there in [None, Some(There::Unfinished), Some(There::Aside)] {
+                let done = act(&group, &volume(Some(from.clone())), there, &lock);
+                assert!(matches!(done, Some(Err(Fault { reason: Reason::NotDelivered, .. }))), "{there:?}: {done:?}");
+            }
+        }
+        let plain = act(&group, &volume(None), None, &lock);
+        assert!(matches!(&plain, Some(Err(f)) if f.reason != Reason::NotDelivered), "{plain:?}");
     }
 }

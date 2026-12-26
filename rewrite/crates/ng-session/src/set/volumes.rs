@@ -33,6 +33,7 @@ impl Area for Volumes {
                     "removing" => Want::Gone,
                     _ => Want::Aside,
                 },
+                from: None,
             })),
             _ => made.left_out.push(LeftOut { object: v.id, item: ItemId::Volume(v.id), why: format!("the volume {}: its node does not deliver volumes", v.name) }),
         }

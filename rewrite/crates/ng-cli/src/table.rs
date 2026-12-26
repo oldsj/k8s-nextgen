@@ -3,7 +3,7 @@
 
 use crate::args::Args;
 use crate::fail::Fail;
-use crate::{Out, cluster, machine, read, secret, view, volume, write};
+use crate::{Out, backup, cluster, machine, raise, read, secret, view, volume, write};
 use ng_apitypes::path;
 use std::fmt::Write;
 
@@ -375,6 +375,30 @@ pub const COMMANDS: &[Command] = &[
         run: volume::replace,
     },
     Command {
+        name: "backup now",
+        words: "VOLUME",
+        flags: &[
+            TENANT,
+            flag("--no-wait", "", "end once the run is ordered"),
+            flag(
+                "--timeout",
+                "TIME",
+                "how long to wait at most; else until the run has ended",
+            ),
+        ],
+        route: path::BACKUP_NOW,
+        help: "backs up a volume now, with those that are backed up together with it",
+        run: backup::now,
+    },
+    Command {
+        name: "backup list",
+        words: "",
+        flags: &[TENANT, flag("--volume", "V", "of this volume alone")],
+        route: path::BACKUPS,
+        help: "lists the runs of backups in a tenant, and what became of each volume in them",
+        run: backup::list,
+    },
+    Command {
         name: "node list",
         words: "",
         flags: &[],
@@ -527,6 +551,24 @@ pub const COMMANDS: &[Command] = &[
         run: machine::join,
     },
     Command {
+        name: "raise",
+        words: "FOLDER",
+        flags: &[
+            PLAN,
+            flag("--back", "", "put back what was there before, while that can be"),
+            flag("--mend", "", "go on though what is installed does not answer"),
+            flag("--unsigned", "", "take a bundle that nobody signed"),
+            flag(
+                "--no-restart",
+                "",
+                "leave what runs on the runtime that it was started with",
+            ),
+        ],
+        route: "",
+        help: "takes this machine to the release of an unpacked bundle, as root",
+        run: raise::raise,
+    },
+    Command {
         name: "remove",
         words: "",
         flags: &[flag(
@@ -549,6 +591,15 @@ pub fn find(words: &[String]) -> Option<(&'static Command, usize)> {
 }
 
 impl Command {
+    /// Whether this release has it: its file says so. One that it has not is in no help.
+    pub fn is_here(&self) -> bool {
+        match self.name.split(' ').next() {
+            Some("backup") => backup::HERE,
+            Some("raise") => raise::HERE,
+            Some(_) | None => true,
+        }
+    }
+
     /// `nextgen get KIND NAME [--tenant T]`
     fn line(&self) -> String {
         let gap = if self.words.is_empty() { "" } else { " " };
@@ -572,6 +623,7 @@ impl Command {
 fn of(group: &str) -> impl Iterator<Item = &'static Command> {
     COMMANDS
         .iter()
+        .filter(|c| c.is_here())
         .filter(move |c| group.is_empty() || c.name.split(' ').next() == Some(group))
 }
 
@@ -695,8 +747,10 @@ mod tests {
             "ng-view/src/sight.rs",
             "ng-view/src/words.rs",
             "ng-cli/src/api.rs",
+            "ng-cli/src/backup.rs",
             "ng-cli/src/cluster.rs",
             "ng-cli/src/machine.rs",
+            "ng-cli/src/raise.rs",
             "ng-cli/src/read.rs",
             "ng-cli/src/secret.rs",
             "ng-cli/src/view.rs",

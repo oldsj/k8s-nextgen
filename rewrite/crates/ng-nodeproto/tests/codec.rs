@@ -56,6 +56,18 @@ fn a_message_too_long_to_send_is_an_error_here() {
     assert!(AtMost::<_, 100>::new(vec![end; 101]).is_none());
 }
 
+/// One volume more than a run may have, and a repository's name that leads elsewhere at the target.
+#[test]
+fn an_order_of_backups_is_refused_whole() {
+    let line = String::from_utf8(encode(&ToNode::Put(Item::Backup(samples::backup()))).expect("a frame")[4..].to_vec()).expect("JSON");
+    let one = &line[line.find(r#"{"volume""#).expect("a member")..line.find(r#",{"volume""#).expect("another")];
+    assert!(decode::<ToNode>(line.as_bytes()).is_ok());
+    let more = line.replacen(one, &format!("{one},{one}"), 1);
+    assert!(decode::<ToNode>(more.as_bytes()).is_err());
+    assert!(decode::<ToNode>(line.replacen("0202-0b0b", "0202/../0b", 1).as_bytes()).is_err());
+    assert!(!format!("{:?}", samples::backup()).contains("0d0d"), "a key is printed");
+}
+
 /// Whoever sends a hello has proved nothing, so it stays small whatever the node runs, and what
 /// the node runs has no place in it.
 #[test]

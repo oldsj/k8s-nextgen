@@ -35,6 +35,35 @@ Backend {
   address: IPv6 address
 }
 
+Backup {
+  run: 16 bytes in hex
+  tenant: 16 bytes in hex
+  ordered_at_ms: i64
+  target: Target
+  members: [Member], at most 32
+}
+
+BackupEnd one of
+  Good
+    backup: 32 bytes in hex
+    bytes: u64
+    sent: u64
+    read: Part or null
+  Failed Fault
+
+BackupPhase one of
+  Running
+  Ended
+    after_ms: u64
+    frozen_ms: u64
+    members: [MemberEnd], at most 32
+  Failed Fault
+
+BackupState {
+  run: 16 bytes in hex
+  phase: BackupPhase
+}
+
 BulkAnswer one of
   Content Content
   NotYours
@@ -86,6 +115,8 @@ Delivers one of
   Outside
   Ipv4Relay
   SignIn
+  Backups
+  Restores
 
 Detail = text of at most 512 bytes, shown to a person and never read by code
 
@@ -124,6 +155,7 @@ ExecState {
   instance: 16 bytes in hex
   generation: u64
   image: 32 bytes in hex or null
+  runtime: 32 bytes in hex or null
   for_ms: u64
   phase: Phase
 }
@@ -136,7 +168,8 @@ Exit one of
 Facts {
   arch: Arch
   kernel: text
-  runtime: text
+  bundle: u32
+  runtime: Runtime
   classes: [Isolation]
   delivers: [Delivers]
   cpus: u32 from 1
@@ -243,6 +276,7 @@ Item one of
   SignIn SignIn
   LiveSignIn LiveSignIn
   Call Call
+  Backup Backup
 
 ItemId one of
   Instance 16 bytes in hex
@@ -258,6 +292,7 @@ ItemId one of
   Call
     caller: 16 bytes in hex
     callee: 16 bytes in hex
+  Backup 16 bytes in hex
 
 Join {
   server: text
@@ -278,6 +313,28 @@ LiveSignIn {
   groups: [text]
   ends_ms: i64
   code: Admitted or null
+}
+
+MadeFrom one of
+  Backup
+    repository: Repository
+    key: secret, 32 bytes in hex
+    target: Target
+    backup: 32 bytes in hex
+  Copy
+    volume: 16 bytes in hex
+
+Member {
+  volume: 16 bytes in hex
+  repository: Repository
+  key: secret, 32 bytes in hex
+  newest: 32 bytes in hex or null
+  read: Part or null
+}
+
+MemberEnd {
+  volume: 16 bytes in hex
+  end: BackupEnd
 }
 
 Memory {
@@ -309,6 +366,11 @@ OutputFrom one of
 Outside {
   to: Reach
   port: u16 from 1
+}
+
+Part {
+  n: u16 from 1
+  of: u16 from 1
 }
 
 Phase one of
@@ -398,6 +460,20 @@ Reason one of
     tool: Tool
     exit: i32
   Internal
+  NotDelivered
+  TargetUnreachable
+  TargetRefused
+  HistoryGone
+    volume: 16 bytes in hex
+  SnapshotFull
+    volume: 16 bytes in hex
+  NotFrozen
+  Cut
+  Unreadable
+    volume: 16 bytes in hex
+  CheckFailed
+    volume: 16 bytes in hex
+  TimeOver
 
 Refusal one of
   Protocol
@@ -429,8 +505,11 @@ Report {
   volumes: [VolumeState]
   gateways: [GatewayState]
   signed_out: [16 bytes in hex]
+  backups: [BackupState]
   facts: Facts or null
 }
+
+Repository = 32 lowercase hex digits of the tenant's identity, a hyphen, and 32 that are derived
 
 Room one of
   Memory
@@ -444,6 +523,11 @@ Route {
   certificate: 16 bytes in hex or null
   port: u16 from 1
   backends: [Backend]
+}
+
+Runtime {
+  id: 32 bytes in hex
+  version: text
 }
 
 SecretAt {
@@ -495,6 +579,13 @@ Space {
   free: u64
 }
 
+Target {
+  address: Url
+  user: text
+  password: secret, 1 to 4096 bytes in hex
+  ca: text or null
+}
+
 ToControl one of
   Report Report
   Ends [End], at most 100
@@ -530,6 +621,8 @@ Tool one of
   MkfsErofs
   MkfsExt4
   Mount
+  Restic
+  Fsfreeze
 
 Url = https:// and a host, then a path and a query or none: at most 2048 visible ASCII characters, with no user and no fragment
 
@@ -550,6 +643,7 @@ Volume {
   bytes: u64
   existing: bool
   want: Want
+  from: MadeFrom or null
 }
 
 VolumeClass one of
@@ -557,6 +651,10 @@ VolumeClass one of
 
 VolumePhase one of
   NotReady
+  Making
+    done: u64
+    of: u64
+    why: Fault or null
   Made
   Mounted
   Aside

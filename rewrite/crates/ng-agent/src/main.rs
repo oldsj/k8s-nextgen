@@ -10,6 +10,7 @@
 //! ng-agent --state DIR --run DIR --programs DIR [--group NAME] [--join FILE]
 //! ng-agent volume-group --state DIR --group NAME --on DISK|file:SIZE [--read-whole] [--look]
 //! ng-agent drain --state DIR --run DIR --programs DIR [--group NAME]
+//! ng-agent freeze|thaw ...
 //! ```
 //!
 //! `--state` is kept over a restart of the machine and `--run` is not. `--programs` holds `runsc`,
@@ -18,12 +19,15 @@
 //! node keeps volumes in; with none it keeps none. The second form makes that group, on a disk where
 //! nothing is found, or on a file in `--state` that the agent attaches itself; with `--look` it says
 //! whether it would, and changes nothing. The third ends what
-//! this node runs, within each one's time to stop, once its agent has gone.
+//! this node runs, within each one's time to stop, once its agent has gone. The last two are the
+//! agent's own and nobody else's: what holds volumes still for a backup, and what lets them go
+//! (`backups.rs`).
 //!
 //! What runs is taken back before anything else: the executions of an agent before this one go on
 //! as they are, and are watched, stopped and reported as if this one had started them.
 #![forbid(unsafe_code)]
 
+mod backups;
 mod bulk;
 mod confined;
 mod drain;
@@ -35,12 +39,14 @@ mod link;
 mod node;
 mod reach;
 mod relay;
+mod renew;
 mod resolver;
 mod secrets;
 mod volumes;
 mod wake;
 mod worker;
 
+use backups::Backups;
 use bulk::Bulk;
 use edge::Edge;
 use identity::Identity;
@@ -75,6 +81,9 @@ const OUT: u8 = 3;
 const MAKE_GROUP: &str = "volume-group";
 /// The word that has it end what the node runs, with no agent.
 const DRAIN: &str = "drain";
+/// The words of what holds volumes still for a backup, and of what lets them go.
+const FREEZE: &str = "freeze";
+const THAW: &str = "thaw";
 
 /// The values of the options named, in that order. Any other argument is refused.
 fn parse<const N: usize>(names: [&str; N], args: impl Iterator<Item = OsString>) -> Result<[Option<OsString>; N], String> {
@@ -252,6 +261,12 @@ fn run() -> Result<ExitCode, String> {
     if args.next_if(|a| a == DRAIN).is_some() {
         return drain(args).map(|()| ExitCode::SUCCESS);
     }
+    if args.next_if(|a| a == FREEZE).is_some() {
+        return backups::freeze(args).map(|()| ExitCode::SUCCESS);
+    }
+    if args.next_if(|a| a == THAW).is_some() {
+        return backups::thaw(args).map(|()| ExitCode::SUCCESS);
+    }
     let [state, run, programs, kept, join] = parse(["--state", "--run", "--programs", "--group", "--join"], args)?;
     let dirs = Dirs { state: need(state, "--state")?, run: need(run, "--run")?, programs: need(programs, "--programs")? };
     let (kept, join) = (kept.map(group).transpose()?, join.map(PathBuf::from));
@@ -271,11 +286,14 @@ fn run() -> Result<ExitCode, String> {
     let (waker, edge_waker, relay_waker, names_waker) = (Waker::new()?, Waker::new()?, Waker::new()?, Waker::new()?);
     let node = Arc::new(Node::new(dirs, only, identity.network(), waker.clone(), edge_waker.clone(), relay_waker.clone(), names_waker.clone()));
     let (found, holds) = found(&node)?;
+    let volumes = Arc::new(Volumes::new(Arc::clone(&node), kept, holds)?);
     let stores = Arc::new(Stores {
         images: Arc::new(Images::new(&node.dirs).map_err(|e| format!("the images: {e}"))?),
         bulk: Bulk::new(&node.dirs)?,
         secrets: Secrets::new(&node.dirs).map_err(|e| format!("the secrets: {e}"))?,
-        volumes: Arc::new(Volumes::new(Arc::clone(&node), kept, holds)?),
+        // Before the volumes' thread: what a run left that was cut off goes first.
+        backups: Backups::new(&node, &volumes)?,
+        volumes,
     });
     stores.volumes.start()?;
     // Until a set comes, the node goes by the records.

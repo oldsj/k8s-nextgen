@@ -3,6 +3,7 @@
 //! part names every row it was made from, so a change makes only those parts again that rest on it.
 //! A row that makes no item costs that item and no other.
 
+mod backups;
 mod calls;
 mod domains;
 mod gateways;
@@ -36,7 +37,7 @@ pub trait Area: Send + Sync {
 /// The areas of this crate. Each is a file here and a line in this list. The values of secrets are
 /// the one thing in them that the store does not hold.
 pub fn areas(values: Secrets) -> Vec<Box<dyn Area>> {
-    vec![Box::new(instances::Instances), Box::new(calls::Calls), Box::new(volumes::Volumes), Box::new(secrets::Values(values.clone())), Box::new(gateways::Gateways(values))]
+    vec![Box::new(instances::Instances), Box::new(calls::Calls), Box::new(volumes::Volumes), Box::new(backups::Backups), Box::new(secrets::Values(values.clone())), Box::new(gateways::Gateways(values))]
 }
 
 /// The store at one point, as every part of a node's set reads it: an object that several rest on
@@ -149,7 +150,7 @@ impl Part {
 /// The object an item is of.
 fn about(item: &ItemId) -> Id {
     match item {
-        ItemId::Instance(id) | ItemId::Volume(id) | ItemId::Gateway(id) | ItemId::Route(id) | ItemId::Certificate(id) | ItemId::SignIn(id) | ItemId::LiveSignIn(id) => *id,
+        ItemId::Instance(id) | ItemId::Volume(id) | ItemId::Gateway(id) | ItemId::Route(id) | ItemId::Certificate(id) | ItemId::SignIn(id) | ItemId::LiveSignIn(id) | ItemId::Backup(id) => *id,
         ItemId::SecretVersion { secret, .. } => *secret,
         ItemId::Call { callee, .. } => *callee,
     }
@@ -339,7 +340,7 @@ mod tests {
         /// A node that is heard, with this much to give.
         async fn node(&self, name: &str, offered: u64, delivers: Json) -> Id {
             self.apply(json!([{"op": "put", "kind": "node", "name": name, "fields": {"actor": name}}])).await;
-            let given = fields(json!({"node": name, "arch": "arm64", "kernel": "k", "runtime": "r", "cpus": 4, "classes": ["sandbox"], "delivers": delivers,
+            let given = fields(json!({"node": name, "arch": "arm64", "kernel": "k", "bundle": 0, "runtime": "r", "runtime_id": "r", "cpus": 4, "classes": ["sandbox"], "delivers": delivers,
                 "memory": {"offered": offered, "kept": 1 << 30}, "disk": {"used": 0, "free": 1}, "group": {"used": 0, "free": 100u64 << 30}}));
             let id = self.control.fresh().expect("an identity");
             self.write("sessions", DecisionRow::Insert { id, kind: "node_facts".into(), name: name.into(), about: None, fields: given }).await;
@@ -349,7 +350,7 @@ mod tests {
         }
 
         fn heard(&self, node: Id, session: SessionNo) {
-            self.control.heard(node, Report { session, seq: 1, applied: None, executions: Vec::new(), volumes: Vec::new(), gateways: Vec::new(), signed_out: Vec::new(), facts: None });
+            self.control.heard(node, Report { session, seq: 1, applied: None, executions: Vec::new(), volumes: Vec::new(), gateways: Vec::new(), signed_out: Vec::new(), backups: Vec::new(), facts: None });
         }
 
         /// The instance of a workload, once it is placed.
@@ -702,7 +703,7 @@ mod tests {
                 Item::Certificate(c) => assert!(c.chain.len() == 2 && c.key.expose() == key.expose()),
                 Item::Gateway(g) => assert_eq!(g.root.expect("the root").as_slice(), chain[1]),
                 Item::SignIn(by) => signs.extend(by.keys),
-                Item::Instance(_) | Item::Volume(_) | Item::SecretVersion(_) | Item::LiveSignIn(_) | Item::Call(_) => {}
+                Item::Instance(_) | Item::Volume(_) | Item::SecretVersion(_) | Item::LiveSignIn(_) | Item::Call(_) | Item::Backup(_) => {}
             }
         }
         // Whoever takes a gateway's process has a key that is good for that gateway alone.

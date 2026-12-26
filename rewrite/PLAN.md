@@ -386,15 +386,15 @@ Each is planned in full before it starts.
 - **Spikes:** the voter that lost its log (FOUNDATION.md; a model in TLA+ or Quint, then `openraft`'s behavior), before D1; `defguard_wireguard_rs` 0.12.7 (Apache-2.0) against speaking to the kernel directly, before D3. `wireguard-control` is LGPL and `rustables` GPL, so neither is used.
 - **Unknown:** `openraft` 0.10.2 under real network faults. The rule "one crate names it" is the way out if it fails.
 
-**M4, what the home needs that Go could not do.**
-- **E1** A step before a workload on its own volume. **E2** Schedules. **E3** UDP routes, and the IPv4 relay for UDP. **E4** Shared volumes over NFS and SMB, attached and never made. **E5** Devices by attribute: USB, video, then GPU through gVisor's own driver path. **E6** Exits (x2 showed the shape). **E7** An attached network (x4). **E8** Postgres with a standby, as a kind with its controller, not a chart. **E9** Delivery from Git: a source evaluated by the same child as the command line's, with approvals. **E10** Import from Kubernetes manifests and rendered charts: once, to a source file a person owns. **E11** Objectives and the metrics they need.
+**M4, what a real cluster needs that Go could not do.**
+- **E1** A step before a workload on its own volume. **E2** Schedules. **E3** UDP routes, and the IPv4 relay for UDP. **E4** Shared volumes over NFS and SMB, attached and never made. **E5** Devices by attribute, the GPU last, through gVisor's own driver path. **E6** Exits (x2 showed the shape). **E7** An attached network (x4). **E8** Postgres with a standby, as a kind with its controller, not a chart. **E9** Delivery from Git: a source evaluated by the same child as the command line's, with approvals. **E10** Import from Kubernetes manifests and rendered charts: once, to a source file a person owns. **E11** Objectives and the metrics they need.
 - **Spikes at M3's end:** each device class against the pinned `runsc`; what the network filesystems do under gVisor with locks.
 
 **M5, stronger and lighter.**
 - **F1** The MicroVM class on Cloud Hypervisor behind `ng-sandbox`'s same calls. **F2** Memory images for both classes. **F3** Scale to zero; wake by a held connection, or datagram (x3). **F4** Builds and CI runners in a class of their own choosing. **F5** The root key sealed to a TPM. **F6** Request figures at the edge for autoscaling.
 - **Spike before M5:** boot, memory and disk flushes of a guest on the machine with KVM.
 
-**M6, the home in shadow.** **G1** The shadow harness on this build. **G2** Every service that runs, together, 48 hours, one upgrade and one machine loss inside it. **G3** A cutover page for each service: what moves, how it goes back, what is lost. **G4** The same rows measured on the cluster it replaces.
+**M6, a real cluster in shadow.** **G1** The shadow harness on this build. **G2** Every service that runs, together, 48 hours, one upgrade and one machine loss inside it. **G3** A cutover page for each service: what moves, how it goes back, what is lost. **G4** The same rows measured on the cluster it replaces.
 
 **What each later thing needs left open now:**
 
@@ -416,11 +416,11 @@ Nothing here blocks M1.
 | What | Recommendation | First needed |
 |---|---|---|
 | A DNS name used for nothing else, and a token limited to its zone | A spare name, or a delegated part of an owned one. Without it, B10b ends on a local certificate authority and says so. | The end of B10b |
-| Where backups go that outlives both machines | The storage already in the home, by a `rest-server` on it; then one paid bucket off the premises. | C5; the bucket before M6 |
+| Where backups go that outlives both machines | A `rest-server` on another machine; then one paid bucket off the premises. | C5; the bucket before M6 |
 | A signing key for bundles | A P-384 key kept in the password manager, used by hand at a release. The builders never hold it. | C6 |
-| Read-only credentials: the private registry, the VPN provider, the Git host | One of each, limited to reading. | The first private image; E6, E9 |
-| A time when the GPU may be used | One evening, agreed the day before. | E5 |
-| Each cutover, and anything new reachable from outside the home | One service at a time, from its G3 page. | After M2 for the first small one; M6 |
+| Read-only credentials for outside services | One of each, limited to reading. | The first private image; E6, E9 |
+| A machine with a GPU to try it on | One evening, agreed the day before. | E5 |
+| Each cutover, and anything new reachable from the internet | One service at a time, from its G3 page. | After M2 for the first small one; M6 |
 
 ## 9. Not known when this was written
 

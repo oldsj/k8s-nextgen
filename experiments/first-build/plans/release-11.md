@@ -73,7 +73,7 @@ A content object lives in the tenant of the workload that declares it. A referen
 
 - **What a tenant can observe of another tenant's files: nothing.** Its plan of a file another tenant holds says "new", because plan reads only its own tenant. Its write budget is charged the same. Its token gets the not-found answer for the other tenant's object, by name and by identity, as for any object (ADR 0022). Knowing a digest gives no way to refer to another tenant's content.
 - **On a node** the agent keeps fetched content in a folder for each tenant (decision 9), so a start in one tenant is not made faster by another tenant's file.
-- **Rejected: one copy for the cluster.** It saves the second copy when two tenants declare the same file. It costs a rule for what plan, the write budget, the quota and the time of an apply may show, since each can say "someone already holds this"; a reference that resolves outside the tenant; and a delete that must count referrers in tenants the writer cannot read. A home cluster's pages sit in one tenant or a few.
+- **Rejected: one copy for the cluster.** It saves the second copy when two tenants declare the same file. It costs a rule for what plan, the write budget, the quota and the time of an apply may show, since each can say "someone already holds this"; a reference that resolves outside the tenant; and a delete that must count referrers in tenants the writer cannot read. A small cluster's pages sit in one tenant or a few.
 
 Cost: the same file in two tenants is stored twice.
 
@@ -1490,7 +1490,7 @@ This is the first time the node's half of protocol 15 ran on a real node: one co
 
 ### Limits
 
-- One run of the script itself. The machine had 2 GiB, not the standing install's 4 GiB. amd64 only. No household app beyond the stand's own and the two added workloads. No backup off the machine.
+- One run of the script itself. The machine had 2 GiB, not the standing install's 4 GiB. amd64 only. No app beyond the stand's own and the two added workloads. No backup off the machine.
 - The node's copy was not checked for its owner and modes (0700 folders, 0400 contents). Not shown: a content removed when its last user goes, or two tenants with one digest.
 - The digest case is a cache hit from release 10's cache, as it was from release 9's in the last rehearsal.
 

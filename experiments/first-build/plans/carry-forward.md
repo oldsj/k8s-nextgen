@@ -479,7 +479,7 @@ finalize written at index 1.43: cluster version 10
 
 ### The digest case (H.1d and H.3d), run 3
 
-The stand's own images are declared by tag (`postgres:17.12-alpine3.25`, `busybox:1.37`), but the standing install's household apps are declared by index digest, and that was the path of the last raise's incident. So the script gained two lines:
+The stand's own images are declared by tag (`postgres:17.12-alpine3.25`, `busybox:1.37`), but other apps are declared by index digest, and that was the path of the last raise's incident. So the script gained two lines:
 - **H.1d.** Before the raise it applies one more workload in the stand's tenant: `digest`, with image `docker.io/library/busybox@sha256:a7dbc319...` (busybox 1.37's index, as `scripts/unpack-digest.sh` declares it), user 1000, `sleep`. It waits for it to run under release 9, and says whether release 9's cache holds the index blob.
 - **H.3d.** After the reboot it prints, word for word, the release 10 agent's lines about that image and that workload. A refusal stops the script there.
 
@@ -520,7 +520,7 @@ No break in code, as the brief says. Each of the script's refusals was shown onc
 ### Limits
 
 - **The digest case is shown only from a release 9 cache.** The last raise's incident was a release 8 agent's cache that held the manifest without the index. Release 9's agent keeps the index (H.1d says so), so on a release 9 to 10 raise the digest image is a plain cache hit. The miss path of `530b0c9` is not reached here; it is shown only by `scripts/unpack-digest.sh` on a simulated old cache.
-- The VM has 2 GiB, not the standing install's 4 GiB. One run passed. amd64 only. No household app beyond the stand's own, and no backup off the machine.
+- The VM has 2 GiB, not the standing install's 4 GiB. One run passed. amd64 only. No app beyond the stand's own, and no backup off the machine.
 - The seconds to the page come from the laptop polling once a second, with the clock offset read once.
 - home-stand.sh's down prints `File descriptor 9 (/run/nextgen-stand.lock) leaked on lvremove invocation` for each volume. The line is noise from lvm and was not changed.
 

@@ -12,7 +12,7 @@ Read `experiments/OVERNIGHT.md` first (rules, budgets, privacy, the benchmark lo
 
 ## What the planner's probes proved (2026-12-08, single runs, no lock: indicative only)
 
-| Probe (privileged runc pod on the cluster node: AMD, `kvm_amd` nested=1, Talos kernel 6.18, 24 vCPU) | Result |
+| Probe (privileged runc pod on the cluster node: AMD, `kvm_amd` nested=1, kernel 6.18, 24 vCPU) | Result |
 |---|---|
 | `/dev/kvm`, `/dev/net/tun`, `/dev/vhost-net`, `/dev/vhost-vsock` visible in a privileged pod; `ip netns add`, veth, tap all work | Yes |
 | CH v55.0 static binary boots a guest; Firecracker (FC) v1.18.0 boots a guest | Both yes |
@@ -46,7 +46,7 @@ Gotchas found: CH v55 needs `image_type=raw` on every `--disk`; disk and kernel 
 ## Steps (T = implementer start)
 
 **0. Gate, T+0 to T+20.** Apply `mvm-node`, install tools, fetch binaries and kernel, build `memload`, run `mkimg.sh`, run `net.sh`. **Done when** a CH guest in `hA`, then (after stopping it) a FC guest in `hA`, each on its own disk copies, answer `PGCONNECT_TIMEOUT=1 psql -h 10.78.0.2 -U postgres -c 'select version()'` from the pod netns, and the agent answers `uname -r`. Write the note's setup section now.
-*Fallback:* if the pre-created tap on a bridge fails for CH, use CH-created taps (`--net tap=tap0,ip=10.78.0.1,mask=255.255.255.0`, proven) inside each netns; Q2 then runs its clients inside the guest through the agent and reports that the address does not follow. If the agent fails, use `copy ... from program`. If `/dev/kvm` is gone or a guest will not boot with either kernel after 15 more minutes (`-v` on CH, `/logger` on FC), write the blocker with the error text and stop. Do not fall back to the Hyper-V host or the laptop.
+*Fallback:* if the pre-created tap on a bridge fails for CH, use CH-created taps (`--net tap=tap0,ip=10.78.0.1,mask=255.255.255.0`, proven) inside each netns; Q2 then runs its clients inside the guest through the agent and reports that the address does not follow. If the agent fails, use `copy ... from program`. If `/dev/kvm` is gone or a guest will not boot with either kernel after 15 more minutes (`-v` on CH, `/logger` on FC), write the blocker with the error text and stop. Do not fall back to the VM's host or the laptop.
 
 **1. Q1, each hypervisor, T+20 to T+80** (take the lock for timed parts). (a) Boot: 5 boots each, 2 vCPU, 1 GiB, existing PGDATA; process start to first successful `pg_isready` (poll every 10 ms), plus the guest's `MVM-INIT` and `MVM-PG-STARTED` uptimes from the serial log. (b) Snapshot and restore, 1 GiB and 2 GiB guests, idle and warm (warm: `pgbench -i -s 30` then 60 s of read-write): pause+snapshot seconds; apparent and allocated sizes (`ls -ls`, `du`); restore to first answer for FC `File`, CH `copy`, `ondemand`, `copyonwrite`. 3 runs, median. (c) Consistency under load: a writer commits one row at a time and logs the last acknowledged id, pgbench read-write alongside; snapshot, stop, restore; check `max(id) >= last ack`, pgbench invariants (`sum(abalance)=sum(bbalance)=sum(tbalance)=sum(delta)`), `pg_amcheck -a --install-missing -h 10.78.0.2 -U postgres` clean; then clean shutdown, cold boot on the same disk, checks again. (d) FC disk in place: (c) is the positive case. Negative case (10-minute box): after a snapshot, boot the disk fresh, write, shut down, then restore the old snapshot over the changed disk; record what Postgres and ext4 do. This shows why a move must switch disk and memory together. (e) Optional: FC `drive_overrides` onto a `cp --reflink=always` copy of the disk (a fork). **Done when** the boot and snapshot tables are filled for both. A host block device as the drive is not testable without a loop device (forbidden): list it as unverified.
 
@@ -74,7 +74,7 @@ Cut Q5, then Q4, then Firecracker's part of Q1 (keep FC's snapshot-with-disk-in-
 
 1. Title, date, one paragraph: what was tested and where ("a microVM under nested virtualization"; no bare metal).
 2. **Answers**: one line per question, with the key number.
-3. **Setup**: hardware described generically ("a 24-vCPU amd64 VM on a Ryzen 9 5900XT with NVMe, itself nested under Hyper-V"); versions (CH, FC, guest kernel, Postgres); pod spec; the two-netns topology; launch commands.
+3. **Setup**: hardware described generically ("a 24-vCPU amd64 VM on a desktop-class processor with NVMe, itself nested"); versions (CH, FC, guest kernel, Postgres); pod spec; the two-netns topology; launch commands.
 4. **Results**, one subsection per question with a table:
    - Q1: hypervisor | guest RAM | state | boot-to-ready s | snapshot s | image MiB (apparent/allocated) | restore mode | restore-to-answer s | consistency checks.
    - Q2: guest GiB | dirty MiB/s | link | iterations | total s | client-seen downtime ms | TPS dip | resets/aborts | checks; then the observed pause/disk/resume order, and the computed table for larger guests.

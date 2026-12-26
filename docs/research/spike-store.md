@@ -30,7 +30,7 @@ Spike run on the night of 2026-12-07 to 2026-12-08. Tests [ADR 0009](../adr/0009
 
 ## The setup
 
-- **Hardware.** A 24-vCPU amd64 VM on a Ryzen 9 5900XT with NVMe through a Hyper-V virtual disk (reported as rotational), XFS. Three members as pods on that one node, 3 CPU and 6 GiB each (requests = limits), each with its own 12 GiB `local-path` volume on the same virtual disk. **All members share one disk and one kernel**: fsync contention is worse than on three machines, network round trips are better. Other spike tracks ran on the same node during the night; timed runs held the shared benchmark lock, but untimed work from other tracks (and their memory use) was not under our control. The node had about 5 GB of free memory, so the OS page cache did not keep our database files resident (see "Page cache" below).
+- **Hardware.** A 24-vCPU amd64 VM on a desktop-class processor with NVMe through a virtual disk (reported as rotational), XFS. Three members as pods on that one node, 3 CPU and 6 GiB each (requests = limits), each with its own 12 GiB `local-path` volume on the same virtual disk. **All members share one disk and one kernel**: fsync contention is worse than on three machines, network round trips are better. Other spike tracks ran on the same node during the night; timed runs held the shared benchmark lock, but untimed work from other tracks (and their memory use) was not under our control. The node had about 5 GB of free memory, so the OS page cache did not keep our database files resident (see "Page cache" below).
 - **Software.** Go 1.26 (image `golang:1.26-bookworm`), `go.etcd.io/raft/v3` v3.7.0, `modernc.org/sqlite` v1.64.0 (SQLite 3.54.1) unless a row says otherwise.
 - **Raft.** Tick 100 ms, `ElectionTick 10`, `HeartbeatTick 1`, `PreVote` and `CheckQuorum` on, `MaxSizePerMsg` 1 MiB, `MaxCommittedSizePerReady` 8 MiB, `MaxInflightMsgs` 256, `MaxUncommittedEntriesSize` 2 GiB. The log is our own segment file (`[len][crc32][type][proto]`, 64 MiB segments), one fsync per `Ready`. Transport: one TCP connection per peer and direction, length-prefixed `proto.Marshal` frames, a 4,096-message queue per peer. Snapshot every 100,000 applied entries, log compacted to 50,000 behind.
 - **Entries.** Engine-neutral JSON: `{v, op, req, tenant, actor, cause, sim, t0, ph, rows:[{kind, kind_rev, id, op, f:{...}}], arg}`. The leader evaluates; every member applies rows. A decision is one `instance` placement row of about 1 KB (700 bytes of copied facts).
@@ -477,7 +477,7 @@ The cgo driver is within run-to-run variance single-member and somewhat lower wi
 
 ## What could not be verified
 
-- **One node, one disk.** All three members are pods on one VM and write to one Hyper-V virtual disk. Fsync latency there is shared and worse than three machines with their own NVMe; network round trips are better. Every three-member number is a single-node number.
+- **One node, one disk.** All three members are pods on one VM and write to one virtual disk. Fsync latency there is shared and worse than three machines with their own NVMe; network round trips are better. Every three-member number is a single-node number.
 - **Other tracks on the node.** Timed runs held the shared benchmark lock, but other tracks' untimed work and memory use were outside our control; the node's OS page cache was under pressure all night.
 - **Scaled durations.** B1 ran 10 minutes, not 30; B4's long reader ran 5 minutes, not 10; B6 used 50,000-row partitions over 20 minutes, not seven days.
 - **B3 decisions on another kind.** In the main B3 runs decisions wrote the `scale` kind, assuming admission holds writes to a migrating kind (ADR 0027). One extra run let decisions keep writing the migrating kind (see B3).
@@ -539,7 +539,7 @@ All labeled `track=store`: Service `store` (headless), StatefulSet `store` (3 po
 
 ## Independent verification of the layout comparison
 
-Written by a verifier who did not run the layout comparison. Everything here was rerun or measured fresh; the author's files are unchanged. Scripts and raw output: `experiments/store-spike/layoutbench/verify/` (`vb/` is the Go program, `results/` its output). Same pod (`store-layout`, 3 CPU, 6 GiB), same SQLite (3.54.1 through `modernc.org/sqlite` v1.64.0), same one VM and shared virtual disk. Timed runs held the benchmark lock as owner `store-layout`. Runs marked "laptop" ran on the laptop (Apple M2) and are for cause and shape, not for comparison with cluster numbers.
+Written by a verifier who did not run the layout comparison. Everything here was rerun or measured fresh; the author's files are unchanged. Scripts and raw output: `experiments/store-spike/layoutbench/verify/` (`vb/` is the Go program, `results/` its output). Same pod (`store-layout`, 3 CPU, 6 GiB), same SQLite (3.54.1 through `modernc.org/sqlite` v1.64.0), same one VM and shared virtual disk. Timed runs held the benchmark lock as owner `store-layout`. Runs marked "laptop" ran on the laptop (arm64) and are for cause and shape, not for comparison with cluster numbers.
 
 ### Headline comparison, rerun three times
 
@@ -668,7 +668,7 @@ Each figure is from 10,000 writes of 4 KB, each followed by the sync call named 
 
 | Bed | Sync call | p50 | p99 | max |
 |---|---|---|---|---|
-| The cluster node: a Hyper-V VM, one virtual disk shared by the three pods | `fdatasync` | about 2.3 ms (the author's figure); 4.2 ms p50 and 13 ms p99 per raft `Ready` with three members fsyncing | | |
+| The cluster node: a VM, one virtual disk shared by the three pods | `fdatasync` | about 2.3 ms (the author's figure); 4.2 ms p50 and 13 ms p99 per raft `Ready` with three members fsyncing | | |
 | An OrbStack VM on the laptop, virtio disk | `fdatasync` | 1.76 ms | 8.2 ms | 45 ms |
 | The same VM, `/dev/shm` | `fdatasync` | 0.001 ms | 0.006 ms | 0.28 ms |
 | The laptop's NVMe, native | `fsync` (reaches the drive's cache only) | 0.05 ms | 1.7 ms | |
@@ -850,7 +850,7 @@ The question: the first build runs one store member on one machine with a consum
 
 ### The machine and the harness
 
-- **The machine is a laptop, not a Linux server.** Apple M2 (8 cores), 24 GB, the internal NVMe drive, APFS, macOS. All runs were native darwin/arm64 builds. It was the only consumer NVMe machine available. Linux's `fdatasync` and macOS's sync calls differ (below), and other consumer drives flush their caches faster or slower than this one.
+- **The machine is a laptop, not a Linux server.** arm64 (8 cores), 24 GB, the internal NVMe drive, APFS, macOS. All runs were native darwin/arm64 builds. It was the only consumer NVMe machine available. Linux's `fdatasync` and macOS's sync calls differ (below), and other consumer drives flush their caches faster or slower than this one.
 - **Load.** The laptop ran other light work throughout. The load average was 2.1 to 4.9 at the start and end of each run (logged in each `results/*.txt`), on 8 cores. The runs held 0.5 to 1 core.
 - **The harness** is the investigator's instrumented copy (`verify/storespike`), from `git archive HEAD`. It builds on macOS unchanged and was used with its trace and `decompose.py`. Three changes, in `verify/cheap/harness.patch`:
   1. `SQLITE_FULLFSYNC=1` opens every connection with `PRAGMA fullfsync` and `checkpoint_fullfsync` on, and the writer logs the pragmas it got.
@@ -973,7 +973,7 @@ What the parts show:
    - A laptop's battery makes a power cut rare. A homelab mini PC without a UPS does not.
 5. **What this changes in ADR 0009's probation paragraph.** Add after "No run with SQLite's files on a disk has met 50 ms." (and change that sentence to "No run with SQLite's files on a shared virtual disk has met 50 ms."):
 
-   > "One member on one laptop with a consumer NVMe drive (Apple M2 under macOS, not a Linux server), with SQLite's files on the disk and every sync a full cache flush of about 4 ms, met 50 ms at homelab rates on a 20,000-object database (p99 12 ms at 10 decisions a second and 45 ms at 300) but not on the 1,000,000-object database (104 to 116 ms at 300 a second) or at 2,000 a second (64 to 92 ms), because SQLite's checkpoints stall the apply loop, and they took twice as long on the larger database, while the Raft path's p99 stayed at 8 to 30 ms; admitting one proposal at a time, it reached 193 durable commits a second, so 10 a second sustained fits with a wide margin and a burst of 300 takes about 1.6 s to admit."
+   > "One member on one laptop with a consumer NVMe drive (arm64 laptop under macOS, not a Linux server), with SQLite's files on the disk and every sync a full cache flush of about 4 ms, met 50 ms at homelab rates on a 20,000-object database (p99 12 ms at 10 decisions a second and 45 ms at 300) but not on the 1,000,000-object database (104 to 116 ms at 300 a second) or at 2,000 a second (64 to 92 ms), because SQLite's checkpoints stall the apply loop, and they took twice as long on the larger database, while the Raft path's p99 stayed at 8 to 30 ms; admitting one proposal at a time, it reached 193 durable commits a second, so 10 a second sustained fits with a wide margin and a burst of 300 takes about 1.6 s to admit."
 
    The B2 figures in the same paragraph ("101 to 168 unbatched durable commits a second ... that rate is its ceiling") stand for the shared virtual disk. On this drive the ceiling is 193, set by its 4 ms flush.
 

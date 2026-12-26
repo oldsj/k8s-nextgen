@@ -14,7 +14,7 @@ Also: `synchronous=NORMAL` against `FULL` (and a quick B2: one proposer in fligh
 
 ## Verified by the planner (2026-12-07), so you need not re-check
 
-- A pod pinned to the node with a `local-path` PVC schedules and binds in about 30 s. The volume is XFS on a Hyper-V virtual disk (reported rotational) on NVMe. 4 KB `O_DSYNC` writes (`dd ... oflag=dsync`) take about 2.3 ms each, so roughly 430 unbatched fsyncs per second.
+- A pod pinned to the node with a `local-path` PVC schedules and binds in about 30 s. The volume is XFS on a virtual disk (reported rotational) on NVMe. 4 KB `O_DSYNC` writes (`dd ... oflag=dsync`) take about 2.3 ms each, so roughly 430 unbatched fsyncs per second.
 - Image `golang:1.26-bookworm` works (go1.26.11, gcc 12, tar, bash). Pods reach the Go module proxy. No NetworkPolicy exists in the namespace; Pod Security prints "restricted" warnings but enforces `privileged`. The LimitRange default is 1 CPU / 1 GiB, so always set resources.
 - Build: `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build` on the laptop gives a 15 MB binary; `kubectl cp` takes under a second. A cgo build with `github.com/mattn/go-sqlite3` v1.14.53 inside the pod takes 33 s at 2 CPUs. Both drivers embed SQLite 3.54.1 (`modernc.org/sqlite` v1.64.0), so a driver comparison is like for like.
 - **`go.etcd.io/raft/v3` v3.7.0 is current and its `raftpb` is now generated with `google.golang.org/protobuf`.** Fields are pointers (`Index *uint64`): read with getters (`e.GetIndex()`, `m.GetTo()`), set with `new(v)`, encode with `proto.Marshal`. `Ready` embeds `*pb.HardState` and has `Entries, CommittedEntries []*pb.Entry`, `Snapshot *pb.Snapshot`; `MemoryStorage.Append([]*pb.Entry)`, `SetHardState(*pb.HardState)`, `CreateSnapshot(i, *pb.ConfState, data)`, `Compact(i)`; `Node.Step(ctx, *pb.Message)`. Examples written for v3.5/v3.6 (`raftpb.Message{Type: ...}`, `m.Marshal()`, etcd's `raftexample`) will not compile as written.
@@ -86,7 +86,7 @@ Stop new work at 05:15 whatever the step. Before each run delete the previous ru
 
 1. Title, date, a three-sentence verdict, and a table: benchmark, threshold, measured, verdict (go, no-go, not run).
 2. **The questions.**
-3. **The setup.** "A 24-vCPU amd64 VM on a Ryzen 9 5900XT with NVMe through a Hyper-V virtual disk, XFS; three members as pods on one node, 3 CPU and 6 GiB each." Go, raft, driver and SQLite versions; pragmas; entry encoding; exact commands.
+3. **The setup.** "A 24-vCPU amd64 VM on a desktop-class processor with NVMe through a virtual disk, XFS; three members as pods on one node, 3 CPU and 6 GiB each." Go, raft, driver and SQLite versions; pragmas; entry encoding; exact commands.
 4. **Results**, one subsection per question, each a table: B1 (members, size, sync, driver, offered, applied, p50, p99, max, CPU); B2; B3 (variant, layout, entry bytes, time to applied per member, decision p99 and max during, elections, digests); layouts (metric, typed, generic); as-of across a migration (what each query returned); B6 (with the file-size series summarized); B4; B8; drivers.
 5. **What could not be verified**, including one node, one shared disk, scaled durations, B3 decisions on another kind.
 6. **What this means for the ADRs:** each ADR and the sentence to change (0009 on probation and the B3 choice; 0002 on chunked migrations; 0003 on partition size; 0012 on the layout).

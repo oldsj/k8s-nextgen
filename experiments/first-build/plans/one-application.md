@@ -108,7 +108,7 @@ No browser has ever done this. Every script uses curl with a cookie file (`scrip
 
 1. The name: a phone has no hosts file to edit. The home's own resolver, usually the router, must hold a record for both names. That is a step on a device this project does not control, and some routers cannot do it.
 2. The root: the file has to reach the phone, and nothing says how. On iOS it is installed as a profile and then switched on under the certificate trust settings, two separate steps. On Android it is installed as a certificate authority under the security settings, and the browser then trusts it.
-3. The page, the code and the admit, as on a laptop. The person who admits needs a shell on the node, so in a household the owner admits every phone.
+3. The page, the code and the admit, as on a laptop. The person who admits needs a shell on the node, so the owner admits every phone.
 
 **How the walk stands in for it.** The walker does steps 1 and 2 on `D` with the commands the page gives for "Linux with Chromium": a line appended to `/etc/hosts`, and the root added to the browser's trust store with `certutil` from the distribution's `libnss3-tools`. The walker then drives the browser through one harness command, `./b`, which stands for the person's eyes and fingers and is not counted as a step of the path:
 

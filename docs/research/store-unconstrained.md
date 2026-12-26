@@ -256,7 +256,7 @@ The contract of ADR 0012 stays: a restricted SELECT, one visibility rule, a resu
   | 0.5 | 5 nodes | 43 MB | 16 GB |
   | 2 | 20 nodes | 173 MB | 63 GB |
   | 10 | 100 nodes | 0.86 GB | 315 GB |
-  | 12 | the home cluster's rate in the incident replay | 1.0 GB | 380 GB |
+  | 12 | the small cluster's rate in the incident replay | 1.0 GB | 380 GB |
   | 300 | a few thousand nodes | 26 GB | 9.5 TB |
   | 2,000 | the probation's rate | 173 GB | 63 TB |
 
@@ -407,7 +407,7 @@ Sentences for the maintainers to place. This study edited no ADR.
 - **`modernc.org/sqlite/vtab`:** its page carried a banner that the package is not in the latest version of its module. Check before depending on it.
 - **Go 1.26's `testing/synctest`,** and whether map iteration and `select` stay random inside a bubble. gosim describes itself as "an experimental project".
 - **etcd's backend.** Only its two batch constants were read from source. That etcd's durability rests on its own log between those batches is from general knowledge of etcd.
-- **The home cluster's rate** of about 12 decisions a second and its sync distribution are taken from [store-incident-replay.md](store-incident-replay.md) and the brief for this study.
+- **The small cluster's rate** of about 12 decisions a second and its sync distribution are taken from [store-incident-replay.md](store-incident-replay.md) and the brief for this study.
 - **The line counts** of the first build were taken with `wc -l` at commit `002ef4e`, comments included and `verify/` left out. The share of `store.go`, `member.go` and `member/apply.go` that is SQLite-specific is an estimate of half.
 - **The widely repeated claim** that a storage engine takes five to ten years to mature has no primary source that this study found.
 

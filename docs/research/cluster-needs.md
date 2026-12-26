@@ -4,9 +4,9 @@ Compiled on 2026-12-12. This note lists what an operator needs from a cluster, o
 
 Sourcing:
 
-- **The needs** come from three places: the sections of [design.md](../design.md); what one home cluster went through ([operating-a-small-cluster.md](operating-a-small-cluster.md), cited as S and a section number); and what one shared platform went through ([operating-a-shared-platform.md](operating-a-shared-platform.md), cited as P and a section number). A need with no citation is this note's own, from general knowledge of running Kubernetes, and is inference.
+- **The needs** come from three places: the sections of [design.md](../design.md); what one small cluster went through ([operating-a-small-cluster.md](operating-a-small-cluster.md), cited as S and a section number); and what one shared platform went through ([operating-a-shared-platform.md](operating-a-shared-platform.md), cited as P and a section number). A need with no citation is this note's own, from general knowledge of running Kubernetes, and is inference.
 - **The design's cover** is read from `design.md`, in full, on 2026-12-12, and from a search of the ADRs and the glossary. The other research notes were not read: a need covered only there is marked by what `design.md` says of it.
-- **The first build's state** is what `design.md`, [build-plan.md](../build-plan.md) and the home cluster plan's build logs say of release 8. No script was run.
+- **The first build's state** is what `design.md`, [build-plan.md](../build-plan.md) and the build logs of `home-cluster.md` say of release 8. No script was run.
 
 ## How to read it
 
@@ -234,6 +234,6 @@ Sourcing:
 ## Not verified
 
 - **The counts are this note's own tally** of the rows above, made once.
-- **"Absent" means not found by search** in `design.md`, the ADRs and the glossary on 2026-12-12. A research note or a plan under `experiments/first-build/plans` may cover a row marked absent; the home cluster plan does for a declared scratch directory, a pull credential and a route narrowed to groups.
+- **"Absent" means not found by search** in `design.md`, the ADRs and the glossary on 2026-12-12. A research note or a plan under `experiments/first-build/plans` may cover a row marked absent; `home-cluster.md` does for a declared scratch directory, a pull credential and a route narrowed to groups.
 - **"First build"** was not checked against the code or by a run.
 - **The list of needs is not complete.** It has no row for Windows nodes, for machines of another CPU architecture in one cluster beyond a node's typed facts, or for a service that bills tenants.

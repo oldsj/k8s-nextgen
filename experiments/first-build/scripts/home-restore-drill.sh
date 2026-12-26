@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The restore drill (plans/home-trial.md, "Before a household app moves"): lose the whole
+# The restore drill (plans/home-trial.md, "Before a real app moves"): lose the whole
 # machine and come back from what the owner holds.
 #
 #   BUILD_SSH=<ssh alias> scripts/home-restore-drill.sh     # on the laptop

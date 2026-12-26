@@ -1,6 +1,6 @@
 # Build log: shadow1, the harness's next form, and three of its limits
 
-The aim: run the home's services together on one machine and measure the whole, find how many one machine holds, and close three limits shadowb met in `scripts/shadow.sh`. Setup could not make the node its own backup target. The clean-up kept the copies set aside for a service's volumes, where its header said their data was deleted. `table` printed every row of a folder run more than once. The service folders, the rows and the summaries stay outside the repository; this log names no service.
+The aim: run several services together on one machine and measure the whole, find how many one machine holds, and close three limits shadowb met in `scripts/shadow.sh`. Setup could not make the node its own backup target. The clean-up kept the copies set aside for a service's volumes, where its header said their data was deleted. `table` printed every row of a folder run more than once. The service folders, the rows and the summaries stay outside the repository; this log names no service.
 
 Base commit `38a33a2`. No Go code, seed, kind or node protocol change. Changed: `scripts/shadow.sh` and this file, and one sentence each in `docs/an-application.md` and `AGENTS.md`.
 
@@ -46,7 +46,7 @@ One test machine, made fresh for this slice: Ubuntu 24.04, 2 GiB, 2 CPUs, a 30 G
   ```
 
   Every `backup now` and `volume restore` below went to that target.
-- `SHADOW_TOGETHER=<file> bash scripts/shadow.sh together A B C`, three of the home's services whose rows say "runs with a named change", each under 120 MiB at rest: an identity provider and a budget application, each with one volume, and a page server with no data. Exit 0. Each started (a 22, 29 and 19 s) and answered. The whole after 60 s at rest:
+- `SHADOW_TOGETHER=<file> bash scripts/shadow.sh together A B C`, three services whose rows say "runs with a named change", each under 120 MiB at rest: two with one volume each and one with no data. Exit 0. Each started (a 22, 29 and 19 s) and answered. The whole after 60 s at rest:
 
   ```text
      memory: 1902 MiB, 656 used, 1245 available (MemAvailable; free -m says 1245)

@@ -14,11 +14,11 @@
 #   CUTS="sysrq:idle hyperv:burst" scripts/home2-powercut.sh
 #
 # A cut is METHOD:MOMENT. METHOD is sysrq (the kernel's immediate reboot, from inside) or
-# hyperv (Stop-VM -TurnOff -Force, then Start-VM, on the Hyper-V host). MOMENT is idle,
+# hyperv (Stop-VM -TurnOff -Force, then Start-VM, on the VM's host). MOMENT is idle,
 # apply (store writes in flight) or burst (counter writes in flight).
 #
 # From local.env: TRIAL_SSH (the machine, root or passwordless sudo), TRIAL_VM (its name on the
-# Hyper-V host) and SPIKE_HYPERV (the host's ssh alias). HOME2_VG is the machine's volume group
+# the outer hypervisor host) and SPIKE_HYPERV (the host's ssh alias). HOME2_VG is the machine's volume group
 # (default nextgen). Names and addresses are never printed. It refuses STAGE4_VM, which must
 # never be restarted, and anything reached through OrbStack.
 set -u

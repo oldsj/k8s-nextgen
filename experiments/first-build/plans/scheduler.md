@@ -84,7 +84,7 @@ Each is written so the owner can overturn it in one line.
 - **A second code track changes the store's write path** (per-tenant write budgets, in `internal/admission/admit.go` and `internal/fairq`). Slices 1 to 4 touch neither. "Files outside the scheduler's packages" names where the two meet.
 - **The gate.** Stages 1 to 4, `typed-refs.sh` and `debug seed --check` for every slice. A passing check is not weakened; "Existing script steps that change" lists each one.
 - **Tests stay minimal.** One new script, `scripts/scheduler.sh`, one step per slice, driving the binary from outside with fake nodes. New invariants of the store go into the store's conformance check, in Go.
-- **Machines.** Every step runs on the laptop with fake nodes. The throughput step also runs once in a Linux container on the test VM, because the laptop's own file sync is not a Linux disk's. Nothing here needs the trial machine, the hypervisor or the home cluster.
+- **Machines.** Every step runs on the laptop with fake nodes. The throughput step also runs once in a Linux container on the test VM, because the laptop's own file sync is not a Linux disk's. Nothing here needs the trial machine or another cluster.
 - **Privacy.** The script and the logs name machines generically.
 
 ## Decisions for the owner

@@ -2,7 +2,7 @@ Yes. On the spike VM (kernel 6.8, runsc release-20261130.0), both a forwarder on
 
 # X3: holding a first UDP datagram while a sandboxed server wakes
 
-The question comes from the home cluster's class 5, UDP game servers that wake when a player joins (`experiments/first-build/plans/home-cluster.md`, "Class 5"; `experiments/first-build/plans/home-trial.md`, "Later, for game servers"), and from [ADR 0023](../../docs/adr/0023-networking.md), Open: "Holding a first UDP datagram while a workload wakes". ADR 0023 designs the hold for TCP: a rule on the node's forward path holds the first connection to a sleeping workload and the node agent releases it when the instance listens. None of it is built: the first build's gateway and agent have no wake hold of any kind. A no would leave class 5 as always-on servers.
+The question comes from UDP game servers that wake when a player joins (`experiments/first-build/plans/home-trial.md`, "Later, for game servers"), and from [ADR 0023](../../docs/adr/0023-networking.md), Open: "Holding a first UDP datagram while a workload wakes". ADR 0023 designs the hold for TCP: a rule on the node's forward path holds the first connection to a sleeping workload and the node agent releases it when the instance listens. None of it is built: the first build's gateway and agent have no wake hold of any kind. A no would leave class 5 as always-on servers.
 
 Everything runs on one machine, in network namespaces whose names start `x3`. Nothing leaves the machine.
 

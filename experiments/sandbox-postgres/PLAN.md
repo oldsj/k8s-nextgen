@@ -13,7 +13,7 @@ Read `experiments/OVERNIGHT.md` first (rules, budgets, privacy, 05:15 stop, 05:3
 
 | Where | Proved | Failed |
 |---|---|---|
-| Privileged runc pod on the cluster node (Talos, kernel 6.18, amd64) | `runsc do true` rootless and as root (`--network=none`); `--platform=kvm` works (/dev/kvm present, nested); `runsc run` + `checkpoint` + `create`/`restore` of a looping process with a bind mount: state and counter carried over; restore into a *different* bind-mount source works; two restores of one image run side by side with divergent writes; `nft ... queue num 0` rule accepted in the pod netns (nfnetlink_queue is loaded) | `dmsetup targets` has no `thin-pool` (only linear, snapshot, mirror, crypt...); loading `dm_thin_pool` would change the node: forbidden. `runsc do` with networking needs `iptables` in the image (irrelevant to the plan) |
+| Privileged runc pod on the cluster node (kernel 6.18, amd64) | `runsc do true` rootless and as root (`--network=none`); `--platform=kvm` works (/dev/kvm present, nested); `runsc run` + `checkpoint` + `create`/`restore` of a looping process with a bind mount: state and counter carried over; restore into a *different* bind-mount source works; two restores of one image run side by side with divergent writes; `nft ... queue num 0` rule accepted in the pod netns (nfnetlink_queue is loaded) | `dmsetup targets` has no `thin-pool` (only linear, snapshot, mirror, crypt...); loading `dm_thin_pool` would change the node: forbidden. `runsc do` with networking needs `iptables` in the image (irrelevant to the plan) |
 | Privileged kata pod on the node | Root in guest kernel 6.18.35; `runsc --ignore-cgroups --network=none do true` works; loop devices work after `mknod /dev/loop-control c 10 237; mknod /dev/loop0 b 7 0`; ext4 on loop | No `thin-pool` target and no modules in the guest; no `/dev/kvm`; rootfs and emptyDir are virtiofs; runsc needs `--ignore-cgroups` |
 | Lima VM `nextgen-sbpg` on the laptop (Ubuntu 24.04 arm64, 2 CPU, 3 GiB, 10 GiB) | `modprobe dm-thin-pool`, thin pool on loop files, thin volume, ext4, `create_snap`, mount the snapshot: all work; runsc arm64 `do true` works. Left **stopped** with runsc in `/work/gv` and `thin-provisioning-tools` installed | No /dev/kvm (systrap only) |
 
@@ -91,7 +91,7 @@ Drop Q4 entirely before cutting Q3, and Q3 before cutting Q2. Q1 rows (a), (b), 
 
 1. Title, date, one paragraph: what was tested and where.
 2. **Answers**: one line per question: yes, no or partly, with the key number.
-3. **Setup**: hardware described generically ("a 24-vCPU amd64 VM on a Ryzen 9 5900XT with NVMe, itself nested under Hyper-V"; "an Apple M2 laptop running an arm64 Ubuntu 24.04 VM"); versions (runsc, kernels, Postgres, kata guest kernel); pod specs; runsc flags; Postgres settings.
+3. **Setup**: hardware described generically ("a 24-vCPU amd64 VM on a desktop-class processor with NVMe, itself nested"; "an arm64 laptop running an arm64 Ubuntu 24.04 VM"); versions (runsc, kernels, Postgres, kata guest kernel); pod specs; runsc flags; Postgres settings.
 4. **Results**, one subsection per question with a table:
    - Q1: row | runtime | platform | network | PGDATA on | RO TPS | RW TPS | RO % of runc | RW % of runc | RW latency ms.
    - Q2: image | checkpoint s | image MB (pages / kernel state) | create+restore s | first answer s | full restore s | consistency checks.

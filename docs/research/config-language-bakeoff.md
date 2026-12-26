@@ -44,7 +44,7 @@ Versions, from `go.mod`:
 | `github.com/hashicorp/hcl/v2` | v2.25.0 |
 | `github.com/zclconf/go-cty` | v1.20.0 |
 | `github.com/agext/levenshtein` | v1.2.1 (already a dependency of HCL; used by `check.go` for "did you mean") |
-| Go | go1.26.5 darwin/arm64, on an Apple M2 with 8 cores and 24 GB, macOS 27.2.1 |
+| Go | go1.26.5 darwin/arm64, on an arm64 laptop with 8 cores and 24 GB, macOS 27.2.1 |
 
 To run it again:
 

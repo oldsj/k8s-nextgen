@@ -25,10 +25,10 @@
 #        R0601 is open and the diagnosis history holds none (the sign-in controller read the test
 #        provider at every start of the server)
 #  H.1d  before the raise, one more workload in the stand's tenant, digest, whose image is
-#        busybox declared by its index digest (as the household apps are declared): it runs
+#        busybox declared by its index digest (as real apps are declared): it runs
 #        under the old release, and whether the old agent's cache holds the index is said; and
 #        one volume, rehearsal-idle, declared with no period and mounted by nothing, as a
-#        household app's volume is a volume whose declaration home-stand.sh never applies again
+#        real app's volume is a volume whose declaration home-stand.sh never applies again
 #  H.1b  a backup target on the machine's loopback: restic's REST server 0.15.0 (its pinned
 #        SHA-256), https under a certificate made here for 127.0.0.1, append-only, private
 #        repositories, run as a transient unit, and declared as backup-node.sh declares it (the
@@ -355,7 +355,7 @@ hide <"$W/up-old.out" | sed 's/^/   /'
 stand "$OLD" check --wait 300 >"$W/check1.out" 2>&1 || { hide <"$W/check1.out"; die "H.1 check"; }
 C1=$(count)
 # H.1d: one more workload in the stand's tenant, its image declared by an index digest, as the
-# standing install's household apps are; release 9's agent pulls it and fills its cache.
+# standing install's apps are; release 9's agent pulls it and fills its cache.
 say "-- H.1d the workload digest, image $DREF, applied under release $RO"
 printf '{"changes":[{"op":"put","kind":"workload","name":"digest","fields":{"image":"%s","user":"1000","lifecycle":"service","env":{},"stop_grace":"2s","command":["sleep","1000000000"]}},{"op":"put","kind":"volume","name":"rehearsal-idle","fields":{"class":"pinned","size":"64Mi"}}]}\n' "$DREF" |
 	on 'sudo -n tee /var/tmp/rehearsal-digest.json >/dev/null' || die "H.1d copying the declaration"

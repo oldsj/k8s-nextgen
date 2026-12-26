@@ -269,7 +269,7 @@ On two fresh test machines: a node with a data disk, and a second machine that h
 
 ## Costs and limits of each choice
 
-- **Sets by calls.** Nothing to declare. A shared database joins every application that calls it into one set, which is right for consistency and makes the freeze and the set's run wider. The path `all` is not scoped to a tenant: a change to any workload's `calls`, `mounts` or `hold` invokes `controller:backups` for every volume in the store. That is small on a home cluster and would not be on a large one.
+- **Sets by calls.** Nothing to declare. A shared database joins every application that calls it into one set, which is right for consistency and makes the freeze and the set's run wider. The path `all` is not scoped to a tenant: a change to any workload's `calls`, `mounts` or `hold` invokes `controller:backups` for every volume in the store. That is small on a small cluster and would not be on a large one.
 - **The freeze.** Writes to the set wait. The length is not known until Tn.1. A node that loses power while frozen is as after any power cut. An agent killed while frozen leaves the volumes frozen until its next start: systemd restarts it, and Tn.3 measures the wait.
 - **The lead.** A member's result reaches its record one invocation after the lead's. When the lead changes, the new lead may order one extra run.
 - **The ask in memory.** A restart of the control plane loses it, and the command asks again. Who asked is kept only in the decision's reason.
@@ -1764,7 +1764,7 @@ A release 12 install with data, raised to release 13 on a fresh test machine wit
   - The appends and the restart after install are gone.
 - **`scripts/raise-rehearsal.sh`: the plan's six, and what they needed.** Every step it had is kept. Added:
   - **H.1**: no R0601 is open, and the diagnosis history holds none (`decisions --from 1.0 --kind diagnosis`).
-  - **H.1d** also declares `rehearsal-idle`, a volume that nothing mounts and that declares no period. `up` never applies its declaration again, as with a household app's volume.
+  - **H.1d** also declares `rehearsal-idle`, a volume that nothing mounts and that declares no period. `up` never applies its declaration again, as with a real app's volume.
   - **H.1b**: a backup target on the machine's loopback. `nextgen backup target set` refuses a target on the same machine, so the script declares it directly:
     - restic's REST server 0.15.0, checked against its pinned SHA-256;
     - https, under a certificate made for 127.0.0.1;

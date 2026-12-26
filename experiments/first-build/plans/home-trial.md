@@ -1,23 +1,14 @@
-# Home trial: from the first build to a class 3 app beside the existing cluster
+# Trial: from the first build to one real web app on one machine
 
-This plan takes the first build from stage 4 to a real household web app on one trial machine, beside the existing cluster. The app has a Postgres database and signs users in. The owner set this target: workload class 3 below.
+This plan takes the first build from stage 4 to a real web app on one trial machine. The app has a Postgres database and signs users in.
 
-The home cluster's details stay private and appear here only as classes. The machines are the laptop, the Hyper-V host and **the trial VM**. The existing cluster is **production**.
-
-**The trial borrows nothing from production's edge.** It is reached through this project's own built-in gateway, at names of its own, with publicly trusted certificates. The only thing it uses from production is the owner's OIDC provider, for sign-in at the gateway (ADR 0025).
+**The trial borrows nothing from an existing cluster's edge.** It is reached through this project's own built-in gateway, at names of its own, with publicly trusted certificates. The only thing it uses from outside is an OIDC provider, for sign-in at the gateway (ADR 0025).
 
 The scripts stay the tests. Decisions 1, 2, 13 and 18 are decided. In decision 3 the owner has ruled out the cluster's own authority as the default for routes; the rest of it is recommended. The others are recommendations, and the slices assume them.
 
 **Where stage 4 stands.** Built and committed: protocol 2, node identity, node removal, the agent and the call rules. The full `scripts/stage4.sh` has not yet passed end to end in the VM, and level 0 waits for it.
 
-The workload classes, from the owner's cluster:
-1. Static or near-static family pages, with no state.
-2. Stateless proxies to things outside the cluster.
-3. Web apps with Postgres. They sign users in through an OIDC provider that runs in production.
-4. Media servers and downloaders on NFS. Some need a GPU.
-5. UDP and raw-TCP game servers. Each keeps a world on a block volume and wakes when a player joins.
-6. Platform pieces: a registry, build caches, CI runners, image builds and an agent runtime.
-7. Home automation. It needs an address of its own on a second network, and reaches its radios over the network.
+Three kinds of workload are named below: static pages with no state (class 1), stateless proxies to things outside the cluster (class 2), and web apps with Postgres that sign users in through an OIDC provider (class 3).
 
 ## Principle 6: like Caddy, for a cluster
 
@@ -28,9 +19,9 @@ The owner confirmed this direction, and it becomes design.md's sixth principle (
 - **No compiled-in plugins.** Nobody builds their own binary to add a DNS provider.
 - **The test, at level 1.** The static page and its route are 5 lines. The cluster's one-time setup is about 5 lines plus one `nextgen secret set`.
 
-## What home use needs that stage 4 lacks
+## What a small install needs that stage 4 lacks
 
-Ranked by how soon a real household service hits it.
+Ranked by how soon a real service hits it.
 
 | # | Need | Level | What the design says | The smallest version here | What it cuts | Stopgap? |
 |---|---|---|---|---|---|---|
@@ -65,7 +56,7 @@ Ranked by how soon a real household service hits it.
   - The built-in class. A route names a gateway, or gets its tenant's default.
   - Publicly trusted certificates, handled unasked.
 - **Level 2.**
-  - `signed-in`, through the identity provider interface with the owner's OIDC provider. Sign-in is built into the gateway.
+  - `signed-in`, through the identity provider interface with an OIDC provider. Sign-in is built into the gateway.
   - Optionally, `members`.
 
 **What waits.**
@@ -117,8 +108,8 @@ Ranked by how soon a real household service hits it.
 - **The gateway is the OIDC client.**
   - It uses the authorization code flow with PKCE, at one sign-in name under the domain, registered once at the provider.
   - After sign-in it sets a host-only cookie on the route's host.
-- **`signed-in`** admits any user the provider signs in. The owner's provider already limits who has an account.
-- **Reaching the provider.** The gateway reaches it at its LAN name, through production's own gateway, as any LAN client does. Instances need no outbound for sign-in.
+- **`signed-in`** admits any user the provider signs in. The provider limits who has an account.
+- **Reaching the provider.** The gateway reaches it at its LAN name, as any LAN client does. Instances need no outbound for sign-in.
 - **The identity reaches the app in headers the gateway sets,** after it removes any the client sent (decision 9).
   - The app trusts the headers only from the gateway's source address.
   - The node's source check stops other instances from forging that address (ADR 0023, part 4).
@@ -156,56 +147,29 @@ Ranked by how soon a real household service hits it.
 - `who: public`, since sign-in cannot apply to raw UDP.
 - The hold for a first UDP datagram while a world wakes, which is open (ADR 0023).
 
-## The trial VM: size, disks and sleep
+## The trial machine: size, disks and sleep
 
-Decision 1 is decided: a new `nextgen-` VM on the Hyper-V host. Facts about the host:
-- about 7 GiB of memory free;
-- about 280 GiB of local disk free;
-- two other VMs, both off;
-- its owner plans for it to sleep when idle. Today nothing sleeps.
+One virtual machine, amd64.
 
-**Memory, in estimates.** Measure at level 0 and at C6 with `memory.peak`.
-- The VM's system: about 0.4 GiB.
-- Server, agent and gateway: about 0.3 GiB. The store's 512 MB figure is for 5 to 20 nodes.
-- The page: 64 MiB.
-- Postgres: a limit of 0.75 to 1 GiB.
-- The app: 0.25 to 0.5 GiB.
-- The dump workload: about 0.1 GiB.
-- The weekly restore test's scratch Postgres: 0.5 to 0.75 GiB.
+**Memory, in estimates.** The system about 0.4 GiB; server, agent and gateway about 0.3; the page 64 MiB; Postgres a limit of 0.75 to 1 GiB; the app 0.25 to 0.5; the dump workload about 0.1; the weekly restore test's scratch Postgres 0.5 to 0.75.
 
-**What each size allows.**
-- **3 GiB:** levels 0 and 1 with room. Level 2 only with tight limits: Postgres at 768 MiB, the app at 256 MiB, the restore test at 512 MiB. That leaves little page cache.
-- **4 GiB:** level 2 with Postgres at 1 GiB, the app at 512 MiB, and the restore test running beside them.
-- **Recommended:**
-  - Static memory: 3 GiB for levels 0 and 1, raised to 4 GiB, with the VM off, before C6.
-  - 2 vCPUs with a cap.
-  - At 4 GiB about 3 GiB stays free on the host. Check the off VMs' memory before starting either of them.
-- **Disks.**
-  - Two fixed-size virtual disks on the host's local disk: 20 GiB for the system and the store, 40 GiB for the volume group.
-  - That is 60 of the 280 GiB. Nothing goes on the NAS.
+- **3 GiB** holds levels 0 and 1 with room, and level 2 only with tight limits.
+- **4 GiB** holds level 2 with Postgres at 1 GiB, the app at 512 MiB and the restore test beside them.
 
-**Sleep.** First check, on that host, what a sleep does to a running VM: it may pause it, save it, or block the sleep.
-- **Level 0:** no effect. A run cut short by a sleep is run again.
-- **Level 1:** the page is down while the host sleeps.
-  - Nothing on the LAN can wake the host through the trial, because its gateway sleeps with it.
-  - On waking, the clock jumps. The store and the agent treat it as a pause (stage 2's run clock).
-  - Certificates are renewed at two thirds of their life, so a short sleep does not let one expire.
-- **Level 2:** a household app cannot live on a host that sleeps when idle.
-  - Either the host stays awake while a household app runs there, or the trial moves to an always-on machine. The move is the restore drill.
-  - A dump missed during a sleep trips the age alert.
-  - Power lost during a sleep is a power cut (C2).
-  - A waker outside the host is not designed here.
+**Disks.** Two: one for the system and the store, one for the volume group.
+
+**Sleep.** A machine that sleeps when idle cannot hold an app people rely on, because its gateway sleeps with it. On waking, the clock jumps, and the store and the agent treat it as a pause. Certificates are renewed at two thirds of their life, so a short sleep does not let one expire. A dump missed during a sleep trips the age alert. Power lost during a sleep is a power cut (C2).
 
 ## Level 0: stage 4 on the trial VM
 
-**What runs: nothing a household can use.**
+**What runs: nothing a person can use.**
 - No way in from the LAN, no way out, and no names.
 - No data that survives.
 - An IPv4-only listener is never ready.
 - Nothing restarts after a reboot.
 - The next release wipes the store.
 
-**What it proves.** Stage 4's runtime works on the trial's hypervisor, and the trial cannot reach production.
+**What it proves.** Stage 4's runtime works on the trial's hypervisor, and the trial cannot reach what the fence forbids.
 
 **Demonstration.** On the trial VM:
 1. `scripts/stage4.sh` passes.
@@ -213,8 +177,8 @@ Decision 1 is decided: a new `nextgen-` VM on the Hyper-V host. Facts about the 
 
 **Slices: 2** (slices 1 and 2). Gates:
 - `scripts/stage4.sh` passes end to end in the laptop's VM. It does not yet.
-- The trial VM exists.
-- The router has rules for the trial's VLAN, as described under Safety. Only the owner can make these.
+- The trial machine exists.
+- The network fences the trial off, as described under Safety.
 
 ## Level 1: a static page through the built-in gateway
 
@@ -277,9 +241,7 @@ Decision 1 is decided: a new `nextgen-` VM on the Hyper-V host. Facts about the 
 - level 0 passes;
 - **the cluster's domain:** a sub-zone of a domain the owner controls, and a DNS credential limited to its challenge records;
 - **the LAN resolver:** the wildcard record;
-- **the router:**
-  - the LAN may reach the trial on 80 and 443, from the admin zone first;
-  - the control plane may reach the ACME CA and the DNS provider;
+- **the network:** the LAN may reach the trial on 80 and 443, and the control plane may reach the ACME CA and the DNS provider;
 - **the image:** the trial can pull the page's image without credentials.
 
 ## Level 2: a class 3 app
@@ -336,7 +298,7 @@ Classes 1 and 2 run too. Class 2 arrives at C5.
   - It answers declared names only, and adds each answer to the allow set for its TTL.
   - It gives no AAAA answers.
 - **Who needs it.** The dump's upload and class 2 do. The app needs none if it trusts the gateway's headers.
-- **Gate:** the fence script, run inside an instance that declares `internet`, reaches nothing in production.
+- **Gate:** the fence script, run inside an instance that declares `internet`, reaches nothing it must not.
 
 **C6. Postgres, backups and the restore test.** 2 slices, B.
 - **Postgres's memory.** Running out of memory ends the whole sandbox instance, and every connection with it (ADR 0013). Postgres's own settings keep any backend from outgrowing the limit:
@@ -381,18 +343,18 @@ Classes 1 and 2 run too. Class 2 arrives at C5.
 - An OIDC client registered at the owner's provider for the trial's sign-in name.
 - Decisions 8 to 17.
 
-## Running a household database on one node with one copy
+## Running a database on one node with one copy
 
-**What the owner accepts.**
+**What one accepts.**
 - **Losing up to a day.** A lost disk, VM or host loses every write since the last dump. Continuous WAL archiving would cut that to minutes (decision 14).
 - **No second copy.** Corruption has nothing to fail over to. The restore test is the only proof that the dumps work.
 - **Downtime.** Every reboot, upgrade, power cut and host sleep takes the app down.
 - **New code holds the data.** A bug in the agent's LV handling can lose a volume. C1's guards narrow the risk, and the dumps cover it.
 - **A disk that lies.** C1's gate catches it once. A later change to the host's settings can bring it back.
-- **Production must be up too.** Sign-in needs its OIDC provider. The trial adds failure modes and removes none.
+- **The OIDC provider must be up too.** Sign-in needs it.
 - **One OOM restarts the database.** A backend that outgrows the limit ends the whole instance.
 
-**Before a household app moves:**
+**Before a real app moves:**
 - **The restore drill.** On a fresh VM:
   1. restore the control plane;
   2. enrol the node anew;
@@ -403,39 +365,21 @@ Classes 1 and 2 run too. Class 2 arrives at C5.
   Time it, and write the time down.
 - **The weekly restore test** has passed four times in a row.
 - **The power-off gates** of C1 and C2 have passed on the real host.
-- **The old deployment keeps running** in production, at its own name, with its database and its backups. The move back has been rehearsed once: users go back to the old name, and the trial's dump is restored into the old database.
-- **Monitoring.** Production's monitoring probes the trial's name, and alerts on a dump older than a day.
-- **The trial VM is marked live.** Destructive scripts refuse to run there, and unattended agents may not touch it.
-- **The first app** is one whose lost day of writes the household can tolerate.
+- **The old deployment keeps running,** with its database and its backups. The move back has been rehearsed once.
+- **Monitoring** from outside probes the trial's name, and alerts on a dump older than a day.
+- **The trial machine is marked live.** Destructive scripts refuse to run there, and unattended agents may not touch it.
+- **The first app** is one whose lost day of writes its users can tolerate.
 
-**What never moves while there is one control-plane member and no replicated storage:**
-- databases the household cannot lose a day of, including those that run two instances today;
-- the OIDC provider, the registry, the secret operator's source, DNS, and anything production needs to start or recover;
-- backup targets. Backups leave the trial VM, and never land on the production NAS disk;
-- anything that must stay up while the trial reboots or its host sleeps.
+**What never moves while there is one control-plane member and no replicated storage:** a database that cannot lose a day; anything the way back needs to start or recover, such as the OIDC provider, a registry or DNS; and backup targets, which must be on another machine.
 
-## How much of the home cluster each level can ever take
+## What this plan cannot carry
 
-| Class | Level | What it needs that this plan does not give |
-|---|---|---|
-| 1. Static pages | 1 | Nothing. |
-| 2. Stateless proxies | 2, from C5 | Nothing, as long as it is TCP. |
-| 3. Postgres apps with sign-in | 2 | Only one instance, with a lost day accepted. Two Postgres instances on two machines need a second node, with Pinned volumes on each and Postgres's own replication. |
-| 4. Media on NFS, GPU | None | Shared volumes (ADR 0006), gated by an experiment on hard links over NFS under gVisor. An NVIDIA device in the Sandbox class, gated by an experiment on a consumer card. An exit (ADR 0023) for the download client. A second node. |
-| 5. Game servers | None | Raw UDP routes with port ranges on the built-in gateway, with `where: internet` and a port forward. UDP ports on workloads. A block volume. A hold for a first UDP datagram, which is open. |
-| 6. Platform pieces | None | The registry could run at level 2 but must not move. With no plain-container class (ADR 0013), image builds run in the MicroVM class or not at all. The agent runtime needs the MicroVM class. |
-| 7. Home automation | None | An attached network (ADR 0023), which is decided and not built. No isolation class has shown the extra interface yet. |
-
-Far away, across the classes:
-- **The VPN that a download client sends everything through.** It becomes an exit (ADR 0023), which is decided and not built. The exit needs a tunnel device, which is unproven inside the sandbox. Otherwise it waits for the MicroVM class.
-- **iSCSI and NFS.**
-  - NFS shares become Shared volumes, which exist on their own (ADR 0006). They have known defects under gVisor.
-  - iSCSI block volumes would need a provider for a full class.
-- **The Postgres operator.** It never runs here: the platform's own controllers replace operators.
-- **Scale to zero.** It comes after the first build. Until then trial apps are always on, and hold their memory.
-- **Mixed architectures, sleeping nodes and the small boards.** They need more nodes, and the Intermittent lifecycle (ADR 0014).
-
-At most, this plan takes classes 1 and 2 and the least critical class 3 apps.
+- **Shared files over NFS** need Shared volumes (ADR 0006), gated by an experiment on hard links under gVisor.
+- **A GPU** in the Sandbox class is gated by an experiment on a consumer card.
+- **UDP services** need raw UDP routes with port ranges, UDP ports on workloads, and a hold for a first datagram, which is open.
+- **A workload whose only way out is a tunnel** needs an exit, and one with an address of its own on a second network needs an attached network (ADR 0023). Both are decided and not built.
+- **Image builds and agent runtimes** need the MicroVM class: there is no plain-container class (ADR 0013).
+- **Scale to zero** comes after the first build. Until then every app is always on and holds its memory.
 
 ## Order against stages 3a, 3b and 5
 
@@ -454,67 +398,21 @@ At most, this plan takes classes 1 and 2 and the least critical class 3 apps.
 
   C7, and the part of 3a it needs, come after the trial (decision 15).
 
-## Safety beside production
+## Safety beside an existing cluster
 
-**Where.**
-- The Hyper-V host, on its local disk. Not on the NAS, and not on the machine that holds production's control plane or its storage.
-- The store and the volume group get separate virtual disks.
-
-**Network.** The trial gets its own VLAN behind the router, with default drop.
-- **In:**
-  - 80 and 443 from the LAN zones the owner chooses, the admin zone first;
-  - ssh from the admin zone.
-  - Never from the internet.
-- **Out:**
-  - the internet: pulls, the ACME CA and the DNS provider;
-  - production's gateway on 443, for sign-in from level 2 on;
-  - the registry;
-  - the backup target;
-  - the router's resolver;
-  - time.
-- **Never:**
-  - production's API or its nodes;
-  - the NAS;
-  - the router's admin;
-  - the family and admin zones.
-
-**Credentials.**
-- The trial holds none of production's.
-- Its own are kept narrow:
-  - a DNS credential limited to the challenge records;
-  - a new OIDC client of its own.
-
-**Removal, in order.**
-1. Take a last dump.
-2. Delete the routes.
-3. Run `token remove --node N` and `nextgen node remove N`.
-4. Stop the units.
-5. Delete the VM and its disks.
-6. Then remove:
-   - the router rules;
-   - the LAN resolver's wildcard;
-   - the challenge records or CNAME;
-   - the DNS credential, revoked at the provider;
-   - the OIDC client;
-   - the BUILD-RULES line.
-
-The certificates expire on their own. Then check that the trial's address answers nothing.
-
-**Checks before anything household-facing points at the trial:**
-- the level's script passes twice in a row on the trial VM;
-- the fence script passes, from inside an instance too from level 2 on;
-- the reboot and power-off steps pass;
-- production's control-plane sync p99, and its worker on the host, show no change during the trial's power cut and backup;
-- a write outside the challenge records with the DNS credential is refused;
-- BUILD-RULES and OVERNIGHT name the trial VM.
+- **Where.** Not on a machine that holds another cluster's control plane or its storage. The store and the volume group get separate disks.
+- **Network.** The trial is fenced off with default drop. In: 80 and 443 from the networks that should reach it, and ssh for its operator; never the internet. Out: the internet for pulls, the ACME CA and the DNS provider, the OIDC provider, the backup target, a resolver and time. `scripts/home-fence.sh` shows what must be refused.
+- **Credentials.** It holds none of the other cluster's. Its own are narrow: a DNS credential limited to the challenge records, and an OIDC client of its own.
+- **Removal, in order.** A last dump; the routes deleted; `token remove --node N` and `nextgen node remove N`; the units stopped; the machine and its disks deleted; then the network's rules, the resolver's wildcard, the challenge records, the DNS credential and the OIDC client. The certificates expire on their own.
+- **Checks before anyone relies on it.** The level's script passes twice in a row; the fence script passes, from inside an instance too from level 2 on; the reboot and power-off steps pass; a write outside the challenge records with the DNS credential is refused.
 
 ## Decisions for the owner
 
 ### 1. Where the trial runs: decided
-A new `nextgen-` VM on the Hyper-V host. It starts at 3 GiB and goes to 4 GiB before C6, as described under "The trial VM". Overturning is cheap: the move is the restore drill.
+One virtual machine, 3 GiB at first and 4 GiB before C6. Overturning is cheap: the move is the restore drill.
 
 ### 2. The way in: decided
-This project's built-in gateway, at the trial's own names. No route on production's gateway.
+This project's built-in gateway, at the trial's own names. No route on another cluster's gateway.
 
 ### 3 to 7. Certificates and the gateway: decided
 The owner settled these after an independent review. ADRs 0025 and 0026 and `docs/research/certificates-for-routes.md` hold the decision and its sources; where the sections above differ, this wins.
@@ -525,7 +423,7 @@ The owner settled these after an independent review. ADRs 0025 and 0026 and `doc
 - **ACME runs in the control plane.** The certificate is a decision in the store, keys are secrets, and the DNS credential stays on the control-plane machine. Renewal follows the issuer's renewal information where offered.
 - **Built from** Go's standard library for the proxy and TLS, `acmez` for ACME, and the libdns interface for DNS with a short fixed list of providers compiled in. Not Caddy, not CertMagic, not `x/crypto/acme`. Cost: no HTTP/3 yet; balancing, health checks and retries are this project's own work.
 - **The cluster writes DNS records for routes** (the records half). For the trial, private routes use one hand-made wildcard record in the LAN resolver; where a private route's record should be written is open.
-- **Overturning:** cheap before household use; after it, names and certificates are issued again.
+- **Overturning:** cheap before real use; after it, names and certificates are issued again.
 
 ### 8. How an outside destination is declared
 - **Options.**
@@ -545,7 +443,7 @@ The owner settled these after an independent review. ADRs 0025 and 0026 and `doc
 - **Overturning:** cheap, for each app.
 
 ### 10. `signed-in` only, or `members` too (new)
-- **Recommended:** `signed-in` for the first app, with O1 when the provider has accounts beyond the household.
+- **Recommended:** `signed-in` for the first app, with O1 when the provider has accounts that should not reach every app.
 - **Overturning:** O1 is compatible.
 
 ### 11. Volumes
@@ -563,7 +461,7 @@ An ordinary service on Pinned.
 - **Recommended:** nightly dumps and a weekly restore test first, then continuous WAL archiving before any app whose day of writes matters.
 
 ### 15. When the store stops being disposable: decided
-- **Decided:** not for the trial. The owner accepts doing the move again after an incompatible release ("it's just a home cluster"), so the format is not frozen and C7 is deferred.
+- **Decided:** not for the trial. The owner accepts doing the move again after an incompatible release, so the format is not frozen and C7 is deferred.
 - **Cost:** each such release loses the store's history and takes the app down for the length of the restore drill; the database's data survives only through its dump, because a wiped store does not know the old volume.
 - **Overturning:** build C7 when the downtime or the lost history starts to matter.
 
@@ -1386,7 +1284,7 @@ The owner's trial domain is a subdomain of a zone hosted at Cloudflare. The rule
   ```
 
 ### The local resolver that answers names under the domain
-On the owner's network, the LAN resolver answers every name under the trial domain itself, as a redirect zone. A TXT, SOA or NS lookup for a name under the domain through `/etc/resolv.conf` returns that resolver's own answer, not the zone's.
+A LAN resolver may answer every name under the trial domain itself, as a redirect zone. A TXT, SOA or NS lookup for a name under the domain through `/etc/resolv.conf` returns that resolver's own answer, not the zone's.
 
 - **`domain check`** follows delegations down from the top-level domain. It asks the resolver only for the top-level domain's NS records and for name servers' addresses. Each level below is asked of the parent zone's own servers, with recursion off. A referral or answer that names the child means the child is a zone. So the redirect zone cannot hide the real zone. The CNAME check on `_acme-challenge.<domain>` also asks the zone's servers directly; it used to ask the resolver.
 - **The wait and the self-check** ask the resolver for two things only: the zone's NS records and the name servers' addresses. The TXT record is asked of each of the zone's servers directly, with recursion off.
@@ -1729,7 +1627,7 @@ The backup never copies the root key. It refuses a target that would hold the ke
 
 ## Build log: the trial VM
 
-A fresh install on a stock amd64 machine: Ubuntu Server 24.04.5, kernel 6.8, 2 vCPU, 3.9 GiB, under Hyper-V with nested virtualisation, and an empty second disk of 40 GiB.
+A fresh install on a stock amd64 machine: Ubuntu Server 24.04.5, kernel 6.8, 2 vCPU, 3.9 GiB, with nested virtualisation, and an empty second disk of 40 GiB.
 
 ### Prerequisites
 - **From the distribution's archive.** `scripts/stage4-vm.sh install` adds skopeo, umoci, nftables, iproute2, bzip2, curl and ca-certificates. It took 16 s. python3, openssl, lvm2 and bind9-dnsutils were already in the stock image. The test bed adds bind9 and bind9-utils.
@@ -1905,7 +1803,7 @@ Left for after the join, in `rules.go` and the welcome:
 - the input accept for DNS to the resolver;
 - the fence gate.
 
-`experiments/local.env` has no `HOME_FENCE_REFUSE` or `HOME_FENCE_ANSWER`, and no key file beside it holds them. The gate will use targets derived on the machine: its gateway, its DNS server, its own address, and the Hyper-V host if the alias resolves.
+`experiments/local.env` has no `HOME_FENCE_REFUSE` or `HOME_FENCE_ANSWER`, and no key file beside it holds them. The gate will use targets derived on the machine: its gateway, its DNS server, its own address.
 
 ## Build log: a removed route ends its open connections
 
@@ -2051,7 +1949,7 @@ Each run makes 24 checks on the machine plus 5 from the laptop. Both passing run
 - **The test provider does not come back after a power-off.** It is a plain process, and it makes a new root at each start. A person signed in before stays signed in, because the gateway's keys come from the control plane. A new sign-in after the power-off is not shown.
 - The node's checks on secret deliveries and paths beneath an image's root (95973ca) were in the tree, and the app passed them unchanged. The uncommitted sign-in changes broke the first attempt: the control plane now refuses an issuer that resolves to loopback (R0601), so the test provider needs the server's test hooks, as above.
 
-### For the owner: moving a real household app
+### Moving a real app
 
 1. **The client at the real provider.**
    - Register a web client whose one redirect URI is `https://sign-in.<domain>/.nextgen/sign-in/callback`.
@@ -2143,7 +2041,7 @@ On a stock amd64 machine with `runsc`, as root. Nothing was published; the two h
 
 ## Build log: the restore drill
 
-The plan's gate before a household app moves: lose the whole machine and come back. `scripts/home-restore-drill.sh` runs it on a second build machine (amd64, 4 GiB, a volume group on its own disk), driven from the laptop over ssh. It reuses `scripts/home2-node.sh setup` (the test bed, `install.sh`, the domain and the page), `install.sh`, `backup.sh` through its unit, `restore-drill.sh` and `examples/postgres`. The step "sign a user in" was not part of this drill.
+The plan's gate before a real app moves: lose the whole machine and come back. `scripts/home-restore-drill.sh` runs it on a second build machine (amd64, 4 GiB, a volume group on its own disk), driven from the laptop over ssh. It reuses `scripts/home2-node.sh setup` (the test bed, `install.sh`, the domain and the page), `install.sh`, `backup.sh` through its unit, `restore-drill.sh` and `examples/postgres`. The step "sign a user in" was not part of this drill.
 
 ### What runs
 
@@ -2253,7 +2151,7 @@ The design's sixth principle says that once a domain is declared, a route under 
   - Plan refuses a records half with no method or credential (R0404, half `records`), and `rfc2136` with no server or key name (R0405).
   - A route's plan has one line, either:
     - `record: A app.<zone> -> <address>, TTL 300 s, written in zone <zone> through rfc2136 by domain trial; removed when the route goes or moves; ...`, or
-    - `record: none written; domain X has no records half, so DNS must already answer <host> with <address>`. That is the owner's home set-up today: a wildcard at the router.
+    - `record: none written; domain X has no records half, so DNS must already answer <host> with <address>`. A wildcard at the router is such a set-up.
   - A route's delete plan says `record removed: A <host> -> <address>`.
   - A domain's delete plan, or a change to `records: none`, lists every record that goes, "and no other".
 - **`nextgen domain check`** now says what the records half needs:
@@ -2267,7 +2165,7 @@ The design's sixth principle says that once a domain is declared, a route under 
 
 1. **TTL 300 s.** A moved or deleted route's old address can stay cached for up to five minutes. A shorter TTL means more queries at the DNS host.
 2. **The address is the gateway's `address` field, one value.** In this build a gateway has one node and one address, so a record has one value: A for IPv4, AAAA for IPv6. A gateway on several nodes would need one value per node address in one record set, and a rule for a node that is down. Not built.
-3. **A private address is written as it is, in any zone.** This is the owner's home case: a LAN address in a public zone, or in a local one. Cost in a public zone: the LAN address is published, though only reachable inside. The plan line shows the address before anything is written.
+3. **A private address is written as it is, in any zone.** The case is a LAN address in a public zone, or in a local one. Cost in a public zone: the LAN address is published, though only reachable inside. The plan line shows the address before anything is written.
 4. **A record the owner made with the same address still counts as foreign.** It is left alone, R0213 says so, and the cluster never removes it. The other choice, adopting it, would delete the owner's record when the route goes.
 5. **A sign-in host gets a record too,** since a browser must find it as well as the route.
 6. **Records come with a declared route, not a ready workload.** The record exists before the instance is ready. A route whose gateway does not exist gets no record.
@@ -2498,7 +2396,7 @@ Items from the list of what nobody had shown, run on the trial machine (amd64, 4
 | 1 | A new sign-in after a hard power-off (`home-shown.sh signin`) | 879cbe9 | PASS. The test bed and the test provider now run as units. A person with an empty cookie jar signed in with no hand: 200 after 4 redirects, 11 s after ssh came back (70 s after the power-off). The visit count went on from before the power-off (2). |
 | 2a | `scripts/home1.sh` (level 1), on the trial machine with `STAGE4_SSH` | 879cbe9 | PASS. No drift to fix. |
 | 2b | `scripts/secrets-node.sh` | 879cbe9 | PASS. No drift to fix. |
-| 3 | Six power cuts (`home2-powercut.sh`), with the domain's records written and an outbound workload | 879cbe9 | PASS, 6 of 6. No acknowledged store write or counter value lost (591 store writes; the counter reached 977). Back in 6 to 9 s (sysrq) and 67 to 72 s (Hyper-V). IPv4 forwarding after every cut: off, with no marker and no table, before the agent started; then on, with the marker and the table. |
+| 3 | Six power cuts (`home2-powercut.sh`), with the domain's records written and an outbound workload | 879cbe9 | PASS, 6 of 6. No acknowledged store write or counter value lost (591 store writes; the counter reached 977). Back in 6 to 9 s (sysrq) and 67 to 72 s (the outer hypervisor). IPv4 forwarding after every cut: off, with no marker and no table, before the agent started; then on, with the marker and the table. |
 | 4 | A gateway and an agent restart, 8 s into a WebSocket and a 60 MiB download through a signed-in route | 879cbe9 | See below. |
 | 5 | 200 applies of a changed workload | 879cbe9 | One thing grew without bound: ended executions' directories, fixed. Agent memory grew 9 MiB. See below. |
 | 6 | The log cap and the journal after that | 879cbe9 | PASS. No secret value found (below). |
@@ -2583,7 +2481,7 @@ One run of `home-shown.sh fixes 200`, built from 6fc9271 with the two fixes. Eac
 ### Not shown
 
 - **Where the agent's 43 KiB a change goes.** It needs a heap profile, about 30 minutes.
-- **A longer churn.** 200 changes took 7.5 minutes. A day of household churn is fewer changes than that.
+- **A longer churn.** 200 changes took 7.5 minutes. A day of a small install's churn is fewer changes than that.
 - **The verifier's open connection after `outside` shrinks.** It was not run. The cost is as documented: an open connection is not cut.
 - **A gateway restart that keeps open connections.** None does today: the gateway is one process.
 
@@ -2605,7 +2503,7 @@ The check (`reports/level2-verification.md`, "Third check at 126c8e2", D1 to D5)
 
   A listing that fails writes and removes nothing, and the pass is tried again after the backoff. The self-check now also writes an ownership pair at a random name and finds both in the listing, so a key that cannot list fails at set-up with R0410 and says so.
 - **Anything at the name is foreign, of any type** (D2): A, AAAA, CNAME, MX, TXT, NS, SRV, CAA, whatever the listing shows. At the zone's own apex its SOA, NS and keys are left out, and DNSSEC records everywhere. The method lists every type, so no type is unseen. The one case not covered is a server that refuses the transfer, and then nothing is written at all.
-- **An explicit record wins, under a wildcard too** (D1). A listing holds `*.<domain>` under the name `*`, never at the host. An explicit `nas.<domain>` is foreign whatever its value. A host that only the wildcard answered is free, and gets the cluster's record, which then takes precedence for that one name.
+- **An explicit record wins, under a wildcard too** (D1). A listing holds `*.<domain>` under the name `*`, never at the host. An explicit `files.<domain>` is foreign whatever its value. A host that only the wildcard answered is free, and gets the cluster's record, which then takes precedence for that one name.
   - The old check could not tell the two apart. A query answer carries nothing that says it came from a wildcard (only DNSSEC's label count would), so it compared with a random sibling, which an explicit record with the wildcard's value defeats.
   - Cloudflare's API lists a wildcard as its own record named `*.<domain>`, the same distinction.
 - **The two-minute check never writes blind** (D3). Before it touches a kept record it reads the listing.

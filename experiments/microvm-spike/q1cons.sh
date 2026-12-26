@@ -45,7 +45,7 @@ stale) gold F; start fc
   pgstop; kill_vmm fc ;;
 loop) gold F; cp --reflink=always $I/F-data.gold /work/loopback.img
   losetup --help 2>&1 | grep -i autoclear
-  # Talos uses loop0-7; --find allocates loop8 in the kernel, whose node is missing from the pod's /dev: make the node (pod tmpfs only)
+  # The node uses loop0-7; --find allocates loop8 in the kernel, whose node is missing from the pod's /dev: make the node (pod tmpfs only)
   L=$(losetup -f); [ -b $L ] || mknod $L b 7 ${L#/dev/loop}
   trap "losetup -d $L 2>/dev/null; echo trap: detached $L" EXIT
   LOOP=$(losetup --show $L /work/loopback.img) || { echo "losetup failed"; exit 1; }

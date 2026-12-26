@@ -1771,7 +1771,7 @@ finalize written at index 1.43: cluster version 12
 
 ### Limits
 
-- One run. The machine had 2 GiB, not the standing install's 4 GiB. amd64 only. No household app beyond the stand's own and the digest workload.
+- One run. The machine had 2 GiB, not the standing install's 4 GiB. amd64 only. No app beyond the stand's own and the digest workload.
 - Not read: `node_session`'s `mesh_key` and `mesh_endpoint` on the raised store (expected empty, since the hello carried no key). Not run: the same with wireguard-tools installed, where the key is published once and the endpoint stays empty.
 - The readings are taken after the raise and after the reboot, not after the agent's restart (H.4).
 

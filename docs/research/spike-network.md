@@ -30,7 +30,7 @@ Also: the pod network's MTU leaves `wg0` at 1,260 bytes on the default route, be
 
 ## The setup
 
-- **Hardware.** The cluster node: a 24-vCPU amd64 VM (Hyper-V guest) on a Ryzen 9 5900XT with NVMe. Linux 6.18.58 (Talos), Kubernetes 1.37, Cilium as the cluster's CNI. The CPU has `aes vaes vpclmulqdq avx2`. All "nodes" below are pods on this one machine, so every latency here is a same-host latency.
+- **Hardware.** The cluster node: a 24-vCPU amd64 VM (a guest) on a desktop-class processor with NVMe. Linux 6.18.58, Kubernetes 1.37, Cilium as the cluster's CNI. The CPU has `aes vaes vpclmulqdq avx2`. All "nodes" below are pods on this one machine, so every latency here is a same-host latency.
 - **Pods.** Image `alpine:3.22` with `iproute2`, `wireguard-tools` 1.0.20250521, `nftables` 1.1.3, `iperf3` 3.19.1, `tcpdump`, `bind-tools`, `socat`, `curl`. Each pod adds only `NET_ADMIN` to the default capabilities, with the `RuntimeDefault` seccomp profile; no privileged pods, no `SYS_ADMIN`, no host network, no modules, no eBPF. Requests 50m CPU / 64 MiB, limits 500m / 512 MiB.
 - **Agent.** One Go 1.26.5 binary (`agent/`), built `GOOS=linux GOARCH=amd64 CGO_ENABLED=0` and copied into the pods. It uses `crypto/mlkem`, `crypto/ecdh`, `crypto/hkdf` and `crypto/sha512` from the standard library and `golang.zx2c4.com/wireguard/wgctrl` for WireGuard.
 - **Topology.** Four pods `net-n1`..`net-n4`; each pod's network namespace stands for one node. The pod network (IPv4) is the underlay. The cluster prefix `P` is a random ULA /48 made when `scripts/up.sh` first runs. Node agent `i` has `P::i/128` on `wg0`; its two instances are `P:1::i1/128` and `P:1::i2/128` on a `dummy` link `inst0`, with IPv4 `100.64.i.11` and `100.64.i.12`. Every node routes `P::/48` into `wg0`.
@@ -110,7 +110,7 @@ The planner's simpler variant (the exchange inside an already-up tunnel, authent
 
 The p99 tail is CPU throttling: each pod has a 500m limit, and the exchange arrives in bursts of 100. Installing the PSK through wgctrl took 15 to 90 µs (one outlier of 477 µs). The published record per node is about 2.3 kB (1,568 B ML-KEM key, 97 B P-384 key, 32 B WireGuard key, base64 in JSON); four nodes made a 9.4 kB ConfigMap.
 
-Primitives, `go test -bench . -benchtime 2000x -cpu 1` (`agent/bench_test.go`). Pod column: inside a pod with a 500m CPU limit, so per-operation times are inflated by throttling. Laptop column: Apple M2, for reference.
+Primitives, `go test -bench . -benchtime 2000x -cpu 1` (`agent/bench_test.go`). Pod column: inside a pod with a 500m CPU limit, so per-operation times are inflated by throttling. Laptop column: arm64 laptop, for reference.
 
 | Operation | Pod (amd64, throttled) | Laptop (M2) |
 |---|---|---|
@@ -317,7 +317,7 @@ Node CPU per gigabyte moved, subtracting the idle baseline: plain one stream abo
 
 - The supervisor's suggestion, both tunnels without CPU limits, was not possible: the namespace's quota was at 21.25 of 22 CPUs, and the LimitRange gives every container a limit. Both pods ran at 1 CPU.
 - The two tunnels charge CPU to different places. WireGuard encrypts and decrypts in kernel workers that belong to no pod (sender pod 0.3 CPU-s per run); ESP encrypts in the sending task's context and decrypts in softirq, much of which lands on the pods (sender 2 to 8.5 CPU-s). The node-wide view is the only common measure, and it carries other tracks' load.
-- WireGuard's fixed ceiling of 0.49 Gbit/s with 3.5+ cores busy is far below the published 10+ Gbit/s per tunnel and below ESP here, and it did not move with the stream count, the pod CPU limit (the 500m node pods gave the same 505 Mbit/s in Q5) or throttling (none). Something in this environment (a Hyper-V guest running Cilium, WireGuard's UDP leaving a pod veth) serialises it; it was not found tonight. ADR 0024's ordering (WireGuard faster than IPsec without offload) is therefore neither confirmed nor refuted here.
+- WireGuard's fixed ceiling of 0.49 Gbit/s with 3.5+ cores busy is far below the published 10+ Gbit/s per tunnel and below ESP here, and it did not move with the stream count, the pod CPU limit (the 500m node pods gave the same 505 Mbit/s in Q5) or throttling (none). Something in this environment (a guest running Cilium, WireGuard's UDP leaving a pod veth) serialises it; it was not found tonight. ADR 0024's ordering (WireGuard faster than IPsec without offload) is therefore neither confirmed nor refuted here.
 
 What the run does show: ESP-in-UDP with AES-256-GCM works between pods with only `NET_ADMIN` and a socket option, scales with streams (0.9 to 4.2 Gbit/s), and costs the pods it runs in; a scheduler must count it. Where WireGuard's cost lands (outside every cgroup) is the stronger finding for ADR 0024's consequence that "the scheduler has to count it": with WireGuard it cannot count it from cgroups at all.
 

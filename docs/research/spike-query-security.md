@@ -12,7 +12,7 @@ Spike run on the night of 2026-12-07 to 2026-12-08. A throwaway prototype, `qs`,
 
 ## The setup
 
-- **The laptop:** Apple M2, 8 cores, 24 GB, macOS, Go 1.26.5. Small data (about 50,000 rows). Battery possible, so runs are short.
+- **The laptop:** arm64, 8 cores, 24 GB, macOS, Go 1.26.5. Small data (about 50,000 rows). Battery possible, so runs are short.
 - **Driver:** `modernc.org/sqlite` v1.64.0 (pure Go, SQLite 3.54.1; see the driver section). Comparison driver: `github.com/ncruces/go-sqlite3` v0.32.0 (SQLite 3.51.3 compiled to WASM, run by wazero, no cgo), compiled and run only for the driver probes.
 - **Binary:** `qs` (one Go module, no cgo) with `seed`, `query`, `bench`, `auth-log`. Code: `seed.go` (fixture), `catalog.go` (grants, context tenant, kinds as of a time), `v.go` (views, authorizer, limits, error scrubbing), `g.go` (parser and compiler), `run.go` (budget), `bench.go`.
 - **Physical schema** (never shown to tenants): `tenants`, `grants`, `kinds` (one row per revision, with validity), `objects` (one row per version, fields as JSON, validity interval, index on `(kind_id, tenant, valid_from)` and on `(id, valid_from)`), `refs`, and `offers` (added: an object offered to another tenant).

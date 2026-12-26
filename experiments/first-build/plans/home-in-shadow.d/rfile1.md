@@ -2,7 +2,7 @@
 
 Built on `d1c8f0f` (release 13 closed). A change on main: no seed, kind, admission or protocol change.
 
-Found by the first track of the home in shadow (`shadowa.md`, "`volume restore` is refused for a volume whose workload declares a file"): `nextgen volume restore` was refused with P0409 for any volume mounted by a workload that declares a file. Nothing was written and no data was lost, but such a volume could not be brought back from its backups.
+Found by the first track of public services in shadow (`shadowa.md`, "`volume restore` is refused for a volume whose workload declares a file"): `nextgen volume restore` was refused with P0409 for any volume mounted by a workload that declares a file. Nothing was written and no data was lost, but such a volume could not be brought back from its backups.
 
 ## The cause
 

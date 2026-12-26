@@ -7,11 +7,13 @@
 
 mod api;
 mod args;
+mod backup;
 mod cluster;
 mod credential;
 mod fail;
 mod http;
 mod machine;
+mod raise;
 mod read;
 mod secret;
 mod show;
@@ -82,7 +84,10 @@ fn run(words: &[String], out: &mut Out) -> Result<u8, Fail> {
 fn help(words: &[String]) -> String {
     let one = || words.first().and_then(|w| table::only(w));
     match (
-        table::find(words).map(|(c, _)| c).or_else(one),
+        table::find(words)
+            .map(|(c, _)| c)
+            .filter(|c| c.is_here())
+            .or_else(one),
         words.first().map(|w| table::commands(w)),
     ) {
         (Some(command), _) => command.usage(),

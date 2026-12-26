@@ -5,7 +5,7 @@ use crate::steps::With;
 use crate::{Kept, NodeState, Took};
 use ng_model::{Id, Index};
 use ng_nodeproto::bounded::Bytes;
-use ng_nodeproto::v1::{End, ExecId, ExecState, Exit, Fault, GatewayPhase, GatewayState, ItemId, Phase, Readiness, Reason, Report, SessionNo, VolumePhase, VolumeState};
+use ng_nodeproto::v1::{BackupPhase, BackupState, End, ExecId, ExecState, Exit, Fault, GatewayPhase, GatewayState, ItemId, Phase, Readiness, Reason, Report, SessionNo, VolumePhase, VolumeState};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -86,6 +86,8 @@ pub(crate) struct News {
     pub gateways: BTreeSet<Id>,
     /// The sign-ins that a gateway says were ended there.
     pub signed_out: BTreeSet<Id>,
+    /// The runs of backups something new was said of.
+    pub backups: BTreeSet<Id>,
     /// The steps that came to an end.
     pub steps: BTreeSet<With>,
 }
@@ -98,6 +100,7 @@ impl News {
         self.applied.extend(more.applied);
         self.gateways.extend(more.gateways);
         self.signed_out.extend(more.signed_out);
+        self.backups.extend(more.backups);
         self.steps.extend(more.steps);
     }
 }
@@ -148,9 +151,22 @@ fn same_fault(a: &Fault, b: &Fault) -> bool {
     }
 }
 
+/// How much of one is made is no news.
 fn same_volume(a: &VolumeState, b: &VolumeState) -> bool {
     match (&a.phase, &b.phase) {
+        (VolumePhase::Making { why: a, .. }, VolumePhase::Making { why: b, .. }) => match (a, b) {
+            (Some(a), Some(b)) => same_fault(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        },
         (VolumePhase::Failed(a), VolumePhase::Failed(b)) => same_fault(a, b),
+        (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
+    }
+}
+
+/// A run ends once.
+fn same_backup(a: &BackupState, b: &BackupState) -> bool {
+    match (&a.phase, &b.phase) {
+        (BackupPhase::Failed(a), BackupPhase::Failed(b)) => same_fault(a, b),
         (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
     }
 }
@@ -229,10 +245,11 @@ impl Told {
         // A report without them says that they are what an earlier one of its session said.
         let facts = old.as_ref().filter(|_| before.is_some_and(|n| n.session == session)).and_then(|r| r.facts.clone());
         report.facts = report.facts.or(facts);
-        let (executions, volumes, gateways, signed_out) = old.as_deref().map_or((&[][..], &[][..], &[][..], &[][..]), |r| (&r.executions, &r.volumes, &r.gateways, &r.signed_out));
+        let (executions, volumes, gateways, signed_out, backups) = old.as_deref().map_or((&[][..], &[][..], &[][..], &[][..], &[][..]), |r| (&r.executions, &r.volumes, &r.gateways, &r.signed_out, &r.backups));
         self.news.instances.extend(news(executions, &report.executions, |e| e.id, same, |e| e.instance));
         self.news.volumes.extend(news(volumes, &report.volumes, |v| v.volume, same_volume, |v| v.volume));
         self.news.gateways.extend(news(gateways, &report.gateways, |g| g.gateway, same_gateway, |g| g.gateway));
+        self.news.backups.extend(news(backups, &report.backups, |b| b.run, same_backup, |b| b.run));
         // Each is told until the node's set holds it no more, and that it is told no more is no news.
         let before_that: BTreeSet<&Id> = signed_out.iter().collect();
         self.news.signed_out.extend(report.signed_out.iter().filter(|id| !before_that.contains(id)));
@@ -426,8 +443,8 @@ impl Heardsay {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ng_model::Gen;
-    use ng_nodeproto::v1::{Answers, Arch, Facts, Memory, MemoryUse, PortState, Room, Space};
+    use ng_model::{Gen, Hash};
+    use ng_nodeproto::v1::{Answers, Arch, Facts, Memory, MemoryUse, PortState, Room, Runtime, Space};
     use std::num::{NonZeroU16, NonZeroU32};
 
     fn end(id: ExecId, instance: Id) -> End {
@@ -441,7 +458,7 @@ mod tests {
     fn an_older_session_leaves_what_the_newer_one_said() {
         let (node, exec) = (Id([1; 16]), ExecId(Id([2; 16])));
         let session = |count| SessionNo { generation: Gen(1), term: 1, count };
-        let report = |count| Report { session: session(count), seq: 1, applied: None, executions: Vec::new(), volumes: Vec::new(), gateways: Vec::new(), signed_out: Vec::new(), facts: None };
+        let report = |count| Report { session: session(count), seq: 1, applied: None, executions: Vec::new(), volumes: Vec::new(), gateways: Vec::new(), signed_out: Vec::new(), backups: Vec::new(), facts: None };
         let mut t = Told::default();
         assert_eq!(t.says.state(node), NodeState::NotYet);
         t.heard(node, report(1), 5);
@@ -468,7 +485,7 @@ mod tests {
         let exec = |n| ExecId(Id([n; 16]));
         let session = SessionNo { generation: Gen(1), term: 1, count: 1 };
         let mut t = Told::default();
-        t.heard(node, Report { session, seq: 1, applied: None, executions: Vec::new(), volumes: Vec::new(), gateways: Vec::new(), signed_out: Vec::new(), facts: None }, 1);
+        t.heard(node, Report { session, seq: 1, applied: None, executions: Vec::new(), volumes: Vec::new(), gateways: Vec::new(), signed_out: Vec::new(), backups: Vec::new(), facts: None }, 1);
         // The second generation ran twice.
         for (n, generation) in [(1, 1), (2, 2), (3, 2), (4, 3), (5, 4)] {
             t.ended(node, &[End { generation, ..end(exec(n), instance) }]);
@@ -483,13 +500,13 @@ mod tests {
     #[test]
     fn a_groups_room_is_news_for_what_is_set_aside() {
         let space = |free| Space { used: 10, free };
-        let facts = |free| Facts { arch: Arch::Arm64, kernel: String::new(), runtime: String::new(), classes: Vec::new(), delivers: Vec::new(), cpus: NonZeroU32::MIN, memory: Memory { offered: 1, kept: 0 }, group: Some(space(free)), disk: space(1) };
+        let facts = |free| Facts { arch: Arch::Arm64, kernel: String::new(), bundle: 0, runtime: Runtime { id: Hash([0; 32]), version: String::new() }, classes: Vec::new(), delivers: Vec::new(), cpus: NonZeroU32::MIN, memory: Memory { offered: 1, kept: 0 }, group: Some(space(free)), disk: space(1) };
         let (made, aside) = (Id([4; 16]), Id([5; 16]));
         let mut t = Told::default();
         let mut tell = |facts| {
             let volumes = vec![VolumeState { volume: made, phase: VolumePhase::Made }, VolumeState { volume: aside, phase: VolumePhase::Aside }];
             let session = SessionNo { generation: Gen(1), term: 1, count: 1 };
-            t.heard(Id([1; 16]), Report { session, seq: 1, applied: None, executions: Vec::new(), volumes, gateways: Vec::new(), signed_out: Vec::new(), facts }, 1);
+            t.heard(Id([1; 16]), Report { session, seq: 1, applied: None, executions: Vec::new(), volumes, gateways: Vec::new(), signed_out: Vec::new(), backups: Vec::new(), facts }, 1);
             std::mem::take(&mut t.news).volumes.into_iter().collect::<Vec<_>>()
         };
         assert_eq!(tell(Some(facts(5))), [made, aside]);
@@ -507,9 +524,9 @@ mod tests {
         let mut tell = |came, for_ms, ready: Option<u64>| {
             let readiness = ready.map_or(Readiness::NotReady { ports: Vec::new() }, |for_ms| Readiness::Ready { for_ms });
             let phase = Phase::Running { readiness, memory: MemoryUse { used: 1, peak: 1, killed: 0 } };
-            let exec = ExecState { id, instance: Id([3; 16]), generation: 1, image: None, for_ms, phase };
+            let exec = ExecState { id, instance: Id([3; 16]), generation: 1, image: None, runtime: None, for_ms, phase };
             let session = SessionNo { generation: Gen(1), term: 1, count: 1 };
-            t.heard(node, Report { session, seq: 1, applied: None, executions: vec![exec], volumes: Vec::new(), gateways: Vec::new(), signed_out: Vec::new(), facts: None }, came);
+            t.heard(node, Report { session, seq: 1, applied: None, executions: vec![exec], volumes: Vec::new(), gateways: Vec::new(), signed_out: Vec::new(), backups: Vec::new(), facts: None }, came);
             let kept = t.says.kept(node, |_| true).into_values().next().expect("the execution");
             (kept.runs_since, kept.ready_since)
         };
@@ -530,10 +547,10 @@ mod tests {
         let room = |free| Phase::Failed(Fault { reason: Reason::NoRoom { of: Room::Disk, need: 9, free }, detail: None });
         let mut t = Told::default();
         let mut tell = |came, for_ms, phase, volume| {
-            let exec = ExecState { id: ExecId(Id([2; 16])), instance: Id([3; 16]), generation: 1, image: None, for_ms, phase };
+            let exec = ExecState { id: ExecId(Id([2; 16])), instance: Id([3; 16]), generation: 1, image: None, runtime: None, for_ms, phase };
             let volumes = vec![VolumeState { volume: Id([4; 16]), phase: volume }];
             let session = SessionNo { generation: Gen(1), term: 1, count: 1 };
-            t.heard(node, Report { session, seq: 1, applied: None, executions: vec![exec], volumes, gateways: Vec::new(), signed_out: Vec::new(), facts: None }, came);
+            t.heard(node, Report { session, seq: 1, applied: None, executions: vec![exec], volumes, gateways: Vec::new(), signed_out: Vec::new(), backups: Vec::new(), facts: None }, came);
             let News { instances, volumes, .. } = std::mem::take(&mut t.news);
             let kept = t.says.kept(node, |_| true).into_values().next().expect("the execution");
             (instances.len(), volumes.len(), kept.ready_ms, kept.killed_at)

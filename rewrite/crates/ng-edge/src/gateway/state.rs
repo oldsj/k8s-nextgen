@@ -231,7 +231,7 @@ impl Wanted {
             ItemId::SignIn(id) => drop(self.sign_in.remove(&id)),
             ItemId::LiveSignIn(id) => drop(self.live.remove(&id)),
             // Never sent here.
-            ItemId::Instance(_) | ItemId::Call { .. } | ItemId::Volume(_) | ItemId::SecretVersion { .. } => {}
+            ItemId::Instance(_) | ItemId::Call { .. } | ItemId::Volume(_) | ItemId::SecretVersion { .. } | ItemId::Backup(_) => {}
         }
     }
 

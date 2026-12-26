@@ -674,8 +674,8 @@ impl Run {
     /// Whether anything is still to be followed or asked, with all that a step that failed left.
     fn behind(&self) -> bool {
         // What was applied has ended its waits by now, and nothing else follows it.
-        let News { instances, volumes, nodes, gateways, signed_out, steps, applied: _ } = &self.news;
-        let news = !(instances.is_empty() && volumes.is_empty() && nodes.is_empty() && gateways.is_empty() && signed_out.is_empty() && steps.is_empty());
+        let News { instances, volumes, nodes, gateways, signed_out, backups, steps, applied: _ } = &self.news;
+        let news = !(instances.is_empty() && volumes.is_empty() && nodes.is_empty() && gateways.is_empty() && signed_out.is_empty() && backups.is_empty() && steps.is_empty());
         let rows = !(self.parted.is_empty() && self.was.is_empty() && self.changed.is_empty());
         self.unread || self.after.is_none() || news || rows || !self.todo.is_empty()
     }
@@ -977,25 +977,31 @@ impl Run {
         Ok(())
     }
 
-    /// Follows what nodes and outside systems said. A change of what is said of an instance or a
-    /// volume leads where a change of its row does, and one of a gateway or a sign-in to itself; and
+    /// Follows what nodes and outside systems said. A change of what is said of an instance, a volume
+    /// or a run of backups leads where a change of its row does, and one of a gateway or a sign-in to itself; and
     /// when a node is heard, or no longer is, that is a change for all of them that it has.
     fn said(&mut self, look: &Look<'_>, says: &Heardsay) -> Result<(), String> {
         let mut asks = BTreeSet::new();
         let (mut instances, mut volumes, mut gateways) = (self.news.instances.clone(), self.news.volumes.clone(), self.news.gateways.clone());
+        let mut backups = self.news.backups.clone();
         for node in &self.news.nodes {
             instances.extend(look.referrers(*node, "instance", Some("node"))?.iter().map(|row| row.id));
             volumes.extend(look.referrers(*node, "volume_node", Some("node"))?.iter().filter_map(|row| row.target));
             gateways.extend(look.referrers(*node, "gateway", Some("node"))?.iter().map(|row| row.id));
+            backups.extend(look.referrers(*node, "backup_run", Some("node"))?.iter().map(|row| row.id));
         }
         let of = |all: &BTreeSet<Id>, kind| all.iter().map(|id| (*id, kind)).collect::<Vec<_>>();
-        for (id, kind) in [of(&instances, "instance"), of(&volumes, "volume")].concat() {
+        for (id, kind) in [of(&instances, "instance"), of(&volumes, "volume"), of(&backups, "backup_run")].concat() {
             // A node may say anything of an identity, and is believed only of what it is asked for.
             let Some(row) = look.get(id)? else { continue };
             if look.kind_named(row.kind)?.as_deref() != Some(kind) {
                 continue;
             }
-            let observes = |d: &Declared| if kind == "volume" { d.observes_volumes() } else { d.observes_instances() };
+            let observes = |d: &Declared| match kind {
+                "volume" => d.observes_volumes(),
+                "backup_run" => d.observes_backups(),
+                _ => d.observes_instances(),
+            };
             for (controller, d) in self.declared.iter().enumerate().filter(|(_, d)| observes(d)) {
                 for read in d.reads.iter().filter(|r| r.kind == kind) {
                     self.ask(look, controller, walk(look, read, &row)?, &mut asks)?;

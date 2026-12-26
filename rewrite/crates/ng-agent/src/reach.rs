@@ -62,7 +62,7 @@ impl Reaches {
                 Item::Call(c) => all.calls.push(c.clone()),
                 Item::Gateway(_) => all.gateway = true,
                 Item::Route(r) => all.routes.extend(r.backends.iter().map(|b| (b.address, r.port))),
-                Item::Volume(_) | Item::SecretVersion(_) | Item::Certificate(_) | Item::SignIn(_) | Item::LiveSignIn(_) => {}
+                Item::Volume(_) | Item::SecretVersion(_) | Item::Certificate(_) | Item::SignIn(_) | Item::LiveSignIn(_) | Item::Backup(_) => {}
             }
         }
         all

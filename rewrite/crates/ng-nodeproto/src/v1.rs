@@ -8,7 +8,7 @@
 //! No message names a path, a command or a user of the node (ADR 0033). A path, a command or a
 //! user here is inside an instance's sandbox.
 
-use crate::bounded::{AtMost, AuthorityPin, Bytes, Detail, Host, Name, Prefix, Secret, UpTo, Url};
+use crate::bounded::{AtMost, AuthorityPin, Bytes, Detail, Host, Name, Prefix, Repository, Secret, UpTo, Url};
 use crate::frame::{FrameError, MAX_FRAME, MAX_UNPROVEN, frames};
 use crate::wire;
 use crate::wire::{Definitions, Wire};
@@ -34,6 +34,9 @@ pub type EnrollToken = Secret<32, 32>;
 
 /// The key under which a bulk connection proves its session.
 pub type BulkKey = Secret<32, 32>;
+
+/// What a volume's repository of backups is opened with.
+pub type RepositoryKey = Secret<32, 32>;
 
 frames!(MAX_UNPROVEN; Hello, BulkOpen);
 frames!(MAX_FRAME; Opening, ToControl, ToNode, BulkAsk, BulkAnswer);
@@ -94,7 +97,9 @@ wire! {
     pub struct Facts {
         pub arch: Arch,
         pub kernel: String,
-        pub runtime: String,
+        /// The number of the bundle that its programs came in. 0: it is not known.
+        pub bundle: u32,
+        pub runtime: Runtime,
         pub classes: Vec<Isolation>,
         pub delivers: Vec<Delivers>,
         pub cpus: NonZeroU32,
@@ -102,6 +107,18 @@ wire! {
         /// The volume group. None: the node keeps no volume.
         pub group: Option<Space>,
         pub disk: Space,
+    }
+}
+
+wire! {
+    /// The `runsc` that starts what is started now. What runs already may have been started by another
+    /// (`ExecState::runtime`).
+    #[derive(PartialEq, Eq)]
+    pub struct Runtime {
+        /// The SHA-256 of its file.
+        pub id: Hash,
+        /// As it says it itself, for a person.
+        pub version: String,
     }
 }
 
@@ -158,12 +175,27 @@ wire! {
         Ipv4Relay,
         /// A gateway that signs people in, and lets nobody else through a route that asks for it.
         SignIn,
+        /// Runs of backups of its volumes.
+        Backups,
+        /// Volumes that are made from something ([`MadeFrom`]). One that does not say so is not sent
+        /// such a volume.
+        Restores,
     }
 }
 
 impl Delivers {
-    pub const ALL: &[Delivers] =
-        &[Delivers::Scratch, Delivers::Files, Delivers::Secrets, Delivers::Volumes, Delivers::Calls, Delivers::Outside, Delivers::Ipv4Relay, Delivers::SignIn];
+    pub const ALL: &[Delivers] = &[
+        Delivers::Scratch,
+        Delivers::Files,
+        Delivers::Secrets,
+        Delivers::Volumes,
+        Delivers::Calls,
+        Delivers::Outside,
+        Delivers::Ipv4Relay,
+        Delivers::SignIn,
+        Delivers::Backups,
+        Delivers::Restores,
+    ];
 
     /// As the store's `node_facts` has it.
     pub fn word(self) -> &'static str {
@@ -176,6 +208,8 @@ impl Delivers {
             Delivers::Outside => "outside",
             Delivers::Ipv4Relay => "ipv4-relay",
             Delivers::SignIn => "sign-in",
+            Delivers::Backups => "backups",
+            Delivers::Restores => "restores",
         }
     }
 
@@ -325,6 +359,8 @@ wire! {
         /// Live sign-ins of the node's set that a person ended at one of its gateways, each until
         /// the set holds it no more: the control plane then ends it at every other gateway too.
         pub signed_out: Vec<Id>,
+        /// A line for each run of backups that the set asks for, until the set asks no more.
+        pub backups: Vec<BackupState>,
         /// Only when they changed since the hello or the last report that had them.
         pub facts: Option<Facts>,
     }
@@ -343,6 +379,8 @@ wire! {
         pub generation: u64,
         /// The manifest the image reference came to, once known.
         pub image: Option<Hash>,
+        /// The `runsc` that started it ([`Runtime::id`]). None: nothing did yet, or it is not known.
+        pub runtime: Option<Hash>,
         /// How long it has been in this phase, on the node's clock.
         pub for_ms: u64,
         pub phase: Phase,
@@ -462,6 +500,9 @@ wire! {
         /// Nothing can be said yet: its volume group is not here, as after a boot, or the node is
         /// not done with what the set asks for.
         NotReady,
+        /// It is being made from what its item names, and no instance is given it. So many of so many
+        /// bytes are here. `why`: the last try came to this, and there is another.
+        Making { done: u64, of: u64, why: Option<Fault> },
         /// Its data is here.
         Made,
         /// And an instance has it.
@@ -472,6 +513,66 @@ wire! {
         /// for as `Aside` or `Gone`: one that should be here is `VolumeMissing`.
         Gone,
         Failed(Fault),
+    }
+}
+
+wire! {
+    pub struct BackupState {
+        pub run: Id,
+        pub phase: BackupPhase,
+    }
+}
+
+wire! {
+    pub enum BackupPhase {
+        /// It has begun, or waits for another run here.
+        Running,
+        Ended {
+            /// From when the node first saw the order until just before the first volume was frozen, on
+            /// the clock that counts since its boot. All that was synced by then is in the run.
+            after_ms: u64,
+            /// How long the volumes were frozen.
+            frozen_ms: u64,
+            members: AtMost<MemberEnd, MAX_MEMBERS>,
+        },
+        /// The whole run, with nothing to say of any one member.
+        Failed(Fault),
+    }
+}
+
+wire! {
+    /// Said by the volume's identity and never by its place in the order: a backup under another
+    /// volume's name would be restored as that one's data.
+    pub struct MemberEnd {
+        pub volume: Id,
+        pub end: BackupEnd,
+    }
+}
+
+wire! {
+    pub enum BackupEnd {
+        /// It is at the target, and a second program found it whole there.
+        Good {
+            /// Its identifier at the target.
+            backup: Hash,
+            /// What the volume held.
+            bytes: u64,
+            /// What of that the target did not have yet.
+            sent: u64,
+            /// Which part of the repository's data was read back.
+            read: Option<Part>,
+        },
+        Failed(Fault),
+    }
+}
+
+wire! {
+    /// The packs of a repository in `of` parts, by their first byte, and the `n`th of them. Both are
+    /// from 1 to 256.
+    #[derive(Copy, PartialEq, Eq)]
+    pub struct Part {
+        pub n: NonZeroU16,
+        pub of: NonZeroU16,
     }
 }
 
@@ -550,6 +651,27 @@ wire! {
         ProviderUnreachable,
         Tool { tool: Tool, exit: i32 },
         Internal,
+        /// It asks for what this node's release cannot do. Nothing was done.
+        NotDelivered,
+        /// The backup target gave no answer.
+        TargetUnreachable,
+        /// It answered, and does not take the login or what was sent.
+        TargetRefused,
+        /// The target lacks the newest good backup that the order names, or its repository, or this key
+        /// does not open that. Nothing was made or written there.
+        HistoryGone { volume: Id },
+        /// The snapshot ran full before all of it was sent.
+        SnapshotFull { volume: Id },
+        /// The volumes could not be held still together, so there is no one instant.
+        NotFrozen,
+        /// It was stopped on the way, as by a restart of the agent.
+        Cut,
+        /// Something in the volume could not be read.
+        Unreadable { volume: Id },
+        /// What the target has of it was read back, and is not whole.
+        CheckFailed { volume: Id },
+        /// It took longer than it may.
+        TimeOver,
     }
 }
 
@@ -586,6 +708,8 @@ wire! {
         MkfsErofs,
         MkfsExt4,
         Mount,
+        Restic,
+        Fsfreeze,
     }
 }
 
@@ -648,6 +772,7 @@ wire! {
         SignIn(SignIn),
         LiveSignIn(LiveSignIn),
         Call(Call),
+        Backup(Backup),
     }
 }
 
@@ -667,6 +792,8 @@ wire! {
         LiveSignIn(Id),
         /// What one instance may reach of one workload.
         Call { caller: Id, callee: Id },
+        /// The run with this identity.
+        Backup(Id),
     }
 }
 
@@ -682,6 +809,7 @@ impl Item {
             Item::SignIn(s) => ItemId::SignIn(s.gateway),
             Item::LiveSignIn(l) => ItemId::LiveSignIn(l.id),
             Item::Call(c) => ItemId::Call { caller: c.caller, callee: c.callee },
+            Item::Backup(b) => ItemId::Backup(b.run),
         }
     }
 
@@ -919,6 +1047,65 @@ wire! {
         /// instance is given it.
         pub existing: bool,
         pub want: Want,
+        /// What its data is to be made from. Only while it is not made, and only for a node that
+        /// delivers `Restores`; to any other the volume is not sent. None: a new one is empty. A node
+        /// that cannot make it so makes nothing, and says `NotDelivered`.
+        pub from: Option<MadeFrom>,
+    }
+}
+
+wire! {
+    pub enum MadeFrom {
+        /// The backup with this identifier at the target.
+        Backup { repository: Repository, key: RepositoryKey, target: Target, backup: Hash },
+        /// The volume that had this identity and was set aside here. It becomes this one, and nothing
+        /// is copied.
+        Copy { volume: Id },
+    }
+}
+
+wire! {
+    /// One run of backups: volumes of one tenant that are on this node, all at one instant or not at
+    /// all. The set holds it until the store has its end. One that leaves the set before is stopped, and
+    /// its snapshots go.
+    pub struct Backup {
+        pub run: Id,
+        /// The runs of a node take turns by this.
+        pub tenant: Id,
+        /// By the control plane's clock, in milliseconds since 1970, UTC. The run's instant is counted
+        /// from this, so that a wrong clock on a node changes nothing.
+        pub ordered_at_ms: i64,
+        pub target: Target,
+        pub members: AtMost<Member, MAX_MEMBERS>,
+    }
+}
+
+/// The most volumes of one run.
+pub const MAX_MEMBERS: usize = 32;
+
+wire! {
+    /// Where backups are, and the login there. A server of restic's REST protocol.
+    pub struct Target {
+        pub address: Url,
+        pub user: String,
+        pub password: Secret<1, 4096>,
+        /// The authorities to trust there, as PEM. None: those that the machine trusts.
+        pub ca: Option<String>,
+    }
+}
+
+wire! {
+    pub struct Member {
+        pub volume: Id,
+        pub repository: Repository,
+        pub key: RepositoryKey,
+        /// The identifier of the newest good backup that the store knows at this target. With it the node
+        /// never makes a repository: one that is missing, that this key does not open or that lacks this
+        /// backup ends the member as `HistoryGone`. None: there is none yet, and a missing repository is
+        /// made.
+        pub newest: Option<Hash>,
+        /// What of the repository's data is read back. None: nothing but its lists.
+        pub read: Option<Part>,
     }
 }
 

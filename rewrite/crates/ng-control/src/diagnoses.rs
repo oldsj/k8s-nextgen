@@ -38,6 +38,8 @@ fn tool_name(tool: Tool) -> &'static str {
         Tool::MkfsErofs => "mkfs.erofs",
         Tool::MkfsExt4 => "mkfs.ext4",
         Tool::Mount => "mount",
+        Tool::Restic => "restic",
+        Tool::Fsfreeze => "fsfreeze",
     }
 }
 
@@ -70,6 +72,16 @@ pub fn volume_reason(of: &Reason) -> &'static str {
         | Reason::PortTaken { .. }
         | Reason::ProviderRefused
         | Reason::ProviderUnreachable
+        | Reason::NotDelivered
+        | Reason::TargetUnreachable
+        | Reason::TargetRefused
+        | Reason::HistoryGone { .. }
+        | Reason::SnapshotFull { .. }
+        | Reason::NotFrozen
+        | Reason::Cut
+        | Reason::Unreadable { .. }
+        | Reason::CheckFailed { .. }
+        | Reason::TimeOver
         | Reason::Internal => "internal",
     }
 }
@@ -113,11 +125,22 @@ fn failed(v: &View<'_>, node: &str, fault: &Fault) -> Said {
             let ended = vec![("tool", tool_name(*tool).to_owned()), ("exit", exit.to_string())];
             match tool {
                 Tool::Runsc => start("tool-failed", ended),
-                Tool::Ip | Tool::Nft | Tool::Lvm | Tool::MkfsErofs | Tool::MkfsExt4 | Tool::Mount => nodes("tool-failed", ended),
+                Tool::Ip | Tool::Nft | Tool::Lvm | Tool::MkfsErofs | Tool::MkfsExt4 | Tool::Mount | Tool::Restic | Tool::Fsfreeze => nodes("tool-failed", ended),
             }
         }
         // Of a gateway or a sign-in, and never of an instance.
         Reason::AddressMissing { .. } | Reason::PortTaken { .. } | Reason::ProviderRefused | Reason::ProviderUnreachable | Reason::Internal => nodes("internal", none()),
+        // No execution fails for what a run of backups or a restore comes to.
+        Reason::NotDelivered
+        | Reason::TargetUnreachable
+        | Reason::TargetRefused
+        | Reason::HistoryGone { .. }
+        | Reason::SnapshotFull { .. }
+        | Reason::NotFrozen
+        | Reason::Cut
+        | Reason::Unreadable { .. }
+        | Reason::CheckFailed { .. }
+        | Reason::TimeOver => nodes("internal", none()),
     };
     Said::Failed { code, facts }
 }

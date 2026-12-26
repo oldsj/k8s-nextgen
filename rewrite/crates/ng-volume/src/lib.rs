@@ -18,8 +18,10 @@
 #![forbid(unsafe_code)]
 
 mod disk;
+mod freeze;
 mod fs;
 mod lvm;
+mod restic;
 
 pub use disk::{attach, file, make_group, reserve, try_group};
 pub use lvm::is_active;

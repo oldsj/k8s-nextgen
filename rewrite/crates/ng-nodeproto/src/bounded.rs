@@ -232,11 +232,23 @@ ruled_text!(
     }
 );
 
+fn hex(s: &str, digits: usize) -> bool {
+    s.len() == digits && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+ruled_text!(
+    /// The name of a volume's repository at the backup target, as `ng-crypto` derives it. The node puts
+    /// it behind the target's address, so it is nothing but this.
+    Repository,
+    "32 lowercase hex digits of the tenant's identity, a hyphen, and 32 that are derived",
+    |s| s.split_once('-').is_some_and(|(tenant, volume)| hex(tenant, 32) && hex(volume, 32))
+);
+
 ruled_text!(
     /// An authority's pin, as `ng-crypto` writes and reads it.
     AuthorityPin,
     "sha384: and 96 lowercase hex digits, of the authority's public key as DER",
-    |s| s.strip_prefix("sha384:").is_some_and(|h| h.len() == 96 && h.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')))
+    |s| s.strip_prefix("sha384:").is_some_and(|h| hex(h, 96))
 );
 
 /// What a tool printed, at most 512 bytes. It is shown to a person and never read by code: it has

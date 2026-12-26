@@ -328,7 +328,7 @@ fn volume(v: &View<'_>, now: Now) -> Answer {
                 Some(VolumePhase::Aside) => Tells::Aside,
                 Some(VolumePhase::Gone) => Tells::Gone,
                 Some(VolumePhase::Failed(f)) if matches!(f.reason, Why::VolumeMissing { .. }) => Tells::Missing,
-                Some(VolumePhase::NotReady | VolumePhase::Failed(_)) | None => Tells::Nothing,
+                Some(VolumePhase::NotReady | VolumePhase::Making { .. } | VolumePhase::Failed(_)) | None => Tells::Nothing,
             }),
             scarce: on.and_then(|on| on.group).is_some_and(|(used, free)| volumes::scarce(used, free)),
             first: first == Some(row.id),

@@ -1,6 +1,7 @@
 //! What the link's thread, the workers and the gateway's thread share: what each execution is
 //! doing, the ends not stored yet, the network, the user ranges, and since when there is no session.
 
+use crate::backups::Backups;
 use crate::bulk::Bulk;
 use crate::identity::Network;
 use crate::images::Images;
@@ -116,6 +117,7 @@ pub struct Stores {
     pub bulk: Bulk,
     pub secrets: Secrets,
     pub volumes: Arc<Volumes>,
+    pub backups: Backups,
 }
 
 pub struct Node {
@@ -318,7 +320,8 @@ impl Node {
                 Now::Ended => Phase::Ended,
                 Now::Failed(fault) => Phase::Failed(fault.clone()),
             };
-            ExecState { id: *id, instance: s.instance, generation: s.generation, image: s.image, for_ms: ms(s.since), phase }
+            // Its record does not name the `runsc` that started it yet.
+            ExecState { id: *id, instance: s.instance, generation: s.generation, image: s.image, runtime: None, for_ms: ms(s.since), phase }
         };
         b.executions.iter().map(one).collect()
     }

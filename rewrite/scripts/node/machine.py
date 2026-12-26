@@ -298,14 +298,14 @@ class Machine:
             ready = {"NotReady": {"ports": silent}} if r["ready"] is None else {"Ready": {"for_ms": ms(r["ready"])}}
             return {"Running": {"readiness": ready, "memory": {"used": 1, "peak": 1, "killed": does.get("killed", 0)}}}
 
-        state = lambda r, for_ms, phase: {"id": r["id"], "instance": r["instance"], "generation": r["generation"], "image": None, "for_ms": for_ms, "phase": phase}
+        state = lambda r, for_ms, phase: {"id": r["id"], "instance": r["instance"], "generation": r["generation"], "image": None, "runtime": None, "for_ms": for_ms, "phase": phase}
         executions = [state(r, ms(r["since"]), phase(r)) for r in self.runs.values()] + [state(e, 1, "Ended") for e in self.ended.values()] + [state(e, 1, e["phase"]) for e in self.lacks.values()]
         self.seq += 1
         volumes = [{"volume": i, "phase": p} for i, p in self.phases().items()]
         facts, self.facts = self.facts, None
         if self.room and self.told_room != (room := self.room(self.disk)):
             self.told_room, facts = room, self.says(self.delivers, dict(zip(("used", "free"), room)))
-        report = {"Report": {"session": self.session, "seq": self.seq, "applied": self.version, "executions": executions, "volumes": volumes, "gateways": [], "signed_out": [], "facts": facts}}
+        report = {"Report": {"session": self.session, "seq": self.seq, "applied": self.version, "executions": executions, "volumes": volumes, "gateways": [], "signed_out": [], "backups": [], "facts": facts}}
         ends = [{"Ends": self.ends[:100]}] if self.ends else []
         # A session begins with a report. After that an end may be told before the report that has it.
         for message in [report, *ends] if self.seq == 1 else [*ends, report]:
@@ -313,7 +313,7 @@ class Machine:
 
     def says(self, delivers, group=None, disk=0):
         """The node's facts."""
-        return {"arch": "Amd64", "kernel": "none", "runtime": "none", "classes": ["Sandbox"], "delivers": delivers, "cpus": 4, "memory": {"offered": self.memory * GIB, "kept": GIB}, "group": group, "disk": {"used": disk, "free": 100 * GIB}}
+        return {"arch": "Amd64", "kernel": "none", "bundle": 0, "runtime": {"id": "0" * 64, "version": "none"}, "classes": ["Sandbox"], "delivers": delivers, "cpus": 4, "memory": {"offered": self.memory * GIB, "kept": GIB}, "group": group, "disk": {"used": disk, "free": 100 * GIB}}
 
     def send(self, message):
         self.process.stdin.write(json.dumps(message, separators=(",", ":")) + "\n")

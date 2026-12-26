@@ -38,7 +38,7 @@ impl Cluster {
         self.rig.apply("root", json!([put("node", name, json!({"actor": "00000000-0000-7000-8000-000000000001"}))])).await;
         let node = self.rig.row("root", "node", name).await;
         let session = json!({"node": name, "incarnation": "00000000-0000-7000-8000-000000000002", "key": "k"});
-        let facts = json!({"node": name, "arch": "arm64", "kernel": "k", "runtime": "r", "cpus": 4, "classes": ["sandbox"], "delivers": ["volumes"],
+        let facts = json!({"node": name, "arch": "arm64", "kernel": "k", "bundle": 0, "runtime": "r", "runtime_id": "r", "cpus": 4, "classes": ["sandbox"], "delivers": ["volumes"],
             "group": {"used": 0, "free": 4096 * MIB}, "memory": {"offered": mib * MIB, "kept": 512 * MIB}, "disk": {"used": 0, "free": 1}});
         let row = |kind: &str, given| DecisionRow::Insert { id: self.control.fresh().expect("an identity"), kind: kind.into(), name: name.into(), about: None, fields: fields(given) };
         let d = about(&self.rig, "sessions", &node, vec![row("node_session", session), row("node_facts", facts)]).await;
@@ -58,11 +58,11 @@ impl Cluster {
         let one = |(i, generation): &(&Seen, u8)| {
             let mut id = i.id;
             id.0[0] = *generation;
-            ExecState { id: ExecId(id), instance: i.id, generation: u64::from(*generation), image: None, for_ms: 0, phase: Phase::Fetching }
+            ExecState { id: ExecId(id), instance: i.id, generation: u64::from(*generation), image: None, runtime: None, for_ms: 0, phase: Phase::Fetching }
         };
         let executions = has.iter().map(one).collect();
         let at = self.rig.reader().await.point().index;
-        self.control.heard(node, Report { session: SESSION, seq: 1, applied: None, executions, volumes, gateways: Vec::new(), signed_out: Vec::new(), facts: None });
+        self.control.heard(node, Report { session: SESSION, seq: 1, applied: None, executions, volumes, gateways: Vec::new(), signed_out: Vec::new(), backups: Vec::new(), facts: None });
         self.control.matches(node, SESSION, at);
     }
 

@@ -84,6 +84,11 @@ impl Declared {
         self.of.observes.contains(&Observation::VolumeState)
     }
 
+    /// What nodes say of runs of backups.
+    pub fn observes_backups(&self) -> bool {
+        self.of.observes.contains(&Observation::VolumeBackup)
+    }
+
     pub fn observes_nodes(&self) -> bool {
         self.of.observes.contains(&Observation::NodeSession)
     }

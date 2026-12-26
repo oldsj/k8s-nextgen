@@ -26,7 +26,7 @@ pub const ANY_KIND: &str = "*";
 /// kept for the controller (ADR 0029).
 pub const OWN_SECRETS: &str = "own-secrets";
 /// The release's named durations a due time may add.
-const DURATIONS: &[&str] = &["reset_after", "progress_deadline", "settle", "child_oom", "refill", "silent_after"];
+const DURATIONS: &[&str] = &["reset_after", "progress_deadline", "settle", "child_oom", "refill", "silent_after", "run_deadline"];
 
 /// One controller's declaration.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -114,12 +114,12 @@ pub enum Observation {
     InstanceExecution,
     #[serde(rename = "volume.state")]
     VolumeState,
+    /// What a node says of a run of backups.
     #[serde(rename = "volume.backup")]
     VolumeBackup,
+    /// That a person asks for a backup now.
     #[serde(rename = "volume.asked")]
     VolumeAsked,
-    #[serde(rename = "store.backup")]
-    StoreBackup,
     #[serde(rename = "node.session")]
     NodeSession,
     /// That a gateway serves, or why it does not.

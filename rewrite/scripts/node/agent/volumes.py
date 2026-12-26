@@ -195,7 +195,7 @@ class Case:
     # ---- What is asked of the node. ----
 
     def volume(self, name, want="Here", existing=False, size=128 * MB, path=None):
-        self.node.items["volume " + name] = {"Volume": {"id": identity("volume " + name), "name": path or "root/shop/" + name, "class": "Pinned", "bytes": size, "existing": existing, "want": want}}
+        self.node.items["volume " + name] = {"Volume": {"id": identity("volume " + name), "name": path or "root/shop/" + name, "class": "Pinned", "bytes": size, "existing": existing, "want": want, "from": None}}
 
     def phase(self, name, *want):
         """Its phase, or whether it is one of these."""

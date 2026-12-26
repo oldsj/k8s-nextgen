@@ -8,6 +8,7 @@ use crate::identity::{Identity, Network, sha256};
 use crate::images::Ask;
 use crate::node::{Node, Stores};
 use crate::reach::Reaches;
+use crate::renew;
 use crate::resolver::Resolver;
 use crate::wake::Waker;
 use crate::worker::{self, Handle, Order};
@@ -258,6 +259,7 @@ impl Link {
                     volumes,
                     gateways,
                     signed_out,
+                    backups: self.stores.backups.states(),
                     facts,
                 };
                 wire.queue(&ToControl::Report(report))?;
@@ -299,6 +301,7 @@ impl Link {
                 }
             }
             self.forget();
+            renew::go_on(&self.node);
             wire.send()?;
 
             let expiry = heard + expires;
@@ -366,7 +369,7 @@ impl Link {
                     self.workers[&i.id].tell(Order::Want(Some(Arc::new(i.clone()))));
                 }
                 // `give` and the network have these.
-                Item::Volume(_) | Item::Call(_) | Item::SecretVersion(_) | Item::Gateway(_) | Item::Route(_) | Item::Certificate(_) | Item::SignIn(_) | Item::LiveSignIn(_) => {}
+                Item::Volume(_) | Item::Call(_) | Item::SecretVersion(_) | Item::Gateway(_) | Item::Route(_) | Item::Certificate(_) | Item::SignIn(_) | Item::LiveSignIn(_) | Item::Backup(_) => {}
             }
         }
         for (id, worker) in &self.workers {
@@ -389,6 +392,7 @@ impl Link {
             eprintln!("ng-agent: the declared files: {e}");
         }
         self.stores.volumes.set(volumes, &instances().map(|i| i.id).collect());
+        self.stores.backups.set(set.values().filter_map(|item| if let Item::Backup(b) = item { Some(b) } else { None }));
         self.edge.want(set.values().filter_map(served).collect());
     }
 

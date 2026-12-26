@@ -3,7 +3,7 @@
 //! `rewrite/seed/kinds.json` and checked at start. The kinds are data, not Rust types. The file
 //! states the identity of every field and sub-field, so that a new store and one carried here by
 //! releases hold the same definitions (ADR 0020). An identity that a field had is not given again:
-//! 13 and 14 of `secret` are such.
+//! 13 and 14 of `secret`, and 5 and 7 of `volume`, are such.
 
 use crate::controller::{CONTROLLER, Declaration, check_declarations};
 use crate::kind::{KIND_KIND, KindDef, PERSON_FIELDS, Writer, check_kind};

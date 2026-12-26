@@ -18,6 +18,7 @@ pub(crate) enum Purpose {
     SecretRequests,
     SecretMarks,
     DnsRecords,
+    Repositories,
 }
 
 impl RootKey {
@@ -48,15 +49,21 @@ impl RootKey {
             Purpose::SecretRequests => b"nextgen secret requests, HMAC-SHA-384, 1",
             Purpose::SecretMarks => b"nextgen secret marks, HMAC-SHA-384, 1",
             Purpose::DnsRecords => b"nextgen DNS records, HMAC-SHA-384, 1",
+            Purpose::Repositories => b"nextgen backup repositories, HKDF-SHA-384, 1",
         };
-        let mut out = [0; 48];
-        hkdf::Salt::none(hkdf::HKDF_SHA384)
-            .extract(&self.0)
-            .expand(&[label], hkdf::HKDF_SHA384)
-            .and_then(|okm| okm.fill(&mut out))
-            .map_err(|e| CryptoError::new("deriving a key", e))?;
-        Ok(out)
+        derived(&self.0, &[label])
     }
+}
+
+/// HKDF-SHA-384 with no salt, and these parts one after the other as its info.
+fn derived(key: &[u8], info: &[&[u8]]) -> Result<[u8; 48], CryptoError> {
+    let mut out = [0; 48];
+    hkdf::Salt::none(hkdf::HKDF_SHA384)
+        .extract(key)
+        .expand(info, hkdf::HKDF_SHA384)
+        .and_then(|okm| okm.fill(&mut out))
+        .map_err(|e| CryptoError::new("deriving a key", e))?;
+    Ok(out)
 }
 
 /// What a join file's token is made and known by. Nothing of a file is kept: the token holds its
@@ -92,18 +99,25 @@ impl JoinKey {
 }
 
 /// What the values of secrets are sealed under, what the store keeps of a request that has one, and
-/// what tells that a controller made one.
+/// what tells that a controller made one. And the base of the keys of volumes' backups.
 pub struct SealKey {
     values: RandomizedNonceKey,
     requests: [u8; 48],
     marks: [u8; 48],
+    repositories: [u8; 48],
+}
+
+/// Where the backups of one volume are at the target, and what opens them.
+pub struct Repository {
+    pub name: String,
+    pub key: [u8; 32],
 }
 
 impl SealKey {
     pub fn new(root: &RootKey) -> Result<SealKey, CryptoError> {
         let key = root.derive(&Purpose::Secrets)?;
         let values = RandomizedNonceKey::new(&AES_256_GCM, &key[..32]).map_err(|e| CryptoError::new("the sealing key", e))?;
-        Ok(SealKey { values, requests: root.derive(&Purpose::SecretRequests)?, marks: root.derive(&Purpose::SecretMarks)? })
+        Ok(SealKey { values, requests: root.derive(&Purpose::SecretRequests)?, marks: root.derive(&Purpose::SecretMarks)?, repositories: root.derive(&Purpose::Repositories)? })
     }
 
     /// The nonce, which is random, then the value encrypted, then its tag. It opens under the same
@@ -130,6 +144,25 @@ impl SealKey {
     /// The mark of a secret that a controller made (ADR 0029), over whose it is and what it has.
     pub fn mark(&self, content: &[u8]) -> [u8; 48] {
         crate::hmac_sha384(&self.marks, content)
+    }
+
+    /// The repository of a volume's backups (ADR 0029), by the identity of its tenant and its name
+    /// there. A tenant that is deleted and made again has another identity, and so none of the earlier
+    /// one's. The identity stands in the name, so that who has the root key and lost the store can
+    /// derive the key of each repository that is found at the target.
+    ///
+    /// **What this gives can never change once a backup exists:** nothing would open it any more.
+    pub fn repository(&self, tenant: [u8; 16], volume: &str) -> Result<Repository, CryptoError> {
+        let length = |b: &[u8]| u64::try_from(b.len()).unwrap_or(u64::MAX).to_be_bytes();
+        let of = |label: &[u8]| {
+            // Each with its length, so that no two pairs come to the same bytes.
+            derived(&self.repositories, &[label, &length(&tenant), &tenant, &length(volume.as_bytes()), volume.as_bytes()])
+        };
+        let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let name = format!("{}-{}", hex(&tenant), hex(&of(b"name")?[..16]));
+        let mut key = [0; 32];
+        key.copy_from_slice(&of(b"key")?[..32]);
+        Ok(Repository { name, key })
     }
 }
 
@@ -182,6 +215,21 @@ mod tests {
             assert_eq!(key("1").open(b"a", &sealed[..i]), None, "cut at {i}");
         }
         assert_ne!(key("1").request(b"a"), key("2").request(b"a"));
+    }
+
+    /// Another answer than these would leave every backup that was ever made with nothing to open it.
+    /// They were worked out apart from this code. A test that fails here is right, and the code is not.
+    #[test]
+    fn a_volumes_repository_never_changes() {
+        let key = SealKey::new(&RootKey::parse(&"5a".repeat(32)).expect("a key")).expect("derived");
+        let tenant: [u8; 16] = std::array::from_fn(|i| u8::try_from(i).expect("small"));
+        let of = |tenant, volume| key.repository(tenant, volume).expect("a repository");
+        let r = of(tenant, "db");
+        assert_eq!(r.name, "000102030405060708090a0b0c0d0e0f-35d7b0b2c7f16a045f51ee34af7498f1");
+        assert_eq!(r.key.map(|b| format!("{b:02x}")).concat(), "359aed7042615a4a652ac36b48d087eed2d33261e027baf5a7584393dab908e2");
+        for other in [of([0; 16], "db"), of(tenant, "db2")] {
+            assert!(other.name != r.name && other.key != r.key);
+        }
     }
 
     #[test]

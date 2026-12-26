@@ -243,7 +243,7 @@ What releases 11 to 13 added to the control plane and the API alone can show: de
 | 103 plan-names-file-contents-not-bytes | A plan names the contents the apply stores and removes, and lists none of their bytes among an object's fields. |
 | 104 cut-off-values | `cut_off` is `stay` by default, marked so in a plan; `replace-now` is accepted; another value is P0105. |
 | 105 cut-off-replace-now-with-mount-refused | `replace-now` with a mounted volume is refused P0108, whichever came last. |
-| 106 backup-defaults-in-plan | `backup_every` 1h and `backup_keep` 336 are shown as defaults, for a new volume and for one that stops declaring them. |
+| 106 backup-defaults-in-plan | `backup` on and `backup_every` 1h are shown as defaults, for a new volume and for one that stops declaring them. |
 | 107 approval-stale-when-content-collected | An approval that relied on a content removed since is refused P0702. |
 
 Every control-plane change of the three releases, and where it is checked. "Elsewhere" names the first build's script or test; a rewrite needs its own.
@@ -263,7 +263,7 @@ Every control-plane change of the three releases, and where it is checked. "Else
 | 12 | `cut_off`, its values and default, P0108 with a mount | cases 104, 105 |
 | 12 | A replace-now workload placed again when its node's session expires; R0117's words | waits for the node half: needs a node that goes silent |
 | 12 | `node_session` keys and endpoints, peers, callers, R0118 (protocol 16) | waits for the node half: an agent's Hello writes them |
-| 13 | `backup_every` and `backup_keep` defaults | case 106 |
+| 13 | `backup_every` and `backup_keep` defaults | case 106 for `backup_every`; the platform in `rewrite/` has no `backup_keep` |
 | 13 | A stored volume keeps the values it had when a default changes; a store carried forward in one finalize entry | store rule, elsewhere: `scripts/carry-forward.sh` (needs two releases' binaries) |
 | 13 | The applier halts at a finalize entry above its release | store rule, elsewhere: `internal/store/finalize_halt_test.go` |
 | 13 | Backup sets, `newest_set`, a set's period, a set restored whole (protocol 17) | waits for the node half: a set is of volumes a node has made |

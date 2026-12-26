@@ -174,7 +174,7 @@ class Node:
 
     def report(self, executions=(), applied=None, session=None, signed_out=()):
         self.seq += 1
-        self.send({"Report": {"session": session or self.session, "seq": self.seq, "applied": applied, "executions": list(executions), "volumes": [], "gateways": [], "signed_out": list(signed_out), "facts": None}})
+        self.send({"Report": {"session": session or self.session, "seq": self.seq, "applied": applied, "executions": list(executions), "volumes": [], "gateways": [], "signed_out": list(signed_out), "backups": [], "facts": None}})
 
     def set(self):
         """A whole set or a change: its version, its instances. The other items are in `others`."""
@@ -199,7 +199,7 @@ def running(instance, execution, generation=1):
     """An execution that is ready, and has been since it was first told."""
     ms = 10 + int((time.monotonic() - SINCE.setdefault(execution, time.monotonic())) * 1000)
     phase = {"Running": {"readiness": {"Ready": {"for_ms": ms}}, "memory": {"used": 1, "peak": 1, "killed": 0}}}
-    return {"id": execution, "instance": instance, "generation": generation, "image": None, "for_ms": ms, "phase": phase}
+    return {"id": execution, "instance": instance, "generation": generation, "image": None, "runtime": None, "for_ms": ms, "phase": phase}
 
 
 def end(instance, execution, generation=1, how={"Code": 3}):

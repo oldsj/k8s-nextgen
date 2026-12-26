@@ -85,6 +85,10 @@ pub mod path {
     pub const SECRET_ADOPT_PLAN: &str = "/v1/secret/adopt/plan";
     /// Takes them over. A root admin's.
     pub const SECRET_ADOPT_APPLY: &str = "/v1/secret/adopt/apply";
+    /// Asks for a backup of a volume, and of those that are backed up with it.
+    pub const BACKUP_NOW: &str = "/v1/backup/now";
+    /// `?tenant`, and `volume`: the runs of backups there.
+    pub const BACKUPS: &str = "/v1/backup/list";
     /// `SignInAdmit` to `SignInAdmitted`: lets in the browser that shows this code, as the caller.
     pub const SIGN_IN_ADMIT: &str = "/v1/sign-in/admit";
     /// `SignInEnd` to `Applied`.

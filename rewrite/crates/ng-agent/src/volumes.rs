@@ -15,7 +15,7 @@ use ng_model::Id;
 use ng_nodeproto::bounded::Detail;
 use ng_nodeproto::v1::{ExecId, Fault, Instance, Reason, Space, User, Volume, VolumePhase, VolumeState, Want};
 use ng_sandbox::{Aside, Found};
-use ng_volume::{Group, There};
+use ng_volume::{FLUSHED_WITHIN, Group, Taken, There};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::path::PathBuf;
@@ -31,6 +31,8 @@ const AGAIN_FIRST: Duration = Duration::from_secs(1);
 const AGAIN_LAST: Duration = Duration::from_secs(30);
 /// Between two looks whether the file system of a mounted volume has recorded an error.
 const ERRORS_EACH: Duration = Duration::from_secs(5);
+/// How often what is not written yet is written before a freeze, until that is quick.
+const FLUSHES: usize = 5;
 
 /// What an execution has.
 #[derive(Clone, Debug)]
@@ -77,6 +79,9 @@ struct State {
     /// As the last look had it.
     phases: BTreeMap<Id, VolumePhase>,
     space: Option<Space>,
+    /// The run of backups that has snapshots here. Those of any other go. Changed only by who holds
+    /// `Volumes::work`.
+    run: Option<Id>,
     /// A look is due now.
     due: bool,
     /// There was one.
@@ -289,6 +294,74 @@ impl Volumes {
         }
     }
 
+    // ---- What a run of backups asks. ----
+
+    /// Every volume that is here and not set aside, once there was a look.
+    pub fn here(&self) -> BTreeSet<Id> {
+        let s = lock(&self.state);
+        s.phases.iter().filter(|(_, p)| !matches!(p, VolumePhase::Aside | VolumePhase::Gone)).map(|(id, _)| *id).collect()
+    }
+
+    /// Its tenant's path and its name.
+    pub fn name_of(&self, volume: Id) -> String {
+        lock(&self.state).asked.get(&volume).map(|v| v.name.clone()).unwrap_or_default()
+    }
+
+    /// Takes a snapshot of each of these volumes at one instant. They are there until
+    /// [`Volumes::is_backed_up`]. `goes_on`: asked before each try.
+    pub fn back_up(&self, run: Id, volumes: &[Id], goes_on: impl Fn() -> Result<(), Fault>) -> Result<Taken, Fault> {
+        for _ in 0..FLUSHES {
+            goes_on()?;
+            // Others wait here for as long as the disk writes. Without the lock an open file of ours would
+            // keep them from unmounting a volume.
+            let _work = lock(&self.work);
+            let group = self.group()?;
+            if group.flush(volumes)? < FLUSHED_WITHIN {
+                lock(&self.state).run = Some(run);
+                return group.take_snapshots(run, volumes, &self.window()?, &self.node.lock);
+            }
+        }
+        Err(Fault { reason: Reason::NotFrozen, detail: Some(Detail::new("nothing was frozen: more is written to the volumes all the time than their disk takes")) })
+    }
+
+    /// The volumes whose snapshot of this run holds all that it did.
+    pub fn still_whole(&self, run: Id) -> Result<BTreeSet<Id>, Fault> {
+        let _work = lock(&self.work);
+        self.group()?.look_after(run, &self.window()?, &self.node.lock)
+    }
+
+    /// The folder of the data in the snapshot of this volume.
+    pub fn open_snapshot(&self, volume: Id) -> Result<PathBuf, Fault> {
+        let _work = lock(&self.work);
+        self.group()?.open_snapshot(volume, &self.node.lock)
+    }
+
+    pub fn drop_snapshot(&self, volume: Id) -> Result<(), Fault> {
+        let _work = lock(&self.work);
+        self.group()?.drop_snapshot(volume, &self.window()?, &self.node.lock)
+    }
+
+    /// The run is over: what is left of its snapshots goes now, or with the next looks.
+    pub fn is_backed_up(&self) {
+        let work = lock(&self.work);
+        lock(&self.state).run = None;
+        if let Err(e) = self.group().and_then(|group| self.sweep(&group)) {
+            eprintln!("ng-agent: the snapshots of a run of backups: {e:?}");
+        }
+        drop(work);
+        self.look_again();
+    }
+
+    fn window(&self) -> Result<ng_volume::Window, Fault> {
+        crate::backups::window(&self.node.dirs.run).map_err(|e| Fault::internal(&e))
+    }
+
+    /// Removes the snapshots of every run but the one that goes on.
+    fn sweep(&self, group: &Group) -> Result<(), Fault> {
+        let run = lock(&self.state).run;
+        group.sweep(run, &self.window()?, &self.node.lock)
+    }
+
     // ---- The thread. ----
 
     fn run(&self) {
@@ -369,7 +442,13 @@ impl Volumes {
             }
         }
         let mut seen = self.see(|lock| group.look(lock));
+        let mut swept = true;
         if let Ok(Some(now)) = &seen {
+            // Nothing is done to a volume that has a snapshot, and an earlier agent may have left some.
+            if let Err(e) = self.sweep(&group) {
+                eprintln!("ng-agent: a snapshot that is left of a run of backups: {e:?}");
+                swept = false;
+            }
             let mut acted = false;
             for v in asked.values().filter(|v| is_free(v.id)) {
                 if faults.contains_key(&v.id) {
@@ -446,7 +525,7 @@ impl Volumes {
         }
 
         let is_well = |v: &Volume| !matches!(phases.get(&v.id), None | Some(VolumePhase::NotReady | VolumePhase::Making { .. } | VolumePhase::Failed(_)));
-        let settled = here.is_some() && waiting.is_empty() && asked.values().all(is_well);
+        let settled = swept && here.is_some() && waiting.is_empty() && asked.values().all(is_well);
         self.say(phases, here.map(|s| s.space.clone()), waiting);
         settled
     }

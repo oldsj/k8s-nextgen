@@ -3,7 +3,10 @@ import ctypes, errno, os, struct
 
 ARCH = {"x86_64": 0xC000003E, "aarch64": 0xC00000B7}[os.uname().machine]
 CALLS = {"read": (0, 63), "openat": (257, 56), "openat2": (437, 437), "getdents64": (217, 61), "readlinkat": (267, 78), "unlinkat": (263, 35),
-         "mkdirat": (258, 34), "mknodat": (259, 33), "linkat": (265, 37), "symlinkat": (266, 36), "renameat2": (316, 276), "fchownat": (260, 54)}
+         "mkdirat": (258, 34), "mknodat": (259, 33), "linkat": (265, 37), "symlinkat": (266, 36), "renameat2": (316, 276), "fchownat": (260, 54),
+         "open_by_handle_at": (304, 265), "io_uring_setup": (425, 425), "socket": (41, 198), "socketpair": (53, 199)}
+# amd64's second form of a call, which a filter sees as another number of the same processor.
+CALLS |= {"x32 " + name: (1 << 30 | CALLS[name][0], None) for name in ("open_by_handle_at", "io_uring_setup", "socket", "socketpair")}
 SEIZE, INTERRUPT, DETACH, GET_FILTER = 0x4206, 0x4207, 17, 0x420C
 WALL = 0x40000000
 ALLOW = 0x7FFF0000

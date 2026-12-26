@@ -7,11 +7,11 @@ Run it as root on a machine of its own, Linux with lvm2, strace and the module d
 volume group `x9` on a loop device.
 
     run.py setup          the group and ten volumes, a to j, on a file under /var/lib/x9
-    run.py case N...      the cases of the README, 1 to 9. Exit 1: something was not as it must be
+    run.py case N...      the cases of the README, 1 to 12. Exit 1: something was not as it must be
     run.py clean          takes all of it away
 
-The other words are for itself: `standin` plays the agent, `freezer` is the small process, `writer`
-the application.
+The other words are for itself: `standin` plays the agent, `freezer` is the small process, `thaw` is
+what a timer of systemd starts, `writer` the application.
 """
 import fcntl
 import json
@@ -37,6 +37,8 @@ READ_ONLY = "ro,nodev,nosuid,noexec,noatime"
 # From the start of the first freeze: when the freezer gives up, and when the agent gives up on it.
 FREEZER_ENDS = 8
 AGENT_WAITS = 10
+# From before the freezer is started: when systemd undoes it.
+TIMER = "9500ms"
 
 now = time.monotonic
 
@@ -241,6 +243,19 @@ def lvcreate(i):
     return ["lvcreate", "--config", "global{wait_for_locks=0}", "-q", "-y", "--snapshot", "-L", f"{room}b", "-n", f"ngsnap-{i}", f"{GROUP}/ngv-{i}"]
 
 
+# As the platform runs them: no word with dmeventd, and the snapshot on a device that takes no write.
+QUIET = "activation{monitoring=0}"
+
+
+def on_a_snapshot(what):
+    """What suspends the origin of a snapshot that is there, or that is made here."""
+    return {
+        "lvcreate": ["lvcreate", "--config", f"global{{wait_for_locks=0}} {QUIET}", "-q", "-y", "--snapshot", "-p", "r", "-L", "104857600b", "-n", "ngsnap-a", f"{GROUP}/ngv-a"],
+        "lvremove": ["lvremove", "--config", QUIET, "-q", "-y", f"{GROUP}/ngsnap-a"],
+        "lvextend": ["lvextend", "--config", QUIET, "-q", "-y", "-L", "209715200b", f"{GROUP}/ngsnap-a"],
+    }[what]
+
+
 def freezer(members, flush):
     """Freezes each member, snapshots each, thaws each. Its output is a file: a pipe to an agent that
     is gone would end it before the thaw."""
@@ -264,7 +279,7 @@ def freezer(members, flush):
     flushed = now() - began
     began = now()
     until = began + FREEZER_ENDS
-    say(began=began)
+    say(began=began, pid=os.getpid())
     frozen, why = [], None
     for i in members:
         frozen.append(i)
@@ -331,6 +346,11 @@ def standin(members, flush):
     is_on = "began" in run and "one_instant" not in run
     lock, start = repair(max(0, run["began"] + AGENT_WAITS - now()) if is_on else AGENT_WAITS + 2)
     verdict = {"start": start}
+    if members and os.environ.get("X9_TIMER"):
+        began = now()
+        must("systemd-run", "-q", "--collect", "--unit=x9-thaw", f"--on-active={TIMER}", "--timer-property=AccuracySec=50ms", sys.executable, "-I", os.path.abspath(__file__), "thaw")
+        verdict["timer_ms"] = ms(now() - began)
+        print(f"    the timer took {verdict['timer_ms']} ms to start")
     if members:
         with open(f"{RUN}/freezer.out", "w") as out:
             words = [sys.executable, "-I", os.path.abspath(__file__), "freezer", members, "flush" if flush else "no"]
@@ -609,30 +629,38 @@ def in_short(seen):
     return kernel, lvm, agree
 
 
-def killed_at(call, n, baseline):
+def killed_at(call, n, baseline, what=None):
     """One lvcreate, killed as it makes its n-th such call, under a freeze of both, and the repair.
-    False: it ended unharmed."""
+    `what`: another command than that, on a snapshot that is there, under no freeze. False: it ended
+    unharmed."""
     log = f"{RUN}/strace"
     app = Application("ab")
     for i in "ab":
         must("fsfreeze", "-f", mount_of(i))
+    if what:
+        must(*on_a_snapshot("lvcreate"))
+        for i in "ab":
+            must("fsfreeze", "-u", mount_of(i))
     words = ["strace", "-f", "-qq", "-s", "200", "-o", log, "-e", "trace=ioctl,io_submit,pwrite64", "-e", f"inject={call}:signal=KILL:when={n}"]
-    ended, said = tool([*words, *lvcreate("a")], FREEZER_ENDS)
+    ended, said = tool([*words, *(on_a_snapshot(what) if what else lvcreate("a"))], FREEZER_ENDS)
     calls = [line for line in read(log).splitlines() if re.search(r"(ioctl|io_submit|pwrite64)\(", line)]
     this = re.search(r'ioctl\(\d+, (\w+)(?:.*?name="([^"]+)")?', calls[-1])
     this = " ".join(filter(None, this.groups())) if this else calls[-1].split("(")[0].split()[-1]
-    print(f"  {call} {n}: {'there is no such call, and lvcreate ended unharmed' if ended == 0 else calls[-1][:300]}")
+    print(f"  {call} {n}: {'there is no such call, and it ended unharmed' if ended == 0 else calls[-1][:300]}")
     if ended not in (0, -signal.SIGKILL):
-        check("lvcreate was killed, or ended unharmed", False, f"exit {ended}: {said}")
+        check("it was killed, or ended unharmed", False, f"exit {ended}: {said}")
     seen = look()
     kernel, lvm, _ = in_short(seen)
     print(f"    kernel: {kernel}\n    LVM: {lvm}")
+    blocked = "SUSPENDED" in kernel.get("ngv-a", "")
     if "linear" != kernel.get("ngv-a") or lvm != "none":
         print("    tables:", [t for t in seen["tables"] if "--a" in t])
         print("    lvs:", [line for line in seen["lvs"] if "-a" in line])
     steps = undo()
     kernel, lvm, agree = in_short(look())
     print(f"    after {steps}\n    kernel: {kernel}\n    LVM: {lvm}: {'they agree' if agree else 'they do not agree'}")
+    if what == "lvextend" and lvm == "snapshot":
+        check("the snapshot can be read still", in_snapshots("a")[0] > 0)
     steps += remove_snapshots()
     is_back, more = look() == baseline, []
     print(f"    after {[s for s in steps if 'thaw' not in s[0]]}: {'as before it' if is_back else in_short(look())[:2]}")
@@ -644,7 +672,7 @@ def killed_at(call, n, baseline):
             print(f"    after {more[-1]}: {'as before it' if is_back else in_short(look())[:2]}")
             if is_back:
                 break
-    check("the kernel and the metadata are as before the lvcreate", is_back, "" if is_back else look())
+    check("the kernel and the metadata are as before it", is_back, "" if is_back else look())
     gap, last = app.stop()
     after("ab", last)
     if not is_back:
@@ -657,16 +685,17 @@ def killed_at(call, n, baseline):
         mounted("a")
         check("by hand, a is as before", look() == baseline)
     did = [s[0].removeprefix("dmsetup ").replace(f"{GROUP}-", "") + ("" if s[1] == 0 else f" (exit {s[1]})") for s in steps if "thaw" not in s[0]]
-    print(f"  RESULT case 4 {call} {n} | {this if ended else 'unharmed'} | thawed, they agree: {agree} | {', '.join(did)} | {'and ' + ', '.join(m[0] for m in more) if more else 'that is all'} | gap {ms(gap)} ms")
+    case = {None: 4, "lvremove": 10, "lvextend": 11}[what]
+    print(f"  RESULT case {case} {call} {n} | {this if ended else 'unharmed'} | {'the origin was suspended' if blocked else 'the origin was live'} | thawed, they agree: {agree} | {', '.join(did)} | {'and ' + ', '.join(m[0] for m in more) if more else 'that is all'} | gap {ms(gap)} ms")
     return ended == -signal.SIGKILL, calls
 
 
-def case4():
+def case4(what=None):
     # X9_FROM: the call to begin with, for a round that goes on where another one ended.
     baseline, until, n = look(), now() + 690, int(os.environ.get("X9_FROM", "1"))
     print("  before:", baseline)
     while True:
-        harmed, calls = killed_at("ioctl", n, baseline)
+        harmed, calls = killed_at("ioctl", n, baseline, what)
         if not harmed:
             break
         n += 1
@@ -679,7 +708,7 @@ def case4():
     writes = [i for i, line in enumerate(calls) if "io_submit(" in line]
     for n, i in enumerate(writes, 1):
         if i > first:
-            killed_at("io_submit", n, baseline)
+            killed_at("io_submit", n, baseline, what)
     print("  what the unharmed one called, in order:")
     for line in calls:
         print("   ", re.sub(r"(version|data_size|data_start|event_nr)=(\\[[^]]*\\]|\\d+), ", "", line)[:230])
@@ -778,6 +807,80 @@ def case9():
             print(f"  RESULT case 9 mended: gap {ms(gap)} ms; {verdict()['start']}")
 
 
+def case10():
+    case4("lvremove")
+
+
+def case11():
+    case4("lvextend")
+
+
+def thaw():
+    """What the timer starts: it kills the freezer and its tools, stopped ones too, and undoes."""
+    run = told()
+    if "one_instant" in run:
+        return
+    began = now()
+    for pid in session(run["pid"]):
+        os.kill(pid, signal.SIGKILL)
+    while session(run["pid"]) and now() < began + 1:
+        time.sleep(0.002)
+    steps = undo()
+    with open(f"{RUN}/thawed", "w") as f:
+        json.dump({"at_ms": ms(began - run["began"]), "took_ms": ms(now() - began), "steps": [s for s in steps if s[1] != 0 or "thaw" not in s[0]]}, f)
+
+
+def session(leader):
+    """The processes of its session, but those that have ended and whose parent has not looked."""
+    found = []
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            state, _, _, sid = read(f"/proc/{pid}/stat").rsplit(")", 1)[1].split()[:4]
+        except OSError:
+            continue
+        if int(sid) == leader and state not in "ZX":
+            found.append(int(pid))
+    return found
+
+
+def case12():
+    """The stand-in and the freezer both stopped, both killed, or one of each, with a timer of systemd
+    that was started before the first freeze. What stops or kills the freezer in the middle of an
+    `lvcreate` does the same to that."""
+    pairs = (("SIGSTOP", "SIGSTOP"), ("SIGKILL", "SIGKILL"), ("SIGKILL", "SIGSTOP"), ("SIGSTOP", "SIGKILL"))
+    for of_standin, of_freezer, point in [(a, b, p) for a, b in pairs for p in (POINTS if a == b == "SIGSTOP" else POINTS[1:2])]:
+        print(f"  the stand-in gets {of_standin}, the freezer {of_freezer}, at {point}")
+        if os.path.exists(f"{RUN}/thawed"):
+            os.unlink(f"{RUN}/thawed")
+        app = Application("ab")
+        os.environ["X9_TIMER"] = "1"
+        agent = start("ab", point=point)
+        while not os.path.exists(f"{RUN}/at"):
+            if agent.poll() is not None:
+                # An `lvcreate` has its origin suspended for some milliseconds, and the harness missed them.
+                must("systemctl", "stop", "x9-thaw.timer")
+                print("    the point was missed, once more")
+                agent = start("ab", point=point)
+            time.sleep(0.0005)
+        os.environ.pop("X9_TIMER")
+        os.killpg(freezer_pid(), getattr(signal, of_freezer))
+        agent.send_signal(getattr(signal, of_standin))
+        until = now() + 14
+        while not os.path.exists(f"{RUN}/thawed") and now() < until:
+            time.sleep(0.01)
+        time.sleep(0.5)
+        n = len(app.acks())
+        time.sleep(0.5)
+        check("the writer goes on, with nobody of ours awake", len(app.acks()) > n)
+        agent.kill()
+        wait(agent, now() + 1)
+        check("a stand-in that starts removes the snapshots", wait(start(""), now() + 30) == 0)
+        gap, last = app.stop()
+        check("the gap is under 10 s", gap < 10, ms(gap))
+        after("ab", last)
+        print(f"  RESULT case 12 {of_standin} {of_freezer} {point}: gap {ms(gap)} ms; {read(f'{RUN}/thawed')}")
+
+
 def setup():
     os.makedirs(f"{ROOT}/snap", exist_ok=True)
     must("truncate", "-s", str(16 * GIB), f"{ROOT}/disk")
@@ -814,6 +917,8 @@ def main(word="", *rest):
         return globals()[word](rest[0], rest[1] == "flush")
     if word == "writer":
         return writer(rest)
+    if word == "thaw":
+        return thaw()
     if word not in ("setup", "case", "clean") or os.geteuid() != 0:
         sys.exit(__doc__)
     sys.stdout.reconfigure(line_buffering=True)

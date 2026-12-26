@@ -23,6 +23,10 @@ const LOOK_EACH: Duration = Duration::from_millis(20);
 pub fn drain(dirs: &Dirs, kept: Option<String>, lock: &File) -> Result<(), String> {
     let mut wrong = Vec::new();
     let mut note = |what: &str, fault: Fault| wrong.push(format!("{what}: {fault:?}"));
+    // First of all: a program that waits for a frozen volume ends by no signal.
+    if let Err(e) = crate::backups::window(&dirs.run).map_err(|e| Fault::internal(&e)).and_then(|w| w.settle(lock).map(|_| ())) {
+        note("a freeze", e);
+    }
     match ng_sandbox::found(dirs) {
         Err(e) => note("what runs here", e),
         Ok(Machine { executions, aside, unread: _, strange: _ }) => {
@@ -52,6 +56,12 @@ pub fn drain(dirs: &Dirs, kept: Option<String>, lock: &File) -> Result<(), Strin
             }
             if let Some(name) = kept {
                 let volumes = Group { name, cluster: prefix, mounts: dirs.run.join("volumes") };
+                // Those of a run of backups go. When the machine shuts down systemd starts no timer any more,
+                // so they stay then, and the next agent removes them.
+                volumes.close_snapshots().unwrap_or_else(|e| note("a snapshot", Fault::internal(&e.to_string())));
+                if let Err(e) = crate::backups::window(&dirs.run).map_err(|e| Fault::internal(&e)).and_then(|w| volumes.sweep(None, &w, lock)) {
+                    eprintln!("ng-agent: the snapshots of a run of backups stay: {e:?}");
+                }
                 for id in volumes.mounted() {
                     volumes.unmount(id, lock).unwrap_or_else(|e| note("a volume", e));
                 }

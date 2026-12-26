@@ -1578,6 +1578,8 @@ dependencies = [
 name = "ng-agent"
 version = "0.0.0"
 dependencies = [
+ "libc",
+ "ng-confine",
  "ng-crypto",
  "ng-model",
  "ng-nodenet",

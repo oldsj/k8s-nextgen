@@ -89,7 +89,7 @@ def left():
 class Node:
     def __init__(self, programs, runsc=None, images=None, disk=None, arguments=(), env=None, again=False):
         """`programs` holds ng-agent, ng-standin, ng-super and, for a script that needs them, ng-fetch,
-        ng-edge and mkfs.erofs. `images`: a folder to keep fetched images in between runs. `disk`: the
+        ng-edge, mkfs.erofs and restic. `images`: a folder to keep fetched images in between runs. `disk`: the
         MiB of a filesystem of its own for the state. `arguments` and `env`: the agent's besides its own.
         `again`: the machine has started anew, and this is the node that it was."""
         if os.geteuid() != 0:
@@ -115,7 +115,7 @@ class Node:
         if images and not again:
             os.makedirs(images, 0o700, exist_ok=True)
             os.symlink(images, STATE + "/images")
-        for name in ("ng-super", "ng-fetch", "ng-edge", "mkfs.erofs"):
+        for name in ("ng-super", "ng-fetch", "ng-edge", "mkfs.erofs", "restic"):
             if os.path.exists(f"{programs}/{name}"):
                 shutil.copy(f"{programs}/{name}", PROGRAMS)
         self.programs, self.agent, self.items = programs, None, {}

@@ -8,9 +8,11 @@ use std::fs::{self, File};
 use std::io::{self, ErrorKind, Seek, SeekFrom};
 use std::path::Path;
 
-/// The tag of a group that this platform was given, and how its volumes' names begin (ng-volume).
+/// The tag of a group that this platform was given, and how the names begin of its volumes and of the
+/// snapshots that a run of backups made of them (ng-volume).
 const TAG: &str = "nextgen.group";
 const VOLUME: &str = "ngv-";
+const SNAPSHOT: &str = "ngsnap-";
 
 /// One of the groups of a name.
 pub struct Group {
@@ -30,20 +32,27 @@ pub fn look(name: &str) -> Result<Vec<Group>, String> {
     Ok(all.lines().map(|l| one(l.trim())).collect())
 }
 
-/// What a group has: the volumes of this cluster, and all else, by name. LVM's own hidden parts too.
+/// What a group has: the volumes of this cluster and their snapshots, and all else, by name. LVM's own
+/// hidden parts too.
 pub struct Has {
-    pub ours: Vec<String>,
+    ours: Vec<String>,
+    snapshots: Vec<String>,
     pub others: Vec<String>,
 }
 
 /// `cluster`: the tag that this cluster's volumes have.
 pub fn has(group: &str, cluster: Option<&str>) -> Result<Has, String> {
     let all = run("lvs", &["-a", "--noheadings", "--separator", " ", "-o", "lv_name,lv_tags", group])?;
-    let mut has = Has { ours: Vec::new(), others: Vec::new() };
+    let mut has = Has { ours: Vec::new(), snapshots: Vec::new(), others: Vec::new() };
     for line in all.lines().map(str::trim) {
         let (name, tags) = line.split_once(' ').unwrap_or((line, ""));
-        let ours = name.starts_with(VOLUME) && cluster.is_some_and(|c| tags.split(',').any(|t| t == c));
-        if ours { &mut has.ours } else { &mut has.others }.push(format!("{group}/{}", name.trim_matches(['[', ']'])));
+        let ours = cluster.is_some_and(|c| tags.split(',').any(|t| t == c));
+        let of = match name {
+            _ if ours && name.starts_with(VOLUME) => &mut has.ours,
+            _ if ours && name.starts_with(SNAPSHOT) => &mut has.snapshots,
+            _ => &mut has.others,
+        };
+        of.push(format!("{group}/{}", name.trim_matches(['[', ']'])));
     }
     Ok(has)
 }
@@ -106,7 +115,7 @@ fn discards_no_more(device: &str) -> bool {
 /// stops this before anything is removed; and what comes in later stops LVM, which removes volumes only
 /// by their names here, and no group that has any.
 pub fn remove(group: &str, cluster: Option<&str>) -> Result<(), String> {
-    let Has { ours, others } = has(group, cluster)?;
+    let Has { ours, snapshots, others } = has(group, cluster)?;
     if !others.is_empty() {
         return Err(format!("{} came into the group since this began, and is no volume of this cluster: the group stays as it is. Move that away, or `lvremove {}` if nobody needs it", others.join(", "), others.join(" ")));
     }
@@ -114,8 +123,9 @@ pub fn remove(group: &str, cluster: Option<&str>) -> Result<(), String> {
     let disks = run("pvs", &["--noheadings", "--separator", " ", "-o", "pv_name,pv_uuid", "-S", &format!("vg_name={group}")])?;
     // Of the volumes' own file nothing is to be cleared: it is deleted.
     note(disks.lines().filter_map(|l| l.trim().split_once(' ')).filter(|(disk, _)| own.as_deref() != Some(*disk)))?;
-    if !ours.is_empty() {
-        run("lvremove", &[&["-q", "--yes"], ours.iter().map(String::as_str).collect::<Vec<_>>().as_slice()].concat())?;
+    // A volume takes its snapshots along, so those go first, by their own names.
+    for all in [snapshots, ours].iter().filter(|all| !all.is_empty()) {
+        run("lvremove", &[&["-q", "--yes"], all.iter().map(String::as_str).collect::<Vec<_>>().as_slice()].concat())?;
     }
     // It asks before it removes a group with something in it. This answers no.
     run("vgremove", &["-qq", group]).map(drop)

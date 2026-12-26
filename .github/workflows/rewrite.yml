@@ -197,7 +197,8 @@ jobs:
 
   # The platform on a real machine, as root, on both architectures: the skeleton, and the sandbox's
   # attempts from inside, limits, life, volumes and names. The twenty public images and the figures are runs by hand.
-  # In two halves of about nine minutes each on 23 December 2026: put a new script in the shorter one.
+  # In two halves. On 26 December 2026 the first took 18 minutes and the second 12, before backups.sh came
+  # into it: put a new script in the shorter one.
   # Both build the same, and share a cache.
   node:
     name: node (${{ matrix.os }}, ${{ matrix.half }})
@@ -210,7 +211,7 @@ jobs:
           - half: first
             scripts: node/skeleton.sh node/volumes.sh node/names.sh node/provider.sh
           - half: second
-            scripts: node/isolate.sh node/net.sh node/secrets.sh node/values.sh node/stolen-node.sh ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'node/limits.sh node/life.sh' || '' }}
+            scripts: node/isolate.sh node/net.sh node/secrets.sh node/values.sh node/stolen-node.sh node/backups.sh ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'node/limits.sh node/life.sh' || '' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -257,6 +258,23 @@ jobs:
           cp "$CARGO_TARGET_DIR/release/examples/ng-standin" "$RUNNER_TEMP/bin/"
       - name: The bundle's mkfs.erofs, for the images that the agent has made
         run: rewrite/bundle/mkfs-erofs.sh "$RUNNER_TEMP/bin/mkfs.erofs"
+      - name: restic, the release PLAN.md pins, and the server that backups.sh has for a target
+        if: matrix.half == 'second'
+        env:
+          restic_x86_64: 0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7
+          restic_aarch64: 1188daded239bccb5952a01d2ad33e77a0d3dc34f9d9fc1e7fdda618d44938ef
+          server_x86_64: 822e3d7211077305ec358a8c6548ef46307ae53f71bc6a4a6da72ac53e35e007
+          server_aarch64: 1ed250ee1cc6229ca0d22085616292233d9714d4820bf5e4c37e1b29fc4de8ea
+        run: |
+          cd "$RUNNER_TEMP"
+          machine=$(uname -m) arch=$(dpkg --print-architecture)
+          restic=restic_$machine server=server_$machine
+          curl -sSfL -o restic.bz2 "https://github.com/restic/restic/releases/download/v0.20.0/restic_0.20.0_linux_$arch.bz2"
+          curl -sSfL -o rest-server.tar.gz "https://github.com/restic/rest-server/releases/download/v0.15.0/rest-server_0.15.0_linux_$arch.tar.gz"
+          printf '%s  %s\n' "${!restic}" restic.bz2 "${!server}" rest-server.tar.gz | sha256sum -c
+          bunzip2 -c restic.bz2 >bin/restic
+          tar -xzOf rest-server.tar.gz "rest-server_0.15.0_linux_$arch/rest-server" >bin/rest-server
+          chmod 755 bin/restic bin/rest-server
       # MOST is for secrets.sh: not as many instances as this machine takes, which is a run by hand.
       # volumes.sh has loop devices of its own, and its cuts of the power are a run by hand.
       - name: The scripts

@@ -1,7 +1,7 @@
 //! What is said to LVM and read from it. A label is a logical volume's tags, so the one command that
 //! makes a volume gives it its label, and the label goes where the volume goes.
 
-use crate::{ASIDE, HERE, hex, no, run};
+use crate::{ASIDE, HERE, SNAPSHOT, hex, no, run};
 use ng_model::Id;
 use ng_nodeproto::bounded::Prefix;
 use ng_nodeproto::v1::{Fault, Reason, Tool};
@@ -18,6 +18,8 @@ const CLUSTER: &str = "nextgen.cluster=";
 const NAME: &str = "nextgen.name=";
 const FS: &str = "nextgen.fs=";
 const BEING_MADE: &str = "nextgen.being-made";
+/// The run of backups that a snapshot was made for.
+const RUN: &str = "nextgen.run=";
 
 /// How long `udev` has to name a device after the command that made it.
 const NAMED_WITHIN: Duration = Duration::from_secs(10);
@@ -75,6 +77,9 @@ pub struct Lv {
     pub active: bool,
     /// It is no snapshot, has none and is no part of another.
     pub plain: bool,
+    /// A run of backups has a snapshot of it here.
+    pub snapped: bool,
+    pub bytes: u64,
     /// Part of it is on a disk that is not here.
     pub partial: bool,
 }
@@ -112,6 +117,10 @@ fn bad(what: &str) -> Fault {
     Fault::internal(&format!("LVM's report: {what}"))
 }
 
+fn bytes(text: &str) -> Result<u64, Fault> {
+    text.parse().map_err(|_| bad(&format!("{text:?} is no size")))
+}
+
 /// What one of LVM's three commands that report says, a row for each thing.
 fn report<Row: for<'de> Deserialize<'de>>(name: &str, columns: &str, of: &[&str], lock: &File) -> Result<Vec<Row>, Fault> {
     let args = [&["--reportformat", "json", "--units", "b", "--nosuffix", "-o", columns], of].concat();
@@ -138,7 +147,6 @@ pub fn group(name: &str, lock: &File) -> Result<Option<Vg>, Fault> {
     if !row.vg_tags.split(',').any(|t| t == GROUP) {
         return Err(Fault::internal(&format!("the volume group {name} was not given to this node, which `vgchange --addtag {GROUP} {name}` does")));
     }
-    let bytes = |text: &str| text.parse::<u64>().map_err(|_| bad(&format!("{text:?} is no size")));
     let extent = bytes(&row.vg_extent_size)?;
     if extent == 0 {
         return Err(bad("an extent of no bytes"));
@@ -166,16 +174,99 @@ pub fn volumes(group: &str, lock: &File) -> Result<Vec<Lv>, Fault> {
         lv_active: String,
         lv_role: String,
         lv_health_status: String,
+        lv_size: String,
     }
-    let rows: Vec<Row> = report("lvs", "lv_name,lv_tags,lv_active,lv_role,lv_health_status", &[group], lock)?;
-    let read = |r: Row| Lv {
-        label: Label::read(&r.lv_tags),
-        active: r.lv_active == "active",
-        plain: r.lv_role == "public",
-        partial: r.lv_health_status == "partial",
-        name: r.lv_name,
+    let (snapshots, rows): (Vec<Row>, Vec<Row>) =
+        report::<Row>("lvs", "lv_name,lv_tags,lv_active,lv_role,lv_health_status,lv_size", &[group], lock)?.into_iter().partition(|r| r.lv_name.starts_with(SNAPSHOT));
+    let read = |r: Row| {
+        Ok(Lv {
+            label: Label::read(&r.lv_tags),
+            active: r.lv_active == "active",
+            plain: r.lv_role == "public",
+            snapped: r.lv_name.strip_prefix(HERE).is_some_and(|of| snapshots.iter().any(|s| s.lv_name.strip_prefix(SNAPSHOT) == Some(of))),
+            partial: r.lv_health_status == "partial",
+            bytes: bytes(&r.lv_size)?,
+            name: r.lv_name,
+        })
     };
-    Ok(rows.into_iter().filter(|r| r.lv_name.starts_with(HERE)).map(read).collect())
+    rows.into_iter().filter(|r| r.lv_name.starts_with(HERE)).map(read).collect()
+}
+
+/// What a run of backups made of a volume.
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    pub name: String,
+    pub volume: Id,
+    pub cluster: Option<Prefix>,
+    pub run: Id,
+    /// What it takes of the group.
+    pub bytes: u64,
+    /// The size of its volume.
+    pub of: u64,
+    /// How much of that is used, in hundredths. None: it holds nothing that can be read any more, or it
+    /// was never made whole.
+    pub used: Option<f64>,
+}
+
+/// Every snapshot in the group that a run of backups made, by its name and its label.
+pub fn snapshots(group: &str, lock: &File) -> Result<Vec<Snapshot>, Fault> {
+    #[derive(Deserialize)]
+    struct Row {
+        lv_name: String,
+        lv_tags: String,
+        lv_size: String,
+        origin: String,
+        origin_size: String,
+        lv_snapshot_invalid: String,
+        data_percent: String,
+    }
+    let rows: Vec<Row> = report("lvs", "lv_name,lv_tags,lv_size,origin,origin_size,lv_snapshot_invalid,data_percent", &[group], lock)?;
+    let mut all = Vec::new();
+    for r in rows {
+        let label = Label::read(&r.lv_tags);
+        let run = r.lv_tags.split(',').find_map(|t| t.strip_prefix(RUN)).and_then(|v| serde_json::from_value(v.into()).ok());
+        let (Some(volume), Some(run)) = (label.volume, run) else { continue };
+        if r.lv_name != format!("{SNAPSHOT}{}", hex(volume)) {
+            continue;
+        }
+        let is_whole = r.origin == format!("{HERE}{}", hex(volume)) && r.lv_snapshot_invalid.is_empty();
+        let used = r.data_percent.parse::<f64>().ok().filter(|used| is_whole && *used < 100.0);
+        all.push(Snapshot { name: r.lv_name, volume, cluster: label.cluster, run, bytes: bytes(&r.lv_size)?, of: r.origin_size.parse().unwrap_or(0), used });
+    }
+    Ok(all)
+}
+
+/// The commands that suspend a volume in use. Each waits for no other command of LVM's, and none has
+/// `dmeventd` started, which would be one more process beside the volume.
+const AT_ONCE: &str = "global{wait_for_locks=0} activation{monitoring=0}";
+
+fn command(name: &str, words: &[&str]) -> Vec<String> {
+    [&[name, "--config", AT_ONCE, "-q"], words].concat().into_iter().map(str::to_owned).collect()
+}
+
+/// Makes a snapshot of a volume, on a device that takes no write: whoever mounts it changes nothing, and
+/// ext4 refuses one whose journal it would have to play first.
+pub fn snapshot(group: &str, volume: Id, cluster: Prefix, run: Id, bytes: u64) -> Vec<String> {
+    let id = hex(volume);
+    let tags = [format!("{VOLUME}{id}"), format!("{CLUSTER}{cluster}"), format!("{RUN}{}", hex(run))];
+    let (size, name, of) = (format!("{bytes}b"), format!("{SNAPSHOT}{id}"), format!("{group}/{HERE}{id}"));
+    let mut words = vec!["-y", "--snapshot", "-p", "r", "-L", &size, "-n", &name];
+    words.extend(tags.iter().flat_map(|t| ["--addtag", t.as_str()]));
+    words.push(&of);
+    command("lvcreate", &words)
+}
+
+pub fn remove_snapshot(group: &str, name: &str) -> Vec<String> {
+    command("lvremove", &["-y", &format!("{group}/{name}")])
+}
+
+pub fn extend_snapshot(group: &str, name: &str, bytes: u64) -> Vec<String> {
+    command("lvextend", &["-y", "-L", &format!("{bytes}b"), &format!("{group}/{name}")])
+}
+
+/// Has the kernel hold a volume as LVM has it written down.
+pub fn refresh(group: &str, volume: Id) -> Vec<String> {
+    command("lvchange", &["--refresh", &format!("{group}/{HERE}{}", hex(volume))])
 }
 
 /// Whether the kernel has a device of this volume, in whatever group, set aside or not: without LVM,
@@ -222,7 +313,12 @@ pub fn device(group: &str, lv: &Lv, lock: &File) -> Result<PathBuf, Fault> {
     if !lv.active {
         run(Tool::Lvm, "lvchange", &["-q", "-a", "y", &format!("{group}/{}", lv.name)], lock)?;
     }
-    let device = PathBuf::from(format!("/dev/{group}/{}", lv.name));
+    named(group, &lv.name)
+}
+
+/// The device of a logical volume that is active.
+pub fn named(group: &str, name: &str) -> Result<PathBuf, Fault> {
+    let device = PathBuf::from(format!("/dev/{group}/{name}"));
     let until = Instant::now() + NAMED_WITHIN;
     while !device.exists() {
         if Instant::now() > until {
@@ -250,7 +346,7 @@ mod tests {
         for not in ["", "a,b", "a b", "a@b"] {
             assert!(Label::of(id, cluster, not, "x").is_err(), "{not:?}");
         }
-        let lv = |name: String, tags: &str| Lv { name, label: Label::read(tags), active: true, plain: true, partial: false };
+        let lv = |name: String, tags: &str| Lv { name, label: Label::read(tags), active: true, plain: true, snapped: false, bytes: 0, partial: false };
         let hex = "ab".repeat(16);
         assert_eq!(lv(format!("ngv-{hex}"), &made).identity(), Some(id));
         assert_eq!(lv(format!("ngv-aside-{hex}"), &made).identity(), Some(id));

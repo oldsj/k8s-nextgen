@@ -482,7 +482,11 @@ class Case:
         # What a purge trusts LVM with, for a volume that comes after its last look.
         self.ok.is_so("LVM itself removes no group with a volume in it", run("vgremove", "-qq", "nextgen", stdin=subprocess.DEVNULL).returncode != 0 and "a-persons" in run("lvs", "--noheadings", "-o", "lv_name", "nextgen").stdout)
         run("lvremove", "-q", "-y", "nextgen/a-persons", check=True)
+        # A volume with a snapshot of a run of backups, both this cluster's by their tags, which no agent took away.
+        cluster = "nextgen.cluster=" + json.loads(read(STATE + "/node/identity"))["network"]["prefix"]
+        run("lvcreate", "-q", "-y", "-L", "64M", "-n", "ngv-" + "1" * 32, "--addtag", cluster, "nextgen", check=True)
         self.done("remove", "remove")
+        run("lvcreate", "-q", "-y", "-s", "-p", "r", "-L", "16M", "-n", "ngsnap-" + "1" * 32, "--addtag", cluster, "nextgen/ngv-" + "1" * 32, check=True)
         purge = subprocess.Popen([BUNDLE + "/nextgen", "remove", "--purge", CLUSTER], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
         next(l for l in purge.stdout if l == "what runs here ...\n")
         # It has looked by now, and has removed nothing.

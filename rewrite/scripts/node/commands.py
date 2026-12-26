@@ -194,6 +194,7 @@ def one_field(ann, node):
     check("no backup is said", "no backup target" in ann.run(f"volume list --tenant {HOME}"))
     ann.run(f"backup list --volume disk --tenant {HOME}")
     check("nor is one made", "P0526" in ann.run(f"backup now disk --tenant {HOME}", want=2))
+    check("nor restored", "R0904" in ann.run(f"volume restore disk --yes --tenant {HOME}", want=2))
     ann.run(f"volume show disk --tenant {HOME}")
     ann.run(f"volume replace disk --tenant {HOME}", want=1)
     ann.run(f"volume replace disk --empty --tenant {HOME}", want=2)

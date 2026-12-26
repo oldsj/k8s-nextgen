@@ -452,6 +452,7 @@ class Case:
         start = time.monotonic()
         self.done("an install with nothing in its way", *INSTALL[:-1], disk)
         took = time.monotonic() - start
+        print(f"row\ti1\t{took:.1f}")
         self.ok.is_so(f"it takes {took:.1f} s, of {I1}", took <= I1)
         self.ok.equal("the disk has the volume group", run("vgs", "--noheadings", "-o", "pv_name", "nextgen").stdout.strip(), disk)
         run("lvcreate", "-q", "-y", "-L", "64M", "-n", "a-persons", "nextgen", check=True)
@@ -570,6 +571,8 @@ class Case:
             time.sleep(600)
         elif self.mode == "rebooted":
             self.rebooted()
+        elif self.mode == "timed":
+            self.timed()
         else:
             for part in (self.requirements, self.killed, self.kept, self.confined, self.drained, self.removed):
                 part()
@@ -581,6 +584,6 @@ class Case:
         self.ok.end()
 
 
-if len(sys.argv) not in (3, 4) or sys.argv[3:] not in ([], ["short"], ["reboot"], ["rebooted"]):
-    sys.exit("usage: install.sh BIN BUNDLE [short|reboot|rebooted]")
+if len(sys.argv) not in (3, 4) or sys.argv[3:] not in ([], ["short"], ["timed"], ["reboot"], ["rebooted"]):
+    sys.exit("usage: install.sh BIN BUNDLE [short|timed|reboot|rebooted]")
 Case(os.path.abspath(sys.argv[1]), sys.argv[2], *(sys.argv[3:] or ["whole"])).all()

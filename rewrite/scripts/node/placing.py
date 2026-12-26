@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The CPU ngd takes to place 500 instances on 5 nodes that are no machines, for one new command,
-and for a start until every node is heard. One short run, printed and not judged.
+and for a start until every node is heard: row n1 of PLAN.md, section 5, which scripts/budget.sh judges.
 
 Usage: placing.py BIN      BIN holds ngd and ng-fakenode. It needs no root.
 """
@@ -42,7 +42,7 @@ def run():
         ngd.apply(*[page(n + i) for i in range(100)])
     soon("all are placed", lambda: runs() == COUNT, 120)
     took = time.monotonic() - began
-    print(f"{COUNT} placed: {(quiet(ngd) - before) / 1000:.2f} s of CPU in {took:.1f} s")
+    print(f"row\tn1.place\t{(quiet(ngd) - before) / 1000:.2f}\n{COUNT} placed in {took:.1f} s")
     # Each has an outcome once it was ready for 10 s.
     before = cpu(ngd)
     time.sleep(12)
@@ -53,13 +53,13 @@ def run():
         ngd.apply(page(n, "/new"))
         soon("it runs", lambda: runs() == COUNT and generations() == COUNT + n + 1)
         time.sleep(0.3)
-    print(f"one new command: {(quiet(ngd) - before) / 20:.1f} ms of CPU, of 20")
+    print(f"row\tn1.change\t{(quiet(ngd) - before) / 20:.1f}")
     time.sleep(12)
 
     ngd.kill()
     for n in nodes:
         check("a node is back", n.connected.wait(10))
-    print(f"a start until all nodes are heard: {quiet(ngd) / 1000:.2f} s of CPU")
+    print(f"row\tn1.start\t{quiet(ngd) / 1000:.2f}")
 
 
 main("PLACING", run)

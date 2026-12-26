@@ -7,8 +7,8 @@
 #
 # Usage: bundle/build.sh PROGRAMS OUT
 #
-#   PROGRAMS   a folder that holds ngd, ng-agent, ng-fetch, ng-edge and nextgen, and ng-super linked
-#              statically against musl, all release builds; and mkfs.erofs, as mkfs-erofs.sh makes it
+#   PROGRAMS   a folder that holds our six programs, as programs.sh makes them, and mkfs.erofs, as
+#              mkfs-erofs.sh makes it
 #   OUT        the file to write, nextgen-ARCH.tar.gz
 #   GVISOR     gvisor.tar.bz2 of the release below; it is fetched where this names none
 set -euo pipefail

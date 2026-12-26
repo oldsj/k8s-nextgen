@@ -854,11 +854,7 @@ func (w *world) refusedAtOnce() {
 		w.one.apply(with("Route", r.ID, r))
 	}
 	check("a removed route's next request is refused, and none after it is served", err)
-	note("s3, the edge's part: from the agent's Act to the first refusal: mean %v, worst %v of %d (row s3 allows 20 ms from the commit)", (sum / rounds).Round(time.Microsecond), worst.Round(time.Microsecond), rounds)
-	if err = nil; worst > 20*time.Millisecond {
-		err = fmt.Errorf("the slowest took %v", worst)
-	}
-	budget("row s3 holds", err)
+	note("s3, the edge's part: from the agent's Act to the first refusal: mean %v, worst %v of %d", (sum / rounds).Round(time.Microsecond), worst.Round(time.Microsecond), rounds)
 }
 
 // underLoad: a hundred changes a second while clients ask.
@@ -1030,13 +1026,12 @@ func (w *world) memory() {
 	time.Sleep(60 * time.Second)
 	after := w.edge1.mib()
 	each := (open - idle) * 1024 / total
-	note("m5: idle %.1f MiB (10); each of %d open connections %.1f KiB (32), %.0f MiB in all; 60 s after they closed %.1f MiB (60)", idle, total, each, open, after)
+	note("m5: idle %.1f MiB; each of %d open connections %.1f KiB, %.0f MiB in all; 60 s after they closed %.1f MiB", idle, total, each, open, after)
+	row("m5.idle", idle)
+	row("m5.each", each)
+	row("m5.closed", after)
 	if n := bad.Load(); n > 0 {
 		err = errors.Join(err, fmt.Errorf("%d of %d connections failed", n, total))
 	}
 	check("10,000 connections are held at once, each with an answer", err)
-	if err = nil; idle > 10 || each > 32 || after > 60 {
-		err = errors.New("over the budget")
-	}
-	budget("row m5 holds", err)
 }

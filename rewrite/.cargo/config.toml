@@ -1,0 +1,5 @@
+# Read by every cargo command that is run in this folder.
+[env]
+# What rusqlite's copy of SQLite is built with and nothing here asks of it: full-text search, R-trees
+# and the table of its own pages. It is code in the program that holds the secrets.
+LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLITE_ENABLE_FTS5 -USQLITE_ENABLE_RTREE -USQLITE_ENABLE_DBSTAT_VTAB"

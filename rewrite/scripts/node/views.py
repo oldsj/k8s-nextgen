@@ -725,14 +725,19 @@ def learns(ngd, root, nodes, a, b):
                 x = x.replace(json.dumps(v), json.dumps(m))
             return json.loads(x)
 
-        answers = []
-        for query, content, words in ((q, body, swap.keys()), (put(q), body and put(body), swap.values())):
-            status, head, text = one(who, method, where, query, content)
-            check(f"{who}: {method} {where} {query}: nothing of another", not (m := found(head + text, words)), (m, content, text[:600]))
-            for w in sorted(words, key=len, reverse=True):
-                text = text.replace(w, "*")
-            # The hash is of what was asked for alone.
-            answers.append((status, re.sub("(?im)^content-length: .*", "", head), re.sub('"diff_hash":"[^"]*"', "", text)))
+        # An entry of a controller's between the two is no difference of theirs: then both are asked again.
+        for _ in range(5):
+            answers = []
+            for query, content, words in ((q, body, swap.keys()), (put(q), body and put(body), swap.values())):
+                status, head, text = one(who, method, where, query, content)
+                check(f"{who}: {method} {where} {query}: nothing of another", not (m := found(head + text, words)), (m, content, text[:600]))
+                for w in sorted(words, key=len, reverse=True):
+                    text = text.replace(w, "*")
+                # The hash is of what was asked for alone.
+                answers.append((status, re.sub("(?im)^content-length: .*", "", head), re.sub('"diff_hash":"[^"]*"', "", text)))
+            points = [re.findall('"read_at":"[^"]*"', text) for _, _, text in answers]
+            if points[0] == points[1]:
+                break
         compared += 1
         check(f"{who}: {method} {where} {q}: hidden is as not there", answers[0] == answers[1], answers)
 

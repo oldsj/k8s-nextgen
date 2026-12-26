@@ -301,6 +301,7 @@ def run_it():
         took.append(watching.refused(401, time.monotonic()))
         check("a sign-in is ended by who made it", status == 200 and made not in live(), status)
     print("   ended by command: refused " + ", ".join(f"{t:.0f}" for t in took) + " ms after the answer")
+    print(f"row\ts3\t{max(took):.1f}")
 
     two = fakes.Node(ngd.join("two"), "k2", "delivers", "Calls,SignIn")
     check("a second node joins", "Welcome" in two.opening, two.opening)

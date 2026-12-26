@@ -201,7 +201,7 @@ fn every(look: &mut Look<'_>, bundle: Option<&Bundle>) {
         look.at(no("a purge was cut off here after it began to remove the volumes", "`nextgen remove --purge NAME` goes on from there"));
     }
     for other in bundle.map(Bundle::others).unwrap_or_default() {
-        look.at(no(format!("{} is there, and is not this bundle's", other.display()), "`nextgen remove` takes an install off and leaves the cluster's data; then install again"));
+        look.at(no(format!("{} is there, and is not this bundle's", other.display()), "this release is not raised to another. `nextgen remove` takes an install off and leaves the cluster's data, which another bundle may refuse to open: keep this one's file until the new one runs, or begin again with `nextgen remove --purge NAME`, which deletes all data"));
     }
 }
 

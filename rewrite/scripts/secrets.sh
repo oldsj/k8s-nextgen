@@ -378,9 +378,10 @@ def killed(c):
     began = time.time()
     c.made("k", generate=["password"])
     whole, content = time.time() - began, sealed()
-    for _ in range(40):
+    # The first is long before the answer and the last long after it.
+    for wait in [0.1, *(random.uniform(0.6, 1.2) for _ in range(38)), 4]:
         rid = str(uuid.uuid4())
-        timer = threading.Timer(random.uniform(0.6, 1.2) * whole, lambda: c.process.send_signal(signal.SIGKILL))
+        timer = threading.Timer(wait * whole, lambda: c.process.send_signal(signal.SIGKILL))
         timer.start()
         first = c.change("k", request=rid, generate=["password"])
         timer.join()
@@ -402,12 +403,14 @@ def killed(c):
 
     c.made("left", generate=["password"])
     before = c.figure("secret_versions_the_store_does_not_know")
-    for _ in range(40):
+    # Two go at once and two when it is long over, so that there are some of either kind on any machine.
+    waits = [0, 0, *(random.uniform(0.4, 1.1) for _ in range(36)), 4, 4]
+    for wait in waits:
         body = json.dumps({"tenant": "root", "name": "left", "request_id": str(uuid.uuid4()), "generate": ["password"]})
         client = subprocess.Popen([f"{BIN}/ng-fakenode", "call", SERVER, c.pin, c.token, "POST", "/v1/secret/apply"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
         client.stdin.write(body)
         client.stdin.close()
-        time.sleep(random.uniform(0.4, 1.1) * whole)
+        time.sleep(wait * whole)
         client.kill()
         client.wait()
     # One more, whose turn comes after all of theirs.

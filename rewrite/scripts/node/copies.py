@@ -32,11 +32,10 @@ import glob
 import json
 import os
 import re
-import subprocess
 import time
 import uuid
 
-from fakes import BIN, SERVER, Ngd, check, main, path, soon, workload
+from fakes import Ngd, check, main, path, soon, workload
 from machine import Machine
 
 HOME, AWAY = "root/amber", "root/birch"
@@ -113,11 +112,7 @@ def names(run):
 
 
 def ann(ngd, *words, token=None):
-    """The command line as a person has it."""
-    file = path("credential")
-    with open(os.open(file, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "w") as f:
-        json.dump({"server": SERVER, "authority": [ngd.pin], "token": token or ngd.token, "tenant": HOME}, f)
-    return subprocess.Popen([f"{BIN}/nextgen", *words], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env={**os.environ, "NEXTGEN_CREDENTIAL": file})
+    return ngd.command(HOME, *words, token=token)
 
 
 def one_run(ngd, home):

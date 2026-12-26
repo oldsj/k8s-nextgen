@@ -87,6 +87,13 @@ class Ngd:
         check(f"{method} {where}", done.returncode == 0, done.stdout + done.stderr)
         return json.loads(done.stdout)
 
+    def command(self, tenant, *words, token=None):
+        """The command line as a person has it, begun."""
+        file = path("credential")
+        with open(os.open(file, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "w") as f:
+            json.dump({"server": SERVER, "authority": [self.pin], "token": token or self.token, "tenant": tenant}, f)
+        return subprocess.Popen([f"{BIN}/nextgen", *words], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env={**os.environ, "NEXTGEN_CREDENTIAL": file})
+
     def apply(self, *changes, tenant="root"):
         return self.call("POST", "/v1/apply", changeset(changes, tenant))
 

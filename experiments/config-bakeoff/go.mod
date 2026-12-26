@@ -3,10 +3,10 @@ module bakeoff
 go 1.26.5
 
 require (
-	cuelang.org/go v0.18.0
-	github.com/agext/levenshtein v1.2.1
-	github.com/hashicorp/hcl/v2 v2.25.0
-	github.com/zclconf/go-cty v1.20.0
+	cuelang.org/go v0.18.1
+	github.com/agext/levenshtein v1.2.3
+	github.com/hashicorp/hcl/v2 v2.26.0
+	github.com/zclconf/go-cty v1.20.1
 	go.starlark.net v0.0.0-20261204002516-d911e04ae551
 )
 
@@ -22,7 +22,7 @@ require (
 	github.com/protocolbuffers/txtpbfmt v0.0.0-20261013103202-7c8a61a7a736 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/mod v0.43.0 // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect

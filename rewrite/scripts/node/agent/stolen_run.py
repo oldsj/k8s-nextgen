@@ -226,7 +226,7 @@ def run_it():
     check("the control plane's log tells of it", "calls itself one is refused: another process" in read(fakes.path("ngd.log")), read(fakes.path("ngd.log"))[-2000:])
 
     print("4. another node's word")
-    # It has the most room by far, so what is placed from now on goes there.
+    # It has the most room by far. All work stays with the first until that is removed.
     two = fakes.Node(ngd.join("two"), "k2", "memory", "64", "group", "64", "delivers", "Volumes,Outside,Calls")
     check("it joins", "Welcome" in two.opening, two.opening)
     session = ngd.rows("node_session")

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""The CPU ngd takes to place 500 instances on 5 nodes that are no machines, for one new command,
-and for a start until every node is heard: row n1 of PLAN.md, section 5, which scripts/budget.sh judges.
+"""The CPU ngd takes to place 500 instances on one of 5 nodes that are no machines, for one new
+command, and for a start until every node is heard: row n1 of PLAN.md, section 5, which scripts/budget.sh judges.
 
 Usage: placing.py BIN      BIN holds ngd and ng-fakenode. It needs no root.
 """
@@ -34,7 +34,8 @@ def quiet(ngd, seconds=1.0):
 def run():
     # No audit within the run: it asks about every object, whatever changed.
     ngd = Ngd("--audit-every", "3600")
-    nodes = [Machine(ngd, f"n{n}", 11, every=3600) for n in range(5)]
+    # All work goes to one node, the one with the most room.
+    nodes = [Machine(ngd, f"n{n}", 11 if n else 55, every=3600) for n in range(5)]
     page = lambda n, *command: workload(f"w{n}", memory="32Mi", command=list(command))
     runs = lambda: sum(len(n.runs) for n in nodes)
     before, began = quiet(ngd), time.monotonic()

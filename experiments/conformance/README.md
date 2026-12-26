@@ -176,7 +176,7 @@ A token whose line holds on a tenant below the root. Every refused write is A010
 | Case | Invariant |
 |------|-----------|
 | 61 quota-at-limit-and-one-past | Workloads up to exactly the memory quota are admitted; one byte past is refused Q0201, naming workload and field. |
-| 62 quota-delete-makes-room | At the limit a new workload is refused; after a delete the same workload is admitted. |
+| 62 quota-delete-makes-room | At the limit a new workload is refused; after a delete of one that never ran the same workload is admitted. |
 | 63 quota-child-within-parent | A child given more than its parent has left: Q0202; a parent's quota lowered below its use: Q0201. |
 | 64 quota-none-no-limit | A tenant with no quota is not limited: 64 GiB admitted. |
 | 65 write-budget-spent | A spent write budget refuses a write before its turn (Q0102, 429), nothing written, whoever writes; a delete is admitted. |

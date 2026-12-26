@@ -9,7 +9,7 @@
 //! times in hand, and once more for each refill. To open costs one and is never refused. To end or
 //! to be replaced needs two in hand, so that what comes next can be said. A new revision has all six.
 
-use crate::instances::On;
+use crate::instances::{Need, On};
 use crate::times::{Times, said};
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -54,6 +54,8 @@ pub struct Open {
     pub rev: String,
     /// It says that the node of a volume was removed.
     pub removed: bool,
+    /// What it says that no node delivers, as the fact has it.
+    pub lacks: Option<String>,
 }
 
 /// Where the workload is.
@@ -77,6 +79,8 @@ pub struct Nowhere {
     pub pinned: Option<(String, On, Link)>,
     /// The nodes that could take it, if they are heard.
     pub fits: Vec<(On, Link)>,
+    /// Every node.
+    pub nodes: Vec<[u8; 16]>,
 }
 
 /// Whether a node is heard.
@@ -180,6 +184,8 @@ pub enum Until {
     Time(i64),
     /// The node with this identity is heard, or no longer is.
     Node([u8; 16]),
+    /// Some node may be given this much, and could not before.
+    Room(Need),
 }
 
 type Facts = BTreeMap<String, String>;
@@ -214,6 +220,8 @@ const REMOVED: &str = "R0119";
 const HELD: &str = "R0113";
 /// The fact of R0111 that names a node which was removed.
 const GONE: &str = "removed";
+/// The fact of R0120 that names what no node delivers.
+const LACKS: &str = "lacks";
 
 /// Whether [`decide`] needs [`View::removed`]. It is read from the workload's history, so it is
 /// looked at for no other.
@@ -260,13 +268,13 @@ pub fn decide(v: &View, running: i64, times: &Times) -> Answer {
 
     match (now, open) {
         // Of a hold there is one, whatever revision it is held at.
-        (Evidence::Is(code, facts, until), Some(o)) if o.code == code && (o.rev == v.rev || code == HELD) && o.removed == facts.contains_key(GONE) => {
+        (Evidence::Is(code, facts, until), Some(o)) if o.code == code && (o.rev == v.rev || code == HELD) && o.removed == facts.contains_key(GONE) && o.lacks.as_ref() == facts.get(LACKS) => {
             let why = format!("{}: {code} is open, and still so", v.name);
             if until.is_empty() { Answer::Nothing(why) } else { Answer::Wait(until, why) }
         }
         (Evidence::Is(code, facts, _), Some(o)) => {
             let was = match o.code.as_str() {
-                same if same == code && o.rev == v.rev => "the one from before the node was removed",
+                same if same == code && o.rev == v.rev => "the one from before the nodes changed",
                 same if same == code => "the one of an earlier revision",
                 other => other,
             };
@@ -360,9 +368,11 @@ fn nowhere(v: &View, n: &Nowhere, running: i64, times: &Times) -> Evidence {
         facts.insert("volumes".into(), n.volumes.to_string());
     }
     if !n.lacks.is_empty() {
-        facts.insert("lacks".into(), list(&n.lacks));
+        facts.insert(LACKS.into(), list(&n.lacks));
     }
-    Evidence::Is("R0120", facts, Vec::new())
+    // What the nodes have and deliver by then may be another reason.
+    let need = Need { memory: n.need, volumes: n.volumes };
+    Evidence::Is("R0120", facts, [Until::Room(need)].into_iter().chain(n.nodes.iter().copied().map(Until::Node)).collect())
 }
 
 /// A workload with an instance, by the evidence of its current generation alone.

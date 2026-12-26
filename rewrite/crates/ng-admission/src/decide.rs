@@ -16,7 +16,7 @@ use crate::nodes::KIND as NODE;
 use crate::release::actor_name;
 use crate::secrets::{self, Own, OwnVersion, Vault};
 use crate::{Fresh, Ids};
-use ng_authz::{Catalog, id_text};
+use ng_authz::{Catalog, id_text, parse_id};
 use ng_kinds::{CONTROLLER, Declaration, ENDS, KindDef, SubField, Type, Value, Written, codes, convert, display, encode, ref_paths, refs as ref_uses, stated};
 use ng_model::{Body, Class, FieldId, Fields, Gen, Id, Index, Obligation, Op, Page, Proposal, Read, Ref, RefRow, RefSet, Row, RowOp, State};
 use serde_json::{Map, Value as Json, json};
@@ -50,6 +50,9 @@ pub(crate) const SAID: [&str; 2] = [OUTCOME, "diagnosis"];
 /// What a node keeps for its system at least, whatever it says it offers.
 const NODE_KEEPS: i64 = 512 << 20;
 
+/// The kinds of what runs, or may, for a workload. Their rows are about it.
+pub(crate) const PLACEMENT: &str = "placement";
+pub(crate) const INSTANCE: &str = "instance";
 /// The kind that fixes a volume on a node. A row of it is about the volume.
 const VOLUME_NODE: &str = "volume_node";
 
@@ -554,10 +557,27 @@ fn node_of(c: &Catalog<'_>, m: &Made, refs: &[RefSet], after: bool) -> Result<Op
     Ok(if m.cur.is_some() { refs_from(c, m.op.id)?.into_iter().find(|r| r.field == f.id).and_then(|r| r.r.target) } else { None })
 }
 
-/// A placement's node and what it is charged there, as its controller worked it out.
+/// The node of a placement or an instance, and what it is charged for that row.
 fn charge(c: &Catalog<'_>, m: &Made, refs: &[RefSet], after: bool) -> Result<Option<(Id, i64)>, String> {
-    let Value::Int(charge) = m.value("charge", after) else { return Ok(None) };
+    let Some(charge) = charged(c, &m.krow.name, |name| m.value(name, after))? else { return Ok(None) };
     Ok(node_of(c, m, refs, after)?.map(|node| (node, charge)))
+}
+
+/// What a node is charged for a row, whose fields are read by `of`. For a placement that is what its
+/// controller worked out. An instance has a live one and adds nothing to it, until it is being
+/// stopped: then it is charged what its last one was, until its node has nothing of it.
+pub(crate) fn charged(c: &Catalog<'_>, kind: &str, of: impl Fn(&str) -> Value) -> Result<Option<i64>, String> {
+    let figure = |charge| if let Value::Int(n) = charge { Some(n) } else { None };
+    if kind == PLACEMENT {
+        return Ok(figure(of("charge")));
+    }
+    let (true, Value::Str(state), Value::Str(last)) = (kind == INSTANCE, of("state"), of("placement")) else { return Ok(None) };
+    let Some(last) = parse_id(&last).filter(|_| state == "stopped").map(|id| c.get(id)).transpose()?.flatten() else { return Ok(None) };
+    Ok(figure(read(&c.kind_of(&last)?.1, &last, "charge")))
+}
+
+pub(crate) fn read(def: &KindDef, row: &Row, name: &str) -> Value {
+    def.field(name).map_or(Value::Absent, |f| def.read(f, row.fields.get(&f.id)))
 }
 
 /// A placement gives its instance no less than was declared, and its node is charged no less than
@@ -571,19 +591,21 @@ fn sizes(m: &Made) -> Result<(), Refusal> {
 }
 
 /// A node is never charged more memory than it has, times what its object allows
-/// (ADR 0014): the placements there are at the turn's read point, and those the decision writes
-/// and ends, are counted here and not by the controller, so two decisions made at once cannot both
-/// take the last room.
+/// (ADR 0014): what is placed or stops there at the turn's read point, and what the decision writes
+/// and ends of it, is counted here and not by the controller, so two decisions made at once cannot
+/// both take the last room.
 fn room(c: &Catalog<'_>, made: &[Made], refs: &[RefSet]) -> Result<(), Refusal> {
     let mut moved: BTreeMap<Id, i64> = BTreeMap::new();
-    for m in made.iter().filter(|m| m.krow.name == "placement" && m.krow.tenant == c.root) {
+    for m in made.iter().filter(|m| [PLACEMENT, INSTANCE].contains(&m.krow.name.as_str()) && m.krow.tenant == c.root) {
         if let Some((node, n)) = charge(c, m, refs, false)?.filter(|_| m.cur.is_some()) {
             *moved.entry(node).or_default() -= n;
         }
         if m.op.op == Op::Tombstone {
             continue;
         }
-        sizes(m)?;
+        if m.krow.name == PLACEMENT {
+            sizes(m)?;
+        }
         if let Some((node, n)) = charge(c, m, refs, true)? {
             *moved.entry(node).or_default() += n;
         }
@@ -668,17 +690,17 @@ pub(crate) fn on(c: &Catalog<'_>, node: &Row) -> Result<Vec<(String, Rc<KindDef>
     Ok(out)
 }
 
-/// What a node's live placements are charged, and the most it may be given: None for a node that
-/// has not reported its memory.
+/// What a node is charged for what is placed or stops there, and the most it may be given: None for a
+/// node that has not reported its memory.
 fn node_room(c: &Catalog<'_>, node: &Row) -> Result<(i64, Option<i64>), String> {
     let (_, ndef) = c.kind_of(node)?;
     let mut held = 0i64;
     let mut facts: Option<Row> = None;
     for (kind, def, row) in on(c, node)? {
-        if kind == "placement" {
-            let charge = def.field("charge").map_or(Value::Absent, |f| def.read(f, row.fields.get(&f.id)));
-            let Value::Int(n) = charge else { return Err(format!("the placement {} does not say what it is charged", row.name)) };
+        if let Some(n) = charged(c, &kind, |name| read(&def, &row, name))? {
             held = held.saturating_add(n);
+        } else if kind == PLACEMENT {
+            return Err(format!("the placement {} does not say what it is charged", row.name));
         } else if kind == "node_facts" && facts.as_ref().is_none_or(|f| f.index < row.index) {
             facts = Some(row);
         }

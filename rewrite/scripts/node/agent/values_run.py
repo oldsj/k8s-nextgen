@@ -177,11 +177,17 @@ def run_it():
         check("the next start shows the right, with one document", (a := beside.asked()) == [("manifests", ""), ("manifests", "with a login")], a)
     print(f"   from a change to an answer: {statistics.median(away):.2f} s with the right on the list and the registry away, {statistics.median(shown):.2f} s with a right to show (median of 5)")
 
+    def on_a_disk():
+        found = run("grep", "-rlF", *[a for v in VALUES for a in ("-e", v, "-e", v.encode().hex(), "-e", base64.b64encode(v.encode()).decode().rstrip("="))],
+                    STATE, W + "/agent.log", node.arguments, fakes.WORK).stdout.split()
+        check("no value is on a disk, of the node or of ngd", not found, found)
+    on_a_disk()
+
     print("5. another node")
-    # It has the most room by far, so what is new goes there.
     two = fakes.Node(ngd.join("two"), "k2", "memory", "64", "delivers", "Secrets")
     check("the second node joins", "Welcome" in two.opening, two.opening)
     two.report()
+    check("it is sent nothing of what the first has", (two.set()[1], two.others) == ([], []))
     has = {}
 
     def hears(what, holds):
@@ -202,6 +208,11 @@ def run_it():
                 if change == "Put":
                     has[(kind, of)] = item
     kinds = lambda kind: {of: item for (k, of), item in has.items() if k == kind}
+    # It has the most room by far, so work goes there once the first has none.
+    for tenant in ("root", A, B):
+        if names := list(ngd.rows("workload", tenant)):
+            ngd.apply(*[{"op": "delete", "kind": "workload", "name": n} for n in names], tenant=tenant)
+    soon("the first has none", lambda: not any(ngd.rows("instance", t) for t in ("root", A, B)), 60)
     ngd.apply(workload("plain", image=image, memory="64Mi"))
     hears("it has its instance", lambda: len(kinds("Instance")) == 1)
     check("and nothing else", len(has) == 1, list(has))
@@ -220,9 +231,7 @@ def run_it():
     hears("both are taken back", lambda: len(kinds("Instance")) == 2 and len(kinds("SecretVersion")) == 1)
     print("   it has what its own read, and no more")
 
-    found = run("grep", "-rlF", *[a for v in VALUES for a in ("-e", v, "-e", v.encode().hex(), "-e", base64.b64encode(v.encode()).decode().rstrip("="))],
-                STATE, W + "/agent.log", node.arguments, fakes.WORK).stdout.split()
-    check("no value is on a disk, of the node or of ngd", not found, found)
+    on_a_disk()
     print(f"no one of {len(VALUES)} values is on a disk, of the node or of ngd")
 
 

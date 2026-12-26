@@ -37,7 +37,9 @@ pub struct NodeNow<'a> {
     pub delivers: &'a [Delivers],
     /// The isolation classes that it runs.
     pub classes: &'a [String],
-    /// The memory it may still be given, after all that is placed on it.
+    /// An instance or a volume is on another node, and none is on this one.
+    pub apart: bool,
+    /// The memory it may still be given, after all that is placed on it or stops there.
     pub free: i64,
     /// The room its volume group may still be given, after every volume that is fixed there.
     pub volumes: i64,
@@ -150,8 +152,14 @@ impl View<'_> {
         }
         self.nodes.iter().flat_map(|n| n.iter()).map(|row| {
             let (given, (delivers, classes)) = (self.world.room.of(row.id), self.world.room.can(row.id));
-            NodeNow { row, state: self.world.says.state(row.id), delivers, classes, free: given.memory, volumes: given.volumes }
+            NodeNow { row, state: self.world.says.state(row.id), delivers, classes, apart: self.world.room.apart(row.id), free: given.memory, volumes: given.volumes }
         })
+    }
+
+    /// What a node is charged for the object's instance, by its placement or, while it stops, by the
+    /// one it had.
+    pub fn charged(&self, node: Id) -> i64 {
+        self.its("placement").chain(self.its("instance")).map(|r| self.world.room.charged(r.id, node)).sum()
     }
 
     /// What an instance's node says of it. None: that node is not heard.

@@ -19,8 +19,8 @@
 #      when it is here. No registry is named for an image of another host;
 #   4. who has shown the right starts with the registry away. A new password restarts nothing and is
 #      not told to the registry before the next start;
-#   5. a second node is sent the values and the login that its own workloads read, and no other, and
-#      they are taken back with the workload.
+#   5. a second node is sent nothing while the work is on the first, and then the values and the login
+#      that its own workloads read, and no other, and they are taken back with the workload.
 #
 # Ends VALUES PASS or VALUES FAIL.
 set -euo pipefail

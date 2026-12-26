@@ -3,11 +3,11 @@
 //! Kept as rows change, so that no question reads every placement. Admission judges room again in
 //! its turn (D0101): a figure here that lags costs a second question, and never what a node has not.
 
-use crate::Look;
+use crate::{Look, parse_id};
 use ng_decide::instances::{free, group_free};
 use ng_model::{Id, Row, State};
 use ng_nodeproto::v1::Delivers;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What a node said of itself.
 pub(crate) struct Facts {
@@ -26,7 +26,7 @@ pub(crate) enum Moved {
     Node(Id, Option<i64>),
     /// By the row's identity, with the node's: a row that ended does not say whose it was.
     Facts(Id, Option<(Id, Facts)>),
-    /// What a placement or a volume takes of its node, by the row's identity.
+    /// What a placement, an instance or a volume takes of its node, by the row's identity.
     Taken(Id, Option<Taken>),
     /// The size a volume declares. One that is deleted takes what it did until its node has none of it.
     Size(Id, i64),
@@ -59,7 +59,7 @@ impl Given {
 }
 
 /// The kinds the figures are made from.
-const KINDS: [&str; 4] = ["node", "node_facts", "placement", "volume_node"];
+const KINDS: [&str; 5] = ["node", "node_facts", "placement", "instance", "volume_node"];
 
 /// Whether a changed field is in the figures, and so ends the waits for room and no other.
 pub(crate) fn counts(kind: &str, field: &str) -> bool {
@@ -99,6 +99,12 @@ impl Moved {
                 let aside = matches!(r.text("state"), "aside" | "removing").then(|| (r.text("state") == "aside", r.int("due_ms")));
                 Moved::Taken(r.id, on.map(|node| Taken { node, memory: 0, volume, aside }))
             }
+            // One that is being stopped takes what its placement did, which has ended.
+            "instance" => {
+                let placement = parse_id(r.text("placement")).filter(|_| r.text("state") == "stopped");
+                let memory = placement.map(|id| look.object(id)).transpose()?.flatten().map_or(0, |p| p.int("charge"));
+                Moved::Taken(r.id, on.map(|node| Taken { node, memory, volume: None, aside: None }))
+            }
             _ => Moved::Taken(r.id, on.map(|node| Taken { node, memory: r.int("charge"), volume: None, aside: None })),
         }))
     }
@@ -113,8 +119,16 @@ pub(crate) struct Room {
     /// The node of each row of facts.
     whose: BTreeMap<Id, Id>,
     taken: BTreeMap<Id, Taken>,
-    /// The sums of what is taken, of memory and for volumes, by node.
-    sums: BTreeMap<Id, (i64, i64)>,
+    /// By node.
+    sums: BTreeMap<Id, Sum>,
+}
+
+/// What the rows on a node take of it together.
+#[derive(Clone, Copy, Default)]
+struct Sum {
+    rows: i64,
+    memory: i64,
+    volumes: i64,
 }
 
 impl Room {
@@ -132,9 +146,20 @@ impl Room {
     /// so is one that was removed.
     pub fn of(&self, node: Id) -> Given {
         let (Some(tenths), Some(f)) = (self.nodes.get(&node), self.facts.get(&node)) else { return Given::default() };
-        let (memory, volumes) = self.sums.get(&node).copied().unwrap_or_default();
-        let volumes = f.group.map_or(0, |(used, free)| group_free(used, free, volumes));
-        Given { memory: free(f.offered, f.kept, *tenths, memory), volumes }
+        let sum = self.sums.get(&node).copied().unwrap_or_default();
+        let volumes = f.group.map_or(0, |(used, free)| group_free(used, free, sum.volumes));
+        Given { memory: free(f.offered, f.kept, *tenths, sum.memory), volumes }
+    }
+
+    /// What of a node's memory a row takes.
+    pub fn charged(&self, row: Id, node: Id) -> i64 {
+        self.taken.get(&row).filter(|t| t.node == node).map_or(0, |t| t.memory)
+    }
+
+    /// Whether an instance or a volume is on another node that is there, and none is on this one.
+    pub fn apart(&self, node: Id) -> bool {
+        let has = |sum: &Sum| sum.rows > 0;
+        !self.sums.get(&node).is_some_and(has) && self.sums.iter().any(|(id, sum)| has(sum) && self.has(*id))
     }
 
     /// What a node delivers, and the isolation classes that it runs.
@@ -154,14 +179,17 @@ impl Room {
     }
 
     fn sum(&mut self, of: &Taken, sign: i64) {
-        let sums = self.sums.entry(of.node).or_default();
-        sums.0 += sign * of.memory;
-        sums.1 += sign * of.volume.map_or(0, |(_, bytes)| bytes);
+        let sum = self.sums.entry(of.node).or_default();
+        sum.rows += sign;
+        sum.memory += sign * of.memory;
+        sum.volumes += sign * of.volume.map_or(0, |(_, bytes)| bytes);
     }
 
     /// Applies what changed as one. Gives what each node it is about could be given, and can: None
-    /// for one that was not there.
+    /// for one that was not there, or was apart from the work and is no more.
     pub fn apply(&mut self, moved: Vec<Moved>) -> Vec<(Option<Given>, Given)> {
+        let apart = |room: &Room| room.nodes.keys().copied().filter(|node| room.apart(*node)).collect::<BTreeSet<Id>>();
+        let were = apart(self);
         let mut before: BTreeMap<Id, Option<Given>> = BTreeMap::new();
         let mut touch = |room: &Room, node: Id| {
             before.entry(node).or_insert_with(|| (room.has(node) && room.facts.contains_key(&node)).then(|| room.of(node)));
@@ -209,6 +237,7 @@ impl Room {
                 }
             }
         }
+        before.extend(were.difference(&apart(self)).map(|node| (*node, None)));
         before.into_iter().map(|(node, was)| (was, self.of(node))).collect()
     }
 }

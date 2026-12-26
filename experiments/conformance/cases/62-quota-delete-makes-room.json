@@ -1,6 +1,6 @@
 {
   "case": "quota-delete-makes-room",
-  "invariant": "A deleted workload stops counting against its tenant's memory quota in its delete's entry: at the limit a new workload is refused (Q0201), and after one is deleted the same workload is admitted.",
+  "invariant": "A deleted workload of which nothing runs stops counting against its tenant's memory quota in its delete's entry: at the limit a new workload is refused (Q0201), and after one is deleted the same workload is admitted.",
   "tags": ["quota"],
   "tenants": ["a"],
   "setup": [

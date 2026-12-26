@@ -30,10 +30,15 @@ const SANDBOX: i64 = 64 << 20;
 const BESIDE: i64 = 8 << 20;
 /// What a node keeps for its system at least, whatever it says it offers.
 const NODE_KEEPS: i64 = 512 << 20;
+/// What no node delivers yet. Without it what runs on one node reaches nothing on another, so all
+/// work is on one ([`Node::apart`]).
+pub const PATH: &str = "a path between nodes";
 
 /// What a placement gives an instance beside its declared memory, and what its node is charged. They
 /// are worked out here alone, when it is placed, and kept in the placement: a release with other
-/// figures changes no placement there is.
+/// figures changes no placement there is. A release with lower ones has [`Act::Settle`] go by the
+/// placement's own `limit`, which its charge is never below, and changes the quota's copy of what is
+/// charged beside the declared memory (`ng-admission`) with them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sizes {
     /// The most that its sandbox may take, with all that runs in it.
@@ -94,6 +99,8 @@ pub struct Instance {
     pub due_ms: i64,
     /// The current generation's facts. None: it has been taken off its node.
     pub placement: Option<Vec<(String, Fact)>>,
+    /// The memory that generation declared.
+    pub memory: i64,
     /// Whether that generation is a job, which is done when it ends with 0.
     pub job: bool,
 }
@@ -120,9 +127,11 @@ pub struct Node {
     pub runs_class: bool,
     /// What the workload asks for that the node does not deliver.
     pub lacks: Vec<String>,
+    /// An instance or a volume is on another node, and none is on this one ([`PATH`]).
+    pub apart: bool,
     /// The memory it may still be given ([`free`]).
     pub free: i64,
-    /// What of that memory this workload's placement there is charged.
+    /// What of that memory is charged for this workload's instance there.
     pub charged: i64,
     /// The room its volume group may still be given.
     pub volumes: i64,
@@ -130,11 +139,11 @@ pub struct Node {
 
 impl Node {
     /// Whether the workload could run there if the node had the memory.
-    fn suits(&self) -> bool {
+    fn delivers(&self) -> bool {
         self.runs_class && self.lacks.is_empty()
     }
 
-    /// Whether it has this much, once this workload's placement there has ended.
+    /// Whether it has this much, with what is charged for this workload's instance there.
     fn has(&self, need: Need) -> bool {
         self.free.saturating_add(self.charged) >= need.memory && (need.volumes == 0 || self.volumes >= need.volumes)
     }
@@ -170,8 +179,17 @@ impl View {
 
     /// The nodes that could be given its first generation if they are heard, or once they are.
     pub fn fits(&self) -> impl Iterator<Item = &Node> {
+        self.could().filter(|n| !n.apart)
+    }
+
+    /// Whether a node could be given it, were there a [`PATH`].
+    pub fn is_apart(&self) -> bool {
+        self.could().any(|n| n.apart)
+    }
+
+    fn could(&self) -> impl Iterator<Item = &Node> {
         let (need, homes) = (self.need(), self.homes());
-        self.nodes.iter().filter(move |n| n.suits() && n.has(need) && homes.iter().all(|home| home.id == n.id))
+        self.nodes.iter().filter(move |n| n.delivers() && n.has(need) && homes.iter().all(|home| home.id == n.id))
     }
 }
 
@@ -193,6 +211,8 @@ pub struct Seen {
     pub current: bool,
     /// It has an execution of the instance, of any generation, in any phase.
     pub here: bool,
+    /// It has one of another generation than the current, in any phase.
+    pub older: bool,
     /// Since when, on the running clock, every port of the current generation answers.
     pub ready_since: Option<i64>,
     /// How the current generation ended last, when the store does not have it yet.
@@ -237,8 +257,12 @@ pub enum Act {
     Again { node: [u8; 16], reason: Reason },
     /// It is on no node: its own was removed, and no other can take it.
     Leave,
-    /// The next generation on the same node, in place of the current one.
-    Next { reason: Reason, failures: i64 },
+    /// The next generation on the same node, in place of the current one. The node is charged this
+    /// for it: what it needs, and no less than what is charged for the instance by now, since what ran
+    /// before may run until the next one has started.
+    Next { reason: Reason, failures: i64, charge: i64 },
+    /// Nothing of another generation is left on its node, which is charged for the current one alone.
+    Settle { charge: i64 },
     /// The end, and when the next generation is due.
     Backoff { failures: i64, wait_ms: i64, due_ms: i64 },
     /// Its node runs the generation again by itself: how it ended is stored, and nothing starts.
@@ -285,6 +309,20 @@ pub fn free(offered: i64, kept: i64, allowed_tenths: i64, charged: i64) -> i64 {
 }
 
 pub fn decide(v: &View, running: i64, times: &Times) -> Answer {
+    let answer = step(v, running, times);
+    // What its node has of another generation is known once it has applied the set.
+    let settles = |i: &Instance, n: &Node| i.placement.is_some() && n.id == i.node.id && n.charged > sizes(i.memory).charge && matches!(&n.state, NodeState::Heard(Some(seen)) if !seen.current);
+    if !v.instance.as_ref().is_some_and(|i| v.nodes.iter().any(|n| settles(i, n))) {
+        return answer;
+    }
+    match answer {
+        Answer::Nothing(why) => Answer::Wait(vec![Until::Applied], why),
+        Answer::Wait(until, why) => Answer::Wait(until.into_iter().chain([Until::Applied]).collect(), why),
+        Answer::Do(..) => answer,
+    }
+}
+
+fn step(v: &View, running: i64, times: &Times) -> Answer {
     let need = v.need();
     let Some(i) = &v.instance else { return first(v, need) };
     let g = i.generation;
@@ -326,7 +364,7 @@ pub fn decide(v: &View, running: i64, times: &Times) -> Answer {
     }
 
     let next = |reason, failures, why: &str| {
-        if !node.suits() {
+        if !node.delivers() {
             let lacks = if node.runs_class { node.lacks.join(", ") } else { "its class".into() };
             return Answer::Wait(vec![its_node()], format!("{}: {why}, and {} does not deliver {lacks}", v.name, i.node.name));
         }
@@ -334,13 +372,18 @@ pub fn decide(v: &View, running: i64, times: &Times) -> Answer {
             let room = Until::Room(Need { memory: need.memory.saturating_sub(node.charged), ..need });
             return Answer::Wait(vec![room, its_node()], format!("{}: {why}, and {} has no room for generation {}", v.name, i.node.name, g + 1));
         }
-        Answer::Do(Act::Next { reason, failures }, format!("{}: {why}: generation {} on {}", v.name, g + 1, i.node.name))
+        let charge = need.memory.max(node.charged);
+        Answer::Do(Act::Next { reason, failures, charge }, format!("{}: {why}: generation {} on {}", v.name, g + 1, i.node.name))
     };
     match i.phase {
         Phase::Held if v.held => return Answer::Nothing(format!("{} is held, and nothing of it runs", v.name)),
         // One that waits has a node that was removed, and does not come to this.
         Phase::Held | Phase::Stopped | Phase::Waiting => return next(Reason::Lifted, 0, "it may run again"),
         Phase::Placed | Phase::Backoff | Phase::Done => {}
+    }
+    let charge = sizes(i.memory).charge;
+    if node.charged > charge && seen.current && !seen.older {
+        return Answer::Do(Act::Settle { charge }, format!("{}: only generation {g} is left on {}, which is charged for that alone", v.name, i.node.name));
     }
     if !v.held && !i.placement.as_ref().is_some_and(|p| runs(p, &v.facts)) {
         return next(Reason::Revision, 0, "its revision needs a new generation");
@@ -451,7 +494,8 @@ fn place(v: &View, need: Need) -> Place<'_> {
     }
     let nodes = v.nodes.iter().filter(|n| homes.iter().all(|home| home.id == n.id)).map(|n| Until::Node(n.id));
     let on = homes.first().map(|home| format!(" to be {}, where its volumes are, and", home.name)).unwrap_or_default();
-    let why = format!("{} waits for a node{on} that is heard, runs its class, delivers what it asks for and has room for it", v.name);
+    let apart = if v.is_apart() { format!("; a node with no work could take it, were there {PATH}") } else { String::new() };
+    let why = format!("{} waits for a node{on} that is heard, runs its class, delivers what it asks for and has room for it{apart}", v.name);
     Place::Later([Until::Room(need)].into_iter().chain(nodes).collect(), why)
 }
 

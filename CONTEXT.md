@@ -406,7 +406,7 @@ The most memory that an instance's sandbox may take on its node, with all that r
 _Avoid_: Memory limit for the declared memory, request, reservation
 
 **Charge**:
-The memory that a placement takes of what its node may be given: the instance's limit, and a part for its supervisor and its secrets. It is kept in the placement, and admission adds up a node's charges. A tenant's quota counts declared memory instead. Log bytes are charged to a tenant too, which is its usage.
+The memory that a placement takes of what its node may be given: the instance's limit, and a part for its supervisor and its secrets. It is no less than that of the placement before while an execution of that may run, and stands for an instance that is being stopped until its node has nothing of it. It is kept in the placement, and admission adds up a node's charges. A tenant's quota counts declared memory instead, and for what may still run what that declared. Log bytes are charged to a tenant too, which is its usage.
 _Avoid_: Request, footprint
 
 **Placement generation**:

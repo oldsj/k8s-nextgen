@@ -10,6 +10,7 @@ mod golden;
 mod names;
 mod people;
 mod rig;
+mod room;
 mod sealed;
 mod told;
 

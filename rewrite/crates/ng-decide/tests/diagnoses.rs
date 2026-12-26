@@ -1,7 +1,7 @@
 //! One diagnosis is open at a time. Each row is one cause and the one code it comes to.
 
 use ng_decide::diagnoses::*;
-use ng_decide::instances::On;
+use ng_decide::instances::{Need, On};
 use ng_decide::times::Times;
 use std::collections::BTreeMap;
 
@@ -32,7 +32,7 @@ fn view(seen: Seen, open: Option<&str>) -> View {
         ready_within_ms: 10_000,
         ports: vec![80, 81],
         held: None,
-        open: open.map(|code| Open { code: code.into(), rev: "1.2".into(), removed: false }),
+        open: open.map(|code| Open { code: code.into(), rev: "1.2".into(), removed: false, lacks: None }),
         full: 0,
         at: At::Placed(Placed { node: on(1, "one"), link: Link::Heard, phase: Phase::Placed, current: true, end: None, seen, mounts: false }),
         calls: Vec::new(),
@@ -57,7 +57,7 @@ fn nowhere(n: Nowhere, open: Option<&str>) -> View {
 }
 
 fn need() -> Nowhere {
-    Nowhere { memory: 9, need: 11, volumes: 0, lacks: Vec::new(), pinned: None, fits: Vec::new() }
+    Nowhere { memory: 9, need: 11, volumes: 0, lacks: Vec::new(), pinned: None, fits: Vec::new(), nodes: vec![[7; 16]] }
 }
 
 fn asked(v: &View, running: i64) -> Answer {
@@ -161,6 +161,10 @@ fn a_silent_node_is_said_after_its_grace() {
 fn a_workload_on_no_node_says_what_it_needs() {
     let v = nowhere(Nowhere { volumes: 5, lacks: vec!["volumes".into()], ..need() }, None);
     assert_eq!(opens(&v, 0), ("R0120", facts(&[("need", "11"), ("memory", "9"), ("volumes", "5"), ("lacks", r#"["volumes"]"#)])));
+    // One that is open says what the nodes deliver by now.
+    let open = |lacks: &str| View { open: Some(Open { code: "R0120".into(), rev: "1.2".into(), removed: false, lacks: Some(lacks.into()) }), ..v.clone() };
+    assert_eq!(waits(&open(r#"["volumes"]"#), 0), [Until::Room(Need { memory: 11, volumes: 5 }), Until::Node([7; 16])]);
+    assert_eq!(opens(&open(r#"["files"]"#), 0).0, "R0120");
     let quiet_node = Link::Quiet { since: 0, wall: 0 };
     let soon = nowhere(Nowhere { fits: vec![(on(1, "one"), quiet_node)], ..need() }, None);
     assert_eq!(waits(&soon, 1), [Until::Time(30_000), Until::Node([1; 16])]);
@@ -171,10 +175,10 @@ fn a_workload_on_no_node_says_what_it_needs() {
     // One that is open from when the node was silent says once that it was removed.
     let mut gone = pinned(Link::Gone, None);
     for open in [None, Some(false)] {
-        gone.open = open.map(|removed| Open { code: "R0111".into(), rev: "1.2".into(), removed });
+        gone.open = open.map(|removed| Open { code: "R0111".into(), rev: "1.2".into(), removed, lacks: None });
         assert_eq!(opens(&gone, 0), ("R0111", facts(&[("volume", "data"), ("node", "one"), ("removed", "one")])));
     }
-    gone.open = Some(Open { code: "R0111".into(), rev: "1.2".into(), removed: true });
+    gone.open = Some(Open { code: "R0111".into(), rev: "1.2".into(), removed: true, lacks: None });
     quiet(&gone, 0);
     assert_eq!(waits(&pinned(quiet_node, None), 0), [Until::Time(30_000), Until::Node([1; 16])]);
     assert_eq!(opens(&pinned(Link::Heard, None), 0).0, "R0120");
@@ -187,7 +191,7 @@ fn a_workload_on_no_node_says_what_it_needs() {
 fn a_hold_stands_over_everything_else() {
     let held = |open| View { held: Some((7, "ann".into())), full: 10 * MIN, ..View { open, ..backoff(ended(false)) } };
     assert_eq!(opens(&held(None), 0), ("R0113", facts(&[("since", "7"), ("by", "ann")])));
-    quiet(&held(Some(Open { code: "R0113".into(), rev: "1.1".into(), removed: false })), 0);
+    quiet(&held(Some(Open { code: "R0113".into(), rev: "1.1".into(), removed: false, lacks: None })), 0);
     let lifted = View { full: 10 * MIN, ..view(Seen::Nothing, Some("R0113")) };
     assert_eq!(ends(&lifted, 0), "lifted");
 }
@@ -212,10 +216,10 @@ fn a_call_that_was_removed_explains_a_failure() {
 #[test]
 fn it_ends_when_ready_or_when_something_else_is_wrong() {
     assert_eq!(ends(&view(running(Some(0)), Some("R0102")), 0), "ready");
-    assert_eq!(opens(&View { open: Some(Open { code: "R0102".into(), rev: "1.2".into(), removed: false }), ..view(running(None), None) }, MIN).0, "R0105");
+    assert_eq!(opens(&View { open: Some(Open { code: "R0102".into(), rev: "1.2".into(), removed: false, lacks: None }), ..view(running(None), None) }, MIN).0, "R0105");
     // Between two tries it is not known to be well.
     quiet(&view(Seen::Nothing, Some("R0102")), 0);
-    quiet(&View { open: Some(Open { code: "R0102".into(), rev: "1.2".into(), removed: false }), ..backoff(ended(false)) }, 0);
+    quiet(&View { open: Some(Open { code: "R0102".into(), rev: "1.2".into(), removed: false, lacks: None }), ..backoff(ended(false)) }, 0);
     assert_eq!(ends(&View { rev: "1.3".into(), ..view(Seen::Nothing, Some("R0102")) }, 0), "replaced");
     assert!(matches!(asked(&View { live: false, ..view(Seen::Nothing, Some("R0102")) }, 0), Answer::Forget(_)));
 }
@@ -226,7 +230,7 @@ fn what_comes_and_goes_is_written_no_more_than_its_bucket_lets_it() {
     let (mut full, mut open, mut written, mut now) = (0, None, Vec::new(), 0);
     while now < 20 * MIN {
         let well = now % 2_000 == 0;
-        let v = View { full, open: open.map(|code: &str| Open { code: code.into(), rev: "1.2".into(), removed: false }), ..if well { view(running(Some(0)), None) } else { backoff(ended(true)) } };
+        let v = View { full, open: open.map(|code: &str| Open { code: code.into(), rev: "1.2".into(), removed: false, lacks: None }), ..if well { view(running(Some(0)), None) } else { backoff(ended(true)) } };
         match asked(&v, now) {
             Answer::Open { code, full: f, .. } => (open, full) = (Some(code), f),
             Answer::End { full: f, .. } => (open, full) = (None, f),

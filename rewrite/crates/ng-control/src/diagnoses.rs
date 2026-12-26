@@ -4,7 +4,7 @@
 //! The words that facts are made of are here, each a closed list: what a node reports comes to one
 //! of them, with its figures. What a tool said of the workload is in a fact of its own.
 
-use crate::instances::{current, phase};
+use crate::instances::{current, phase, room};
 use crate::{Answer, Clock, Controller, Decision, DecisionRow, NodeState, Now, Seen, Until, View, fit, id_text};
 use ng_admission::rev_text;
 use ng_decide::copies::runs;
@@ -203,8 +203,9 @@ fn at(v: &View<'_>, now: Now) -> At {
             memory: of.memory,
             need: need.memory,
             volumes: need.volumes,
-            lacks: lacks.chain(class.filter(|_| !of.nodes.is_empty())).collect(),
+            lacks: lacks.chain(class.filter(|_| !of.nodes.is_empty())).chain(of.is_apart().then(|| instances::PATH.to_owned())).collect(),
             pinned: away,
+            nodes: of.nodes.iter().map(|n| n.id).collect(),
             fits: of.fits().map(|n| On { id: n.id, name: n.name.clone() }).map(|on| { let is = link(v, &on, now); (on, is) }).collect(),
         });
     };
@@ -336,7 +337,7 @@ impl Controller for Diagnoses {
             ready_within_ms: w.int("ready_within"),
             ports: w.value("ports").as_array().into_iter().flatten().filter_map(|p| p["port"].as_i64()).collect(),
             held: held(v),
-            open: open.map(|d| Open { code: d.text("code").to_owned(), rev: d.text("target_rev").to_owned(), removed: !d.value("facts")["removed"].is_null() }),
+            open: open.map(|d| Open { code: d.text("code").to_owned(), rev: d.text("target_rev").to_owned(), removed: !d.value("facts")["removed"].is_null(), lacks: d.value("facts")["lacks"].as_str().map(str::to_owned) }),
             full,
             at: at(v, now),
             calls: callees(v),
@@ -397,6 +398,7 @@ fn waits(until: Vec<Ends>, other: Option<Id>, why: String) -> Answer {
         Some(match end {
             Ends::Time(at) => Until::Time { at, clock: Clock::Running },
             Ends::Node(id) => Until::Node(Id(id)),
+            Ends::Room(need) => room(need),
         })
     };
     let until: Vec<Until> = until.into_iter().filter_map(known).chain(other.map(Until::Row)).collect();

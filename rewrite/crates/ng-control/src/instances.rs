@@ -3,7 +3,7 @@
 
 use crate::{Answer, Clock, Controller, Decision, DecisionRow, NodeNow, NodeState, Now, Said, Seen, Until, View, VolumeNow, address, fit, id_text};
 use ng_decide::copies::IDENTITIES;
-use ng_decide::instances::{self, Act, Answer as Decided, Exit, Instance, Phase, Reason, Seen as Told, Until as Ends, counts};
+use ng_decide::instances::{self, Act, Answer as Decided, Exit, Instance, Need, Phase, Reason, Seen as Told, Until as Ends, counts};
 use ng_decide::volumes::{self, Act as Kept, Answer as Settled, Said as Tells, State as Holds, Until as Comes};
 use ng_model::{Id, Read};
 use ng_nodeproto::bounded::UpTo;
@@ -66,6 +66,7 @@ fn told(said: &Said, instance: &Seen) -> Told {
     Told {
         current: said.current,
         here: !said.executions.is_empty(),
+        older: said.executions.iter().any(|e| i64::try_from(e.generation) != Ok(instance.int("generation"))),
         ready_since: ready_since(said, instance),
         end: new.last().map(|e| match e.exit {
             Ended::Code(c) => Exit::Code(c),
@@ -103,6 +104,7 @@ fn view(v: &View<'_>) -> instances::View {
             failures: i.int("failures"),
             due_ms: i.int("due_ms"),
             placement: placement.map(|p| fit::placed(v, p)),
+            memory: placement.map_or(0, |p| p.int("memory")),
             job: placement.is_some_and(|p| p.text("lifecycle") == "job"),
         }),
     }
@@ -115,8 +117,12 @@ fn until(v: &View<'_>, end: Ends) -> Option<Until> {
         Ends::Time(at) => Until::Time { at, clock: Clock::Running },
         Ends::Node(id) => Until::Node(Id(id)),
         Ends::Applied => Until::Applied { node: v.node_of(instance()?)?, at: instance()?.index },
-        Ends::Room(need) => Until::Room { memory: u64::try_from(need.memory).unwrap_or(0), volumes: u64::try_from(need.volumes).unwrap_or(0) },
+        Ends::Room(need) => room(need),
     })
+}
+
+pub(crate) fn room(need: Need) -> Until {
+    Until::Room { memory: u64::try_from(need.memory).unwrap_or(0), volumes: u64::try_from(need.volumes).unwrap_or(0) }
 }
 
 fn map(j: Json) -> Map<String, Json> {
@@ -204,7 +210,7 @@ fn placed_on<'a>(v: &'a View<'_>, act: &Act) -> Option<NodeNow<'a>> {
     let id = match act {
         Act::Place { node } | Act::Again { node, .. } => Id(*node),
         Act::Next { .. } => v.node_of(v.its("instance").next()?)?,
-        Act::Leave | Act::Backoff { .. } | Act::Runs { .. } | Act::Done | Act::Reset | Act::Withdraw | Act::Hold | Act::Remove => return None,
+        Act::Settle { .. } | Act::Leave | Act::Backoff { .. } | Act::Runs { .. } | Act::Done | Act::Reset | Act::Withdraw | Act::Hold | Act::Remove => return None,
     };
     v.nodes().find(|n| n.row.id == id)
 }
@@ -213,7 +219,10 @@ fn placed_on<'a>(v: &'a View<'_>, act: &Act) -> Option<NodeNow<'a>> {
 fn rows(v: &View<'_>, act: Act, on: Option<&Seen>) -> Vec<DecisionRow> {
     let w = v.object();
     let (first, second) = (v.fresh(0), v.fresh(1));
-    let sizes = instances::sizes(w.int("memory"));
+    let mut sizes = instances::sizes(w.int("memory"));
+    if let Act::Next { charge, .. } = act {
+        sizes.charge = charge;
+    }
     let place = |id: Id, instance: (Id, &str), node: &str, generation: i64, reason: &str, backoff_ms: i64| DecisionRow::Insert {
         id,
         kind: "placement".to_owned(),
@@ -265,7 +274,8 @@ fn rows(v: &View<'_>, act: Act, on: Option<&Seen>) -> Vec<DecisionRow> {
     };
     match act {
         Act::Place { .. } => Vec::new(),
-        Act::Next { reason, failures } => next(reason, json!({"failures": failures})),
+        Act::Next { reason, failures, charge: _ } => next(reason, json!({"failures": failures})),
+        Act::Settle { charge } => v.its("placement").map(|p| DecisionRow::Update { id: p.id, prev: p.rev, fields: map(json!({"charge": charge})) }).collect(),
         // It keeps its row, and so its identity and its address. That it was lost is no failure, and
         // those it had are not forgotten.
         Act::Again { node: _, reason } => next(reason, json!({"node": on.map(|n| &n.name)})),

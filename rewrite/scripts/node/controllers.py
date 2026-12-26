@@ -17,7 +17,8 @@ and a node is silent after 0.3 s. The minute between changed facts stays one.
    7. a volume keeps its workload on its node; a deleted one is set aside with an end, one made under
       its name starts empty, and nothing is decided from a node that says nothing of one;
    8. ngd killed after each decision comes to the same rows as without;
-   9. what a node says of itself is written once a minute, the newest, and is what a workload waits for;
+   9. what a node says of itself is written once a minute, the newest, and wakes what waits for it. No
+      workload goes to a second node while others are on the first, and it is told so;
   10. at rest for a minute nothing is asked and nothing is written;
   11. no text, fact or evidence tells a tenant of another tenant, or of a node it is not on;
   12. no decided outcome was written again, and an audit finds nothing that was missed;
@@ -613,7 +614,7 @@ STEP = 9 * GIB
 class Facts(threading.Thread):
     """Node facts that change every second until 20 s after the store has some of them, and when it
     has them: a minute after the node's hello, and a minute after that. The second time the node
-    delivers something more, which a workload waits for."""
+    delivers something more, which a workload lacks."""
 
     def __init__(self, ngd, machine):
         super().__init__(daemon=True)
@@ -647,9 +648,9 @@ class Facts(threading.Thread):
         check("the newest is written", not self.is_alive() and self.seen[-1][1] == self.sent, (self.seen, self.sent))
         apart = [b[0] - a[0] for a, b in zip(self.seen[1:], self.seen[2:])]
         check("once a minute at most", len(self.seen) >= 3 and all(gap > 57 for gap in apart), self.seen)
-        waits.ends("zephyr-reaches", "R0120", "lifted", "ready")
-        check("it is placed there", waits.instance("zephyr-reaches")["node"] == self.machine.name, waits.instance("zephyr-reaches"))
-        print(f"9. {self.sent} changes of a node's facts were written {len(self.seen) - 1} times, a minute apart, the newest last, and what waited for them was placed")
+        soon("what waits is told what it lacks now", lambda: waits.said("zephyr-reaches", "R0120")["facts"]["lacks"] == '["a path between nodes"]')
+        check("it is placed nowhere", waits.instance("zephyr-reaches") is None, waits.instance("zephyr-reaches"))
+        print(f"9. {self.sent} changes of a node's facts were written {len(self.seen) - 1} times, a minute apart, the newest last, and woke what waited for them")
 
 
 def tenants(ngd):
@@ -690,13 +691,13 @@ def run():
     ngd = Ngd("--shorter-times", "100")
     delivers = ("delivers", "Calls,Volumes")
     nodes = {n: Machine(ngd, n, memory, "group", str(group), *delivers) for n, memory, group in (("quartz", 7, 21), ("basalt", 11, 23), ("granite", 13, 27))}
-    # One that nothing is placed on but what waits for it: it has room for the least.
+    # One that nothing is placed on, though it has room for the least and comes to deliver what one asks for.
     facts = Facts(ngd, Machine(ngd, "pumice", 1, "delivers", "Calls"))
     ngd.apply(*[{"op": "put", "kind": "tenant", "name": t.split("/")[1], "fields": {"memory": "200Gi"}} for t in (A, B)])
     a, b = Tenant(ngd, A), Tenant(ngd, B)
 
-    # The other tenant has a page that runs, one that no node takes, through all that follows, and one
-    # that waits for what a node comes to deliver.
+    # The other tenant has a page that runs, and through all that follows two that no node takes: one is
+    # too large, and what the other asks for only a node without work comes to deliver.
     b.put("zephyr-page", {})
     b.put("zephyr-wide", {}, memory="20Gi")
     b.opens("zephyr-wide", "R0120", need=20 * GIB + CHARGE, memory=20 * GIB)

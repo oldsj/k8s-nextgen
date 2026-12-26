@@ -130,7 +130,7 @@ A kind has limits of its own ([ADR 0001](0001-kinds-are-objects.md)). A walk of 
 
 Costs: room given and not used is not there for others, and a changeset that deletes a tenant and makes another needs room for both. Without a quota, any tenant's admin can use up the store's room, and can find how much is left.
 
-**A memory quota** is counted by the same rule, over the declared memory of live workloads: Q0201 for workloads past it, Q0202 for a child's quota that takes it past.
+**A memory quota** is counted by the same rule, over the declared memory of live workloads: Q0201 for workloads past it, Q0202 for a child's quota that takes it past. What may still run counts as well ([ADR 0014](0014-node-modes-trust-tiers-and-lifecycles.md)): a workload that was made smaller counts what it declared before, and a deleted one what it declared, until its node reports that nothing of that is left. A refusal says how many bytes are of this sort. Costs: in a tenant with no room to spare, a changeset that deletes one workload and makes another, or lowers one and raises another, is refused until the first has ended on its node.
 
 **A file quota.** A file content is never shared, found or counted across a tenant's line: another tenant that declares the same bytes is told new, is charged for them and holds its own copy. A tenant's `files` quota bounds the bytes of the contents it holds; a changeset that would pass it is refused at plan (Q0203). The same figure bounds the sealed values of its secrets, counted apart. The writer rule (P0401) does not apply to a content: only the turn writes one, from a workload's declaration, and what protects a content in use is the workload's reference to it ([design.md](../design.md#workload-unit)).
 

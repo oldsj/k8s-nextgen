@@ -364,6 +364,17 @@ mod tests {
             panic!("{workload} is not placed");
         }
 
+        /// Has the instance of a workload run on another node, which no controller does while there is
+        /// no path between nodes.
+        async fn moved(&self, workload: &str, node: &str) -> Seen {
+            let i = self.instance(workload).await;
+            let of = i.target.expect("a workload");
+            let p = self.control.read(|look| look.referring(of, "placement", "workload")).await.expect("a read").pop().expect("a placement");
+            let there = |row: &Seen| DecisionRow::Update { id: row.id, prev: row.rev, fields: fields(json!({"node": node})) };
+            self.decide("instances", vec![there(&i), there(&p)], Vec::new()).await;
+            self.instance(workload).await
+        }
+
         async fn set(&self, node: Id) -> Set {
             self.control.read(|look| Set::read(areas(self.secrets.clone()).into(), look, node, self.control.wall())).await.expect("a set")
         }
@@ -375,9 +386,10 @@ mod tests {
     async fn a_bad_row_costs_one_item_and_a_change_reads_only_what_rests_on_it() {
         let r = Rig::new("set").await;
         let one = r.node("one", 2 << 30, json!(["calls"])).await;
-        let two = r.node("two", 8 << 30, json!([])).await;
         r.apply(json!([workload("good", json!({})), workload("bad", json!({})), workload("caller", json!({"calls": ["bad"]}))])).await;
-        let (good, bad, caller) = (r.instance("good").await, r.instance("bad").await, r.instance("caller").await);
+        let caller = r.instance("caller").await;
+        let two = r.node("two", 8 << 30, json!([])).await;
+        let (good, bad) = (r.moved("good", "two").await, r.moved("bad", "two").await);
         assert_eq!((good.text("node"), bad.text("node"), caller.text("node")), ("two", "two", "one"));
 
         let call = ItemId::Call { caller: caller.id, callee: bad.target.expect("a workload") };
@@ -462,7 +474,6 @@ mod tests {
     async fn a_value_goes_with_what_reads_it_and_a_login_to_its_own_host() {
         let r = Rig::new("values").await;
         let one = r.node("one", 2 << 30, json!(["secrets"])).await;
-        let two = r.node("two", 8 << 30, json!([])).await;
         r.secret("db", "Zmlyc3Q=", 1).await;
         r.secret("pull", "dG9rZW4=", 2).await;
         let registry = |name: &str, address: &str| json!({"op": "put", "kind": "registry", "name": name, "fields": {"address": address, "user": "ann", "password": "pull", "field": "password"}});
@@ -472,7 +483,8 @@ mod tests {
         };
         r.apply(json!([registry("a", "a.example/team"), registry("b", "b.example"), page("a.example/team/page:1", "a"), workload("other", json!({}))])).await;
         let i = r.instance("page").await;
-        assert_eq!((i.text("node"), r.instance("other").await.text("node")), ("one", "two"));
+        let two = r.node("two", 8 << 30, json!([])).await;
+        assert_eq!((i.text("node"), r.moved("other", "two").await.text("node")), ("one", "two"));
         let (db, pull) = (r.seen("secret", "db").await.id, r.seen("secret", "pull").await.id);
 
         let sent = |set: &mut Set| {

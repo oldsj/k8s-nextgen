@@ -31,7 +31,7 @@ fn old(name: &str) -> On {
 
 /// A node that is heard, and has nothing of the page.
 fn node(name: &str, free: i64) -> Node {
-    Node { id: id(name), name: name.into(), state: NodeState::Heard(None), runs_class: true, lacks: Vec::new(), free, charged: 0, volumes: 0 }
+    Node { id: id(name), name: name.into(), state: NodeState::Heard(None), runs_class: true, lacks: Vec::new(), apart: false, free, charged: 0, volumes: 0 }
 }
 
 fn room(memory: i64) -> Until {
@@ -43,7 +43,7 @@ fn waits_for(name: &str) -> Until {
 }
 
 fn seen() -> Seen {
-    Seen { current: true, here: true, ready_since: Some(0), end: None, ran_ms: 0, ends: 0, runs: true }
+    Seen { current: true, here: true, older: false, ready_since: Some(0), end: None, ran_ms: 0, ends: 0, runs: true }
 }
 
 /// A page that runs: generation 3 on node one, which is heard.
@@ -63,6 +63,7 @@ fn runs() -> View {
             failures: 0,
             due_ms: 0,
             placement: Some(facts("a")),
+            memory: GIB,
             job: false,
         }),
         // It is charged for the generation that runs.
@@ -211,17 +212,50 @@ fn a_first_placement_goes_where_there_is_room() {
     v.nodes[0].runs_class = true;
     v.nodes[0].lacks = vec!["volumes".into()];
     assert_eq!(wait(&v, 0).0, waits);
+    // The one that has the work, and one with more room.
+    v.nodes = vec![node("one", CHARGE), Node { apart: true, ..node("two", 9 * GIB) }];
+    assert_eq!(act(&v, 0), Act::Place { node: id("one") });
+    assert!(v.is_apart());
+    v.nodes[0].free = 0;
+    assert_eq!(wait(&v, 0).0, [room(CHARGE), waits_for("one"), waits_for("two")]);
 }
 
 #[test]
 fn a_new_revision_is_the_next_generation() {
     let v = change(|v, i, _| (v.facts, i.failures) = (facts("b"), 4));
-    assert_eq!(act(&v, 0), Act::Next { reason: Reason::Revision, failures: 0 });
+    assert_eq!(act(&v, 0), Act::Next { reason: Reason::Revision, failures: 0, charge: CHARGE });
     // The room it waits for is what is lacking beside the generation that ends.
     let full = change(|v, _, _| (v.facts, v.memory) = (facts("b"), 3 * GIB));
     assert_eq!(wait(&full, 0).0, [room(2 * GIB), waits_for("one")]);
     let lacks = change(|v, _, _| (v.facts, v.nodes[0].lacks) = (facts("b"), vec!["files".into()]));
     assert_eq!(wait(&lacks, 0).0, [waits_for("one")]);
+}
+
+/// What ran before a generation runs on until that has started, which it may never do. Its node is
+/// charged for it until the node says that nothing older is left.
+#[test]
+fn a_node_is_charged_for_what_may_still_run() {
+    let least = |v: &View| Act::Next { reason: Reason::Revision, failures: 0, charge: v.nodes[0].charged };
+    let smaller = change(|v, _, _| (v.facts, v.memory) = (facts("b"), 32 << 20));
+    assert_eq!(act(&smaller, 0), least(&smaller));
+    // Generation 3 is the smaller one now, and is charged what the one before it was.
+    let after = |f: fn(&mut View, &mut Instance, &mut Seen)| {
+        change(|v, i, s| {
+            (v.memory, i.memory) = (32 << 20, 32 << 20);
+            f(v, i, s);
+        })
+    };
+    let settled = Act::Settle { charge: 104 << 20 };
+    assert_eq!(act(&after(|_, _, _| ()), 0), settled);
+    assert_eq!(act(&after(|_, i, s| (i.phase, i.failures, i.due_ms, s.runs) = (Phase::Backoff, 1, 9, false)), 0), settled);
+    // Whatever keeps the next one waiting, this is given back.
+    assert_eq!(act(&after(|v, _, _| (v.facts, v.memory) = (facts("b"), 9 * GIB)), 0), settled);
+    quiet(&after(|_, _, s| s.older = true));
+    let again = after(|v, _, s| (v.facts, s.older) = (facts("c"), true));
+    assert_eq!(act(&again, 0), least(&again));
+    // What it has by the set it had before says nothing.
+    assert_eq!(wait(&after(|_, _, s| s.current = false), 0).0, [Until::Applied]);
+    assert_eq!(wait(&after(|_, i, s| (i.phase, i.due_ms, s.current, s.runs) = (Phase::Backoff, 9, false, false)), 0).0, [Until::Time(9), Until::Applied]);
 }
 
 #[test]
@@ -230,7 +264,7 @@ fn an_end_is_one_backoff_and_then_one_generation() {
     assert_eq!(act(&ended, 100), Act::Backoff { failures: 2, wait_ms: 10_000, due_ms: 10_100 });
     let waits = change(|_, i, s| (i.phase, i.failures, i.due_ms, s.runs) = (Phase::Backoff, 2, 10_100, false));
     assert_eq!(wait(&waits, 10_099).0, [Until::Time(10_100)]);
-    assert_eq!(act(&waits, 10_100), Act::Next { reason: Reason::Failure, failures: 2 });
+    assert_eq!(act(&waits, 10_100), Act::Next { reason: Reason::Failure, failures: 2, charge: CHARGE });
     let many = change(|_, i, s| (i.failures, ()) = (i64::MAX, ends(s, Exit::Signal(9))));
     assert_eq!(act(&many, 0), Act::Backoff { failures: i64::MAX, wait_ms: 300_000, due_ms: 300_000 });
 }
@@ -261,7 +295,7 @@ fn an_end_is_stored_whatever_else_is_asked_of_the_workload() {
     assert_eq!(act(&change(|v, _, s| (v.memory, v.facts, ()) = (9 * GIB, facts("b"), ends(s, Exit::Code(3)))), 0), stored);
     // A new revision does not wait for the failure of the one before it.
     let new = change(|v, i, s| (v.facts, i.phase, i.failures, i.due_ms, s.runs) = (facts("b"), Phase::Backoff, 1, 10_000, false));
-    assert_eq!(act(&new, 0), Act::Next { reason: Reason::Revision, failures: 0 });
+    assert_eq!(act(&new, 0), Act::Next { reason: Reason::Revision, failures: 0, charge: CHARGE });
 }
 
 /// As at a restart of the machine. One that is lost again and again waits as any failure does.
@@ -271,7 +305,7 @@ fn the_first_loss_in_a_row_waits_for_nothing() {
     assert_eq!(act(&lost(0), 5), Act::Backoff { failures: 1, wait_ms: 0, due_ms: 5 });
     assert_eq!(act(&lost(1), 5), Act::Backoff { failures: 2, wait_ms: 10_000, due_ms: 10_005 });
     let next = change(|_, i, s| (i.phase, i.failures, i.due_ms, s.runs) = (Phase::Backoff, 1, 5, false));
-    assert_eq!(act(&next, 5), Act::Next { reason: Reason::Failure, failures: 1 });
+    assert_eq!(act(&next, 5), Act::Next { reason: Reason::Failure, failures: 1, charge: CHARGE });
 }
 
 /// As at two planned restarts of the machine, one soon after the other. It neither counts nor makes
@@ -341,7 +375,7 @@ fn a_hold_stops_it_and_its_lift_starts_it_again() {
     assert_eq!(act(&stopped(true, Phase::Stopped, false), 0), Act::Hold);
     quiet(&stopped(true, Phase::Held, false));
     for phase in [Phase::Stopped, Phase::Held] {
-        assert_eq!(act(&stopped(false, phase, false), 0), Act::Next { reason: Reason::Lifted, failures: 0 });
+        assert_eq!(act(&stopped(false, phase, false), 0), Act::Next { reason: Reason::Lifted, failures: 0, charge: CHARGE });
     }
     // It has no room while it is held, and none is kept for it.
     let mut full = stopped(false, Phase::Held, false);

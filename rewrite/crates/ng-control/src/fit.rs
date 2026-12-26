@@ -77,9 +77,8 @@ pub(crate) fn volumes(v: &View<'_>, in_use: impl Fn(&Seen, Id) -> bool) -> Vec<V
 /// Every node of the cluster, for the view's workload. `told` is what a node that is heard says of
 /// its instance.
 pub(crate) fn nodes(v: &View<'_>, told: impl Fn(&NodeNow<'_>) -> Option<Told>) -> Vec<Node> {
-    let (w, placement) = (v.object(), v.its("placement").next());
+    let w = v.object();
     let asked = asks(w);
-    let charged = placement.and_then(|p| Some((v.node_of(p)?, p.int("charge"))));
     let node = |n: NodeNow<'_>| Node {
         id: n.row.id.0,
         name: n.row.name.clone(),
@@ -91,8 +90,9 @@ pub(crate) fn nodes(v: &View<'_>, told: impl Fn(&NodeNow<'_>) -> Option<Told>) -
         },
         runs_class: n.classes.iter().any(|c| c == w.text("isolation")),
         lacks: asked.iter().filter(|(_, d)| !n.delivers.contains(d)).map(|(what, _)| (*what).to_owned()).collect(),
+        apart: n.apart,
         free: n.free,
-        charged: charged.filter(|(on, _)| *on == n.row.id).map_or(0, |(_, charge)| charge),
+        charged: v.charged(n.row.id),
         volumes: n.volumes,
     };
     v.nodes().map(node).collect()

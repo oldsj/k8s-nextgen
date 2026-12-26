@@ -1,5 +1,7 @@
 //! Memory quotas (ADR 0022): a tenant's `memory` bounds the declared memory of the live workloads
-//! in it and below it, where a tenant below with its own quota counts as that quota. A changeset
+//! in it and below it, where a tenant below with its own quota counts as that quota. What a node is
+//! charged for still counts as well: a workload that was made smaller counts what may run of it, and
+//! so does one that is deleted, until its node has nothing older of it. A changeset
 //! is checked against the nearest tenant at or above its own that has a quota: workloads that
 //! take it past the quota are refused (Q0201), as is a child's quota that takes it past (Q0202),
 //! or a quota set below what its tenant already holds (Q0201). The rule follows the Go build's
@@ -10,16 +12,21 @@
 //! never meet a limit above it (Q0204). Where no tenant above has one, the store's own limit is
 //! the root's quota (P0604).
 
+use crate::decide::{INSTANCE, PLACEMENT, charged, read};
 use crate::eval::each;
 use crate::ledger::Ledger;
 use ng_authz::Catalog;
 use ng_kinds::Value;
 use ng_model::{Id, Row};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 /// The most live tenants in the whole store, the root among them (P0604): what walks them all is
 /// sized to it.
 const MAX_TENANTS: i64 = 20_000;
+
+/// What a node is charged for an instance beside the memory it declares, as `ng-decide` works it out
+/// (`sizes`). A charge without it is what was declared for the largest that may run.
+const BESIDE: i64 = 72 << 20;
 
 /// A workload the changeset puts or retires in its tenant, with the memory it would hold.
 pub(crate) struct Workload {
@@ -44,6 +51,8 @@ pub(crate) type Refusal = (&'static str, String, String);
 #[derive(Clone, Copy, Default)]
 struct Held {
     workloads: i64,
+    /// What of that may still run, and is declared no more.
+    older: i64,
     quotas: i64,
 }
 
@@ -51,6 +60,20 @@ impl Held {
     fn total(self) -> i64 {
         self.workloads.saturating_add(self.quotas)
     }
+
+    /// A workload that declares this much, and what may run for it.
+    fn add(&mut self, declared: i64, runs: i64) {
+        self.workloads = self.workloads.saturating_add(declared.max(runs));
+        self.older = self.older.saturating_add((runs - declared).max(0));
+    }
+}
+
+/// What a refusal says of the bytes that are declared no more.
+fn older(bytes: i64) -> String {
+    if bytes == 0 {
+        return String::new();
+    }
+    format!("; {bytes} bytes of that are declared no more, and count until the node has ended what may still run with them")
 }
 
 struct Tree<'c, 'r> {
@@ -59,6 +82,8 @@ struct Tree<'c, 'r> {
     wk: Id,
     wls: &'c [Workload],
     quotas: &'c [Quota],
+    /// The kinds that a node is charged for.
+    runs: Vec<(&'static str, Id)>,
 }
 
 fn memory_of(c: &Catalog<'_>, row: &Row) -> Result<i64, String> {
@@ -68,6 +93,23 @@ fn memory_of(c: &Catalog<'_>, row: &Row) -> Result<i64, String> {
 }
 
 impl Tree<'_, '_> {
+    /// What may run for each workload of a tenant, deleted ones too, as the memory it declared.
+    fn runs(&self, at: Id) -> Result<BTreeMap<Id, i64>, String> {
+        let c = self.c;
+        let mut out: BTreeMap<Id, i64> = BTreeMap::new();
+        for (kind, id) in &self.runs {
+            each(c, at, *id, |row| {
+                let def = c.kind_of(&row)?.1;
+                if let (Some(workload), Some(charge)) = (row.target, charged(c, kind, |name| read(&def, &row, name))?) {
+                    let runs = out.entry(workload).or_default();
+                    *runs = runs.saturating_add(charge.saturating_sub(BESIDE).max(0));
+                }
+                Ok(true)
+            })?;
+        }
+        Ok(out)
+    }
+
     /// What a tenant holds: its workloads' memory and, below it, each child's quota or, for a
     /// child without one, what the child holds. `workloads` and `tenants` lay the changeset's
     /// changes over the store. A loop, and no call for each level: how deep tenants nest is
@@ -78,15 +120,19 @@ impl Tree<'_, '_> {
         let mut todo = vec![y];
         while let Some(at) = todo.pop() {
             let laid = at == self.t && workloads;
+            let mut runs = self.runs(at)?;
+            let mut runs_of = |id: Id| runs.remove(&id).unwrap_or(0);
             each(c, at, self.wk, |o| {
                 if !(laid && self.wls.iter().any(|w| w.id == o.id)) {
-                    h.workloads = h.workloads.saturating_add(memory_of(c, &o)?);
+                    h.add(memory_of(c, &o)?, runs_of(o.id));
                 }
                 Ok(true)
             })?;
-            for w in self.wls.iter().filter(|w| laid && !w.retire) {
-                h.workloads = h.workloads.saturating_add(w.memory);
+            for w in self.wls.iter().filter(|_| laid) {
+                h.add(if w.retire { 0 } else { w.memory }, runs_of(w.id));
             }
+            // What is left is of those that were deleted before.
+            runs.into_values().for_each(|runs| h.add(0, runs));
             each(c, at, c.tenant_kind, |k| {
                 if k.id == c.root {
                     return Ok(true);
@@ -133,13 +179,17 @@ pub(crate) fn check(
     if wls.is_empty() && quotas.is_empty() {
         return Ok(out);
     }
-    let tree = Tree { c, t, wk, wls, quotas };
+    let mut runs = Vec::new();
+    for kind in [PLACEMENT, INSTANCE] {
+        runs.extend(c.kind_row(c.root, kind)?.map(|k| (kind, k.id)));
+    }
+    let tree = Tree { c, t, wk, wls, quotas, runs };
     let top = nearest(c, t)?;
     let mut refused = false;
     for q in quotas.iter().filter(|q| q.quota > 0) {
         let h = if q.insert { Held::default() } else { tree.held(q.id, false, false)? };
         if h.total() > q.quota {
-            out.push(("Q0201", q.name.clone(), format!("a memory quota of {} bytes is below the {} bytes the tenant already holds", q.quota, h.total())));
+            out.push(("Q0201", q.name.clone(), format!("a memory quota of {} bytes is below the {} bytes the tenant already holds{}", q.quota, h.total(), older(h.older))));
             refused = true;
         }
     }
@@ -155,8 +205,9 @@ pub(crate) fn check(
         let msg = sight.tell(
             c,
             top,
-            |path| format!("tenant {path} has a memory quota of {limit} bytes and holds {} bytes, and this changeset asks {asks} more", before.total()),
-            &format!("this changeset asks {asks} bytes more than the memory quota of a tenant above this one has left"),
+            |path| format!("tenant {path} has a memory quota of {limit} bytes and holds {} bytes, and this changeset asks {asks} more{}", before.total(), older(after_w.older)),
+            // Of that, only what this changeset adds is the asker's to know.
+            &format!("this changeset asks {asks} bytes more than the memory quota of a tenant above this one has left{}", older((after_w.older - before.older).max(0))),
         )?;
         out.push(("Q0201", object, msg));
         return Ok(out);

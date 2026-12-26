@@ -6,11 +6,12 @@ Usage: control.py BIN      BIN holds ngd and ng-fakenode. It needs no root.
 
   1. a person's right ends in the store when their token runs out or is taken out of the file, with
      nobody calling the API, and who works on is answered;
-  2. a workload that no node has room for is placed when another is deleted, and 200 reports of
-     another instance in between ask about that one alone;
-  3. a node that is not heard yet, after a kill of ngd, and one that went silent start nothing;
-  4. a workload deleted and made again while its node is away is placed on another node, and the
-     first instance is stopped when its node comes back;
+  2. a workload that no node has room for is placed when another is deleted and its node has
+     stopped it, and 200 reports of another instance in between ask about that one alone;
+  3. a node that is not heard yet, after a kill of ngd, and one that went silent start nothing, and
+     another that is heard and has more room is given none of their work;
+  4. a workload deleted and made again while its node is away is placed once that is back, and the
+     first instance is stopped there;
   5. a workload goes only to a node that delivers what it asks for, and what it calls is sent
      there, declared before it or after; a gateway is sent to its own node, again when its address
      changes, and dropped there when it moves to another;
@@ -126,7 +127,8 @@ def removed(ngd):
     first = Living(ngd.join("gone"), "k-gone", *how)
     first.lives()
     ngd.apply({"op": "put", "kind": "volume", "name": "disk", "fields": {"class": "pinned", "size": "60Gi"}})
-    # Neither fits on another node: the one by its memory, and the other by its volume.
+    # It has the most room by far. Neither fits on another node then: the one by its memory, and the
+    # other by its volume.
     stays = lambda **more: workload("stays", memory="64Mi", mounts=[{"volume": "disk", "path": "/data"}], **more)
     ngd.apply(workload("moves", memory="60Gi"), stays())
     soon("both are placed there", lambda: all((r := instance(n)) and r["node"] == "gone" for n in ("moves", "stays")))
@@ -217,50 +219,52 @@ def run():
     check("200 reports asked about one instance", asked == before + 200, (before, asked))
     check("it still waits", instance("next") is None, instance("next"))
     ngd.apply({"op": "delete", "kind": "workload", "name": "big"})
+    still()
+    check("its room is taken for as long as it may run", instance("next") is None, instance("next"))
+    one.settle()
     soon("it is placed", lambda: instance("next"), 3)
     one.settle()
-    soon("the other one is gone", lambda: instance("big") is None)
-    print("2. room made by a delete places what waits for it, and nothing else asks about it")
+    check("the other one is gone", instance("big") is None, instance("big"))
+    print("2. room made by a delete places what waits for it once the node has stopped the first, and nothing else asks about it")
 
-    two = Living(ngd.join("two"), "k2")
+    two = Living(ngd.join("two"), "k2", "memory", "16")
     two.lives()
     two.settle()
-    ngd.apply(workload("away", memory="4Gi"))
-    soon("it is on the second node", lambda: (r := instance("away")) and r["node"] == "two")
-    two.settle()
+    ngd.apply(workload("away", memory="1Gi"))
+    soon("it is where the rest is", lambda: (r := instance("away")) and r["node"] == "one")
+    one.settle()
     rows = lambda: (ngd.rows("instance"), ngd.rows("placement"))
     was = rows()
-    two.close()
-    ngd.apply(workload("away", memory="4Gi", command=["/new"]))
+    one.close()
+    ngd.apply(workload("away", memory="1Gi", command=["/new"]), workload("after", memory="64Mi"))
     still()
     check("nothing is started for a node that went silent", rows() == was, rows())
     ngd.kill()
-    one = Living(one.join, "k1", "no-token")
+    two = Living(two.join, "k2", "no-token", "memory", "16")
+    two.lives()
+    two.settle()
     still()
-    check("nothing is started for a node that is not heard yet", rows() == was, rows())
-    one.has = {ident(r): (fresh(), r["generation"]) for r in was[0].values() if r["node"] == "one"}
-    one.lives()
-    one.settle()
-    still()
-    check("nor for the second node, now that the first is heard", rows() == was, rows())
-    print("3. a node that is silent, and one that is not heard yet, start nothing")
+    check("nothing is started for a node that is not heard yet, nor on the one that is", rows() == was, rows())
+    print("3. a node that is silent, and one that is not heard yet, start nothing, and no other node has their work")
 
     first = instance("away")
     ngd.apply({"op": "delete", "kind": "workload", "name": "away"})
     ngd.apply(workload("away", memory="64Mi"))
     # By their whole names, which rows() cuts to one.
-    on = lambda row: next(f["value"] for f in row["fields"] if f["name"] == "node")
-    named = lambda: {r["name"]: on(r) for r in ngd.call("GET", "/v1/objects?tenant=root&kind=instance") if r["name"].startswith("away/")}
-    soon("the new one is placed beside the first", lambda: len(named()) == 2)
-    (new, node), = ((n, on) for n, on in named().items() if n != first["name"])
-    check("on the node that is heard", (named()[first["name"]], node) == ("two", "one"), named())
-    two = Living(two.join, "k2", "no-token")
-    two.has = {ident(first): (fresh(), 1)}
-    two.lives()
-    two.settle()
-    check("the first is stopped", two.has == {}, two.has)
-    soon("and gone", lambda: list(named()) == [new])
-    print("4. a workload made again under its name is placed at once, and the first stops when its node is back")
+    named = lambda: [r["name"] for r in ngd.call("GET", "/v1/objects?tenant=root&kind=instance") if r["name"].startswith("away/")]
+    still()
+    check("the new one waits, and the first is not forgotten", named() == [first["name"]], named())
+    one = Living(one.join, "k1", "no-token")
+    one.has = {ident(r): (fresh(), r["generation"]) for r in was[0].values()}
+    one.lives()
+    one.settle()
+    soon("the new one is placed, and the first is gone", lambda: len(named()) == 1 and named() != [first["name"]])
+    one.settle()
+    has = sorted(ident(r) for r in ngd.rows("instance").values())
+    check("the first is stopped", sorted(one.has) == has and ident(first) not in has, one.has)
+    soon("what waited for the node is placed there", lambda: (r := instance("after")) and r["node"] == "one")
+    check("the second node has none of it", two.has == {}, two.has)
+    print("4. a workload made again under its name is placed once its node is back, and the first stops there")
 
     ngd.apply(workload("callee", memory="64Mi", ports=[{"port": 8080}]), workload("caller", memory="64Mi", calls=["callee"]))
     soon("what is called is placed", lambda: instance("callee"))
@@ -304,6 +308,10 @@ def run():
     _, at_one, at_two = sent("two", "192.0.2.11")
     check("and to the node it moves to", (at_one, at_two) == ({}, {edge: "192.0.2.11"}), (at_one, at_two))
     print("   and a gateway is sent to its own node alone")
+    # What is left of them would have the rest beside it.
+    ngd.apply(*[{"op": "delete", "kind": "workload", "name": name.split("/")[0]} for name in ngd.rows("instance")])
+    one.settle()
+    soon("nothing is left", lambda: not ngd.rows("instance"))
     removed(ngd)
 
     three = Living(ngd.join("three"), "k3", "memory", "120")

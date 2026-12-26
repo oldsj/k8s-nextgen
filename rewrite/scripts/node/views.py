@@ -49,7 +49,7 @@ from fakes import BIN, RUNNING, SERVER, Ngd, check, main, path, soon, workload
 from machine import DOES, GROUP, PRINTS, Machine
 
 A, B = controllers.A, controllers.B
-# Has something on every node, so amber's neighbor birch need not.
+# Beside amber in what-if.
 C = "root/clover"
 # What a node that has no room for a volume says it has.
 FREE = 7_654_321
@@ -885,7 +885,7 @@ def held(root, a):
 def run():
     ngd = Ngd("--shorter-times", "100")
     delivers = ("delivers", "Calls,Volumes,Files,Secrets")
-    nodes = {n: Machine(ngd, n, memory, "group", str(group), *delivers) for n, memory, group in (("quartz", 7, 21), ("basalt", 11, 23), ("granite", 13, 27))}
+    nodes = {n: Machine(ngd, n, memory, "group", str(group), *delivers) for n, memory, group in (("quartz", 7, 21), ("basalt", 11, 23), ("granite", 20, 27))}
     ngd.apply(*[{"op": "put", "kind": "tenant", "name": t.split("/")[1], "fields": {"memory": "200Gi"}} for t in (A, B, C)])
     root = Told.ROOT = Asks(ngd, "ann", "admin", "root", "never")
     credential(ngd, "root", root.token)

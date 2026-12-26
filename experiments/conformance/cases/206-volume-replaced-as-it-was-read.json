@@ -1,0 +1,41 @@
+{
+  "case": "volume-replaced-as-it-was-read",
+  "invariant": "A replace ends the volume that was read and makes another under its name, in one entry. Without the identity and the revision that it was read at, with those of another, or while a workload that refers to it is not in the changeset, it is refused and nothing is written.",
+  "tags": ["core", "adr"],
+  "follows": "ADR 0008: `replace` ends one object and makes another of its name in one entry, needs the identity and the revision of the one it ends, and every live referrer in its changeset",
+  "known_failure": "the first build has no such change",
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "save": "made", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "64Mi"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "now", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "64Mi", "backup": "off"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "app", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "app", "fields": {"image": "docker.io/library/busybox:1.36", "hold": "recovering", "mounts": [{"volume": "data", "path": "/data"}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "outcome": "refused", "status": 409, "codes": ["P0203"], "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "replace", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "128Mi"}},
+      {"op": "put", "kind": "workload", "name": "app", "fields": {"image": "docker.io/library/busybox:1.36", "hold": "recovering", "mounts": [{"volume": "data", "path": "/data"}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "outcome": "refused", "status": 409, "codes": ["P0529"], "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "replace", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "128Mi"}, "made_from": {"id": "$made.objects.0.id", "rev": "$made.objects.0.rev"}},
+      {"op": "put", "kind": "workload", "name": "app", "fields": {"image": "docker.io/library/busybox:1.36", "hold": "recovering", "mounts": [{"volume": "data", "path": "/data"}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "outcome": "refused", "status": 409, "codes": ["P0301"], "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "replace", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "128Mi"}, "made_from": {"id": "$now.objects.0.id", "rev": "$now.objects.0.rev"}}]}}},
+    {"method": "GET", "path": "/v1/object", "save": "before", "query": {"tenant": "{t:a}", "kind": "volume", "name": "data"}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "replace", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "128Mi", "backup": "off"}, "made_from": {"id": "$now.objects.0.id", "rev": "$now.objects.0.rev"}},
+    {"op": "put", "kind": "workload", "name": "app", "fields": {"image": "docker.io/library/busybox:1.36", "hold": "recovering", "mounts": [{"volume": "data", "path": "/data"}]}}]}}},
+  "after": [
+    {"method": "GET", "path": "/v1/object", "save": "ended", "query": {"id": "$made.objects.0.id"}},
+    {"method": "GET", "path": "/v1/object", "save": "begun", "query": {"tenant": "{t:a}", "kind": "volume", "name": "data"}}],
+  "expect": {
+    "outcome": "accepted",
+    "objects": [{"tenant": "{t:a}", "kind": "volume", "name": "data", "state": "live", "fields": {"size": 134217728}}],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:a}", "moves": true, "by": 1}],
+    "figures": [
+      {"figure": "before.id", "equals": "$made.objects.0.id"},
+      {"figure": "before.rev", "equals": "$now.objects.0.rev"},
+      {"figure": "ended.state", "equals": "retired"},
+      {"figure": "begun.rev", "equals": "$made.objects.0.rev"},
+      {"figure": "test.objects", "contains": {"id": "$made.objects.0.id"}}]
+  }
+}

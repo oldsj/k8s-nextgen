@@ -1,9 +1,11 @@
 //! The store as this crate has it: what changed, and its objects by name at one read point. It
 //! only reads; a decision is written by `ng-admission`.
 
+use crate::diagnoses::holds;
 use crate::paths::Declared;
 use crate::{Seen, Undeclared};
 use ng_admission::{Members, actor_name};
+use ng_decide::volumes::Restored;
 use ng_kinds::{ANY_KIND, CONTROLLER, Declaration, KindDef, SubField, display, kind_kind};
 use ng_model::{Body, Budget, Caller, Change, Changes, Class, Committed, FieldId, Gen, Id, Index, Page, Paged, Proposal, Row, State, Verdict};
 use ng_storeapi::{ReadError, Reader, Store, StoreError};
@@ -548,6 +550,35 @@ impl<'a> Look<'a> {
     pub fn within(&self, tenant: Id, kind: &str) -> Result<Vec<Seen>, String> {
         let Some((krow, _)) = self.kind(kind)? else { return Ok(Vec::new()) };
         self.all(|p| self.r.list(tenant, krow.id, p))?.iter().filter(|r| r.state == State::Live).map(|row| self.seen(row)).collect()
+    }
+
+    /// The live volumes of a tenant that are made from a backup, by their identities, and whether each is
+    /// whole.
+    pub fn restored(&self, tenant: Id) -> Result<Vec<(Id, Restored)>, String> {
+        let mut out = Vec::new();
+        for v in self.within(tenant, "volume")?.into_iter().filter(|v| !v.text("from_node").is_empty()) {
+            let whole = self.decisions(v.id)?.iter().any(|r| r.kind == "volume_node" && r.text("contents") == "existing");
+            out.push((v.id, Restored { name: v.name.clone(), whole }));
+        }
+        Ok(out)
+    }
+
+    /// The entry of a restore that has set the hold of this workload: the one since which it is held also
+    /// made a volume from a backup, of a name that the workload mounts. None: it is not held, or somebody
+    /// else holds it. A hold that stood when a restore came is not that restore's.
+    pub fn held_by_restore(&self, w: &Seen) -> Result<Option<Index>, String> {
+        if !holds(w) {
+            return Ok(None);
+        }
+        let mut since = w.index;
+        self.revisions(w.id, |r| {
+            let held = holds(&r);
+            since = if held { r.index } else { since };
+            held
+        })?;
+        let mounts = |name: &str| w.value("mounts").as_array().into_iter().flatten().any(|m| m["volume"] == name);
+        let made = |v: &Seen| v.kind == "volume" && v.rev == 1 && !v.text("from_node").is_empty() && v.tenant == w.tenant && mounts(&v.name);
+        Ok(self.wrote(since)?.iter().any(made).then_some(since))
     }
 
     /// The live objects of a root kind in a tenant and in those below it.

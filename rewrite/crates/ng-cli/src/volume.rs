@@ -5,7 +5,7 @@ use crate::args::Args;
 use crate::fail::Fail;
 use crate::show::field;
 use crate::view::explained;
-use crate::{Out, write};
+use crate::{Out, restore, write};
 use ng_apitypes::{Backups, Change, Object, path};
 use ng_author::printable;
 use serde_json::json;
@@ -62,7 +62,8 @@ pub fn show(args: &Args, out: &mut Out) -> Result<u8, Fail> {
     explained(&api, args, &query, out)
 }
 
-/// Raises `replacements` by one, which the control plane takes only for a volume that is lost.
+/// Raises `replacements` by one, which the control plane takes only for a volume that is lost. One that is
+/// being made from a backup has no data yet: an empty one comes in its place.
 pub fn replace(args: &Args, out: &mut Out) -> Result<u8, Fail> {
     let [name] = args.exactly("NAME")?;
     if !args.has("--empty") {
@@ -78,6 +79,12 @@ pub fn replace(args: &Args, out: &mut Out) -> Result<u8, Fail> {
         ("name", name),
     ];
     let now = api.get::<Object>(path::OBJECT, &query)?;
+    if let Some(changes) = restore::given_up(&api, &tenant, &now.value)? {
+        let next = printable(&format!(
+            "nextgen volume show {name} --tenant {tenant} says whether it is written"
+        ));
+        return write::several(args, changes, &next, out);
+    }
     let raised = field(&now.value, "replacements").as_i64().unwrap_or(0) + 1;
     let mut fields = write::authored(&api, &now.value)?;
     fields.insert("replacements".to_owned(), json!(raised));

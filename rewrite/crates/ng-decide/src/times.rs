@@ -23,6 +23,8 @@ pub struct Times {
     pub child_oom: i64,
     /// How long the node of a deleted volume keeps its data.
     pub aside: i64,
+    /// How long it keeps what a restore replaced, however little room its volume group has.
+    pub way_back: i64,
     /// After this long a workload's diagnoses may change once more.
     pub damp_refill: i64,
     /// The wait after a run of backups that failed, doubling after each in a row.
@@ -45,6 +47,7 @@ impl Times {
             silent_after: of(30_000),
             child_oom: of(600_000),
             aside: of(7 * 86_400_000),
+            way_back: of(86_400_000),
             damp_refill: of(100_000),
             backup_again: of(300_000),
             run_deadline: of(86_400_000),

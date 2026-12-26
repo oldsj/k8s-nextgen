@@ -231,7 +231,7 @@ jobs:
         half: [first, second]
         include:
           - half: first
-            scripts: node/skeleton.sh node/volumes.sh node/names.sh node/provider.sh
+            scripts: node/skeleton.sh node/volumes.sh node/names.sh node/provider.sh node/restore.sh
           - half: second
             scripts: node/isolate.sh node/net.sh node/secrets.sh node/values.sh node/stolen-node.sh node/backups.sh node/backups-run.sh ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'node/limits.sh node/life.sh' || '' }}
     runs-on: ${{ matrix.os }}
@@ -273,7 +273,7 @@ jobs:
           mkdir "$RUNNER_TEMP/bin"
           for p in ngd ng-agent ng-super ng-fakenode ng-fetch ng-edge nextgen; do cp "$CARGO_TARGET_DIR/release/$p" "$RUNNER_TEMP/bin/"; done
       # After the agent is copied: built together, it would get what only the example needs.
-      - name: The control plane that the sandbox's scripts play, and what opens a backup for backups-run.sh
+      - name: The control plane that the sandbox's scripts play, and what says where a volume's backups are for backups-run.sh and restore.sh
         working-directory: rewrite
         run: |
           cargo build --locked --release --example ng-standin -p ng-agent
@@ -282,7 +282,6 @@ jobs:
       - name: The bundle's mkfs.erofs, for the images that the agent has made
         run: rewrite/bundle/mkfs-erofs.sh "$RUNNER_TEMP/bin/mkfs.erofs"
       - name: restic, the release PLAN.md pins, and the server that the scripts of backups have for a target
-        if: matrix.half == 'second'
         env:
           restic_x86_64: 0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7
           restic_aarch64: 1188daded239bccb5952a01d2ad33e77a0d3dc34f9d9fc1e7fdda618d44938ef

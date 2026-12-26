@@ -31,7 +31,7 @@ pub use diagnoses::volume_reason;
 pub use fit::meant;
 pub use instances::user;
 pub use ng_kinds::Clock;
-pub use backups::no_backup;
+pub use backups::{backup_why, no_backup};
 pub use inquiry::{Inquiry, Last, Side};
 pub use runtime::{Asked, Clocks, Control, STALE, Says, Standing, Standings, Stopped};
 pub use store::{Look, Named, Refs, Watched, Written};
@@ -245,7 +245,7 @@ pub enum Until {
     Node(Id),
     /// What the node has applied is what the store asked of it at this index, or later.
     Applied { node: Id, at: Index },
-    /// The object changes in any way.
+    /// The object changes in any way, or a row about it does.
     Row(Id),
     /// What some node may still be given rises to this much memory, and this much for volumes,
     /// from less.

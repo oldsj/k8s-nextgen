@@ -18,7 +18,7 @@ use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodFilter, get, on, post};
 use ng_admission::Admission;
-use ng_apitypes::{Applied, BackupNow, NodeAdd, NodeAdded, NodeRemove, SignInAdmit, SignInEnd, path};
+use ng_apitypes::{Applied, BackupNow, NodeAdd, NodeAdded, NodeRemove, RestoreAsk, SignInAdmit, SignInEnd, path};
 use ng_authz::{Answer, Read, Reads, Reply, come_again, refusal};
 use ng_outside::Trust;
 use ng_secrets::Secrets;
@@ -309,6 +309,17 @@ async fn backup_now(State(api): State<Api>, h: HeaderMap, body: Body) -> Respons
     }
 }
 
+async fn restore(State(api): State<Api>, h: HeaderMap, body: Body) -> Response {
+    let (t, body) = match token_and_body(&api, &h, body).await {
+        Ok(both) => both,
+        Err(r) => return r,
+    };
+    match serde_json::from_slice::<RestoreAsk>(&body) {
+        Ok(ask) => send(api.views.restore(&api.reads, &t, ask).await),
+        Err(e) => send(refusal(400, "A0400", &format!("the body is a tenant and a volume, and the time, the run or the volumes that are meant: {e}"))),
+    }
+}
+
 /// One line of JSON, which says what follows, and then an execution's output as it wrote it.
 async fn logs(State(api): State<Api>, h: HeaderMap, Query(q): Q) -> Response {
     let t = match token(&api, &h).await {
@@ -435,6 +446,7 @@ routes! {
     get path::LOGS => logs;
     post path::BACKUP_NOW => backup_now;
     get path::BACKUPS => backups;
+    post path::RESTORE => restore;
     get path::AUTHORITY => authority;
     post path::SIGN_IN_ADMIT => sign_in_admit;
     post path::SIGN_IN_END => sign_in_end;

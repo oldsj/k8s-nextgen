@@ -208,7 +208,7 @@ def codes(a, nodes):
     a.put("kept", hold="recovering")
     a.opens("kept", "R0113", since=between(before, before + 60_000), by="ann")
     soon("nothing of it runs", lambda: a.instance("kept")["state"] == "held")
-    a.put("kept")
+    a.put("kept", hold="none")
     a.ends("kept", "R0113", "lifted")
     soon("it runs again", lambda: a.instance("kept")["state"] == "placed")
 
@@ -363,7 +363,7 @@ def holds(a):
     one = a.put("page", {}, ["one"], hold="recovering")
     two = a.put("page", {}, ["two"], hold="recovering")
     was = a.instance("page")["generation"]
-    a.put("page", {}, ["two"])
+    a.put("page", {}, ["two"], hold="none")
     soon("it runs again", lambda: a.instance("page")["state"] == "placed")
     runs = next(r for name, r in a.rows("placement").items() if name.startswith("page/0"))
     check("one generation, of the newer", (runs["generation"], runs["command"], runs["reason"]) == (was + 1, ["page", "two"], "lifted"), runs)
@@ -566,7 +566,7 @@ def scenario(t, each):
     each(t.put("keeps", {}, mounts=[{"volume": "store", "path": "/data"}]))
     each(t.put("web", {}, ["two"], calls=["keeps"], **port))
     each(t.put("web", {}, ["two"], hold="recovering", **port))
-    each(t.put("web", {}, ["two"], **port))
+    each(t.put("web", {}, ["two"], hold="none", **port))
     each(t.delete("trips"))
 
 

@@ -104,9 +104,26 @@ fn a_budget_holds_a_loop_and_nothing_else() {
     assert_eq!(held(&[0, 290, 295], 300), None);
 }
 
+/// Which copies a restore keeps: every one of its tenant until it is over, and those of its own volumes
+/// for a day more.
+#[test]
+fn a_restore_keeps_the_copies_that_it_may_need() {
+    use volumes::{Kept, Restored, kept};
+    let times = Times::shorter_by(1);
+    let (day, week) = (86_400_000, 7 * 86_400_000);
+    let of = |name: &str, whole| Restored { name: name.into(), whole };
+    let at = |name: &str, running, restored: &[Restored]| kept(name, 100 + week, restored, running, &times);
+    // The first of two is whole, and the other can still fail.
+    let half = [of("data", true), of("files", false)];
+    assert_eq!((at("data", 200, &half), at("other", 30 * week, &half)), (Some(Kept::Restore), Some(Kept::Restore)));
+    let whole = [of("data", true), of("files", true)];
+    assert_eq!((at("data", 200, &whole), at("data", 99 + day, &whole)), (Some(Kept::Until(100 + day)), Some(Kept::Until(100 + day))));
+    assert_eq!((at("data", 100 + day, &whole), at("other", 200, &whole), at("data", 200, &[])), (None, None, None));
+}
+
 #[test]
 fn a_volume_is_what_its_node_says_of_it() {
-    use volumes::{Act, Answer, Said, State, Until, View};
+    use volumes::{Act, Answer, Kept, Said, State, Until, View};
     let v = View {
         name: "data".into(),
         live: true,
@@ -120,6 +137,7 @@ fn a_volume_is_what_its_node_says_of_it() {
         said: None,
         scarce: false,
         first: false,
+        kept: None,
     };
     let times = Times::shorter_by(1);
     let of = |f: &dyn Fn(&mut View)| {
@@ -163,6 +181,12 @@ fn a_volume_is_what_its_node_says_of_it() {
     assert_eq!(of(&|v| (v.live, v.state, v.said) = (false, State::Removing, Some(Said::Aside))), nothing());
     assert_eq!(of(&|v| (v.live, v.state, v.said) = (false, State::Removing, Some(Said::Made))), Ok(Act::Aside { due_ms: 1000 + week }));
     assert_eq!((volumes::scarce(90, 10), volumes::scarce(91, 9)), (false, true));
+
+    // A restore in its tenant that is not over keeps it, whatever the time and the room. For a day after
+    // that room does not end it, and its time does.
+    let keeps = |due_ms, kept| of(&|v| (v.live, v.state, v.said, v.due_ms, v.scarce, v.first, v.kept) = (false, State::Aside, Some(Said::Aside), due_ms, true, true, kept));
+    assert_eq!((keeps(1000, Some(Kept::Restore)), keeps(1001, Some(Kept::Restore))), (Err(vec![Until::Whole]), Err(vec![Until::Whole])));
+    assert_eq!((keeps(2000, Some(Kept::Until(1500))), keeps(1000, Some(Kept::Until(1500)))), (Err(vec![Until::Time(1500), Until::Time(2000)]), Ok(Act::Remove)));
 
     // One that is lost is made anew only once that is acknowledged, and only that once.
     let lost = |said, declared| of(&|v| (v.state, v.said, v.declared) = (State::Lost, Some(said), declared));

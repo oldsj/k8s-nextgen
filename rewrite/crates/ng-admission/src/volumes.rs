@@ -45,13 +45,13 @@ struct Place {
     replacement: i64,
 }
 
-fn text(def: &KindDef, row: &Row, field: &str) -> String {
+pub(crate) fn text(def: &KindDef, row: &Row, field: &str) -> String {
     let value = def.field(field).map(|f| display(&f.ty, &def.read(f, row.fields.get(&f.id))));
     value.map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).unwrap_or_default()
 }
 
 /// The live rows of a kind about an object.
-fn about(cx: &Ctx<'_, '_>, object: Id, kind: Id) -> Result<Vec<Row>, String> {
+pub(crate) fn about(cx: &Ctx<'_, '_>, object: Id, kind: Id) -> Result<Vec<Row>, String> {
     let (mut out, mut after) = (Vec::new(), None);
     loop {
         let p = cx.c.reader().about(object, Page { after: after.take(), limit: 0 }).map_err(|e| format!("the store's read failed: {e:?}"))?;
@@ -88,8 +88,22 @@ pub(crate) fn judge(cx: &mut Ctx<'_, '_>, items: &[Item], sight: &Sight) -> Resu
         let shown = |values: &Values, field: &str| it.def.field(field).and_then(|f| Some(display(&f.ty, &values.get(&f.id)?.0))).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
         let (Action::Insert { values } | Action::Update { values, .. }) = &it.action else {
             if let Action::Delete { cur } = &it.action
-                && let Some(at) = about(cx, cur.id, places.id)?.first().map(place)
+                && let Some(row) = about(cx, cur.id, places.id)?.first()
             {
+                let at = place(row);
+                // One that was being made from a backup holds nothing of anyone's, and is removed.
+                if !text(&it.def, cur, "from_node").is_empty() && text(&def, row, "contents") != "existing" {
+                    continue;
+                }
+                let comes_back = |by: &Item| by.krow.id == volume.id && by.name == it.name && if let Action::Insert { values } = &by.action { !shown(values, "from_node").is_empty() } else { false };
+                if items.iter().any(comes_back) {
+                    let msg = format!(
+                        "node {} sets aside what it holds now, and no command of this release brings that back: copy first what is to be kept. The node removes it {KEPT} later, or sooner while its volume group has under a tenth free, but not before all that is restored is there, and not within a day. Until then its size is not free there",
+                        at.node
+                    );
+                    cx.warn(ASIDE, "volume", &it.name, None, msg);
+                    continue;
+                }
                 // What a node has free is told to who reads the root alone (ADR 0022).
                 let now = if sight.sees(cx.c, cx.c.root)? { scarce(cx, &at.node)? } else { None };
                 let now = match now {
@@ -122,7 +136,9 @@ pub(crate) fn judge(cx: &mut Ctx<'_, '_>, items: &[Item], sight: &Sight) -> Resu
                 let rows = listed(cx.c, cx.tenant, places.id)?;
                 all = Some(rows.iter().map(|r| (text(&def, r, "volume"), place(r).node)).collect());
             }
-            if let Some((_, node)) = all.iter().flatten().find(|(of, _)| *of == it.name) {
+            if let Some((_, node)) = all.iter().flatten().find(|(of, _)| *of == it.name)
+                && shown(values, "from_node").is_empty()
+            {
                 cx.warn(EMPTY, "volume", &it.name, None, format!("a volume of this name was deleted, and what it held is still on node {node}: that does not come along, and this one starts empty"));
             }
             continue;
@@ -175,7 +191,7 @@ pub(crate) fn judge(cx: &mut Ctx<'_, '_>, items: &[Item], sight: &Sight) -> Resu
 // ---- Backups. ----
 
 /// Whether the cluster has a backup target once this changeset is applied.
-fn has_target(cx: &Ctx<'_, '_>, items: &[Item]) -> Result<bool, String> {
+pub(crate) fn has_target(cx: &Ctx<'_, '_>, items: &[Item]) -> Result<bool, String> {
     let Some(kind) = cx.c.kind_row(cx.c.root, "backup_target")? else { return Ok(false) };
     match items.iter().find(|it| it.krow.id == kind.id && it.name == TARGET).map(|it| &it.action) {
         Some(Action::Delete { .. }) => Ok(false),

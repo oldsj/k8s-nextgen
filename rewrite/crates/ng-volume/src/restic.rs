@@ -1,4 +1,5 @@
-//! `restic`: a volume's repository at the backup target, a backup sent there and read back (ADR 0006).
+//! `restic`: a volume's repository at the backup target, a backup sent there, read back and restored
+//! (ADR 0006).
 //! What it is asked and what its answers mean. The agent runs it, in a place of its own (`confined.rs`).
 //!
 //! By restic 0.20.0's own code and by what it did: it tries for 15 minutes to reach a target that does
@@ -6,8 +7,11 @@
 //! older backups alone rest on too, and reads the folders and the data of that one backup only.
 
 use ng_model::{Hash, Id};
-use ng_nodeproto::v1::{Fault, Member, Part, Reason, Target, Tool};
+use ng_nodeproto::bounded::Repository;
+use ng_nodeproto::v1::{Fault, Part, Reason, Target, Tool};
 use serde::Deserialize;
+use std::io;
+use std::path::Path;
 
 /// What restic sees, by these names.
 pub const DATA: &str = "/data";
@@ -34,6 +38,10 @@ pub enum Step<'a> {
     Backup { tags: &'a Tags<'a> },
     /// Reads back what the target has of this backup.
     Check { backup: Hash, read: Option<Part> },
+    /// Writes this backup into the empty folder of a volume, and reads each file there again against
+    /// what the backup says of it. What it reads is in memory still: that finds a wrong restore, and no
+    /// bad disk.
+    Restore { backup: Hash },
 }
 
 /// What a backup says of itself. Nothing decides by it: it is for a person who has the key.
@@ -57,6 +65,8 @@ impl Step<'_> {
             // that moves would find no backup before this one to compare with.
             Step::Backup { .. } => &["backup", "--quiet", "--json", "--host", "nextgen"],
             Step::Check { .. } => &["check", "--no-lock", "--quiet"],
+            // From the top, and not `ID:/data`, which would leave out the folder's own owner and mode.
+            Step::Restore { .. } => &["restore", "--no-lock", "--json", "--verify", "--target", "/"],
         };
         let mut args: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
         args.extend(["--cacert", CA].map(str::to_owned));
@@ -72,6 +82,7 @@ impl Step<'_> {
                 args.extend(read.map(|p| format!("--read-data-subset={}/{}", p.n, p.of)));
                 args.push(hex(&backup.0));
             }
+            Step::Restore { backup } => args.push(hex(&backup.0)),
         }
         args
     }
@@ -98,10 +109,10 @@ pub fn last(said: &str) -> &str {
 }
 
 /// Where the volume's repository is, with the login. None: not at an address with a query.
-pub fn address(target: &Target, member: &Member) -> Option<String> {
+pub fn address(target: &Target, repository: &Repository) -> Option<String> {
     let place = target.address.as_str().strip_prefix("https://").filter(|p| !p.contains('?'))?;
     let (user, password) = (coded(target.user.as_bytes()), coded(target.password.expose()));
-    Some(format!("rest:https://{user}:{password}@{}/{}/", place.trim_end_matches('/'), member.repository))
+    Some(format!("rest:https://{user}:{password}@{}/{repository}/", place.trim_end_matches('/')))
 }
 
 /// What a backup came to.
@@ -124,6 +135,30 @@ pub fn sent(line: &str) -> Option<Sent> {
     Some(Sent { backup: s.snapshot_id, bytes: s.total_bytes_processed, new: s.data_added })
 }
 
+/// How far a restore is, by a line of it: the bytes that are there, and all. None: it says no such thing.
+pub fn restored(line: &str) -> Option<(u64, u64)> {
+    #[derive(Deserialize)]
+    struct Status {
+        total_bytes: u64,
+        /// Left out as long as there are none.
+        #[serde(default)]
+        bytes_restored: u64,
+    }
+    let s: Status = serde_json::from_str(line).ok()?;
+    Some((s.bytes_restored, s.total_bytes))
+}
+
+/// Takes away the file that stands for an empty volume, once that is restored: it is none of the
+/// application's.
+pub fn empty_again(data: &Path) -> io::Result<()> {
+    let is = Path::new(EMPTY).file_name().map(|name| data.join(name));
+    let all = std::fs::read_dir(data)?.take(2).map(|e| Ok(e?.path())).collect::<io::Result<Vec<_>>>()?;
+    match (all.as_slice(), is) {
+        ([one], Some(is)) if *one == is && std::fs::symlink_metadata(&is)?.len() == 0 => std::fs::remove_file(is),
+        _ => Ok(()),
+    }
+}
+
 /// Why a step failed, by its exit and by what it said last. `volume`: whose repository it is.
 pub fn why(step: &Step<'_>, volume: Id, exit: Option<i32>, said: &str) -> Fault {
     // Its errors have words of the target's and of the network's. A login is masked in them.
@@ -135,7 +170,7 @@ pub fn why(step: &Step<'_>, volume: Id, exit: Option<i32>, said: &str) -> Fault 
         (Step::Backup { .. }, Some(NOT_ALL_READ)) => Reason::Unreadable { volume },
         _ if refused => Reason::TargetRefused,
         _ if away => Reason::TargetUnreachable,
-        (Step::Check { .. }, Some(1)) => Reason::CheckFailed { volume },
+        (Step::Check { .. } | Step::Restore { .. }, Some(1)) => Reason::CheckFailed { volume },
         _ => Reason::Tool { tool: Tool::Restic, exit: exit.unwrap_or(-1) },
     };
     crate::no(reason, last(said))
@@ -178,9 +213,9 @@ mod tests {
             ca: None,
         };
         let repository = format!("{}-{}", "0a".repeat(16), "0b".repeat(16));
-        let member = Member { volume: Id([1; 16]), repository: repository.parse().expect("a name"), key: ng_nodeproto::v1::RepositoryKey::new(vec![7; 32]).expect("a key"), newest: None, read: None };
-        let is = address(&target("https://nas.example:8000/all/"), &member).expect("an address");
+        let name = repository.parse().expect("a name");
+        let is = address(&target("https://nas.example:8000/all/"), &name).expect("an address");
         assert_eq!(is, format!("rest:https://a%40b%3Ac:p%2F%25%40evil.example%23%FF@nas.example:8000/all/{repository}/"));
-        assert!(address(&target("https://nas.example/?x=1"), &member).is_none());
+        assert!(address(&target("https://nas.example/?x=1"), &name).is_none());
     }
 }

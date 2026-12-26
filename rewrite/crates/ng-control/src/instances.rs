@@ -4,7 +4,7 @@
 use crate::{Answer, Clock, Controller, Decision, DecisionRow, NodeNow, NodeState, Now, Said, Seen, Until, View, VolumeNow, address, fit, id_text};
 use ng_decide::copies::IDENTITIES;
 use ng_decide::instances::{self, Act, Answer as Decided, Exit, Instance, Need, Phase, Reason, Seen as Told, Until as Ends, counts};
-use ng_decide::volumes::{self, Act as Kept, Answer as Settled, Said as Tells, State as Holds, Until as Comes};
+use ng_decide::volumes::{self, Act as Kept, Answer as Settled, Restored, Said as Tells, State as Holds, Until as Comes};
 use ng_model::{Id, Read};
 use ng_nodeproto::bounded::UpTo;
 use ng_nodeproto::v1::{End, ExecState, Exit as Ended, Phase as Doing, Readiness, Reason as Why, User, VolumePhase};
@@ -202,6 +202,23 @@ fn fixed(v: &View<'_>, node: &str) -> impl Iterator<Item = DecisionRow> {
     })
 }
 
+/// A volume that is made from a backup has its place by itself, on the node that the backup was made on:
+/// the workloads that mount it are held, and place nothing.
+fn comes_back(v: &View<'_>) -> Answer {
+    let x = v.object();
+    let Some(on) = v.nodes().find(|n| id_text(n.row.id) == x.text("from_node")) else {
+        return Answer::Nothing { why: format!("volume {} is made from a backup on a node that was removed", x.name) };
+    };
+    let bytes = x.int("size");
+    if bytes > on.volumes {
+        return Answer::Wait { until: vec![room(Need { memory: 0, volumes: bytes })], why: format!("volume {} waits for room on {}", x.name, on.row.name) };
+    }
+    let fields = map(json!({"volume": x.name, "node": on.row.name, "replacement": x.value("replacements")}));
+    let row = DecisionRow::Insert { id: v.fresh(0), kind: "volume_node".to_owned(), name: format!("{}/{}", x.name, short(x.id)), about: None, fields };
+    let reads = [x, on.row].map(|r| Read { id: r.id, rev: r.rev }).to_vec();
+    Answer::Write(Decision { reason: format!("volume {} is made from a backup on {}", x.name, on.row.name), reads, rows: vec![row], own: Vec::new() })
+}
+
 /// The number of the first volume's row among the identities one invocation makes.
 const FIRST_VOLUME: u8 = 2;
 
@@ -303,10 +320,16 @@ fn rows(v: &View<'_>, act: Act, on: Option<&Seen>) -> Vec<DecisionRow> {
 /// What a volume's node says of it, for the row that fixes it there.
 fn volume(v: &View<'_>, now: Now) -> Answer {
     let x = v.object();
-    let Some(row) = v.its("volume_node").next() else { return Answer::Nothing { why: format!("volume {} is on no node", x.name) } };
+    let Some(row) = v.its("volume_node").next() else {
+        return if x.live() && !x.text("from_node").is_empty() { comes_back(v) } else { Answer::Nothing { why: format!("volume {} is on no node", x.name) } };
+    };
     let node = v.node_of(row);
     let on = node.and_then(|node| v.volume_on(x, node));
-    let first = on.and_then(|on| on.first_aside);
+    let scarce = on.and_then(|on| on.group).is_some_and(|(used, free)| volumes::scarce(used, free));
+    // What was deleted may have to wait for others, which no declared read leads to.
+    let aside = !x.live() && row.text("state") == "aside";
+    let first = node.filter(|_| aside && scarce).and_then(|node| v.first_aside(node));
+    let (makes, restored): (Vec<Id>, Vec<Restored>) = if aside { v.restored(x.tenant).into_iter().unzip() } else { Default::default() };
     let answer = volumes::decide(
         &volumes::View {
             name: x.name.clone(),
@@ -330,21 +353,23 @@ fn volume(v: &View<'_>, now: Now) -> Answer {
                 Some(VolumePhase::Failed(f)) if matches!(f.reason, Why::VolumeMissing { .. }) => Tells::Missing,
                 Some(VolumePhase::NotReady | VolumePhase::Making { .. } | VolumePhase::Failed(_)) | None => Tells::Nothing,
             }),
-            scarce: on.and_then(|on| on.group).is_some_and(|(used, free)| volumes::scarce(used, free)),
+            scarce,
             first: first == Some(row.id),
+            kept: volumes::kept(&x.name, row.int("due_ms"), &restored, now.running, v.times()),
         },
         now.running,
         v.times(),
     );
     let known = |end| match end {
-        Comes::Node => node.map(Until::Node),
-        Comes::Time(at) => Some(Until::Time { at, clock: Clock::Running }),
-        Comes::First => first.map(Until::Row),
+        Comes::Node => node.into_iter().map(Until::Node).collect(),
+        Comes::Time(at) => vec![Until::Time { at, clock: Clock::Running }],
+        Comes::First => first.into_iter().map(Until::Row).collect(),
+        Comes::Whole => makes.iter().zip(&restored).filter(|(_, r)| !r.whole).map(|(id, _)| Until::Row(*id)).collect::<Vec<Until>>(),
     };
     let update = |fields: Json| DecisionRow::Update { id: row.id, prev: row.rev, fields: map(fields) };
     match answer {
         Settled::Nothing(why) => Answer::Nothing { why },
-        Settled::Wait(ends, why) => Answer::Wait { until: ends.into_iter().filter_map(known).collect(), why },
+        Settled::Wait(ends, why) => Answer::Wait { until: ends.into_iter().flat_map(known).collect(), why },
         Settled::Do(act, reason) => {
             let row = match act {
                 Kept::Exists => update(json!({"contents": "existing"})),

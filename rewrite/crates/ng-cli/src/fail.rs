@@ -63,6 +63,15 @@ impl Fail {
         }
     }
 
+    /// Whether the same request may be answered in a while.
+    pub fn is_for_now(&self) -> bool {
+        match self {
+            Fail::Connection(_) => true,
+            Fail::Server { status, .. } => matches!(status, 429 | 503),
+            Fail::Local(_) | Fail::Source(_) | Fail::Rejected(_) | Fail::Stopped(_) => false,
+        }
+    }
+
     pub fn json(&self) -> Map<String, Json> {
         let document = match self {
             Fail::Local(e) | Fail::Connection(e) => json!({ "error": e }),

@@ -74,10 +74,11 @@ pub fn unmount(at: &Path) -> io::Result<()> {
     }
 }
 
-/// Makes the folder of the data in a new file system. It is on the disk once this returns.
-pub fn make_data(at: &Path) -> io::Result<()> {
-    DirBuilder::new().mode(0o755).create(at.join(DATA))?;
-    flush(at)
+/// Makes the folder of the data in a new file system.
+pub fn make_data(at: &Path) -> io::Result<PathBuf> {
+    let data = at.join(DATA);
+    DirBuilder::new().mode(0o755).create(&data)?;
+    Ok(data)
 }
 
 /// The folder of the data. As long as it is empty it belongs to whoever starts with it; the owner of

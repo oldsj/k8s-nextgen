@@ -6,14 +6,19 @@
 //! volume gets a snapshot, all at one instant, and each is sent by `restic` and read back by another.
 //! **A run is written down before it begins and once it has ended.** One that was cut off is told as cut
 //! and never gone on with.
+//!
+//! And the restores: a volume whose data is to come from a backup is made here, since one `restic` runs at
+//! a time. **A restore goes before the backups:** somebody waits for it, with an application that is held.
+//! One that has failed is tried again without end, and a run of backups has its turn between two tries, or
+//! what is lost of one tenant's would stop everybody's.
 
 use crate::confined::{self, Shut};
 use crate::node::Node;
-use crate::volumes::Volumes;
+use crate::volumes::{Volumes, Waiting};
 use crate::wake::Waker;
-use ng_model::Id;
-use ng_nodeproto::bounded::{AtMost, Detail};
-use ng_nodeproto::v1::{Backup, BackupEnd, BackupPhase, BackupState, Fault, Member, MemberEnd, Reason, Tool};
+use ng_model::{Hash, Id};
+use ng_nodeproto::bounded::{AtMost, Detail, Repository};
+use ng_nodeproto::v1::{Backup, BackupEnd, BackupPhase, BackupState, Fault, MadeFrom, Member, MemberEnd, Reason, RepositoryKey, Target, Tool, Volume};
 use ng_sandbox::group;
 use ng_volume::Window;
 use ng_volume::freeze::{self, now_ms};
@@ -41,6 +46,8 @@ const WEIGHT: NonZeroU32 = NonZeroU32::new(10).expect("not zero");
 
 /// A run that takes longer is over.
 const RUN_WITHIN: Duration = Duration::from_secs(24 * 3600);
+/// One restore begins with nothing, so its end has to be far away.
+const RESTORED_WITHIN: Duration = Duration::from_secs(7 * 24 * 3600);
 /// How long the target has to say which backups it has. After that it counts as away.
 const ANSWER_WITHIN: Duration = Duration::from_secs(60);
 /// Between two looks at the program that runs, and at how full the snapshots are.
@@ -91,6 +98,24 @@ struct Runs {
     caches: PathBuf,
 }
 
+/// Which repository `restic` runs for, and until when.
+struct Job<'a> {
+    volume: Id,
+    target: &'a Target,
+    repository: &'a Repository,
+    key: &'a RepositoryKey,
+    /// The run whose snapshots are looked after meanwhile.
+    run: Option<Id>,
+    /// An error ends it.
+    goes_on: &'a dyn Fn() -> Result<(), Fault>,
+}
+
+impl<'a> Job<'a> {
+    fn of(b: &'a Backup, m: &'a Member, goes_on: &'a dyn Fn() -> Result<(), Fault>) -> Job<'a> {
+        Job { volume: m.volume, target: &b.target, repository: &m.repository, key: &m.key, run: Some(b.run), goes_on }
+    }
+}
+
 /// None: this node runs no backups.
 pub struct Backups(Option<Arc<Runs>>);
 
@@ -116,12 +141,13 @@ impl Backups {
         let ends = recorded(&records).map_err(words)?;
         let state = Mutex::new(State { ends, ..State::default() });
         let runs = Arc::new(Runs { node: Arc::clone(node), volumes: Arc::clone(volumes), state, waker: Waker::new()?, records, caches });
+        volumes.restored_by(runs.waker.clone());
         let me = Arc::clone(&runs);
         std::thread::Builder::new().name("backups".to_owned()).spawn(move || me.run()).map_err(words)?;
         Ok(Backups(Some(runs)))
     }
 
-    /// Whether this node runs them, which it says of itself.
+    /// Whether this node runs them, and makes volumes from them, which it says of itself.
     pub fn kept(&self) -> bool {
         self.0.is_some()
     }
@@ -218,13 +244,21 @@ impl Runs {
     // ---- The thread. ----
 
     fn run(&self) {
+        // After a try of a restore a run of backups has its turn.
+        let mut their_turn = false;
         loop {
             self.forget();
-            let next = self.next();
-            match &next {
-                Some(order) => self.one(order),
-                None => {
-                    if let Err(e) = self.waker.wait(&[], None) {
+            match (self.volumes.next_to_fill(), self.next()) {
+                (Some(Waiting { volume, at }), order) if at.is_none_or(|at| at <= Instant::now() && !(their_turn && order.is_some())) => {
+                    self.restore(&volume);
+                    their_turn = true;
+                }
+                (_, Some(order)) => {
+                    self.one(&order);
+                    their_turn = false;
+                }
+                (waiting, None) => {
+                    if let Err(e) = self.waker.wait(&[], waiting.and_then(|w| w.at)) {
                         eprintln!("ng-agent: the backups: {e}");
                         std::thread::sleep(Duration::from_secs(1));
                     }
@@ -232,6 +266,38 @@ impl Runs {
             }
         }
     }
+
+    // ---- A restore. ----
+
+    /// Makes a volume from its backup, or tries to.
+    fn restore(&self, v: &Volume) {
+        let Some(MadeFrom::Backup { repository, key, target, backup }) = &v.from else { return };
+        let goes_on = || self.volumes.is_to_be_filled(v);
+        let job = Job { volume: v.id, target, repository, key, run: None, goes_on: &goes_on };
+        let (name, began) = (hex(v.id), Instant::now());
+        eprintln!("ng-agent: volume {name}: its restore begins");
+        match self.volumes.fill(v, |data| self.bring(&job, *backup, data)) {
+            Ok(()) => eprintln!("ng-agent: volume {name}: restored in {} ms", began.elapsed().as_millis()),
+            Err(why) => eprintln!("ng-agent: volume {name}: not restored: {}", words(&why)),
+        }
+    }
+
+    /// Writes a backup into this folder, and sees that the target has it before.
+    fn bring(&self, job: &Job<'_>, backup: Hash, data: &Path) -> Result<(), Fault> {
+        self.has(job, Some(backup)).map_err(|(_, why)| why)?;
+        let volume = job.volume;
+        let each = |line: &str| {
+            if let Some((done, of)) = restic::restored(line) {
+                self.volumes.is_filled_to(volume, done, of);
+            }
+        };
+        if let Err((_, why)) = self.step(job, &Step::Restore { backup }, Some(data), each) {
+            return Err(self.about_it(job, why));
+        }
+        restic::empty_again(data).map_err(|e| Fault::internal(&format!("what stands for an empty volume: {e}")))
+    }
+
+    // ---- A run of backups. ----
 
     /// The run of the tenant whose last one here ended longest ago, and of those the oldest. So one
     /// tenant's large volume makes each other wait once.
@@ -298,11 +364,17 @@ impl Runs {
         self.node.changed();
     }
 
-    /// Whether the run goes on. An error: it was withdrawn, its target is another one now, or its time is
-    /// over.
+    /// Whether the run goes on. An error: it was withdrawn, its target is another one now, its time is over,
+    /// a workload waits to start on a volume of it, or a restore is asked for that was not tried yet.
     fn goes_on(&self, b: &Backup, began: Instant) -> Result<(), Fault> {
         if began.elapsed() > RUN_WITHIN {
             return Err(fault(Reason::TimeOver, "it took longer than a day"));
+        }
+        if self.volumes.next_to_fill().is_some_and(|w| w.at.is_none()) {
+            return Err(fault(Reason::Cut, "a restore goes first"));
+        }
+        if self.volumes.is_in_the_way() {
+            return Err(fault(Reason::Cut, "a workload starts on a volume that it has a snapshot of, and goes first"));
         }
         let s = self.lock();
         match s.asked.iter().flatten().find(|asked| asked.run == b.run) {
@@ -358,15 +430,31 @@ impl Runs {
     /// Sees that the repository has the newest backup that the order names. Only where that names none is a
     /// missing one made: else a target that lost all would be filled again as if nothing had been there.
     fn look(&self, b: &Backup, m: &Member, began: Instant) -> Result<(), Fault> {
-        let newest = m.newest.map(|n| n.0.iter().map(|b| format!("{b:02x}")).collect::<String>());
-        let mut has = false;
-        let found = self.step(b, m, &Step::List, None, began, |line| has |= Some(line) == newest.as_deref());
-        match (found, newest) {
-            (Ok(_), Some(newest)) if !has => Err(fault(Reason::HistoryGone { volume: m.volume }, &format!("the repository lacks {newest}"))),
-            (Ok(_), _) => Ok(()),
-            (Err((Some(restic::NO_REPOSITORY), _)), None) => self.step(b, m, &Step::Init, None, began, |_| {}).map(|_| ()).map_err(|(_, why)| why),
-            (Err((_, why)), _) => Err(why),
+        let goes_on = || self.goes_on(b, began);
+        let job = Job::of(b, m, &goes_on);
+        match (self.has(&job, m.newest), m.newest) {
+            (Err((Some(restic::NO_REPOSITORY), _)), None) => self.step(&job, &Step::Init, None, |_| {}).map(|_| ()).map_err(|(_, why)| why),
+            (found, _) => found.map_err(|(_, why)| why),
         }
+    }
+
+    /// Sees that the target answers, and that the repository has this backup. The error has restic's exit too.
+    fn has(&self, job: &Job<'_>, backup: Option<Hash>) -> Result<(), (Option<i32>, Fault)> {
+        let name = backup.map(|n| n.0.iter().map(|b| format!("{b:02x}")).collect::<String>());
+        let mut has = false;
+        self.step(job, &Step::List, None, |line| has |= Some(line) == name.as_deref())?;
+        match name.filter(|_| !has) {
+            Some(name) => Err((None, fault(Reason::HistoryGone { volume: job.volume }, &format!("the repository lacks {name}")))),
+            None => Ok(()),
+        }
+    }
+
+    /// What a failure is about. A pack that is cut short or missing reads like a target that went away. One
+    /// that answers is there, and then this is about this volume alone.
+    fn about_it(&self, job: &Job<'_>, why: Fault) -> Fault {
+        let seems_away = matches!(why.reason, Reason::TargetUnreachable | Reason::TargetRefused);
+        let reason = if seems_away && self.has(job, None).is_ok() { Reason::CheckFailed { volume: job.volume } } else { why.reason };
+        Fault { reason, detail: why.detail }
     }
 
     /// Sends one volume, and reads it back.
@@ -375,11 +463,13 @@ impl Runs {
         if !self.volumes.still_whole(b.run)?.contains(&m.volume) {
             return Err(full());
         }
+        let goes_on = || self.goes_on(b, began);
+        let job = Job::of(b, m, &goes_on);
         let data = self.volumes.open_snapshot(m.volume)?;
         let empty = fs::read_dir(&data).map_err(|e| fault(Reason::Unreadable { volume: m.volume }, &e.to_string()))?.next().is_none();
         let name = self.volumes.name_of(m.volume);
         let tags = Tags { set: b.run, volume: &name, empty, at_ms };
-        let sent = self.step(b, m, &Step::Backup { tags: &tags }, (!empty).then_some(&data), began, |_| {});
+        let sent = self.step(&job, &Step::Backup { tags: &tags }, (!empty).then_some(&data), |_| {});
         self.goes_on(b, began)?;
         // Whatever restic said: what ran full reads as zeros or as errors.
         if !self.volumes.still_whole(b.run)?.contains(&m.volume) {
@@ -391,39 +481,43 @@ impl Runs {
         if let Err(e) = self.volumes.drop_snapshot(m.volume) {
             eprintln!("ng-agent: a snapshot of volume {}: {}", hex(m.volume), words(&e));
         }
-        let whole = self.step(b, m, &Step::Check { backup: sent.backup, read: m.read }, None, began, |_| {});
-        if let Err((_, why)) = whole {
-            // A pack that is cut short reads like a target that went away. One that answers is there, and then
-            // this is about this volume alone: the others of the run go on.
-            let seems_away = matches!(why.reason, Reason::TargetUnreachable | Reason::TargetRefused);
-            let reason = if seems_away && self.look(b, m, began).is_ok() { Reason::CheckFailed { volume: m.volume } } else { why.reason };
-            return Err(Fault { reason, detail: why.detail });
+        if let Err((_, why)) = self.step(&job, &Step::Check { backup: sent.backup, read: m.read }, None, |_| {}) {
+            return Err(self.about_it(&job, why));
         }
         Ok(BackupEnd::Good { backup: sent.backup, bytes: sent.bytes, sent: sent.new, read: m.read })
     }
 
     /// One run of restic. Nothing of it runs any more when this returns. The error has its exit too.
-    fn step(&self, b: &Backup, m: &Member, step: &Step<'_>, data: Option<&PathBuf>, began: Instant, mut each: impl FnMut(&str) + Send) -> Result<Said, (Option<i32>, Fault)> {
+    fn step(&self, job: &Job<'_>, step: &Step<'_>, data: Option<&Path>, mut each: impl FnMut(&str) + Send) -> Result<Said, (Option<i32>, Fault)> {
         let internal = |what: &str, e: &dyn std::fmt::Display| (None, Fault::internal(&format!("{what}: {e}")));
-        let cache = self.caches.join(hex(m.volume));
+        let writes = matches!(step, Step::Restore { .. });
+        // What user 0 leaves in a cache the other could not read, so a restore has one for itself, once.
+        let (user, cache) = if writes { (0, self.caches.join("restore")) } else { (confined::RESTIC, self.caches.join(hex(job.volume))) };
         // What a run that was cut off had begun to write goes.
-        confined::remove(&cache.join("tmp")).and_then(|()| self.cache(&cache)).map_err(|e| internal("restic's cache", &e))?;
-        let input = given(b, m, matches!(step, Step::Backup { .. }) && data.is_none()).map_err(|e| (None, e))?;
+        let old = if writes { cache.clone() } else { cache.join("tmp") };
+        confined::remove(&old).and_then(|()| self.cache(&cache, user)).map_err(|e| internal("restic's cache", &e))?;
+        let input = given(job, matches!(step, Step::Backup { .. }) && data.is_none()).map_err(|e| (None, e))?;
+        let both = [(cache.as_path(), CACHE), (data.unwrap_or(&cache), DATA)];
         let how = Shut {
             group: RESTIC,
-            user: confined::RESTIC,
+            user,
+            may: if writes { confined::WRITES } else { confined::READS },
             memory: MEMORY,
             processes: PROCESSES,
             weight: WEIGHT,
             files: FILES,
             root: &self.node.dirs.run.join("backup/root"),
             program: (&self.node.dirs.programs.join(RESTIC), "/restic"),
-            writes: (&cache, CACHE),
-            reads: data.map(|d| (d.as_path(), DATA)),
+            writes: if writes { &both } else { &both[..1] },
+            reads: data.filter(|_| !writes).map(|d| (d, DATA)),
         };
         let limit = (MEMORY / 4 * 3).to_string();
-        let env = [("RESTIC_REPOSITORY_FILE", REPOSITORY), ("RESTIC_PASSWORD_FILE", KEY), ("RESTIC_CACHE_DIR", "/cache/restic"), ("TMPDIR", "/cache/tmp"), ("TZ", "UTC"), ("GOMEMLIMIT", limit.as_str())];
-        let within = if matches!(step, Step::List) { ANSWER_WITHIN } else { RUN_WITHIN };
+        let env = [("RESTIC_REPOSITORY_FILE", REPOSITORY), ("RESTIC_PASSWORD_FILE", KEY), ("RESTIC_CACHE_DIR", "/cache/restic"), ("TMPDIR", "/cache/tmp"), ("TZ", "UTC"), ("GOMEMLIMIT", limit.as_str()), ("RESTIC_PROGRESS_FPS", "1")];
+        let within = match step {
+            Step::List => ANSWER_WITHIN,
+            Step::Restore { .. } => RESTORED_WITHIN,
+            Step::Init | Step::Backup { .. } | Step::Check { .. } => RUN_WITHIN,
+        };
         let looks = matches!(step, Step::Backup { .. } | Step::Check { .. });
         let mut run = || -> std::io::Result<Ran> {
             group::end(RESTIC)?;
@@ -457,16 +551,16 @@ impl Runs {
                         Ok(None) => {}
                         ended => break Ok(ended),
                     }
-                    if let Err(why) = self.goes_on(b, began) {
+                    if let Err(why) = (job.goes_on)() {
                         break Err(why);
                     }
                     if until <= Instant::now() {
                         break Err(fault(Reason::TargetUnreachable, "it gave no answer in time"));
                     }
-                    if looks && fill_at <= Instant::now() {
+                    if let Some(run) = job.run.filter(|_| looks && fill_at <= Instant::now()) {
                         fill_at = Instant::now() + FILL_EACH;
                         // Whether each is whole is asked again at its end.
-                        let _ = self.volumes.still_whole(b.run);
+                        let _ = self.volumes.still_whole(run);
                     }
                     let _ = self.waker.wait(&[], Some(Instant::now() + LOOK));
                 };
@@ -486,7 +580,10 @@ impl Runs {
             let _ = group::end(RESTIC);
             internal("running restic", &e)
         })?;
-        let errors = restic::unnamed(&b.target, &said.errors);
+        if writes && let Err(e) = confined::remove(&cache) {
+            eprintln!("ng-agent: the cache of a restore: {e}");
+        }
+        let errors = restic::unnamed(job.target, &said.errors);
         ended.map_err(|why| (None, Fault { detail: why.detail.map(|d| Detail::new(&format!("{d}. {}", restic::last(&errors)))), ..why }))?;
         if killed {
             return Err((exit, fault(Reason::Tool { tool: Tool::Restic, exit: exit.unwrap_or(-1) }, "it needed more memory than it may have")));
@@ -494,15 +591,15 @@ impl Runs {
         if exit == Some(0) {
             return Ok(said);
         }
-        Err((exit, restic::why(step, m.volume, exit, &errors)))
+        Err((exit, restic::why(step, job.volume, exit, &errors)))
     }
 
     /// A volume's cache, and a folder in it that is emptied before each run of the program.
-    fn cache(&self, at: &Path) -> std::io::Result<()> {
+    fn cache(&self, at: &Path, user: u32) -> std::io::Result<()> {
         if !at.exists() {
-            confined::folder(at, confined::RESTIC)?;
+            confined::folder(at, user)?;
         }
-        confined::folder(&at.join("tmp"), confined::RESTIC)
+        confined::folder(&at.join("tmp"), user)
     }
 
     /// A cache goes with its volume.
@@ -521,14 +618,14 @@ const REPOSITORY: &str = "/repository";
 const KEY: &str = "/key";
 
 /// The files of restic's root.
-fn given(b: &Backup, m: &Member, empty: bool) -> Result<Vec<u8>, Fault> {
+fn given(job: &Job<'_>, empty: bool) -> Result<Vec<u8>, Fault> {
     let read = |path: &str| fs::read_to_string(path).map_err(|e| Fault::internal(&format!("{path}: {e}")));
-    let address = restic::address(&b.target, m).ok_or_else(|| fault(Reason::TargetRefused, "its address is none of a repository's: it has a query"))?;
-    let authorities = match &b.target.ca {
+    let address = restic::address(job.target, job.repository).ok_or_else(|| fault(Reason::TargetRefused, "its address is none of a repository's: it has a query"))?;
+    let authorities = match &job.target.ca {
         Some(ca) => ca.clone(),
         None => AUTHORITIES.iter().find(|p| Path::new(p).exists()).ok_or_else(|| Fault::internal("this machine trusts no authority")).and_then(|p| read(p))?,
     };
-    let key: String = m.key.expose().iter().map(|b| format!("{b:02x}")).collect();
+    let key: String = job.key.expose().iter().map(|b| format!("{b:02x}")).collect();
     let mut all = BTreeMap::from([(REPOSITORY, address), (KEY, key), (CA, authorities), ("/etc/resolv.conf", read("/etc/resolv.conf")?), ("/etc/hosts", read("/etc/hosts")?)]);
     if empty {
         all.insert(restic::EMPTY, String::new());

@@ -22,7 +22,9 @@ pause after a failed run 3 s.
    7. of all this a reader of another tenant is told what they would be of a tenant that is not there,
       and a tenant's own answers have neither the target's address nor its login. No password and no
       repository's key is in the store, in the log or in an answer to the root;
-   8. an audit finds nothing that was missed.
+   8. a restore on a node whose release makes no volume from a backup is refused, and changes nothing.
+      One who may only read is told nothing of what it would do;
+   9. an audit finds nothing that was missed.
 
 Ends COPIES PASS or COPIES FAIL.
 """
@@ -313,6 +315,17 @@ def who_is_told(ngd, home):
     print(f"7. {len(reads)} answers to a tenant had nothing of the target, another tenant was told as of what is not there, and {len(files)} files and the root's answers had no password and no key")
 
 
+def cannot_restore(ngd, home):
+    was = {n: r["id"] for n, r in ngd.rows("volume", HOME).items()}
+    asks = lambda *words, token=None: (p := ann(ngd, "volume", "restore", "deeds", *words, token=token), p.communicate(timeout=20)[0], p.returncode)[1:]
+    said, code = asks("--yes")
+    check("refused with P0531", code == 2 and "P0531" in said, (code, said))
+    check("and nothing has changed", {n: r["id"] for n, r in ngd.rows("volume", HOME).items()} == was)
+    said, code = asks("--plan", token=ngd.person("fay", role="reader", tenant=HOME))
+    check("a reader is refused", code == 2 and "A0101" in said and "20" not in said, (code, said))
+    print("8. a restore was refused for its node's release, and to a reader")
+
+
 def run():
     ngd = Ngd("--shorter-times", "100")
     ngd.apply(*[{"op": "put", "kind": "tenant", "name": t.split("/")[1], "fields": {}} for t in (HOME, AWAY)])
@@ -321,10 +334,10 @@ def run():
     node = Machine(ngd, "quartz", 20, "group", "50", "delivers", "Calls,Volumes,Secrets,Backups")
     home = Home(ngd, node)
     home.lets(ended)
-    for part in (one_run, what_a_run_holds, asked_for, another_target, away, nobodys, who_is_told):
+    for part in (one_run, what_a_run_holds, asked_for, another_target, away, nobodys, who_is_told, cannot_restore):
         part(ngd, home)
     ngd.audited()
-    print("8. an audit found nothing that was missed")
+    print("9. an audit found nothing that was missed")
 
 
 main("COPIES", run)

@@ -11,6 +11,11 @@
 //!
 //! **The end of a copy that is set aside is decided here,** by the control plane's own clock, and is
 //! written before its node is asked: a wrong clock on a node removes nothing.
+//!
+//! **A restore keeps the copies that it may need.** While a volume of a tenant is being made from a
+//! backup, no copy in that tenant ends, not that of another volume either: of a set of two, the one
+//! that is whole first would lose its copy while the other can still fail, and then nothing brings the
+//! application back. And for a day after that a copy does not go for want of room.
 
 use crate::times::Times;
 use alloc::format;
@@ -41,6 +46,34 @@ pub struct View {
     pub scarce: bool,
     /// Of what is set aside in that group, this is what goes first.
     pub first: bool,
+    /// What keeps it beside that ([`kept`]).
+    pub kept: Option<Kept>,
+}
+
+/// A live volume that is made from a backup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Restored {
+    pub name: String,
+    /// The store has it that its data is there.
+    pub whole: bool,
+}
+
+/// What keeps a copy that is set aside.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    /// A restore in its tenant that is not over, whatever the time and the room.
+    Restore,
+    /// It is the way back from a restore, and does not go for want of room until then.
+    Until(i64),
+}
+
+/// `restored` is every volume of the copy's tenant that is live and made from a backup.
+pub fn kept(name: &str, due_ms: i64, restored: &[Restored], running: i64, times: &Times) -> Option<Kept> {
+    if restored.iter().any(|r| !r.whole) {
+        return Some(Kept::Restore);
+    }
+    let until = due_ms.saturating_sub(times.aside).saturating_add(times.way_back);
+    (running < until && restored.iter().any(|r| r.name == name)).then_some(Kept::Until(until))
 }
 
 /// What the store holds of where the data is, as the row's `state` has it.
@@ -91,6 +124,8 @@ pub enum Until {
     Time(i64),
     /// What goes first of what is set aside in the group has gone.
     First,
+    /// A volume that is being made from a backup is whole, or is no more.
+    Whole,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -135,13 +170,16 @@ fn deleted(v: &View, said: Said, running: i64, times: &Times) -> Answer {
     let (name, node) = (&v.name, &v.node);
     match (v.state, said) {
         (_, Said::Gone) => Answer::Do(Act::Forget, format!("volume {name} is deleted, and {node} has none of it")),
+        (State::Aside, Said::Aside) if v.kept == Some(Kept::Restore) => {
+            Answer::Wait(vec![Until::Whole], format!("volume {name} is deleted, and {node} keeps it at least until the restore in its tenant is over"))
+        }
         (State::Aside, Said::Aside) if v.due_ms <= running => Answer::Do(Act::Remove, format!("volume {name} is deleted, and the time {node} kept it for is over")),
-        (State::Aside, Said::Aside) if v.scarce && v.first => {
+        (State::Aside, Said::Aside) if v.scarce && v.first && v.kept.is_none() => {
             Answer::Do(Act::Remove, format!("volume {name} is deleted, and {node} needs its room before that time"))
         }
         (State::Aside, Said::Aside) => {
-            let first = v.scarce.then_some(Until::First);
-            Answer::Wait(first.into_iter().chain([Until::Time(v.due_ms)]).collect(), format!("volume {name} is deleted, and {node} keeps it for a while"))
+            let sooner = v.scarce.then_some(if let Some(Kept::Until(at)) = v.kept { Until::Time(at.min(v.due_ms)) } else { Until::First });
+            Answer::Wait(sooner.into_iter().chain([Until::Time(v.due_ms)]).collect(), format!("volume {name} is deleted, and {node} keeps it for a while"))
         }
         // One that is to be removed and is not aside was taken back there, and its time begins again.
         (State::Fixed | State::Lost, Said::Aside) | (State::Removing, Said::Made) => {

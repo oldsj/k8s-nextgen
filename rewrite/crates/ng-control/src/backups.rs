@@ -67,7 +67,14 @@ impl Controller for Backups {
             if data(v.its("volume_node").next(), true) == Data::NotMade {
                 return nothing("the volume is not made yet");
             }
-            let fields = object(json!({"volume": o.name, "newest_ms": now.running, "newest_no": no}));
+            let mut fields = json!({"volume": o.name, "newest_ms": now.running, "newest_no": no});
+            // What it was made from is its newest backup, so that a target that lost everything since is not
+            // begun anew in silence.
+            let from = Some(o.text("from_backup")).filter(|from| !from.is_empty()).and_then(|from| v.named("backup_run", from));
+            if let Some((run, m)) = from.as_ref().filter(|run| run.int("target_no") == no).and_then(|run| Some((run, of_name(run, &o.name)?))) {
+                more(&mut fields, json!({"newest": run.name, "newest_at": run.value("instant"), "newest_bytes": m["bytes"]}));
+            }
+            let fields = object(fields);
             let row = DecisionRow::Insert { id: v.fresh(0), kind: "volume_backup".into(), name: o.name.clone(), about: None, fields };
             return writes(v, &format!("volume {} is backed up from now on", o.name), vec![read(target)], vec![row]);
         };
@@ -322,6 +329,12 @@ fn member(run: &Seen, volume: Id) -> Option<&Json> {
     run.value("members").as_array()?.iter().find(|m| m["volume"].as_str() == Some(&id))
 }
 
+/// The good backup that a run has of a volume of this name. The run may be of another that had it: one
+/// that this one was made from the backup of.
+fn of_name<'r>(run: &'r Seen, name: &str) -> Option<&'r Json> {
+    run.value("members").as_array()?.iter().find(|m| m["name"] == name && m["ended"] == "good")
+}
+
 /// A run goes on that the volume is in. The one that ordered it ends it, for all of its members.
 fn flight(v: &View<'_>, now: Now, row: &Seen, target: Option<&Seen>) -> Answer {
     let (o, name) = (v.object(), row.text("run"));
@@ -387,6 +400,11 @@ fn told(phase: &BackupPhase) -> Said<Good> {
             Said::Ended { after_ms: int(*after_ms), members: members.as_slice().iter().map(|m| (m.volume.0, end(&m.end))).collect() }
         }
     }
+}
+
+/// Why a node could not make a volume from its backup, or back it up, in a word.
+pub fn backup_why(of: &Reason) -> &'static str {
+    why(of).word()
 }
 
 /// A node's reason, in one of the words that a record has. The words beside it name what is the root's,

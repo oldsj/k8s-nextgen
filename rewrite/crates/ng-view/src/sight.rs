@@ -7,7 +7,7 @@ use crate::words::{self, Declared};
 use ng_apitypes as api;
 use ng_apitypes::{Brief, Cause, CauseIs, DataIs, Doing, Ended, Index, InstanceNow, LastEnd, LetsIn, Memory, NodeState, Outcome, OutcomeState, Problem, Rev, Says, VolumeNow, WaitsFor};
 use ng_authz::{Asker, rev_text};
-use ng_control::{Answer, Clock, Decision, DecisionRow, Inquiry, LeftOut, Look, Seen, Side, Until, parse_id, volume_reason};
+use ng_control::{Answer, Clock, Decision, DecisionRow, Inquiry, LeftOut, Look, Seen, Side, Times, Until, parse_id, volume_reason};
 use ng_kinds::Converges;
 use ng_model::{Id, State};
 use ng_nodeproto::bounded::Detail;
@@ -66,7 +66,7 @@ fn types(records: &str) -> String {
     if all.is_empty() { "another type".to_owned() } else { all.into_iter().collect::<Vec<_>>().join(", ") }
 }
 
-fn rev(n: u64) -> Rev {
+pub(crate) fn rev(n: u64) -> Rev {
     Rev { generation: 1, n }
 }
 
@@ -91,6 +91,10 @@ impl<'a> Sight<'a> {
     /// The index of what this answer shows.
     pub fn index(&self) -> Index {
         Index { generation: self.look().generation.0, n: self.look().point.0 }
+    }
+
+    pub fn times(&self) -> &'a Times {
+        self.q.times()
     }
 
     pub fn clocks(&self) -> (i64, i64) {
@@ -243,6 +247,11 @@ impl<'a> Sight<'a> {
             facts.extend(its.newest_at.map(|at| ("age".to_owned(), (self.clocks().0 - at).max(0).to_string())));
             facts.extend((its.failures > 0).then(|| ("failures".to_owned(), its.failures.to_string())));
         }
+        if d.text("code") == "R0113" && self.look().held_by_restore(&of)?.is_some() {
+            let volumes = self.look().refs(&of, "mounts")?.to.into_values().map(|id| self.look().object(id)).collect::<Result<Vec<_>, _>>()?;
+            let its = volumes.into_iter().flatten().find(|v| !v.text("from_node").is_empty());
+            facts.extend(its.map(|v| ("restore".to_owned(), v.name)));
+        }
         let mut p = Problem { not_known: self.not_known(about)?, ..self.problem(&of, d.text("code"), facts, since)? };
         // It stands until the workload is ready or has another, also while a newer revision starts.
         if of.kind == "workload" && d.text("target_rev") != rev_text(of.rev) {
@@ -301,6 +310,7 @@ impl<'a> Sight<'a> {
             "R0102" | "R0103" | "R0104" | "R0105" | "R0121" => Some(of("logs", &o.kind, &o.name, &o.tenant)),
             // What is declared is what to change.
             "R0106" | "R0108" | "R0110" => None,
+            "R0113" if facts.contains_key("restore") => facts.get("restore").map(|v| format!("nextgen volume restore {v} --tenant {}", o.tenant)),
             "R0113" | "R0119" => Some(of("history", &o.kind, &o.name, &o.tenant)),
             "R0107" => facts.get("callee").map(|callee| of("explain", "workload", callee, &o.tenant)),
             "R0111" => node.or(volume),
@@ -458,7 +468,7 @@ impl<'a> Sight<'a> {
 
     /// What a node or its tool said beside a fault. It may name what is the node's own, so whoever
     /// does not read the root is told what of it is in the diagnosis.
-    fn node_said(&self, fault: &Fault) -> Option<String> {
+    pub fn node_said(&self, fault: &Fault) -> Option<String> {
         self.said_beside(fault.detail.as_ref())
     }
 
@@ -490,14 +500,18 @@ impl<'a> Sight<'a> {
         }
     }
 
-    fn volume(&self, volume: &Seen, on: &Seen) -> Result<VolumeNow, String> {
+    pub fn volume(&self, volume: &Seen, on: &Seen) -> Result<VolumeNow, String> {
         let (node, state) = (on.text("node"), on.text("state"));
         let id = self.look().node_of(on.id)?;
         let node_state = self.node_state(id)?;
         let phase = id.map(|id| self.q.data(id, volume.id)).transpose()?.flatten();
         let (mut reason, mut said) = ("", None);
         let data = phase.map(|p| match p {
-            VolumePhase::NotReady | VolumePhase::Making { .. } => DataIs::NotReady,
+            VolumePhase::NotReady => DataIs::NotReady,
+            VolumePhase::Making { .. } => {
+                said = self.making(p);
+                DataIs::NotReady
+            }
             VolumePhase::Made => DataIs::Made,
             VolumePhase::Mounted => DataIs::Mounted,
             VolumePhase::Aside => DataIs::Aside,

@@ -80,7 +80,7 @@ pub fn now(args: &Args, out: &mut Out) -> Result<u8, Fail> {
             }
             // It had taken the ask, and takes it again once it is there and has a turn free.
             Err(fail)
-                if heard.is_some_and(|at: Instant| at.elapsed() < AWAY) && for_now(&fail) =>
+                if heard.is_some_and(|at: Instant| at.elapsed() < AWAY) && fail.is_for_now() =>
             {
                 tell("the control plane does not answer now; the ask is sent again".to_owned());
             }
@@ -98,15 +98,6 @@ pub fn now(args: &Args, out: &mut Out) -> Result<u8, Fail> {
             return Ok(UNDECIDED);
         }
         std::thread::sleep(AGAIN.min(limit.saturating_sub(start.elapsed())));
-    }
-}
-
-/// Whether the same request may be answered in a while.
-fn for_now(fail: &Fail) -> bool {
-    match fail {
-        Fail::Connection(_) => true,
-        Fail::Server { status, .. } => matches!(status, 429 | 503),
-        Fail::Local(_) | Fail::Source(_) | Fail::Rejected(_) | Fail::Stopped(_) => false,
     }
 }
 

@@ -15,6 +15,7 @@ mod http;
 mod machine;
 mod raise;
 mod read;
+mod restore;
 mod secret;
 mod show;
 mod table;
@@ -48,6 +49,12 @@ impl Out {
         if let Json::Object(parts) = &mut self.document {
             parts.insert(name.to_owned(), value);
         }
+    }
+
+    /// Puts all parts so far into one of this name, for a command that writes twice.
+    pub fn gather(&mut self, name: &str) {
+        let parts = std::mem::replace(&mut self.document, Json::Object(Map::new()));
+        self.part(name, parts);
     }
 
     /// The whole of it.

@@ -130,3 +130,15 @@ fn a_repository_is_read_back_whole_in_a_month_of_runs() {
         assert_eq!(part(Some(nonsense), big, 0, HOUR), (1, 256));
     }
 }
+
+/// One instant is one run that has all of them, also where a newer one has some.
+#[test]
+fn a_restore_is_of_one_run_or_says_that_it_is_not() {
+    let run = |instant, good: &[&'static str]| Past { instant, good: good.iter().copied().collect() };
+    let runs = [run(10, &["data", "files"]), run(40, &["data"]), run(20, &["data", "files", "gone"]), run(30, &["files"])];
+    let of = |volumes: &[&str], at| choose(volumes, &runs, at);
+    assert_eq!((of(&["data", "files"], 100), of(&["data", "files"], 20), of(&["data", "files"], 19)), (Choice::One(2), Choice::One(2), Choice::One(0)));
+    assert_eq!((of(&["data"], 100), of(&["files"], 39)), (Choice::One(1), Choice::One(3)));
+    assert_eq!(of(&["data", "files", "new"], 100), Choice::Each(vec![Some(1), Some(3), None]));
+    assert_eq!(of(&["data", "files"], 9), Choice::Each(vec![None, None]));
+}

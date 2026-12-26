@@ -46,7 +46,7 @@ pub fn changing(stores: &Stores) -> (Vec<Delivers>, Option<Space>) {
         delivers.push(Delivers::Volumes);
     }
     if stores.backups.kept() {
-        delivers.push(Delivers::Backups);
+        delivers.extend([Delivers::Backups, Delivers::Restores]);
     }
     (delivers, stores.volumes.space())
 }

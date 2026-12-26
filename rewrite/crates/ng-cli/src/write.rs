@@ -4,7 +4,7 @@ use crate::api::{Answer, Api, Unanswered, new_id};
 use crate::args::Args;
 use crate::fail::{Fail, NOT_CONVERGED, Placed, UNDECIDED};
 use crate::show::Units;
-use crate::{Out, show};
+use crate::{Out, show, terminal};
 use ng_apitypes::{
     Applied, ApproveRequest, Approved, ApprovedRequest, Change, Changes, ChangesetRequest, Id,
     Json, Kind, Kinds, Map, Object, Outcome, OutcomeState, Outcomes, Plan, PlanRequest, Rejection,
@@ -149,12 +149,35 @@ pub fn one(args: &Args, change: Change, out: &mut Out) -> Result<u8, Fail> {
 /// The same for a change that is another each time it is made, so what `next` says is to be done
 /// when its answer is lost.
 pub fn one_once(args: &Args, change: Change, next: &str, out: &mut Out) -> Result<u8, Fail> {
+    several(args, vec![change], next, out)
+}
+
+/// The same for more than one.
+pub fn several(
+    args: &Args,
+    changes: Vec<Change>,
+    next: &str,
+    out: &mut Out,
+) -> Result<u8, Fail> {
     let write = Write::new(args, without_plan(args))?;
     let units = write.api.units(&write.tenant, out)?;
-    let changes = Changes {
-        changes: vec![change],
-    };
-    write.run(&units, changes, None, next, out)
+    write.run(&units, Changes { changes }, None, next, out)
+}
+
+/// Writes the changeset of a restore once whoever types it agrees. It waits for nothing: how far the
+/// volumes are is asked by its own command.
+pub fn restore(
+    args: &Args,
+    changes: Vec<Change>,
+    question: &str,
+    next: &str,
+    out: &mut Out,
+) -> Result<u8, Fail> {
+    let mut write = Write::new(args, without_plan(args))?;
+    write.wait = None;
+    write.question = (!args.has("--yes")).then(|| question.to_owned());
+    let units = write.api.units(&write.tenant, out)?;
+    write.run(&units, Changes { changes }, None, next, out)
 }
 
 /// The object as a source file would declare it now, for a command that changes one field: a put
@@ -163,8 +186,10 @@ pub fn authored(api: &Api, o: &Object) -> Result<Map<String, Json>, Fail> {
     let mut fields: Map<String, Json> = o
         .fields
         .iter()
-        // The control plane alone writes which versions of its secrets an object reads.
-        .filter(|f| !f.default && !f.value.is_null() && f.name != "secret_versions")
+        // The control plane alone writes which versions of its secrets an object reads, and the node
+        // that a volume is made on from a backup.
+        .filter(|f| !f.default && !f.value.is_null())
+        .filter(|f| f.name != "secret_versions" && f.name != "from_node")
         .map(|f| (f.name.clone(), stated(&f.value)))
         .collect();
     // A file is shown by its content's name, and declared with its bytes.
@@ -214,6 +239,8 @@ struct Write {
     request: Id,
     /// The person gave the request's identity: it may have been written already.
     again: bool,
+    /// Asked at the terminal once the plan was shown.
+    question: Option<String>,
 }
 
 impl Write {
@@ -248,6 +275,7 @@ impl Write {
             wait: (!args.has("--no-wait")).then_some(wait),
             request,
             again: given.is_some(),
+            question: None,
         })
     }
 
@@ -293,6 +321,11 @@ impl Write {
         if let Some(next) = self.plan_only {
             out.line(format!("nothing was written\nnext: {next}"));
             return Ok(0);
+        }
+        if let Some(question) = &self.question
+            && !terminal::agreed(question)?
+        {
+            return Err(Fail::usage("nothing was written: the answer was not yes"));
         }
 
         let ask = ChangesetRequest {

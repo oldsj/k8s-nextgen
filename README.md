@@ -2,7 +2,7 @@
 
 A cluster orchestrator built around a transactional, typed, versioned state store. The name is a working name. It is meant to be better than Kubernetes for the people who run it: a change is planned before it is made, applied whole or not at all, and explained when it does not work.
 
-**This is an experiment.** It has no release and no users, and anything in it may change. It makes no backups yet, so put nothing on it that you want to keep.
+**This is an experiment.** It has no release and no users, and anything in it may change. It backs up an application's volumes and restores them, but it cannot yet bring back a machine that is lost, so put nothing on it that you want to keep.
 
 ## What is here
 

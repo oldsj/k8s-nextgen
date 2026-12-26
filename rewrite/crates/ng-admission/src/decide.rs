@@ -634,22 +634,26 @@ fn group(c: &Catalog<'_>, made: &[Made], refs: &[RefSet]) -> Result<(), Refusal>
     for (id, more) in asked {
         let node = live(c, id)?;
         let name = &node.name;
-        let (mut fixed, mut has) = (0i64, None);
-        for (kind, def, row) in on(c, &node)? {
-            if let (VOLUME_NODE, Some(volume)) = (kind.as_str(), row.target) {
-                fixed = fixed.saturating_add(size(c, volume)?);
-            } else if kind == "node_facts" {
-                let g = def.field("group").map_or(json!(null), |f| display(&f.ty, &def.read(f, row.fields.get(&f.id))));
-                has = g["used"].as_i64().zip(g["free"].as_i64());
-            }
-        }
-        let Some((used, free)) = has else { return no(STALE, format!("node {name} has no volume group, so no volume is put on it")) };
-        let left = free.min(used.saturating_add(free).saturating_sub(fixed));
+        let Some(left) = volumes_left(c, &node)? else { return no(STALE, format!("node {name} has no volume group, so no volume is put on it")) };
         if more > left {
             return no(STALE, format!("the volume group of node {name} may be given {left} bytes, and this decision asks {more}"));
         }
     }
     Ok(())
+}
+
+/// What a node's volume group may still be given. None: it has none.
+pub(crate) fn volumes_left(c: &Catalog<'_>, node: &Row) -> Result<Option<i64>, String> {
+    let (mut fixed, mut has) = (0i64, None);
+    for (kind, def, row) in on(c, node)? {
+        if let (VOLUME_NODE, Some(volume)) = (kind.as_str(), row.target) {
+            fixed = fixed.saturating_add(size(c, volume)?);
+        } else if kind == "node_facts" {
+            let g = def.field("group").map_or(json!(null), |f| display(&f.ty, &def.read(f, row.fields.get(&f.id))));
+            has = g["used"].as_i64().zip(g["free"].as_i64());
+        }
+    }
+    Ok(has.map(|(used, free)| free.min(used.saturating_add(free).saturating_sub(fixed))))
 }
 
 /// A node that was not removed.

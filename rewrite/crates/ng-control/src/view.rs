@@ -6,6 +6,7 @@ use crate::paths::{Back, Declared, Read};
 use crate::room::Room;
 use crate::told::{BackupAsk, Heard, Heardsay};
 use crate::{Answer, Controller, Look, NodeState, Now, Said, Seen, Times, Took, Undeclared, Until, Written, id_text};
+use ng_decide::volumes::{self, Restored};
 use ng_kinds::{ANY_KIND, Clock};
 use ng_model::{Id, Index, Row};
 use ng_nodeproto::v1::{BackupPhase, Delivers, GatewayPhase, VolumePhase};
@@ -57,8 +58,6 @@ pub struct VolumeNow<'a> {
     /// Used and free of the node's volume group, no older than the phase. None: it did not say, and
     /// then nothing goes before its time.
     pub group: Option<(i64, i64)>,
-    /// The row of the volume that goes first of those set aside there.
-    pub first_aside: Option<Id>,
 }
 
 impl View<'_> {
@@ -220,7 +219,24 @@ impl View<'_> {
         let phase = h.report.volumes.iter().find(|x| x.volume == volume.id).map(|x| &x.phase);
         let bytes = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
         let group = h.report.facts.as_ref().and_then(|f| f.group.as_ref()).map(|g| (bytes(g.used), bytes(g.free)));
-        Some(VolumeNow { phase, group, first_aside: self.world.room.first_aside(node) })
+        Some(VolumeNow { phase, group })
+    }
+
+    /// The row of the volume that goes first of those that are set aside on a node, for want of room. One
+    /// that a restore keeps is passed over.
+    pub fn first_aside(&self, node: Id) -> Option<Id> {
+        let kept = |volume: Id, due: i64| {
+            let Some(row) = self.read(self.look.object(volume)) else { return false };
+            let restored: Vec<Restored> = self.restored(row.tenant).into_iter().map(|(_, r)| r).collect();
+            volumes::kept(&row.name, due, &restored, self.world.now.running, self.times()).is_some()
+        };
+        self.world.room.aside(node).into_iter().find(|(_, volume, due)| !kept(*volume, *due)).map(|(row, ..)| row)
+    }
+
+    /// The live volumes of a tenant that are made from backups. They are in no declared read: who rests on
+    /// one waits for its row.
+    pub fn restored(&self, tenant: Id) -> Vec<(Id, Restored)> {
+        self.read(self.look.restored(tenant))
     }
 
     /// What a node says of a run of backups. None: nothing, or that node is not heard.

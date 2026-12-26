@@ -318,6 +318,14 @@ pub fn device(group: &str, lv: &Lv, lock: &File) -> Result<PathBuf, Fault> {
     named(group, &lv.name)
 }
 
+/// Takes the device away. LVM does not where somebody has it open.
+pub fn deactivate(group: &str, lv: &Lv, lock: &File) -> Result<(), Fault> {
+    if lv.active {
+        run(Tool::Lvm, "lvchange", &["--config", UNWATCHED, "-q", "-a", "n", &format!("{group}/{}", lv.name)], lock)?;
+    }
+    Ok(())
+}
+
 /// The device of a logical volume that is active.
 pub fn named(group: &str, name: &str) -> Result<PathBuf, Fault> {
     let device = PathBuf::from(format!("/dev/{group}/{name}"));

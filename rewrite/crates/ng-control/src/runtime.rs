@@ -926,7 +926,8 @@ impl Run {
         self.shared.get_mut().changed(&rows.iter().filter_map(|c| c.kind.as_deref()).collect());
         let ids: BTreeSet<Id> = rows.iter().map(|c| c.row.id).collect();
         let mut over = self.waits.on_room(&self.room.apply(moved));
-        over.extend(ids.iter().flat_map(|id| self.waits.on_row(*id)));
+        let about: BTreeSet<Id> = rows.iter().filter_map(|c| c.row.target).collect();
+        over.extend(ids.union(&about).flat_map(|id| self.waits.on_row(*id)));
         over.extend(nodes.iter().flat_map(|node| self.waits.on_node(*node)));
         self.wake(over, false);
         self.asks(asks);

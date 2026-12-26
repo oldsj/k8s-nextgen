@@ -5,16 +5,17 @@
 //! What a person's data rests on, whoever is killed when:
 //!
 //! - **Only a logical volume with the mark "being made" is ever formatted.** The one command that
-//!   makes it gives it the whole label and the mark, and the mark goes once its file system and the
-//!   folder in it are on the disk. A volume that the store says was made is never formatted, mark or
-//!   not.
+//!   makes it gives it the whole label and the mark, and the mark goes once its file system and all that
+//!   it is to begin with are on the disk: an empty folder, or what a backup holds. A volume that the
+//!   store says was made is never formatted, mark or not.
 //! - **What does not carry this cluster's label and the volume's identity is not touched**, whatever
 //!   it is called.
 //! - **Nothing is mounted, renamed or removed while its device is open.** Once our own mount is off,
 //!   the kernel is the witness: a sandbox has the file system in a mount namespace of its own, so our
 //!   `umount` succeeds while it still writes, and the kernel would then mount it once more without a
 //!   word.
-//! - **Only what is called set aside is removed**, and a snapshot that a run of backups made.
+//! - **Only what is called set aside is removed**, what still has the mark, and a snapshot that a run of
+//!   backups made.
 //! - **A volume in use is suspended or frozen only through a [`Window`]**, so that no application waits
 //!   for long, whoever is killed.
 #![forbid(unsafe_code)]
@@ -50,6 +51,7 @@ const LOOK_AGAIN: Duration = Duration::from_millis(50);
 /// What a volume's logical volume is called, before its identity, and once it is set aside.
 const HERE: &str = "ngv-";
 const ASIDE: &str = "ngv-aside-";
+const SNAPPED: &str = "a run of backups has a snapshot of it";
 /// What its snapshot is called while a run of backups reads it.
 const SNAPSHOT: &str = "ngsnap-";
 
@@ -199,8 +201,18 @@ impl Group {
 
     /// Makes the volume, or goes on making it, or finds it made. Nothing of it is mounted after.
     pub fn make(&self, v: &Volume, lock: &File) -> Result<(), Fault> {
+        match self.begin(v, lock)? {
+            None => Ok(()),
+            Some(_) => self.finish(v.id, lock),
+        }
+    }
+
+    /// An empty file system for a volume that is not made yet, which stays mounted: the folder of its
+    /// data. None: it is made, and nothing is done to it. What an earlier try left in it is gone. It
+    /// keeps its mark until [`Group::finish`], so an agent that is killed before begins again here.
+    pub fn begin(&self, v: &Volume, lock: &File) -> Result<Option<PathBuf>, Fault> {
         let lv = match self.now(v.id, HERE, lock)? {
-            Some(lv) if lv.label.mark == Mark::None => return Ok(()),
+            Some(lv) if lv.label.mark == Mark::None => return Ok(None),
             Some(_) if v.existing => return Err(self.missing(v.id, "what is there was never made whole, and holds nothing")),
             Some(lv) => lv,
             None if v.existing => return Err(self.missing(v.id, &format!("there is no {HERE}{}", hex(v.id)))),
@@ -212,8 +224,24 @@ impl Group {
         run(Tool::MkfsExt4, "mkfs.ext4", &["-q", "-m0", "-E", "nodiscard", "-U", uuid, text(&device)?], lock)?;
         let at = self.put(v.id, &device, lock)?;
         let made = fs::make_data(&at).map_err(|e| failed("the folder of its data", &e));
-        self.off(v.id)?;
-        made?;
+        if made.is_err() {
+            self.off(v.id)?;
+        }
+        made.map(Some)
+    }
+
+    /// Ends what [`Group::begin`] began, once all that the volume is to hold was written into it: that is
+    /// on the disk before the mark goes.
+    pub fn finish(&self, id: Id, lock: &File) -> Result<(), Fault> {
+        let at = self.at(id);
+        // Of a mount that is not there any more nothing would be flushed, and nobody would hear of it.
+        if !fs::is_mounted(&at) {
+            return Err(Fault::internal("its file system is not mounted any more"));
+        }
+        let kept = fs::flush(&at).map_err(|e| failed("writing what is not written yet", &e)).and_then(|()| self.failing(id).map_or(Ok(()), Err));
+        self.off(id)?;
+        kept?;
+        let lv = self.now(id, HERE, lock)?.ok_or_else(|| self.missing(id, "it went while it was made"))?;
         // The last step: from here on it is never formatted.
         lvm::unmark(&self.name, &lv, lock)
     }
@@ -323,11 +351,20 @@ impl Group {
     }
 
     /// Its device, with nobody at it: neither we nor anyone else. Nothing is done to one that is open.
+    ///
+    /// **It is a new one each time.** The kernel counts the freezes of a device, and mounts none that has
+    /// one. After a run of backups that count stays at one for good: LVM's own freeze ends inside of ours,
+    /// the file system says that another is left, and the kernel takes that for a thaw that failed
+    /// (`bdev_thaw` in Linux 6.8 and 7.0). Whoever has it mounted notices nothing, and the next mount is
+    /// refused. A device that was made anew has no freeze.
     fn closed(&self, lv: &Lv, id: Id, lock: &File) -> Result<PathBuf, Fault> {
         self.off(id)?;
-        let device = lvm::device(&self.name, lv, lock)?;
         self.nobody_has(lv, id, lock)?;
-        Ok(device)
+        if lv.snapped {
+            return Err(no(Reason::VolumeHeld { volume: id }, SNAPPED));
+        }
+        lvm::deactivate(&self.name, lv, lock)?;
+        lvm::device(&self.name, &Lv { active: false, ..lv.clone() }, lock)
     }
 
     /// The witness: the kernel's own count of who has the device open, in any namespace.
@@ -360,21 +397,36 @@ impl Group {
     fn rename(&self, id: Id, from: &str, to: &str, lock: &File) -> Result<(), Fault> {
         let Some(lv) = self.now(id, from, lock)? else { return Ok(()) };
         if lv.snapped {
-            return Err(no(Reason::VolumeHeld { volume: id }, "a run of backups has a snapshot of it"));
+            return Err(no(Reason::VolumeHeld { volume: id }, SNAPPED));
         }
         self.off(id)?;
         // LVM itself renames one that is open.
         self.nobody_has(&lv, id, lock)?;
+        // Whoever mounts it next, a person by hand too, gets a new device (see `closed`).
+        lvm::deactivate(&self.name, &lv, lock)?;
         run(Tool::Lvm, "lvrename", &["-q", &self.name, &lv.name, &format!("{to}{}", hex(id))], lock).map(|_| ())
     }
 
     /// Removes a copy that was set aside, for good. One that is not called that stays.
     pub fn remove(&self, id: Id, lock: &File) -> Result<(), Fault> {
-        let Some(lv) = self.now(id, ASIDE, lock)? else { return Ok(()) };
+        self.now(id, ASIDE, lock)?.map_or(Ok(()), |lv| self.drop(&lv, id, lock))
+    }
+
+    /// Removes one that was never made whole: nobody was ever told that it holds something. One that
+    /// was stays.
+    pub fn give_up(&self, id: Id, lock: &File) -> Result<(), Fault> {
+        match self.now(id, HERE, lock)? {
+            Some(lv) if lv.label.mark == Mark::BeingMade => self.drop(&lv, id, lock),
+            _ => Ok(()),
+        }
+    }
+
+    fn drop(&self, lv: &Lv, id: Id, lock: &File) -> Result<(), Fault> {
         if !lv.plain {
             return Err(Fault::internal(&format!("{} is not a plain logical volume, and is not removed", lv.name)));
         }
-        self.nobody_has(&lv, id, lock)?;
+        self.off(id)?;
+        self.nobody_has(lv, id, lock)?;
         run(Tool::Lvm, "lvremove", &["-q", "-y", &format!("{}/{}", self.name, lv.name)], lock).map(|_| ())
     }
 

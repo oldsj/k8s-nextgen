@@ -313,3 +313,35 @@ pub fn instant(ordered_at: i64, said: &Said<impl Clone>, wall: i64) -> i64 {
     let at = ordered_at.saturating_add(*after_ms);
     if (ordered_at..=wall).contains(&at) { at } else { ordered_at }
 }
+
+// ---- The choice of a restore. ----
+
+/// A run that has ended, as a restore looks at it: its instant, and the names of the volumes that it has
+/// a good backup of.
+#[derive(Clone, Debug)]
+pub struct Past<'a> {
+    pub instant: i64,
+    pub good: BTreeSet<&'a str>,
+}
+
+/// Where the volumes of a restore come from, each run by its place in the list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Choice {
+    /// All of them from one run, and so from one instant.
+    One(usize),
+    /// Each from its own newest good run, which is not one instant. None: it has none.
+    Each(Vec<Option<usize>>),
+}
+
+/// Chooses for all of the volumes at once, and is the one place that does: the newest run at or before a
+/// time that has every one of them, though a newer one may have some.
+pub fn choose(volumes: &[&str], runs: &[Past<'_>], at: i64) -> Choice {
+    let newest = |of: &[&str]| {
+        let has = |r: &Past<'_>| r.instant <= at && of.iter().all(|name| r.good.contains(name));
+        runs.iter().enumerate().filter(|(_, r)| has(r)).max_by_key(|(n, r)| (r.instant, *n)).map(|(n, _)| n)
+    };
+    match newest(volumes) {
+        Some(run) => Choice::One(run),
+        None => Choice::Each(volumes.iter().map(|name| newest(&[name])).collect()),
+    }
+}

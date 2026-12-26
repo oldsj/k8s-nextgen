@@ -10,7 +10,7 @@
 use crate::decide::SAID;
 use crate::ledger::Ledger;
 use crate::shapes::{self, Shapes};
-use crate::{canon, files, names, nodes, quota, registry, secrets, volumes};
+use crate::{canon, files, names, nodes, quota, registry, restores, secrets, volumes};
 use ng_authz::{Catalog, MAX_TENANT_DEPTH, Sight, id_text, rev_text};
 use ng_kinds::{CONTROLLER, KIND_KIND, KindDef, NotBuilt, Room, Seed, Step, SubField, Value, Writer, Written, check_kind, codes, convert_value, display, encode, refs as ref_uses, valid_name};
 use ng_model::{Class, FieldId, Fields, Hash, Id, Obligation, Op, Page, Ref, RefSet, Row, RowOp, State};
@@ -355,6 +355,9 @@ pub(crate) fn evaluate(
             changing.insert(cur.id);
         }
     }
+    // What is replaced ends, so whatever refers to it is written again, also where nothing else of it
+    // changes: its reference is to another object from then on.
+    let replaced_names: HashSet<(&str, &str)> = changes.iter().filter(|ch| ch.op == restores::REPLACE).map(|ch| (ch.kind.as_str(), ch.name.as_str())).collect();
     // The contents of the files the workloads put declare, each with its workload.
     let mut declared: Vec<(String, files::Content)> = Vec::new();
     let mut book = secrets::Book::new(c, who.vault, tenant, actor, who.secret)?;
@@ -449,7 +452,15 @@ pub(crate) fn evaluate(
                 }
                 items.push(Item { kind: kind.into(), krow, def, name: name.into(), id: cur.id, action: Action::Delete { cur }, written: Written::default(), convert: None });
             }
-            "put" => {
+            // One object ends and another of its kind and name begins, in that order in the entry.
+            restores::REPLACE if ch.made_from.is_none() => {
+                cx.reject("P0203", kind, name, None, "a replace ends the object that was read, and no other: made_from says which that is".into());
+            }
+            restores::REPLACE if krow.tenant != c.root || kind != "volume" => {
+                cx.reject("P0203", kind, name, None, "only a volume is replaced in this release: put changes an object, and delete ends it".into());
+            }
+            "put" | restores::REPLACE => {
+                let (cur, ends) = if ch.op == restores::REPLACE { (None, cur) } else { (cur, None) };
                 let empty = Map::new();
                 let authored = ch.fields.as_ref().unwrap_or(&empty);
                 if krow.id == c.tenant_kind && cur.is_none() {
@@ -517,7 +528,11 @@ pub(crate) fn evaluate(
                     declared.extend(files::refer(&def, &mut values)?.into_iter().map(|content| (name.to_owned(), content)));
                 }
                 if krow.tenant == c.root {
-                    let mut bad = if kind == registry::KIND { registry::check(&def, &values, cur.as_ref()) } else { Vec::new() };
+                    let mut bad = match kind {
+                        registry::KIND => registry::check(&def, &values, cur.as_ref()),
+                        "volume" => restores::origin(c, tenant, name, &def, &mut values, cur.as_ref())?,
+                        _ => Vec::new(),
+                    };
                     bad.extend(secrets::record(&mut book, kind, &def, &mut values, cur.as_ref())?);
                     if !bad.is_empty() {
                         for (code, field, msg) in bad {
@@ -541,16 +556,21 @@ pub(crate) fn evaluate(
                             let shapes = cx.shapes(&krow)?;
                             shapes.back(had.shape.unwrap_or(cur.kind_rev)) == shapes.back(older.unwrap_or(krow.rev))
                         };
-                        if changed.is_empty() && had.defaulted == written.defaulted && same_shape {
+                        let elsewhere = def.fields.iter().any(|f| values.get(&f.id).is_some_and(|(v, _)| refers_to(&f.ty, v, &replaced_names)));
+                        if changed.is_empty() && had.defaulted == written.defaulted && same_shape && !elsewhere {
                             (cur.id, Action::Unchanged)
                         } else {
                             (cur.id, Action::Update { cur, values, old, changed })
                         }
                     }
                 };
+                if let Some(mut was) = ends {
+                    was.fields = Fields::new();
+                    items.push(Item { kind: kind.into(), krow: krow.clone(), def: def.clone(), name: name.into(), id: was.id, action: Action::Delete { cur: was }, written: Written::default(), convert: None });
+                }
                 items.push(Item { kind: kind.into(), krow, def, name: name.into(), id, action, written, convert: converts });
             }
-            other => cx.reject("P0203", kind, name, None, format!("op {other:?}: put or delete")),
+            other => cx.reject("P0203", kind, name, None, format!("op {other:?}: put, replace or delete")),
         }
     }
 
@@ -758,6 +778,7 @@ pub(crate) fn evaluate(
     called(&mut cx, &items, &refsets, &deleted)?;
     alone(&mut cx, &items, &refsets, &deleted)?;
     volumes::judge(&mut cx, &items, who.sight)?;
+    restores::judge(&mut cx, &items, who.sight)?;
     names::judge(&mut cx, &items, ledger, who.sight)?;
     // Memory quotas and the write budget's tree, over the puts and deletes that pass.
     if cx.rejections.is_empty() {
@@ -809,8 +830,15 @@ pub(crate) fn evaluate(
                 let mut olds = Fields::new();
                 let mut fields = Vec::new();
                 let had = Written::of(&cur.fields);
+                // A field with the same value that is another object's name from now on is written as one
+                // that changed: whoever reads it is asked, though no person sees a difference.
+                let elsewhere = |id: &FieldId, v: &Value| it.def.fields.iter().any(|f| f.id == *id && refers_to(&f.ty, v, &replaced_names));
                 for (id, (v, dflt)) in values {
                     let is_changed = changed.contains(id);
+                    if !is_changed && elsewhere(id, v) {
+                        set.insert(*id, encode(v));
+                        olds.insert(*id, encode(v));
+                    }
                     // A value that stays and is now somebody's, or nobody's, shows as a field too.
                     let moved = had.defaulted.contains(id) != it.written.defaulted.contains(id);
                     if !is_changed && !moved {
@@ -981,6 +1009,15 @@ const RELAYED: &str = "W0110";
 const CALLED: &str = "W0220";
 /// A tenant that draws on a quota of memory or of tenants above it.
 const DRAWS: &str = "W0204";
+
+/// Whether a value refers to one of these, each a kind and a name.
+fn refers_to(ty: &ng_kinds::Type, value: &Value, names: &HashSet<(&str, &str)>) -> bool {
+    let mut uses = Vec::new();
+    if !names.is_empty() {
+        ref_uses(ty, value, 0, &mut uses);
+    }
+    uses.iter().any(|u| names.contains(&(u.kind.as_str(), u.name.as_str())))
+}
 
 fn changes_text(n: u32) -> String {
     if n == 1 { "one incompatible change".into() } else { format!("{n} incompatible changes") }

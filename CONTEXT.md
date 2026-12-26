@@ -239,7 +239,7 @@ A workload that runs to completion. A job whose process exits 0 is done, and is 
 _Avoid_: Task, batch job, run
 
 **Hold**:
-A workload's state of being kept stopped, with its volumes in place, while its data is restored. A held workload's instance is stopped within its stop grace and none is placed; it is neither failing nor in backoff. Only a changeset that names the hold as none lifts it; a put that leaves the hold out while it stands is refused. "Lift" is the end of a hold, as it is the end of a Held control plane.
+A workload's state of being kept stopped, with its volumes in place, while its data is restored. A held workload's instance is stopped within its stop grace and none is placed; it is neither failing nor in backoff. Only a changeset that names the hold as none lifts it; a put that leaves the hold out while it stands is refused, and so is a lift while a volume in the workload's tenant is still being made from a backup. "Lift" is the end of a hold, as it is the end of a Held control plane.
 _Avoid_: Pause, suspend, scale to zero, cordon, sleep
 
 **Declared file**:
@@ -468,6 +468,14 @@ _Avoid_: Locked, busy, stuck volume
 **Set aside**:
 What becomes of a volume that is deleted or that a restore replaces: it stays on its node under another name, with all it holds, until its end, which the control plane decides. The platform has no command yet that brings it back.
 _Avoid_: Trash, soft delete, archived, retained volume
+
+**Restore**:
+New volumes made from one run of backups, or from each volume's own newest backup when no run has them all, in the place of the volumes that an application has now. It is one changeset, which holds the application's workloads, and a second one that lifts those holds once every volume is made. The volumes of before are set aside. Nothing is written into a volume that is there.
+_Avoid_: Rollback (that is of a declaration), recovery, import, in-place restore
+
+**Replace**:
+The op of a changeset that ends one object and begins another of the same kind and name, in one entry. It names the object that ends by identity and revision. Not the command `volume replace --empty`, which gives a lost volume's data up and keeps its identity, except where a restore of that volume cannot finish.
+_Avoid_: Recreate, overwrite, swap
 
 **Backup target**:
 Where the cluster sends volumes' backups and the store's own. A cluster has one, named `default`, in the root tenant: a restic REST server, written by a credential that cannot delete. Each volume has its own repository there, named and opened by its tenant's identity and its name, so one store writes it. `replacements`, raised by a person, says that the target is a new one and has none of the backups before. Each backup of the store itself is tagged with the store that wrote it.

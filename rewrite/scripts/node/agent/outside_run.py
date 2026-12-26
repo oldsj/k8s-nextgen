@@ -144,6 +144,11 @@ def orders():
     return len(re.findall(r"Added order ", open(fakes.path("pebble.log")).read()))
 
 
+def next_order():
+    """The longest that the next one waits, in seconds: 6 s after the first, and twice that with each."""
+    return 6 * 2 ** (orders() - 1)
+
+
 def page(root, host=PAGE):
     """The number of the certificate that it is served with, to a client that trusts this root."""
     c = http.client.HTTPSConnection(host, timeout=5)
@@ -301,8 +306,9 @@ def cases(ngd, between, trusted, dns, authority, empty):
 
     print("7. another authority, which refuses")
     between.blind, before, number = True, orders(), page(authority.root)
+    print(f"   {before} orders so far")
     ngd.apply(domain(directory=OTHER))
-    facts = soon("the refusal is told", lambda: problem("home", "R0402"), 30)
+    facts = soon("the refusal is told", lambda: problem("home", "R0402"), next_order() + 15)
     check("in the authority's words", facts["directory"] == OTHER and "TXT" in facts["error"], facts)
     print(f"   {facts['error']}")
     time.sleep(20)
@@ -312,7 +318,7 @@ def cases(ngd, between, trusted, dns, authority, empty):
     check("orders are asked for after a pause that grows, also by an ngd that was killed", 1 <= made <= 3, made)
     check("the old certificate is served", page(authority.root) == number)
     between.blind = False
-    soon("the next is issued once it finds the values", lambda: page(authority.root) not in (number, None, False), 120)
+    soon("the next is issued once it finds the values", lambda: page(authority.root) not in (number, None, False), next_order() + 30)
     soon("nothing is told any more, and nothing left", lambda: not problem("home", "R0402") and certificate()["order"] == "" and dig(CHALLENGE, "TXT") == [])
     print(f"   {made} orders while it refused")
 

@@ -28,6 +28,14 @@ const MOST: usize = 64;
 /// that someone with no right in the cluster causes.
 const MOST_IN_AN_HOUR: usize = 20;
 const HOUR_MS: i64 = 3_600_000;
+/// The most that begin in an hour, and that are live, for everyone of a provider's together: one where
+/// anybody may make an account, or that lies, has any number of people. Some hundreds of people with a
+/// few browsers each do not come to either.
+const ALL_IN_AN_HOUR: usize = 2_000;
+const ALL_LIVE: usize = 4_000;
+/// How many people are known. With no room for one more, whoever was away for so long is forgotten.
+const KNOWN: usize = 10_000;
+const KNOWN_MS: i64 = 30 * 24 * HOUR_MS;
 
 /// What a person asks. A code lets a browser in until it is used, so this has no `Debug`.
 pub(crate) enum Ask {
@@ -126,11 +134,67 @@ fn begins(c: &Catalog<'_>, (kind, def): (&Row, &KindDef), id: Id, writer: Id, se
     }
 }
 
+/// An issuer, and its own name for somebody.
+type Person = (String, String);
+
+/// Who began to sign in by a provider, and when, in milliseconds. It is in memory alone: a sign-in that
+/// has ended is on no list of the store's.
+#[derive(Default)]
+pub struct Begun {
+    /// Each time within the last hour.
+    hour: HashMap<Person, Vec<i64>>,
+    /// The first time and the last. With no room for one more, those who are here stay.
+    known: HashMap<Person, (i64, i64)>,
+}
+
+/// The sign-ins by a provider that the store has live.
+#[derive(Default)]
+struct Live {
+    theirs: usize,
+    all: usize,
+    /// One of theirs has been there for an hour.
+    known: bool,
+}
+
+impl Begun {
+    /// Why one more may not begin for somebody. A quarter of what all have together is kept for those
+    /// who are known: who signed in an hour ago or earlier. So a flood of new people at a provider uses
+    /// up the rest, and for an hour, until they are known too, keeps out nobody who was here before.
+    fn refuses(&mut self, who: &Person, live: &Live, now: i64) -> Option<String> {
+        self.hour.retain(|_, times| {
+            times.retain(|at| at.saturating_add(HOUR_MS) > now);
+            !times.is_empty()
+        });
+        let known = live.known || self.known.get(who).is_some_and(|(first, _)| first.saturating_add(HOUR_MS) <= now);
+        let most = |all: usize| if known { all } else { all / 4 * 3 };
+        if self.hour.get(who).is_some_and(|times| times.len() >= MOST_IN_AN_HOUR) {
+            Some(format!("this person has signed in {MOST_IN_AN_HOUR} times within an hour, the most that one may"))
+        } else if live.theirs >= MOST {
+            Some(format!("this person is signed in at {MOST} browsers, the most that one may be: sign out at one first"))
+        } else if self.hour.values().map(Vec::len).sum::<usize>() >= most(ALL_IN_AN_HOUR) {
+            Some("too many people have signed in by the identity provider within an hour: try again later".into())
+        } else if live.all >= most(ALL_LIVE) {
+            Some("too many people are signed in by the identity provider: try again later".into())
+        } else {
+            None
+        }
+    }
+
+    fn began(&mut self, who: Person, now: i64) {
+        if self.known.len() >= KNOWN && !self.known.contains_key(&who) {
+            self.known.retain(|_, (_, last)| last.saturating_add(KNOWN_MS) > now);
+        }
+        if self.known.len() < KNOWN || self.known.contains_key(&who) {
+            self.known.entry(who.clone()).or_insert((now, now)).1 = now;
+        }
+        self.hour.entry(who).or_default().push(now);
+    }
+}
+
 impl Admission {
     /// Signs in whom an identity provider vouched for. Whoever calls it has checked the provider's
-    /// word. `begun` says when each issuer's subject began before, in milliseconds, and is kept by
-    /// the caller: a sign-in that has ended is on no list of the store's.
-    pub async fn sign_in_by(&self, who: Vouch, begun: &Mutex<HashMap<(String, String), Vec<i64>>>) -> Result<Id, Refused> {
+    /// word, and keeps `begun`.
+    pub async fn sign_in_by(&self, who: Vouch, begun: &Mutex<Begun>) -> Result<Id, Refused> {
         let fault = |message: String| Refused { code: "S0500", message };
         let busy = |e: StoreError| Refused { code: "S0503", message: format!("the store: {e:?}") };
         let over = |o: ng_authz::OverShare| Refused { code: "Q0101", message: format!("{} sign-ins wait", o.waiting) };
@@ -140,22 +204,18 @@ impl Admission {
         let key = (who.issuer.clone(), who.subject.clone());
         for _ in 0..TRIES {
             let made = self.evaluate(|r, (ms, _)| {
-                begun().retain(|_, times| {
-                    times.retain(|at| at.saturating_add(HOUR_MS) > ms);
-                    !times.is_empty()
-                });
-                if begun().get(&key).is_some_and(|times| times.len() >= MOST_IN_AN_HOUR) {
-                    let message = format!("this person has signed in {MOST_IN_AN_HOUR} times within an hour, the most that one may");
+                let c = Catalog::open(r)?;
+                if let Some(message) = begun().refuses(&key, &live(&c, &key, ms)?, ms) {
                     return Ok(Err(Refused { code: "Q0105", message }));
                 }
-                Ok(vouched(&Catalog::open(r)?, &who, ms)?.map(|(id, entry)| (id, entry, ms)))
+                Ok(vouched(&c, &who, ms)?.map(|(id, entry)| (id, entry, ms)))
             });
             let Some(made) = made.await.map_err(busy)? else { continue };
             let (id, entry, ms) = made.map_err(fault)??;
             let done = self.inner.engine.commit(entry).await;
             // One whose fate is not known may be in the log.
             if done.as_ref().is_ok_and(|c| c.verdict == Verdict::Applied) || done.is_err() {
-                begun().entry(key.clone()).or_default().push(ms);
+                begun().began(key.clone(), ms);
             }
             match done.map_err(busy)?.verdict {
                 Verdict::Applied => return Ok(id),
@@ -169,6 +229,26 @@ impl Admission {
     }
 }
 
+fn live(c: &Catalog<'_>, (issuer, subject): &Person, now: i64) -> Result<Live, String> {
+    let kind = c.kind_row(c.root, KIND)?.ok_or("there is no sign_in kind")?;
+    let (def, mut live) = (c.def(&kind)?, Live::default());
+    each(c, c.root, kind.id, |row| {
+        let text = |field| text_of(&def, &row, field);
+        let time = |field| text(field).and_then(|t| time_ms(&t));
+        // A person of the store has no issuer.
+        if let Some(of) = text("issuer").filter(|of| !of.is_empty())
+            && time("ends").is_some_and(|ends| ends > now)
+        {
+            let theirs = of == *issuer && text("subject").as_ref() == Some(subject);
+            live.all += 1;
+            live.theirs += usize::from(theirs);
+            live.known |= theirs && time("made").is_some_and(|made| made.saturating_add(HOUR_MS) <= now);
+        }
+        Ok(true)
+    })?;
+    Ok(live)
+}
+
 /// The entry that signs in whom a provider vouched for, as the platform's own, or why not. The row
 /// names no person of the store, whoever has the same name there.
 fn vouched(c: &Catalog<'_>, who: &Vouch, now: i64) -> Result<Result<(Id, Proposal), Refused>, String> {
@@ -180,16 +260,6 @@ fn vouched(c: &Catalog<'_>, who: &Vouch, now: i64) -> Result<Result<(Id, Proposa
     let Some(provider) = c.get(who.provider)?.filter(is) else {
         return Ok(Err(Refused { code: "P0205", message: "the identity provider is declared no longer, or with another issuer".into() }));
     };
-    let mut live = 0;
-    each(c, c.root, kind.id, |row| {
-        let text = |field| text_of(&def, &row, field);
-        let theirs = text("issuer").as_ref() == Some(&who.issuer) && text("subject").as_ref() == Some(&who.subject);
-        live += usize::from(theirs && text("ends").and_then(|t| time_ms(&t)).is_some_and(|ends| ends > now));
-        Ok(true)
-    })?;
-    if live >= MOST {
-        return Ok(Err(Refused { code: "Q0105", message: format!("this person is signed in at {MOST} browsers, the most that one may be: sign out at one first") }));
-    }
     let lasts = match provider_def.field("signed_in_for").and_then(|f| provider.fields.get(&f.id)).map(decode) {
         Some(Ok(Value::Int(ms))) => ms.min(LIFE_MS),
         Some(_) | None => LIFE_MS,
@@ -231,4 +301,58 @@ fn end(c: &Catalog<'_>, actor: &Actor, id: Id) -> Result<Result<Next, Reply>, St
     let end = tombstone(&row, actor.writer());
     let object = json!({"op": "retired", "kind": KIND, "name": row.name, "id": id_text(id), "rev": rev_text(end.rev)});
     Ok(Ok(Next { reason: ENDS_SIGN_IN, row: end, refs: Vec::new(), reply: json!({"objects": [object], "outcomes": 0}) }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn person(n: usize) -> Person {
+        ("https://id.test".into(), n.to_string())
+    }
+
+    #[test]
+    fn whoever_makes_new_people_keeps_out_none_who_is_known() {
+        let (mut begun, none) = (Begun::default(), Live::default());
+        begun.began(person(0), 0);
+        // An hour later nobody of that one is left but who is known.
+        let now = HOUR_MS;
+        let mut made = 0;
+        while begun.refuses(&person(made + 1), &none, now).is_none() {
+            made += 1;
+            begun.began(person(made), now);
+        }
+        assert_eq!(made, ALL_IN_AN_HOUR / 4 * 3);
+        assert!(begun.refuses(&person(1), &none, now).is_some(), "one of the new people is no more known than the others");
+        assert!(begun.refuses(&person(0), &none, now).is_none());
+        // One whom the control plane does not remember is known by a sign-in that is there.
+        assert!(begun.refuses(&person(made + 1), &Live { known: true, theirs: 1, all: 1 }, now).is_none());
+        // What is kept for them has an end too.
+        for n in made..ALL_IN_AN_HOUR {
+            begun.began(person(n), now);
+        }
+        assert!(begun.refuses(&person(0), &none, now).is_some());
+        assert!(begun.refuses(&person(made + 1), &none, now + HOUR_MS).is_none(), "an hour later");
+    }
+
+    #[test]
+    fn of_those_that_are_live_some_are_for_who_is_known() {
+        let live = |all, known| Live { theirs: 0, all, known };
+        for (all, new, known) in [(ALL_LIVE / 4 * 3 - 1, true, true), (ALL_LIVE / 4 * 3, false, true), (ALL_LIVE, false, false)] {
+            let may = |is| Begun::default().refuses(&person(1), &live(all, is), 0).is_none();
+            assert_eq!((may(false), may(true)), (new, known), "with {all}");
+        }
+    }
+
+    #[test]
+    fn who_is_known_stays_so_when_there_is_no_room_for_more() {
+        let mut begun = Begun::default();
+        for n in 0..=KNOWN {
+            begun.began(person(n), 0);
+        }
+        assert!(begun.known.len() == KNOWN && begun.known.contains_key(&person(0)) && !begun.known.contains_key(&person(KNOWN)));
+        begun.began(person(0), KNOWN_MS - 1);
+        begun.began(person(KNOWN), KNOWN_MS);
+        assert_eq!(begun.known.len(), 2, "whoever was away for so long is forgotten");
+    }
 }

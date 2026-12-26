@@ -77,6 +77,8 @@ curl -K page.curl --json @person.json https://tasks.home.internal/api/v1/registe
 {"id":1,"name":"","username":"alex",...}
 ```
 
+An application of your own can take the cluster's people instead: on a route that needs a sign-in it reads `X-Nextgen-Subject` and `X-Nextgen-Issuer`, and keys a person on the two together, never on the name in `X-Nextgen-User`, which two people can share.
+
 Log in, which saves a token for ten minutes in `tasks.curl`, and write down a first task:
 
 <!-- run: has Water the plants -->

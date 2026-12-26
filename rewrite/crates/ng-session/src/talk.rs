@@ -7,7 +7,7 @@ use ng_model::{Hash, Id, Index};
 use ng_nodeproto::frame::{Decoder, MAX_FRAME};
 use ng_nodeproto::v1::{Exchanged, Fault, Item, ItemId, Reason, Refusal, ToControl, ToNode, set_transcript};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWrite;
 use tokio::task::JoinSet;
@@ -21,6 +21,10 @@ const FACTS_EVERY: Duration = Duration::from_secs(60);
 /// How many exchanges with an identity provider run for a node at once, and how long one may take.
 const EXCHANGES: usize = 64;
 const EXCHANGE_WITHIN: Duration = Duration::from_secs(30);
+/// How many a node has made at first, and how many a second after that. Each is a request to the
+/// provider under the cluster's own client, whatever the browser brought back.
+const EXCHANGES_FIRST: f64 = 100.0;
+const EXCHANGES_A_SECOND: f64 = 10.0;
 
 /// The set the node was sent last.
 struct Sent {
@@ -29,6 +33,17 @@ struct Sent {
     hashes: BTreeMap<ItemId, Hash>,
     /// It is still the node's set at this index.
     checked: Index,
+}
+
+/// Takes one of the exchanges that a node has left, if it has one.
+fn takes((left, at): &mut (f64, Instant), now: Instant) -> bool {
+    *left = (*left + now.saturating_duration_since(*at).as_secs_f64() * EXCHANGES_A_SECOND).min(EXCHANGES_FIRST);
+    *at = now;
+    let some = *left >= 1.0;
+    if some {
+        *left -= 1.0;
+    }
+    some
 }
 
 /// Why a node may not have an exchange made for a gateway, if it may not: it serves another's, or has
@@ -56,6 +71,13 @@ impl<S: Wire> Session<S> {
         if let Some(o) = sessions.open_ones().get_mut(node).filter(|o| o.session == *number) {
             o.heard = Instant::now();
         }
+    }
+
+    /// Counts an exchange that the node asks for. Some: it has asked for too many of late.
+    fn too_often(&self) -> Option<Fault> {
+        let (mut asks, now) = (self.seat.sessions.0.asks.lock().unwrap_or_else(PoisonError::into_inner), Instant::now());
+        let left = asks.entry(self.seat.node).or_insert((EXCHANGES_FIRST, now));
+        (!takes(left, now)).then(|| Fault::internal("too many sign-ins came here just now; try again in a moment"))
     }
 
     /// Tells a node that was removed so, which is the last it is sent.
@@ -122,7 +144,8 @@ impl<S: Wire> Session<S> {
                         ToControl::Pong(_) => {}
                         ToControl::Exchange(asked) => {
                             let ask = asked.ask;
-                            if let Some(why) = refuses(&sent.hashes, asked.gateway, exchanges.len()) {
+                            let why = refuses(&sent.hashes, asked.gateway, exchanges.len()).or_else(|| self.too_often());
+                            if let Some(why) = why {
                                 send(&mut self.stream, &ToNode::Exchanged { ask, said: Exchanged::No(why) }).await?;
                                 continue;
                             }

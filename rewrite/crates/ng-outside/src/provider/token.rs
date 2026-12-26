@@ -243,7 +243,15 @@ fn groups(said: Option<&Json>) -> Result<Vec<String>, No> {
 /// Text that can be told in a header and stays the same on the way: an application would take two
 /// that differ in a space at an end for one.
 fn clean(text: &str, most: usize) -> bool {
-    (1..=most).contains(&text.len()) && !text.chars().any(char::is_control) && text.trim() == text
+    (1..=most).contains(&text.len()) && !text.chars().any(|c| c.is_control() || unseen(c)) && text.trim() == text
+}
+
+/// Whether a character has no width, or changes the direction that others are read in. With one of them
+/// two names or two groups look the same and are not.
+fn unseen(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
+        | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
+        | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// The library's refusal in our words, since its own may repeat a part of the token.
@@ -353,6 +361,9 @@ mod tests {
         for (changes, name) in [
             (json!({}), "preferred_username"),
             (json!({"preferred_username": "a\u{7}"}), "preferred_username"),
+            // Another's name with a character that has no width, and one read from right to left.
+            (json!({"preferred_username": "z\u{200b}oe"}), "preferred_username"),
+            (json!({"preferred_username": "\u{202e}eoz"}), "preferred_username"),
             (json!({"email": "z@id.test"}), "email"),
             (json!({"email": "z@id.test", "email_verified": "true"}), "email"),
         ] {

@@ -188,6 +188,7 @@ Whoever does not read the root is told:
 - **Of a fault of the control plane,** that there is one. Its text is in the log.
 - **Of a secret of their own tenant,** no more than the rows they read tell: a reference names it, and so does the diagnosis of a value that is lost (R0501), with the secret's name and identity, the versions, and whether the file is gone or cannot be read or opened. A changeset's outcomes leave a secret out, as a diff does.
 - **Of a volume,** where its data is and what its node says of it: a word of a closed list, and the volume's own size where there is no room for it (R0112). The node's own words and what its volume group has free are the root's. So is that a copy which is set aside waits until another has gone, which is so only while little is free. The tenant is told until when its copy is kept, and that it goes sooner if the node needs the room.
+- **Of a DNS zone,** the types of the records that a route's name holds and that the cluster did not write (R0213). Their values are the root's.
 - No command that would be refused.
 
 An object that is another tenant's and one that is not there give the same bytes. These answers are of now alone, since what nodes say and what a controller would do is not kept: a question for an earlier index is refused (A0400). The writer of an object is named to whoever reads the object, also where that is a person of the root. The figures of the store, a controller's own and a what-if are the root's (A0101). The store's digest reads all of it, so the status has it only when it is asked for.

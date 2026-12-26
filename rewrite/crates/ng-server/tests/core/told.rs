@@ -81,7 +81,23 @@ async fn a_callee_of_another_tenant_is_told_as_that_and_no_more() {
 /// Which node serves a gateway, and what that is called, is the root's to know.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_route_that_is_not_served_names_the_node_to_the_root_alone() {
-    let r = new("told-route").await;
+    let facts = json!({"route": "page", "node": "attic", "gateway": "front"});
+    a_routes_facts(("sign-in", "R0212"), facts, json!({"route": "page"}), &["attic", "front"]).await;
+}
+
+/// Whoever makes routes can ask for any name of a zone. What the zone holds there may be in no public
+/// answer, and is the root's to know, but for its types.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_that_somebody_else_holds_gives_no_address_to_a_tenant() {
+    let facts = json!({"host": "page.home.internal", "holds": "A 198.51.100.7, AAAA 2001:db8::7, MX", "want": "A 192.0.2.10", "domain": "home"});
+    let told = json!({"host": "page.home.internal", "holds": "A, AAAA, MX", "want": "A", "domain": "home"});
+    a_routes_facts(("records", "R0213"), facts, told, &["198.51.100.7", "2001:db8::7", "192.0.2.10"]).await;
+}
+
+/// What a diagnosis of a route in a tenant says to a reader of the root, and to one of the tenant in
+/// every way that it can be read: nothing of what is `kept`.
+async fn a_routes_facts((controller, code): (&str, &str), facts: Json, to_tenant: Json, kept: &[&str]) {
+    let r = new(&format!("told-{code}")).await;
     let web = put("workload", "web", json!({"image": "docker.io/library/busybox:1.37", "ports": [{"port": 80}]}));
     r.apply("root", json!([
         put("domain", "home", json!({"domain": "home.internal", "certificates": "cluster"})),
@@ -90,37 +106,44 @@ async fn a_route_that_is_not_served_names_the_node_to_the_root_alone() {
     ])).await;
     r.apply("root/amber", json!([web, put("route", "page", json!({"host": "page.home.internal", "to": "web", "port": 80, "certificate": "cluster"}))])).await;
     let page = r.row("root/amber", "route", "page").await;
-    let given = fields(json!({"target": text(page.id), "target_rev": ng_authz::rev_text(page.rev), "code": "R0212", "state": "open",
-        "facts": {"route": "page", "node": "attic", "gateway": "front"}}));
-    let row = DecisionRow::Insert { id: id(1), kind: "diagnosis".into(), name: "page/r0212".into(), about: None, fields: given };
-    r.admission.decide(&about(&r, "sign-in", &page, vec![row]).await).await.expect("the diagnosis");
+    let name = format!("page/{}", code.to_lowercase());
+    let given = fields(json!({"target": text(page.id), "target_rev": ng_authz::rev_text(page.rev), "code": code, "state": "open", "facts": facts}));
+    let row = DecisionRow::Insert { id: id(1), kind: "diagnosis".into(), name: name.clone(), about: None, fields: given };
+    r.admission.decide(&about(&r, controller, &page, vec![row]).await).await.expect("the diagnosis");
     // An outcome has a copy of the facts.
     let given = fields(json!({"changeset": text(id(9)), "target": text(page.id), "target_rev": ng_authz::rev_text(page.rev), "state": "failed", "reason": "diagnosed",
-        "evidence": {"code": "R0212", "facts": "{\"route\":\"page\",\"node\":\"attic\",\"gateway\":\"front\"}"}}));
+        "evidence": {"code": code, "facts": facts.to_string()}}));
     let row = DecisionRow::Insert { id: id(2), kind: "outcome".into(), name: "page/outcome".into(), about: None, fields: given };
     r.admission.decide(&about(&r, "outcomes", &page, vec![row]).await).await.expect("the outcome");
     let bob = ng_authz::add_token(&r.tokens, "bob", "reader", "root/amber", "never", None).expect("a token");
     r.admission.enrol().await.expect("bob enrolled");
     let views = views(&r).await;
     let whole = &problems(&r, &views, &r.token).await[0];
-    assert_eq!(whole["facts"], json!({"route": "page", "node": "attic", "gateway": "front"}));
-    assert!(whole["words"].as_str().expect("words").contains("attic"), "{whole}");
+    assert_eq!(whole["facts"], facts);
+    assert!(whole["words"].as_str().expect("words").contains(kept[0]), "{whole}");
     let told = &problems(&r, &views, &bob).await[0];
-    assert_eq!(told["facts"], json!({"route": "page"}));
+    assert_eq!(told["facts"], to_tenant);
+    let none = |text: &str| kept.iter().all(|k| !text.contains(k));
+    let q = HashMap::from([("tenant", "root/amber"), ("kind", "route"), ("name", "page")].map(|(k, v)| (k.to_owned(), v.to_owned())));
+    let explained = async |token: &str| views.explain(&r.admission.reads(), token, &q).await.1;
+    let (whole, own) = (explained(&r.token).await, explained(&bob).await);
+    assert!(whole.to_string().contains(kept[0]), "{whole}");
+    assert_eq!(&own["problems"][0], told);
+    assert!(none(&own.to_string()), "{own}");
     // The rows as they are stored say no more to bob, and that something is kept from him.
     let of = |more: &[(&str, &str)]| -> HashMap<String, String> { [("tenant", "root/amber")].iter().chain(more).map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect() };
-    let one = of(&[("kind", "diagnosis"), ("name", "page/r0212")]);
+    let one = of(&[("kind", "diagnosis"), ("name", name.as_str())]);
     for (read, q) in [(Read::Object, one.clone()), (Read::Objects, of(&[("kind", "diagnosis")])), (Read::History, one), (Read::Objects, of(&[("kind", "outcome")])), (Read::Diff, of(&[("from", "1")]))] {
         let raw = async |token: &str| {
             let Ok(Answer::Whole(answer)) = r.admission.reads().read(read, token, &q).await else { panic!("{read:?} is not answered, or in pieces") };
             String::from_utf8(answer).expect("text")
         };
         let (ann, bob) = (raw(&r.token).await, raw(&bob).await);
-        assert!(ann.contains("attic") && ann.contains("front") && !ann.contains("withheld"), "{read:?}: {ann}");
-        assert!(!bob.contains("attic") && !bob.contains("front") && bob.contains("withheld"), "{read:?}: {bob}");
+        assert!(kept.iter().all(|k| ann.contains(k)) && !ann.contains("withheld"), "{read:?}: {ann}");
+        assert!(none(&bob) && bob.contains("withheld"), "{read:?}: {bob}");
     }
     let told = told.to_string();
-    assert!(!told.contains("attic") && !told.contains("front") && !told.contains('?'), "{told}");
+    assert!(none(&told) && !told.contains('?'), "{told}");
 }
 
 /// Who has a role on a tenant is told to who may read that tenant, and the others are counted.

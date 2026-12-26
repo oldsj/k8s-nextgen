@@ -1,0 +1,32 @@
+# The spike x9 alone, on its own branch: experiments/x9-frozen-set. It never reaches main.
+name: x9
+on:
+  push:
+    branches: [rs-x9]
+permissions:
+  contents: read
+jobs:
+  x9:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+        cases: ["1 2 3", "4", "5 6 7 8"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tools
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends lvm2 strace
+      - name: The kernel's snapshots
+        run: |
+          sudo modprobe dm_snapshot || {
+            echo "the kernel's package has no dm_snapshot: linux-modules-extra is needed"
+            sudo apt-get install -yq "linux-modules-extra-$(uname -r)" && sudo modprobe dm_snapshot
+          }
+          modinfo -n dm_snapshot; dpkg -S "$(modinfo -n dm_snapshot)" || true
+          df -h /
+      - run: sudo python3 -I experiments/x9-frozen-set/run.py setup
+      - run: sudo python3 -I experiments/x9-frozen-set/run.py case ${{ matrix.cases }}

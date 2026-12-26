@@ -116,6 +116,10 @@ pub fn install(ask: &Install, api: &dyn Cluster, say: &mut dyn FnMut(Said)) -> R
 
     step(say, "the programs", || programs(&bundle, true))?;
     step(say, "the control plane's user", || {
+        files::folder(ETC)?;
+        // First of all, so that whatever is here later says whose it is, the account too.
+        let of = format!("# Written by `nextgen install`. nextgen-server starts with these.\nNEXTGEN_CLUSTER={cluster}\nNEXTGEN_NODE={node}\nNEXTGEN_ADDRESS={address}\nNEXTGEN_LISTEN={server}\n");
+        unless_there(files::CLUSTER, 0o644, None, || Ok(of.into_bytes()))?;
         // The group first, and by itself: a `useradd` that is killed can leave its user with none.
         if !files::has_group() {
             run("groupadd", &["--system", USER])?;
@@ -128,10 +132,6 @@ pub fn install(ask: &Install, api: &dyn Cluster, say: &mut dyn FnMut(Said)) -> R
     })?;
     step(say, "the cluster's root key", || {
         let owner = files::user().ok_or("the user is gone again")?;
-        files::folder(ETC)?;
-        // First of all, so that whatever is here later says whose it is.
-        let of = format!("# Written by `nextgen install`. nextgen-server starts with these.\nNEXTGEN_CLUSTER={cluster}\nNEXTGEN_NODE={node}\nNEXTGEN_ADDRESS={address}\nNEXTGEN_LISTEN={server}\n");
-        unless_there(files::CLUSTER, 0o644, None, || Ok(of.into_bytes()))?;
         let made = unless_there(files::ROOT_KEY, 0o400, Some(owner), || Ok(hex(&ng_crypto::random::<32>().map_err(|e| e.to_string())?).into_bytes()))?;
         unless_there(files::TOKENS, 0o600, Some(owner), || Ok(Vec::new()))?;
         authority = pin()?;

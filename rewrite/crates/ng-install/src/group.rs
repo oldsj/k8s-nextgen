@@ -5,7 +5,7 @@
 use crate::files::{CLEARING, NODE, VOLUMES, named, put, run};
 use serde_json::{Value as Json, json};
 use std::fs::{self, File};
-use std::io::{ErrorKind, Seek, SeekFrom};
+use std::io::{self, ErrorKind, Seek, SeekFrom};
 use std::path::Path;
 
 /// The tag of a group that this platform was given, and how its volumes' names begin (ng-volume).
@@ -111,9 +111,9 @@ pub fn remove(group: &str, cluster: Option<&str>) -> Result<(), String> {
         return Err(format!("{} came into the group since this began, and is no volume of this cluster: the group stays as it is. Move that away, or `lvremove {}` if nobody needs it", others.join(", "), others.join(" ")));
     }
     let own = own_disk()?;
-    let disks = run("pvs", &["--noheadings", "-o", "pv_name", "-S", &format!("vg_name={group}")])?;
+    let disks = run("pvs", &["--noheadings", "--separator", " ", "-o", "pv_name,pv_uuid", "-S", &format!("vg_name={group}")])?;
     // Of the volumes' own file nothing is to be cleared: it is deleted.
-    note(disks.lines().map(str::trim).filter(|d| own.as_deref() != Some(*d)))?;
+    note(disks.lines().filter_map(|l| l.trim().split_once(' ')).filter(|(disk, _)| own.as_deref() != Some(*disk)))?;
     if !ours.is_empty() {
         run("lvremove", &[&["-q", "--yes"], ours.iter().map(String::as_str).collect::<Vec<_>>().as_slice()].concat())?;
     }
@@ -124,7 +124,7 @@ pub fn remove(group: &str, cluster: Option<&str>) -> Result<(), String> {
 /// What LVM and udev keep of a group that is gone.
 pub fn forget(group: &str) -> Result<(), String> {
     let archive = fs::read_dir("/etc/lvm/archive").into_iter().flatten().flatten();
-    let of_it = archive.filter(|f| f.file_name().to_string_lossy().starts_with(&format!("{group}_"))).map(|f| f.path());
+    let of_it = archive.filter(|f| is_archive(&f.file_name().to_string_lossy(), group)).map(|f| f.path());
     for kept in of_it.chain([Path::new("/etc/lvm/backup").join(group)]) {
         match fs::remove_file(&kept) {
             Err(e) if e.kind() != ErrorKind::NotFound => return Err(named(&kept)(e)),
@@ -135,8 +135,15 @@ pub fn forget(group: &str) -> Result<(), String> {
     Ok(())
 }
 
-// ---- The disks that the group was on. They are written down before the group goes, so that a run which
-// is cut off after that leaves the next one what to clear. ----
+/// LVM calls them GROUP_NUMBER-NUMBER.vg, and the name of another group may begin as this one does.
+fn is_archive(file: &str, group: &str) -> bool {
+    let is_number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let numbers = file.strip_prefix(group).and_then(|rest| rest.strip_prefix('_')?.strip_suffix(".vg")?.split_once('-'));
+    numbers.is_some_and(|(n, m)| is_number(n) && is_number(m))
+}
+
+// ---- The disks that the group was on. They are written down before the group goes, each with the UUID
+// of its label, so that a run which is cut off after that leaves the next one what to clear. ----
 
 /// Whether a group was removed here, whose disks may not all be cleared.
 pub fn is_clearing() -> bool {
@@ -149,8 +156,8 @@ fn boot() -> Result<String, String> {
     Ok(fs::read_to_string(path).map_err(named(path))?.trim().to_owned())
 }
 
-fn size(disk: &str) -> std::io::Result<u64> {
-    File::open(disk)?.seek(SeekFrom::End(0))
+fn size(disk: &mut File) -> io::Result<u64> {
+    disk.seek(SeekFrom::End(0))
 }
 
 /// A name that the disk itself brings, which is its own after a restart too. None: it has none.
@@ -163,53 +170,84 @@ fn lasting(disk: &str) -> Option<String> {
     its.filter_map(|l| l.path().to_str().map(str::to_owned)).min()
 }
 
-fn note<'a>(disks: impl Iterator<Item = &'a str>) -> Result<(), String> {
-    let one = |disk: &str| {
-        let size = size(disk).map_err(named(Path::new(disk)))?;
+/// Each disk with the UUID of its label.
+fn note<'a>(disks: impl Iterator<Item = (&'a str, &'a str)>) -> Result<(), String> {
+    let one = |(disk, uuid): (&str, &str)| {
+        let size = File::open(disk).and_then(|mut f| size(&mut f)).map_err(named(Path::new(disk)))?;
         Ok(match lasting(disk) {
-            Some(name) => json!({"disk": name, "size": size}),
-            None => json!({"disk": disk, "size": size, "boot": boot()?}),
+            Some(name) => json!({"disk": name, "uuid": uuid, "size": size}),
+            None => json!({"disk": disk, "uuid": uuid, "size": size, "boot": boot()?}),
         })
     };
     let all: Vec<Json> = disks.map(one).collect::<Result<_, String>>()?;
-    put(CLEARING, Json::from(all).to_string().as_bytes(), 0o600, None)
+    to_clear(&all)
 }
 
-/// Clears each disk that was noted of what volumes had written there. The answer names those that keep
-/// it, for whatever reason.
-pub fn clear() -> Result<String, String> {
+fn to_clear(disks: &[Json]) -> Result<(), String> {
+    put(CLEARING, Json::from(disks).to_string().as_bytes(), 0o600, None)
+}
+
+/// Clears each disk that was noted of what volumes had written there. The answer names those that were
+/// not cleared, for whatever reason, and the note has them still.
+pub fn clear() -> Result<Vec<String>, String> {
     let noted = fs::read(CLEARING).map_err(named(Path::new(CLEARING)))?;
-    let noted: Vec<Json> = serde_json::from_slice(&noted).map_err(|e| format!("{CLEARING}: {e}"))?;
-    let mut said = String::new();
-    for disk in &noted {
+    let mut noted: Vec<Json> = serde_json::from_slice(&noted).map_err(|e| format!("{CLEARING}: {e}"))?;
+    let mut kept = Vec::new();
+    while let Some(disk) = noted.get(kept.len()) {
         let name = disk["disk"].as_str().unwrap_or_default();
-        let done = still(name, disk).and_then(|()| run("blkdiscard", &[name]).map(drop));
-        if let Err(why) = done {
-            said += &format!("; {name} keeps what volumes had written there ({why}). `blkdiscard --zeroout DISK` writes zeros over all of a disk");
+        match clear_one(name, disk) {
+            Ok(()) => {
+                noted.remove(kept.len());
+                to_clear(&noted)?;
+            }
+            Err(why) => kept.push(format!("{name} was not cleared of what volumes had written there: {why}. If it is the disk that they were on, `blkdiscard --zeroout DISK` writes zeros over all of it")),
         }
     }
-    Ok(said)
+    Ok(kept)
 }
 
-/// Whether it is surely the disk that was noted, and nobody has put anything there since. What LVM
-/// itself left on it goes.
-fn still(name: &str, noted: &Json) -> Result<(), String> {
+fn clear_one(name: &str, noted: &Json) -> Result<(), String> {
     if !noted["boot"].is_null() && noted["boot"] != boot()? {
         return Err("the machine was restarted since, and another disk may be called that now".to_owned());
     }
-    if size(name).map_err(|e| e.to_string())? != noted["size"] {
+    let device = fs::canonicalize(name).map_err(|e| e.to_string())?;
+    let disk = device.to_str().ok_or("its name is no text")?;
+    // Held open to the end: no other disk is given its name meanwhile.
+    let mut held = File::open(disk).map_err(|e| e.to_string())?;
+    if size(&mut held).map_err(|e| e.to_string())? != noted["size"] {
         return Err("it has another size than the disk of the volumes had".to_owned());
     }
-    let device = fs::canonicalize(name).map_err(|e| e.to_string())?;
-    for line in run("pvs", &["--noheadings", "--separator", " ", "-o", "pv_name,vg_name"])?.lines() {
+    let has_label = still(&device, noted)?;
+    // The label is in the first MiB, and goes last: until all else is cleared it says whose the disk is.
+    run("blkdiscard", &["--offset", "1MiB", disk])?;
+    if has_label {
+        run("pvremove", &["-q", "--yes", disk])?;
+    }
+    // All of it once more: some disks give back only what is larger than that MiB.
+    run("blkdiscard", &[disk]).map(drop)
+}
+
+/// Whether it is surely the disk that was noted, and nobody has put anything there since. The answer is
+/// whether it has its label. One without is known by the name that it brings itself, or not at all.
+fn still(device: &Path, noted: &Json) -> Result<bool, String> {
+    let mut has_label = false;
+    for line in run("pvs", &["--noheadings", "--separator", " ", "-o", "pv_name,pv_uuid,vg_name"])?.lines() {
         match line.split_whitespace().collect::<Vec<_>>().as_slice() {
             // LVM may have another name for it.
-            [disk, ..] if fs::canonicalize(disk).ok().as_ref() != Some(&device) => {}
-            [disk] => drop(run("pvremove", &["-q", "--yes", disk])?),
-            [_, group, ..] => return Err(format!("it is a disk of the volume group {group} now")),
+            [disk, ..] if fs::canonicalize(disk).ok().as_deref() != Some(device) => {}
+            [_, _, group, ..] => return Err(format!("it is a disk of the volume group {group} now")),
+            [_, uuid] if noted["uuid"] == *uuid => has_label = true,
+            [_, ..] => return Err("it has a label of LVM that was not noted as that of the volumes' disk".to_owned()),
             [] => {}
         }
     }
-    let holds = run("wipefs", &["--noheadings", "--output", "TYPE", name])?;
-    if holds.is_empty() { Ok(()) } else { Err(format!("it holds something else now: {}", holds.replace('\n', ", "))) }
+    let holds = run("wipefs", &["--noheadings", "--output", "TYPE", &device.to_string_lossy()])?;
+    let others: Vec<&str> = holds.lines().map(str::trim).filter(|kind| !(has_label && *kind == "LVM2_member")).collect();
+    if !others.is_empty() {
+        return Err(format!("it holds something else now: {}", others.join(", ")));
+    }
+    if !has_label && !noted["boot"].is_null() {
+        return Err("it has no label of LVM, and no name of its own by which it can be told from another disk".to_owned());
+    }
+    Ok(has_label)
 }

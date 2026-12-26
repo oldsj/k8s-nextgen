@@ -10,7 +10,7 @@ rewrite/PLAN.md       Its plan: programs, boundaries, the node protocol, budgets
 rewrite/FOUNDATION.md   The rules of the store and the typed core, which bind every later slice.
 docs/design.md        The design sketch. The entry point.
 docs/build-plan.md    The plan of the Go build, closed.
-docs/getting-started.md   The first page: from a clean machine to a page behind a sign-in. rewrite/scripts/one-machine.sh runs every command of both pages, daily.
+docs/getting-started.md   The first page: from a clean machine to a page behind a sign-in. rewrite/scripts/one-machine.sh runs the commands of both pages daily, all but the restarts, which are run by hand.
 docs/an-application.md   The second page: an application with Postgres, two secrets and a route, changed, broken, mended and upgraded.
 docs/rewrite-lessons.md   What the platform keeps from the Go build and what it changes, each with where it is shown.
 docs/origin.md        The prompt and first answer the design grew from, word for word. The north star, not dogma. Never edited.

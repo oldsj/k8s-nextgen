@@ -20,8 +20,9 @@
 # until a restart.
 #
 #   1. what is missing is told in one answer, and nothing is changed: a system, a kernel, a package,
-#      room, a port, a disk that holds something; then whoever is not root, an address and a name. A
-#      bundle with a changed byte is refused by the file's name, and nothing of it is started;
+#      room, a port, a disk that holds something; then whoever is not root, an address, a name and an
+#      account that no install made, which a purge leaves too. A bundle with a changed byte is refused by
+#      the file's name, and nothing of it is started;
 #   2. an install killed at each of its steps, one after the other, goes on from there. Once more
 #      changes nothing. None of them uses the credential that the person has in use, which is of another
 #      cluster. What it says comes next works as it is said, as root and with a copy of one's own;
@@ -38,7 +39,8 @@
 #      store's folder is empty; `remove --purge` leaves nothing;
 #   7. the time of an install with nothing in its way (PLAN.md, row i1), with volumes on a disk. A volume
 #      of somebody else in the group stops a purge, also one that is made while the purge runs, and stays.
-#      A purge that is cut off once the group is gone leaves the next one the disk to clear, and it does;
+#      A purge that is cut off once the group is gone leaves the next one the disk to clear, and it does,
+#      but not another disk that has the name by then;
 #   8. this machine joins a control plane by one file, once, as `nextgen node add` says, after a file that
 #      came too late; it joins again after it was removed while it was away; and is taken off again.
 #

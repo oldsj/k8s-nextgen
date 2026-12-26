@@ -3,7 +3,7 @@
 
 use crate::bundle::Bundle;
 use crate::files::{self, AGENT, CLUSTER, FIRST, GROUP, IDENTITY, NODE, PROGRAMS, ROOT_KEY, STATE, STORE, USER, VALUES, run, setting};
-use crate::{CREDENTIAL, Install, Missing, Said};
+use crate::{CREDENTIAL, Install, Missing, Said, group};
 use ng_apitypes::Credential;
 use ng_nodeproto::v1::Join;
 use serde_json::Value as Json;
@@ -197,6 +197,9 @@ fn every(look: &mut Look<'_>, bundle: Option<&Bundle>) {
     for has in [system(), kernel(), packages(), room(), clock()] {
         look.at(has);
     }
+    if group::is_clearing() {
+        look.at(no("a purge was cut off here after it began to remove the volumes", "`nextgen remove --purge NAME` goes on from there"));
+    }
     for other in bundle.map(Bundle::others).unwrap_or_default() {
         look.at(no(format!("{} is there, and is not this bundle's", other.display()), "`nextgen remove` takes an install off and leaves the cluster's data; then install again"));
     }
@@ -227,6 +230,10 @@ fn kept(cluster: &str) -> Met {
         return no(format!("{left} is there, and {CLUSTER}, which says whose it is, is gone"), format!("put {CLUSTER} back, or move {left} away if nobody needs it"));
     } else if let Some(j) = joined() {
         return no(format!("this machine is {}, a node of another cluster", j.node), "take it off with `nextgen remove --purge`, or use another machine");
+    } else if files::user().map_or_else(files::has_group, |(uid, _)| uid < 1000) {
+        // A person's, with a number of 1000 or more, is refused by itself, file or no file.
+        let fix = format!("give it another name (`usermod --login NAME {USER}`, `groupmod --new-name NAME {USER}`), or `userdel {USER}` if nobody needs it");
+        return no(format!("there is an account {USER}, and {CLUSTER}, which an install writes before it makes its own, is not there"), fix);
     }
     if rustix::process::geteuid().is_root() {
         // None: this cluster has no key yet, and so no credential and no node.

@@ -10,6 +10,7 @@ use rustix::io::Errno;
 use rustix::mount::{MountFlags, UnmountFlags, mount, mount_remount, unmount};
 use rustix::process::{Pid, PidfdFlags, WaitId, WaitIdOptions, pidfd_open, waitid};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, ErrorKind, Write};
 use std::os::fd::{AsFd, OwnedFd};
@@ -26,8 +27,9 @@ const PART: &str = ".part";
 
 /// The form of [`Record`], with the instance in it: another number whenever a record of the release
 /// before is read otherwise. A release that changes it reads the form before too, or an upgrade
-/// ends what runs.
-const FORM: u32 = 2;
+/// ends what runs. And a form is read one bundle before the first that writes it, or the agent that is
+/// put back when a raise fails ends what the newer one has started.
+const FORM: u32 = 3;
 
 /// Written and synced before anything runs.
 #[derive(Serialize, Deserialize)]
@@ -40,6 +42,9 @@ struct Record {
     stop_signal: u8,
     /// The machine's boot. In another one nothing of it runs, whatever the other files say.
     boot: String,
+    /// The folder of the `runsc` that started it, and of its `ng-super`. That one is asked to end it, by
+    /// whichever agent: another may not know how to speak with its gVisor.
+    runtime: PathBuf,
 }
 
 impl Record {
@@ -101,13 +106,11 @@ pub(crate) enum Over {
 pub(crate) struct Place {
     pub name: String,
     pub folder: PathBuf,
-    pub runsc: PathBuf,
     /// `runsc`'s own state, a folder for each execution: it leaves a mount there, which goes with it.
     /// In memory, since the state repeats the spec.
     pub runsc_root: PathBuf,
     /// The folder in memory of its spec and of its secrets' files.
     pub bundle: PathBuf,
-    pub supervisor: PathBuf,
 }
 
 /// Tries again for a while what fails because a process has not quite gone, or has just made a file
@@ -160,10 +163,8 @@ impl Place {
         let name = hex(&id.0.0);
         Place {
             folder: d.state.join(EXECUTIONS).join(&name),
-            runsc: d.programs.join("runsc"),
             runsc_root: d.private().join("x").join(&name),
             bundle: d.private().join("b").join(&name),
-            supervisor: d.programs.join("ng-super"),
             name,
         }
     }
@@ -246,9 +247,9 @@ impl Place {
     }
 
     /// Makes the folder with its record and its lock, whole or not at all.
-    pub fn make(&self, e: &Execution) -> io::Result<()> {
+    pub fn make(&self, e: &Execution, runtime: &Path) -> io::Result<()> {
         let part = self.part();
-        let record = Record { form: FORM, asked: e.asked.clone(), slot: e.range.slot(), image: e.manifest, stop_signal: e.stop_signal, boot: boot()? };
+        let record = Record { form: FORM, asked: e.asked.clone(), slot: e.range.slot(), image: e.manifest, stop_signal: e.stop_signal, boot: boot()?, runtime: runtime.to_owned() };
         DirBuilder::new().mode(0o700).create(&part)?;
         File::create(part.join("lock"))?;
         let mut f = File::create(part.join("record"))?;
@@ -257,6 +258,12 @@ impl Place {
         sync(&part)?;
         fs::rename(&part, &self.folder)?;
         self.folder.parent().map_or(Ok(()), sync)
+    }
+
+    /// The folder of the runtime that it was started with.
+    pub fn runtime(&self) -> io::Result<PathBuf> {
+        let (record, _) = Record::read(&fs::read(self.folder.join("record"))?).map_err(io::Error::other)?;
+        Ok(record.runtime)
     }
 
     /// Removes the folder: from the first step on, it is no execution any more. What cannot be
@@ -396,16 +403,15 @@ impl Place {
         patiently(|| fs::remove_file(self.folder.join("disk")))
     }
 
-    fn runsc(&self) -> Command {
-        let mut c = Command::new(&self.runsc);
-        c.arg("--root").arg(&self.runsc_root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        c
-    }
-
     /// Sends its first process a signal. False: there is none to take it, or gVisor does not answer.
     pub fn signal(&self, signal: u8) -> bool {
+        let runsc = |folder: PathBuf| {
+            let mut c = Command::new(folder.join("runsc"));
+            c.arg("--root").arg(&self.runsc_root).args(["kill", &self.name, &signal.to_string()]);
+            c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+        };
         // It asks gVisor, which would not answer were it taken, or stopped.
-        let Ok(mut asks) = self.runsc().args(["kill", &self.name, &signal.to_string()]).spawn() else { return false };
+        let Ok(mut asks) = self.runtime().and_then(runsc) else { return false };
         let limit = Timespec { tv_sec: crate::KILL_WITHIN.as_secs().cast_signed(), tv_nsec: 0 };
         let done = Pid::from_raw(asks.id().cast_signed())
             .and_then(|pid| pidfd_open(pid, PidfdFlags::empty()).ok())
@@ -471,10 +477,21 @@ fn look(id: ExecId, at: &Place, text: &[u8], life: &Life, boot: &str) -> Result<
         range,
         image: record.image,
         stop_signal: record.stop_signal,
+        runtime: record.runtime,
         was_ready: at.folder.join("ready").exists(),
         let_go: at.folder.join("let-go").exists(),
         running,
     }))
+}
+
+/// The runtime of every record that has no end yet. An error: one of them cannot be read. With the end
+/// written, only a `runsc delete` may still be wanted, and `clean` does without it.
+pub(crate) fn runtimes(d: &Dirs) -> io::Result<BTreeSet<PathBuf>> {
+    let all = fs::read_dir(d.state.join(EXECUTIONS))?.map(|entry| Ok(entry?.path()));
+    // What is being made or removed is not running.
+    let is_over = |p: &PathBuf| p.to_string_lossy().ends_with(PART) || p.join("end").exists();
+    let whole = all.filter(|p: &io::Result<PathBuf>| !p.as_ref().is_ok_and(is_over));
+    whole.map(|folder| Place { name: String::new(), folder: folder?, runsc_root: PathBuf::new(), bundle: PathBuf::new() }.runtime()).collect()
 }
 
 pub(crate) fn found(d: &Dirs) -> io::Result<Machine> {
@@ -532,7 +549,7 @@ mod tests {
     #[test]
     fn the_hosts_file_is_reached_through_no_link() {
         let folder = std::env::temp_dir().join(format!("ng-hosts-{}", std::process::id()));
-        let d = Dirs { state: folder.clone(), run: folder.clone(), programs: folder.clone() };
+        let d = Dirs { state: folder.clone(), run: folder.clone(), programs: folder.clone(), runtime: folder.clone() };
         let at = Place::of(ExecId(ng_model::Id([7; 16])), &d);
         fs::create_dir_all(at.own()).expect("a folder");
         let node = folder.join("node");
@@ -555,7 +572,7 @@ mod tests {
     #[test]
     fn what_ended_before_its_drain_keeps_its_own_end() {
         let folder = std::env::temp_dir().join(format!("ng-drained-{}", std::process::id()));
-        let d = Dirs { state: folder.clone(), run: folder.clone(), programs: folder.clone() };
+        let d = Dirs { state: folder.clone(), run: folder.clone(), programs: folder.clone(), runtime: folder.clone() };
         let at = Place::of(ExecId(ng_model::Id([7; 16])), &d);
         fs::create_dir_all(&at.folder).expect("a folder");
         let drained = |ended: u128| {

@@ -10,7 +10,7 @@ use serde_json::{Value as Json, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-const SEED: &str = include_str!("../../../../seed/kinds.json");
+pub const SEED: &str = include_str!("../../../../seed/kinds.json");
 
 /// A folder of a test's own, not there yet.
 pub fn folder(name: &str) -> PathBuf {
@@ -36,8 +36,9 @@ pub fn named<'a>(list: &'a mut Json, name: &str) -> &'a mut Json {
 /// The seed of a release before this one: without the kind `node_facts`, the field
 /// `memory_overcommit` of a node, a workload's `root_size`, `scratch` and `ports[].ipv4` with their
 /// copies in a placement, a placement's `limit` and `charge`, the fact `sandbox` of two diagnoses,
-/// the diagnosis R0120 and the controller `records`, with another default for a workload's memory and
-/// another budget for `instances`. No release shipped it: it stands for the first that will.
+/// the diagnosis R0120 and the controller `records`, with another default for a workload's memory,
+/// another budget for `instances` and one kind less that `sessions` writes. No release shipped it: it
+/// stands for the first that will.
 pub fn seed_before() -> Json {
     let mut j = seed_file();
     j["cluster_version"] = json!(0);

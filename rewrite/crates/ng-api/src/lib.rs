@@ -46,12 +46,14 @@ pub struct Api {
     sessions: Option<Sessions>,
     views: Views,
     trust: Trust,
+    bundle: Option<u32>,
 }
 
 impl Api {
-    /// The routes over admission and its reads, which share the server's credentials.
-    pub fn new(admission: Admission, secrets: Secrets, sessions: Option<Sessions>, views: Views, trust: Trust) -> Api {
-        Api { reads: admission.reads(), admission, secrets, sessions, views, trust }
+    /// The routes over admission and its reads, which share the server's credentials. `bundle`: the one
+    /// that this program came in, for its figures.
+    pub fn new(admission: Admission, secrets: Secrets, sessions: Option<Sessions>, views: Views, trust: Trust, bundle: Option<u32>) -> Api {
+        Api { reads: admission.reads(), admission, secrets, sessions, views, trust, bundle }
     }
 }
 
@@ -273,6 +275,7 @@ async fn status(State(api): State<Api>, h: HeaderMap, Query(q): Q) -> Response {
     let (status, mut answer) = api.reads.status(&t, &q).await;
     if let (200, Some(figures)) = (status, answer.as_array_mut()) {
         figures.extend(api.secrets.figures().map(|(name, value)| json!({"name": name, "value": value.to_string()})));
+        figures.extend(api.bundle.map(|n| json!({"name": "bundle", "value": n.to_string()})));
     }
     send((status, answer))
 }

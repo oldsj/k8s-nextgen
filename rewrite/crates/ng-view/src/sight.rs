@@ -11,7 +11,7 @@ use ng_control::{Answer, Clock, Decision, DecisionRow, Inquiry, LeftOut, Look, S
 use ng_kinds::Converges;
 use ng_model::{Id, State};
 use ng_nodeproto::bounded::Detail;
-use ng_nodeproto::v1::{Fault, ItemId, Phase, Readiness, VolumePhase};
+use ng_nodeproto::v1::{ExecState, Fault, ItemId, Phase, Readiness, VolumePhase};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -444,7 +444,14 @@ impl<'a> Sight<'a> {
         let settled = ready_for_ms.is_some_and(|ms| i64::try_from(ms).is_ok_and(|ms| ms >= self.q.times().settle)).then_some(generation);
         let worked = settled.or(u64::try_from(i.int("ready_generation")).ok()).unwrap_or(0);
         let ended = last_end.as_ref().filter(|e| e.generation >= worked).map(|e| e.words.clone());
-        let of = [words::instance_state(i.text("state")), Some(now), before, said_of_it, memory.filter(|_| figures).map(words::memory), ended];
+        let other = match (id, last) {
+            (Some(node), Some(ExecState { runtime: Some(on), phase: Phase::Running { .. }, .. })) => {
+                let on: String = on.0.iter().map(|b| format!("{b:02x}")).collect();
+                self.look().referring(node, "node_facts", "node")?.iter().any(|f| f.text("runtime_id") != on).then(words::other_runtime)
+            }
+            _ => None,
+        };
+        let of = [words::instance_state(i.text("state")), Some(now), other, before, said_of_it, memory.filter(|_| figures).map(words::memory), ended];
         let words = of.into_iter().flatten().collect::<Vec<_>>().join("; ");
         Ok(InstanceNow { name: i.name.clone(), id: api::Id(i.id), node: node.to_owned(), generation, state: i.text("state").to_owned(), node_state, doing, ready_for_ms, memory, last_end, words })
     }

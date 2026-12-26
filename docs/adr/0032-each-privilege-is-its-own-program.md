@@ -23,6 +23,8 @@ The platform is several small programs, and what each may do is fixed by what it
 
 They are one release. One file is copied to a machine and one command makes a cluster; the programs are raised together, and two of different releases are never run together on one machine for longer than the raise takes. Where the design or a page says "one binary, one command", it now means one bundle and one command.
 
+On a machine each bundle has a folder of its own, `/usr/local/lib/nextgen/b/N`, with its programs, its units and its sums. Two links say which bundle runs: `server` for the control plane, `node` for the agent, the drain and the command line, since a raise takes the one over before the other ([ADR 0020](0020-upgrades-expand-finalize-contract.md)). What an execution runs in, gVisor and the supervisor, is in `r/HASH`, named by its content: two bundles with the same gVisor share it, and nothing is started again for the second.
+
 The programs that run as root contain no web server, no store, no script engine, no DNS library, no registry client and no archive reader. That is checked on the whole tree of what they link and not only on what they name, because a linked library's code can run before the program's first line. The list of outside crates in them is kept by hand, with versions, and a build that differs from the list fails.
 
 What crosses from an unprivileged program to the agent is a typed message on a local socket or a file the agent checks, never a path, a command or a user name. The edge asks for its routes and certificates and says what it serves. The resolver says what a declared name was looked up as, and the agent decides which of those addresses it opens; neither can ask for any other change to the node.
@@ -55,5 +57,4 @@ What crosses from an unprivileged program to the agent is a typed message on a l
 
 The programs exist and the gate checks what links into the root ones. Not built ([rewrite/PLAN.md](../../rewrite/PLAN.md)):
 
-- **A raise of an install to a newer bundle** by one command.
 - **The proxy for a tenant's calls,** and the managed node.

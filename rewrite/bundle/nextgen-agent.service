@@ -14,7 +14,7 @@ Wants=nextgen-drain.service
 Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 # NEXTGEN_VOLUMES: `--group NAME` on a node that keeps volumes, and else nothing.
 EnvironmentFile=/etc/nextgen/agent
-ExecStart=/usr/local/lib/nextgen/ng-agent --state /var/lib/nextgen/node --run /run/nextgen --programs /usr/local/lib/nextgen --join /etc/nextgen/join $NEXTGEN_VOLUMES
+ExecStart=/usr/local/lib/nextgen/node/ng-agent --state /var/lib/nextgen/node --run /run/nextgen --programs /usr/local/lib/nextgen/node --join /etc/nextgen/join $NEXTGEN_VOLUMES
 Delegate=yes
 KillMode=process
 # It holds the values of secrets. gVisor's processes keep the session keyring of whoever started the

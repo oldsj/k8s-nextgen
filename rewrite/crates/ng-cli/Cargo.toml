@@ -21,3 +21,7 @@ serde.workspace = true
 serde_json.workspace = true
 # Reads a secret from the terminal without an echo.
 rustix = { workspace = true, features = ["termios"] }
+
+[features]
+# See ng-crypto.
+test-key = ["ng-install/test-key"]

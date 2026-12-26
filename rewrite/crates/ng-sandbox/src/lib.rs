@@ -79,8 +79,11 @@ pub struct Dirs {
     pub state: PathBuf,
     /// Gone at a restart: sockets, and [`Dirs::private`].
     pub run: PathBuf,
-    /// The bundle's programs, `runsc` and `ng-super` among them.
+    /// The bundle's programs, for whoever keeps a node.
     pub programs: PathBuf,
+    /// `runsc`, its helpers and `ng-super`, for what is started from now on. What runs already has the
+    /// folder that its record names.
+    pub runtime: PathBuf,
 }
 
 impl Dirs {
@@ -290,6 +293,8 @@ pub struct Found {
     pub image: Option<ng_model::Hash>,
     /// The signal that asks it to end.
     pub stop_signal: u8,
+    /// The folder of the runtime that it was started with.
+    pub runtime: PathBuf,
     /// Whether [`note_ready`] was called for it.
     pub was_ready: bool,
     /// Whether [`note_let_go`] was called for it.
@@ -338,7 +343,7 @@ pub fn start(e: &Execution, d: &Dirs, lock: &File) -> Result<Started, Fault> {
         };
     }
     possible(e.user, &e.mounts, &e.secret_env)?;
-    at.make(e).map_err(|e| failed("making an execution's folder", &e))?;
+    at.make(e, &d.runtime).map_err(|e| failed("making an execution's folder", &e))?;
     let started = prepare(e, &at, lock).and_then(|()| supervise(&at));
     if started.is_err() {
         // The caller hears why it did not start. If this fails, `discard` says so.
@@ -501,10 +506,11 @@ fn reserve(path: &Path, bytes: u64) -> Result<(), Fault> {
 /// Starts the supervisor and waits until it says that the application runs.
 fn supervise(at: &Place) -> Result<Started, Fault> {
     let log = File::create(at.folder.join("super.log")).map_err(|e| failed("the supervisor's log", &e))?;
-    let mut child = Command::new(&at.supervisor)
+    let runtime = at.runtime().map_err(|e| failed("its record", &e))?;
+    let mut child = Command::new(runtime.join("ng-super"))
         .arg(&at.folder)
         .arg(&at.name)
-        .arg(&at.runsc)
+        .arg(runtime.join("runsc"))
         .arg(&at.runsc_root)
         .arg(&at.bundle)
         .arg(at.cgroup())
@@ -725,6 +731,11 @@ pub struct Whose {
 /// half removed, is not one, and goes here. One that fails keeps none of the others from being found.
 pub fn found(d: &Dirs) -> Result<Machine, Fault> {
     place::found(d).map_err(|e| failed("finding this machine's executions", &e))
+}
+
+/// The folder of every runtime that something runs in. An error: a record cannot be read, and may name any.
+pub fn runtimes(d: &Dirs) -> Result<BTreeSet<PathBuf>, Fault> {
+    place::runtimes(d).map_err(|e| failed("the runtimes of what runs", &e))
 }
 
 /// Makes the folders that hold secrets and records, which only root enters, and mounts the one in

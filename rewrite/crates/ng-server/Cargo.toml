@@ -25,6 +25,7 @@ ng-secrets.workspace = true
 ng-session.workspace = true
 ng-view.workspace = true
 ng-model.workspace = true
+ng-nodeproto.workspace = true
 ng-storeapi.workspace = true
 ng-crypto = { workspace = true, features = ["server"] }
 tokio.workspace = true
@@ -32,6 +33,8 @@ axum.workspace = true
 # Both are in axum's tree. Named for a limit on each API connection, which axum::serve has none of.
 hyper = { workspace = true, features = ["http1", "server"] }
 hyper-util = { workspace = true, features = ["service", "tokio"] }
+serde.workspace = true
+serde_json.workspace = true
 # Closes the process's memory, as the agent and the fetcher do.
 rustix = { workspace = true, features = ["process"] }
 
@@ -39,12 +42,11 @@ rustix = { workspace = true, features = ["process"] }
 # The test `answers` holds the API's types to what this program answers, and the test `core` the
 # seed's version to the applier's and admission's limits to a message to a node.
 ng-apitypes.workspace = true
-ng-nodeproto.workspace = true
 ng-sqlstate.workspace = true
-serde.workspace = true
-serde_json.workspace = true
 
 [features]
+# The release after this one, for scripts/node/raise.sh.
+next-release = ["ng-model/next-release"]
 # A test build's: `ngd` also takes `--plain`, HTTP with no TLS, for the contract cases, whose
 # runner speaks no other. A build that ships has no such code.
 plain-listener = []

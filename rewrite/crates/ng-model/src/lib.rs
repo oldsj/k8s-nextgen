@@ -9,10 +9,11 @@
 //! strings that keep the type `Vec<u8>`: `Request.reply`, `Committed.reply` and `Page.after`,
 //! through the `with` modules below. The identities
 //! and indexes also derive `Copy`, `Hash` and `Ord`, and the enums with no data `Copy`. [`Zone`] is
-//! no part of that contract and is written nowhere.
+//! no part of that contract and is written nowhere. Nor is [`raise`].
 #![forbid(unsafe_code)]
 
 mod address;
+pub mod raise;
 
 pub use address::{Home, Zone, zone, zone_from};
 

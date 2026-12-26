@@ -5,6 +5,7 @@
 //!   checks it, blocking, for programs with no async runtime.
 //! - [`NodeKey`]: the key a node proves itself with, and [`node_signed`], the check.
 //! - [`sha256`], [`Sha256`], [`hmac_sha384`], [`random`].
+//! - [`released`]: whether a bundle is one of ours.
 //! - Feature `server`: `RootKey`, the cluster's one stored secret; `SealKey`, which seals the values
 //!   of secrets under a key derived from it; `Authority`, which signs the control plane's
 //!   certificate with another; `RouteAuthority`, which signs those of the cluster's own domain;
@@ -28,6 +29,7 @@ mod outward;
 #[cfg(any(test, feature = "server", feature = "public", feature = "outward"))]
 mod pem;
 mod pin;
+mod release;
 #[cfg(feature = "public")]
 mod public;
 #[cfg(any(test, feature = "server"))]
@@ -47,6 +49,7 @@ pub use outward::{OutwardStream, OutwardTls};
 #[cfg(any(feature = "server", feature = "public", feature = "outward"))]
 pub use pem::{base64, from_pem, pem};
 pub use pin::{Pin, Pins};
+pub use release::released;
 #[cfg(feature = "public")]
 pub use public::{PublicTls, RouteCertificate, websocket_accept};
 #[cfg(feature = "server")]

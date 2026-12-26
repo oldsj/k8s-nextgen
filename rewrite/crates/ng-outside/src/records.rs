@@ -114,7 +114,7 @@ fn domain(v: &View<'_>, now: Now) -> Answer {
         let fields = |host: &str| {
             let (to, what) = is.wanted.get(host).copied().unwrap_or_default();
             let kind = if to.parse::<IpAddr>().is_ok_and(|ip| ip.is_ipv6()) { "AAAA" } else { "A" };
-            object(json!({"domain": d.name, "host": host, "type": kind, "value": to, "ttl": TTL, "zone": zone, "for": what, "status": "kept"}))
+            object(json!({"domain": d.name, "host": host, "type": kind, "value": to, "ttl": TTL, "zone": zone, "for": what}))
         };
         let insert = n.insert.iter().enumerate().take(ROWS).map(|(i, host)| DecisionRow::Insert { id: v.fresh(u8::try_from(i).unwrap_or(u8::MAX)), kind: "dns_record".into(), name: row_name(d, host), about: None, fields: fields(host) });
         let update = n.update.iter().filter_map(|host| rows.get(host).map(|r| DecisionRow::Update { id: r.id, prev: r.rev, fields: fields(host) }));

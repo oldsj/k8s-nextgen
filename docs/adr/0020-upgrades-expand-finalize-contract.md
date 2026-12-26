@@ -47,7 +47,31 @@ After the log is applied and before admission opens, the server judges the store
 - **A crash in the finalize entry's apply leaves the store at the old version or the new one,** never a mix.
 - **The applier halts at a finalize entry whose cluster version is above its release,** before it applies anything of it, and says to start that release or later.
 - **A start after a finalize may use the snapshot from before it.** It trusts the earlier release's stamp, up to its own release, and applies the log after it, the finalize included ([ADR 0009](0009-sqlite-under-raft-in-process.md)). Cost: a newer release applies the older release's entries after the snapshot with its own applier, and only a comparison from outside of the two databases shows that it applies them as the older release did.
-- Before a raise, a command given a copy of the store prints the plan this release's server would print, or its refusal, and writes no store entry. Restore runs the same plan on its copy.
+- `ngd judge FOLDER`, given a copy of a store, prints the plan that this release's server would print, or its refusal, and writes nothing in it. A raise runs it before anything is changed. Restore runs the same plan on its copy.
+
+### Bundles and releases
+
+**There are two numbers.** The release is the cluster version of this record. It moves only when the seed, the store's layout or the node protocol does. A bundle is the file that carries the programs, with a number of its own that is one higher each time, and its file `BUNDLE` names its release. Most bundles bring a fix, or a newer gVisor, and no new release. With one number, an install that is raised once a month would be more than one release behind after two new gVisors, and refused.
+
+- **Two bundles of one release have the same seed,** or each would refuse the other's store (P0507). When a release is cut, the sum of its seed is kept beside the node protocol's (`rewrite/pins`), and the gate fails when the seed changes and the release does not.
+- **A bundle is taken by its signature:** ECDSA P-384 with SHA-384 over its file `SHA256SUMS`, which `openssl` makes and checks, so the key never comes near a build machine. The command line carries at most two public keys, the present one and the next. An install, a join and a raise refuse a bundle that none of them signed, unless `--unsigned` is typed, which is for whoever builds their own. A first install proves nothing by itself, since the program that checks came with the bundle: the page says how to check it before anything of it is run.
+- **A raise takes no bundle whose number is not higher than the one that is installed,** so nobody is led back to a flaw that is known.
+
+**`nextgen raise FOLDER` takes one machine to a newer bundle,** the control plane's machine first and each node after it. The installed command checks the new bundle and puts it beside its own ([ADR 0032](0032-each-privilege-is-its-own-program.md)); the new one's command does the rest. How far it is stands in one file, which is on the disk before each step begins, so the same command goes on after it was cut off anywhere, or leads back.
+
+1. **Look.** The plan is printed: both numbers, what the release changes in the store, each instance that will be started again, each unit that a person changed, which stays, and the room that the copies need. The control plane and the node must answer. `--mend` goes past that alone, for a bundle that mends a control plane that ends at each start.
+2. **Copy.** The control plane is stopped, and the store and the sealed secrets are copied and read again. The new control plane judges a copy of the copy.
+3. **Start, with the door closed.** The new control plane opens the store, brings it to its release, reads every object once, listens, and answers everything with 503 and its bundle's number. It runs no controller, takes no session and no write: a decision that a node had acted on could not be put back with the store. If it does not come so far within ten minutes, or ends three times, the raise puts back the copy, the programs and the units, and the earlier control plane goes on.
+4. **Open.** The raise has seen it, and says so in the file. Just before the new control plane opens its door it writes the raise's identity into the store. **From then on there is no way back,** and the copy is deleted.
+5. **The node** goes over, and must have a session within a minute, or its earlier agent is started again: the new control plane speaks with both. Then the agent starts again what runs on another gVisor ([ADR 0014](0014-node-modes-trust-tiers-and-lifecycles.md)). A run of backups that this cuts off is recorded as cut. What it held still is let go before the new agent has its session, and in the end by what systemd starts at 9.5 s, which is the earlier agent's program ([ADR 0006](0006-volume-classes.md)). So the earlier bundle's folder goes last, once no volume can still be held.
+
+**No write that somebody was told is done is undone by a raise.** Three rules hold that:
+
+- **A copy is good only as long as nobody has had the store since.** The raise holds the store's lock from before the copy until the file says that the new control plane starts. A raise that was cut off before that may have been followed by a restart of the machine, on which the earlier control plane served. So it begins again with a new copy.
+- **The earlier control plane does not start** from the moment that the new one may, until the copy is back. It reads that in the file. If the raise was cut off before the unit went over to the new one, the earlier one starts the new one in its own place, which waits with its door closed. While the copy is being put back neither starts, and each says why: a raise that is cut off there leaves the API away until somebody gives the command again. After the copy is back the new one does not start, and the copy is never put back a second time.
+- **Whoever wants to go back stops the new control plane first, and then looks for its identity in the store.** If it is there, there is no way back. A control plane whose raise was cut off waits ten minutes, writes it and opens, since it has shown that it can serve. The mark is the raise's own and no bundle's number: a bundle that was itself put here by a raise would find its number in the store.
+
+Costs: the API is away for as long as the store takes to be copied, judged and opened, and what runs goes on. The copies need four times the store's size for that time.
 
 ### Nodes
 
@@ -56,13 +80,17 @@ After the log is applied and before admission opens, the server judges the store
   - The plan for finalizing N+2 lists every node whose agent is still on N, and refuses while any reachable node is on that list. A node that is away, such as a powered-off machine or an Intermittent laptop, does not block finalize: it is listed, and when it rejoins its agent upgrades before it receives work.
   - The agent itself checks its release against the cluster version, through a handshake that is never contracted, before it takes any work, including work queued before it left; the finalize check reads observed reachability, which the log cannot order against placements.
   - The hello carries the agent's release and the one protocol version it is written in. The control plane refuses an agent whose version it does not speak, and one with a release below the cluster version minus one. An agent whose release is above the cluster version plus one takes no work. A control plane sends an older agent nothing it cannot read or would act on wrongly ([ADR 0033](0033-the-node-link.md)). A node that cannot upgrade is retired and joins again.
-- Managed nodes get new agents with their image. Self-managed nodes need their own upgrade path for the agent binary, with a rollback. It is designed before the first release, because it is the first upgrade that will ever run.
+- Managed nodes get new agents with their image. Self-managed nodes get theirs by a raise of the machine (above), which puts the earlier agent back when the new one has no session.
+- **A node's form of what it keeps on its disk is read one bundle before it is written,** from the first release on. Otherwise an agent that is put back would end what the newer one started.
 
 ## Considered Options
 
 - **Each binary migrates the seed on start.** Rejected: the first upgraded member changes shapes the others still depend on, and a rollback cannot undo it.
 - **Incompatible seed changes with a stop-the-world upgrade.** Rejected: every upgrade becomes an outage of the control plane, and its rollback is a restore from backup.
 - **Replicas re-run changesets.** Rejected: identical results then depend on every replica running identical code, which a rolling upgrade breaks by design.
+- **One number for the bundle and the release.** Rejected: each fix of gVisor would be a release, and a machine that missed two of them would be refused.
+- **A new control plane that serves at once, and a raise that goes back within a minute if it fails.** Rejected: what it took in that minute would be lost, and a node may have acted on it.
+- **Renaming the store in place of a copy.** Rejected: the store may be a disk of its own.
 - **Refusing to start N once N+1's expansion is in the log.** Rejected: the point of no return moves from finalize to the expansion, and an N+1 that fails its health checks after expanding halts every member until an operator boots a fixed N+1 ([spike-upgrade-model.md](../research/spike-upgrade-model.md)).
 
 ## Consequences
@@ -80,9 +108,10 @@ After the log is applied and before admission opens, the server judges the store
 
 ## Not built yet
 
-One release exists, so no store has been carried between two shipped ones. The start above is built and is tested against a stand-in for the release before the first ([rewrite/golden](../../rewrite/golden/README.md)). Not built:
+One release exists, so no store has been carried between two shipped ones. The start above is built and is tested against a stand-in for the release before the first ([rewrite/golden](../../rewrite/golden/README.md)). The raise is built and tested between two bundles that a script makes, of this release and of a stand-in for the next one ([raise.sh](../../rewrite/scripts/node/raise.sh)). Not built:
 
 - **Finalize as a step a person approves,** and everything that needs more than one member: the check that all run N+1, a leader of the old release elected mid-upgrade ([rewrite/PLAN.md](../../rewrite/PLAN.md), M3).
 - **A release that carries migration steps,** a contraction, and an expansion too large for one entry.
-- **The raise of an install by one command,** with signed bundles and a rollback (M2), and the command that prints a release's plan for a copy.
+- **A key to sign bundles with.** Its owner makes it. Until then no public key is in the command line, and every bundle needs `--unsigned`.
+- **A raise over more than one release, and on Ubuntu 26.04** (the second half of C6), of more than one control-plane member (M3), and one that first sends the store's backup away (C4).
 - **A node's own check of the cluster version,** the finalize plan's list of nodes, and a control plane that speaks two protocol versions: there is one.

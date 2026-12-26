@@ -64,13 +64,24 @@ pub fn problems(args: &Args, out: &mut Out) -> Result<u8, Fail> {
     args.exactly::<0>("")?;
     let api = Api::open(args)?;
     let tenant = api.tenant(args)?;
-    let answer = api.get::<Problems>(args.command().route, &[("tenant", &tenant)])?;
+    let mut answer = api.get::<Problems>(args.command().route, &[("tenant", &tenant)])?;
     let all = &answer.value.problems;
     all.iter().for_each(|p| problem(out, p));
     if all.is_empty() {
         out.line(printable(&format!("no problems in {tenant}")));
     }
-    let code = if all.is_empty() { 0 } else { NOT_CONVERGED };
+    // Of this machine, if it is one of the cluster's: the control plane does not know it.
+    let raise = ng_install::raise_that_is_open();
+    if let Some(what) = &raise {
+        out.line(what);
+        out.line("next: sudo nextgen raise --go-on");
+        answer.json["raise"] = what.as_str().into();
+    }
+    let code = if all.is_empty() && raise.is_none() {
+        0
+    } else {
+        NOT_CONVERGED
+    };
     out.whole(answer.json);
     Ok(code)
 }

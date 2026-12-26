@@ -5,6 +5,7 @@ use crate::bulk::Beside;
 use crate::{EXPIRES, Open, PING, Seat, Sessions, message};
 use ng_control::{Decision, DecisionRow, STALE, Seen, address, id_text};
 use ng_crypto::{Exporter, node_signed, random, sha256};
+use ng_model::raise::OLDEST;
 use ng_model::{Gen, Id, Index, Read};
 use ng_nodeproto::bounded::Name;
 use ng_nodeproto::hello_protocol;
@@ -15,8 +16,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{Notify, mpsc};
 
-/// The oldest release of a node this control plane takes.
-const OLDEST: u32 = 1;
 /// When the store cannot be read or written, a node tries again after this long.
 const AGAIN: Refusal = Refusal::NotReady { retry_ms: 1000 };
 

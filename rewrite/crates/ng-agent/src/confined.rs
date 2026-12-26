@@ -158,7 +158,9 @@ impl Keeper {
             // One that an earlier agent started dials the same path in the same folder, so the folder
             // stays as it is.
             let at = self.folder();
-            if !group::is_populated(group) || !at.exists() {
+            // One of another bundle may speak with its agent in another way, and its folder goes.
+            let own = fs::canonicalize(self.dirs.programs.join("ng-edge")).unwrap_or_default();
+            if !group::is_populated(group) || !at.exists() || group::programs(group).iter().any(|p| *p != own) {
                 group::end(group).map_err(|e| format!("ending an earlier one: {e}"))?;
                 folder(&at, user).map_err(|e| format!("its folder: {e}"))?;
             }

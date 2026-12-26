@@ -81,7 +81,7 @@ ALLOWED = {
                       "ng-session", "ng-secrets", "ng-outside", "ng-view"},
     "ng-decide":     set(),
     "ng-server":     TRACK_C | {"ng-model", "ng-storeapi", "ng-member", "ng-crypto", "ng-control",
-                      "ng-session", "ng-secrets", "ng-outside", "ng-view"},
+                      "ng-session", "ng-secrets", "ng-outside", "ng-view", "ng-nodeproto"},
     "ng-nodeproto":  {"ng-model"},
     "ng-apitypes":   {"ng-model"},
     "ng-crypto":     set(),
@@ -99,7 +99,7 @@ ALLOWED = {
     "ng-fetch":      {"ng-model", "ng-nodeproto", "ng-crypto", "ng-confine"},
     "ng-edge":       {"ng-model", "ng-nodeproto", "ng-crypto", "ng-confine"},
     "ng-author":     {"ng-apitypes"},
-    "ng-install":    {"ng-apitypes", "ng-crypto", "ng-nodeproto"},
+    "ng-install":    {"ng-model", "ng-apitypes", "ng-crypto", "ng-nodeproto"},
     "ng-cli":        {"ng-apitypes", "ng-crypto", "ng-author", "ng-install"},
     "ng-fakenode":   {"ng-model", "ng-nodeproto", "ng-crypto"},
 }
@@ -111,7 +111,7 @@ ALLOWED = {
 DEV_ALSO = {
     "ng-member":   {"ng-storecheck"},
     "ng-memstore": {"ng-storecheck"},
-    "ng-server":   {"ng-apitypes", "ng-sqlstate", "ng-nodeproto"},
+    "ng-server":   {"ng-apitypes", "ng-sqlstate"},
     "ng-control":  {"ng-authz", "ng-memstore"},
     "ng-session":  {"ng-admission", "ng-authz", "ng-memstore"},
     "ng-fetch":    {"ng-kinds"},

@@ -10,3 +10,7 @@ workspace = true
 # checks/deps.sh holds the edges between workspace crates and the bans on external ones.
 [dependencies]
 serde.workspace = true
+
+[features]
+# The release after this one, for the scripts that raise one to the other.
+next-release = []

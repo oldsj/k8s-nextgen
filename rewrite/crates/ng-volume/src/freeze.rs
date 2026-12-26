@@ -108,7 +108,11 @@ struct Told {
 
 /// The clock that counts since the machine's boot, which nobody sets, in milliseconds.
 pub fn now_ms() -> u64 {
-    let t = clock_gettime(ClockId::Boottime);
+    ms_of(ClockId::Boottime)
+}
+
+fn ms_of(clock: ClockId) -> u64 {
+    let t = clock_gettime(clock);
     t.tv_sec.unsigned_abs() * 1000 + t.tv_nsec.unsigned_abs() / 1_000_000
 }
 
@@ -159,9 +163,12 @@ impl Window {
     fn arm(&self, unit: &str) -> Result<(), Fault> {
         let (program, file) = (crate::text(&self.program)?, crate::text(&self.file)?);
         let path = std::env::var("PATH").unwrap_or_default();
+        // A time, and not a span from now: that begins anew whenever systemd reads its units again, which a
+        // raise has it do, and many a package. This is the clock that it takes a time since the boot by.
+        let at = ms_of(ClockId::Monotonic) + millis(TIMER_ENDS);
         let mut command = Command::new("timeout");
         command.args(["-s", "KILL", "5", "systemd-run", "--quiet", "--collect", "--timer-property=AccuracySec=50ms"]);
-        command.args([format!("--unit={unit}"), format!("--on-active={}ms", TIMER_ENDS.as_millis()), format!("--setenv=PATH={path}")]);
+        command.args([format!("--unit={unit}"), format!("--on-boot={at}ms"), format!("--setenv=PATH={path}")]);
         let out = command.args([program, THAW, file]).stdin(Stdio::null()).output().map_err(|e| crate::failed("systemd-run", &e))?;
         if out.status.success() {
             return Ok(());

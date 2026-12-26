@@ -1,8 +1,8 @@
 //! What a machine must have before anything is changed on it. Everything is asked, and every answer
 //! that is no is given at once.
 
-use crate::bundle::Bundle;
-use crate::files::{self, AGENT, CLUSTER, FIRST, GROUP, IDENTITY, NODE, PROGRAMS, ROOT_KEY, STATE, STORE, USER, VALUES, run, setting};
+use crate::bundle::{self, Bundle};
+use crate::files::{self, AGENT, CLUSTER, COMMAND, FIRST, GROUP, IDENTITY, NODE, OF_NODE, OF_SERVER, PROGRAMS, RAISE, ROOT_KEY, STATE, STORE, USER, VALUES, run, setting};
 use crate::{CREDENTIAL, Install, Missing, Said, group};
 use ng_apitypes::Credential;
 use ng_nodeproto::v1::Join;
@@ -81,7 +81,7 @@ pub fn joined() -> Option<Joined> {
 /// Whether the agent that runs now has a session: the control plane has this machine as its node, and
 /// not only had it once. The file of an agent that was killed names a process that is gone.
 pub fn in_session() -> bool {
-    let Ok(agent) = fs::canonicalize(Path::new(PROGRAMS).join("ng-agent")) else { return false };
+    let Ok(agent) = fs::canonicalize(Path::new(OF_NODE).join("ng-agent")) else { return false };
     fs::read_to_string(files::SESSION).is_ok_and(|pid| fs::read_link(format!("/proc/{}/exe", pid.trim())).is_ok_and(|exe| exe == agent))
 }
 
@@ -122,10 +122,19 @@ fn packages() -> Met {
     if gone.is_empty() { Ok(format!("packages: {}", names(&has))) } else { no(format!("packages: {}", names(&gone)), format!("apt-get install --yes {}", names(&gone))) }
 }
 
+/// The disk that a folder is on, or will be, and how much of it is free.
+fn disk(folder: &Path) -> (&Path, u64) {
+    let there = folder.ancestors().find(|f| f.exists()).unwrap_or(Path::new("/"));
+    (there, rustix::fs::statvfs(there).map_or(0, |s| s.f_bavail * s.f_frsize))
+}
+
+pub fn free(folder: &Path) -> u64 {
+    disk(folder).1
+}
+
 fn room() -> Met {
     for folder in [STATE, PROGRAMS] {
-        let there = Path::new(folder).ancestors().find(|f| f.exists()).unwrap_or(Path::new("/"));
-        let free = rustix::fs::statvfs(there).map_or(0, |s| s.f_bavail * s.f_frsize);
+        let (there, free) = disk(Path::new(folder));
         // The programs are there, and so is some of the rest.
         if free < ROOM && is_empty(PROGRAMS) {
             return no(format!("{folder} would have {} MiB free, and {} are needed", free >> 20, ROOM >> 20), format!("free room on the disk of {}", there.display()));
@@ -190,6 +199,34 @@ fn address(asked: Option<IpAddr>, kept: Option<IpAddr>) -> Result<IpAddr, (Strin
     }
 }
 
+/// The unpacked bundle, whole, and signed where it must be. None: nothing of it is to be started.
+fn bundle(look: &mut Look<'_>, folder: &Path, unsigned: bool) -> Option<Bundle> {
+    let bundle = Bundle::open(folder).and_then(|b| b.taken(unsigned).map(|how| (b, how))).map_err(|wrong| look.missing.extend(wrong)).ok();
+    bundle.map(|(bundle, how)| {
+        look.at(Ok(how));
+        bundle
+    })
+}
+
+/// Whether what is here of a bundle can be gone on with.
+fn installed(new: &Bundle) -> Met {
+    let is = new.is.bundle;
+    if Path::new(RAISE).exists() {
+        return no("a raise of this machine is open", "`nextgen raise --go-on` ends it, and `nextgen raise --back` leads back while that can be");
+    }
+    if let Some(there) = [OF_SERVER, OF_NODE].into_iter().filter_map(bundle::of).map(|b| b.bundle).find(|there| *there != is) {
+        return no(format!("bundle {there} is installed here, and this is {is}"), "`nextgen raise FOLDER` takes a machine to a newer bundle");
+    }
+    if new.has_another_here() {
+        return no(format!("another bundle with the number {is} is installed here"), "give a bundle that you build the next number, and `nextgen raise FOLDER` takes this machine to it");
+    }
+    // A purge that was cut off has left the program itself there, in place of the link.
+    if fs::symlink_metadata(COMMAND).is_ok_and(|m| !m.is_symlink()) && !new.has(COMMAND) {
+        return no(format!("{COMMAND} is there, and no install of this release put it there"), "move it away");
+    }
+    Ok("no other bundle".to_owned())
+}
+
 /// What every machine must have, a node of a cluster that is elsewhere too.
 fn every(look: &mut Look<'_>, bundle: Option<&Bundle>) {
     let root = rustix::process::geteuid().is_root();
@@ -200,8 +237,8 @@ fn every(look: &mut Look<'_>, bundle: Option<&Bundle>) {
     if group::is_clearing() {
         look.at(no("a purge was cut off here after it began to remove the volumes", "`nextgen remove --purge NAME` goes on from there"));
     }
-    for other in bundle.map(Bundle::others).unwrap_or_default() {
-        look.at(no(format!("{} is there, and is not this bundle's", other.display()), "this release is not raised to another. `nextgen remove` takes an install off and leaves the cluster's data, which another bundle may refuse to open: keep this one's file until the new one runs, or begin again with `nextgen remove --purge NAME`, which deletes all data"));
+    if let Some(bundle) = bundle {
+        look.at(installed(bundle));
     }
 }
 
@@ -266,10 +303,7 @@ fn volumes(on: &str, agent: &Path) -> Met {
 
 pub fn for_cluster(ask: &Install, say: &mut dyn FnMut(Said)) -> Result<(Bundle, Machine), Vec<Missing>> {
     let mut look = Look { missing: Vec::new(), say };
-    let bundle = Bundle::open(&ask.bundle).map_err(|wrong| look.missing.extend(wrong)).ok();
-    if bundle.is_some() {
-        look.at(Ok("the bundle, by its sums".to_owned()));
-    }
+    let bundle = bundle(&mut look, &ask.bundle, ask.unsigned);
     every(&mut look, bundle.as_ref());
     for (what, name) in [("cluster", &ask.cluster), ("person", &ask.person)] {
         if !is_name(name) {
@@ -293,7 +327,7 @@ pub fn for_cluster(ask: &Install, say: &mut dyn FnMut(Said)) -> Result<(Bundle, 
             look.at(port(*a, p));
         }
     }
-    // A program of a bundle that is not whole is not started.
+    // Nothing of a bundle that is not whole, or not known, is started.
     if let (Some(on), true) = (&ask.volumes, bundle.is_some()) {
         look.at(volumes(on, &ask.bundle.join("ng-agent")));
     }
@@ -304,9 +338,9 @@ pub fn for_cluster(ask: &Install, say: &mut dyn FnMut(Said)) -> Result<(Bundle, 
 }
 
 /// The bundle and the join file's own bytes.
-pub fn for_node(folder: Option<PathBuf>, file: &Path, say: &mut dyn FnMut(Said)) -> Result<(Bundle, Vec<u8>), Vec<Missing>> {
+pub fn for_node(folder: Option<PathBuf>, file: &Path, unsigned: bool, say: &mut dyn FnMut(Said)) -> Result<(Bundle, Vec<u8>), Vec<Missing>> {
     let mut look = Look { missing: Vec::new(), say };
-    let bundle = Bundle::open(&folder.unwrap_or_default()).map_err(|wrong| look.missing.extend(wrong)).ok();
+    let bundle = bundle(&mut look, &folder.unwrap_or_default(), unsigned);
     every(&mut look, bundle.as_ref());
     let bytes = fs::read(file).map_err(|e| e.to_string());
     let join = bytes.and_then(|b| serde_json::from_slice::<Join>(b.trim_ascii()).map_err(|_| "it is no join file".to_owned()).map(|j| (j, b)));

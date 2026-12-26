@@ -50,6 +50,12 @@ pub fn is_populated(name: &str) -> bool {
     fs::read_to_string(path(name).join("cgroup.events")).is_ok_and(|t| t.contains("populated 1"))
 }
 
+/// The program that each process in it runs, as far as that can be read.
+pub fn programs(name: &str) -> Vec<PathBuf> {
+    let all = fs::read_to_string(path(name).join("cgroup.procs")).unwrap_or_default();
+    all.lines().filter_map(|pid| fs::read_link(format!("/proc/{pid}/exe")).ok()).collect()
+}
+
 /// The kernel ends every process in it, and the wait is for them to have gone.
 pub(crate) fn kill(name: &str) {
     let _ = fs::write(path(name).join("cgroup.kill"), "1");

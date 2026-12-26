@@ -19,7 +19,7 @@ use ng_authz::Catalog;
 use ng_memstore::MemStore;
 use ng_model::{Id, Index, Page, Read, Row, State};
 use ng_storeapi::{Reader, Store};
-use rig::{Rig, folder, named, put, rig, seed_before, seed_file, seed_of};
+use rig::{Rig, SEED, folder, named, put, rig, seed_before, seed_file, seed_of};
 use serde_json::{Map, Value as Json, json};
 use std::sync::Arc;
 
@@ -752,4 +752,14 @@ fn the_token_file_is_never_wider() {
 #[test]
 fn the_seed_is_the_release() {
     assert_eq!(seed_file()["cluster_version"], json!(ng_sqlstate::RELEASE));
+}
+
+/// Two bundles of one release with two seeds would refuse each other's store. Whoever cuts a release
+/// writes the pin; after that, another seed is another release.
+#[test]
+fn the_seed_of_a_release_that_was_cut_stays() {
+    let pin = format!("{}/../../pins/seed-{}.txt", env!("CARGO_MANIFEST_DIR"), ng_sqlstate::RELEASE);
+    let Ok(pin) = std::fs::read_to_string(pin) else { return };
+    let sum: String = ng_crypto::sha256(SEED.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(pin, format!("{sum}  kinds.json\n"), "the seed is another than that of release {}", ng_sqlstate::RELEASE);
 }

@@ -16,8 +16,8 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Where an install puts the cluster's own programs and its tokens.
-const PROGRAMS: &str = "/usr/local/lib/nextgen";
+/// Where an install puts the control plane's programs and the cluster's tokens.
+const PROGRAMS: &str = "/usr/local/lib/nextgen/server";
 const TOKENS: &str = "/etc/nextgen/tokens";
 
 /// The folder that this program is in.
@@ -201,7 +201,7 @@ impl Cluster for Way<'_> {
     }
 }
 
-fn say(out: &Out, said: Said) {
+pub fn say(out: &Out, said: Said) {
     out.line(printable(&match said {
         Said::Met(what) => format!("met: {what}"),
         Said::Begins(what) => format!("{what} ..."),
@@ -218,6 +218,7 @@ pub fn install(args: &Args, out: &mut Out) -> Result<u8, Fail> {
     let bundle = args.get("--bundle").map(PathBuf::from).or_else(here);
     let ask = Install {
         bundle: bundle.ok_or_else(|| Fail::usage("install needs --bundle DIR"))?,
+        unsigned: args.has("--unsigned"),
         cluster: args.need("--cluster", "NAME")?.to_owned(),
         person: args
             .need("--person", "NAME, who gets the first token")?
@@ -253,7 +254,9 @@ pub fn install(args: &Args, out: &mut Out) -> Result<u8, Fail> {
 
 pub fn join(args: &Args, out: &mut Out) -> Result<u8, Fail> {
     let [file] = args.exactly("FILE, which nextgen node add wrote")?;
-    ng_install::join(Path::new(file), &mut |s| say(out, s)).map_err(Fail::Stopped)?;
+    ng_install::join(Path::new(file), args.has("--unsigned"), &mut |s| {
+        say(out, s)
+    }).map_err(Fail::Stopped)?;
     out.line("this machine is a node now");
     Ok(0)
 }

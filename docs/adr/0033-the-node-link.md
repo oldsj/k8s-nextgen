@@ -35,7 +35,8 @@ Everything the control plane knows of a node, and everything a node is told, cro
 ## Consequences
 
 - A field added is a version added. For a while after each release both ends carry two.
-- A raise goes to the control plane first and to nodes after. A node two releases behind is refused, by name, and raised by hand.
+- A raise goes to the control plane first and to nodes after ([ADR 0020](0020-upgrades-expand-finalize-contract.md)). A control plane takes agents of its own release and of the one before. A node two releases behind is refused, by name, and raised on that machine.
+- The first bundle that changes the protocol has to bring the code that speaks both versions.
 - An end can be stored twice when an answer is lost, so storing is by the execution's identity and the second changes nothing.
 - A node keeps the newest 20 ends of each instance. A node cut off for longer loses older ones, and each end it sends says how many before it were not kept. A count for the whole node was considered and refused: it names no instance, and nothing says when it has been stored, so it would be counted again with each repeat.
 - An execution that no run of the control plane told a node of, because the control plane died between deciding and sending, is settled by the node's first report, which lists every execution it has a record of, ended ones too. A record is synced before its process starts, so an instance that is absent there has not run on that node, or its end is stored.
@@ -47,4 +48,4 @@ Everything the control plane knows of a node, and everything a node is told, cro
 
 ## Not built yet
 
-The link and its one version work. Not built: a second version, so no control plane speaks two and no recorded frames of a shipped version are decoded; the messages for a peer, which come with M3 ([rewrite/PLAN.md](../../rewrite/PLAN.md)); what the messages for a backup run and for a volume made from something ask, which no node does yet, and which come with M2; the number of the bundle, which is sent as 0, and an execution's runtime, which is sent as not known; and the live moves above.
+The link and its one version work. Not built: a second version, so no control plane speaks two and no recorded frames of a shipped version are decoded; the messages for a peer, which come with M3 ([rewrite/PLAN.md](../../rewrite/PLAN.md)); what the messages for a backup run and for a volume made from something ask, which no node does yet, and which come with M2; and the live moves above.

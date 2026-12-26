@@ -455,6 +455,11 @@ pub(crate) fn data(d: &Data<'_>) -> String {
     format!("volume {volume}: {}", all.join("; "))
 }
 
+/// Of an instance that was started before its node was raised to another bundle.
+pub(crate) fn other_runtime() -> String {
+    "it runs on another gVisor than its node starts instances with now".to_owned()
+}
+
 /// What a node or its tool said beside a fault, for the root.
 pub(crate) fn node_said(detail: &str) -> String {
     format!("the node said: {}", clean(detail))

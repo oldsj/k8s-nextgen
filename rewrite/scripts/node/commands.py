@@ -259,7 +259,7 @@ def the_cluster(ann, node):
     for line in ("authority", "authority root"):
         code, out, err = ann.ask(*shlex.split(line))
         check(f"nextgen {line} is answered, or said not to be built", code in (0, 1, 2, 5) and (code != 1 or NOT_BUILT in err or "H01" in err or "no domain" in err), (code, out, err))
-    for line in ("install", "join", "remove"):
+    for line in ("install", "join", "raise", "remove"):
         ann.run(f"{line} --help")
 
 
@@ -322,7 +322,7 @@ def what_is_next(ann):
     done = 0
     for command, by in list(NEXT.items()):
         words = shlex.split(command)[1:]
-        if any(w.isupper() or "..." in w for w in words) or words[0] in ("install", "join", "remove"):
+        if any(w.isupper() or "..." in w for w in words) or words[0] in ("install", "join", "raise", "remove"):
             continue
         words += ["--no-wait"] if words[0] in ("apply", "delete") and "--no-wait" not in words else []
         code, out, err = ann.ask(*words)

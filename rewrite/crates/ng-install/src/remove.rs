@@ -2,15 +2,16 @@
 //! within its time to stop. With the cluster's name typed back, all it holds goes too, its volumes
 //! after everything else that holds data.
 
-use crate::bundle::{AGENT, DRAIN, OURS, SERVER};
-use crate::files::{self, CLEARING, CLUSTER, COMMAND, ETC, IDENTITY, NODE, PROGRAMS, RUN, SLICE, STATE, STORE, UNITS, USER, VALUES, VOLUMES, run, setting};
-use crate::{CREDENTIAL, Missing, Remove, Said, Stopped, group, machine, step};
-use std::fs;
+use crate::bundle::{AGENT, DRAIN, SERVER};
+use crate::files::{self, BEFORE, BUNDLES, CLEARING, CLUSTER, COMMAND, ETC, IDENTITY, JUDGED, NODE, OF_NODE, OF_SERVER, PROGRAMS, RAISE, RUN, RUNTIMES, SLICE, STATE, STORE, UNITS, USER, VALUES, VOLUMES, run, setting};
+use crate::{CREDENTIAL, Missing, Remove, Said, Stopped, group, machine, raise, step};
+use ng_model::raise::Step;
+use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::path::Path;
 
 /// What a purge says of our folders before it deletes them.
-const WHOLE: &str = "everything under /run/nextgen, and under node, store and store.secrets in /var/lib/nextgen, goes, whoever put it there";
+const WHOLE: &str = "everything under /run/nextgen, and under node, store, store.secrets, before and judged in /var/lib/nextgen, goes, whoever put it there";
 
 /// The volume group that this node was told of.
 enum Volumes {
@@ -24,7 +25,7 @@ enum Volumes {
 
 pub fn remove(ask: &Remove, say: &mut dyn FnMut(Said)) -> Result<(), Stopped> {
     let kept = check(ask).map_err(Stopped::Missing)?;
-    let agent = Path::new(PROGRAMS).join("ng-agent");
+    let agent = Path::new(OF_NODE).join("ng-agent");
     if let Some(name) = &ask.purge {
         say(Said::Begins(format!("the purge of {name}: {WHOLE}")));
     }
@@ -33,7 +34,7 @@ pub fn remove(ask: &Remove, say: &mut dyn FnMut(Said)) -> Result<(), Stopped> {
         let mut ran = "no instance ran";
         if agent.exists() && Path::new(IDENTITY).exists() {
             let group = machine::group().map(|g| ["--group".to_owned(), g]).into_iter().flatten().collect::<Vec<_>>();
-            let words = ["drain", "--state", NODE, "--run", RUN, "--programs", PROGRAMS].into_iter().chain(group.iter().map(String::as_str)).collect::<Vec<_>>();
+            let words = ["drain", "--state", NODE, "--run", RUN, "--programs", OF_NODE].into_iter().chain(group.iter().map(String::as_str)).collect::<Vec<_>>();
             run(&agent.display().to_string(), &words)?;
             ran = "every instance has ended";
         }
@@ -57,10 +58,17 @@ pub fn remove(ask: &Remove, say: &mut dyn FnMut(Said)) -> Result<(), Stopped> {
             delete(&[&format!("{UNITS}/{unit}")])?;
         }
         run("systemctl", &["daemon-reload"])?;
-        for program in OURS {
-            delete(&[&format!("{PROGRAMS}/{program}")])?;
+        // The command is a link into them. If this is cut off, whoever types it again finds the program.
+        let own = Path::new(OF_NODE).join("nextgen");
+        if own.exists() {
+            files::put(COMMAND, &fs::read(&own).map_err(files::named(&own))?, 0o755, None)?;
         }
-        let left = [folder_goes("/usr/local/lib/nextgen/gvisor-bin")?, folder_goes(PROGRAMS)?].concat();
+        let mut left = String::new();
+        for whole in [BUNDLES, RUNTIMES, BEFORE, JUDGED] {
+            left += &delete_whole(whole)?;
+        }
+        delete(&[RAISE, OF_SERVER, OF_NODE])?;
+        left += &folder_goes(PROGRAMS)?;
         if ask.purge.is_none() {
             delete(&[COMMAND])?;
         }
@@ -111,6 +119,17 @@ fn check(ask: &Remove) -> Result<Volumes, Vec<Missing>> {
     let mut no = |what: String, fix: &str| missing.push(Missing { what, fix: fix.to_owned() });
     if !rustix::process::geteuid().is_root() {
         no("this was not started by root".to_owned(), "run it again with sudo");
+    }
+    if File::open(PROGRAMS).is_ok_and(|f| f.try_lock().is_err()) {
+        no("a raise of this machine runs now".to_owned(), "wait for its end");
+    }
+    match raise::open() {
+        // In these two the store may be neither the one from before nor one that has taken anything.
+        Ok(Some(r)) if ask.purge.is_none() && matches!(r.step, Step::Started | Step::Back) => {
+            no(format!("the raise to bundle {} was cut off where the store is not whole", r.to), "`nextgen raise --go-on` ends it, or `nextgen raise --back` leads back; then this");
+        }
+        Err(why) if ask.purge.is_none() => no(why, "see why, and try again"),
+        Ok(_) | Err(_) => {}
     }
     let joined = machine::joined();
     let name = setting(CLUSTER, "NEXTGEN_CLUSTER");

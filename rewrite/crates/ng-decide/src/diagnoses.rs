@@ -1,5 +1,6 @@
 //! controller:diagnoses: why a workload does not run, as a code with its figures. One is open at a
-//! time. It is written when it opens and when it ends, and not again for each try.
+//! time. It is written when it opens and when it ends, and not again for each try. A new generation
+//! or revision ends none by being placed: it does once it is ready, or by a problem of its own.
 //!
 //! What is stored is read by the workload's tenant. So a fact is a figure, a name or a word of a
 //! closed list, and never what a node has, what another tenant has, or a sentence. What a tool said
@@ -262,8 +263,13 @@ pub fn decide(v: &View, running: i64, times: &Times) -> Answer {
         && OWN.contains(code)
     {
         now = Evidence::Is(REMOVED, facts(v, &[("other", other), ("changeset", changeset), ("by", by), ("at", at), ("failing", code)]), Vec::new());
-    } else if is_open(REMOVED) && v.removed == Some(Removed::Lifted) && !matches!(now, Evidence::Ready(_)) {
-        return end("lifted", format!("{}: the call that was removed is declared again, or what it called is gone", v.name));
+    } else if is_open(REMOVED)
+        && v.removed == Some(Removed::Lifted)
+        && let Evidence::Is(code, facts, _) = now
+    {
+        // A person's change too. It stays until there is something else to say, so that a workload
+        // which fails is not without a problem meanwhile.
+        return Answer::Replace { code, facts, full: spent(2), why: format!("{}: {code}, and the call that was removed is declared again, or what it called is gone", v.name) };
     }
 
     match (now, open) {
@@ -291,7 +297,7 @@ pub fn decide(v: &View, running: i64, times: &Times) -> Answer {
         (Evidence::Unknown(until, why), None) => if until.is_empty() { Answer::Nothing(why) } else { Answer::Wait(until, why) },
         (Evidence::Unknown(until, why), Some(o)) => match over(v, &o.code) {
             Some(what) => damped(end("lifted", format!("{}: {what}", v.name))),
-            None if v.rev != o.rev => damped(end("replaced", format!("{}: another revision runs", v.name))),
+            // Also when it is of an earlier revision: that another is placed does not make it well.
             None if until.is_empty() => Answer::Nothing(format!("{}: {} stays open: {why}", v.name, o.code)),
             None => Answer::Wait(until, format!("{}: {} stays open: {why}", v.name, o.code)),
         },

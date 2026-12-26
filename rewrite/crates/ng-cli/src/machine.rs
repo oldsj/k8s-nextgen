@@ -41,9 +41,11 @@ fn ngd(args: &Args, out: &Out, op: &str, more: &[&str]) -> Result<String, Fail> 
         ))
     })?;
     let remarks = String::from_utf8_lossy(&run.stderr);
-    let remarks: Vec<String> = remarks.lines().map(printable).collect();
+    // To the person this is one command of nextgen's.
+    let own = |line: &str| printable(line.strip_prefix("ngd token: ").unwrap_or(line));
+    let remarks: Vec<String> = remarks.lines().map(own).collect();
     if !run.status.success() {
-        return Err(Fail::Local(remarks.join("\n")));
+        return Err(Fail::usage(remarks.join("\n")));
     }
     remarks.iter().for_each(|r| out.line(r));
     String::from_utf8(run.stdout).map_err(|_| Fail::usage("ngd printed no text"))
@@ -127,7 +129,10 @@ pub fn token_remove(args: &Args, out: &mut Out) -> Result<u8, Fail> {
     args.exactly::<0>("")?;
     let hash = args.need("--hash", "START, as nextgen token list has it")?;
     ngd(args, out, "remove", &["--hash", hash])?;
-    out.line("removed: it is refused from its next request on");
+    out.line(
+        "removed: the API refuses it from its next request on. If it was the last of its person's own, \
+         their browsers are signed out within about a second",
+    );
     Ok(0)
 }
 

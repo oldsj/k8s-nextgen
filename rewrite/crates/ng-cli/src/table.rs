@@ -569,12 +569,22 @@ impl Command {
     }
 }
 
+fn of(group: &str) -> impl Iterator<Item = &'static Command> {
+    COMMANDS
+        .iter()
+        .filter(move |c| group.is_empty() || c.name.split(' ').next() == Some(group))
+}
+
+/// The one command whose name begins with this word, as `what-if` is of `what-if node`.
+pub fn only(group: &str) -> Option<&'static Command> {
+    let mut of = of(group);
+    of.next().filter(|_| of.next().is_none())
+}
+
 /// Every command whose name begins with `group`, a line each.
 pub fn commands(group: &str) -> String {
-    let all = COMMANDS.iter();
-    let of = all.filter(|c| group.is_empty() || c.name.split(' ').next() == Some(group));
     let line = |c: &Command| format!("  {:42} {}\n", c.line(), c.help);
-    of.map(line).collect::<String>().trim_end().to_owned()
+    of(group).map(line).collect::<String>().trim_end().to_owned()
 }
 
 pub fn usage() -> String {

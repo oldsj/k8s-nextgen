@@ -6,6 +6,7 @@ use ng_apitypes::{
     ChangeOp, Changed, Field, Json, Kind, Note, Object, RefState, RefTo, Rejection, State,
 };
 use ng_author::printable;
+use std::collections::BTreeSet;
 
 /// The kinds, for the values a person writes with a unit: the API gives bytes and milliseconds.
 pub struct Units(pub Vec<Kind>);
@@ -22,6 +23,16 @@ impl Units {
             return "withheld".to_owned();
         }
         self.value(kind, &f.name, &f.value)
+    }
+
+    /// What became of a value: one line, or of a map one for each name that differs.
+    pub fn change(&self, kind: &str, field: &str, old: &Json, new: &Json) -> Vec<String> {
+        let (old, new) = (self.json(kind, field, old), self.json(kind, field, new));
+        let mut lines = differ(&old, &new);
+        if lines.is_empty() {
+            lines.push(format!("{old} -> {new}"));
+        }
+        lines.iter().map(|line| printable(line)).collect()
     }
 
     pub fn json(&self, kind: &str, field: &str, v: &Json) -> Json {
@@ -127,7 +138,6 @@ pub fn changes(out: &Out, units: &Units, objects: &[Changed]) {
             ChangeOp::Retire => ("-", ""),
         };
         out.line(printable(&format!("{mark} {} {}{note}", o.kind, o.name)));
-        let value = |field: &str, v| units.value(&o.kind, field, v);
         for f in &o.fields {
             if f.withheld {
                 out.line(format!("    {}: withheld", printable(&f.name)));
@@ -146,21 +156,30 @@ pub fn changes(out: &Out, units: &Units, objects: &[Changed]) {
                 Some(false) => "  (was the default, now yours)",
                 None => "",
             };
-            out.line(match &f.old {
-                Some(old) => format!(
-                    "    {}: {} -> {}{default}",
-                    printable(&f.name),
-                    value(&f.name, old),
-                    value(&f.name, &f.new)
-                ),
-                None => format!(
-                    "    {}: {}{default}",
-                    printable(&f.name),
-                    value(&f.name, &f.new)
-                ),
-            });
+            let name = printable(&f.name);
+            let lines = match &f.old {
+                Some(old) => units.change(&o.kind, &f.name, old, &f.new),
+                None => vec![units.value(&o.kind, &f.name, &f.new)],
+            };
+            for line in lines {
+                out.line(format!("    {name}: {line}{default}"));
+            }
         }
     }
+}
+
+/// Of two maps, such as an environment before and after, the names that differ and no others.
+fn differ(old: &Json, new: &Json) -> Vec<String> {
+    let (Json::Object(was), Json::Object(is)) = (old, new) else {
+        return Vec::new();
+    };
+    let of = |v: Option<&Json>| v.map_or_else(|| "(not there)".to_owned(), Json::to_string);
+    let names: BTreeSet<&String> = was.keys().chain(is.keys()).collect();
+    names
+        .into_iter()
+        .filter(|n| was.get(*n) != is.get(*n))
+        .map(|n| format!("{n}: {} -> {}", of(was.get(n)), of(is.get(n))))
+        .collect()
 }
 
 /// One of a secret's versions, as its object has it. One that is only planned has no time yet.

@@ -208,7 +208,10 @@ fn a_call_that_was_removed_explains_a_failure() {
     assert!(!asks_removed(&of_memory, 0, &times));
     assert_eq!(opens(&of_memory, 0).0, "R0106");
     let open = |seen, removed| View { removed, full: 10 * MIN, ..view(seen, Some("R0119")) };
-    assert_eq!(ends(&open(Seen::Nothing, Some(Removed::Lifted)), 0), "lifted");
+    // The call is declared again: it stays until the workload is ready or fails without it.
+    quiet(&open(Seen::Nothing, Some(Removed::Lifted)), 0);
+    let fails = View { open: open(Seen::Nothing, None).open, ..backoff(ended(false)) };
+    assert_eq!(opens(&View { removed: Some(Removed::Lifted), full: 10 * MIN, ..fails }, 0).0, "R0102");
     assert_eq!(waits(&open(running(Some(0)), None), 9_999), [Until::Time(10_000)]);
     assert_eq!(ends(&open(running(Some(0)), None), 10 * MIN), "ready");
 }
@@ -220,8 +223,24 @@ fn it_ends_when_ready_or_when_something_else_is_wrong() {
     // Between two tries it is not known to be well.
     quiet(&view(Seen::Nothing, Some("R0102")), 0);
     quiet(&View { open: Some(Open { code: "R0102".into(), rev: "1.2".into(), removed: false, lacks: None }), ..backoff(ended(false)) }, 0);
-    assert_eq!(ends(&View { rev: "1.3".into(), ..view(Seen::Nothing, Some("R0102")) }, 0), "replaced");
     assert!(matches!(asked(&View { live: false, ..view(Seen::Nothing, Some("R0102")) }, 0), Answer::Forget(_)));
+}
+
+/// As it was seen once: a call is removed by a revision that needs no new generation, the one that
+/// runs ends, and the next is of the new revision. That one ends too, and the row that says so is
+/// held for half a minute by its controller's budget. The workload is down all that time.
+#[test]
+fn a_new_revision_that_is_placed_hides_no_failure() {
+    let removed = Some(Removed::Stands { other: "db".into(), changeset: "c".into(), by: "ann".into(), at: 4 });
+    let first = View { removed: removed.clone(), ..backoff(ended(true)) };
+    assert_eq!(opens(&first, 0).0, "R0119");
+    let next = |v: View| View { rev: "1.3".into(), removed: removed.clone(), open: view(Seen::Nothing, Some("R0119")).open, ..v };
+    // It is placed, and then it has ended and its row does not say so: the same to whoever decides.
+    quiet(&next(view(Seen::Nothing, None)), 30_000);
+    assert_eq!(waits(&next(view(running(None), None)), 0), [Until::Time(10_000)]);
+    // What is said next is of the new revision, whether it fails or is well.
+    assert_eq!(opens(&next(backoff(ended(false))), 0).1["failing"], "R0102");
+    assert_eq!(ends(&next(view(running(Some(0)), None)), MIN), "ready");
 }
 
 /// Six in hand, and one more for each hundred seconds, whatever the workload does.

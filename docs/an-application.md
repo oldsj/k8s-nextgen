@@ -103,7 +103,7 @@ sudo nextgen plan -f tasks/tasks.ts
 
 ```text
 ~ workload tasks
-    env: ... -> ...
+    env: VIKUNJA_SERVICE_ENABLEREGISTRATION: "true" -> "false"
 ```
 
 One workload changes, and in it one field. The database is not in the plan, so it is not touched. The plan also warns, `W0304`, that the application is stopped before the new one starts, since only one instance at a time can have its volume. It is away for a few seconds.
@@ -112,7 +112,7 @@ One workload changes, and in it one field. The database is not in the plan, so i
 sudo nextgen apply -f tasks/tasks.ts
 ```
 
-The first line of that says `read at index ...`, and a later one `applied at index ...`. An index is a point in the cluster's history. Put the two in this, and it shows what lies between them, on this day or any later one:
+The first line of that ends with `read at index ...`, and a later one begins with `applied at index ...`. An index is a point in the cluster's history. Put the two in this, and it shows what lies between them, on this day or any later one:
 
 <!-- run: put READ, put APPLIED -->
 ```sh
@@ -127,7 +127,9 @@ sudo nextgen history workload tasks
 
 ```text
 revision 1.1 at index ... by alex, live
+...
 revision 1.2 at index ... by alex, live
+...
 ```
 
 ## 4. Make a mistake, and find it
@@ -248,4 +250,4 @@ sudo nextgen delete volume tasks-files
 sudo nextgen delete volume tasks-db
 ```
 
-The data of a deleted volume stays on this machine's disk for 7 days, set aside, and **no command of this release brings it back**: a new volume of the same name starts empty. Copy what you want to keep before you delete it. It goes sooner while the room for volumes has under a tenth free, and then perhaps at once. Once the workloads are deleted, `sudo nextgen delete volume tasks-db --plan` says whether that is so now, and deletes nothing. To take away everything, data too, see the end of [the first page](getting-started.md#8-go-on-or-take-it-all-away).
+The data of a deleted volume stays on this machine's disk for 7 days, set aside, and **no command of this release brings it back**: a new volume of the same name starts empty. No command copies a volume or runs a program inside a workload either, so what you want to keep you take out through the application itself before you delete it, or not at all in this release. It goes sooner while the room for volumes has under a tenth free, and then perhaps at once. Once the workloads are deleted, `sudo nextgen delete volume tasks-db --plan` says whether that is so now, and deletes nothing. To take away everything, data too, see the end of [the first page](getting-started.md#8-go-on-or-take-it-all-away).

@@ -88,16 +88,17 @@ class Tenant:
             return d.get("state") == "open" and (d, [r["code"] for r in rows.values() if r["target"] == d["target"] and r["state"] == "open"])
 
         d, beside = soon(f"{name}: {code} opens", open_now, within)
+        wanted = {"workload": name, **facts}
+        holds = lambda found, fact: wanted[fact](found[fact]) if callable(wanted[fact]) else found[fact] == str(wanted[fact])
         # The one of the revision before stays open until the next is written in its place.
         end = time.monotonic() + within
-        while set(d["facts"]) != {"workload", *facts} and time.monotonic() < end:
+        while not (set(d["facts"]) == set(wanted) and all(holds(d["facts"], f) for f in wanted)) and time.monotonic() < end:
             time.sleep(0.02)
             d, beside = open_now() or (d, beside)
         found = d["facts"]
-        check(f"{name}: the facts of {code}", set(found) == {"workload", *facts}, found)
-        for fact, want in {"workload": name, **facts}.items():
-            holds = want(found[fact]) if callable(want) else found[fact] == str(want)
-            check(f"{name}: {fact} of {code}", holds, found)
+        check(f"{name}: the facts of {code}", set(found) == set(wanted), found)
+        for fact in wanted:
+            check(f"{name}: {fact} of {code}", holds(found, fact), found)
         check(f"{name}: one is open", beside == [code], beside)
         return found
 
@@ -139,8 +140,13 @@ def codes(a, nodes):
 
     a.put("leaves", {"exit": 3})
     a.opens("leaves", "R0102", code=3, ran=ran)
+    # Another revision that fails too: at no time is nothing wrong.
+    a.put("leaves", {"exit": 4}, ["again"])
+    a.opens("leaves", "R0102", code=4, ran=ran)
+    was = [r["state"] for r in a.history(a.said("leaves", "R0102"))]
+    check("a revision that is placed ends no diagnosis", set(was) == {"open"}, was)
     a.put("leaves", {}, ["mended"])
-    a.ends("leaves", "R0102", "replaced", "ready")
+    a.ends("leaves", "R0102", "ready")
 
     a.put("job", {"exit": 2}, lifecycle="job")
     a.opens("job", "R0103", code=2, ran=ran)
@@ -235,11 +241,10 @@ def codes(a, nodes):
     # The answer names the changeset, and its place in the log is not in it.
     a.opens("asks", "R0119", other="asked", changeset=done["changeset"], by="ann", at=between(before, before + 90_000), failing="R0102")
     a.put("asks", args=["changed"], calls=["asked"])
-    a.ends("asks", "R0119", "lifted")
     a.opens("asks", "R0102", code=5, ran=ran)
+    a.ends("asks", "R0119", "replaced")
     DOES["asks"] = {}
-    # The next generation is the first of the last revision, which needed none for its call.
-    a.ends("asks", "R0102", "ready", "replaced")
+    a.ends("asks", "R0102", "ready")
     a.delete("digest")
     print("1. each code has its facts, its end and the reason for that")
 

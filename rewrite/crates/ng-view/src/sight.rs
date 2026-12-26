@@ -235,7 +235,12 @@ impl<'a> Sight<'a> {
         let about = d.target.ok_or("a diagnosis is about no object")?;
         let of = self.look().object(about)?.ok_or("the object of a diagnosis is not there")?;
         let since = self.look().written(d.index)?.map_or(0, |w| w.wall);
-        Ok(Problem { not_known: self.not_known(about)?, ..self.problem(&of, d.text("code"), text_map(d.value("facts")), since)? })
+        let mut p = Problem { not_known: self.not_known(about)?, ..self.problem(&of, d.text("code"), text_map(d.value("facts")), since)? };
+        // It stands until the workload is ready or has another, also while a newer revision starts.
+        if of.kind == "workload" && d.text("target_rev") != rev_text(of.rev) {
+            p.words += &words::of_earlier(d.text("target_rev"), &rev_text(of.rev));
+        }
+        Ok(p)
     }
 
     /// A stored one, with the deepest that is known of what it comes from.
@@ -423,7 +428,14 @@ impl<'a> Sight<'a> {
             NodeState::Heard { .. } => words::doing(node, generation, doing, ready_for_ms.filter(|_| figures)),
             NodeState::NotYet | NodeState::Silent { .. } | NodeState::Gone => words::node_state(node, node_state),
         };
-        let of = [words::instance_state(i.text("state")), Some(now), said_of_it, memory.filter(|_| figures).map(words::memory), last_end.as_ref().map(|e| e.words.clone())];
+        // The one before runs on until the next can start.
+        let before = said.iter().flatten().rfind(|e| e.generation < generation && matches!(e.phase, Phase::Running { .. }));
+        let before = before.filter(|_| matches!(node_state, NodeState::Heard { .. })).map(|e| words::before(e.generation, matches!(e.phase, Phase::Running { readiness: Readiness::Ready { .. }, .. })));
+        // How one ended is told until a later one has been ready for as long as counts.
+        let settled = ready_for_ms.is_some_and(|ms| i64::try_from(ms).is_ok_and(|ms| ms >= self.q.times().settle)).then_some(generation);
+        let worked = settled.or(u64::try_from(i.int("ready_generation")).ok()).unwrap_or(0);
+        let ended = last_end.as_ref().filter(|e| e.generation >= worked).map(|e| e.words.clone());
+        let of = [words::instance_state(i.text("state")), Some(now), before, said_of_it, memory.filter(|_| figures).map(words::memory), ended];
         let words = of.into_iter().flatten().collect::<Vec<_>>().join("; ");
         Ok(InstanceNow { name: i.name.clone(), id: api::Id(i.id), node: node.to_owned(), generation, state: i.text("state").to_owned(), node_state, doing, ready_for_ms, memory, last_end, words })
     }

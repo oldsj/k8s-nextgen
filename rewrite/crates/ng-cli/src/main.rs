@@ -80,11 +80,12 @@ fn run(words: &[String], out: &mut Out) -> Result<u8, Fail> {
 
 /// The help of the command that these words name, else of all.
 fn help(words: &[String]) -> String {
+    let one = || words.first().and_then(|w| table::only(w));
     match (
-        table::find(words),
+        table::find(words).map(|(c, _)| c).or_else(one),
         words.first().map(|w| table::commands(w)),
     ) {
-        (Some((command, _)), _) => command.usage(),
+        (Some(command), _) => command.usage(),
         (None, Some(group)) if !group.is_empty() => group,
         (None, _) => table::usage(),
     }

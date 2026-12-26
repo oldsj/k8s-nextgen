@@ -417,7 +417,14 @@ async fn a_certificate_has_one_key_whenever_it_stops() {
         systems.push(slow.clone());
         let control = Control::new(Arc::clone(&v.rig.store), v.rig.admission.clone(), ng_outside::controllers(), systems, Clocks::default()).await.expect("the runtime");
         let running = tokio::spawn(control.run());
-        tokio::time::sleep(Duration::from_millis(if start < 2 { 200 } else { 1500 })).await;
+        // The first two stop while the step runs, and the last once it is done.
+        for _ in 0..2_000 {
+            let begun = !slow.asked.lock().expect("a lock").is_empty();
+            if begun && (start < 2 || v.all("certificate").await.iter().any(|(row, _)| row.rev == 2)) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         running.abort();
         asked.append(&mut slow.asked.lock().expect("a lock"));
     }

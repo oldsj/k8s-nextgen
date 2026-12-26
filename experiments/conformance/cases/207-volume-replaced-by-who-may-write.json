@@ -11,6 +11,8 @@
     {"method": "POST", "path": "/v1/apply", "save": "made", "body": {"tenant": "{t:a}", "changeset": {"changes": [
       {"op": "put", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "64Mi"}}]}}},
     {"method": "POST", "path": "/v1/volume/restore", "as": "reader", "outcome": "refused", "status": 403, "codes": ["A0101"], "body": {"tenant": "{t:a}", "volume": "data"}},
+    {"method": "POST", "path": "/v1/volume/restore", "as": "reader", "outcome": "refused", "status": 403, "codes": ["A0101"], "body": {"tenant": "{t:a}", "volume": "data", "undo": true}},
+    {"method": "POST", "path": "/v1/volume/restore", "as": "other", "outcome": "refused", "status": 404, "codes": ["H0101"], "body": {"tenant": "{t:a}", "volume": "data", "undo": true}},
     {"method": "POST", "path": "/v1/volume/restore", "as": "other", "save": "theirs", "outcome": "refused", "status": 404, "codes": ["H0101"], "body": {"tenant": "{t:a}", "volume": "data"}},
     {"method": "POST", "path": "/v1/volume/restore", "as": "other", "save": "nothing", "outcome": "refused", "status": 404, "codes": ["H0101"], "body": {"tenant": "{t:a}", "volume": "no-such"}},
     {"method": "POST", "path": "/v1/apply", "as": "other", "outcome": "refused", "status": 403, "codes": ["A0101"], "body": {"tenant": "{t:a}", "changeset": {"changes": [

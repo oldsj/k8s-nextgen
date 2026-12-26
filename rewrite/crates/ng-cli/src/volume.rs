@@ -80,6 +80,14 @@ pub fn replace(args: &Args, out: &mut Out) -> Result<u8, Fail> {
     ];
     let now = api.get::<Object>(path::OBJECT, &query)?;
     if let Some(changes) = restore::given_up(&api, &tenant, &now.value)? {
+        if field(&now.value, "from_copy")
+            .as_str()
+            .is_none_or(str::is_empty)
+        {
+            out.line(printable(&format!(
+                "what the restore replaced stays set aside: nextgen volume restore {name} --undo --tenant {tenant} puts it back"
+            )));
+        }
         let next = printable(&format!(
             "nextgen volume show {name} --tenant {tenant} says whether it is written"
         ));

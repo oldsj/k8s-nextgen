@@ -1,4 +1,5 @@
-//! The command that brings the volumes of an application back from their backups. The control plane works
+//! The command that brings the volumes of an application back from their backups, and the one that puts back
+//! what that, or another change, replaced: `--undo`. The control plane works
 //! out what that is, and writes nothing. This makes the changeset of its answer: each volume replaced by one
 //! of the same name, and each workload that mounts one held. Once every volume is made it lifts, by a
 //! second changeset, the holds that the restore set.
@@ -10,7 +11,7 @@ use crate::args::Args;
 use crate::fail::{Fail, UNDECIDED};
 use crate::show::field;
 use crate::{Out, write};
-use ng_apitypes::{Change, HeldBy, Json, Map, Object, Restore, RestoreAsk, StoppedBy, path};
+use ng_apitypes::{Change, HeldBy, Json, Map, Object, Restore, RestoreAsk, Restored, StoppedBy, path};
 use ng_author::printable;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -24,9 +25,10 @@ fn line(out: &Out, text: &str) {
     out.line(printable(text));
 }
 
-/// The same command again, which goes on with a restore.
-fn again(tenant: &str, volume: &str) -> String {
-    format!("nextgen volume restore {volume} --tenant {tenant}")
+/// The same command again, which goes on with a restore, or with an undo.
+fn again(tenant: &str, volume: &str, undo: bool) -> String {
+    let undo = if undo { " --undo" } else { "" };
+    format!("nextgen volume restore {volume}{undo} --tenant {tenant}")
 }
 
 pub fn restore(args: &Args, out: &mut Out) -> Result<u8, Fail> {
@@ -34,6 +36,12 @@ pub fn restore(args: &Args, out: &mut Out) -> Result<u8, Fail> {
     if args.has("--at") && args.has("--run") {
         return Err(Fail::usage(
             "a run has one instant: give --at or --run, and not both",
+        ));
+    }
+    let undo = args.has("--undo");
+    if undo && ["--at", "--run", "--only"].iter().any(|f| args.has(f)) {
+        return Err(Fail::usage(
+            "--undo puts back all that was replaced together, as it was: it takes no --at, --run or --only",
         ));
     }
     let limit = args.duration("--timeout", Duration::MAX)?;
@@ -50,6 +58,7 @@ pub fn restore(args: &Args, out: &mut Out) -> Result<u8, Fail> {
             .filter(|n| !n.is_empty())
             .map(str::to_owned)
             .collect(),
+        undo,
         applied: false,
     };
     let Answer { value: is, json } = api.ask::<Restore>(args.command().route, &ask)?;
@@ -58,7 +67,8 @@ pub fn restore(args: &Args, out: &mut Out) -> Result<u8, Fail> {
     for v in &is.volumes {
         line(out, &format!("  {}: {}", v.name, v.words));
     }
-    let next = again(&tenant, volume);
+    let undoes = is.volumes.iter().any(|v| v.copy.is_some());
+    let next = again(&tenant, volume, undoes);
     if is.applied {
         if args.has("--plan") {
             line(
@@ -87,6 +97,11 @@ pub fn restore(args: &Args, out: &mut Out) -> Result<u8, Fail> {
         return Ok(0);
     }
     match made(&api, args.command().route, &tenant, volume, limit, out)? {
+        // Once that is written an undo is over, and the same command would undo it.
+        Some(stopped) if undoes => {
+            let next = format!("{} --plan", again(&tenant, volume, false));
+            lift(args, &api, &stopped, &next, out)
+        }
         Some(stopped) => lift(args, &api, &stopped, &next, out),
         None => {
             line(
@@ -119,11 +134,20 @@ fn read(api: &Api, id: &ng_apitypes::Id) -> Result<Object, Fail> {
         .value)
 }
 
-/// One of the same name in the place of a volume, without what it was made from.
-fn anew(api: &Api, o: &Object, run: Option<&str>) -> Result<Change, Fail> {
+/// One of the same name in the place of a volume, without what that was made from: from a run or of a copy,
+/// whose size it has then, or empty.
+fn anew(api: &Api, o: &Object, from: Option<&Restored>) -> Result<Change, Fail> {
     let mut fields: Map<String, Json> = write::authored(api, o)?;
     fields.remove("from_backup");
-    fields.extend(run.map(|run| ("from_backup".to_owned(), Json::from(run))));
+    fields.remove("from_copy");
+    if let Some(from) = from {
+        if let Some(copy) = &from.copy {
+            fields.insert("from_copy".to_owned(), Json::from(copy.volume.to_string()));
+            fields.insert("size".to_owned(), Json::from(copy.size));
+        } else {
+            fields.insert("from_backup".to_owned(), Json::from(from.run.as_str()));
+        }
+    }
     Ok(Change::Replace {
         kind: o.kind.clone(),
         name: o.name.clone(),
@@ -148,7 +172,7 @@ fn replaced(api: &Api, is: &Restore) -> Result<Vec<Change>, Fail> {
     for v in &is.volumes {
         let now = read(api, &v.id)?;
         same(&now, v.rev)?;
-        changes.push(anew(api, &now, Some(&v.run))?);
+        changes.push(anew(api, &now, Some(v))?);
     }
     for w in &is.workloads {
         let now = read(api, &w.id)?;

@@ -3,9 +3,8 @@
 
 use crate::diagnoses::holds;
 use crate::paths::Declared;
-use crate::{Seen, Undeclared};
+use crate::{Seen, Undeclared, id_text};
 use ng_admission::{Members, actor_name};
-use ng_decide::volumes::Restored;
 use ng_kinds::{ANY_KIND, CONTROLLER, Declaration, KindDef, SubField, display, kind_kind};
 use ng_model::{Body, Budget, Caller, Change, Changes, Class, Committed, FieldId, Gen, Id, Index, Page, Paged, Proposal, Row, State, Verdict};
 use ng_storeapi::{ReadError, Reader, Store, StoreError};
@@ -552,19 +551,47 @@ impl<'a> Look<'a> {
         self.all(|p| self.r.list(tenant, krow.id, p))?.iter().filter(|r| r.state == State::Live).map(|row| self.seen(row)).collect()
     }
 
-    /// The live volumes of a tenant that are made from a backup, by their identities, and whether each is
-    /// whole.
-    pub fn restored(&self, tenant: Id) -> Result<Vec<(Id, Restored)>, String> {
+    /// The live volumes of a tenant that are being made from a backup or of a copy, and are not whole.
+    pub fn restoring(&self, tenant: Id) -> Result<Vec<Id>, String> {
         let mut out = Vec::new();
         for v in self.within(tenant, "volume")?.into_iter().filter(|v| !v.text("from_node").is_empty()) {
-            let whole = self.decisions(v.id)?.iter().any(|r| r.kind == "volume_node" && r.text("contents") == "existing");
-            out.push((v.id, Restored { name: v.name.clone(), whole }));
+            if !self.is_whole(v.id)? {
+                out.push(v.id);
+            }
         }
         Ok(out)
     }
 
+    /// Whether the store has it that a volume's data is there.
+    pub fn is_whole(&self, volume: Id) -> Result<bool, String> {
+        Ok(self.decisions(volume)?.iter().any(|r| r.kind == "volume_node" && r.text("contents") == "existing"))
+    }
+
+    /// The volume that is to become of a copy that is set aside, and is not made yet. It may be deleted
+    /// itself, and its node not have said what became of it.
+    pub fn becomes(&self, copy: &Seen) -> Result<Option<Id>, String> {
+        let mut all = self.within(copy.tenant, "volume")?;
+        for row in self.within(copy.tenant, "volume_node")?.into_iter().filter(|row| row.text("state") == "fixed") {
+            all.extend(row.target.map(|id| self.object(id)).transpose()?.flatten().filter(|v| !v.live()));
+        }
+        let of = id_text(copy.id);
+        for v in all.into_iter().filter(|v| v.text("from_copy") == of) {
+            if !self.is_whole(v.id)? {
+                return Ok(Some(v.id));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The volumes that an entry replaced in a tenant, as they were: each ended there, and another of its
+    /// name began.
+    pub fn replaced(&self, at: Index, tenant: Id) -> Result<Vec<Seen>, String> {
+        let (began, ended): (Vec<Seen>, Vec<Seen>) = self.wrote(at)?.into_iter().filter(|v| v.kind == "volume" && v.tenant == tenant).partition(Seen::live);
+        Ok(ended.into_iter().filter(|was| began.iter().any(|v| v.rev == 1 && v.name == was.name)).collect())
+    }
+
     /// The entry of a restore that has set the hold of this workload: the one since which it is held also
-    /// made a volume from a backup, of a name that the workload mounts. None: it is not held, or somebody
+    /// made a volume from a backup or of a copy, of a name that the workload mounts. None: it is not held, or somebody
     /// else holds it. A hold that stood when a restore came is not that restore's.
     pub fn held_by_restore(&self, w: &Seen) -> Result<Option<Index>, String> {
         if !holds(w) {

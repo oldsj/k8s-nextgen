@@ -82,6 +82,8 @@ pub enum There {
     Unfinished,
     Made,
     Aside,
+    /// It is of the copy that had this identity, and still called as that is.
+    Became(Id),
     /// Part of it is on a disk that is not here.
     InPart,
 }
@@ -156,6 +158,12 @@ impl Group {
         let Some(space) = space(&self.name, lock)? else { return Ok(None) };
         let (mut volumes, all) = (BTreeMap::new(), lvm::volumes(&self.name, lock)?);
         for lv in &all {
+            let became = lv.became().filter(|_| lv.label.cluster == Some(self.cluster));
+            if let Some((was, now)) = became {
+                // What a report says of the copy is what it is called, until that is not so any more.
+                volumes.entry(was).or_insert(There::Aside);
+                volumes.entry(now).or_insert(if lv.partial { There::InPart } else { There::Became(was) });
+            }
             let Some(id) = self.ours(lv) else { continue };
             let there = match lv.label.mark {
                 _ if lv.partial => There::InPart,
@@ -396,15 +404,59 @@ impl Group {
 
     fn rename(&self, id: Id, from: &str, to: &str, lock: &File) -> Result<(), Fault> {
         let Some(lv) = self.now(id, from, lock)? else { return Ok(()) };
+        self.leave(&lv, id, lock)?;
+        self.call(&lv, &format!("{to}{}", hex(id)), lock)
+    }
+
+    /// Takes its device away, with nobody at it: neither we nor anyone else. LVM itself renames one that
+    /// is open. Whoever mounts it next, a person by hand too, gets a new device (see `closed`).
+    fn leave(&self, lv: &Lv, id: Id, lock: &File) -> Result<(), Fault> {
         if lv.snapped {
             return Err(no(Reason::VolumeHeld { volume: id }, SNAPPED));
         }
         self.off(id)?;
-        // LVM itself renames one that is open.
-        self.nobody_has(&lv, id, lock)?;
-        // Whoever mounts it next, a person by hand too, gets a new device (see `closed`).
-        lvm::deactivate(&self.name, &lv, lock)?;
-        run(Tool::Lvm, "lvrename", &["-q", &self.name, &lv.name, &format!("{to}{}", hex(id))], lock).map(|_| ())
+        self.nobody_has(lv, id, lock)?;
+        lvm::deactivate(&self.name, lv, lock)
+    }
+
+    fn call(&self, lv: &Lv, name: &str, lock: &File) -> Result<(), Fault> {
+        run(Tool::Lvm, "lvrename", &["-q", &self.name, &lv.name, name], lock).map(|_| ())
+    }
+
+    /// Has a copy that was set aside here become this volume. Nothing is copied.
+    ///
+    /// **First its label says so, and then its name.** Between the two it is called as the copy and is not
+    /// it: nothing takes it for the copy any more, to remove it or for another volume, and nothing for the
+    /// volume, to mount it or to say that it is made. Whoever finds it so goes on.
+    pub fn become_of(&self, v: &Volume, copy: Id, lock: &File) -> Result<(), Fault> {
+        self.become_called(v, copy, HERE, lock)
+    }
+
+    /// The same for a volume that was deleted meanwhile: the copy is one of that volume then.
+    pub fn stay_aside(&self, v: &Volume, copy: Id, lock: &File) -> Result<(), Fault> {
+        self.become_called(v, copy, ASIDE, lock)
+    }
+
+    fn become_called(&self, v: &Volume, copy: Id, to: &str, lock: &File) -> Result<(), Fault> {
+        let name = format!("{ASIDE}{}", hex(copy));
+        let lv = lvm::volumes(&self.name, lock)?.into_iter().find(|lv| lv.name == name);
+        let lv = lv.ok_or_else(|| self.missing(v.id, &format!("there is no {name}, which it is to become of")))?;
+        let is_copy = self.ours(&lv) == Some(copy);
+        let is_ours = is_copy || lv.became() == Some((copy, v.id)) && lv.label.cluster == Some(self.cluster);
+        if !is_ours || lv.label.name.as_deref() != Some(&v.name) {
+            return Err(no(Reason::VolumeForeign { volume: v.id }, &format!("{}/{name} is not the copy of {} that it is to become of: {:?}", self.name, v.name, lv.label.text)));
+        }
+        if lv.partial {
+            return Err(Fault::internal(&format!("{name} is on a disk of the volume group {} that is not here", self.name)));
+        }
+        if lv.label.mark == Mark::BeingMade {
+            return Err(self.missing(v.id, &format!("{name} was never made whole, and holds nothing")));
+        }
+        self.leave(&lv, copy, lock)?;
+        if is_copy {
+            lvm::relabel(&self.name, &lv, copy, v.id, lock)?;
+        }
+        self.call(&lv, &format!("{to}{}", hex(v.id)), lock)
     }
 
     /// Removes a copy that was set aside, for good. One that is not called that stays.

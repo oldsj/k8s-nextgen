@@ -6,7 +6,7 @@ use crate::paths::{Back, Declared, Read};
 use crate::room::Room;
 use crate::told::{BackupAsk, Heard, Heardsay};
 use crate::{Answer, Controller, Look, NodeState, Now, Said, Seen, Times, Took, Undeclared, Until, Written, id_text};
-use ng_decide::volumes::{self, Restored};
+use ng_decide::volumes;
 use ng_kinds::{ANY_KIND, Clock};
 use ng_model::{Id, Index, Row};
 use ng_nodeproto::v1::{BackupPhase, Delivers, GatewayPhase, VolumePhase};
@@ -226,17 +226,34 @@ impl View<'_> {
     /// that a restore keeps is passed over.
     pub fn first_aside(&self, node: Id) -> Option<Id> {
         let kept = |volume: Id, due: i64| {
-            let Some(row) = self.read(self.look.object(volume)) else { return false };
-            let restored: Vec<Restored> = self.restored(row.tenant).into_iter().map(|(_, r)| r).collect();
-            volumes::kept(&row.name, due, &restored, self.world.now.running, self.times()).is_some()
+            self.read(self.look.object(volume)).is_some_and(|copy| self.kept(&copy, due, &self.restoring(copy.tenant)).is_some())
         };
         self.world.room.aside(node).into_iter().find(|(_, volume, due)| !kept(*volume, *due)).map(|(row, ..)| row)
     }
 
-    /// The live volumes of a tenant that are made from backups. They are in no declared read: who rests on
-    /// one waits for its row.
-    pub fn restored(&self, tenant: Id) -> Vec<(Id, Restored)> {
-        self.read(self.look.restored(tenant))
+    /// What keeps a copy that is set aside and has this time, while these volumes of its tenant are being
+    /// restored.
+    pub fn kept(&self, copy: &Seen, due_ms: i64, restoring: &[Id]) -> Option<volumes::Kept> {
+        let replaced = self.read(self.look.replaced(copy.index, copy.tenant)).iter().any(|was| was.id == copy.id);
+        volumes::kept(due_ms, !restoring.is_empty(), replaced, self.world.now.running, self.times())
+    }
+
+    /// The live volumes of a tenant that are being made from backups or of copies ([`Look::restoring`]).
+    /// They are in no declared read: who rests on one waits for its row.
+    pub fn restoring(&self, tenant: Id) -> Vec<Id> {
+        self.read(self.look.restoring(tenant))
+    }
+
+    /// The volume that is to become of a copy ([`Look::becomes`]), which is in no declared read either.
+    pub fn becomes(&self, copy: &Seen) -> Option<Id> {
+        self.read(self.look.becomes(copy))
+    }
+
+    /// The newest good run at this target that has a backup of a volume of this name.
+    pub fn newest_of(&self, name: &str, target_no: i64) -> Option<Seen> {
+        let mut runs = self.read(self.look.within(self.object.tenant, "backup_run"));
+        runs.retain(|r| r.int("target_no") == target_no && r.value("members").as_array().into_iter().flatten().any(|m| m["name"] == name && m["ended"] == "good"));
+        runs.into_iter().max_by_key(|r| r.int("instant"))
     }
 
     /// What a node says of a run of backups. None: nothing, or that node is not heard.

@@ -1,5 +1,5 @@
-//! What a changeset may do to the volumes of an application that comes back from a run of backups: the
-//! rules that keep its data, by admission's own functions.
+//! What a changeset may do to the volumes of an application that comes back from a run of backups, or from
+//! the copies that were set aside: the rules that keep its data, by admission's own functions.
 
 use crate::rig::{Rig, put, seed_file};
 use crate::{MIB, about, code, fields, id, new, node};
@@ -206,4 +206,78 @@ async fn a_run_that_a_volume_names_is_not_removed() {
         let got = code(r.admission.decide(&about(&r, "backups", &data, vec![DecisionRow::End { id: of.id, prev: of.rev }]).await).await);
         assert_eq!(got.starts_with("written"), ends, "{name}: {got}");
     }
+}
+
+/// The volume as it is once it is deleted.
+fn ended(was: Row) -> Row {
+    Row { rev: was.rev + 1, ..was }
+}
+
+/// A copy becomes one volume, of its own name and size and in its own tenant, and is named by the identity
+/// that it had. One whose end is decided becomes none, and none ends while a volume is being made of one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_becomes_one_volume() {
+    let r = restorable("copies").await;
+    r.apply("root", json!([put("tenant", "other", json!({}))])).await;
+    let was = r.row("root", "volume", "data").await;
+    r.apply("root", json!([replace(&was, json!({"from_backup": RUN})), held("db", "data")])).await;
+    let restored = r.row("root", "volume", "data").await;
+    let was = ended(was);
+    let of = |copy: &Row| json!({"from_copy": id_text(copy.id)});
+    let undo = |now: &Row, more: Json| {
+        let mut from = fields(of(&was));
+        from.extend(fields(more));
+        json!([replace(now, from.into()), held("db", "data")])
+    };
+    // Its node has not said that it is aside yet.
+    assert_eq!(refused(&r, undo(&restored, json!({}))).await, ["P0104"]);
+    let was_becomes = async |more: Json| {
+        let at = r.row("root", "volume_node", "data/10").await;
+        let row = DecisionRow::Update { id: at.id, prev: at.rev, fields: fields(more) };
+        code(r.admission.decide(&about(&r, "instances", &was, vec![row]).await).await)
+    };
+    assert!(was_becomes(json!({"state": "aside", "due_ms": 900})).await.starts_with("written"));
+
+    // By its identity, its name, its size and its tenant.
+    for more in [json!({"from_copy": id_text(id(99))}), json!({"from_copy": id_text(restored.id)}), json!({"from_copy": "data"}), json!({"size": "2Gi"}), json!({"from_backup": RUN})] {
+        assert_eq!(refused(&r, undo(&restored, more.clone())).await, ["P0104"], "{more}");
+    }
+    assert_eq!(refused(&r, json!([volume("data2", of(&was))])).await, ["P0104"]);
+    assert_eq!(r.refused(&r.token, "root/other", json!([volume("data", of(&was))])).await.0, ["P0104"]);
+
+    // The restore that replaced it is not over, and is given up for it. The group is full, and nothing is
+    // copied. Before the workload is held, or let go, nothing is.
+    changes(&r, json!({"group": {"used": 4096 * MIB, "free": 0}})).await;
+    assert_eq!(refused(&r, json!([replace(&restored, of(&was)), workload("db", "data", json!({"hold": "none"}))])).await, ["P0530"]);
+    r.apply("root", undo(&restored, json!({}))).await;
+    let back = r.row("root", "volume", "data").await;
+    assert_eq!(refused(&r, json!([workload("db", "data", json!({"hold": "none"}))])).await, ["P0530"]);
+    // It is that one's, and no other's. No copy of the tenant goes now, whoever decides that.
+    assert!(refused(&r, undo(&back, json!({}))).await.contains(&"P0104".to_owned()));
+    assert_eq!(refused(&r, json!([replace(&back, json!({"from_backup": RUN})), held("db", "data")])).await[0], "R0309");
+    assert_eq!(was_becomes(json!({"state": "removing"})).await, "D0101");
+    // It has its place in the full group.
+    placed(&r, 12, "data").await;
+    r.apply("root", json!([workload("db", "data", json!({"hold": "none"}))])).await;
+
+    // Also once that one is deleted, for as long as its node may have something of it.
+    r.apply("root", json!([replace(&back, json!({})), held("db", "data")])).await;
+    let empty = r.row("root", "volume", "data").await;
+    assert_eq!(refused(&r, undo(&empty, json!({}))).await, ["P0104"]);
+}
+
+/// The end of a copy that is decided is not taken back by an undo.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_that_is_to_go_becomes_no_volume() {
+    let r = restorable("copy-goes").await;
+    let was = r.row("root", "volume", "data").await;
+    r.apply("root", json!([replace(&was, json!({})), held("db", "data")])).await;
+    let was = ended(was);
+    for state in ["aside", "removing"] {
+        let at = r.row("root", "volume_node", "data/10").await;
+        let row = DecisionRow::Update { id: at.id, prev: at.rev, fields: fields(json!({"state": state})) };
+        r.admission.decide(&about(&r, "instances", &was, vec![row]).await).await.expect("its place");
+    }
+    let empty = r.row("root", "volume", "data").await;
+    assert_eq!(refused(&r, json!([replace(&empty, json!({"from_copy": id_text(was.id)})), held("db", "data")])).await, ["P0104"]);
 }

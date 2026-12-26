@@ -104,21 +104,19 @@ fn a_budget_holds_a_loop_and_nothing_else() {
     assert_eq!(held(&[0, 290, 295], 300), None);
 }
 
-/// Which copies a restore keeps: every one of its tenant until it is over, and those of its own volumes
-/// for a day more.
+/// Which copies a restore keeps: every one of its tenant until it is over. And one that another volume took
+/// the place of stays for a day, whatever has its name by then.
 #[test]
 fn a_restore_keeps_the_copies_that_it_may_need() {
-    use volumes::{Kept, Restored, kept};
+    use volumes::{Kept, kept};
     let times = Times::shorter_by(1);
     let (day, week) = (86_400_000, 7 * 86_400_000);
-    let of = |name: &str, whole| Restored { name: name.into(), whole };
-    let at = |name: &str, running, restored: &[Restored]| kept(name, 100 + week, restored, running, &times);
-    // The first of two is whole, and the other can still fail.
-    let half = [of("data", true), of("files", false)];
-    assert_eq!((at("data", 200, &half), at("other", 30 * week, &half)), (Some(Kept::Restore), Some(Kept::Restore)));
-    let whole = [of("data", true), of("files", true)];
-    assert_eq!((at("data", 200, &whole), at("data", 99 + day, &whole)), (Some(Kept::Until(100 + day)), Some(Kept::Until(100 + day))));
-    assert_eq!((at("data", 100 + day, &whole), at("other", 200, &whole), at("data", 200, &[])), (None, None, None));
+    let at = |running, restoring, replaced| kept(100 + week, restoring, replaced, running, &times);
+    for replaced in [true, false] {
+        assert_eq!((at(200, true, replaced), at(30 * week, true, replaced)), (Some(Kept::Restore), Some(Kept::Restore)));
+    }
+    assert_eq!((at(200, false, true), at(99 + day, false, true), at(100 + day, false, true)), (Some(Kept::Until(100 + day)), Some(Kept::Until(100 + day)), None));
+    assert_eq!(at(200, false, false), None);
 }
 
 #[test]
@@ -138,6 +136,7 @@ fn a_volume_is_what_its_node_says_of_it() {
         scarce: false,
         first: false,
         kept: None,
+        becomes: false,
     };
     let times = Times::shorter_by(1);
     let of = |f: &dyn Fn(&mut View)| {

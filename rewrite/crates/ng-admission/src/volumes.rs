@@ -3,7 +3,7 @@
 //! in the row that says where the volume is, as its controller wrote it from what the node said.
 
 use crate::eval::{Action, Ctx, Item, Values, below, each, listed};
-use ng_authz::Sight;
+use ng_authz::{Catalog, Sight, id_text};
 use ng_decide::backups::{MOST, Workload, together};
 use ng_kinds::{Effect, KindDef, Value, codes, display};
 use ng_model::{FieldId, Id, Page, Row, State};
@@ -45,16 +45,17 @@ struct Place {
     replacement: i64,
 }
 
+/// A field as a person reads it. One that has no value is empty.
 pub(crate) fn text(def: &KindDef, row: &Row, field: &str) -> String {
-    let value = def.field(field).map(|f| display(&f.ty, &def.read(f, row.fields.get(&f.id))));
+    let value = def.field(field).map(|f| display(&f.ty, &def.read(f, row.fields.get(&f.id)))).filter(|v| !v.is_null());
     value.map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).unwrap_or_default()
 }
 
 /// The live rows of a kind about an object.
-pub(crate) fn about(cx: &Ctx<'_, '_>, object: Id, kind: Id) -> Result<Vec<Row>, String> {
+pub(crate) fn about(c: &Catalog<'_>, object: Id, kind: Id) -> Result<Vec<Row>, String> {
     let (mut out, mut after) = (Vec::new(), None);
     loop {
-        let p = cx.c.reader().about(object, Page { after: after.take(), limit: 0 }).map_err(|e| format!("the store's read failed: {e:?}"))?;
+        let p = c.reader().about(object, Page { after: after.take(), limit: 0 }).map_err(|e| format!("the store's read failed: {e:?}"))?;
         out.extend(p.items.into_iter().filter(|r| r.kind == kind && r.state == State::Live));
         match p.next {
             Some(n) => after = Some(n),
@@ -83,23 +84,23 @@ pub(crate) fn judge(cx: &mut Ctx<'_, '_>, items: &[Item], sight: &Sight) -> Resu
     let def = cx.c.def(&places)?;
     let place = |row: &Row| Place { node: text(&def, row, "node"), state: text(&def, row, "state"), replacement: text(&def, row, "replacement").parse().unwrap_or(0) };
     // Read once for a changeset, and only for one that makes a volume.
-    let mut all: Option<Vec<(String, String)>> = None;
+    let mut all: Option<Vec<Row>> = None;
     for it in items.iter().filter(|it| it.krow.id == volume.id) {
         let shown = |values: &Values, field: &str| it.def.field(field).and_then(|f| Some(display(&f.ty, &values.get(&f.id)?.0))).and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
         let (Action::Insert { values } | Action::Update { values, .. }) = &it.action else {
             if let Action::Delete { cur } = &it.action
-                && let Some(row) = about(cx, cur.id, places.id)?.first()
+                && let Some(row) = about(cx.c, cur.id, places.id)?.first()
             {
                 let at = place(row);
-                // One that was being made from a backup holds nothing of anyone's, and is removed.
-                if !text(&it.def, cur, "from_node").is_empty() && text(&def, row, "contents") != "existing" {
+                // One that was being made from a backup holds nothing of anyone's, and is removed. One that
+                // was to become of a copy holds what that did.
+                if !text(&it.def, cur, "from_backup").is_empty() && text(&def, row, "contents") != "existing" {
                     continue;
                 }
-                let comes_back = |by: &Item| by.krow.id == volume.id && by.name == it.name && if let Action::Insert { values } = &by.action { !shown(values, "from_node").is_empty() } else { false };
-                if items.iter().any(comes_back) {
+                if items.iter().any(|by| by.krow.id == volume.id && by.name == it.name && matches!(by.action, Action::Insert { .. })) {
                     let msg = format!(
-                        "node {} sets aside what it holds now, and no command of this release brings that back: copy first what is to be kept. The node removes it {KEPT} later, or sooner while its volume group has under a tenth free, but not before all that is restored is there, and not within a day. Until then its size is not free there",
-                        at.node
+                        "node {} sets aside what it holds now, and `nextgen volume restore {} --undo` puts that back for as long as the node keeps it. The node removes it {KEPT} later, or sooner while its volume group has under a tenth free, but not within a day, and not before all that is being restored is there. Until then its size is not free there",
+                        at.node, it.name
                     );
                     cx.warn(ASIDE, "volume", &it.name, None, msg);
                     continue;
@@ -112,8 +113,9 @@ pub(crate) fn judge(cx: &mut Ctx<'_, '_>, items: &[Item], sight: &Sight) -> Resu
                     None => "",
                 };
                 let msg = format!(
-                    "node {} sets aside what it holds, and no command of this release brings that back: copy first what is to be kept. The node removes it {KEPT} later, or sooner while its volume group has under a tenth free, what was set aside first before the rest{now}. Until then its size is not free there",
-                    at.node
+                    "node {} sets aside what it holds, and a volume of this name and size that is declared with from_copy: {} has that again, for as long as the node keeps it. The node removes it {KEPT} later, or sooner while its volume group has under a tenth free, what was set aside first before the rest{now}. Until then its size is not free there",
+                    at.node,
+                    id_text(cur.id)
                 );
                 cx.warn(ASIDE, "volume", &it.name, None, msg);
             }
@@ -133,17 +135,23 @@ pub(crate) fn judge(cx: &mut Ctx<'_, '_>, items: &[Item], sight: &Sight) -> Resu
         }
         let Action::Update { cur, old, changed, .. } = &it.action else {
             if all.is_none() {
-                let rows = listed(cx.c, cx.tenant, places.id)?;
-                all = Some(rows.iter().map(|r| (text(&def, r, "volume"), place(r).node)).collect());
+                all = Some(listed(cx.c, cx.tenant, places.id)?);
             }
-            if let Some((_, node)) = all.iter().flatten().find(|(of, _)| *of == it.name)
+            let of_name = || all.iter().flatten().filter(|r| text(&def, r, "volume") == it.name);
+            if let Some(row) = of_name().next()
                 && shown(values, "from_node").is_empty()
             {
-                cx.warn(EMPTY, "volume", &it.name, None, format!("a volume of this name was deleted, and what it held is still on node {node}: that does not come along, and this one starts empty"));
+                // The one that was deleted last, of those that a volume can become of.
+                let mut newest = None;
+                for id in of_name().filter(|r| text(&def, r, "state") == "aside").filter_map(|r| r.target) {
+                    newest = newest.max(cx.c.get(id)?.map(|was| (was.index, id)));
+                }
+                let way = newest.map(|(_, id)| format!(". With from_copy: {} it has that", id_text(id))).unwrap_or_default();
+                cx.warn(EMPTY, "volume", &it.name, None, format!("a volume of this name was deleted, and what it held is still on node {}: that does not come along, and this one starts empty{way}", place(row).node));
             }
             continue;
         };
-        let at = about(cx, cur.id, places.id)?.first().map(place);
+        let at = about(cx.c, cur.id, places.id)?.first().map(place);
         for field in ["size", "class"] {
             if let Some(at) = &at
                 && it.def.field(field).is_some_and(|f| changed.contains(&f.id))
@@ -177,7 +185,7 @@ pub(crate) fn judge(cx: &mut Ctx<'_, '_>, items: &[Item], sight: &Sight) -> Resu
         let some = |v: Option<&Value>| if let Some(Value::List(m)) = v { !m.is_empty() } else { false };
         let mounted = some(old.get(&mounts)) || some(values.get(&mounts).map(|(v, _)| v));
         let starts = it.def.fields.iter().any(|f| f.effect != Effect::Live && changed.contains(&f.id));
-        if mounted && starts && !about(cx, cur.id, instance.id)?.is_empty() {
+        if mounted && starts && !about(cx.c, cur.id, instance.id)?.is_empty() {
             let ms = int(values, it.def.field("stop_grace").map(|f| f.id));
             let grace = if ms % 1000 == 0 { format!("{} s", ms / 1000) } else { format!("{ms} ms") };
             let msg = format!("it mounts a volume, which one instance has at a time: the one that runs is stopped first, for which it has {grace}, and nothing answers from then until the next one is ready");

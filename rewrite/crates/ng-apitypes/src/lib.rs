@@ -887,6 +887,9 @@ pub struct RestoreAsk {
     /// These volumes and no others. Empty: all of the application that `volume` is of.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub only: Vec<String>,
+    /// Not from a backup: what was set aside when `volume` was replaced last, all of it, back in its place.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub undo: bool,
     /// How the restore stands that was applied, and no other is worked out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub applied: bool,
@@ -899,7 +902,8 @@ pub struct Restore {
     /// It was applied, and is not over: a volume is being made, or a workload that it holds is not let go
     /// yet. Else it is what would be applied, or there is none.
     pub applied: bool,
-    /// The run that every volume comes from. None: they come from several, and so not from one instant.
+    /// The run that every volume comes from. None: they come from several, and so not from one instant, or
+    /// from none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
     pub volumes: Vec<Restored>,
@@ -916,12 +920,22 @@ pub struct Restored {
     /// The volume that is replaced; of a restore that was applied, the one in its place.
     pub id: Id,
     pub rev: Rev,
-    /// The run whose backup it is made from, and the instant of that.
+    /// The run whose backup it is made from, and the instant of that. Of one that becomes of a copy there is
+    /// no run, and the instant is that at which the copy was replaced.
     pub run: String,
     pub instant: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<SetAside>,
     /// The store has it as made.
     pub made: bool,
     pub words: String,
+}
+
+/// A copy that a volume becomes of: the identity that the copy had as a volume, and its size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetAside {
+    pub volume: Id,
+    pub size: i64,
 }
 
 /// A workload that a restore stops until it is over.

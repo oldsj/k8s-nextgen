@@ -14,6 +14,7 @@ from node import RUN, W, machine, read, run  # noqa: E402
 from volumes import F, GB, MB, RUNSC, Disks, own  # noqa: E402
 
 RESTORE = ("volume", "restore", "files")
+UNDO = (*RESTORE, "--undo")
 ASIDE = "ngv-aside-"
 # Longer than the agent's own minute, in which it looks at every volume whether it was told anything or not.
 MINUTE = 65
@@ -119,12 +120,12 @@ def described(data):
 
 
 class Tools:
-    """What stands before two tools of LVM: a call that has a word is held, and does nothing once it is let go."""
+    """What stands before three tools of LVM: a call that has a word is held, and does nothing once it is let go."""
 
     def __init__(self):
         self.folder = F + "/tools"
         os.mkdir(self.folder)
-        for tool in ("lvchange", "lvremove"):
+        for tool in ("lvchange", "lvremove", "lvrename"):
             with open(f"{self.folder}/{tool}", "w") as f:
                 f.write(f'#!/bin/sh\nword=$(cat {F}/hold-{tool} 2>/dev/null) && case "$*" in *"$word"*)\n'
                         f"  touch {F}/in-{tool}; while [ -e {F}/hold-{tool} ]; do sleep 0.05; done; exit 1;; esac\n"
@@ -175,17 +176,21 @@ class Shop(Home):
 
     def is_as_of(self, run, before):
         """What the first writer after a generation found is what a run has, in both volumes. How many."""
-        def found():
+        last, (least, most) = self.found(before), self.bounds[run["name"]]
+        check(f"it is what the run {run['name']} has", least <= last <= most, (least, last, most))
+        return last
+
+    def found(self, before):
+        """How many numbers the first writer after a generation found, the same in both volumes."""
+        def says():
             row = self.ngd.rows("instance", HOME).get("app/0")
             if row and row["state"] == "placed" and row["generation"] > before:
                 with self.ngd.command(HOME, "logs", "workload", "app") as p:
                     said = re.search(r"^found (\d+) (\d+) (\d+) (\d+)$", p.communicate(timeout=20)[0], re.M)
                 return said and tuple(map(int, said.groups()))
-        lines, last, rows, top = seen = soon("the writer says what it finds", found, 120)
+        lines, last, rows, top = seen = soon("the writer says what it finds", says, 120)
         check("the file's last number is the database's, or one below", top - last in (0, 1), seen)
         check("and none is missing in either", (lines, rows) == (last, top), seen)
-        least, most = self.bounds[run["name"]]
-        check(f"it is what the run {run['name']} has", least <= last <= most, (least, last, most))
         return last
 
     def volumes(self):
@@ -195,6 +200,12 @@ class Shop(Home):
         rows = self.ngd.rows("volume_node", HOME)
         of = self.ident("volume", name)
         return next((r["contents"] for n, r in rows.items() if n.startswith(name + "/") and r["name"].split("/")[1] in of), None)
+
+    def copies(self, name):
+        """What is set aside of a volume's name, the newest first."""
+        rows = [r for n, r in self.ngd.rows("volume_node", HOME).items() if n.startswith(name + "/") and r["state"] == "aside"]
+        of = lambda r: next(l.removeprefix(ASIDE) for l in on_disk() if l.startswith(ASIDE) and l.endswith(r["name"].split("/")[1]))
+        return [of(r) for r in sorted(rows, key=lambda r: -r["due_ms"])]
 
     def runs_nothing(self):
         its = {n: r for n, r in self.ngd.rows("instance", HOME).items() if n in ("app/0", "db/0", "spare/0") and r["state"] not in ("held", "stopped")}
@@ -207,6 +218,10 @@ class Shop(Home):
 
 def on_disk():
     return {l.strip() for l in run("lvs", "--noheadings", "-o", "lv_name", GROUP).stdout.splitlines()}
+
+
+def label(lv):
+    return run("lvs", "--noheadings", "-o", "lv_tags", f"{GROUP}/{lv}").stdout.strip().split(",")
 
 
 def made_as(ident):
@@ -303,11 +318,50 @@ def back_in_time(shop, ngd):
     empty(shop.node, ngd)
     shop.apply(spare(hold="none"))
     print("   with the group nearly full a copy of another tenant went, and the three of the restore stayed")
-    return first
+    return first, old, kept[-1][0]
+
+
+def put_back(shop, ngd, node, tools, copies, kept):
+    print("2. what the restore replaced is put back, and that is undone too")
+    before, now = shop.generation(), shop.volumes()
+    shop.nextgen(*UNDO, "--plan")
+    check("a plan writes nothing", (shop.volumes(), shop.generation()) == (now, before))
+    shop.nextgen(*UNDO, "--yes")
+    last, data = shop.found(before), shop.data("files") + "/kept"
+    check("every number is there that was there before the restore, and none since", last == kept, (last, kept))
+    check("and the other files are as they were then", os.path.exists(data + "/late") and not os.path.exists(data + "/shared/plain"))
+    there = on_disk()
+    check("what was there meanwhile is set aside, and the copies are none any more", {ASIDE + i for i in now.values()} <= there and not {ASIDE + i for i in copies.values()} & there, there)
+    print(f"   {last} numbers were back in both, all that there were before the restore")
+
+    present, before, copy = shop.numbers()[-1][0], shop.generation(), now["files"]
+    kept = numbers_aside(shop, copy)[-1][0]
+    tools.hold("lvrename", f"{ASIDE}{copy} ")
+    asks = ngd.command(HOME, *UNDO, "--yes")
+    tools.is_held("lvrename")
+    asks.kill()
+    asks.communicate()
+    node.kill_agent()
+    tools.let_go("lvrename")
+    new = shop.volumes()["files"]
+    check("the copy is the new volume by its label, and is not called so", {f"nextgen.volume={new}", f"nextgen.was={copy}"} <= set(label(ASIDE + copy)) and "ngv-" + new not in on_disk(), on_disk())
+    check("which is not told as made", shop.contents("files") == "new")
+    refused = ngd.asked("POST", "/v1/apply", changeset([app(hold="none")], HOME))
+    check("a lift is refused with P0530", refused.returncode != 0 and "P0530" in refused.stdout + refused.stderr, refused.stdout + refused.stderr)
+    shop.runs_nothing()
+    node.start_agent()
+    shop.nextgen(*UNDO)
+    check("they are the same volumes, and the copy is one of them", shop.volumes()["files"] == new and ASIDE + copy not in on_disk())
+    last, data = shop.found(before), shop.data("files") + "/kept"
+    check("the undo of the undo has all that was written after the restore", last == kept, (last, kept))
+    check("with the files that the restore brought", os.path.exists(data + "/shared/plain") and not os.path.exists(data + "/late"))
+    aside = numbers_aside(shop, shop.copies("files")[0])
+    check("and what that replaced is set aside", aside[-1][0] >= present, (aside[-1], present))
+    print(f"   an agent that was killed between the label and the name went on: {last} numbers in both")
 
 
 def cut_off(shop, ngd, node, target, tools, of):
-    print("2. cut off five times")
+    print("3. cut off five times")
     before = shop.generation()
     target.holds_reads(2)
     asks = ngd.command(HOME, *RESTORE, "--run", of["name"], "--yes")
@@ -333,7 +387,7 @@ def cut_off(shop, ngd, node, target, tools, of):
     tools.hold("lvchange", "--deltag")
     target.lets_read()
     tools.is_held("lvchange")
-    last, = [i for i in new.values() if (ASIDE + i) not in on_disk() and "being-made" in run("lvs", "--noheadings", "-o", "lv_tags", f"{GROUP}/ngv-{i}").stdout]
+    last, = [i for i in new.values() if (ASIDE + i) not in on_disk() and "nextgen.being-made" in label("ngv-" + i)]
     was = made_as(last)
     node.kill_agent()
     tools.let_go("lvchange")
@@ -352,7 +406,7 @@ def replaced(shop, is_):
 
 
 def two_at_once(shop, ngd, target, one, other):
-    print("3. two restores, planned from one state")
+    print("4. two restores, planned from one state")
     planned = ngd.call("POST", "/v1/volume/restore", {"tenant": HOME, "volume": "files", "run": other["name"], "only": ["files"]})
     before = shop.generation()
     target.holds_reads()
@@ -375,12 +429,12 @@ def two_at_once(shop, ngd, target, one, other):
 
 
 def lost_at_the_target(shop, ngd, target, of):
-    print("4. the target has lost one of three")
+    print("5. the target has lost one of three")
     old, before = shop.volumes(), shop.generation()
     target.lost = {run_repository(shop, "pg")}
     asks = ngd.command(HOME, *RESTORE, "--run", of["name"], "--yes")
     soon("the others are made", lambda: shop.volumes()["pg"] != old["pg"] and [shop.contents(v) for v in ("files", "extra")] == ["existing"] * 2, 120)
-    # The day in which a restore's copies stay is not what keeps this one: no volume has its name any more.
+    # The day in which what was replaced stays is not what keeps this one, which was deleted.
     spent = shop.ident("volume", "spent")
     shop.apply(beside("bin", "junk"), gone("volume", "spent"))
     soon("a volume that was deleted is set aside", lambda: ASIDE + spent in on_disk(), 60)
@@ -395,14 +449,20 @@ def lost_at_the_target(shop, ngd, target, of):
     shop.nextgen("backup", "now", "other", tenant=AWAY)
     check("the restore goes on after that backup", shop.contents("pg") == "new" and asks.poll() is None)
     shop.runs_nothing()
-    empty(shop.node, ngd)
     asks.kill()
     asks.communicate()
     shop.nextgen("volume", "replace", "pg", "--empty")
-    shop.runs_nothing()
     target.lost = set()
-    shop.nextgen(*RESTORE, "--run", of["name"], "--yes")
-    print(f"   it was given up for an empty one, and another restore brought all: {shop.is_as_of(of, before)} numbers in both")
+    soon("the restore is no more, and the deleted one goes", lambda: ASIDE + spent not in on_disk(), 60)
+    time.sleep(2)
+    check("what was replaced does not, the only data of the database with it", {ASIDE + i for i in old.values()} <= on_disk(), on_disk())
+    shop.runs_nothing()
+    kept = numbers_aside(shop, old["files"])[-1][0]
+    shop.nextgen(*UNDO, "--yes")
+    last = shop.found(before)
+    check("all three are as they were before the restore", last == kept, (last, kept))
+    empty(shop.node, ngd)
+    print(f"   it was given up for an empty one, and all of it was put back in the full group: {last} numbers in both")
 
 
 def run_repository(shop, name):
@@ -412,7 +472,7 @@ def run_repository(shop, name):
 
 
 def decided_before(shop, ngd, node, target, tools, of):
-    print("5. a copy that is to go, and a restore that comes before its node heard")
+    print("6. a copy that is to go, and a restore that comes before its node heard")
     before, junk = shop.generation(), shop.ident("volume", "junk")
     fill(shop.node, ngd, 2 * GB)
     tools.hold("lvremove", ASIDE + junk)
@@ -422,6 +482,13 @@ def decided_before(shop, ngd, node, target, tools, of):
     tools.let_go("lvremove")
     state = lambda: next(r["state"] for n, r in ngd.rows("volume_node", HOME).items() if n.startswith("junk/"))
     check("it is decided", state() == "removing" and ASIDE + junk in on_disk(), (state(), on_disk()))
+    again = volume("junk", "64Mi", backup="off")
+    shop.apply(again)
+    said = shop.nextgen("volume", "restore", "junk", "--undo", "--yes", code=2)
+    check("no undo takes it", "P0104" in said, said)
+    of_it = {**again, "op": "replace", "made_from": {k: ngd.call("GET", f"/v1/object?tenant={HOME}&kind=volume&name=junk")[k] for k in ("id", "rev")}, "fields": again["fields"] | {"from_copy": str(uuid.UUID(junk))}}
+    late = ngd.asked("POST", "/v1/apply", changeset([of_it], HOME))
+    check("and no changeset that names it", late.returncode != 0 and "P0104" in late.stdout + late.stderr, late.stdout + late.stderr)
     target.holds_reads()
     shop.nextgen(*RESTORE, "--run", of["name"], "--yes", "--no-wait")
     node.start_agent()
@@ -438,7 +505,7 @@ def decided_before(shop, ngd, node, target, tools, of):
 
 
 def no_room(shop, ngd, of):
-    print("6. no room for a second set")
+    print("7. no room for a second set")
     was = shop.volumes(), shop.generation()
     fill(shop.node, ngd, 512 * MB)
     said = shop.nextgen(*RESTORE, "--run", of["name"], "--yes", code=2)
@@ -475,9 +542,11 @@ def run_it():
             ngd.apply({"op": "put", "kind": "backup_target", "name": "default", "fields": {"address": "https://%s:%d/" % target.ADDRESS, "credential": "target-login", "ca": ca.read()}})
         start = time.monotonic()
         took = lambda: print(f"   {time.monotonic() - start:.0f} s from the first run on")
-        one = back_in_time(shop, ngd)
+        one, copies, kept = back_in_time(shop, ngd)
         took()
         soon("all of it runs again", lambda: ngd.rows("instance", HOME)["spare/0"]["state"] == "placed", 60)
+        put_back(shop, ngd, node, tools, copies, kept)
+        took()
         cut_off(shop, ngd, node, target, tools, one)
         took()
         other = shop.run_now()

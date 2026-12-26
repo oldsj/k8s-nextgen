@@ -466,15 +466,19 @@ A volume whose device somebody has open still, when the execution it was mounted
 _Avoid_: Locked, busy, stuck volume
 
 **Set aside**:
-What becomes of a volume that is deleted or that a restore replaces: it stays on its node under another name, with all it holds, until its end, which the control plane decides. The platform has no command yet that brings it back.
+What becomes of a volume that is deleted or replaced: it stays on its node under another name, with all it holds, until its end, which the control plane decides. What is set aside is a copy, though nothing was copied. Another volume can become of it, which names it by the identity that it had.
 _Avoid_: Trash, soft delete, archived, retained volume
 
 **Restore**:
 New volumes made from one run of backups, or from each volume's own newest backup when no run has them all, in the place of the volumes that an application has now. It is one changeset, which holds the application's workloads, and a second one that lifts those holds once every volume is made. The volumes of before are set aside. Nothing is written into a volume that is there.
 _Avoid_: Rollback (that is of a declaration), recovery, import, in-place restore
 
+**Undo**:
+A restore whose volumes become of the copies that one changeset set aside, all of them or none, in the place of what has their names now. What was there is set aside in turn, so an undo can be undone.
+_Avoid_: Rollback, revert, take back
+
 **Replace**:
-The op of a changeset that ends one object and begins another of the same kind and name, in one entry. It names the object that ends by identity and revision. Not the command `volume replace --empty`, which gives a lost volume's data up and keeps its identity, except where a restore of that volume cannot finish.
+The op of a changeset that ends one object and begins another of the same kind and name, in one entry. It names the object that ends by identity and revision. Not the command `volume replace --empty`, which gives a lost volume's data up and keeps its identity, except where a restore or an undo of that volume cannot finish.
 _Avoid_: Recreate, overwrite, swap
 
 **Backup target**:

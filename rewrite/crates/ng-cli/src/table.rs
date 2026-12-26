@@ -397,6 +397,11 @@ pub const COMMANDS: &[Command] = &[
                 "V,...",
                 "these volumes alone; else all of the application",
             ),
+            flag(
+                "--undo",
+                "",
+                "not from a backup: puts back what was in place before it was replaced last",
+            ),
             PLAN,
             flag("--yes", "", "do not ask"),
             flag(
@@ -411,7 +416,7 @@ pub const COMMANDS: &[Command] = &[
             ),
         ],
         route: path::RESTORE,
-        help: "brings the volumes of an application back from their backups, all as of one time",
+        help: "brings the volumes of an application back from their backups, all as of one time, or undoes that",
         run: restore::restore,
     },
     Command {

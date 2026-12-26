@@ -13,9 +13,13 @@
 //! written before its node is asked: a wrong clock on a node removes nothing.
 //!
 //! **A restore keeps the copies that it may need.** While a volume of a tenant is being made from a
-//! backup, no copy in that tenant ends, not that of another volume either: of a set of two, the one
-//! that is whole first would lose its copy while the other can still fail, and then nothing brings the
-//! application back. And for a day after that a copy does not go for want of room.
+//! backup or of a copy, no copy in that tenant ends, not that of another volume either: of a set of two,
+//! the one that is whole first would lose its copy while the other can still fail, and then nothing brings
+//! the application back. And a copy that another volume took the place of does not go for want of room
+//! for a day after it was set aside, whatever has its name by then: it may be the only data that is left.
+//!
+//! **A copy that becomes a volume stays written down until that is made.** Its node has nothing of the
+//! copy from the moment that it is the other volume, and may not have said yet that this one is there.
 
 use crate::times::Times;
 use alloc::format;
@@ -48,14 +52,8 @@ pub struct View {
     pub first: bool,
     /// What keeps it beside that ([`kept`]).
     pub kept: Option<Kept>,
-}
-
-/// A live volume that is made from a backup.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Restored {
-    pub name: String,
-    /// The store has it that its data is there.
-    pub whole: bool,
+    /// Another volume is to become of it, and is not made yet.
+    pub becomes: bool,
 }
 
 /// What keeps a copy that is set aside.
@@ -63,17 +61,18 @@ pub struct Restored {
 pub enum Kept {
     /// A restore in its tenant that is not over, whatever the time and the room.
     Restore,
-    /// It is the way back from a restore, and does not go for want of room until then.
+    /// It is the way back from what replaced it, and does not go for want of room until then.
     Until(i64),
 }
 
-/// `restored` is every volume of the copy's tenant that is live and made from a backup.
-pub fn kept(name: &str, due_ms: i64, restored: &[Restored], running: i64, times: &Times) -> Option<Kept> {
-    if restored.iter().any(|r| !r.whole) {
+/// `restoring`: a volume of the copy's tenant is being made from a backup or of a copy. `replaced`: another
+/// volume came in the place of this one, in the entry that ended it.
+pub fn kept(due_ms: i64, restoring: bool, replaced: bool, running: i64, times: &Times) -> Option<Kept> {
+    if restoring {
         return Some(Kept::Restore);
     }
     let until = due_ms.saturating_sub(times.aside).saturating_add(times.way_back);
-    (running < until && restored.iter().any(|r| r.name == name)).then_some(Kept::Until(until))
+    (replaced && running < until).then_some(Kept::Until(until))
 }
 
 /// What the store holds of where the data is, as the row's `state` has it.
@@ -124,7 +123,7 @@ pub enum Until {
     Time(i64),
     /// What goes first of what is set aside in the group has gone.
     First,
-    /// A volume that is being made from a backup is whole, or is no more.
+    /// A volume that is being made from a backup or of a copy is whole, or is no more.
     Whole,
 }
 
@@ -169,6 +168,7 @@ fn live(v: &View, said: Said) -> Answer {
 fn deleted(v: &View, said: Said, running: i64, times: &Times) -> Answer {
     let (name, node) = (&v.name, &v.node);
     match (v.state, said) {
+        (_, Said::Gone) if v.becomes => Answer::Wait(vec![Until::Whole], format!("volume {name} is deleted, and another is to become of what {node} kept of it")),
         (_, Said::Gone) => Answer::Do(Act::Forget, format!("volume {name} is deleted, and {node} has none of it")),
         (State::Aside, Said::Aside) if v.kept == Some(Kept::Restore) => {
             Answer::Wait(vec![Until::Whole], format!("volume {name} is deleted, and {node} keeps it at least until the restore in its tenant is over"))

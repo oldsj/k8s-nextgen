@@ -2,12 +2,12 @@
 //! item, and to be left out asks for nothing (ADR 0006): so a deleted one is sent for as long as the
 //! store has a row that says where it is.
 //!
-//! **One that is made from a backup is sent with that backup or not at all,** until the store has it as
-//! there: a node that was sent it without one would make it empty.
+//! **One that is made from a backup or of a copy is sent with that or not at all,** until the store has it as
+//! there: a node that was sent it without would make it empty.
 
 use super::backups::{No, backup_of, repository, target};
 use super::{Area, Made, On};
-use ng_control::{LeftOut, Seen};
+use ng_control::{LeftOut, Seen, parse_id};
 use ng_nodeproto::v1::{Delivers, Item, ItemId, MadeFrom, Volume, VolumeClass, Want};
 use ng_secrets::Secrets;
 
@@ -27,7 +27,13 @@ impl Area for Volumes {
         made.from.extend(fixed.target);
         let Some(v) = fixed.target.map(|id| on.object(id)).transpose()?.flatten() else { return Ok(made) };
         let existing = fixed.text("contents") == "existing";
-        let from = if v.live() && !existing && !v.text("from_backup").is_empty() { self.backup(on, &v, &mut made)?.map(Some) } else { Ok(None) };
+        let from = match (v.text("from_backup"), v.text("from_copy")) {
+            _ if !v.live() || existing => Ok(None),
+            ("", "") => Ok(None),
+            _ if !on.delivers(Delivers::Restores) => Err("its node's release makes none from a backup or of a copy".to_owned()),
+            ("", copy) => parse_id(copy).map(|volume| Some(MadeFrom::Copy { volume })).ok_or_else(|| format!("{copy} is no identity")),
+            (..) => self.backup(on, &v, &mut made)?.map(Some),
+        };
         let bytes = u64::try_from(v.int("size")).ok().filter(|_| on.delivers(Delivers::Volumes)).ok_or_else(|| "its node does not deliver volumes".to_owned());
         match bytes.and_then(|bytes| Ok((bytes, from?))) {
             Ok((bytes, from)) => made.items.push(Item::Volume(Volume {
@@ -52,9 +58,6 @@ impl Area for Volumes {
 impl Volumes {
     /// The backup that a volume is made from, where it is now.
     fn backup(&self, on: &On<'_, '_>, v: &Seen, made: &mut Made) -> Result<Result<MadeFrom, No>, String> {
-        if !on.delivers(Delivers::Restores) {
-            return Ok(Err("its node's release makes none from a backup".to_owned()));
-        }
         let run = on.look.refs(v, "from_backup")?.to.into_values().next().map(|id| on.object(id)).transpose()?.flatten();
         made.from.extend(run.iter().map(|run| run.id));
         let Some(backup) = run.and_then(|run| backup_of(&run, &v.name)) else { return Ok(Err(format!("the run {} has no backup of it", v.text("from_backup")))) };

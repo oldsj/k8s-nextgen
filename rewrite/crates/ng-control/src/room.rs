@@ -3,7 +3,7 @@
 //! Kept as rows change, so that no question reads every placement. Admission judges room again in
 //! its turn (D0101): a figure here that lags costs a second question, and never what a node has not.
 
-use crate::{Look, parse_id};
+use crate::{Look, Seen, parse_id};
 use ng_decide::instances::{free, group_free};
 use ng_model::{Id, Row, State};
 use ng_nodeproto::v1::Delivers;
@@ -28,7 +28,7 @@ pub(crate) enum Moved {
     Facts(Id, Option<(Id, Facts)>),
     /// What a placement, an instance or a volume takes of its node, by the row's identity.
     Taken(Id, Option<Taken>),
-    /// The size a volume declares. One that is deleted takes what it did until its node has none of it.
+    /// What a volume takes ([`takes`]). One that is deleted takes what it did until its node has none of it.
     Size(Id, i64),
 }
 
@@ -70,6 +70,11 @@ fn tenths(allowed: &str) -> i64 {
     allowed.replace('.', "").parse().unwrap_or(10)
 }
 
+/// What a volume takes of its group. One that is to become of a copy takes nothing beside it.
+fn takes(volume: &Seen, whole: bool) -> i64 {
+    if whole || volume.text("from_copy").is_empty() { volume.int("size") } else { 0 }
+}
+
 impl Moved {
     /// `kind` is the row's. None: the figures do not rest on it.
     pub fn of(look: &Look<'_>, row: &Row, kind: &str) -> Result<Option<Moved>, String> {
@@ -93,9 +98,9 @@ impl Moved {
                 };
                 Moved::Facts(r.id, on.map(|node| (node, facts())))
             }
-            "volume" => Moved::Size(r.id, r.int("size")),
+            "volume" => Moved::Size(r.id, takes(&r, look.is_whole(r.id)?)),
             "volume_node" => {
-                let volume = r.target.map(|id| look.object(id)).transpose()?.flatten().map(|x| (x.id, x.int("size")));
+                let volume = r.target.map(|id| look.object(id)).transpose()?.flatten().map(|x| (x.id, takes(&x, r.text("contents") == "existing" || r.text("state") != "fixed")));
                 let aside = matches!(r.text("state"), "aside" | "removing").then(|| (r.text("state") == "aside", r.int("due_ms")));
                 Moved::Taken(r.id, on.map(|node| Taken { node, memory: 0, volume, aside }))
             }

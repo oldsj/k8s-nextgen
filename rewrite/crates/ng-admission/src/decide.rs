@@ -4,17 +4,19 @@
 //!
 //! The rules, in the order they are asked: the declaration (D0109, D0108), the objects it read
 //! (D0101), the secrets of its own that it has made (P0546, D0103), its target and rows (D0102,
-//! D0103, D0101 for a row that moved), and what every node has for the placements and the volumes it
-//! is given (D0101). A decision with a refusal writes nothing.
+//! D0103, D0101 for a row that moved), what every node has for the placements and the volumes it is
+//! given (D0101), and that no copy goes which a restore may need (D0101). A decision with a refusal
+//! writes nothing.
 //!
 //! A row names a node by its name, as every reference is written, and a removed node's name is free
 //! for the next. So a row that names a node which is not among those the decision was made from is
 //! refused (D0101), and what a node is charged goes by the references and not by the names.
 
-use crate::eval::MAX_CHANGES;
+use crate::eval::{MAX_CHANGES, listed};
 use crate::nodes::KIND as NODE;
 use crate::release::actor_name;
 use crate::secrets::{self, Own, OwnVersion, Vault};
+use crate::volumes::about;
 use crate::{Fresh, Ids};
 use ng_authz::{Catalog, id_text, parse_id};
 use ng_kinds::{CONTROLLER, Declaration, ENDS, KindDef, SubField, Type, Value, Written, codes, convert, display, encode, ref_paths, refs as ref_uses, stated};
@@ -195,6 +197,7 @@ pub(crate) fn evaluate(c: &Catalog<'_>, vault: &dyn Vault, d: &Decision, ms: i64
     }
     room(c, &made, &refs)?;
     group(c, &made, &refs)?;
+    ends(c, &made)?;
 
     let entry = Proposal {
         base: Some(point.change),
@@ -629,7 +632,7 @@ fn group(c: &Catalog<'_>, made: &[Made], refs: &[RefSet]) -> Result<(), Refusal>
     for m in made.iter().filter(|m| m.op.op == Op::Insert && m.krow.name == VOLUME_NODE && m.krow.tenant == c.root) {
         let (Some(node), Some(volume)) = (node_of(c, m, refs, true)?, m.op.target) else { continue };
         let n = asked.entry(node).or_default();
-        *n = n.saturating_add(size(c, volume)?);
+        *n = n.saturating_add(takes(c, volume, None)?);
     }
     for (id, more) in asked {
         let node = live(c, id)?;
@@ -642,12 +645,43 @@ fn group(c: &Catalog<'_>, made: &[Made], refs: &[RefSet]) -> Result<(), Refusal>
     Ok(())
 }
 
+/// No copy is to go while a volume of its tenant is being made from a backup or of a copy: it may be the one
+/// that this becomes of, or the only way back (ADR 0006). The controller sees to it, and may have read the
+/// store before that was asked for.
+fn ends(c: &Catalog<'_>, made: &[Made]) -> Result<(), Refusal> {
+    let goes = |m: &&Made| m.op.op == Op::Update && m.krow.name == VOLUME_NODE && m.krow.tenant == c.root && m.value("state", true) == Value::Str("removing".into());
+    for m in made.iter().filter(goes) {
+        let volumes = c.kind_row(c.root, "volume")?.ok_or_else(|| "there is no kind volume".to_owned())?;
+        for v in listed(c, m.op.tenant, volumes.id)? {
+            let def = c.kind_of(&v)?.1;
+            if read(&def, &v, "from_node") != Value::Str(String::new()) && !about(c, v.id, m.krow.id)?.iter().any(|row| is_there(&m.def, row)) {
+                return no(STALE, format!("the volume {} is not restored yet, and no copy of its tenant goes before that", v.name));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether the store has it that a volume's data is there, by the row that says where it is.
+fn is_there(def: &KindDef, row: &Row) -> bool {
+    read(def, row, "contents") == Value::Str("existing".into())
+}
+
+/// What a volume takes of its group, by its declaration and the row that says where it is, if it has one.
+/// One that is to become of a copy takes nothing beside it.
+fn takes(c: &Catalog<'_>, volume: Id, at: Option<(&KindDef, &Row)>) -> Result<i64, String> {
+    let of_copy = |v: Row| Ok::<bool, String>(matches!(read(&c.kind_of(&v)?.1, &v, "from_copy"), Value::Str(s) if !s.is_empty()));
+    let has = |(def, row): (&KindDef, &Row)| is_there(def, row) || read(def, row, "state") != Value::Str("fixed".into());
+    let waits = !at.is_some_and(has) && c.get(volume)?.map(of_copy).transpose()?.unwrap_or(false);
+    if waits { Ok(0) } else { size(c, volume) }
+}
+
 /// What a node's volume group may still be given. None: it has none.
 pub(crate) fn volumes_left(c: &Catalog<'_>, node: &Row) -> Result<Option<i64>, String> {
     let (mut fixed, mut has) = (0i64, None);
     for (kind, def, row) in on(c, node)? {
         if let (VOLUME_NODE, Some(volume)) = (kind.as_str(), row.target) {
-            fixed = fixed.saturating_add(size(c, volume)?);
+            fixed = fixed.saturating_add(takes(c, volume, Some((&def, &row)))?);
         } else if kind == "node_facts" {
             let g = def.field("group").map_or(json!(null), |f| display(&f.ty, &def.read(f, row.fields.get(&f.id))));
             has = g["used"].as_i64().zip(g["free"].as_i64());

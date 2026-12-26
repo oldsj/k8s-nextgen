@@ -6,6 +6,8 @@
 //! execution gets one, whichever instance it is of, and nothing is done to one. That an agent before
 //! this one gave a volume to an execution is in the execution's record.
 //!
+//! **A volume that becomes of a copy is made here,** in two steps of LVM's: nothing is written into it.
+//!
 //! **A volume that is made from a backup is had by its restore** from before it is formatted until its
 //! mark is gone. Without that a look at the volumes would take it for one that an agent left, unmount
 //! it under `restic` and begin it anew, at worst between the last write and the last step, and an empty
@@ -208,6 +210,11 @@ struct Beside {
     unfinished: bool,
 }
 
+/// The copy that a volume is to become of.
+fn copy_of(v: &Volume) -> Option<Id> {
+    if let Some(MadeFrom::Copy { volume }) = &v.from { Some(*volume) } else { None }
+}
+
 /// Does what is asked of one that nobody has. None: there is nothing to do here.
 fn act(group: &Group, v: &Volume, there: Option<There>, beside: Beside, lock: &File) -> Option<Result<(), Fault>> {
     match (v.want, there) {
@@ -215,18 +222,24 @@ fn act(group: &Group, v: &Volume, there: Option<There>, beside: Beside, lock: &F
         // application would start on it.
         (Want::Here, None | Some(There::Unfinished)) if v.from.is_some() => match v.from {
             Some(MadeFrom::Backup { .. }) if beside.restores => None,
+            Some(MadeFrom::Copy { volume }) if there.is_none() => Some(group.become_of(v, volume, lock)),
             _ => {
                 let why = "its data is to come from where this node cannot bring it from; nothing was made";
                 Some(Err(Fault { reason: Reason::NotDelivered, detail: Some(Detail::new(why)) }))
             }
         },
         (Want::Here, None | Some(There::Unfinished)) => Some(group.make(v, lock)),
+        // An agent before this one had begun, or the volume was deleted between the two steps. It holds
+        // what the copy did, and is not told of as the volume before it is called so.
+        (Want::Here, Some(There::Became(copy))) => Some(group.become_of(v, copy, lock)),
+        (Want::Aside | Want::Gone, Some(There::Became(copy))) => Some(group.stay_aside(v, copy, lock)),
         (Want::Here, Some(There::Aside)) => Some(group.take_back(v.id, lock)),
         (Want::Aside, Some(There::Made)) => Some(group.set_aside(v.id, lock)),
         // It holds nothing of anyone's.
         (Want::Aside | Want::Gone, Some(There::Unfinished)) => Some(group.give_up(v.id, lock)),
         // As long as a restore of the tenant is not whole, each copy that was set aside may be the only
-        // way back. The store asks for none of them then; this is so that a mistake there loses nothing.
+        // way back, or what a volume is to become of. The store asks for none of them then; this is so that
+        // a mistake there loses nothing.
         (Want::Gone, Some(There::Aside)) if beside.unfinished => Some(Err(held(v.id, "a volume of its tenant is not restored yet"))),
         (Want::Gone, Some(There::Aside)) => Some(group.remove(v.id, lock)),
         // The store asks for `Gone` once it was told that the volume is set aside. Of one that is not,
@@ -381,7 +394,7 @@ impl Volumes {
     /// first, and of the others the one that has waited longest.
     pub fn next_to_fill(&self) -> Option<Waiting> {
         let s = lock(&self.state);
-        let waits = s.asked.values().filter(|v| matches!(s.phases.get(&v.id), Some(VolumePhase::Making { .. })) && v.from.is_some());
+        let waits = s.asked.values().filter(|v| matches!(s.phases.get(&v.id), Some(VolumePhase::Making { .. })) && matches!(v.from, Some(MadeFrom::Backup { .. })));
         let at = |v: &Volume| s.tries.get(&v.id).and_then(|t| t.last.as_ref()).map(|(_, at)| *at);
         waits.map(|v| (at(v), v)).min_by_key(|(at, v)| (*at, v.id)).map(|(at, v)| Waiting { volume: v.clone(), at })
     }
@@ -629,7 +642,7 @@ impl Volumes {
                 swept = false;
             }
             let mut acted = false;
-            for v in asked.values().filter(|v| is_free(v.id)) {
+            for v in asked.values().filter(|v| is_free(v.id) && copy_of(v).is_none_or(is_free)) {
                 if faults.contains_key(&v.id) {
                     continue;
                 }
@@ -654,7 +667,7 @@ impl Volumes {
                 return Some(VolumePhase::Failed(fault.clone()));
             }
             let want = asked.get(&id).map(|v| v.want);
-            let comes = asked.get(&id).is_some_and(|v| v.from.is_some());
+            let comes = asked.get(&id).is_some_and(|v| matches!(v.from, Some(MadeFrom::Backup { .. })));
             let now = match &seen {
                 Err(fault) => return Some(VolumePhase::Failed(fault.clone())),
                 Ok(None) => return Some(VolumePhase::NotReady),
@@ -668,7 +681,7 @@ impl Volumes {
                 (Some(There::Made), _) => Some(VolumePhase::Made),
                 (Some(There::Aside), _) => Some(VolumePhase::Aside),
                 (None | Some(There::Unfinished), Some(Want::Here)) if comes => Some(self.making(id)),
-                (Some(There::Unfinished | There::InPart), _) | (None, Some(Want::Here)) => Some(VolumePhase::NotReady),
+                (Some(There::Unfinished | There::Became(_) | There::InPart), _) | (None, Some(Want::Here)) => Some(VolumePhase::NotReady),
                 (None, Some(Want::Aside | Want::Gone)) => Some(VolumePhase::Gone),
                 (None, None) => None,
             }
@@ -777,18 +790,18 @@ mod tests {
     }
 
     /// An empty volume in the place of one that is to be restored would be taken for the data. It is left
-    /// to the restore, and where there is none, that is said.
+    /// to the restore, or becomes of the copy, and where there is neither, that is said.
     #[test]
     fn nothing_is_made_of_a_volume_that_is_to_come_from_somewhere() {
         for restores in [true, false] {
             let beside = Beside { restores, unfinished: true };
-            for from in [backup("p"), MadeFrom::Copy { volume: Id([6; 16]) }] {
-                let is_left = restores && matches!(from, MadeFrom::Backup { .. });
-                for there in [None, Some(There::Unfinished)] {
-                    let done = done(&volume(Want::Here, Some(from.clone())), there, beside);
-                    let refused = matches!(done, Some(Err(Fault { reason: Reason::NotDelivered, .. })));
-                    assert!(if is_left { done.is_none() } else { refused }, "{there:?}: {done:?}");
-                }
+            for there in [None, Some(There::Unfinished)] {
+                let from = |from| done(&volume(Want::Here, Some(from)), there, beside);
+                let (backup, copy) = (from(backup("p")), from(MadeFrom::Copy { volume: Id([6; 16]) }));
+                let refused = |done: &Option<Result<(), Fault>>| matches!(done, Some(Err(Fault { reason: Reason::NotDelivered, .. })));
+                assert!(if restores { backup.is_none() } else { refused(&backup) }, "{there:?}: {backup:?}");
+                // LVM is asked for the copy, and never for a new volume.
+                assert!(if there.is_none() { matches!(&copy, Some(Err(f)) if format!("{f:?}").contains("lvs")) } else { refused(&copy) }, "{there:?}: {copy:?}");
             }
         }
         let plain = done(&volume(Want::Here, None), None, Beside { restores: true, unfinished: false });

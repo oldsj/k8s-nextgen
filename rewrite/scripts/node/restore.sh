@@ -15,19 +15,24 @@
 #      database's or one below. Owners, modes, times, attributes and links are as they were. What was replaced
 #      is set aside with all that it holds, and stays when the volume group is nearly full, while a copy of
 #      another tenant goes. A workload that was held before is still held;
-#   2. cut off, one after the other: the command once it has written, ngd, restic for longer than a minute, the
+#   2. what the restore replaced is put back: every number is there again, and the files are as they were just
+#      before the restore. What the restore had brought is set aside in turn, and is put back by another undo.
+#      In that one the command is cut off, and the agent killed after a copy has the label of the new volume and
+#      before it has its name: that volume is not told as made, nothing starts, and the same command ends it;
+#   3. cut off, one after the other: the command once it has written, ngd, restic for longer than a minute, the
 #      agent while restic writes, and the agent just before the last step of a volume. Nothing starts before
 #      all is there, and the same command ends it;
-#   3. two restores planned from one state, of two runs. The one that comes while the other goes on is refused
+#   4. two restores planned from one state, of two runs. The one that comes while the other goes on is refused
 #      with R0309, the one that comes after it with P0529, and what is there is of one run, whole;
-#   4. the target has lost what one of three volumes was. The others are made, and the group is nearly full:
-#      every copy of what was replaced is there, and of the same tenant one that was deleted. A lift is refused, nothing starts, and a backup of another
-#      tenant's volume ends well between two tries. The lost one is given up for an empty one, and another
-#      restore brings all of it;
-#   5. a copy that the control plane has decided to remove, and a restore that comes before the node heard of
-#      it: the node keeps the copy until the restore is over, and removes it then;
-#   6. a volume group without room for a second set: refused, and nothing has changed.
+#   5. the target has lost what one of three volumes was. The others are made, and the group is nearly full:
+#      every copy of what was replaced is there, and of the same tenant one that was deleted. A lift is refused,
+#      nothing starts, and a backup of another tenant's volume ends well between two tries. The lost one is given
+#      up for an empty one: the deleted one goes then, and what was replaced stays. All three are put back as
+#      they were before, in the full group;
+#   6. a copy that the control plane has decided to remove, and a restore that comes before the node heard of
+#      it: no undo takes the copy, and the node keeps it until the restore is over, and removes it then;
+#   7. a volume group without room for a second set: refused, and nothing has changed.
 #
-# Ends RESTORE PASS or RESTORE FAIL. It takes about six minutes.
+# Ends RESTORE PASS or RESTORE FAIL. It takes about seven minutes.
 set -euo pipefail
 exec python3 -I "$(cd "$(dirname "$0")" && pwd)/agent/restore.py" "$@"

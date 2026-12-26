@@ -18,6 +18,8 @@ const CLUSTER: &str = "nextgen.cluster=";
 const NAME: &str = "nextgen.name=";
 const FS: &str = "nextgen.fs=";
 const BEING_MADE: &str = "nextgen.being-made";
+/// The volume that it was before it became this one.
+const WAS: &str = "nextgen.was=";
 /// The run of backups that a snapshot was made for.
 const RUN: &str = "nextgen.run=";
 
@@ -41,6 +43,8 @@ pub struct Label {
     /// The UUID of its file system.
     pub fs: Option<String>,
     pub mark: Mark,
+    /// Of one that became of a copy: the identity that this had.
+    pub was: Option<Id>,
     /// All its tags, as LVM has them.
     pub text: String,
 }
@@ -58,8 +62,10 @@ impl Label {
 
     pub fn read(tags: &str) -> Label {
         let word = |key: &str| tags.split(',').find_map(|t| t.strip_prefix(key));
+        let id = |key: &str| word(key).and_then(|v| serde_json::from_value(v.into()).ok());
         Label {
-            volume: word(VOLUME).and_then(|v| serde_json::from_value(v.into()).ok()),
+            volume: id(VOLUME),
+            was: id(WAS),
             cluster: word(CLUSTER).and_then(|v| serde_json::from_value(v.into()).ok()),
             name: word(NAME).map(str::to_owned),
             fs: word(FS).map(str::to_owned),
@@ -89,6 +95,13 @@ impl Lv {
     pub fn identity(&self) -> Option<Id> {
         let called = self.name.strip_prefix(ASIDE).or_else(|| self.name.strip_prefix(HERE))?;
         self.label.volume.filter(|id| hex(*id) == called)
+    }
+
+    /// A copy that has become another volume by its label, and is not called so yet: the identity that it
+    /// had, by which it is called, and the one that it has.
+    pub fn became(&self) -> Option<(Id, Id)> {
+        let was = self.label.was.filter(|was| self.name.strip_prefix(ASIDE) == Some(&hex(*was)))?;
+        self.label.volume.filter(|now| *now != was).map(|now| (was, now))
     }
 }
 
@@ -310,6 +323,17 @@ pub fn unmark(group: &str, lv: &Lv, lock: &File) -> Result<(), Fault> {
     run(Tool::Lvm, "lvchange", &["-q", "--deltag", BEING_MADE, &format!("{group}/{}", lv.name)], lock).map(|_| ())
 }
 
+/// Has a copy be another volume by its label, which says what it was too. One command, and so one step: the
+/// label is the one or the other.
+pub fn relabel(group: &str, lv: &Lv, was: Id, now: Id, lock: &File) -> Result<(), Fault> {
+    let is_its = |t: &&str| t.starts_with(VOLUME) || t.starts_with(WAS);
+    let mut args = vec!["-q"];
+    args.extend(lv.label.text.split(',').filter(is_its).flat_map(|t| ["--deltag", t]));
+    let (is, before, of) = (format!("{VOLUME}{}", hex(now)), format!("{WAS}{}", hex(was)), format!("{group}/{}", lv.name));
+    args.extend(["--addtag", &is, "--addtag", &before, &of]);
+    run(Tool::Lvm, "lvchange", &args, lock).map(|_| ())
+}
+
 /// Its device, which is there once this returns.
 pub fn device(group: &str, lv: &Lv, lock: &File) -> Result<PathBuf, Fault> {
     if !lv.active {
@@ -362,6 +386,14 @@ mod tests {
         assert_eq!(lv(format!("ngv-aside-{hex}"), &made).identity(), Some(id));
         assert_eq!(lv(format!("ngv-{}", "cd".repeat(16)), &made).identity(), None, "a label on another's volume");
         assert_eq!(lv(format!("ngv-{hex}"), "").identity(), None, "no label");
+
+        // A copy that becomes another volume is neither until it is called so.
+        let (was, now) = (Id([0xcd; 16]), format!("{made},nextgen.was={}", "cd".repeat(16)));
+        let half = lv(format!("ngv-aside-{}", "cd".repeat(16)), &now);
+        assert_eq!((half.identity(), half.became()), (None, Some((was, id))));
+        for called in [format!("ngv-{hex}"), format!("ngv-aside-{hex}")] {
+            assert_eq!((lv(called.clone(), &now).identity(), lv(called, &now).became()), (Some(id), None));
+        }
     }
 
     #[test]

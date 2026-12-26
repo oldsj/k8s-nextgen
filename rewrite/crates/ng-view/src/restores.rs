@@ -1,17 +1,22 @@
-//! How the volumes of an application come back from their backups (ADR 0006): what a restore would do, and
-//! how one stands. Nothing here writes. The changeset that does it is made of this answer by whoever
-//! asked, and is judged as any other: it names each volume and workload as it was read here.
+//! How the volumes of an application come back from their backups, or what a restore replaced from where it
+//! was set aside (ADR 0006): what a restore would do, and how one stands. Nothing here writes. The changeset
+//! that does it is made of this answer by whoever asked, and is judged as any other: it names each volume and
+//! workload as it was read here.
 //!
 //! **What is chosen here is chosen once,** by one function (`ng_decide::backups::choose`). From then on it
 //! is in the volumes: each names the run that it is made from.
+//!
+//! **What was replaced together comes back together.** An undo takes the newest copy of the volume's name, and
+//! with it all that the same entry replaced, or nothing.
 
 use crate::sight::{Sight, of_kind, rev};
 use crate::words::{self, clean, length, size, time};
 use crate::{Views, fault, whole};
-use ng_apitypes::{self as api, HeldBy, Restore, RestoreAsk, Restored, StoppedBy};
-use ng_authz::{About, Of, Reads, Reply, hidden, no_write, refusal};
+use ng_apitypes::{self as api, HeldBy, Restore, RestoreAsk, Restored, SetAside, StoppedBy};
+use ng_authz::{About, Of, Reads, Reply, hidden, id_text, no_write, parse_id, refusal};
 use ng_control::{Inquiry, Look, Seen, time_ms};
 use ng_decide::backups::{Choice, Past, Together, Workload, choose, together};
+use ng_decide::times::Times;
 use ng_model::Id;
 use ng_nodeproto::v1::VolumePhase;
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,11 +39,19 @@ impl Views {
             if !asker.writes(&q.look().above(volume.tenant)?) {
                 return Ok(Err(no_write()));
             }
+            if ask.undo && (ask.at.is_some() || ask.run.is_some() || !ask.only.is_empty()) {
+                return Ok(Err(refusal(400, "A0400", "an undo puts back what was replaced together, as it was: no time, run or volumes are given with it")));
+            }
             let names_none = ask.at.is_none() && ask.run.is_none();
             let stands = sight.stands(&volume)?;
-            if ask.applied || names_none && stands.is_some() {
+            // An undo goes on with an undo. It gives up a restore from a backup that is not over.
+            let goes_on = |s: &Restore| !ask.undo || s.volumes.iter().any(|v| v.copy.is_some());
+            if ask.applied || names_none && stands.as_ref().is_some_and(goes_on) {
                 let none = || Restore { index: sight.index(), applied: false, run: None, volumes: Vec::new(), workloads: Vec::new(), words: Vec::new() };
                 return Ok(Ok(stands.unwrap_or_else(none)));
+            }
+            if ask.undo {
+                return sight.undone(&volume);
             }
             let planned = sight.planned(&volume, &ask)?;
             // The same command again, with the time or the run that it was given.
@@ -79,8 +92,21 @@ fn good(run: &Seen) -> BTreeMap<&str, u64> {
     members.filter(|m| m["ended"] == "good").filter_map(|m| Some((m["name"].as_str()?, m["bytes"].as_u64()?))).collect()
 }
 
+/// What stops until a restore is over, and what stays held after it.
+fn stopped(workloads: &[StoppedBy]) -> Vec<String> {
+    let of = |is: fn(HeldBy) -> bool| workloads.iter().filter(|w| is(w.held)).map(|w| w.name.clone()).collect::<Vec<_>>();
+    let said = [("stopped until every volume is made", of(|h| h != HeldBy::Other)), ("held already, and held after it too", of(|h| h == HeldBy::Other))];
+    said.into_iter().filter(|(_, of)| !of.is_empty()).map(|(what, of)| format!("{what}: {}", names(&of))).collect()
+}
+
+fn kept_for(times: &Times) -> String {
+    format!("the volumes of now are kept for {}; once every new one is made and {} have gone by, they go sooner if their node needs the room", length(times.aside), length(times.way_back))
+}
+
 /// What a plan is told from.
 struct Plan<'a> {
+    /// The one that was asked for.
+    volume: &'a str,
     all: &'a BTreeSet<String>,
     wanted: &'a [&'a String],
     /// The run that all come from.
@@ -107,7 +133,7 @@ impl Sight<'_> {
         Ok(out.into_values().collect())
     }
 
-    /// The restore that a volume is of, if it is not over: all that one entry made from backups.
+    /// The restore that a volume is of, if it is not over: all that one entry made from backups or of copies.
     fn stands(&self, volume: &Seen) -> Result<Option<Restore>, String> {
         let look = self.look();
         if volume.text("from_node").is_empty() {
@@ -129,25 +155,111 @@ impl Sight<'_> {
             return Ok(None);
         }
         let runs: BTreeSet<&String> = volumes.iter().map(|v| &v.run).collect();
-        let run = runs.first().filter(|_| runs.len() == 1).map(|r| (*r).clone());
+        let run = runs.first().filter(|r| runs.len() == 1 && !r.is_empty()).map(|r| (*r).clone());
         let at = look.written(entry)?.map(|w| format!(", applied at {} by {}", time(w.wall), clean(&w.by))).unwrap_or_default();
-        let words = vec![format!("a restore of {} goes on{at}", names(volumes.iter().map(|v| &v.name)))];
+        let what = if volumes.iter().any(|v| v.copy.is_some()) { "what a restore replaced is being put back" } else { "a restore goes on" };
+        let words = vec![format!("{what}, of {}{at}", names(volumes.iter().map(|v| &v.name)))];
         Ok(Some(Restore { index: self.index(), applied: true, run, volumes, workloads, words }))
     }
 
-    /// A volume that is made from a backup, as it stands.
+    /// A volume that is made from a backup or of a copy, as it stands.
     fn restored(&self, v: &Seen) -> Result<Restored, String> {
         let look = self.look();
         let at = look.decisions(v.id)?;
         let at = of_kind(&at, "volume_node").next();
         let made = at.is_some_and(|at| at.text("contents") == "existing");
-        let instant = look.named_in(v.tenant, "backup_run", v.text("from_backup"))?.map_or(0, |r| r.int("instant"));
+        let was = parse_id(v.text("from_copy")).map(|id| look.object(id)).transpose()?.flatten();
+        let instant = match &was {
+            Some(was) => self.ended(was)?,
+            None => look.named_in(v.tenant, "backup_run", v.text("from_backup"))?.map_or(0, |r| r.int("instant")),
+        };
         let words = match at {
+            _ if made && was.is_some() => "back in its place".to_owned(),
             _ if made => "made, and read back against its backup".to_owned(),
             Some(at) => self.volume(v, at)?.words,
             None => "to be made".to_owned(),
         };
-        Ok(Restored { name: v.name.clone(), id: api::Id(v.id), rev: rev(v.rev), run: v.text("from_backup").to_owned(), instant, made, words })
+        let copy = was.map(|was| SetAside { volume: api::Id(was.id), size: was.int("size") });
+        Ok(Restored { name: v.name.clone(), id: api::Id(v.id), rev: rev(v.rev), run: v.text("from_backup").to_owned(), instant, copy, made, words })
+    }
+
+    /// When a volume was deleted or replaced, by the wall clock.
+    fn ended(&self, was: &Seen) -> Result<i64, String> {
+        Ok(self.look().written(was.index)?.map_or(0, |w| w.wall))
+    }
+
+    /// The copy of a volume's name that was set aside last, if one is there: what was deleted or replaced
+    /// under that name, and holds something. One that is back in its place is none any more.
+    fn newest_copy(&self, volume: &Seen) -> Result<Option<Seen>, String> {
+        let look = self.look();
+        let mut newest: Option<Seen> = None;
+        for row in look.within(volume.tenant, "volume_node")?.into_iter().filter(|row| row.text("volume") == volume.name) {
+            let Some(was) = row.target.map(|id| look.object(id)).transpose()?.flatten().filter(|was| !was.live()) else { continue };
+            let is_half = !was.text("from_backup").is_empty() && row.text("contents") != "existing";
+            if !is_half && volume.text("from_copy") != id_text(was.id) && newest.as_ref().is_none_or(|n| n.index < was.index) {
+                newest = Some(was);
+            }
+        }
+        Ok(newest)
+    }
+
+    /// What it would be to put back what was set aside when a volume was replaced last.
+    fn undone(&self, volume: &Seen) -> Result<Result<Restore, No>, String> {
+        let no = |why: String| Ok(Err(refusal(422, "P0104", &why)));
+        let (look, times) = (self.look(), self.times());
+        let Some(newest) = self.newest_copy(volume)? else {
+            return no(format!("nothing is set aside of a volume {}: what is deleted or replaced is kept for {} at most, and what was only half restored is not", volume.name, length(times.aside)));
+        };
+        let mut of = look.replaced(newest.index, volume.tenant)?;
+        if of.iter().all(|was| was.id != newest.id) {
+            of = vec![newest.clone()];
+        }
+        of.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        let at = self.ended(&newest)?;
+        let (mut volumes, mut half, mut lacks) = (Vec::new(), Vec::new(), Vec::new());
+        for was in &of {
+            let rows = look.decisions(was.id)?;
+            let state = of_kind(&rows, "volume_node").next().map(|row| row.text("state"));
+            let now = look.named_in(volume.tenant, "volume", &was.name)?;
+            let why = match (state, &now) {
+                (_, None) => "no volume of that name is declared now",
+                (_, Some(now)) if now.text("from_copy") == id_text(was.id) => "it is back in its place already",
+                (None, _) => "nothing is kept of it, or it was only half restored then",
+                (Some("removing"), _) => "its time is over, and its node was told to remove it",
+                (Some("aside"), Some(now)) => {
+                    if !now.text("from_backup").is_empty() && !look.is_whole(now.id)? {
+                        half.push(now.name.clone());
+                    }
+                    let size_of = was.int("size");
+                    let words = format!("as it was until {}, {}: it is put in place, and nothing is copied", time(at), size(u64::try_from(size_of).unwrap_or(0)));
+                    let copy = Some(SetAside { volume: api::Id(was.id), size: size_of });
+                    volumes.push(Restored { name: now.name.clone(), id: api::Id(now.id), rev: rev(now.rev), run: String::new(), instant: at, copy, made: false, words });
+                    continue;
+                }
+                (Some(_), _) => "its node has not said yet that it has set it aside: ask again in a moment",
+            };
+            lacks.push(format!("{} ({why})", clean(&was.name)));
+        }
+        if !lacks.is_empty() {
+            return no(format!("what was replaced at {} was {}, and it goes back together or not at all. There is no way back for {}", time(at), names(of.iter().map(|v| &v.name)), lacks.join(", ")));
+        }
+        let workloads = self.stops(&volumes.iter().map(|v| v.id.0).collect::<Vec<_>>())?;
+        let by = look.written(newest.index)?.map(|w| clean(&w.by)).unwrap_or_default();
+        let ago = length(self.clocks().0 - at);
+        let mut words = vec![format!("back to what was there until {}, which is {ago} ago, when {by} replaced it: {}", time(at), names(of.iter().map(|v| &v.name)))];
+        let put_back = |name: &String| of.iter().any(|was| was.name == *name);
+        let left: Vec<String> = application(look, volume)?.into_iter().filter(|name| !put_back(name)).collect();
+        if !left.is_empty() {
+            words.push(format!("NOT one instant with the rest of the application: {} stays as it is now", names(&left)));
+        }
+        words.push(format!("not brought back: what was written in the last {ago}. It stays in the volumes of now, which are set aside in their turn: the same command puts those back"));
+        if !half.is_empty() {
+            words.push(format!("only half restored, and given up: {}. What there is of it is only what its backup has", names(&half)));
+        }
+        words.push("what is declared stays as it is now: images, calls, secrets. A password that a database keeps in its data comes back as it was then".into());
+        words.extend(stopped(&workloads));
+        words.push(kept_for(times));
+        Ok(Ok(Restore { index: self.index(), applied: false, run: None, volumes, workloads, words }))
     }
 
     /// What a restore would do now.
@@ -203,10 +315,10 @@ impl Sight<'_> {
             let bytes = u64::try_from(v.int("size")).unwrap_or(0);
             need = need.saturating_add(bytes);
             let words = format!("{} as of {}, from the run {}, in a new volume of {}", size(good(run).get(name).copied().unwrap_or(0)), time(run.int("instant")), run.name, size(bytes));
-            volumes.push(Restored { name: v.name.clone(), id: api::Id(v.id), rev: rev(v.rev), run: run.name.clone(), instant: run.int("instant"), made: false, words });
+            volumes.push(Restored { name: v.name.clone(), id: api::Id(v.id), rev: rev(v.rev), run: run.name.clone(), instant: run.int("instant"), copy: None, made: false, words });
         }
         let workloads = self.stops(&volumes.iter().map(|v| v.id.0).collect::<Vec<_>>())?;
-        let plan = Plan { all: &all, wanted: &wanted, one: one.then(|| of[0].1), of: &of, workloads: &workloads, need };
+        let plan = Plan { volume: &volume.name, all: &all, wanted: &wanted, one: one.then(|| of[0].1), of: &of, workloads: &workloads, need };
         let words = self.beforehand(&plan);
         let run = plan.one.map(|r| r.name.clone());
         Ok(Ok(Restore { index: self.index(), applied: false, run, volumes, workloads, words }))
@@ -237,16 +349,10 @@ impl Sight<'_> {
             out.push(format!("not brought back: {}, which the run has too, and which is deleted or of no application with these now", names(&besides)));
         }
         out.push("what is declared stays as it is now: images, calls, secrets, sizes. A password that a database keeps in its data comes back as it was then".into());
-        let of = |is: fn(HeldBy) -> bool| p.workloads.iter().filter(|w| is(w.held)).map(|w| w.name.clone()).collect::<Vec<_>>();
-        let (stops, stay) = (of(|h| h != HeldBy::Other), of(|h| h == HeldBy::Other));
-        if !stops.is_empty() {
-            out.push(format!("stopped until every volume is made: {}", names(&stops)));
-        }
-        if !stay.is_empty() {
-            out.push(format!("held already, and held after it too: {}", names(&stay)));
-        }
+        out.extend(stopped(p.workloads));
         out.push(format!("room for {} is needed beside the volumes of now", size(p.need)));
-        out.push(format!("the volumes of now are kept for {}; once every new one is made and {} have gone by, they go sooner if their node needs the room", length(times.aside), length(times.way_back)));
+        out.push(format!("the way back: nextgen volume restore {} --undo puts the volumes of now in their places again", p.volume));
+        out.push(kept_for(times));
         out
     }
 

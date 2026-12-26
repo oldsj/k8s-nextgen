@@ -69,8 +69,12 @@ impl Controller for Backups {
             }
             let mut fields = json!({"volume": o.name, "newest_ms": now.running, "newest_no": no});
             // What it was made from is its newest backup, so that a target that lost everything since is not
-            // begun anew in silence.
-            let from = Some(o.text("from_backup")).filter(|from| !from.is_empty()).and_then(|from| v.named("backup_run", from));
+            // begun anew in silence. One that became of a copy goes on with the backups of its name.
+            let from = match (o.text("from_backup"), o.text("from_copy")) {
+                ("", "") => None,
+                ("", _) => v.newest_of(&o.name, no),
+                (from, _) => v.named("backup_run", from),
+            };
             if let Some((run, m)) = from.as_ref().filter(|run| run.int("target_no") == no).and_then(|run| Some((run, of_name(run, &o.name)?))) {
                 more(&mut fields, json!({"newest": run.name, "newest_at": run.value("instant"), "newest_bytes": m["bytes"]}));
             }

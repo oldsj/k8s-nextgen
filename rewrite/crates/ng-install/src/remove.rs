@@ -49,8 +49,8 @@ pub fn remove(ask: &Remove, say: &mut dyn FnMut(Said)) -> Result<(), Stopped> {
         if let Volumes::Here { group, .. } = &kept {
             group::off(group)?;
         }
-        group::detach()?;
-        Ok(format!("no mount, no device{}", delete_whole(RUN)?))
+        let left = group::detach()?;
+        Ok(format!("no mount, no device{left}{}", delete_whole(RUN)?))
     })?;
     step(say, "the units and the programs", || {
         for unit in [AGENT, DRAIN, SERVER] {
@@ -285,7 +285,7 @@ fn volumes(kept: &Volumes) -> Result<String, String> {
     let mut said = "gone".to_owned();
     if group::is_clearing() {
         said += &group::clear()?;
-        group::detach()?;
+        said += &group::detach()?;
     }
     if let Some(group) = machine::group() {
         group::forget(&group)?;

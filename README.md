@@ -6,7 +6,7 @@ A cluster orchestrator built around a transactional, typed, versioned state stor
 
 ## What is here
 
-- [rewrite/](rewrite/) is the platform, in Rust. Today it runs on one machine, amd64 or arm64: sandboxed workloads, volumes, secrets, and routes behind a sign-in. [rewrite/PLAN.md](rewrite/PLAN.md) says what is built, what is not, and which of its budgets it misses.
+- [rewrite/](rewrite/) is the platform, in Rust. Today it runs on one machine, amd64 or arm64: sandboxed workloads, volumes, secrets, and routes behind a sign-in. [rewrite/PLAN.md](rewrite/PLAN.md) says what is built, what is not, and which of its budgets it misses. The work is paused; [rewrite/STATUS.md](rewrite/STATUS.md) says where it stands.
 - [docs/design.md](docs/design.md) is the design, [docs/adr/](docs/adr/) holds the decisions behind it, and [CONTEXT.md](CONTEXT.md) the terms.
 - [experiments/](experiments/) holds the trials that the design rests on, among them an earlier build in Go, which is frozen.
 

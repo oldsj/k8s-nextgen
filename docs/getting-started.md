@@ -9,7 +9,7 @@ Each command is typed as it stands, in one folder: the one that holds the bundle
 - A machine or a virtual machine of its own, amd64 or arm64, with Ubuntu 24.04, 2 CPUs, 2 GiB of memory and 20 GiB of free disk. A container will not do.
 - A user who may use `sudo`.
 - The ports 443, 80 and 7643 free on it, and a way out to the internet, for packages and images.
-- The bundle for its processor, `nextgen-amd64.tar.gz` or `nextgen-arm64.tar.gz`.
+- The bundle for its processor, `nextgen-amd64.tar.gz` or `nextgen-arm64.tar.gz`. There is none to download yet: the README at the top of the repository has the commands that build one.
 
 These packages:
 
@@ -131,7 +131,7 @@ curl -K page.curl https://page.home.internal/
 <p><strong id="code">...</strong></p>
 ```
 
-It is not your page. It is the gateway's, and it shows this browser a code of eight letters and digits. Whoever has a token admits the browser by that code, and it is then signed in as them. Put the code you see for `CODE`, within five minutes:
+It is not your page. It is the gateway's, and it shows this browser a code of eight letters and digits. Whoever has a token of their own on the root tenant, as you do, admits the browser by that code, and it is then signed in as them. Put the code you see for `CODE`, within five minutes:
 
 <!-- run: put CODE -->
 ```sh
@@ -234,7 +234,9 @@ Open `https://page.home.internal/`. The browser shows its own code, and you admi
 
 ## 7. A second person
 
-This gives Sam a token of their own. A `reader` sees everything in the tenant, may sign in to its pages, and changes nothing. An `admin` may change things too.
+This gives Sam a token of their own. A `reader` sees everything in the tenant but its secrets, and changes nothing. An `admin` may change things too.
+
+**Sam cannot sign a browser in with this token.** Only a token on the root tenant admits one, so for that Sam needs `--tenant root` in place of `--tenant root/home`. A `reader` there sees every tenant of the cluster, so give it only to somebody who may.
 
 ```sh
 sudo nextgen token add --person sam --role reader --tenant root/home --out sam.credential

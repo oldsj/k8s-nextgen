@@ -74,7 +74,8 @@ ALLOWED = {
     "ng-storecheck": {"ng-model", "ng-storeapi"},
     "ng-kinds":      {"ng-model"},
     "ng-authz":      {"ng-model", "ng-storeapi", "ng-kinds"},
-    "ng-admission":  {"ng-model", "ng-storeapi", "ng-kinds", "ng-authz"},
+    # The sets that are backed up together are worked out by one function, for a run and for a plan.
+    "ng-admission":  {"ng-model", "ng-storeapi", "ng-kinds", "ng-authz", "ng-decide"},
     # ng-api calls the crate that owns an area, and hands on its ng-apitypes values.
     "ng-api":        {"ng-model", "ng-kinds", "ng-authz", "ng-admission", "ng-apitypes",
                       "ng-session", "ng-secrets", "ng-outside", "ng-view"},

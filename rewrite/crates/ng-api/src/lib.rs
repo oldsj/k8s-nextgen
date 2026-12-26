@@ -18,7 +18,7 @@ use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodFilter, get, on, post};
 use ng_admission::Admission;
-use ng_apitypes::{Applied, NodeAdd, NodeAdded, NodeRemove, SignInAdmit, SignInEnd, path};
+use ng_apitypes::{Applied, BackupNow, NodeAdd, NodeAdded, NodeRemove, SignInAdmit, SignInEnd, path};
 use ng_authz::{Answer, Read, Reads, Reply, come_again, refusal};
 use ng_outside::Trust;
 use ng_secrets::Secrets;
@@ -293,6 +293,18 @@ view_route!(explain);
 view_route!(problems);
 view_route!(what_if);
 view_route!(view);
+view_route!(backups);
+
+async fn backup_now(State(api): State<Api>, h: HeaderMap, body: Body) -> Response {
+    let (t, body) = match token_and_body(&api, &h, body).await {
+        Ok(both) => both,
+        Err(r) => return r,
+    };
+    match serde_json::from_slice::<BackupNow>(&body) {
+        Ok(ask) => send(api.views.backup_now(&api.reads, &t, ask).await),
+        Err(e) => send(refusal(400, "A0400", &format!("the body is a tenant, a volume and the identity of an ask: {e}"))),
+    }
+}
 
 /// One line of JSON, which says what follows, and then an execution's output as it wrote it.
 async fn logs(State(api): State<Api>, h: HeaderMap, Query(q): Q) -> Response {
@@ -345,23 +357,10 @@ async fn cluster_op(State(api): State<Api>, h: HeaderMap) -> Response {
     }
 }
 
-/// Whom a route answers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Whom {
-    /// Who has a token. What it may see is judged with the answer, when that is built.
-    Known,
-    /// An admin of the root with a root token, as for the cluster's own operations.
-    RootAdmin,
-}
-
 /// The routes whose types are in `ng-apitypes` and whose answers are not built. Each says so
-/// (P0525), and only to whom it will answer.
-pub const NOT_BUILT: [(Method, &str, Whom); 4] = [
-    (Method::POST, path::SECRET_ADOPT_PLAN, Whom::RootAdmin),
-    (Method::POST, path::SECRET_ADOPT_APPLY, Whom::RootAdmin),
-    (Method::POST, path::BACKUP_NOW, Whom::Known),
-    (Method::GET, path::BACKUPS, Whom::Known),
-];
+/// (P0525), and only to whom it will answer: an admin of the root with a root token, as for the
+/// cluster's own operations.
+pub const NOT_BUILT: [(Method, &str); 2] = [(Method::POST, path::SECRET_ADOPT_PLAN), (Method::POST, path::SECRET_ADOPT_APPLY)];
 
 /// Err: the reply for whoever is no admin of the root with a root token. One who is gets 501 from
 /// `ng-authz`, which has no answer of its own for an operation.
@@ -383,14 +382,12 @@ async fn controllers(State(api): State<Api>, h: HeaderMap) -> Response {
     }
 }
 
-async fn not_built(api: Api, h: HeaderMap, whom: Whom) -> Response {
+async fn not_built(State(api): State<Api>, h: HeaderMap) -> Response {
     let t = match token(&api, &h).await {
         Ok(t) => t,
         Err(r) => return r,
     };
-    if whom == Whom::RootAdmin
-        && let Err(r) = root_admin(&api, &t).await
-    {
+    if let Err(r) = root_admin(&api, &t).await {
         return r;
     }
     send(refusal(501, "P0525", "declared, not built: this release has the route and no answer for it"))
@@ -433,6 +430,8 @@ routes! {
     get path::WHAT_IF => what_if;
     get path::VIEW => view;
     get path::LOGS => logs;
+    post path::BACKUP_NOW => backup_now;
+    get path::BACKUPS => backups;
     get path::AUTHORITY => authority;
     post path::SIGN_IN_ADMIT => sign_in_admit;
     post path::SIGN_IN_END => sign_in_end;
@@ -447,9 +446,9 @@ routes! {
 /// Every route.
 pub fn router(api: Api) -> Router {
     let mut routes = Router::new();
-    for (method, path, whom) in NOT_BUILT {
+    for (method, path) in NOT_BUILT {
         let filter = if method == Method::GET { MethodFilter::GET } else { MethodFilter::POST };
-        routes = routes.route(path, on(filter, move |State(api): State<Api>, h: HeaderMap| not_built(api, h, whom)));
+        routes = routes.route(path, on(filter, not_built));
     }
     built(routes).with_state(api)
 }

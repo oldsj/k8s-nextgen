@@ -24,7 +24,7 @@ A Cargo workspace, edition 2024, `Cargo.lock` committed, the toolchain pinned in
 | `ng-storecheck` | The store's invariants as about ten checks generic over `Store`. `ng-member`'s tests call it against the real store. | `ng-model`, `ng-storeapi` |
 | `ng-kinds` | The type tree, the value tree, their walkers, the check of a kind object, the seed, and the encoding of a value to `Raw`. | `ng-model` |
 | `ng-authz` | Actors, tokens, grants, the read proof, and every read a request may make of a tenant. | `ng-model`, `ng-storeapi`, `ng-kinds` |
-| `ng-admission` | The admission turn: evaluate a changeset or a decision into a proposal, plan as the same with no commit, references, deletion, request IDs, the canonical diff. | `ng-model`, `ng-storeapi`, `ng-kinds`, `ng-authz` |
+| `ng-admission` | The admission turn: evaluate a changeset or a decision into a proposal, plan as the same with no commit, references, deletion, request IDs, the canonical diff. | `ng-model`, `ng-storeapi`, `ng-kinds`, `ng-authz`, and `ng-decide` for what a plan says of a set of volumes |
 | `ng-api` | The HTTP routes of the conformance cases. | `ng-model`, `ng-kinds`, `ng-authz`, `ng-admission` |
 | `ng-decide` | Controllers' functions. `#![no_std]`, no dependencies. | nothing |
 | `ng-server` | The binary `ngd`: opens a store, hands it to `ng-authz` and `ng-admission`, serves `ng-api`. Wiring only. | every crate above but `ng-storebin`, `ng-seglog` and `ng-sqlstate` |

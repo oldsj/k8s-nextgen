@@ -646,6 +646,11 @@ fn uses(kind: &str, def: &KindDef, values: &Values) -> Vec<Use> {
             let one = |secret| Use { at: "client_secret".into(), secret, field: given("client_secret_field"), held: None, to: To::Here };
             given("client_secret").into_iter().map(one).collect()
         }
+        // A node with a run is given both. The two are of one version, as they are of one login.
+        "backup_target" => {
+            let one = |secret: String| ["username", "password"].map(|field| Use { at: "credential".into(), secret: secret.clone(), field: Some(field.into()), held: None, to: To::Here });
+            given("credential").into_iter().flat_map(one).collect()
+        }
         _ => Vec::new(),
     }
 }

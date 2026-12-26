@@ -5,6 +5,7 @@
 use crate::Look;
 use ng_kinds::{ANY_KIND, Declaration, KindDef, OWN_SECRETS, Observation, PathStep, ReadField, Runs, ref_paths};
 use ng_model::{Change, Class, FieldId, Id, Index, Op, Row, State};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -87,6 +88,11 @@ impl Declared {
     /// What nodes say of runs of backups.
     pub fn observes_backups(&self) -> bool {
         self.of.observes.contains(&Observation::VolumeBackup)
+    }
+
+    /// That a person asks for a backup of a volume now.
+    pub fn observes_asks(&self) -> bool {
+        self.of.observes.contains(&Observation::VolumeAsked)
     }
 
     pub fn observes_nodes(&self) -> bool {
@@ -253,26 +259,26 @@ pub(crate) struct Back<'l, 'a> {
     look: &'l Look<'a>,
     controller: &'l str,
     /// The decisions about an object, which several paths go by.
-    about: BTreeMap<Id, Arc<Vec<Row>>>,
+    about: RefCell<BTreeMap<Id, Arc<Vec<Row>>>>,
 }
 
 impl<'l, 'a> Back<'l, 'a> {
     pub fn new(look: &'l Look<'a>, controller: &'l str) -> Back<'l, 'a> {
-        Back { look, controller, about: BTreeMap::new() }
+        Back { look, controller, about: RefCell::default() }
     }
 
-    fn about(&mut self, id: Id) -> Result<Arc<Vec<Row>>, String> {
-        if let Some(rows) = self.about.get(&id) {
+    fn about(&self, id: Id) -> Result<Arc<Vec<Row>>, String> {
+        if let Some(rows) = self.about.borrow().get(&id) {
             return Ok(Arc::clone(rows));
         }
         let rows = Arc::new(self.look.about(id)?);
-        self.about.insert(id, Arc::clone(&rows));
+        self.about.borrow_mut().insert(id, Arc::clone(&rows));
         Ok(rows)
     }
 
     /// The rows of the read's kind that lead to an object. The object itself is among them only where
     /// the path is all of the kind.
-    pub fn rows(&mut self, read: &Read, object: Id) -> Result<Vec<Row>, String> {
+    pub fn rows(&self, read: &Read, object: Id) -> Result<Vec<Row>, String> {
         let look = self.look;
         let Some((krow, _)) = look.kind(&read.kind)? else { return Ok(Vec::new()) };
         let mut at = BTreeSet::from([object]);

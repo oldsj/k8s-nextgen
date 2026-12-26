@@ -191,7 +191,9 @@ def one_field(ann, node):
     ann.run(f"secret destroy gem --version 1 --tenant {HOME}")
     check("a destroyed version says so", "destroyed at" in ann.run(f"secret show gem --tenant {HOME}"))
 
-    check("no backup is said", "backup none" in ann.run(f"volume list --tenant {HOME}"))
+    check("no backup is said", "no backup target" in ann.run(f"volume list --tenant {HOME}"))
+    ann.run(f"backup list --volume disk --tenant {HOME}")
+    check("nor is one made", "P0526" in ann.run(f"backup now disk --tenant {HOME}", want=2))
     ann.run(f"volume show disk --tenant {HOME}")
     ann.run(f"volume replace disk --tenant {HOME}", want=1)
     ann.run(f"volume replace disk --empty --tenant {HOME}", want=2)

@@ -3,8 +3,9 @@
 #
 #   gate      gate.sh, then ADR 0018 from outside against `ngd` as it ships (scripts/tls.sh), the
 #             command line against the same (scripts/cli.sh), the values of secrets
-#             (scripts/secrets.sh, killed at each step of a change), and what a person and another
-#             tenant read of it all (scripts/views.sh);
+#             (scripts/secrets.sh, killed at each step of a change), what a person and another
+#             tenant read of it all (scripts/views.sh), and what is ordered and recorded of backups,
+#             on a fake node (scripts/backups-control.sh);
 #   control   what wakes its controllers (scripts/node/control.py), what they decide and say
 #             (scripts/controllers.sh). In CI once a day, and not for each change;
 #   cases     the contract cases against a test build of it with the plain listener, in memory, on
@@ -76,6 +77,7 @@ part_gate() {
     build -p ng-api --example routes
     script scripts/secrets.sh "$RELEASE"
     script scripts/views.sh "$RELEASE"
+    script scripts/backups-control.sh "$RELEASE"
 }
 
 part_control() {

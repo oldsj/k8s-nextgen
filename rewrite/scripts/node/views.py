@@ -765,6 +765,8 @@ def learns(ngd, root, nodes, a, b):
                 twice(who, method, where, {"tenant": A, "name": name}, [A, name], body)
             for change in ({"set": {"beryl": base64_of("x")}}, {"unset": ["beryl"]}, {"destroy": 1}, {}):
                 twice(who, method, where, {}, [A, "garnet", "beryl"], secret(A, "garnet", **change))
+            ask = lambda t, volume: {"tenant": t, "volume": volume, "ask": str(uuid.uuid4())}
+            twice(who, method, where, {}, [A, "onyx-disk"], ask(A, "onyx-disk"))
             some = next(i for i in other.ids)
             twice(who, method, where, {}, [some], {"tenant": B, "request_id": str(uuid.uuid4()), "approval": some})
             twice(who, method, where, {}, [next(iter(away))], {"name": next(iter(away)), "request_id": str(uuid.uuid4())})
@@ -774,7 +776,7 @@ def learns(ngd, root, nodes, a, b):
                 # A plan and no write: the second of two writes finds the first one's object.
                 if where.endswith("plan") or who == "reader":
                     twice(who, method, where, {}, [name, content, "onyx-disk", "onyx-registry", "garnet", "beryl"], {"tenant": B, "request_id": str(uuid.uuid4()), "changeset": {"changes": [change]}})
-            its = secret(B, f"zephyr-{who}", set={"password": base64_of("x")}) if where.startswith("/v1/secret/") else {"tenant": B, "request_id": str(uuid.uuid4()), "changeset": {"changes": [page(f"zephyr-{who}")]}}
+            its = ask(B, "zephyr-disk") if where == "/v1/backup/now" else secret(B, f"zephyr-{who}", set={"password": base64_of("x")}) if where.startswith("/v1/secret/") else {"tenant": B, "request_id": str(uuid.uuid4()), "changeset": {"changes": [page(f"zephyr-{who}")]}}
             status, head, text = one(who, method, where, {}, its)
             # What it wrote is decided before two answers are compared again.
             rests()

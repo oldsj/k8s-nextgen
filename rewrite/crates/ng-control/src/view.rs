@@ -4,11 +4,12 @@
 
 use crate::paths::{Back, Declared, Read};
 use crate::room::Room;
-use crate::told::{Heard, Heardsay};
+use crate::told::{BackupAsk, Heard, Heardsay};
 use crate::{Answer, Controller, Look, NodeState, Now, Said, Seen, Times, Took, Undeclared, Until, Written, id_text};
 use ng_kinds::{ANY_KIND, Clock};
 use ng_model::{Id, Index, Row};
-use ng_nodeproto::v1::{Delivers, GatewayPhase, VolumePhase};
+use ng_nodeproto::v1::{BackupPhase, Delivers, GatewayPhase, VolumePhase};
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -16,13 +17,16 @@ use std::sync::Arc;
 pub struct View<'a> {
     look: &'a Look<'a>,
     object: Seen,
-    /// The objects its reads lead to, by the name of their kind ([`View::all`]).
-    rows: BTreeMap<String, Arc<[Seen]>>,
+    /// The objects its reads lead to, by the name of their kind ([`View::all`]). Each kind is read
+    /// when the controller asks for it first: most questions are answered from few of them, and one of
+    /// them may be every row of a kind.
+    rows: BTreeMap<&'a str, OnceCell<Arc<[Seen]>>>,
+    back: Back<'a, 'a>,
+    shared: &'a RefCell<Shared>,
     /// Every live node. None: it does not declare that it observes nodes.
     nodes: Option<Arc<[Seen]>>,
-    /// What is said of each instance among the rows, None for one whose node is not heard. None at
-    /// all: it does not declare that it observes instances.
-    said: Option<BTreeMap<Id, Option<Said>>>,
+    /// What is said of each instance among the rows, None for one whose node is not heard.
+    said: OnceCell<BTreeMap<Id, Option<Said>>>,
     declared: &'a Declared,
     world: &'a World<'a>,
     seed: Id,
@@ -112,10 +116,41 @@ impl View<'_> {
     /// path leaves it out.
     pub fn all(&self, kind: &str) -> &[Seen] {
         if let Some(rows) = self.rows.get(kind) {
-            return rows;
+            return rows.get_or_init(|| self.read(self.load(kind)));
         }
         self.undeclared.note(|| format!("the kind {kind}"));
         &[]
+    }
+
+    /// The live row with a name, of a kind that the view reads, in the object's tenant. It is found
+    /// without the others of its kind, of which there may be thousands. A change of it asks the object
+    /// again only where a declared read leads from it there.
+    pub fn named(&self, kind: &str, name: &str) -> Option<Seen> {
+        if !self.rows.contains_key(kind) {
+            self.undeclared.note(|| format!("the kind {kind}"));
+        }
+        let row = self.read(self.look.row_in(self.object.tenant, kind, name))?;
+        self.read(self.shared.borrow().shown(self.look, &row, &self.reads_of(kind)).map(Some))
+    }
+
+    /// What is read of a kind. What is read of the object itself is in the object, and leads to no row.
+    fn reads_of(&self, kind: &str) -> Vec<&Read> {
+        self.declared.reads.iter().filter(|r| r.kind == kind && !r.is_of_itself()).collect()
+    }
+
+    fn load(&self, kind: &str) -> Result<Arc<[Seen]>, String> {
+        let mut shared = self.shared.borrow_mut();
+        let reads = self.reads_of(kind);
+        if !reads.is_empty() && reads.iter().all(|r| r.is_of_all() || r.is_of_placed()) {
+            return shared.all(self.look, self.declared, kind);
+        }
+        let mut found: BTreeMap<Id, (Row, Vec<&Read>)> = BTreeMap::new();
+        for read in reads {
+            for r in self.back.rows(read, self.object.id)? {
+                found.entry(r.id).or_insert_with(|| (r, Vec::new())).1.push(read);
+            }
+        }
+        found.values().map(|(r, reads)| shared.shown(self.look, r, reads)).collect()
     }
 
     /// Those of them that are decisions about the object.
@@ -164,14 +199,15 @@ impl View<'_> {
 
     /// What an instance's node says of it. None: that node is not heard.
     pub fn said(&self, instance: Id) -> Option<&Said> {
-        match &self.said {
-            None => self.undeclared.note(|| "what nodes say of instances".into()),
-            Some(said) => match said.get(&instance) {
-                Some(said) => return said.as_ref(),
-                None => self.undeclared.note(|| format!("the instance {}, which its reads do not lead to", id_text(instance))),
-            },
+        if !self.declared.observes_instances() {
+            self.undeclared.note(|| "what nodes say of instances".into());
+            return None;
         }
-        None
+        let said = self.said.get_or_init(|| self.all("instance").iter().map(|i| (i.id, self.read(says(self.look, self.world, i)))).collect());
+        if !said.contains_key(&instance) {
+            self.undeclared.note(|| format!("the instance {}, which its reads do not lead to", id_text(instance)));
+        }
+        said.get(&instance)?.as_ref()
     }
 
     /// What a node says of a volume. None: that node is not heard.
@@ -185,6 +221,24 @@ impl View<'_> {
         let bytes = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
         let group = h.report.facts.as_ref().and_then(|f| f.group.as_ref()).map(|g| (bytes(g.used), bytes(g.free)));
         Some(VolumeNow { phase, group, first_aside: self.world.room.first_aside(node) })
+    }
+
+    /// What a node says of a run of backups. None: nothing, or that node is not heard.
+    pub fn backup_on(&self, run: Id, node: Id) -> Option<&BackupPhase> {
+        if !self.declared.observes_backups() {
+            self.undeclared.note(|| "what nodes say of runs of backups".into());
+        }
+        self.world.heard(node)?.report.backups.iter().find(|b| b.run == run).map(|b| &b.phase)
+    }
+
+    /// Who asks for a backup of the object now, the one that asked first before the others.
+    pub fn asks(&self) -> Vec<&BackupAsk> {
+        if !self.declared.observes_asks() {
+            self.undeclared.note(|| "the asks for a backup".into());
+        }
+        let mut out: Vec<&BackupAsk> = self.world.says.asks(self.world.now.running).filter(|a| a.volume == self.object.id).collect();
+        out.sort_by_key(|a| (a.since, a.id));
+        out
     }
 
     /// What its node says of the object, a gateway. None: that is not known, since the node is not
@@ -279,7 +333,7 @@ impl Shared {
         if let Some(rows) = self.rows.get(&key) {
             return Ok(Arc::clone(rows));
         }
-        let reads: Vec<&Read> = d.reads.iter().filter(|r| r.kind == kind).collect();
+        let reads: Vec<&Read> = d.reads.iter().filter(|r| r.kind == kind && !r.is_of_itself()).collect();
         let rows: Arc<[Seen]> = look.everywhere(kind)?.iter().map(|row| self.shown(look, row, &reads)).collect::<Result<_, _>>()?;
         self.rows.insert(key, Arc::clone(&rows));
         Ok(rows)
@@ -292,35 +346,14 @@ impl Shared {
 
 /// Asks one controller about one object. Err: why the invocation failed. It wrote nothing, and
 /// what it answered counts for nothing.
-pub(crate) fn invoke(look: &Look<'_>, c: &dyn Controller, d: &Declared, row: &Row, world: &World<'_>, shared: &mut Shared, seed: Id) -> Result<Answer, String> {
+pub(crate) fn invoke(look: &Look<'_>, c: &dyn Controller, d: &Declared, row: &Row, world: &World<'_>, shared: &RefCell<Shared>, seed: Id) -> Result<Answer, String> {
     let (krow, _) = look.kind_of(row)?;
     let its_own: Vec<&Read> = d.reads.iter().filter(|r| (r.is_of_itself() || r.is_of_all()) && (r.kind == krow.name || r.kind == ANY_KIND)).collect();
-    let object = shared.shown(look, row, &its_own)?;
-    let mut rows = BTreeMap::new();
-    let mut said = d.observes_instances().then(BTreeMap::new);
-    let mut back = Back::new(look, &d.of.name);
-    for kind in d.reads.iter().map(|r| r.kind.as_str()).filter(|k| *k != ANY_KIND).collect::<BTreeSet<_>>() {
-        let reads: Vec<&Read> = d.reads.iter().filter(|r| r.kind == kind).collect();
-        if reads.iter().all(|r| r.is_of_all() || r.is_of_placed()) {
-            rows.insert(kind.to_owned(), shared.all(look, d, kind)?);
-            continue;
-        }
-        let mut found: BTreeMap<Id, (Row, Vec<&Read>)> = BTreeMap::new();
-        for read in reads {
-            for r in back.rows(read, row.id)? {
-                found.entry(r.id).or_insert_with(|| (r, Vec::new())).1.push(read);
-            }
-        }
-        if let (Some(said), "instance") = (&mut said, kind) {
-            for (id, (r, _)) in &found {
-                said.insert(*id, says(look, world, r)?);
-            }
-        }
-        rows.insert(kind.to_owned(), found.values().map(|(r, reads)| shared.shown(look, r, reads)).collect::<Result<_, _>>()?);
-    }
-    let nodes = d.observes_nodes().then(|| shared.all(look, d, "node")).transpose()?;
-    let undeclared = Arc::clone(&shared.undeclared);
-    let view = View { look, object, rows, nodes, said, declared: d, world, seed, undeclared };
+    let object = shared.borrow().shown(look, row, &its_own)?;
+    let rows = d.reads.iter().map(|r| r.kind.as_str()).filter(|k| *k != ANY_KIND).map(|kind| (kind, OnceCell::new())).collect();
+    let nodes = d.observes_nodes().then(|| shared.borrow_mut().all(look, d, "node")).transpose()?;
+    let undeclared = Arc::clone(&shared.borrow().undeclared);
+    let view = View { look, object, rows, back: Back::new(look, &d.of.name), shared, nodes, said: OnceCell::new(), declared: d, world, seed, undeclared };
     // A fault in one controller's code costs the object it was asked about, and no other's.
     let answer = catch_unwind(AssertUnwindSafe(|| c.decide(&view, world.now)));
     let read = view.undeclared.take();
@@ -333,7 +366,7 @@ pub(crate) fn invoke(look: &Look<'_>, c: &dyn Controller, d: &Declared, row: &Ro
 }
 
 /// What the node of an instance says of it.
-fn says(look: &Look<'_>, world: &World<'_>, instance: &Row) -> Result<Option<Said>, String> {
+fn says(look: &Look<'_>, world: &World<'_>, instance: &Seen) -> Result<Option<Said>, String> {
     let Some(node) = look.node_of(instance.id)? else { return Ok(None) };
     let Some(h) = world.heard(node) else { return Ok(None) };
     let executions = h.executions(instance.id, world.now.running);

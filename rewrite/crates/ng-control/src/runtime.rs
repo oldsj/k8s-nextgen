@@ -19,7 +19,7 @@ use crate::paths::{Changed, Declared, lead, node_of, walk};
 use crate::room::{self, Moved, Room};
 use crate::steps::Steps;
 use crate::store::{Decided, Stored};
-use crate::told::{Heardsay, News, Told};
+use crate::told::{BackupAsk, Heardsay, News, NotHeld, Told};
 use crate::turns::{Ask, Turns};
 use crate::view::{Shared, World, invoke};
 use crate::waits::{Waits, Why, millis};
@@ -32,6 +32,7 @@ use ng_model::{Change, Gen, Id, Index, State};
 use ng_nodeproto::v1::{End, ExecId, Report, SessionNo};
 use ng_storeapi::Store;
 use serde_json::Value as Json;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
 use std::io::Read;
@@ -366,6 +367,15 @@ impl Control {
 
     // ---- What a person asks. ----
 
+    /// Holds a person's ask for a backup of a volume, for a while after it came last. `person` is whose
+    /// it is, and `by` how a record names them.
+    pub fn ask_backup(&self, id: Id, (tenant, volume): (Id, Id), (person, by): (Id, String)) -> Result<(), NotHeld> {
+        let now = self.now().running;
+        self.told().asked(BackupAsk { id, volume, tenant, person, by, since: now, came: now })?;
+        self.0.wake.notify_one();
+        Ok(())
+    }
+
     /// Every controller the store declares, in the order they are asked.
     pub async fn standing(&self) -> Result<Standings, String> {
         let (generation, index, declared) = self.read(|look| Ok((look.generation, look.point, look.declarations()?))).await?;
@@ -558,7 +568,7 @@ struct Run {
     /// The controllers' declarations, in their order.
     declared: Vec<Arc<Declared>>,
     room: Room,
-    shared: Shared,
+    shared: RefCell<Shared>,
     todo: Turns,
     waits: Waits,
     steps: Steps,
@@ -589,7 +599,7 @@ impl Run {
             was: Vec::new(),
             declared: Vec::new(),
             room: Room::default(),
-            shared: Shared::default(),
+            shared: RefCell::default(),
             todo: Turns::default(),
             waits: Waits::default(),
             steps: Steps::default(),
@@ -674,8 +684,8 @@ impl Run {
     /// Whether anything is still to be followed or asked, with all that a step that failed left.
     fn behind(&self) -> bool {
         // What was applied has ended its waits by now, and nothing else follows it.
-        let News { instances, volumes, nodes, gateways, signed_out, backups, steps, applied: _ } = &self.news;
-        let news = !(instances.is_empty() && volumes.is_empty() && nodes.is_empty() && gateways.is_empty() && signed_out.is_empty() && backups.is_empty() && steps.is_empty());
+        let News { instances, volumes, nodes, gateways, signed_out, backups, asked, steps, applied: _ } = &self.news;
+        let news = !(instances.is_empty() && volumes.is_empty() && nodes.is_empty() && gateways.is_empty() && signed_out.is_empty() && backups.is_empty() && asked.is_empty() && steps.is_empty());
         let rows = !(self.parted.is_empty() && self.was.is_empty() && self.changed.is_empty());
         self.unread || self.after.is_none() || news || rows || !self.todo.is_empty()
     }
@@ -831,7 +841,7 @@ impl Run {
             declared.push(d);
         }
         let room = Room::read(look)?;
-        (self.declared, self.room, self.shared) = (declared, room, Shared::default());
+        (self.declared, self.room, self.shared) = (declared, room, RefCell::default());
         let mut asks = self.everyone(look)?;
         asks.extend(self.recall(look)?);
         (self.parted, self.was) = (Vec::new(), Vec::new());
@@ -900,20 +910,20 @@ impl Run {
         if rows.iter().any(|c| c.kind.as_deref() == Some(CONTROLLER)) {
             return Ok(false);
         }
-        let mut asks = BTreeSet::new();
+        let (mut asks, mut all) = (BTreeSet::new(), BTreeSet::new());
         let mut moved = Vec::new();
         for c in &rows {
             if let Some(kind) = &c.kind {
                 moved.extend(Moved::of(look, &c.row, kind)?);
             }
             // A path that follows what the row referred to before is walked once that is read.
-            self.led(look, c, |read| !read.is_of_targets(), &BTreeSet::new(), &mut asks)?;
+            self.led(look, c, |read| !read.is_of_targets(), &BTreeSet::new(), (&mut asks, &mut all))?;
         }
         let mut nodes = BTreeSet::new();
         for c in rows.iter().filter(|c| self.is_of_node(c)) {
             nodes.extend(node_of(look, &c.row)?);
         }
-        self.shared.changed(&rows.iter().filter_map(|c| c.kind.as_deref()).collect());
+        self.shared.get_mut().changed(&rows.iter().filter_map(|c| c.kind.as_deref()).collect());
         let ids: BTreeSet<Id> = rows.iter().map(|c| c.row.id).collect();
         let mut over = self.waits.on_room(&self.room.apply(moved));
         over.extend(ids.iter().flat_map(|id| self.waits.on_row(*id)));
@@ -938,23 +948,29 @@ impl Run {
 
     /// Follows the paths that lead to what a changed row refers to, or did.
     fn before(&mut self, look: &Look<'_>) -> Result<(), String> {
-        let mut asks = BTreeSet::new();
+        let (mut asks, mut all) = (BTreeSet::new(), BTreeSet::new());
         for (c, was) in &self.was {
-            self.led(look, c, crate::paths::Read::is_of_targets, was, &mut asks)?;
+            self.led(look, c, crate::paths::Read::is_of_targets, was, (&mut asks, &mut all))?;
         }
         self.was.clear();
         self.asks(asks);
         Ok(())
     }
 
-    /// The questions a changed row leads to, by the reads that are of this sort.
-    fn led(&self, look: &Look<'_>, c: &Changed, of: impl Fn(&crate::paths::Read) -> bool, was: &BTreeSet<Id>, asks: &mut BTreeSet<(Id, Ask)>) -> Result<(), String> {
+    /// The questions a changed row leads to, by the reads that are of this sort. `all`: the controllers
+    /// that are asked about everything by now. Many rows may lead there at once, and it is read once.
+    fn led(&self, look: &Look<'_>, c: &Changed, of: impl Fn(&crate::paths::Read) -> bool, was: &BTreeSet<Id>, (asks, all): (&mut BTreeSet<(Id, Ask)>, &mut BTreeSet<usize>)) -> Result<(), String> {
         for (controller, d) in self.declared.iter().enumerate() {
             for read in d.reads.iter().filter(|r| r.is_of(c.kind.as_deref(), c.row.class) && of(r)) {
                 let own = || read.is_of_own_secrets() && c.row.tenant == look.root && own_secret(&c.row.name) == Some(d.of.name.as_str());
                 if (read.is_of_all() || own()) && read.sees(c) {
+                    if !all.insert(controller) {
+                        continue;
+                    }
                     for kind in &d.of.acts_on {
-                        self.ask(look, controller, look.everywhere(kind)?.iter().map(|row| row.id), asks)?;
+                        for row in look.everywhere(kind)? {
+                            asks.insert((look.lane(row.tenant)?, Ask { object: row.id, controller }));
+                        }
                     }
                 } else {
                     self.ask(look, controller, lead(look, read, c, was)?, asks)?;
@@ -1015,6 +1031,9 @@ impl Run {
             if d.observes_signed_out() {
                 self.ask(look, controller, self.news.signed_out.iter().copied(), &mut asks)?;
             }
+            if d.observes_asks() {
+                self.ask(look, controller, self.news.asked.iter().copied(), &mut asks)?;
+            }
             let steps = self.news.steps.iter().filter(|(_, system)| d.period(system).is_some());
             self.ask(look, controller, steps.map(|(object, _)| *object), &mut asks)?;
         }
@@ -1069,7 +1088,7 @@ impl Run {
         let nothing = |why: &str| Ok(Answer::Nothing { why: why.into() });
         let row = look.get(ask.object).and_then(|row| row.map(|row| Ok((look.lives(row.tenant)?, row))).transpose());
         let (tenant, answer) = match row {
-            Ok(Some((true, row))) => (row.tenant, self.control.fresh().and_then(|seed| invoke(look, c, &d, &row, &world, &mut self.shared, seed))),
+            Ok(Some((true, row))) => (row.tenant, self.control.fresh().and_then(|seed| invoke(look, c, &d, &row, &world, &self.shared, seed))),
             Ok(Some((false, row))) => (row.tenant, nothing("its tenant is deleted")),
             Ok(None) => (look.root, nothing("the object is gone")),
             Err(e) => (look.root, Err(e)),

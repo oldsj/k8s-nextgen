@@ -6,7 +6,7 @@ use crate::fail::Fail;
 use crate::show::field;
 use crate::view::explained;
 use crate::{Out, write};
-use ng_apitypes::{Change, Object, path};
+use ng_apitypes::{Backups, Change, Object, path};
 use ng_author::printable;
 use serde_json::json;
 
@@ -17,6 +17,10 @@ pub fn list(args: &Args, out: &mut Out) -> Result<u8, Fail> {
     let query = [("tenant", tenant.as_str()), ("kind", "volume")];
     let answer = api.get::<Vec<Object>>(args.command().route, &query)?;
     let units = api.units(&tenant, out)?;
+    let backups = api
+        .get::<Backups>(path::BACKUPS, &[("tenant", &tenant)])?
+        .value
+        .volumes;
     for v in &answer.value {
         let text = |name: &str| {
             let value = units.json(&v.kind, name, field(v, name));
@@ -24,12 +28,14 @@ pub fn list(args: &Args, out: &mut Out) -> Result<u8, Fail> {
                 .as_str()
                 .map_or_else(|| value.to_string(), str::to_owned)
         };
-        // Whatever it declares, this release backs up no volume.
+        // One that was made between the two answers is not in the second.
+        let backup = backups.iter().find(|b| b.id == v.id);
         out.line(printable(&format!(
-            "{}  {}  {}  backup none",
+            "{}  {}  {}  {}",
             v.name,
             text("class"),
-            text("size")
+            text("size"),
+            backup.map_or("", |b| &b.words)
         )));
     }
     if let Some(v) = answer.value.first() {

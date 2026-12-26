@@ -37,7 +37,7 @@ pub trait Area: Send + Sync {
 /// The areas of this crate. Each is a file here and a line in this list. The values of secrets are
 /// the one thing in them that the store does not hold.
 pub fn areas(values: Secrets) -> Vec<Box<dyn Area>> {
-    vec![Box::new(instances::Instances), Box::new(calls::Calls), Box::new(volumes::Volumes), Box::new(backups::Backups), Box::new(secrets::Values(values.clone())), Box::new(gateways::Gateways(values))]
+    vec![Box::new(instances::Instances), Box::new(calls::Calls), Box::new(volumes::Volumes), Box::new(backups::Backups(values.clone())), Box::new(secrets::Values(values.clone())), Box::new(gateways::Gateways(values))]
 }
 
 /// The store at one point, as every part of a node's set reads it: an object that several rest on

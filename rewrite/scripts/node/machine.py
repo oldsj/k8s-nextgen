@@ -15,7 +15,7 @@ GIB = 1 << 30
 def named(item):
     """What tells an item from the others of its kind: its identity, a call's two ends, or a
     secret and its version."""
-    return item if isinstance(item, str) else item.get("id") or json.dumps([item[k] for k in ("caller", "callee", "secret", "version") if k in item])
+    return item if isinstance(item, str) else item.get("id") or item.get("run") or json.dumps([item[k] for k in ("caller", "callee", "secret", "version") if k in item])
 
 
 # What each workload's process does, by the word its command begins with. One that is not here is
@@ -45,6 +45,9 @@ class Machine:
         self.disk, self.late, self.lacks = {}, False, {}
         # Why it cannot give a volume, by the volume, and those that it does not remove when asked.
         self.faults, self.stuck = {}, set()
+        # The runs of backups that it was ordered, each as it came. `copies` says what became of one, or
+        # None while it goes on; it is told for as long as the order is there.
+        self.orders, self.copies, self.copied = {}, lambda order: None, {}
         # Used and free of its volume group, by what its disk has, once that is another than its hello said.
         self.room, self.told_room = None, None
         self.delivers = how[how.index("delivers") + 1].split(",") if "delivers" in how else ["Calls", "Volumes"]
@@ -183,6 +186,9 @@ class Machine:
                 if i not in asks or asks[i]["generation"] != r["generation"]:
                     r["stops"] = min(r["stops"], time.monotonic() + self.does(r).get("stops", 0))
             self.volumes = {i: item for (kind, i), item in self.items.items() if kind == "Volume"}
+            orders = {i: item for (kind, i), item in self.items.items() if kind == "Backup"}
+            self.orders.update(orders)
+            self.copied = {i: self.copied.get(i) for i in orders}
             self.forget()
         elif "EndsStored" in m:
             for e in m["EndsStored"]:
@@ -206,9 +212,10 @@ class Machine:
 
     def keep(self):
         """Does what is asked of each volume that nothing here has."""
+        mounted = self.mounted()
         for i, v in self.volumes.items():
             was = self.disk.get(i)
-            if self.late or i in self.mounted() or i in self.faults:
+            if self.late or i in mounted or i in self.faults:
                 continue
             if v["want"] == "Here" and (was or not v["existing"]):
                 self.disk[i] = "Made"
@@ -218,11 +225,13 @@ class Machine:
                 del self.disk[i]
 
     def phases(self):
+        mounted = self.mounted()
+
         def phase(i):
             asked = self.volumes.get(i, {"want": "Here", "existing": False})
             if self.late:
                 return "NotReady"
-            if i in self.mounted():
+            if i in mounted:
                 return "Mounted"
             if i in self.faults:
                 return failed(self.faults[i])
@@ -261,6 +270,7 @@ class Machine:
         """What its processes came to since the last time."""
         now = time.monotonic()
         self.keep()
+        self.copied = {i: ended or self.copies(self.orders[i]) for i, ended in self.copied.items()}
         for i, r in list(self.runs.items()):
             does = self.does(r)
             if now >= r["stops"]:
@@ -282,7 +292,7 @@ class Machine:
     def said(self):
         """What a report says beside lengths of time: one is sent when it changes."""
         runs = [(r["id"], r["ready"], r["stops"], json.dumps(self.does(r))) for r in self.runs.values()]
-        return (self.version, runs, list(self.ended), [e["id"] for e in self.ends], self.phases(), list(self.lacks), self.facts, self.room and self.room(self.disk))
+        return (self.version, runs, list(self.ended), [e["id"] for e in self.ends], self.phases(), list(self.lacks), json.dumps(self.copied), self.facts, self.room and self.room(self.disk))
 
     def report(self):
         now = time.monotonic()
@@ -305,7 +315,8 @@ class Machine:
         facts, self.facts = self.facts, None
         if self.room and self.told_room != (room := self.room(self.disk)):
             self.told_room, facts = room, self.says(self.delivers, dict(zip(("used", "free"), room)))
-        report = {"Report": {"session": self.session, "seq": self.seq, "applied": self.version, "executions": executions, "volumes": volumes, "gateways": [], "signed_out": [], "backups": [], "facts": facts}}
+        backups = [{"run": i, "phase": ended or "Running"} for i, ended in self.copied.items()]
+        report = {"Report": {"session": self.session, "seq": self.seq, "applied": self.version, "executions": executions, "volumes": volumes, "gateways": [], "signed_out": [], "backups": backups, "facts": facts}}
         ends = [{"Ends": self.ends[:100]}] if self.ends else []
         # A session begins with a report. After that an end may be told before the report that has it.
         for message in [report, *ends] if self.seq == 1 else [*ends, report]:

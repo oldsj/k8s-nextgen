@@ -128,5 +128,6 @@ People's secrets are adopted by name. The sealed files are named by identity, so
 
 - **`secret adopt`,** and every way of taking values from an earlier store. The marks are written, and nothing reads them yet.
 - **Delivery by the workload's identity.**
-- **Backups and restores,** with the keys of their repositories and the hold of a restored control plane, external providers, and sealing the root key to a machine's hardware.
+- **The backup of the store, and restores,** with the hold of a restored control plane. The orders of volumes' backups carry each volume's key and the target's login already.
+- **External providers,** and sealing the root key to a machine's hardware.
 - **More than one member.** A version is sealed on the one there is.

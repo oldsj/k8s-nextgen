@@ -34,7 +34,7 @@ When a diagnosis opens and ends, and how often, follows [ADR 0028](0028-evidence
 - A kind that someone adds declares its own diagnoses along with its schema.
 - The kind revision holds them: a code, a title, typed facts, a message and help. Until tenant controllers exist, only the release's kinds declare them. Whether a process exited on start is decided by whether it was ever ready in that execution, as its node reports, not by how long it ran: a process that crashed 4 s after each ready was never reported as exiting on start.
 - **A code may be declared before the code that raises it is built,** with its facts, message and help, so a later slice changes no seed. A value a release declares and does not build is refused at plan by name, with P0525 or the kind's own code, so nothing half-built is applied. Where a declared message would not be true and the seed that holds it is closed, admission builds the words under the same code. Cost: a diagnosis's facts are fixed once a store holds one (P0514), so a declared code's facts can still be changed only while no store holds it.
-- **Two refusals and a warning about backups.** W0302 warns, at every put of a volume that is backed up to nothing, that its data is on one disk only. R0904 refuses a delete of the backup target while a volume of any tenant is backed up to it. R0309 refuses a `from_backup` on a volume that is already made; it comes with restores ([ADR 0006](0006-volume-classes.md)).
+- **Refusals and warnings about backups.** W0306 says that a set is larger than one run holds, and W0307 which volumes a new call or mount has backed up more often than before. W0305 warns, when a volume is made or its backup turned on, that nothing backs it up and its data is on one disk only. R0904 refuses a delete of the backup target while a volume of any tenant is backed up to it. R0309 refuses a `from_backup` on a volume that is already made; it comes with restores ([ADR 0006](0006-volume-classes.md)).
 - A diagnosis reports what was observed. It does not guess at causes the system cannot see.
 - A diagnosis holds no source position of its own. The view reads it from the revision of the object the diagnosis is about.
 - A changeset records an outcome, and apply waits for it by default.
@@ -78,7 +78,7 @@ When a diagnosis opens and ends, and how often, follows [ADR 0028](0028-evidence
 
 The codes of a workload are raised, but these:
 
-- **R0118,** the path between nodes, with `cut_off: replace-now` (M3), and the backup codes R0307, R0308, R0902 to R0904 and P0526 ([rewrite/PLAN.md](../../rewrite/PLAN.md), M2). R0309 and R0901 are not declared yet, and come with what raises them.
+- **R0118,** the path between nodes, with `cut_off: replace-now` (M3, [rewrite/PLAN.md](../../rewrite/PLAN.md)). R0309 and R0901 are not declared yet, and come with what raises them.
 - **Of the checks of routes, domains and gateways,** plan raises R0201 to R0204, R0206, R0208 to R0211, R0214 to R0216, R0404 to R0409, R0605, R0701 and R0702, and controllers raise R0212, R0213, R0401, R0402, R0410, R0601 to R0604 and R0703 to R0706. R0217 to R0220 and R0411 are declared, and nothing raises them yet ([ADR 0025](0025-sign-in-and-route-reach.md)).
 - **A test for each message.**
 - **Diagnoses of a tenant's own controllers.**

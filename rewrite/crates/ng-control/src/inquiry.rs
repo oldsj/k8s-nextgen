@@ -12,6 +12,7 @@ use crate::{Answer, LeftOut, Look, NodeState, Now, Suppose, Times};
 use ng_admission::{actor_name, ended};
 use ng_kinds::ANY_KIND;
 use ng_model::{Id, Index};
+use ng_nodeproto::bounded::Detail;
 use ng_nodeproto::v1::{ExecId, ExecState, VolumePhase};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -95,7 +96,7 @@ impl<'a> Inquiry<'a> {
             let says = match (self.control.of(object, &d.of.name), side) {
                 (None, _) => Says::NotBuilt,
                 (Some((_, _, Some(why))), Side::Now) => Says::Failed(why),
-                (Some((ask, controller, _)), _) => match invoke(self.look, controller, d, &row, &world, &mut self.shared.borrow_mut(), seed) {
+                (Some((ask, controller, _)), _) => match invoke(self.look, controller, d, &row, &world, &self.shared, seed) {
                     Ok(Answer::Write(w)) => match self.control.held(ask, d, self.now.running) {
                         Some((until, budget, refill_ms)) => Says::Held { until, budget, refill_ms, decision: w },
                         None => Says::Answer(Answer::Write(w)),
@@ -125,11 +126,13 @@ impl<'a> Inquiry<'a> {
 
     /// The last decision about an object of each controller, by its name.
     pub fn last(&self, object: Id) -> Result<BTreeMap<String, Last>, String> {
-        let mut entries: Vec<Index> = self.look.about(object)?.iter().map(|row| row.index).collect();
-        entries.sort_unstable();
-        entries.dedup();
+        // Only its writer changes a decision. An object may have thousands, of runs that are long over.
+        let mut newest: BTreeMap<Id, Index> = BTreeMap::new();
+        for row in self.look.about(object)? {
+            newest.entry(row.writer).and_modify(|at| *at = row.index.max(*at)).or_insert(row.index);
+        }
         let mut out = BTreeMap::new();
-        for index in entries {
+        for index in newest.into_values() {
             let Some(w) = self.look.written(index)? else { continue };
             if let (Some(d), Some(reason)) = (self.declared.iter().find(|d| actor_name(&d.of.name) == w.by), w.reason) {
                 out.insert(d.of.name.clone(), Last { index, at: w.wall, reason });
@@ -162,6 +165,17 @@ impl<'a> Inquiry<'a> {
     /// What a node says of a volume's data now. None: it says nothing of it, or is not heard.
     pub fn data(&self, node: Id, volume: Id) -> Result<Option<&VolumePhase>, String> {
         Ok(self.heard(node)?.and_then(|h| h.report.volumes.iter().find(|v| v.volume == volume)).map(|v| &v.phase))
+    }
+
+    /// What a node said beside why a volume was not backed up in a run. It is known since the control
+    /// plane started, and is for who reads the root.
+    pub fn beside(&self, node: Id, run: Id, volume: Id) -> Option<&Detail> {
+        self.says.beside(node, run, volume)
+    }
+
+    /// Whether an ask for a backup is held now.
+    pub fn holds_ask(&self, id: Id) -> bool {
+        self.says.asks(self.now.running).any(|a| a.id == id)
     }
 
     /// The items about an object that could not be put in a node's set, each with that node.

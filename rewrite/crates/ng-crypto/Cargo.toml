@@ -34,3 +34,7 @@ outward = ["dep:tokio", "dep:tokio-rustls", "dep:rustls-native-certs", "rustls/t
 
 [[example]]
 name = "tls-client"
+
+[[example]]
+name = "repository"
+required-features = ["server"]

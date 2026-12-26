@@ -55,7 +55,7 @@ Six things invoke a controller, and nothing else does:
 
 A due time takes one of four forms: a field of a decision; the running time of the entry that started a wait plus a declared duration; the running time of a record's last entry plus whole periods; or a time computed from a report, kept in memory with the report and computed again from the next one or at a start.
 
-It runs on one of two clocks. The control plane's own waits run on running time: a restart's backoff, a progress deadline, a decision held by its budget, a session's expiry, the next check of an outside system, the backoff after a failed outside call. Dates set by the outside world, such as a certificate's renewal, run on wall time. So does a duty that a stopped control plane must not hide, such as a volume's next backup.
+It runs on one of two clocks. The control plane's own waits run on running time: a restart's backoff, a progress deadline, a decision held by its budget, a session's expiry, the next check of an outside system, the backoff after a failed outside call. So does a volume's next backup, and how old its newest may be: a wall clock that is wrong or is set makes no run more and none fewer. Cost: the hours in which no control plane ran do not count, so R0307 opens that much later. Dates set by the outside world, such as a certificate's renewal, run on wall time.
 
 The runtime keeps the due times in an index in memory, rebuilt at start. Nothing a controller waits for is held only in memory, except a wait computed from a report. A restart never makes a due time on the running clock earlier, and may make it later in wall time, since the clock starts again at the last entry's running time.
 
@@ -150,6 +150,6 @@ A WASM module, a tenant's or the release's, registers the same declaration in a 
 
 ## Not built yet
 
-- **Controllers:** `instances`, `diagnoses`, `outcomes`, `secrets`, `certificates`, `records` and `sign-in` run on the runtime, and `sessions` inside a node's session. `backups` is declared and has no code.
+- **Controllers:** `instances`, `diagnoses`, `outcomes`, `secrets`, `certificates`, `records`, `sign-in` and `backups` run on the runtime, and `sessions` inside a node's session.
 - **Outside systems:** the store of the secrets' values, the cluster's own certificate authority, authorities outside (`acme`), DNS zones (`dns`) and the identity provider (`provider`) are asked.
-- **Asks,** extensions, and a what-if about a volume that its node reports missing.
+- **Extensions,** and a what-if about a volume that its node reports missing.

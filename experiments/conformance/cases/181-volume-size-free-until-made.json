@@ -1,8 +1,8 @@
 {
   "case": "volume-size-free-until-made",
-  "invariant": "While no node has made a volume its size may change, and the plan of its delete says nothing of data, since there is none.",
+  "invariant": "While a volume has no place on a node its size may change, and the plan of its delete says nothing of data, since there is none.",
   "tags": ["core", "adr"],
-  "follows": "ADR 0006: until a node has made a volume, its class and its size may change",
+  "follows": "ADR 0006: while a volume has no place on a node, its class and its size may change",
   "known_failure": "the first build refuses a change of size of every declared volume, R0305",
   "tenants": ["a"],
   "setup": [

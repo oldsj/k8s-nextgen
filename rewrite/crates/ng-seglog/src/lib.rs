@@ -81,6 +81,12 @@ pub const FLOOR_LEN: usize = 16 + 32;
 pub const HISTORY: &str = "history";
 /// History is capped by size, oldest removed first.
 pub const HISTORY_CAP: u64 = 1 << 30;
+/// The ending of a file in the log folder that keeps the bytes of a torn tail that was cut.
+pub const TORN: &str = ".torn";
+/// How many of those files are kept, and how many bytes in all. The newest stays whatever its size,
+/// which is at most a group's.
+pub const TORN_FILES: usize = 8;
+pub const TORN_CAP: u64 = 128 << 20;
 /// The file in the log folder that names its first and last segments.
 pub const HEAD: &str = "head";
 /// The first word of the head, naming its format.
@@ -1122,6 +1128,51 @@ pub fn prune_history(dir: &Path, cap: u64) -> io::Result<u64> {
     Ok(n)
 }
 
+/// Copies a torn tail, before it is cut, into a file of its own in the log folder, synced, and gives
+/// the file's name: its segment, its offset there and its checksum, so the same bytes are kept once.
+/// No read pass takes it for a part of the log, and nothing reads it but a person. One that is not
+/// written whole is removed.
+pub fn keep_torn(dir: &Path, t: &Torn) -> io::Result<String> {
+    let mut bytes = vec![0u8; t.bytes as usize];
+    File::open(&t.segment)?.read_exact_at(&mut bytes, t.offset)?;
+    let segment = t.segment.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = format!("{segment}-{:010}-{:08x}{TORN}", t.offset, crc32c::crc32c(&bytes));
+    let path = dir.join(&name);
+    let write = || {
+        let mut f = File::create(&path)?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+        sync_dir(dir)
+    };
+    write().inspect_err(|_| drop(fs::remove_file(&path)))?;
+    Ok(name)
+}
+
+/// Removes the oldest of the kept torn tails until the folder holds at most [`TORN_FILES`] and
+/// [`TORN_CAP`] bytes of them. `newest` stays.
+pub fn prune_torn(dir: &Path, newest: &str) -> io::Result<()> {
+    let mut kept = Vec::new();
+    for e in fs::read_dir(dir)? {
+        let e = e?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.ends_with(TORN) && name != newest {
+            kept.push((name, e.metadata()?.len()));
+        }
+    }
+    // By segment and offset, which is the order they were cut in.
+    kept.sort();
+    let mut total = kept.iter().map(|(_, n)| n).sum::<u64>() + fs::metadata(dir.join(newest))?.len();
+    let mut n = kept.len() + 1;
+    for (name, bytes) in kept {
+        if n <= TORN_FILES && total <= TORN_CAP {
+            break;
+        }
+        fs::remove_file(dir.join(name))?;
+        (n, total) = (n - 1, total - bytes);
+    }
+    Ok(())
+}
+
 /// Cuts a torn tail the read pass found, and syncs.
 pub fn cut_torn(t: &Torn) -> io::Result<()> {
     let f = OpenOptions::new().write(true).open(&t.segment)?;
@@ -1418,6 +1469,30 @@ mod tests {
         for n in ["torn", "damage", "garbage"] {
             let _ = fs::remove_dir_all(tmpdir(n));
         }
+    }
+
+    /// What is cut is kept, once, in a file that is no part of the log, and the newest few stay.
+    #[test]
+    fn a_torn_tail_is_kept_beside_the_log() {
+        let d = tmpdir("kept");
+        let mut t = T::new(&d, [9u8; 16]);
+        t.entries(2);
+        for n in 0..=TORN_FILES as u8 {
+            OpenOptions::new().append(true).open(t.path(1)).unwrap().write_all(&[n; 100]).unwrap();
+            let torn = read(&d).unwrap().unwrap().torn.unwrap();
+            let name = keep_torn(&d, &torn).unwrap();
+            // Again, as when the start before stopped ahead of the cut.
+            assert_eq!(keep_torn(&d, &torn).unwrap(), name);
+            prune_torn(&d, &name).unwrap();
+            cut_torn(&torn).unwrap();
+            assert_eq!(fs::read(d.join(&name)).unwrap(), [n; 100]);
+        }
+        assert_eq!(remove_leftovers(&d).unwrap(), 0);
+        let kept = fs::read_dir(&d).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(TORN)).count();
+        assert_eq!(kept, TORN_FILES);
+        let l = read(&d).unwrap().unwrap();
+        assert_eq!((l.slots.len(), l.torn), (2, None));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

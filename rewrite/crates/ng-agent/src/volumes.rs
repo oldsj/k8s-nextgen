@@ -205,8 +205,9 @@ impl Volumes {
 
     /// Asks for the volumes of an instance that is to start. The answer comes once each is here and
     /// was looked at after this, or once one of them cannot be had. It waits for one that is being
-    /// made, whose group is not here yet, or that an instance has which is not over. What the
-    /// instance itself has now is no matter: that ends before the start.
+    /// made, that the store does not know yet to be made, whose group is not here yet, or that an
+    /// instance has which is not over. What the instance itself has now is no matter: that ends
+    /// before the start.
     pub fn ask(&self, w: &Instance, waker: &Waker) -> Receiver<Result<(), Fault>> {
         let (answer, receiver) = channel();
         let ask = Ask { volumes: of(w), answer, waker: waker.clone() };
@@ -411,7 +412,10 @@ impl Volumes {
         let judge = |instance: Id, ask: &Ask| -> Option<Result<(), Fault>> {
             let mut all_here = true;
             for id in &ask.volumes {
-                let may = asked.get(id).is_none_or(|v| v.want == Want::Here) && holds.values().all(|h| h.left || h.instance == instance || !h.has(*id));
+                // One that the store does not know to be made is given to nobody yet: were it lost
+                // after a first write, the node would be asked for an empty one, and nobody would
+                // hear of the loss. The store writes that by itself once this node reports it made.
+                let may = asked.get(id).is_none_or(|v| v.want == Want::Here && v.existing) && holds.values().all(|h| h.left || h.instance == instance || !h.has(*id));
                 match phases.get(id).cloned().or_else(|| stands(*id)) {
                     Some(VolumePhase::Failed(fault)) => return Some(Err(fault)),
                     Some(VolumePhase::Made | VolumePhase::Mounted) if may => {}

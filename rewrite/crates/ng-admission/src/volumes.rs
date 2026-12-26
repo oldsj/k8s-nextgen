@@ -3,6 +3,7 @@
 //! that says where the volume is, as its controller wrote it from what the node said.
 
 use crate::eval::{Action, Ctx, Item, Values, listed};
+use ng_authz::Sight;
 use ng_kinds::{Effect, KindDef, Value, codes, display};
 use ng_model::{FieldId, Id, Page, Row, State};
 
@@ -26,8 +27,6 @@ const KEPT: &str = "7 days";
 /// Where a volume is, by the row its controller wrote.
 struct Place {
     node: String,
-    /// The node has said that the data is there.
-    existing: bool,
     state: String,
     replacement: i64,
 }
@@ -50,15 +49,25 @@ fn about(cx: &Ctx<'_, '_>, object: Id, kind: Id) -> Result<Vec<Row>, String> {
     }
 }
 
+/// Whether a node's volume group has under a tenth free (`ng_decide::volumes::scarce`), as the node
+/// said last. None: it has said nothing of one.
+fn scarce(cx: &Ctx<'_, '_>, node: &str) -> Result<Option<bool>, String> {
+    let Some(facts) = cx.c.kind_row(cx.c.root, "node_facts")? else { return Ok(None) };
+    let Some(row) = cx.c.find(cx.c.root, facts.id, node)? else { return Ok(None) };
+    let def = cx.c.def(&facts)?;
+    let group = def.field("group").map(|f| display(&f.ty, &def.read(f, row.fields.get(&f.id)))).unwrap_or_default();
+    Ok(group["used"].as_i64().zip(group["free"].as_i64()).map(|(used, free)| free < used.saturating_add(free) / 10))
+}
+
 fn int(values: &Values, id: Option<FieldId>) -> i64 {
     if let Some((Value::Int(n), _)) = id.and_then(|id| values.get(&id)) { *n } else { 0 }
 }
 
-pub(crate) fn judge(cx: &mut Ctx<'_, '_>, items: &[Item]) -> Result<(), String> {
+pub(crate) fn judge(cx: &mut Ctx<'_, '_>, items: &[Item], sight: &Sight) -> Result<(), String> {
     let kind = |name: &str| cx.c.kind_row(cx.c.root, name);
     let (Some(volume), Some(places), Some(workload), Some(instance)) = (kind("volume")?, kind("volume_node")?, kind("workload")?, kind("instance")?) else { return Ok(()) };
     let def = cx.c.def(&places)?;
-    let place = |row: &Row| Place { node: text(&def, row, "node"), existing: text(&def, row, "contents") == "existing", state: text(&def, row, "state"), replacement: text(&def, row, "replacement").parse().unwrap_or(0) };
+    let place = |row: &Row| Place { node: text(&def, row, "node"), state: text(&def, row, "state"), replacement: text(&def, row, "replacement").parse().unwrap_or(0) };
     // Read once for a changeset, and only for one that makes a volume.
     let mut all: Option<Vec<(String, String)>> = None;
     for it in items.iter().filter(|it| it.krow.id == volume.id) {
@@ -67,8 +76,15 @@ pub(crate) fn judge(cx: &mut Ctx<'_, '_>, items: &[Item]) -> Result<(), String> 
             if let Action::Delete { cur } = &it.action
                 && let Some(at) = about(cx, cur.id, places.id)?.first().map(place)
             {
+                // What a node has free is told to who reads the root alone (ADR 0022).
+                let now = if sight.sees(cx.c, cx.c.root)? { scarce(cx, &at.node)? } else { None };
+                let now = match now {
+                    Some(true) => ". It has under a tenth free now, so this one goes as soon as its turn comes",
+                    Some(false) => ". It has more than that free now",
+                    None => "",
+                };
                 let msg = format!(
-                    "node {} sets aside what it holds, and removes it {KEPT} later, or sooner while its volume group has under a tenth free, what was set aside first before the rest; until then its size is not free there",
+                    "node {} sets aside what it holds, and no command of this release brings that back: copy first what is to be kept. The node removes it {KEPT} later, or sooner while its volume group has under a tenth free, what was set aside first before the rest{now}. Until then its size is not free there",
                     at.node
                 );
                 cx.warn(ASIDE, "volume", &it.name, None, msg);
@@ -99,10 +115,10 @@ pub(crate) fn judge(cx: &mut Ctx<'_, '_>, items: &[Item]) -> Result<(), String> 
         };
         let at = about(cx, cur.id, places.id)?.first().map(place);
         for field in ["size", "class"] {
-            if let Some(at) = at.as_ref().filter(|at| at.existing)
+            if let Some(at) = &at
                 && it.def.field(field).is_some_and(|f| changed.contains(&f.id))
             {
-                let msg = format!("it is made on node {}, and the {field} of one that is made does not change in this release: declare another volume, copy the data there, and delete this one", at.node);
+                let msg = format!("it has its place on node {}, which may have made it already, and from then on the {field} of a volume does not change in this release: declare another volume as it should be, copy there what this one holds, if it holds anything, mount that one in its place, and delete this one", at.node);
                 cx.reject("P0525", "volume", &it.name, Some(field), msg);
             }
         }

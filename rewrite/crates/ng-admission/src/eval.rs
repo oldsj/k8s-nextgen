@@ -756,7 +756,7 @@ pub(crate) fn evaluate(
     waits_for_its_node(&mut cx, &items);
     relayed(&mut cx, &items)?;
     alone(&mut cx, &items, &refsets, &deleted)?;
-    volumes::judge(&mut cx, &items)?;
+    volumes::judge(&mut cx, &items, who.sight)?;
     names::judge(&mut cx, &items, ledger, who.sight)?;
     // Memory quotas and the write budget's tree, over the puts and deletes that pass.
     if cx.rejections.is_empty() {

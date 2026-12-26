@@ -6,7 +6,7 @@ use crate::{MIB, about, fields};
 use ng_control::{Clocks, Control, DecisionRow, Seen, Watched, controllers};
 use ng_memstore::MemStore;
 use ng_model::{Gen, Id};
-use ng_nodeproto::v1::{ExecId, ExecState, Phase, Report, SessionNo};
+use ng_nodeproto::v1::{ExecId, ExecState, Fault, Phase, Reason, Report, SessionNo, VolumePhase, VolumeState};
 use ng_storeapi::Reader;
 use serde_json::{Value as Json, json};
 use std::sync::Arc;
@@ -38,8 +38,8 @@ impl Cluster {
         self.rig.apply("root", json!([put("node", name, json!({"actor": "00000000-0000-7000-8000-000000000001"}))])).await;
         let node = self.rig.row("root", "node", name).await;
         let session = json!({"node": name, "incarnation": "00000000-0000-7000-8000-000000000002", "key": "k"});
-        let facts = json!({"node": name, "arch": "arm64", "kernel": "k", "runtime": "r", "cpus": 4, "classes": ["sandbox"], "delivers": [],
-            "memory": {"offered": mib * MIB, "kept": 512 * MIB}, "disk": {"used": 0, "free": 1}});
+        let facts = json!({"node": name, "arch": "arm64", "kernel": "k", "runtime": "r", "cpus": 4, "classes": ["sandbox"], "delivers": ["volumes"],
+            "group": {"used": 0, "free": 4096 * MIB}, "memory": {"offered": mib * MIB, "kept": 512 * MIB}, "disk": {"used": 0, "free": 1}});
         let row = |kind: &str, given| DecisionRow::Insert { id: self.control.fresh().expect("an identity"), kind: kind.into(), name: name.into(), about: None, fields: fields(given) };
         let d = about(&self.rig, "sessions", &node, vec![row("node_session", session), row("node_facts", facts)]).await;
         self.rig.admission.decide(&d).await.expect("its session and its facts");
@@ -50,6 +50,11 @@ impl Cluster {
     /// The node has applied what the store asks of it by now, and has an execution of each of these
     /// generations of instances.
     async fn says(&self, node: Id, has: &[(&Seen, u8)]) {
+        self.says_too(node, has, Vec::new()).await;
+    }
+
+    /// The same, with how volumes stand there.
+    async fn says_too(&self, node: Id, has: &[(&Seen, u8)], volumes: Vec<VolumeState>) {
         let one = |(i, generation): &(&Seen, u8)| {
             let mut id = i.id;
             id.0[0] = *generation;
@@ -57,7 +62,7 @@ impl Cluster {
         };
         let executions = has.iter().map(one).collect();
         let at = self.rig.reader().await.point().index;
-        self.control.heard(node, Report { session: SESSION, seq: 1, applied: None, executions, volumes: Vec::new(), gateways: Vec::new(), signed_out: Vec::new(), facts: None });
+        self.control.heard(node, Report { session: SESSION, seq: 1, applied: None, executions, volumes, gateways: Vec::new(), signed_out: Vec::new(), facts: None });
         self.control.matches(node, SESSION, at);
     }
 
@@ -148,4 +153,68 @@ async fn all_work_is_on_one_node_until_that_is_removed() {
     for name in ["db", "app", "wide"] {
         c.soon("root", name, "instance", is_on("two")).await;
     }
+}
+
+fn volume(name: &str, size: &str) -> Json {
+    put("volume", name, json!({"class": "pinned", "size": size, "backup": "off"}))
+}
+
+/// A volume that has a place on a node keeps its size: the node may have made it, and the store not
+/// have heard. When it turns out not to fit there, one changeset puts another in its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_volume_keeps_its_size_once_it_has_a_place() {
+    let c = Cluster::new("volume-size").await;
+    let one = c.node("one", 1024).await;
+    let db = |volume: &str| workload("db", "128Mi", json!({"mounts": [{"volume": volume, "path": "/data"}]}));
+    c.rig.apply("root", json!([volume("data", "4Gi"), db("data")])).await;
+    let i = c.soon("root", "db", "instance", |_| true).await;
+    let data = c.rig.row("root", "volume", "data").await.id;
+    assert_eq!(c.of(data, "volume_node").await.expect("its place").text("contents"), "new");
+    for size in ["8Gi", "1Gi"] {
+        assert_eq!(c.rig.refused(&c.rig.token, "root", json!([volume("data", size)])).await.0, ["P0525"], "{size}");
+    }
+    let is = |phase| vec![VolumeState { volume: data, phase }];
+    let full = Fault { reason: Reason::VolumeNoRoom { volume: data, need: 4 << 30, free: 2 << 30 }, detail: None };
+    c.says_too(one, &[(&i, 1)], is(VolumePhase::Failed(full))).await;
+
+    c.rig.apply("root", json!([volume("small", "1Gi"), db("small"), {"op": "delete", "kind": "volume", "name": "data"}])).await;
+    c.says_too(one, &[(&i, 1)], is(VolumePhase::Gone)).await;
+    c.soon("root", "db", "instance", |i| i.int("generation") == 2).await;
+    let small = c.rig.row("root", "volume", "small").await.id;
+    assert_eq!(c.of(small, "volume_node").await.expect("its place").text("node"), "one");
+}
+
+/// How much a node's volume group has free is the root's to know, and so is what follows from it for
+/// a volume that is to be deleted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tenant_is_not_told_that_little_is_free() {
+    let c = Cluster::new("little-free").await;
+    let one = c.node("one", 1024).await;
+    c.rig.apply("root", json!([put("tenant", "amber", json!({"memory": "1Gi"}))])).await;
+    let bob = ng_authz::add_token(&c.rig.tokens, "bob", "admin", "root/amber", "never", None).expect("a token");
+    c.rig.admission.enrol().await.expect("bob enrolled");
+    let people = [(c.rig.token.as_str(), "root"), (bob.as_str(), "root/amber")];
+    for (token, tenant) in people {
+        let app = workload("app", "128Mi", json!({"mounts": [{"volume": "data", "path": "/data"}]}));
+        let body = json!({"tenant": tenant, "changeset": {"changes": [volume("data", "1Gi"), app]}}).to_string();
+        let (status, answer) = c.rig.admission.apply(token, body.as_bytes()).await;
+        assert_eq!(status, 200, "{answer}");
+        c.soon(tenant, "app", "instance", |_| true).await;
+    }
+    let leaves = json!(["workload", "volume"].iter().zip(["app", "data"]).map(|(kind, name)| json!({"op": "delete", "kind": kind, "name": name})).collect::<Vec<_>>());
+    let told = async |(token, tenant): (&str, &str)| {
+        let body = json!({"tenant": tenant, "changeset": {"changes": leaves}}).to_string();
+        let (status, answer) = c.rig.admission.plan(token, body.as_bytes()).await;
+        assert_eq!((status, &answer["warnings"][0]["code"]), (200, &json!("W0301")), "{answer}");
+        answer["warnings"].clone()
+    };
+    let [ann, bob] = people;
+    let before = (told(ann).await, told(bob).await);
+    let node = c.rig.row("root", "node", "one").await;
+    let facts = c.rig.row("root", "node_facts", "one").await;
+    assert_eq!(node.id, one);
+    let less = DecisionRow::Update { id: facts.id, prev: facts.rev, fields: fields(json!({"group": {"used": 4000 * MIB, "free": 96 * MIB}})) };
+    c.rig.admission.decide(&about(&c.rig, "sessions", &node, vec![less]).await).await.expect("its facts");
+    assert_ne!(told(ann).await, before.0);
+    assert_eq!(told(bob).await, before.1);
 }

@@ -236,7 +236,7 @@ class Machine:
         mounts = {m["volume"] for m in asked["mounts"]}
         self.lacks.pop(instance, None)
         phases = self.phases()
-        if lacks := [phases[v] for v in mounts if phases.get(v) not in ("Made", "Mounted") or self.volumes[v]["want"] != "Here"]:
+        if lacks := [phases[v] for v in mounts if phases.get(v) not in ("Made", "Mounted") or self.volumes[v]["want"] != "Here" or not self.volumes[v]["existing"]]:
             if fault := next((p for p in lacks if isinstance(p, dict)), None):
                 self.lacks[instance] = {"id": instance, "instance": instance, "generation": asked["generation"], "phase": fault}
             return

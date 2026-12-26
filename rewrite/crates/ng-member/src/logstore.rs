@@ -566,6 +566,15 @@ fn roll(ws: &mut WState, shared: &Mutex<Shared>, stats: &LogStats) -> io::Result
     Ok(())
 }
 
+/// The writer has failed: it takes nothing more, and the member halts.
+fn fail(ws: &mut WState, shared: &Mutex<Shared>, why: String) {
+    eprintln!("ng-member: {why}");
+    ws.broken = Some(why.clone());
+    if let Ok(mut g) = shared.lock() {
+        g.failed = Some(why);
+    }
+}
+
 /// Writes one group, records where its entries' payloads landed, then answers its callers.
 fn flush(ws: &mut WState, mut b: Batch, shared: &Mutex<Shared>, stats: &LogStats) {
     if let Some(why) = ws.broken.as_ref() {
@@ -603,14 +612,7 @@ fn flush(ws: &mut WState, mut b: Batch, shared: &Mutex<Shared>, stats: &LogStats
         Ok(()) => {
             ws.written = b.tail.clone();
         }
-        Err(e) => {
-            let why = format!("the log write or sync failed: {e}");
-            eprintln!("ng-member: {why}");
-            ws.broken = Some(why.clone());
-            if let Ok(mut g) = shared.lock() {
-                g.failed = Some(why);
-            }
-        }
+        Err(e) => fail(ws, shared, format!("the log write or sync failed: {e}")),
     }
     finish(b, &r);
 }
@@ -618,7 +620,8 @@ fn flush(ws: &mut WState, mut b: Batch, shared: &Mutex<Shared>, stats: &LogStats
 /// The cut, run on the writer thread once a floor record is synced: writes the head naming the
 /// first segment that stays, then moves to history, from the first, each segment that `cut_of`
 /// names, and drops its entries from memory. A head or a move that fails stops the cut and is
-/// said; the segment stays, which is always safe.
+/// said; the segment stays, which is always safe. One that has left its place by a move whose sync
+/// failed is a failure of the writer, as any sync is: a head that a later roll writes would name it.
 fn cut(ws: &mut WState, shared: &Mutex<Shared>, stats: &LogStats, upto: Cut) {
     crate::pause("cut-floor-synced");
     let (n, held) = cut_of(&ws.segs, upto);
@@ -635,7 +638,11 @@ fn cut(ws: &mut WState, shared: &Mutex<Shared>, stats: &LogStats, upto: Cut) {
         let next_first = ws.segs[1].1;
         let (seq, _, path) = ws.segs[0].clone();
         if let Err(e) = ng_seglog::move_to_history(&ws.dir, &path) {
-            eprintln!("ng-member: segment {seq} did not move to history: {e}");
+            if path.exists() {
+                eprintln!("ng-member: segment {seq} did not move to history: {e}");
+            } else {
+                fail(ws, shared, format!("segment {seq} moved to history, and that was not synced: {e}"));
+            }
             return;
         }
         ws.segs.remove(0);
@@ -798,6 +805,52 @@ mod tests {
         log.save_vote(&vote_of(&ng_seglog::Vote { term: 2, node: 1, committed: true })).await.unwrap();
         let l = ng_seglog::read(&dir).unwrap().unwrap();
         assert_eq!((l.first, l.commit.map(|c| c.index), l.vote.map(|v| v.term)), (51, Some(50), Some(2)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A segment that has left the log by a move whose sync failed is named by no head after that:
+    /// the writer takes nothing more, and the log is read again.
+    #[tokio::test]
+    async fn a_move_that_was_not_synced_ends_the_writer() {
+        use ng_seglog::{ENTRY_FIXED, GROUP_HEADER_LEN, RECORD_HEADER_LEN, SEGMENT_ROLL};
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, store) = (std::env::temp_dir().join(format!("ng-member-unsynced-{}", std::process::id())), [7; 16]);
+        let _ = std::fs::remove_dir_all(&dir);
+        // One entry in each of two segments. The second is a byte short of a roll.
+        let l = ng_seglog::create(&dir, &store).unwrap();
+        let mut chain = l.last_chain();
+        let mut entry = |w: &mut ng_seglog::Writer, index, payload: &[u8]| {
+            let hash = ng_seglog::sha256(payload);
+            chain = ng_seglog::chain_next(&chain, index, 1, EntryKind::Normal, &hash);
+            let mut g = ng_seglog::new_group();
+            ng_seglog::put_entry(&mut g, index, 1, EntryKind::Normal, &hash, &chain, payload);
+            ng_seglog::seal_group(&mut g);
+            w.write_group(&g).unwrap();
+            chain
+        };
+        let chain = entry(&mut ng_seglog::Writer::open(&l.segments[0]).unwrap(), 0, b"first");
+        let base = ng_seglog::Base { prev: Some(ng_seglog::LogId { index: 0, term: 1 }), chain, vote: None, commit: None, floor: None };
+        let second = ng_seglog::create_segment(&dir, &store, 2, &base).unwrap();
+        ng_seglog::write_head(&dir, &ng_seglog::Head { store, first: 1, last: 2 }).unwrap();
+        let mut w = ng_seglog::Writer::open(&second).unwrap();
+        let rest = SEGMENT_ROLL as usize - 1 - w.len() as usize - GROUP_HEADER_LEN - RECORD_HEADER_LEN - ENTRY_FIXED;
+        entry(&mut w, 1, &vec![0; rest]);
+
+        let mut log = LogStore::start(&ng_seglog::read(&dir).unwrap().unwrap(), None).unwrap();
+        log.shared.lock().unwrap().cut_limit = Some(Cut { older: 0, rollback: None });
+        // A folder that takes a file, and that this user cannot open to sync.
+        let history = dir.join(ng_seglog::HISTORY);
+        let mode = |m| std::fs::set_permissions(&history, std::fs::Permissions::from_mode(m)).unwrap();
+        std::fs::create_dir(&history).unwrap();
+        mode(0o300);
+        assert!(File::open(&history).is_err(), "root opens every folder: run this as another user");
+        log.purge(log_id(0, 1)).await.unwrap();
+        // The next write rolls, and a roll writes the head.
+        let next = log.save_vote(&vote_of(&ng_seglog::Vote { term: 2, node: 1, committed: true })).await;
+        mode(0o700);
+        let l = ng_seglog::read(&dir).unwrap().unwrap();
+        assert_eq!((l.first, l.last().map(|l| l.index)), (1, Some(1)));
+        assert!(next.is_err() && log.failed().is_some(), "the writer goes on");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

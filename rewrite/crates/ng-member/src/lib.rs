@@ -229,7 +229,7 @@ pub struct MemberStatus {
     pub groups: u64,
     pub entries: u64,
     pub features: Vec<&'static str>,
-    /// The torn tail cut at start, if any.
+    /// The torn tail cut at start, if any, and where its bytes are kept.
     pub torn: Option<String>,
     /// How the start went: whether the database was trusted or applied again, and why, and how
     /// long each phase took.
@@ -671,8 +671,21 @@ async fn accept(dir: &Path, config: MemberConfig, read: Option<ng_seglog::Loaded
     };
     let torn = match &loaded.torn {
         Some(t) => {
+            // What damaged a synced group and what a stop tore look alike, so the bytes are kept for
+            // a person. The start does not wait on that: a full disk, which tears a write, would keep
+            // the control plane down for bytes that are all but always ones nobody was told of.
+            let kept = match ng_seglog::keep_torn(&ld, t) {
+                Ok(name) => {
+                    changed.push(format!("kept a torn tail in {name}"));
+                    if let Err(e) = ng_seglog::prune_torn(&ld, &name) {
+                        eprintln!("ng-member: the older torn tails were not removed: {e}");
+                    }
+                    format!("kept in log/{name}")
+                }
+                Err(e) => format!("NOT kept: {e}"),
+            };
             ng_seglog::cut_torn(t).map_err(|e| failed("cut the torn tail", e))?;
-            let what = format!("{} bytes at offset {} of {}", t.bytes, t.offset, t.segment.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+            let what = format!("{} bytes at offset {} of {}, {kept}", t.bytes, t.offset, t.segment.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
             changed.push(format!("cut a torn tail of {what}"));
             Some(what)
         }

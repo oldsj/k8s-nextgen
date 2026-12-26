@@ -7,7 +7,7 @@ Run it as root on a machine of its own, Linux with lvm2, strace, util-linux 2.38
 the module dm_snapshot. It makes a volume group `x9` on a loop device.
 
     run.py setup          the group and ten volumes, a to j, on a file under /var/lib/x9
-    run.py case N...      the cases of the README, 1 to 8. Exit 1: something was not as it must be
+    run.py case N...      the cases of the README, 1 to 9. Exit 1: something was not as it must be
     run.py clean          takes all of it away
 
 The other words are for itself: `standin` plays the agent, `freezer` is the small process, `writer`
@@ -188,19 +188,37 @@ def take_lock(within):
             time.sleep(0.002)
 
 
+def holders():
+    """Who has the lock as its input: the freezer and the tools, and no agent."""
+    lock = os.stat(LOCK)
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            if os.path.samestat(os.stat(f"/proc/{pid}/fd/0"), lock):
+                yield int(pid)
+        except OSError:
+            continue
+
+
 def repair(within):
-    """The lock may be held by a tool that waits for a suspended device. So after a while the resume
-    and the thaw go first: they change nothing that LVM has written down."""
+    """Who holds the lock past that time is killed: a freezer that is stopped would hold it for good.
+    What was killed may still wait for a suspended device. So then the resume and the thaw go first:
+    they change nothing that LVM has written down."""
     began = now()
     lock = take_lock(within)
     waited = now() - began
+    killed = []
+    if not lock:
+        for pid in holders():
+            killed.append(read(f"/proc/{pid}/comm").strip())
+            os.kill(pid, signal.SIGKILL)
+        lock = take_lock(1)
     steps = undo(lock)
     thawed = now() - began
     lock = lock or take_lock(20)
     if not lock:
         sys.exit("a tool of the last run never ended")
     steps += remove_snapshots(lock)
-    return lock, {"lock_ms": ms(waited), "thawed_ms": ms(thawed), "all_ms": ms(now() - began), "steps": steps}
+    return lock, {"lock_ms": ms(waited), "killed": killed, "thawed_ms": ms(thawed), "all_ms": ms(now() - began), "steps": steps}
 
 
 # ---- The small process
@@ -305,7 +323,13 @@ def told():
 
 
 def standin(members, flush):
-    lock, start = repair(AGENT_WAITS + 2)
+    if os.environ.get("X9_WAITS_FOR_GOOD"):
+        # The shape as it was first drawn, for case 9 to show.
+        take_lock(float("inf"))
+    run = told() if os.path.exists(f"{RUN}/freezer.out") else {}
+    # A freezer that has not said its last word has until then, as with the agent that started it.
+    is_on = "began" in run and "one_instant" not in run
+    lock, start = repair(max(0, run["began"] + AGENT_WAITS - now()) if is_on else AGENT_WAITS + 2)
     verdict = {"start": start}
     if members:
         with open(f"{RUN}/freezer.out", "w") as out:
@@ -444,7 +468,8 @@ def after(members, last):
 
 
 def start(members, flush=True, point=None):
-    for name in ("at", "go", "verdict", "freezer.out", "freezer.pid"):
+    # An agent that starts again, with no members to freeze, finds what the last one left.
+    for name in ("at", "go", "verdict", *(("freezer.out", "freezer.pid") if members else ())):
         if os.path.exists(f"{RUN}/{name}"):
             os.unlink(f"{RUN}/{name}")
     words = [sys.executable, "-I", os.path.abspath(__file__), "standin", members, "flush" if flush else "no"]
@@ -720,6 +745,37 @@ def case7():
 def case8():
     gap, said = good_run(ALL)
     print(f"  RESULT case 8: gap {ms(gap)} ms; {said}")
+
+
+def case9():
+    app = Application("ab")
+    for waits_for_good in (True, False):
+        print(f"  the freezer gets SIGSTOP and the stand-in SIGKILL; the next one {'waits for the lock' if waits_for_good else 'kills who holds it, 10 s after the freeze began'}")
+        agent = start("ab", point="first-freeze")
+        if reached():
+            os.kill(freezer_pid(), signal.SIGSTOP)
+            agent.kill()
+        wait(agent, now() + 1)
+        time.sleep(3)
+        if waits_for_good:
+            os.environ["X9_WAITS_FOR_GOOD"] = "1"
+        agent = start("")
+        os.environ.pop("X9_WAITS_FOR_GOOD", None)
+        if waits_for_good:
+            n = len(app.acks())
+            time.sleep(15)
+            print(f"  RESULT case 9 as drawn: 15 s after the next stand-in began {len(app.acks()) - n} writes were acknowledged, and it {'waits still' if agent.poll() is None else 'has ended'}")
+            agent.kill()
+            wait(agent, now() + 1)
+            wait(start(""), now() + 30)
+            after("ab", app.stop()[1])
+            app = Application("ab")
+        else:
+            check("the next stand-in repairs, and has the lock", wait(agent, now() + 30) == 0)
+            gap, last = app.stop()
+            check("the gap is under 11 s", gap < 11)
+            after("ab", last)
+            print(f"  RESULT case 9 mended: gap {ms(gap)} ms; {verdict()['start']}")
 
 
 def setup():

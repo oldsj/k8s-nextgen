@@ -10,10 +10,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The third round: case 4, from the call at which the second one ended.
-        include:
-          - {os: ubuntu-22.04, cases: "4", from: "66"}
-          - {os: ubuntu-24.04, cases: "4", from: "65"}
+        os: [ubuntu-22.04, ubuntu-24.04]
+        # The fourth round: the case that was added.
+        cases: ["9"]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -31,4 +30,4 @@ jobs:
           modinfo -n dm_snapshot; dpkg -S "$(modinfo -n dm_snapshot)" || true
           df -h /
       - run: sudo python3 -I experiments/x9-frozen-set/run.py setup
-      - run: sudo X9_FROM=${{ matrix.from }} python3 -I experiments/x9-frozen-set/run.py case ${{ matrix.cases }}
+      - run: sudo python3 -I experiments/x9-frozen-set/run.py case ${{ matrix.cases }}

@@ -1,4 +1,4 @@
-# Twenty images a home cluster runs. After each: `digest` also by the digests of its index or list
+# Twenty well-known public images. After each: `digest` also by the digests of its index or list
 # and of its manifest; `zstd` also with its layers packed again in zstd; `direct` also from its own
 # registry; `other` the one for the processor this machine does not have.
 public.ecr.aws/docker/library/alpine:3.23 digest zstd

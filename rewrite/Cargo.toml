@@ -60,6 +60,13 @@ wildcard_enum_match_arm = "deny"
 # file. Goes when wave 3 is in.
 unused_workspace_dependencies = "allow"
 
+# What the bundle's programs are built with, and nothing else is: it takes longer, and every other
+# build is there to be tested (PLAN.md, section 5, rows b1 and b2).
+[profile.bundle]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+
 [workspace.dependencies]
 ng-model = { path = "crates/ng-model" }
 ng-storeapi = { path = "crates/ng-storeapi" }

@@ -2,11 +2,12 @@
 # One command makes a cluster on a clean machine, a second machine joins by one file, and what is
 # removed leaves nothing (PLAN.md, B11; ADRs 0014 and 0032).
 #
-# Usage, as root: install.sh BIN BUNDLE [short|reboot|rebooted]
+# Usage, as root: install.sh BIN BUNDLE [short|timed|reboot|rebooted]
 #
 #   BIN        holds ng-fakenode, built for this machine
 #   BUNDLE     the file that bundle/build.sh made. All is done by the `nextgen` in it
 #   short      leaves out parts 7 and 8
+#   timed      part 7 alone, for scripts/budget.sh
 #   reboot     installs, puts a database under load and restarts this machine by itself. Then
 #   rebooted   once it is up again, says how the database fared, and removes all
 #

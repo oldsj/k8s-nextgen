@@ -159,13 +159,7 @@ jobs:
       - name: The bundle
         working-directory: rewrite
         run: |
-          MUSL="$(uname -m)-unknown-linux-musl"
-          rustup target add "$MUSL"
-          cargo build --locked --release -p ng-server -p ng-agent -p ng-fetch -p ng-edge -p ng-cli
-          cargo build --locked --release --target "$MUSL" -p ng-super
-          mkdir "$RUNNER_TEMP/bin"
-          for p in ngd ng-agent ng-fetch ng-edge nextgen; do cp "$CARGO_TARGET_DIR/release/$p" "$RUNNER_TEMP/bin/"; done
-          cp "$CARGO_TARGET_DIR/$MUSL/release/ng-super" "$RUNNER_TEMP/bin/"
+          bundle/programs.sh "$RUNNER_TEMP/bin"
           bundle/mkfs-erofs.sh "$RUNNER_TEMP/bin/mkfs.erofs"
           bundle/build.sh "$RUNNER_TEMP/bin" "$RUNNER_TEMP/nextgen.tar.gz"
       - name: What the script asks the API by

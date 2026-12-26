@@ -7,6 +7,9 @@
 #     --only go|rust     measure one build only
 #     --warm             build in CARGO_TARGET_DIR and Go's own cache, not from clean; the build
 #                        row then says "warm" and is not a build time from clean
+#     --programs DIR     builds nothing: DIR holds ngd with its plain listener, and harness, built
+#                        from its folder. Only the Rust build, and only what
+#                        scripts/budget.sh takes: 2, 3 and 5, with a line `row ID VALUE` for each of its rows
 #     --entries N        applies written before the kill -9 of the start row (default 5000)
 #     --out FILE         append each figure to FILE as it is taken, so a cut loses nothing
 #   GO names the go command (default: go on the PATH).
@@ -35,6 +38,7 @@ FIRST="$ROOT/../experiments/first-build"
 CASES="$ROOT/../experiments/conformance/cases"
 ONLY=""
 WARM=0
+PROGRAMS=""
 ENTRIES=5000
 OUT=""
 
@@ -49,6 +53,7 @@ while [ "$#" -gt 0 ]; do
         --cases) [ "$#" -ge 2 ] || fail "--cases needs a folder"; CASES=$2; shift 2 ;;
         --only) [ "$#" -ge 2 ] || fail "--only needs go or rust"; ONLY=$2; shift 2 ;;
         --warm) WARM=1; shift ;;
+        --programs) [ "$#" -ge 2 ] || fail "--programs needs a folder"; PROGRAMS=$2 ONLY=rust; shift 2 ;;
         --entries) [ "$#" -ge 2 ] || fail "--entries needs a number"; ENTRIES=$2; shift 2 ;;
         --out) [ "$#" -ge 2 ] || fail "--out needs a file"; OUT=$2; shift 2 ;;
         *) fail "unknown argument: $1" ;;
@@ -58,19 +63,23 @@ case "$ONLY" in "" | go | rust) ;; *) fail "--only takes go or rust" ;; esac
 case "$ENTRIES" in "" | *[!0-9]*) fail "--entries takes a whole number" ;; esac
 [ -r /proc/self/status ] || fail "this script reads /proc: run it on Linux"
 GO=${GO:-go}
-for tool in cargo python3 timeout curl "$GO"; do
+needs=(python3 timeout curl)
+[ -n "$PROGRAMS" ] || needs+=(cargo "$GO")
+for tool in "${needs[@]}"; do
     command -v "$tool" >/dev/null 2>&1 || fail "$tool not found"
 done
-[ -n "${CARGO_TARGET_DIR:-}" ] || fail "CARGO_TARGET_DIR is not set: build output goes to a folder outside the tree"
-mkdir -p "$CARGO_TARGET_DIR" || fail "cannot make $CARGO_TARGET_DIR"
-TARGET=$(cd "$CARGO_TARGET_DIR" && pwd)
-case "$TARGET/" in "$ROOT"/*) fail "CARGO_TARGET_DIR is inside the tree: $TARGET" ;; esac
-[ -f "$FIRST/go.mod" ] || fail "no first build at $FIRST"
-FIRST=$(cd "$FIRST" && pwd)
-[ -d "$CASES" ] || fail "no cases at $CASES"
-CASES=$(cd "$CASES" && pwd)
-CONF=$(cd "$CASES/.." && pwd)
-[ -f "$CONF/tokens-first-build.sh" ] || fail "no tokens-first-build.sh beside the cases"
+if [ -z "$PROGRAMS" ]; then
+    [ -n "${CARGO_TARGET_DIR:-}" ] || fail "CARGO_TARGET_DIR is not set: build output goes to a folder outside the tree"
+    mkdir -p "$CARGO_TARGET_DIR" || fail "cannot make $CARGO_TARGET_DIR"
+    TARGET=$(cd "$CARGO_TARGET_DIR" && pwd)
+    case "$TARGET/" in "$ROOT"/*) fail "CARGO_TARGET_DIR is inside the tree: $TARGET" ;; esac
+    [ -f "$FIRST/go.mod" ] || fail "no first build at $FIRST"
+    FIRST=$(cd "$FIRST" && pwd)
+    [ -d "$CASES" ] || fail "no cases at $CASES"
+    CASES=$(cd "$CASES" && pwd)
+    CONF=$(cd "$CASES/.." && pwd)
+    [ -f "$CONF/tokens-first-build.sh" ] || fail "no tokens-first-build.sh beside the cases"
+fi
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/measure.XXXXXX") || fail "cannot make a work folder"
 RES=$WORK/results
@@ -117,59 +126,66 @@ free_port() {
     done
 }
 
+# row ID VALUE: a figure as scripts/budget.sh reads it.
+row() { [ -z "$PROGRAMS" ] || printf 'row\t%s\t%s\n' "$1" "$2"; }
+
 # --- Builds (row 7) and the client ---------------------------------------------------------
-echo "measure: the first build at $FIRST ($(git -C "$FIRST" rev-parse --short HEAD 2>/dev/null || echo "not a git checkout")), the rewrite at $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo "not a git checkout")"
-echo "measure: machine: $(nproc) CPUs, $(awk '/MemTotal/ { printf "%.1f GiB", $2 / 1048576 }' /proc/meminfo), $(uname -sr)"
-(cd "$CONF" && "$GO" build -o "$WORK/conformance" .) || fail "go build of the runner"
-(cd "$ROOT/scripts/harness" && "$GO" build -o "$WORK/harness" .) || fail "go build of the harness"
-H=$WORK/harness
+if [ -n "$PROGRAMS" ]; then
+    install -m 755 "$PROGRAMS"/{ngd,harness} "$WORK/" || fail "no ngd and harness in $PROGRAMS"
+    H=$WORK/harness
+else
+    echo "measure: the first build at $FIRST ($(git -C "$FIRST" rev-parse --short HEAD 2>/dev/null || echo "not a git checkout")), the rewrite at $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo "not a git checkout")"
+    echo "measure: machine: $(nproc) CPUs, $(awk '/MemTotal/ { printf "%.1f GiB", $2 / 1048576 }' /proc/meminfo), $(uname -sr)"
+    (cd "$CONF" && "$GO" build -o "$WORK/conformance" .) || fail "go build of the runner"
+    (cd "$ROOT/scripts/harness" && "$GO" build -o "$WORK/harness" .) || fail "go build of the harness"
+    H=$WORK/harness
 
-if [ "$ONLY" != rust ]; then
-    (cd "$FIRST" && "$GO" mod download) || fail "go mod download of the first build"
-    o=$(beside)
-    start=$(ms)
-    if [ "$WARM" = 1 ]; then
-        (cd "$FIRST" && "$GO" build -o "$WORK/nextgen" ./cmd/nextgen) || fail "go build of the first build"
-        put go.build "$(since "$start") s, warm (Go's own cache)${o:+; beside $o}"
-    else
-        (cd "$FIRST" && GOCACHE=$WORK/gocache "$GO" build -o "$WORK/nextgen" ./cmd/nextgen) || fail "go build of the first build"
-        put go.build "$(since "$start") s from clean (an empty build cache; modules downloaded before)${o:+; beside $o}"
-        rm -rf "$WORK/gocache"
+    if [ "$ONLY" != rust ]; then
+        (cd "$FIRST" && "$GO" mod download) || fail "go mod download of the first build"
+        o=$(beside)
+        start=$(ms)
+        if [ "$WARM" = 1 ]; then
+            (cd "$FIRST" && "$GO" build -o "$WORK/nextgen" ./cmd/nextgen) || fail "go build of the first build"
+            put go.build "$(since "$start") s, warm (Go's own cache)${o:+; beside $o}"
+        else
+            (cd "$FIRST" && GOCACHE=$WORK/gocache "$GO" build -o "$WORK/nextgen" ./cmd/nextgen) || fail "go build of the first build"
+            put go.build "$(since "$start") s from clean (an empty build cache; modules downloaded before)${o:+; beside $o}"
+            rm -rf "$WORK/gocache"
+        fi
     fi
-fi
-if [ "$ONLY" != go ]; then
-    o=$(beside)
-    start=$(ms)
-    if [ "$WARM" = 1 ]; then
-        (cd "$ROOT" && cargo build -q --release --locked -p ng-server --features plain-listener) || fail "cargo build of ngd"
-        cp "$TARGET/release/ngd" "$WORK/ngd"
-        put rust.build "$(since "$start") s, warm ($TARGET)${o:+; beside $o}"
-    else
-        (cd "$ROOT" && CARGO_TARGET_DIR=$WORK/clean-target cargo build -q --release --locked -p ng-server --features plain-listener) ||
-            fail "cargo build of ngd"
-        cp "$WORK/clean-target/release/ngd" "$WORK/ngd"
-        put rust.build "$(since "$start") s from clean (an empty target folder; crates downloaded before)${o:+; beside $o}"
-        rm -rf "$WORK/clean-target"
+    if [ "$ONLY" != go ]; then
+        o=$(beside)
+        start=$(ms)
+        if [ "$WARM" = 1 ]; then
+            (cd "$ROOT" && cargo build -q --release --locked -p ng-server --features plain-listener) || fail "cargo build of ngd"
+            cp "$TARGET/release/ngd" "$WORK/ngd"
+            put rust.build "$(since "$start") s, warm ($TARGET)${o:+; beside $o}"
+        else
+            (cd "$ROOT" && CARGO_TARGET_DIR=$WORK/clean-target cargo build -q --release --locked -p ng-server --features plain-listener) ||
+                fail "cargo build of ngd"
+            cp "$WORK/clean-target/release/ngd" "$WORK/ngd"
+            put rust.build "$(since "$start") s from clean (an empty target folder; crates downloaded before)${o:+; beside $o}"
+            rm -rf "$WORK/clean-target"
+        fi
     fi
-fi
-for b in nextgen ngd; do
-    [ -x "$WORK/$b" ] || continue
-    k=go
-    [ "$b" = ngd ] && k=rust
-    size=$(stat -c %s "$WORK/$b")
-    stripped=""
-    if command -v strip >/dev/null 2>&1; then
-        cp "$WORK/$b" "$WORK/$b.stripped" && strip "$WORK/$b.stripped" 2>/dev/null &&
-            stripped=", $(awk -v s="$(stat -c %s "$WORK/$b.stripped")" 'BEGIN { printf "%.1f", s / 1048576 }') MiB stripped"
-        rm -f "$WORK/$b.stripped"
-    fi
-    put "$k.binary" "$(awk -v s="$size" 'BEGIN { printf "%.1f", s / 1048576 }') MiB as built$stripped"
-done
+    for b in nextgen ngd; do
+        [ -x "$WORK/$b" ] || continue
+        k=go
+        [ "$b" = ngd ] && k=rust
+        size=$(stat -c %s "$WORK/$b")
+        stripped=""
+        if command -v strip >/dev/null 2>&1; then
+            cp "$WORK/$b" "$WORK/$b.stripped" && strip "$WORK/$b.stripped" 2>/dev/null &&
+                stripped=", $(awk -v s="$(stat -c %s "$WORK/$b.stripped")" 'BEGIN { printf "%.1f", s / 1048576 }') MiB stripped"
+            rm -f "$WORK/$b.stripped"
+        fi
+        put "$k.binary" "$(awk -v s="$size" 'BEGIN { printf "%.1f", s / 1048576 }') MiB as built$stripped"
+    done
 
-# Lines of code: lines that are not blank and not only a comment, tests left out (Go's
-# _test.go files; Rust's tests/ folders and everything from a `#[cfg(test)]` at the start of
-# a line to the end of its file).
-python3 -I - "$FIRST" "$ROOT" "$RES" <<'PY'
+    # Lines of code: lines that are not blank and not only a comment, tests left out (Go's
+    # _test.go files; Rust's tests/ folders and everything from a `#[cfg(test)]` at the start of
+    # a line to the end of its file).
+    python3 -I - "$FIRST" "$ROOT" "$RES" <<'PY'
 import os, sys
 first, root, res = sys.argv[1:4]
 def count(base, paths, ext, skip=()):
@@ -209,7 +225,8 @@ with open(res, "a") as out:
     out.write("rust.lines\t%d in %s; %d in the whole workspace\n" % (
         count(root, rust_same, ".rs"), " ".join(c.split("/")[1] for c in rust_same), count(root, ["crates"], ".rs")))
 PY
-grep -E '^(go|rust)\.lines' "$RES" | sed 's/^/measure: /; s/\t/: /'
+    grep -E '^(go|rust)\.lines' "$RES" | sed 's/^/measure: /; s/\t/: /'
+fi
 
 # --- Servers -------------------------------------------------------------------------------
 # serve KIND DIR [CLIENTS]: makes a token file with the root token (its person "conformance",
@@ -287,33 +304,38 @@ print(v.split(".")[-1])  # ngd shows the index as generation.index' 2>/dev/null 
 measure_one() {
     local kind=$1 dir line o
     # Row 1: every case, on a fresh server.
-    dir=$WORK/$kind-cases
-    serve "$kind" "$dir"
-    o=$(beside)
-    start=$(ms)
-    NEXTGEN=$WORK/nextgen NEXTGEN_TOKENS=$dir/tokens "$WORK/conformance" -addr "http://127.0.0.1:$PORT" \
-        -token-file "$TOKEN_FILE" -token-cmd "$TOKCMD" "${FORM[@]}" "$CASES"/*.json >"$dir/run.out" 2>&1
-    took=$(since "$start")
-    line=$(grep -E '^conformance: [0-9]+ of [0-9]+ cases pass' "$dir/run.out" | tail -1)
-    put "$kind.cases" "${line#conformance: } in $took s, of which the runner's own waiting is at least 74 s; the store holds $(last) entries after${o:+; beside $o}"
-    grep '^FAIL' "$dir/run.out" | head -5 | sed "s/^/measure: $kind: /"
-    down TERM
+    if [ -z "$PROGRAMS" ]; then
+        dir=$WORK/$kind-cases
+        serve "$kind" "$dir"
+        o=$(beside)
+        start=$(ms)
+        NEXTGEN=$WORK/nextgen NEXTGEN_TOKENS=$dir/tokens "$WORK/conformance" -addr "http://127.0.0.1:$PORT" \
+            -token-file "$TOKEN_FILE" -token-cmd "$TOKCMD" "${FORM[@]}" "$CASES"/*.json >"$dir/run.out" 2>&1
+        took=$(since "$start")
+        line=$(grep -E '^conformance: [0-9]+ of [0-9]+ cases pass' "$dir/run.out" | tail -1)
+        put "$kind.cases" "${line#conformance: } in $took s, of which the runner's own waiting is at least 74 s; the store holds $(last) entries after${o:+; beside $o}"
+        grep '^FAIL' "$dir/run.out" | head -5 | sed "s/^/measure: $kind: /"
+        down TERM
+    fi
 
     # Rows 2, 3, 4 and 6, on one fresh server.
     dir=$WORK/$kind-load
     serve "$kind" "$dir" 32
     put "$kind.start.fresh" "first good answer $READY_MS ms after the exec, on an empty store"
+    row s1.empty "$READY_MS"
     sleep 1
     put "$kind.rss.idle" "$(rss "$PID") 1 s after the start"
     o=$(beside)
     line=$("$H" apply-time -addr "http://127.0.0.1:$PORT" -token-file "$TOKEN_FILE" -n 200) || fail "$kind: apply-time"
     put "$kind.apply" "${line#apply-time: }${o:+; beside $o}"
+    row a1 "$(sed 's/.*: median \([0-9.]*\) ms.*/\1/' <<<"$line")"
     for c in 1 8 32; do
         o=$(beside)
         before=$(last)
         line=$("$H" apply-load -addr "http://127.0.0.1:$PORT" -token-file "$TOKEN_FILE" -tokens "$TOKENS32" -clients "$c" -seconds 10) ||
             fail "$kind: apply-load $c"
         put "$kind.load.$c" "${line#apply-load: }; entries $before to $(last)${o:+; beside $o}"
+        [ "$c" != 1 ] || row a2 "$(sed 's/.* applies, \([0-9.]*\) a second.*/\1/' <<<"$line")"
     done
     put "$kind.rss.load" "$(rss "$PID") after the load"
     o=$(beside)
@@ -333,6 +355,7 @@ measure_one() {
     o=$(beside)
     up "$dir"
     put "$kind.start.kill" "first good answer $READY_MS ms after the exec, after kill -9 with $n entries (written by: ${line#apply-load: }); $(last) entries after the start${o:+; beside $o}"
+    row s1.kill "$READY_MS"
     put "$kind.rss.started" "$(rss "$PID") just after that start"
     du -sh "$dir" | awk -v k="$kind" '{ print "measure: " k ": the store folder is " $1 }'
     down TERM

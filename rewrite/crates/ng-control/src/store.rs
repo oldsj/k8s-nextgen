@@ -244,7 +244,13 @@ pub struct Look<'a> {
     pub cluster_version: u32,
     /// The kinds' rows it has read. Every object asks for its kind, and none changes at one point.
     kinds: RefCell<HashMap<Id, Rc<Row>>>,
+    /// The root's kinds by name, None for a name that no kind has: one question asks for a dozen,
+    /// and a kind's row is among the largest there are.
+    by_name: RefCell<HashMap<String, Option<Kind>>>,
 }
+
+/// A kind's row and its definition.
+type Kind = (Rc<Row>, Arc<KindDef>);
 
 impl<'a> Look<'a> {
     fn open(r: &'a dyn Reader, known: &'a Known) -> Result<Look<'a>, String> {
@@ -256,8 +262,8 @@ impl<'a> Look<'a> {
                 *known.base.get_or_init(|| b)
             }
         };
-        let kinds = RefCell::default();
-        Ok(Look { r, known, root, tenant_kind, kind_kind, point: point.index, generation: point.generation, cluster_version: point.cluster_version, kinds })
+        let (kinds, by_name) = (RefCell::default(), RefCell::default());
+        Ok(Look { r, known, root, tenant_kind, kind_kind, point: point.index, generation: point.generation, cluster_version: point.cluster_version, kinds, by_name })
     }
 
     fn base(r: &dyn Reader, point: Index) -> Result<Base, String> {
@@ -286,10 +292,19 @@ impl<'a> Look<'a> {
     }
 
     /// A kind of the root, by name.
-    pub(crate) fn kind(&self, name: &str) -> Result<Option<(Row, Arc<KindDef>)>, String> {
-        let Some(row) = self.find(self.root, self.kind_kind, name)? else { return Ok(None) };
-        let def = self.def(&row)?;
-        Ok(Some((row, def)))
+    pub(crate) fn kind(&self, name: &str) -> Result<Option<Kind>, String> {
+        if let Some(known) = self.by_name.borrow().get(name) {
+            return Ok(known.clone());
+        }
+        let found = match self.find(self.root, self.kind_kind, name)? {
+            Some(row) => {
+                let def = self.def(&row)?;
+                Some((Rc::new(row), def))
+            }
+            None => None,
+        };
+        self.by_name.borrow_mut().insert(name.to_owned(), found.clone());
+        Ok(found)
     }
 
     fn def(&self, krow: &Row) -> Result<Arc<KindDef>, String> {

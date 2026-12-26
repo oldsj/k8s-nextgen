@@ -73,8 +73,30 @@ time.sleep(3)
 after = available()
 ids = [node.ready(f"idle {n}") for n in range(MANY)]
 supers = [read(f"{STATE}/x/{i}/begun") for i in ids]
+print(f"row\ts4\t{statistics.median(took):.0f}\nrow\tm7\t{(before - after) / MANY:.1f}\nrow\tm6\t{statistics.mean(kib(p, 'VmRSS') for p in supers) / 1024:.2f}")
 print(f"m7  {(before - after) / MANY:.1f} MiB of the machine's memory for each of {MANY} idle instances; in its cgroup "
       f"{statistics.mean(int(read(f'{SLICE}/i-{i}/memory.current')) for i in ids) / (1 << 20):.1f} MiB")
 print(f"m6  ng-super: {statistics.mean(kib(p, 'VmRSS') for p in supers) / 1024:.2f} MiB resident, "
       f"{statistics.mean(kib(p, 'Pss:', 'smaps_rollup') for p in supers) / 1024:.2f} by share")
 print(f"    ng-agent beside {MANY}: {kib(node.agent.pid, 'VmRSS') / 1024:.1f} MiB resident")
+
+# Six at once, as in ADR 0013: with gVisor's files in the machine's memory, and then with none of them
+# there. What a cgroup is the first to read of a file is charged to it, for as long as the file is held.
+for state in ("warm", "cold"):
+    node.items.clear()
+    node.set()
+    node.until("they do not go", lambda: not node.report["executions"], 60)
+    if state == "cold":
+        available()
+    for n in range(6):
+        node.put(f"six {n}", image, ["/bin/sleep", "1000000"])
+    node.set()
+    node.until("not all six run", lambda: all(node.ready(f"six {n}") for n in range(6)), 60)
+    time.sleep(3)
+    held = []
+    for n in range(6):
+        group = f"{SLICE}/i-{node.ready(f'six {n}')}"
+        of = dict(line.split() for line in read(f"{group}/memory.stat").splitlines())
+        held.append([int(v) / (1 << 20) for v in (read(f"{group}/memory.current"), of["anon"], of["file"], of["kernel"])])
+    print(f"m7 {state}, six started at once, MiB in each cgroup (anonymous, files, kernel): "
+          + "; ".join("{:.1f} ({:.1f}, {:.1f}, {:.1f})".format(*h) for h in sorted(held, reverse=True)))

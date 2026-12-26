@@ -1,37 +1,52 @@
 #!/usr/bin/env bash
-# The budgets of PLAN.md section 5, measured on this machine: m1 to m4, c1 and c2. The other rows
-# come with B14.
+# The budgets of PLAN.md section 5, measured on this machine: one table by one command, of the
+# programs in the bundle and nothing else.
 #
-# Usage: budget.sh BIN [m3]
+# Usage, as root: budget.sh BIN BUNDLE [PART...]
 #
-#   BIN     holds ngd, ng-agent, ng-super, ng-fetch, ng-edge and ng-fakenode, release builds as they
-#           ship, for this machine
-#   m3      only the rows of an ngd with no node, which need no root: about 15 minutes, of the 70 or
-#           so of all of them
-#   RUNSC   the pinned runsc, with its helpers beside it (default /usr/local/bin/runsc)
-#   COMMIT  what the lines call the build (default: this tree's commit)
+#   BIN      holds what is not in a bundle, built for this machine: ng-fakenode and the example
+#            ng-standin; `ngd-plain`, which is ngd with the feature plain-listener and the bundle's
+#            profile; and `harness` and `judge`, which are scripts/harness and scripts/edge as
+#            `CGO_ENABLED=0 go build` makes them
+#   BUNDLE   the file that bundle/build.sh made. All else comes from it, runsc too
+#   PART     only these, for a row that is taken again. All of them add up to about 80 minutes:
 #
-# All the rows need root, what life.sh needs, and a machine that is no node and does nothing else.
-# The documented size is 2 CPUs and 2 GiB. It removes all it made.
+#     sizes    b1, b3    of the programs in the bundle
+#     node     m1, m2, m4, c1, c2, s2, a node of a real ngd: each state of it for 3 minutes, then the
+#                        median, or the share, of 10. s2 is seen from outside, by asking again and again
+#     load     m3        an ngd with no node: after 5,000 applies of one workload each by 8 clients
+#                        (m3.load), then after 20 lists of 1,000 workloads (m3.lists), what those lists
+#                        alone added (m3.growth), and the same in a store that has 300 secrets, after
+#                        the look at their values that comes each 10 minutes (m3.secrets)
+#     sandbox  m6, m7, s4          node/figures.sh
+#     store    s1, a1, a2          measure.sh --programs, beside this disk's own synced writes
+#     place    n1                  node/placing.py
+#     edge     m5                  edge.sh
+#     names    s3                  node/names.sh, its part `own`
+#     install  i1                  node/install.sh, its part `timed`
+#
+#   COMMIT   what the lines call the build (default: this tree's commit)
+#
+# b2, the time of a build, is not here: check-all.sh and gate.sh print it. The machine is no node, does
+# nothing else, and has what those scripts need. The documented size is 2 CPUs and 2 GiB. It removes all
+# it made.
 #
 # Each row is one line: id, value, budget, unit, machine, commit, with a tab between two. A line that
-# begins with # says more and is not judged.
-#
-#   m1        ngd at rest with one node: VmRSS, the median of 10 minutes after 3
-#   m2        ngd with a page, what it calls and a secret that it reads, the same way
-#   m3.load   ngd with no node, after 5,000 applies of one workload each by 8 clients
-#   m3.lists  then after 20 lists of 1,000 workloads
-#   m3.growth what those lists alone added: the 8 MiB between the two budgets above
-#   m3.secrets  as m3.lists, in a store that has 300 secrets too, and after the look at their values
-#             that comes each 10 minutes
-#   m4.1, m4.26  ng-agent with 1 instance and with 26, as m1
-#   c1.0, c1.26  ngd's share of one CPU over those 10 minutes, with one node and nothing on it, and with
-#             26 instances
-#   c2        ng-agent's, with 26 instances
-#
-# Ends BUDGET PASS, or BUDGET FAIL when a row is over its budget. The break: a list
-# collected whole before it is sent (`Out::item` in ng-authz) fails m3.growth.
+# begins with # says more and is not judged. It ends BUDGET PASS, or BUDGET FAIL when a row is missed or
+# a script failed. A row that is missed or within a tenth of its budget is named at the end, to be
+# taken twice more.
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+[ "$#" -ge 2 ] && [ -d "$1" ] && [ -f "$2" ] || { echo "usage: budget.sh BIN BUNDLE [PART...]" >&2; exit 2; }
+[ "$(id -u)" -eq 0 ] || { echo "budget.sh: it needs root" >&2; exit 2; }
 export COMMIT=${COMMIT:-$(git -C "$HERE" rev-parse --short HEAD 2>/dev/null || echo unknown)}
-exec python3 -I "$HERE/node/budget.py" "$@"
+WORK=$(mktemp -d /var/tmp/ngbudget.XXXXXX)
+trap 'rm -rf "$WORK"' EXIT
+chmod 755 "$WORK"
+tar -C "$WORK" --no-same-owner -xzf "$2"
+mkdir "$WORK/plain"
+cp "$1"/{ng-fakenode,ng-standin} "$WORK/nextgen/"
+# measure.sh runs as a user that owns nothing, and may not read the tree.
+cp "$1"/{harness,judge} "$HERE/measure.sh" "$WORK/plain/"
+cp "$1/ngd-plain" "$WORK/plain/ngd"
+python3 -I "$HERE/node/budget.py" "$WORK/nextgen" "$(realpath -- "$2")" "${@:3}"

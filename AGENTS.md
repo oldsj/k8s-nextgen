@@ -1,6 +1,6 @@
 # AGENTS.md
 
-`k8s-nextgen` (a working name) is a cluster orchestrator built around a transactional, typed, versioned state store, meant to be better than Kubernetes and not only equal to it. The platform is written in Rust under `rewrite/`, by the plan in `rewrite/PLAN.md`. Its first milestone is built: one machine, one command, an application with its data behind a sign-in, with no backup and no upgrade yet. An earlier build in Go, under `experiments/first-build`, tested the design. It is frozen at release 13: read it as the reference for behavior, do not change it, and take its limits and figures from its plans and from `docs/rewrite-lessons.md`. The public repository is `oldsj/k8s-nextgen`. `CLAUDE.md` only imports this file, so edit this one.
+`k8s-nextgen` (a working name) is a cluster orchestrator built around a transactional, typed, versioned state store, meant to be better than Kubernetes and not only equal to it. The platform is written in Rust under `rewrite/`, by the plan in `rewrite/PLAN.md`. Its first milestone is built: one machine, one command, an application with its data behind a sign-in. Backups, restores and upgrades came after it. The work is paused since 26 December 2026: `rewrite/STATUS.md` says where it stands and how to pick it up. An earlier build in Go, under `experiments/first-build`, tested the design. It is frozen at release 13: read it as the reference for behavior, do not change it, and take its limits and figures from its plans and from `docs/rewrite-lessons.md`. The public repository is `oldsj/k8s-nextgen`. `CLAUDE.md` only imports this file, so edit this one.
 
 ## Layout
 
@@ -8,6 +8,7 @@
 README.md             For a stranger: what this is, and how to build a bundle from a checkout.
 rewrite/              The platform, in Rust: the product.
 rewrite/PLAN.md       Its plan: programs, boundaries, the node protocol, budgets, slices. A builder starts here.
+rewrite/STATUS.md     Where the work stands, what is open, and the next step.
 rewrite/FOUNDATION.md   The rules of the store and the typed core, which bind every later slice.
 docs/design.md        The design sketch. The entry point.
 docs/build-plan.md    The plan of the Go build, closed.

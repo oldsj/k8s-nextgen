@@ -458,9 +458,18 @@ impl Worker {
         let told = self.want.is_some();
         let want = self.want.clone().unwrap_or_else(|| self.recorded.clone());
         if let (true, Some(w)) = (told, &want) {
-            // The generation is the same, so what differs is what holds at once: the grace.
-            for r in self.running.iter_mut().filter(|r| r.asked.generation == w.generation) {
-                r.asked = Arc::clone(w);
+            for r in &mut self.running {
+                // The grace is the instance's as it is declared now, whatever the generation. The drain
+                // of a shutdown finds it in the record, with nobody to ask.
+                if r.asked.stop_grace_ms != w.stop_grace_ms {
+                    if let Err(e) = ng_sandbox::note_grace(r.id, w.stop_grace_ms, &self.node.dirs) {
+                        eprintln!("ng-agent: {e:?}");
+                    }
+                    Arc::make_mut(&mut r.asked).stop_grace_ms = w.stop_grace_ms;
+                }
+                if r.asked.generation == w.generation {
+                    r.asked = Arc::clone(w);
+                }
             }
         }
 

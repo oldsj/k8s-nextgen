@@ -331,9 +331,9 @@ class Case:
 
     # ---- 5, 6. ----
 
-    def database(self):
+    def database(self, grace="30s"):
         put = lambda kind, name, **fields: {"op": "put", "kind": kind, "name": name, "fields": fields}
-        db = put("workload", "db", image=image(), env={"POSTGRES_HOST_AUTH_METHOD": "trust"}, ports=[{"port": 5432}], memory="512Mi", root_size="1Gi", mounts=[{"volume": "pg", "path": "/var/lib/postgresql"}], stop_grace="30s")
+        db = put("workload", "db", image=image(), env={"POSTGRES_HOST_AUTH_METHOD": "trust"}, ports=[{"port": 5432}], memory="512Mi", root_size="1Gi", mounts=[{"volume": "pg", "path": "/var/lib/postgresql"}], stop_grace=grace)
         changes = [put("volume", "pg", size="1Gi", **{"class": "pinned"}), db]
         self.call("POST", "/v1/apply", {"tenant": "root", "request_id": str(uuid.uuid4()), "changeset": {"changes": changes}})
         self.answers(300).close()
@@ -383,6 +383,8 @@ class Case:
 
     def drained(self):
         print("5. A drain, with a database under load")
+        # With no time to stop, and then with some. The drain finds the second, or kills at once.
+        self.database("0s")
         self.database()
         load = self.load()
         # It has a view of the mounts of its own, from now with the volume in it.
@@ -393,12 +395,12 @@ class Case:
         count = len(load.acked)
         self.until("no database without an agent", lambda: len(load.acked) > count + 100, 20)
         self.ok.is_so("the database goes on with no agent", True)
-        start = time.monotonic()
+        since, start = f"@{int(time.time())}", time.monotonic()
         run("systemctl", "stop", UNITS[2])
         took = time.monotonic() - start
         load.stop()
         self.ok.equal(f"the drain has ended, after {took:.1f} s", run("systemctl", "show", "-p", "Result", "--value", UNITS[2]).stdout.strip(), "success")
-        self.ended_whole("the database ended by its own signal", run("journalctl", "-u", UNITS[2], "-o", "cat", "--no-pager").stdout)
+        self.ended_whole("the database ended by its own signal", run("journalctl", "-u", UNITS[2], "--since", since, "-o", "cat", "--no-pager").stdout)
         self.ok.equal("no mount is left, no sandbox and no network", [l for l in read("/proc/self/mounts").splitlines() if RUN + "/volumes" in l] + glob.glob(SLICE + "/*/") + glob.glob("/run/netns/ng-*") + glob.glob("/sys/class/net/nextgen0"), [])
         server = run("systemctl", "show", "-p", "MainPID", "--value", UNITS[0]).stdout.strip()
         self.ok.equal("nor does the control plane keep the volume's disk in use", [l for l in read(f"/proc/{server}/mountinfo").splitlines() if RUN + "/volumes" in l], [])

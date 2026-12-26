@@ -613,6 +613,14 @@ pub fn note_ready(id: ExecId, d: &Dirs) -> Result<(), Fault> {
     fs::write(Place::of(id, d).folder.join("ready"), "").map_err(|e| failed("noting that it was ready", &e))
 }
 
+/// Notes the stop grace that was declared after it started. Every reader of its record has this one,
+/// the drain of a shutdown among them.
+pub fn note_grace(id: ExecId, ms: u32, d: &Dirs) -> Result<(), Fault> {
+    let at = Place::of(id, d).folder;
+    let new = at.join("grace.new");
+    fs::write(&new, ms.to_string()).and_then(|()| fs::rename(&new, at.join("grace"))).map_err(|e| failed("noting its stop grace", &e))
+}
+
 /// Says that `count` ends of the instance before this one were removed unsent.
 pub fn note_not_kept(id: ExecId, count: u32, d: &Dirs) -> Result<(), Fault> {
     fs::write(Place::of(id, d).folder.join("not-kept"), count.to_string()).map_err(|e| failed("noting lost ends", &e))

@@ -209,6 +209,14 @@ impl Seen {
     }
 }
 
+/// Whether this provider vouches for a sign-in: it is declared, has the issuer that the sign-in names,
+/// and was there when the sign-in was made. An identity begins with the time it was made at, 48 bits
+/// of milliseconds, on the one clock of the store's commits. A sign-in is made after its provider, and
+/// may be of the same millisecond. An edit leaves the provider's identity as it is.
+pub fn vouches(provider: &Seen, sign_in: &Seen) -> bool {
+    provider.live() && provider.text("issuer") == sign_in.text("issuer") && provider.id.0[..6] <= sign_in.id.0[..6]
+}
+
 /// An identity as every reply has it.
 pub fn id_text(id: Id) -> String {
     let h: String = id.0.iter().map(|b| format!("{b:02x}")).collect();

@@ -683,8 +683,7 @@ impl Admission {
                     }
                     let gone = |(id, n): &(Id, Option<u64>)| vault.remove(*id, *n).err();
                     if let Some(e) = tokio::task::block_in_place(|| values.gone.iter().find_map(gone)) {
-                        eprintln!("ngd: a value that is to go is still there, at index {}: {e}", ix(committed.index));
-                        return fault(&format!("the store has recorded it at index {}, and a value is still there; the control plane's log says why. The next start tries again", ix(committed.index)));
+                        return still_there(committed.index, &e);
                     }
                     return (200, reply);
                 }
@@ -707,6 +706,12 @@ fn never_written(e: &StoreError) -> bool {
         StoreError::TooLarge | StoreError::NotLeader { .. } => true,
         StoreError::Unknown | StoreError::NotYet | StoreError::Busy | StoreError::Stopped | StoreError::Engine(_) => false,
     }
+}
+
+/// The answer to a change that the store has recorded and whose value could not be removed.
+fn still_there(at: Index, e: &str) -> Reply {
+    eprintln!("ngd: a value that is to go is still there, at index {}: {e}", ix(at));
+    fault(&format!("the store has recorded it at index {}, and a value is still there; the control plane's log says why. The same request tries again, and so does the next start", ix(at)))
 }
 
 /// Values whose entry was not written, by the store's own answer, go at once: no version of the
@@ -826,6 +831,10 @@ fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>
                 return Ok(Step::Answer(one_refusal("P0701", "", format!("the request ID {rid} was used for another request"))));
             }
             let mut reply: Json = serde_json::from_slice(&row.reply).map_err(|e| format!("a stored reply: {e}"))?;
+            // It is not done while a value that is to go by it is still there.
+            if let Err(e) = secrets::sweep_again(&c, t.vault, &reply)? {
+                return Ok(Step::Answer(still_there(row.index, &e)));
+            }
             if let Json::Object(m) = &mut reply {
                 m.insert("index".into(), json!(ix(row.index)));
                 m.insert("replayed".into(), json!(true));

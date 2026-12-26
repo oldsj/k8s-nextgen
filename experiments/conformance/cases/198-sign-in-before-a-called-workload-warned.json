@@ -1,0 +1,41 @@
+{
+  "case": "sign-in-before-a-called-workload-warned",
+  "invariant": "A route that signs people in to a workload that another workload calls is accepted with a warning, W0220, since a call does not come through the gateway: on the route, on the workload or on its caller, whichever is written last, a name that the two waited for among them. A public route, a workload that nothing calls, and a caller that goes or calls it no more in the same changeset have none.",
+  "tags": ["core", "plan", "adr"],
+  "follows": "ADR 0025: 'the plan warns (W0220) when a workload that a route signs people in to is called by others too, whichever of them is written last'",
+  "known_failure": "the first build says nothing of it",
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [{"op": "put", "kind": "domain", "name": "dom-{run}", "fields": {"domain": "{run}.example.com", "dns": "rfc2136", "dns_server": "127.0.0.1:1", "dns_key_name": "nextgen-update", "credential": "dns", "directory": "https://127.0.0.1:1/directory"}}, {"op": "put", "kind": "gateway", "name": "edge-{run}", "fields": {"node": "fake-{run}", "address": "192.0.2.10", "sign_in_host": "sign-in.{run}.example.com"}}]}}},
+    {"method": "POST", "path": "/v1/plan", "save": "public", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "ports": [{"port": 8080}]}}, {"op": "put", "kind": "workload", "name": "app", "fields": {"image": "docker.io/library/busybox:1.37", "calls": ["web"]}}, {"op": "put", "kind": "route", "name": "web", "fields": {"host": "web.{run}.example.com", "to": "web", "port": 8080, "gateway": "edge-{run}", "who": "public"}}]}}},
+    {"method": "POST", "path": "/v1/plan", "save": "together", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "ports": [{"port": 8080}]}}, {"op": "put", "kind": "workload", "name": "app", "fields": {"image": "docker.io/library/busybox:1.37", "calls": ["web"]}}, {"op": "put", "kind": "route", "name": "web", "fields": {"host": "web.{run}.example.com", "to": "web", "port": 8080, "gateway": "edge-{run}", "who": "members"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "made", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "ports": [{"port": 8080}]}}, {"op": "put", "kind": "route", "name": "web", "fields": {"host": "web.{run}.example.com", "to": "web", "port": 8080, "gateway": "edge-{run}", "who": "members"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/plan", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "app", "fields": {"image": "docker.io/library/busybox:1.37", "calls": ["web"]}}]}}},
+  "after": [
+    {"method": "POST", "path": "/v1/apply", "save": "applied", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "app", "fields": {"image": "docker.io/library/busybox:1.37", "calls": ["web"]}}]}}},
+    {"method": "POST", "path": "/v1/plan", "save": "callee", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "ports": [{"port": 8080}], "command": ["httpd"]}}]}}},
+    {"method": "POST", "path": "/v1/plan", "save": "route", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "route", "name": "web", "fields": {"host": "web.{run}.example.com", "to": "web", "port": 8080, "gateway": "edge-{run}", "who": "signed-in"}}]}}},
+    {"method": "POST", "path": "/v1/plan", "save": "opened", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "route", "name": "web", "fields": {"host": "web.{run}.example.com", "to": "web", "port": 8080, "gateway": "edge-{run}", "who": "public"}}]}}},
+    {"method": "POST", "path": "/v1/plan", "save": "freed", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "app", "fields": {"image": "docker.io/library/busybox:1.37", "calls": []}}, {"op": "put", "kind": "route", "name": "web", "fields": {"host": "web.{run}.example.com", "to": "web", "port": 8080, "gateway": "edge-{run}", "who": "signed-in"}}]}}},
+    {"method": "POST", "path": "/v1/plan", "save": "deleted", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "delete", "kind": "workload", "name": "app"}, {"op": "put", "kind": "route", "name": "web", "fields": {"host": "web.{run}.example.com", "to": "web", "port": 8080, "gateway": "edge-{run}", "who": "signed-in"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "waiting", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "route", "name": "late", "fields": {"host": "late.{run}.example.com", "to": "late", "port": 8080, "gateway": "edge-{run}", "who": "members"}}, {"op": "put", "kind": "workload", "name": "early", "fields": {"image": "docker.io/library/busybox:1.37", "calls": ["late"]}}]}}},
+    {"method": "POST", "path": "/v1/plan", "save": "late", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "workload", "name": "late", "fields": {"image": "docker.io/library/busybox:1.37", "ports": [{"port": 8080}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "delete", "kind": "route", "name": "web"}, {"op": "delete", "kind": "route", "name": "late"}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [{"op": "delete", "kind": "gateway", "name": "edge-{run}"}, {"op": "delete", "kind": "domain", "name": "dom-{run}"}]}}}],
+  "expect": {
+    "outcome": "accepted",
+    "figures": [
+      {"figure": "test.warnings", "contains": {"code": "W0220", "kind": "workload", "object": "app", "field": "calls"}},
+      {"figure": "applied.warnings", "contains": {"code": "W0220", "kind": "workload", "object": "app"}},
+      {"figure": "together.warnings", "contains": {"code": "W0220", "kind": "route", "object": "web", "field": "who"}},
+      {"figure": "callee.warnings", "contains": {"code": "W0220", "kind": "workload", "object": "web"}},
+      {"figure": "route.warnings", "contains": {"code": "W0220", "kind": "route", "object": "web"}},
+      {"figure": "late.warnings", "contains": {"code": "W0220", "kind": "workload", "object": "late"}},
+      {"figure": "public.warnings", "absent": true},
+      {"figure": "made.warnings", "absent": true},
+      {"figure": "opened.warnings", "absent": true},
+      {"figure": "freed.warnings", "absent": true},
+      {"figure": "deleted.warnings", "absent": true},
+      {"figure": "waiting.warnings", "absent": true}]
+  }
+}

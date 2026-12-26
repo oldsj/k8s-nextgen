@@ -10,7 +10,7 @@ use crate::eval::{MAX_CHANGES, MAX_HELD, MAX_REFS, ROW, Rejection, Values};
 use crate::files::{self, Refusal, records, sub, text, value, variable_fault};
 use crate::registry;
 use crate::shapes;
-use ng_authz::{Actor, Catalog, time};
+use ng_authz::{Actor, Catalog, parse_id, time};
 use ng_kinds::{KindDef, Value, Written, codes, display, encode};
 use ng_model::{Class, Fields, Id, Op, Page, Paged, RefRow, Row, RowOp, State};
 use ng_storeapi::ReadError;
@@ -473,16 +473,21 @@ pub(crate) fn plan(c: &Catalog<'_>, vault: &dyn Vault, tenant: Id, ask: &SecretA
     let how = if ask.imported { "imported" } else if ask.set.is_empty() && !ask.generate.is_empty() { "generated" } else { "set" };
     let keys: Vec<&str> = all.iter().map(|f| f.name.as_str()).collect();
     versions.push(json!({"n": p.version, "by": actor.person(), "agent": actor.agent().unwrap_or_default(), "at": time(ms), "how": how, "fields": keys.join(",")}));
-    prune(&mut versions);
+    prune(&mut versions, vault, p.cur);
     p.changeset = json!({"changes": [{"op": "put", "kind": KIND, "name": ask.name, "fields": {"version": p.version, "keys": keys, "versions": versions}}]});
     p.fields = Some(all.into());
     Ok(p)
 }
 
-/// Forgets the oldest of the destroyed versions, past those that are kept to be read.
-fn prune(versions: &mut Vec<Json>) {
+/// Forgets the oldest of the destroyed versions, past those that are kept to be read. One whose value
+/// is still there stays: only a version that the store names as destroyed is ever removed.
+fn prune(versions: &mut Vec<Json>, vault: &dyn Vault, secret: Option<Id>) {
     let mut left = versions.iter().filter(|e| destroyed(e)).count().saturating_sub(DESTROYED_KEPT);
-    versions.retain(|e| !(destroyed(e) && left > 0 && { left -= 1; true }));
+    if left == 0 {
+        return;
+    }
+    let there: BTreeSet<u64> = vault.versions().into_iter().filter(|(id, _)| Some(*id) == secret).map(|(_, n)| n).collect();
+    versions.retain(|e| !(destroyed(e) && left > 0 && !there.contains(&number(e)) && { left -= 1; true }));
 }
 
 /// The next version of a controller's own secret, to be made once its entry is judged.
@@ -539,7 +544,7 @@ pub(crate) fn own_version(c: &Catalog<'_>, vault: &dyn Vault, own: &Own, control
     // A number that an entry which was not written had is not given to another value.
     let version = cur.as_ref().map_or(0, |row| vault.highest(row.id)).max(before) + 1;
     versions.push(json!({"n": version, "by": by, "at": time(ms), "how": "generated", "fields": field}));
-    prune(&mut versions);
+    prune(&mut versions, vault, cur.as_ref().map(|row| row.id));
     let fields = Map::from_iter([("version".into(), json!(version)), ("keys".into(), json!([field])), ("versions".into(), json!(versions))]);
     Ok(OwnVersion { cur, version, before, fields, gone })
 }
@@ -974,21 +979,39 @@ pub(crate) fn sweep(c: &Catalog<'_>, vault: &dyn Vault) -> Result<(), String> {
         secrets.entry(id).or_default().push(n);
     }
     for (id, held) in secrets {
-        let Some(row) = c.get(id)? else { continue };
-        if row.state == State::Retired {
-            vault.remove(id, None)?;
-            continue;
-        }
-        let def = c.kind_of(&row)?.1;
-        for e in entries(&def, &row).iter().filter(|e| held.contains(&number(e))) {
-            if destroyed(e) {
-                vault.remove(id, Some(number(e)))?;
-            } else {
-                vault.recorded(id, number(e));
-            }
-        }
+        sweep_one(c, vault, id, &held)??;
     }
     Ok(())
+}
+
+/// The same for the secrets that a request changed, when it is asked again: `reply` is the answer that
+/// the store has of it. Ok(Err): a value that is to go is still there.
+pub(crate) fn sweep_again(c: &Catalog<'_>, vault: &dyn Vault, reply: &Json) -> Result<Result<(), String>, String> {
+    let objects = [&reply["objects"], &reply["plan"]["objects"]].into_iter().filter_map(Json::as_array).flatten();
+    let changed: BTreeSet<Id> = objects.filter(|o| o["kind"] == KIND).filter_map(|o| parse_id(o["id"].as_str()?)).collect();
+    for id in changed {
+        let held: Vec<u64> = vault.versions().into_iter().filter(|(of, _)| *of == id).map(|(_, n)| n).collect();
+        if let Err(e) = sweep_one(c, vault, id, &held)? {
+            return Ok(Err(e));
+        }
+    }
+    Ok(Ok(()))
+}
+
+fn sweep_one(c: &Catalog<'_>, vault: &dyn Vault, id: Id, held: &[u64]) -> Result<Result<(), String>, String> {
+    let Some(row) = c.get(id)? else { return Ok(Ok(())) };
+    if row.state == State::Retired {
+        return Ok(vault.remove(id, None));
+    }
+    let def = c.kind_of(&row)?.1;
+    for e in entries(&def, &row).iter().filter(|e| held.contains(&number(e))) {
+        if !destroyed(e) {
+            vault.recorded(id, number(e));
+        } else if let Err(e) = vault.remove(id, Some(number(e))) {
+            return Ok(Err(e));
+        }
+    }
+    Ok(Ok(()))
 }
 
 #[cfg(test)]

@@ -654,8 +654,9 @@ mod tests {
             workload("page", json!({"memory": "64Gi"})),
         ])).await;
         r.secret("client", "aGVsZA==", 1).await;
-        let provider = |issuer: &str| json!([put("identity_provider", "house", json!({"issuer": issuer, "client_id": "gateway", "client_secret": "client", "client_secret_field": "password"}))]);
-        r.apply(provider("https://id.example.test")).await;
+        const ISSUER: &str = "https://id.example.test";
+        let provider = |name: &str, issuer: &str, client: &str| put("identity_provider", name, json!({"issuer": issuer, "client_id": client, "client_secret": "client", "client_secret_field": "password"}));
+        r.apply(json!([provider("house", ISSUER, "gateway")])).await;
         for (name, host, more) in [
             ("page", "page.home.internal", json!({"who": "public"})),
             ("wiki", "wiki.home.internal", json!({})),
@@ -714,16 +715,29 @@ mod tests {
 
         // Whom the provider vouched for is no person of the store, though it calls them ann. They go
         // with the provider, or once it is another.
-        let who = Vouch { provider: id("identity_provider", "house").await, issuer: "https://id.example.test".into(), subject: "7".into(), name: "ann".into(), groups: vec!["friends".into()] };
-        let vouched = r.admission.sign_in_by(who, &Mutex::default()).await.expect("signed in");
+        let vouch = async |provider: &str| {
+            let who = Vouch { provider: id("identity_provider", provider).await, issuer: ISSUER.into(), subject: "7".into(), name: "ann".into(), groups: vec!["friends".into()] };
+            r.admission.sign_in_by(who, &Mutex::default()).await.expect("signed in")
+        };
+        let vouched = vouch("house").await;
         assert!(follow(&mut first).await && !follow(&mut second).await);
         let Some(Item::LiveSignIn(live)) = first.take_items().pop() else { panic!("the sign-in is not sent") };
         assert_eq!((live.id, live.person, live.name.as_str(), live.code.is_none()), (vouched, None, "ann", true));
         let lets_in = |route: &Id| whom[route].lets_in(Some(&live));
         assert_eq!((lets_in(&page), lets_in(&wiki), lets_in(&groups)), (true, false, true));
-        r.apply(provider("https://other.example.test")).await;
+        let with = |more: &[ItemId]| &(&served | &BTreeSet::from([ItemId::SignIn(near)])) | &more.iter().copied().collect();
+        r.apply(json!([provider("house", ISSUER, "gateways")])).await;
         assert!(follow(&mut first).await);
-        assert_eq!(all(&first), &served | &BTreeSet::from([ItemId::SignIn(near)]));
+        assert_eq!(all(&first), with(&[ItemId::LiveSignIn(vouched)]), "an edit that keeps the issuer");
+        r.apply(json!([{"op": "delete", "kind": "identity_provider", "name": "house"}, provider("home", ISSUER, "gateways")])).await;
+        assert!(follow(&mut first).await);
+        assert_eq!(all(&first), with(&[]), "another provider in its place, with the same issuer");
+        let vouched = vouch("home").await;
+        assert!(follow(&mut first).await);
+        assert_eq!(all(&first), with(&[ItemId::LiveSignIn(vouched)]));
+        r.apply(json!([provider("home", "https://other.example.test", "gateways")])).await;
+        assert!(follow(&mut first).await);
+        assert_eq!(all(&first), with(&[]));
 
         // The node cannot sign anyone in any more, so what is not public is not sent to it.
         let f = r.seen("node_facts", "one").await;

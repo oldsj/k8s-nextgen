@@ -17,7 +17,9 @@
 #      answer was lost, which its request's identity writes once. The stand-in plays outcomes
 #      that take a node; ngd itself has none here;
 #   6. every other command, with a node that is no machine, what each says to do next, and what
-#      a token of another tenant is told: node/commands.py.
+#      a token of another tenant is told: node/commands.py;
+#   7. a credential file made with a machine's own tokens is for that machine's cluster: while the
+#      credential in use is of another, or the machine has no root key, no token is made.
 #
 # Ends CLI PASS or CLI FAIL. The breaks: the step limit out of ng-author's engine.rs, and the one
 # that node/commands.py names.
@@ -351,6 +353,33 @@ else
 	tail -c 6000 "$WORK/out"
 	failed=1
 fi
+
+echo "== a credential file, on the control plane's machine"
+# To the command alone, /etc/nextgen is this folder.
+mkdir "$WORK/etc"
+cp "$WORK/root-key" "$WORK/tokens" "$WORK/etc"
+cat >"$WORK/there" <<THERE
+#!/usr/bin/env bash
+exec ${AS_ROOT[*]} env NEXTGEN_CREDENTIAL="\$NEXTGEN_CREDENTIAL" unshare --mount sh -c '
+	mount -t tmpfs none /etc && mkdir /etc/nextgen && mount --bind "$WORK/etc" /etc/nextgen && exec "$WORK/bin/nextgen" "\$@"' sh "\$@"
+THERE
+chmod 700 "$WORK/there"
+add=(token add --person sam --role reader --tenant home --out sam.credential)
+lines() { "${AS_ROOT[@]}" grep -c '^v2' "$WORK/etc/tokens"; }
+nothing() { is "  no line is added and no file made" "$(lines) $(ls sam.credential 2>/dev/null)" "$before "; }
+before=$(lines)
+NEXTGEN=$WORK/there NEXTGEN_CREDENTIAL=$WORK/wrong.credential run 1 "a credential of another cluster is in use" "${add[@]}"
+says "  and it is told" "is of another cluster"
+nothing
+NEXTGEN=$WORK/there NEXTGEN_CREDENTIAL=$WORK/wrong.credential run 1 "  the same with the file named" "${add[@]}" --file /etc/nextgen/tokens
+nothing
+mv "$WORK/etc/root-key" "$WORK/away"
+NEXTGEN=$WORK/there run 1 "a machine with no root key" "${add[@]}"
+nothing
+mv "$WORK/away" "$WORK/etc/root-key"
+NEXTGEN=$WORK/there run 0 "the machine's own credential is in use" "${add[@]}"
+is "  one line is added" "$(lines)" "$((before + 1))"
+is "  and the file is for its cluster" "$("${AS_ROOT[@]}" cat sam.credential | jq -r '.authority[0]')" "$pin"
 
 if grep -qF "$TOKEN" "$WORK/all" "$WORK/ngd.out" "$WORK/ngd.err"; then
 	code=-

@@ -16,7 +16,7 @@ use ng_kinds::{CONTROLLER, KIND_KIND, KindDef, NotBuilt, Room, Seed, Step, SubFi
 use ng_model::{Class, FieldId, Fields, Hash, Id, Obligation, Op, Page, Ref, RefSet, Row, RowOp, State};
 use serde::Deserialize;
 use serde_json::{Map, Value as Json, json};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 /// The most changes a changeset has, and the most rows a decision writes (P0602).
@@ -755,6 +755,7 @@ pub(crate) fn evaluate(
     overcommit(&mut cx, &items);
     waits_for_its_node(&mut cx, &items);
     relayed(&mut cx, &items)?;
+    called(&mut cx, &items, &refsets, &deleted)?;
     alone(&mut cx, &items, &refsets, &deleted)?;
     volumes::judge(&mut cx, &items, who.sight)?;
     names::judge(&mut cx, &items, ledger, who.sight)?;
@@ -976,6 +977,8 @@ const OVERCOMMIT: &str = "W0120";
 const NO_EFFECT: &str = "W0525";
 /// A route that signs people in to a workload that sees every caller as its node.
 const RELAYED: &str = "W0110";
+/// A route that signs people in to a workload that other workloads call without its gateway.
+const CALLED: &str = "W0220";
 /// A tenant that draws on a quota of memory or of tenants above it.
 const DRAWS: &str = "W0204";
 
@@ -1097,6 +1100,87 @@ fn relayed(cx: &mut Ctx<'_, '_>, items: &[Item]) -> Result<(), String> {
                 cx.warn(RELAYED, "workload", &w.name, Some("ports"), text(&r.name, &w.name));
             }
         }
+    }
+    Ok(())
+}
+
+/// Warns of a workload that a route signs people in to and that other workloads call: a call does not
+/// go through the gateway, so the headers in it that say who signed in are the caller's (ADR 0025). It
+/// is asked of what this changeset leaves, and told of the route, else of the workload, else of the
+/// callers, whichever of them is written. A route and a caller are of the workload's own tenant, so
+/// whoever writes one there may read the others.
+fn called(cx: &mut Ctx<'_, '_>, items: &[Item], refsets: &[RefSet], deleted: &HashSet<Id>) -> Result<(), String> {
+    let c = cx.c;
+    let (Some(workload), Some(route)) = (c.kind_row(c.root, "workload")?, c.kind_row(c.root, "route")?) else { return Ok(()) };
+    let field = |kind: &Row, name: &str| Ok::<_, String>(c.def(kind)?.field(name).map(|f| f.id));
+    let (Some(calls), Some(to)) = (field(&workload, "calls")?, field(&route, "to")?) else { return Ok(()) };
+    let failed = |e| format!("the store's read failed: {e:?}");
+    let writes = |id: Id| items.iter().find(|x| x.id == id && matches!(x.action, Action::Insert { .. } | Action::Update { .. }));
+    let replaced = |from: Id, field: FieldId| refsets.iter().find(|s| s.from == from && s.field == field);
+    let named = |x: &Item, field: FieldId| match replaced(x.id, field) {
+        Some(set) => Ok(set.refs.iter().filter_map(|r| r.target).collect::<Vec<_>>()),
+        None => c.reader().refs_from(x.id).map(|all| all.iter().filter(|r| r.field == field).filter_map(|r| r.r.target).collect()).map_err(failed),
+    };
+    // The names of the objects of a kind that refer to a workload by a field. A warning, so the first
+    // page of what the store has is enough to look at.
+    let referring = |it: Id, name: &str, kind: Id, field: FieldId| {
+        let page = || Page { after: None, limit: 0 };
+        let mut had = c.reader().refs_to(it, page()).map_err(failed)?.items;
+        if writes(it).is_some_and(|x| matches!(x.action, Action::Insert { .. })) {
+            had.extend(c.reader().waiting(cx.tenant, workload.id, name, page()).map_err(failed)?.items);
+        }
+        let mut all = BTreeMap::new();
+        for x in items.iter().filter(|x| x.krow.id == kind) {
+            if replaced(x.id, field).is_some_and(|s| s.refs.iter().any(|r| r.target == Some(it))) {
+                all.insert(x.name.clone(), x.id);
+            }
+        }
+        for r in had.iter().filter(|r| r.field == field && !deleted.contains(&r.from) && replaced(r.from, field).is_none()) {
+            all.extend(c.get(r.from)?.filter(|r| r.kind == kind && r.state == State::Live).map(|r| (r.name, r.id)));
+        }
+        Ok::<_, String>(all)
+    };
+
+    let mut reached = BTreeSet::new();
+    for x in items.iter().filter(|x| writes(x.id).is_some()) {
+        if x.krow.id == route.id {
+            reached.extend(named(x, to)?);
+        } else if x.krow.id == workload.id {
+            reached.insert(x.id);
+            reached.extend(named(x, calls)?);
+        }
+    }
+    let mut warnings = Vec::new();
+    for id in reached {
+        let Some(name) = items.iter().find(|x| x.id == id).map(|x| x.name.clone()).or(c.get(id)?.map(|r| r.name)) else { continue };
+        let mut routes = Vec::new();
+        for (r, its) in referring(id, &name, route.id, to)? {
+            if left(c, items, its, "who")?.is_some_and(|who| who != "public") {
+                routes.push((r, its));
+            }
+        }
+        if routes.is_empty() {
+            continue;
+        }
+        let mut callers = referring(id, &name, workload.id, calls)?;
+        callers.retain(|_, by| *by != id);
+        if callers.is_empty() {
+            continue;
+        }
+        let by = callers.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
+        for (r, its) in routes {
+            let text = format!("route {r} signs people in to {name}, and what other workloads send {name} does not come through its gateway, so X-Nextgen-User, X-Nextgen-Subject and X-Nextgen-Issuer in it are their own words: {name} must not take those headers for who signed in while it is called by {by}");
+            if writes(its).is_some() {
+                warnings.push(("route", r, Some("who"), text));
+            } else if writes(id).is_some() {
+                warnings.push(("workload", name.clone(), None, text));
+            } else {
+                warnings.extend(callers.iter().filter(|(_, by)| writes(**by).is_some()).map(|(caller, _)| ("workload", caller.clone(), Some("calls"), text.clone())));
+            }
+        }
+    }
+    for (kind, object, field, text) in warnings {
+        cx.warn(CALLED, kind, &object, field, text);
     }
     Ok(())
 }

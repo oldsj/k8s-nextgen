@@ -4,6 +4,7 @@
 use crate::api::{Api, new_id};
 use crate::args::{Args, tenant_path};
 use crate::cluster::{fill, private};
+use crate::credential::Trusted;
 use crate::fail::Fail;
 use crate::{Out, credential, show};
 use ng_apitypes::{
@@ -48,6 +49,31 @@ fn ngd(args: &Args, out: &Out, op: &str, more: &[&str]) -> Result<String, Fail> 
     String::from_utf8(run.stdout).map_err(|_| Fail::usage("ngd printed no text"))
 }
 
+/// A credential file that is made here has the server and the authority of the credential in use. So
+/// a token of this machine's own is made only when that one is of this machine's cluster. Whose a
+/// token file is that the person names, they say.
+fn of_one_cluster(args: &Args, own: &Trusted) -> Result<(), Fail> {
+    let file = args.get("--file").unwrap_or(TOKENS);
+    let real = |file: &str| std::fs::canonicalize(file).ok();
+    if file != TOKENS && (real(file).is_none() || real(file) != real(TOKENS)) {
+        return Ok(());
+    }
+    let pin = ng_install::pin().map_err(|e| {
+        Fail::usage(format!(
+            "no token is made: whose cluster this machine's is cannot be told, {e}. Tokens are made on the control plane's machine, as root"
+        ))
+    })?;
+    if own.authority == [pin] {
+        return Ok(());
+    }
+    Err(Fail::usage(format!(
+        "no token is made: {} is of another cluster than this machine's tokens, and the new file would be for that one's server\n\
+         next: the same command with NEXTGEN_CREDENTIAL={}",
+        own.file.display(),
+        ng_install::CREDENTIAL
+    )))
+}
+
 pub fn token_add(args: &Args, out: &mut Out) -> Result<u8, Fail> {
     args.exactly::<0>("")?;
     let person = args.need("--person", "NAME")?;
@@ -71,6 +97,7 @@ pub fn token_add(args: &Args, out: &mut Out) -> Result<u8, Fail> {
     };
     // The server and its authority are those of the credential that this command would use.
     let own = credential::load()?;
+    of_one_cluster(args, &own)?;
     // It may stand in for that one, and then acts where that did, as far as its token reaches.
     let below = format!("{tenant}/");
     let acts_in = own.tenant.filter(|t| t.starts_with(&below));

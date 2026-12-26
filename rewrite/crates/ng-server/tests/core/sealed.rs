@@ -1,6 +1,7 @@
-//! What stays of a sealed value whose entry was not written, by the store's own answer, and of one
-//! whose entry has an unknown fate; the secrets that controllers make for themselves; and what
-//! whoever may not read a secret is told of it. The store is the memory store, which is told how the
+//! What stays of a sealed value whose entry was not written, by the store's own answer, of one whose
+//! entry has an unknown fate, and of one that cannot be removed; the secrets that controllers make for
+//! themselves; what whoever may not read a secret is told of it; and that a sign-in ends with the
+//! provider that vouched for it. The store is the memory store, which is told how the
 //! next commits go.
 
 use crate::rig::{Rig, folder, put, rig, seed_file, seed_of};
@@ -11,7 +12,7 @@ use ng_control::{Answer, Clocks, Control, Controller, Now, System, View, Watched
 use ng_crypto::{RootKey, SealKey, from_pem};
 use ng_kinds::display;
 use ng_memstore::MemStore;
-use ng_model::{Budget, Committed, Id, Index, Page, Proposal, Row, State};
+use ng_model::{Budget, Committed, Id, Index, Page, Proposal, Row, State, Vouch};
 use ng_secrets::Secrets;
 use ng_storeapi::{Reader, Store, StoreError};
 use serde_json::{Map, Value as Json, json};
@@ -255,6 +256,48 @@ async fn a_value_whose_entry_was_not_written_goes() {
     made(v.set("db", 9, ONE, []).await, 10);
 }
 
+/// A destroyed value is not said to be gone while it is there: the same request tries again and says
+/// so, however many versions were destroyed since. So does a secret's delete.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_value_that_cannot_be_removed_is_told_until_it_is_gone() {
+    let v = values("stays").await;
+    let id = v.rig.row("root", "tenant", "root").await.id;
+    let request = |n: u8| format!("00000000-0000-7000-8000-0000000001{n:02x}");
+    let destroy = async |n: u8| {
+        let body = json!({"tenant": "root", "name": "db", "request_id": request(n), "destroy": n}).to_string();
+        v.secrets.change(&v.rig.admission, &v.rig.token, body.as_bytes(), false).await
+    };
+    let delete = async || {
+        let body = json!({"tenant": "root", "request_id": request(0), "changeset": {"changes": [{"op": "delete", "kind": "secret", "name": "db"}]}}).to_string();
+        v.rig.admission.apply(&v.rig.token, body.as_bytes()).await
+    };
+    let gone = |(status, answer): (u16, Json)| assert!(status == 200 && answer["replayed"] == true, "{status} {answer}");
+    assert!(v.set("db", 1, ONE, []).await.0 == 200 && v.set("db", 2, TWO, []).await.0 == 200);
+    let secret = v.rig.row("root", "secret", "db").await.id;
+    // With a folder in its place not even root removes it.
+    let (aside, file) = (v.dir.with_extension("aside"), |n: u8| v.dir.join(format!("{}.{}.{n}", hex(id), hex(secret))));
+    let block = |n: u8| std::fs::rename(file(n), &aside).and_then(|()| std::fs::create_dir(file(n))).expect("a folder in its place");
+    let back = |n: u8| std::fs::remove_dir(file(n)).and_then(|()| std::fs::rename(&aside, file(n))).expect("the file in its place");
+
+    block(1);
+    assert_eq!((destroy(1).await.0, destroy(1).await.0), (500, 500));
+    for n in 2..=66 {
+        assert_eq!((v.set("db", n + 1, ONE, []).await.0, destroy(n).await.0), (200, 200), "version {n}");
+    }
+    assert_eq!(v.set("db", 68, ONE, []).await.0, 200);
+    let named: Vec<u64> = v.all("secret").await[0].1["versions"].as_array().expect("versions").iter().filter_map(|e| e["n"].as_u64()).collect();
+    assert_eq!(named, [1].into_iter().chain(4..=68).collect::<Vec<_>>(), "64 of them are destroyed");
+    back(1);
+    gone(destroy(1).await);
+    assert_eq!(v.of("db").await, (vec![67, 68], vec![]));
+
+    block(68);
+    assert_eq!((delete().await.0, delete().await.0), (500, 500));
+    back(68);
+    gone(delete().await);
+    assert_eq!(v.there().await, BTreeMap::from([(hex(secret), BTreeMap::from([(68, false)]))]));
+}
+
 /// The key of a certificate and the row that names it are one entry. After a stop at any point both
 /// are there or neither is, and what no entry names is charged to nobody.
 #[tokio::test(flavor = "multi_thread")]
@@ -411,6 +454,41 @@ async fn a_controllers_own_secret_leads_to_all_it_acts_on() {
     assert_eq!(seen().await, both(&["sign-in-key"]));
     v.rig.apply("root", json!([{"op": "delete", "kind": "secret", "name": "sign-in-key"}])).await;
     assert_eq!(seen().await, both(&[]));
+}
+
+/// An edit that keeps the issuer ends no sign-in. Another provider in its place does, also with the
+/// same issuer, and those that it vouched for itself last.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_ends_with_the_provider_that_vouched_for_it() {
+    const ISSUER: &str = "https://id.example.test";
+    let v = values("vouched").await;
+    assert_eq!(v.set("client", 1, ONE, []).await.0, 200);
+    let provider = |name: &str, client: &str| put("identity_provider", name, json!({"issuer": ISSUER, "client_id": client, "client_secret": "client", "client_secret_field": "password"}));
+    let sign_in = async |name: &str| {
+        let who = Vouch { provider: v.rig.row("root", "identity_provider", name).await.id, issuer: ISSUER.into(), subject: "7".into(), name: "ann".into(), groups: vec![] };
+        v.rig.admission.sign_in_by(who, &Mutex::default()).await.expect("signed in")
+    };
+    let state = async |id: Id| v.rig.reader().await.get(id).expect("a read").expect("the sign-in").state;
+    v.rig.apply("root", json!([provider("house", "one")])).await;
+    let first = sign_in("house").await;
+    let (authority, mut systems) = v.systems();
+    systems.push(authority);
+    let control = Control::new(Arc::clone(&v.rig.store), v.rig.admission.clone(), ng_outside::controllers(), systems, Clocks::default()).await.expect("the runtime");
+    tokio::spawn(control.run());
+
+    v.rig.apply("root", json!([provider("house", "two")])).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(state(first).await, State::Live);
+    v.rig.apply("root", json!([{"op": "delete", "kind": "identity_provider", "name": "house"}, provider("home", "two")])).await;
+    let second = sign_in("home").await;
+    for _ in 0..100 {
+        if state(first).await != State::Live {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!((state(first).await, state(second).await), (State::Retired, State::Live));
 }
 
 /// Contract case 174 has the same of a secret that another person wrote.

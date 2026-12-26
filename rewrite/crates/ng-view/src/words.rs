@@ -297,6 +297,19 @@ pub(crate) fn doing(node: &str, generation: u64, is: Option<Doing>, ready_for_ms
     }
 }
 
+/// Of the generation before the one that is placed, which its node has not stopped.
+pub(crate) fn before(generation: u64, ready: bool) -> String {
+    format!("generation {generation} still runs, and is {}", if ready { "ready" } else { "not ready" })
+}
+
+/// Beside a problem that was seen while an earlier revision ran.
+pub(crate) fn of_earlier(seen: &str, declared: &str) -> String {
+    format!("\nthis was seen at revision {seen}, and revision {declared} is declared since")
+}
+
+/// Beside an outcome that says how its instance was once.
+pub(crate) const NOTHING_RUNS: &str = "; nothing of it runs now";
+
 /// Where a volume's data is: what the store has, and what its node says of it.
 pub(crate) struct Data<'a> {
     pub volume: &'a str,
@@ -417,7 +430,7 @@ pub(crate) fn says(s: &Says, now: (i64, i64)) -> String {
         }
         Says::Decides { reason } => format!("decides now: {}", clean(reason)),
         Says::Held { until, budget, refill_ms, reason } => {
-            format!("has decided {budget} times, as often as it may about one object, and may once more each {}; it goes on at {}: {}", length(*refill_ms), time(*until), clean(reason))
+            format!("waits until {}, and then decides: {}. It has made {budget} decisions about this object lately, and past that makes one each {} at most", time(*until), clean(reason), length(*refill_ms))
         }
         Says::Steps { system, why } => format!("works at {}: {}", clean(system), clean(why)),
         Says::Failed { why } => format!("could not be asked: {}", clean(why)),

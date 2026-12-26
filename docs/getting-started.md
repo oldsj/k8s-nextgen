@@ -20,7 +20,7 @@ sudo apt-get install --yes nftables lvm2 e2fsprogs curl openssl
 
 ## What this is not
 
-- **No backup is made, and none can be restored.** Whatever is lost with this machine's disk is lost for good. Put nothing on it yet that you want to keep.
+- **No backup is made, and none can be restored.** Whatever is lost with this machine's disk is lost for good: the applications' data, the cluster's keys and its root, and your own files in this folder. A cluster that is made again has a new root, which each device must trust anew. Put nothing on it yet that you want to keep.
 - The secrets are sealed with a root key that lies on the same disk. Whoever has the disk has both.
 - One machine runs all the work. When it is down, everything is.
 
@@ -99,7 +99,7 @@ sudo nextgen apply -f page.ts
 converged: 2 outcomes of changeset ...
 ```
 
-`apply` prints the plan again, writes it, and waits until the page has been ready for ten seconds. It ends with 0 if all went well, with 2 if the plan was refused, and with 5 if something failed.
+`apply` prints the plan again, writes it, and waits until the page has been ready for ten seconds. What one `apply` writes is a changeset: all of it is written, or none. It ends with 0 if all went well, with 2 if the plan was refused, and with 5 if something failed.
 
 ## 3. Open it, and sign in
 
@@ -153,6 +153,8 @@ curl -K page.curl https://page.home.internal/
 It works.
 ```
 
+To change what the page says, edit the text in `page.ts` and give `sudo nextgen apply -f page.ts` again.
+
 ## 4. Restart the machine
 
 <!-- run: reboot -->
@@ -194,6 +196,9 @@ sudo nextgen explain workload page
 ```
 
 Look for `converged` after the newest revision, and `has been ready for` after the instance, which is the running copy.
+
+- A revision is one version of an object. Each `apply` that changes the object makes the next.
+- A generation is one start of the instance. A change that needs a restart makes the next, and so does a program that ended.
 
 Read what the program itself wrote. This page writes nothing, so nothing comes:
 
@@ -260,10 +265,10 @@ sudo nextgen token remove --hash HASH
 ```
 
 ```text
-removed: it is refused from its next request on
+removed: the API refuses it from its next request on. ...
 ```
 
-With their last token, Sam's browsers are signed out too.
+With their last token, Sam's browsers are signed out too, within about a second.
 
 ## 8. Go on, or take it all away
 

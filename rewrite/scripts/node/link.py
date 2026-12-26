@@ -118,7 +118,7 @@ def run():
     soon("the new command", lambda: ngd.rows("instance")["page/0"]["generation"] == 3)
     time.sleep(0.5)
     decisions = [d["reason"] for d in ngd.call("GET", "/v1/decisions?tenant=root")["decisions"] if d["reason"].startswith("page: ") and not d["reason"].startswith("page: revision ")]
-    wanted = ["first placement", "generation 1 ended", "R0102", "generation 2", "generation 3", "another revision runs"]
+    wanted = ["first placement", "generation 1 ended", "R0102", "generation 2", "generation 3"]
     # The second end is stored first when it is told before the new command is decided on.
     second = [d for d in decisions if "generation 2 ended" in d]
     others = [d for d in decisions if d not in second]

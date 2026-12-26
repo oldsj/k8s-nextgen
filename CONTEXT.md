@@ -558,7 +558,7 @@ How long a changeset's target has to converge before its outcome fails. It is te
 _Avoid_: Timeout
 
 **Diagnosis**:
-A declared kind of failure, with a stable code, the observed facts, the root cause and a fix. Each diagnosis opens and ends as a decision, at a bounded rate.
+A declared kind of failure, with a stable code, the observed facts, the root cause and a fix. Each diagnosis opens and ends as a decision, at a bounded rate. A workload's stays open until the workload is ready, has another or is gone, whichever revision is placed meanwhile.
 _Avoid_: Event, error message, condition, reason
 
 **Warning**:

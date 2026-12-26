@@ -75,7 +75,7 @@ fn token(args: &[String]) -> ExitCode {
     let add = |file: &str, [person, role, tenant, expires]: [&str; 4], agent| ng_authz::add_token(Path::new(file), person, role, tenant, expires, agent).map(|t| println!("{t}"));
     let out = match args.as_slice() {
         ["add", file, person, role, tenant] => {
-            eprintln!("ngd token: it ends after {}, since no end was given", ng_authz::USUAL_END);
+            eprintln!("ngd token: the token ends after {}, since no end was given", ng_authz::USUAL_END);
             add(file, [person, role, tenant, ng_authz::USUAL_END], None)
         }
         ["add", file, person, role, tenant, expires] => add(file, [person, role, tenant, expires], None),

@@ -88,8 +88,16 @@ pub fn explained(
     query: &[(&str, &str)],
     out: &mut Out,
 ) -> Result<u8, Fail> {
-    let answer = api.get::<Explained>(args.command().route, query)?;
-    let e = &answer.value;
+    let mut answer = api.get::<Explained>(args.command().route, query)?;
+    let e = &mut answer.value;
+    // What was asked just now is no next step.
+    let this = format!(
+        "nextgen explain {} {} --tenant {}",
+        e.object.kind, e.object.name, e.object.tenant
+    );
+    for p in &mut e.problems {
+        p.next.retain(|next| *next != this);
+    }
     out.line(printable(&format!(
         "{} {} in {}, {}, at index {}",
         e.object.kind,

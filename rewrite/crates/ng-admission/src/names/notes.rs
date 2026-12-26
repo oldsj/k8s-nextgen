@@ -94,7 +94,7 @@ impl Names<'_, '_> {
                         (true, _) => format!("{more} that this token may not read"),
                         (false, _) => format!("{}, and {more} that this token may not read", some(named.clone())),
                     };
-                    read("lets-in", format!("the persons with a role on {path} or above it, once they are signed in: {whom}"), json!({"who": who, "members": named, "more": more}));
+                    read("lets-in", format!("the persons with a role on {path} or above it, once they are signed in: {whom}. They sign in by a code, which takes a token of their own on the root: one below the root admits no browser"), json!({"who": who, "members": named, "more": more}));
                 }
                 _ if r.groups => {
                     let groups = field("groups")?;

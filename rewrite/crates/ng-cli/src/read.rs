@@ -120,14 +120,16 @@ pub fn history(args: &Args, out: &mut Out) -> Result<u8, Fail> {
             .iter()
             .filter(|f| old(&f.name).map(|f| &f.value) != Some(&f.value))
         {
-            let was = old(&f.name)
-                .map(|v| format!("{} -> ", units.of(&o.kind, v)))
-                .unwrap_or_default();
-            out.line(format!(
-                "    {}: {was}{}",
-                printable(&f.name),
-                units.of(&o.kind, f)
-            ));
+            let lines = match old(&f.name) {
+                Some(was) if !was.withheld && !f.withheld => {
+                    units.change(&o.kind, &f.name, &was.value, &f.value)
+                }
+                Some(was) => vec![format!("{} -> {}", units.of(&o.kind, was), units.of(&o.kind, f))],
+                None => vec![units.of(&o.kind, f)],
+            };
+            for line in lines {
+                out.line(format!("    {}: {line}", printable(&f.name)));
+            }
         }
         let gone = before
             .into_iter()

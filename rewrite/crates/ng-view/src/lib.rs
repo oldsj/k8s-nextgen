@@ -16,7 +16,7 @@ mod words;
 pub use output::{Printed, Wanted};
 
 use few::Few;
-use ng_apitypes::{ControllerNow, Controllers, Explained, Index, OutcomeState, Outcomes, Page, Problems, Says, Stopped};
+use ng_apitypes::{ControllerNow, Controllers, Doing, Explained, Index, InstanceNow, NodeState, Outcome, OutcomeState, Outcomes, Page, Problems, Says, Stopped};
 use ng_authz::{About, Asker, Of, Reads, Reply, come_again, fault_to_root, hidden, refusal};
 use ng_control::{Control, Inquiry, Standing};
 use ng_kinds::Runs;
@@ -85,7 +85,7 @@ impl Views {
         let About::Object { id, .. } = *asker.about() else { return hidden() };
         let made = |s: &Sight<'_>, o: &ng_control::Seen, rows: &[ng_control::Seen]| {
             let (instances, problems) = now(s, rows)?;
-            let outcome = if o.target.is_none() { Some(s.outcome(o)?) } else { None };
+            let outcome = if o.target.is_none() { Some(beside(s.outcome(o)?, &instances)) } else { None };
             Ok(Explained { index: s.index(), object: s.brief(o)?, outcome, instances, volumes: s.volumes(o, rows)?, lets_in: s.lets_in(o)?, problems, left_out: s.left_out(o, rows)?, controllers: s.controllers(o, rows)? })
         };
         self.about(&asker, id, made).await
@@ -105,7 +105,7 @@ impl Views {
         let made = |s: &Sight<'_>, o: &ng_control::Seen, rows: &[ng_control::Seen]| {
             let (instances, problems) = now(s, rows)?;
             let held = s.controllers(o, rows)?.into_iter().filter(|c| matches!(c.now, Says::Held { .. })).collect();
-            Ok(Page { index: s.index(), object, outcome: Some(s.outcome(o)?), instances, problems, held })
+            Ok(Page { index: s.index(), object, outcome: Some(beside(s.outcome(o)?, &instances)), instances, problems, held })
         };
         self.about(&asker, *id, made).await
     }
@@ -221,6 +221,19 @@ impl Views {
 /// A failure inside the control plane. What it says may name what is not the asker's.
 fn fault(asker: &Asker, e: &str) -> Reply {
     if asker.root() { fault_to_root(e) } else { ng_authz::fault(e) }
+}
+
+/// An outcome is decided once, and what ran for it may have ended since.
+fn beside(mut is: Outcome, instances: &[InstanceNow]) -> Outcome {
+    let idle = |i: &InstanceNow| match (i.state.as_str(), i.node_state, i.doing) {
+        ("waiting", ..) => true,
+        ("placed" | "backoff", NodeState::Heard { .. }, doing) => !matches!(doing, Some(Doing::Ready | Doing::NotReady | Doing::Stopping)),
+        _ => false,
+    };
+    if is.state == OutcomeState::Converged && !instances.is_empty() && instances.iter().all(idle) {
+        is.why += words::NOTHING_RUNS;
+    }
+    is
 }
 
 /// What of an object runs, and what is wrong with it. `rows` are the decisions about it.

@@ -1,5 +1,5 @@
 """A node's volumes. `volumes.sh` says what of."""
-import atexit, hashlib, json, os, re, secrets, shutil, socket, stat, struct, subprocess, sys, threading, time
+import atexit, hashlib, json, os, re, secrets, shutil, socket, stat, struct, subprocess, sys, threading, time, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from node import *
@@ -8,10 +8,31 @@ from filter import opens
 RUNSC = os.environ.get("RUNSC", "/usr/local/bin/runsc")
 CACHE = os.environ.get("CACHE")
 POSTGRES = {"Oci": {"repository": "docker.io/library/postgres", "at": {"Tag": "18"}}}
+# The same image at two registries, each with the way to an anonymous token. A machine that many share, as
+# a hosted one is, can be told by either that it asked too often.
+IMAGES = {
+    "registry-1.docker.io/library/postgres": "https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/postgres:pull",
+    "public.ecr.aws/docker/library/postgres": "https://public.ecr.aws/token/?service=public.ecr.aws&scope=repository:docker/library/postgres:pull",
+}
 F = "/var/lib/nextgen-volumes-test"
 GB = 1 << 30
 TOOLS = ("vgs", "lvs", "lvcreate", "lvchange", "lvrename", "lvremove", "mkfs.ext4", "mount", "losetup")
 WRITES = ("lvcreate", "lvchange", "lvrename", "lvremove", "mkfs.ext4", "mount")
+
+
+def image():
+    """Postgres, by the name of the first registry that gives it to this machine now. It is asked for the
+    manifest itself: one was seen to answer for its head alone, and then to refuse all else for minutes."""
+    for at, token in IMAGES.items():
+        host, repository = at.split("/", 1)
+        try:
+            with urllib.request.urlopen(token, timeout=20) as r:
+                headers = {"Authorization": "Bearer " + json.load(r)["token"], "Accept": "application/vnd.oci.image.index.v1+json"}
+            urllib.request.urlopen(urllib.request.Request(f"https://{host}/v2/{repository}/manifests/18", headers=headers), timeout=20).close()
+            return at.replace("registry-1.docker.io", "docker.io") + ":18"
+        except OSError as e:
+            print(f"        {host} does not give the image: {e}")
+    sys.exit("no registry gives this machine the image of Postgres now")
 
 
 def files_of(device):
@@ -141,10 +162,13 @@ class Load(threading.Thread):
     def __init__(self, address, kept=None, first=0):
         super().__init__(daemon=True)
         self.address, self.acked, self.over, self.n = address, [], False, first
+        # The longest time between two that it acknowledged. Whoever asks sets it back first.
+        self.longest = 0
         self.kept = open(kept, "a") if kept else None
         self.start()
 
     def run(self):
+        last = time.monotonic()
         while not self.over:
             try:
                 db = Db(self.address)
@@ -152,6 +176,8 @@ class Load(threading.Thread):
                     self.n += 1
                     db.ask(f"insert into kept values ({self.n}, repeat('x', 200))")
                     self.acked.append(self.n)
+                    now = time.monotonic()
+                    self.longest, last = max(self.longest, now - last), now
                     if self.kept:
                         self.kept.write(f"{self.n}\n")
                         self.kept.flush()

@@ -44,8 +44,22 @@ pub fn node_list(args: &Args, out: &mut Out) -> Result<u8, Fail> {
     let api = Api::open(args)?;
     let query = [("tenant", "root"), ("kind", "node")];
     let answer = api.get::<Vec<Object>>(args.command().route, &query)?;
+    // What each said of itself in its last session.
+    let query = [("tenant", "root"), ("kind", "node_facts")];
+    let facts = api
+        .get::<Vec<Object>>(args.command().route, &query)?
+        .value;
     for n in &answer.value {
-        out.line(printable(&format!("{}  {}", n.name, show::state(n.state))));
+        let of = facts.iter().find(|f| f.name == n.name);
+        let runs = of.map_or_else(String::new, |f| {
+            let runsc = show::field(f, "runtime").as_str().unwrap_or_default();
+            format!("  bundle {}, {runsc}", show::field(f, "bundle"))
+        });
+        out.line(printable(&format!(
+            "{}  {}{runs}",
+            n.name,
+            show::state(n.state)
+        )));
     }
     match answer.value.first() {
         None => out.line("no node\nnext: nextgen node add NAME"),

@@ -224,7 +224,7 @@ async fn a_domain_goes_once_nothing_rests_on_it() {
     wrote(2, "certificates", "inner", "certificate", issued("inner", "in.example.test")).await;
     assert_eq!(codes(&r, "root", json!([delete("domain", "own")])).await, [""; 0]);
     assert_eq!(codes(&r, "root", json!([delete("domain", "inner")])).await, [""; 0]);
-    let record = json!({"domain": "inner", "host": "in.example.test", "type": "A", "value": "192.0.2.10", "ttl": 300, "zone": "example.test", "status": "kept"});
+    let record = json!({"domain": "inner", "host": "in.example.test", "type": "A", "value": "192.0.2.10", "ttl": 300, "zone": "example.test"});
     wrote(3, "records", "inner", "dns_record", record).await;
     assert_eq!(codes(&r, "root", json!([delete("domain", "inner")])).await, ["P0410"]);
     // Nor does what its records are changed with go before them, whichever half names it.

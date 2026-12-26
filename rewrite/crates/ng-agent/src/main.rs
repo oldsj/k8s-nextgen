@@ -13,8 +13,9 @@
 //! ng-agent freeze|thaw ...
 //! ```
 //!
-//! `--state` is kept over a restart of the machine and `--run` is not. `--programs` holds `runsc`,
-//! its helpers, `ng-super`, `ng-fetch`, `mkfs.erofs` and `ng-edge`, where every user may start them.
+//! `--state` is kept over a restart of the machine and `--run` is not. `--programs` holds `ng-fetch`,
+//! `mkfs.erofs`, `ng-edge` and `restic`, where every user may start them. `runsc`, its helpers and
+//! `ng-super` are there too, or, if it is a bundle's folder, in one of their own (`runtimes.rs`).
 //! `--join` is read once, on a machine that is no node yet. `--group` names the volume group that this
 //! node keeps volumes in; with none it keeps none. The second form makes that group, on a disk where
 //! nothing is found, or on a file in `--state` that the agent attaches itself; with `--look` it says
@@ -41,6 +42,7 @@ mod reach;
 mod relay;
 mod renew;
 mod resolver;
+mod runtimes;
 mod secrets;
 mod volumes;
 mod wake;
@@ -53,12 +55,13 @@ use identity::Identity;
 use images::Images;
 use ng_model::Id;
 use ng_nodeproto::v1::ExecId;
-use ng_sandbox::{Aside, Dirs, Disk, Found, Machine};
+use ng_sandbox::{Aside, Disk, Found, Machine};
 use node::{Node, Stores};
 use rustix::fs::{FlockOperation, flock};
 use rustix::io::Errno;
 use rustix::process::{DumpableBehavior, set_dumpable_behavior};
 use relay::Relayer;
+use renew::Renewal;
 use resolver::Resolver;
 use secrets::Secrets;
 use std::collections::BTreeMap;
@@ -151,7 +154,7 @@ fn bytes(size: &str) -> Option<u64> {
 /// Ends what this node runs. While an agent has the state's lock it is refused, and changes nothing.
 fn drain(args: impl Iterator<Item = OsString>) -> Result<(), String> {
     let [state, run, programs, kept] = parse(["--state", "--run", "--programs", "--group"], args)?;
-    let dirs = Dirs { state: need(state, "--state")?, run: need(run, "--run")?, programs: need(programs, "--programs")? };
+    let dirs = runtimes::dirs(need(state, "--state")?, need(run, "--run")?, &need(programs, "--programs")?)?;
     let path = dirs.state.join("lock");
     let lock = File::open(&path).map_err(|e| format!("{}: {e}: no agent has run here", path.display()))?;
     // It reads the node's key, as the agent does.
@@ -268,7 +271,7 @@ fn run() -> Result<ExitCode, String> {
         return backups::thaw(args).map(|()| ExitCode::SUCCESS);
     }
     let [state, run, programs, kept, join] = parse(["--state", "--run", "--programs", "--group", "--join"], args)?;
-    let dirs = Dirs { state: need(state, "--state")?, run: need(run, "--run")?, programs: need(programs, "--programs")? };
+    let dirs = runtimes::dirs(need(state, "--state")?, need(run, "--run")?, &need(programs, "--programs")?)?;
     let (kept, join) = (kept.map(group).transpose()?, join.map(PathBuf::from));
     // It holds secrets and the node's key.
     closed()?;
@@ -286,6 +289,7 @@ fn run() -> Result<ExitCode, String> {
     let (waker, edge_waker, relay_waker, names_waker) = (Waker::new()?, Waker::new()?, Waker::new()?, Waker::new()?);
     let node = Arc::new(Node::new(dirs, only, identity.network(), waker.clone(), edge_waker.clone(), relay_waker.clone(), names_waker.clone()));
     let (found, holds) = found(&node)?;
+    runtimes::sweep(&node.dirs);
     let volumes = Arc::new(Volumes::new(Arc::clone(&node), kept, holds)?);
     let stores = Arc::new(Stores {
         images: Arc::new(Images::new(&node.dirs).map_err(|e| format!("the images: {e}"))?),
@@ -310,7 +314,8 @@ fn run() -> Result<ExitCode, String> {
     let relay = Relayer::start(Arc::clone(&node), relay_waker)?;
     let edge = Edge::start(Arc::clone(&node), edge_waker, relay)?;
     let resolver = Resolver::start(Arc::clone(&node), names_waker)?;
-    let refusal = link::Link::new(identity, node, stores, edge, resolver, waker, identity::fresh()?, boot, workers).run()?;
+    let renewal = Renewal::new(node.dirs.runtime.clone());
+    let refusal = link::Link::new(identity, node, stores, edge, resolver, waker, identity::fresh()?, boot, workers, renewal).run()?;
     eprintln!("ng-agent: this machine is no node any more: {refusal:?}; nothing runs here");
     Ok(ExitCode::from(OUT))
 }

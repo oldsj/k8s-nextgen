@@ -33,7 +33,7 @@ impl NodeKey {
 
     /// The public key as DER, 120 bytes.
     pub fn public(&self) -> Vec<u8> {
-        [&P384_DER, self.0.public_key().as_ref()].concat()
+        p384_der(self.0.public_key().as_ref())
     }
 
     /// ECDSA with SHA-384, as the signature's two halves of 48 bytes.
@@ -48,13 +48,21 @@ pub fn signing_key() -> Result<Vec<u8>, CryptoError> {
     made.map(|der| der.as_ref().to_vec()).map_err(|e| CryptoError::new("making a P-256 key", e))
 }
 
+/// The DER of a P-384 public key, whose point is given uncompressed.
+pub(crate) fn p384_der(point: &[u8]) -> Vec<u8> {
+    [&P384_DER, point].concat()
+}
+
+/// The point in the DER of a P-384 public key, which has one form here: uncompressed, with nothing
+/// after it.
+pub(crate) fn p384_point(public: &[u8]) -> Option<&[u8]> {
+    public.strip_prefix(&P384_DER).filter(|point| point.len() == 97 && point[0] == 4)
+}
+
 /// Whether `signature` is over `message` by the key whose DER `public` is. A key has one form
 /// here, uncompressed P-384 with nothing after it, so a node's key can be compared as bytes.
 pub fn node_signed(public: &[u8], message: &[u8], signature: &[u8]) -> bool {
-    public
-        .strip_prefix(&P384_DER)
-        .filter(|point| point.len() == 97 && point[0] == 4)
-        .is_some_and(|point| UnparsedPublicKey::new(&ECDSA_P384_SHA384_FIXED, point).verify(message, signature).is_ok())
+    p384_point(public).is_some_and(|point| UnparsedPublicKey::new(&ECDSA_P384_SHA384_FIXED, point).verify(message, signature).is_ok())
 }
 
 pub fn sha256(bytes: &[u8]) -> [u8; 32] {

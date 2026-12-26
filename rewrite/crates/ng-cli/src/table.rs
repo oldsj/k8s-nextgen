@@ -64,6 +64,11 @@ const STAGE: Flag = flag(
     "make the version, and leave what runs an older one as it is",
 );
 const EXACT: Flag = flag("--exact", "", "keep a newline at the end of a value");
+const UNSIGNED: Flag = flag(
+    "--unsigned",
+    "",
+    "take a bundle that nobody signed, such as one of your own build",
+);
 const TOKENS: Flag = flag(
     "--file",
     "FILE",
@@ -537,6 +542,7 @@ pub const COMMANDS: &[Command] = &[
                 "DIR",
                 "the unpacked bundle; else the folder this program is in",
             ),
+            UNSIGNED,
         ],
         route: "",
         help: "makes a cluster on this machine, as root",
@@ -545,7 +551,7 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "join",
         words: "FILE",
-        flags: &[],
+        flags: &[UNSIGNED],
         route: "",
         help: "makes this machine the node that a join file is for, as root, from the unpacked bundle",
         run: machine::join,
@@ -555,17 +561,18 @@ pub const COMMANDS: &[Command] = &[
         words: "FOLDER",
         flags: &[
             PLAN,
-            flag("--back", "", "put back what was there before, while that can be"),
+            flag("--go-on", "", "go on with the raise that is open, with no FOLDER"),
+            flag("--back", "", "put back what was there before, while that can be, with no FOLDER"),
             flag("--mend", "", "go on though what is installed does not answer"),
-            flag("--unsigned", "", "take a bundle that nobody signed"),
             flag(
                 "--no-restart",
                 "",
-                "leave what runs on the runtime that it was started with",
+                "leave what runs on the gVisor that it was started with",
             ),
+            UNSIGNED,
         ],
         route: "",
-        help: "takes this machine to the release of an unpacked bundle, as root",
+        help: "takes this machine to an unpacked bundle that is newer, as root",
         run: raise::raise,
     },
     Command {

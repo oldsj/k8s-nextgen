@@ -12,6 +12,7 @@ use crate::types::Type;
 use crate::value::Value;
 use crate::written::insert_fields;
 use ng_model::Fields;
+use ng_model::raise::RELEASE;
 use serde_json::{Map, Value as Json};
 
 const SEED: &str = include_str!("../../../seed/kinds.json");
@@ -87,7 +88,8 @@ fn unstated(j: &Json, at: &str) -> Option<String> {
 
 /// This release's seed.
 pub fn seed() -> Result<Seed, String> {
-    parse_seed(SEED)
+    // The file says it too, and a test holds the two together; a build with `next-release` is ahead of it.
+    Ok(Seed { cluster_version: RELEASE, ..parse_seed(SEED)? })
 }
 
 /// Reads and checks a seed. A kind's `reads` lists the fields the release's code reads; with no

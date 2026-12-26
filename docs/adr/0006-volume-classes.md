@@ -60,7 +60,7 @@ A lost volume is never silently replaced: the system never reports success over 
 
 - **What freezes** is a small process in a session of its own. It does all that is done while the volumes are held: it freezes each, makes each snapshot, and thaws each. It gives up after 8 s.
 - **The agent** undoes it after 9 s.
-- **The service manager** undoes it after 9.5 s, by a timer that the agent sets before anything is frozen. Without that timer nothing is frozen, and the run fails.
+- **The service manager** undoes it after 9.5 s, by a timer that the agent sets before anything is frozen. It is set to a time and not to a span: the service manager begins a span anew whenever it reads its units again, as in a raise, and a write then waited for 11.8 s. Without that timer nothing is frozen, and the run fails.
 
 To undo is to end what freezes with every tool of its, to drop each table that is loaded in the device mapper and not live, to resume each suspended device, and then to thaw until the kernel says that nothing is frozen. The order matters: a resume before the drop gave the application I/O errors. Two that undo at once should do each other no harm, since each step can be done twice (inference). Removing a snapshot and making one larger suspend the volume as well, so both are done in the same way. What was not finished is removed at the agent's next look ([experiments/x9-frozen-set](../../experiments/x9-frozen-set/README.md)). Seen with a database and a second volume under writes: what freezes and the agent both stopped, the longest wait of a write was 9.6 s; with nothing in the way the volumes were held for 0.2 to 0.3 s.
 

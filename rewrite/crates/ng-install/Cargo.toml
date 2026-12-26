@@ -9,10 +9,16 @@ workspace = true
 
 # checks/deps.sh holds the edges between workspace crates and the bans on external ones.
 [dependencies]
+ng-model.workspace = true
 ng-apitypes.workspace = true
 # The root key and the pin of the authority that comes of it.
 ng-crypto = { workspace = true, features = ["server"] }
 # The join file.
 ng-nodeproto.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 rustix = { workspace = true, features = ["fs", "process"] }
+
+[features]
+# See ng-crypto.
+test-key = ["ng-crypto/test-key"]

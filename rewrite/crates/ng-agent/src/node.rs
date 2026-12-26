@@ -7,6 +7,7 @@ use crate::identity::Network;
 use crate::images::Images;
 use crate::reach::{self, Answers, Reaches};
 use crate::resolver::Resolver;
+use crate::runtimes;
 use crate::secrets::Secrets;
 use crate::volumes::Volumes;
 use crate::wake::Waker;
@@ -20,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::num::NonZeroU16;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -54,6 +55,18 @@ struct Shown {
     now: Now,
 }
 
+/// An execution whose application runs, for whoever may have it started again.
+pub struct Runs {
+    pub exec: ExecId,
+    pub instance: Id,
+    pub generation: u64,
+    pub ready: bool,
+    /// Since when it is so.
+    pub since: Instant,
+    /// The folder of the runtime that started it.
+    pub runtime: PathBuf,
+}
+
 struct Unstored {
     end: End,
     /// Sent in this session. A new session sends it again.
@@ -67,6 +80,8 @@ struct Board {
     wanted: BTreeMap<Id, u64>,
     executions: BTreeMap<ExecId, Shown>,
     ends: BTreeMap<ExecId, Unstored>,
+    /// The folder of the runtime that started each execution.
+    runtimes: BTreeMap<ExecId, PathBuf>,
     /// Workers that took an execution back from the machine and have not looked at it yet.
     looking: BTreeSet<Id>,
     /// What the gateway last said of itself.
@@ -249,11 +264,17 @@ impl Node {
         self.edge.wake();
     }
 
+    /// The runtime that it was started with.
+    pub fn runs_in(&self, exec: ExecId, runtime: &Path) {
+        lock(&self.board).runtimes.insert(exec, runtime.to_owned());
+    }
+
     /// It is not, or no longer, on the node.
     pub fn unshow(&self, exec: ExecId) {
         let mut b = lock(&self.board);
         b.executions.remove(&exec);
         b.ends.remove(&exec);
+        b.runtimes.remove(&exec);
         b.changed = true;
         self.link.wake();
     }
@@ -306,7 +327,9 @@ impl Node {
     pub fn states(&self) -> Vec<ExecState> {
         let mut b = lock(&self.board);
         b.changed = false;
+        let Board { executions, runtimes, .. } = &*b;
         let one = |(id, s): (&ExecId, &Shown)| {
+            let runtime = runtimes.get(id).and_then(|r| runtimes::of(r).ok());
             let running = |readiness| {
                 let (used, peak, killed) = ng_sandbox::memory(*id, &self.dirs);
                 Phase::Running { readiness, memory: MemoryUse { used, peak, killed } }
@@ -320,10 +343,15 @@ impl Node {
                 Now::Ended => Phase::Ended,
                 Now::Failed(fault) => Phase::Failed(fault.clone()),
             };
-            // Its record does not name the `runsc` that started it yet.
-            ExecState { id: *id, instance: s.instance, generation: s.generation, image: s.image, runtime: None, for_ms: ms(s.since), phase }
+            ExecState { id: *id, instance: s.instance, generation: s.generation, image: s.image, runtime, for_ms: ms(s.since), phase }
         };
-        b.executions.iter().map(one).collect()
+        executions.iter().map(one).collect()
+    }
+
+    pub fn running(&self) -> Vec<Runs> {
+        let b = lock(&self.board);
+        let live = b.executions.iter().filter(|(_, s)| matches!(s.now, Now::Ready(_) | Now::NotReady(_)));
+        live.filter_map(|(id, s)| Some(Runs { exec: *id, instance: s.instance, generation: s.generation, ready: matches!(s.now, Now::Ready(_)), since: s.since, runtime: b.runtimes.get(id)?.clone() })).collect()
     }
 
     /// The instances that have an execution which answers.
@@ -617,7 +645,7 @@ mod tests {
     use ng_nodeproto::v1::Exit;
 
     fn node() -> Node {
-        let dirs = Dirs { state: PathBuf::new(), run: PathBuf::new(), programs: PathBuf::new() };
+        let dirs = Dirs { state: PathBuf::new(), run: PathBuf::new(), programs: PathBuf::new(), runtime: PathBuf::new() };
         let lock = File::open("/dev/null").expect("a file");
         let waker = || Waker::new().expect("a waker");
         Node::new(dirs, lock, None, waker(), waker(), waker(), waker())

@@ -7,14 +7,17 @@
 #![forbid(unsafe_code)]
 
 mod bundle;
+mod copy;
 mod files;
 mod group;
 mod machine;
+mod raise;
 mod remove;
 
+pub use raise::{Answer, Door, Raise, Raised, raise, raise_that_is_open};
 pub use remove::remove;
 
-use bundle::{AGENT, Bundle, DRAIN, SERVER};
+use bundle::{AGENT, Bundle, DRAIN, SERVER, home, put_units};
 use files::{ETC, GROUP, USER, run};
 use machine::Machine;
 use ng_apitypes::{Applied, Change, Changes, Credential, NodeAdded};
@@ -42,6 +45,8 @@ pub trait Cluster {
 pub struct Install {
     /// The unpacked bundle.
     pub bundle: PathBuf,
+    /// Nobody need have signed it.
+    pub unsigned: bool,
     /// The cluster's name. Its own domain is below `.internal`.
     pub cluster: String,
     /// Who gets the first token, an admin of the root.
@@ -140,7 +145,7 @@ pub fn install(ask: &Install, api: &dyn Cluster, say: &mut dyn FnMut(Said)) -> R
     step(say, "the first token", || {
         // A run that was cut off here left a token that nobody has: only its hash is on the disk.
         let made = unless_there(CREDENTIAL, 0o600, None, || {
-            let ngd = Path::new(files::PROGRAMS).join("ngd").display().to_string();
+            let ngd = Path::new(files::OF_SERVER).join("ngd").display().to_string();
             let token = run(&ngd, &["token", "add", files::TOKENS, person, "admin", "root", "90d"])?;
             let credential = Credential { server: server.clone(), authority: vec![authority.clone()], token, tenant: Some(format!("root/{cluster}")) };
             serde_json::to_vec(&credential).map_err(|e| e.to_string())
@@ -148,14 +153,14 @@ pub fn install(ask: &Install, api: &dyn Cluster, say: &mut dyn FnMut(Said)) -> R
         Ok(if made { format!("{person} is an admin of the root for 90 days, by {CREDENTIAL}") } else { THERE.to_owned() })
     })?;
     step(say, "the control plane", || {
-        let kept = units(&bundle, &[SERVER, DRAIN, AGENT])?;
+        let kept = units(bundle.is.bundle, &[SERVER, DRAIN, AGENT])?;
         run("systemctl", &["enable", "--now", SERVER])?;
         within(SERVER, || api.ready()).map_err(|why| format!("{why}\nOr the token of {CREDENTIAL} is over: without that file the next install makes another"))?;
         Ok(format!("it answers at {server}{kept}"))
     })?;
     if let Some(on) = &ask.volumes {
         step(say, "the volume group", || {
-            let agent = Path::new(files::PROGRAMS).join("ng-agent").display().to_string();
+            let agent = Path::new(files::OF_NODE).join("ng-agent").display().to_string();
             let new = machine::group().is_none();
             if new {
                 // Before the group: a run that is cut off after it leaves none that a purge is not told of.
@@ -193,13 +198,14 @@ pub fn install(ask: &Install, api: &dyn Cluster, say: &mut dyn FnMut(Said)) -> R
 }
 
 /// Makes this machine the node that the join file is for. The bundle is where this program is.
-pub fn join(file: &Path, say: &mut dyn FnMut(Said)) -> Result<(), Stopped> {
+/// `unsigned`: nobody need have signed it.
+pub fn join(file: &Path, unsigned: bool, say: &mut dyn FnMut(Said)) -> Result<(), Stopped> {
     let folder = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_owned));
-    let (bundle, join) = machine::for_node(folder, file, say).map_err(Stopped::Missing)?;
+    let (bundle, join) = machine::for_node(folder, file, unsigned, say).map_err(Stopped::Missing)?;
     step(say, "the programs", || programs(&bundle, false))?;
     step(say, "this machine's node", || {
         files::folder(ETC)?;
-        let kept = units(&bundle, &[DRAIN, AGENT])?;
+        let kept = units(bundle.is.bundle, &[DRAIN, AGENT])?;
         be_node(|| Ok(join))?;
         let node = machine::joined().map(|j| j.node).unwrap_or_default();
         Ok(format!("{node} has joined{kept}"))
@@ -218,16 +224,24 @@ fn unless_there(path: &str, mode: u32, owner: Option<(u32, u32)>, make: impl FnO
     files::put(path, &make()?, mode, owner).map(|()| true)
 }
 
+/// The bundle in its folders, and the links that say that it is the one that runs. `server`: the control
+/// plane's too.
 fn programs(bundle: &Bundle, server: bool) -> Result<String, String> {
-    [files::PROGRAMS, "/usr/local/lib/nextgen/gvisor-bin", "/usr/local/bin"].into_iter().try_for_each(files::folder)?;
-    let new = bundle.put_programs(server)?;
-    Ok(if new == 0 { THERE.to_owned() } else { format!("{new} in {} and {}", files::PROGRAMS, files::COMMAND) })
+    let new = bundle.put()?;
+    let to = format!("b/{}", bundle.is.bundle);
+    if server {
+        files::link(files::OF_SERVER, &to)?;
+    }
+    files::link(files::OF_NODE, &to)?;
+    files::folder("/usr/local/bin")?;
+    files::link(files::COMMAND, &format!("{}/nextgen", files::OF_NODE))?;
+    Ok(if new == 0 { THERE.to_owned() } else { format!("bundle {}: {new} files in {} and {}", bundle.is.bundle, home(bundle.is.bundle).display(), bundle.runtime().display()) })
 }
 
 /// The units and what the agent starts with. The answer names what a person changed, which stays.
-fn units(bundle: &Bundle, names: &[&str]) -> Result<String, String> {
+fn units(bundle: u32, names: &[&str]) -> Result<String, String> {
     unless_there(files::AGENT, 0o644, None, || Ok(agent_settings(false).into_bytes()))?;
-    let kept = bundle.put_units(names)?;
+    let kept = put_units(names, bundle, None)?;
     run("systemctl", &["daemon-reload"])?;
     Ok(if kept.is_empty() { String::new() } else { format!("; {} is not as the bundle has it, and stays", kept.join(", ")) })
 }
@@ -235,6 +249,11 @@ fn units(bundle: &Bundle, names: &[&str]) -> Result<String, String> {
 fn agent_settings(volumes: bool) -> String {
     let group = if volumes { format!("--group {GROUP}") } else { String::new() };
     format!("# Written by `nextgen install`. nextgen-agent and nextgen-drain start with this.\nNEXTGEN_VOLUMES={group}\n")
+}
+
+/// Where this machine's control plane listens, `ADDRESS:PORT`.
+pub fn listens() -> Option<String> {
+    files::setting(files::CLUSTER, "NEXTGEN_LISTEN")
 }
 
 /// The pin of the authority that comes of this machine's root key.
@@ -282,14 +301,17 @@ fn within(unit: &str, done: impl Fn() -> bool) -> Result<(), String> {
     let until = Instant::now() + Duration::from_secs(60);
     while !done() {
         if Instant::now() > until {
-            // The program's own words, without systemd's about it.
-            let program = if unit == SERVER { "ngd" } else { "ng-agent" };
-            let said = run("journalctl", &["-u", unit, "-t", program, "-n", "3", "-o", "cat", "--no-pager"]).unwrap_or_default();
-            return Err(format!("after a minute it is not there; `journalctl -u {unit}` says why. It ends:\n{said}"));
+            return Err(format!("after a minute it is not there; `journalctl -u {unit}` says why. It ends:\n{}", last_said(unit)));
         }
         sleep(Duration::from_millis(100));
     }
     Ok(())
+}
+
+/// The last words of a unit's program, without systemd's about it.
+fn last_said(unit: &str) -> String {
+    let program = if unit == SERVER { "ngd" } else { "ng-agent" };
+    run("journalctl", &["-u", unit, "-t", program, "-n", "3", "-o", "cat", "--no-pager"]).unwrap_or_default()
 }
 
 /// The cluster's own domain, a gateway on this machine, and the tenant whose routes go through it.

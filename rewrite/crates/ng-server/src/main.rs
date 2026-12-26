@@ -7,6 +7,8 @@
 //! ngd token add FILE PERSON ROLE TENANT [EXPIRES [AGENT]]   prints the token; AGENT acts for PERSON
 //! ngd token remove FILE TOKEN | --hash START   by the token, or by the start of its hash
 //! ngd token list FILE                          whose each is and when it ends, as JSON
+//! ngd judge DIR                                what this release would bring to the store in DIR, or why it refuses it
+//! ngd release                                  which it is, and the node protocols it speaks, as JSON
 //! ```
 //!
 //! `--store DIR` opens one store member in DIR with this process as its only voter, through
@@ -37,9 +39,11 @@
 #![forbid(unsafe_code)]
 
 mod door;
+mod raise;
 mod room;
 
 use door::{Door, House};
+use raise::Raising;
 use ng_control::{Clocks, Control, Watched};
 use ng_crypto::{SealKey, ServerTls};
 use ng_outside::{Keys, Providers};
@@ -55,7 +59,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::signal::unix::{SignalKind, signal};
 
-const USAGE: &str = "usage: ngd --store memory|DIR --listen ADDRESS:PORT --tokens FILE --root-key FILE [--advertise ADDRESS:PORT]\n           [--audit-every SECONDS] [--shorter-times N]\n       ngd token add FILE PERSON ROLE TENANT [EXPIRES [AGENT]]\n       ngd token remove FILE TOKEN | --hash START\n       ngd token list FILE";
+const USAGE: &str = "usage: ngd --store memory|DIR --listen ADDRESS:PORT --tokens FILE --root-key FILE [--advertise ADDRESS:PORT]\n           [--audit-every SECONDS] [--shorter-times N]\n       ngd token add FILE PERSON ROLE TENANT [EXPIRES [AGENT]]\n       ngd token remove FILE TOKEN | --hash START\n       ngd token list FILE\n       ngd judge DIR\n       ngd release";
 
 /// How long a start waits for the member to lead and apply its whole log.
 const READY_WITHIN: Duration = Duration::from_secs(60);
@@ -195,21 +199,25 @@ impl Drop for Scratch {
     }
 }
 
-/// Judges what this release brings to a store of an earlier one, on a copy and before the store
-/// is opened (ADR 0020): opening writes, so a release that is refused only then would leave its
-/// marks in a store the release before goes on with. Costs one rebuild of the store, in TMPDIR,
-/// at the first start of a release.
-fn judge(dir: &Path) -> Result<(), String> {
-    use ng_member::offline::{may_be_older, open_reader, rebuild};
-    let refused = |why: String| format!("the store's start is refused: {why}");
-    if !may_be_older(dir).map_err(|r| refused(r.to_string()))? {
-        return Ok(());
-    }
+/// What this release brings to the store in `dir`, a line each, or every reason it refuses it. Costs
+/// one rebuild of the store, in TMPDIR, and writes nothing in `dir`.
+fn verdict(dir: &Path) -> Result<Vec<String>, String> {
+    use ng_member::offline::{open_reader, rebuild};
     let scratch = Scratch::new()?;
     let copy = scratch.0.join("copy.db");
-    rebuild(dir, &copy, None).map_err(|e| refused(format!("no copy at {} to judge this release on: {e}", copy.display())))?;
-    for line in ng_admission::Admission::judge(&open_reader(&copy)?, &ng_kinds::seed()?).map_err(refused)? {
-        eprintln!("ngd: this release brings: {line}");
+    rebuild(dir, &copy, None).map_err(|e| format!("no copy at {} to judge this release on: {e}", copy.display()))?;
+    ng_admission::Admission::judge(&open_reader(&copy)?, &ng_kinds::seed()?)
+}
+
+/// Judges what this release brings to a store of an earlier one, on a copy and before the store
+/// is opened (ADR 0020): opening writes, so a release that is refused only then would leave its
+/// marks in a store the release before goes on with. Only at the first start of a release.
+fn judge(dir: &Path) -> Result<(), String> {
+    let refused = |why: String| format!("the store's start is refused: {why}");
+    if ng_member::offline::may_be_older(dir).map_err(|r| refused(r.to_string()))? {
+        for line in verdict(dir).map_err(refused)? {
+            eprintln!("ngd: this release brings: {line}");
+        }
     }
     Ok(())
 }
@@ -250,10 +258,13 @@ async fn serve(o: Opts) -> Result<(), String> {
     match &store {
         StoreArg::Memory => {
             let secrets = Secrets::open(None, seal)?;
-            serve_on((&listen, advertise), (door, outside), auth, clocks, secrets, (Arc::new(ng_memstore::MemStore::new()), "memory".into())).await
+            serve_on((&listen, advertise), (door, outside), auth, clocks, secrets, (Arc::new(ng_memstore::MemStore::new()), "memory".into()), None).await
         }
         StoreArg::Dir(dir) => {
             let values = beside(dir)?;
+            let raising = Raising::of(dir)?;
+            raising.hand_over()?;
+            raising.door()?;
             ng_secrets::check(&values, &seal)?;
             judge(dir)?;
             let (member, start) = open_member(dir, &listen).await?;
@@ -294,7 +305,7 @@ async fn serve(o: Opts) -> Result<(), String> {
                     }
                 }
             });
-            serve_on((&listen, advertise), (door, outside), auth, clocks, secrets, (Arc::new(member), format!("{} ({start})", dir.display()))).await
+            serve_on((&listen, advertise), (door, outside), auth, clocks, secrets, (Arc::new(member), format!("{} ({start})", dir.display())), Some(raising)).await
         }
     }
 }
@@ -306,6 +317,7 @@ async fn serve_on<S: Store>(
     clocks: Clocks,
     secrets: Secrets,
     (store, what): (Arc<S>, String),
+    raising: Option<Raising>,
 ) -> Result<(), String> {
     // Admission writes through the store the controllers are woken by.
     let store = Arc::new(Watched::new(store));
@@ -342,10 +354,14 @@ async fn serve_on<S: Store>(
     if clocks.audit_every != audit_every {
         println!("ngd: the controllers are asked about every object again each {} s", clocks.audit_every.as_secs());
     }
+    // Before anything here writes or says yes to anyone.
+    if let Some(raising) = raising {
+        raising.wait(&control, &listener, tls.as_ref()).await?;
+    }
     tokio::spawn(admission.clone().keep_enrolled());
-    let api = ng_api::router(ng_api::Api::new(admission, secrets.clone(), sessions.clone(), ng_view::Views::new(control.clone()), ng_outside::Trust::new(control.clone(), pin)));
+    let api = ng_api::router(ng_api::Api::new(admission, secrets.clone(), sessions.clone(), ng_view::Views::new(control.clone()), ng_outside::Trust::new(control.clone(), pin), raise::bundle()?.map(|b| b.bundle)));
     tokio::spawn(control.run());
-    House::new(api, sessions).open(listener, tls).await;
+    House::new(api, sessions).open(&listener, tls).await;
     Ok(())
 }
 
@@ -353,6 +369,24 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("token") {
         return token(&args[1..]);
+    }
+    if args.as_slice() == ["release"] {
+        println!("{}", serde_json::json!({ "release": ng_model::raise::RELEASE, "protocols": [ng_nodeproto::v1::PROTOCOL] }));
+        return ExitCode::SUCCESS;
+    }
+    if let [word, dir] = args.as_slice()
+        && word == "judge"
+    {
+        return match verdict(Path::new(dir)) {
+            Ok(brings) => {
+                brings.iter().for_each(|line| println!("{line}"));
+                ExitCode::SUCCESS
+            }
+            Err(why) => {
+                eprintln!("{why}");
+                ExitCode::FAILURE
+            }
+        };
     }
     if getuid().is_root() || geteuid().is_root() {
         eprintln!("ngd: it does not run as root: start it as a user of its own, who owns its store and its files");

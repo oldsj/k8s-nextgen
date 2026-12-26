@@ -4,7 +4,7 @@
 # So no lz4, lzma, zstd or zlib, no threads, no FUSE, no network, no SELinux and no libuuid.
 # Upstream's own deflate cannot be left out; nothing here asks for it.
 #
-# Usage: bundle/mkfs-erofs.sh OUT
+# Usage: bundle/mkfs-erofs.sh OUT      it writes OUT.txt too, with upstream's licenses
 # Needs curl, tar, gcc and make with the C library's static half (Debian's libc6-dev has it), and
 # autoconf, automake, libtool and pkg-config, since the release holds no configure script.
 set -euo pipefail
@@ -57,4 +57,6 @@ if [[ $headers == *INTERP* ]]; then
 	exit 1
 fi
 install -m 755 mkfs/mkfs.erofs "$OUT"
+# What build.sh puts among the licenses.
+cat COPYING LICENSES/MIT LICENSES/GPL-2.0 >"$OUT.txt"
 echo "mkfs.erofs $VERSION, $(uname -m), $(stat -c %s "$OUT") bytes, sha256 $(sha256sum "$OUT" | cut -d' ' -f1)"

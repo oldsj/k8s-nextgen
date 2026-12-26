@@ -30,7 +30,7 @@ use std::sync::Arc;
 
 /// The release of this build's applier: the one the stamp names, and the newest cluster version
 /// it runs a store at (ADR 0020).
-pub const RELEASE: u32 = if cfg!(feature = "next-release") { 2 } else { 1 };
+pub use ng_model::raise::RELEASE;
 /// The code of a store that needs a later release than this one: its database or a snapshot is
 /// at a cluster version above `RELEASE`, or its log holds an entry that brings it to one or was
 /// written at one. A start is refused with it, and the applier halts with it.

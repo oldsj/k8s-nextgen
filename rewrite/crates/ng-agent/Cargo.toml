@@ -28,3 +28,7 @@ libc.workspace = true
 # with it, cargo gives the agent these crates' other features too.
 ng-crypto = { workspace = true, features = ["server"] }
 tokio.workspace = true
+
+[features]
+# The release after this one, for scripts/node/raise.sh.
+next-release = ["ng-model/next-release"]

@@ -8,11 +8,12 @@ use crate::identity::{Identity, Network, sha256};
 use crate::images::Ask;
 use crate::node::{Node, Stores};
 use crate::reach::Reaches;
-use crate::renew;
+use crate::renew::Renewal;
 use crate::resolver::Resolver;
 use crate::wake::Waker;
 use crate::worker::{self, Handle, Order};
 use ng_crypto::{ClientStream, ClientTls};
+use ng_model::raise::RELEASE;
 use ng_model::{Hash, Id};
 use ng_nodeproto::LINK;
 use ng_nodeproto::bounded::{AtMost, Bytes};
@@ -25,8 +26,6 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// The release this program is of, as a hello says it.
-const RELEASE: u32 = 1;
 /// How long the control plane has for each step until the session is open.
 const OPEN_WITHIN: Duration = Duration::from_secs(10);
 /// Between two tries to reach it: doubling from the first to the second.
@@ -79,6 +78,7 @@ pub struct Link {
     told: Option<(Vec<Delivers>, Option<Space>)>,
     /// Whether output is kept of an instance that is not here any more.
     output_left: bool,
+    renewal: Renewal,
 }
 
 impl Link {
@@ -93,8 +93,9 @@ impl Link {
         run: Id,
         boot: Id,
         workers: BTreeMap<Id, Handle>,
+        renewal: Renewal,
     ) -> Link {
-        Link { identity, node, stores, edge, resolver, waker, run, boot, workers, applied: None, unsettled: None, set: None, told: None, output_left: true }
+        Link { identity, node, stores, edge, resolver, waker, run, boot, workers, applied: None, unsettled: None, set: None, told: None, output_left: true, renewal }
     }
 
     /// Has a session for as long as this machine is a node. Returns the refusal that ends that,
@@ -301,7 +302,9 @@ impl Link {
                 }
             }
             self.forget();
-            renew::go_on(&self.node);
+            if let Some((_, set, _)) = &self.set {
+                self.renewal.go_on(&self.node, set, &self.workers);
+            }
             wire.send()?;
 
             let expiry = heard + expires;

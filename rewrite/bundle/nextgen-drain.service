@@ -22,6 +22,6 @@ RemainAfterExit=yes
 Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 EnvironmentFile=/etc/nextgen/agent
 ExecStart=/bin/true
-ExecStop=/usr/local/lib/nextgen/ng-agent drain --state /var/lib/nextgen/node --run /run/nextgen --programs /usr/local/lib/nextgen $NEXTGEN_VOLUMES
+ExecStop=/usr/local/lib/nextgen/node/ng-agent drain --state /var/lib/nextgen/node --run /run/nextgen --programs /usr/local/lib/nextgen/node $NEXTGEN_VOLUMES
 # The longest time to stop that a workload may ask for is 300 s.
 TimeoutStopSec=360

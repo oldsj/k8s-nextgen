@@ -570,7 +570,7 @@ The changeset that records a new cluster version once every control-plane member
 _Avoid_: Commit, activate, complete upgrade
 
 **Release**:
-A version of the system's own binaries. Each release declares the kinds and fields its code reads.
+A version of what the platform keeps and speaks: its core kinds, its store's layout and its node protocol. It moves only when one of them does, so several platform bundles can be of one release. Each release declares the kinds and fields its code reads.
 _Avoid_: Distribution, binary version
 
 **Declared, not built**:
@@ -578,8 +578,16 @@ A kind, field or value that a release's seed holds and its code does not yet act
 _Avoid_: Stub, placeholder, feature flag
 
 **Raise**:
-Putting a newer release on a cluster's machines, the control plane first and then each node, with the store kept: finalize brings it forward. It writes a record of itself first, so a raise that is interrupted is finished by running it again, and one raise runs at a time. In the first build a release could refuse the store before it; a raise then set the old store aside, never deleting it, and a fresh store adopted what it left.
-_Avoid_: Migration, reinstall, fresh install
+Taking a machine to a newer platform bundle by one command, the control plane's machine first and then each node, with the store kept: where the bundle brings a newer release, finalize brings the store forward. It writes a record of itself first, so a raise that is interrupted is finished, or led back, by running it again, and one raise runs at a time on a machine. It can be led back until the new control plane opens its door, and not after. In the first build a release could refuse the store before it; a raise then set the old store aside, never deleting it, and a fresh store adopted what it left.
+_Avoid_: Migration, reinstall, fresh install, upgrade
+
+**Platform bundle**:
+The one signed file that an install, a join or a raise puts on a machine: every program of the platform, the adopted ones, and the units. It has a number of its own, one higher each time, and names its release. The commands and the pages say "bundle" for it, since they speak of no other.
+_Avoid_: Package, distribution
+
+**Runtime**:
+What an execution of the Sandbox class runs in: one build of `runsc` with its helpers and the platform's supervisor, in a folder on the node that is named by what is in it. An execution keeps the one it was started with to its end.
+_Avoid_: Container runtime, runtime class
 
 **Adopt**:
 For a fresh store to take up, on the same machine, what an earlier store left there, only where a check proves it was this cluster's: a volume by the node's volume label and the owner's leave; a person's secret from the kept sealed file under the kept root key, by tenant path and name; a controller's own secret by its mark; a DNS record by its ownership token. Nothing is copied, and nothing a check does not prove is taken.

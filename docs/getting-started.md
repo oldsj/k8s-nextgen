@@ -23,17 +23,25 @@ sudo apt-get install --yes nftables lvm2 e2fsprogs curl openssl
 - **No backup is made, and none can be restored.** Whatever is lost with this machine's disk is lost for good: the applications' data, the cluster's keys and its root, and your own files in this folder. A cluster that is made again has a new root, which each device must trust anew. Put nothing on it yet that you want to keep.
 - The secrets are sealed with a root key that lies on the same disk. Whoever has the disk has both.
 - One machine runs all the work. When it is down, everything is.
-- **It is not raised to a newer release.** A fix, one of the sandbox too, comes only with a new install from a newer bundle, and that one may refuse the data that this one leaves.
+- **It does not raise itself.** A fix, one of the sandbox too, comes with a newer bundle, and somebody has to give the command (part 8).
 
 ## 1. Make the cluster
 
 ```sh
 tar -xzf nextgen-$(dpkg --print-architecture).tar.gz
-sudo nextgen/nextgen install --cluster home --person alex --volumes file:8GiB
+sudo nextgen/nextgen install --unsigned --cluster home --person alex --volumes file:8GiB
 ```
 
 ```text
 cluster home runs here. alex's credential is /etc/nextgen/credential, which root alone reads
+```
+
+`--unsigned` says that you built the bundle yourself, so nobody signed it. Leave it out for one that you fetched. The program that would check that one came with it, so check it first, before you start anything of it, with the public key from this repository. It says `Verified OK`, and then nothing:
+
+<!-- run: not, no bundle is released yet, and there is no key -->
+```sh
+openssl dgst -sha384 -verify nextgen-release.pem -signature nextgen/SHA256SUMS.sig nextgen/SHA256SUMS
+(cd nextgen/ && sha256sum --check --quiet SHA256SUMS)
 ```
 
 Put your own name for `alex`. The first lines, `met: ...`, are what the machine has to have. If something is missing, all of it is named, each with what to do, and nothing was changed. If the command stops later on, give it again: it goes on from there.
@@ -274,6 +282,16 @@ With their last token, Sam's browsers are signed out too, within about a second.
 ## 8. Go on, or take it all away
 
 The next page puts an application with a database on this cluster: [An application with data](an-application.md).
+
+**A newer bundle** is put on the machine by one command, with all that is on it kept. Unpack it in a folder of its own. `--plan` says what would be done and changes nothing: which instances are started again, and how much room it needs.
+
+<!-- run: not, it needs a second bundle; rewrite/scripts/node/raise.sh does it -->
+```sh
+sudo nextgen raise newer/nextgen --plan
+sudo nextgen raise newer/nextgen
+```
+
+The control plane is away for some seconds and what runs goes on. If the new one does not come up, the earlier one is put back with everything it had, and the command says why. If the command is cut off, give it again. Once the new control plane serves there is no way back. After that each instance is started again, one after the other, if the bundle brought another sandbox; if one does not come back, the others are left as they are. On a cluster of several machines this one goes first, and then the same command on each of the others. A bundle that you built yourself needs a higher number than the one that is installed (`NUMBER=2 rewrite/bundle/build.sh ...`), and `--unsigned`.
 
 When you are done with the cluster, this removes it with everything it holds: programs, settings, keys, secrets and all data. Nothing brings them back. The name at the end is the cluster's, typed so that no other is removed by mistake.
 

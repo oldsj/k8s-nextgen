@@ -9,7 +9,13 @@ use std::path::Path;
 use std::process::Command;
 
 pub const COMMAND: &str = "/usr/local/bin/nextgen";
+/// Below it, `b/N` is a bundle's programs, by its number, and `r/HASH` a runtime, by what is in it.
 pub const PROGRAMS: &str = "/usr/local/lib/nextgen";
+pub const BUNDLES: &str = "/usr/local/lib/nextgen/b";
+pub const RUNTIMES: &str = "/usr/local/lib/nextgen/r";
+/// Links to a bundle. Two, since a raise takes the control plane over first, and then the node.
+pub const OF_SERVER: &str = "/usr/local/lib/nextgen/server";
+pub const OF_NODE: &str = "/usr/local/lib/nextgen/node";
 pub const UNITS: &str = "/etc/systemd/system";
 pub const ETC: &str = "/etc/nextgen";
 pub const STATE: &str = "/var/lib/nextgen";
@@ -21,6 +27,9 @@ pub const VOLUMES: &str = "/var/lib/nextgen/node/volumes.img";
 pub const RUN: &str = "/run/nextgen";
 /// The process ID of an agent that has a session, for as long as it has it.
 pub const SESSION: &str = "/run/nextgen/session";
+/// There from before an agent holds a volume still for a backup until nothing is held and its timer is
+/// gone (`ng_volume::freeze`).
+pub const FREEZE: &str = "/run/nextgen/backup/freeze";
 pub const SLICE: &str = "/sys/fs/cgroup/nextgen.slice";
 
 /// The control plane's, whose files in `ETC` are its own.
@@ -39,6 +48,12 @@ pub const FIRST: &str = "/etc/nextgen/first-changeset.json";
 pub const CLEARING: &str = "/etc/nextgen/clearing";
 pub const STORE: &str = "/var/lib/nextgen/store";
 pub const VALUES: &str = "/var/lib/nextgen/store.secrets";
+/// The raise that is open.
+pub const RAISE: &str = "/var/lib/nextgen/raise.json";
+/// What a raise copied of the store and the secrets, to put back.
+pub const BEFORE: &str = "/var/lib/nextgen/before";
+/// The copy of that copy, which the new control plane judges as its own user.
+pub const JUDGED: &str = "/var/lib/nextgen/judged";
 
 /// The volume group of a node that keeps volumes.
 pub const GROUP: &str = "nextgen";
@@ -71,6 +86,24 @@ pub fn put(path: impl AsRef<Path>, bytes: &[u8], mode: u32, owner: Option<(u32, 
         File::open(folder)?.sync_all()
     };
     put().map_err(named(path))
+}
+
+/// Points a link at a file or a folder, at once and on the disk when this returns.
+pub fn link(path: &str, to: &str) -> Result<(), String> {
+    if fs::read_link(path).is_ok_and(|now| now == Path::new(to)) {
+        return Ok(());
+    }
+    let new = format!("{path}.new");
+    let put = || {
+        match fs::remove_file(&new) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            Ok(()) | Err(_) => {}
+        }
+        std::os::unix::fs::symlink(to, &new)?;
+        fs::rename(&new, path)?;
+        File::open(Path::new(path).parent().unwrap_or(Path::new("/")))?.sync_all()
+    };
+    put().map_err(named(Path::new(path)))
 }
 
 /// Makes a folder that everyone may enter, where there is none.

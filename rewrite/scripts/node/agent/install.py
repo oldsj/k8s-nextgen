@@ -1,11 +1,11 @@
 """An install, a join and a remove, from outside. `install.sh` says what of."""
-import fcntl, glob, hashlib, json, os, random, re, shutil, signal, socket, stat, subprocess, sys, time, urllib.parse, urllib.request, uuid
+import fcntl, glob, hashlib, json, os, random, re, shutil, signal, socket, stat, subprocess, sys, time, urllib.parse, uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # It runs as root, and leaves nothing beside the scripts either.
 sys.dont_write_bytecode = True
 from node import SLICE, Checks, our_rules, read, run, settings
-from volumes import Db, Load
+from volumes import Db, Load, image
 
 W = "/var/tmp/nextgen-install-test"
 BUNDLE = W + "/nextgen"
@@ -14,36 +14,16 @@ ETC, STATE, RUN, LIB = "/etc/nextgen", "/var/lib/nextgen", "/run/nextgen", "/usr
 UNITS = [f"nextgen-{n}.service" for n in ("server", "agent", "drain")]
 SERVER = "/etc/systemd/system/nextgen-server.service"
 CLUSTER, PERSON = "home", "ann"
-INSTALL = ("install", "--cluster", CLUSTER, "--person", PERSON, "--volumes", "file:3GiB")
+# Whoever builds a bundle has no key to sign it with.
+INSTALL = ("install", "--unsigned", "--cluster", CLUSTER, "--person", PERSON, "--volumes", "file:3GiB")
 CREDENTIAL = ETC + "/credential"
-DRAIN = [LIB + "/ng-agent", "drain", "--state", STATE + "/node", "--run", RUN, "--programs", LIB, "--group", "nextgen"]
-# The same image at two registries, each with the way to an anonymous token. A machine that many share, as
-# a hosted one is, can be told by either that it asked too often.
-IMAGES = {
-    "registry-1.docker.io/library/postgres": "https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/postgres:pull",
-    "public.ecr.aws/docker/library/postgres": "https://public.ecr.aws/token/?service=public.ecr.aws&scope=repository:docker/library/postgres:pull",
-}
+DRAIN = [LIB + "/node/ng-agent", "drain", "--state", STATE + "/node", "--run", RUN, "--programs", LIB + "/node", "--group", "nextgen"]
 # What the system has of its own doing. What useradd and userdel write beside a file that they change,
 # and its locks (NAME.lock, NAME.PID) when one was killed, which hold its process id and nothing else;
 # the folders that LVM and `ip netns` make once and keep; and the firmware's service, which a timer starts.
 THEIRS = re.compile(r"/etc/(passwd|group|shadow|gshadow|subuid|subgid)(-|\.lock|\.\d+)$|/etc/lvm/(archive|backup)$|/run/(netns|motd\.d)$|/run/dmeventd(\.pid|-client|-server)$|/(etc|var/lib|run)/fwupd")
 # PLAN.md, row i1, to the first changeset.
 I1 = 25
-
-
-def image():
-    """Postgres, by the name of the first registry that gives it to this machine now. It is asked for the
-    manifest itself: one was seen to answer for its head alone, and then to refuse all else for minutes."""
-    for at, token in IMAGES.items():
-        host, repository = at.split("/", 1)
-        try:
-            with urllib.request.urlopen(token, timeout=20) as r:
-                headers = {"Authorization": "Bearer " + json.load(r)["token"], "Accept": "application/vnd.oci.image.index.v1+json"}
-            urllib.request.urlopen(urllib.request.Request(f"https://{host}/v2/{repository}/manifests/18", headers=headers), timeout=20).close()
-            return at.replace("registry-1.docker.io", "docker.io") + ":18"
-        except OSError as e:
-            print(f"        {host} does not give the image: {e}")
-    sys.exit("no registry gives this machine the image of Postgres now")
 
 
 def content(path):
@@ -209,7 +189,7 @@ class Case:
         nobody = ("setpriv", "--reuid", "65534", "--regid", "65534", "--clear-groups")
         run("useradd", "--system", "nextgen", check=True)
         theirs = account()
-        self.missing("nor for whoever is not root, at an address of another machine, with no name, where somebody else has the account", self.nextgen("install", "--cluster", "Not_One", "--person", PERSON, "--address", "192.0.2.9", before=nobody), "root", "192.0.2.9", "Not_One", "an account nextgen")
+        self.missing("nor for whoever is not root, at an address of another machine, with no name, where somebody else has the account", self.nextgen("install", "--unsigned", "--cluster", "Not_One", "--person", PERSON, "--address", "192.0.2.9", before=nobody), "root", "192.0.2.9", "Not_One", "an account nextgen")
         self.missing("a purge where nothing was installed", self.nextgen("remove", "--purge", CLUSTER), "nothing on this machine")
         self.ok.equal("and the account stays", account(), theirs)
         run("userdel", "nextgen")
@@ -287,7 +267,7 @@ class Case:
 
     def kept(self):
         print("3. Nothing is written over")
-        self.missing("another cluster's name", self.nextgen("install", "--cluster", "other", "--person", PERSON), "the cluster home")
+        self.missing("another cluster's name", self.nextgen("install", "--unsigned", "--cluster", "other", "--person", PERSON), "the cluster home")
         for path in (ETC + "/root-key", ETC + "/cluster"):
             os.rename(path, W + "/away")
             self.missing(f"a store without {path}", self.nextgen(*INSTALL), path)
@@ -325,7 +305,7 @@ class Case:
             path = f"{ETC}/{path}"
             self.ok.equal(f"the mode of {path}", stat.S_IMODE(os.stat(path).st_mode) if os.path.exists(path) else None, mode)
         self.ok.equal("the agent's unit is as it has to be", show(UNITS[1], "Delegate", "KillMode", "MemorySwapMax", "KeyringMode"), {"Delegate": "yes", "KillMode": "process", "MemorySwapMax": "0", "KeyringMode": "private"})
-        root = run(LIB + "/ngd", "--store", W + "/roots", "--listen", "127.0.0.1:27800", "--tokens", ETC + "/tokens", "--root-key", ETC + "/root-key")
+        root = run(LIB + "/server/ngd", "--store", W + "/roots", "--listen", "127.0.0.1:27800", "--tokens", ETC + "/tokens", "--root-key", ETC + "/root-key")
         self.ok.is_so("ngd refuses root, and makes nothing", root.returncode != 0 and "root" in root.stderr and not os.path.exists(W + "/roots"), root.stderr)
         got = {kind: self.objects(kind).get(CLUSTER) for kind in ("domain", "gateway", "tenant")}
         self.ok.is_so("the first changeset is applied", all(got.values()) and got["domain"]["domain"] == "home.internal" and got["gateway"]["sign_in_host"] == "sign-in.home.internal" and got["tenant"]["gateway"], got)
@@ -559,26 +539,26 @@ class Case:
             # A file that opens nothing any more, as one does after its hour: its node is another by now.
             add("late.join")
             ask("/v1/apply", {"tenant": "root", "changeset": {"changes": [{"op": "delete", "kind": "node", "name": "two"}]}})
-            late = subprocess.Popen([BUNDLE + "/nextgen", "join", BUNDLE + "/late.join"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=self.env)
+            late = subprocess.Popen([BUNDLE + "/nextgen", "join", "--unsigned", BUNDLE + "/late.join"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=self.env)
             self.until("a join file that came too late is not refused", lambda: "refused: NotAdmitted" in run("journalctl", "-u", UNITS[1], "-n", "3", "-o", "cat", "--no-pager").stdout, 30)
             late.kill()
             late.wait()
             added = add("two.join")
             told = re.search(r"into the folder of the unpacked bundle, and there: (sudo .*)", added.stdout)
             self.ok.is_so("node add tells how to join", told, added.stdout + added.stderr)
-            after = run("sh", "-c", told[1] if told else "false", cwd=BUNDLE, env=self.person)
+            after = run("sh", "-c", told[1] + " --unsigned" if told else "false", cwd=BUNDLE, env=self.person)
             self.ok.is_so("it joins by that file, as it was told, after one that came too late", after.returncode == 0, after.stdout + after.stderr)
             before = machine()
-            self.done("once more changes nothing", "join", BUNDLE + "/two.join")
+            self.done("once more changes nothing", "join", "--unsigned", BUNDLE + "/two.join")
             self.unchanged("nor does the machine have more", before)
-            self.ok.is_so("it has no control plane, and no join file", not any(os.path.exists(p) for p in (LIB + "/ngd", SERVER, ETC + "/join")))
+            self.ok.is_so("it has no control plane, and no join file", not any(os.path.exists(p) for p in (LIB + "/server", SERVER, ETC + "/join")))
             self.missing("a cluster on a node of another", self.nextgen(*INSTALL), "a node of another cluster")
             key = lambda: json.load(open(STATE + "/node/identity"))["key"]
             run("systemctl", "stop", UNITS[1], check=True)
             old = key()
             ask("/v1/node/remove", {"name": "two"})
             add("again.join")
-            self.done("a node that was removed while it was away joins by a new file", "join", BUNDLE + "/again.join")
+            self.done("a node that was removed while it was away joins by a new file", "join", "--unsigned", BUNDLE + "/again.join")
             self.ok.is_so("with a new key, and a session", key() not in (None, old) and os.path.exists(RUN + "/session"))
             with open(ETC + "/a-persons", "w") as f:
                 f.write("theirs\n")

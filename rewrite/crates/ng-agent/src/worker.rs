@@ -24,6 +24,7 @@
 use crate::identity::fresh;
 use crate::images::{Ask, Hold, Ready};
 use crate::node::{Node, Now, Stores, number};
+use crate::runtimes;
 use crate::secrets::owned;
 use crate::wake::Waker;
 use ng_model::{Hash, Id};
@@ -83,6 +84,8 @@ pub enum Order {
     Want(Option<Arc<Instance>>),
     /// This execution's record may go (`record_may_go`).
     Forget(ExecId),
+    /// This execution is to end for its machine's sake (`renew.rs`).
+    Renew(ExecId),
 }
 
 pub struct Handle {
@@ -366,6 +369,7 @@ impl Worker {
         for f in found {
             let runs = if f.running.is_some() { "running" } else { "ended" };
             self.say(&format!("generation {} is here, {runs}", f.asked.generation));
+            self.node.runs_in(f.id, &f.runtime);
             let hold = f.image.map(|m| self.stores.images.hold(m));
             if let (Some(manifest), Some(hold)) = (f.image, &hold) {
                 self.image = Some((f.asked.generation, manifest, Arc::clone(hold)));
@@ -422,6 +426,7 @@ impl Worker {
                     Ok(Order::Forget(id)) => {
                         self.forget(id);
                     }
+                    Ok(Order::Renew(id)) => self.renew(id),
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => return,
                 }
@@ -688,6 +693,7 @@ impl Worker {
             started = ng_sandbox::start(&e, &self.node.dirs, &self.node.lock);
         }
         let started = started?;
+        self.node.runs_in(id, &self.node.dirs.runtime);
         self.node.follows(id, hosts);
         let hold = self.stores.images.hold(manifest);
         self.image = Some((w.generation, manifest, Arc::clone(&hold)));
@@ -777,6 +783,19 @@ impl Worker {
             eprintln!("ng-agent: {e:?}");
         }
         self.node.show(r.id, self.instance, r.asked.generation, r.image, Now::Stopping);
+    }
+
+    /// Its end is to be told as its machine's, and not as its application's. That it is still asked for
+    /// stays so.
+    fn renew(&mut self, id: ExecId) {
+        let Some(r) = self.running.iter_mut().find(|r| r.id == id && r.ending.is_none()) else { return };
+        if let Err(e) = ng_sandbox::note_drained(id, &self.node.dirs) {
+            // It would count against the application.
+            eprintln!("ng-agent: {e:?}");
+            return;
+        }
+        r.ending = Some(Ending { since: Instant::now(), asked: false });
+        self.node.show(id, self.instance, r.asked.generation, r.image, Now::Stopping);
     }
 
     /// Asks one that is to end to do so, and ends it when its grace has passed: the grace as it is
@@ -907,7 +926,7 @@ impl Worker {
         }
         self.node.free_range(r.id);
         let generation = r.asked.generation;
-        let drained = if end.drained { ", by the drain of this machine" } else { "" };
+        let drained = if end.drained { ", for its machine's sake" } else { "" };
         self.say(&format!("generation {generation} ended: {:?} after {} ms{drained}", end.exit, end.ran.as_millis()));
         if end.drained {
             end.exit = Exit::Lost;
@@ -917,6 +936,7 @@ impl Worker {
         self.over.push(Over { id: r.id, generation, exit: end.exit, ended_at_ms: end.ended_at_ms, lasted, no_failure });
         self.node.has_ended(told(&r, end));
         self.node.show(r.id, self.instance, generation, r.image, Now::Ended);
+        runtimes::sweep(&self.node.dirs);
     }
 
     /// Keeps the newest ends of the instance. The one after those that go says how many went.

@@ -11,7 +11,7 @@ RequiresMountsFor=/var/lib/nextgen/store /var/lib/nextgen/store.secrets
 User=nextgen
 Group=nextgen
 EnvironmentFile=/etc/nextgen/cluster
-ExecStart=/usr/local/lib/nextgen/ngd --store /var/lib/nextgen/store --listen ${NEXTGEN_LISTEN} --tokens /etc/nextgen/tokens --root-key /etc/nextgen/root-key
+ExecStart=/usr/local/lib/nextgen/server/ngd --store /var/lib/nextgen/store --listen ${NEXTGEN_LISTEN} --tokens /etc/nextgen/tokens --root-key /etc/nextgen/root-key
 # The folders are made for it, and are all it can write in.
 StateDirectory=nextgen/store nextgen/store.secrets
 StateDirectoryMode=0700

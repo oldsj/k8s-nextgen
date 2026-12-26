@@ -21,6 +21,8 @@ cargo run -q -p ng-nodeproto --example describe >pins/node-1.txt
 cargo test -p ng-nodeproto --test pins -- --ignored record
 ```
 
+**So is the seed, once its release is cut:** `(cd seed && sha256sum kinds.json) >pins/seed-1.txt` in the commit that cuts release 1. A test then fails when the seed changes and the release (`RELEASE` in `ng-model`'s `raise.rs`) does not. Until then there is no such file, and the seed may change.
+
 Build and run the gate on a Linux machine with rustup, which installs the pinned toolchain on first use. Build output goes to a folder outside the tree, one per track:
 
 ```sh

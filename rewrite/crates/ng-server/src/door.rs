@@ -71,7 +71,7 @@ impl House {
     }
 
     /// Takes connections for as long as the process lives. With no TLS, each speaks HTTP.
-    pub async fn open(self: Arc<House>, listener: TcpListener, tls: Option<ServerTls>) {
+    pub async fn open(self: Arc<House>, listener: &TcpListener, tls: Option<ServerTls>) {
         loop {
             let (tcp, peer) = match listener.accept().await {
                 Ok(a) => a,

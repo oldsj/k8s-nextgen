@@ -693,7 +693,7 @@ mod tests {
     #[test]
     fn what_a_tag_gave_is_for_the_login_it_was_given_to() {
         let state = std::env::temp_dir().join(format!("ng-agent-tags-{}", std::process::id()));
-        let dirs = Dirs { state: state.clone(), run: state.clone(), programs: state.clone() };
+        let dirs = Dirs { state: state.clone(), run: state.clone(), programs: state.clone(), runtime: state.clone() };
         fs::create_dir_all(dirs.images()).expect("a folder");
         let images = Images { folder: dirs.images(), dirs, inner: Mutex::default() };
         let (old, new) = (images.words(Hash([1; 32])), images.words(Hash([2; 32])));

@@ -14,7 +14,7 @@ use crate::https::{Client, Failed};
 use hyper::body::Bytes;
 use hyper::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue};
 use hyper::{Request, StatusCode, Uri};
-use ng_crypto::{base64, sha256};
+use ng_crypto::base64;
 use ng_control::{Admission, Begun, Control, Seen, System, id_text};
 use ng_model::{CALLBACK, Id, Vouch};
 use ng_nodeproto::bounded::{Detail, Url};
@@ -70,14 +70,8 @@ async fn described(issuer: &str, ca: String) -> Result<Json, Lacking> {
     let mut read = offered(issuer, &get(&client, &at).await.map_err(unread)?)?;
     let at = read["jwks_uri"].as_str().unwrap_or_default().to_owned();
     let keys = keys(&client, &at).await.map_err(|why| ("R0604", json!({"url": at, "error": shown(&why)})))?;
-    read["jwks_sha256"] = json!(digest(&keys));
     read["jwks"] = json!(keys);
     Ok(read)
-}
-
-/// The SHA-256 of a text, in hex.
-fn digest(text: &str) -> String {
-    sha256(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 async fn client(ca: String) -> Result<Client, String> {

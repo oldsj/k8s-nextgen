@@ -24,18 +24,18 @@ Every case carries `tags`. `-tags` runs only the cases whose every tag is in the
 
 | Tag | Cases | Needs or covers |
 |-----|-------|-----------------|
-| core | 57 | the API and the root token alone; declared files and `cut_off`; what a node cannot take |
-| tenants | 42 | a token maker (`-token-cmd`); tokens scoped to a tenant |
+| core | 59 | the API and the root token alone; declared files and `cut_off`; what a node cannot take |
+| tenants | 43 | a token maker (`-token-cmd`); tokens scoped to a tenant |
 | writers | 17 | a token maker; a second actor, or an agent acting for a person |
 | kinds | 20 | kinds declared and changed at run time |
 | quota | 19 | memory quota, files quota, quota of tenants, write budgets and usage |
 | history | 12 | as-of reads, history and diff |
-| plan | 19 | plan as an apply that writes nothing |
+| plan | 21 | plan as an apply that writes nothing |
 | requests | 6 | request IDs |
 | secrets | 11 | a server that holds secrets (`run.sh` starts one with a key) |
-| adr | 47 | written to an ADR line the first build does not meet (`follows`, `known_failure`); left out of a run that lists the other tags |
+| adr | 48 | written to an ADR line the first build does not meet (`follows`, `known_failure`); left out of a run that lists the other tags |
 
-There are 165 cases; one with several tags counts under each. Every case that makes a token carries `tenants` or `writers`, so `-tags core,kinds,quota,history,plan,requests` runs the 77 cases that need no token maker and that the first build meets.
+There are 168 cases; one with several tags counts under each. Every case that makes a token carries `tenants` or `writers`, so `-tags core,kinds,quota,history,plan,requests` runs the 79 cases that need no token maker and that the first build meets.
 
 ## Tokens
 
@@ -67,7 +67,7 @@ A case is one JSON object. Unknown keys are refused, so a typo fails to load rat
 ```
 
 - **`tags`**: required, at least one (above).
-- **`follows`** and **`known_failure`**: given together, for a case written to an ADR line that the first build does not meet. `follows` names the line; `known_failure` says what the first build does. The case still counts as failed, and its failure prints both. Forty-seven cases carry them now: 07, 86, 108 to 116, 118, 123 to 128, 130, 131, 140 to 142, 150, 165, 170 to 179, 181, 184, 190 to 198 and 201.
+- **`follows`** and **`known_failure`**: given together, for a case written to an ADR line that the first build does not meet. `follows` names the line; `known_failure` says what the first build does. The case still counts as failed, and its failure prints both. Forty-eight cases carry them now: 07, 86, 108 to 116, 118, 123 to 128, 130, 131, 140 to 142, 150, 165, 170 to 179, 181, 184, 190 to 198, 201 and 205.
 - **`tenants`**: names of fresh tenants. The runner makes each under the root before the setup, with one apply of a `tenant` object. In the file, `{t:a}` stands for tenant `a`'s path and `{run}` for a token unique to this case in this run (for names in the root tenant, and for persons). Each tenant's creation reply is saved as `tenant_a`.
 - **A step** is one HTTP request: `method`, `path`, `query` (a map), `body` (any JSON). `save` keeps the reply's JSON under a name. `as` sends it with a token the case made; without it the root token is used. A setup or after step must be accepted unless its `outcome` says `refused` or `any`; `status` and `codes`, when given, must match too.
 - **Steps that send no request**, each alone in its step: `token` (`{name, person, tenant, role, expires, agent}`, default expiry 1h; with `agent`, the token is that agent's acting for the person) makes a token; `remove_token` (a name) removes one; `wait_ms` waits, for an expiry.
@@ -267,7 +267,7 @@ Every control-plane change of the three releases, and where it is checked. "Else
 | 13 | A stored volume keeps the values it had when a default changes; a store carried forward in one finalize entry | store rule, elsewhere: `scripts/carry-forward.sh` (needs two releases' binaries) |
 | 13 | The applier halts at a finalize entry above its release | store rule, elsewhere: `internal/store/finalize_halt_test.go` |
 | 13 | Backup sets, `newest_set`, a set's period, a set restored whole (protocol 17) | waits for the node half: a set is of volumes a node has made |
-| 13 | `backup now` and P0526 | waits for the node half: without a node every ask is refused, so a case would pass on a control plane that always refuses |
+| 13 | `backup now` and P0526 | case 205 for the refusals. Without a node every ask is refused, so a control plane that always refuses would pass it too: `rewrite/scripts/backups-control.sh` shows asks that are met |
 | 13 | R0119, a removed call diagnosed | waits for the node half: the workload has to fail on a node |
 
 ### The platform's decided rules: cases 108 to 118 (ADR 0002, ADR 0014, ADR 0022, ADR 0033)
@@ -406,11 +406,23 @@ What can be asked with no node. The first build answers the same questions by ot
 | 201 apex-of-a-domain-is-the-roots | A tenant's route at the apex of a domain is refused R0214 whatever the domain's `records` say; the root's is accepted. |
 | 202 sign-in-host-not-routed | A route at a gateway's sign-in host is refused R0209, and a sign-in host that a route has R0702. |
 
+### The backup target, and an ask for a backup: cases 203 to 205 (ADR 0006, ADR 0022)
+
+Case 204 leaves the target in place when other tenants still have volumes that are backed up. It is the same target each time, so a second run is not in its way.
+
+| Case | Invariant |
+|------|-----------|
+| 203 one-backup-target-over-tls | A cluster has one backup target, named `default` (R0902), at an https address (R0903). |
+| 204 backup-target-in-use-kept | The target is not deleted while a volume of any tenant is backed up to it (R0904). |
+| 205 backup-now-that-comes-to-nothing-refused | An ask for a volume that no run would take is refused P0526; one of who may only read there A0101, and one of who may not read there H0101, as for a volume that does not exist. |
+
+What a run holds, what its record names and who is told of it need a node that carries runs out: `rewrite/scripts/backups-control.sh` shows them with one that is no machine.
+
 A controller's decisions, a node's capacity and a release's finalize are not reached by a request. `ng-server`'s test `core` tests them (`rewrite/crates/ng-server/tests/core`).
 
 ### Against the ADRs
 
-Forty-two cases are written against an ADR line the first build fails, and carry `follows`, `known_failure` and the tag `adr`, so a run that lists the other tags leaves them out. Cases 108 to 116, 118, 123 to 128, 130, 131, 140 to 142, 150, 170 to 179, 181 and 190 to 198 are in the tables above. The first was:
+Forty-eight cases are written against an ADR line the first build fails, and carry `follows`, `known_failure` and the tag `adr`, so a run that lists the other tags leaves them out. Cases 108 to 116, 118, 123 to 128, 130, 131, 140 to 142, 150, 165, 170 to 179, 181, 184, 190 to 198, 201 and 205 are in the tables above. The first was:
 
 - **Case 86.** ADR 0002: "A source behind a migration is told, not overridden. The kind revision names the oldest shape it accepts. Input in an accepted older shape is converted forward through the stored migrations, with a warning". The first build names no oldest shape and refuses old-shape input (P0101, P0103). Case 111 checks the warning.
 

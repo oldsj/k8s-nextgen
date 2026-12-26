@@ -1565,6 +1565,7 @@ name = "ng-admission"
 version = "0.0.0"
 dependencies = [
  "ng-authz",
+ "ng-decide",
  "ng-kinds",
  "ng-model",
  "ng-storeapi",

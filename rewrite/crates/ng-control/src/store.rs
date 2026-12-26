@@ -364,8 +364,17 @@ impl<'a> Look<'a> {
 
     /// A live object of the root tenant.
     pub fn named(&self, kind: &str, name: &str) -> Result<Option<Seen>, String> {
+        self.named_in(self.root, kind, name)
+    }
+
+    /// A live object of a root kind in a tenant.
+    pub fn named_in(&self, tenant: Id, kind: &str, name: &str) -> Result<Option<Seen>, String> {
+        self.row_in(tenant, kind, name)?.map(|r| self.seen(&r)).transpose()
+    }
+
+    pub(crate) fn row_in(&self, tenant: Id, kind: &str, name: &str) -> Result<Option<Row>, String> {
         let Some((krow, _)) = self.kind(kind)? else { return Ok(None) };
-        self.find(self.root, krow.id, name)?.map(|r| self.seen(&r)).transpose()
+        self.find(tenant, krow.id, name)
     }
 
     fn all<T>(&self, page: impl Fn(Page) -> Result<Paged<T>, ReadError>) -> Result<Vec<T>, String> {

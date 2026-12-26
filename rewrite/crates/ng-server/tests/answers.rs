@@ -188,8 +188,8 @@ fn every_answer_is_its_type() {
     assert!(!digest(path::STATUS) && digest("/v1/status?digest=1"));
     let controllers = ngd.get::<api::Controllers>(path::CONTROLLERS).controllers;
     let of = |built| controllers.iter().filter(|c| c.built == built).map(|c| c.name.as_str()).collect::<Vec<_>>();
-    assert_eq!(of(true), ["certificates", "records", "secrets", "sessions", "instances", "diagnoses", "sign-in", "outcomes"]);
-    assert!(of(false).contains(&"backups"), "{controllers:?}");
+    assert_eq!(of(true), ["certificates", "records", "secrets", "sessions", "instances", "backups", "diagnoses", "sign-in", "outcomes"]);
+    assert_eq!(of(false), [""; 0]);
 
     // The workload is of the newest revision, and the first was replaced before it ran.
     let outcomes = |of: &api::Applied| ngd.get::<api::Outcomes>(&format!("/v1/outcomes?changeset={}&wait_ms=200", of.changeset.expect("a changeset"))).outcomes;
@@ -254,24 +254,23 @@ fn a_route_that_is_not_built_says_so() {
     let mut ngd = start("declared");
     ngd.post::<api::Applied>(path::APPLY, 200, &apply(1, put("tenant", "a", json!({}))));
     let all = |ngd: &Ngd| {
-        ng_api::NOT_BUILT.map(|(method, path, whom)| {
+        ng_api::NOT_BUILT.map(|(method, path)| {
             let (status, body) = ngd.ask(method.as_str(), path, b"");
-            (path, whom, status, same::<api::Refused>(path, body).code.expect("a code"))
+            (path, status, same::<api::Refused>(path, body).code.expect("a code"))
         })
     };
-    for (path, _, status, code) in all(&ngd) {
+    for (path, status, code) in all(&ngd) {
         assert_eq!((status, code.as_str()), (501, "P0525"), "{path}");
     }
     ngd.act_in("root/a");
-    for (path, whom, status, code) in all(&ngd) {
-        let want = if whom == ng_api::Whom::RootAdmin { (403, "A0101") } else { (501, "P0525") };
-        assert_eq!((status, code.as_str()), want, "{path}");
+    for (path, status, code) in all(&ngd) {
+        assert_eq!((status, code.as_str()), (403, "A0101"), "{path}");
     }
     // One that is built, and tells of every tenant's work.
     let (status, body) = ngd.ask("GET", path::CONTROLLERS, b"");
     assert_eq!((status, same::<api::Refused>(path::CONTROLLERS, body).code.as_deref()), (403, Some("A0101")));
     ngd.token = "nobody".into();
-    for (path, _, status, code) in all(&ngd) {
+    for (path, status, code) in all(&ngd) {
         assert_eq!((status, code.as_str()), (401, "A0100"), "{path}");
     }
 }

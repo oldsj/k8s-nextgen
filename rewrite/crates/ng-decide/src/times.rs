@@ -25,6 +25,10 @@ pub struct Times {
     pub aside: i64,
     /// After this long a workload's diagnoses may change once more.
     pub damp_refill: i64,
+    /// The wait after a run of backups that failed, doubling after each in a row.
+    pub backup_again: i64,
+    /// A run of backups that has not ended by then has failed.
+    pub run_deadline: i64,
     shorter: i64,
 }
 
@@ -42,6 +46,8 @@ impl Times {
             child_oom: of(600_000),
             aside: of(7 * 86_400_000),
             damp_refill: of(100_000),
+            backup_again: of(300_000),
+            run_deadline: of(86_400_000),
             shorter: n,
         }
     }

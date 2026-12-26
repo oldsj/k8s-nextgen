@@ -4,8 +4,8 @@
 use crate::steps::With;
 use crate::{Kept, NodeState, Took};
 use ng_model::{Id, Index};
-use ng_nodeproto::bounded::Bytes;
-use ng_nodeproto::v1::{BackupPhase, BackupState, End, ExecId, ExecState, Exit, Fault, GatewayPhase, GatewayState, ItemId, Phase, Readiness, Reason, Report, SessionNo, VolumePhase, VolumeState};
+use ng_nodeproto::bounded::{Bytes, Detail};
+use ng_nodeproto::v1::{BackupEnd, BackupPhase, BackupState, End, ExecId, ExecState, Exit, Fault, GatewayPhase, GatewayState, ItemId, MemberEnd, Phase, Readiness, Reason, Report, SessionNo, VolumePhase, VolumeState};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -57,6 +57,36 @@ impl Heard {
     }
 }
 
+/// A person's ask that a volume is backed up now (ADR 0003). It is held in memory alone, for as long as
+/// it is sent again; the run that comes of it names it, so that it is met once.
+#[derive(Clone, Debug)]
+pub struct BackupAsk {
+    /// Whoever asks makes it, and gives it again.
+    pub id: Id,
+    pub volume: Id,
+    pub tenant: Id,
+    /// The person alone, whose asks are counted together, and as a record names who asked.
+    pub person: Id,
+    pub by: String,
+    /// When it came first and last, on the running clock.
+    pub since: i64,
+    pub came: i64,
+}
+
+/// Why an ask is not held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotHeld {
+    /// Its identity is another's, or was given for another volume.
+    Taken,
+    /// As many are held as may be: of whom or where there are too many.
+    TooMany(&'static str),
+}
+
+/// How long an ask is held after it came last. Whoever asks sends it again each second.
+const HELD: i64 = 30_000;
+/// The most asks that are held at once: of a person, in a tenant, and in all.
+const ASKS: [usize; 3] = [8, 32, 256];
+
 /// Everything nodes and outside systems said, as one question sees it. A copy costs nothing until
 /// something else is said.
 #[derive(Clone, Default)]
@@ -64,7 +94,23 @@ pub(crate) struct Heardsay {
     pub nodes: Arc<BTreeMap<Id, Node>>,
     /// The last step of each object with each outside system.
     pub steps: Arc<BTreeMap<Id, BTreeMap<&'static str, Arc<Taken>>>>,
+    asks: Arc<BTreeMap<Id, BackupAsk>>,
+    /// What nodes said beside the faults of runs of backups, the newest last.
+    beside: Arc<Vec<Beside>>,
 }
+
+/// What a node said beside a fault of a run of backups: of one volume in it, or of all of it. A run's
+/// record has the fault alone, since these words may name what is the root's.
+#[derive(Clone)]
+pub(crate) struct Beside {
+    node: Id,
+    run: Id,
+    volume: Option<Id>,
+    detail: Detail,
+}
+
+/// How many of those are kept. They are lost with the process, and are in the node's log as well.
+const BESIDE: usize = 1_000;
 
 /// A step that was taken.
 pub(crate) struct Taken {
@@ -88,6 +134,8 @@ pub(crate) struct News {
     pub signed_out: BTreeSet<Id>,
     /// The runs of backups something new was said of.
     pub backups: BTreeSet<Id>,
+    /// The volumes that a backup was asked for.
+    pub asked: BTreeSet<Id>,
     /// The steps that came to an end.
     pub steps: BTreeSet<With>,
 }
@@ -101,6 +149,7 @@ impl News {
         self.gateways.extend(more.gateways);
         self.signed_out.extend(more.signed_out);
         self.backups.extend(more.backups);
+        self.asked.extend(more.asked);
         self.steps.extend(more.steps);
     }
 }
@@ -168,6 +217,19 @@ fn same_backup(a: &BackupState, b: &BackupState) -> bool {
     match (&a.phase, &b.phase) {
         (BackupPhase::Failed(a), BackupPhase::Failed(b)) => same_fault(a, b),
         (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
+    }
+}
+
+/// What a node says beside the faults of a run.
+fn beside(node: Id, b: &BackupState) -> Vec<Beside> {
+    let of = |volume, fault: &Fault| fault.detail.clone().map(|detail| Beside { node, run: b.run, volume, detail });
+    match &b.phase {
+        BackupPhase::Running => Vec::new(),
+        BackupPhase::Failed(fault) => of(None, fault).into_iter().collect(),
+        BackupPhase::Ended { members, .. } => {
+            let failed = |m: &MemberEnd| if let BackupEnd::Failed(fault) = &m.end { of(Some(m.volume), fault) } else { None };
+            members.as_slice().iter().filter_map(failed).collect()
+        }
     }
 }
 
@@ -249,7 +311,15 @@ impl Told {
         self.news.instances.extend(news(executions, &report.executions, |e| e.id, same, |e| e.instance));
         self.news.volumes.extend(news(volumes, &report.volumes, |v| v.volume, same_volume, |v| v.volume));
         self.news.gateways.extend(news(gateways, &report.gateways, |g| g.gateway, same_gateway, |g| g.gateway));
-        self.news.backups.extend(news(backups, &report.backups, |b| b.run, same_backup, |b| b.run));
+        let runs = news(backups, &report.backups, |b| b.run, same_backup, |b| b.run);
+        let said: Vec<Beside> = report.backups.iter().filter(|b| runs.contains(&b.run)).flat_map(|b| beside(node, b)).collect();
+        if !said.is_empty() {
+            let all = Arc::make_mut(&mut self.says.beside);
+            all.retain(|old| !said.iter().any(|new| (new.node, new.run, new.volume) == (old.node, old.run, old.volume)));
+            all.extend(said);
+            all.drain(..all.len().saturating_sub(BESIDE));
+        }
+        self.news.backups.extend(runs);
         // Each is told until the node's set holds it no more, and that it is told no more is no news.
         let before_that: BTreeSet<&Id> = signed_out.iter().collect();
         self.news.signed_out.extend(report.signed_out.iter().filter(|id| !before_that.contains(id)));
@@ -351,6 +421,33 @@ impl Told {
         self.news.steps.insert(with);
     }
 
+    /// Holds an ask, or goes on holding it.
+    pub fn asked(&mut self, ask: BackupAsk) -> Result<(), NotHeld> {
+        let asks = Arc::make_mut(&mut self.says.asks);
+        asks.retain(|_, a| a.came.saturating_add(HELD) > ask.came);
+        if let Some(a) = asks.get_mut(&ask.id) {
+            // An identity is one person's ask for one volume. Another's under it is not taken for it.
+            if a.volume != ask.volume || a.person != ask.person {
+                return Err(NotHeld::Taken);
+            }
+            a.came = ask.came;
+            return Ok(());
+        }
+        let [person, tenant, all] = ASKS;
+        if asks.values().filter(|a| a.person == ask.person).count() >= person {
+            return Err(NotHeld::TooMany("you wait for as many backups as one person may"));
+        }
+        if asks.values().filter(|a| a.tenant == ask.tenant).count() >= tenant {
+            return Err(NotHeld::TooMany("as many backups are asked for in the tenant as may be at once"));
+        }
+        if asks.len() >= all {
+            return Err(NotHeld::TooMany("as many backups are asked for in the cluster as may be at once"));
+        }
+        self.news.asked.insert(ask.volume);
+        asks.insert(ask.id, ask);
+        Ok(())
+    }
+
     /// Objects that are no more, so nothing said about them is kept.
     pub fn retired(&mut self, objects: &BTreeSet<Id>) {
         if objects.iter().any(|o| self.says.steps.contains_key(o)) {
@@ -390,6 +487,16 @@ impl Heardsay {
 
     pub fn taken(&self, object: Id, system: &str) -> Option<&Taken> {
         self.steps.get(&object)?.get(system).map(|t| &**t)
+    }
+
+    /// The asks for a backup that are held now.
+    pub fn asks(&self, running: i64) -> impl Iterator<Item = &BackupAsk> {
+        self.asks.values().filter(move |a| a.came.saturating_add(HELD) > running)
+    }
+
+    /// What a node said beside why a volume was not backed up in a run, if it is known still.
+    pub fn beside(&self, node: Id, run: Id, volume: Id) -> Option<&Detail> {
+        self.beside.iter().rfind(|b| b.node == node && b.run == run && b.volume.is_none_or(|v| v == volume)).map(|b| &b.detail)
     }
 
     /// The generations of an instance that ended last on a node, the newest last.

@@ -1,0 +1,22 @@
+{
+  "case": "backup-target-in-use-kept",
+  "invariant": "The backup target is not deleted while a volume of any tenant is backed up to it (R0904), in a plan too, and it stays as it was.",
+  "tags": ["core", "plan"],
+  "tenants": ["a"],
+  "setup": [
+    {"secret": {"tenant": "root", "name": "backup-login", "generate": ["username", "password"]}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [{"op": "put", "kind": "backup_target", "name": "default", "fields": {"address": "https://backups.example.com/cluster", "credential": "backup-login"}}]}}},
+    {"method": "GET", "path": "/v1/object", "save": "kept", "query": {"tenant": "root", "kind": "backup_target", "name": "default"}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "64Mi"}}]}}},
+    {"method": "POST", "path": "/v1/plan", "outcome": "refused", "codes": ["R0904"], "body": {"tenant": "root", "changeset": {"changes": [{"op": "delete", "kind": "backup_target", "name": "default"}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [{"op": "delete", "kind": "backup_target", "name": "default"}]}}},
+  "after": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "64Mi", "backup": "off"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "outcome": "any", "body": {"tenant": "root", "changeset": {"changes": [{"op": "delete", "kind": "backup_target", "name": "default"}]}}}],
+  "expect": {
+    "outcome": "refused",
+    "status": 409,
+    "codes": ["R0904"],
+    "objects": [{"tenant": "root", "kind": "backup_target", "name": "default", "id": "$kept.id", "fields": {"address": "https://backups.example.com/cluster"}}]
+  }
+}

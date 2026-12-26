@@ -267,7 +267,7 @@ fn held(v: &View<'_>) -> Option<(i64, String)> {
     v.written(since).map(|by| (by.wall, by.by))
 }
 
-fn holds(w: &Seen) -> bool {
+pub(crate) fn holds(w: &Seen) -> bool {
     w.text("hold") == "recovering"
 }
 

@@ -88,6 +88,12 @@ impl Actor {
         }
     }
 
+    /// The same for a row's field of a name's length. Where the two do not go in, the person stays,
+    /// who answers for the agent.
+    pub(crate) fn noted(&self) -> String {
+        Some(self.shown()).filter(|s| s.len() <= 63).unwrap_or_else(|| self.person.clone())
+    }
+
     /// Whether the token's lines, by their words alone, may let it write to a tenant path: what
     /// can be told before the turn, with no read of the store. Never false where
     /// `Sight::may_write` says yes, and no right is given by it.
@@ -133,6 +139,11 @@ impl Reach {
     /// The tenants it covers with all that is below them.
     pub fn tops(&self) -> impl Iterator<Item = Id> {
         self.parts.iter().map(|p| p.top)
+    }
+
+    /// Those of them where it may write, by the rule of [`Sight::may_write`].
+    pub fn writes(&self) -> impl Iterator<Item = Id> {
+        self.parts.iter().filter(|p| matches_admin(p.role)).map(|p| p.top)
     }
 }
 

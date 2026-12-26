@@ -1,0 +1,27 @@
+{
+  "case": "backup-now-that-comes-to-nothing-refused",
+  "invariant": "An ask for a backup that no run would take is refused at once (P0526). Who may not write the volume is refused before that (A0101), and who may not read it is told what they would be of one that is not there (H0101).",
+  "tags": ["tenants", "adr"],
+  "follows": "ADR 0006: `nextgen backup now` 'is refused at once, with P0526 and its reason, where no run would take the volume', and whoever may write a volume in the tenant may ask",
+  "known_failure": "the first build takes the volumes of an ask in another form",
+  "tenants": ["a", "b"],
+  "setup": [
+    {"token": {"name": "writer", "tenant": "{t:a}", "role": "admin"}},
+    {"token": {"name": "reader", "tenant": "{t:a}", "role": "reader"}},
+    {"token": {"name": "other", "tenant": "{t:b}", "role": "admin"}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [{"op": "put", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "64Mi", "backup": "off"}}]}}},
+    {"method": "POST", "path": "/v1/backup/now", "as": "reader", "outcome": "refused", "status": 403, "codes": ["A0101"], "body": {"tenant": "{t:a}", "volume": "data", "ask": "$new:1"}},
+    {"method": "POST", "path": "/v1/backup/now", "as": "other", "save": "theirs", "outcome": "refused", "status": 404, "codes": ["H0101"], "body": {"tenant": "{t:a}", "volume": "data", "ask": "$new:2"}},
+    {"method": "POST", "path": "/v1/backup/now", "as": "other", "save": "nothing", "outcome": "refused", "status": 404, "codes": ["H0101"], "body": {"tenant": "{t:a}", "volume": "no-such", "ask": "$new:3"}}],
+  "test": {"method": "POST", "path": "/v1/backup/now", "as": "writer", "body": {"tenant": "{t:a}", "volume": "data", "ask": "$new:4"}},
+  "after": [
+    {"method": "GET", "path": "/v1/backup/list", "as": "writer", "save": "runs", "query": {"tenant": "{t:a}"}}],
+  "expect": {
+    "outcome": "refused",
+    "status": 422,
+    "codes": ["P0526"],
+    "figures": [
+      {"figure": "theirs", "equals": "$nothing"},
+      {"figure": "runs.runs", "equals": []}]
+  }
+}

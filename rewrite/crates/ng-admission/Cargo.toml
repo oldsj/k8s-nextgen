@@ -13,6 +13,7 @@ ng-model.workspace = true
 ng-storeapi.workspace = true
 ng-kinds.workspace = true
 ng-authz.workspace = true
+ng-decide.workspace = true
 tokio.workspace = true
 sha2.workspace = true
 serde.workspace = true

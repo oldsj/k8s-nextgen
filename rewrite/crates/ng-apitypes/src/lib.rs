@@ -79,16 +79,17 @@ pub mod path {
     /// `NodeRemove` to `NodeRemoved`. A root admin's.
     pub const NODE_REMOVE: &str = "/v1/node/remove";
 
+    /// `BackupNow` to `BackupAsked`. For who may write in the tenant.
+    pub const BACKUP_NOW: &str = "/v1/backup/now";
+    /// `?tenant`, and `volume`: to `Backups`.
+    pub const BACKUPS: &str = "/v1/backup/list";
+
     // Each of these is declared, not built (P0525).
 
     /// What taking over the secrets of a first build's store would do. A root admin's.
     pub const SECRET_ADOPT_PLAN: &str = "/v1/secret/adopt/plan";
     /// Takes them over. A root admin's.
     pub const SECRET_ADOPT_APPLY: &str = "/v1/secret/adopt/apply";
-    /// Asks for a backup of a volume, and of those that are backed up with it.
-    pub const BACKUP_NOW: &str = "/v1/backup/now";
-    /// `?tenant`, and `volume`: the runs of backups there.
-    pub const BACKUPS: &str = "/v1/backup/list";
     /// `SignInAdmit` to `SignInAdmitted`: lets in the browser that shows this code, as the caller.
     pub const SIGN_IN_ADMIT: &str = "/v1/sign-in/admit";
     /// `SignInEnd` to `Applied`.
@@ -826,6 +827,125 @@ pub enum OutcomeState {
     Superseded,
 }
 
+// ---- Backups of volumes. A time is in milliseconds since 1970, UTC. ----
+
+/// Asks for a backup of a volume, and of those that are backed up with it. Whoever asks sends it again
+/// each second until the run that comes of it has ended: the control plane has it in memory alone, for
+/// 30 s after it came last.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackupNow {
+    pub tenant: String,
+    pub volume: String,
+    /// Whoever asks makes it. One ask comes to one run, however often it is sent.
+    pub ask: Id,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BackupAsked {
+    pub index: Index,
+    /// The run that came of it. None: none is ordered yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<BackupRun>,
+    pub words: String,
+}
+
+/// The volumes of a tenant and the runs of their backups, as the store has them.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Backups {
+    pub index: Index,
+    pub volumes: Vec<BackedUp>,
+    /// The newest first.
+    pub runs: Vec<BackupRun>,
+    /// How many older ones there are beside these.
+    pub older: u64,
+}
+
+/// What there is of a volume's backups.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BackedUp {
+    pub name: String,
+    pub id: Id,
+    /// Whether it declares that it is backed up.
+    pub on: bool,
+    /// The run that made the newest good backup, and the instant that it is of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newest_at: Option<i64>,
+    /// The part of what the target has of it that a run read back last, such as `3/720`: of it, only the
+    /// presence and the size of the rest were looked at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read: Option<String>,
+    /// How many runs in a row have failed, and the word for why the last one did.
+    pub failures: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// What its node said beside that, for who reads the root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
+    /// The run that goes on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    pub words: String,
+}
+
+/// One run of backups: of every volume in it at one instant.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BackupRun {
+    pub name: String,
+    /// What the target has it under.
+    pub id: Id,
+    pub node: String,
+    /// `ordered`, `good`, `partial`, `failed` or `withdrawn`.
+    pub state: String,
+    /// Who asked for it. None: it was due.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_by: Option<String>,
+    pub ordered_at: i64,
+    /// Everything that was synced before it is in the backups. None: it has not ended, or there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instant: Option<i64>,
+    /// For how long the volumes took no write.
+    pub frozen_ms: u64,
+    pub volumes: Vec<InRun>,
+    /// Those of the set that are not in it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<NotInRun>,
+    pub words: String,
+}
+
+/// What became of a volume in a run.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct InRun {
+    pub name: String,
+    /// The volume had this identity. Another may have its name by now.
+    pub id: Id,
+    /// `waiting`, `good` or `failed`.
+    pub ended: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// What the target has it under.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<String>,
+    /// How much the volume held, and how much of that was sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent: Option<u64>,
+    /// The part that is to be read back, or was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read: Option<String>,
+    pub words: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NotInRun {
+    pub name: String,
+    pub why: String,
+    pub words: String,
+}
+
 // ---- What is wrong, and why. Each sentence is for a person, and beside it is the figure a
 // script compares. A time is in milliseconds since 1970, UTC. ----
 
@@ -901,6 +1021,9 @@ pub struct Explained {
     /// is deleted has its data there for a while, and is asked for by its identity.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub volumes: Vec<VolumeNow>,
+    /// Of a volume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<BackedUp>,
     /// Of a route.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lets_in: Option<LetsIn>,

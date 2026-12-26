@@ -186,8 +186,11 @@ pub enum About {
 /// make the answer are counted as theirs; it holds no reader, and is good for one answer.
 pub struct Asker {
     actor: Id,
+    person: Id,
+    name: String,
     about: About,
     tops: Vec<Id>,
+    writes: Vec<Id>,
     root: bool,
     _turn: Turn,
 }
@@ -195,6 +198,16 @@ pub struct Asker {
 impl Asker {
     pub fn actor(&self) -> Id {
         self.actor
+    }
+
+    /// The person they are, or whose agent.
+    pub fn person(&self) -> Id {
+        self.person
+    }
+
+    /// Who they are, as a decision that comes of what they ask names them.
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     pub fn about(&self) -> &About {
@@ -209,6 +222,12 @@ impl Asker {
     /// Whether they may read a tenant, given it and those above it.
     pub fn sees(&self, above: &[Id]) -> bool {
         self.root || self.tops.iter().any(|top| above.contains(top))
+    }
+
+    /// Whether they may write in a tenant, given it and those above it: for what a person asks of the
+    /// controllers and no changeset holds.
+    pub fn writes(&self, above: &[Id]) -> bool {
+        self.writes.iter().any(|top| above.contains(top))
     }
 
     /// Whether they may read objects of a kind, by its name: a secret only through the root. No
@@ -428,7 +447,7 @@ impl Reads {
         if of == Of::Cluster && !reach.root {
             return Err(refusal(403, "A0101", "this is about every tenant and every node, and needs a token that reads the root"));
         }
-        Ok(Asker { actor: actor.id(), about, tops: reach.tops().collect(), root: reach.root, _turn: turn })
+        Ok(Asker { actor: actor.id(), person: actor.writer(), name: actor.noted(), about, tops: reach.tops().collect(), writes: reach.writes().collect(), root: reach.root, _turn: turn })
     }
 
     async fn reader(&self, actor: &Actor, at: Option<&String>) -> Result<Box<dyn Reader>, Fail> {

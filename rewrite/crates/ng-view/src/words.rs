@@ -2,7 +2,7 @@
 //! sizes, and the closed lists. They are made here and nowhere else. What a later release adds to
 //! a list is said as it is.
 
-use ng_apitypes::{CauseIs, DataIs, Doing, Ended, Json, LetsIn, Memory, NodeState, Says, WaitsFor};
+use ng_apitypes::{BackedUp, CauseIs, DataIs, Doing, Ended, Json, LetsIn, Memory, NodeState, Says, WaitsFor};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
@@ -70,6 +70,8 @@ impl Declared<'_> {
                 Err(_) => clean(v),
             },
             _ => match (name, number) {
+                ("why", _) if self.code() == "R0307" => backup_why(v),
+                ("left_out", _) if self.code() == "R0307" => no_backup(v),
                 ("code", Some(code)) => exit_code(code),
                 ("since" | "at", Some(ms)) => time(ms),
                 ("reason", _) => reason(v),
@@ -203,6 +205,111 @@ fn part(is: &str) -> String {
         other => return clean(other),
     }
     .to_owned()
+}
+
+/// Why a run of backups failed, or a volume in it, by the word that its record has.
+fn backup_why(is: &str) -> String {
+    match is {
+        "target-unreachable" => "the backup target could not be reached",
+        "target-refused" => "the backup target refused it",
+        "history-gone" => "the backups before it are not at the target, so nothing was written there",
+        "no-room" => "its node has no room left for a snapshot of it",
+        "snapshot-full" => "more was written to it meanwhile than its snapshot has room for",
+        "not-frozen" => "the volumes could not be held still at one instant",
+        "cut" => "the run was cut off on its node",
+        "unreadable" => "a file in it could not be read",
+        "check-failed" => "what the target has of its backups is not whole, or does not read back as it was sent. Every run of this volume fails until its repository there is mended by whoever runs the cluster",
+        "time" => "the run took longer than one may",
+        "node-failed" => "its node could not carry it out. To whoever runs the cluster, explain says what the node said",
+        other => return clean(other),
+    }
+    .to_owned()
+}
+
+/// Why no run takes a volume now, by the word that a record has or an ask is refused with.
+pub(crate) fn no_backup(is: &str) -> String {
+    match is {
+        "off" => "it declares backup: off",
+        "held" => "every workload that mounts it is held",
+        "unmounted" => "no workload mounts it",
+        "not-made" => "its node has not made it yet",
+        "lost" => "its data is lost",
+        "other-node" => "it is on another node",
+        "too-many" => "one run holds no more volumes, and the others have waited longer",
+        "no-target" => "the cluster has no backup target",
+        "not-delivered" => "the release of its node makes no backups",
+        other => return clean(other),
+    }
+    .to_owned()
+}
+
+/// What was read back at the target. Nothing here says more than that: of the other parts, only that
+/// they are there and as long as they should be.
+fn read_back(part: Option<&str>) -> String {
+    match part.and_then(|p| p.split_once('/')) {
+        Some(("1", "1")) => "all of it was read back".to_owned(),
+        Some((n, of)) => format!("part {} of {} was read back", clean(n), clean(of)),
+        None => "none of it was read back".to_owned(),
+    }
+}
+
+/// What became of a volume in a run. `sizes` are what it held, and what of that was sent.
+pub(crate) fn in_run(ended: &str, why: Option<&str>, sizes: Option<(u64, u64)>, read: Option<&str>) -> String {
+    match (ended, sizes) {
+        ("good", Some((bytes, sent))) => format!("good: {}, of which {} were sent; at the target {}", size(bytes), size(sent), read_back(read)),
+        ("good", None) => format!("good; at the target {}", read_back(read)),
+        ("waiting", _) => "not ended".to_owned(),
+        (other, _) => why.map_or_else(|| clean(other), |why| format!("{}: {}", clean(other), backup_why(why))),
+    }
+}
+
+pub(crate) struct Run<'a> {
+    pub state: &'a str,
+    pub node: &'a str,
+    pub ordered_at: i64,
+    pub instant: i64,
+    pub frozen_ms: i64,
+    pub volumes: usize,
+    pub good: usize,
+    pub asked_by: Option<&'a str>,
+}
+
+pub(crate) fn run(r: &Run<'_>) -> String {
+    let of = if r.volumes == 1 { "1 volume".to_owned() } else { format!("{} volumes", r.volumes) };
+    let at = format!("as of {}, and nothing was written for {}", time(r.instant), length(r.frozen_ms));
+    let is = match r.state {
+        "ordered" => format!("goes on, on node {}: {of}", clean(r.node)),
+        "good" => format!("good: {of} {at}"),
+        "partial" => format!("partial: {} of {of} {at}", r.good),
+        "failed" => format!("failed: none of {of}"),
+        "withdrawn" => format!("withdrawn, since what it was ordered for was deleted, replaced or held: {of}"),
+        other => format!("{}: {of}", clean(other)),
+    };
+    let by = r.asked_by.map_or(String::new(), |by| format!("; {} asked for it", clean(by)));
+    format!("{is}; ordered at {}{by}", time(r.ordered_at))
+}
+
+/// What there is of a volume's backups. `target`: whether the cluster has one.
+pub(crate) fn backed_up(b: &BackedUp, target: bool, now: i64) -> String {
+    let newest = b.newest_at.map(|at| format!("its newest good backup is as of {} ({} ago)", time(at), length(now - at)));
+    let mut all = vec![match (newest, b.on, target) {
+        (Some(newest), true, true) => newest,
+        (Some(newest), false, _) => format!("it declares backup: off; {newest}"),
+        (Some(newest), true, false) => format!("nothing backs it up: the cluster has no backup target; {newest}"),
+        (None, false, _) => "it declares backup: off".to_owned(),
+        (None, true, false) => "nothing backs it up: the cluster has no backup target".to_owned(),
+        (None, true, true) => "it has no good backup yet".to_owned(),
+    }];
+    all.extend(b.read.as_deref().map(|read| format!("of what the target has, {} last", read_back(Some(read)))));
+    let why = b.why.as_deref().map_or(String::new(), |why| format!(": {}", backup_why(why)));
+    match b.failures {
+        0 => {}
+        1 => all.push(format!("the last run failed{why}")),
+        n => all.push(format!("the last {n} runs failed, the last of them{why}")),
+    }
+    all.extend(b.said.clone());
+    all.extend(b.run.as_deref().map(|run| format!("the run {} goes on", clean(run))));
+    all.join("; ")
 }
 
 /// What a workload asks of a node, by the name the node gives it, or a class of isolation.

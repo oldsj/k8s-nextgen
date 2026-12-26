@@ -31,10 +31,11 @@ pub use diagnoses::volume_reason;
 pub use fit::meant;
 pub use instances::user;
 pub use ng_kinds::Clock;
+pub use backups::no_backup;
 pub use inquiry::{Inquiry, Last, Side};
 pub use runtime::{Asked, Clocks, Control, STALE, Says, Standing, Standings, Stopped};
 pub use store::{Look, Named, Refs, Watched, Written};
-pub use told::{LeftOut, NodeForm, Suppose};
+pub use told::{BackupAsk, LeftOut, NodeForm, NotHeld, Suppose};
 pub use view::{NodeNow, View, VolumeNow};
 
 use ng_model::{Id, Index, Read, State};
@@ -46,7 +47,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 /// The controllers this crate holds.
 pub fn controllers() -> Vec<Box<dyn Controller>> {
-    vec![Box::new(instances::Instances), Box::new(diagnoses::Diagnoses), Box::new(outcomes::Outcomes)]
+    vec![Box::new(instances::Instances), Box::new(diagnoses::Diagnoses), Box::new(outcomes::Outcomes), Box::new(backups::Backups)]
 }
 
 /// A controller's code. It holds no state.

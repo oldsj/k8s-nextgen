@@ -10,6 +10,7 @@ use ng_authz::{Asker, rev_text};
 use ng_control::{Answer, Clock, Decision, DecisionRow, Inquiry, LeftOut, Look, Seen, Side, Until, parse_id, volume_reason};
 use ng_kinds::Converges;
 use ng_model::{Id, State};
+use ng_nodeproto::bounded::Detail;
 use ng_nodeproto::v1::{Fault, ItemId, Phase, Readiness, VolumePhase};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -235,7 +236,14 @@ impl<'a> Sight<'a> {
         let about = d.target.ok_or("a diagnosis is about no object")?;
         let of = self.look().object(about)?.ok_or("the object of a diagnosis is not there")?;
         let since = self.look().written(d.index)?.map_or(0, |w| w.wall);
-        let mut p = Problem { not_known: self.not_known(about)?, ..self.problem(&of, d.text("code"), text_map(d.value("facts")), since)? };
+        let mut facts = text_map(d.value("facts"));
+        // No run writes these there, or each would write one row more.
+        if d.text("code") == "R0307" {
+            let its = self.backed_up(&of)?;
+            facts.extend(its.newest_at.map(|at| ("age".to_owned(), (self.clocks().0 - at).max(0).to_string())));
+            facts.extend((its.failures > 0).then(|| ("failures".to_owned(), its.failures.to_string())));
+        }
+        let mut p = Problem { not_known: self.not_known(about)?, ..self.problem(&of, d.text("code"), facts, since)? };
         // It stands until the workload is ready or has another, also while a newer revision starts.
         if of.kind == "workload" && d.text("target_rev") != rev_text(of.rev) {
             p.words += &words::of_earlier(d.text("target_rev"), &rev_text(of.rev));
@@ -300,6 +308,7 @@ impl<'a> Sight<'a> {
             "R0117" => node,
             "R0120" if self.asker.root() => Some("nextgen list node --tenant root".to_owned()),
             "R0501" => Some(format!("nextgen secret show {} --tenant {}", o.name, o.tenant)),
+            "R0307" | "R0308" => Some(format!("nextgen backup list --volume {} --tenant {}", o.name, o.tenant)),
             // Its node, or an outside system, is what says why.
             _ => Some(of("explain", &o.kind, &o.name, &o.tenant)),
         };
@@ -377,7 +386,7 @@ impl<'a> Sight<'a> {
 
     // ---- What runs. ----
 
-    fn node_state(&self, node: Option<Id>) -> Result<NodeState, String> {
+    pub fn node_state(&self, node: Option<Id>) -> Result<NodeState, String> {
         Ok(match node.map(|n| self.q.state(n)).transpose()? {
             None | Some(ng_control::NodeState::Gone) => NodeState::Gone,
             Some(ng_control::NodeState::NotYet) => NodeState::NotYet,
@@ -443,7 +452,16 @@ impl<'a> Sight<'a> {
     /// What a node or its tool said beside a fault. It may name what is the node's own, so whoever
     /// does not read the root is told what of it is in the diagnosis.
     fn node_said(&self, fault: &Fault) -> Option<String> {
-        fault.detail.as_ref().filter(|_| self.asker.root()).map(|d| words::node_said(&d.to_string()))
+        self.said_beside(fault.detail.as_ref())
+    }
+
+    /// The same of a run of backups and one volume in it.
+    pub fn said_of_run(&self, run: &Seen, volume: Id) -> Option<String> {
+        self.said_beside(self.q.beside(parse_id(run.text("node_id"))?, run.id, volume))
+    }
+
+    fn said_beside(&self, detail: Option<&Detail>) -> Option<String> {
+        detail.filter(|_| self.asker.root()).map(|d| words::node_said(&d.to_string()))
     }
 
     /// Where the data is of a volume, or of those that a workload mounts, beside what their nodes say

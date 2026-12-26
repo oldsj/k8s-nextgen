@@ -113,6 +113,9 @@ pub fn explained(
     for v in &e.volumes {
         lines(out, "  ", &v.words);
     }
+    if let Some(backup) = &e.backup {
+        lines(out, "  ", &format!("backups: {}", backup.words));
+    }
     if let Some(whom) = &e.lets_in {
         lines(out, "  ", &whom.words);
     }

@@ -7,6 +7,7 @@
 //! own functions, asked as the runtime asks them.
 #![forbid(unsafe_code)]
 
+mod backups;
 mod few;
 mod output;
 mod sight;
@@ -86,7 +87,7 @@ impl Views {
         let made = |s: &Sight<'_>, o: &ng_control::Seen, rows: &[ng_control::Seen]| {
             let (instances, problems) = now(s, rows)?;
             let outcome = if o.target.is_none() { Some(beside(s.outcome(o)?, &instances)) } else { None };
-            Ok(Explained { index: s.index(), object: s.brief(o)?, outcome, instances, volumes: s.volumes(o, rows)?, lets_in: s.lets_in(o)?, problems, left_out: s.left_out(o, rows)?, controllers: s.controllers(o, rows)? })
+            Ok(Explained { index: s.index(), object: s.brief(o)?, outcome, instances, volumes: s.volumes(o, rows)?, backup: if o.kind == "volume" && o.live() { Some(s.backed_up(o)?) } else { None }, lets_in: s.lets_in(o)?, problems, left_out: s.left_out(o, rows)?, controllers: s.controllers(o, rows)? })
         };
         self.about(&asker, id, made).await
     }

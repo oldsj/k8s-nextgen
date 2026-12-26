@@ -594,7 +594,6 @@ impl Command {
     /// Whether this release has it: its file says so. One that it has not is in no help.
     pub fn is_here(&self) -> bool {
         match self.name.split(' ').next() {
-            Some("backup") => backup::HERE,
             Some("raise") => raise::HERE,
             Some(_) | None => true,
         }

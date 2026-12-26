@@ -478,7 +478,7 @@ Said of a store whose backup target names an earlier store (`continues`) whose b
 _Avoid_: Takeover, owner
 
 **Good backup**:
-A backup the target lists by its identifier after the run, not one that was restored. A volume's schedule counts from its newest good backup.
+A backup that the node read at the target after the run: that every pack of the volume's repository is there, all of its folders, and the part of its data that the run's record names. It is not one that was restored. R0307 counts from a volume's newest good backup.
 _Avoid_: Successful backup, verified backup (nothing restored it)
 
 **Backup set**:
@@ -590,7 +590,7 @@ The log entry that makes a large migration's new kind revision current, after it
 _Avoid_: Cutover, flip
 
 **Ask**:
-A person's request for an action that changes no declared state, such as `nextgen backup now`. The control plane holds it in memory until the command stops waiting, a controller reads it as it reads a node's report, and a restart loses it. It is not a changeset and is not in history. The store's own backup is asked for through a file beside the store instead.
+A person's request for an action that changes no declared state, such as `nextgen backup now`. The command repeats it for as long as it waits, and the control plane holds it in memory for 30 s after it last came. A controller reads it as it reads a node's report, and the record of what it leads to names it and who asked. It is not a changeset and is not in history. The store's own backup is asked for through a file beside the store instead.
 _Avoid_: Job, request object, one-shot changeset
 
 **Request ID**:

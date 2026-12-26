@@ -133,7 +133,8 @@ def main():
     print("3. a new version")
     old, new = "ng-" + secrets.token_hex(12), "ng-" + secrets.token_hex(12)
     reads = lambda n: dict(secrets=[file("db", "db", None, n), variable("db", "PASSWORD", "password", n)])
-    show = 'cat /run/secrets/db/password; echo " $PASSWORD"; exec sleep 1000000'
+    # In one write: what it says is read as soon as there is some of it.
+    show = 'echo "$(cat /run/secrets/db/password) $PASSWORD"; exec sleep 1000000'
     secret("db", 1, password=old, user="someone")
     ok.equal("the first is read, as a file and as a variable", says(start("page", show, **reads(1))), f"{old} {old}")
     ok.is_so("and is in the memory for secrets", len(holds(old)) >= 2, holds(old))

@@ -87,6 +87,11 @@ class Tenant:
             return d.get("state") == "open" and (d, [r["code"] for r in rows.values() if r["target"] == d["target"] and r["state"] == "open"])
 
         d, beside = soon(f"{name}: {code} opens", open_now, within)
+        # The one of the revision before stays open until the next is written in its place.
+        end = time.monotonic() + within
+        while set(d["facts"]) != {"workload", *facts} and time.monotonic() < end:
+            time.sleep(0.02)
+            d, beside = open_now() or (d, beside)
         found = d["facts"]
         check(f"{name}: the facts of {code}", set(found) == {"workload", *facts}, found)
         for fact, want in {"workload": name, **facts}.items():

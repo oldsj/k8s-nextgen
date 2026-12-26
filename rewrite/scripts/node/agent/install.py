@@ -20,8 +20,8 @@ DRAIN = [LIB + "/ng-agent", "drain", "--state", STATE + "/node", "--run", RUN, "
 # The same image at two registries, each with the way to an anonymous token. A machine that many share, as
 # a hosted one is, can be told by either that it asked too often.
 IMAGES = {
-    "public.ecr.aws/docker/library/postgres": "https://public.ecr.aws/token/?service=public.ecr.aws&scope=repository:docker/library/postgres:pull",
     "registry-1.docker.io/library/postgres": "https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/postgres:pull",
+    "public.ecr.aws/docker/library/postgres": "https://public.ecr.aws/token/?service=public.ecr.aws&scope=repository:docker/library/postgres:pull",
 }
 # What the system has of its own doing. What useradd and userdel write beside a file that they change,
 # and its locks (NAME.lock, NAME.PID) when one was killed, which hold its process id and nothing else;
@@ -32,13 +32,14 @@ I1 = 25
 
 
 def image():
-    """Postgres, by the name of the first registry that gives it to this machine now."""
+    """Postgres, by the name of the first registry that gives it to this machine now. It is asked for the
+    manifest itself: one was seen to answer for its head alone, and then to refuse all else for minutes."""
     for at, token in IMAGES.items():
         host, repository = at.split("/", 1)
         try:
             with urllib.request.urlopen(token, timeout=20) as r:
                 headers = {"Authorization": "Bearer " + json.load(r)["token"], "Accept": "application/vnd.oci.image.index.v1+json"}
-            urllib.request.urlopen(urllib.request.Request(f"https://{host}/v2/{repository}/manifests/18", headers=headers, method="HEAD"), timeout=20).close()
+            urllib.request.urlopen(urllib.request.Request(f"https://{host}/v2/{repository}/manifests/18", headers=headers), timeout=20).close()
             return at.replace("registry-1.docker.io", "docker.io") + ":18"
         except OSError as e:
             print(f"        {host} does not give the image: {e}")

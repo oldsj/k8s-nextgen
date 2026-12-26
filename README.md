@@ -30,3 +30,7 @@ rewrite/bundle/build.sh "$HOME/nextgen-programs" "$HOME/nextgen-$(dpkg --print-a
 ```
 
 Copy the file to a machine or a virtual machine that is for nothing else, since the install changes its network and its services. [Getting started](docs/getting-started.md) goes on from there, to a page behind a sign-in. [An application with data](docs/an-application.md) is the page after it.
+
+## License
+
+[Apache License 2.0](LICENSE), Copyright 2026 James Olds. Two files are not covered by it: [compose.yml](experiments/first-build/scripts/oneapp/compose.yml) is the example of [Vikunja](https://vikunja.io) and belongs to its authors, and [srcguard.c](experiments/network-spike/verify/ebpf/srcguard.c), a small program for the kernel, is under the GPL, as it says itself.

@@ -312,11 +312,16 @@ fn issued(chain: &str, domain: &str, key: &[u8], now: i64) -> Result<Json, Strin
         return Err("it has ended".into());
     }
     let chain: String = all.iter().map(|der| pem(der)).collect();
-    let (issuer, serial) = (clipped_to(&leaf.issuer().to_string(), 512), hex(leaf.raw_serial()));
+    let (issuer, serial) = (clipped_to(&shown(&leaf.issuer().to_string()), 512), hex(leaf.raw_serial()));
     if chain.len() > CHAIN_MOST || serial.len() > 128 {
         return Err(format!("it is longer than {CHAIN_MOST} bytes"));
     }
     Ok(json!({"names": names, "issuer": issuer, "serial": serial, "chain": chain, "not_before": time(from * 1_000), "not_after": time(to * 1_000)}))
+}
+
+/// Another's words with no control character in them.
+fn shown(words: &str) -> String {
+    words.chars().filter(|c| !c.is_control()).collect()
 }
 
 fn clipped_to(words: &str, most: usize) -> String {

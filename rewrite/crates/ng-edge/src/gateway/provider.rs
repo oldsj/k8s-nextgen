@@ -26,26 +26,34 @@ use ng_crypto::{base64, hmac_sha384, random, sha256};
 use ng_model::{CALLBACK, Id};
 use ng_nodeproto::bounded::Secret;
 use ng_nodeproto::v1::{Exchange, Fault, Reason, SignInKey};
-use std::collections::HashMap;
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
 
 const COOKIE: &str = "__Host-nextgen-provider";
-/// How many states that came back are kept, each until its time is over.
+/// How many states that came back are kept, the newest.
 const USED: usize = 10_000;
 
-/// The states that came back. One is good once.
+/// The states that came back with a code, and the order they came in. One is good once. Anyone can bring
+/// back as many as they like, so the oldest goes for a new one and nobody is refused for want of room. One
+/// that is gone is good again for the browser that it was made for, and the provider refuses its code.
 #[derive(Default)]
-pub struct Used(Mutex<HashMap<String, Instant>>);
+pub struct Used(Mutex<(HashSet<String>, VecDeque<String>)>);
 
 impl Used {
-    /// Whether this one came for the first time. With no room to note it, it did not.
+    /// Whether this one came for the first time, as far as is known.
     fn once(&self, state: &str) -> bool {
-        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if all.len() >= USED {
-            all.retain(|_, came| came.elapsed() < Duration::from_secs(START_FOR.unsigned_abs()));
+        let mut used = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (all, order) = &mut *used;
+        if !all.insert(state.to_owned()) {
+            return false;
         }
-        all.len() < USED && all.insert(state.to_owned(), Instant::now()).is_none()
+        order.push_back(state.to_owned());
+        if order.len() > USED
+            && let Some(oldest) = order.pop_front()
+        {
+            all.remove(&oldest);
+        }
+        true
     }
 }
 
@@ -158,13 +166,13 @@ pub fn back(by: &SignInHost, used: &Used, (method, uri, headers): (&Method, &Uri
     let Some(value) = value else {
         return Err(say(StatusCode::BAD_REQUEST, &format!("this sign-in was not begun in this browser: {OVER_AGAIN}")));
     };
-    if !used.once(&bound) {
-        return no(StatusCode::BAD_REQUEST, "this sign-in came back once already");
-    }
     let code = asked(uri, "code").and_then(decoded).and_then(Secret::new).filter(|_| asked(uri, "error").is_none());
     let Some(code) = code else {
         return no(StatusCode::FORBIDDEN, "the identity provider did not sign you in");
     };
+    if !used.once(&bound) {
+        return no(StatusCode::BAD_REQUEST, "this sign-in came back once already");
+    }
     // The key that it went away under, since there may be a newer one.
     let key = by.keys.iter().find(|k| signed.split('.').next() == Some(&k.version.to_string()));
     let (Some(provider), Some(key)) = (&by.provider, key) else {
@@ -218,6 +226,7 @@ mod tests {
     use super::*;
     use hyper::header;
     use ng_nodeproto::v1::Provider;
+    use std::collections::HashMap;
 
     fn sign_in(versions: &[u64]) -> SignInHost {
         let key = |v: &u64| SignInKey { version: *v, key: Secret::new(vec![*v as u8; 32]).expect("32 bytes") };
@@ -279,6 +288,22 @@ mod tests {
 
         assert_eq!((asked["redirect_uri"].as_str(), asked["scope"].as_str()), ("https://in.test/.nextgen/sign-in/callback", "openid groups"));
         assert_eq!((asked["client_id"].as_str(), asked["code_challenge_method"].as_str()), ("gate way", "S256"));
+    }
+
+    #[test]
+    fn no_number_of_others_keeps_a_browser_from_coming_back_once() {
+        let (by, used) = (sign_in(&[1]), Used::default());
+        let (asked, cookies) = sent(&by);
+        let query = format!("code=a&state={}", asked["state"]);
+        for n in 0..USED {
+            assert!(used.once(&n.to_string()));
+        }
+        assert_eq!(came(&by, &used, &format!("error=x&state={}", asked["state"]), &cookies).unwrap_err(), StatusCode::FORBIDDEN);
+        assert!(!used.once("0"), "what came with no code took a place");
+        assert!(came(&by, &used, &query, &cookies).is_ok(), "all the places are taken");
+        assert_eq!(came(&by, &used, &query, &cookies).unwrap_err(), StatusCode::BAD_REQUEST, "a second time");
+        assert_eq!(used.0.lock().expect("the states").0.len(), USED);
+        assert!(used.once("0") && !used.once("2"), "another than the oldest went");
     }
 
     #[test]

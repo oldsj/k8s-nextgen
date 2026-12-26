@@ -57,6 +57,14 @@ fn text_map(of: &api::Json) -> Facts {
     of.as_object().into_iter().flatten().filter_map(|(name, v)| Some((name.clone(), v.as_str()?.to_owned()))).collect()
 }
 
+/// The types of the records that a fact tells of, and nothing of what they hold. A type is a word in
+/// capitals, which no address, host or word of ours is.
+fn types(records: &str) -> String {
+    let is_type = |w: &&str| w.starts_with(|c: char| c.is_ascii_uppercase()) && w.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+    let all: BTreeSet<&str> = records.split([' ', ',']).filter(is_type).collect();
+    if all.is_empty() { "another type".to_owned() } else { all.into_iter().collect::<Vec<_>>().join(", ") }
+}
+
 fn rev(n: u64) -> Rev {
     Rev { generation: 1, n }
 }
@@ -189,9 +197,14 @@ impl<'a> Sight<'a> {
 
     /// The facts as they may be told, and as they go into words.
     fn told_facts(&self, code: &str, mut facts: Facts) -> Result<(Facts, Facts), String> {
-        // The node is one that serves the gateway, and need have nothing of the asker's on it.
-        if code == "R0212" && !self.asker.root() {
-            facts.retain(|name, _| name != "node" && name != "gateway");
+        match code {
+            _ if self.asker.root() => {}
+            // The node is one that serves the gateway, and need have nothing of the asker's on it.
+            "R0212" => facts.retain(|name, _| name != "node" && name != "gateway"),
+            // What a zone holds may be in no public answer, such as an address behind a proxy, and whoever
+            // makes routes can ask for any name of it.
+            "R0213" => facts.iter_mut().filter(|(name, _)| *name == "holds" || *name == "want").for_each(|(_, records)| *records = types(records)),
+            _ => {}
         }
         let hidden = match Self::leads_to(&facts) {
             Some(id) => self.called(id)?.map(|(_, tenant)| self.tenant(tenant)).transpose()?.is_none_or(|(_, sees)| !sees),

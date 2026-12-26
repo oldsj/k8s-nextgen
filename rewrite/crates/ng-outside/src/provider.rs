@@ -15,7 +15,7 @@ use hyper::body::Bytes;
 use hyper::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue};
 use hyper::{Request, StatusCode, Uri};
 use ng_crypto::{base64, sha256};
-use ng_control::{Admission, Control, Seen, System, id_text};
+use ng_control::{Admission, Begun, Control, Seen, System, id_text};
 use ng_model::{CALLBACK, Id, Vouch};
 use ng_nodeproto::bounded::{Detail, Url};
 use ng_nodeproto::v1::{Exchange, Exchanged, Fault, Reason};
@@ -23,7 +23,7 @@ use ng_secrets::Secrets;
 use serde_json::{Value as Json, json};
 use std::collections::HashMap;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 use token::{No, Person, Wanted};
 use tokio::sync::Mutex;
@@ -35,6 +35,10 @@ const KEYS_AGAIN: Duration = Duration::from_secs(60);
 const KEYS_KEPT: Duration = Duration::from_secs(600);
 /// The most bytes of the keys, as the store has them.
 const MOST_KEYS: usize = 64 << 10;
+/// A stranger can cause a failure as often as they like, so the log has a line for each reason this
+/// often at most, and for so many reasons.
+const LINE_EACH: Duration = Duration::from_secs(60);
+const LINES: usize = 32;
 /// The errors that a provider may answer an exchange with (RFC 6749, 5.2). Any other text it sends
 /// is not repeated.
 const ERRORS: [&str; 6] = ["invalid_request", "invalid_client", "invalid_grant", "unauthorized_client", "unsupported_grant_type", "invalid_scope"];
@@ -163,8 +167,32 @@ struct Again {
     keys: Option<Json>,
 }
 
-/// When the sign-ins of each issuer's subject began, which admission counts.
-type Begun = std::sync::Mutex<HashMap<(String, String), Vec<i64>>>;
+/// Exchanges that came to nothing, by what was told of them: when each was last in the log, and how
+/// many there were since.
+#[derive(Default)]
+struct Failures(HashMap<String, (Instant, u64)>);
+
+impl Failures {
+    /// Counts one. Some: it goes into the log, and stands for so many before it that did not.
+    fn count(&mut self, told: &str, now: Instant) -> Option<u64> {
+        let over = |at: Instant| now.saturating_duration_since(at) >= LINE_EACH;
+        if let Some((at, more)) = self.0.get_mut(told) {
+            if !over(*at) {
+                *more += 1;
+                return None;
+            }
+            *at = now;
+            return Some(std::mem::take(more));
+        }
+        if self.0.len() >= LINES {
+            self.0.retain(|_, (at, _)| !over(*at));
+        }
+        (self.0.len() < LINES).then(|| {
+            self.0.insert(told.to_owned(), (now, 0));
+            0
+        })
+    }
+}
 
 /// Exchanges what a browser brought back from an identity provider for a sign-in of its person.
 #[derive(Clone)]
@@ -172,7 +200,9 @@ pub struct Providers {
     control: Control,
     admission: Admission,
     secrets: Secrets,
-    begun: Arc<Begun>,
+    /// Who began to sign in, which admission counts.
+    begun: Arc<std::sync::Mutex<Begun>>,
+    failures: Arc<std::sync::Mutex<Failures>>,
     again: Arc<Mutex<Option<Again>>>,
 }
 
@@ -197,7 +227,7 @@ fn refused(told: impl Into<String>) -> Refused {
 
 impl Providers {
     pub fn new(control: Control, admission: Admission, secrets: Secrets) -> Providers {
-        Providers { control, admission, secrets, begun: Arc::default(), again: Arc::default() }
+        Providers { control, admission, secrets, begun: Arc::default(), failures: Arc::default(), again: Arc::default() }
     }
 
     /// Whoever calls it has judged that the node may ask for this gateway.
@@ -205,8 +235,12 @@ impl Providers {
         match self.signed_in(&ask).await {
             Ok(id) => Exchanged::In(id),
             Err(Refused { reason, told, logged }) => {
-                let more = if logged.is_empty() { String::new() } else { format!(": {logged}") };
-                eprintln!("ngd: a sign-in by identity provider {} did not come about: {told}{more}", id_text(ask.provider));
+                let before = self.failures.lock().unwrap_or_else(PoisonError::into_inner).count(&told, Instant::now());
+                if let Some(before) = before {
+                    let more = if logged.is_empty() { String::new() } else { format!(": {logged}") };
+                    let before = if before == 0 { String::new() } else { format!(", as did {before} before it since the last such line") };
+                    eprintln!("ngd: a sign-in by identity provider {} did not come about{before}: {told}{more}", id_text(ask.provider));
+                }
                 Exchanged::No(Fault { reason, detail: Some(Detail::new(&told)) })
             }
         }

@@ -106,11 +106,12 @@ impl Zone {
         }
     }
 
-    /// Whether the credential and the zone are as declared. One at Cloudflare was looked up to be opened.
+    /// Whether the credential and the zone are as declared. One at Cloudflare was looked up to be opened,
+    /// and is listed here: where that fails, it is asked once and not again for each host.
     async fn check(&self) -> Result<(), String> {
         match self {
             Zone::Primary(z) => z.check().await,
-            Zone::Cloudflare(_) => Ok(()),
+            Zone::Cloudflare(z) => z.listed().await.map(|_| ()),
         }
     }
 
@@ -180,13 +181,26 @@ pub(crate) fn until(step: &Json) -> Instant {
 /// What the last looks at a domain's hosts found: for which address, and what somebody else wrote.
 type Looked = BTreeMap<String, (String, Option<String>)>;
 
+/// What is kept of the passes through a domain's hosts.
+#[derive(Default)]
+struct Passed {
+    looked: Looked,
+    /// The host that the last one had no time left for, of those to clear and of the others.
+    next: [Option<String>; 2],
+}
+
+/// Hosts in their order, from this one on and then those before it.
+fn turns<T>(mut hosts: BTreeMap<String, T>, from: Option<&String>) -> impl Iterator<Item = (String, T)> {
+    from.map(|host| hosts.split_off(host)).unwrap_or_default().into_iter().chain(hosts)
+}
+
 pub(crate) struct Dns {
     /// Tells the records that this cluster wrote from everybody else's.
     key: RecordKey,
     /// With the credential of the domain's DNS.
     secrets: Secrets,
     /// By domain. A route or a gateway asks here what became of its host, and the zone is asked once.
-    looked: Mutex<BTreeMap<Id, Looked>>,
+    passed: Mutex<BTreeMap<Id, Passed>>,
 }
 
 impl System for Dns {
@@ -204,51 +218,64 @@ impl System for Dns {
 
 impl Dns {
     pub fn new(key: RecordKey, secrets: Secrets) -> Dns {
-        Dns { key, secrets, looked: Mutex::default() }
+        Dns { key, secrets, passed: Mutex::default() }
     }
 
     fn told(&self, step: &Json) -> Json {
         let (host, want) = (step["host"].as_str().unwrap_or_default(), step["want"].as_str().unwrap_or_default());
-        let looked = self.looked.lock().unwrap_or_else(PoisonError::into_inner);
-        let found = step["domain"].as_str().and_then(parse_id).and_then(|d| looked.get(&d)?.get(host)).filter(|(of, _)| of == want);
+        let passed = self.passed.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = step["domain"].as_str().and_then(parse_id).and_then(|d| passed.get(&d)?.looked.get(host)).filter(|(of, _)| of == want);
         found.map_or(json!({"unknown": true}), |(_, holds)| json!({ "foreign": holds }))
     }
 
     async fn domain(&self, domain: Id, step: &Json) -> Json {
-        let (until, cluster) = (until(step), step["cluster"].as_str().unwrap_or_default());
+        let until = until(step);
         let open = async {
             let zone = Zone::open(&self.secrets, &step["setup"]).await?;
             zone.check().await.map(|()| zone)
         };
-        let zone = match open.await {
-            Ok(zone) => zone,
-            Err(why) => return json!({"failed": clipped(&why)}),
-        };
-        let hosts = |of: &str| step[of].as_object().into_iter().flatten().map(|(host, v)| (host.clone(), v.as_str().unwrap_or_default().to_owned())).collect::<Vec<_>>();
+        match open.await {
+            Ok(zone) => self.pass(domain, &zone, step, until).await,
+            Err(why) => json!({"failed": clipped(&why)}),
+        }
+    }
+
+    /// Goes through a step's hosts: those to clear first, for half of the time at most, and then the
+    /// others. Each of the two begins with the host that the last pass did not come to. So each host
+    /// has its turn, however many there are and whosever they are.
+    async fn pass(&self, domain: Id, zone: &Zone, step: &Json, until: Instant) -> Json {
+        let cluster = step["cluster"].as_str().unwrap_or_default();
+        let hosts = |of: &'static str| step[of].as_object().into_iter().flatten().map(move |(host, v)| (host.clone(), (of, v.as_str().unwrap_or_default().to_owned())));
+        let mut next = self.passed.lock().unwrap_or_else(PoisonError::into_inner).get(&domain).map(|p| p.next.clone()).unwrap_or_default();
+        let (clear, others) = (hosts("clear").collect::<BTreeMap<_, _>>(), hosts("look").chain(hosts("keep")).collect::<BTreeMap<_, _>>());
+        let half = if others.is_empty() { until } else { until - until.saturating_duration_since(Instant::now()) / 2 };
         let (mut free, mut gone, mut failed, mut looked) = (Vec::new(), Vec::new(), None, Looked::new());
-        for (what, host, want) in ["keep", "look", "clear"].into_iter().flat_map(|w| hosts(w).into_iter().map(move |(host, v)| (w, host, v))) {
-            if Instant::now() >= until {
-                failed.get_or_insert("its zone answers too slowly for the hosts that it has, and not all were looked at".to_owned());
-                break;
-            }
-            let done = if what == "clear" { self.cleared(&zone, &step["setup"], &host, &want).await.map(|()| None) } else { self.kept(&zone, cluster, &host, &want, what == "keep").await };
-            match done {
-                Err(why) => _ = failed.get_or_insert(why),
-                Ok(_) if what == "clear" => gone.push(host),
-                Ok(foreign) => {
-                    if foreign.is_none() {
-                        free.push(host.clone());
+        for (next, hosts, until) in next.iter_mut().zip([(clear, half), (others, until)]).map(|(next, (hosts, until))| (next, hosts, until)) {
+            for (host, (what, want)) in turns(hosts, next.take().as_ref()) {
+                if Instant::now() >= until {
+                    failed.get_or_insert("its zone answers too slowly for the hosts that it has: not all were looked at, and the next check begins with the others".to_owned());
+                    *next = Some(host);
+                    break;
+                }
+                let done = if what == "clear" { self.cleared(zone, &step["setup"], &host, &want).await.map(|()| None) } else { self.kept(zone, cluster, &host, &want, what == "keep").await };
+                match done {
+                    Err(why) => _ = failed.get_or_insert(why),
+                    Ok(_) if what == "clear" => gone.push(host),
+                    Ok(foreign) => {
+                        if foreign.is_none() {
+                            free.push(host.clone());
+                        }
+                        looked.insert(host, (want, foreign));
                     }
-                    looked.insert(host, (want, foreign));
                 }
             }
         }
-        let mut all = self.looked.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut all = self.passed.lock().unwrap_or_else(PoisonError::into_inner);
         // What was not looked at this time is as it was.
-        let before = all.remove(&domain).unwrap_or_default();
+        let before = all.remove(&domain).unwrap_or_default().looked;
         let still = |host: &String| ["keep", "look"].iter().any(|of| step[of].get(host).is_some());
         looked.extend(before.into_iter().filter(|(host, _)| still(host) && !looked.contains_key(host)).collect::<Vec<_>>());
-        all.insert(domain, looked);
+        all.insert(domain, Passed { looked, next });
         let mut said = Map::from_iter([("free".to_owned(), json!(free)), ("gone".to_owned(), json!(gone))]);
         said.extend(failed.map(|why| ("failed".to_owned(), json!(clipped(&why)))));
         Json::Object(said)
@@ -354,9 +381,14 @@ mod tests {
     }
 
     /// What stands for Cloudflare: a zone in memory, with as much of the interface as is asked. It has
-    /// two records to a page, whatever is asked for.
+    /// two records to a page, whatever is asked for, and takes so long for each answer.
     #[derive(Clone, Default)]
-    struct Theirs(Arc<Mutex<Vec<Json>>>);
+    struct Theirs(Arc<Mutex<Vec<Json>>>, Duration);
+
+    fn dns() -> Dns {
+        let root = RootKey::parse(&"07".repeat(32)).unwrap();
+        Dns::new(key("07"), Secrets::open(None, ng_crypto::SealKey::new(&root).unwrap()).unwrap())
+    }
 
     impl Theirs {
         fn add(&self, kind: &str, name: &str, content: &str) {
@@ -395,8 +427,11 @@ mod tests {
         async fn open(&self, token: &str) -> Result<Zone, String> {
             let me = self.clone();
             let send = move |ask: Request<Bytes>| -> Pin<Box<dyn Future<Output = _> + Send>> {
-                let (status, said) = me.answer(&ask);
-                Box::pin(async move { Ok(Response::builder().status(status).body(Bytes::from(said.to_string())).unwrap()) })
+                let ((status, said), slow) = (me.answer(&ask), me.1);
+                Box::pin(async move {
+                    sleep(slow).await;
+                    Ok(Response::builder().status(status).body(Bytes::from(said.to_string())).unwrap())
+                })
             };
             Cloudflare::open(Box::new(send), "home.test", &SecretValue::new(token.into())).await.map(Zone::Cloudflare)
         }
@@ -428,6 +463,32 @@ mod tests {
         assert_eq!((on.len(), off.len()), (2, 0));
     }
 
+    /// One tenant can have any number of hosts here, and another waits for its record or to be rid of one.
+    #[tokio::test(start_paused = true)]
+    async fn each_host_has_its_turn_however_many_there_are() {
+        let (theirs, dns) = (Theirs(Arc::default(), Duration::from_secs(1)), dns());
+        for host in ["x.home.test", "y.home.test", "z.home.test"] {
+            theirs.add("A", host, "192.0.2.1");
+            theirs.add("TXT", &companion(host), &format!("\"{}\"", mark(&dns.key, "c1", host, ip("192.0.2.1"))));
+        }
+        // To write a host or to clear one takes four answers, so 16 s are enough for four hosts.
+        let pass = async |clear: Json| {
+            let keep = json!({"a.home.test": "192.0.2.1", "b.home.test": "192.0.2.1", "c.home.test": "192.0.2.1", "d.home.test": "192.0.2.1"});
+            let zone = theirs.open(TOKEN).await.unwrap();
+            zone.check().await.unwrap();
+            let step = json!({"setup": {"zone": "home.test"}, "cluster": "c1", "keep": keep, "look": {}, "clear": clear});
+            dns.pass(Id([1; 16]), &zone, &step, Instant::now() + Duration::from_secs(16)).await
+        };
+        let all = json!({"x.home.test": "home.test", "y.home.test": "home.test", "z.home.test": "home.test"});
+        let first = pass(all).await;
+        assert_eq!((&first["gone"], &first["free"]), (&json!(["x.home.test", "y.home.test"]), &json!(["a.home.test", "b.home.test"])));
+        assert!(first["failed"].is_string());
+        // Somebody takes the first two away, so they are as much work again, and are not first again.
+        theirs.0.lock().unwrap().retain(|r| r["name"].as_str().unwrap().contains("z.home.test"));
+        let second = pass(json!({"z.home.test": "home.test"})).await;
+        assert_eq!((&second["gone"], &second["free"]), (&json!(["z.home.test"]), &json!(["c.home.test", "d.home.test", "a.home.test"])));
+    }
+
     #[tokio::test]
     async fn at_cloudflare_only_our_own_records_change() {
         let theirs = Theirs::default();
@@ -435,7 +496,7 @@ mod tests {
             theirs.add(kind, name, content);
         }
         let before = theirs.has();
-        let dns = Dns::new(key("07"), Secrets::open(None, ng_crypto::SealKey::new(&RootKey::parse(&"07".repeat(32)).unwrap()).unwrap()).unwrap());
+        let dns = dns();
         let keep = async |host: &str, want: &str, write| dns.kept(&theirs.open(TOKEN).await.unwrap(), "c1", host, want, write).await;
         assert_eq!(keep(HOST, "192.0.2.1", true).await, Ok(Some("TXT".into())));
         assert_eq!(keep("b.home.test", "192.0.2.1", true).await, Ok(Some("A 198.51.100.7".into())));

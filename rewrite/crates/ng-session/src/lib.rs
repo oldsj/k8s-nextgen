@@ -79,6 +79,9 @@ struct Inner {
     open: Mutex<BTreeMap<Id, Open>>,
     /// When the log was told last that a node of this name is refused, and why.
     said: Mutex<BTreeMap<(String, &'static str), Instant>>,
+    /// How many exchanges each node may still ask for, and since when it has that many. It outlives a
+    /// session, or a node would have them all again with each.
+    asks: Mutex<BTreeMap<Id, (f64, Instant)>>,
 }
 
 /// Every node's session. Cheap to clone.
@@ -131,7 +134,7 @@ impl Sessions {
     /// `areas` are what nodes' sets are made of, [`areas()`] and those of other crates. `server` is `ADDRESS:PORT` as a node reaches it, and `authority` its pin.
     pub fn new(control: Control, areas: Vec<Box<dyn Area>>, join: JoinKey, exchange: Exchanges, server: String, authority: &str) -> Result<Sessions, String> {
         let authority = authority.parse().map_err(str::to_owned)?;
-        let inner = Inner { control, areas: areas.into(), join, exchange, server, authority, opening: tokio::sync::Mutex::new(0), open: Mutex::default(), said: Mutex::default() };
+        let inner = Inner { control, areas: areas.into(), join, exchange, server, authority, opening: tokio::sync::Mutex::new(0), open: Mutex::default(), said: Mutex::default(), asks: Mutex::default() };
         Ok(Sessions(Arc::new(inner)))
     }
 

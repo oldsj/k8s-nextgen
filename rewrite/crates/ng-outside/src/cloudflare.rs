@@ -17,6 +17,9 @@ use tokio::sync::OnceCell;
 const API: &str = "https://api.cloudflare.com/client/v4";
 /// Records asked for at once: so many are well below the longest answer that is taken.
 const PAGE: usize = 500;
+/// The most pages of a zone that are read. A zone may have 3,500 records on every plan but the largest,
+/// and each page is a request of the 1,200 that a user of theirs has in five minutes.
+const PAGES: usize = 10;
 /// The shortest time to live that every plan of theirs takes, in seconds.
 const TTL_LEAST: u32 = 60;
 
@@ -34,7 +37,7 @@ pub(crate) struct Cloudflare {
 }
 
 #[derive(Clone)]
-struct Entry {
+pub(crate) struct Entry {
     id: String,
     name: String,
     kind: String,
@@ -93,6 +96,9 @@ impl Cloudflare {
             if said["result_info"]["total_pages"].as_u64().is_none_or(|all| all <= page) {
                 return Ok(out);
             }
+            if page >= PAGES as u64 {
+                return Err(format!("the zone has more than {} records, the most that are read at Cloudflare", PAGES * PAGE));
+            }
             page += 1;
         }
     }
@@ -135,9 +141,13 @@ impl Cloudflare {
         Ok(())
     }
 
+    pub async fn listed(&self) -> Result<&[Entry], String> {
+        self.all.get_or_try_init(|| self.list("")).await.map(Vec::as_slice)
+    }
+
     /// What a host holds, and the TXT values at the name of its mark, as the zone was listed.
     pub async fn holds(&self, host: &str, companion: &str) -> Result<Holds, String> {
-        Ok(self.of(self.all.get_or_try_init(|| self.list("")).await?, host, companion))
+        Ok(self.of(self.listed().await?, host, companion))
     }
 
     fn of(&self, all: &[Entry], host: &str, companion: &str) -> Holds {

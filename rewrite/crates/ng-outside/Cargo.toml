@@ -34,3 +34,5 @@ tokio.workspace = true
 [dev-dependencies]
 # The end that accepts, for a server that the client's rules are tried on.
 ng-crypto = { workspace = true, features = ["public"] }
+# A clock that goes on by itself, for what a slow server leaves time for.
+tokio = { workspace = true, features = ["test-util"] }

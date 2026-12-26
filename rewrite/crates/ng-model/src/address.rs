@@ -17,6 +17,11 @@ pub enum Zone {
 
 /// Where a cloud answers its own machines, at an address that is public by its number.
 const PLATFORM: Ipv4Addr = Ipv4Addr::new(168, 63, 129, 16);
+/// Where Amazon's and Google's clouds do, at addresses that are private by their numbers.
+const PLATFORMS: [Ipv6Addr; 2] = [
+    Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254),
+    Ipv6Addr::new(0xfd20, 0xce, 0, 0, 0, 0, 0, 0x254),
+];
 
 /// Whether no machine can have this address: "this network", multicast, and what is reserved.
 fn nobody(ip: Ipv4Addr) -> bool {
@@ -96,7 +101,9 @@ pub fn zone(ip: IpAddr) -> Option<Zone> {
                 .min()
                 .flatten(),
                 [0, 0, 0, 0, 0, 0, ..] => None,
-                _ if ip.is_unicast_link_local() || ip.is_multicast() => None,
+                _ if ip.is_unicast_link_local() || ip.is_multicast() || PLATFORMS.contains(&ip) => {
+                    None
+                }
                 // The second is what came before unique local addresses.
                 _ if ip.is_unique_local() || ip.segments()[0] & 0xffc0 == 0xfec0 => {
                     Some(Zone::Private)
@@ -126,6 +133,8 @@ mod tests {
             "::",
             "fe80::1",
             "ff02::1",
+            "fd00:ec2::254",
+            "fd20:ce::254",
             "::ffff:127.0.0.1",
             "::ffff:169.254.169.254",
             "64:ff9b::7f00:1",

@@ -45,6 +45,7 @@ pub use hands::Hand;
 // A crate that holds a controller may not name the crate that has it.
 pub use ng_authz::{ended, rev_text, time, time_ms};
 pub use release::actor_name;
+pub use signin::Begun;
 pub use secrets::{Field, Made, Make, Own, SIGN_IN_KEY, Sealer, Sealing, SecretAsk, Vault, own_secret};
 use enrol::tombstone;
 use eval::{Changeset, Evaluation, Ids, Who};

@@ -19,6 +19,10 @@ const SIGN_IN_FOREIGN: &str = "R0703";
 const ROWS: usize = 200;
 /// A step goes on for this long by itself, which is less than the runtime gives it.
 const WITHIN_MS: i64 = 45_000;
+/// From the end of one step to the next for a domain whose hosts somebody made others by then. Anyone
+/// who makes routes can, and each step asks for the zone again. One that goes on with what the last
+/// found waits for nothing ([`goes_on`]).
+const APART_MS: i64 = 5_000;
 
 pub(crate) struct Records;
 
@@ -123,8 +127,22 @@ fn domain(v: &View<'_>, now: Now) -> Answer {
     let to = |hosts: &[&str]| hosts.iter().map(|host| ((*host).to_owned(), json!(is.wanted.get(host).map(|(to, _)| to)))).collect::<Map<_, _>>();
     let clear: Map<String, Json> = n.clear.iter().map(|host| ((*host).to_owned(), json!(rows.get(host).map(|r| r.text("zone"))))).collect();
     let step = json!({"setup": setup, "cluster": id_text(d.tenant), "look": to(&n.look), "keep": to(&n.keep), "clear": clear, "within_ms": v.times().of(WITHIN_MS)});
+    // The runtime keeps two steps apart that are the same.
+    if let Some(at) = took.filter(|t| t.step != step && !goes_on(&t.step, &step)).map(|t| t.at.saturating_add(v.times().of(APART_MS))).filter(|at| *at > now.running) {
+        return Answer::Wait { until: vec![Until::Time { at, clock: Clock::Running }], why: format!("the hosts of {} are others than when its zone was asked just now, and it is asked again in a moment", d.text("domain")) };
+    }
     let good = took.filter(|t| t.step == step && t.said["free"].is_array() && t.said["failed"].is_null());
     checked(v, now, good, step, format!("the names of {} hold what they are to hold", d.text("domain")))
+}
+
+/// Whether a step has what the last one had, and differs only by what came of it: a host that was looked
+/// at has its row and is kept, and one that was cleared is gone. A route that somebody made, moved or
+/// deleted is more than that.
+fn goes_on(last: &Json, step: &Json) -> bool {
+    let has = |step: &Json, of: &[&str], host: &String, v: &Json| of.iter().any(|of| step[*of].get(host) == Some(v));
+    let all_in = |a: &Json, b: &Json, of: &[&str]| of.iter().filter_map(|part| a[*part].as_object()).flatten().all(|(host, v)| has(b, of, host, v));
+    let served = ["look", "keep"];
+    last["setup"] == step["setup"] && all_in(step, last, &served) && all_in(last, step, &served) && all_in(step, last, &["clear"])
 }
 
 /// Waits until a check is due again, or asks for one.
@@ -162,4 +180,29 @@ fn found(v: &View<'_>, now: Now, code: &str, host: &str, address: Option<&str>) 
         }
     }
     checked(v, now, known, step, "what its name holds is looked at again".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::goes_on;
+    use serde_json::json;
+
+    /// Each step reads the zone, so whoever makes and deletes routes must not have one step after another.
+    #[test]
+    fn only_what_the_last_step_found_goes_on_at_once() {
+        let step = |look, keep, clear| json!({"setup": {"zone": "z"}, "look": look, "keep": keep, "clear": clear});
+        let last = step(json!({"a": "1"}), json!({"b": "1"}), json!({"c": "z"}));
+        assert!(goes_on(&last, &step(json!({}), json!({"a": "1", "b": "1"}), json!({}))), "a has its row, and c is gone");
+        for (what, next) in [
+            ("a new host", step(json!({"a": "1", "d": "1"}), json!({"b": "1"}), json!({}))),
+            ("another address", step(json!({}), json!({"a": "1", "b": "2"}), json!({}))),
+            ("a route that was deleted, with a row", step(json!({}), json!({"a": "1"}), json!({"b": "z"}))),
+            ("and with none", step(json!({}), json!({"b": "1"}), json!({}))),
+        ] {
+            assert!(!goes_on(&last, &next), "{what}");
+        }
+        let mut other = last.clone();
+        other["setup"]["zone"] = json!("y");
+        assert!(!goes_on(&last, &other));
+    }
 }

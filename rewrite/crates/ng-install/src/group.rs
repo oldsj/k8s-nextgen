@@ -13,6 +13,9 @@ use std::path::Path;
 const TAG: &str = "nextgen.group";
 const VOLUME: &str = "ngv-";
 const SNAPSHOT: &str = "ngsnap-";
+/// Where a snapshot is left, LVM starts `dmeventd` to watch it, also to take it away, and that would stay
+/// on the machine.
+const UNWATCHED: &str = "activation{monitoring=0}";
 
 /// One of the groups of a name.
 pub struct Group {
@@ -74,7 +77,7 @@ fn own_disk() -> Result<Option<String>, String> {
 /// Has the kernel know nothing of the group any more. It stays as it is, on its disks.
 pub fn off(group: &str) -> Result<(), String> {
     calm(group);
-    run("vgchange", &["-q", "-an", group]).map(drop)
+    run("vgchange", &["--config", UNWATCHED, "-q", "-an", group]).map(drop)
 }
 
 /// udev has a group's volumes made active when it sees its disks, in a unit of its own, which could act
@@ -125,7 +128,7 @@ pub fn remove(group: &str, cluster: Option<&str>) -> Result<(), String> {
     note(disks.lines().filter_map(|l| l.trim().split_once(' ')).filter(|(disk, _)| own.as_deref() != Some(*disk)))?;
     // A volume takes its snapshots along, so those go first, by their own names.
     for all in [snapshots, ours].iter().filter(|all| !all.is_empty()) {
-        run("lvremove", &[&["-q", "--yes"], all.iter().map(String::as_str).collect::<Vec<_>>().as_slice()].concat())?;
+        run("lvremove", &[&["--config", UNWATCHED, "-q", "--yes"], all.iter().map(String::as_str).collect::<Vec<_>>().as_slice()].concat())?;
     }
     // It asks before it removes a group with something in it. This answers no.
     run("vgremove", &["-qq", group]).map(drop)

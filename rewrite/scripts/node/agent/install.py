@@ -26,7 +26,7 @@ IMAGES = {
 # What the system has of its own doing. What useradd and userdel write beside a file that they change,
 # and its locks (NAME.lock, NAME.PID) when one was killed, which hold its process id and nothing else;
 # the folders that LVM and `ip netns` make once and keep; and the firmware's service, which a timer starts.
-THEIRS = re.compile(r"/etc/(passwd|group|shadow|gshadow|subuid|subgid)(-|\.lock|\.\d+)$|/etc/lvm/(archive|backup)$|/run/(netns|motd\.d)$|/(etc|var/lib|run)/fwupd")
+THEIRS = re.compile(r"/etc/(passwd|group|shadow|gshadow|subuid|subgid)(-|\.lock|\.\d+)$|/etc/lvm/(archive|backup)$|/run/(netns|motd\.d)$|/run/dmeventd(\.pid|-client|-server)$|/(etc|var/lib|run)/fwupd")
 # PLAN.md, row i1, to the first changeset.
 I1 = 25
 

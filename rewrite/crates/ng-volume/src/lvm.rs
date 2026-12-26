@@ -239,6 +239,8 @@ pub fn snapshots(group: &str, lock: &File) -> Result<Vec<Snapshot>, Fault> {
 /// The commands that suspend a volume in use. Each waits for no other command of LVM's, and none has
 /// `dmeventd` started, which would be one more process beside the volume.
 const AT_ONCE: &str = "global{wait_for_locks=0} activation{monitoring=0}";
+/// For a command that finds a snapshot which an earlier run left: LVM would start `dmeventd` for that too.
+const UNWATCHED: &str = "activation{monitoring=0}";
 
 fn command(name: &str, words: &[&str]) -> Vec<String> {
     [&[name, "--config", AT_ONCE, "-q"], words].concat().into_iter().map(str::to_owned).collect()
@@ -311,7 +313,7 @@ pub fn unmark(group: &str, lv: &Lv, lock: &File) -> Result<(), Fault> {
 /// Its device, which is there once this returns.
 pub fn device(group: &str, lv: &Lv, lock: &File) -> Result<PathBuf, Fault> {
     if !lv.active {
-        run(Tool::Lvm, "lvchange", &["-q", "-a", "y", &format!("{group}/{}", lv.name)], lock)?;
+        run(Tool::Lvm, "lvchange", &["--config", UNWATCHED, "-q", "-a", "y", &format!("{group}/{}", lv.name)], lock)?;
     }
     named(group, &lv.name)
 }

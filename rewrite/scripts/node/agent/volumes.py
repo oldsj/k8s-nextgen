@@ -7,7 +7,7 @@ from filter import opens
 
 RUNSC = os.environ.get("RUNSC", "/usr/local/bin/runsc")
 CACHE = os.environ.get("CACHE")
-POSTGRES = {"Oci": {"repository": "public.ecr.aws/docker/library/postgres", "at": {"Tag": "18"}}}
+POSTGRES = {"Oci": {"repository": "docker.io/library/postgres", "at": {"Tag": "18"}}}
 F = "/var/lib/nextgen-volumes-test"
 GB = 1 << 30
 TOOLS = ("vgs", "lvs", "lvcreate", "lvchange", "lvrename", "lvremove", "mkfs.ext4", "mount", "losetup")

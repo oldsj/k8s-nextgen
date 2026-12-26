@@ -124,7 +124,12 @@ def suspended():
 
 
 def resume_all(lock=None):
-    return [(f"dmsetup resume {n}", *tool(["dmsetup", "resume", n], 3, lock=lock)) for n in suspended()]
+    """Each device goes on with the table that it has. A tool that was killed may have loaded another
+    one, which a resume would switch to: the origin's, on top of a device that has no table yet. The
+    file system would get I/O errors. So what was loaded is dropped first."""
+    _, said = tool(["dmsetup", "info", "-c", "--noheadings", "--separator", " ", "-o", "name,attr"], 3, lock=lock)
+    loaded = [line.split()[0] for line in said.split(" / ") if line.startswith(f"{GROUP}-") and "I" in line.split()[1]]
+    return [(f"dmsetup {word} {n}", *tool(["dmsetup", word, n], 3, lock=lock)) for word, names in (("clear", loaded), ("resume", suspended())) for n in names]
 
 
 def undo(lock=None):
@@ -146,8 +151,21 @@ def snapshots(lock=None):
     return re.findall(r"ngsnap-\w+", said)
 
 
+def left_over():
+    """Devices that LVM makes for a snapshot, the uppermost first."""
+    return sorted((n for n in devices() if "-ngsnap--" in n or n.endswith("-real")), key=lambda n: (n.endswith("-real"), n.endswith("-cow")))
+
+
 def remove_snapshots(lock=None):
-    return [(f"lvremove {s}", *tool(["lvremove", "-q", "-y", f"{GROUP}/{s}"], 20, lock=lock)) for s in snapshots(lock)]
+    """Removes the snapshots, then the devices that were made for one and that LVM knows nothing of.
+    Twice, since such a device may be in the way of the first. The kernel removes none that is in use."""
+    steps = []
+    for _ in range(2):
+        steps += [(f"lvremove {s}", *tool(["lvremove", "-q", "-y", f"{GROUP}/{s}"], 20, lock=lock)) for s in snapshots(lock)]
+        steps += [(f"dmsetup remove {n}", *tool(["dmsetup", "remove", n], 5, lock=lock)) for n in left_over()]
+        if not snapshots(lock) and not left_over():
+            break
+    return steps
 
 
 def take_lock(within):
@@ -446,7 +464,7 @@ def freezer_ended(within):
         try:
             if read(f"/proc/{freezer_pid()}/stat").rsplit(")", 1)[1].split()[0] == "Z":
                 return True
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
             return True
         time.sleep(0.005)
     return False
@@ -462,9 +480,11 @@ def of_the_freezer():
     return words
 
 
-def good_run(members, flush=True):
+def good_run(members, flush=True, before=None):
     """A run that nothing goes wrong in. Gives the writer's longest gap and what the freezer said."""
     app = Application(members)
+    if before:
+        before()
     agent = start(members, flush)
     wait(agent, now() + 150)
     gap, last = app.stop()
@@ -581,14 +601,12 @@ def killed_at(call, n, baseline):
         print("    lvs:", [line for line in seen["lvs"] if "-a" in line])
     steps = undo()
     kernel, lvm, agree = in_short(look())
-    print(f"    after {steps}\n    kernel: {kernel}\n    LVM: {lvm}: {'they agree' if agree else 'THEY DO NOT AGREE'}")
-    steps = remove_snapshots()
+    print(f"    after {steps}\n    kernel: {kernel}\n    LVM: {lvm}: {'they agree' if agree else 'they do not agree'}")
+    steps += remove_snapshots()
     is_back, more = look() == baseline, []
-    if steps:
-        print(f"    after {steps}")
+    print(f"    after {[s for s in steps if 'thaw' not in s[0]]}: {'as before it' if is_back else in_short(look())[:2]}")
     if not is_back:
-        print(f"    NOT as before it: {in_short(look())[:2]}")
-        for command in (["lvchange", "--refresh", f"{GROUP}/ngv-a"], *(["dmsetup", "remove", d] for d in devices() if "ngsnap" in d or d.endswith("-real"))):
+        for command in (["lvchange", "--refresh", f"{GROUP}/ngv-a"], *(["dmsetup", "remove", d] for d in left_over())):
             more.append((" ".join(command), *tool(command, 10)))
             remove_snapshots()
             is_back = look() == baseline
@@ -598,7 +616,17 @@ def killed_at(call, n, baseline):
     check("the kernel and the metadata are as before the lvcreate", is_back, "" if is_back else look())
     gap, last = app.stop()
     after("ab", last)
-    print(f"  RESULT case 4 {call} {n} | {this if ended else 'unharmed'} | agree after resume and thaw: {agree} | more than the repair: {[m[0] for m in more] or 'nothing'} | gap {ms(gap)} ms", flush=True)
+    if not is_back:
+        # The next one has to start from a clean group.
+        must("umount", bind_of("a"))
+        must("umount", mount_of("a"))
+        for d in [*left_over(), f"{GROUP}-ngv--a", *left_over()]:
+            tool(["dmsetup", "remove", d])
+        must("lvchange", "-ay", f"{GROUP}/ngv-a")
+        mounted("a")
+        check("by hand, a is as before", look() == baseline)
+    did = [s[0].removeprefix("dmsetup ").replace(f"{GROUP}-", "") + ("" if s[1] == 0 else f" (exit {s[1]})") for s in steps if "thaw" not in s[0]]
+    print(f"  RESULT case 4 {call} {n} | {this if ended else 'unharmed'} | thawed, they agree: {agree} | {', '.join(did)} | {'and ' + ', '.join(m[0] for m in more) if more else 'that is all'} | gap {ms(gap)} ms")
     return ended == -signal.SIGKILL, calls
 
 
@@ -613,9 +641,16 @@ def case4():
         if now() > until:
             check(f"all the calls were killed in the time there is, not only {n - 1}", False)
             return
+    # A device is suspended before LVM commits its metadata, and resumed after: the writes between.
+    first = next((i for i, line in enumerate(calls) if "DM_DEV_SUSPEND" in line and "DM_SUSPEND_FLAG" in line), len(calls))
+    check("the unharmed one suspended a device", first < len(calls))
+    writes = [i for i, line in enumerate(calls) if "io_submit(" in line]
+    for n, i in enumerate(writes, 1):
+        if i > first:
+            killed_at("io_submit", n, baseline)
     print("  what the unharmed one called, in order:")
     for line in calls:
-        print("   ", line[:230])
+        print("   ", re.sub(r"(version|data_size|data_start|event_nr)=(\\[[^]]*\\]|\\d+), ", "", line)[:230])
     print("  semaphores for udev that the killed ones left:", tool(["dmsetup", "udevcookies"])[1])
 
 
@@ -641,8 +676,10 @@ def case5():
 def case6():
     app = Application("ab")
     agent = start("ab", point="first-freeze")
+    ok = reached()
+    # Only now: each LVM command removes the file when it gives the lock back.
     with open(f"/run/lock/lvm/V_{GROUP}", "a") as other:
-        if reached():
+        if ok:
             fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
             open(f"{RUN}/go", "w").close()
         check("the freezer ends by itself", freezer_ended(15))
@@ -657,11 +694,19 @@ def case6():
 
 
 def case7():
+    # The kernel would begin to write it out by itself, long before it is all written.
+    for name, value in (("dirty_bytes", 10 * GIB), ("dirty_background_bytes", 8 * GIB), ("dirty_expire_centisecs", 60000), ("dirty_writeback_centisecs", 60000)):
+        with open(f"/proc/sys/vm/{name}", "w") as f:
+            f.write(str(value))
+    kernel_name = devices()[f"{GROUP}-ngv--a"][0]
+    number = read(f"/sys/block/{kernel_name}/dev").strip()
+    with open(f"/sys/class/bdi/{number}/min_ratio", "w") as f:
+        f.write("50")
     for flush in (True, False):
         print(f"  1 GiB written to a and not on the disk, {'with' if flush else 'without'} sync -f before the freeze")
         must("sync")
-        must("dd", "if=/dev/zero", f"of={bind_of('a')}/big", "bs=1M", "count=1024")
-        gap, said = good_run("ab", flush)
+        gap, said = good_run("ab", flush, lambda: must("dd", "if=/dev/zero", f"of={bind_of('a')}/big", "bs=1M", "count=1024"))
+        check("it was not on the disk when the run began", said["dirty_mib"] > 900, f"{said['dirty_mib']} MiB dirty")
         print(f"  RESULT case 7 {'with' if flush else 'without'} sync -f: gap {ms(gap)} ms; {said}")
 
 

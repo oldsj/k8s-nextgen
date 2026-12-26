@@ -10,8 +10,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, ubuntu-24.04]
-        cases: ["1 2 3", "4", "5 6 7 8"]
+        # The second round: what the first did not get to, and what changed since.
+        include:
+          - {os: ubuntu-22.04, cases: "3"}
+          - {os: ubuntu-24.04, cases: "2 3"}
+          - {os: ubuntu-22.04, cases: "4"}
+          - {os: ubuntu-24.04, cases: "4"}
+          - {os: ubuntu-22.04, cases: "6 7"}
+          - {os: ubuntu-24.04, cases: "6 7"}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:

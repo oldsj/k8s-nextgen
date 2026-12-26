@@ -58,6 +58,9 @@ pub struct Catalog<'a> {
     pub tenant_kind: Id,
     pub kind_kind: Id,
     defs: RefCell<HashMap<(Id, u64), Rc<KindDef>>>,
+    /// The kinds' rows it has read by identity. Nothing changes at its one read point, and whoever
+    /// goes through a node's rows asks for the same two or three kinds each time.
+    kinds: RefCell<HashMap<Id, Rc<Row>>>,
 }
 
 impl<'a> Catalog<'a> {
@@ -66,14 +69,15 @@ impl<'a> Catalog<'a> {
     /// it. At a read point before it the store held nothing, and the catalog finds nothing: its
     /// root and kinds are the zero identity, which no fresh identity is.
     pub fn open(r: &'a dyn Reader) -> Result<Catalog<'a>, String> {
+        let (defs, kinds) = (RefCell::default(), RefCell::default());
         let Some(first) = first_entry(r)? else {
             let none = Id([0; 16]);
-            return Ok(Catalog { r, root: none, tenant_kind: none, kind_kind: none, defs: RefCell::new(HashMap::new()) });
+            return Ok(Catalog { r, root: none, tenant_kind: none, kind_kind: none, defs, kinds });
         };
         let root = first.tenant;
         let tenant_kind = rd(r.get(root))?.ok_or("the root tenant is missing")?.kind;
         let kind_kind = rd(r.get(tenant_kind))?.ok_or("the tenant kind is missing")?.kind;
-        Ok(Catalog { r, root, tenant_kind, kind_kind, defs: RefCell::new(HashMap::new()) })
+        Ok(Catalog { r, root, tenant_kind, kind_kind, defs, kinds })
     }
 
     /// The reader the catalog was opened on: for admission, which reads unscoped by design.
@@ -163,8 +167,16 @@ impl<'a> Catalog<'a> {
     }
 
     /// An object's kind at the read point: its kind object's current revision and definition.
-    pub fn kind_of(&self, row: &Row) -> Result<(Row, Rc<KindDef>), String> {
-        let k = self.get(row.kind)?.ok_or_else(|| format!("the kind of {} is missing", row.name))?;
+    pub fn kind_of(&self, row: &Row) -> Result<(Rc<Row>, Rc<KindDef>), String> {
+        let known = self.kinds.borrow().get(&row.kind).cloned();
+        let k = match known {
+            Some(k) => k,
+            None => {
+                let k = Rc::new(self.get(row.kind)?.ok_or_else(|| format!("the kind of {} is missing", row.name))?);
+                self.kinds.borrow_mut().insert(row.kind, Rc::clone(&k));
+                k
+            }
+        };
         let d = self.def(&k)?;
         Ok((k, d))
     }

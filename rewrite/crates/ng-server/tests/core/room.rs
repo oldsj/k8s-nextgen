@@ -2,8 +2,8 @@
 //! of this release on nodes that say what they are told to.
 
 use crate::rig::{Rig, folder, put, rig, seed_file, seed_of};
-use crate::{MIB, about, fields};
-use ng_control::{Clocks, Control, DecisionRow, Seen, Watched, controllers};
+use crate::{MIB, about, code, fields, placement};
+use ng_control::{Clocks, Control, DecisionRow, Seen, Watched, controllers, id_text};
 use ng_memstore::MemStore;
 use ng_model::{Gen, Id};
 use ng_nodeproto::v1::{ExecId, ExecState, Fault, Phase, Reason, Report, SessionNo, VolumePhase, VolumeState};
@@ -68,14 +68,18 @@ impl Cluster {
 
     /// The live row of a decision kind that is about a workload, once this is so of it.
     async fn soon(&self, tenant: &str, name: &str, kind: &str, holds: impl Fn(&Seen) -> bool) -> Seen {
-        let of = self.rig.row(tenant, "workload", name).await.id;
+        self.soon_of(self.rig.row(tenant, "workload", name).await.id, kind, holds).await
+    }
+
+    /// The same of a workload that may be deleted.
+    async fn soon_of(&self, workload: Id, kind: &str, holds: impl Fn(&Seen) -> bool) -> Seen {
         for _ in 0..100 {
-            if let Some(row) = self.of(of, kind).await.filter(&holds) {
+            if let Some(row) = self.of(workload, kind).await.filter(&holds) {
                 return row;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        panic!("{kind} of {name}: {:?}", self.of(of, kind).await);
+        panic!("{kind} of {}: {:?}", id_text(workload), self.of(workload, kind).await);
     }
 
     async fn of(&self, workload: Id, kind: &str) -> Option<Seen> {
@@ -131,6 +135,43 @@ async fn what_may_still_run_is_charged_to_its_node_and_its_tenant() {
     c.says(one, &[(&large, 3)]).await;
     c.soon("root/amber", "more", "instance", |_| true).await;
     c.rig.apply("root/birch", more()).await;
+}
+
+/// Two rules are both in admission and with the controllers, since admission may name no crate of
+/// theirs: what a node is charged beside the memory declared, and what an instance that is being
+/// stopped is charged. Where one is moved alone, a tenant's quota counts wrong, or admission refuses
+/// each placing of a controller that sees room. So each is held to the MiB, on both its sides.
+#[tokio::test(flavor = "multi_thread")]
+async fn admission_and_the_controllers_charge_the_same() {
+    let c = Cluster::new("same-charge").await;
+    let one = c.node("one", 1024).await;
+    c.rig.apply("root", json!([put("tenant", "amber", json!({"memory": "600Mi"}))])).await;
+    c.rig.apply("root/amber", json!([workload("large", "256Mi", json!({}))])).await;
+    let large = c.soon("root/amber", "large", "instance", |_| true).await;
+    c.says(one, &[(&large, 1)]).await;
+    let of = large.target.expect("its workload");
+    c.rig.apply("root/amber", json!([{"op": "delete", "kind": "workload", "name": "large"}])).await;
+    c.soon_of(of, "instance", |i| i.text("state") == "stopped").await;
+
+    // The quota has it as the 256 MiB that it declared: its charge, less what the controllers add.
+    let next = |mib: i64| json!([workload("next", &format!("{mib}Mi"), json!({}))]);
+    for (mib, codes) in [(345, json!(["Q0201"])), (344, json!([]))] {
+        let body = json!({"tenant": "root/amber", "changeset": {"changes": next(mib)}}).to_string();
+        let (_, plan) = c.rig.admission.plan(&c.rig.token, body.as_bytes()).await;
+        let refused: Json = plan["rejections"].as_array().expect("a plan").iter().map(|r| r["code"].clone()).collect();
+        assert_eq!(refused, codes, "{mib}: {plan}");
+    }
+
+    // The node has 696 MiB beside its charge. The controllers see no room for one that takes 697, and
+    // admission refuses it; both give 696.
+    c.rig.apply("root", next(625)).await;
+    c.soon("root", "next", "diagnosis", |d| d.text("code") == "R0120").await;
+    let row = c.rig.row("root", "workload", "next").await;
+    let decided = c.rig.admission.decide(&about(&c.rig, "instances", &row, vec![placement(10, &row, "one", 625)]).await).await;
+    assert_eq!(code(decided), "D0101");
+    c.rig.apply("root", next(624)).await;
+    let charge = c.soon("root", "next", "placement", |_| true).await.int("charge");
+    assert_eq!(charge, 696 * MIB);
 }
 
 /// There is no path between nodes, so what is placed goes where the rest is, whatever room another

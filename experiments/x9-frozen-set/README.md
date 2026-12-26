@@ -104,6 +104,8 @@ x7 supposed that user space and the device mapper hold a freeze apart. By the so
 
 **So a snapshot of one volume needs no freeze of ours, and its mount proves nothing about a set.** The suspend inside `lvcreate` freezes ext4 itself. A snapshot of a volume under writes that nobody else had frozen, on kernel 6.8 with LVM 2.03.16, had a clean journal and was mounted read-only, while the volume itself had `needs_recovery`. What tells one instant is each thaw's exit 0, and nothing else here.
 
+**Found later, on 26 December 2026: such a volume cannot be mounted a second time.** The block device has a count of its own. When LVM's nested freeze ends, the file system answers `EINVAL`, since ours is left, and `bdev_thaw` takes that for a thaw that failed and [puts its count back to one](https://github.com/torvalds/linux/blob/v6.8/block/bdev.c#L288-L289), as in [7.0](https://github.com/torvalds/linux/blob/v7.0/block/bdev.c#L363-L364). Our thaw does not go through there, so the count stays. Whoever has the volume mounted reads and writes as before. After an unmount [the next mount is refused](https://github.com/torvalds/linux/blob/v6.8/fs/super.c#L1555-L1557): "already mounted or mount point busy", and in the kernel's log "Can't mount, blockdev is frozen". Run on kernel 6.8 generic: a volume with a snapshot and no freeze of ours mounts again; one with both does not, until its logical volume is deactivated and activated, which makes the device anew. No case here unmounted a volume after its freeze.
+
 ## Not run
 
 - **The freezer's own deadline.** No tool hung here. The platform's script has that case ([backups.sh](../../rewrite/scripts/node/backups.sh)).

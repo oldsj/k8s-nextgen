@@ -9,6 +9,7 @@
 mod golden;
 mod names;
 mod people;
+mod restores;
 mod rig;
 mod room;
 mod sealed;

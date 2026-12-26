@@ -40,6 +40,8 @@ class Target:
 
     def __init__(self, programs):
         self.folder, self.lose, self.hold, self.sending = F + "/target", False, None, threading.Event()
+        # What a restore reads: the repositories whose packs are gone, and as `hold` for the rest.
+        self.lost, self.read_hold, self.reading, self.first = set(), None, threading.Event(), 0
         os.mkdir(self.folder, 0o700)
         sha = base64.b64encode(hashlib.sha1(PASSWORD.encode()).digest()).decode()
         with open(F + "/htpasswd", "w") as f:
@@ -68,6 +70,13 @@ class Target:
                     if target.lose:
                         target.lose = False
                         return self.answer(200, [], b"")
+                if self.command == "GET" and "/data/" in self.path and not self.path.endswith("/"):
+                    if any(repository in self.path for repository in target.lost):
+                        return self.answer(404, [], b"")
+                    target.first -= 1
+                    if (hold := target.read_hold) and target.first < 0:
+                        target.reading.set()
+                        hold.wait()
                 try:
                     c = http.client.HTTPConnection(*target.BEHIND, timeout=60)
                     c.request(self.command, self.path, body, {k: v for k, v in self.headers.items() if k.lower() in ("authorization", "range", "accept", "content-type")})
@@ -112,9 +121,20 @@ class Target:
         hold, self.hold = self.hold, None
         hold.set()
 
+    def holds_reads(self, first=0):
+        """From now on no pack is given but so many first ones, until `lets_read`."""
+        self.reading.clear()
+        self.first, self.read_hold = first, threading.Event()
+
+    def lets_read(self):
+        hold, self.read_hold = self.read_hold, None
+        hold.set()
+
     def end(self):
         if self.hold:
             self.lets_go()
+        if self.read_hold:
+            self.lets_read()
         self.proxy.shutdown()
         self.server.kill()
         self.server.wait()

@@ -43,11 +43,16 @@ const TIMER_ENDS: Duration = Duration::from_millis(9500);
 const GONE_WITHIN: Duration = Duration::from_millis(200);
 /// How long each tool of an undo has.
 const UNDO_TOOL: Duration = Duration::from_secs(2);
+/// How long a call of the job tries again while another command has the group's lock. systemd starts one
+/// of its own (`vgchange -aay --autoactivation event`) each time that LVM has written something down, so
+/// also after each snapshot of a set. One that has not got the lock has done nothing.
+const LOCKED_FOR: Duration = Duration::from_secs(1);
 /// How long the agent goes on undoing before it says that it cannot, and tries again later.
 const UNDO_WITHIN: Duration = Duration::from_secs(60);
 /// Between two tries of an undo.
 const UNDO_EACH: Duration = Duration::from_millis(50);
 const LOOK_EACH: Duration = Duration::from_millis(2);
+const LOCK_EACH: Duration = Duration::from_millis(10);
 
 /// The words of the program that this is part of: what does a job, and what undoes one.
 const FREEZE: &str = "freeze";
@@ -399,7 +404,13 @@ fn act(job: &Job, until: Instant) -> Over {
             tool(&["fsfreeze", "-f", at], until, None, &mut stuck)?;
         }
         for call in &job.calls {
-            tool(&call.iter().map(String::as_str).collect::<Vec<_>>(), until, None, &mut stuck)?;
+            let (words, began) = (call.iter().map(String::as_str).collect::<Vec<_>>(), Instant::now());
+            while let Err(why) = tool(&words, until, None, &mut stuck) {
+                if !why.contains("Can't get lock") || began.elapsed() > LOCKED_FOR {
+                    return Err(why);
+                }
+                sleep(LOCK_EACH);
+            }
         }
         // Each has to be frozen still. One that is not was thawed by somebody meanwhile, and what is in
         // its snapshot is of no one instant.

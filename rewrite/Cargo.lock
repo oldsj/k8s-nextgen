@@ -1989,6 +1989,7 @@ dependencies = [
  "ng-apitypes",
  "ng-authz",
  "ng-control",
+ "ng-decide",
  "ng-kinds",
  "ng-model",
  "ng-nodeproto",

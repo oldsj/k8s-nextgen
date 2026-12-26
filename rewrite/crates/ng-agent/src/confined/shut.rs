@@ -1,12 +1,13 @@
-//! A place for `restic`, which reads what an application wrote and talks to the backup target. It has one
-//! capability, `CAP_DAC_READ_SEARCH`, since the files belong to whatever users the application has. With
-//! that it can open every file that it sees. So it sees a root of its own with nothing in it but what it
-//! is given: no other volume, no file of the node, no process.
+//! A place for `restic`, which reads or writes what an application wrote and talks to the backup target.
+//! The files belong to whatever users the application has, so it has capabilities: one to read them
+//! ([`READS`]), others to write them ([`WRITES`]). With those it can open every file that it sees. So it
+//! sees a root of its own with nothing in it but what it is given: no other volume, no file of the node,
+//! no process.
 //!
-//! **The same capability opens a file by its handle**, in every file system of which one mount is seen,
-//! and the program and its cache lie on the node's own disk. A filter refuses that call, and the ways
-//! around it: a Unix socket, over which another process could hand in a descriptor, and `io_uring`, whose
-//! calls no filter sees.
+//! **The capability to read opens a file by its handle too**, in every file system of which one mount is
+//! seen, and the program and its cache lie on the node's own disk. A filter refuses that call, and the
+//! ways around it: a Unix socket, over which another process could hand in a descriptor, and `io_uring`,
+//! whose calls no filter sees.
 
 use super::{bound, become_user, join, number};
 use ng_confine::{Calls, is};
@@ -32,23 +33,36 @@ pub(super) const WORD: &str = "shut";
 /// How this program ends if it could not become the other: that one has no such end.
 const NOT_STARTED: i32 = 125;
 
-const MAY: CapabilitySet = CapabilitySet::DAC_READ_SEARCH;
+/// For any user, to read whatever it sees.
+pub const READS: CapabilitySet = CapabilitySet::DAC_READ_SEARCH;
+/// For user 0, to give each file its owner, its mode with the setgid bit, its attributes and its times,
+/// and to write into a folder that is somebody's. As another user `restic` passes over what it could not
+/// set, and ends well.
+pub const WRITES: CapabilitySet =
+    CapabilitySet::CHOWN.union(CapabilitySet::FOWNER).union(CapabilitySet::FSETID).union(CapabilitySet::DAC_OVERRIDE).union(CapabilitySet::SETFCAP);
+
+/// What is done with a place in its root. The first is the program's.
+const RUNS: &str = "runs";
+const WRITTEN: &str = "written";
+const READ: &str = "read";
 
 /// How one is held. It has the node's network.
 pub struct Shut<'a> {
     /// Its cgroup's name. It is made new here: whoever starts it ended the one before.
     pub group: &'a str,
     pub user: u32,
+    /// The capabilities that it has. No others can come to it.
+    pub may: CapabilitySet,
     pub memory: u64,
     pub processes: u32,
     pub weight: NonZeroU32,
     pub files: u32,
     /// An empty folder, over which its root is made. Nobody else sees that.
     pub root: &'a Path,
-    /// The program, and the folder in which it may write, with their places in its root.
+    /// The program, the folders in which it may write, and one that it only reads, with their places in
+    /// its root.
     pub program: (&'a Path, &'static str),
-    pub writes: (&'a Path, &'static str),
-    /// A folder that it only reads.
+    pub writes: &'a [(&'a Path, &'static str)],
     pub reads: Option<(&'a Path, &'static str)>,
 }
 
@@ -62,9 +76,10 @@ impl Shut<'_> {
         // The last of those that share a disk.
         c.args(["-c", "2", "-n", "7", "unshare", "--mount", "--ipc", "--pid", "--fork", "--propagation", "private", "--"]);
         c.arg(std::env::current_exe()?).arg(super::WORD).arg(WORD);
-        c.arg(group::path(self.group)).args([made.to_string(), self.user.to_string(), self.files.to_string()]).arg(self.root);
-        for (from, to) in [Some(self.program), Some(self.writes), self.reads].into_iter().flatten() {
-            c.arg(from).arg(to);
+        c.arg(group::path(self.group)).args([made.to_string(), self.user.to_string(), self.files.to_string(), self.may.bits().to_string()]).arg(self.root);
+        let writes = self.writes.iter().map(|w| (*w, WRITTEN));
+        for ((from, to), how) in [(self.program, RUNS)].into_iter().chain(writes).chain(self.reads.map(|r| (r, READ))) {
+            c.arg(from).args([to, how]);
         }
         c.arg("--").args(args);
         c.env_clear().env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin").envs(env.iter().copied());
@@ -85,10 +100,11 @@ pub(super) fn enter(args: &[OsString]) -> Result<Infallible, String> {
 }
 
 fn become_it(args: &[OsString]) -> Result<Infallible, String> {
-    let usage = || "shut GROUP NUMBER USER FILES ROOT PROGRAM PLACE WRITES PLACE [READS PLACE] -- ARGUMENT...".to_owned();
+    let usage = || "shut GROUP NUMBER USER FILES CAPABILITIES ROOT PROGRAM PLACE runs [FOLDER PLACE written|read]... -- ARGUMENT...".to_owned();
     let (own, args) = args.split_at(args.iter().position(|a| a == "--").ok_or_else(usage)?);
-    let [group, made, user, open, root, places @ ..] = own else { return Err(usage()) };
+    let [group, made, user, open, may, root, places @ ..] = own else { return Err(usage()) };
     let (user, open) = (number(user)?, number(open)?);
+    let may = may.to_str().and_then(|n| CapabilitySet::from_bits(n.parse().ok()?)).filter(|may| [READS, WRITES].contains(may)).ok_or_else(usage)?;
     let not = |what: &'static str| move |e: Errno| format!("{what}: {e}");
     join(group, made)?;
     // The kernel ends it before anything of the node's or of an application's.
@@ -100,12 +116,14 @@ fn become_it(args: &[OsString]) -> Result<Infallible, String> {
 
     let program = places.get(1).ok_or_else(usage)?;
     make_root(Path::new(root), places, &files, user)?;
-    bound(open, MAY)?;
-    // Without this its last capability would go with the user.
+    bound(open, may)?;
+    // Without this its last capabilities would go with the user.
     set_keep_capabilities(true).map_err(not("keeping a capability"))?;
     become_user(user)?;
-    set_capabilities(None, CapabilitySets { effective: MAY, permitted: MAY, inheritable: MAY }).map_err(not("its one capability"))?;
-    configure_capability_in_ambient_set(MAY, true).map_err(not("handing it on"))?;
+    set_capabilities(None, CapabilitySets { effective: may, permitted: may, inheritable: may }).map_err(not("its capabilities"))?;
+    for one in may.iter() {
+        configure_capability_in_ambient_set(one, true).map_err(not("handing them on"))?;
+    }
     set_no_new_privs(true).map_err(not("giving up new privileges"))?;
     let unix = || [vec![is(0, libc::AF_UNIX)]];
     let calls = Calls::all_but(&[libc::SYS_open_by_handle_at, libc::SYS_io_uring_setup]);
@@ -130,8 +148,8 @@ fn make_root(root: &Path, places: &[OsString], files: &BTreeMap<String, String>,
         fs::write(&at, holds).and_then(|()| chown(&at, Some(user), Some(user))).map_err(words)?;
         chmod(&at, Mode::from_raw_mode(0o400)).map_err(not("one of its files"))?;
     }
-    let (pairs, _) = places.as_chunks::<2>();
-    for (n, [from, to]) in pairs.iter().enumerate() {
+    let (places, _) = places.as_chunks::<3>();
+    for [from, to, how] in places {
         let words = |e: std::io::Error| format!("{}: {e}", from.display());
         let at = below(to.to_str().ok_or("a place that is no text")?);
         if fs::metadata(from).map_err(words)?.is_dir() {
@@ -141,8 +159,11 @@ fn make_root(root: &Path, places: &[OsString], files: &BTreeMap<String, String>,
         }
         open_to_all(&at)?;
         mount_bind(from, &at).map_err(|e| words(e.into()))?;
-        // The first is the program, and it writes in the second alone.
-        let how = [bare | MountFlags::RDONLY, bare | MountFlags::NOEXEC, bare | MountFlags::NOEXEC | MountFlags::RDONLY][n.min(2)];
+        let how = match how.to_str() {
+            Some(RUNS) => bare | MountFlags::RDONLY,
+            Some(WRITTEN) => bare | MountFlags::NOEXEC,
+            _ => bare | MountFlags::NOEXEC | MountFlags::RDONLY,
+        };
         mount_remount(&at, MountFlags::BIND | how, "").map_err(|e| words(e.into()))?;
     }
     mount_remount(root, MountFlags::BIND | bare | MountFlags::NOEXEC | MountFlags::RDONLY, "").map_err(not("its root"))?;

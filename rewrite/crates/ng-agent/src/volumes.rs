@@ -6,6 +6,12 @@
 //! execution gets one, whichever instance it is of, and nothing is done to one. That an agent before
 //! this one gave a volume to an execution is in the execution's record.
 //!
+//! **A volume that is made from a backup is had by its restore** from before it is formatted until its
+//! mark is gone. Without that a look at the volumes would take it for one that an agent left, unmount
+//! it under `restic` and begin it anew, at worst between the last write and the last step, and an empty
+//! volume would be told as made. This thread never makes one: the thread of the backups does, through
+//! [`Volumes::fill`].
+//!
 //! **Silence asks nothing.** What no item names is unmounted once nobody has it, is told in the
 //! report, and stays as it is.
 
@@ -13,14 +19,14 @@ use crate::node::Node;
 use crate::wake::Waker;
 use ng_model::Id;
 use ng_nodeproto::bounded::Detail;
-use ng_nodeproto::v1::{ExecId, Fault, Instance, Reason, Space, User, Volume, VolumePhase, VolumeState, Want};
+use ng_nodeproto::v1::{ExecId, Fault, Instance, MadeFrom, Reason, Space, User, Volume, VolumePhase, VolumeState, Want};
 use ng_sandbox::{Aside, Found};
 use ng_volume::{FLUSHED_WITHIN, Group, Taken, There};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Between two looks at the group when all is as it is asked for.
@@ -31,6 +37,9 @@ const AGAIN_FIRST: Duration = Duration::from_secs(1);
 const AGAIN_LAST: Duration = Duration::from_secs(30);
 /// Between two looks whether the file system of a mounted volume has recorded an error.
 const ERRORS_EACH: Duration = Duration::from_secs(5);
+/// Between two tries of a restore: doubling from the first to the second.
+const TRY_FIRST: Duration = Duration::from_secs(5);
+const TRY_LAST: Duration = Duration::from_secs(300);
 /// How often what is not written yet is written before a freeze, until that is quick.
 const FLUSHES: usize = 5;
 
@@ -68,6 +77,29 @@ struct Ask {
     waker: Waker,
 }
 
+/// How far the restore of one volume is.
+#[derive(Clone, Debug)]
+struct Try {
+    done: u64,
+    of: u64,
+    /// What the last try came to, and when there is another. None: there was none that ended.
+    last: Option<(Fault, Instant)>,
+    pause: Duration,
+}
+
+impl Default for Try {
+    fn default() -> Try {
+        Try { done: 0, of: 0, last: None, pause: TRY_FIRST }
+    }
+}
+
+/// A volume that waits to be made from a backup.
+pub struct Waiting {
+    pub volume: Volume,
+    /// None: it was not tried yet, and goes before everything else.
+    pub at: Option<Instant>,
+}
+
 #[derive(Default)]
 struct State {
     /// What the set in force asks for. Empty also until there is one.
@@ -79,9 +111,13 @@ struct State {
     /// As the last look had it.
     phases: BTreeMap<Id, VolumePhase>,
     space: Option<Space>,
-    /// The run of backups that has snapshots here. Those of any other go. Changed only by who holds
-    /// `Volumes::work`.
-    run: Option<Id>,
+    /// The run of backups that has snapshots here, and of which volumes. Those of any other go. Changed
+    /// only by who holds `Volumes::work`.
+    run: Option<(Id, BTreeSet<Id>)>,
+    /// A workload waits to start on a volume that this run has a snapshot of.
+    in_the_way: bool,
+    /// Of each volume that is asked for from somewhere, once it was tried.
+    tries: BTreeMap<Id, Try>,
     /// A look is due now.
     due: bool,
     /// There was one.
@@ -96,6 +132,8 @@ pub struct Volumes {
     work: Mutex<()>,
     state: Mutex<State>,
     waker: Waker,
+    /// Wakes the thread that makes volumes from backups. Unset: this node cannot.
+    restores: OnceLock<Waker>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -144,29 +182,63 @@ fn same(a: &VolumePhase, b: &VolumePhase) -> bool {
     }
 }
 
-/// Does what is asked of one that nobody has. None: there is nothing to do.
-fn act(group: &Group, v: &Volume, there: Option<There>, lock: &File) -> Option<Result<(), Fault>> {
-    match (v.want, there) {
-        // Its data is to come from somewhere, and this release cannot bring it. An empty one in its
-        // place would be told as made, and the application would start on it.
-        (Want::Here, None | Some(There::Unfinished | There::Aside)) if v.from.is_some() => {
-            let why = "its data is to come from a backup or a copy, which this release cannot do; nothing was made";
-            Some(Err(Fault { reason: Reason::NotDelivered, detail: Some(Detail::new(why)) }))
+/// The path of the tenant whose volume it is.
+fn tenant(v: &Volume) -> &str {
+    v.name.rsplit_once('/').map_or("", |(tenant, _)| tenant)
+}
+
+/// Whether what a volume is made from is the same, its login too.
+fn is_same(a: &MadeFrom, b: &MadeFrom) -> bool {
+    match (a, b) {
+        (MadeFrom::Backup { repository: r, key: k, target: t, backup: b }, MadeFrom::Backup { repository, key, target, backup }) => {
+            let login = t.user == target.user && t.password.expose() == target.password.expose() && t.ca == target.ca;
+            b == backup && r.to_string() == repository.to_string() && k.expose() == key.expose() && t.address.as_str() == target.address.as_str() && login
         }
+        (MadeFrom::Copy { volume: a }, MadeFrom::Copy { volume: b }) => a == b,
+        (MadeFrom::Backup { .. } | MadeFrom::Copy { .. }, _) => false,
+    }
+}
+
+/// What the set says besides, of a volume that something is to be done to.
+#[derive(Clone, Copy)]
+struct Beside {
+    /// This node can make volumes from backups.
+    restores: bool,
+    /// Another volume of its tenant is not made yet from what it is to come from.
+    unfinished: bool,
+}
+
+/// Does what is asked of one that nobody has. None: there is nothing to do here.
+fn act(group: &Group, v: &Volume, there: Option<There>, beside: Beside, lock: &File) -> Option<Result<(), Fault>> {
+    match (v.want, there) {
+        // Its data comes from somewhere. An empty one in its place would be told as made, and the
+        // application would start on it.
+        (Want::Here, None | Some(There::Unfinished)) if v.from.is_some() => match v.from {
+            Some(MadeFrom::Backup { .. }) if beside.restores => None,
+            _ => {
+                let why = "its data is to come from where this node cannot bring it from; nothing was made";
+                Some(Err(Fault { reason: Reason::NotDelivered, detail: Some(Detail::new(why)) }))
+            }
+        },
         (Want::Here, None | Some(There::Unfinished)) => Some(group.make(v, lock)),
         (Want::Here, Some(There::Aside)) => Some(group.take_back(v.id, lock)),
-        (Want::Aside, Some(There::Unfinished | There::Made)) => Some(group.set_aside(v.id, lock)),
+        (Want::Aside, Some(There::Made)) => Some(group.set_aside(v.id, lock)),
+        // It holds nothing of anyone's.
+        (Want::Aside | Want::Gone, Some(There::Unfinished)) => Some(group.give_up(v.id, lock)),
+        // As long as a restore of the tenant is not whole, each copy that was set aside may be the only
+        // way back. The store asks for none of them then; this is so that a mistake there loses nothing.
+        (Want::Gone, Some(There::Aside)) if beside.unfinished => Some(Err(held(v.id, "a volume of its tenant is not restored yet"))),
         (Want::Gone, Some(There::Aside)) => Some(group.remove(v.id, lock)),
         // The store asks for `Gone` once it was told that the volume is set aside. Of one that is not,
         // the report says what it is, and nothing is removed.
-        (Want::Gone, None | Some(There::Unfinished | There::Made)) | (Want::Here, Some(There::Made)) | (Want::Aside, None | Some(There::Aside)) => None,
+        (Want::Gone, None | Some(There::Made)) | (Want::Here, Some(There::Made)) | (Want::Aside, None | Some(There::Aside)) => None,
         (Want::Here | Want::Aside | Want::Gone, Some(There::InPart)) => None,
     }
 }
 
 impl Volumes {
     pub fn new(node: Arc<Node>, group: Option<String>, holds: Holds) -> Result<Volumes, String> {
-        Ok(Volumes { node, group, work: Mutex::default(), state: Mutex::new(State { holds, due: true, ..State::default() }), waker: Waker::new()? })
+        Ok(Volumes { node, group, work: Mutex::default(), state: Mutex::new(State { holds, due: true, ..State::default() }), waker: Waker::new()?, restores: OnceLock::new() })
     }
 
     /// Starts the thread, on a node that keeps volumes.
@@ -202,7 +274,11 @@ impl Volumes {
     /// What a new set asks for, and the instances in it.
     pub fn set<'a>(&self, volumes: impl Iterator<Item = &'a Volume>, instances: &BTreeSet<Id>) {
         let mut s = lock(&self.state);
-        s.asked = volumes.map(|v| (v.id, v.clone())).collect();
+        let before = std::mem::replace(&mut s.asked, volumes.map(|v| (v.id, v.clone())).collect());
+        // One that comes from elsewhere now, or by another login, is tried at once.
+        let State { asked, tries, .. } = &mut *s;
+        let from = |of: &BTreeMap<Id, Volume>, id: &Id| of.get(id).and_then(|v| v.from.clone());
+        tries.retain(|id, _| from(asked, id).zip(from(&before, id)).is_some_and(|(a, b)| is_same(&a, &b)));
         s.asks.retain(|instance, _| instances.contains(instance));
         drop(s);
         self.look_again();
@@ -294,6 +370,94 @@ impl Volumes {
         }
     }
 
+    // ---- What makes a volume from a backup. ----
+
+    /// This node makes volumes from backups, by the thread that this wakes.
+    pub fn restored_by(&self, waker: Waker) {
+        let _ = self.restores.set(waker);
+    }
+
+    /// The volume that is next to be made from a backup, and when. Those that were not tried yet go
+    /// first, and of the others the one that has waited longest.
+    pub fn next_to_fill(&self) -> Option<Waiting> {
+        let s = lock(&self.state);
+        let waits = s.asked.values().filter(|v| matches!(s.phases.get(&v.id), Some(VolumePhase::Making { .. })) && v.from.is_some());
+        let at = |v: &Volume| s.tries.get(&v.id).and_then(|t| t.last.as_ref()).map(|(_, at)| *at);
+        waits.map(|v| (at(v), v)).min_by_key(|(at, v)| (*at, v.id)).map(|(at, v)| Waiting { volume: v.clone(), at })
+    }
+
+    /// Whether the set still asks for this volume, and from the same place. An error: it does not.
+    pub fn is_to_be_filled(&self, v: &Volume) -> Result<(), Fault> {
+        let s = lock(&self.state);
+        let now = s.asked.get(&v.id).filter(|now| now.want == Want::Here && !now.existing).and_then(|now| now.from.as_ref());
+        if now.zip(v.from.as_ref()).is_some_and(|(a, b)| is_same(a, b)) {
+            return Ok(());
+        }
+        Err(Fault { reason: Reason::Cut, detail: Some(Detail::new("it is not asked for any more, or from elsewhere")) })
+    }
+
+    /// Of the bytes that it is to hold, how many are there.
+    pub fn is_filled_to(&self, volume: Id, done: u64, of: u64) {
+        let mut s = lock(&self.state);
+        let t = s.tries.entry(volume).or_default();
+        (t.done, t.of) = (done, of);
+        let why = t.last.as_ref().map(|(why, _)| why.clone());
+        // It goes with the next report, and is no reason for one.
+        if let Some(phase @ VolumePhase::Making { .. }) = s.phases.get_mut(&volume) {
+            *phase = VolumePhase::Making { done, of, why };
+        }
+    }
+
+    /// Makes a volume with what `fill` writes into the empty folder that it is given, once. Meanwhile
+    /// nobody else has the volume. What goes wrong leaves its mark, and there is another try.
+    pub fn fill(&self, v: &Volume, fill: impl FnOnce(&Path) -> Result<(), Fault>) -> Result<(), Fault> {
+        let exec = ExecId(v.id);
+        let came = self.filled(exec, v, fill);
+        // Whatever `fill` had started has ended. If the mount does not go now, the next look sees to it.
+        let work = lock(&self.work);
+        let off = self.group().and_then(|group| group.unmount(v.id, &self.node.lock));
+        let mut s = lock(&self.state);
+        s.holds.remove(&exec);
+        let came = came.and(off);
+        match &came {
+            // The look that follows says what it is now. Until then it is not to be made once more.
+            Ok(()) => {
+                s.tries.remove(&v.id);
+                s.phases.insert(v.id, VolumePhase::NotReady);
+            }
+            Err(why) => {
+                let t = s.tries.entry(v.id).or_default();
+                (t.done, t.last) = (0, Some((why.clone(), Instant::now() + t.pause)));
+                t.pause = (t.pause * 2).min(TRY_LAST);
+            }
+        }
+        drop((s, work));
+        self.look_again();
+        came
+    }
+
+    fn filled(&self, exec: ExecId, v: &Volume, fill: impl FnOnce(&Path) -> Result<(), Fault>) -> Result<(), Fault> {
+        let data = {
+            let _work = lock(&self.work);
+            let group = self.group()?;
+            self.is_to_be_filled(v)?;
+            {
+                let mut s = lock(&self.state);
+                if s.holds.values().any(|h| h.has(v.id)) {
+                    return Err(held(v.id, "an execution has it"));
+                }
+                s.holds.insert(exec, Hold { instance: v.id, volumes: Which::These(BTreeSet::from([v.id])), left: false });
+            }
+            group.begin(v, &self.node.lock)?
+        };
+        // An agent before this one may have ended just after the last step.
+        let Some(data) = data else { return Ok(()) };
+        fill(&data)?;
+        let _work = lock(&self.work);
+        self.is_to_be_filled(v)?;
+        self.group()?.finish(v.id, &self.node.lock)
+    }
+
     // ---- What a run of backups asks. ----
 
     /// Every volume that is here and not set aside, once there was a look.
@@ -317,7 +481,7 @@ impl Volumes {
             let _work = lock(&self.work);
             let group = self.group()?;
             if group.flush(volumes)? < FLUSHED_WITHIN {
-                lock(&self.state).run = Some(run);
+                lock(&self.state).run = Some((run, volumes.iter().copied().collect()));
                 return group.take_snapshots(run, volumes, &self.window()?, &self.node.lock);
             }
         }
@@ -338,13 +502,26 @@ impl Volumes {
 
     pub fn drop_snapshot(&self, volume: Id) -> Result<(), Fault> {
         let _work = lock(&self.work);
-        self.group()?.drop_snapshot(volume, &self.window()?, &self.node.lock)
+        self.group()?.drop_snapshot(volume, &self.window()?, &self.node.lock)?;
+        if let Some((_, volumes)) = &mut lock(&self.state).run {
+            volumes.remove(&volume);
+        }
+        Ok(())
+    }
+
+    /// Whether a workload waits to start until the run has ended. A volume that has a snapshot cannot be
+    /// mounted (see `ng_volume`), and an application does not wait for a backup.
+    pub fn is_in_the_way(&self) -> bool {
+        lock(&self.state).in_the_way
     }
 
     /// The run is over: what is left of its snapshots goes now, or with the next looks.
     pub fn is_backed_up(&self) {
         let work = lock(&self.work);
-        lock(&self.state).run = None;
+        {
+            let mut s = lock(&self.state);
+            (s.run, s.in_the_way) = (None, false);
+        }
         if let Err(e) = self.group().and_then(|group| self.sweep(&group)) {
             eprintln!("ng-agent: the snapshots of a run of backups: {e:?}");
         }
@@ -358,7 +535,7 @@ impl Volumes {
 
     /// Removes the snapshots of every run but the one that goes on.
     fn sweep(&self, group: &Group) -> Result<(), Fault> {
-        let run = lock(&self.state).run;
+        let run = lock(&self.state).run.as_ref().map(|(run, _)| *run);
         group.sweep(run, &self.window()?, &self.node.lock)
     }
 
@@ -433,6 +610,8 @@ impl Volumes {
             (s.asked.clone(), s.holds.clone(), std::mem::take(&mut s.asks))
         };
         let is_free = |id: Id| holds.values().all(|h| !h.has(id));
+        let restores = self.restores.get();
+        let unfinished: BTreeSet<&str> = asked.values().filter(|v| v.want == Want::Here && v.from.is_some()).map(tenant).collect();
 
         let mut faults: BTreeMap<Id, Fault> = BTreeMap::new();
         // Of one that an agent before this one mounted, and died.
@@ -454,7 +633,8 @@ impl Volumes {
                 if faults.contains_key(&v.id) {
                     continue;
                 }
-                if let Some(done) = act(&group, v, now.volumes.get(&v.id).copied(), &self.node.lock) {
+                let beside = Beside { restores: restores.is_some(), unfinished: unfinished.contains(tenant(v)) };
+                if let Some(done) = act(&group, v, now.volumes.get(&v.id).copied(), beside, &self.node.lock) {
                     acted = true;
                     faults.extend(done.err().map(|e| (v.id, e)));
                 }
@@ -474,6 +654,7 @@ impl Volumes {
                 return Some(VolumePhase::Failed(fault.clone()));
             }
             let want = asked.get(&id).map(|v| v.want);
+            let comes = asked.get(&id).is_some_and(|v| v.from.is_some());
             let now = match &seen {
                 Err(fault) => return Some(VolumePhase::Failed(fault.clone())),
                 Ok(None) => return Some(VolumePhase::NotReady),
@@ -486,6 +667,7 @@ impl Volumes {
                 }
                 (Some(There::Made), _) => Some(VolumePhase::Made),
                 (Some(There::Aside), _) => Some(VolumePhase::Aside),
+                (None | Some(There::Unfinished), Some(Want::Here)) if comes => Some(self.making(id)),
                 (Some(There::Unfinished | There::InPart), _) | (None, Some(Want::Here)) => Some(VolumePhase::NotReady),
                 (None, Some(Want::Aside | Want::Gone)) => Some(VolumePhase::Gone),
                 (None, None) => None,
@@ -495,6 +677,7 @@ impl Volumes {
         let named = asked.keys().copied().chain(here.into_iter().flat_map(|s| s.volumes.keys().copied()));
         let phases: BTreeMap<Id, VolumePhase> = named.filter_map(|id| Some((id, stands(id)?))).collect();
 
+        let snapped = lock(&self.state).run.as_ref().map(|(_, volumes)| volumes.clone()).unwrap_or_default();
         let judge = |instance: Id, ask: &Ask| -> Option<Result<(), Fault>> {
             let mut all_here = true;
             for id in &ask.volumes {
@@ -504,6 +687,10 @@ impl Volumes {
                 let may = asked.get(id).is_none_or(|v| v.want == Want::Here && v.existing) && holds.values().all(|h| h.left || h.instance == instance || !h.has(*id));
                 match phases.get(id).cloned().or_else(|| stands(*id)) {
                     Some(VolumePhase::Failed(fault)) => return Some(Err(fault)),
+                    Some(VolumePhase::Made | VolumePhase::Mounted) if may && snapped.contains(id) => {
+                        lock(&self.state).in_the_way = true;
+                        all_here = false;
+                    }
                     Some(VolumePhase::Made | VolumePhase::Mounted) if may => {}
                     Some(VolumePhase::Made | VolumePhase::Mounted | VolumePhase::NotReady | VolumePhase::Making { .. } | VolumePhase::Aside | VolumePhase::Gone) => all_here = false,
                     None => return Some(Err(Fault { reason: Reason::VolumeMissing { volume: *id }, detail: Some(Detail::new("the node is not asked for it, and it is not here")) })),
@@ -524,10 +711,17 @@ impl Volumes {
             }
         }
 
-        let is_well = |v: &Volume| !matches!(phases.get(&v.id), None | Some(VolumePhase::NotReady | VolumePhase::Making { .. } | VolumePhase::Failed(_)));
+        // Of one that is being made its restore says when there is something to look at.
+        let is_well = |v: &Volume| !matches!(phases.get(&v.id), None | Some(VolumePhase::NotReady | VolumePhase::Failed(_)));
         let settled = swept && here.is_some() && waiting.is_empty() && asked.values().all(is_well);
         self.say(phases, here.map(|s| s.space.clone()), waiting);
+        restores.into_iter().for_each(Waker::wake);
         settled
+    }
+
+    fn making(&self, id: Id) -> VolumePhase {
+        let Try { done, of, last, .. } = lock(&self.state).tries.get(&id).cloned().unwrap_or_default();
+        VolumePhase::Making { done, of, why: last.map(|(why, _)| why) }
     }
 
     /// What the next report says.
@@ -563,26 +757,57 @@ mod tests {
     use ng_nodeproto::v1::{MadeFrom, VolumeClass};
     use std::net::Ipv6Addr;
 
-    /// An empty volume in the place of one that is to be restored would be taken for the data. What
-    /// asks LVM fails here for another reason: there is no such group.
-    #[test]
-    fn nothing_is_made_of_a_volume_that_is_to_come_from_somewhere() {
-        let group = Group { name: "ng-no-such-group".into(), cluster: Prefix::new(Ipv6Addr::new(0xfd00, 1, 2, 0, 0, 0, 0, 0), 48).expect("a prefix"), mounts: "/nonexistent".into() };
-        let lock = File::open("/dev/null").expect("a file");
-        let backup = MadeFrom::Backup {
+    fn volume(want: Want, from: Option<MadeFrom>) -> Volume {
+        Volume { id: Id([5; 16]), name: "root/shop/db".into(), class: VolumeClass::Pinned, bytes: 1 << 30, existing: false, want, from }
+    }
+
+    fn backup(password: &str) -> MadeFrom {
+        MadeFrom::Backup {
             repository: format!("{}-{}", "0a".repeat(16), "0b".repeat(16)).parse().expect("a name"),
             key: ng_nodeproto::v1::RepositoryKey::new(vec![7; 32]).expect("a key"),
-            target: ng_nodeproto::v1::Target { address: "https://backups.example.com/".parse().expect("a URL"), user: "u".into(), password: ng_nodeproto::bounded::Secret::new(vec![1]).expect("a password"), ca: None },
+            target: ng_nodeproto::v1::Target { address: "https://backups.example.com/".parse().expect("a URL"), user: "u".into(), password: ng_nodeproto::bounded::Secret::new(password.into()).expect("a password"), ca: None },
             backup: Hash([3; 32]),
-        };
-        let volume = |from| Volume { id: Id([5; 16]), name: "root/shop/db".into(), class: VolumeClass::Pinned, bytes: 1 << 30, existing: false, want: Want::Here, from };
-        for from in [backup, MadeFrom::Copy { volume: Id([6; 16]) }] {
-            for there in [None, Some(There::Unfinished), Some(There::Aside)] {
-                let done = act(&group, &volume(Some(from.clone())), there, &lock);
-                assert!(matches!(done, Some(Err(Fault { reason: Reason::NotDelivered, .. }))), "{there:?}: {done:?}");
+        }
+    }
+
+    /// What asks LVM fails here: there is no such group.
+    fn done(v: &Volume, there: Option<There>, beside: Beside) -> Option<Result<(), Fault>> {
+        let group = Group { name: "ng-no-such-group".into(), cluster: Prefix::new(Ipv6Addr::new(0xfd00, 1, 2, 0, 0, 0, 0, 0), 48).expect("a prefix"), mounts: "/nonexistent".into() };
+        act(&group, v, there, beside, &File::open("/dev/null").expect("a file"))
+    }
+
+    /// An empty volume in the place of one that is to be restored would be taken for the data. It is left
+    /// to the restore, and where there is none, that is said.
+    #[test]
+    fn nothing_is_made_of_a_volume_that_is_to_come_from_somewhere() {
+        for restores in [true, false] {
+            let beside = Beside { restores, unfinished: true };
+            for from in [backup("p"), MadeFrom::Copy { volume: Id([6; 16]) }] {
+                let is_left = restores && matches!(from, MadeFrom::Backup { .. });
+                for there in [None, Some(There::Unfinished)] {
+                    let done = done(&volume(Want::Here, Some(from.clone())), there, beside);
+                    let refused = matches!(done, Some(Err(Fault { reason: Reason::NotDelivered, .. })));
+                    assert!(if is_left { done.is_none() } else { refused }, "{there:?}: {done:?}");
+                }
             }
         }
-        let plain = act(&group, &volume(None), None, &lock);
+        let plain = done(&volume(Want::Here, None), None, Beside { restores: true, unfinished: false });
         assert!(matches!(&plain, Some(Err(f)) if f.reason != Reason::NotDelivered), "{plain:?}");
+    }
+
+    /// The copies are the present data, until the restore that set them aside is whole.
+    #[test]
+    fn no_copy_goes_while_its_tenant_has_a_volume_that_is_not_restored() {
+        let copy = |unfinished| done(&volume(Want::Gone, None), Some(There::Aside), Beside { restores: true, unfinished });
+        assert!(matches!(copy(true), Some(Err(Fault { reason: Reason::VolumeHeld { .. }, .. }))));
+        assert!(matches!(copy(false), Some(Err(f)) if !matches!(f.reason, Reason::VolumeHeld { .. })), "it goes to LVM");
+    }
+
+    /// A login that was mended ends the pause.
+    #[test]
+    fn a_new_login_is_another_place_to_come_from() {
+        assert!(is_same(&backup("p"), &backup("p")));
+        assert!(!is_same(&backup("p"), &backup("q")));
+        assert!(!is_same(&backup("p"), &MadeFrom::Copy { volume: Id([6; 16]) }));
     }
 }

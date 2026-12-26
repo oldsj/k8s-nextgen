@@ -34,6 +34,7 @@ pub const CHECKS: &[&str] = &[
     "digest-and-times",
     "finalize-moves-up-once",
     "changes-in-parts",
+    "one-name-ends-and-begins-in-one-entry",
 ];
 
 /// Runs every check against the store and returns each one's result, in `CHECKS` order.
@@ -54,6 +55,7 @@ pub async fn run_all<S: Store>(s: &S) -> Vec<(&'static str, Result<(), String>)>
         (CHECKS[12], digest_and_times(s).await),
         (CHECKS[13], finalize_moves_up_once(s).await),
         (CHECKS[14], changes_in_parts(s).await),
+        (CHECKS[15], one_name_ends_and_begins(s).await),
     ]
 }
 
@@ -402,6 +404,35 @@ async fn tombstone_of_depended_held<S: Store>(s: &S) -> Result<(), String> {
     p.refs = vec![RefSet { from: x, field: F1, refs: Vec::new() }];
     let freed = commit(s, p).await?;
     ensure(freed.verdict == Verdict::Applied, || format!("with the reference cleared, verdict {:?}", freed.verdict))
+}
+
+/// An object that ends and another of its name that begins, in one entry: whole, in the rows' order,
+/// and only if nothing refers to the first at the end.
+async fn one_name_ends_and_begins<S: Store>(s: &S) -> Result<(), String> {
+    let c = Ctx::new();
+    let (from, old, new) = (fresh(), fresh(), fresh());
+    commit_rows(s, &c, vec![c.insert(old, "n")], Verdict::Applied).await?;
+    let mut p = c.proposal(base(s).await?, vec![c.insert(from, "from")]);
+    p.refs = vec![RefSet { from, field: F1, refs: vec![c.dependency("n", Some(old))] }];
+    let made = commit(s, p).await?;
+    ensure(made.verdict == Verdict::Applied, || format!("verdict {:?}", made.verdict))?;
+    let (ends, begins) = (c.op(Op::Tombstone, old, "n", 2, &[]), c.insert(new, "n"));
+    commit_rows(s, &c, vec![begins.clone(), ends.clone()], Verdict::FailedName).await?;
+    commit_rows(s, &c, vec![ends.clone(), begins.clone()], Verdict::FailedHeld).await?;
+    ensure(rd(latest(s).await?.find(c.tenant, c.kind, "n"))?.is_some_and(|r| r.id == old), || "a replace that failed changed whose the name is".into())?;
+    // The referrer is written again beside it, with nothing else of it changed.
+    let mut p = c.proposal(base(s).await?, vec![ends, begins, c.op(Op::Update, from, "from", 2, &[])]);
+    p.refs = vec![RefSet { from, field: F1, refs: vec![c.dependency("n", Some(new))] }];
+    let done = commit(s, p).await?;
+    ensure(done.verdict == Verdict::Applied, || format!("with the reference moved, verdict {:?}", done.verdict))?;
+    let r = latest(s).await?;
+    ensure(rd(r.find(c.tenant, c.kind, "n"))?.is_some_and(|r| r.id == new), || "the name is not the new object's".into())?;
+    ensure(rd(r.refs_from(from))?.iter().all(|f| f.r.target == Some(new)), || "the reference is not to the new object".into())?;
+    let mut kept = Vec::new();
+    for h in rd(r.history(old, ALL))?.items {
+        kept.push(h.state);
+    }
+    ensure(kept.first().is_some_and(|s| *s != State::Live) && kept.len() == 2, || format!("the history of the first is {kept:?}"))
 }
 
 async fn entries_counts_and_changes<S: Store>(s: &S) -> Result<(), String> {

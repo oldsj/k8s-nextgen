@@ -20,7 +20,7 @@ sudo apt-get install --yes nftables lvm2 e2fsprogs curl openssl
 
 ## What this is not
 
-- **No backup is made, and none can be restored.** Whatever is lost with this machine's disk is lost for good: the applications' data, the cluster's keys and its root, and your own files in this folder. A cluster that is made again has a new root, which each device must trust anew. Put nothing on it yet that you want to keep.
+- **Nothing is backed up.** Applications' volumes are backed up only to a server on another machine, which you run yourself and declare, and this page declares none. The cluster itself, with its keys, cannot be brought back from a backup in this release at all. Whatever is lost with this machine's disk is lost for good: the applications' data, the cluster's keys and its root, and your own files in this folder. A cluster that is made again has a new root, which each device must trust anew. Put nothing on it yet that you want to keep.
 - The secrets are sealed with a root key that lies on the same disk. Whoever has the disk has both.
 - One machine runs all the work. When it is down, everything is.
 - **It does not raise itself.** A fix, one of the sandbox too, comes with a newer bundle, and somebody has to give the command (part 8).

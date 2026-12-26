@@ -2,7 +2,7 @@
 
 A to-do list, Vikunja, with its own Postgres: put up, used, changed, broken, mended and upgraded.
 
-**No backup is made, and none can be restored.** The database is on this machine's disk and nowhere else. Try things out here, and keep nothing on it that you would miss.
+**This page sets up no backup.** A volume is backed up to a server that you run on another machine and declare as the cluster's backup target, and this page declares none. So the database is on this machine's disk and nowhere else, and there is nothing to restore it from. Try things out here, and keep nothing on it that you would miss.
 
 You need the cluster of [the first page](getting-started.md), steps 1 to 3, made with `--volumes`. Go on in the same folder, which has `nextgen/`, `root.pem` and `page.curl`. Each command is typed as it stands. After it stand the lines to look for.
 
@@ -250,4 +250,4 @@ sudo nextgen delete volume tasks-files
 sudo nextgen delete volume tasks-db
 ```
 
-The data of a deleted volume stays on this machine's disk for 7 days, set aside, and **no command of this release brings it back**: a new volume of the same name starts empty. No command copies a volume or runs a program inside a workload either, so what you want to keep you take out through the application itself before you delete it, or not at all in this release. It goes sooner while the room for volumes has under a tenth free, and then perhaps at once. Once the workloads are deleted, `sudo nextgen delete volume tasks-db --plan` says whether that is so now, and deletes nothing. To take away everything, data too, see the end of [the first page](getting-started.md#8-go-on-or-take-it-all-away).
+The data of a deleted volume stays on this machine's disk for 7 days, set aside, and **no command of this release brings it back**: `nextgen volume restore` works from a backup, and a new volume of the same name starts empty. No command copies a volume or runs a program inside a workload either, so what you want to keep you take out through the application itself before you delete it, or not at all in this release. It goes sooner while the room for volumes has under a tenth free, and then perhaps at once. Once the workloads are deleted, `sudo nextgen delete volume tasks-db --plan` says whether that is so now, and deletes nothing. To take away everything, data too, see the end of [the first page](getting-started.md#8-go-on-or-take-it-all-away).

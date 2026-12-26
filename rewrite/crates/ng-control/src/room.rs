@@ -172,10 +172,12 @@ impl Room {
         self.nodes.contains_key(&node)
     }
 
-    /// The row of the volume that goes first of those set aside on a node.
-    pub fn first_aside(&self, node: Id) -> Option<Id> {
-        let aside = self.taken.iter().filter(|(_, t)| t.node == node).filter_map(|(id, t)| Some((t.aside?, *id)));
-        aside.min().map(|(_, id)| id)
+    /// What is set aside on a node, in the order in which it goes before its time: each one's row, its
+    /// volume, and when that time is.
+    pub fn aside(&self, node: Id) -> Vec<(Id, Id, i64)> {
+        let mut aside: Vec<_> = self.taken.iter().filter(|(_, t)| t.node == node).filter_map(|(id, t)| Some((t.aside?, *id, t.volume?.0))).collect();
+        aside.sort_unstable();
+        aside.into_iter().map(|((_, due), row, volume)| (row, volume, due)).collect()
     }
 
     fn sum(&mut self, of: &Taken, sign: i64) {

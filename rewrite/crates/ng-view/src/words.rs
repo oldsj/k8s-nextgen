@@ -226,6 +226,21 @@ fn backup_why(is: &str) -> String {
     .to_owned()
 }
 
+/// How far the restore of a volume is, and what the last try came to: in a word, and as its node said.
+pub(crate) fn making(done: u64, of: u64, why: Option<(&str, Option<String>)>) -> String {
+    let is = if of == 0 { "it is being made from its backup".to_owned() } else { format!("it is being made from its backup: {} of {} are there", size(done), size(of)) };
+    let Some((why, said)) = why else { return is };
+    let why = match why {
+        "history-gone" => "its backup is not at the target, or this cluster's key does not open it there".to_owned(),
+        "check-failed" => "what the target has of its backup is not whole, or does not read back as it was sent".to_owned(),
+        "no-room" => "its node's volume group has no room for it".to_owned(),
+        "cut" => "it was cut off on its node".to_owned(),
+        why => backup_why(why),
+    };
+    let said = said.map(|said| format!(" ({said})")).unwrap_or_default();
+    format!("it is to be made from its backup, and is tried again and again; the last try failed: {why}{said}")
+}
+
 /// Why no run takes a volume now, by the word that a record has or an ask is refused with.
 pub(crate) fn no_backup(is: &str) -> String {
     match is {

@@ -1,0 +1,28 @@
+{
+  "case": "volume-replaced-by-who-may-write",
+  "invariant": "Who may not write a volume is refused its replacement, and what a restore of it would do: A0101 for who may read it, and for who may not read it a plan is what it is for a tenant that is not there.",
+  "tags": ["tenants", "adr"],
+  "follows": "ADR 0006 and ADR 0022: who restores a volume may write it, and nobody is told more of another tenant than of one that is not there",
+  "known_failure": "the first build has no such change, and takes a restore in another form",
+  "tenants": ["a", "b"],
+  "setup": [
+    {"token": {"name": "reader", "tenant": "{t:a}", "role": "reader"}},
+    {"token": {"name": "other", "tenant": "{t:b}", "role": "admin"}},
+    {"method": "POST", "path": "/v1/apply", "save": "made", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "64Mi"}}]}}},
+    {"method": "POST", "path": "/v1/volume/restore", "as": "reader", "outcome": "refused", "status": 403, "codes": ["A0101"], "body": {"tenant": "{t:a}", "volume": "data"}},
+    {"method": "POST", "path": "/v1/volume/restore", "as": "other", "save": "theirs", "outcome": "refused", "status": 404, "codes": ["H0101"], "body": {"tenant": "{t:a}", "volume": "data"}},
+    {"method": "POST", "path": "/v1/volume/restore", "as": "other", "save": "nothing", "outcome": "refused", "status": 404, "codes": ["H0101"], "body": {"tenant": "{t:a}", "volume": "no-such"}},
+    {"method": "POST", "path": "/v1/apply", "as": "other", "outcome": "refused", "status": 403, "codes": ["A0101"], "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "replace", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "64Mi"}, "made_from": {"id": "$made.objects.0.id", "rev": "$made.objects.0.rev"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "as": "reader", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "replace", "kind": "volume", "name": "data", "fields": {"class": "pinned", "size": "64Mi"}, "made_from": {"id": "$made.objects.0.id", "rev": "$made.objects.0.rev"}}]}}},
+  "expect": {
+    "outcome": "refused",
+    "status": 403,
+    "codes": ["A0101"],
+    "objects": [{"tenant": "{t:a}", "kind": "volume", "name": "data", "id": "$made.objects.0.id"}],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}],
+    "figures": [{"figure": "theirs", "equals": "$nothing"}]
+  }
+}

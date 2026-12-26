@@ -83,6 +83,8 @@ pub mod path {
     pub const BACKUP_NOW: &str = "/v1/backup/now";
     /// `?tenant`, and `volume`: to `Backups`.
     pub const BACKUPS: &str = "/v1/backup/list";
+    /// `RestoreAsk` to `Restore`. It writes nothing. For who may write in the tenant.
+    pub const RESTORE: &str = "/v1/volume/restore";
 
     // Each of these is declared, not built (P0525).
 
@@ -141,6 +143,14 @@ pub enum Change {
         fields: Map<String, Json>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         made_from: Option<MadeFrom>,
+    },
+    /// Ends the object that was read, and makes another of its kind and name with these fields and an
+    /// identity of its own, in one entry. A volume alone is replaced.
+    Replace {
+        kind: String,
+        name: String,
+        fields: Map<String, Json>,
+        made_from: MadeFrom,
     },
     Delete {
         kind: String,
@@ -859,6 +869,79 @@ pub struct Backups {
     pub runs: Vec<BackupRun>,
     /// How many older ones there are beside these.
     pub older: u64,
+}
+
+/// Asks how the volumes of an application come back as they were at one time. The changeset that does it
+/// is made of the answer, by whoever asks.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RestoreAsk {
+    pub tenant: String,
+    pub volume: String,
+    /// The newest run of backups at or before this, such as `2026-12-26T08:00:00Z`. None: the newest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    /// This run, by its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    /// These volumes and no others. Empty: all of the application that `volume` is of.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub only: Vec<String>,
+    /// How the restore stands that was applied, and no other is worked out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub applied: bool,
+}
+
+/// What a restore would do, or how one stands.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Restore {
+    pub index: Index,
+    /// It was applied, and is not over: a volume is being made, or a workload that it holds is not let go
+    /// yet. Else it is what would be applied, or there is none.
+    pub applied: bool,
+    /// The run that every volume comes from. None: they come from several, and so not from one instant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    pub volumes: Vec<Restored>,
+    /// Every workload that mounts one of them.
+    pub workloads: Vec<StoppedBy>,
+    /// What there is to know of it, a line each.
+    pub words: Vec<String>,
+}
+
+/// A volume of a restore.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Restored {
+    pub name: String,
+    /// The volume that is replaced; of a restore that was applied, the one in its place.
+    pub id: Id,
+    pub rev: Rev,
+    /// The run whose backup it is made from, and the instant of that.
+    pub run: String,
+    pub instant: i64,
+    /// The store has it as made.
+    pub made: bool,
+    pub words: String,
+}
+
+/// A workload that a restore stops until it is over.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StoppedBy {
+    pub name: String,
+    pub id: Id,
+    pub rev: Rev,
+    pub held: HeldBy,
+}
+
+/// Who holds a workload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeldBy {
+    Nobody,
+    /// A restore set the hold, and lifts it once its volumes are made.
+    Restore,
+    /// Somebody else did, and it stays.
+    Other,
 }
 
 /// What there is of a volume's backups.

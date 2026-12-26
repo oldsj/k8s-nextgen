@@ -3,7 +3,9 @@
 
 use crate::args::Args;
 use crate::fail::Fail;
-use crate::{Out, backup, cluster, machine, raise, read, secret, view, volume, write};
+use crate::{
+    Out, backup, cluster, machine, raise, read, restore, secret, view, volume, write,
+};
 use ng_apitypes::path;
 use std::fmt::Write;
 
@@ -380,6 +382,39 @@ pub const COMMANDS: &[Command] = &[
         run: volume::replace,
     },
     Command {
+        name: "volume restore",
+        words: "VOLUME",
+        flags: &[
+            TENANT,
+            flag(
+                "--at",
+                "TIME",
+                "as the volumes were then, such as 2026-12-26T08:00:00Z; else the newest backups",
+            ),
+            flag("--run", "R", "from this run of backups"),
+            flag(
+                "--only",
+                "V,...",
+                "these volumes alone; else all of the application",
+            ),
+            PLAN,
+            flag("--yes", "", "do not ask"),
+            flag(
+                "--no-wait",
+                "",
+                "end once it is written; the same command again waits, and lets the workloads go",
+            ),
+            flag(
+                "--timeout",
+                "TIME",
+                "how long to wait at most; else until every volume is made",
+            ),
+        ],
+        route: path::RESTORE,
+        help: "brings the volumes of an application back from their backups, all as of one time",
+        run: restore::restore,
+    },
+    Command {
         name: "backup now",
         words: "VOLUME",
         flags: &[
@@ -750,6 +785,8 @@ mod tests {
         assert!(verbs.contains(&"history"), "{verbs:?}");
         wrong.extend(verbs.into_iter().filter_map(unknown));
         let own = [
+            "ng-admission/src/restores.rs",
+            "ng-view/src/restores.rs",
             "ng-view/src/sight.rs",
             "ng-view/src/words.rs",
             "ng-cli/src/api.rs",
@@ -758,6 +795,7 @@ mod tests {
             "ng-cli/src/machine.rs",
             "ng-cli/src/raise.rs",
             "ng-cli/src/read.rs",
+            "ng-cli/src/restore.rs",
             "ng-cli/src/secret.rs",
             "ng-cli/src/view.rs",
             "ng-cli/src/volume.rs",

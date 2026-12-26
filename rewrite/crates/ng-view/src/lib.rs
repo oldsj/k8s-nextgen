@@ -10,6 +10,7 @@
 mod backups;
 mod few;
 mod output;
+mod restores;
 mod sight;
 mod suppose;
 mod words;

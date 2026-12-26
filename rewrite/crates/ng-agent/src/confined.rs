@@ -10,7 +10,7 @@
 
 mod shut;
 
-pub use shut::{Shut, files};
+pub use shut::{READS, Shut, WRITES, files};
 
 use crate::wake::Waker;
 use ng_nodeproto::frame::{Decoder, Frame, MAX_FRAME, encode};

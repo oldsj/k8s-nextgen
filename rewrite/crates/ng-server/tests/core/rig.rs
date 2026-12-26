@@ -35,10 +35,10 @@ pub fn named<'a>(list: &'a mut Json, name: &str) -> &'a mut Json {
 
 /// The seed of a release before this one: without the kind `node_facts`, the field
 /// `memory_overcommit` of a node, a workload's `root_size`, `scratch` and `ports[].ipv4` with their
-/// copies in a placement, a placement's `limit` and `charge`, the fact `sandbox` of two diagnoses,
-/// the diagnosis R0120 and the controller `records`, with another default for a workload's memory,
-/// another budget for `instances` and one kind less that `sessions` writes. No release shipped it: it
-/// stands for the first that will.
+/// copies in a placement, a placement's `limit` and `charge`, a volume's `from_backup` and
+/// `from_node`, the fact `sandbox` of two diagnoses and `restore` of one, the diagnosis R0120 and the
+/// controller `records`, with another default for a workload's memory, another budget for `instances`
+/// and one kind less that `sessions` writes. No release shipped it: it stands for the first that will.
 pub fn seed_before() -> Json {
     let mut j = seed_file();
     j["cluster_version"] = json!(0);
@@ -48,14 +48,15 @@ pub fn seed_before() -> Json {
     named(&mut workload["fields"], "memory")["default"] = json!("64Mi");
     workload["diagnoses"].as_array_mut().expect("diagnoses").retain(|d| d["code"] != "R0120");
     for d in workload["diagnoses"].as_array_mut().expect("diagnoses") {
-        d["facts"].as_array_mut().expect("facts").retain(|f| f["name"] != "sandbox");
+        d["facts"].as_array_mut().expect("facts").retain(|f| f["name"] != "sandbox" && f["name"] != "restore");
     }
-    let new = |name: &Json| ["root_size", "scratch", "limit", "charge"].iter().any(|n| name == n);
+    let new = |name: &Json| ["root_size", "scratch", "limit", "charge", "from_backup", "from_node"].iter().any(|n| name == n);
     for kind in ["workload", "placement"] {
         let fields = &mut named(&mut j["kinds"], kind)["fields"];
         fields.as_array_mut().expect("fields").retain(|f| !new(&f["name"]));
         named(fields, "ports")["type"]["elem"]["fields"].as_array_mut().expect("fields").retain(|f| f["name"] != "ipv4");
     }
+    named(&mut j["kinds"], "volume")["fields"].as_array_mut().expect("fields").retain(|f| !new(&f["name"]));
     let copies = named(&mut j["kinds"], "placement")["copies"].as_array_mut().expect("copies");
     copies.retain(|c| *c != "workload.root_size" && *c != "workload.scratch");
     named(&mut j["controllers"], "diagnoses")["diagnoses"].as_array_mut().expect("diagnoses").retain(|d| d != "R0120");

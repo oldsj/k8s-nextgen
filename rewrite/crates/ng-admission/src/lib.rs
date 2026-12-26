@@ -33,6 +33,7 @@ mod nodes;
 mod quota;
 mod registry;
 mod release;
+mod restores;
 mod secrets;
 mod shapes;
 mod signin;

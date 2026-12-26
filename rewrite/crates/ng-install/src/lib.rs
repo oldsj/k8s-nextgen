@@ -237,8 +237,8 @@ fn agent_settings(volumes: bool) -> String {
     format!("# Written by `nextgen install`. nextgen-agent and nextgen-drain start with this.\nNEXTGEN_VOLUMES={group}\n")
 }
 
-/// The pin of the authority that comes of the root key.
-fn pin() -> Result<String, String> {
+/// The pin of the authority that comes of this machine's root key.
+pub fn pin() -> Result<String, String> {
     let text = std::fs::read_to_string(files::ROOT_KEY).map_err(files::named(Path::new(files::ROOT_KEY)))?;
     let authority = RootKey::parse(&text).and_then(|key| Authority::new(&key));
     authority.map(|a| a.pin().to_string()).map_err(|e| format!("{}: {e}", files::ROOT_KEY))

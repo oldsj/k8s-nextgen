@@ -7,7 +7,7 @@ use super::calls::instances;
 use super::domains::{Domains, chain};
 use super::instances::port;
 use super::{Area, Made, On};
-use ng_control::{LeftOut, Members, Named, SIGN_IN_KEY, Seen, time_ms};
+use ng_control::{LeftOut, Members, Named, SIGN_IN_KEY, Seen, time_ms, vouches};
 use ng_crypto::hmac_sha384;
 use ng_model::Id;
 use ng_nodeproto::bounded::{Bytes, Secret};
@@ -226,7 +226,8 @@ fn route(on: &On<'_, '_>, gateway: &Seen, r: &Seen, domains: &Domains, members: 
 
 /// Everyone who is signed in, for a gateway that signs people in. The code and the sign-in go with
 /// the times at which they end, so nothing has to come to take them back. A code that is over is not
-/// sent, and neither is one whom a provider vouched for that is declared no longer.
+/// sent, and neither is one whom a provider vouched for that is declared no longer, also when another
+/// has its issuer.
 fn signed_in(on: &On<'_, '_>, provider: Option<&Seen>, made: &mut Made) -> Result<(), String> {
     for s in on.look.within(on.look.root, "sign_in")? {
         made.from.insert(s.id);
@@ -243,7 +244,7 @@ fn live(on: &On<'_, '_>, s: &Seen, provider: Option<&Seen>, made: &mut Made) -> 
     let issuer = s.text("issuer");
     if !issuer.is_empty() {
         // Whoever has the same name in the store is someone else, so no person goes with it.
-        let by = provider.is_some_and(|p| p.text("issuer") == issuer) && !s.text("subject").is_empty();
+        let by = provider.is_some_and(|p| vouches(p, s)) && !s.text("subject").is_empty();
         let vouched = Some(Vouched { issuer: issuer.to_owned(), subject: s.text("subject").to_owned() });
         return Ok(by.then(|| LiveSignIn { id: s.id, person: None, name: s.text("name").to_owned(), vouched, groups: texts(s.value("groups")), ends_ms, code: None }));
     }

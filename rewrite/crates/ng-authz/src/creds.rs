@@ -328,10 +328,17 @@ fn replace(path: &Path, text: &str) -> Result<(), String> {
     write().map_err(|e| format!("{}: {e}", path.display()))
 }
 
-type Stamp = (SystemTime, u64);
+/// A file's modification time, length, inode and change time. The first two can be the same of two
+/// files: a copy keeps the time it was given.
+type Stamp = (SystemTime, u64, u64, (i64, i64));
+
+fn stamp(m: &std::fs::Metadata) -> Stamp {
+    use std::os::unix::fs::MetadataExt;
+    (m.modified().unwrap_or(UNIX_EPOCH), m.len(), m.ino(), (m.ctime(), m.ctime_nsec()))
+}
 
 struct Loaded {
-    /// The file's modification time and length at the last read, whether it parsed or not.
+    /// The file's stamp at the last read, whether it parsed or not.
     seen: Option<Stamp>,
     by_hash: HashMap<String, Credential>,
     generation: u64,
@@ -359,7 +366,7 @@ impl Auth {
     fn reload(&self) -> Result<(), String> {
         let mut st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let stamp = match std::fs::metadata(&self.path) {
-            Ok(m) => (m.modified().unwrap_or(UNIX_EPOCH), m.len()),
+            Ok(m) => stamp(&m),
             Err(e) => {
                 // Read it again once it is back, whatever its stamp.
                 st.seen = None;
@@ -500,6 +507,24 @@ mod tests {
         remove_hash(&file, all[1]["hash"].as_str().expect("a hash")).expect("removed");
         let auth = Auth::open(&file).expect("the file reads");
         assert!(auth.check(&ann).is_some() && auth.check(&bob).is_none());
+        std::fs::remove_dir_all(&dir).expect("removed");
+    }
+
+    #[test]
+    fn another_file_of_the_same_length_and_time_is_read() {
+        let dir = std::env::temp_dir().join(format!("ng-authz-stamp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let (file, other) = (dir.join("tokens"), dir.join("other"));
+        let ann = add_token(&file, "ann", "admin", "root", "never", None).expect("a token");
+        let bob = add_token(&other, "bob", "admin", "root", "never", None).expect("a token");
+        let auth = Auth::open(&file).expect("the file reads");
+        assert!(auth.check(&ann).is_some() && auth.check(&bob).is_none());
+        let was = std::fs::metadata(&file).expect("the file");
+        std::fs::File::options().write(true).open(&other).and_then(|f| f.set_modified(was.modified()?)).expect("the time");
+        std::fs::rename(&other, &file).expect("in its place");
+        let is = std::fs::metadata(&file).expect("the file");
+        assert_eq!((is.len(), is.modified().expect("a time")), (was.len(), was.modified().expect("a time")));
+        assert!(auth.check(&ann).is_none() && auth.check(&bob).is_some());
         std::fs::remove_dir_all(&dir).expect("removed");
     }
 }

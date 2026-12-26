@@ -459,7 +459,10 @@ impl Place {
 /// over it.
 fn look(id: ExecId, at: &Place, text: &[u8], life: &Life, boot: &str) -> Result<Option<Found>, String> {
     let running = if let Life::Supervised(started) = life { Some(started.clone()) } else { None };
-    let (record, range) = Record::read(text)?;
+    let (mut record, range) = Record::read(text)?;
+    if let Some(ms) = fs::read_to_string(at.folder.join("grace")).ok().and_then(|t| t.parse().ok()) {
+        record.asked.stop_grace_ms = ms;
+    }
     let ran = running.is_some() || record.boot != boot || at.folder.join("begun").exists();
     let started = running.is_some() || !matches!(at.over().map_err(|e| e.to_string())?, Over::NotStarted { .. });
     Ok((ran && started).then(|| Found {

@@ -6,7 +6,7 @@
 use crate::cluster::SYSTEM;
 use crate::own::{Own, Told, object, read};
 use crate::provider;
-use ng_control::{Answer, Clock, Controller, Decision, DecisionRow, Make, Now, SIGN_IN_KEY, Seen, Until, View, rev_text, time, time_ms};
+use ng_control::{Answer, Clock, Controller, Decision, DecisionRow, Make, Now, SIGN_IN_KEY, Seen, Until, View, rev_text, time, time_ms, vouches};
 use ng_decide::certificates::{KeyNow, key};
 use ng_nodeproto::v1::{Delivers, GatewayPhase, Reason};
 use serde_json::{Value as Json, json};
@@ -162,8 +162,8 @@ fn says(row: &Seen, read: &Json) -> bool {
 }
 
 /// It ends at its time, or once a gateway says that its person signed out there, or when its provider
-/// is declared no longer. The gateways end it at its time by themselves; the set takes one that ended
-/// before from all of them.
+/// is declared no longer, also when another has its issuer. The gateways end it at its time by
+/// themselves; the set takes one that ended before from all of them.
 fn signed_in(v: &View<'_>, now: Now) -> Answer {
     let s = v.object();
     if !s.live() {
@@ -171,10 +171,9 @@ fn signed_in(v: &View<'_>, now: Now) -> Answer {
     }
     // One whose end cannot be read is over.
     let ends = time_ms(s.text("ends")).unwrap_or(0);
-    let issuer = s.text("issuer");
     let reason = if v.signed_out() {
         "its person signed out at a gateway"
-    } else if !issuer.is_empty() && !v.all("identity_provider").iter().any(|p| p.live() && p.text("issuer") == issuer) {
+    } else if !s.text("issuer").is_empty() && !v.all("identity_provider").iter().any(|p| vouches(p, s)) {
         "its provider is declared no longer"
     } else if ends <= now.wall {
         "its time is over"

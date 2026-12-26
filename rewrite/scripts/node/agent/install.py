@@ -50,6 +50,16 @@ def content(path):
         return hashlib.sha256(f.read()).hexdigest()
 
 
+def start_of(path):
+    """What the first 16 MiB hold."""
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read(16 << 20)).hexdigest()
+
+
+def account():
+    return [run("getent", kind, "nextgen").stdout for kind in ("passwd", "group")]
+
+
 def empty(disk):
     """Whether the rest of it is zeros."""
     return not any(part.strip(b"\0") for part in iter(lambda: disk.read(1 << 24), b""))
@@ -196,7 +206,12 @@ class Case:
             self.ok.is_so("the disk holds what it held", f.read(8) == b"a letter" and empty(f))
         run("losetup", "-d", disk, check=True)
         nobody = ("setpriv", "--reuid", "65534", "--regid", "65534", "--clear-groups")
-        self.missing("nor for whoever is not root, at an address of another machine, with no name", self.nextgen("install", "--cluster", "Not_One", "--person", PERSON, "--address", "192.0.2.9", before=nobody), "root", "192.0.2.9", "Not_One")
+        run("useradd", "--system", "nextgen", check=True)
+        theirs = account()
+        self.missing("nor for whoever is not root, at an address of another machine, with no name, where somebody else has the account", self.nextgen("install", "--cluster", "Not_One", "--person", PERSON, "--address", "192.0.2.9", before=nobody), "root", "192.0.2.9", "Not_One", "an account nextgen")
+        self.missing("a purge where nothing was installed", self.nextgen("remove", "--purge", CLUSTER), "nothing on this machine")
+        self.ok.equal("and the account stays", account(), theirs)
+        run("userdel", "nextgen")
         bad = W + "/bad"
         run("cp", "-a", BUNDLE, bad, check=True)
         with open(bad + "/ng-agent", "w") as f:
@@ -423,7 +438,12 @@ class Case:
         self.ok.equal("with the key that it had", content(ETC + "/root-key"), key)
         self.all_there("after it")
         self.ok.equal("and with the same instance", set(self.objects("instance")), set(before))
+        other = "/etc/lvm/archive/nextgen_media_00000-1.vg"
+        open(other, "w").close()
         self.done("remove --purge", "remove", "--purge", CLUSTER)
+        self.ok.is_so("what LVM keeps of a group whose name begins the same stays", os.path.exists(other))
+        if os.path.exists(other):
+            os.remove(other)
         self.unchanged("the machine is as it was")
 
     def held(self):
@@ -477,11 +497,35 @@ class Case:
         cut = self.nextgen("remove", "--purge", CLUSTER, before=("unshare", "--mount", "sh", "-c", f'mount --bind {W}/cut /usr/sbin/blkdiscard; exec "$@"', "sh"))
         with open(W + "/disk", "rb") as f:
             self.ok.is_so("a purge is cut off once the group is gone, and before its disk is cleared", cut.returncode == -signal.SIGKILL and not run("vgs", "--noheadings", "-S", "vg_name=nextgen").stdout and not empty(f), cut.stdout + cut.stderr)
+        self.another(disk)
         said = self.done("remove --purge after it", "remove", "--purge", CLUSTER)
         with open(W + "/disk", "rb") as f:
             self.ok.is_so("the disk is empty", empty(f), said)
         run("losetup", "-d", disk, check=True)
         self.unchanged("the machine is as it was")
+
+    def another(self, disk):
+        """The purge goes on while another disk of the same size has the name. All that it needs to go on
+        once more, with the disk that it began with, is put back after that."""
+        run("cp", "-a", ETC, W + "/cut-etc", check=True)
+        run("cp", "-a", STATE, W + "/cut-state", check=True)
+        with open(W + "/another", "wb") as f:
+            f.write(os.urandom(16 << 20))
+            f.truncate(os.path.getsize(W + "/disk"))
+        self.behind(disk, W + "/another")
+        run("pvcreate", "-q", "-y", disk, check=True)
+        holds = start_of(W + "/another")
+        out = self.nextgen("remove", "--purge", CLUSTER)
+        self.ok.is_so("another disk that has its name by then keeps what it holds", start_of(W + "/another") == holds)
+        self.ok.is_so("the purge says so, does all else, and does not end with 0", out.returncode == 1 and disk in out.stderr and not os.path.exists(ETC), out.stdout + out.stderr)
+        self.behind(disk, W + "/disk")
+        os.rename(W + "/cut-etc", ETC)
+        os.rename(W + "/cut-state", STATE)
+
+    def behind(self, disk, file):
+        run("udevadm", "settle")
+        run("losetup", "-d", disk, check=True)
+        run("losetup", disk, file, check=True)
 
     def joined(self):
         print("8. A machine that joins")
@@ -530,6 +574,8 @@ class Case:
             self.ok.is_so("with a new key, and a session", key() not in (None, old) and os.path.exists(RUN + "/session"))
             with open(ETC + "/a-persons", "w") as f:
                 f.write("theirs\n")
+            run("useradd", "--system", "nextgen", check=True)
+            theirs = account()
             self.missing("a purge with another name", self.nextgen("remove", "--purge", CLUSTER), "two")
             os.rename(STATE + "/node/identity", W + "/away")
             with open(STATE + "/node/identity", "w") as f:
@@ -538,6 +584,8 @@ class Case:
             os.rename(W + "/away", STATE + "/node/identity")
             out = self.done("remove --purge", "remove", "--purge", "two")
             self.ok.is_so("a person's file stays, and is told", os.path.exists(ETC + "/a-persons") and ETC + " stays, with a-persons in it" in out, out)
+            self.ok.equal("and so does an account that no install made", account(), theirs)
+            run("userdel", "nextgen")
             shutil.rmtree(ETC)
         finally:
             ngd.kill()

@@ -76,23 +76,33 @@ pub fn remove(ask: &Remove, say: &mut dyn FnMut(Said)) -> Result<(), Stopped> {
         delete(&[files::ROOT_KEY, files::TOKENS, CREDENTIAL, files::JOIN, files::FIRST, "/etc/nextgen/tokens.tmp"])?;
         Ok(format!("gone{left}"))
     })?;
-    step(say, "the volumes", || volumes(&kept))?;
+    let mut stays = Vec::new();
+    step(say, "the volumes", || volumes(&kept, &mut stays))?;
     step(say, "the rest", || {
         let mut left = delete_whole(NODE)?;
         left += &folder_goes(STATE)?;
-        if files::user().is_some() {
+        // An install writes this before it makes the account. Without it the account is somebody else's.
+        let ours = setting(CLUSTER, "NEXTGEN_CLUSTER").is_some();
+        if ours && files::user().is_some() {
             run("userdel", &[USER])?;
         }
         // It goes with the user, unless that was cut off.
-        if files::has_group() {
+        if ours && files::has_group() {
             run("groupdel", &[USER])?;
         }
-        // The last of it says whose it was, for a run that goes on from here.
-        delete(&[files::AGENT, CLUSTER])?;
-        left += &folder_goes(ETC)?;
+        if files::user().is_some() || files::has_group() {
+            left += &format!("; the account {USER} stays: nothing here says that an install made it");
+        }
+        // The last of it says which disk keeps data and whose all this was, for a run that goes on from here.
+        delete(&[CLEARING, files::AGENT, CLUSTER])?;
         delete(&[COMMAND])?;
+        left += &folder_goes(ETC)?;
         Ok(format!("gone{left}"))
-    })
+    })?;
+    if stays.is_empty() {
+        return Ok(());
+    }
+    Err(Stopped::Failed { step: "the volumes".to_owned(), why: format!("all else is gone; {}", stays.join("; ")), again: false })
 }
 
 /// Before anything is stopped. Gives the volume group, if this node has one.
@@ -122,6 +132,9 @@ fn check(ask: &Remove) -> Result<Volumes, Vec<Missing>> {
             (None, None, None) => {
                 if let Some(left) = [IDENTITY, VOLUMES].into_iter().find(|p| Path::new(p).exists()) {
                     no(format!("{left} is there, and whose node this is cannot be read from {IDENTITY}"), &format!("put {IDENTITY} back, or delete {left} yourself"));
+                } else if setting(files::AGENT, "NEXTGEN_VOLUMES").is_none() && !(Path::new(ETC).is_dir() && machine::is_empty(ETC)) {
+                    // An install and a join put that file there early, and a purge deletes it late, before its folder.
+                    no("nothing on this machine says that it has a cluster or is a node".to_owned(), &format!("give this on the machine of {typed}. Programs alone, which an install that was cut off can leave, go with `nextgen remove`"));
                 }
             }
         }
@@ -271,27 +284,30 @@ fn folder_goes(path: &str) -> Result<String, String> {
     }
 }
 
-/// Every volume, its group, and what is left of them on its disks and in LVM.
-fn volumes(kept: &Volumes) -> Result<String, String> {
+/// Every volume, its group, and what is left of them on its disks and in LVM. `stays`: which disks keep
+/// data, and why.
+fn volumes(kept: &Volumes, stays: &mut Vec<String>) -> Result<String, String> {
+    const NOT_ALL: &str = "not all is gone, and the end of this says what stays";
     if let Volumes::Away(group) = kept {
         // LVM's own copy of what the group had stays too: with it a person can have the group back.
-        return Ok(format!("not deleted: the volume group {group} is not here, and nothing says that it was removed. What its disk has stays on it. With the disk back, `vgremove {group}`, `pvremove DISK` and `blkdiscard DISK` delete that"));
+        stays.push(format!("the volume group {group} is not here, and nothing says that it was removed. What its disk has stays on it. With the disk back, `vgremove {group}`, `pvremove DISK` and `blkdiscard DISK` delete that"));
+        return Ok(NOT_ALL.to_owned());
     }
     if let Volumes::Here { group, cluster } = kept {
         // The file of the node's own is a disk again for as long as this takes.
         group::attach()?;
         group::remove(group, cluster.as_deref())?;
     }
-    let mut said = "gone".to_owned();
+    let mut said = String::new();
     if group::is_clearing() {
-        said += &group::clear()?;
-        said += &group::detach()?;
+        stays.extend(group::clear()?);
+        said = group::detach()?;
     }
     if let Some(group) = machine::group() {
         group::forget(&group)?;
         // From here on this node has no group, so none is missed.
         files::put(files::AGENT, crate::agent_settings(false).as_bytes(), 0o644, None)?;
     }
-    delete(&[CLEARING, VOLUMES])?;
-    Ok(said)
+    delete(&[VOLUMES])?;
+    Ok(format!("{}{said}", if stays.is_empty() { "gone" } else { NOT_ALL }))
 }

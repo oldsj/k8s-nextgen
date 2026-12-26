@@ -5,6 +5,7 @@
 ## Layout
 
 ```text
+README.md             For a stranger: what this is, and how to build a bundle from a checkout.
 rewrite/              The platform, in Rust: the product.
 rewrite/PLAN.md       Its plan: programs, boundaries, the node protocol, budgets, slices. A builder starts here.
 rewrite/FOUNDATION.md   The rules of the store and the typed core, which bind every later slice.

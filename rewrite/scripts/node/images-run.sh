@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Twenty public images a home cluster runs (images/public.txt) start as they were published (PLAN.md,
+# Twenty well-known public images (images/public.txt) start as they were published (PLAN.md,
 # B5): fetched and built by the agent, then run in a sandbox with their own command, user, environment
 # and signal. A run by hand: it fetches gigabytes.
 #

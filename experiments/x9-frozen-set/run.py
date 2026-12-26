@@ -123,12 +123,18 @@ def suspended():
     return sorted((n for n, (_, is_so) in devices().items() if is_so), key=lambda n: depth(devices()[n][0]))
 
 
+def every_device(lock=None):
+    """Those that have no table yet too, which /sys/block does not show: each name, and whether it has
+    a table (L), another one loaded (I), and is suspended (s)."""
+    _, said = tool(["dmsetup", "info", "-c", "--noheadings", "--separator", " ", "-o", "name,attr"], 3, lock=lock)
+    return dict(line.split() for line in said.split(" / ") if line.startswith(f"{GROUP}-"))
+
+
 def resume_all(lock=None):
     """Each device goes on with the table that it has. A tool that was killed may have loaded another
     one, which a resume would switch to: the origin's, on top of a device that has no table yet. The
     file system would get I/O errors. So what was loaded is dropped first."""
-    _, said = tool(["dmsetup", "info", "-c", "--noheadings", "--separator", " ", "-o", "name,attr"], 3, lock=lock)
-    loaded = [line.split()[0] for line in said.split(" / ") if line.startswith(f"{GROUP}-") and "I" in line.split()[1]]
+    loaded = [n for n, attr in every_device(lock).items() if "I" in attr]
     return [(f"dmsetup {word} {n}", *tool(["dmsetup", word, n], 3, lock=lock)) for word, names in (("clear", loaded), ("resume", suspended())) for n in names]
 
 
@@ -151,9 +157,9 @@ def snapshots(lock=None):
     return re.findall(r"ngsnap-\w+", said)
 
 
-def left_over():
+def left_over(lock=None):
     """Devices that LVM makes for a snapshot, the uppermost first."""
-    return sorted((n for n in devices() if "-ngsnap--" in n or n.endswith("-real")), key=lambda n: (n.endswith("-real"), n.endswith("-cow")))
+    return sorted((n for n in every_device(lock) if "-ngsnap--" in n or n.endswith("-real")), key=lambda n: (n.endswith("-real"), n.endswith("-cow")))
 
 
 def remove_snapshots(lock=None):
@@ -162,8 +168,8 @@ def remove_snapshots(lock=None):
     steps = []
     for _ in range(2):
         steps += [(f"lvremove {s}", *tool(["lvremove", "-q", "-y", f"{GROUP}/{s}"], 20, lock=lock)) for s in snapshots(lock)]
-        steps += [(f"dmsetup remove {n}", *tool(["dmsetup", "remove", n], 5, lock=lock)) for n in left_over()]
-        if not snapshots(lock) and not left_over():
+        steps += [(f"dmsetup remove {n}", *tool(["dmsetup", "remove", n], 5, lock=lock)) for n in left_over(lock)]
+        if not snapshots(lock) and not left_over(lock):
             break
     return steps
 
@@ -631,7 +637,8 @@ def killed_at(call, n, baseline):
 
 
 def case4():
-    baseline, until, n = look(), now() + 690, 1
+    # X9_FROM: the call to begin with, for a round that goes on where another one ended.
+    baseline, until, n = look(), now() + 690, int(os.environ.get("X9_FROM", "1"))
     print("  before:", baseline)
     while True:
         harmed, calls = killed_at("ioctl", n, baseline)

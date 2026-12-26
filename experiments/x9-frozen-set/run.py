@@ -3,8 +3,8 @@
 process that freezes, snapshots and thaws, watched by the agent's stand-in; and what each of them
 leaves when it is killed or stopped, lvcreate among them.
 
-Run it as root on a machine of its own, Linux with lvm2, strace, util-linux 2.38 or older too, and
-the module dm_snapshot. It makes a volume group `x9` on a loop device.
+Run it as root on a machine of its own, Linux with lvm2, strace and the module dm_snapshot. It makes a
+volume group `x9` on a loop device.
 
     run.py setup          the group and ten volumes, a to j, on a file under /var/lib/x9
     run.py case N...      the cases of the README, 1 to 9. Exit 1: something was not as it must be

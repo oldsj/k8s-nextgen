@@ -18,8 +18,8 @@ MIB, CPU, MS, S = "MiB", "% of a CPU", "ms", "s"
 # PLAN.md, section 5. Those of a1 and a2 are this disk's.
 BUDGETS = {
     "m1": (24, MIB), "m2": (32, MIB), "m3.load": (40, MIB), "m3.lists": (48, MIB), "m3.growth": (8, MIB), "m3.secrets": (48, MIB),
-    "m4.1": (14, MIB), "m4.26": (28, MIB), "m5.idle": (10, MIB), "m5.each": (32, "KiB"), "m5.closed": (60, MIB), "m6": (2, MIB), "m7": (16, MIB),
-    "c1.0": (0.3, CPU), "c1.26": (0.6, CPU), "c2": (2, CPU),
+    "m4.1": (14, MIB), "m4.24": (28, MIB), "m5.idle": (10, MIB), "m5.each": (32, "KiB"), "m5.closed": (60, MIB), "m6": (2, MIB), "m7": (16, MIB),
+    "c1.0": (0.3, CPU), "c1.24": (0.6, CPU), "c2": (2, CPU),
     "s1.empty": (150, MS), "s1.kill": (500, MS), "s2": (900, MS), "s3": (20, MS), "s4": (200, MS),
     "b1.ngd": (18, MIB), "b1.ng-agent": (7, MIB), "b1.ng-super": (1, MIB), "b1.ng-edge": (8, MIB), "b1.ng-fetch": (10, MIB), "b1.nextgen": (16, MIB), "b1.all": (60, MIB),
     "b3": (76, MIB), "i1": (25, S), "n1.place": (3, S), "n1.change": (20, MS), "n1.start": (2, S),
@@ -192,7 +192,12 @@ def whole():
     def runs(count, *changes):
         made = ngd.apply(*changes)["changeset"]
         said = lambda: ngd.call("GET", f"/v1/outcomes?changeset={made}&wait_ms=20000")["outcomes"]
-        fakes.soon("all of it runs", lambda: all(o["state"] == "converged" for o in said()), 180)
+        try:
+            fakes.soon("all of it runs", lambda: all(o["state"] == "converged" for o in said()), 180)
+        except Wrong:
+            for o in [o for o in said() if o["state"] != "converged"][:3]:
+                note(f"not yet: {json.dumps(o)[:600]}")
+            raise
         there = [g for g in glob.glob(SLICE + "/i-*/") if read(g + "cgroup.procs")]
         check(f"{count} instances are on the machine", len(there) == count, there)
 
@@ -210,12 +215,16 @@ def whole():
     found = rest("a page, what it calls and its secret", **pids)
     row("m2", found["ngd"][0])
 
-    runs(26, *[run(f"idle-{n}", "/bin/busybox", "sleep", "1000000") for n in range(24)])
-    found = rest("26 instances", **pids)
-    row("m4.26", found["ng-agent"][0])
-    row("c1.26", found["ngd"][1])
+    # As many as a machine of 2 GiB has room for, with what is set beside the memory of each.
+    runs(24, *[run(f"idle-{n}", "/bin/busybox", "sleep", "1000000") for n in range(22)])
+    found = rest("24 instances", **pids)
+    row("m4.24", found["ng-agent"][0])
+    row("c1.24", found["ngd"][1])
     row("c2", found["ng-agent"][1])
 
+    # Room for those that are timed.
+    ngd.apply(*[{"op": "delete", "kind": "workload", "name": f"idle-{n}"} for n in range(STARTS)])
+    fakes.soon("they are gone", lambda: len([g for g in glob.glob(SLICE + "/i-*/") if read(g + "cgroup.procs")]) == 24 - STARTS, 60)
     took = []
     for n in range(STARTS):
         ngd.apply(run(f"new-{n}", *httpd, ports=[{"port": 8080}]))

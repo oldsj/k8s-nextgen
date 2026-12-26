@@ -77,16 +77,29 @@ fn calm(group: &str) {
     let _ = run("systemctl", &["reset-failed", &unit]);
 }
 
-/// The devices of files below our folder: that of the volumes, and an execution's own disk.
-pub fn detach() -> Result<(), String> {
+/// Lets go of the devices of files below our folder: that of the volumes, and an execution's own disk.
+/// The answer names those that are not as they were.
+pub fn detach() -> Result<String, String> {
+    let mut said = String::new();
     for line in run("losetup", &["--noheadings", "--list", "--output", "NAME,BACK-FILE"])?.lines() {
         if let Some((device, file)) = line.split_once(' ')
             && file.trim().starts_with(&format!("{NODE}/"))
         {
             run("losetup", &["-d", device])?;
+            if discards_no_more(device) {
+                said += &format!("; {device} can give no block back to a disk, whatever file it is of next, until the device is removed or this machine starts again");
+            }
         }
     }
-    Ok(())
+    Ok(said)
+}
+
+/// The agent has the device of the volumes discard nothing. A kernel of 7.0 keeps that for the device
+/// after its file is gone, with a block of no size, and then takes no other word for it.
+fn discards_no_more(device: &str) -> bool {
+    let queue = Path::new("/sys/class/block").join(device.trim_start_matches("/dev/")).join("queue");
+    let is_zero = |name: &str| fs::read_to_string(queue.join(name)).is_ok_and(|v| v.trim() == "0");
+    is_zero("discard_granularity") && !is_zero("discard_max_hw_bytes")
 }
 
 /// Removes this cluster's volumes and the group. Whatever came into it since the machine was looked at

@@ -1,5 +1,5 @@
 """An install, a join and a remove, from outside. `install.sh` says what of."""
-import glob, hashlib, json, os, random, re, shutil, signal, socket, stat, subprocess, sys, time, urllib.parse, urllib.request, uuid
+import fcntl, glob, hashlib, json, os, random, re, shutil, signal, socket, stat, subprocess, sys, time, urllib.parse, urllib.request, uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # It runs as root, and leaves nothing beside the scripts either.
@@ -442,6 +442,12 @@ class Case:
         print("7. The time of an install, with volumes on a disk")
         with open(W + "/disk", "wb") as f:
             f.truncate(2 << 30)
+        # It stands for a disk that no agent had before. A kernel of 7.0 keeps for a loop device that the
+        # agent of the parts before had it discard nothing, until the device itself is gone.
+        for device in glob.glob("/sys/block/loop*"):
+            if not os.path.exists(device + "/loop") and read(device + "/queue/discard_granularity").strip() == "0":
+                with open("/dev/loop-control", "rb+", buffering=0) as control:
+                    fcntl.ioctl(control, 0x4C81, int(device.removeprefix("/sys/block/loop")))  # LOOP_CTL_REMOVE
         disk = run("losetup", "--find", "--show", W + "/disk", check=True).stdout.strip()
         start = time.monotonic()
         self.done("an install with nothing in its way", *INSTALL[:-1], disk)
@@ -470,9 +476,9 @@ class Case:
         cut = self.nextgen("remove", "--purge", CLUSTER, before=("unshare", "--mount", "sh", "-c", f'mount --bind {W}/cut /usr/sbin/blkdiscard; exec "$@"', "sh"))
         with open(W + "/disk", "rb") as f:
             self.ok.is_so("a purge is cut off once the group is gone, and before its disk is cleared", cut.returncode == -signal.SIGKILL and not run("vgs", "--noheadings", "-S", "vg_name=nextgen").stdout and not empty(f), cut.stdout + cut.stderr)
-        self.done("remove --purge after it", "remove", "--purge", CLUSTER)
+        said = self.done("remove --purge after it", "remove", "--purge", CLUSTER)
         with open(W + "/disk", "rb") as f:
-            self.ok.is_so("the disk is empty", empty(f))
+            self.ok.is_so("the disk is empty", empty(f), said)
         run("losetup", "-d", disk, check=True)
         self.unchanged("the machine is as it was")
 

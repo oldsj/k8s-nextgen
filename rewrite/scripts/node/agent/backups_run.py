@@ -106,8 +106,11 @@ def unasked(ngd, home, target):
 
     # The database is put on a new volume, and started there.
     home.apply(volume("back", "1Gi", backup="off"), on("db2", "back", "/var/lib/postgresql", command=["sleep", "1000000"], memory="384Mi", root_size="1Gi"))
-    soon("a new volume is there", lambda: os.path.isdir(home.data("back")), 60)
-    check("the backup is put on it", run("cp", "-a", restored + "/.", home.data("back") + "/").returncode == 0)
+    # Its folder is there before that for a moment, while the volume is made, and goes again.
+    started = lambda: (db2 := ngd.rows("instance", HOME).get("db2/0")) and f"instance {db2['id'].replace('-', '')}: generation 1 started" in read(W + "/agent.log")
+    soon("a new volume is mounted for a workload", started, 60)
+    copied = run("cp", "-a", restored + "/.", home.data("back") + "/")
+    check("the backup is put on it", copied.returncode == 0, copied.stderr)
     home.apply(database("db2", "back"))
 
     def ask():

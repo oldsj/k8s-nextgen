@@ -122,7 +122,7 @@ impl From<String> for Refusal {
 
 /// One row as it will be written: its kind, the row before, its operation and the values after.
 pub(crate) struct Made {
-    krow: Row,
+    krow: Rc<Row>,
     def: Rc<KindDef>,
     cur: Option<Row>,
     pub op: RowOp,
@@ -236,7 +236,7 @@ fn own_secrets(c: &Catalog<'_>, vault: &dyn Vault, d: &Decision, actor: Id, ms: 
                 let krow = c.kind_row(c.root, secrets::KIND)?.ok_or_else(|| "there is no secret kind".to_owned())?;
                 let def = c.def(&krow)?;
                 let values = stated(secrets::KIND, &def, &fields).map_err(|bad| first(secrets::KIND, &own.name, bad))?;
-                inserted(krow, def, Fresh { ms }.fresh(), d.tenant, &own.name, actor, None, values)
+                inserted(Rc::new(krow), def, Fresh { ms }.fresh(), d.tenant, &own.name, actor, None, values)
             }
         };
         values.gone.extend(gone.into_iter().map(|n| (row.op.id, n)));
@@ -313,7 +313,7 @@ fn one(c: &Catalog<'_>, d: &Decision, row: &DecisionRow, target: Option<&Row>, a
             let given = given(&def, kind, fields, &copied, numbers)?;
             let mut values = stated(kind, &def, &given).map_err(|bad| first(kind, name, bad))?;
             values.extend(copied);
-            Ok(inserted(krow, def, *id, d.tenant, name, actor, target.map(|t| t.id), values))
+            Ok(inserted(Rc::new(krow), def, *id, d.tenant, name, actor, target.map(|t| t.id), values))
         }
         DecisionRow::Update { id, prev, fields } => {
             let (krow, def, cur) = held(c, d, *id, *prev, actor, false)?;
@@ -331,7 +331,7 @@ fn one(c: &Catalog<'_>, d: &Decision, row: &DecisionRow, target: Option<&Row>, a
 
 /// A new row with these values, and the default of every other field.
 #[expect(clippy::too_many_arguments, reason = "what a row is")]
-fn inserted(krow: Row, def: Rc<KindDef>, id: Id, tenant: Id, name: &str, writer: Id, target: Option<Id>, mut values: BTreeMap<FieldId, Value>) -> Made {
+fn inserted(krow: Rc<Row>, def: Rc<KindDef>, id: Id, tenant: Id, name: &str, writer: Id, target: Option<Id>, mut values: BTreeMap<FieldId, Value>) -> Made {
     let mut written = Written::default();
     for f in &def.fields {
         if let (false, Some(v)) = (values.contains_key(&f.id), &f.default) {
@@ -386,7 +386,7 @@ fn refs_from(c: &Catalog<'_>, id: Id) -> Result<Vec<RefRow>, String> {
 }
 
 /// A row with these fields changed. `others` are written also where their text stays the same.
-pub(crate) fn changed(krow: Row, def: Rc<KindDef>, cur: Row, fields: &Map<String, Json>, others: &BTreeSet<FieldId>) -> Result<Made, Refusal> {
+pub(crate) fn changed(krow: Rc<Row>, def: Rc<KindDef>, cur: Row, fields: &Map<String, Json>, others: &BTreeSet<FieldId>) -> Result<Made, Refusal> {
     let mut set = Fields::new();
     let mut old = Fields::new();
     let mut written = Written::of(&cur.fields);
@@ -440,7 +440,7 @@ fn first(kind: &str, name: &str, bad: Vec<ng_kinds::FieldBad>) -> Refusal {
 /// The row an update or an end names: live, of the decision's tenant and controller, and at the
 /// revision it was decided from. One declared kind may be ended by a controller that wrote none of
 /// it, and not changed ([`ENDS`]).
-fn held(c: &Catalog<'_>, d: &Decision, id: Id, prev: u64, actor: Id, ends: bool) -> Result<(Row, Rc<KindDef>, Row), Refusal> {
+fn held(c: &Catalog<'_>, d: &Decision, id: Id, prev: u64, actor: Id, ends: bool) -> Result<(Rc<Row>, Rc<KindDef>, Row), Refusal> {
     let found = c.get(id)?.filter(|r| r.tenant == d.tenant).map(|r| c.kind_of(&r).map(|(k, def)| (k, def, r))).transpose()?;
     let excepted = |k: &Row| ends && k.tenant == c.root && (d.controller.as_str(), k.name.as_str()) == ENDS;
     let Some((krow, def, cur)) = found.filter(|(k, _, r)| r.class == Class::Decision || excepted(k)) else {
@@ -684,7 +684,7 @@ pub(crate) fn on(c: &Catalog<'_>, node: &Row) -> Result<Vec<(String, Rc<KindDef>
         let Some(row) = c.get(id)?.filter(|r| r.state == State::Live) else { continue };
         let (k, def) = c.kind_of(&row)?;
         if k.tenant == c.root {
-            out.push((k.name, def, row));
+            out.push((k.name.clone(), def, row));
         }
     }
     Ok(out)

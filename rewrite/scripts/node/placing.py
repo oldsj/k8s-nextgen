@@ -15,9 +15,9 @@ COUNT = 500
 
 
 def cpu(ngd):
-    """What its threads used, in milliseconds."""
-    task = f"/proc/{ngd.process.pid}/task"
-    return sum(int(open(f"{task}/{t}/schedstat").read().split()[0]) for t in os.listdir(task)) / 1e6
+    """What it used, in milliseconds, with its threads that have ended and the tools it ran."""
+    stat = open(f"/proc/{ngd.process.pid}/stat").read().rsplit(")", 1)[1].split()
+    return sum(map(int, stat[11:15])) * 1000 / os.sysconf("SC_CLK_TCK")
 
 
 def quiet(ngd, seconds=1.0):

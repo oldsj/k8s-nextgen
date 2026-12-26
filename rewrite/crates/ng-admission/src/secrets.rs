@@ -458,7 +458,7 @@ pub(crate) fn plan(c: &Catalog<'_>, vault: &dyn Vault, tenant: Id, ask: &SecretA
             if row.writer == actor.writer() {
                 return Ok(true);
             }
-            let (kind, by) = (c.kind_of(&row)?.0.name, c.get(row.writer)?.map(|w| w.name).unwrap_or_default());
+            let (kind, by) = (c.kind_of(&row)?.0.name.clone(), c.get(row.writer)?.map(|w| w.name).unwrap_or_default());
             p.refuse(THEIRS, None, format!("{kind} {} waits for a secret of this name, and {by} wrote it: an object reads only a secret its own writer wrote", row.name));
             Ok(false)
         })?;

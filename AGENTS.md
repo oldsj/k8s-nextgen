@@ -28,6 +28,7 @@ experiments/x1-* to x4-*   Four experiments, each one question with its script a
 experiments/x6-image-sweep  Which public images a home cluster runs start in the Sandbox class under the build's rules.
 experiments/x7-frozen-snapshot  Whether two volumes can be snapshotted at one instant under a filesystem freeze, and what it costs a writer.
 experiments/x8-sandbox-root  Whether published images that start as root run in gVisor with no process that is root on the node, and what bounds their writes. The model for the platform's sandbox.
+experiments/x9-frozen-set   What undoes a freeze when the agent, the small process that freezes, or an `lvcreate` is killed or stopped. The model for a backup set's snapshots.
 experiments/first-build/   The Go build, frozen at release 13: code, plans with their build logs, demonstration scripts, the verifier's attacks. A reference; not changed.
 ```
 

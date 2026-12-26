@@ -22,7 +22,8 @@
 #      segment and an offset at or before the byte, and the folder is byte for byte as it was;
 #      the byte is put back and the member starts;
 #   2. the first half of a group appended after the last whole group of the last segment, as a
-#      write torn by the kill leaves it: the start cuts it and the member starts;
+#      write torn by the kill leaves it: the start keeps those bytes in a file, cuts them and the
+#      member starts;
 #   3. after a clean stop, the last segment moved away: the start is refused, naming the segment
 #      the log's head names and is absent, the folder is as it was, and once the segment is back
 #      the member starts and trusts the database; then the same after kill -9;
@@ -612,8 +613,11 @@ damage)
     torn=$(grep 'cut a torn tail' "$DATA/ngstore.log" | tail -n 1)
     printf '%s\n' "$torn" | grep -q "71 bytes at offset $lsize of $(basename "$last")" \
         || fail "step 2: the start did not cut the 71 torn bytes at offset $lsize: ${torn:-nothing cut}"
+    kept=$MEMBER/$(printf '%s\n' "$torn" | sed -n 's/.*, kept in //p')
+    dd if="$last" bs=1 skip=48 count=71 status=none | cmp - "$kept" || fail "step 2: the torn bytes are not in a file of their own: $torn"
     echo "fault-one: step 2: ${torn#ngstore: }; $(start_line)"
     for _ in $(seq 1 "$ROUNDS"); do kill_round; done
+    [ -f "$kept" ] || fail "step 2: a later start took the torn bytes' file away"
 
     # 3. After a clean stop, the last segment moved away.
     stop_member

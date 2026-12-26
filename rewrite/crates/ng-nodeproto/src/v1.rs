@@ -534,8 +534,8 @@ wire! {
         /// Something still has it open: what cannot be given back of an execution that is over. No
         /// other gets it until that has gone. A restart of the machine ends it.
         VolumeHeld { volume: Id },
-        /// Its file system has recorded an error or cannot be mounted. Nothing repairs it unasked,
-        /// since a repair can throw data away.
+        /// It is here, and its file system has recorded an error, cannot be mounted, or is not the
+        /// one that was made for it. Nothing repairs it unasked, since a repair can throw data away.
         VolumeFailed { volume: Id },
         SecretMissing { secret: Id, version: u64 },
         /// The declared file at this path inside the instance has other bytes than declared.
@@ -914,8 +914,9 @@ wire! {
         pub name: String,
         pub class: VolumeClass,
         pub bytes: u64,
-        /// This node has reported the volume made. If its data is not there, that is
-        /// `VolumeMissing`, and the node makes no empty one in its place.
+        /// This node has reported the volume made, and the store has that. If its data is not there,
+        /// that is `VolumeMissing`, and the node makes no empty one in its place. Until then no
+        /// instance is given it.
         pub existing: bool,
         pub want: Want,
     }

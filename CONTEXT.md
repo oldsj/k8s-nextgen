@@ -466,7 +466,7 @@ A volume whose device somebody has open still, when the execution it was mounted
 _Avoid_: Locked, busy, stuck volume
 
 **Set aside**:
-What becomes of a volume that is deleted or that a restore replaces: it stays on its node under another name, with all it holds, until its end, which the control plane decides.
+What becomes of a volume that is deleted or that a restore replaces: it stays on its node under another name, with all it holds, until its end, which the control plane decides. The platform has no command yet that brings it back.
 _Avoid_: Trash, soft delete, archived, retained volume
 
 **Backup target**:

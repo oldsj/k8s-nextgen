@@ -231,6 +231,12 @@ class Case:
         self.node.set()
         return self.node.until(f"volume {name} is not {phases}", lambda: self.phase(name, *phases), seconds)
 
+    def known(self, name, **more):
+        """Declares it, and has in the store that it was made once its node says so, as the control plane does."""
+        self.volume(name, **more)
+        self.as_asked(name, "Made")
+        self.volume(name, existing=True, **more)
+
     def next_agent(self, tools=""):
         """Waits for what the next agent says once it has looked at its group."""
         reports = self.node.reports
@@ -309,8 +315,18 @@ class Case:
         fs = run("blkid", "-p", "-o", "value", "-s", "UUID", f"/dev/{self.group_name}/ngv-{identity('volume kept')}").stdout.strip()
         ok.is_so("its label names it, its cluster, its tenant and its file system, and no mark is left", words == {
             "nextgen.volume": identity("volume kept"), "nextgen.cluster": "fd00:6e67:b5::/48", "nextgen.name": node.items["volume kept"]["Volume"]["name"], "nextgen.fs": fs} and len(tags) == 4, tags)
+        # The control plane goes away before it has heard that, and the agent is another one meanwhile.
         first = f"id -u; echo first >/data/first; sync; echo done; exec sleep 1000000"
-        self.start("app", "kept", first, user={"uid": 1000, "gid": 1000})
+        self.put("app", "kept", first, user={"uid": 1000, "gid": 1000})
+        node.set()
+        time.sleep(3)
+        node.kill_agent()
+        self.next_agent()
+        time.sleep(3)
+        ok.is_so("while the store does not know that it was made, nobody is given it, and none fails", self.phase("kept", "Made") and not node.executions("app", "Running") and not node.failure("app"), (node.report["volumes"], node.executions("app")))
+        self.volume("kept", existing=True, path=node.items["volume kept"]["Volume"]["name"])
+        node.set()
+        self.runs("app")
         ok.is_so("whoever it starts as may write it", self.says("app", "done").split() == ["1000", "done"], "")
         node.until("it is not said to be mounted", lambda: self.phase("kept", "Mounted"))
         after = "cat /data/first || echo lost; stat -c %u /data; echo done; exec sleep 1000000"
@@ -318,14 +334,11 @@ class Case:
         self.start("app", "kept", after)
         print(f"        the next generation runs {time.monotonic() - before:.1f} s after it was asked for")
         ok.equal("the next generation has it, as another user, with the owner it had", self.says("app", "done").split(), ["first", "1000", "done"])
-        # The store does not know yet that it was made, as when the node had no session since.
         node.kill_agent()
         self.next_agent()
         self.gone("app")
-        time.sleep(1)
         self.start("app", "kept", after)
-        ok.is_so("so has one after another agent, while the store does not know that it was made", "first" in self.says("app", "done"), "")
-        self.volume("kept", existing=True, path=node.items["volume kept"]["Volume"]["name"])
+        ok.is_so("so has one after another agent", "first" in self.says("app", "done"), "")
         self.gone("app")
         self.as_asked("kept", "Made")
         # What a set leaves out by mistake, or a store that was put back from an older copy.
@@ -349,7 +362,7 @@ class Case:
         """gVisor's kernel opens nothing of a volume itself (ADR 0013), and what is synced is on the disk."""
         ok = self.ok
         print("   how the sandbox reaches it")
-        self.volume("reached")
+        self.known("reached")
         # At two paths: `runsc` takes one annotation for a source, and refuses two.
         both = [{"volume": identity("volume reached"), "path": p} for p in ("/data", "/more")]
         idle = self.start("reaches", "reached", "exec sleep 1000000", mounts=both)
@@ -426,10 +439,9 @@ class Case:
     def postgres(self):
         node = self.node
         print("3. Postgres under load, through ten kills")
-        self.volume("pg", size=GB)
+        self.known("pg", size=GB)
         self.database()
         self.answers(600).close()
-        self.volume("pg", size=GB, existing=True)
         load = Load(node.address("db"))
 
         def killed(boot):
@@ -555,11 +567,9 @@ exec {real} "$@"
         for n in range(1, one["n"] + 1):
             away(f"new-{n}")
 
-        self.volume("full", size=64 * MB)
-        self.as_asked("full", "Made")
+        self.known("full", size=64 * MB)
         self.start("reader", "full", "echo full >/data/full; sync; echo done; exec sleep 1000000")
         self.says("reader", "done")
-        self.volume("full", existing=True, size=64 * MB)
         kept = lambda: is_one("full", "here") or (None if "EMPTY" not in self.says("reader", "done") else "it is empty")
         self.killed_at_each("a mount", lambda: self.gone("reader"), lambda: (self.put("reader", "full", look), node.set()), lambda: node.ready("reader"), kept)
         self.killed_at_each("a new generation", lambda: None, lambda: (self.put("reader", "full", look), node.set()), lambda: node.ready("reader") and len(node.executions("reader")) == 1, kept)
@@ -591,7 +601,7 @@ exec {real} "$@"
         ok, node = self.ok, self.node
         print("5. one writer")
         for name in ("shared", "apart"):
-            self.volume(name, size=64 * MB)
+            self.known(name, size=64 * MB)
         writes = "while :; do echo $$ >>/data/log; sleep 0.1; done"
         device = f"/dev/{self.group_name}/ngv-{identity('volume shared')}"
 
@@ -699,9 +709,7 @@ while True:
         node.set()
 
         # The kernel finds an error, as of a disk that goes bad.
-        self.volume("ill", size=64 * MB)
-        self.as_asked("ill", "Made")
-        self.volume("ill", existing=True, size=64 * MB)
+        self.known("ill", size=64 * MB)
         self.start("patient", "ill", "echo here >/data/first; sync; echo done; exec sleep 1000000")
         self.says("patient", "done")
         name = os.path.basename(os.path.realpath(f"/dev/{g}/ngv-{identity('volume ill')}"))
@@ -714,6 +722,26 @@ while True:
         fault = node.until("nothing is said of it", lambda: node.failure("patient"), 40)
         ok.is_so("one that has failed is said to have, starts nothing, and nobody repairs it", "VolumeFailed" in fault["reason"] and "clean with errors" in run("dumpe2fs", "-h", f"/dev/{g}/ngv-{identity('volume ill')}").stdout, fault)
         node.drop("patient", "volume ill")
+        node.set()
+
+        # One that is here with another file system than was made for it, or with none that is known.
+        self.known("other", size=64 * MB)
+        node.set()
+        device = f"/dev/{g}/ngv-{identity('volume other')}"
+        for what, command in ("another file system", ("mkfs.ext4", "-q", "-F", device)), ("no file system", ("dd", "if=/dev/zero", f"of={device}", "bs=64K", "count=1", "conv=fsync", "status=none")):
+            self.by_hand(*command)
+            before = content(device)
+            self.put("patient", "other")
+            node.set()
+            fault = node.until("nothing is said of it", lambda: node.failure("patient"), 40)
+            # Also for a store that asks for a new one in its place.
+            self.volume("other", size=64 * MB)
+            node.set()
+            time.sleep(2)
+            ok.is_so(f"one with {what} has failed and is not missing, and nothing is made in its place", "VolumeFailed" in fault["reason"] and self.reason("other") == "VolumeFailed" and self.of("other") == ["here"] and content(device) == before, (fault, self.phase("other")))
+            self.volume("other", existing=True, size=64 * MB)
+            self.gone("patient")
+        node.drop("volume other")
         node.set()
 
     def late_group(self):
@@ -762,9 +790,7 @@ while True:
         self.group_name = name
         node.more = ["--group", name]
         self.next_agent()
-        self.volume("in-file", size=256 * MB)
-        self.as_asked("in-file", "Made")
-        self.volume("in-file", existing=True, size=256 * MB)
+        self.known("in-file", size=256 * MB)
         self.start("app", "in-file", "echo first >/data/first; sync; echo done; exec sleep 1000000")
         self.says("app", "done")
         ok.is_so("nothing that was reserved is given back", os.stat(STATE + "/volumes.img").st_blocks * 512 >= 2 * GB)
@@ -815,10 +841,9 @@ while True:
         self.disk_that_becomes_a_group()
         self.begin()
         if mode == "cut":
-            self.volume("pg", size=GB)
+            self.known("pg", size=GB)
             self.database()
             self.answers(600).close()
-            self.volume("pg", size=GB, existing=True)
             self.volume("aside", "Here", size=64 * MB)
             self.as_asked("aside", "Made")
             self.volume("aside", "Aside", True)
@@ -881,10 +906,9 @@ while True:
             self.ok.end()
         os.remove(F + "/acked")
         self.next_agent()
-        self.volume("pg", size=GB)
+        self.known("pg", size=GB)
         self.database()
         self.answers(600).close()
-        self.volume("pg", size=GB, existing=True)
         self.cut(first=0, times=2)
 
 

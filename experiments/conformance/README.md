@@ -375,7 +375,7 @@ Written with the platform's sealed values. The first build takes a change of a s
 | Case | Invariant |
 |------|-----------|
 | 180 volume-class-not-built-refused | A volume of a class that this release does not build is refused R0301, in a plan too, and nothing beside it is written. |
-| 181 volume-size-free-until-made | While no node has made a volume its size may change, and the plan of its delete says nothing of data. |
+| 181 volume-size-free-until-made | While a volume has no place on a node its size may change, and the plan of its delete says nothing of data. |
 | 182 volume-given-up-only-when-lost | `replacements` is raised only for a volume whose node said that its data is not there: for any other it is refused P0104, in a plan too. |
 | 183 volume-made-again-is-another | A volume deleted and declared again under its name is another one, and what mounts the name refers to the new identity. One that is mounted is not deleted (P0301). |
 | 184 volume-replace-of-the-one-before-refused | A raise of `replacements` made from a volume that has since been deleted and declared again is refused P0529, and the new one is not touched. |

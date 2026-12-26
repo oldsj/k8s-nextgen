@@ -475,12 +475,22 @@ def volume_ends(a, nodes):
     time.sleep(1)
     check("and no other", where(second).get("state") == "aside" and node.disk[bare(second)] == "Aside", (where(second), node.disk))
 
-    # One whose data is not there any more.
+    # One that is there, and whose file system is not as it was made: no empty one is offered.
     a.apply(volume("loss"))
     a.put("loses", {}, mounts=mounts("loss"))
     i, node, mounted = has("loses")
     lost = of("loss")
     soon("it is made", lambda: where(lost).get("contents") == "existing" and mounted())
+    with node.lock:
+        node.faults[bare(lost)] = {"VolumeFailed": {"volume": bare(lost)}}
+        node.end(bare(i["id"]), {"signal": 9})
+    a.opens("loses", "R0112", volume="loss", node=node.name, reason="failed")
+    check("the store does not have that it is lost", where(lost)["state"] == "fixed", where(lost))
+    refused("P0104", volume("loss", replacements=1))
+    del node.faults[bare(lost)]
+    soon("it runs again", mounted, 40)
+
+    # One whose data is not there any more.
     with node.lock:
         node.end(bare(i["id"]), {"signal": 9})
         del node.disk[bare(lost)]

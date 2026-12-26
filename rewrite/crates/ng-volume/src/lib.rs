@@ -221,20 +221,17 @@ impl Group {
         }
     }
 
-    /// Its device, once the file system on it is seen to be sound.
+    /// Its device, once the file system on it is seen to be sound. One that is not there, or is
+    /// another, is a failure and not a loss: the volume is here, and may hold what somebody can mend.
     fn sound(&self, lv: &Lv, id: Id, lock: &File) -> Result<PathBuf, Fault> {
         let device = lvm::device(&self.name, lv, lock)?;
-        match fs::look(&device).map_err(|e| failed("reading its file system", &e))? {
-            None => Err(self.missing(id, &format!("{} holds no ext4 file system", lv.name))),
-            Some(on) if Some(&on.uuid) != lv.label.fs.as_ref() => {
-                Err(self.missing(id, &format!("{} holds the file system {}, and its label names {:?}", lv.name, on.uuid, lv.label.fs)))
-            }
-            Some(on) if on.failed => {
-                let why = format!("the file system on {}/{} has recorded an error, and nothing repairs it by itself", self.name, lv.name);
-                Err(no(Reason::VolumeFailed { volume: id }, &why))
-            }
-            Some(_) => Ok(device),
-        }
+        let why = match fs::look(&device).map_err(|e| failed("reading its file system", &e))? {
+            None => "holds no ext4 file system".to_owned(),
+            Some(on) if Some(&on.uuid) != lv.label.fs.as_ref() => format!("holds the file system {}, and its label names {:?}", on.uuid, lv.label.fs),
+            Some(on) if on.failed => "has a file system that has recorded an error".to_owned(),
+            Some(_) => return Ok(device),
+        };
+        Err(no(Reason::VolumeFailed { volume: id }, &format!("{}/{} {why}, and nothing repairs it by itself", self.name, lv.name)))
     }
 
     /// Mounts it for an instance that starts as this user, and gives the folder that it gets. Its

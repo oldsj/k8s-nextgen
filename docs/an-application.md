@@ -234,7 +234,7 @@ no problems in root/home
 
 - **Back anything up**, as said at the top.
 - **Change the database's password.** Postgres reads the password file once, when it makes its data. If you generate `tasks-db` again, the application gets the new password and Postgres keeps the old one, and the two no longer agree. Leave that secret as it is.
-- **Grow a volume.** Its size is fixed when it is made. Choose it with room to spare.
+- **Grow a volume.** Its size is fixed once a workload that mounts it has its place. Choose it with room to spare.
 - **Run on a second machine.** This release runs all work on one node.
 
 To take away the application and leave the cluster, delete its objects one by one, those that refer to others first:
@@ -248,4 +248,4 @@ sudo nextgen delete volume tasks-files
 sudo nextgen delete volume tasks-db
 ```
 
-The data of a deleted volume stays on this machine's disk, set aside: a new volume of the same name starts empty. To take away everything, data too, see the end of [the first page](getting-started.md#8-go-on-or-take-it-all-away).
+The data of a deleted volume stays on this machine's disk for 7 days, set aside, and **no command of this release brings it back**: a new volume of the same name starts empty. Copy what you want to keep before you delete it. It goes sooner while the room for volumes has under a tenth free, and then perhaps at once. Once the workloads are deleted, `sudo nextgen delete volume tasks-db --plan` says whether that is so now, and deletes nothing. To take away everything, data too, see the end of [the first page](getting-started.md#8-go-on-or-take-it-all-away).

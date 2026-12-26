@@ -17,8 +17,8 @@
 #
 #   1. `volume-group`: a disk with a byte in its middle, one whose partition table was wiped and one
 #      that is mounted are refused, and hold what they held; an empty one is taken, and again;
-#   2. a volume is made once, with its label, and is there for the next generation, also while the store
-#      does not know yet that it was made; a workload that is deleted leaves it as it is. gVisor's
+#   2. a volume is made once, with its label, is given to nobody while the store does not know yet that it
+#      was made, and is there for the next generation; a workload that is deleted leaves it as it is. gVisor's
 #      kernel can open nothing of it and holds only what the application has open, and what an
 #      application synced, in each of three ways, is on the disk at once;
 #   3. Postgres under load through ten kills, of its instance, of the agent and of its sandbox's kernel:
@@ -29,7 +29,7 @@
 #      generation waits, and so does another workload, and a third with a volume of its own starts;
 #   6. a generation whose image cannot be had: the older one goes on;
 #   7. another store's volume of the name, a volume with no label, a group that is full, a volume whose
-#      file system has failed: each is said, and nothing is done to it;
+#      file system has failed, is another one or is not there: each is said, and nothing is done to it;
 #   8. a group that comes late: nothing is missing meanwhile, nor gone;
 #   9. a group on a file, which the agent attaches itself.
 #

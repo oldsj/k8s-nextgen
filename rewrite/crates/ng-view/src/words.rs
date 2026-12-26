@@ -182,7 +182,7 @@ fn reason(is: &str) -> String {
         "foreign" => "what the node has in its place is not this volume",
         "no-room" => "the node has not that much room left for volumes",
         "held" => "an instance that is over may still write it",
-        "failed" => "its file system has an error, or cannot be mounted",
+        "failed" => "the node has it, and its file system has an error, is not the one that was made for it, or cannot be mounted",
         "secret-missing" => "its node does not have a secret that it uses",
         "no-path-to-a-node" => "its node has no path to another that it needs",
         "tool-failed" => "a tool on its node failed",

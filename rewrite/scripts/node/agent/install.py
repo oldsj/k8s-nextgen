@@ -26,7 +26,7 @@ IMAGES = {
 # What the system has of its own doing. What useradd and userdel write beside a file that they change,
 # and its locks (NAME.lock, NAME.PID) when one was killed, which hold its process id and nothing else;
 # the folders that LVM and `ip netns` make once and keep; and the firmware's service, which a timer starts.
-THEIRS = re.compile(r"/etc/(passwd|group|shadow|gshadow|subuid|subgid)(-|\.lock|\.\d+)$|/etc/lvm/(archive|backup)$|/run/(netns|motd\.d)$|/(etc|var/lib|run)/fwupd")
+THEIRS = re.compile(r"/etc/(passwd|group|shadow|gshadow|subuid|subgid)(-|\.lock|\.\d+)$|/etc/lvm/(archive|backup)$|/run/(netns|motd\.d)$|/run/dmeventd(\.pid|-client|-server)$|/(etc|var/lib|run)/fwupd")
 # PLAN.md, row i1, to the first changeset.
 I1 = 25
 
@@ -482,7 +482,12 @@ class Case:
         # What a purge trusts LVM with, for a volume that comes after its last look.
         self.ok.is_so("LVM itself removes no group with a volume in it", run("vgremove", "-qq", "nextgen", stdin=subprocess.DEVNULL).returncode != 0 and "a-persons" in run("lvs", "--noheadings", "-o", "lv_name", "nextgen").stdout)
         run("lvremove", "-q", "-y", "nextgen/a-persons", check=True)
+        # A volume with a snapshot of a run of backups, both this cluster's by their tags, which no agent took away.
+        cluster = "nextgen.cluster=" + json.loads(read(STATE + "/node/identity"))["network"]["prefix"]
+        run("lvcreate", "-q", "-y", "-L", "64M", "-n", "ngv-" + "1" * 32, "--addtag", cluster, "nextgen", check=True)
         self.done("remove", "remove")
+        # As the agent has it made: with no `dmeventd` started, which would stay on the machine.
+        run("lvcreate", "--config", "activation{monitoring=0}", "-q", "-y", "-s", "-p", "r", "-L", "16M", "-n", "ngsnap-" + "1" * 32, "--addtag", cluster, "nextgen/ngv-" + "1" * 32, check=True)
         purge = subprocess.Popen([BUNDLE + "/nextgen", "remove", "--purge", CLUSTER], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
         next(l for l in purge.stdout if l == "what runs here ...\n")
         # It has looked by now, and has removed nothing.
@@ -491,7 +496,7 @@ class Case:
         purge.send_signal(signal.SIGCONT)
         said = purge.communicate()[1]
         there = run("lvs", "--noheadings", "-o", "lv_name", "nextgen").stdout.split()
-        self.ok.is_so("a volume of someone else that came after the purge began stops it, and stays", purge.returncode == 1 and "nextgen/a-persons" in said and there == ["a-persons"], (said, there))
+        self.ok.is_so("a volume of someone else that came after the purge began stops it, and stays", purge.returncode == 1 and "nextgen/a-persons" in said and sorted(there) == ["a-persons", "ngsnap-" + "1" * 32, "ngv-" + "1" * 32], (said, there))
         run("lvremove", "-q", "-y", "nextgen/a-persons", check=True)
         with open(W + "/cut", "w") as f:
             f.write("#!/bin/sh\nkill -9 $PPID\n")

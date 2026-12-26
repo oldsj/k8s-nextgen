@@ -5,6 +5,12 @@
 //! The agent starts itself with [`WORD`] first; that process gives up what it has and becomes the
 //! program. The program's folder may lie below one that only root enters: it stands in it, and can
 //! reach what is above by no name.
+//!
+//! `restic` is not ours and may read any file, so it gets less to see: a root of its own (`shut.rs`).
+
+mod shut;
+
+pub use shut::{Shut, files};
 
 use crate::wake::Waker;
 use ng_nodeproto::frame::{Decoder, Frame, MAX_FRAME, encode};
@@ -53,6 +59,9 @@ pub const RESOLVER: u32 = USERS + 50;
 
 /// The user of the relay.
 pub const RELAY: u32 = USERS + 51;
+
+/// The user of `restic`.
+pub const RESTIC: u32 = USERS + 52;
 
 /// How one is held.
 pub struct Confined<'a> {
@@ -439,25 +448,63 @@ fn cover_sockets(folder: &Path) -> Result<(), String> {
     mount_remount(SOCKETS, MountFlags::BIND | MountFlags::RDONLY | flags, "").map_err(words("the new /run"))
 }
 
-/// What the new process does, with the arguments after [`WORD`]. It returns only when it could not.
-pub fn enter(args: impl Iterator<Item = OsString>) -> Result<Infallible, String> {
-    let args: Vec<OsString> = args.collect();
-    let [group, made, user, files, score, stays, state, run, folder, program, args @ ..] = args.as_slice() else {
-        return Err("confined GROUP NUMBER USER FILES SCORE STAYS STATE RUN FOLDER PROGRAM ARGUMENT...".to_owned());
-    };
-    let number = |text: &OsString| text.to_str().and_then(|t| t.parse::<u32>().ok()).ok_or_else(|| format!("{text:?} is no number"));
-    let (user, files) = (number(user)?, number(files)?);
-    let not = |what: &'static str| move |e: Errno| format!("{what}: {e}");
-
-    // The cgroup it was started for and no later one of the same name. An agent that starts removes
-    // that cgroup, so a process that one before had just started ends here.
+/// Puts this process into the cgroup it was started for and no later one of the same name. An agent that
+/// starts removes that cgroup, so a process that one before had just started ends here.
+fn join(group: &OsString, made: &OsString) -> Result<(), String> {
     let cgroup = |e: std::io::Error| format!("its cgroup: {e}");
     let group = File::open(group).map_err(cgroup)?;
     if made.to_str() != Some(&group.metadata().map_err(cgroup)?.ino().to_string()) {
         return Err("its cgroup is gone".to_owned());
     }
-    let within = openat(&group, "cgroup.procs", OFlags::WRONLY | OFlags::CLOEXEC, Mode::empty()).map_err(not("its cgroup"))?;
-    File::from(within).write_all(b"0").map_err(cgroup)?;
+    let within = openat(&group, "cgroup.procs", OFlags::WRONLY | OFlags::CLOEXEC, Mode::empty()).map_err(|e| cgroup(e.into()))?;
+    File::from(within).write_all(b"0").map_err(cgroup)
+}
+
+fn number(text: &OsString) -> Result<u32, String> {
+    text.to_str().and_then(|t| t.parse().ok()).ok_or_else(|| format!("{text:?} is no number"))
+}
+
+/// Bounds this process and all that come from it: how many files each may hold open, no core files, and
+/// no capability but these.
+fn bound(files: u32, but: CapabilitySet) -> Result<(), String> {
+    let not = |what: &'static str| move |e: Errno| format!("{what}: {e}");
+    umask(Mode::from_raw_mode(0o077));
+    setrlimit(Resource::Nofile, Rlimit { current: Some(files.into()), maximum: Some(files.into()) }).map_err(not("its open files"))?;
+    // At one byte the kernel starts no program for a core either.
+    setrlimit(Resource::Core, Rlimit { current: Some(1), maximum: Some(1) }).map_err(not("its core files"))?;
+    for capability in (CapabilitySet::all() - but).iter() {
+        match remove_capability_from_bounding_set(capability) {
+            // This kernel has no such capability.
+            Ok(()) | Err(Errno::INVAL) => {}
+            Err(e) => return Err(format!("the bounding set: {e}")),
+        }
+    }
+    Ok(())
+}
+
+/// From root to another user, every capability goes with it.
+fn become_user(user: u32) -> Result<(), String> {
+    let not = |what: &'static str| move |e: Errno| format!("{what}: {e}");
+    let (uid, gid) = (Uid::from_raw(user), Gid::from_raw(user));
+    set_thread_groups(&[]).map_err(not("its groups"))?;
+    set_thread_res_gid(gid, gid, gid).map_err(not("its group"))?;
+    set_thread_res_uid(uid, uid, uid).map_err(not("its user"))
+}
+
+/// What the new process does, with the arguments after [`WORD`]. It returns only when it could not.
+pub fn enter(args: impl Iterator<Item = OsString>) -> Result<Infallible, String> {
+    let args: Vec<OsString> = args.collect();
+    if let [first, rest @ ..] = args.as_slice()
+        && first == shut::WORD
+    {
+        return shut::enter(rest);
+    }
+    let [group, made, user, files, score, stays, state, run, folder, program, args @ ..] = args.as_slice() else {
+        return Err("confined GROUP NUMBER USER FILES SCORE STAYS STATE RUN FOLDER PROGRAM ARGUMENT...".to_owned());
+    };
+    let (user, files) = (number(user)?, number(files)?);
+    let not = |what: &'static str| move |e: Errno| format!("{what}: {e}");
+    join(group, made)?;
     fs::write("/proc/self/oom_score_adj", score.as_encoded_bytes()).map_err(|e| format!("its place when memory runs out: {e}"))?;
     // Nothing that ends the agent's session ends it.
     setsid().map_err(not("a session of its own"))?;
@@ -468,22 +515,8 @@ pub fn enter(args: impl Iterator<Item = OsString>) -> Result<Infallible, String>
         }
     }
     std::env::set_current_dir(folder).map_err(|e| format!("its folder: {e}"))?;
-    umask(Mode::from_raw_mode(0o077));
-    setrlimit(Resource::Nofile, Rlimit { current: Some(files.into()), maximum: Some(files.into()) }).map_err(not("its open files"))?;
-    // At one byte the kernel starts no program for a core either.
-    setrlimit(Resource::Core, Rlimit { current: Some(1), maximum: Some(1) }).map_err(not("its core files"))?;
-    for capability in CapabilitySet::all().iter() {
-        match remove_capability_from_bounding_set(capability) {
-            // This kernel has no such capability.
-            Ok(()) | Err(Errno::INVAL) => {}
-            Err(e) => return Err(format!("the bounding set: {e}")),
-        }
-    }
-    let (uid, gid) = (Uid::from_raw(user), Gid::from_raw(user));
-    set_thread_groups(&[]).map_err(not("its groups"))?;
-    set_thread_res_gid(gid, gid, gid).map_err(not("its group"))?;
-    // From root to another user, every capability goes with it.
-    set_thread_res_uid(uid, uid, uid).map_err(not("its user"))?;
+    bound(files, CapabilitySet::empty())?;
+    become_user(user)?;
     set_no_new_privs(true).map_err(not("giving up new privileges"))?;
     Err(format!("{}: {}", program.display(), Command::new(program).args(args).exec()))
 }

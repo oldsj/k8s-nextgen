@@ -89,7 +89,7 @@ ALLOWED = {
     "ng-secrets":    {"ng-model", "ng-kinds", "ng-admission", "ng-control", "ng-crypto", "ng-apitypes"},
     "ng-outside":    {"ng-model", "ng-kinds", "ng-control", "ng-decide", "ng-secrets", "ng-nodeproto", "ng-crypto", "ng-apitypes"},
     "ng-view":       {"ng-model", "ng-kinds", "ng-authz", "ng-control", "ng-decide", "ng-nodeproto", "ng-apitypes"},
-    "ng-agent":      {"ng-model", "ng-nodeproto", "ng-crypto", "ng-sandbox", "ng-nodenet", "ng-volume"},
+    "ng-agent":      {"ng-model", "ng-nodeproto", "ng-crypto", "ng-sandbox", "ng-nodenet", "ng-volume", "ng-confine"},
     "ng-sandbox":    {"ng-model", "ng-nodeproto"},
     "ng-nodenet":    {"ng-model", "ng-nodeproto"},
     "ng-volume":     {"ng-model", "ng-nodeproto"},

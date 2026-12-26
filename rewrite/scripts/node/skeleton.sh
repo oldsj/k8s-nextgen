@@ -400,7 +400,12 @@ X=$(find "$W/state/x" -mindepth 1 -maxdepth 1)
 jq -c '.form = 999' "$X/record" >"$W/record"
 mv "$W/record" "$X/record"
 start_agent
-another() { [ "$(look | cut -d' ' -f1)" = "${OLD% *}" ] && [ "$(look)" != "$OLD" ]; }
+# By one look: of two, the first can meet the page before and the second nobody.
+another() {
+    local now
+    now=$(look)
+    [ "${now% *}" = "${OLD% *}" ] && [ "$now" != "$OLD" ]
+}
 until_so 30 "the page is not started again" another
 grep -q "${X##*/}.*its form is 999" "$W/agent.log" || die "the agent does not say that it ended $X"
 [ ! -e "$X" ] && [ ! -e "$SLICE/i-${X##*/}" ] && [ ! -e "$SLICE/s-${X##*/}" ] || die "something is left of $X"

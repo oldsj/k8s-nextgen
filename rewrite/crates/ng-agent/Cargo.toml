@@ -16,9 +16,12 @@ ng-crypto.workspace = true
 ng-sandbox.workspace = true
 ng-nodenet.workspace = true
 ng-volume.workspace = true
+ng-confine.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "mount", "net", "process", "system", "thread", "time"] }
 serde.workspace = true
 serde_json.workspace = true
+# The numbers of the calls that restic does not get.
+libc.workspace = true
 
 [dev-dependencies]
 # examples/ng-standin.rs, a control plane for the scripts. Build it in a step of its own: together

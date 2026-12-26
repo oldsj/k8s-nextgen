@@ -17,7 +17,8 @@
 # what is in our folders and beside them, and all that a node makes in the kernel. Not compared: the
 # journal, the backups that useradd and userdel leave (/etc/passwd-) and the locks of one that was
 # killed, the empty folders in which LVM keeps its own, and /run/netns and kernel modules, which stay
-# until a restart.
+# until a restart. Nor is `dmeventd`: the system itself starts it where it makes a group active that
+# has a snapshot.
 #
 #   1. what is missing is told in one answer, and nothing is changed: a system, a kernel, a package,
 #      room, a port, a disk that holds something; then whoever is not root, an address, a name and an

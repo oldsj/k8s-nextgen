@@ -14,6 +14,8 @@ use std::time::Duration;
 /// ADR 0006. What the application has synced is on the disk after a power cut, and a file system
 /// that finds an error writes nothing more.
 pub const OPTIONS: &str = "rw,nosuid,nodev,noatime,data=ordered,barrier=1,errors=remount-ro";
+/// A snapshot, which only a backup reads.
+pub const READ_ONLY: &str = "ro,nosuid,nodev,noexec,noatime";
 /// The folder in the file system that an instance gets. Beside it is `lost+found`, which would keep
 /// a program from taking the folder for an empty one.
 const DATA: &str = "data";
@@ -75,21 +77,32 @@ pub fn unmount(at: &Path) -> io::Result<()> {
 /// Makes the folder of the data in a new file system. It is on the disk once this returns.
 pub fn make_data(at: &Path) -> io::Result<()> {
     DirBuilder::new().mode(0o755).create(at.join(DATA))?;
-    Ok(syncfs(File::open(at)?)?)
+    flush(at)
 }
 
 /// The folder of the data. As long as it is empty it belongs to whoever starts with it; the owner of
 /// one that holds something is never changed.
 pub fn give_data(at: &Path, uid: u32, gid: u32) -> io::Result<PathBuf> {
+    let data = data(at)?;
+    if fs::read_dir(&data)?.next().is_none() {
+        chown(&data, Some(uid), Some(gid))?;
+    }
+    Ok(data)
+}
+
+/// The folder of the data, which is one.
+pub fn data(at: &Path) -> io::Result<PathBuf> {
     let data = at.join(DATA);
     // What was put back onto the device by hand may be anything, and this is a path that root opens.
     if !fs::symlink_metadata(&data)?.is_dir() {
         return Err(io::Error::other(format!("{DATA} is no folder")));
     }
-    if fs::read_dir(&data)?.next().is_none() {
-        chown(&data, Some(uid), Some(gid))?;
-    }
     Ok(data)
+}
+
+/// Writes all that the file system mounted here has not written yet.
+pub fn flush(at: &Path) -> io::Result<()> {
+    Ok(syncfs(File::open(at)?)?)
 }
 
 /// Why the file system mounted here is not to be trusted any more. By the kernel's count of errors:

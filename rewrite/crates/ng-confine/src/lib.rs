@@ -49,17 +49,31 @@ pub fn among(place: u8, bits: libc::c_int, value: libc::c_int) -> Argument {
 /// The calls a program keeps. Any other answers `ENOSYS`, as a kernel without it would, and the C
 /// library then takes the older way it has: for a new thread that is `clone`, whose flags a filter can
 /// read, where those of `clone3` are out of its sight.
-pub struct Calls(BTreeMap<i64, Vec<Vec<Argument>>>);
+///
+/// Or, for a program that is not ours, the calls that are refused to it, with `EPERM`.
+pub struct Calls {
+    these: BTreeMap<i64, Vec<Vec<Argument>>>,
+    refused: bool,
+}
+
+/// What a call of amd64's x32 form has in its number beside that of the usual form. The filter sees the
+/// same processor for both, so a call is refused under both numbers.
+const X32: i64 = 0x4000_0000;
 
 impl Calls {
     /// These, whatever their arguments.
     pub fn any(calls: &[i64]) -> Calls {
-        Calls(calls.iter().map(|call| (*call, Vec::new())).collect())
+        Calls { these: calls.iter().map(|call| (*call, Vec::new())).collect(), refused: false }
+    }
+
+    /// All but these.
+    pub fn all_but(calls: &[i64]) -> Calls {
+        Calls { refused: true, ..Calls::any(calls) }
     }
 
     /// And this one, when all the arguments of one of `cases` are as they say.
     pub fn when(mut self, call: i64, cases: impl IntoIterator<Item = Vec<Argument>>) -> Calls {
-        self.0.entry(call).or_default().extend(cases);
+        self.these.entry(call).or_default().extend(cases);
         self
     }
 
@@ -67,13 +81,16 @@ impl Calls {
     pub fn program(&self) -> Result<BpfProgram, BackendError> {
         let condition = |a: &Argument| SeccompCondition::new(a.place, Len::Dword, Is::MaskedEq(a.bits), a.value);
         let rule = |case: &Vec<Argument>| SeccompRule::new(case.iter().map(condition).collect::<Result<_, _>>()?);
-        let rules = |(call, cases): (&i64, &Vec<_>)| Ok::<_, BackendError>((*call, cases.iter().map(rule).collect::<Result<_, _>>()?));
-        let calls = self.0.iter().map(rules).collect::<Result<_, _>>()?;
-        let refused = SeccompAction::Errno(libc::ENOSYS.cast_unsigned());
-        SeccompFilter::new(calls, refused, SeccompAction::Allow, std::env::consts::ARCH.try_into()?)?.try_into()
+        let rules = |call: i64, cases: &Vec<_>| Ok::<_, BackendError>((call, cases.iter().map(rule).collect::<Result<_, _>>()?));
+        let twice = self.refused && std::env::consts::ARCH == "x86_64";
+        let numbers = |call: i64| [Some(call), twice.then_some(call | X32)].into_iter().flatten();
+        let calls = self.these.iter().flat_map(|(call, cases)| numbers(*call).map(move |n| rules(n, cases))).collect::<Result<_, _>>()?;
+        let refuse = |errno: libc::c_int| SeccompAction::Errno(errno.cast_unsigned());
+        let (others, these) = if self.refused { (SeccompAction::Allow, refuse(libc::EPERM)) } else { (refuse(libc::ENOSYS), SeccompAction::Allow) };
+        SeccompFilter::new(calls, others, these, std::env::consts::ARCH.try_into()?)?.try_into()
     }
 
-    /// From here on this process has these calls alone, in every thread, since an allocator may have
+    /// From here on this process has the calls that this says, in every thread, since an allocator may have
     /// started one of its own; and so has each program that it starts.
     pub fn keep(&self) -> Result<(), String> {
         let program = self.program().map_err(|e| e.to_string());

@@ -14,23 +14,27 @@
 //!   the kernel is the witness: a sandbox has the file system in a mount namespace of its own, so our
 //!   `umount` succeeds while it still writes, and the kernel would then mount it once more without a
 //!   word.
-//! - **Only what is called set aside is removed.**
+//! - **Only what is called set aside is removed**, and a snapshot that a run of backups made.
+//! - **A volume in use is suspended or frozen only through a [`Window`]**, so that no application waits
+//!   for long, whoever is killed.
 #![forbid(unsafe_code)]
 
 mod disk;
-mod freeze;
+pub mod freeze;
 mod fs;
 mod lvm;
-mod restic;
+pub mod restic;
 
 pub use disk::{attach, file, make_group, reserve, try_group};
+pub use freeze::Window;
 pub use lvm::is_active;
 
-use lvm::{Label, Lv, Mark};
+use freeze::{Job, Member};
+use lvm::{Label, Lv, Mark, Snapshot, Vg};
 use ng_model::Id;
 use ng_nodeproto::bounded::{Detail, Prefix};
 use ng_nodeproto::v1::{Fault, Reason, Space, Tool, User, Volume};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -46,6 +50,16 @@ const LOOK_AGAIN: Duration = Duration::from_millis(50);
 /// What a volume's logical volume is called, before its identity, and once it is set aside.
 const HERE: &str = "ngv-";
 const ASIDE: &str = "ngv-aside-";
+/// What its snapshot is called while a run of backups reads it.
+const SNAPSHOT: &str = "ngsnap-";
+
+/// The part of a volume that a snapshot of it may take, and the least: what the application writes
+/// meanwhile has to fit.
+const PART: u64 = 10;
+const LEAST: u64 = 64 << 20;
+/// How long the last flush before a freeze may take. A freeze flushes too, with the writers blocked, and
+/// then nothing outside the kernel can end it.
+pub const FLUSHED_WITHIN: Duration = Duration::from_secs(2);
 
 /// The volume group of this node, and whose volumes it may touch there.
 #[derive(Clone, Debug)]
@@ -114,9 +128,23 @@ fn run(tool: Tool, name: &str, args: &[&str], lock: &File) -> Result<Vec<u8>, Fa
     }
 }
 
-/// The room in a group. None: it is not here.
+/// The room in a group, as it is without the snapshots of a run of backups: they go when that ends, and
+/// what is set aside is not to be pushed out by one. None: it is not here.
 pub fn space(group: &str, lock: &File) -> Result<Option<Space>, Fault> {
-    Ok(lvm::group(group, lock)?.map(|vg| Space { used: vg.size.saturating_sub(vg.free), free: vg.free }))
+    let Some(vg) = lvm::group(group, lock)? else { return Ok(None) };
+    let free = lvm::snapshots(group, lock)?.iter().fold(vg.free, |free, s| free.saturating_add(s.bytes)).min(vg.size);
+    Ok(Some(Space { used: vg.size - free, free }))
+}
+
+/// What came of a run's frozen part.
+#[derive(Debug)]
+pub struct Taken {
+    /// Just before the first volume was held still, by [`freeze::now_ms`].
+    pub from_ms: u64,
+    pub held_ms: u64,
+    /// Those that have no snapshot, each with why. All others have one, and all of them are of one
+    /// instant.
+    pub without: BTreeMap<Id, Fault>,
 }
 
 impl Group {
@@ -331,6 +359,9 @@ impl Group {
 
     fn rename(&self, id: Id, from: &str, to: &str, lock: &File) -> Result<(), Fault> {
         let Some(lv) = self.now(id, from, lock)? else { return Ok(()) };
+        if lv.snapped {
+            return Err(no(Reason::VolumeHeld { volume: id }, "a run of backups has a snapshot of it"));
+        }
         self.off(id)?;
         // LVM itself renames one that is open.
         self.nobody_has(&lv, id, lock)?;
@@ -345,5 +376,196 @@ impl Group {
         }
         self.nobody_has(&lv, id, lock)?;
         run(Tool::Lvm, "lvremove", &["-q", "-y", &format!("{}/{}", self.name, lv.name)], lock).map(|_| ())
+    }
+
+    // ---- What a run of backups does. ----
+
+    fn snapshot_at(&self, id: Id) -> PathBuf {
+        self.mounts.with_file_name("snapshots").join(hex(id))
+    }
+
+    fn member(&self, id: Id) -> Member {
+        Member { origin: format!("{HERE}{}", hex(id)), snapshot: format!("{SNAPSHOT}{}", hex(id)), at: self.at(id) }
+    }
+
+    /// Runs a command that suspends this volume. Of one that the kernel has no device of, nobody waits.
+    fn suspends(&self, id: Id, call: Vec<String>, window: &Window, lock: &File) -> Result<(), Fault> {
+        if !is_active(id) {
+            let words: Vec<&str> = call.iter().map(String::as_str).collect();
+            let (name, args) = words.split_first().ok_or_else(|| Fault::internal("no command"))?;
+            return run(Tool::Lvm, name, args, lock).map(|_| ());
+        }
+        let job = Job { group: self.name.clone(), members: vec![self.member(id)], freezes: false, calls: vec![call] };
+        match window.through(job, lock)?.why {
+            None => Ok(()),
+            Some(why) => Err(no(Reason::Tool { tool: Tool::Lvm, exit: -1 }, &why)),
+        }
+    }
+
+    /// Removes every snapshot of this cluster's volumes but those of this run, and mends what a command
+    /// that was killed has left in the kernel. Nothing of another run may be in use any more.
+    ///
+    /// A removal that is killed after LVM has written it down leaves the volume on the device below it, as
+    /// if the snapshot were there still. The application notices nothing, but LVM then calls the volume
+    /// neither active nor open. `lvchange --refresh` mends that, once the snapshot is gone.
+    pub fn sweep(&self, but: Option<Id>, window: &Window, lock: &File) -> Result<(), Fault> {
+        window.settle(lock)?;
+        let mut why = None;
+        for _ in 0..3 {
+            let goes: Vec<Snapshot> = lvm::snapshots(&self.name, lock)?.into_iter().filter(|s| s.cluster == Some(self.cluster) && Some(s.run) != but).collect();
+            let left = self.left(lock)?;
+            if goes.is_empty() && left.is_empty() {
+                return Ok(());
+            }
+            for s in goes {
+                why = self.drop_snapshot(s.volume, window, lock).err().or(why);
+            }
+            for id in left {
+                let of_it = self.layers(id);
+                // The upper first. One that is in use stays, which is what the kernel says of the lowest.
+                for name in &of_it {
+                    let _ = end_of("dmsetup", &["remove", name], lock);
+                }
+                if self.left(lock)?.contains(&id) {
+                    why = self.suspends(id, lvm::refresh(&self.name, id), window, lock).err().or(why);
+                    let _ = end_of("dmsetup", &["remove", &of_it[2]], lock);
+                }
+            }
+        }
+        Err(why.unwrap_or_else(|| Fault::internal("a snapshot does not go")))
+    }
+
+    /// The devices that a snapshot of this volume has besides the volume's own, the upper first.
+    fn layers(&self, id: Id) -> [String; 3] {
+        let [real, cow, _, snapshot] = freeze::devices(&self.name, &self.member(id));
+        [snapshot, cow, real]
+    }
+
+    /// The volumes of this cluster that the kernel has such a device of, where LVM has no snapshot.
+    fn left(&self, lock: &File) -> Result<BTreeSet<Id>, Fault> {
+        let states = freeze::device_states(Some(lock)).map_err(|e| Fault::internal(&e))?;
+        let all = lvm::volumes(&self.name, lock)?;
+        let plain = all.iter().filter(|lv| lv.plain && !lv.snapped).filter_map(|lv| self.ours(lv));
+        Ok(plain.filter(|id| self.layers(*id).iter().any(|name| states.contains_key(name))).collect())
+    }
+
+    /// Writes what these volumes have not written yet, those that are mounted. How long it took.
+    pub fn flush(&self, volumes: &[Id]) -> Result<Duration, Fault> {
+        let began = Instant::now();
+        for id in volumes.iter().filter(|id| fs::is_mounted(&self.at(**id))) {
+            fs::flush(&self.at(*id)).map_err(|e| failed("writing what is not written yet", &e))?;
+        }
+        Ok(began.elapsed())
+    }
+
+    /// A snapshot of each of these volumes, all of one instant, or none. One that cannot have one fails by
+    /// itself, before anything is held still. Every application waits meanwhile, and no longer than 10 s.
+    pub fn take_snapshots(&self, run: Id, volumes: &[Id], window: &Window, lock: &File) -> Result<Taken, Fault> {
+        self.sweep(None, window, lock)?;
+        let mut vg = lvm::group(&self.name, lock)?.ok_or_else(|| Fault::internal("the volume group is not here"))?;
+        let all = lvm::volumes(&self.name, lock)?;
+        let (mut without, mut calls, mut members, mut only_now) = (BTreeMap::new(), Vec::new(), Vec::new(), Vec::new());
+        for id in volumes {
+            let was = fs::is_mounted(&self.at(*id));
+            match self.room(*id, &all, &mut vg).and_then(|bytes| self.mounted_for_it(*id, &all, lock).map(|()| bytes)) {
+                Ok(bytes) => {
+                    calls.push(lvm::snapshot(&self.name, *id, self.cluster, run, bytes));
+                    members.push(*id);
+                    only_now.extend((!was).then_some(*id));
+                }
+                Err(why) => _ = without.insert(*id, why),
+            }
+        }
+        let taken = if members.is_empty() { Ok((freeze::now_ms(), 0)) } else { self.freeze(&members, calls, window, lock) };
+        // Whatever came of it. One that does not go is taken off by the next look at the volumes.
+        for id in only_now {
+            if let Err(e) = self.unmount(id, lock) {
+                eprintln!("ng-agent: a volume that was mounted for its snapshot: {e:?}");
+            }
+        }
+        taken.map(|(from_ms, held_ms)| Taken { from_ms, held_ms, without })
+    }
+
+    /// The room that a snapshot of it takes, which is then no longer free.
+    fn room(&self, id: Id, all: &[Lv], vg: &mut Vg) -> Result<u64, Fault> {
+        let lv = self.whole(id, all.to_vec())?;
+        let need = (lv.bytes / PART).max(LEAST).div_ceil(vg.extent).saturating_mul(vg.extent);
+        if need > vg.free {
+            return Err(no(Reason::VolumeNoRoom { volume: id, need, free: vg.free }, &format!("for its snapshot, in the volume group {}", self.name)));
+        }
+        vg.free -= need;
+        Ok(need)
+    }
+
+    /// Mounts one that nobody has, so that its journal is played: a snapshot of it could not be read else.
+    fn mounted_for_it(&self, id: Id, all: &[Lv], lock: &File) -> Result<(), Fault> {
+        if !fs::is_mounted(&self.at(id)) {
+            let lv = self.whole(id, all.to_vec())?;
+            self.closed(&lv, id, lock)?;
+            self.put(id, &self.sound(&lv, id, lock)?, lock)?;
+        }
+        self.failing(id).map_or(Ok(()), Err)
+    }
+
+    fn freeze(&self, volumes: &[Id], calls: Vec<Vec<String>>, window: &Window, lock: &File) -> Result<(u64, u64), Fault> {
+        let took = self.flush(volumes)?;
+        if took > FLUSHED_WITHIN {
+            return Err(no(Reason::NotFrozen, &format!("nothing was frozen: what was not written yet took {} ms just before", took.as_millis())));
+        }
+        let job = Job { group: self.name.clone(), members: volumes.iter().map(|id| self.member(*id)).collect(), freezes: true, calls };
+        let over = window.through(job, lock)?;
+        match over.why {
+            None => Ok((over.from_ms, over.held_ms)),
+            Some(why) => Err(no(Reason::NotFrozen, &why)),
+        }
+    }
+
+    /// Mounts a snapshot to be read, and gives the folder of the data in it.
+    pub fn open_snapshot(&self, id: Id, lock: &File) -> Result<PathBuf, Fault> {
+        let name = format!("{SNAPSHOT}{}", hex(id));
+        let device = lvm::named(&self.name, &name)?;
+        let at = self.snapshot_at(id);
+        fs::make_point(&at).map_err(|e| failed("a snapshot's mount point", &e))?;
+        // Without `noload`: a journal that has something in it is of no frozen file system.
+        let refused = |Fault { detail, .. }: Fault| no(Reason::Unreadable { volume: id }, &format!("its snapshot cannot be mounted: {}", detail.map(|d| d.to_string()).unwrap_or_default()));
+        run(Tool::Mount, "mount", &["-t", "ext4", "-o", fs::READ_ONLY, text(&device)?, text(&at)?], lock).map_err(refused)?;
+        fs::data(&at).map_err(|e| no(Reason::Unreadable { volume: id }, &format!("the folder of its data: {e}")))
+    }
+
+    /// The volumes whose snapshot of this run still holds all that it did. One that is more than half full
+    /// is made larger, if there is room.
+    pub fn look_after(&self, run: Id, window: &Window, lock: &File) -> Result<BTreeSet<Id>, Fault> {
+        let mut whole = BTreeSet::new();
+        for s in lvm::snapshots(&self.name, lock)?.into_iter().filter(|s| s.cluster == Some(self.cluster) && s.run == run) {
+            let Some(used) = s.used else { continue };
+            // One as large as its volume holds whatever is written to that.
+            if used > 50.0 && s.bytes < s.of && lvm::group(&self.name, lock)?.is_some_and(|vg| vg.free >= s.bytes) {
+                // What one holds whose extension was cut off, nobody has looked into. It counts as full.
+                if let Err(e) = self.suspends(s.volume, lvm::extend_snapshot(&self.name, &s.name, s.bytes * 2), window, lock) {
+                    eprintln!("ng-agent: a snapshot that is half full was not made larger: {e:?}");
+                    continue;
+                }
+            }
+            whole.insert(s.volume);
+        }
+        Ok(whole)
+    }
+
+    /// Takes the mount of a snapshot off, and removes it.
+    pub fn drop_snapshot(&self, id: Id, window: &Window, lock: &File) -> Result<(), Fault> {
+        fs::unmount(&self.snapshot_at(id)).map_err(|e| failed("a snapshot's mount", &e))?;
+        let name = format!("{SNAPSHOT}{}", hex(id));
+        // The namespace of the program that read it may take a moment to go.
+        let until = Instant::now() + CLOSED_WITHIN;
+        while lvm::is_open(&self.name, &name, lock)? && Instant::now() < until {
+            sleep(LOOK_AGAIN);
+        }
+        self.suspends(id, lvm::remove_snapshot(&self.name, &name), window, lock)
+    }
+
+    /// Takes the mount of every snapshot off.
+    pub fn close_snapshots(&self) -> std::io::Result<()> {
+        let all = std::fs::read_dir(self.mounts.with_file_name("snapshots")).into_iter().flatten().flatten();
+        all.map(|e| e.path()).try_for_each(|at| fs::unmount(&at))
     }
 }
